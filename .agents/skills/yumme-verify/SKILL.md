@@ -1,6 +1,6 @@
 ---
 name: yumme-verify
-description: Yumme 测试与全链路验证规范。在运行前后端单测、真实存储集成测试、产品冒烟、Playwright E2E、对象存储契约测试、部署至 tencent-sh 实机联调、核验 CLI 与远程 /mcp、排查发版前回归或重置本地测试环境时使用。
+description: Yumme 测试与全链路验证规范。在运行前后端单测、真实存储集成测试、产品冒烟、Playwright E2E、对象存储契约测试、实机容器化联调、核验 CLI 与远程 /mcp、排查发版前回归或重置本地测试环境时使用。
 ---
 
 # Yumme 测试与全链路验证规范
@@ -79,15 +79,15 @@ Playwright 配置（[playwright.config.ts](../../../web/playwright.config.ts)）
 2. **交互展开态与窄屏切换走查**：在真实无头浏览器（或本机预览）中不仅看默认静态首屏，还要展开表单弹窗、下拉框（`Select`）、开关（`Switch`）、校验错误态与跨断点（`375 / 768 / 1024 / 1440`）移动/桌面导航切换，确认无裸原生控件、无文案重叠、无末尾导航项静默截断，且无控制台报错与 React DOM 嵌套警告。
 3. **CI 对等复核**：确认所有新改动的静态门禁、单测、真实存储集成测试与 E2E 都在**最后一次编辑之后**全量执行并通过。
 
-## L5 · 实机（`tencent-sh`）容器化部署与全链路联调
+## L5 · 实机容器化部署与全链路联调
 
-仅在本地 L1–L4 通过后执行。目标环境为 `tencent-sh` 单节点 k3s All-in-One 容器化部署（控制台 `https://yumme.apeng.tech`，应用域名 `*.apps.apeng.tech`）。**严禁在任何终端输出、日志、代码或文档中回显密码、主密钥、Session/CSRF 密钥或 PAT 明文。**
+仅在本地 L1–L4 通过后执行。在负责人指定的目标单节点 k3s All-in-One 测试主机上执行容器化联调（控制台 `<console-domain>`，应用域名 `*.<app-domain>`）。**严禁在任何终端输出、日志、代码或文档中回显密码、主密钥、Session/CSRF 密钥或 PAT 明文；严禁将实机验收记录或目标主机名、公网 IP、个人域名等私密环境信息写入并提交到仓库。**
 
 1. **发版与镜像准备**：按 [项目约定](../../../AGENTS.md) 先打 `vX.Y.Z-rc.N` 预发布标签，触发 `.github/workflows/release.yml` 构建并推送多架构镜像 `ghcr.io/yumme-dev/yumme-server:vX.Y.Z-rc.N`、`ghcr.io/yumme-dev/yumme-worker:vX.Y.Z-rc.N` 与部署归档包；确认对应 GHCR 包为 Public（匿名可拉取）。**严禁未经负责人确认打正式版 tag。**
-2. **部署或干净重建 `tencent-sh`**：
+2. **部署或干净重建测试主机**：
    - **原地升级**：`k3s kubectl -n yumme-system set image` 更新 `deployment/yumme-server` 与 `deployment/yumme-worker` 镜像，随后 `k3s kubectl -n yumme-system rollout status` 确认滚动完成；
-   - **干净重建**（涉及数据库基线变更或需清理残留时）：执行 `/usr/local/bin/k3s-uninstall.sh` 并清理 `/etc/yumme`、`/var/lib/rancher`（**严禁触碰宿主机 `docker.service` 与 `derper` 容器**），随后执行免 `git clone` 的单行安装 `scripts/install.sh --region cn --profile auto --version vX.Y.Z-rc.N --console-domain yumme.apeng.tech --app-domain apps.apeng.tech --acme-email <email> --non-interactive --json`；
-   - 核验：`k3s kubectl -n yumme-system get pods` 全部 `1/1 Running`，集群内仅 2 个 PVC（`yumme-postgres-data`、`yumme-rustfs-data`），无历史孤儿命名空间，默认工作空间 `default` 存在，宿主机 `derper` 容器完好。
+   - **干净重建**（涉及数据库基线变更或需清理残留时）：执行 `/usr/local/bin/k3s-uninstall.sh` 并清理 `/etc/yumme`、`/var/lib/rancher`（不要触碰同机其他无关服务），随后执行免 `git clone` 的单行安装 `scripts/install.sh --region <cn|global> --profile auto --version vX.Y.Z-rc.N --console-domain <console-domain> --app-domain <app-domain> --acme-email <email> --non-interactive --json`；
+   - 核验：`k3s kubectl -n yumme-system get pods` 全部 `1/1 Running`，集群内仅 2 个 PVC（`yumme-postgres-data`、`yumme-rustfs-data`），无历史孤儿命名空间，默认工作空间 `default` 存在。
 3. **严格 TLS 全链路联调（严禁使用 `-k` 或 `ignoreHTTPSErrors: true`）**：
    - **入口与安全基线**：`GET /` 返回 `200`，Let's Encrypt 证书链可信，响应头含严格 CSP（`script-src 'self'`）；会话 Cookie `yumme_csrf` 有效期 7 天（`Max-Age=604800`），CSRF 校验失败返回 `X-Yumme-Error: csrf_invalid`。
    - **无头 Playwright UI 走查**：默认深色主题、亮暗切换、本地字体零外链、四档响应式（`375 / 768 / 1024 / 1440`）无横向裁切，清除 `yumme_csrf` 后原位静默自愈。
@@ -102,9 +102,9 @@ Playwright 配置（[playwright.config.ts](../../../web/playwright.config.ts)）
 ## 常见坑与汇报口径
 
 - **自签 CA 站点与无头浏览器**：若验收集群仍使用自签 CA，内置无头浏览器沙箱可能直接断开连接；接口与协议仍坚持使用 `--cacert` / `SSL_CERT_FILE` 严格校验证书链，浏览器 UI 走查需在可信公网证书域名或同版内嵌构建的本机浏览器完成，并在结论中如实写明限制。
-- **汇报口径**：只记录本次最后一次编辑之后实际运行且直接观测到的命令、通过用例数与具体现象；未运行的项目明确标出待验证。
+- **汇报口径**：只在对话回复中如实报告本次最后一次编辑之后实际运行且直接观测到的命令、通过用例数与具体现象；未运行的项目明确标出待验证，**不将验收记录写入或提交到仓库**。
 
 ## 关联文档
 
-- [技术验证清单](../../../docs/technical.md#8-测试与实机验收)
-- [运维验收记录](../../../docs/operations.md#7-验证状态与限制)
+- [技术测试与验证入口](../../../docs/technical.md#8-测试与验证入口)
+- [部署注意事项与当前限制](../../../docs/operations.md#7-部署注意事项与当前限制)

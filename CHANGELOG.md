@@ -17,7 +17,7 @@
 ### 变更
 - **许可证由 `FSL-1.1-ALv2` 变更为 Apache License 2.0**；代码注释与 git 提交信息规范切换为英文（产品与技术文档仍为中文）。
 - **数据库基线整合并精简为 30 张业务表（`migrations/01_init.sql`，Goose 版本 `1`）**：开发期将 v0.2.0 全部新表与新列（`applications.deploy_mode`/`template_id`、`application_git_sources`、`builds` Git 来源列、`application_releases.image_ref`、`oidc_providers` 多 OIDC 身份源、`application_runtime_states` 合并 `application_placements` 等）合并进唯一空库基线，同时移除历史冗余表（`invitations`、`workspace_allocations`、`node_qualifications`、`registry_credential_versions`、`instance_data_keys`、`managed_databases` 等）；构建/运行日志与指标支持外迁至 VictoriaLogs / VictoriaMetrics（未配置时回退内存存储）。
-- **默认工作空间标识调整为 `default` 与默认仓库迁至 `yumme-dev/yumme`**：一键安装（`scripts/install.sh`）与 `bootstrap-cluster` 的默认工作空间由 `main` 调整为 `default`（对应运行时命名空间 `prod-default`，并从保留空间名名单移除 `default`）；`scripts/install.sh`、`scripts/join.sh` 默认 GitHub 仓库与 GHCR 前缀同步更新为 `yumme-dev/yumme` 与 `ghcr.io/yumme-dev`。
+- **默认工作空间标识调整为 `default` 与默认仓库迁至 `yumme-dev/yumme`**：一键安装（`scripts/install.sh`）与 `bootstrap-cluster` 的默认工作空间由 `main` 调整为 `default`（对应运行时命名空间 `prod-default`，并从保留空间名名单移除 `default`）；`scripts/install.sh`、`scripts/join.sh` 默认 GitHub 仓库与 GHCR 前缀同步更新为 `yumme-dev/yumme` 与 `ghcr.io/yumme-dev`；Go 模块路径、Protobuf `go_package`、OTel scope 与发布 `buildinfo` 注入路径同步迁移至 `github.com/yumme-dev/yumme`。
 - **控制台视觉与官网（`yumme-website`）统一**：默认深色 Cool Slate / Deep Graphite 画布 + Signal Emerald（`#10b981`）主强调色，提供深色 / 浅色 / 跟随系统三态主题切换（偏好存储于 `localStorage["yumme:theme"]`，顶栏与登录页均可切换）；品牌标识复用官网 Y 形节点拓扑图 SVG `BrandLogo` 与 `favicon.svg`；主题经符合严格 CSP 的静态脚本 `/theme-init.js` 零闪烁初始化（`script-src 'self'` 不变）；字体改为本地打包的 `@fontsource/ibm-plex-sans` 与 `@fontsource/jetbrains-mono` latin 子集，不再外链 Google Fonts。
 
 ### 修复
@@ -28,9 +28,9 @@
 
 ## [v0.1.0] - 2026-12-13
 
-### 修复与优化（2026-12-12 全容器化实机验收与冷启动提速）
-- **免 `git clone` 单行安装与冷启动提速（`install.sh` / `join.sh`）**：支持 `curl -fsSL ... | sudo bash -s -- ...` 单行远程安装与扩容（无本地清单时自动拉取 Release `yumme-deploy-<tag>.tar.gz` 并校对 `SHA256SUMS.txt` 或回退归档包）；cn 区域自动探测腾讯云内网免鉴权加速源（`mirror.ccs.tencentyun.com`）并回退公网加速源，GHCR 优先 `ghcr.dockerproxy.net` 按序回退；k3s 就绪后 4 并发 `k3s crictl pull` 预拉前置镜像及 `local-path` 辅助镜像，并将 `yumme-worker` 独立后台异步预拉（2C4G 实测 83 秒冷装就绪）；`k3s-install.sh` 日志重定向至 stderr 保证 `--json` stdout 严格纯 JSON；节点签发 CA 显式写入 `keyUsage=keyCertSign` 扩展；`yumme-ca-bundle` 改用 `replace --force` 避开 256 KiB 注解上限；bootstrap/rustfs-init Job 重复安装前删除重建；`bootstrap-cluster` 增加短重试消除 `kube-proxy` NodePort 同步竞态；交互终端支持经 `/dev/tty` 询问 `--acme-email`（`--non-interactive` 绝不等待 stdin，`--dry-run --json` warnings 提示自签证书边界）；新增可选 `--data-dir <path>`（环境变量 `YUMME_DATA_DIR`，`install.sh` 与 `join.sh` 均支持，默认 `/var/lib/rancher/k3s`）：自定义路径时 k3s 运行态与镜像落 `<path>/k3s`、全部持久卷落 `<path>/storage`（避免撑满小系统盘与卸载 k3s 误删业务存储目录），交互终端首次安装未传时经 `/dev/tty` 主动询问数据盘路径并说明默认值与迁移影响，`--dry-run --json` 以 `data_dir`/`k3s_data_dir`/`storage_path` 字段与 warnings 明确反馈最终路径（未指定时建议向用户确认数据盘）。
-- **全容器化清单与 `admin htpasswd`**：新增 `yumme-server admin htpasswd --username ... --password-stdin`，`yumme-registry` init 容器直接复用 `yumme-server` 镜像（省去额外 `httpd` 拉取）；readiness 改用免认证 `/debug/health`；关闭 S3 blob 307 跳转（`REGISTRY_STORAGE_REDIRECT_DISABLE=true`）；`yumme-rustfs-init` 容器内先等待 `/health` 就绪再建桶（消除 2 分钟 Job 退避）；server 侧 root init 容器拷贝 CA 私钥至有界 `emptyDir`（1Mi）并 `chown 10001`；`admin-addr` 渲染为 `0.0.0.0:8082`；Traefik 恒写入 `hostPort` 80/443（并已在真实备案域名完成 Let's Encrypt 控制台与应用域名自动 HTTPS 实机验收）。
+### 修复与优化（全容器化安装与冷启动提速）
+- **免 `git clone` 单行安装与冷启动提速（`install.sh` / `join.sh`）**：支持 `curl -fsSL ... | sudo bash -s -- ...` 单行远程安装与扩容（无本地清单时自动拉取 Release `yumme-deploy-<tag>.tar.gz` 并校对 `SHA256SUMS.txt` 或回退归档包）；cn 区域自动探测腾讯云内网免鉴权加速源（`mirror.ccs.tencentyun.com`）并回退公网加速源，GHCR 优先 `ghcr.dockerproxy.net` 按序回退；k3s 就绪后 4 并发 `k3s crictl pull` 预拉前置镜像及 `local-path` 辅助镜像，并将 `yumme-worker` 独立后台异步预拉；`k3s-install.sh` 日志重定向至 stderr 保证 `--json` stdout 严格纯 JSON；节点签发 CA 显式写入 `keyUsage=keyCertSign` 扩展；`yumme-ca-bundle` 改用 `replace --force` 避开 256 KiB 注解上限；bootstrap/rustfs-init Job 重复安装前删除重建；`bootstrap-cluster` 增加短重试消除 `kube-proxy` NodePort 同步竞态；交互终端支持经 `/dev/tty` 询问 `--acme-email`（`--non-interactive` 绝不等待 stdin，`--dry-run --json` warnings 提示自签证书边界）；新增可选 `--data-dir <path>`（环境变量 `YUMME_DATA_DIR`，`install.sh` 与 `join.sh` 均支持，默认 `/var/lib/rancher/k3s`）：自定义路径时 k3s 运行态与镜像落 `<path>/k3s`、全部持久卷落 `<path>/storage`（避免撑满小系统盘与卸载 k3s 误删业务存储目录），交互终端首次安装未传时经 `/dev/tty` 主动询问数据盘路径并说明默认值与迁移影响，`--dry-run --json` 以 `data_dir`/`k3s_data_dir`/`storage_path` 字段与 warnings 明确反馈最终路径（未指定时建议向用户确认数据盘）。
+- **全容器化清单与 `admin htpasswd`**：新增 `yumme-server admin htpasswd --username ... --password-stdin`，`yumme-registry` init 容器直接复用 `yumme-server` 镜像（省去额外 `httpd` 拉取）；readiness 改用免认证 `/debug/health`；关闭 S3 blob 307 跳转（`REGISTRY_STORAGE_REDIRECT_DISABLE=true`）；`yumme-rustfs-init` 容器内先等待 `/health` 就绪再建桶（消除 2 分钟 Job 退避）；server 侧 root init 容器拷贝 CA 私钥至有界 `emptyDir`（1Mi）并 `chown 10001`；`admin-addr` 渲染为 `0.0.0.0:8082`；Traefik 恒写入 `hostPort` 80/443。
 - **业务代码两处**：`workerexec` 清理固定契约目录改为「只清空内容保留目录」并容忍挂载点 chmod EPERM（容器化 worker 的 `/run/build-auth` 是 `emptyDir` 挂载点不可 unlink）；`workergateway` 放宽集群级 worker（登记 UID 为 `kube-system` 命名空间 UID）的集群机器清单上报校验（拒绝空未截断上报，不硬编码特定 `worker_id`）。
 
 ### 新增
@@ -50,5 +50,5 @@
 - 修复个人账户页嵌套双 `<main>`、路由 64 位数字 ID 查询参数被 JSON 加引号、以及 `/oauth/consent` 浏览器表单 multipart 提交与反代信任网段频控等一批实机验收缺陷。
 
 ### 运维与已知边界
-- 当前数据库基线（`migrations/01_init.sql`，版本号 `1` 对应 `v0.1.0`）适用于新空库初始化；后续迁移按 `《两位序号》_v《主》《次》《修订》《摘要》.sql` 关联发版版本号。发版冻结前的跨版本迁移策略及剩余待验收项见 [docs/operations.md](docs/operations.md#7-验证状态与限制)。
+- 当前数据库基线（`migrations/01_init.sql`，版本号 `1` 对应 `v0.1.0`）适用于新空库初始化；后续迁移按 `《两位序号》_v《主》《次》《修订》《摘要》.sql` 关联发版版本号。发版冻结前的跨版本迁移策略与当前限制见 [docs/operations.md](docs/operations.md#7-部署注意事项与当前限制)。
 - 首期定位可信开发者与团队，单 k3s 集群单副本部署，暂不含 Git 自动部署、多副本滚动、多集群迁移与 `master-key` 在线轮换。

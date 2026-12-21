@@ -121,7 +121,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 
 - 公网入口必须由可信反向代理以 HTTPS 终止，并把全部路径（包括 `/auth/`、`/api/`、`/transfer/`、`/oauth/`、`/mcp/`、`/.well-known/`、`/webhooks/git/`、`/ws/`）转发到 `--public-addr` 且保留原始 Host 头（传输与会话校验 Host 必须等于 `--public-base-url` host，防 DNS 重绑定）；`/transfer/` 的大文件上传需放宽反代的 body 上限（源码上限见运行配置）。管理监听 `--admin-addr`（/healthz、/metrics）不进反向代理，Prometheus 抓取走管理网络或带访问控制的内部通道。
 - **Webhook 与 WebSocket 透传（v0.2.0）**：Git Webhook（`/webhooks/git/:token`）与容器终端 WebSocket（`/ws/workspaces/:workspaceId/apps/:appId/terminal`）也走公网入口。反向代理必须支持 `Upgrade: websocket` / `Connection: Upgrade` 透传：Traefik 开箱即用；Nginx 需在对应 location 设置 `proxy_http_version 1.1`、`proxy_set_header Upgrade $http_upgrade`、`proxy_set_header Connection "upgrade"` 并放宽读写超时。终端的同源校验要求实际访问域名与 `--public-base-url` 一致，反代不得改写 Host。
-- 反向代理须设置 `X-Forwarded-For`，并用 `--trusted-proxy-cidrs`（配置文件键同名）把代理地址声明为可信：命中时登录与匿名端点频控按转发链右起第一个不可信地址计数。代理必须把对端地址追加到已有转发链（nginx 的 `$proxy_add_x_forwarded_for`；HAProxy `option forwardfor` 追加的独立头行会被合并成一条链处理），不能原样透传客户端自带的头。网段只列代理自身的地址，不要写客户端所在的网段，前缀长度 0 会被拒绝；还要用网络策略或安全组限制只有代理能访问 `--public-addr`，否则同网段的其他主机可以自带转发头。未配置时按直连对端地址计数：代理后全部请求共享同一计数器，登录成败、账号激活、密码重置共用一个计数，`/oauth/authorize` 单独计数，各自在 15 分钟内第 21 次起被拒。代理未携带转发头或链路畸形时回退对端地址计数。解析结果只用于频控，不参与身份与授权判断。2026-12-05 已在 `tencent-sh` 真实 Traefik 与 Nginx（`$proxy_add_x_forwarded_for`）反代链路上实机验收来源解析、伪造头折叠、`/oauth/authorize` 独立计数及缺失网段时的连带拒绝；HAProxy 与云负载均衡链路仍待实机验证。
+- 反向代理须设置 `X-Forwarded-For`，并用 `--trusted-proxy-cidrs`（配置文件键同名）把代理地址声明为可信：命中时登录与匿名端点频控按转发链右起第一个不可信地址计数。代理必须把对端地址追加到已有转发链（nginx 的 `$proxy_add_x_forwarded_for`；HAProxy `option forwardfor` 追加的独立头行会被合并成一条链处理），不能原样透传客户端自带的头。网段只列代理自身的地址，不要写客户端所在的网段，前缀长度 0 会被拒绝；还要用网络策略或安全组限制只有代理能访问 `--public-addr`，否则同网段的其他主机可以自带转发头。未配置时按直连对端地址计数：代理后全部请求共享同一计数器，登录成败、账号激活、密码重置共用一个计数，`/oauth/authorize` 单独计数，各自在 15 分钟内第 21 次起被拒。代理未携带转发头或链路畸形时回退对端地址计数。解析结果只用于频控，不参与身份与授权判断。
 - 应用 HTTPS：支持两种模式——① 在安装时传入 `--acme-email` 启用 Traefik Let's Encrypt ACME（worker 透传 `--ingress-cert-resolver=letsencrypt`），未绑定静态 Secret 的应用域名自动签发公网证书；② 管理员预置 TLS Secret 并通过 `SetDomainTLSSecret` 绑定到域名声明（优先级高于自动 ACME），发布领取时全部域名绑定同一非空 Secret 才下发静态 `spec.tls`，否则失败关闭。
 - 本地开发可用 `--allow-local-http`。
 
@@ -148,15 +148,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 | worker | 保留 CA 私钥和证书、服务端 TLS 证书，以及 worker 的状态目录和 journal。恢复到同一受管集群时核对节点身份和证书状态。 |
 | 应用运行集群 | 单独备份 k3s 状态、入口证书、镜像仓库的必要历史镜像和应用卷数据。需要应用一致性的卷应先暂停写入，按对应 StorageClass 或存储提供方流程恢复。 |
 
-恢复演练使用隔离实例和测试域名。检查工作空间与权限、源码下载、配置解密、日志、worker 重连，以及一个带卷应用的历史数据。保留演练结果和恢复耗时。
-
-2026-11-25 在本机两个独立 PostgreSQL 数据库、两份源码目录和分别使用 Redis 逻辑库的控制面上完成早期本机恢复演练（备份至恢复 2 秒）。
-
-2026-12-05 在 `tencent-sh`（Linux/AMD64，k3s v1.34.5 + PostgreSQL 18 + Redis 7 + RustFS 1.0.0 HTTPS）完成覆盖全部三个位置的实机恢复演练：
-
-- **备份（用时 1 秒）**：先对带 PVC 与加密变量的演练应用 `dr-vault-app` 执行 `STOP` 暂停卷写入，再成套备份 PostgreSQL（`pg_dump -Fc`）、`control.yaml`（含 `master-key`）、RustFS `yumme-source` 桶全部 8 个对象、worker CA/服务端 TLS/状态目录与 journal，以及 `local-path` 宿主卷归档。
-- **控制面与对象存储隔离恢复（用时约 9 秒）**：在同机隔离库 `yumme_dr`（`pg_restore --exit-on-error`）、独立 RustFS 桶 `yumme-source-dr`（最小权限恢复凭据回传全部对象）和 Redis 逻辑库 2 上拉起隔离控制面，实测通过登录、应用查询、跨空间越权 404 拒绝、审计历史读取、经恢复后的 RustFS 桶下载源码并精确匹配 SHA-256、`master-key` 解密恢复历史敏感运行配置（`RestoreRuntimeConfig` 与 `keepExisting`）、历史运行日志读取，以及使用从备份解包的原 `worker-cert.pem`/`worker-key.pem` 通过恢复实例 mTLS 网关 `VerifyPeer`（无客户端证书返回 401）。
-- **k3s 应用卷灾难恢复（用时 50 秒，含停启核验）**：清空 `dr-vault-app` 对应 `local-path` 宿主卷目录，重启后确认 `GET /read` 返回 404；再次 `STOP`、从备份 tar 还原目录并恢复 `1000:1000` 属主后 `START`，公网 HTTPS 读回原持久数据与加密敏感变量校验结果一致。演练后已清理临时库与临时桶。
+恢复演练建议使用隔离实例和测试域名，检查工作空间与权限、源码下载、配置解密、日志、worker 重连，以及带卷应用的历史数据。
 
 ### 空库重建
 
@@ -166,53 +158,19 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 2. 为新版准备空 PostgreSQL 库、独立 Redis 实例或逻辑库、新的对象存储桶和 worker 状态目录。执行 `yumme-server migrate`，初始化管理员并启动新版。
 3. 重新登记 worker、配置仓库和执行策略，再创建工作空间与应用，重新上传源码、构建和发布。
 
-## 7. 验证状态与限制
+## 7. 部署注意事项与当前限制
 
-### 7.1 实机部署形态（2026-11-13 至 2026-11-18，tencent-sh）
+### 7.1 生产部署要点
 
-- 公网入口由可信反向代理终止 HTTPS 时，控制面必须加 `--behind-tls-proxy`（豁免 gorilla/csrf 的 TLS 检查；Cookie Secure、Host 与 Origin 校验不变）。不加该标志则所有 Cookie 会话写请求 403。
-- 输出仓库凭据必须先经全局管理员 VerifyRegistry 验证（真实网络/认证探测，可选读取引用），成功才标记 verified；凭据更新会重置标记，需重新验证。构建与部署均以该标记为准。
-- 构建执行形态：k8s pod 内嵌套 rootless 不可行（containerd 锁定挂载+默认 seccomp），采用节点级 rootless BuildKit 守护（worker 资格 `host_build: true` + `allow_privilege_escalation: true`，宿主专用用户 systemd user 服务；需要 uidmap 包与 sysctl `kernel.apparmor_restrict_unprivileged_userns=0`）。worker 启动参数加 `--buildkit-addr`（守护 socket）与 `--buildctl-path`。守护的 buildkitd.toml 需为 docker.io 配置镜像加速（不经 containerd 加速）。（注：此为该轮的历史宿主部署形态；当前 all-in-one 全容器化部署改用集群内无状态 `yumme-buildkit`（`tcp://yumme-buildkit:1234`），不再依赖宿主 systemd `buildkitd`。）
-- 应用镜像必须是 non-root 兼容（构建 pod 固定 uid 1000）：官方 nginx 需换 nginx-unprivileged 变体。
-- 带端口的私有仓库：凭据 auths 键为完整 host:port（缺陷⑤修复后行为）。
-- k3s 1.34 已知坑：config.yaml 的 tls-san 占位符会在证书重签时导致启动循环失败；registries.yaml 生成的 hosts.toml 丢弃 auth（需手工恢复）；certs.d 目录名必须为字面 host（含冒号）。
+- **反代终止 TLS**：公网入口由可信反向代理终止 HTTPS 时，控制面必须启用 `--behind-tls-proxy`（豁免 gorilla/csrf 的直连 TLS 检查；Cookie `Secure`、Host 与 Origin 校验不变），否则 Cookie 会话写请求会被拒绝（403）。
+- **输出仓库校验**：输出仓库凭据必须先经全局管理员执行 `VerifyRegistry`（真实网络/认证探测，可选读取引用）通过后方可用于构建与部署；凭据更新会重置校验状态，需重新验证。
+- **构建执行形态**：All-in-One 全容器化部署默认在 `yumme-system` 内运行无状态 rootless `yumme-buildkit`（`tcp://yumme-buildkit:1234`）；若改用宿主机 rootless BuildKit 守护（`--buildkit-addr unix://...` + `--buildctl-path`），宿主机需配置 `uidmap` 与 `kernel.apparmor_restrict_unprivileged_userns=0`，并为守护的 `buildkitd.toml` 单独配置镜像加速；使用 Railpack 时，worker 执行用户需对 `--railpack-path` 二进制具备 `0755` 权限，离线或访问 GitHub 受限环境可预置 `mise` 并通过 `--railpack-frontend-image` 固定前端镜像 digest。
+- **非 root 应用镜像**：应用运行容器默认要求 `runAsNonRoot`（固定非 root UID），使用官方镜像时应选择非 root 变体（如 `nginxinc/nginx-unprivileged:alpine`），示例见 [部署示例](../examples/README.md)。
+- **k3s 与私有仓库配置**：带端口的私有仓库凭据键使用完整 `host:port`；k3s 的 `certs.d` 目录名须为字面主机名（含端口），`config.yaml` 中避免残留占位 `tls-san`。
 
-### 7.2 一期收口实机验收（2026-12-05，tencent-sh）
+### 7.2 当前范围与已知限制
 
-在同一台 `tencent-sh`（Ubuntu 24.04 x86_64，k3s v1.34.5+k3s1）上按 [空库重建](#空库重建) 清空旧版并部署 PostgreSQL 18、Redis 7、RustFS 1.0.0（HTTPS + 私有 CA）、`yumme-server` 与 `yumme-worker`，完成以下实机验收（保留同机非 Yumme 业务不变）：
-
-- **对象存储（RustFS 1.0.0）**：HTTPS + 私有 CA（`SSL_CERT_FILE`）与最小权限 IAM 用户（`ListBucket`/`Get`/`Put`/`Delete`/`AbortMultipartUpload` 通过，建桶与跨桶 403）及 `AbortIncompleteMultipartUpload`（1 天）生命周期规则实测通过；验证未信任 CA 与无权限桶启动失败关闭且不泄露端点/凭据；经 Traefik HTTPS 完成 18 MiB（>16 MiB 分片阈值）源码上传且无 `source/part/` 残留；重启 `yumme-control` 后无状态下载并校验 SHA-256 一致；将 `yumme-rustfs` 缩容至 0 后确认登录与常规列表查询不受影响、源码读写返回 503「源码存储不可用，请重新上传」且不泄露底层地址，恢复后同上传会话重试成功。
-- **真实反向代理频控**：在真实 Traefik（`trusted-proxy-cidrs` 配集群 Pod 网段）下验证 20 个伪造 `X-Forwarded-For` 折叠为同一真实源 IP、第 21 次登录 429，且 `/oauth/authorize` 独立计数 429；在真实 Nginx（`$proxy_add_x_forwarded_for`）下完成对照实验：未配代理网段时客户端 B 被客户端 A 连带 429，配置后客户端 A 429 而客户端 B 经同一代理正常 200 登录。
-- **Railpack v0.43.0 纯源码构建到 HTTPS 与回滚**：无 Dockerfile 的纯 Go 源码自动识别为 `RAILPACK`，宿主 rootless BuildKit 构建推入私有仓库并校验 digest（72 秒），`ReadBuildLogs` 返回完整含框线字符的构建日志；自动发布到默认域名 `*.122.51.59.201.sslip.io` 通过公网 HTTPS（`runAsNonRoot` uid 1000 及加密敏感变量注入生效）；核验按 `releaseId` 筛选的运行日志与 Kubelet CPU/内存采样；验证 worker 重启后 `claimResume`（`RECONCILE`）自动恢复运行态、日志与指标采集；绑定自定义域名与预置 TLS Secret（`SetDomainTLSSecret`）后经严格 `--cacert`（无 `-k`）验证真实证书链 HTTPS；`RollbackDeployment` 回滚首版后公网 HTTPS 与单块运行日志恢复正常。
-- **Railpack 宿主构建运维要点**：worker 以 `nobody` 执行 `railpack`，因此 `/opt/yumme` 及 `--railpack-path` 指向的二进制须具备 `0755` 可执行权限；`railpack v0.43.0` 默认将 `mise` 安装到 `/tmp/railpack/mise/mise-2026.10.14`，在访问 GitHub 受限的网络需预置该二进制（`0755`）；同时应在 `buildkitd.toml` 为 `ghcr.io` 配置可用镜像或本地回环镜像缓存 `railpack-frontend:v0.43.0`、`railpack-builder:mise-2026.10.14` 与 `railpack-runtime:mise-2026.10.14`，并通过 `--railpack-frontend-image` 固定同版本 linux/amd64 digest。
-- **PVC 停启保卷、确认删卷、最小 RBAC 与隔离**：带 `local-path`（`WaitForFirstConsumer`）PVC 应用写入数据后 `STOP` 保卷、`START` 恢复数据完整；归档后退出常规列表并可在归档列表查询；`DeleteApplication` 清理 Deployment/Service/Ingress 并保留 PVC 进入 `WAITING_VOLUMES`；错误确认名返回 400 拒绝，输入准确应用名 `DeleteApplicationVolumes` 后彻底删卷并释放名称，重建同名应用获得新 ID（`3 → 4`）。使用 worker 真实 SA token（`--kubeconfig=/dev/null`）核验 [RBAC 配置](../deploy/kubernetes/rbac.example.yaml)：允许 `get/list nodes` 与本节点 `nodes/metrics`（Kubelet `/metrics/resource` 200），拒绝跨节点 `nodes/metrics`、`nodes/proxy`、`pods/exec`、`pods/attach`、`delete namespaces` 与 `*/*`。实测 `kube-router` CNI 下的 `yumme-workspace-isolation` `NetworkPolicy`：同命名空间探针 200，跨命名空间探针连接被拒。
-- **三位置与 PVC 灾备恢复**：已按 §6 在隔离库、隔离 RustFS 桶、原 worker 证书与真实 k3s PVC 上全链演练通过。
-- **本轮实机收口顺带修复并入库的缺陷**：① `yumme-worker` 忽略 `--server-ca-file`；② 宿主长构建期间收到 `RECONCILE` 未续租导致误判 `LOST`；③ 多字节 UTF-8 日志跨分块截断导致 `ReadBuildLogs` 500；④ `ClusterRole/yumme-worker-cluster` 缺 `services:update`（并收紧 `pods`/`events` 权限与补齐 YAML 分隔符）；⑤ `claimResume` 漏填 `Domains`/`TLS` 且 `RECONCILE` 误走 `Apply` 与凭据版本指纹不一致；⑥ 低频运行日志阻塞读流未定时刷出、`PodLogOptions.TailLines=0` 跳过启动日志，以及 K8s 30 秒全局客户端超时导致日志流每 30 秒断流重复回放；⑦ 回滚首版时 `Placement` 结构体直接 `!=` 触发 PostgreSQL `timestamptz` 纳秒截断与时区误判；⑧ Pod 固定 `NodeName` 绕过 scheduler 导致 `WaitForFirstConsumer`（k3s 默认 `local-path`）PVC 永久 `Pending`（改为建 PVC 时预写 `volume.kubernetes.io/selected-node`）。
-- **2026-12-06 增量部署与联调（tencent-sh）**：升级控制面/worker/CLI 至统一 `buildinfo` 版本注入与现代云控制台改版构建，在空表确认后清理旧版 OAuth/PAT 列与关联表，核验三二进制 `version` 输出与服务健康检查；在严格校验 `acceptance-ca.crt` 证书链的公网 HTTPS（`https://122.51.59.201.nip.io`，不使用 `-k`）下验证静态资源与严格 CSP、`accept-ws` BFF 运行摘要与运行时/构建/快照/节点/审计接口（含 `CompareRuntimeConfigs` 与 `PreviewDeployment` 回滚预检）、临时 PAT 下 `yumme` CLI（`version` / `workspace list` / `app list` / `status` / `logs` / `metrics`）、`/.well-known/oauth-protected-resource/mcp`（含 `access`/`offline_access`）、未认证 `/mcp` 401 `WWW-Authenticate`、已认证 `/mcp`（`initialize`、87 工具列表及 `workspace_list`/`app_list`/`runtime_status`/`runtime_metrics`）以及撤销 PAT 后即时 401。内置无头浏览器沙箱对自签 CA 站点 `https://122.51.59.201.nip.io` 返回 `ERR_CONNECTION_CLOSED`，同版本内嵌 Web UI 已通过本机 6 组/19 用例 Playwright E2E（含重构后的 `oauth-flow.spec.ts`）与桌面 Chromium 走查。
-
-### 7.3 全容器化 v0.1.0-rc.1 / rc.2 一键部署与 5 分钟冷装验收（2026-12-12，tencent-sh）
-
-清理旧版宿主部署与 k3s 残留（保留同机非 Yumme 的 `docker.service` 与 `derper` 容器）后，在干净 2C4G 主机（Ubuntu 24.04 x86_64，实测 3724 MiB 内存 + 4 GiB Swap，47-48 GiB 可用磁盘）上用 `scripts/install.sh`（`--region cn --profile auto` 自动命中 2c4g 档 + 内置 S3 后端 `registry:2` + 自签证书）完成全容器化一键部署与全链路验收（全程严格 `--cacert`，未使用 `-k`，无任何密钥/密码/PAT 明文外泄）：
-
-- **从零冷装计时实测（`v0.1.0-rc.2` 正式 GHCR 镜像，彻底清空重装）**：总耗时 **83 秒（1 分 23 秒，远低于 5 分钟目标）**；分阶段为 `install-k3s` 19s、前置 7 镜像 4 并发预拉 29s（`busybox` 4s、`redis` 6s、`postgres` 10s、`registry` 18s、`yumme-server` 23s、`buildkit` 23s、`rustfs` 24s；`yumme-worker` 独立后台异步预拉 37s 与数据面完全重叠）、`deploy-infra`（PG/Redis/RustFS/`rustfs-init` 零重启）22s、`deploy-controlplane`（Server/Registry/BuildKit/`bootstrap` Job）8s、`bootstrap-cluster` + `deploy-worker` 约 5s。幂等重跑（`--json` stdout 严格纯 JSON）耗时 **28 秒**。
-- **边界与资源**：全部 9 个工作负载 Running/Completed 且 0 重启；仅 `yumme-postgres-data`（5 Gi）与 `yumme-rustfs-data`（15 Gi）2 个 PVC；`yumme-worker-identity` Secret 自动生成且 `yumme-worker-bootstrap` 已清理；数据库 `goose_db_version` 为 `1`（新基线 `01_init.sql`）；整机可用内存约 2.0 GiB（工作负载约 240 MiB：server 17 MiB、worker 10 MiB、buildkit 17 MiB、registry 8 MiB、postgres 60 MiB、redis 5 MiB、rustfs 73 MiB、traefik 25 MiB）；控制台 `GET /` 返回 HTTP/2 200 含 `/assets/` 与严格 CSP（`script-src 'self'`）。
-- **控制台与 RPC**：`/auth/csrf` + Cookie 登录成功且识别 `instanceAdmin`；`GetSession`、`ListWorkspaces`（默认空间 `main` ACTIVE）、`ListNodes`（集群级 `cluster-default` 四项能力 build/runtime/ingress/metrics 全绿）、`ListClusterMachines`（上报 `vm-16-4-ubuntu` 2000 mCPU / 3724 MiB / Ready+Schedulable）、`ListRegistries`（内置仓库 ACTIVE 且 `verifiedAt` 已置、`VerifyRegistry` 含产物读取引用回验 `readVerified=true`）、`GetExecutionPolicy`（revision 1，默认额度与上限已保存）全部通过。
-- **端到端源码交付闭环**：CLI（临时 PAT，用后撤销）创建应用 → 上传 nginx-unprivileged 源码 → 容器化 rootless BuildKit 构建推入内置 S3 后端 `registry:2` → 控制面独立回验 digest 通过 → 自动发布到 `*.122.51.59.201.sslip.io` 公网 HTTPS 返回 200 且内容精确匹配 → 运行日志分块上报与 Kubelet CPU/内存真实采样可读 → `deploy stop`（携带 expected 三元组）后 `observed_state=STOPPED`、公网返回 503。
-- **CLI 与远程 `/mcp`**：`yumme` CLI 全链可用；`/.well-known/oauth-protected-resource/mcp` 返回 200；未认证 `POST /mcp` 返回 401 且 `WWW-Authenticate` 指向 resource_metadata；Bearer PAT 下 `initialize`（serverInfo yumme）、`tools/list`、`tools/call workspace_list`（返回默认空间 `main`）成功；撤销 PAT 后同一请求立即 401；实机 `yumme-server` 与 `yumme-worker` 均为正式 `v0.1.0-rc.2` 镜像（`ac5d2ba`）。
-- **本轮实机发现并修复（已全部回库，最小范围）**：① cn 区域镜像加速按真实层吞吐优化：`install.sh`/`join.sh` 自动探测腾讯云内网免鉴权源（`mirror.ccs.tencentyun.com`，实测 36 MB/s）并回退 `docker.m.daocloud.io` / `docker.1ms.run`，GHCR 改为 `ghcr.dockerproxy.net`（实测 1.8 MB/s）优先并回退 `ghcr.nju.edu.cn` / `ghcr.m.daocloud.io`，全部基础镜像使用规范名走 containerd `registries.yaml` 多源故障转移；② k3s 就绪后通过 `k3s crictl pull` 并行预拉取前置镜像与 `local-path-config` 辅助镜像（`rancher/mirrored-library-busybox`），同时将 `yumme-worker` 独立后台异步预拉与数据面/控制面启动重叠，并输出分阶段耗时；③ `yumme-rustfs-init` 容器内先等待 `/health` 就绪再建桶（消除首次退出触发 Kubernetes Job 2 分钟退避），`bootstrap-cluster` 增加短重试消除 `kube-proxy` NodePort 1-2 秒同步竞态，`k3s-install.sh` 输出重定向至 stderr 确保 `--json` stdout 严格纯 JSON；④ CA 生成显式 `-addext keyUsage=keyCertSign,cRLSign`；⑤ `yumme-ca-bundle` 改 `replace --force` 避开 256 KiB 注解上限；⑥ 新增 `yumme-server admin htpasswd --username ... --password-stdin`，`yumme-registry` init 容器直接复用 `yumme-server` 镜像，省去额外 `httpd` 拉取；⑦ registry readiness 改用免认证 `/debug/health`，并设 `REGISTRY_STORAGE_REDIRECT_DISABLE=true` 由 registry 自代理 S3 blobs；⑧ `yumme-rustfs-init` 与 `yumme-server-bootstrap` Job 在 apply 前删除重建保证幂等；⑨ `yumme-server` 用 root init 容器拷贝 CA 私钥到有界 `emptyDir`（1Mi）并 chown 10001，`admin-addr` 渲染为 `0.0.0.0:8082`，Traefik 恒写入 `HelmChartConfig` 绑定 `hostPort: 80/443`；⑩ 业务代码两处：`workerexec/hostbuild.go` 清理固定契约目录改为「只清空内容保留目录」并容忍挂载点 chmod EPERM，`workergateway` 放宽集群级 worker（UID 为 `kube-system` 命名空间 UID）的机器清单上报校验（拒绝空未截断上报，不硬编码 `worker_id`）。数据库迁移基线已重置为 `01_init.sql`（版本号 1 对应 `v0.1.0`）。
-- **免 `git clone` 单行安装 + 真实公网域名 `--acme-email` 自动 HTTPS 与浏览器实机验收（2026-12-12，tencent-sh）**：清空主机后在空 `/tmp` 目录直接执行公开单行命令 `curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/sunshanpeng/yumme/main/scripts/install.sh | sudo bash -s -- --console-domain yumme.apeng.tech --app-domain apps.apeng.tech --acme-email <email> --version v0.1.0-rc.2 --region cn --profile auto --non-interactive --json`（注：仓库现已迁至 `yumme-dev/yumme`，默认工作空间已改为 `default`）（总耗时 231s，含自动拉取 `v0.1.0-rc.2` 归档包；`v0.1.0` 起将携带 `30-rustfs.yaml` 就绪等待优化与 15KB 清单包，冷装约 85s）。Traefik 在 14 秒内完成 HTTP-01 验证并自动签发 Let's Encrypt 正式公网证书（`CN=yumme.apeng.tech`，Issuer `Let's Encrypt / YR2`，90 天有效期，`/data/acme.json` 持久化在 `kube-system/traefik` 64Mi PVC，`yumme-system` 仍保持 2 个 PVC）；通过 `yumme` CLI 在默认工作空间 `main` 部署 `acme-demo` 后，集群级 worker 自动为应用 Ingress 注入 `traefik.ingress.kubernetes.io/router.tls.certresolver=letsencrypt`，Traefik 自动为 `acme-demo-rcp4a7.apps.apeng.tech` 签发独立 Let's Encrypt 正式证书，OS 系统信任链直接访问返回 HTTP/2 200；无头 Playwright Chromium（严格 TLS，未启用 `ignoreHTTPSErrors`）走查 `https://yumme.apeng.tech` 登录与工作空间页及 `https://acme-demo-rcp4a7.apps.apeng.tech/` 均 200、零控制台错误、零横向溢出。
-- **限制与待办**：第二台机器 `join.sh` 跨节点扩容与多节点指标抓取待复测；非腾讯云等无内网镜像环境的国内主机仍受公网镜像源吞吐波动影响，可通过 `--registry-mirror` 覆盖为自有云镜像加速地址。
-
-### 7.4 v0.2.0-rc.3 / rc.5 全链路实机验收（2026-12-13 至 2026-12-14，tencent-sh）
-
-- **`v0.2.0-rc.3` 统一应用与心跳验收（2026-12-13）**：在 `tencent-sh` 实机验证统一应用三种交付模式（源码 / 直接镜像 / 模板目录）、内置模板部署与连接信息按需解密审计、运行观察心跳保持 `RUNNING` 以及无状态 worker 重启后事件序号自愈。
-- **`v0.2.0-rc.5` 干净重建与全链路验收（2026-12-14）**：清空旧 k3s 与 `prod-main` 残留（保留宿主机 `docker.service` 与 `derper` 容器），通过免 `git clone` 单行命令从 `yumme-dev/yumme` 冷装 `v0.2.0-rc.5`（`--region cn --profile auto --acme-email <email> --non-interactive --json`），全流程耗时 **73 秒**（`k3s` 18s、8 镜像预拉 22s、数据面 19s、控制面 7s、引导 1s、worker 3s），`yumme-system` 保持 2 个 PVC、默认工作空间为 `default`；Let's Encrypt 正式证书自动签发，严格 TLS 下核验 `script-src 'self'` CSP、`yumme_csrf` 7 天 `Max-Age=604800` 与 `X-Yumme-Error: csrf_invalid` 响应头；无头 Playwright 验证官网对齐默认深色主题、亮色切换、本地打包 `.woff2` 字体零外链、四档响应式（`375/768/1024/1440`）零溢出，以及清除 `yumme_csrf` 后原位刷新静默自愈；使用 `yumme deploy --image nginxinc/nginx-unprivileged:alpine`（纯环境变量，无目录绑定）实机部署至 `prod-default`（27 秒 `SUCCEEDED`）并自动签发 Let's Encrypt 证书返回严格 HTTPS 200，验收后彻底删除测试应用并撤销全部临时 PAT。
-
-### 7.5 剩余待验收与限制
-
-- 已在真实环境验证：PostgreSQL/Redis 集成测试全绿；真实控制面浏览器 6 组 Playwright e2e（登录/OAuth 全协议/上传/成员权限/管理页/部署观测）；worker mTLS 登记与证书校验真实链路；`make smoke`；Linux/AMD64 实机上的 Dockerfile 与 Railpack 构建推拉、RustFS 对象存储、Traefik/Nginx 反代频控、公网 HTTPS 与自定义域名预置 TLS、运行日志、Kubelet 监控、回滚预检、停启保卷、确认删卷与名称释放、最小 RBAC、CNI 跨空间隔离、三位置灾备恢复，以及严格证书链下的 `yumme` CLI 与远程 `/mcp`。示例应用见 [部署示例](../examples/README.md)。
-- 发版前仍需验收：目标第三方远程 MCP 客户端（如 Cursor / Claude Code）的 OAuth 登录与实际应用操作、真实外部 OIDC 身份提供方登录、第二台机器 `scripts/join.sh` 跨节点调度及多节点指标抓取实机验证、HAProxy/云负载均衡反代链路、RustFS 生命周期规则到期后的实际清理与多节点/纠删码部署，以及控制台读屏和 WCAG AA。已有协议及浏览器自动化证据见 [技术验证清单](technical.md#8-测试与实机验收)。
 - Railpack Pod 模式目前通过日志查看规划阶段，任务失败对外仍使用通用构建失败码。
 - 第一期不含：多副本、跨节点自动迁移、多容器编排、模板应用（含托管数据库）的定时备份与公网暴露、Git PR 预览环境、复杂告警/APM/Trace、计费、跨实例自动迁移。
 - rootless BuildKit 不构成对任意陌生租户代码的强隔离承诺；节点权限最小 RBAC 与 NetworkPolicy 是否生效仍取决于安装侧 CNI 与集群配置。
-- 已知权衡：e2e 连续全量运行需管理登录频控窗口。
+- 已知权衡：自动化 E2E 连续全量运行前需清理登录/授权频控键或等待频控窗口。测试与自动化验证入口见 [技术文档](technical.md#8-测试与验证入口)。

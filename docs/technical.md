@@ -16,7 +16,7 @@
 
 依赖由入口向传输、领域、基础设施流动。领域使用其他领域显式暴露的接口；平台管理和 MCP 不绕过授权或跨域读表。接口由 [Proto](../api/platform/v1/) 定义，`make generate` 生成 Go 与 TypeScript 客户端，`make check-binary-deps` 检查分发边界。
 
-Go 模块路径为 `github.com/sunshanpeng/yumme`。控制面、worker 和构建 runner 的默认 OpenTelemetry 服务名分别为 `yumme-control-plane`、`yumme-worker` 和 `yumme-build-runner`。Kubernetes 受管资源的标签前缀为 `yumme.dev/`。
+Go 模块路径为 `github.com/yumme-dev/yumme`。控制面、worker 和构建 runner 的默认 OpenTelemetry 服务名分别为 `yumme-control-plane`、`yumme-worker` 和 `yumme-build-runner`。Kubernetes 受管资源的标签前缀为 `yumme.dev/`。
 
 ## 2. 数据、配置与授权
 
@@ -61,14 +61,11 @@ CLI 解析用户授权的本地根路径、构建上下文与忽略规则，预�
 - **回收**：沿用既有规则（见 [运维手册](operations.md#5-运行配置与数据保留)），先以独立有界删除超时（默认 10 秒）删对象再改行，对象不存在视为已删。另外按名字模式和 1 小时寿命回收 `source/part/` 下进程崩溃遗留的临时对象；寿命依据存储服务端的修改时间。
 - **存储错误**：上传、完成校验和快照下载遇到对象缺失、存储不可用或对象流读取失败，一律对外表现为「源码存储不可用，请重新上传」，不带出存储地址等底层文本；构建取源码返回 503，与授权失败的 401 区分；过期回收的存储错误只记日志并在下一轮重试。读取路径上调用方取消和超时原样透传，上传的 Stat 与 Copy 阶段统一按不可用处理。数据库仍是源码清单的事实源。
 
-验证状态（2026-12-01 本机单节点 + 2026-12-05 `tencent-sh` 实机 RustFS 1.0.0）：
+测试覆盖与运行边界：
 
-- 适配层通过 12 项契约测试（含分片边界、服务端复制、超过一页的列表和遍历期间删除）。同一组测试在只授予 `ListBucket`、`GetObject`、`PutObject`、`DeleteObject` 和 `AbortMultipartUpload` 的受限用户下通过，该用户访问其他桶和建桶被拒绝。
-- HTTPS 在 Linux 容器与 k3s Pod 内用 `RUSTFS_TLS_PATH` 和私有 CA（`SSL_CERT_FILE`）验证通过，不信任该 CA 或使用无权桶时控制面拒绝启动且不泄露端点/凭据。
-- 整套产品装配的集成测试（HTTP 上传、校验、快照、构建授权下载）临时换成真实 RustFS 跑通一次；`make smoke` 的真实二进制在 RustFS 上通过，凭据经环境变量传入。默认的 `go test` 和 `make integration-test` 里的产品装配测试仍使用内存对象存储，真实存储只由适配层的契约测试覆盖；不设环境变量的默认 `go test` 另用 httptest 假服务验证请求的构造（分片顺序、中途失败时终止分片上传、CopySource 编码）。
-- 256 MiB 归档（12-01、12-02 两次本机实测）：分片上传 5.1 至 5.4 秒（内存分配累计约 17 MiB，即一片）、服务端复制 2.7 至 3.3 秒、读取 0.5 至 5.7 秒（两次读取耗时相差很大，原因未查）。服务端复制和合并分片的响应头要等操作完成才返回，受传输层 30 秒响应头超时约束（`objectstore.Config.Timeout`，未暴露为启动参数），本机余量约 9 倍。
-- 2026-12-05 在 `tencent-sh` 真实 k3s 环境通过：经 Traefik HTTPS 上传 18 MiB（>16 MiB 分片阈值）源码归档且无 `source/part/` 残留、重启控制面后无状态下载并校验 SHA-256、RustFS 缩容停服时登录与常规查询不受影响而源码上传/下载返回 503 通用错误（不泄露端点与凭据）且恢复后可重试、以及基于 RustFS 隔离恢复桶 `yumme-source-dr` 的备份恢复与源码下载校验演练。
-- RustFS 接受并回读生命周期规则 `AbortIncompleteMultipartUpload`。未验证：规则到期后的实际清理、多节点与纠删码部署、慢速存储上的耗时、对象存储在上传中途瞬断的真实场景。
+- 适配层由 12 项契约测试覆盖（含分片边界、服务端复制、超过一页的列表和遍历期间删除），并在最小权限（仅 `ListBucket`、`GetObject`、`PutObject`、`DeleteObject`、`AbortMultipartUpload`）与私有 CA（`SSL_CERT_FILE`）场景下校验拒绝策略且不泄露端点/凭据。
+- 默认 `go test` 与 `make integration-test` 中的产品装配测试使用内存对象存储，真实 S3/RustFS 存储由适配层契约测试覆盖；未配置外部对象存储时，`go test` 另通过 `httptest` 假服务校验分片顺序、失败终止分片上传与 `CopySource` 编码。
+- 服务端复制和合并分片的响应头等待操作完成，受传输层 30 秒响应头超时约束（`objectstore.Config.Timeout`）；进程崩溃遗留的未完成分片依赖桶生命周期规则 `AbortIncompleteMultipartUpload` 回收。
 
 ### 构建方式自动选择
 
@@ -78,7 +75,7 @@ CLI 解析用户授权的本地根路径、构建上下文与忽略规则，预�
 | 未指定，且根目录有 Dockerfile | 选择默认文件并验证后交给 BuildKit，构建失败时保留原错误 |
 | 未指定，且根目录没有 Dockerfile | Railpack 按需识别并生成计划，再由同一套 BuildKit 执行 |
 
-受理时以服务端已验证的快照冻结方式与上下文。Railpack 规划器为 v0.43.0，配套前端镜像固定摘要。构建产物、推送验证、部署与回滚走共用流程。具体启动参数和可用执行形态见 [运行环境验收](operations.md#71-实机部署形态2026-11-13-至-2026-11-18tencent-sh)。
+受理时以服务端已验证的快照冻结方式与上下文。Railpack 规划器为 v0.43.0，配套前端镜像固定摘要。构建产物、推送验证、部署与回滚走共用流程。具体启动参数和部署注意事项见 [部署注意事项与当前限制](operations.md#7-部署注意事项与当前限制)。
 
 ### Git 仓库拉取与 Webhook 自动部署
 
@@ -204,7 +201,7 @@ logger.Info("诊断结果", observability.LogObject(box, "diagnostic.finished", 
 
 普通产品入口从工作空间应用列表（消费控制面 BFF 按权限裁剪后的运行摘要）进入应用详情；独立管理路由（全局管理、工作空间管理、个人账户）采用统一左侧分组导航减少作用域混淆，`lg` 以下窄屏分段导航、应用详情上下文导航（`.context-nav`）与监控时间窗口选择条（`TabsList`）均支持自动换行展示全部入口，禁止通过隐藏滚动条横向裁切。应用详情使用 44px 附着上下文导航条与 `AppIdentityHeader`，将「部署与运行」拆分为 `/deployments`（运行观测）、`/deployments/releases`（发布记录）与 `/deployments/runtime-config`（运行配置）子视图，并将部署新版本及轻量创建操作收口为聚焦 Modal；顶栏提供交互式面包屑切换与 `⌘K` 快速跳转面板。查询键包含当前作用域，变更后刷新相关列表和详情，授权失败按服务端状态呈现。界面使用中文、默认深色并支持深色 / 浅色 / 跟随系统三态主题切换（偏好持久化于 `localStorage["yumme:theme"]`，顶栏与登录页提供切换入口）及语义色彩，适应窄屏（E2E `layout-checks.ts` 在 `375 / 768 / 1024 / 1440` 四档校验页面及全部 `<nav>` 容器无横向溢出或内部裁切）并保留键盘导航。旧 HTML 原型仅用于回顾早期交互。
 
-## 8. 测试与实机验收
+## 8. 测试与验证入口
 
 | 层级 | 验证内容 | 入口 |
 | --- | --- | --- |
@@ -214,6 +211,6 @@ logger.Info("诊断结果", observability.LogObject(box, "diagnostic.finished", 
 | 前端 | `make check-web-controls` 静态检查控件规范与导航防裁切；Vitest 覆盖权限导航、状态与表单、跟随筛选与编辑闭环；Playwright 6 组全链路含 `375/768/1024/1440` 四档 `<nav>` 防裁切检查及 OAuth 流程 | `make check-web-controls`、`pnpm --dir web test --run`、`pnpm --dir web test:e2e` |
 | 发行件 | 生成接口与 SPA、统一 `internal/lib/buildinfo` 版本注入（`--version` / `version`）、检查不同二进制依赖、多阶段 Dockerfiles（`worker.Dockerfile` 内置 `buildctl` 与固定校验 Railpack v0.43.0）、免 `git clone` 单行远程全容器化 k3s 单机一键安装（自动拉取 Release 清单包 `yumme-deploy-<tag>.tar.gz` 与 SHA-256 校验，含 `2c4g`/`standard` 两档、内置可关闭轻量仓库与国内外分流，可选 `--data-dir` 数据盘路径：默认 `/var/lib/rancher/k3s`，自定义时 k3s 运行态落 `<path>/k3s`、全部持久卷落 `<path>/storage`，交互终端主动询问且 `--dry-run --json` 反馈 `data_dir`/`k3s_data_dir`/`storage_path`）、免克隆 AI 友好 `join.sh` 脚本（同样支持可选 `--data-dir`）、systemd/K8s 部署模板与 GitHub Actions CI/Release（`ci.yml` 在 `main` 推送通过后自动推送多架构 GHCR 镜像，含清单包发布，见 [GitHub CI/CD 接入指南](github-ci-cd.md)）工作流 | `make generate`、`make web-build`、`make check-binary-deps`、`make smoke`、`cat scripts/install.sh \| bash -s -- --dry-run --json`、`cat scripts/join.sh \| bash -s -- --dry-run --json`、[All-in-One 部署指南](../deploy/all-in-one/README.md)、[CHANGELOG](../CHANGELOG.md) |
 | 本机开发环境 | 一键启动脚本：首次初始化、重复运行不重建、迁移基线变化后重建专用库、重置；在 macOS 自带的 bash 3.2 下运行。脚本没有自动化测试，修改后手动执行上述场景 | `make dev`、`scripts/dev.sh prepare`、`scripts/dev.sh reset` |
-| 隔离运行环境 | Linux/AMD64 的 Dockerfile 与 Railpack 构建→仓库→HTTPS；运行日志、监控、断线、回滚、隔离、停启保卷和确认删卷；备份及恢复 | [实机记录与剩余验收项](operations.md#7-验证状态与限制) |
+| 隔离运行环境 | Linux/AMD64 的 Dockerfile 与 Railpack 构建→仓库→HTTPS；运行日志、监控、断线、回滚、隔离、停启保卷和确认删卷；备份及恢复 | [部署注意事项与当前限制](operations.md#7-部署注意事项与当前限制) |
 
-文档与实现更新约定见 [AGENTS.md](../AGENTS.md#产品与技术文档)。实机环境、客户端互操作和恢复结果单独记录。
+文档与实现更新约定见 [AGENTS.md](../AGENTS.md#产品与技术文档)（实机验收记录不提交至仓库）。
