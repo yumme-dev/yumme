@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 )
 
 func completeObjectStoreConfig() Config {

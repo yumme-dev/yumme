@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
 )
 
 // Prober 由控制面入口探测器实现；目标必须先从 ProbeTargets 取得，探测结果交给 ApplyProbe 落库。

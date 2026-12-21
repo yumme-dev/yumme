@@ -22,10 +22,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/infra/buildrunner"
-	"github.com/sunshanpeng/yumme/internal/infra/gitclone"
-	"github.com/sunshanpeng/yumme/internal/infra/kube"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
+	"github.com/yumme-dev/yumme/internal/infra/gitclone"
+	"github.com/yumme-dev/yumme/internal/infra/kube"
 )
 
 // hostJobUIDPrefix 标记宿主构建的稳定 UID：同一 attempt 的 RECONCILE 复用同值，

@@ -8,8 +8,8 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/sunshanpeng/yumme/internal/domains/source"
-	"github.com/sunshanpeng/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/domains/source"
+	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 )
 
 const (

@@ -1,6 +1,6 @@
 syntax = "proto3";
 package platform.v1;
-option go_package = "github.com/sunshanpeng/yumme/gen/go/platform/v1;platformv1";
+option go_package = "github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1";
 service InventoryService {
   // 只读取当前运行集群中 worker 上报的机器清单。
   rpc ListClusterMachines(ListClusterMachinesRequest) returns (ListClusterMachinesResponse);

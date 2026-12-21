@@ -6,11 +6,11 @@ import (
 	"crypto/x509"
 	"time"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/domains/application"
-	"github.com/sunshanpeng/yumme/internal/domains/build"
-	"github.com/sunshanpeng/yumme/internal/domains/deployment"
-	"github.com/sunshanpeng/yumme/internal/domains/enrollment"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/domains/application"
+	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/domains/deployment"
+	"github.com/yumme-dev/yumme/internal/domains/enrollment"
 	"gorm.io/gorm"
 )
 

@@ -3,7 +3,7 @@ package deployment
 import (
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/domains/build"
 )
 
 // releaseRecord maps application_releases. BuildID/RegistryID are nullable:

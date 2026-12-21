@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/infra/objectstore"
+	"github.com/yumme-dev/yumme/internal/infra/objectstore"
 )
 
 const (

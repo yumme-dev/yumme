@@ -3,7 +3,7 @@ package store
 import (
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )

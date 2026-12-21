@@ -1,4 +1,4 @@
-module github.com/sunshanpeng/yumme
+module github.com/yumme-dev/yumme
 
 go 1.26.10
 

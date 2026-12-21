@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/lib/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
 func allIDs() []string {

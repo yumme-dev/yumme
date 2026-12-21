@@ -7,11 +7,11 @@ import (
 	"fmt"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/sunshanpeng/yumme/internal/domains/application"
-	"github.com/sunshanpeng/yumme/internal/domains/deployment"
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
-	"github.com/sunshanpeng/yumme/internal/lib/catalog"
-	"github.com/sunshanpeng/yumme/internal/lib/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/domains/application"
+	"github.com/yumme-dev/yumme/internal/domains/deployment"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/catalog"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
 // catalog_list_templates / catalog_deploy_template / app_connection_get adapt

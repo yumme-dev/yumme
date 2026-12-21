@@ -3,9 +3,9 @@ package workerclient
 import (
 	"context"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/infra/kubeexec"
-	"github.com/sunshanpeng/yumme/internal/lib/workerprotocol"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/infra/kubeexec"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 )
 
 // Optional capability interface implemented by workerexec.Executor when the

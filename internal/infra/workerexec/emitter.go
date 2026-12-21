@@ -1,6 +1,6 @@
 package workerexec
 
-import platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
+import platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 
 // Emitter 是执行内核向控制面回传事件与日志的出口契约：本包是消费方，接口随消费方
 // 定义；worker 网关的 journalEmitter/WorkerClient 提供实现，实现必须先持久化再发送，

@@ -1,6 +1,6 @@
 package catalog
 
-import "github.com/sunshanpeng/yumme/internal/lib/runtimeconfig"
+import "github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 
 // registry holds the 9 curated built-in templates in stable display order.
 // Every entry must render a deployment-ready runtimeconfig.Input through

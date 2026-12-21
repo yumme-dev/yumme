@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/infra/buildrunner"
-	"github.com/sunshanpeng/yumme/internal/infra/kube"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
+	"github.com/yumme-dev/yumme/internal/infra/kube"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"

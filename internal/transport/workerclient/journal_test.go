@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/infra/workerexec"
-	"github.com/sunshanpeng/yumme/internal/lib/workerprotocol"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/infra/workerexec"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 )
 
 func journalDirectory(t *testing.T) string {

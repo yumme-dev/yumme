@@ -5,7 +5,7 @@ import (
 	"errors"
 	"reflect"
 
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/schema"

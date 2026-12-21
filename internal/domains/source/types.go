@@ -4,8 +4,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/infra/objectstore"
-	"github.com/sunshanpeng/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/infra/objectstore"
+	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 )
 
 var (

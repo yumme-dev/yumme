@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )

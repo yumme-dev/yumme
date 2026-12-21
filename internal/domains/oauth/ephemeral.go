@@ -8,7 +8,7 @@ import (
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 )
 
 // Ephemeral protocol state lives in Redis with fixed TTLs so the control plane

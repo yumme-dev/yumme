@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/source"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/domains/source"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 )
 
 // buildGrantOpener is the minimal capability the download handler needs;

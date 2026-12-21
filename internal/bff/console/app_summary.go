@@ -7,11 +7,11 @@ import (
 	"slices"
 	"time"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/domains/application"
-	"github.com/sunshanpeng/yumme/internal/domains/deployment"
-	"github.com/sunshanpeng/yumme/internal/domains/runtimeconfig"
-	"github.com/sunshanpeng/yumme/internal/lib/catalog"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/domains/application"
+	"github.com/yumme-dev/yumme/internal/domains/deployment"
+	"github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/lib/catalog"
 )
 
 type ConfigSummaryReader interface {

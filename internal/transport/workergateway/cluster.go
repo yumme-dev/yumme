@@ -3,8 +3,8 @@ package workergateway
 import (
 	"time"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/lib/workerprotocol"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	"google.golang.org/protobuf/proto"
 )
 

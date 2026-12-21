@@ -5,8 +5,8 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/deployment"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/deployment"
 )
 
 type expectedInput struct {

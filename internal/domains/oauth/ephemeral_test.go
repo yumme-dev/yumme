@@ -9,7 +9,7 @@ import (
 
 	"github.com/ory/fosite"
 	goredis "github.com/redis/go-redis/v9"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 )
 
 // newStandaloneRedis is for ephemeral-store-only tests: it skips when

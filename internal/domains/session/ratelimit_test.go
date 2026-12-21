@@ -10,9 +10,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/identity"
-	"github.com/sunshanpeng/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/identity"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 )
 
 // newRateLimitManager 构造仅用于频控测试的 Manager；cidrs 为 nil 时保持直连语义。

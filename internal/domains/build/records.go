@@ -3,8 +3,8 @@ package build
 import (
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/inventory"
-	"github.com/sunshanpeng/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 )
 
 type buildRecord struct {

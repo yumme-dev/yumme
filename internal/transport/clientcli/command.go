@@ -14,8 +14,8 @@ import (
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-	"github.com/sunshanpeng/yumme/gen/go/platform/v1/platformv1connect"
-	"github.com/sunshanpeng/yumme/internal/lib/buildinfo"
+	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
+	"github.com/yumme-dev/yumme/internal/lib/buildinfo"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )

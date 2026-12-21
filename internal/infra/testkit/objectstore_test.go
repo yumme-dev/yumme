@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/infra/objectstore"
-	"github.com/sunshanpeng/yumme/internal/infra/objectstore/storetest"
+	"github.com/yumme-dev/yumme/internal/infra/objectstore"
+	"github.com/yumme-dev/yumme/internal/infra/objectstore/storetest"
 )
 
 // 内存实现必须通过与真实存储同一组契约测试，否则依赖它的领域测试没有意义。

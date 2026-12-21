@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"gorm.io/gorm"
 
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 )
 
 // ResolveBuild previews the frozen execution digest for a build; it claims no

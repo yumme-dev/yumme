@@ -3,7 +3,7 @@ package buildsecret
 import (
 	"sort"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

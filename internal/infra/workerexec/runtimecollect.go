@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"fmt"
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/infra/kube"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/infra/kube"
 	corev1 "k8s.io/api/core/v1"
 	"os"
 

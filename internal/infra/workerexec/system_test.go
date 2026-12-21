@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -41,7 +41,7 @@ func TestReadSystemComponentsSortsCoreFirstAndIncludesTraefikOnly(t *testing.T) 
 			},
 			Spec: corev1.PodSpec{
 				NodeName:   "node-1",
-				Containers: []corev1.Container{{Name: "server", Image: "ghcr.io/sunshanpeng/yumme-server:v0.1.0"}},
+				Containers: []corev1.Container{{Name: "server", Image: "ghcr.io/yumme-dev/yumme-server:v0.1.0"}},
 			},
 			Status: corev1.PodStatus{
 				Phase:             corev1.PodRunning,

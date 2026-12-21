@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/infra/buildrunner"
-	"github.com/sunshanpeng/yumme/internal/lib/observability"
+	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
+	"github.com/yumme-dev/yumme/internal/lib/observability"
 	"go.uber.org/zap"
 )
 
@@ -86,6 +86,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	return runErr
 }
+
 // repeatedFlag 收集可重复的命令行参数。
 type repeatedFlag []string
 

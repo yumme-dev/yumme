@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/infra/buildrunner"
+	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )

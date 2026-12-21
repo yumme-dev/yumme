@@ -4,8 +4,8 @@ import (
 	"context"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/sunshanpeng/yumme/internal/domains/application"
-	"github.com/sunshanpeng/yumme/internal/domains/buildsecret"
+	"github.com/yumme-dev/yumme/internal/domains/application"
+	"github.com/yumme-dev/yumme/internal/domains/buildsecret"
 )
 
 type appListInput struct {

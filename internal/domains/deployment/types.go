@@ -6,8 +6,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/build"
-	"github.com/sunshanpeng/yumme/internal/lib/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
 )
 
@@ -132,13 +132,13 @@ func samePlacement(a, b Placement) bool {
 }
 
 type ArtifactSnapshot struct {
-	ID                string `json:"id"`
-	WorkspaceID       string `json:"workspaceId"`
-	ApplicationID     string `json:"applicationId"`
-	RegistryID        string `json:"registryId"`
-	Repository        string `json:"repository"`
-	Digest            string `json:"digest"`
-	Platform          string `json:"platform"`
+	ID            string `json:"id"`
+	WorkspaceID   string `json:"workspaceId"`
+	ApplicationID string `json:"applicationId"`
+	RegistryID    string `json:"registryId"`
+	Repository    string `json:"repository"`
+	Digest        string `json:"digest"`
+	Platform      string `json:"platform"`
 	// ImageRef is the normalized user-supplied reference for direct image
 	// releases; empty for build-artifact releases. Pull credentials are
 	// materialized at dispatch time against the registry row, so no frozen
@@ -356,6 +356,6 @@ type RuntimeLogQuery struct {
 	Limit                                int
 	Cursor, PodUID, Container, ReleaseID string
 	// Search 是日志内容的区分大小写子串过滤；空串表示不过滤。
-	Search        string
-	Since, Until  time.Time
+	Search       string
+	Since, Until time.Time
 }

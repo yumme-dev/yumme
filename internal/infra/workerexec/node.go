@@ -29,8 +29,8 @@ import (
 
 	"crypto"
 
-	"github.com/sunshanpeng/yumme/internal/infra/buildrunner"
-	"github.com/sunshanpeng/yumme/internal/infra/kube"
+	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
+	"github.com/yumme-dev/yumme/internal/infra/kube"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"

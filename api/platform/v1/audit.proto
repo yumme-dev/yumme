@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package platform.v1;
 
-option go_package = "github.com/sunshanpeng/yumme/gen/go/platform/v1;platformv1";
+option go_package = "github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1";
 
 service AuditService {
   rpc ListAuditEvents(ListAuditEventsRequest) returns (ListAuditEventsResponse);

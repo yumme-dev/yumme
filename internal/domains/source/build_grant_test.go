@@ -11,10 +11,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/build"
-	"github.com/sunshanpeng/yumme/internal/domains/inventory"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
 
@@ -126,7 +126,7 @@ func TestBuildGrantBoundToAttemptAndRevocable(t *testing.T) {
 		t.Fatalf("读取快照: %v", err)
 	}
 	// 伪造令牌（改尾字符破坏 MAC）必须拒绝。
-	if _, err = read(grant.Token[:len(grant.Token)-1]+"!"); !errors.Is(err, authorization.ErrUnauthenticated) {
+	if _, err = read(grant.Token[:len(grant.Token)-1] + "!"); !errors.Is(err, authorization.ErrUnauthenticated) {
 		t.Fatalf("伪造令牌: %v", err)
 	}
 	// 其他主密钥签发的合法令牌同样必须拒绝。

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 )
 
 // fingerprint computes the SHA-256 hex digest the callers use as the request

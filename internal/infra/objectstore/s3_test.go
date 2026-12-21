@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/infra/objectstore"
-	"github.com/sunshanpeng/yumme/internal/infra/objectstore/storetest"
+	"github.com/yumme-dev/yumme/internal/infra/objectstore"
+	"github.com/yumme-dev/yumme/internal/infra/objectstore/storetest"
 )
 
 func TestNewS3RejectsUnsafeOrInvalidConfig(t *testing.T) {

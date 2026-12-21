@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sunshanpeng/yumme/internal/domains/audit"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/audit"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -76,17 +76,17 @@ type OIDCProviderUpdateInput struct {
 // OIDCProviderView is the admin view of one provider. It never contains the
 // client secret, not even its ciphertext.
 type OIDCProviderView struct {
-	ID            int64
-	Name          string
-	DisplayName   string
-	Issuer        string
+	ID               int64
+	Name             string
+	DisplayName      string
+	Issuer           string
 	ClientID         string
 	SecretConfigured bool
 	Scopes           []string
-	Enabled       bool
-	AutoProvision bool
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	Enabled          bool
+	AutoProvision    bool
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // PublicOIDCProviderView is the unauthenticated login-page projection: only

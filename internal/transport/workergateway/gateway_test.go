@@ -21,14 +21,14 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/gen/go/platform/v1/platformv1connect"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/build"
-	"github.com/sunshanpeng/yumme/internal/domains/enrollment"
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
-	"github.com/sunshanpeng/yumme/internal/infra/testkit"
-	"github.com/sunshanpeng/yumme/internal/lib/workerprotocol"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/domains/enrollment"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	"gorm.io/gorm"
 )
 

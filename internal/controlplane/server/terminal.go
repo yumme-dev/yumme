@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sunshanpeng/yumme/internal/domains/audit"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
-	"github.com/sunshanpeng/yumme/internal/transport/terminal"
+	"github.com/yumme-dev/yumme/internal/domains/audit"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/transport/terminal"
 	"gorm.io/gorm"
 )
 

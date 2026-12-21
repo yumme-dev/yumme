@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
 )
 
 func TestListSnapshotsOrderPaginationAndReadyFilter(t *testing.T) {

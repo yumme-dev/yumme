@@ -6,8 +6,8 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/sunshanpeng/yumme/internal/domains/inventory"
-	"github.com/sunshanpeng/yumme/internal/domains/oauth"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/domains/oauth"
 )
 
 type executionResolveInput struct {

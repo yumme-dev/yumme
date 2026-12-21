@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
 )
 
 func gitInput(key string) GitBuildInput {

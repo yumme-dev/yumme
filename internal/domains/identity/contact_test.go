@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/infra/store"
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 )
 
 // enableContacts 给夹具里的服务注入联系方式加密所需的密钥环，并创建实例数据密钥。

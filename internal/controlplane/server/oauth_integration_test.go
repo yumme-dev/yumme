@@ -18,11 +18,11 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/gen/go/platform/v1/platformv1connect"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/oauth"
-	"github.com/sunshanpeng/yumme/internal/infra/testkit"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/oauth"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 )
 
 // 真正的 HTTP 适配、登录会话、OAuth 协议和业务授权共同运行；PG schema 独立隔离。

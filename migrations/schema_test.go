@@ -17,8 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/gorm"
 
-	"github.com/sunshanpeng/yumme/internal/infra/testkit"
-	"github.com/sunshanpeng/yumme/migrations"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/migrations"
 )
 
 func TestSchemaUsesBigintIdentityAndNoForeignKeys(t *testing.T) {

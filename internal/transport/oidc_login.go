@@ -9,9 +9,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sunshanpeng/yumme/internal/domains/oauth"
-	"github.com/sunshanpeng/yumme/internal/domains/session"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/domains/oauth"
+	"github.com/yumme-dev/yumme/internal/domains/session"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 )
 
 const (

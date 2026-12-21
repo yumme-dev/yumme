@@ -2,7 +2,7 @@
 package main
 
 import (
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"gorm.io/gen"
 )
 

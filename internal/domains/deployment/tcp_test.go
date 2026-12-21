@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/lib/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
 // tcpObservation builds an Observation for an arbitrary application (the

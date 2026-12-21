@@ -14,8 +14,8 @@ import (
 	"errors"
 	"time"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/infra/kube"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/infra/kube"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 

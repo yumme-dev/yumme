@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/infra/registryclient"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/registryclient"
 )
 
 func TestRegistryProbeProtocolOnlyAndNeverMarksVerified(t *testing.T) {

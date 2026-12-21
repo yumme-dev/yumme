@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/application"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/build"
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
-	"github.com/sunshanpeng/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/domains/application"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"gorm.io/gorm"
 )
 

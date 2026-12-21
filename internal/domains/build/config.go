@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/buildsecret"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/buildsecret"
 	"gorm.io/gorm"
 )
 

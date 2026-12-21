@@ -10,13 +10,13 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/enrollment"
-	"github.com/sunshanpeng/yumme/internal/domains/identity"
-	"github.com/sunshanpeng/yumme/internal/domains/inventory"
-	"github.com/sunshanpeng/yumme/internal/domains/workspace"
-	"github.com/sunshanpeng/yumme/internal/infra/store"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/enrollment"
+	"github.com/yumme-dev/yumme/internal/domains/identity"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/domains/workspace"
+	"github.com/yumme-dev/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
 

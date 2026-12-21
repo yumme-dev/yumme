@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package platform.v1;
 
-option go_package = "github.com/sunshanpeng/yumme/gen/go/platform/v1;platformv1";
+option go_package = "github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1";
 
 // 身份接口只返回公开资料，密码、散列和持久化模型不进入响应。
 service IdentityService {

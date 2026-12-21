@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/ory/fosite"
-	"github.com/sunshanpeng/yumme/internal/domains/audit"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	platformsession "github.com/sunshanpeng/yumme/internal/domains/session"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/domains/audit"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	platformsession "github.com/yumme-dev/yumme/internal/domains/session"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

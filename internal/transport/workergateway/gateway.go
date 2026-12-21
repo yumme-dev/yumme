@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/gen/go/platform/v1/platformv1connect"
-	"github.com/sunshanpeng/yumme/internal/domains/enrollment"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
-	"github.com/sunshanpeng/yumme/internal/lib/workerprotocol"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
+	"github.com/yumme-dev/yumme/internal/domains/enrollment"
+	"github.com/yumme-dev/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 )
 
 type peerKey struct{}

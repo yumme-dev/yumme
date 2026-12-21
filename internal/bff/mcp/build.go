@@ -5,7 +5,7 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/sunshanpeng/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/domains/build"
 )
 
 type buildConfigSaveInput struct {

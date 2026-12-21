@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/sunshanpeng/yumme/internal/transport/clientcli"
+	"github.com/yumme-dev/yumme/internal/transport/clientcli"
 )
 
 func main() {

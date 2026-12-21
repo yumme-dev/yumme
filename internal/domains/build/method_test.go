@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 )
 
 func fileEntries(paths ...string) []sourcearchive.Entry {

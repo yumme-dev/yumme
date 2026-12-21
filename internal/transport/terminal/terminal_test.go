@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
 
 	"github.com/gorilla/websocket"
 )

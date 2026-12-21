@@ -4,7 +4,7 @@ import (
 	"context"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/sunshanpeng/yumme/internal/domains/workspace"
+	"github.com/yumme-dev/yumme/internal/domains/workspace"
 )
 
 type workspaceGetInput struct {

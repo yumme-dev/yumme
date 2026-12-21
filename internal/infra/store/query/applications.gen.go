@@ -17,7 +17,7 @@ import (
 
 	"gorm.io/plugin/dbresolver"
 
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 )
 
 func newApplication(db *gorm.DB, opts ...gen.DOOption) application {

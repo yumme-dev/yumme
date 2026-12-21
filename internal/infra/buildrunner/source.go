@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 )
 
 // PrepareOptions的路径必须与固定Pod spec相同；URI只承载位置，授权不放query/用户密码中。

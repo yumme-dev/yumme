@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/deployment"
+	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"go.uber.org/zap"
 )
 

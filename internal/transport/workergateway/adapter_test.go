@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/domains/deployment"
-	"github.com/sunshanpeng/yumme/internal/lib/runtimeconfig"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/domains/deployment"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
 func TestDeploymentCommandPreservesSensitiveMetadata(t *testing.T) {

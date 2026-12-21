@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
 )
 
 // failingVerifier counts calls and always fails: direct image paths must never

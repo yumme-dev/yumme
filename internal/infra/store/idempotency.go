@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"gorm.io/gorm"
 )
 

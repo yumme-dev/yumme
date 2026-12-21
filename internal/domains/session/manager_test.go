@@ -20,10 +20,10 @@ import (
 	"github.com/gorilla/securecookie"
 	gorillasessions "github.com/gorilla/sessions"
 	goredis "github.com/redis/go-redis/v9"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/identity"
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
-	"github.com/sunshanpeng/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/identity"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 )
 
 type sessionFixture struct {
@@ -576,7 +576,7 @@ func newTLSProxyFixture(t *testing.T, behindTLSProxy bool) (*Manager, *httptest.
 		t.Fatal(err)
 	}
 	manager, err := New(Config{
-		RedisAddress: address, PublicBaseURL: "https://122.51.59.201.nip.io", BehindTLSProxy: behindTLSProxy,
+		RedisAddress: address, PublicBaseURL: "https://console.example.com", BehindTLSProxy: behindTLSProxy,
 		CookieKey: base64.StdEncoding.EncodeToString([]byte("12345678901234567890123456789012")),
 		CSRFKey:   base64.StdEncoding.EncodeToString([]byte("abcdefghijklmnopqrstuvwxzy123456")),
 	}, service, access)
@@ -609,7 +609,7 @@ func newTLSProxyFixture(t *testing.T, behindTLSProxy bool) (*Manager, *httptest.
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Host = "122.51.59.201.nip.io"
+		req.Host = "console.example.com"
 		for _, cookie := range cookies {
 			req.AddCookie(cookie)
 		}
@@ -661,7 +661,7 @@ func TestBehindTLSProxyRestoresCookieCSRFBehindTerminatingProxy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			login.Host = "122.51.59.201.nip.io"
+			login.Host = "console.example.com"
 			for _, cookie := range cookies {
 				login.AddCookie(cookie)
 			}
@@ -683,13 +683,13 @@ func TestBehindTLSProxyRestoresCookieCSRFBehindTerminatingProxy(t *testing.T) {
 // behind-tls-proxy 安装形态一致）下必须放行"自己的 https 来源"，跨站仍拒绝。
 func TestBrowserOriginOverBehindTLSProxyPassesCSRF(t *testing.T) {
 	_, server, _, csrfToken, cookies := newTLSProxyFixture(t, true)
-	originHeader := "https://122.51.59.201.nip.io"
+	originHeader := "https://console.example.com"
 	send := func(withOrigin bool) int {
 		login, err := http.NewRequest(http.MethodPost, server.URL+"/login", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		login.Host = "122.51.59.201.nip.io"
+		login.Host = "console.example.com"
 		for _, cookie := range cookies {
 			login.AddCookie(cookie)
 		}

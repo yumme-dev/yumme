@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/infra/objectstore"
+	"github.com/yumme-dev/yumme/internal/infra/objectstore"
 )
 
 // Run 对任意 Store 实现执行同一组行为检查。内存实现和真实存储都必须通过，

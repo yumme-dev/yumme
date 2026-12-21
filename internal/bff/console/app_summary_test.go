@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/application"
-	"github.com/sunshanpeng/yumme/internal/domains/deployment"
-	"github.com/sunshanpeng/yumme/internal/domains/runtimeconfig"
-	runtimeconfiglib "github.com/sunshanpeng/yumme/internal/lib/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/domains/application"
+	"github.com/yumme-dev/yumme/internal/domains/deployment"
+	"github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
+	runtimeconfiglib "github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
 type stubConfigs map[string]runtimeconfig.Summary

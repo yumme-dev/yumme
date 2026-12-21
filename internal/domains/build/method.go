@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sunshanpeng/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 )
 
 // railpackEnvName 是 Railpack 能正确解析的变量名：它按 [A-Za-z0-9_+-] 切分 --env，

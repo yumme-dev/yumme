@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/infra/objectstore"
+	"github.com/yumme-dev/yumme/internal/infra/objectstore"
 )
 
 // MemoryObjectStore 是 objectstore.Store 的内存实现，只用于测试，语义与真实存储一致：

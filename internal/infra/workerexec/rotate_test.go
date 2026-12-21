@@ -25,9 +25,9 @@ import (
 	"testing"
 	"time"
 
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/internal/infra/workerexec"
-	"github.com/sunshanpeng/yumme/internal/transport/workerclient"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/infra/workerexec"
+	"github.com/yumme-dev/yumme/internal/transport/workerclient"
 )
 
 // rotateFixture 是一个已登记完成的状态目录与模拟控制面的回环服务。

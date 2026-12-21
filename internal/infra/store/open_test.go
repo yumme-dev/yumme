@@ -17,9 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
-	"github.com/sunshanpeng/yumme/internal/infra/store/query"
-	"github.com/sunshanpeng/yumme/migrations"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/store/query"
+	"github.com/yumme-dev/yumme/migrations"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )

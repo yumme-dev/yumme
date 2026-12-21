@@ -1,8 +1,8 @@
 package workspace
 
 import (
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"gorm.io/gorm"
 )
 

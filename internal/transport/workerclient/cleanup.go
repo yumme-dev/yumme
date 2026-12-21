@@ -5,9 +5,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/gen/go/platform/v1/platformv1connect"
-	"github.com/sunshanpeng/yumme/internal/lib/workerprotocol"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 )
 
 func (c *WorkerClient) startCleanup(ctx context.Context, client platformv1connect.WorkerGatewayClient, epoch int64, command *platformv1.WorkerCleanupCommand, outbound chan<- *platformv1.WorkerEnvelope) error {

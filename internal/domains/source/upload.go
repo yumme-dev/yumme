@@ -8,11 +8,11 @@ import (
 	"io"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/audit"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/infra/objectstore"
-	"github.com/sunshanpeng/yumme/internal/infra/sourcearchive"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/domains/audit"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/objectstore"
+	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 )
 
 // PutUpload 仅接受上传会话既定的一份完整内容。中断不会修改会话状态，可以整包重传。

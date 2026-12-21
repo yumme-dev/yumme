@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/audit"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/audit"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"k8s.io/apimachinery/pkg/util/validation"

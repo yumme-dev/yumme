@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sunshanpeng/yumme/internal/transport/clientcli"
+	"github.com/yumme-dev/yumme/internal/transport/clientcli"
 )
 
 // 子进程直接运行 CLI 入口，验证调用方实际收到的退出码和输出。

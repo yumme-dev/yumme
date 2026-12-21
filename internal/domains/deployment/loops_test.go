@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/infra/store/model"
-	"github.com/sunshanpeng/yumme/internal/lib/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
 // funcProber 把函数适配为 Prober，ObservedAt 在探测时动态取当前时间，保证晚于最近一次 Kubernetes 观察。

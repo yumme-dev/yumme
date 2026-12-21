@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/build"
-	"github.com/sunshanpeng/yumme/internal/infra/objectstore"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/infra/objectstore"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

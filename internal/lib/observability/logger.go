@@ -30,7 +30,7 @@ func buildLogger(opts Options, provider *sdklog.LoggerProvider) *zap.Logger {
 	if provider != nil {
 		// otelzap Core 把 zap 记录送入 OTel Logs；scope 名固定为本包导入路径，
 		// 进程维度靠 resource 的 service.name 区分。
-		cores = append(cores, otelzap.NewCore("github.com/sunshanpeng/yumme/internal/lib/observability",
+		cores = append(cores, otelzap.NewCore("github.com/yumme-dev/yumme/internal/lib/observability",
 			otelzap.WithLoggerProvider(provider)))
 	}
 	base := zap.New(zapcore.NewTee(cores...), zap.AddCaller(), zap.AddStacktrace(zapcore.ErrorLevel))

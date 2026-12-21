@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sunshanpeng/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/infra/store"
 
-	"github.com/sunshanpeng/yumme/internal/domains/audit"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/infra/objectstore"
-	"github.com/sunshanpeng/yumme/internal/infra/sourcearchive"
-	"github.com/sunshanpeng/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/domains/audit"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/objectstore"
+	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

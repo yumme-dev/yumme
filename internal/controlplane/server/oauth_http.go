@@ -6,10 +6,10 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/oauth"
-	"github.com/sunshanpeng/yumme/internal/domains/session"
-	"github.com/sunshanpeng/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/oauth"
+	"github.com/yumme-dev/yumme/internal/domains/session"
+	"github.com/yumme-dev/yumme/internal/infra/store"
 )
 
 // consentResponse 收集 OAuth 同意结果。授权回调由 Fosite 根据服务端保存、已校验的请求生成，

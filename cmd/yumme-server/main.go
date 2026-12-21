@@ -7,8 +7,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/sunshanpeng/yumme/internal/controlplane/cli"
-	"github.com/sunshanpeng/yumme/internal/controlplane/webui"
+	"github.com/yumme-dev/yumme/internal/controlplane/cli"
+	"github.com/yumme-dev/yumme/internal/controlplane/webui"
 )
 
 func main() {

@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/sunshanpeng/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/infra/store"
 	"gorm.io/gorm"
 )
 

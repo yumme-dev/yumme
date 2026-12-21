@@ -20,12 +20,12 @@ import (
 	"connectrpc.com/connect"
 	"github.com/gorilla/securecookie"
 	"github.com/redis/go-redis/v9"
-	platformv1 "github.com/sunshanpeng/yumme/gen/go/platform/v1"
-	"github.com/sunshanpeng/yumme/gen/go/platform/v1/platformv1connect"
-	"github.com/sunshanpeng/yumme/internal/domains/authorization"
-	"github.com/sunshanpeng/yumme/internal/domains/identity"
-	"github.com/sunshanpeng/yumme/internal/domains/session"
-	"github.com/sunshanpeng/yumme/internal/infra/testkit"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/identity"
+	"github.com/yumme-dev/yumme/internal/domains/session"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"go.uber.org/zap"
 )
 
