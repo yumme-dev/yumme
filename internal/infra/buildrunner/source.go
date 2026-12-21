@@ -27,14 +27,45 @@ func sourceClient(roots *x509.CertPool) *http.Client {
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, Proxy: nil, ResponseHeaderTimeout: 30 * time.Second, DisableCompression: true}
 	return &http.Client{Transport: transport, Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
-func PrepareSource(ctx context.Context, options PrepareOptions) error {
+
+// systemSourceClient builds the HTTPS download client from the system root
+// pool. It is a package variable only so tests can inject the local test
+// server's CA; production paths always use the system pool.
+var systemSourceClient = func() (*http.Client, error) {
 	roots, err := x509.SystemCertPool()
 	if err != nil {
-		return fmt.Errorf("读取系统CA失败")
+		return nil, fmt.Errorf("读取系统CA失败")
 	}
-	client := sourceClient(roots)
+	return sourceClient(roots), nil
+}
+
+func PrepareSource(ctx context.Context, options PrepareOptions) error {
+	client, err := systemSourceClient()
+	if err != nil {
+		return err
+	}
 	defer client.CloseIdleConnections()
 	return prepareSource(ctx, options, fixedPaths(), client)
+}
+
+// PrepareSourceAt prepares one build attempt's source tree under a caller-supplied
+// isolated workspace, so concurrent host builds never share the fixed Pod layout.
+// workspaceDir receives the temporary archive and staging directories; tokenFile is
+// the per-attempt source authorization token path and must match options.TokenFile.
+// Both must be cleaned absolute paths; PrepareSource keeps the fixed Pod layout.
+func PrepareSourceAt(ctx context.Context, options PrepareOptions, workspaceDir, tokenFile string) error {
+	if !isolatedPathValid(workspaceDir) || !isolatedPathValid(tokenFile) {
+		return ErrInvalid
+	}
+	client, err := systemSourceClient()
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
+	p := fixedPaths()
+	p.workspace = workspaceDir
+	p.sourceToken = tokenFile
+	return prepareSource(ctx, options, p, client)
 }
 func prepareSource(ctx context.Context, o PrepareOptions, p paths, client *http.Client) error {
 	endpoint, err := url.Parse(o.URI)

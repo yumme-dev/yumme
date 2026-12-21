@@ -20,8 +20,9 @@ func (e *Executor) hostRailpackReady() bool {
 	return e.options.RailpackPath != "" && buildrunner.ValidRailpackFrontendImage(e.options.Installed.RailpackFrontendImage)
 }
 
-// hostRailpackArgs 生成 Railpack 路径交给固定校验器的 buildctl 参数，以及需要落盘的挂载文件。
-func (e *Executor) hostRailpackArgs(task kube.BuildTask) ([]string, []buildrunner.RailpackMount, error) {
+// hostRailpackArgsAt 生成 Railpack 路径交给固定校验器的 buildctl 参数，以及需要落盘的挂载文件；
+// BuildPaths 携带 attempt 隔离坐标（工作区、auth 目录、metadata 与计划目录）。
+func (e *Executor) hostRailpackArgsAt(task kube.BuildTask, bp buildrunner.BuildPaths) ([]string, []buildrunner.RailpackMount, error) {
 	secrets := make([]buildrunner.RailpackSecret, 0, len(task.Secrets))
 	for _, secret := range task.Secrets {
 		secrets = append(secrets, buildrunner.RailpackSecret{ID: secret.ID, Value: secret.Value})
@@ -29,7 +30,13 @@ func (e *Executor) hostRailpackArgs(task kube.BuildTask) ([]string, []buildrunne
 	return buildrunner.RailpackBuildArgs(buildrunner.RailpackBuildInput{
 		FrontendImage: e.options.Installed.RailpackFrontendImage, Context: task.Context, ImageTag: task.ImageTag,
 		ApplicationID: task.ApplicationID, Args: task.BuildArgs, Secrets: secrets,
+		WorkspaceDir: bp.Workspace, BuildAuthDir: bp.BuildAuth, MetadataPath: bp.Metadata, PlanDir: bp.Plan,
 	})
+}
+
+// hostRailpackArgs 生成 Railpack 路径固定布局的 buildctl 参数与挂载文件（既有调用方与测试）。
+func (e *Executor) hostRailpackArgs(task kube.BuildTask) ([]string, []buildrunner.RailpackMount, error) {
+	return e.hostRailpackArgsAt(task, buildrunner.BuildPaths{})
 }
 
 // hostStage 上报阶段变化，让页面按实际阶段显示识别与构建。RECONCILE 重放不再发阶段事件：

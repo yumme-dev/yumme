@@ -16,6 +16,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
 	"github.com/yumme-dev/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
@@ -132,10 +133,15 @@ func runBootstrapClusterWithDB(ctx context.Context, db *gorm.DB, in BootstrapClu
 		return BootstrapClusterResult{}, err
 	}
 	if !found {
+		// AUTO concurrency with Capacity 1: the true slot count arrives with the
+		// first worker heartbeat (reported_build_capacity syncs auto_capacity),
+		// so a small machine never over-commits before the worker reports its
+		// real resources.
 		node, err = invSvc.CreateNode(ctx, principal, inventory.NodeInput{
-			Name:     in.NodeName,
-			WorkerID: in.WorkerID,
-			Capacity: 20,
+			Name:            in.NodeName,
+			WorkerID:        in.WorkerID,
+			Capacity:        1,
+			ConcurrencyMode: buildconcurrency.ModeAuto,
 		})
 		if err != nil {
 			return BootstrapClusterResult{}, fmt.Errorf("创建集群执行节点失败: %w", err)

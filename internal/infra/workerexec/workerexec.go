@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
 	"github.com/yumme-dev/yumme/internal/infra/kubeexec"
+	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -113,6 +115,24 @@ type Options struct {
 	// Exec 容器 Web 终端会话管理器（kubeexec.Manager）。nil 表示本节点未开放
 	// 该能力，收到 WorkerExecCommand 时按 UNAVAILABLE 退出上报。
 	Exec ExecSessionManager
+	// BuildConcurrency is the --build-concurrency flag: the worker's total
+	// concurrent build slots. 0 = auto (multi-node DaemonSet capacities, or
+	// auto-derived fallback); >0 pins the fallback capacity and caps the
+	// DaemonSet total. Bounded by buildconcurrency.MaxManualConcurrency.
+	BuildConcurrency int
+	// BuildWorkspaceRoot overrides the host-build workspace root holding one
+	// attempt-<id> directory per concurrent build. Empty keeps the fixed
+	// "/workspace"; tests point it at an isolated temporary root. Must be a
+	// cleaned absolute path when set.
+	BuildWorkspaceRoot string
+	// SourceAuthRoot overrides the root holding per-attempt source
+	// authorization directories. Empty keeps "/run/source-auth". Must be a
+	// cleaned absolute path when set.
+	SourceAuthRoot string
+	// BuildAuthRoot overrides the root holding per-attempt BuildKit secret
+	// mount directories. Empty keeps buildrunner.BuildAuthDir
+	// ("/run/build-auth"). Must be a cleaned absolute path when set.
+	BuildAuthRoot string
 }
 
 // Executor 实现 workerclient.Executor；生命周期独立于任何一次流连接，
@@ -128,6 +148,13 @@ type Executor struct {
 	collectorsMu sync.Mutex
 	collectors   map[string]*collectorHandle
 	wgCollectors sync.WaitGroup
+	// buildPool 负责多节点 BuildKit 发现与缓存感知粘性路由；宿主构建经
+	// Acquire 获取并发槽位（替代旧的进程级单槽通道）。
+	buildPool *BuildPool
+	// hostBuildMu/hostBuildExecutions 跟踪在飞的宿主构建执行（按 attempt）。
+	// 属于 Executor 实例而非包全局，测试里多个 Executor 互不干扰。
+	hostBuildMu         sync.Mutex
+	hostBuildExecutions map[string]*hostBuildExecution
 }
 
 // NewExecutor 校验并冻结执行参数，构造 kube.Runtime 变更通道。
@@ -156,6 +183,18 @@ func NewExecutor(options Options) (*Executor, error) {
 	if options.BuildPollInterval < 100*time.Millisecond || options.ObserveInterval < 100*time.Millisecond || options.HeartbeatInterval < 0 || options.SourceMaxBytes <= 0 || options.SourceMaxBytes > 2<<30 || options.LogChunkBytes <= 0 || options.LogChunkBytes > 16<<10 {
 		return nil, errors.New("workerexec: 轮询间隔、源码上限或日志块大小越界")
 	}
+	if !manualConcurrencyBounds(options.BuildConcurrency) {
+		return nil, fmt.Errorf("workerexec: --build-concurrency 越界（0=自动，1..%d）", buildconcurrency.MaxManualConcurrency)
+	}
+	for _, root := range []struct{ name, value string }{
+		{"BuildWorkspaceRoot", options.BuildWorkspaceRoot},
+		{"SourceAuthRoot", options.SourceAuthRoot},
+		{"BuildAuthRoot", options.BuildAuthRoot},
+	} {
+		if root.value != "" && !cleanAbsolutePath(root.value) {
+			return nil, fmt.Errorf("workerexec: %s 必须是干净的绝对路径", root.name)
+		}
+	}
 	runtime, err := options.Adapter.Runtime(options.Generation)
 	if err != nil {
 		return nil, fmt.Errorf("workerexec: 构造运行时通道失败: %w", err)
@@ -171,7 +210,43 @@ func NewExecutor(options Options) (*Executor, error) {
 		}
 		metrics = collector
 	}
-	return &Executor{options: options, runtime: runtime, metrics: metrics}, nil
+	return &Executor{
+		options:             options,
+		runtime:             runtime,
+		metrics:             metrics,
+		buildPool:           NewBuildPool(BuildPoolOptions{Client: options.Client, FallbackAddr: options.BuildKitAddr, DefaultNodeName: options.Node.Name, ManualConcurrency: options.BuildConcurrency}),
+		hostBuildExecutions: map[string]*hostBuildExecution{},
+	}, nil
+}
+
+// cleanAbsolutePath reports whether value is a cleaned absolute path without
+// traversal or control characters (the same shape buildrunner enforces for
+// per-attempt paths).
+func cleanAbsolutePath(value string) bool {
+	return filepath.IsAbs(value) && filepath.Clean(value) == value && !strings.ContainsAny(value, "\x00\r\n")
+}
+
+// BuildPool returns the worker's shared BuildKit pool (multi-node DaemonSet
+// discovery, cache-aware sticky routing, capacity reporting). It is never nil
+// after NewExecutor.
+func (e *Executor) BuildPool() *BuildPool { return e.buildPool }
+
+// RefreshBuildPool re-discovers BuildKit backends, keeping the previous
+// snapshot when discovery fails. The heartbeat calls this before reporting
+// cluster machine facts.
+func (e *Executor) RefreshBuildPool(ctx context.Context) {
+	if e.buildPool != nil {
+		e.buildPool.Refresh(ctx)
+	}
+}
+
+// ReportedBuildCapacity reports the total concurrent build slots across Ready
+// BuildKit backends (0 when discovery is empty or all build nodes are disabled).
+func (e *Executor) ReportedBuildCapacity() int {
+	if e.buildPool == nil {
+		return 0
+	}
+	return e.buildPool.ReportedBuildCapacity()
 }
 
 // Build 把构建命令翻译为 kube.BuildTask 并按 RUN/CANCEL/RECONCILE 三种动作执行。

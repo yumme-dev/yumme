@@ -14,16 +14,20 @@ type buildRecord struct {
 	ActorAuthVersion           int64
 	TokenID                    *string
 	// SourceSnapshotID is NULL for GIT builds (source_origin_check constraint).
-	SourceSnapshotID                                  *string
-	SourceSHA256                                      string
-	SourceType                                        string `gorm:"column:source_type"`
-	GitRepoURL                                        string `gorm:"column:git_repo_url"`
-	GitBranch                                         string `gorm:"column:git_branch"`
-	GitCommitSHA                                      string `gorm:"column:git_commit_sha"`
-	ConfigRevision                                    int64
-	ConfigSnapshot                                    Config `gorm:"serializer:json;type:jsonb"`
-	PolicyRevision                                    int64
-	NodeID, RegistryID                                string
+	SourceSnapshotID *string
+	SourceSHA256     string
+	SourceType       string `gorm:"column:source_type"`
+	GitRepoURL       string `gorm:"column:git_repo_url"`
+	GitBranch        string `gorm:"column:git_branch"`
+	GitCommitSHA     string `gorm:"column:git_commit_sha"`
+	ConfigRevision   int64
+	ConfigSnapshot   Config `gorm:"serializer:json;type:jsonb"`
+	PolicyRevision   int64
+	// NodeID stays NULL while QUEUED: the execution node is bound when a
+	// worker claims the shared queue, so any matching ready node in the pool
+	// can pick the build up (late binding).
+	NodeID                                            *string `gorm:"column:node_id"`
+	RegistryID                                        string
 	Repository, Tag, Platform                         string
 	ExecutionSnapshot                                 inventory.ExecutionSummary `gorm:"serializer:json;type:jsonb"`
 	AutoDeploy                                        bool
@@ -89,8 +93,12 @@ func (sourceRecord) TableName() string { return "source_snapshots" }
 type nodeRecord struct {
 	ID, WorkerID, Name, Status, OS, Arch, ClusterNodeUID string
 	Capacity                                             int
-	BuildReady                                           bool
-	LastSeen                                             *time.Time
+	// Mirrors execution_nodes.concurrency_mode / auto_capacity so Claim can
+	// derive the node's effective build slot count.
+	ConcurrencyMode string `gorm:"column:concurrency_mode"`
+	AutoCapacity    int    `gorm:"column:auto_capacity"`
+	BuildReady      bool
+	LastSeen        *time.Time
 }
 
 func (nodeRecord) TableName() string { return "execution_nodes" }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
@@ -53,6 +54,15 @@ func validateNode(input NodeInput) (NodeInput, error) {
 	input.Name = name
 	if err != nil {
 		return input, err
+	}
+	// An omitted mode defaults to AUTO so existing callers that only pass
+	// Capacity keep their previous behavior; anything else must be a valid
+	// mode name.
+	if input.ConcurrencyMode == "" {
+		input.ConcurrencyMode = buildconcurrency.ModeAuto
+	}
+	if !buildconcurrency.ValidConcurrencyMode(input.ConcurrencyMode) {
+		return input, invalid("并发模式无效")
 	}
 	if !naming.ValidWorkerID(input.WorkerID) || input.Capacity < 1 || input.Capacity > 1000 {
 		return input, invalid("worker身份或容量无效")

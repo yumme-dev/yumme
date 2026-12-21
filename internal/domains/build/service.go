@@ -161,6 +161,13 @@ func (s *Service) SaveConfig(ctx context.Context, p authorization.Principal, ws,
 	})
 	return revision, err
 }
+func nodeIDOf(id *string) string {
+	if id == nil {
+		return ""
+	}
+	return *id
+}
+
 func (s *Service) authorizeInput(tx *gorm.DB, p authorization.Principal, ws, app string, in CreateInput) error {
 	actions := []authorization.Action{authorization.BuildWrite, authorization.SourceRead}
 	if in.AutoDeploy {
@@ -274,8 +281,27 @@ func (s *Service) prepareExecution(tx *gorm.DB, app string, expectedPolicyRevisi
 	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&node, "id = ?", spec.BuildNodeID).Error; err != nil {
 		return fail(err)
 	}
-	if !nodeReady(node, time.Now()) {
-		return fail(fmt.Errorf("%w: 构建节点资格未通过 (%s/%s, %s, buildReady=%t)", inventory.ErrNotReady, node.OS, node.Arch, node.Status, node.BuildReady))
+	now := time.Now()
+	if !nodeReady(node, now) {
+		// Multi-worker pool resilience: the policy's build node is only a
+		// display hint while queued. When it is not ready, any other ACTIVE,
+		// build-ready linux/amd64 node in the pool can host the build; the
+		// node is bound for real when a worker claims the shared queue.
+		var pool []nodeRecord
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id <> ? AND status = ? AND build_ready = ? AND os = ? AND arch = ?", spec.BuildNodeID, "ACTIVE", true, "linux", "amd64").Order("id").Find(&pool).Error; err != nil {
+			return fail(err)
+		}
+		fallback := nodeRecord{}
+		for _, candidate := range pool {
+			if nodeReady(candidate, now) {
+				fallback = candidate
+				break
+			}
+		}
+		if fallback.ID == "" {
+			return fail(fmt.Errorf("%w: 构建节点资格未通过 (%s/%s, %s, buildReady=%t)", inventory.ErrNotReady, node.OS, node.Arch, node.Status, node.BuildReady))
+		}
+		node = fallback
 	}
 	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&registry, "id = ?", spec.RegistryID).Error; err != nil {
 		return fail(err)
@@ -362,12 +388,21 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if err != nil {
 			return err
 		}
+		// Queue collapse happens only after full acceptance succeeded: older
+		// QUEUED builds of the same application are superseded by the newer
+		// request; STARTING/RUNNING builds are never touched. The applications
+		// row lock above serializes concurrent creations of this application.
+		if err := supersedeQueuedBuilds(tx, ws, app, current.UserID); err != nil {
+			return err
+		}
 		id, err := store.NextID(tx, "builds")
 		if err != nil {
 			return err
 		}
 		now := time.Now().UTC()
-		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, NodeID: preview.Execution.NodeID, RegistryID: registry.ID, Repository: preview.Execution.ImageRepository, Tag: id, Platform: Platform, ExecutionSnapshot: preview.Execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
+		// NodeID stays NULL while QUEUED: late binding assigns the node when a
+		// ready worker claims the shared queue.
+		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, NodeID: nil, RegistryID: registry.ID, Repository: preview.Execution.ImageRepository, Tag: id, Platform: Platform, ExecutionSnapshot: preview.Execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
 		if in.ExpectedServingRelease != "" {
 			record.ExpectedServingRelease = &in.ExpectedServingRelease
 		}
@@ -390,8 +425,37 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 	})
 	return out, err
 }
+
+// supersedeQueuedBuilds collapses the application's build queue: every
+// still-QUEUED build of the same application is canceled as SUPERSEDED while
+// running (occupied) builds are left untouched. The caller holds the
+// applications row lock inside the acceptance transaction, so concurrent
+// creations of the same application are serialized here.
+func supersedeQueuedBuilds(tx *gorm.DB, ws, app, actorID string) error {
+	var queued []buildRecord
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id = ? AND application_id = ? AND state = ?", ws, app, Queued).Order("created_at, id").Find(&queued).Error; err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	for i := range queued {
+		b := &queued[i]
+		b.State = Canceled
+		b.DesiredState = "CANCEL"
+		b.StopReason = "SUPERSEDED"
+		b.QueueReason = ""
+		b.FinishedAt = &now
+		if err := saveBuild(tx, b); err != nil {
+			return err
+		}
+		if err := audit.Record(tx, actorID, "build.superseded", "build", b.ID, &ws, &app); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) view(tx *gorm.DB, b buildRecord) (View, error) {
-	out := View{ID: b.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, ActorID: b.ActorID, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, ConfigRevision: b.ConfigRevision, Config: b.ConfigSnapshot, PolicyRevision: b.PolicyRevision, NodeID: b.NodeID, Repository: b.Repository, Platform: b.Platform, State: b.State, Stage: b.Stage, DesiredState: b.DesiredState, ErrorCode: b.ErrorCode, QueueReason: b.QueueReason, Version: b.Version, AutoDeploy: b.AutoDeploy, RuntimeConfigRevision: b.RuntimeConfigRevision, RetryOf: b.RetryOf, CreatedAt: b.CreatedAt, FinishedAt: b.FinishedAt}
+	out := View{ID: b.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, ActorID: b.ActorID, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, ConfigRevision: b.ConfigRevision, Config: b.ConfigSnapshot, PolicyRevision: b.PolicyRevision, NodeID: nodeIDOf(b.NodeID), Repository: b.Repository, Platform: b.Platform, State: b.State, Stage: b.Stage, DesiredState: b.DesiredState, ErrorCode: b.ErrorCode, StopReason: b.StopReason, QueueReason: b.QueueReason, Version: b.Version, AutoDeploy: b.AutoDeploy, RuntimeConfigRevision: b.RuntimeConfigRevision, RetryOf: b.RetryOf, CreatedAt: b.CreatedAt, FinishedAt: b.FinishedAt}
 	if b.SourceSnapshotID != nil {
 		out.SourceSnapshotID = *b.SourceSnapshotID
 	}

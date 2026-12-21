@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -53,12 +54,43 @@ type hostBuildExecution struct {
 	jobUID string
 }
 
-// 宿主构建从准备源码到日志收尾都属于同一次执行，取消需要等整条执行退出。
-var hostBuildMu sync.Mutex
-var hostBuildExecutions = map[string]*hostBuildExecution{}
+// attemptDirName derives the per-attempt directory name under the host build
+// roots. Only [A-Za-z0-9._-] survives, traversal shapes are rejected, and the
+// result is bounded, so a hostile attempt ID can never escape the roots that
+// concurrent builds share.
+func attemptDirName(attemptID string) (string, error) {
+	const maxAttemptIDRunes = 128
+	id := strings.TrimSpace(attemptID)
+	if id == "" || len(id) > maxAttemptIDRunes || id == "." || id == ".." || strings.Contains(id, "..") {
+		return "", fmt.Errorf("workerexec: attempt 标识无法映射为安全目录名 %q", attemptID)
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+		default:
+			return "", fmt.Errorf("workerexec: attempt 标识包含不安全字符 %q", attemptID)
+		}
+	}
+	return "attempt-" + id, nil
+}
 
-// 不同宿主构建共用源码、计划、凭据和 metadata 路径，进程内一次只允许一个任务使用。
-var hostBuildSlot = make(chan struct{}, 1)
+// hostBuildRoots resolves the per-attempt directory roots from Options, keeping
+// the fixed Pod-era locations when the overrides are unset.
+func (e *Executor) hostBuildRoots() (workspaceRoot, sourceAuthRoot, buildAuthRoot string) {
+	workspaceRoot = e.options.BuildWorkspaceRoot
+	if workspaceRoot == "" {
+		workspaceRoot = hostBuildWorkspace
+	}
+	sourceAuthRoot = e.options.SourceAuthRoot
+	if sourceAuthRoot == "" {
+		sourceAuthRoot = hostSourceAuthDir
+	}
+	buildAuthRoot = e.options.BuildAuthRoot
+	if buildAuthRoot == "" {
+		buildAuthRoot = buildrunner.BuildAuthDir
+	}
+	return workspaceRoot, sourceAuthRoot, buildAuthRoot
+}
 
 func (e *Executor) hostJobUID(task kube.BuildTask) string {
 	return hostJobUIDPrefix + task.StableJobName
@@ -76,11 +108,11 @@ func (e *Executor) runHostBuild(ctx context.Context, command *platformv1.WorkerB
 		// 控制面已持久化宿主稳定 UID：沿用，绝不发明新值。
 		jobUID = command.JobUid
 	}
-	hostBuildMu.Lock()
+	e.hostBuildMu.Lock()
 	// 受理后控制面可能同时下发 RECONCILE，已有执行会自行上报，不重复操作固定工作目录。
-	if existing := hostBuildExecutions[task.AttemptID]; existing != nil {
+	if existing := e.hostBuildExecutions[task.AttemptID]; existing != nil {
 		runningJobUID := existing.jobUID
-		hostBuildMu.Unlock()
+		e.hostBuildMu.Unlock()
 		if command.Action == "RECONCILE" {
 			// 在途任务若长时间无新日志（如拉取基础镜像或规划阶段联网），控制面在 90s 后会下发 RECONCILE；
 			// 上报 RUNNING 刷新活跃时间并退出 RECONCILING，避免仍在执行的构建 5 分钟后被误判为 LOST。
@@ -90,30 +122,31 @@ func (e *Executor) runHostBuild(ctx context.Context, command *platformv1.WorkerB
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	execution := &hostBuildExecution{cancel: cancel, done: make(chan struct{}), jobUID: jobUID}
-	hostBuildExecutions[task.AttemptID] = execution
-	hostBuildMu.Unlock()
+	e.hostBuildExecutions[task.AttemptID] = execution
+	e.hostBuildMu.Unlock()
 	defer func() {
 		cancel()
-		hostBuildMu.Lock()
-		delete(hostBuildExecutions, task.AttemptID)
+		e.hostBuildMu.Lock()
+		delete(e.hostBuildExecutions, task.AttemptID)
 		close(execution.done)
-		hostBuildMu.Unlock()
+		e.hostBuildMu.Unlock()
 	}()
 	if command.Action == "RUN" {
 		if err := emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "ACCEPTED", JobUid: jobUID}); err != nil {
 			return err
 		}
 	}
-	select {
-	case hostBuildSlot <- struct{}{}:
-		defer func() { <-hostBuildSlot }()
-	case <-ctx.Done():
-		return ctx.Err()
+	// 并发槽位由 BuildKit pool 分发（多节点发现 + 缓存感知粘性路由），取代旧的全局单槽：
+	// 不同应用可真正并行，各自使用互不干扰的 attempt 隔离目录。
+	targetAddr, _, release, err := e.buildPool.Acquire(ctx, task.ApplicationID)
+	if err != nil {
+		return err
 	}
+	defer release()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err := e.hostBuildRun(ctx, command, task, jobUID, emitter)
+	err = e.hostBuildRun(ctx, command, task, jobUID, emitter, targetAddr)
 	if err != nil {
 		// 可运维性：错误携带 attempt 标识，区分并发/重试中的多个构建。
 		return fmt.Errorf("workerexec: 宿主构建 %s: %w", command.AttemptId, err)
@@ -121,18 +154,25 @@ func (e *Executor) runHostBuild(ctx context.Context, command *platformv1.WorkerB
 	return nil
 }
 
-// hostSecretPath 是第 i 个构建密钥的文件路径。与 pod 路径同一契约：
-// 固定目录 buildrunner.BuildAuthDir 下的 secret-<序号>，参数校验器只接受该形态。
-func hostSecretPath(i int) string {
-	return filepath.Join(buildrunner.BuildAuthDir, "secret-"+strconv.Itoa(i))
-}
-
-// hostBuildArgs 生成交给固定校验器的 buildctl 参数；args[0] 是校验契约的子命令标记。
-func hostBuildArgs(task kube.BuildTask) []string {
+// hostBuildArgsAt 生成交给固定校验器的 buildctl 参数（attempt 隔离坐标）；args[0] 是校验契约
+// 的子命令标记。零值 BuildPaths 保持固定 Pod 布局，供既有调用方与固定布局测试使用。
+func hostBuildArgsAt(task kube.BuildTask, bp buildrunner.BuildPaths) []string {
+	workspace := bp.Workspace
+	if workspace == "" {
+		workspace = hostBuildWorkspace
+	}
+	buildAuth := bp.BuildAuth
+	if buildAuth == "" {
+		buildAuth = buildrunner.BuildAuthDir
+	}
+	metadata := bp.Metadata
+	if metadata == "" {
+		metadata = HostBuildFixedMetadataPath
+	}
 	args := []string{"build", "--frontend=dockerfile.v0",
-		"--metadata-file=" + HostBuildFixedMetadataPath,
-		"--local=context=/workspace/source/" + task.Context,
-		"--local=dockerfile=/workspace/source/" + filepath.Dir(task.Dockerfile),
+		"--metadata-file=" + metadata,
+		"--local=context=" + filepath.Join(workspace, "source", task.Context),
+		"--local=dockerfile=" + filepath.Join(workspace, "source", filepath.Dir(task.Dockerfile)),
 		"--opt=filename=" + filepath.Base(task.Dockerfile),
 		"--opt=platform=" + task.Platform,
 		"--output=type=image,name=" + task.ImageTag + ",push=true"}
@@ -143,9 +183,14 @@ func hostBuildArgs(task kube.BuildTask) []string {
 		args = append(args, "--opt=build-arg:"+key+"="+task.BuildArgs[key])
 	}
 	for i, secret := range task.Secrets {
-		args = append(args, "--secret=id="+secret.ID+",src="+hostSecretPath(i))
+		args = append(args, "--secret=id="+secret.ID+",src="+filepath.Join(buildAuth, "secret-"+strconv.Itoa(i)))
 	}
 	return args
+}
+
+// hostBuildArgs 生成交给固定校验器的 buildctl 参数；args[0] 是校验契约的子命令标记。
+func hostBuildArgs(task kube.BuildTask) []string {
+	return hostBuildArgsAt(task, buildrunner.BuildPaths{})
 }
 
 // writeHostSecrets 把构建密钥写成 dir 下的 secret-<序号> 文件。目录先整体清掉
@@ -261,41 +306,59 @@ func (w hostLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerBuildCommand, task kube.BuildTask, jobUID string, emitter Emitter) error {
+func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerBuildCommand, task kube.BuildTask, jobUID string, emitter Emitter, buildkitAddr string) error {
 	// Fail-closed pre-check for builds already frozen to Railpack before touching
 	// host filesystem paths (GIT auto-detected Railpack is re-checked post-clone).
 	if task.Method == kube.MethodRailpack && !e.hostRailpackReady() {
 		return e.railpackUnavailable(command, jobUID, emitter)
 	}
 
-	// Fixed workspace root: worker prepares world-readable source; daemon writes metadata.
-	if err := os.MkdirAll(hostBuildWorkspace, 0755); err != nil {
+	// Per-attempt isolation: every concurrent build lives in its own
+	// attempt-<id> subtree under the workspace/auth roots, cleaned on exit
+	// without touching the shared parent mount points.
+	workspaceRoot, sourceAuthRoot, buildAuthRoot := e.hostBuildRoots()
+	dirName, err := attemptDirName(command.AttemptId)
+	if err != nil {
 		return err
 	}
-	_ = os.Remove(HostBuildFixedMetadataPath)
+	attemptWorkspace := filepath.Join(workspaceRoot, dirName)
+	attemptSourceDir := filepath.Join(attemptWorkspace, "source")
+	attemptPlanDir := filepath.Join(attemptWorkspace, "railpack")
+	attemptMetadataPath := filepath.Join(attemptWorkspace, "buildkit-metadata.json")
+	attemptSourceAuthDir := filepath.Join(sourceAuthRoot, dirName)
+	attemptBuildAuthDir := filepath.Join(buildAuthRoot, dirName)
+
+	// Attempt workspace: worker prepares world-readable source; daemon writes metadata.
+	if err := os.MkdirAll(attemptWorkspace, 0755); err != nil {
+		return err
+	}
+	// Clean up all three per-attempt directories on exit; the parent roots
+	// (container mount points) are never removed so sibling concurrent
+	// builds stay untouched.
+	defer os.RemoveAll(attemptWorkspace)
+	defer os.RemoveAll(attemptSourceAuthDir)
+	defer os.RemoveAll(attemptBuildAuthDir)
+	_ = os.Remove(attemptMetadataPath)
 
 	// RECONCILE may omit the source grant token (e.g. recovery after worker restart):
 	// if no live process or metadata exists, report the error truthfully without faking completion.
 	// GIT builds carry GitSource instead of a snapshot token and follow the clone branch below.
 	if command.GitSource == nil && (task.Source.Token == nil || len(task.Source.Token) == 0) {
-		if _, err := os.Stat(HostBuildFixedMetadataPath); err == nil {
-			data, err := os.ReadFile(HostBuildFixedMetadataPath)
-			if err == nil {
-				if digest, err := buildrunner.HostBuildDigest(data); err == nil && digest != "" {
-					return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "SUCCEEDED", JobUid: jobUID, Digest: digest})
-				}
+		if data, err := os.ReadFile(attemptMetadataPath); err == nil {
+			if digest, err := buildrunner.HostBuildDigest(data); err == nil && digest != "" {
+				return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "SUCCEEDED", JobUid: jobUID, Digest: digest})
 			}
 		}
 		return fmt.Errorf("workerexec: RECONCILE 缺少源码授权令牌且无可信 metadata")
 	}
 	// Clear previous source tree: both archive extraction and git clone expect an empty target.
-	if err := os.RemoveAll(hostBuildSourceDir); err != nil {
+	if err := os.RemoveAll(attemptSourceDir); err != nil {
 		return err
 	}
 	if command.GitSource != nil {
 		// GIT build: shallow clone via ephemeral GIT_ASKPASS so credentials never appear
 		// in repository URLs, command arguments, or build logs.
-		if err := os.MkdirAll(hostSourceAuthDir, 0700); err != nil {
+		if err := os.MkdirAll(attemptSourceAuthDir, 0700); err != nil {
 			return err
 		}
 		if _, err := gitclone.Clone(ctx, gitclone.Options{
@@ -304,15 +367,15 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 			CommitSHA: command.GitSource.CommitSha,
 			Username:  command.GitSource.Username,
 			Token:     string(command.GitSource.Token),
-			DestDir:   hostBuildSourceDir,
-			AuthDir:   hostSourceAuthDir,
+			DestDir:   attemptSourceDir,
+			AuthDir:   attemptSourceAuthDir,
 		}); err != nil {
 			return err
 		}
 		if command.BuildMethod == "" {
 			// Auto-detect Dockerfile vs Railpack against the cloned tree, matching
 			// internal/domains/build/method.go resolveMethod.
-			dockerfile, railpack := detectGitBuildMethod(hostBuildSourceDir, task.Context)
+			dockerfile, railpack := detectGitBuildMethod(attemptSourceDir, task.Context)
 			if railpack {
 				task.Method, task.Dockerfile = kube.MethodRailpack, ""
 			} else {
@@ -320,27 +383,27 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 			}
 		}
 	} else {
-		// Prepare uploaded source snapshot: token file must sit at the fixed contract path.
-		if err := os.MkdirAll(hostSourceAuthDir, 0700); err != nil {
+		// Prepare uploaded source snapshot: the attempt token file sits inside
+		// the attempt's source-auth directory (removed with the whole directory on exit).
+		if err := os.MkdirAll(attemptSourceAuthDir, 0700); err != nil {
 			return err
 		}
-		const hostTokenPath = hostSourceAuthDir + "/source-token"
-		if err := os.WriteFile(hostTokenPath, task.Source.Token, 0600); err != nil {
+		attemptTokenPath := filepath.Join(attemptSourceAuthDir, "source-token")
+		if err := os.WriteFile(attemptTokenPath, task.Source.Token, 0600); err != nil {
 			return err
 		}
-		defer os.Remove(hostTokenPath)
-		if err := buildrunner.PrepareSource(ctx, buildrunner.PrepareOptions{
-			URI: task.Source.URI, TokenFile: hostTokenPath,
+		if err := buildrunner.PrepareSourceAt(ctx, buildrunner.PrepareOptions{
+			URI: task.Source.URI, TokenFile: attemptTokenPath,
 			ArchiveSHA256: task.Source.ArchiveSHA256,
 			MaxBytes:      task.Source.MaxBytes,
-			Destination:   hostBuildSourceDir,
+			Destination:   attemptSourceDir,
 			Dockerfile:    task.Dockerfile,
-		}); err != nil {
+		}, attemptWorkspace, attemptTokenPath); err != nil {
 			return err
 		}
 	}
 	// Make prepared source readable by the dedicated BuildKit daemon user.
-	if err := hostWorldReadable(hostBuildSourceDir); err != nil {
+	if err := hostWorldReadable(attemptSourceDir); err != nil {
 		return err
 	}
 
@@ -349,17 +412,18 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 	if railpack && !e.hostRailpackReady() {
 		return e.railpackUnavailable(command, jobUID, emitter)
 	}
+	buildPaths := buildrunner.BuildPaths{Workspace: attemptWorkspace, BuildAuth: attemptBuildAuthDir, Metadata: attemptMetadataPath, Plan: attemptPlanDir}
 	var args []string
 	var mounts []buildrunner.RailpackMount
 	if railpack {
 		var err error
-		if args, mounts, err = e.hostRailpackArgs(task); err != nil {
+		if args, mounts, err = e.hostRailpackArgsAt(task, buildPaths); err != nil {
 			return fmt.Errorf("workerexec: Railpack 构建参数无效: %w", err)
 		}
 	} else {
-		args = hostBuildArgs(task)
+		args = hostBuildArgsAt(task, buildPaths)
 	}
-	if err := buildrunner.ValidateBuildArgs(args); err != nil {
+	if err := buildrunner.ValidateBuildArgsAt(args, buildPaths); err != nil {
 		// 可运维性：只输出参数键名（不含值，防泄漏 build-arg 敏感值）。
 		keys := make([]string, 0, len(args))
 		for _, arg := range args {
@@ -390,14 +454,12 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 		return err
 	}
 
-	// 构建密钥文件：固定目录、0700/0600，构建结束（含失败、取消）无条件清理。
-	// defer 先于写入登记，写到一半失败也不会残留。目录本身是容器化部署的挂载点，
-	// 只能清空内容，不能删除。
-	defer func() { _ = clearDirContents(buildrunner.BuildAuthDir) }()
+	// 构建密钥文件：attempt 专属目录、0700/0600，构建结束（含失败、取消）整体删除。
+	// defer 先于写入登记，写到一半失败也不会残留；兄弟 attempt 的目录互不可见。
 	if railpack {
-		err = writeHostMounts(buildrunner.BuildAuthDir, mounts)
+		err = writeHostMounts(attemptBuildAuthDir, mounts)
 	} else {
-		err = writeHostSecrets(buildrunner.BuildAuthDir, task.Secrets)
+		err = writeHostSecrets(attemptBuildAuthDir, task.Secrets)
 	}
 	if err != nil {
 		return err
@@ -432,8 +494,9 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 		}
 		uid, gid := railpackDropIdentity()
 		result, planErr := buildrunner.PlanRailpack(ctx, buildrunner.PlanOptions{
-			Binary: e.options.RailpackPath, SourceDir: filepath.Join(hostBuildWorkspace, "source", filepath.FromSlash(task.Context)),
+			Binary: e.options.RailpackPath, SourceDir: filepath.Join(attemptWorkspace, "source", filepath.FromSlash(task.Context)),
 			Args: task.BuildArgs, SecretNames: secretIDs(task.Secrets), DropToUID: uid, DropToGID: gid, Output: redactor,
+			WorkspaceDir: attemptWorkspace, PlanDir: attemptPlanDir,
 		})
 		if planErr != nil {
 			if ctx.Err() != nil {
@@ -454,10 +517,10 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 		}
 	}
 
-	// buildctl 提交：构建在守护进程侧执行；stdout/stderr 合流后分块上报。
+	// buildctl 提交：构建在 pool 选中的 BuildKit 端点（守护进程侧）执行；stdout/stderr 合流后分块上报。
 	// args[0] 是固定校验契约的子命令标记，buildctl 的 build 子命令参数就是 args 本身；
-	// metadata 由 buildctl --metadata-file 写入固定路径（与 pod 路径同契约）。
-	cmdArgs := append([]string{"--addr", e.options.BuildKitAddr}, args...)
+	// metadata 由 buildctl --metadata-file 写入 attempt 隔离路径（与 pod 路径同契约）。
+	cmdArgs := append([]string{"--addr", buildkitAddr}, args...)
 	cmd := exec.CommandContext(ctx, e.options.HostBuildCtl, cmdArgs...)
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DOCKER_CONFIG=" + credDir, "TMPDIR=" + credDir}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -478,8 +541,8 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 		return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: "BUILD_EXEC_FAILED"})
 	}
 
-	// 摘要：只取守护写入 metadata 的可信 digest，绝不由日志文本推断。
-	data, err := os.ReadFile(HostBuildFixedMetadataPath)
+	// 摘要：只取守护写入 attempt metadata 的可信 digest，绝不由日志文本推断。
+	data, err := os.ReadFile(attemptMetadataPath)
 	if err != nil {
 		return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: "ARTIFACT_METADATA_MISSING"})
 	}
@@ -492,9 +555,9 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 
 // cancelHostBuild 取消在飞执行并等待源码准备、规划、构建和清理全部退出后才发射 STOPPED。
 func (e *Executor) cancelHostBuild(ctx context.Context, command *platformv1.WorkerBuildCommand, emitter Emitter) error {
-	hostBuildMu.Lock()
-	execution := hostBuildExecutions[command.AttemptId]
-	hostBuildMu.Unlock()
+	e.hostBuildMu.Lock()
+	execution := e.hostBuildExecutions[command.AttemptId]
+	e.hostBuildMu.Unlock()
 	jobUID := command.JobUid
 	if execution != nil {
 		execution.cancel()

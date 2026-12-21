@@ -349,13 +349,13 @@ func TestHostBuildReconcileWhileRunningReportsRunning(t *testing.T) {
 	attemptID := "attempt-reconcile-running"
 	runningJobUID := "host-stable-job-1"
 
-	hostBuildMu.Lock()
-	hostBuildExecutions[attemptID] = &hostBuildExecution{cancel: func() {}, done: make(chan struct{}), jobUID: runningJobUID}
-	hostBuildMu.Unlock()
+	executor.hostBuildMu.Lock()
+	executor.hostBuildExecutions[attemptID] = &hostBuildExecution{cancel: func() {}, done: make(chan struct{}), jobUID: runningJobUID}
+	executor.hostBuildMu.Unlock()
 	t.Cleanup(func() {
-		hostBuildMu.Lock()
-		delete(hostBuildExecutions, attemptID)
-		hostBuildMu.Unlock()
+		executor.hostBuildMu.Lock()
+		delete(executor.hostBuildExecutions, attemptID)
+		executor.hostBuildMu.Unlock()
 	})
 
 	emitter := newRecordingEmitter()

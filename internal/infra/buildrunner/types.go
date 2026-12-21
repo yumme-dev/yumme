@@ -4,6 +4,7 @@ package buildrunner
 import (
 	"errors"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -20,6 +21,46 @@ const BuildAuthDir = "/run/build-auth"
 
 // 路径只在包内测试替换；生产CLI不能选择宿主路径、执行器或metadata结果位置。
 type paths struct{ workspace, sourceToken, sourceAuth, buildAuth, runtime, metadata, result, script, plan string }
+
+// BuildPaths describes the isolated workspace, auth, metadata, and Railpack
+// plan paths for a single build attempt. Host builds run several attempts
+// concurrently in one worker process, each confined to its own subtrees
+// instead of the fixed Pod locations (/workspace, /run/build-auth).
+type BuildPaths struct {
+	Workspace string // e.g. "/workspace/attempt-123" (contains "source/" subdir)
+	BuildAuth string // e.g. "/run/build-auth/attempt-123"
+	Metadata  string // e.g. "/workspace/attempt-123/buildkit-metadata.json"
+	Plan      string // e.g. "/workspace/attempt-123/railpack"
+}
+
+// resolve converts per-attempt paths into the internal path set used by the
+// argument validator and planner. An empty Plan defaults to
+// "<Workspace>/railpack". Every field must be a cleaned absolute path without
+// traversal or control characters; fields the validator does not inspect keep
+// their fixed Pod values.
+func (bp BuildPaths) resolve() (paths, error) {
+	p := fixedPaths()
+	if bp.Workspace == "" || bp.BuildAuth == "" || bp.Metadata == "" {
+		return paths{}, ErrInvalid
+	}
+	if bp.Plan == "" {
+		bp.Plan = filepath.Join(bp.Workspace, "railpack")
+	}
+	for _, value := range []string{bp.Workspace, bp.BuildAuth, bp.Metadata, bp.Plan} {
+		if !isolatedPathValid(value) {
+			return paths{}, ErrInvalid
+		}
+	}
+	p.workspace, p.buildAuth, p.metadata, p.plan = bp.Workspace, bp.BuildAuth, bp.Metadata, bp.Plan
+	return p, nil
+}
+
+// isolatedPathValid reports whether value is a cleaned absolute path: relative
+// paths and trailing separators are rejected, ".." (and ".") segments cannot
+// survive Clean on an absolute path, and NUL/CR/LF never belong in a path.
+func isolatedPathValid(value string) bool {
+	return filepath.IsAbs(value) && filepath.Clean(value) == value && !strings.ContainsAny(value, "\x00\r\n")
+}
 
 func fixedPaths() paths {
 	return paths{workspace: "/workspace", sourceToken: "/run/source-auth/source-token", sourceAuth: "/run/source-auth", buildAuth: BuildAuthDir, runtime: "/run/yumme-runtime", metadata: "/workspace/buildkit-metadata.json", result: "/dev/termination-log", script: "/usr/local/bin/buildctl-daemonless.sh", plan: RailpackPlanDir}

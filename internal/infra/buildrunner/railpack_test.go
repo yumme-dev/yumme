@@ -490,3 +490,231 @@ func TestRailpackNameAndImageHelpers(t *testing.T) {
 		t.Fatalf("摘要行不符: %s", got)
 	}
 }
+
+// 覆盖值必须把全部生成路径改指到单个 attempt：metadata、上下文、计划目录与 secret
+// 文件都在 attempt 自己的子树里，且能被 ValidateBuildArgsAt 按 attempt 坐标原样接受。
+func TestRailpackBuildArgsHonorsPerAttemptPathOverrides(t *testing.T) {
+	p, _ := railpackFixture(t)
+	bp := attemptBuildPaths(p, "attempt-9")
+	input := railpackInput()
+	input.WorkspaceDir, input.BuildAuthDir, input.MetadataPath, input.PlanDir = bp.Workspace, bp.BuildAuth, bp.Metadata, bp.Plan
+	args, mounts, err := RailpackBuildArgs(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateBuildArgsAt(args, bp); err != nil {
+		t.Fatalf("per-attempt 参数被 ValidateBuildArgsAt 拒绝: %v\n%v", err, args)
+	}
+	joined := strings.Join(args, "\n")
+	for _, want := range []string{
+		"--metadata-file=" + bp.Metadata,
+		"--local=context=" + bp.Workspace + "/source/services/web",
+		"--local=dockerfile=" + bp.Plan,
+		"--secret=id=NPM_TOKEN,src=" + bp.BuildAuth + "/secret-0",
+		"--secret=id=NODE_ENV,src=" + bp.BuildAuth + "/arg-0",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("缺少 attempt 路径 %q:\n%s", want, joined)
+		}
+	}
+	if len(mounts) != 4 {
+		t.Fatalf("挂载数量不符: %+v", mounts)
+	}
+}
+
+// 零覆盖值必须逐字节保持既有固定布局：既被固定校验器接受，也被按固定 BuildPaths
+// 构造的 ValidateBuildArgsAt（含 Plan 留空走默认值）接受。
+func TestRailpackBuildArgsZeroOverridesKeepFixedOutput(t *testing.T) {
+	args, _, err := RailpackBuildArgs(railpackInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateBuildArgs(args); err != nil {
+		t.Fatalf("零覆盖值改变了既有输出: %v", err)
+	}
+	joined := strings.Join(args, "\n")
+	for _, want := range []string{
+		"--metadata-file=/workspace/buildkit-metadata.json",
+		"--local=context=/workspace/source/services/web",
+		"--local=dockerfile=" + RailpackPlanDir,
+		"--secret=id=NPM_TOKEN,src=" + BuildAuthDir + "/secret-0",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("固定布局被改变，缺少 %q:\n%s", want, joined)
+		}
+	}
+	fixed := BuildPaths{Workspace: "/workspace", BuildAuth: BuildAuthDir, Metadata: "/workspace/buildkit-metadata.json", Plan: RailpackPlanDir}
+	if err := ValidateBuildArgsAt(args, fixed); err != nil {
+		t.Fatalf("固定 BuildPaths 应接受零覆盖输出: %v", err)
+	}
+	defaulted := BuildPaths{Workspace: "/workspace", BuildAuth: BuildAuthDir, Metadata: "/workspace/buildkit-metadata.json"}
+	if err := ValidateBuildArgsAt(args, defaulted); err != nil {
+		t.Fatalf("空 Plan 未默认到 RailpackPlanDir: %v", err)
+	}
+}
+
+func TestRailpackBuildArgsRejectsUnsafeOverrides(t *testing.T) {
+	cases := map[string]func(*RailpackBuildInput){
+		"工作区为相对路径":       func(in *RailpackBuildInput) { in.WorkspaceDir = "workspace/attempt-1" },
+		"工作区含穿越":         func(in *RailpackBuildInput) { in.WorkspaceDir = "/workspace/../evil" },
+		"工作区尾部斜杠":        func(in *RailpackBuildInput) { in.WorkspaceDir = "/workspace/attempt-1/" },
+		"auth 为相对路径":     func(in *RailpackBuildInput) { in.BuildAuthDir = "run/build-auth" },
+		"auth 含换行":       func(in *RailpackBuildInput) { in.BuildAuthDir = "/run/build-auth\nx" },
+		"metadata 为相对路径": func(in *RailpackBuildInput) { in.MetadataPath = "meta.json" },
+		"metadata 含空字节":  func(in *RailpackBuildInput) { in.MetadataPath = "/workspace/attempt-1\x00/meta.json" },
+		"plan 为相对路径":     func(in *RailpackBuildInput) { in.PlanDir = "railpack" },
+		"plan 含穿越":       func(in *RailpackBuildInput) { in.PlanDir = "/workspace/attempt-1/../railpack" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			input := railpackInput()
+			mutate(&input)
+			if _, _, err := RailpackBuildArgs(input); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("应拒绝非法覆盖值: %v", err)
+			}
+		})
+	}
+}
+
+// 计划必须严格写进 attempt 自己的计划目录：planRailpack 收到覆盖后的 p 时全部产物
+// （plan、info、work 目录）都落在 PlanDir 内，且不触碰默认计划目录。
+func TestPlanRailpackWritesPlanInsideCustomPlanDir(t *testing.T) {
+	p, source := railpackFixture(t)
+	planDir := filepath.Join(p.workspace, "attempt-1", "railpack")
+	overridden, err := overridePlanDir(p, planDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, record := fakeRailpack(t, okBody)
+	var output bytes.Buffer
+	result, err := planRailpack(context.Background(), PlanOptions{
+		Binary: binary, SourceDir: filepath.Join(source, "app"), Output: &output,
+	}, overridden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(planDir, RailpackPlanFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	if result.PlanSHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("计划摘要不符: %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(planDir, railpackInfoFile)); err != nil {
+		t.Fatalf("info 文件应写在 PlanDir 内: %v", err)
+	}
+	if _, err := os.Stat(p.plan); !os.IsNotExist(err) {
+		t.Fatalf("默认计划目录不得被触碰: %v", err)
+	}
+	recorded, _ := os.ReadFile(record)
+	if !strings.Contains(string(recorded), "--plan-out "+filepath.Join(planDir, RailpackPlanFile)) {
+		t.Fatalf("计划输出未指向 PlanDir: %s", recorded)
+	}
+}
+
+// 导出入口的 PlanDir 校验在任何非法形态下都先于 Railpack 进程启动。
+// SourceDir 用纯字符串 "/workspace/source"（固定布局合法形态），使断言只针对 PlanDir。
+func TestPlanRailpackRejectsUnsafePlanDir(t *testing.T) {
+	for name, planDir := range map[string]string{
+		"相对路径": "workspace/attempt-1/railpack",
+		"穿越":   "/workspace/../tmp/evil",
+		"尾部斜杠": "/workspace/attempt-1/railpack/",
+		"空字节":  "/workspace/attempt-1\x00/railpack",
+		"换行":   "/workspace/attempt-1\n/railpack",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := railpackFixture(t)
+			binary, record := fakeRailpack(t, okBody)
+			if _, err := PlanRailpack(context.Background(), PlanOptions{Binary: binary, SourceDir: "/workspace/source", PlanDir: planDir}); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("应拒绝非法 PlanDir %q: %v", planDir, err)
+			}
+			if _, err := os.Stat(record); !os.IsNotExist(err) {
+				t.Fatal("PlanDir 非法时不应启动 Railpack")
+			}
+			_ = p
+		})
+	}
+}
+
+// PlanOptions.WorkspaceDir must re-anchor the whole planning flow onto one
+// attempt workspace: a SourceDir under <WorkspaceDir>/source is accepted, the
+// scratch .railpack-work-* directory is created (and removed) inside
+// <WorkspaceDir>, and plan outputs stay inside PlanDir.
+func TestPlanRailpackHonorsWorkspaceDirOverride(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace", "attempt-1")
+	planDir := filepath.Join(workspace, "railpack")
+	source := filepath.Join(workspace, "source", "app")
+	if err := os.MkdirAll(source, 0755); err != nil {
+		t.Fatal(err)
+	}
+	binary, record := fakeRailpack(t, okBody)
+	var output bytes.Buffer
+	result, err := PlanRailpack(context.Background(), PlanOptions{
+		Binary: binary, SourceDir: source, Output: &output,
+		WorkspaceDir: workspace, PlanDir: planDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(planDir, RailpackPlanFile)); err != nil {
+		t.Fatalf("计划文件应写在 attempt 计划目录: %v", err)
+	}
+	sum := sha256.Sum256(mustRead(t, filepath.Join(planDir, RailpackPlanFile)))
+	if result.PlanSHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("计划摘要不符: %+v", result)
+	}
+	// Scratch work dirs live inside the attempt workspace and are cleaned up.
+	if work, _ := filepath.Glob(filepath.Join(workspace, ".railpack-work-*")); len(work) != 0 {
+		t.Fatalf("临时工作目录未清理: %v", work)
+	}
+	recorded := string(mustRead(t, record))
+	if !strings.Contains(recorded, "--plan-out "+filepath.Join(planDir, RailpackPlanFile)) {
+		t.Fatalf("计划输出未指向 PlanDir: %s", recorded)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(recorded), source) {
+		t.Fatalf("Railpack 的源码目录应是 <WorkspaceDir>/source 子目录: %s", recorded)
+	}
+}
+
+// A workspace override must reject SourceDir trees outside
+// <WorkspaceDir>/source, keeping each attempt confined to its own subtree.
+func TestPlanRailpackWorkspaceDirRejectsForeignSourceDir(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace", "attempt-1")
+	foreign := filepath.Join(root, "other-attempt", "source", "app")
+	if err := os.MkdirAll(foreign, 0755); err != nil {
+		t.Fatal(err)
+	}
+	binary, record := fakeRailpack(t, okBody)
+	if _, err := PlanRailpack(context.Background(), PlanOptions{
+		Binary: binary, SourceDir: foreign,
+		WorkspaceDir: workspace, PlanDir: filepath.Join(workspace, "railpack"),
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("越出 attempt 工作区的源码目录应被拒绝: %v", err)
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Fatal("校验失败时不应启动 Railpack")
+	}
+	// Unsafe workspace values are rejected before any process starts.
+	for _, workspace := range []string{"workspace/attempt-1", "/workspace/attempt-1/", "/workspace/../evil"} {
+		if _, err := PlanRailpack(context.Background(), PlanOptions{
+			Binary: binary, SourceDir: "/workspace/source", WorkspaceDir: workspace,
+		}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("应拒绝非法 WorkspaceDir %q: %v", workspace, err)
+		}
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Fatal("WorkspaceDir 非法时不应启动 Railpack")
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}

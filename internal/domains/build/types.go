@@ -138,6 +138,7 @@ type View struct {
 	Stage                  string     `json:"stage"`
 	DesiredState           string     `json:"desiredState"`
 	ErrorCode              string     `json:"errorCode,omitempty"`
+	StopReason             string     `json:"stopReason,omitempty"`
 	QueueReason            string     `json:"queueReason,omitempty"`
 	Version                int64      `json:"version"`
 	AutoDeploy             bool       `json:"autoDeploy"`

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -346,5 +347,226 @@ func TestRedactingWriterPreservesUTF8Boundaries(t *testing.T) {
 	want := strings.ReplaceAll(sample, string(secret), "[REDACTED]")
 	if joined.String() != want {
 		t.Fatalf("拼接结果不符:\nactual=%q\nwant  =%q", joined.String(), want)
+	}
+}
+
+// attemptBuildPaths derives coherent per-attempt locations under the test
+// roots, mirroring how a worker isolates concurrent host builds.
+func attemptBuildPaths(p paths, name string) BuildPaths {
+	return BuildPaths{
+		Workspace: filepath.Join(p.workspace, name),
+		BuildAuth: filepath.Join(p.buildAuth, name),
+		Metadata:  filepath.Join(p.workspace, name, "buildkit-metadata.json"),
+		Plan:      filepath.Join(p.workspace, name, "railpack"),
+	}
+}
+
+func validDockerfileArgsAt(bp BuildPaths) []string {
+	return []string{"build", "--frontend=dockerfile.v0",
+		"--metadata-file=" + bp.Metadata,
+		"--local=context=" + filepath.Join(bp.Workspace, "source"),
+		"--local=dockerfile=" + filepath.Join(bp.Workspace, "source"),
+		"--opt=filename=Dockerfile", "--opt=platform=linux/amd64",
+		"--output=type=image,name=registry.example/app:build-1,push=true",
+		"--opt=build-arg:MODE=literal; not-shell",
+		"--secret=id=npm,src=" + filepath.Join(bp.BuildAuth, "secret-0")}
+}
+
+func validRailpackArgsAt(bp BuildPaths) []string {
+	return []string{"build", "--frontend=gateway.v0",
+		"--metadata-file=" + bp.Metadata,
+		"--local=context=" + filepath.Join(bp.Workspace, "source"),
+		"--local=dockerfile=" + bp.Plan,
+		"--opt=source=ghcr.io/railwayapp/railpack-frontend:v0.99.0@sha256:" + strings.Repeat("a", 64),
+		"--opt=filename=" + RailpackPlanFile,
+		"--opt=platform=linux/amd64",
+		"--opt=build-arg:secrets-hash=" + strings.Repeat("b", 64),
+		"--opt=build-arg:cache-key=app_one",
+		"--output=type=image,name=registry.example/app:build-1,push=true",
+		"--secret=id=NPM_TOKEN,src=" + filepath.Join(bp.BuildAuth, "secret-0")}
+}
+
+// Both build shapes must validate against their own attempt's locations, for
+// every attempt, with Plan defaulting to <Workspace>/railpack.
+func TestValidateBuildArgsAtAcceptsIsolatedPerAttemptArgs(t *testing.T) {
+	p := testPaths(t)
+	for _, name := range []string{"attempt-1", "attempt-2"} {
+		bp := attemptBuildPaths(p, name)
+		if err := ValidateBuildArgsAt(validDockerfileArgsAt(bp), bp); err != nil {
+			t.Fatalf("%s 的 Dockerfile 参数被拒: %v", name, err)
+		}
+		if err := ValidateBuildArgsAt(validRailpackArgsAt(bp), bp); err != nil {
+			t.Fatalf("%s 的 Railpack 参数被拒: %v", name, err)
+		}
+	}
+	// 空计划目录按默认值落到 <Workspace>/railpack，同一组 Railpack 参数仍然合法。
+	bp := attemptBuildPaths(p, "attempt-1")
+	bp.Plan = ""
+	if err := ValidateBuildArgsAt(validRailpackArgsAt(attemptBuildPaths(p, "attempt-1")), bp); err != nil {
+		t.Fatalf("空 Plan 未按默认目录校验: %v", err)
+	}
+}
+
+func TestValidateBuildArgsAtRejectsUnsafePathsAndCrossAttemptTraversal(t *testing.T) {
+	p := testPaths(t)
+	bp := attemptBuildPaths(p, "attempt-1")
+	other := attemptBuildPaths(p, "attempt-2")
+	cleanArgs := validDockerfileArgsAt(bp)
+	for name, mutate := range map[string]func(*BuildPaths){
+		"工作区为空":          func(bp *BuildPaths) { bp.Workspace = "" },
+		"auth 目录为空":      func(bp *BuildPaths) { bp.BuildAuth = "" },
+		"metadata 为空":    func(bp *BuildPaths) { bp.Metadata = "" },
+		"工作区为相对路径":       func(bp *BuildPaths) { bp.Workspace = "workspace/attempt-1" },
+		"auth 为相对路径":     func(bp *BuildPaths) { bp.BuildAuth = "run/build-auth/attempt-1" },
+		"metadata 为相对路径": func(bp *BuildPaths) { bp.Metadata = "meta/buildkit-metadata.json" },
+		"工作区含穿越":         func(bp *BuildPaths) { bp.Workspace = filepath.Join(p.workspace, "attempt-1", "..", "attempt-1b") },
+		"auth 含穿越":       func(bp *BuildPaths) { bp.BuildAuth = bp.BuildAuth + "/.." },
+		"metadata 含穿越":   func(bp *BuildPaths) { bp.Metadata = bp.Metadata + "/../buildkit-metadata.json" },
+		"工作区含换行":         func(bp *BuildPaths) { bp.Workspace = bp.Workspace + "\n" },
+		"auth 含回车":       func(bp *BuildPaths) { bp.BuildAuth = bp.BuildAuth + "\r" },
+		"metadata 含空字节":  func(bp *BuildPaths) { bp.Metadata = bp.Metadata + "\x00" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalid := bp
+			mutate(&invalid)
+			if err := ValidateBuildArgsAt(cleanArgs, invalid); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("应拒绝非法 attempt 路径: %v", err)
+			}
+		})
+	}
+	// 既有安全不变量必须在 attempt 坐标下原样保留：越出 source 的上下文、兄弟 attempt 的
+	// secret 文件、指向另一 attempt 的 metadata 或计划目录，全部拒绝。
+	contextEscape := append(append([]string{}, cleanArgs...), "")
+	contextEscape[3] = "--local=context=" + filepath.Join(bp.Workspace, "source", "..", "..", "other")
+	secretSibling := append(append([]string{}, cleanArgs...), "")
+	secretSibling[len(secretSibling)-1] = "--secret=id=npm,src=" + filepath.Join(other.BuildAuth, "secret-0")
+	metadataOther := append(append([]string{}, cleanArgs...), "")
+	metadataOther[2] = "--metadata-file=" + other.Metadata
+	railpackOther := validRailpackArgsAt(bp)
+	railpackOther[4] = "--local=dockerfile=" + other.Plan
+	for name, args := range map[string][]string{
+		"上下文越出 source":          contextEscape,
+		"secret 在兄弟 attempt 目录": secretSibling,
+		"metadata 指向另一 attempt": metadataOther,
+		"计划目录指向另一 attempt":      railpackOther,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := ValidateBuildArgsAt(args, bp); err == nil {
+				t.Fatalf("应拒绝跨 attempt 访问: %v", args)
+			}
+		})
+	}
+	// 固定布局与 attempt 布局互不通用，避免任一入口被另一坐标系的参数绕过。
+	if err := ValidateBuildArgs(validDockerfileArgsAt(bp)); err == nil {
+		t.Fatal("固定校验器不得接受 attempt 坐标参数")
+	}
+	if err := ValidateBuildArgsAt(validArgs(p), bp); err == nil {
+		t.Fatal("attempt 校验器不得接受固定布局参数")
+	}
+}
+
+// PrepareSourceAt must prepare one attempt's source tree inside the supplied
+// isolated workspace: token read from the attempt auth path, archive/staging
+// scratch confined to workspaceDir, and source published at
+// <workspaceDir>/source. The fixed-layout entry point stays untouched.
+func TestPrepareSourceAtPreparesSourceInsideIsolatedWorkspace(t *testing.T) {
+	data := archiveBytes(t, "Dockerfile")
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer grant-secret" {
+			t.Error("grant未通过header传递")
+		}
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+	// PrepareSourceAt builds its client from the system pool; inject the local
+	// test server's CA the same way production callers receive a trusted CA.
+	previous := systemSourceClient
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	systemSourceClient = func() (*http.Client, error) { return sourceClient(roots), nil }
+	t.Cleanup(func() { systemSourceClient = previous })
+
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace", "attempt-1")
+	sourceAuth := filepath.Join(root, "source-auth", "attempt-1")
+	for _, dir := range []string{workspace, sourceAuth} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokenPath := filepath.Join(sourceAuth, "source-token")
+	if err := os.WriteFile(tokenPath, []byte("grant-secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	err := PrepareSourceAt(context.Background(), PrepareOptions{
+		URI: server.URL, TokenFile: tokenPath,
+		ArchiveSHA256: "sha256:" + hex.EncodeToString(sum[:]),
+		Destination:   filepath.Join(workspace, "source"),
+		Dockerfile:    "Dockerfile", MaxBytes: int64(len(data) + 1),
+	}, workspace, tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(workspace, "source", "Dockerfile"))
+	if err != nil || string(content) != "FROM scratch\n" {
+		t.Fatalf("source 应发布在 attempt 工作区内: %q %v", content, err)
+	}
+	// Scratch (archive + staging) stays inside the attempt workspace and is cleaned.
+	entries, err := os.ReadDir(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "source" {
+		t.Fatalf("attempt 工作区应只剩 source 目录: %v", entries)
+	}
+	// The fixed Pod layout is never touched by the per-attempt entry point.
+	if _, err := os.Stat("/workspace/source"); err == nil {
+		t.Log("warning: host has a real /workspace/source; fixed-layout assertion skipped")
+	}
+}
+
+// The exported entry point validates both paths before any network activity:
+// empty, relative, or uncleaned paths are rejected like the fixed validator.
+func TestPrepareSourceAtRejectsUnsafePaths(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "source-token")
+	if err := os.WriteFile(token, []byte("grant-secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name      string
+		workspace string
+		tokenFile string
+	}{
+		{"empty workspace", "", token},
+		{"relative workspace", "workspace/attempt-1", token},
+		{"unclean workspace", "/workspace/attempt-1/../attempt-1", token},
+		{"trailing slash workspace", "/workspace/attempt-1/", token},
+		{"empty token file", "/workspace/attempt-1", ""},
+		{"relative token file", "/workspace/attempt-1", "source-auth/token"},
+		{"unclean token file", "/workspace/attempt-1", token + "/.."},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := PrepareSourceAt(context.Background(), PrepareOptions{
+				URI: "https://source.example/archive", TokenFile: testCase.tokenFile,
+				ArchiveSHA256: "sha256:" + strings.Repeat("a", 64),
+				Destination:   filepath.Join(testCase.workspace, "source"),
+				MaxBytes:      1 << 20,
+			}, testCase.workspace, testCase.tokenFile)
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("应拒绝非法路径: %v", err)
+			}
+		})
+	}
+	// Token path must match options.TokenFile exactly; a mismatch is the same
+	// fixed-contract violation as in the Pod path.
+	err := PrepareSourceAt(context.Background(), PrepareOptions{
+		URI: "https://source.example/archive", TokenFile: "/other/token",
+		ArchiveSHA256: "sha256:" + strings.Repeat("a", 64),
+		Destination:   "/workspace/attempt-1/source", MaxBytes: 1 << 20,
+	}, "/workspace/attempt-1", token)
+	if err == nil || !strings.Contains(err.Error(), "prepare路径固定") {
+		t.Fatalf("token 路径不一致应被拒绝: %v", err)
 	}
 }

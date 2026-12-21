@@ -30,6 +30,8 @@ message Build {
   // Git source provenance: source_type distinguishes UPLOAD and GIT builds;
   // git_* fields are filled only for builds created from a connected git repository.
   string source_type = 24; string git_repo_url = 25; string git_branch = 26; string git_commit_sha = 27;
+  // Operator- or system-provided reason recorded when the build stops early.
+  string stop_reason = 28;
 }
 message BuildPreview { string source_snapshot_id = 1; string source_sha256 = 2; int64 config_revision = 3; BuildConfig config = 4; ExecutionSummary execution = 5; bool auto_deploy = 6; optional int64 runtime_config_revision = 7; }
 message BuildInput {

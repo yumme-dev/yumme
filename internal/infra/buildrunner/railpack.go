@@ -83,6 +83,18 @@ type PlanOptions struct {
 	DropToUID, DropToGID uint32
 	// Output 接收 Railpack 的识别结果与失败原因，会进入构建日志；nil 表示丢弃。
 	Output io.Writer
+	// PlanDir optionally overrides the directory receiving railpack-plan.json
+	// and railpack-info.json. Empty keeps the fixed RailpackPlanDir so existing
+	// callers are unchanged; concurrent host builds set it to the attempt's
+	// isolated plan directory. Must be a cleaned absolute path.
+	PlanDir string
+	// WorkspaceDir optionally overrides the workspace root that contains the
+	// "source" context directory and receives the temporary .railpack-work-*
+	// scratch directory. Empty keeps the fixed "/workspace"; concurrent host
+	// builds set it to their isolated attempt workspace so SourceDir under
+	// <WorkspaceDir>/source is accepted and scratch files never leave the
+	// attempt's subtree. Must be a cleaned absolute path.
+	WorkspaceDir string
 }
 
 // PlanResult 是计划生成的可审计事实，由调用方写入构建日志。
@@ -93,10 +105,35 @@ type PlanResult struct {
 	PlanSHA256 string
 }
 
-// PlanRailpack 在固定目录生成 Railpack 计划文件。暂时性失败（退出码 75 或进程未能启动）最多重试 3 次，
+// PlanRailpack 生成 Railpack 计划文件；计划目录默认固定为 RailpackPlanDir，PlanOptions.PlanDir
+// 可将其改到单个构建 attempt 的隔离目录。暂时性失败（退出码 75 或进程未能启动）最多重试 3 次，
 // 其余失败立即返回 ErrRailpackPlan，调用方应据此直接失败构建而不是重试整个任务。
 func PlanRailpack(ctx context.Context, o PlanOptions) (PlanResult, error) {
-	return planRailpack(ctx, o, fixedPaths())
+	p := fixedPaths()
+	if o.WorkspaceDir != "" {
+		if !isolatedPathValid(o.WorkspaceDir) {
+			return PlanResult{}, ErrInvalid
+		}
+		p.workspace = o.WorkspaceDir
+	}
+	if o.PlanDir != "" {
+		var err error
+		if p, err = overridePlanDir(p, o.PlanDir); err != nil {
+			return PlanResult{}, err
+		}
+	}
+	return planRailpack(ctx, o, p)
+}
+
+// overridePlanDir returns a copy of p whose plan directory is planDir; planDir
+// must be a cleaned absolute path, so a per-attempt plan location can never be
+// relative or contain traversal segments.
+func overridePlanDir(p paths, planDir string) (paths, error) {
+	if !isolatedPathValid(planDir) {
+		return paths{}, ErrInvalid
+	}
+	p.plan = planDir
+	return p, nil
 }
 
 func planRailpack(ctx context.Context, o PlanOptions, p paths) (result PlanResult, err error) {
@@ -401,11 +438,53 @@ type RailpackBuildInput struct {
 	ApplicationID string
 	Args          map[string]string
 	Secrets       []RailpackSecret
+	// WorkspaceDir optionally overrides the workspace root containing the
+	// "source" context directory. Empty keeps the fixed Pod layout
+	// ("/workspace"); concurrent host builds set it to their isolated attempt
+	// workspace. Must be a cleaned absolute path.
+	WorkspaceDir string
+	// BuildAuthDir optionally overrides the directory holding the secret mount
+	// files. Empty keeps BuildAuthDir ("/run/build-auth"). Must be a cleaned
+	// absolute path.
+	BuildAuthDir string
+	// MetadataPath optionally overrides the buildctl metadata file. Empty keeps
+	// "/workspace/buildkit-metadata.json". Must be a cleaned absolute path.
+	MetadataPath string
+	// PlanDir optionally overrides the Railpack plan directory handed to
+	// buildctl as the dockerfile local source. Empty keeps RailpackPlanDir
+	// ("/workspace/railpack"). Must be a cleaned absolute path.
+	PlanDir string
 }
 
 // RailpackBuildArgs 生成交给固定校验器的 buildctl 参数（args[0] 是子命令标记 build）及需要落盘的挂载文件。
+// 输入中的 WorkspaceDir/BuildAuthDir/MetadataPath/PlanDir 覆盖值把全部生成路径改指到单个构建
+// attempt 的隔离位置；零值保持固定 Pod 布局，输出与既有行为逐字节一致。
 func RailpackBuildArgs(in RailpackBuildInput) ([]string, []RailpackMount, error) {
 	p := fixedPaths()
+	if in.WorkspaceDir != "" {
+		if !isolatedPathValid(in.WorkspaceDir) {
+			return nil, nil, ErrInvalid
+		}
+		p.workspace = in.WorkspaceDir
+	}
+	if in.BuildAuthDir != "" {
+		if !isolatedPathValid(in.BuildAuthDir) {
+			return nil, nil, ErrInvalid
+		}
+		p.buildAuth = in.BuildAuthDir
+	}
+	if in.MetadataPath != "" {
+		if !isolatedPathValid(in.MetadataPath) {
+			return nil, nil, ErrInvalid
+		}
+		p.metadata = in.MetadataPath
+	}
+	if in.PlanDir != "" {
+		var err error
+		if p, err = overridePlanDir(p, in.PlanDir); err != nil {
+			return nil, nil, err
+		}
+	}
 	context := filepath.Clean(filepath.Join(p.workspace, "source", filepath.FromSlash(in.Context)))
 	source := filepath.Join(p.workspace, "source")
 	if !railpackImagePattern.MatchString(in.FrontendImage) || !cacheKeyPattern.MatchString(in.ApplicationID) || (context != source && !strings.HasPrefix(context, source+string(filepath.Separator))) {

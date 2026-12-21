@@ -13,16 +13,18 @@ import (
 	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	"go.uber.org/zap"
 )
 
 // ClusterObserver 聚合控制面从 worker 网关只读获取的集群机器、系统组件与系统容器日志能力。
 type ClusterObserver struct {
-	ReadClusterMachines     func(string) (*platformv1.ClusterMachinesReport, time.Time)
-	ReadSystemComponents    func(string) (*platformv1.SystemComponentsReport, time.Time)
-	ReadSystemComponentLogs func(context.Context, string, *platformv1.WorkerSystemLogRequest) (*platformv1.WorkerSystemLogResponse, error)
-	SystemStatusEnabled     bool
+	ReadClusterMachines          func(string) (*platformv1.ClusterMachinesReport, time.Time)
+	ReadSystemComponents         func(string) (*platformv1.SystemComponentsReport, time.Time)
+	ReadSystemComponentLogs      func(context.Context, string, *platformv1.WorkerSystemLogRequest) (*platformv1.WorkerSystemLogResponse, error)
+	ConfigureClusterMachineBuild func(context.Context, string, *platformv1.WorkerMachineBuildConfigRequest) (*platformv1.WorkerMachineBuildConfigResponse, error)
+	SystemStatusEnabled          bool
 }
 
 type InventoryHandler struct {
@@ -41,7 +43,7 @@ func inventoryError(log *zap.Logger, err error) error {
 	return RPCError(log, err)
 }
 func nodeMessage(v inventory.NodeView) *platformv1.ExecutionNode {
-	return &platformv1.ExecutionNode{Id: v.ID, Name: v.Name, WorkerId: v.WorkerID, Status: v.Status, ClusterNodeUid: v.ClusterNodeUID, Os: v.OS, Arch: v.Arch, ConnectedAt: optionalTimestamp(v.ConnectedAt), LastSeen: optionalTimestamp(v.LastSeen), BuildReady: v.BuildReady, RuntimeReady: v.RuntimeReady, IngressReady: v.IngressReady, MetricsReady: v.MetricsReady, ReadinessReason: v.ReadinessReason, Capacity: int32(v.Capacity), Revision: v.Revision}
+	return &platformv1.ExecutionNode{Id: v.ID, Name: v.Name, WorkerId: v.WorkerID, Status: v.Status, ClusterNodeUid: v.ClusterNodeUID, Os: v.OS, Arch: v.Arch, ConnectedAt: optionalTimestamp(v.ConnectedAt), LastSeen: optionalTimestamp(v.LastSeen), BuildReady: v.BuildReady, RuntimeReady: v.RuntimeReady, IngressReady: v.IngressReady, MetricsReady: v.MetricsReady, ReadinessReason: v.ReadinessReason, Capacity: int32(v.Capacity), ConcurrencyMode: v.ConcurrencyMode, AutoCapacity: int32(v.AutoCapacity), EffectiveCapacity: int32(v.EffectiveCapacity), Revision: v.Revision}
 }
 func registryMessage(v inventory.RegistryView) *platformv1.RegistryConnection {
 	return &platformv1.RegistryConnection{Id: v.ID, Name: v.Name, Url: v.URL, RepositoryPrefix: v.RepositoryPrefix, Status: v.Status, CredentialConfigured: v.CredentialConfigured, Revision: v.Revision, VerifiedAt: optionalTimestamp(v.VerifiedAt)}
@@ -121,7 +123,7 @@ func (h *InventoryHandler) CreateNode(ctx context.Context, r *connect.Request[pl
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	v, e := h.Service.CreateNode(ctx, p, inventory.NodeInput{Name: r.Msg.Name, WorkerID: r.Msg.WorkerId, Capacity: int(r.Msg.Capacity)})
+	v, e := h.Service.CreateNode(ctx, p, inventory.NodeInput{Name: r.Msg.Name, WorkerID: r.Msg.WorkerId, Capacity: int(r.Msg.Capacity), ConcurrencyMode: r.Msg.ConcurrencyMode})
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
@@ -132,7 +134,7 @@ func (h *InventoryHandler) UpdateNode(ctx context.Context, r *connect.Request[pl
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	v, e := h.Service.UpdateNode(ctx, p, r.Msg.NodeId, inventory.UpdateNodeInput{Name: r.Msg.Name, Status: r.Msg.Status, Capacity: int(r.Msg.Capacity), ExpectedRevision: r.Msg.ExpectedRevision})
+	v, e := h.Service.UpdateNode(ctx, p, r.Msg.NodeId, inventory.UpdateNodeInput{Name: r.Msg.Name, Status: r.Msg.Status, Capacity: int(r.Msg.Capacity), ConcurrencyMode: r.Msg.ConcurrencyMode, ExpectedRevision: r.Msg.ExpectedRevision})
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
@@ -418,4 +420,65 @@ func (h *InventoryHandler) ReadSystemComponentLogs(ctx context.Context, r *conne
 			Truncated: resp.GetTruncated(),
 		}), nil
 	}
+}
+
+// ConfigureClusterMachineBuild relays a global admin's build role and
+// concurrency configuration for one cluster machine onto the policy runtime
+// node's live worker mTLS stream, maps worker-reported failures onto Connect
+// error codes, and audits the change after the worker confirmed it.
+func (h *InventoryHandler) ConfigureClusterMachineBuild(ctx context.Context, r *connect.Request[platformv1.ConfigureClusterMachineBuildRequest]) (*connect.Response[platformv1.ConfigureClusterMachineBuildResponse], error) {
+	p, e := authorization.FromContext(ctx)
+	if e != nil {
+		return nil, inventoryError(h.Log, e)
+	}
+	m := r.Msg
+	machineName := strings.TrimSpace(m.MachineName)
+	if machineName == "" || len(machineName) > 253 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("machine_name 不能为空且长度不能超过 253 字符"))
+	}
+	if !buildconcurrency.ValidBuildRole(m.BuildRole) || !buildconcurrency.ValidConcurrencyMode(m.ConcurrencyMode) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("build_role 必须是 NONE/SHARED/DEDICATED，concurrency_mode 必须是 AUTO/MANUAL"))
+	}
+	manual := int(m.ManualConcurrency)
+	if manual < 0 || manual > buildconcurrency.MaxManualConcurrency {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("manual_concurrency 必须在 0..32 之间"))
+	}
+	if m.BuildRole != buildconcurrency.RoleNone && m.ConcurrencyMode == buildconcurrency.ModeManual && manual < 1 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("MANUAL 模式必须提供 1..32 的 manual_concurrency"))
+	}
+	runtimeNodeID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
+	if err != nil {
+		return nil, inventoryError(h.Log, err)
+	}
+	if h.Observer.ConfigureClusterMachineBuild == nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("控制面尚未启用 worker 网关。"))
+	}
+	resp, err := h.Observer.ConfigureClusterMachineBuild(ctx, runtimeNodeID, &platformv1.WorkerMachineBuildConfigRequest{MachineName: machineName, BuildRole: m.BuildRole, ConcurrencyMode: m.ConcurrencyMode, ManualConcurrency: m.ManualConcurrency})
+	if err != nil {
+		switch {
+		case errors.Is(err, context.Canceled):
+			return nil, connect.NewError(connect.CodeCanceled, err)
+		case errors.Is(err, context.DeadlineExceeded):
+			return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
+		default:
+			return nil, connect.NewError(connect.CodeUnavailable, errors.New("运行节点的 worker 尚未在线或响应超时，请稍后重试。"))
+		}
+	}
+	switch resp.GetErrorCode() {
+	case "FORBIDDEN":
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("worker 拒绝修改该机器的构建配置："+resp.GetMessage()))
+	case "NOT_FOUND":
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("目标机器不存在或已从集群移除："+resp.GetMessage()))
+	case "INVALID_ARGUMENT":
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("worker 拒绝无效的构建配置："+resp.GetMessage()))
+	case "UNAVAILABLE":
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("worker 暂时无法应用构建配置，请稍后重试。"))
+	}
+	if resp.GetMachine() == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("worker 未返回应用后的机器快照，请稍后重试。"))
+	}
+	if err := h.Service.RecordMachineBuildConfigAudit(ctx, p, machineName, m.BuildRole, m.ConcurrencyMode, manual); err != nil {
+		return nil, inventoryError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.ConfigureClusterMachineBuildResponse{Machine: resp.GetMachine()}), nil
 }

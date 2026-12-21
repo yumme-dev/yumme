@@ -353,6 +353,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		observer.ReadClusterMachines = gateway.ClusterMachines
 		observer.ReadSystemComponents = gateway.SystemComponents
 		observer.ReadSystemComponentLogs = gateway.ReadSystemComponentLogs
+		observer.ConfigureClusterMachineBuild = gateway.ConfigureClusterMachineBuild
 	}
 	mount(transport.NewInventoryHandler(inventoryService, log, observer, rpcOptions...))
 	mount(transport.NewBuildHandler(buildService, log, rpcOptions...))

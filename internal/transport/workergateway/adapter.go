@@ -25,6 +25,8 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		return g.receiveCleanup(ctx, s, payload.ApplicationCleanupResult)
 	case *platformv1.WorkerEnvelope_SystemLogResponse:
 		return g.receiveSystemLogResponse(s, payload.SystemLogResponse)
+	case *platformv1.WorkerEnvelope_MachineBuildConfigResponse:
+		return g.receiveMachineBuildConfigResponse(s, payload.MachineBuildConfigResponse)
 	case *platformv1.WorkerEnvelope_Heartbeat:
 		return g.heartbeat(ctx, s, payload.Heartbeat)
 	case *platformv1.WorkerEnvelope_Qualification:
@@ -127,6 +129,12 @@ func (g *Gateway) reject(s *session, channel, id string, seq int64, err error) e
 	}
 	return g.enqueue(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_Rejection{Rejection: &platformv1.WorkerRejection{Channel: channel, ExecutionId: id, Seq: seq, Code: code, ExpectedNextSeq: expectedNext}}})
 }
+
+// maxClaimsPerScheduleTick bounds how many queued builds one schedule tick
+// claims on a single worker so a multi-slot worker receives its concurrent
+// builds on the same tick instead of waiting one ticker cycle per build.
+const maxClaimsPerScheduleTick = 8
+
 func (g *Gateway) schedule(ctx context.Context, s *session) error {
 	if g.config.Builds != nil {
 		pending, err := g.config.Builds.PendingDispatch(ctx, buildIdentity(s.identity), 16)
@@ -138,13 +146,20 @@ func (g *Gateway) schedule(ctx context.Context, s *session) error {
 				return err
 			}
 		}
-		value, err := g.config.Builds.Claim(ctx, buildIdentity(s.identity))
-		if err == nil {
+		// Bounded multi-claim: keep claiming until the backend reports no free
+		// capacity (or the per-tick cap is reached); any other error fails the
+		// tick and is reported by the caller.
+		for claim := 0; claim < maxClaimsPerScheduleTick; claim++ {
+			value, err := g.config.Builds.Claim(ctx, buildIdentity(s.identity))
+			if errors.Is(err, build.ErrNoCapacity) {
+				break
+			}
+			if err != nil {
+				return err
+			}
 			if err := g.sendBuild(ctx, s, value); err != nil {
 				return err
 			}
-		} else if !errors.Is(err, build.ErrNoCapacity) {
-			return err
 		}
 	}
 	if err := g.scheduleCleanup(ctx, s); err != nil {

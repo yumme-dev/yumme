@@ -45,7 +45,18 @@ func (g *Gateway) heartbeat(ctx context.Context, s *session, message *platformv1
 	if registered.Arch != "" && message.Arch != registered.Arch {
 		return workerprotocol.ErrIdentity
 	}
-	updated := g.config.DB.WithContext(ctx).Table("execution_nodes").Where("id = ? AND connection_epoch = ? AND connection_owner = ?", s.identity.NodeID, s.epoch, s.owner).Update("last_seen", time.Now().UTC())
+	// The self-reported live build capacity rides the same authenticated
+	// heartbeat as last_seen: AUTO-mode nodes keep auto_capacity in sync with
+	// what the worker can actually run, clamped to the accepted column range
+	// so a misbehaving worker cannot violate auto_capacity >= 1.
+	updates := map[string]any{"last_seen": time.Now().UTC()}
+	if capacity := message.GetReportedBuildCapacity(); capacity > 0 {
+		if capacity > 1000 {
+			capacity = 1000
+		}
+		updates["auto_capacity"] = capacity
+	}
+	updated := g.config.DB.WithContext(ctx).Table("execution_nodes").Where("id = ? AND connection_epoch = ? AND connection_owner = ?", s.identity.NodeID, s.epoch, s.owner).Updates(updates)
 	if updated.Error != nil {
 		return updated.Error
 	}

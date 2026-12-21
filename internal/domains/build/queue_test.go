@@ -1,0 +1,271 @@
+package build
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
+)
+
+// secondReadyNode registers and qualifies an additional build worker so tests
+// can exercise the shared late-binding queue across a multi-node pool.
+func secondReadyNode(t *testing.T, e environment, workerID, serial string) (inventory.NodeView, WorkerIdentity) {
+	t.Helper()
+	ctx := context.Background()
+	node, err := e.inv.CreateNode(ctx, e.root, inventory.NodeInput{Name: "节点-" + workerID, WorkerID: workerID, Capacity: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	mustExec(t, e.db, "UPDATE execution_nodes SET cluster_node_uid='node-uid', os='linux', arch='amd64', last_seen=?, build_ready=TRUE WHERE id=?", now, node.ID)
+	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (602,?,?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", serial, node.ID, workerID, strings.Repeat("c", 64), strings.Repeat("d", 64))
+	return node, WorkerIdentity{NodeID: node.ID, WorkerID: workerID, CertificateSerial: serial}
+}
+
+// getForApp reads a build scoped to its owning application (get is hardcoded
+// to the fixture application 301).
+func getForApp(t *testing.T, e environment, app, id string) View {
+	t.Helper()
+	b, err := e.service.Get(context.Background(), e.admin, "201", app, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// createForApp accepts a build for an arbitrary application with its own
+// snapshot fixture, so per-app exclusivity can be observed across apps.
+func createForApp(t *testing.T, e environment, app, snapshot, key string) View {
+	t.Helper()
+	b, err := e.service.CreateBuild(context.Background(), e.admin, "201", app, CreateInput{SourceSnapshotID: snapshot, ExpectedPolicyRevision: 1, IdempotencyKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestCreateBuildLeavesNodeUnboundUntilClaim(t *testing.T) {
+	e := setup(t)
+	b := create(t, e, "unbound")
+	if b.NodeID != "" {
+		t.Fatalf("QUEUED 构建不得预绑定节点=%q", b.NodeID)
+	}
+	var row buildRecord
+	if err := e.db.First(&row, "id=?", b.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.NodeID != nil {
+		t.Fatalf("node_id 应保持 NULL=%v", *row.NodeID)
+	}
+	d := claim(t, e)
+	if d.BuildID != b.ID || d.NodeID != e.node.ID || d.Execution.NodeID != e.node.ID || d.Execution.NodeName != e.node.Name {
+		t.Fatalf("领取后应绑定节点并刷新执行快照=%#v", d)
+	}
+	if v := get(t, e, b.ID); v.NodeID != e.node.ID || v.State != Starting {
+		t.Fatalf("构建视图节点绑定=%#v", v)
+	}
+}
+
+func TestPerApplicationExclusivityMarksAppBusy(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	first := create(t, e, "appbusy-occupied")
+	claim(t, e) // first build occupies the node
+	second := create(t, e, "appbusy-queued")
+	if _, err := e.service.Claim(ctx, e.worker); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("同应用第二个构建不得领取=%v", err)
+	}
+	if v := get(t, e, second.ID); v.State != Queued || v.QueueReason != "APP_BUSY" {
+		t.Fatalf("同应用排队原因=%#v", v)
+	}
+	var occupied int64
+	e.db.Model(&attemptRecord{}).Where("application_id = '301' AND occupied").Count(&occupied)
+	if occupied != 1 {
+		t.Fatalf("同应用occupied数=%d", occupied)
+	}
+	if v := get(t, e, first.ID); v.State != Starting {
+		t.Fatalf("占用中的构建不受影响=%#v", v)
+	}
+}
+
+func TestQueueCollapseSupersedesOlderQueuedBuilds(t *testing.T) {
+	e := setup(t)
+	running := create(t, e, "collapse-running")
+	claim(t, e)
+	queued := create(t, e, "collapse-queued")
+	newest := create(t, e, "collapse-newest")
+	if v := get(t, e, queued.ID); v.State != Canceled || v.StopReason != "SUPERSEDED" || v.DesiredState != "CANCEL" || v.FinishedAt == nil || v.NodeID != "" {
+		t.Fatalf("旧排队构建未废弃=%#v", v)
+	}
+	if v := get(t, e, running.ID); v.State != Starting || v.StopReason != "" || v.FinishedAt != nil {
+		t.Fatalf("运行中构建不受影响=%#v", v)
+	}
+	if v := get(t, e, newest.ID); v.State != Queued || v.QueueReason != "" {
+		t.Fatalf("最新构建保持排队=%#v", v)
+	}
+	var audits int64
+	e.db.Model(&model.AuditEvent{}).Where("action = 'build.superseded' AND object_id = ?", queued.ID).Count(&audits)
+	if audits != 1 {
+		t.Fatalf("缺少废弃审计=%d", audits)
+	}
+}
+
+func TestGitBuildJoinsSharedQueueAndSupersedesQueued(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	old := create(t, e, "git-supersede-old")
+	git, err := e.service.CreateGitBuild(ctx, e.admin, "201", "301", gitInput("git-supersede"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if git.State != Queued || git.NodeID != "" {
+		t.Fatalf("GIT构建未进入共享队列=%#v", git)
+	}
+	if v := get(t, e, old.ID); v.State != Canceled || v.StopReason != "SUPERSEDED" {
+		t.Fatalf("旧快照排队构建未废弃=%#v", v)
+	}
+	// The Git build is claimable from the shared queue like any other.
+	d, err := e.service.Claim(ctx, e.worker)
+	if err != nil || d.BuildID != git.ID {
+		t.Fatalf("GIT构建领取=%#v,%v", d, err)
+	}
+}
+
+func TestClaimSkipsBusyApplicationWithoutHeadOfLineBlocking(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	create(t, e, "hol-occupied")
+	claim(t, e)
+	blocked := create(t, e, "hol-blocked") // same app 301: its queue is busy
+	other := createForApp(t, e, "302", "402", "hol-other")
+	d, err := e.service.Claim(ctx, e.worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.BuildID != other.ID || d.ApplicationID != "302" {
+		t.Fatalf("队头阻塞=%#v", d)
+	}
+	if v := get(t, e, blocked.ID); v.State != Queued || v.QueueReason != "APP_BUSY" {
+		t.Fatalf("被阻塞应用=%#v", v)
+	}
+}
+
+func TestMultiWorkerLateBindingSharesQueueAcrossNodes(t *testing.T) {
+	e := setup(t)
+	node2, worker2 := secondReadyNode(t, e, "worker-two", "b2")
+	first := create(t, e, "pool-first")
+	second := createForApp(t, e, "302", "402", "pool-second")
+	if first.NodeID != "" || second.NodeID != "" {
+		t.Fatalf("共享队列构建不得预绑定节点=%q/%q", first.NodeID, second.NodeID)
+	}
+	d1, err := e.service.Claim(context.Background(), e.worker)
+	if err != nil || d1.BuildID != first.ID {
+		t.Fatalf("worker1领取=%#v,%v", d1, err)
+	}
+	if d1.NodeID != e.node.ID {
+		t.Fatalf("worker1节点绑定=%#v", d1)
+	}
+	// Worker 2 claims the unbound build from the shared queue even though it
+	// was never addressed to its node: late binding, not pre-assignment.
+	d2, err := e.service.Claim(context.Background(), worker2)
+	if err != nil || d2.BuildID != second.ID {
+		t.Fatalf("worker2领取=%#v,%v", d2, err)
+	}
+	if d2.NodeID != node2.ID || d2.WorkerID != worker2.WorkerID {
+		t.Fatalf("worker2节点绑定=%#v", d2)
+	}
+}
+
+func TestManualCapacityLimitsAndSpillsToOtherNode(t *testing.T) {
+	e := setup(t)
+	node2, worker2 := secondReadyNode(t, e, "worker-two", "b2")
+	// Pin node 1 to a single MANUAL slot and re-qualify it (management
+	// changes clear the self-reported readiness facts).
+	mustExec(t, e.db, "UPDATE execution_nodes SET capacity=1, concurrency_mode=? WHERE id=?", buildconcurrency.ModeManual, e.node.ID)
+	mustExec(t, e.db, "UPDATE execution_nodes SET last_seen=NOW(), build_ready=TRUE WHERE id=?", e.node.ID)
+	first := create(t, e, "spill-first")
+	second := createForApp(t, e, "302", "402", "spill-second")
+	d1 := claim(t, e)
+	if d1.BuildID != first.ID {
+		t.Fatalf("首个构建领取=%#v", d1)
+	}
+	// Node 1 is full at its manual capacity of one slot.
+	if _, err := e.service.Claim(context.Background(), e.worker); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("MANUAL容量已满=%v", err)
+	}
+	// The waiting build is still unbound, so the ready second node claims it.
+	d2, err := e.service.Claim(context.Background(), worker2)
+	if err != nil || d2.BuildID != second.ID || d2.NodeID != node2.ID {
+		t.Fatalf("溢出到第二节点=%#v,%v", d2, err)
+	}
+}
+
+func TestAutoCapacityFollowsHeartbeatReportedValue(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	addApplication(t, e, "303", "three", "403")
+	create(t, e, "auto-first")
+	createForApp(t, e, "302", "402", "auto-second")
+	third := createForApp(t, e, "303", "403", "auto-third")
+	// AUTO mode seeded AutoCapacity=2 from Capacity=2: two distinct apps fill
+	// both slots, the third waits marked CAPACITY_BUSY.
+	claim(t, e)
+	claim(t, e)
+	if _, err := e.service.Claim(ctx, e.worker); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("AUTO容量已满=%v", err)
+	}
+	if v := getForApp(t, e, "303", third.ID); v.State != Queued || v.QueueReason != "CAPACITY_BUSY" {
+		t.Fatalf("容量排队原因=%#v", v)
+	}
+	// A heartbeat raising reported capacity widens the pool dynamically even
+	// though the manual Capacity field stays 2.
+	mustExec(t, e.db, "UPDATE execution_nodes SET auto_capacity=4 WHERE id=?", e.node.ID)
+	d, err := e.service.Claim(ctx, e.worker)
+	if err != nil || d.BuildID != third.ID {
+		t.Fatalf("扩容后领取=%#v,%v", d, err)
+	}
+	if v := getForApp(t, e, "303", third.ID); v.QueueReason != "" {
+		t.Fatalf("领取后排队原因=%#v", v)
+	}
+}
+
+func TestPrepareExecutionFallsBackToReadyPoolNode(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	node2, worker2 := secondReadyNode(t, e, "worker-two", "b2")
+	// The policy's build node goes unhealthy: acceptance must still succeed
+	// because another ready build node exists in the pool.
+	mustExec(t, e.db, "UPDATE execution_nodes SET build_ready=FALSE WHERE id=?", e.node.ID)
+	b, err := e.service.CreateBuild(ctx, e.admin, "201", "301", input("pool-fallback"))
+	if err != nil {
+		t.Fatalf("存在可用节点时不得拒绝受理=%v", err)
+	}
+	if b.NodeID != "" || b.State != Queued {
+		t.Fatalf("受理预览不得预绑定节点=%#v", b)
+	}
+	var row buildRecord
+	if err := e.db.First(&row, "id=?", b.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.ExecutionSnapshot.NodeID != node2.ID || row.ExecutionSnapshot.NodeName != node2.Name {
+		t.Fatalf("冻结执行快照未落到可用节点=%#v", row.ExecutionSnapshot)
+	}
+	// The policy node stays unusable, so only worker 2 can claim the build.
+	if _, err := e.service.Claim(ctx, e.worker); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("不可用节点不得领取=%v", err)
+	}
+	d, err := e.service.Claim(context.Background(), worker2)
+	if err != nil || d.BuildID != b.ID || d.NodeID != node2.ID {
+		t.Fatalf("池内节点领取=%#v,%v", d, err)
+	}
+	// No ready build node anywhere: acceptance fails closed.
+	mustExec(t, e.db, "UPDATE execution_nodes SET build_ready=FALSE WHERE id=?", node2.ID)
+	if _, err := e.service.CreateBuild(ctx, e.admin, "201", "301", input("pool-empty")); !errors.Is(err, inventory.ErrNotReady) {
+		t.Fatalf("无可用构建节点=%v", err)
+	}
+}

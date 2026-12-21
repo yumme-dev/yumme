@@ -429,6 +429,8 @@ CREATE TABLE execution_nodes (
     metrics_ready BOOLEAN DEFAULT false NOT NULL,
     readiness_reason TEXT DEFAULT ''::text NOT NULL,
     capacity INTEGER DEFAULT 1 NOT NULL,
+    concurrency_mode TEXT DEFAULT 'AUTO'::text NOT NULL,
+    auto_capacity INTEGER DEFAULT 1 NOT NULL,
     revision BIGINT DEFAULT 1 NOT NULL,
     connection_epoch BIGINT DEFAULT 0 NOT NULL,
     connection_owner TEXT DEFAULT ''::text NOT NULL,
@@ -442,6 +444,8 @@ CREATE TABLE execution_nodes (
     CONSTRAINT execution_nodes_worker_id_check CHECK (worker_id ~ '^[A-Za-z0-9._-]{1,128}$'),
     CONSTRAINT execution_nodes_status_check CHECK (status = ANY (ARRAY['ACTIVE'::text, 'DISABLED'::text, 'DRAINING'::text])),
     CONSTRAINT execution_nodes_capacity_check CHECK (capacity >= 1),
+    CONSTRAINT execution_nodes_concurrency_mode_check CHECK (concurrency_mode = ANY (ARRAY['AUTO'::text, 'MANUAL'::text])),
+    CONSTRAINT execution_nodes_auto_capacity_check CHECK (auto_capacity >= 1),
     CONSTRAINT execution_nodes_revision_check CHECK (revision >= 1),
     CONSTRAINT execution_nodes_connection_epoch_check CHECK (connection_epoch >= 0),
     CONSTRAINT execution_nodes_readiness_facts_check CHECK (
@@ -643,7 +647,9 @@ CREATE TABLE builds (
     config_revision BIGINT NOT NULL,
     config_snapshot JSONB NOT NULL,
     policy_revision BIGINT NOT NULL,
-    node_id BIGINT NOT NULL,
+    -- Nullable while QUEUED: the execution node is bound by late scheduling
+    -- when a worker picks the build up, not at creation time.
+    node_id BIGINT,
     registry_id BIGINT NOT NULL,
     repository TEXT NOT NULL,
     tag TEXT NOT NULL,
@@ -728,6 +734,9 @@ CREATE TABLE build_attempts (
 );
 CREATE INDEX idx_build_attempts_node_occupancy ON build_attempts (node_id) WHERE occupied;
 CREATE INDEX idx_build_attempts_workspace_occupancy ON build_attempts (workspace_id) WHERE occupied;
+-- One occupied attempt per application: concurrent builds of the same
+-- application are serialized on every node.
+CREATE UNIQUE INDEX uk_build_attempts_application_occupied ON build_attempts (application_id) WHERE occupied;
 
 -- =============================================================================
 -- 6. Runtime Configuration, Releases & Operations (5 tables)

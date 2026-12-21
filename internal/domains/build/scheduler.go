@@ -9,6 +9,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -100,7 +101,16 @@ func (s *Service) eligible(tx *gorm.DB, b buildRecord) (bool, error) {
 	return true, nil
 }
 
-// Claim 只持数据库锁，不投递网络。node 与 workspace 的容量均计算仍 occupied 的 attempt。
+// effectiveNodeCapacity resolves the node's concurrent build slot count from
+// its concurrency mode: MANUAL pins to capacity, AUTO (the default) follows
+// the worker-reported auto_capacity.
+func effectiveNodeCapacity(n nodeRecord) int {
+	return buildconcurrency.EffectiveNodeCapacity(n.ConcurrencyMode, n.AutoCapacity, n.Capacity)
+}
+
+// Claim 只持数据库锁，不投递网络。node 与 workspace 的容量均计算仍 occupied 的
+// attempt；同一应用同时至多一个 occupied attempt（其他应用不受阻塞，最多扫描
+// 32 个排队构建做无队头阻塞的匹配）。
 func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error) {
 	var out Dispatch
 	claimed := false
@@ -108,9 +118,43 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 		if err := verifyWorker(tx, w); err != nil {
 			return err
 		}
+		// Lock and verify the claiming worker's node row first: the row lock
+		// also serializes capacity accounting for concurrent claimers of the
+		// same node.
+		var node nodeRecord
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&node, "id = ?", w.NodeID).Error; err != nil {
+			return missing(err)
+		}
+		now := time.Now()
+		if !nodeReady(node, now) || node.WorkerID != w.WorkerID {
+			// This node cannot host builds right now; nothing is claimed and
+			// queued builds keep waiting for a capable worker.
+			return nil
+		}
+		// Capacity fast path: when every effective slot is occupied there is
+		// nothing to claim; reflect the busy state on one waiting build and
+		// return. A later successful claim clears queue_reason again.
+		var nodeCount int64
+		if err := tx.Model(&attemptRecord{}).Where("node_id = ? AND occupied", w.NodeID).Count(&nodeCount).Error; err != nil {
+			return err
+		}
+		if nodeCount >= int64(effectiveNodeCapacity(node)) {
+			var waiting buildRecord
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("(node_id IS NULL OR node_id = ?) AND state = ? AND queue_reason = ''", w.NodeID, Queued).Order("created_at, id").First(&waiting).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			waiting.QueueReason = "CAPACITY_BUSY"
+			return saveBuild(tx, &waiting)
+		}
 		// SKIP LOCKED 在 PostgreSQL 与 MySQL 8.0+ 均支持，无需方言特判。
+		// Unbound builds (node_id IS NULL) form the shared queue any matching
+		// ready worker claims from; explicitly bound builds keep their node.
 		var candidates []buildRecord
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("node_id = ? AND state = ?", w.NodeID, Queued).Order("created_at, id").Limit(1).Find(&candidates).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("(node_id IS NULL OR node_id = ?) AND state = ? AND platform = ?", w.NodeID, Queued, node.OS+"/"+node.Arch).Order("created_at, id").Limit(32).Find(&candidates).Error; err != nil {
 			return err
 		}
 		for i := range candidates {
@@ -154,34 +198,41 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 					continue
 				}
 			}
-			var node nodeRecord
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&node, "id = ?", b.NodeID).Error; err != nil {
+			// Per-application exclusivity: serialize the occupied-count check
+			// against concurrent claimers of the same application (other nodes
+			// included) before binding this build.
+			if err := lockBuildApplication(tx, b.ApplicationID); err != nil {
 				return err
 			}
-			if !nodeReady(node, time.Now()) || node.WorkerID != w.WorkerID {
-				b.QueueReason = "NODE_NOT_READY"
-				if err := saveBuild(tx, b); err != nil {
-					return err
+			var appOccupied int64
+			if err := tx.Model(&attemptRecord{}).Where("application_id = ? AND occupied", b.ApplicationID).Count(&appOccupied).Error; err != nil {
+				return err
+			}
+			if appOccupied > 0 {
+				// No head-of-line blocking: this application already has an
+				// occupied attempt, so mark and skip it; other applications
+				// later in the scan are still claimed by this call.
+				if b.QueueReason != "APP_BUSY" {
+					b.QueueReason = "APP_BUSY"
+					if err := saveBuild(tx, b); err != nil {
+						return err
+					}
 				}
 				continue
 			}
-			var nodeCount int64
-			if err := tx.Model(&attemptRecord{}).Where("node_id = ? AND occupied", b.NodeID).Count(&nodeCount).Error; err != nil {
-				return err
-			}
-			if nodeCount >= int64(node.Capacity) {
-				b.QueueReason = "CAPACITY_BUSY"
-				if err := saveBuild(tx, b); err != nil {
-					return err
-				}
-				continue
-			}
+			// Late binding: the claimed build binds to this worker's node from
+			// the shared queue; the frozen execution snapshot is refreshed so
+			// dispatch reports the node that actually runs the build.
+			nodeID := w.NodeID
+			b.NodeID = &nodeID
+			b.ExecutionSnapshot.NodeID = node.ID
+			b.ExecutionSnapshot.NodeName = node.Name
 			id, err := store.NextID(tx, "build_attempts")
 			if err != nil {
 				return err
 			}
-			now := time.Now().UTC()
-			a := attemptRecord{ID: id, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, BuildID: b.ID, NodeID: b.NodeID, WorkerID: w.WorkerID, JobName: "build-" + hash([]byte(id))[:40], Occupied: true, NextDispatchAt: now.Add(5 * time.Second), DispatchCount: 1, CreatedAt: now}
+			claimedAt := time.Now().UTC()
+			a := attemptRecord{ID: id, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, BuildID: b.ID, NodeID: w.NodeID, WorkerID: w.WorkerID, JobName: "build-" + hash([]byte(id))[:40], Occupied: true, NextDispatchAt: claimedAt.Add(5 * time.Second), DispatchCount: 1, CreatedAt: claimedAt}
 			if err := tx.Create(&a).Error; err != nil {
 				return err
 			}
@@ -192,7 +243,7 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 			b.State = Starting
 			b.Stage = "PREPARING_SOURCE"
 			b.QueueReason = ""
-			b.StartedAt = &now
+			b.StartedAt = &claimedAt
 			if err := saveBuild(tx, b); err != nil {
 				return err
 			}
@@ -328,6 +379,12 @@ func (s *Service) Reconcile(ctx context.Context, now time.Time) error {
 				}
 			}
 			if terminal(b.State) || b.State == Queued {
+				continue
+			}
+			// A non-terminal, non-queued build always carries a bound node once
+			// claimed; a NULL node_id means the build never reached a worker, so
+			// there is no attempt lifecycle to reconcile yet.
+			if b.NodeID == nil {
 				continue
 			}
 			var a attemptRecord

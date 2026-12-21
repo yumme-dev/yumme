@@ -36,6 +36,9 @@ const (
 	// InventoryServiceListClusterMachinesProcedure is the fully-qualified name of the
 	// InventoryService's ListClusterMachines RPC.
 	InventoryServiceListClusterMachinesProcedure = "/platform.v1.InventoryService/ListClusterMachines"
+	// InventoryServiceConfigureClusterMachineBuildProcedure is the fully-qualified name of the
+	// InventoryService's ConfigureClusterMachineBuild RPC.
+	InventoryServiceConfigureClusterMachineBuildProcedure = "/platform.v1.InventoryService/ConfigureClusterMachineBuild"
 	// InventoryServiceListNodesProcedure is the fully-qualified name of the InventoryService's
 	// ListNodes RPC.
 	InventoryServiceListNodesProcedure = "/platform.v1.InventoryService/ListNodes"
@@ -96,6 +99,9 @@ const (
 type InventoryServiceClient interface {
 	// 只读取当前运行集群中 worker 上报的机器清单。
 	ListClusterMachines(context.Context, *connect.Request[v1.ListClusterMachinesRequest]) (*connect.Response[v1.ListClusterMachinesResponse], error)
+	// Configure the build role and build concurrency of one reported cluster machine;
+	// the change is pushed to the owning worker and takes effect on its next heartbeat.
+	ConfigureClusterMachineBuild(context.Context, *connect.Request[v1.ConfigureClusterMachineBuildRequest]) (*connect.Response[v1.ConfigureClusterMachineBuildResponse], error)
 	ListNodes(context.Context, *connect.Request[v1.ListNodesRequest]) (*connect.Response[v1.ListNodesResponse], error)
 	GetNode(context.Context, *connect.Request[v1.GetNodeRequest]) (*connect.Response[v1.GetNodeResponse], error)
 	CreateNode(context.Context, *connect.Request[v1.CreateNodeRequest]) (*connect.Response[v1.CreateNodeResponse], error)
@@ -137,6 +143,12 @@ func NewInventoryServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			httpClient,
 			baseURL+InventoryServiceListClusterMachinesProcedure,
 			connect.WithSchema(inventoryServiceMethods.ByName("ListClusterMachines")),
+			connect.WithClientOptions(opts...),
+		),
+		configureClusterMachineBuild: connect.NewClient[v1.ConfigureClusterMachineBuildRequest, v1.ConfigureClusterMachineBuildResponse](
+			httpClient,
+			baseURL+InventoryServiceConfigureClusterMachineBuildProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("ConfigureClusterMachineBuild")),
 			connect.WithClientOptions(opts...),
 		),
 		listNodes: connect.NewClient[v1.ListNodesRequest, v1.ListNodesResponse](
@@ -252,30 +264,36 @@ func NewInventoryServiceClient(httpClient connect.HTTPClient, baseURL string, op
 
 // inventoryServiceClient implements InventoryServiceClient.
 type inventoryServiceClient struct {
-	listClusterMachines     *connect.Client[v1.ListClusterMachinesRequest, v1.ListClusterMachinesResponse]
-	listNodes               *connect.Client[v1.ListNodesRequest, v1.ListNodesResponse]
-	getNode                 *connect.Client[v1.GetNodeRequest, v1.GetNodeResponse]
-	createNode              *connect.Client[v1.CreateNodeRequest, v1.CreateNodeResponse]
-	updateNode              *connect.Client[v1.UpdateNodeRequest, v1.UpdateNodeResponse]
-	listRegistries          *connect.Client[v1.ListRegistriesRequest, v1.ListRegistriesResponse]
-	getRegistry             *connect.Client[v1.GetRegistryRequest, v1.GetRegistryResponse]
-	createRegistry          *connect.Client[v1.CreateRegistryRequest, v1.CreateRegistryResponse]
-	updateRegistry          *connect.Client[v1.UpdateRegistryRequest, v1.UpdateRegistryResponse]
-	getExecutionPolicy      *connect.Client[v1.GetExecutionPolicyRequest, v1.GetExecutionPolicyResponse]
-	saveExecutionPolicy     *connect.Client[v1.SaveExecutionPolicyRequest, v1.SaveExecutionPolicyResponse]
-	resolveExecution        *connect.Client[v1.ResolveExecutionRequest, v1.ResolveExecutionResponse]
-	setDomainTLSSecret      *connect.Client[v1.SetDomainTLSSecretRequest, v1.SetDomainTLSSecretResponse]
-	getDomainTLSSecret      *connect.Client[v1.GetDomainTLSSecretRequest, v1.GetDomainTLSSecretResponse]
-	verifyRegistry          *connect.Client[v1.VerifyRegistryRequest, v1.VerifyRegistryResponse]
-	getRuntimeSetting       *connect.Client[v1.GetRuntimeSettingRequest, v1.GetRuntimeSettingResponse]
-	updateRuntimeSetting    *connect.Client[v1.UpdateRuntimeSettingRequest, v1.UpdateRuntimeSettingResponse]
-	listSystemComponents    *connect.Client[v1.ListSystemComponentsRequest, v1.ListSystemComponentsResponse]
-	readSystemComponentLogs *connect.Client[v1.ReadSystemComponentLogsRequest, v1.ReadSystemComponentLogsResponse]
+	listClusterMachines          *connect.Client[v1.ListClusterMachinesRequest, v1.ListClusterMachinesResponse]
+	configureClusterMachineBuild *connect.Client[v1.ConfigureClusterMachineBuildRequest, v1.ConfigureClusterMachineBuildResponse]
+	listNodes                    *connect.Client[v1.ListNodesRequest, v1.ListNodesResponse]
+	getNode                      *connect.Client[v1.GetNodeRequest, v1.GetNodeResponse]
+	createNode                   *connect.Client[v1.CreateNodeRequest, v1.CreateNodeResponse]
+	updateNode                   *connect.Client[v1.UpdateNodeRequest, v1.UpdateNodeResponse]
+	listRegistries               *connect.Client[v1.ListRegistriesRequest, v1.ListRegistriesResponse]
+	getRegistry                  *connect.Client[v1.GetRegistryRequest, v1.GetRegistryResponse]
+	createRegistry               *connect.Client[v1.CreateRegistryRequest, v1.CreateRegistryResponse]
+	updateRegistry               *connect.Client[v1.UpdateRegistryRequest, v1.UpdateRegistryResponse]
+	getExecutionPolicy           *connect.Client[v1.GetExecutionPolicyRequest, v1.GetExecutionPolicyResponse]
+	saveExecutionPolicy          *connect.Client[v1.SaveExecutionPolicyRequest, v1.SaveExecutionPolicyResponse]
+	resolveExecution             *connect.Client[v1.ResolveExecutionRequest, v1.ResolveExecutionResponse]
+	setDomainTLSSecret           *connect.Client[v1.SetDomainTLSSecretRequest, v1.SetDomainTLSSecretResponse]
+	getDomainTLSSecret           *connect.Client[v1.GetDomainTLSSecretRequest, v1.GetDomainTLSSecretResponse]
+	verifyRegistry               *connect.Client[v1.VerifyRegistryRequest, v1.VerifyRegistryResponse]
+	getRuntimeSetting            *connect.Client[v1.GetRuntimeSettingRequest, v1.GetRuntimeSettingResponse]
+	updateRuntimeSetting         *connect.Client[v1.UpdateRuntimeSettingRequest, v1.UpdateRuntimeSettingResponse]
+	listSystemComponents         *connect.Client[v1.ListSystemComponentsRequest, v1.ListSystemComponentsResponse]
+	readSystemComponentLogs      *connect.Client[v1.ReadSystemComponentLogsRequest, v1.ReadSystemComponentLogsResponse]
 }
 
 // ListClusterMachines calls platform.v1.InventoryService.ListClusterMachines.
 func (c *inventoryServiceClient) ListClusterMachines(ctx context.Context, req *connect.Request[v1.ListClusterMachinesRequest]) (*connect.Response[v1.ListClusterMachinesResponse], error) {
 	return c.listClusterMachines.CallUnary(ctx, req)
+}
+
+// ConfigureClusterMachineBuild calls platform.v1.InventoryService.ConfigureClusterMachineBuild.
+func (c *inventoryServiceClient) ConfigureClusterMachineBuild(ctx context.Context, req *connect.Request[v1.ConfigureClusterMachineBuildRequest]) (*connect.Response[v1.ConfigureClusterMachineBuildResponse], error) {
+	return c.configureClusterMachineBuild.CallUnary(ctx, req)
 }
 
 // ListNodes calls platform.v1.InventoryService.ListNodes.
@@ -372,6 +390,9 @@ func (c *inventoryServiceClient) ReadSystemComponentLogs(ctx context.Context, re
 type InventoryServiceHandler interface {
 	// 只读取当前运行集群中 worker 上报的机器清单。
 	ListClusterMachines(context.Context, *connect.Request[v1.ListClusterMachinesRequest]) (*connect.Response[v1.ListClusterMachinesResponse], error)
+	// Configure the build role and build concurrency of one reported cluster machine;
+	// the change is pushed to the owning worker and takes effect on its next heartbeat.
+	ConfigureClusterMachineBuild(context.Context, *connect.Request[v1.ConfigureClusterMachineBuildRequest]) (*connect.Response[v1.ConfigureClusterMachineBuildResponse], error)
 	ListNodes(context.Context, *connect.Request[v1.ListNodesRequest]) (*connect.Response[v1.ListNodesResponse], error)
 	GetNode(context.Context, *connect.Request[v1.GetNodeRequest]) (*connect.Response[v1.GetNodeResponse], error)
 	CreateNode(context.Context, *connect.Request[v1.CreateNodeRequest]) (*connect.Response[v1.CreateNodeResponse], error)
@@ -409,6 +430,12 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 		InventoryServiceListClusterMachinesProcedure,
 		svc.ListClusterMachines,
 		connect.WithSchema(inventoryServiceMethods.ByName("ListClusterMachines")),
+		connect.WithHandlerOptions(opts...),
+	)
+	inventoryServiceConfigureClusterMachineBuildHandler := connect.NewUnaryHandler(
+		InventoryServiceConfigureClusterMachineBuildProcedure,
+		svc.ConfigureClusterMachineBuild,
+		connect.WithSchema(inventoryServiceMethods.ByName("ConfigureClusterMachineBuild")),
 		connect.WithHandlerOptions(opts...),
 	)
 	inventoryServiceListNodesHandler := connect.NewUnaryHandler(
@@ -523,6 +550,8 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 		switch r.URL.Path {
 		case InventoryServiceListClusterMachinesProcedure:
 			inventoryServiceListClusterMachinesHandler.ServeHTTP(w, r)
+		case InventoryServiceConfigureClusterMachineBuildProcedure:
+			inventoryServiceConfigureClusterMachineBuildHandler.ServeHTTP(w, r)
 		case InventoryServiceListNodesProcedure:
 			inventoryServiceListNodesHandler.ServeHTTP(w, r)
 		case InventoryServiceGetNodeProcedure:
@@ -570,6 +599,10 @@ type UnimplementedInventoryServiceHandler struct{}
 
 func (UnimplementedInventoryServiceHandler) ListClusterMachines(context.Context, *connect.Request[v1.ListClusterMachinesRequest]) (*connect.Response[v1.ListClusterMachinesResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.ListClusterMachines is not implemented"))
+}
+
+func (UnimplementedInventoryServiceHandler) ConfigureClusterMachineBuild(context.Context, *connect.Request[v1.ConfigureClusterMachineBuildRequest]) (*connect.Response[v1.ConfigureClusterMachineBuildResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.ConfigureClusterMachineBuild is not implemented"))
 }
 
 func (UnimplementedInventoryServiceHandler) ListNodes(context.Context, *connect.Request[v1.ListNodesRequest]) (*connect.Response[v1.ListNodesResponse], error) {

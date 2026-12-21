@@ -11,6 +11,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/yumme-dev/yumme/internal/infra/kube"
 )
 
 func testCAAndLeaf(t *testing.T, cn string) ([]byte, *x509.Certificate) {
@@ -80,5 +82,26 @@ func TestWorkerRootCAsHonorsServerCAFile(t *testing.T) {
 	}
 	if _, err := workerRootCAs(workerCA, []byte("invalid")); err == nil {
 		t.Fatal("--server-ca-file 无效时应拒绝")
+	}
+}
+
+// --build-only pins the worker to the build role: only Build stays true and
+// the runtime/ingress/metrics subsystems report false (so run assembly skips
+// the web terminal manager and kubelet metrics collector).
+func TestApplyBuildOnlyCapabilities(t *testing.T) {
+	capabilities := kube.InstalledCapabilities{Build: true, Runtime: true, Ingress: true, Metrics: true}
+	applyBuildOnlyCapabilities(&capabilities)
+	if !capabilities.Build {
+		t.Fatal("build-only worker 必须保留 Build 能力")
+	}
+	if capabilities.Runtime || capabilities.Ingress || capabilities.Metrics {
+		t.Fatalf("runtime/ingress/metrics 应全部关闭: %+v", capabilities)
+	}
+
+	// A node that cannot build stays all-false (fail-closed), never fakes Build.
+	incapable := kube.InstalledCapabilities{Runtime: true, Ingress: true, Metrics: true}
+	applyBuildOnlyCapabilities(&incapable)
+	if incapable.Build || incapable.Runtime || incapable.Ingress || incapable.Metrics {
+		t.Fatalf("无构建栈的 build-only 节点应保持全部关闭: %+v", incapable)
 	}
 }

@@ -33,6 +33,15 @@ func workerAgentVersion() string {
 	return "yumme-worker/" + buildinfo.Current().Version
 }
 
+// applyBuildOnlyCapabilities pins a worker to the build role: only the Build
+// capability stays true; runtime/ingress/metrics report false so the run
+// assembly skips the web terminal manager and kubelet metrics collector.
+func applyBuildOnlyCapabilities(capabilities *kube.InstalledCapabilities) {
+	capabilities.Runtime = false
+	capabilities.Ingress = false
+	capabilities.Metrics = false
+}
+
 func Execute(ctx context.Context, args []string) error {
 	settings, err := startupconfig.Load(args)
 	if err != nil {
@@ -97,6 +106,8 @@ func newRoot(settings map[string]any) *cobra.Command {
 		buildKitAddr, hostBuildCtl, kubeletMetricsEndpoint                               string
 		kubeletPort                                                                      int
 		railpackFrontendImage, railpackPath                                              string
+		buildConcurrency                                                                 int
+		buildOnly                                                                        bool
 	)
 	run := &cobra.Command{Use: "run", Short: "以已登记身份运行worker执行内核（未指定--node-name时以集群级模式运行）", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		obs, err := observability.Start(cmd.Context(), observability.Options{ServiceName: "yumme-worker", OTLPEndpoint: config.GetString("otel-endpoint"), LogLevel: config.GetString("log-level")})
@@ -209,12 +220,20 @@ func newRoot(settings map[string]any) *cobra.Command {
 		// Self-probe readiness from the effective configuration (installation
 		// file plus CLI flags); no offline qualification record or ID exists.
 		capabilities = workerexec.ProbeCapabilities(workerexec.CapabilityProbe{Installed: capabilities, BuildKitAddr: buildKitAddr, HostBuildCtl: hostBuildCtl, ClusterMode: clusterMode, MetricsEndpoint: kubeletMetricsEndpoint})
+		// --build-only pins the worker to the build role: runtime/ingress/metrics
+		// report false and their subsystems (web terminal manager, kubelet
+		// metrics collector) below stay off because assembly gates on these
+		// capabilities; only Build remains true (fail-closed when the node
+		// cannot actually build).
+		if buildOnly {
+			applyBuildOnlyCapabilities(&capabilities)
+		}
 		adapter, err := kube.NewFromRESTConfig(restConfig, kube.Config{Node: node, ClusterMode: clusterMode, BuildNamespace: buildNamespace, RuntimeNamespace: runtimeNamespace, Installed: capabilities, StorageClass: storageClass, IngressClass: ingressClass, IngressCertResolver: ingressCertResolver})
 		if err != nil {
 			return err
 		}
 		guard := &generationClientHolder{}
-		runOptions := workerexec.Options{Adapter: adapter, Client: client, Node: node, BuildNamespace: buildNamespace, RuntimeNamespace: runtimeNamespace, Generation: workerexec.GenerationGuard(guard), ObserveInterval: observeInterval, Installed: capabilities, BuildKitAddr: buildKitAddr, HostBuildCtl: hostBuildCtl, RailpackPath: railpackPath}
+		runOptions := workerexec.Options{Adapter: adapter, Client: client, Node: node, BuildNamespace: buildNamespace, RuntimeNamespace: runtimeNamespace, Generation: workerexec.GenerationGuard(guard), ObserveInterval: observeInterval, Installed: capabilities, BuildKitAddr: buildKitAddr, HostBuildCtl: hostBuildCtl, RailpackPath: railpackPath, BuildConcurrency: buildConcurrency}
 		// The container web terminal operates inside prod-<slug> namespaces;
 		// the runtime capability is always self-probed ready for a running worker.
 		var execManager *kubeexec.Manager
@@ -266,12 +285,16 @@ func newRoot(settings map[string]any) *cobra.Command {
 			SystemLogs: func(ctx context.Context, request *platformv1.WorkerSystemLogRequest) *platformv1.WorkerSystemLogResponse {
 				return workerexec.ReadSystemComponentLogs(ctx, client, request)
 			},
+			ConfigureMachineBuild: func(ctx context.Context, request *platformv1.WorkerMachineBuildConfigRequest) *platformv1.WorkerMachineBuildConfigResponse {
+				return workerexec.ConfigureClusterMachineBuild(ctx, client, executor.BuildPool(), request)
+			},
 			Heartbeat: func() *platformv1.WorkerHeartbeat {
 				probeContext, cancel := context.WithTimeout(cmd.Context(), 2*time.Second)
 				defer cancel()
-				report := workerexec.ReadClusterMachines(probeContext, client)
+				executor.RefreshBuildPool(probeContext)
+				report := workerexec.ReadClusterMachinesWithPool(probeContext, client, executor.BuildPool())
 				systemReport := workerexec.ReadSystemComponents(probeContext, client)
-				return &platformv1.WorkerHeartbeat{ClusterNodeUid: facts.UID, Os: facts.OS, Arch: facts.Arch, ClusterMachines: report, SystemComponents: systemReport}
+				return &platformv1.WorkerHeartbeat{ClusterNodeUid: facts.UID, Os: facts.OS, Arch: facts.Arch, ClusterMachines: report, SystemComponents: systemReport, ReportedBuildCapacity: int32(executor.ReportedBuildCapacity())}
 			},
 			Qualification: func(nonce string) *platformv1.WorkerQualification {
 				// Self-reported capabilities travel directly on this
@@ -344,6 +367,8 @@ func newRoot(settings map[string]any) *cobra.Command {
 	run.Flags().StringVar(&railpackPath, "railpack-path", "", "Railpack 固定二进制路径（与 --railpack-frontend-image 同时配置才接受没有 Dockerfile 的构建；Pod 模式随 runner 镜像提供）")
 	run.Flags().StringVar(&kubeletMetricsEndpoint, "kubelet-metrics-endpoint", "", "可选单节点 kubelet metrics 地址；集群级模式留空时自动抓取全部就绪节点")
 	run.Flags().IntVar(&kubeletPort, "kubelet-port", 10250, "集群级模式抓取各节点 kubelet /metrics/resource 使用的 HTTPS 端口")
+	run.Flags().IntVar(&buildConcurrency, "build-concurrency", 0, "并发构建槽位上限（0=自动：多节点按 BuildKit DaemonSet 容量，单端点按本节点资源推导；最大 32）")
+	run.Flags().BoolVar(&buildOnly, "build-only", false, "只承担构建角色：runtime/ingress/metrics 能力与相应子系统全部关闭，只上报构建能力")
 	run.Flags().DurationVar(&observeInterval, "observe-interval", 0, "可选部署观察间隔（默认5秒）")
 	_ = run.MarkFlagRequired("state-dir")
 	versionCmd := &cobra.Command{Use: "version", Short: "输出 worker 版本信息", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {

@@ -35,10 +35,16 @@ type ExecutionPolicySpec struct {
 type NodeInput struct {
 	Name, WorkerID string
 	Capacity       int
+	// ConcurrencyMode is AUTO (default when empty) or MANUAL; invalid values
+	// are rejected with authorization.ErrInvalid.
+	ConcurrencyMode string
 }
 type UpdateNodeInput struct {
-	Name, Status     string
-	Capacity         int
+	Name, Status string
+	Capacity     int
+	// ConcurrencyMode empty preserves the node's current mode; otherwise it
+	// must be a valid AUTO/MANUAL value.
+	ConcurrencyMode  string
 	ExpectedRevision int64
 }
 type NodeView struct {
@@ -57,7 +63,12 @@ type NodeView struct {
 	MetricsReady    bool       `json:"metricsReady"`
 	ReadinessReason string     `json:"readinessReason"`
 	Capacity        int        `json:"capacity"`
-	Revision        int64      `json:"revision"`
+	// Build concurrency facts: EffectiveCapacity is the derived slot count the
+	// scheduler uses (AUTO -> AutoCapacity, MANUAL -> Capacity).
+	ConcurrencyMode   string `json:"concurrencyMode"`
+	AutoCapacity      int    `json:"autoCapacity"`
+	EffectiveCapacity int    `json:"effectiveCapacity"`
+	Revision          int64  `json:"revision"`
 }
 type NodePage struct {
 	Items      []NodeView `json:"items"`

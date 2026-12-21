@@ -204,7 +204,7 @@ func TestIndexAndUniqueNamingConventions(t *testing.T) {
 		"uk_worker_certificates_one_live_per_node", "uk_deployment_operations_one_active",
 		"uk_deployment_operations_one_recovery", "uk_application_domain_claims_default",
 		"uk_one_time_tokens_token_hash", "uk_idempotency_keys_business_key",
-		"uk_instance_settings_group_key",
+		"uk_instance_settings_group_key", "uk_build_attempts_application_occupied",
 		// Non-unique indexes (idx_).
 		"idx_access_tokens_user_created", "idx_one_time_tokens_target",
 		"idx_one_time_tokens_expiry", "idx_builds_queue",

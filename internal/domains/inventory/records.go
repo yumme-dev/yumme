@@ -20,11 +20,15 @@ type nodeRecord struct {
 	MetricsReady    bool       `gorm:"column:metrics_ready"`
 	ReadinessReason string     `gorm:"column:readiness_reason"`
 	Capacity        int        `gorm:"column:capacity"`
-	Revision        int64      `gorm:"column:revision"`
-	CreatedAt       time.Time  `gorm:"column:created_at"`
-	UpdatedAt       time.Time  `gorm:"column:updated_at"`
-	CreatedBy       string     `gorm:"column:created_by;default:null"`
-	UpdatedBy       string     `gorm:"column:updated_by;default:null"`
+	// ConcurrencyMode selects how build slots are derived: AUTO follows the
+	// worker-reported auto_capacity, MANUAL pins to capacity.
+	ConcurrencyMode string    `gorm:"column:concurrency_mode"`
+	AutoCapacity    int       `gorm:"column:auto_capacity"`
+	Revision        int64     `gorm:"column:revision"`
+	CreatedAt       time.Time `gorm:"column:created_at"`
+	UpdatedAt       time.Time `gorm:"column:updated_at"`
+	CreatedBy       string    `gorm:"column:created_by;default:null"`
+	UpdatedBy       string    `gorm:"column:updated_by;default:null"`
 }
 
 func (nodeRecord) TableName() string { return "execution_nodes" }

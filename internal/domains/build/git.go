@@ -185,12 +185,19 @@ func (s *Service) CreateGitBuild(ctx context.Context, p authorization.Principal,
 		if err != nil {
 			return err
 		}
+		// Queue collapse mirrors snapshot acceptance: older QUEUED builds of
+		// the same application are superseded; occupied builds are untouched.
+		if err := supersedeQueuedBuilds(tx, ws, app, current.UserID); err != nil {
+			return err
+		}
 		id, err := store.NextID(tx, "builds")
 		if err != nil {
 			return err
 		}
 		now := time.Now().UTC()
-		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeGit, SourceSnapshotID: nil, SourceSHA256: "", GitRepoURL: in.RepoURL, GitBranch: in.Branch, GitCommitSHA: in.CommitSHA, ConfigRevision: 0, ConfigSnapshot: config, PolicyRevision: policyRevision, NodeID: execution.NodeID, RegistryID: registry.ID, Repository: execution.ImageRepository, Tag: id, Platform: Platform, ExecutionSnapshot: execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: runtimeRevision, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
+		// NodeID stays NULL while QUEUED: late binding assigns the node when a
+		// ready worker claims the shared queue.
+		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeGit, SourceSnapshotID: nil, SourceSHA256: "", GitRepoURL: in.RepoURL, GitBranch: in.Branch, GitCommitSHA: in.CommitSHA, ConfigRevision: 0, ConfigSnapshot: config, PolicyRevision: policyRevision, NodeID: nil, RegistryID: registry.ID, Repository: execution.ImageRepository, Tag: id, Platform: Platform, ExecutionSnapshot: execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: runtimeRevision, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
 		if current.TokenID != "" {
 			token := current.TokenID
 			record.TokenID = &token

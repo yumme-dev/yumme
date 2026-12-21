@@ -20,6 +20,21 @@ func lockIdempotencyKey(tx *gorm.DB, key string) error {
 	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", key).Error
 }
 
+// lockBuildApplication serializes the per-application exclusivity check inside
+// Claim: concurrent claimers (possibly on different nodes) evaluate and insert
+// the occupied attempt for one application at a time, so the occupied-count
+// read can never race with another claimer's attempt insert. The partial
+// unique index uk_build_attempts_application_occupied remains the final
+// backstop.
+// PG-specific: pg_advisory_xact_lock with hashtextextended maps the
+// application ID onto the 64-bit transaction-scoped lock space (released
+// automatically at commit/rollback). MySQL alternative: SELECT ... FOR UPDATE
+// on the owning applications row as the serialization anchor.
+// The caller must hold an open transaction.
+func lockBuildApplication(tx *gorm.DB, applicationID string) error {
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "build-app/"+applicationID).Error
+}
+
 // lockDispatchableBuildsForNode 锁定节点上未终态且 attempt 租约已到期的构建，
 // 供 PendingDispatch 重投（SKIP LOCKED 防止多 worker 抢同一行，两方言 8.0+/PG 通用）。
 // 到期比较用数据库时钟，与租约写入时钟一致。

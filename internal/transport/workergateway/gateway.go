@@ -37,7 +37,11 @@ type session struct {
 	systemComponents   *platformv1.SystemComponentsReport
 	systemObservedAt   time.Time
 	systemLogWaiters   map[string]chan *platformv1.WorkerSystemLogResponse
-	applicationCleanup bool
+	// machineBuildConfigWaiters relays pending InventoryService
+	// ConfigureClusterMachineBuild calls to the matching worker response by
+	// request ID; entries are bounded per session and removed on completion.
+	machineBuildConfigWaiters map[string]chan *platformv1.WorkerMachineBuildConfigResponse
+	applicationCleanup        bool
 }
 type Gateway struct {
 	config   Config

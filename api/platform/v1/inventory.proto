@@ -4,6 +4,9 @@ option go_package = "github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1";
 service InventoryService {
   // 只读取当前运行集群中 worker 上报的机器清单。
   rpc ListClusterMachines(ListClusterMachinesRequest) returns (ListClusterMachinesResponse);
+  // Configure the build role and build concurrency of one reported cluster machine;
+  // the change is pushed to the owning worker and takes effect on its next heartbeat.
+  rpc ConfigureClusterMachineBuild(ConfigureClusterMachineBuildRequest) returns (ConfigureClusterMachineBuildResponse);
   rpc ListNodes(ListNodesRequest) returns (ListNodesResponse);
   rpc GetNode(GetNodeRequest) returns (GetNodeResponse);
   rpc CreateNode(CreateNodeRequest) returns (CreateNodeResponse);
@@ -34,6 +37,7 @@ message ExecutionNode {
   string os = 6; string arch = 7; string connected_at = 8; string last_seen = 9;
   bool build_ready = 10; bool runtime_ready = 11; bool ingress_ready = 12; bool metrics_ready = 13;
   string readiness_reason = 14; int32 capacity = 15; int64 revision = 16;
+  string concurrency_mode = 17; int32 auto_capacity = 18; int32 effective_capacity = 19;
 }
 message RegistryConnection {
   string id = 1; string name = 2; string url = 3; string repository_prefix = 4; string status = 5;
@@ -55,9 +59,9 @@ message ListNodesRequest { int32 limit = 1; string cursor = 2; }
 message ListNodesResponse { repeated ExecutionNode nodes = 1; string next_cursor = 2; }
 message GetNodeRequest { string node_id = 1; }
 message GetNodeResponse { ExecutionNode node = 1; }
-message CreateNodeRequest { string name = 1; string worker_id = 2; int32 capacity = 3; }
+message CreateNodeRequest { string name = 1; string worker_id = 2; int32 capacity = 3; string concurrency_mode = 4; }
 message CreateNodeResponse { ExecutionNode node = 1; }
-message UpdateNodeRequest { string node_id = 1; string name = 2; string status = 3; int32 capacity = 4; int64 expected_revision = 5; }
+message UpdateNodeRequest { string node_id = 1; string name = 2; string status = 3; int32 capacity = 4; int64 expected_revision = 5; string concurrency_mode = 6; }
 message UpdateNodeResponse { ExecutionNode node = 1; }
 message ListRegistriesRequest { int32 limit = 1; string cursor = 2; }
 message ListRegistriesResponse { repeated RegistryConnection registries = 1; string next_cursor = 2; }
@@ -105,6 +109,22 @@ message ClusterMachine {
   string uid = 1; string name = 2; string os = 3; string arch = 4; string kubelet_version = 5;
   bool ready = 6; bool schedulable = 7;
   int64 cpu_millis = 8; int64 memory_mib = 9;
+  // Allocatable resources as reported by the worker.
+  int64 allocatable_cpu_millis = 10; int64 allocatable_memory_mib = 11;
+  // Build configuration: role, auto-recommended slots, manual override, and the
+  // resolved effective value actually applied by the worker.
+  string build_role = 12; int32 recommended_build_concurrency = 13;
+  int32 build_concurrency_override = 14; int32 effective_build_concurrency = 15;
+  int32 active_builds = 16; bool buildkit_ready = 17;
+}
+message ConfigureClusterMachineBuildRequest {
+  string machine_name = 1;
+  string build_role = 2;
+  string concurrency_mode = 3;
+  int32 manual_concurrency = 4;
+}
+message ConfigureClusterMachineBuildResponse {
+  ClusterMachine machine = 1;
 }
 message ListClusterMachinesRequest {}
 message ListClusterMachinesResponse {

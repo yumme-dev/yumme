@@ -28,6 +28,8 @@ message WorkerEnvelope {
     WorkerSystemLogResponse system_log_response = 10;
     // Web terminal exec stream output (STDOUT / EXIT) and session lifecycle acks.
     WorkerExecOutput exec_output = 12;
+    // Result of applying a build role/concurrency config on this machine.
+    WorkerMachineBuildConfigResponse machine_build_config_response = 13;
   }
 }
 message ControlEnvelope {
@@ -43,6 +45,8 @@ message ControlEnvelope {
     WorkerSystemLogRequest system_log_request = 7;
     // Web terminal exec stream command (OPEN / STDIN / RESIZE / CLOSE).
     WorkerExecCommand exec_command = 9;
+    // Push a new build role/concurrency config for one reported machine.
+    WorkerMachineBuildConfigRequest machine_build_config_request = 10;
   }
 }
 message WorkerHello { string worker_id = 1; string node_id = 2; string version = 3; bool application_cleanup = 4; }
@@ -51,9 +55,26 @@ message WorkerHeartbeat {
   string cluster_node_uid = 1; string os = 2; string arch = 3;
   ClusterMachinesReport cluster_machines = 4;
   SystemComponentsReport system_components = 5;
+  // Current total build slot count the worker is configured to run.
+  int32 reported_build_capacity = 6;
 }
 message ClusterMachinesReport { repeated ClusterMachine machines = 1; bool truncated = 2; string error_code = 3; }
 message SystemComponentsReport { repeated SystemComponent components = 1; bool truncated = 2; string error_code = 3; }
+// Server-to-worker request to change one machine's build role and concurrency.
+message WorkerMachineBuildConfigRequest {
+  string request_id = 1;
+  string machine_name = 2;
+  string build_role = 3;
+  string concurrency_mode = 4;
+  int32 manual_concurrency = 5;
+}
+// Worker acknowledgment with the freshly applied machine state, or error details.
+message WorkerMachineBuildConfigResponse {
+  string request_id = 1;
+  ClusterMachine machine = 2;
+  string error_code = 3;
+  string message = 4;
+}
 message WorkerSystemLogRequest {
   string request_id = 1;
   string namespace = 2;

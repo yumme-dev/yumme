@@ -6,11 +6,12 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	"gorm.io/gorm"
 )
 
 func nodeView(value nodeRecord) NodeView {
-	return NodeView{ID: value.ID, Name: value.Name, WorkerID: value.WorkerID, Status: value.Status, ClusterNodeUID: value.ClusterNodeUID, OS: value.OS, Arch: value.Arch, ConnectedAt: value.ConnectedAt, LastSeen: value.LastSeen, BuildReady: value.BuildReady, RuntimeReady: value.RuntimeReady, IngressReady: value.IngressReady, MetricsReady: value.MetricsReady, ReadinessReason: value.ReadinessReason, Capacity: value.Capacity, Revision: value.Revision}
+	return NodeView{ID: value.ID, Name: value.Name, WorkerID: value.WorkerID, Status: value.Status, ClusterNodeUID: value.ClusterNodeUID, OS: value.OS, Arch: value.Arch, ConnectedAt: value.ConnectedAt, LastSeen: value.LastSeen, BuildReady: value.BuildReady, RuntimeReady: value.RuntimeReady, IngressReady: value.IngressReady, MetricsReady: value.MetricsReady, ReadinessReason: value.ReadinessReason, Capacity: value.Capacity, ConcurrencyMode: value.ConcurrencyMode, AutoCapacity: value.AutoCapacity, EffectiveCapacity: buildconcurrency.EffectiveNodeCapacity(value.ConcurrencyMode, value.AutoCapacity, value.Capacity), Revision: value.Revision}
 }
 func (s *Service) CreateNode(ctx context.Context, p authorization.Principal, input NodeInput) (NodeView, error) {
 	input, err := validateNode(input)
@@ -24,7 +25,14 @@ func (s *Service) CreateNode(ctx context.Context, p authorization.Principal, inp
 		}
 		// Nodes trust the mTLS-authenticated worker's self-reported capability
 		// readiness; a fresh node starts with every readiness fact cleared.
-		value := nodeRecord{Name: input.Name, WorkerID: input.WorkerID, Status: "ACTIVE", Capacity: input.Capacity, Revision: 1, ReadinessReason: "等待worker上报节点能力"}
+		// AUTO nodes seed AutoCapacity from the provided Capacity so the node
+		// keeps its operator-assumed slot count until the first real worker
+		// heartbeat reports reported_build_capacity; MANUAL nodes ignore it.
+		autoCapacity := 1
+		if input.ConcurrencyMode == buildconcurrency.ModeAuto {
+			autoCapacity = input.Capacity
+		}
+		value := nodeRecord{Name: input.Name, WorkerID: input.WorkerID, Status: "ACTIVE", Capacity: input.Capacity, ConcurrencyMode: input.ConcurrencyMode, AutoCapacity: autoCapacity, Revision: 1, ReadinessReason: "等待worker上报节点能力"}
 		if err := tx.Create(&value).Error; err != nil {
 			return conflicting(err)
 		}
@@ -41,7 +49,7 @@ func (s *Service) UpdateNode(ctx context.Context, p authorization.Principal, id 
 	if err != nil {
 		return NodeView{}, err
 	}
-	if input.ExpectedRevision < 1 || input.Capacity < 1 || input.Capacity > 1000 || (input.Status != "ACTIVE" && input.Status != "DRAINING") {
+	if input.ExpectedRevision < 1 || input.Capacity < 1 || input.Capacity > 1000 || (input.Status != "ACTIVE" && input.Status != "DRAINING") || (input.ConcurrencyMode != "" && !buildconcurrency.ValidConcurrencyMode(input.ConcurrencyMode)) {
 		return NodeView{}, authorization.ErrInvalid
 	}
 	var result NodeView
@@ -59,8 +67,14 @@ func (s *Service) UpdateNode(ctx context.Context, p authorization.Principal, id 
 		// Disabling and re-enrollment belong to enrollment; a plain
 		// configuration change must not revive old certificates. Every
 		// management change clears the self-reported readiness facts, and the
-		// real node must report again afterwards.
-		updated := tx.Model(&nodeRecord{}).Where("id = ? AND revision = ? AND status <> 'DISABLED'", id, input.ExpectedRevision).Updates(map[string]any{"name": name, "capacity": input.Capacity, "status": input.Status, "revision": gorm.Expr("revision + 1"), "build_ready": false, "runtime_ready": false, "ingress_ready": false, "metrics_ready": false, "readiness_reason": "配置已变更，等待重新检查"})
+		// real node must report again afterwards. An omitted concurrency mode
+		// preserves the current one, and auto_capacity is never wiped here: it
+		// keeps tracking the worker-reported value across AUTO/MANUAL switches.
+		mode := value.ConcurrencyMode
+		if input.ConcurrencyMode != "" {
+			mode = input.ConcurrencyMode
+		}
+		updated := tx.Model(&nodeRecord{}).Where("id = ? AND revision = ? AND status <> 'DISABLED'", id, input.ExpectedRevision).Updates(map[string]any{"name": name, "capacity": input.Capacity, "concurrency_mode": mode, "status": input.Status, "revision": gorm.Expr("revision + 1"), "build_ready": false, "runtime_ready": false, "ingress_ready": false, "metrics_ready": false, "readiness_reason": "配置已变更，等待重新检查"})
 		if updated.Error != nil {
 			return updated.Error
 		}

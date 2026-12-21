@@ -34,6 +34,7 @@ type WorkerConfig struct {
 	Executor                                              Executor
 	Cleanup                                               func(context.Context, *platformv1.WorkerCleanupCommand, func(context.Context) error) (done, hasVolumes bool, errorCode string)
 	SystemLogs                                            func(context.Context, *platformv1.WorkerSystemLogRequest) *platformv1.WorkerSystemLogResponse
+	ConfigureMachineBuild                                 func(context.Context, *platformv1.WorkerMachineBuildConfigRequest) *platformv1.WorkerMachineBuildConfigResponse
 	Heartbeat                                             func() *platformv1.WorkerHeartbeat
 	Qualification                                         func(string) *platformv1.WorkerQualification
 	HeartbeatInterval, ReconnectDelay, RetransmitInterval time.Duration
@@ -50,8 +51,11 @@ type WorkerClient struct {
 	mu           sync.Mutex
 	active       map[string]bool
 	systemLogSem chan struct{}
-	running      bool
-	ctx          context.Context
+	// machineBuildSem bounds concurrent node build-role patches relayed over
+	// the stream; created lazily like systemLogSem.
+	machineBuildSem chan struct{}
+	running         bool
+	ctx             context.Context
 }
 
 func NewWorkerClient(config WorkerConfig) (*WorkerClient, error) {
@@ -212,6 +216,8 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 				}
 			case *platformv1.ControlEnvelope_SystemLogRequest:
 				c.handleSystemLogRequest(ctx, value.SystemLogRequest, outbound)
+			case *platformv1.ControlEnvelope_MachineBuildConfigRequest:
+				c.handleMachineBuildConfigRequest(ctx, value.MachineBuildConfigRequest, outbound)
 			default:
 				receiveErrors <- workerprotocol.ErrProtocol
 				return

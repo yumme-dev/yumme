@@ -198,8 +198,17 @@ func TestIdempotencyConcurrentAndFingerprintConflict(t *testing.T) {
 }
 func TestClaimCapacityAcrossConcurrentScannersAndRestart(t *testing.T) {
 	e := setup(t)
-	for i := 0; i < 12; i++ {
-		create(t, e, fmt.Sprint(i))
+	// Distinct applications: per-app exclusivity allows at most one occupied
+	// attempt per application, so only distinct apps can fill the two
+	// effective node slots concurrently.
+	const apps = 12
+	for i := 0; i < apps; i++ {
+		id := fmt.Sprintf("%d", 311+i)
+		snapshot := fmt.Sprintf("%d", 411+i)
+		addApplication(t, e, id, "scan"+id, snapshot)
+		if _, err := e.service.CreateBuild(context.Background(), e.admin, "201", id, CreateInput{SourceSnapshotID: snapshot, ExpectedPolicyRevision: 1, IdempotencyKey: "scan-" + id}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 24)
@@ -223,8 +232,13 @@ func TestClaimCapacityAcrossConcurrentScannersAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	count := 0
-	for range ds {
+	seen := map[string]bool{}
+	for d := range ds {
 		count++
+		if seen[d.ApplicationID] {
+			t.Fatalf("同应用被并发占用=%s", d.ApplicationID)
+		}
+		seen[d.ApplicationID] = true
 	}
 	if count != 2 {
 		t.Fatalf("并发占用=%d", count)
@@ -254,6 +268,14 @@ func TestClaimCapacityAcrossConcurrentScannersAndRestart(t *testing.T) {
 		}
 	}
 }
+func addApplication(t *testing.T, e environment, id, name, snapshotID string) {
+	t.Helper()
+	if err := e.db.Create(&model.Application{ID: id, WorkspaceID: "201", Name: name, AddressSuffix: "sfx" + id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	fixtureSource(t, e, id, snapshotID, time.Now().Add(time.Hour))
+}
+
 func TestEventSequenceDedupeConflictIdentityAndLateTerminal(t *testing.T) {
 	e := setup(t)
 	b := create(t, e, "event")
@@ -370,7 +392,8 @@ func TestCancelBeforeAndDuringVerificationCannotBecomeSuccess(t *testing.T) {
 }
 func TestLostKeepsOccupancyAndLateStopNeverRewritesTerminal(t *testing.T) {
 	e := setup(t)
-	mustExec(t, e.db, "UPDATE execution_nodes SET capacity=1")
+	// AUTO 模式随心跳动态同步 auto_capacity：测试需要真实 1 槽上限时两个容量事实都要压到 1。
+	mustExec(t, e.db, "UPDATE execution_nodes SET capacity=1, auto_capacity=1")
 	b := create(t, e, "lost")
 	d := claim(t, e)
 	create(t, e, "waiting")

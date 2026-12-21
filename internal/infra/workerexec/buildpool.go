@@ -1,0 +1,432 @@
+// Multi-node BuildKit pool for concurrent host builds: Discovery lists the
+// yumme-buildkit DaemonSet pods, joins them with their Kubernetes nodes'
+// allocatable resources, labels, taints, and annotations, and derives one
+// build-slot capacity per node. Acquire implements cache-aware sticky
+// routing: a build prefers the node it used last (layer cache affinity),
+// then the consistent-hash primary, and only spills over to the
+// least-utilized node when neither has a free slot. Workers without any
+// Ready DaemonSet pod degrade gracefully to the single static BuildKit
+// endpoint from the installation configuration.
+package workerexec
+
+import (
+	"context"
+	"errors"
+	"hash/fnv"
+	"net"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+)
+
+const (
+	// BuildkitNamespace is the namespace where the yumme-buildkit DaemonSet
+	// runs; discovery never reads pods outside it.
+	BuildkitNamespace = "yumme-system"
+	// BuildkitPodLabelSelector selects the yumme-buildkit DaemonSet pods.
+	BuildkitPodLabelSelector = "app.kubernetes.io/name=yumme-buildkit"
+	// buildkitPort is the BuildKit daemon port inside each DaemonSet pod.
+	buildkitPort = "1234"
+	// buildPoolRefreshTTL bounds how often Acquire re-queries the Kubernetes
+	// API for backend changes; the heartbeat's explicit Refresh always queries.
+	buildPoolRefreshTTL = 10 * time.Second
+)
+
+// BuildBackend is one discovered (or fallback) BuildKit endpoint with its
+// current slot usage. Capacity comes from the node's effective build
+// concurrency; Active counts in-flight Acquire slots.
+type BuildBackend struct {
+	NodeName string
+	Addr     string
+	Capacity int
+	Active   int
+	Ready    bool
+}
+
+// BuildPoolOptions carries everything the pool needs from the worker
+// assembly; nothing is read from the environment.
+type BuildPoolOptions struct {
+	// Client performs the Kubernetes discovery reads. A nil client degrades
+	// to the single static fallback endpoint (capacity from ManualConcurrency
+	// or 1).
+	Client kubernetes.Interface
+	// Namespace defaults to BuildkitNamespace ("yumme-system").
+	Namespace string
+	// FallbackAddr is the static BuildKit endpoint (options.BuildKitAddr);
+	// used whenever no Ready DaemonSet pod exists.
+	FallbackAddr string
+	// DefaultNodeName names the fallback backend (the worker's own node or
+	// the cluster placeholder).
+	DefaultNodeName string
+	// ManualConcurrency is the --build-concurrency flag: >0 pins the total
+	// pool capacity in fallback mode and caps it in DaemonSet mode. 0 = auto.
+	ManualConcurrency int
+}
+
+// BuildPool tracks Ready BuildKit backends and hands out per-build slots.
+// Kubernetes reads happen outside the routing mutex; the snapshot swap is
+// atomic, and a failed discovery keeps the previous snapshot. Safe for
+// concurrent use.
+type BuildPool struct {
+	options BuildPoolOptions
+
+	refreshMu sync.Mutex
+	mu        sync.Mutex
+	// notify broadcasts slot availability: waiters hold the channel snapshot
+	// and wake when release() or a snapshot swap closes it.
+	notify           chan struct{}
+	backends         map[string]*BuildBackend
+	lastBackendByApp map[string]string
+	lastRefresh      time.Time
+}
+
+// NewBuildPool assembles a pool; it starts empty and refreshes lazily on the
+// first Acquire or heartbeat.
+func NewBuildPool(options BuildPoolOptions) *BuildPool {
+	if options.Namespace == "" {
+		options.Namespace = BuildkitNamespace
+	}
+	return &BuildPool{
+		options:          options,
+		notify:           make(chan struct{}),
+		backends:         map[string]*BuildBackend{},
+		lastBackendByApp: map[string]string{},
+	}
+}
+
+// Refresh re-discovers BuildKit backends. It is serialized (no concurrent
+// duplicate discovery), never blocks the routing mutex on Kubernetes reads,
+// and keeps the last snapshot when discovery fails so transient API errors
+// never strand running builds. Safe for concurrent use.
+func (p *BuildPool) Refresh(ctx context.Context) {
+	p.refreshMu.Lock()
+	defer p.refreshMu.Unlock()
+	backends, ok := p.discover(ctx)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case ok:
+		p.applySnapshotLocked(backends)
+	case len(p.backends) == 0:
+		// No prior snapshot and discovery failed: degrade to the single
+		// static endpoint so builds keep flowing.
+		p.applySnapshotLocked([]BuildBackend{newFallbackBackend(p.options, 1)})
+	}
+	p.lastRefresh = time.Now()
+}
+
+// Acquire reserves one build slot on a backend chosen by cache-aware sticky
+// routing and returns its buildctl address plus the node name. The returned
+// release function is idempotent and wakes waiters when a slot frees. When
+// every Ready backend is full, Acquire blocks until a release, a snapshot
+// change, or ctx cancellation.
+func (p *BuildPool) Acquire(ctx context.Context, appID string) (addr, nodeName string, release func(), err error) {
+	if appID == "" {
+		return "", "", nil, errors.New("workerexec: 构建 pool 需要应用标识")
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", "", nil, err
+		}
+		p.ensureFresh(ctx)
+		p.mu.Lock()
+		backend := p.pickLocked(appID)
+		if backend == nil {
+			notify := p.notify
+			p.mu.Unlock()
+			select {
+			case <-notify:
+			case <-ctx.Done():
+				return "", "", nil, ctx.Err()
+			}
+			continue
+		}
+		backend.Active++
+		p.lastBackendByApp[appID] = backend.NodeName
+		p.mu.Unlock()
+		var once sync.Once
+		release := func() {
+			once.Do(func() {
+				p.mu.Lock()
+				if backend.Active > 0 {
+					backend.Active--
+				}
+				p.broadcastLocked()
+				p.mu.Unlock()
+			})
+		}
+		return backend.Addr, backend.NodeName, release, nil
+	}
+}
+
+// ReportedBuildCapacity sums Capacity across Ready backends: the worker's
+// total concurrent build slots. Fallback mode reports at least 1; a cluster
+// with build nodes explicitly disabled (all NONE role, no fallback) reports 0.
+func (p *BuildPool) ReportedBuildCapacity() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	total := 0
+	for _, backend := range p.backends {
+		if backend.Ready {
+			total += backend.Capacity
+		}
+	}
+	return total
+}
+
+// ActiveByNode returns the live active-build count per Kubernetes node name;
+// nodes without in-flight builds are omitted.
+func (p *BuildPool) ActiveByNode() map[string]int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	active := make(map[string]int, len(p.backends))
+	for name, backend := range p.backends {
+		if backend.Active > 0 {
+			active[name] = backend.Active
+		}
+	}
+	return active
+}
+
+// ensureFresh lazily refreshes the snapshot under a TTL so Acquire never
+// hammers the Kubernetes API, and never blocks the caller's mutex during the
+// round trip.
+func (p *BuildPool) ensureFresh(ctx context.Context) {
+	p.mu.Lock()
+	fresh := !p.lastRefresh.IsZero() && time.Since(p.lastRefresh) < buildPoolRefreshTTL
+	p.mu.Unlock()
+	if fresh || ctx.Err() != nil {
+		return
+	}
+	p.Refresh(ctx)
+}
+
+// pickLocked selects a backend with a free slot by priority:
+//  1. the app's last-used backend when it still has a free slot (layer cache
+//     affinity), then
+//  2. the consistent-hash primary for the app (rendezvous hashing), then
+//  3. the least-utilized backend with a free slot (fair spill-over).
+func (p *BuildPool) pickLocked(appID string) *BuildBackend {
+	if len(p.backends) == 0 {
+		return nil
+	}
+	if name, ok := p.lastBackendByApp[appID]; ok {
+		if backend := p.backends[name]; backend != nil && backend.Ready && backend.Capacity > 0 && backend.Active < backend.Capacity {
+			return backend
+		}
+	}
+	ready := p.readyBackendsLocked()
+	var primary *BuildBackend
+	var best uint64
+	for _, backend := range ready {
+		if backend.Capacity <= 0 {
+			continue
+		}
+		if score := rendezvousScore(appID, backend.NodeName); primary == nil || score > best {
+			primary, best = backend, score
+		}
+	}
+	if primary != nil && primary.Active < primary.Capacity {
+		return primary
+	}
+	var chosen *BuildBackend
+	for _, backend := range ready {
+		if backend.Capacity <= 0 || backend.Active >= backend.Capacity {
+			continue
+		}
+		if chosen == nil || lessUtilized(backend, chosen) {
+			chosen = backend
+		}
+	}
+	return chosen
+}
+
+// readyBackendsLocked lists Ready backends in stable (node-name) order.
+func (p *BuildPool) readyBackendsLocked() []*BuildBackend {
+	ready := make([]*BuildBackend, 0, len(p.backends))
+	for _, backend := range p.backends {
+		if backend.Ready {
+			ready = append(ready, backend)
+		}
+	}
+	sort.Slice(ready, func(i, j int) bool { return ready[i].NodeName < ready[j].NodeName })
+	return ready
+}
+
+// applySnapshotLocked atomically swaps in a new snapshot, carrying in-flight
+// Active counts across (builds keep running across refreshes), pruning app
+// affinity for backends that disappeared, and waking blocked waiters so they
+// re-evaluate against the new snapshot.
+func (p *BuildPool) applySnapshotLocked(backends []BuildBackend) {
+	snapshot := make(map[string]*BuildBackend, len(backends))
+	for i := range backends {
+		backend := backends[i]
+		if previous, ok := p.backends[backend.NodeName]; ok {
+			backend.Active = previous.Active
+		}
+		snapshot[backend.NodeName] = &backend
+	}
+	p.backends = snapshot
+	for app, node := range p.lastBackendByApp {
+		if _, ok := snapshot[node]; !ok {
+			delete(p.lastBackendByApp, app)
+		}
+	}
+	p.broadcastLocked()
+}
+
+// broadcastLocked wakes every waiter blocked on slot availability.
+func (p *BuildPool) broadcastLocked() {
+	close(p.notify)
+	p.notify = make(chan struct{})
+}
+
+// discover lists the DaemonSet pods and joins them with node facts. It
+// returns ok=false only when the pod list itself fails (the caller then keeps
+// the previous snapshot); zero Ready pods yield the single fallback backend.
+func (p *BuildPool) discover(ctx context.Context) ([]BuildBackend, bool) {
+	if p.options.Client == nil {
+		return []BuildBackend{newFallbackBackend(p.options, p.fallbackCapacity(ctx, nil))}, true
+	}
+	pods, err := p.options.Client.CoreV1().Pods(p.options.Namespace).List(ctx, metav1.ListOptions{LabelSelector: BuildkitPodLabelSelector})
+	if err != nil {
+		return nil, false
+	}
+	var ready []corev1.Pod
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Spec.NodeName == "" || pod.Status.PodIP == "" || !podReady(pod) {
+			continue
+		}
+		ready = append(ready, *pod)
+	}
+	if len(ready) == 0 {
+		return []BuildBackend{newFallbackBackend(p.options, p.fallbackCapacity(ctx, p.options.Client))}, true
+	}
+	nodes, err := p.options.Client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		nodes = &corev1.NodeList{}
+	}
+	nodeByName := make(map[string]corev1.Node, len(nodes.Items))
+	for i := range nodes.Items {
+		nodeByName[nodes.Items[i].Name] = nodes.Items[i]
+	}
+	byNode := make(map[string]*BuildBackend, len(ready))
+	backends := make([]BuildBackend, 0, len(ready))
+	for i := range ready {
+		pod := &ready[i]
+		capacity := 1
+		if node, found := nodeByName[pod.Spec.NodeName]; found {
+			_, _, _, capacity = ParseNodeBuildConfig(node)
+		}
+		// Multiple pods per node (DaemonSet rollout overlap) stack capacity on
+		// one backend; the first Ready pod wins the endpoint address.
+		if backend, ok := byNode[pod.Spec.NodeName]; ok {
+			backend.Capacity += capacity
+			continue
+		}
+		backend := BuildBackend{
+			NodeName: pod.Spec.NodeName,
+			Addr:     "tcp://" + net.JoinHostPort(pod.Status.PodIP, buildkitPort),
+			Capacity: capacity,
+			Ready:    true,
+		}
+		byNode[pod.Spec.NodeName] = &backend
+		backends = append(backends, backend)
+	}
+	sort.Slice(backends, func(i, j int) bool { return backends[i].NodeName < backends[j].NodeName })
+	// --build-concurrency caps the total concurrency across all DaemonSet
+	// backends deterministically (sorted node order), keeping as much
+	// per-node capacity as the cap allows.
+	if manual := p.options.ManualConcurrency; manual > 0 {
+		remaining := manual
+		for i := range backends {
+			if remaining <= 0 {
+				backends[i].Capacity = 0
+				continue
+			}
+			if backends[i].Capacity > remaining {
+				backends[i].Capacity = remaining
+			}
+			remaining -= backends[i].Capacity
+		}
+	}
+	return backends, true
+}
+
+// fallbackCapacity derives the static endpoint's capacity: the manual flag
+// wins, else the auto-derived value from the worker's own (or the first
+// listed) node, else 1.
+func (p *BuildPool) fallbackCapacity(ctx context.Context, client kubernetes.Interface) int {
+	if p.options.ManualConcurrency > 0 {
+		return p.options.ManualConcurrency
+	}
+	if client == nil {
+		return 1
+	}
+	nodes, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil || len(nodes.Items) == 0 {
+		return 1
+	}
+	for i := range nodes.Items {
+		if nodes.Items[i].Name == p.options.DefaultNodeName {
+			_, recommended, _, _ := ParseNodeBuildConfig(nodes.Items[i])
+			return recommended
+		}
+	}
+	_, recommended, _, _ := ParseNodeBuildConfig(nodes.Items[0])
+	return recommended
+}
+
+// newFallbackBackend builds the single static backend used when no Ready
+// DaemonSet pod exists.
+func newFallbackBackend(options BuildPoolOptions, capacity int) BuildBackend {
+	if capacity < 1 {
+		capacity = 1
+	}
+	return BuildBackend{NodeName: options.DefaultNodeName, Addr: options.FallbackAddr, Capacity: capacity, Ready: true}
+}
+
+// podReady reports the standard PodReady condition.
+func podReady(pod *corev1.Pod) bool {
+	for i := range pod.Status.Conditions {
+		if pod.Status.Conditions[i].Type == corev1.PodReady {
+			return pod.Status.Conditions[i].Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// rendezvousScore is the max-weight rendezvous hash score of one (app, node)
+// pair: the same app deterministically prefers the same node while the node
+// set is unchanged, preserving BuildKit layer cache affinity.
+func rendezvousScore(appID, nodeName string) uint64 {
+	hash := fnv.New64a()
+	hash.Write([]byte(appID))
+	hash.Write([]byte{':'})
+	hash.Write([]byte(nodeName))
+	return hash.Sum64()
+}
+
+// lessUtilized orders backends by utilization ratio, then active count, then
+// node name, so spill-over spreads builds fairly and deterministically.
+func lessUtilized(a, b *BuildBackend) bool {
+	if ratioA, ratioB := float64(a.Active)/float64(a.Capacity), float64(b.Active)/float64(b.Capacity); ratioA != ratioB {
+		return ratioA < ratioB
+	}
+	if a.Active != b.Active {
+		return a.Active < b.Active
+	}
+	return a.NodeName < b.NodeName
+}
+
+// manualConcurrencyBounds reports whether value fits the --build-concurrency
+// flag domain (0 = auto, 1..MaxManualConcurrency).
+func manualConcurrencyBounds(value int) bool {
+	return value >= 0 && value <= buildconcurrency.MaxManualConcurrency
+}

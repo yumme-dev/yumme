@@ -11,6 +11,23 @@ import (
 // 参数仍是数组，即使普通build-arg含空格/分号也不会作为Shell执行。
 // 两种构建方式各有固定形态：dockerfile.v0 构建 Dockerfile，gateway.v0 只用于固定的 Railpack 前端。
 func ValidateBuildArgs(args []string) error { return validateBuildArgs(args, fixedPaths()) }
+
+// ValidateBuildArgsAt applies the same fixed buildctl subset to one build
+// attempt with isolated locations: the build context must stay inside
+// <Workspace>/source, secret files inside BuildAuth, the metadata file exactly
+// at Metadata, and the Railpack plan directory exactly at Plan (default
+// <Workspace>/railpack). Every other security invariant of ValidateBuildArgs
+// (no arbitrary addr/entitlement/cache/ssh, digest-pinned frontend, fixed opt
+// set) is preserved verbatim, so concurrently running attempts cannot reach
+// each other's files.
+func ValidateBuildArgsAt(args []string, bp BuildPaths) error {
+	p, err := bp.resolve()
+	if err != nil {
+		return err
+	}
+	return validateBuildArgs(args, p)
+}
+
 func validateBuildArgs(args []string, p paths) error {
 	if len(args) < 2 || len(args) > 256 || args[0] != "build" {
 		return ErrInvalid
