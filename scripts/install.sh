@@ -1012,6 +1012,8 @@ render_template() {
   export BUILDKIT_MAX_PARALLELISM BUILDKIT_GC_KEEP_STORAGE_MB BUILDKIT_CACHE_SIZE_LIMIT BUILDKIT_CPU_REQUEST BUILDKIT_CPU_LIMIT BUILDKIT_MEM_REQUEST BUILDKIT_MEM_LIMIT
   export SERVER_DB_MAX_OPEN_CONNS SERVER_GOMEMLIMIT SERVER_CPU_REQUEST SERVER_CPU_LIMIT SERVER_MEM_REQUEST SERVER_MEM_LIMIT
   export WORKER_GOMEMLIMIT WORKER_CPU_REQUEST WORKER_CPU_LIMIT WORKER_MEM_REQUEST WORKER_MEM_LIMIT WORKER_WORKSPACE_LIMIT
+  # Worker build concurrency (0 = auto-compute from node/pool resources)
+  export WORKER_BUILD_CONCURRENCY="${WORKER_BUILD_CONCURRENCY:-0}"
   export IMAGE_POSTGRES IMAGE_REDIS IMAGE_RUSTFS IMAGE_REGISTRY IMAGE_BUILDKIT IMAGE_YUMME_SERVER IMAGE_YUMME_WORKER
   export CONSOLE_DOMAIN RAILPACK_FRONTEND_IMAGE INGRESS_CERT_RESOLVER
   python3 - "$src" "$dst" <<'PY' 2>/dev/null || perl -pe 's/\$\{([A-Za-z0-9_]+)\}/exists $ENV{$1} ? $ENV{$1} : $&/ge' "$src" > "$dst"
@@ -1164,6 +1166,26 @@ k3s kubectl -n yumme-system create configmap yumme-buildkit-config \
 # Deploy the base containers (PG / Redis / RustFS / BuildKit)
 # The rustfs-init Job template is immutable; delete the old Job before repeat installs/upgrades (bucket creation itself is idempotent on 409).
 k3s kubectl -n yumme-system delete job yumme-rustfs-init --ignore-not-found >/dev/null 2>&1 || true
+
+# Ensure at least one build node is labeled so the yumme-buildkit DaemonSet schedules immediately:
+# label this k3s server node only when NO node carries yumme.dev/build-node=true yet (fresh installs or
+# clusters that never opted into multi-node builds); existing multi-node clusters with customized
+# build-node selections are left untouched. Idempotent on repeat runs via the label check.
+if ! k3s kubectl get nodes -l 'yumme.dev/build-node=true' -o name 2>/dev/null | grep -q .; then
+  _build_node="$(k3s kubectl get nodes -l node-role.kubernetes.io/control-plane -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+  if [[ -z "${_build_node}" ]]; then
+    _build_node="$(k3s kubectl get nodes -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+  fi
+  if [[ -n "${_build_node}" ]]; then
+    k3s kubectl label node "${_build_node}" yumme.dev/build-node=true --overwrite >&2
+    log "已标记构建节点: ${_build_node}（yumme.dev/build-node=true，多节点集群可自行改选）"
+  fi
+fi
+
+# Upgrade path: the yumme-buildkit DaemonSet replaces the legacy single-replica Deployment. Delete the
+# old Deployment first (no-op on fresh installs and repeat runs via --ignore-not-found), otherwise the
+# old Deployment and the new DaemonSet would both manage pods under the same selector.
+k3s kubectl -n yumme-system delete deployment yumme-buildkit --ignore-not-found >/dev/null 2>&1 || true
 for tpl in 10-postgres.yaml 20-redis.yaml 30-rustfs.yaml 50-buildkit.yaml; do
   render_template "${ALL_IN_ONE_DIR}/manifests/${tpl}" "${YUMME_ETC}/rendered/${tpl}"
   k3s kubectl apply -f "${YUMME_ETC}/rendered/${tpl}" >&2
@@ -1210,7 +1232,7 @@ k3s kubectl -n yumme-system rollout status deployment/yumme-server --timeout=600
 if [[ "${ENABLE_INTERNAL_REGISTRY}" == "true" ]]; then
   k3s kubectl -n yumme-system rollout status deployment/yumme-registry --timeout=600s >&2 || emit_error 30 "内置私有仓库启动超时" ""
 fi
-k3s kubectl -n yumme-system rollout status deployment/yumme-buildkit --timeout=600s >&2 || emit_error 30 "BuildKit 容器启动超时" ""
+k3s kubectl -n yumme-system rollout status daemonset/yumme-buildkit --timeout=600s >&2 || emit_error 30 "BuildKit 容器启动超时" ""
 STAGE_CONTROLPLANE_S=$(( $(date +%s) - _t_cp_start ))
 log "控制面、内置仓库与 BuildKit 已就绪（耗时 ${STAGE_CONTROLPLANE_S}s）"
 

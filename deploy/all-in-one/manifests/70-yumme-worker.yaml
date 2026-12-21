@@ -54,6 +54,8 @@ spec:
             - --ingress-cert-resolver=${INGRESS_CERT_RESOLVER}
             - --buildkit-addr
             - tcp://yumme-buildkit.yumme-system.svc.cluster.local:1234
+            # 0 = auto-compute build concurrency from node resources
+            - --build-concurrency=${WORKER_BUILD_CONCURRENCY}
             - --buildctl-path
             - /usr/local/bin/buildctl
             - --railpack-path

@@ -1,14 +1,18 @@
 # 容器化无状态 rootless BuildKit 服务（缓存落有界 emptyDir，可随时重建）。
-# 仅在 yumme-system 集群内暴露 tcp://yumme-buildkit.yumme-system.svc.cluster.local:1234，不对公网开放。
+# 以 DaemonSet 形态运行在每个标记 yumme.dev/build-node=true 的构建节点上，
+# 并容忍 yumme.dev/build-only=true:NoSchedule 专用构建节点。
+# 回退入口为集群内 ClusterIP Service，地址：
+#   tcp://yumme-buildkit.yumme-system.svc.cluster.local:1234
+# yumme-worker 通过 pods:list 直接发现各就绪 buildkit Pod IP 并做粘性调度，
+# 构建流量不对公网开放。
 apiVersion: apps/v1
-kind: Deployment
+kind: DaemonSet
 metadata:
   name: yumme-buildkit
   namespace: yumme-system
   labels:
     app.kubernetes.io/name: yumme-buildkit
 spec:
-  replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: yumme-buildkit
@@ -17,6 +21,14 @@ spec:
       labels:
         app.kubernetes.io/name: yumme-buildkit
     spec:
+      # 每个 build-node 标记节点各调度一个 Pod，并容忍专用构建节点的 taint。
+      nodeSelector:
+        yumme.dev/build-node: "true"
+      tolerations:
+        - key: yumme.dev/build-only
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
       containers:
         - name: buildkitd
           image: "${IMAGE_BUILDKIT}"
