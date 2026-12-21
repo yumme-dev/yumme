@@ -351,3 +351,67 @@ func TestBuildPoolConcurrentAcquireRespectsCapacity(t *testing.T) {
 		t.Fatalf("并发获取释放后活跃计数应为空: %v", active)
 	}
 }
+
+// Refreshing the pool while builds are in flight replaces backend structs;
+// release() must still decrement the live slot count on the refreshed snapshot
+// so subsequent Acquire calls never deadlock.
+func TestBuildPoolReleaseAcrossRefreshDoesNotLeakSlots(t *testing.T) {
+	client := fake.NewClientset(
+		buildPoolNode("build-a", 4000, 8192, buildconcurrency.RoleShared, "2"),
+		buildPoolPod("buildkit-a", "build-a", "10.0.0.1"),
+	)
+	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "build-a"})
+	ctx := context.Background()
+	pool.Refresh(ctx)
+
+	_, node1, rel1, err := pool.Acquire(ctx, "app-1")
+	if err != nil {
+		t.Fatalf("acquire 1: %v", err)
+	}
+	_, node2, rel2, err := pool.Acquire(ctx, "app-2")
+	if err != nil {
+		t.Fatalf("acquire 2: %v", err)
+	}
+	if node1 != "build-a" || node2 != "build-a" {
+		t.Fatalf("expected both slots on build-a, got %s and %s", node1, node2)
+	}
+
+	// Simulate heartbeat Refresh() while both slots are occupied.
+	pool.Refresh(ctx)
+	if active := pool.ActiveByNode(); active["build-a"] != 2 {
+		t.Fatalf("expected active=2 after refresh, got %v", active)
+	}
+
+	// Releasing both slots after Refresh() must clear active count and wake waiters.
+	rel1()
+	rel2()
+	if active := pool.ActiveByNode(); len(active) != 0 {
+		t.Fatalf("expected active=0 after release across refresh, got %v", active)
+	}
+
+	acquireCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, node3, rel3, err := pool.Acquire(acquireCtx, "app-1")
+	if err != nil {
+		t.Fatalf("acquire after refresh+release deadlocked: %v", err)
+	}
+	if node3 != "build-a" {
+		t.Fatalf("expected build-a, got %s", node3)
+	}
+	rel3()
+}
+
+// Multiple Ready pods on the same node during a DaemonSet rollout overlap
+// must stack capacity onto the backend entry in the discovered slice.
+func TestBuildPoolRolloutOverlapStacksCapacity(t *testing.T) {
+	client := fake.NewClientset(
+		buildPoolNode("build-a", 4000, 8192, buildconcurrency.RoleShared, "2"),
+		buildPoolPod("buildkit-a-old", "build-a", "10.0.0.1"),
+		buildPoolPod("buildkit-a-new", "build-a", "10.0.0.2"),
+	)
+	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "build-a"})
+	pool.Refresh(context.Background())
+	if got := pool.ReportedBuildCapacity(); got != 4 {
+		t.Fatalf("expected stacked capacity 4 across 2 overlapping Ready pods, got %d", got)
+	}
+}

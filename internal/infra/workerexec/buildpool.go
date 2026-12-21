@@ -81,6 +81,9 @@ type BuildPool struct {
 	// and wake when release() or a snapshot swap closes it.
 	notify           chan struct{}
 	backends         map[string]*BuildBackend
+	// activeByNode is the single source of truth for in-flight build slots per
+	// node, so Refresh() snapshot swaps can never orphan a release() callback.
+	activeByNode     map[string]int
 	lastBackendByApp map[string]string
 	lastRefresh      time.Time
 }
@@ -95,6 +98,7 @@ func NewBuildPool(options BuildPoolOptions) *BuildPool {
 		options:          options,
 		notify:           make(chan struct{}),
 		backends:         map[string]*BuildBackend{},
+		activeByNode:     map[string]int{},
 		lastBackendByApp: map[string]string{},
 	}
 }
@@ -146,21 +150,29 @@ func (p *BuildPool) Acquire(ctx context.Context, appID string) (addr, nodeName s
 			}
 			continue
 		}
-		backend.Active++
-		p.lastBackendByApp[appID] = backend.NodeName
+		acquiredAddr := backend.Addr
+		acquiredNode := backend.NodeName
+		p.activeByNode[acquiredNode]++
+		backend.Active = p.activeByNode[acquiredNode]
+		p.lastBackendByApp[appID] = acquiredNode
 		p.mu.Unlock()
 		var once sync.Once
 		release := func() {
 			once.Do(func() {
 				p.mu.Lock()
-				if backend.Active > 0 {
-					backend.Active--
+				if n := p.activeByNode[acquiredNode]; n > 1 {
+					p.activeByNode[acquiredNode] = n - 1
+				} else {
+					delete(p.activeByNode, acquiredNode)
+				}
+				if current := p.backends[acquiredNode]; current != nil {
+					current.Active = p.activeByNode[acquiredNode]
 				}
 				p.broadcastLocked()
 				p.mu.Unlock()
 			})
 		}
-		return backend.Addr, backend.NodeName, release, nil
+		return acquiredAddr, acquiredNode, release, nil
 	}
 }
 
@@ -184,10 +196,10 @@ func (p *BuildPool) ReportedBuildCapacity() int {
 func (p *BuildPool) ActiveByNode() map[string]int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	active := make(map[string]int, len(p.backends))
-	for name, backend := range p.backends {
-		if backend.Active > 0 {
-			active[name] = backend.Active
+	active := make(map[string]int, len(p.activeByNode))
+	for name, count := range p.activeByNode {
+		if count > 0 {
+			active[name] = count
 		}
 	}
 	return active
@@ -259,16 +271,14 @@ func (p *BuildPool) readyBackendsLocked() []*BuildBackend {
 }
 
 // applySnapshotLocked atomically swaps in a new snapshot, carrying in-flight
-// Active counts across (builds keep running across refreshes), pruning app
-// affinity for backends that disappeared, and waking blocked waiters so they
-// re-evaluate against the new snapshot.
+// Active counts from activeByNode across refreshes, pruning app affinity for
+// backends that disappeared, and waking blocked waiters so they re-evaluate
+// against the new snapshot.
 func (p *BuildPool) applySnapshotLocked(backends []BuildBackend) {
 	snapshot := make(map[string]*BuildBackend, len(backends))
 	for i := range backends {
 		backend := backends[i]
-		if previous, ok := p.backends[backend.NodeName]; ok {
-			backend.Active = previous.Active
-		}
+		backend.Active = p.activeByNode[backend.NodeName]
 		snapshot[backend.NodeName] = &backend
 	}
 	p.backends = snapshot
@@ -316,7 +326,7 @@ func (p *BuildPool) discover(ctx context.Context) ([]BuildBackend, bool) {
 	for i := range nodes.Items {
 		nodeByName[nodes.Items[i].Name] = nodes.Items[i]
 	}
-	byNode := make(map[string]*BuildBackend, len(ready))
+	byNode := make(map[string]int, len(ready))
 	backends := make([]BuildBackend, 0, len(ready))
 	for i := range ready {
 		pod := &ready[i]
@@ -326,18 +336,17 @@ func (p *BuildPool) discover(ctx context.Context) ([]BuildBackend, bool) {
 		}
 		// Multiple pods per node (DaemonSet rollout overlap) stack capacity on
 		// one backend; the first Ready pod wins the endpoint address.
-		if backend, ok := byNode[pod.Spec.NodeName]; ok {
-			backend.Capacity += capacity
+		if idx, ok := byNode[pod.Spec.NodeName]; ok {
+			backends[idx].Capacity += capacity
 			continue
 		}
-		backend := BuildBackend{
+		byNode[pod.Spec.NodeName] = len(backends)
+		backends = append(backends, BuildBackend{
 			NodeName: pod.Spec.NodeName,
 			Addr:     "tcp://" + net.JoinHostPort(pod.Status.PodIP, buildkitPort),
 			Capacity: capacity,
 			Ready:    true,
-		}
-		byNode[pod.Spec.NodeName] = &backend
-		backends = append(backends, backend)
+		})
 	}
 	sort.Slice(backends, func(i, j int) bool { return backends[i].NodeName < backends[j].NodeName })
 	// --build-concurrency caps the total concurrency across all DaemonSet
