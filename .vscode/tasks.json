@@ -18,21 +18,6 @@
         "cwd": "${workspaceFolder}"
       },
       "problemMatcher": []
-    },
-    {
-      "label": "dev:certs",
-      "type": "shell",
-      "command": "test -f var/certs/ca.crt || ./scripts/generate-dev-certs.sh var/certs worker-1",
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "problemMatcher": []
-    },
-    {
-      "label": "dev:prepare",
-      "dependsOn": ["dev:infra", "dev:certs"],
-      "dependsOrder": "parallel",
-      "problemMatcher": []
     }
   ]
 }

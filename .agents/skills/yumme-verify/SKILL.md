@@ -69,7 +69,7 @@ Playwright 配置（[playwright.config.ts](../../../web/playwright.config.ts)）
    ```bash
    YUMME_E2E_BASE_URL="http://127.0.0.1:<port>" pnpm --dir web exec playwright test --reporter=list
    ```
-6. **清理**：停止临时 `yumme-server` 进程，删除临时输出（如 `web/test-results/`），不留后台进程与测试截图（并还原 `git checkout -- web/test-results/.last-run.json`）。
+6. **清理**：停止临时 `yumme-server` 进程，删除临时输出（如 `web/test-results/`），不留后台进程与测试截图。
 
 ## L4.5 · 产品闭环与交互态走查清单
 

@@ -3,6 +3,7 @@
 /var/
 /web/dist/
 /web/node_modules/
+/web/test-results/
 *.tsbuildinfo
 *.log
 # binary file

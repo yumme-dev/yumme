@@ -102,6 +102,6 @@ Yumme 面向需要把应用部署到自有集群的开发者和可信团队，�
 
 v0.2.0 覆盖统一应用模型（源码 / 直接镜像 / 9 模板目录）、`TCP` 运行类型与附加端口、镜像直接部署（含 `yumme deploy --image`）、Git 仓库拉取与 Webhook、容器 Web 终端、运行观察心跳、无状态 worker 序号自愈、官网对齐深浅双主题与久置标签页 CSRF 静默自愈；实现位置与技术边界见 [技术文档](technical.md)，部署注意事项与当前限制见 [运维手册](operations.md#7-部署注意事项与当前限制)。预览环境、多容器、多副本、多架构、多个环境和跨集群迁移、复杂告警、通用 APM、商业计量、SCIM 和自动跨实例迁移均属后续范围；工作空间与 K8s 节点的亲和性/污点隔离调度（节点池）规划在后续里程碑；Git 的 PR 预览环境、模板应用的定时备份与公网暴露也待后续版本。控制面按需缩至零还需评估 worker 长连接、后台任务与持久存储。首期的源码执行面向可信用户和团队。
 
-自动化测试与发版验证入口见 [测试与验证入口](technical.md#8-测试与验证入口)。早期交互可查看 [静态原型](prototypes/v1-build-console/index.html)，其中的数据为演示数据。
+自动化测试与发版验证入口见 [测试与验证入口](technical.md#8-测试与验证入口)。
 
 Go 模块路径、Protobuf `go_package` 与发布 `buildinfo` 注入路径已同步迁移至 `github.com/yumme-dev/yumme`（仓库迁移的配套内部调整，不改变产品行为）；同时精简发布分发形态为容器镜像优先（移除 `deploy/systemd/` 示例，GitHub Releases 不再提供 `yumme-server`/`yumme-worker` 裸二进制，继续提供 `yumme` CLI、`yumme-deploy-<tag>.tar.gz` 清单包及 GHCR 服务端/worker 镜像），经 `make generate`、`make build`、`make test` 与 `make integration-test` 验证。

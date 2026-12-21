@@ -20,7 +20,7 @@
 
 - 工具链：Go（go.mod 声明版本，工具链 1.27.4 验证）、Node（^22/^24/≥26，pnpm 10）、make、openssl（证书）、docker（本地基础设施，可选）。
 - `make build-server` 生成内嵌 Web 控制台的 `bin/yumme-server`（先执行 `make install`）。`make build-cli` 生成 `bin/yumme`，`make build-worker` 生成 `bin/yumme-worker`，这两个目标使用 Go 工具链。三个二进制均通过 `internal/lib/buildinfo` 统一注入编译期版本元信息，并支持 `--version` / `version` 子命令。
-- 控制面（`yumme-server`）与执行节点（`yumme-worker`）生产分发以多架构容器镜像（GHCR）为主，用户客户端（`yumme` CLI）提供 Linux/macOS 预编译二进制；容器化及标准生产部署模板见 [control-plane Dockerfile](../deploy/server.Dockerfile)、[worker Dockerfile](../deploy/worker.Dockerfile)、[K8s 部署示例](../deploy/kubernetes/control-plane.example.yaml) 与 `.github/workflows/{ci,release}.yml`，变更记录见 [CHANGELOG](../CHANGELOG.md)。构建 Pod 的一次性 runner 由 `cmd/build-runner` 打成镜像。
+- 控制面（`yumme-server`）与执行节点（`yumme-worker`）生产分发以多架构容器镜像（GHCR）为主，用户客户端（`yumme` CLI）提供 Linux/macOS 预编译二进制；容器化构建与集群部署清单见 [control-plane Dockerfile](../deploy/server.Dockerfile)、[worker Dockerfile](../deploy/worker.Dockerfile)、[All-in-One 部署清单](../deploy/all-in-one/manifests/) 与 `.github/workflows/{ci,release}.yml`，变更记录见 [CHANGELOG](../CHANGELOG.md)。构建 Pod 的一次性 runner 由 `cmd/build-runner` 打成镜像。
 - 本地 PostgreSQL、Redis 和 RustFS 通过 `docker compose up -d` 启动。`rustfs-init` 随后创建开发桶 `yumme-source` 与集成测试桶 `yumme-test` 并退出。Compose 项目名为 `yumme`，冒烟脚本默认使用 `yumme-postgres-1` 容器。切换本地 Compose 项目时，先停止占用端口的旧 PostgreSQL、Redis 和 RustFS 容器（RustFS 占用 9000 与 9001）。
 - 本机开发一键启动：`make dev`（脚本 `scripts/dev.sh`）补启动缺失的 compose 容器，首次运行生成密钥并写入 `var/dev/config.yaml`，在专用库 `yumme_dev` 里迁移并创建管理员 `admin`，再前台启动控制面。迁移基线变化时自动丢弃并重建专用库，`scripts/dev.sh reset` 手动重置。脚本不碰默认库 `demo`，也不重建已有容器（compose 的 postgres 没有命名卷，重建会丢数据）。它只服务本机开发，生产部署按下文「控制面安装与启动」。
 - 运行 `yumme-server migrate --database-url …` 通过 Goose 初始化空库。迁移入口使用 PostgreSQL 会话锁，禁止 AutoMigrate。
@@ -111,7 +111,7 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
    - **单节点兼容模式（显式传入 `--node-name`）**：需显式传入 `--state-dir`、`--kube-apiserver`、`--kube-ca-file`、`--kube-token-file`、`--node-name`、`--build-namespace` 和 `--runtime-namespace`。可选 `--storage-class`、`--ingress-class`、`--runner-image`、`--buildkit-image`（非 `host_build` 时镜像必须固定 digest）。`--journal-dir` 用于持久化事件，默认是状态目录下的 `journal`。
 6. 证书轮换：7 天轮换窗（`/worker/rotate` 自动）；轮换与撤销不影响在途构建下载（节点粒度信任），节点全部证书撤销才阻断。
 
-「全局管理 → 执行节点」的集群机器清单读取默认运行节点 worker 的最新心跳。worker 服务账号需要 Kubernetes `nodes:list`，示例权限见 [RBAC 配置](../deploy/kubernetes/rbac.example.yaml)。单次最多 256 台，超过上限时标明截断。worker 离线、上报过期或权限不足时，页面显示原因；调度封锁一列反映节点的 `spec.unschedulable`。
+「全局管理 → 执行节点」的集群机器清单读取默认运行节点 worker 的最新心跳。worker 服务账号需要 Kubernetes `nodes:list`，默认权限清单见 [RBAC 配置](../deploy/all-in-one/manifests/00-namespace-rbac.yaml)。单次最多 256 台，超过上限时标明截断。worker 离线、上报过期或权限不足时，页面显示原因；调度封锁一列反映节点的 `spec.unschedulable`。
 
 v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile](../deploy/worker.Dockerfile)）已内置 `git`，用于集群内 Git 源码拉取构建；全容器化 All-in-One 清单（[00-namespace-rbac.yaml](../deploy/all-in-one/manifests/00-namespace-rbac.yaml)）中的 `yumme-cluster-worker` ClusterRole 新增 `pods/exec`（`create`、`get`），仅供容器 Web 终端使用——运行时由 worker 侧 `kubeexec` 严格限定为自有 `prod-<空间名>` 命名空间内、携带完整 `yumme.dev/*` 归属标签的应用 Pod，`yumme-system` 与 `kube-system` 显式拒绝，仍不授予 `nodes/proxy`、`pods/attach` 或 `delete namespaces`。
 
