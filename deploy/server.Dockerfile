@@ -29,7 +29,7 @@ ARG COMMIT=none
 ARG BUILD_TIME=unknown
 
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
-    -ldflags="-s -w -X 'github.com/sunshanpeng/yumme/internal/lib/buildinfo.Version=${VERSION}' -X 'github.com/sunshanpeng/yumme/internal/lib/buildinfo.Commit=${COMMIT}' -X 'github.com/sunshanpeng/yumme/internal/lib/buildinfo.BuildTime=${BUILD_TIME}'" \
+    -ldflags="-s -w -X 'github.com/yumme-dev/yumme/internal/lib/buildinfo.Version=${VERSION}' -X 'github.com/yumme-dev/yumme/internal/lib/buildinfo.Commit=${COMMIT}' -X 'github.com/yumme-dev/yumme/internal/lib/buildinfo.BuildTime=${BUILD_TIME}'" \
     -o /out/yumme-server ./cmd/yumme-server
 
 FROM ${RUNTIME_IMAGE}

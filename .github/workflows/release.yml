@@ -52,7 +52,7 @@ jobs:
           VERSION="${GITHUB_REF_NAME}"
           COMMIT="$(git rev-parse --short HEAD)"
           BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          PKG="github.com/sunshanpeng/yumme/internal/lib/buildinfo"
+          PKG="github.com/yumme-dev/yumme/internal/lib/buildinfo"
           LDFLAGS="-s -w -X '${PKG}.Version=${VERSION}' -X '${PKG}.Commit=${COMMIT}' -X '${PKG}.BuildTime=${BUILD_TIME}'"
 
           for arch in amd64 arm64; do

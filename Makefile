@@ -2,7 +2,7 @@ PROTOC ?= $(shell command -v protoc 2>/dev/null || echo work/protoc/bin/protoc)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-BUILDINFO_PKG := github.com/sunshanpeng/yumme/internal/lib/buildinfo
+BUILDINFO_PKG := github.com/yumme-dev/yumme/internal/lib/buildinfo
 LDFLAGS := -s -w -X '$(BUILDINFO_PKG).Version=$(VERSION)' -X '$(BUILDINFO_PKG).Commit=$(COMMIT)' -X '$(BUILDINFO_PKG).BuildTime=$(BUILD_TIME)'
 
 # 国内网络可通过 goproxy.cn 加速 Go 模块下载；也可自行覆盖，例如：
