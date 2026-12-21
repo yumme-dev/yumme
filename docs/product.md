@@ -104,4 +104,4 @@ v0.2.0 覆盖统一应用模型（源码 / 直接镜像 / 9 模板目录）、`T
 
 自动化测试与发版验证入口见 [测试与验证入口](technical.md#8-测试与验证入口)。早期交互可查看 [静态原型](prototypes/v1-build-console/index.html)，其中的数据为演示数据。
 
-Go 模块路径、Protobuf `go_package` 与发布 `buildinfo` 注入路径已同步迁移至 `github.com/yumme-dev/yumme`（仓库迁移的配套内部调整，不改变产品行为），影响源码构建、协议代码生成与发布产物版本注入，经 `make generate`、`make build`、`make test` 与 `make integration-test` 验证。
+Go 模块路径、Protobuf `go_package` 与发布 `buildinfo` 注入路径已同步迁移至 `github.com/yumme-dev/yumme`（仓库迁移的配套内部调整，不改变产品行为）；同时精简发布分发形态为容器镜像优先（移除 `deploy/systemd/` 示例，GitHub Releases 不再提供 `yumme-server`/`yumme-worker` 裸二进制，继续提供 `yumme` CLI、`yumme-deploy-<tag>.tar.gz` 清单包及 GHCR 服务端/worker 镜像），经 `make generate`、`make build`、`make test` 与 `make integration-test` 验证。

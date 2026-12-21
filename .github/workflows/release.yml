@@ -15,7 +15,7 @@ env:
 
 jobs:
   release:
-    name: 构建并发布多平台二进制产物
+    name: 构建并发布 CLI 与部署包
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
@@ -28,25 +28,10 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: 配置 pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
+      - name: 校验二进制依赖边界
+        run: make check-binary-deps
 
-      - name: 配置 Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-
-      - name: 构建前端内嵌产物与校验边界
-        run: |
-          make install
-          make web-build
-          make check-binary-deps
-
-      - name: 交叉编译多平台二进制与生成 SHA-256 校验和
+      - name: 交叉编译 CLI 二进制、打包部署清单与生成 SHA-256 校验和
         run: |
           mkdir -p dist
           VERSION="${GITHUB_REF_NAME}"
@@ -54,14 +39,6 @@ jobs:
           BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           PKG="github.com/yumme-dev/yumme/internal/lib/buildinfo"
           LDFLAGS="-s -w -X '${PKG}.Version=${VERSION}' -X '${PKG}.Commit=${COMMIT}' -X '${PKG}.BuildTime=${BUILD_TIME}'"
-
-          for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags="${LDFLAGS}" \
-              -o "dist/yumme-server-linux-${arch}" ./cmd/yumme-server
-          done
-
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" \
-            -o "dist/yumme-worker-linux-amd64" ./cmd/yumme-worker
 
           for os in linux darwin; do
             for arch in amd64 arm64; do

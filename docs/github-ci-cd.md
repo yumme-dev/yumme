@@ -189,7 +189,7 @@ jobs:
   - `ghcr.io/yumme-dev/yumme-server:main` 与 `:sha-<7位短SHA>`（`linux/amd64` + `linux/arm64` 双架构）
   - `ghcr.io/yumme-dev/yumme-worker:main` 与 `:sha-<7位短SHA>`（`linux/amd64` + `linux/arm64` 双架构）
   - 该任务不推送 `:latest`；镜像使用 GitHub Actions 缓存加速（`cache-from/cache-to: type=gha`）。
-- [`.github/workflows/release.yml`](../.github/workflows/release.yml)：推送 `v*` 标签时（按项目约定先推 `-rc.N` 预发布用于实机验收，确认后再推正式版）自动发布多平台二进制、`yumme` CLI、部署包与带版本标签镜像（含 `:latest`）。
+- [`.github/workflows/release.yml`](../.github/workflows/release.yml)：推送 `v*` 标签时（按项目约定先推 `-rc.N` 预发布用于实机验收，确认后再推正式版）自动发布 `yumme` CLI（`linux`/`darwin`、`amd64`/`arm64`）、部署清单包（`yumme-deploy-<tag>.tar.gz` + `SHA256SUMS.txt`）与多架构 GHCR 服务端/worker 镜像（含 `:latest`）；服务端与 worker 均通过容器镜像分发，不再提供裸二进制下载。
 
 ## 5. AI Agent 自动接入检查清单
 
