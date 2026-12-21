@@ -36,7 +36,7 @@ import { SourceService } from "../gen/platform/v1/source_pb";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import { can, errorMessage, platform } from "../lib/platform";
 import { formatBytes, formatRelativeTime, shortValue } from "../lib/format";
-import { artifactStateMeta, buildStateMeta, secretStatusMeta } from "../lib/status";
+import { artifactStateMeta, buildQueueReasonLabel, buildStateMeta, buildStopReasonLabel, secretStatusMeta } from "../lib/status";
 import { useApplication, useCursor } from "./workspaces";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
@@ -171,7 +171,7 @@ export function BuildsPage() {
                     <div className="space-y-1">
                       <StatusFromMeta meta={buildStateMeta(build.state)} />
                       <p className="text-[11px] text-muted-foreground">
-                        {buildStage(build.stage) || build.queueReason || "等待阶段更新"}
+                        {buildStage(build.stage) || buildQueueReasonLabel(build.queueReason) || "等待阶段更新"}
                       </p>
                     </div>
                   ),
@@ -827,6 +827,18 @@ export function BuildDetailPage() {
                   <dt>构建方式</dt>
                   <dd>{buildMethodName(buildMethodOf(build.config))}</dd>
                 </div>
+                {(build.state === "QUEUED" || build.queueReason) && (
+                  <div>
+                    <dt>排队原因</dt>
+                    <dd>{buildQueueReasonLabel(build.queueReason) || "—"}</dd>
+                  </div>
+                )}
+                {build.stopReason && (
+                  <div>
+                    <dt>终止原因</dt>
+                    <dd>{buildStopReasonLabel(build.stopReason)}</dd>
+                  </div>
+                )}
                 <div>
                   <dt>Dockerfile / 上下文</dt>
                   <dd className="font-mono text-xs">

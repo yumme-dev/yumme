@@ -9,6 +9,7 @@ import { useRPC } from "../lib/queries";
 import { can, errorMessage, platform } from "../lib/platform";
 import {
   activeStatusMeta,
+  buildQueueReasonLabel,
   buildStateMeta,
   deploymentActionLabel,
   deploymentStateMeta,
@@ -108,8 +109,11 @@ export function ApplicationOverview() {
                       <Badge variant="outline">{buildMethodName(buildMethodOf(latestBuild.config))}</Badge>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      {latestBuild.errorCode || buildStage(latestBuild.stage) || latestBuild.queueReason || "已记录构建结果"} ·{" "}
-                      <RelativeTime value={latestBuild.createdAt} />
+                      {latestBuild.errorCode ||
+                        buildStage(latestBuild.stage) ||
+                        buildQueueReasonLabel(latestBuild.queueReason) ||
+                        "已记录构建结果"}{" "}
+                      · <RelativeTime value={latestBuild.createdAt} />
                     </p>
                     <CopyableValue value={latestBuild.id} label="构建 ID" head={10} tail={4} />
                   </div>

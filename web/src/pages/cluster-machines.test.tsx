@@ -1,0 +1,305 @@
+import { create } from "@bufbuild/protobuf";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { router } from "../router";
+import { platform } from "../lib/platform";
+import { sessionOptions } from "../session";
+import { GetSessionResponseSchema } from "../gen/platform/v1/identity_pb";
+
+// Radix Select opens a focus-trapped portal that deadlocks jsdom 29's focus
+// event adjustment (infinite focus ping-pong). Unit tests therefore render a
+// plain non-portal stand-in for the shadcn Select so page logic (which values
+// flow into the RPC) is exercised deterministically; real popup behavior is
+// covered by Playwright E2E.
+vi.mock("../components/ui/select", async () => {
+  const React = await import("react");
+  type SelectState = { value?: string; onValueChange?: (next: string) => void };
+  const SelectContext = React.createContext<SelectState>({});
+  const Select = ({
+    value,
+    onValueChange,
+    children,
+  }: {
+    value?: string;
+    onValueChange?: (next: string) => void;
+    children?: ReactNode;
+  }) =>
+    React.createElement(
+      SelectContext.Provider,
+      { value: { value, onValueChange } },
+      React.createElement("div", { "data-slot": "select-mock" }, children),
+    );
+  const SelectTrigger = ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+    React.createElement("button", { type: "button", role: "combobox", ...rest }, children);
+  const SelectValue = ({ placeholder }: { placeholder?: string }) => {
+    const state = React.useContext(SelectContext);
+    return React.createElement("span", null, state.value || placeholder || "");
+  };
+  const SelectContent = ({ children }: { children?: ReactNode }) =>
+    React.createElement("div", { role: "listbox" }, children);
+  const SelectItem = ({ value, children }: { value: string; children?: ReactNode }) => {
+    const state = React.useContext(SelectContext);
+    return React.createElement(
+      "button",
+      {
+        type: "button",
+        role: "option",
+        "aria-selected": state.value === value,
+        onClick: () => state.onValueChange?.(value),
+      },
+      children,
+    );
+  };
+  return { Select, SelectTrigger, SelectValue, SelectContent, SelectItem };
+});
+
+type Message = Record<string, unknown>;
+type Handler = (message: Message) => unknown;
+
+// Three machines covering every build role: auto-managed shared slots,
+// manually overridden dedicated slots, and a machine that only runs apps.
+const machines = [
+  {
+    uid: "m1",
+    name: "shared-node",
+    os: "linux",
+    arch: "amd64",
+    kubeletVersion: "1.30.1",
+    ready: true,
+    schedulable: true,
+    cpuMillis: 4000n,
+    memoryMib: 8192n,
+    allocatableCpuMillis: 3500n,
+    allocatableMemoryMib: 7000n,
+    buildRole: "SHARED",
+    recommendedBuildConcurrency: 2,
+    buildConcurrencyOverride: 0,
+    effectiveBuildConcurrency: 2,
+    activeBuilds: 1,
+    buildkitReady: true,
+  },
+  {
+    uid: "m2",
+    name: "dedicated-node",
+    os: "linux",
+    arch: "arm64",
+    kubeletVersion: "1.30.1",
+    ready: true,
+    schedulable: true,
+    cpuMillis: 8000n,
+    memoryMib: 16384n,
+    allocatableCpuMillis: 7800n,
+    allocatableMemoryMib: 15000n,
+    buildRole: "DEDICATED",
+    recommendedBuildConcurrency: 3,
+    buildConcurrencyOverride: 4,
+    effectiveBuildConcurrency: 4,
+    activeBuilds: 2,
+    buildkitReady: true,
+  },
+  {
+    uid: "m3",
+    name: "app-node",
+    os: "linux",
+    arch: "amd64",
+    kubeletVersion: "1.30.1",
+    ready: true,
+    schedulable: true,
+    cpuMillis: 2000n,
+    memoryMib: 4096n,
+    allocatableCpuMillis: 1800n,
+    allocatableMemoryMib: 3500n,
+    buildRole: "NONE",
+    recommendedBuildConcurrency: 0,
+    buildConcurrencyOverride: 0,
+    effectiveBuildConcurrency: 0,
+    activeBuilds: 0,
+    buildkitReady: false,
+  },
+];
+
+function mountNodesPage(handlers: Record<string, Handler> = {}) {
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  const calls: Record<string, Message[]> = {};
+  vi.spyOn(platform.transport, "unary").mockImplementation(async (method, _signal, _timeout, _header, message) => {
+    const handler = handlers[method.name];
+    (calls[method.name] ??= []).push(message as Message);
+    if (!handler) throw new Error(`测试未处理方法 ${method.name}`);
+    return {
+      stream: false,
+      service: method.parent,
+      method,
+      header: new Headers(),
+      trailer: new Headers(),
+      message: create(method.output, handler(message as unknown as Message) as never),
+    };
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(
+    sessionOptions.queryKey,
+    create(GetSessionResponseSchema, {
+      csrfToken: "csrf",
+      user: { id: "1", username: "admin", status: "ACTIVE", instanceAdmin: true, authVersion: 1n },
+    }),
+  );
+  const instance = createRouter({
+    routeTree: router.options.routeTree,
+    history: createMemoryHistory({ initialEntries: ["/platform/nodes"] }),
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={instance} />
+    </QueryClientProvider>,
+  );
+  return calls;
+}
+
+function machineRow(name: string) {
+  const cell = screen.getByText(name);
+  return cell.closest("tr")!;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("全局管理 · 集群机器构建角色与并发", () => {
+  it("按构建角色展示徽章、BuildKit 就绪与自动/手动并发计数", async () => {
+    mountNodesPage({
+      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+      ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
+    });
+
+    expect(await screen.findByText("shared-node")).toBeTruthy();
+
+    const sharedRow = machineRow("shared-node");
+    expect(within(sharedRow).getByText("混合构建节点")).toBeTruthy();
+    expect(within(sharedRow).getByText("BuildKit 就绪")).toBeTruthy();
+    expect(within(sharedRow).getByText("1/2")).toBeTruthy();
+    expect(within(sharedRow).getByText("自动")).toBeTruthy();
+    expect(within(sharedRow).queryByText(/平台建议并发/)).toBeNull();
+
+    const dedicatedRow = machineRow("dedicated-node");
+    expect(within(dedicatedRow).getByText("专用构建节点")).toBeTruthy();
+    expect(within(dedicatedRow).getByText("BuildKit 就绪")).toBeTruthy();
+    expect(within(dedicatedRow).getByText("2/4")).toBeTruthy();
+    expect(within(dedicatedRow).getByText("手动")).toBeTruthy();
+    expect(within(dedicatedRow).getByText("平台建议并发 3")).toBeTruthy();
+
+    const appRow = machineRow("app-node");
+    expect(within(appRow).getByText("仅运行应用")).toBeTruthy();
+    expect(within(appRow).queryByText(/BuildKit/)).toBeNull();
+    expect(within(appRow).getByText("—")).toBeTruthy();
+    expect(within(appRow).queryByRole("button", { name: "配置构建" })).toBeTruthy();
+  });
+
+  it("配置构建弹窗支持切换专用角色与手动并发，提交精确载荷并刷新清单", async () => {
+    const user = userEvent.setup();
+    const calls = mountNodesPage({
+      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+      ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
+      ConfigureClusterMachineBuild: () => ({ machine: machines[0] }),
+    });
+
+    await screen.findByText("shared-node");
+    await user.click(within(machineRow("shared-node")).getByRole("button", { name: "配置构建" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("配置构建节点 · shared-node")).toBeTruthy();
+
+    // Switch the shared machine to a dedicated build node.
+    await user.click(within(dialog).getByRole("combobox", { name: "构建角色" }));
+    await user.click(screen.getByRole("option", { name: "专用构建节点（加污点隔离，仅跑构建）" }));
+
+    // Pick manual concurrency and type 4.
+    await user.click(within(dialog).getByRole("combobox", { name: "并发模式" }));
+    await user.click(screen.getByRole("option", { name: "手动指定并发度" }));
+    const manualInput = within(dialog).getByLabelText("构建并发度") as HTMLInputElement;
+    expect(manualInput.value).toBe("2");
+    await user.clear(manualInput);
+    await user.type(manualInput, "4");
+    expect((within(dialog).getByRole("button", { name: "保存构建配置" }) as HTMLButtonElement).disabled).toBe(false);
+
+    await user.click(within(dialog).getByRole("button", { name: "保存构建配置" }));
+
+    await waitFor(() => expect(calls.ConfigureClusterMachineBuild).toHaveLength(1));
+    expect(calls.ConfigureClusterMachineBuild![0]).toMatchObject({
+      machineName: "shared-node",
+      buildRole: "DEDICATED",
+      concurrencyMode: "MANUAL",
+      manualConcurrency: 4,
+    });
+
+    // Dialog closes and both machine/node scopes are invalidated (refetch).
+    await waitFor(() => expect(screen.queryByText("配置构建节点 · shared-node")).toBeNull());
+    await waitFor(() => expect(calls.ListClusterMachines!.length).toBeGreaterThan(1));
+  });
+
+  it("超出 1～32 范围的手动并发被禁止提交", async () => {
+    const user = userEvent.setup();
+    const calls = mountNodesPage({
+      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+      ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
+    });
+
+    await screen.findByText("dedicated-node");
+    await user.click(within(machineRow("dedicated-node")).getByRole("button", { name: "配置构建" }));
+    const dialog = await screen.findByRole("dialog");
+
+    // The dedicated machine opens in manual mode with its stored override.
+    const manualInput = within(dialog).getByLabelText("构建并发度") as HTMLInputElement;
+    expect(manualInput.value).toBe("4");
+    await user.clear(manualInput);
+    await user.type(manualInput, "40");
+    expect((within(dialog).getByRole("button", { name: "保存构建配置" }) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.clear(manualInput);
+    await user.type(manualInput, "0");
+    expect((within(dialog).getByRole("button", { name: "保存构建配置" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(calls.ConfigureClusterMachineBuild).toBeUndefined();
+
+    // Switching role to NONE must unlock submission even if manual input was invalid.
+    await user.click(within(dialog).getByRole("combobox", { name: "构建角色" }));
+    await user.click(screen.getByRole("option", { name: "仅运行应用（不参与构建）" }));
+    expect((within(dialog).getByRole("button", { name: "保存构建配置" }) as HTMLButtonElement).disabled).toBe(false);
+
+    // Clicking Cancel closes the dialog without invoking the RPC.
+    await user.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.ConfigureClusterMachineBuild).toBeUndefined();
+  });
+
+  it("切换回仅运行应用时不展示并发设置且提交 AUTO 模式", async () => {
+    const user = userEvent.setup();
+    const calls = mountNodesPage({
+      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+      ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
+      ConfigureClusterMachineBuild: () => ({ machine: machines[1] }),
+    });
+
+    await screen.findByText("dedicated-node");
+    await user.click(within(machineRow("dedicated-node")).getByRole("button", { name: "配置构建" }));
+    const dialog = await screen.findByRole("dialog");
+
+    await user.click(within(dialog).getByRole("combobox", { name: "构建角色" }));
+    await user.click(screen.getByRole("option", { name: "仅运行应用（不参与构建）" }));
+
+    // Concurrency controls disappear once the role is NONE.
+    expect(within(dialog).queryByRole("combobox", { name: "并发模式" })).toBeNull();
+    expect(within(dialog).queryByLabelText("构建并发度")).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: "保存构建配置" }));
+    await waitFor(() => expect(calls.ConfigureClusterMachineBuild).toHaveLength(1));
+    expect(calls.ConfigureClusterMachineBuild![0]).toMatchObject({
+      machineName: "dedicated-node",
+      buildRole: "NONE",
+      concurrencyMode: "AUTO",
+      manualConcurrency: 0,
+    });
+  });
+});

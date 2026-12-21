@@ -141,6 +141,17 @@ export function NodesPage() {
                         },
                       ]),
                   {
+                    name: "concurrencyMode",
+                    label: "并发模式",
+                    value: editing === "new" ? "AUTO" : editing.concurrencyMode || "AUTO",
+                    required: true,
+                    options: [
+                      { value: "AUTO", label: "自动（按节点与构建池规格推算）" },
+                      { value: "MANUAL", label: "手动（按下方容量上限固定）" },
+                    ],
+                    schema: required,
+                  },
+                  {
                     name: "capacity",
                     label: "任务容量",
                     type: "number",
@@ -155,6 +166,7 @@ export function NodesPage() {
                     await platform.inventory.createNode({
                       name: value.name,
                       workerId: value.workerId,
+                      concurrencyMode: value.concurrencyMode,
                       capacity: Number(value.capacity),
                     });
                   } else {
@@ -162,6 +174,7 @@ export function NodesPage() {
                       nodeId: editing.id,
                       name: value.name,
                       status: value.status,
+                      concurrencyMode: value.concurrencyMode,
                       capacity: Number(value.capacity),
                       expectedRevision: editing.revision,
                     });
@@ -195,7 +208,9 @@ export function NodesPage() {
                       <p className="font-medium">{node.name}</p>
                       <CopyableValue value={node.workerId} label="Worker ID" head={12} tail={4} />
                       <p className="text-xs text-muted-foreground">
-                        {node.os && node.arch ? `${node.os}/${node.arch}` : "尚未上报系统信息"} · 容量 {node.capacity}
+                        {node.os && node.arch ? `${node.os}/${node.arch}` : "尚未上报系统信息"} · 并发{" "}
+                        {node.effectiveCapacity || node.capacity}
+                        （{node.concurrencyMode === "MANUAL" ? "手动" : `自动 · 上报 ${node.autoCapacity || 1}`}）
                       </p>
                     </div>
                   ),

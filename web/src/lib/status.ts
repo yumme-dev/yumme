@@ -114,6 +114,47 @@ export function buildStateMeta(state?: string): StatusMeta {
   }
 }
 
+export function buildQueueReasonLabel(reason: string): string {
+  switch (reason) {
+    case "APP_BUSY":
+      return "同应用构建中，排队等待";
+    case "CAPACITY_BUSY":
+      return "构建槽位已满，排队等待";
+    case "NODE_NOT_READY":
+      return "构建节点未就绪";
+    default:
+      return reason;
+  }
+}
+
+export function buildStopReasonLabel(reason: string): string {
+  switch (reason) {
+    case "SUPERSEDED":
+      return "已被新提交覆盖";
+    case "TIMEOUT":
+      return "已超时取消";
+    case "ACTOR_INELIGIBLE":
+      return "发起人权限已变更";
+    case "LOST":
+      return "执行失联";
+    default:
+      return reason;
+  }
+}
+
+export function clusterMachineBuildRoleMeta(role: string): StatusMeta {
+  switch (role) {
+    case "DEDICATED":
+      return { label: "专用构建节点", tone: "info" };
+    case "SHARED":
+      return { label: "混合构建节点", tone: "success" };
+    case "NONE":
+      return { label: "仅运行应用", tone: "neutral" };
+    default:
+      return { label: role || "未上报", tone: "neutral" };
+  }
+}
+
 export function deploymentStateMeta(state?: string): StatusMeta {
   switch (state) {
     case "SUCCEEDED":
