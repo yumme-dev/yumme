@@ -6,15 +6,15 @@
 
 | 主机数量 | 推荐部署方式 | 核心特点 |
 | --- | --- | --- |
-| **1 台主机**（最低 **2C4G**，推荐 4C8G+） | 运行 [scripts/install.sh](../../scripts/install.sh) | 先安装 k3s，再在 `yumme-system` 中容器化部署 PostgreSQL、Redis、RustFS、内置私有仓库（可关闭）、无状态 rootless BuildKit、`yumme-server` 与 1 个集群级 `yumme-worker`；不额外安装 Docker |
-| **2 台及以上（同集群扩容）** | 新机器运行 [scripts/join.sh](../../scripts/join.sh)（或原生 `k3s agent`） | **一个 k3s 集群只需要一个 `yumme-worker`**；新节点加入后自动进入 `kube-scheduler` 调度池并纳入全集群 Kubelet 指标采集，不需要在新节点重复安装 `yumme-worker` 或 BuildKit |
-| **多台分离（高负载生产）** | 数据面（PG/Redis/S3/仓库）外迁至独立主机或云托管，执行机保持 1 集群 1 worker + 多台 `k3s agent` | 控制面严格无状态，可随时迁移重建；构建节点可通过给 `yumme-buildkit` 设置 `nodeSelector` 隔离到专用高配节点 |
+| **1 台主机**（最低 **2C4G**，推荐 4C8G+） | 运行 [scripts/install.sh](../../scripts/install.sh) | 先安装 k3s，再在 `yumme-system` 中容器化部署 PostgreSQL、Redis、RustFS、内置私有仓库（可关闭）、无状态 rootless BuildKit（`yumme-buildkit` DaemonSet，每个构建节点一个，首个构建节点由安装脚本自动标记）、`yumme-server` 与 1 个集群级 `yumme-worker`；不额外安装 Docker |
+| **2 台及以上（同集群扩容）** | 新机器运行 [scripts/join.sh](../../scripts/join.sh)（或原生 `k3s agent`） | **一个 k3s 集群只需要一个 `yumme-worker`**；新节点加入后自动进入 `kube-scheduler` 调度池并纳入全集群 Kubelet 指标采集，不需要在新节点重复安装 `yumme-worker` 或 BuildKit；需要扩容构建时，给节点打上 `yumme.dev/build-node=true` 标签即可自动运行 `yumme-buildkit` |
+| **多台分离（高负载生产）** | 数据面（PG/Redis/S3/仓库）外迁至独立主机或云托管，执行机保持 1 集群 1 worker + 多台 `k3s agent` | 控制面严格无状态，可随时迁移重建；构建负载通过节点标签 `yumme.dev/build-node=true` 圈定构建节点，专用构建节点可加污点 `yumme.dev/build-only=true:NoSchedule` 隔离应用负载，同一应用的构建按缓存亲和优先回到上次使用的构建节点 |
 
 ### 有状态 vs 无状态边界（极简 2 个 PVC）
 
 整个 `yumme-system` 命名空间**只有 2 个有状态 PVC**：
 - **有状态（带 PVC）**：`yumme-postgres`（业务事实源）与 `yumme-rustfs`（S3 对象存储，分两桶存放源码归档 `yumme-source` 与内置私有仓库镜像层 `yumme-registry`）；
-- **无状态（0 PVC，可随时重建或跨节点漂移）**：`yumme-server`、`yumme-worker`（mTLS 证书经 `--state-secret` 存于 Kubernetes Secret）、`yumme-buildkit`（有界 `emptyDir` 缓存）、`yumme-registry`（S3 后端直连 RustFS `yumme-registry` 桶）、`yumme-redis`（纯内存会话/频控缓存）。
+- **无状态（0 PVC，可随时重建或跨节点漂移）**：`yumme-server`、`yumme-worker`（mTLS 证书经 `--state-secret` 存于 Kubernetes Secret）、`yumme-buildkit`（DaemonSet，每构建节点一个，有界 `emptyDir` 缓存）、`yumme-registry`（S3 后端直连 RustFS `yumme-registry` 桶）、`yumme-redis`（纯内存会话/频控缓存）。
 
 ## 2 核 4G（`2c4g` 轻量档）内存与防 OOM 基线
 
@@ -29,6 +29,22 @@
 - **国内环境（`--region cn`）**：自动启用 `INSTALL_K3S_MIRROR=cn`，为 k3s 和 BuildKit 生成镜像加速配置，并支持 `--image-registry` 与 `--registry-mirror` 覆盖；
 - **国外环境（`--region global`）**：直连 `get.k3s.io`、Docker Hub 与 `ghcr.io`；
 - **自动探测（`--region auto`，默认）**：探测网络连通性后自动选择。
+
+## 多节点构建扩容（BuildKit DaemonSet 池）
+
+`yumme-buildkit` 以 DaemonSet 形式运行在每个标记 `yumme.dev/build-node=true` 的节点上，并容忍专用构建节点污点 `yumme.dev/build-only=true:NoSchedule`；`scripts/install.sh` 在集群尚无构建节点时自动把首个 k3s server 节点标记为构建节点，保证单机安装开箱即可构建，多节点集群可自行改选或追加构建节点。
+
+- **横向扩容构建**：给任意节点打标签即可使其加入构建节点池，无需手动部署 BuildKit：
+
+  ```bash
+  kubectl label node <节点名> yumme.dev/build-node=true
+  # 可选：把节点变成专用构建节点（拒绝常规应用负载）
+  kubectl taint node <节点名> yumme.dev/build-only=true:NoSchedule
+  ```
+
+- **缓存亲和粘性调度**：`yumme-worker` 通过 `pods:list` 发现各就绪 BuildKit Pod，同一应用的构建优先调度到上次使用的节点（复用层缓存），其次按应用一致性哈希选主，均无空闲槽位时溢出到最空闲的就绪节点；同一应用同时至多一个运行中构建，排队中的旧构建在新构建提交时自动取消（`SUPERSEDED`）。
+- **并发槽位**：每节点构建槽位默认自动推导（每槽位按 2 vCPU + 2 GiB 估算：共享节点预留 2 GiB、上限 8，专用构建节点预留 1 GiB、上限 16；2C4G 自动 = 1、4C8G = 2、8C16G = 4）。可用 `yumme-worker run --build-concurrency=<N>`（`0` = 自动，手动上限 32）覆盖，或在控制台「全局管理 → 执行节点 → 集群机器」按机器设置构建角色（`NONE` / `SHARED` / `DEDICATED`）与并发模式（`AUTO` / `MANUAL` 1–32）；控制台配置经活跃 worker 的 mTLS 流转发为最小的 `nodes:patch`（只触碰 `yumme.dev/build-node` 标签、`yumme.dev/build-only` 污点与 `yumme.dev/build-concurrency` 注解）并记入审计。
+- **专职构建 worker（可选）**：需要更高构建吞吐时，可追加 `yumme-worker run --build-only`，该 worker 只承担构建能力；构建在排队时不绑定节点，开始时才分配给有空闲槽位的 worker。
 
 ## 快速执行（人类与 AI Agent 通用）
 
