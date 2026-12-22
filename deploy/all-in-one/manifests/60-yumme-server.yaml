@@ -47,7 +47,7 @@ metadata:
   labels:
     app.kubernetes.io/name: yumme-server
 spec:
-  replicas: 1
+  replicas: ${SERVER_REPLICAS}
   selector:
     matchLabels:
       app.kubernetes.io/name: yumme-server
@@ -60,6 +60,16 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+      # 软反亲和：多副本时尽量调度到不同节点（不强制，单节点多副本仍可运行）
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: yumme-server
+                topologyKey: kubernetes.io/hostname
       initContainers:
         # enrollment 安全校验要求节点签发 CA 私钥必须是「属主独占」权限（0400/0600 且
         # 无组/他权限、硬链接数为 1）。kubelet Secret 卷文件属主固定为 root，非 root
@@ -123,7 +133,7 @@ spec:
             periodSeconds: 15
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: admin
             initialDelaySeconds: 2
             periodSeconds: 3

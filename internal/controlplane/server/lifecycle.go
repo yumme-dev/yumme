@@ -21,19 +21,38 @@ const (
 	cleanupInterval   = 10 * time.Minute
 )
 
+// Lease TTLs keep singleton loops single-owner across replicas: roughly 3x
+// the interval for the fast loops so failover lands within one lost cycle,
+// and a fixed 120s window for the 10-minute cleanup loops (they run rarely,
+// so a dead holder hands off within two minutes without per-tick renewals).
+const (
+	reconcileLeaseTTL = 15 * time.Second
+	verifyLeaseTTL    = 90 * time.Second
+	publishLeaseTTL   = 30 * time.Second
+	probeLeaseTTL     = 45 * time.Second
+	sweepLeaseTTL     = 90 * time.Second
+	cleanupLeaseTTL   = 120 * time.Second
+)
+
 // lifecycle 拥有控制面进程内请求外后台循环的生命周期。
 // 这些循环只做数据库收敛与外部验证，任务派发由 worker 网关在已认证连接内完成，
 // 不在这里重复调度，避免同一次执行被双份投递。
 type lifecycle struct {
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	closed atomic.Bool
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	closed     atomic.Bool
+	lease      *redisLease
+	leaseNames []string
 }
 
 func (s *Server) startLifecycle() *lifecycle {
 	ctx, cancel := context.WithCancel(context.Background())
-	l := &lifecycle{cancel: cancel}
-	run := func(interval time.Duration, fn func(context.Context)) {
+	l := &lifecycle{cancel: cancel, lease: newRedisLease(s.ownedRedis, "")}
+	// Each run registers its lease name so Close can release them; with a
+	// nil Redis client TryAcquireOrRenew always succeeds and behavior is
+	// identical to the single-replica loop.
+	run := func(name string, interval, leaseTTL time.Duration, fn func(context.Context)) {
+		l.leaseNames = append(l.leaseNames, name)
 		l.wg.Add(1)
 		go func() {
 			defer l.wg.Done()
@@ -44,6 +63,17 @@ func (s *Server) startLifecycle() *lifecycle {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
+					acquired, err := l.lease.TryAcquireOrRenew(ctx, name, leaseTTL)
+					if err != nil {
+						// Fail closed: a Redis outage skips the tick everywhere
+						// instead of making every replica duplicate the work.
+						s.Log.Warn("控制面后台循环租约获取失败，本轮跳过", zap.String("scope", name), zap.Error(err))
+						continue
+					}
+					if !acquired {
+						// Another replica owns this loop's lease this tick.
+						continue
+					}
 					fn(ctx)
 				}
 			}
@@ -57,28 +87,28 @@ func (s *Server) startLifecycle() *lifecycle {
 		}
 	}
 	// 构建断线/超时恢复与资格失效收敛；LOST 保留占用，不改派。
-	run(reconcileInterval, func(ctx context.Context) {
+	run("build.reconcile", reconcileInterval, reconcileLeaseTTL, func(ctx context.Context) {
 		report("build.reconcile")(s.Builds.Reconcile(ctx, time.Now().UTC()))
 	})
 	// 产物独立验证：不以 worker 成功结论为事实，网络暂不可用时保留待验证状态重试。
-	run(verifyInterval, func(ctx context.Context) {
+	run("build.verify", verifyInterval, verifyLeaseTTL, func(ctx context.Context) {
 		report("build.verify")(s.Builds.VerifyPending(ctx, s.artifactVerifier, 16))
 	})
 	// 自动发布：构建成功且产物 VERIFIED 后按冻结配置受理发布；幂等且单个失败不中断整轮。
-	run(publishInterval, func(ctx context.Context) {
+	run("deployment.publish", publishInterval, publishLeaseTTL, func(ctx context.Context) {
 		report("deployment.publish")(func() error { _, err := s.Deployments.AutoPublish(ctx, 16); return err }())
 	})
 	// 入口探测：登记域名以默认根证书做 HTTPS 健康取证，证据齐备后才宣告发布成功。
-	run(probeInterval, func(ctx context.Context) {
+	run("deployment.probe", probeInterval, probeLeaseTTL, func(ctx context.Context) {
 		report("deployment.probe")(s.Deployments.ProbeOnce(ctx, deployment.HTTPSProber{}, 16))
 	})
 	// 观察收敛：过期运行观察置为 UNKNOWN，不伪造停止或成功。
-	run(sweepInterval, func(ctx context.Context) {
+	run("deployment.sweep", sweepInterval, sweepLeaseTTL, func(ctx context.Context) {
 		report("deployment.sweep")(s.Deployments.Sweep(ctx, time.Now()))
 	})
 	// 源码清理：过期上传与无引用快照回收（在途构建的文件绝不删除）。
 	// Cleanup 自身有界且逐条守卫，循环按较慢节奏推进，失败仅记录下次重试。
-	run(cleanupInterval, func(ctx context.Context) {
+	run("source.cleanup", cleanupInterval, cleanupLeaseTTL, func(ctx context.Context) {
 		report("source.cleanup")(func() error {
 			_, err := s.Sources.Cleanup(ctx, time.Now().UTC(), 100)
 			return err
@@ -86,7 +116,7 @@ func (s *Server) startLifecycle() *lifecycle {
 	})
 	// 授权请求清理：authorize 允许匿名发起，过期 oauth_requests 若不清理会无界增长。
 	if s.OAuth != nil {
-		run(cleanupInterval, func(ctx context.Context) {
+		run("oauth.cleanup", cleanupInterval, cleanupLeaseTTL, func(ctx context.Context) {
 			report("oauth.cleanup")(func() error {
 				_, err := s.OAuth.CleanupExpiredRequests(ctx, 500)
 				return err
@@ -95,7 +125,7 @@ func (s *Server) startLifecycle() *lifecycle {
 	}
 	// 过期瞬态行清理：一次性激活/重置令牌、共享幂等键与已消费的 oauth_sessions
 	// 由 SweepTransient 统一收敛，防止无界增长。
-	run(cleanupInterval, func(ctx context.Context) {
+	run("transient.cleanup", cleanupInterval, cleanupLeaseTTL, func(ctx context.Context) {
 		report("transient.cleanup")(s.SweepTransient(ctx))
 	})
 	return l
@@ -108,4 +138,11 @@ func (l *lifecycle) Close() {
 	}
 	l.cancel()
 	l.wg.Wait()
+	// Release every loop lease on a fresh background context: the lifecycle
+	// ctx is already canceled here, and Release must still reach Redis so a
+	// graceful shutdown hands the singleton loops to surviving replicas
+	// immediately instead of after the TTL expires.
+	for _, name := range l.leaseNames {
+		l.lease.Release(context.Background(), name)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -115,9 +116,16 @@ type Server struct {
 	ownObs           bool // 未注入 Obs 而由本包自建时，Close 负责回收
 	// ownedStore 是按 ObjectStore* 配置自建的对象存储客户端，Close 负责释放；注入的 SourceStore 不在此列。
 	ownedStore *objectstore.S3
-	// ownedRedis 是按 RedisAddress 为 OAuth/OIDC 临时状态自建的 go-redis 客户端，
-	// Close 负责释放；会话管理器的 Redis 连接由其自身持有，不在此列。
+	// ownedRedis is the shared go-redis client built unconditionally from
+	// RedisAddress; it backs OAuth/OIDC ephemeral state, the worker gateway
+	// relay, deployment backoff, webhook rate limiting, lifecycle leases,
+	// and the /readyz probe. Server.Close releases it; the session manager
+	// keeps its own Redis connection.
 	ownedRedis *goredis.Client
+	// draining flips true on MarkDraining (start of graceful shutdown) so
+	// /readyz immediately reports 503 and load balancers stop routing new
+	// traffic while in-flight requests finish.
+	draining atomic.Bool
 	// terminalBroker 是容器 Web 终端的会话中枢；Close 时先终结全部会话再关网关。
 	terminalBroker *terminal.Broker
 }
@@ -142,6 +150,32 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		}
 	}
 	log := obs.Logger
+	// Shared Redis client for every cross-replica coordination point (OAuth
+	// ephemeral state, worker gateway relay, deployment backoff, webhook
+	// rate limiting, lifecycle leases, /readyz). Built whenever a Redis
+	// address is configured — which the session manager already requires —
+	// instead of only alongside OAuth, so multi-replica deployments share
+	// one pooled client. The deferred close releases it on every startup
+	// failure path; on success ownership moves to Server.ownedRedis.
+	var sharedRedis *goredis.Client
+	startupOK := false
+	defer func() {
+		if sharedRedis != nil && !startupOK {
+			_ = sharedRedis.Close()
+		}
+	}()
+	if strings.TrimSpace(config.RedisAddress) != "" {
+		redisAddress := config.RedisAddress
+		if !strings.Contains(redisAddress, "://") {
+			redisAddress = "redis://" + redisAddress
+		}
+		redisOptions, parseErr := goredis.ParseURL(redisAddress)
+		if parseErr != nil {
+			_ = store.Close(db)
+			return nil, errors.New("Redis configuration invalid")
+		}
+		sharedRedis = goredis.NewClient(redisOptions)
+	}
 	access, err := authorization.NewAccess(db)
 	if err != nil {
 		_ = store.Close(db)
@@ -205,13 +239,12 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	buildService.SetSecretResolver(secretService)
 	reader := &artifactReader{db: db, inventory: inventoryService, authHosts: config.RegistryAuthHosts, deniedHosts: config.RegistryDeniedHosts}
 	buildVerifier := buildArtifactVerifier{reader: reader}
-	deploymentService := deployment.NewService(db, access, configService, buildService, deploymentArtifactVerifier{reader: reader}).WithObservability(logStore, metricStore)
+	deploymentService := deployment.NewService(db, access, configService, buildService, deploymentArtifactVerifier{reader: reader}).WithObservability(logStore, metricStore).WithRedis(sharedRedis)
 	applicationService := application.NewService(db, access, deploymentService, buildService)
 	// Git 源域：db+access+box 纯构造，webhook URL 以 PUBLIC_BASE_URL 渲染。
 	gitSourceService := gitsource.NewService(db, access, box, strings.TrimRight(config.PublicBaseURL, "/"))
 	var oauthService *oauth.Service
 	var authenticateOAuth session.BearerAuthenticator
-	var oauthRedisClient *goredis.Client
 	if config.OAuthKey != "" {
 		oauthKey, decodeErr := base64.StdEncoding.DecodeString(config.OAuthKey)
 		if decodeErr != nil || len(oauthKey) != 32 || config.OAuthKey == config.MasterKey || config.OAuthKey == config.SessionKey || config.OAuthKey == config.CSRFKey {
@@ -219,23 +252,11 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 			return nil, errors.New("OAuth 密钥必须是独立的 Base64 编码32字节随机值")
 		}
 		// OAuth/OIDC consent requests, OIDC login state, and oidc_providers
-		// ciphertext depend on Redis and the instance key ring; without Redis
-		// the domain falls back to an in-process TTL table (same test
-		// semantics). The owned client, like the owned S3 client, is released
-		// by every failure path and by Close.
-		redisAddress := config.RedisAddress
-		if !strings.Contains(redisAddress, "://") {
-			redisAddress = "redis://" + redisAddress
-		}
-		redisOptions, parseErr := goredis.ParseURL(redisAddress)
-		if parseErr != nil {
-			_ = store.Close(db)
-			return nil, errors.New("Redis configuration invalid")
-		}
-		oauthRedisClient = goredis.NewClient(redisOptions)
-		oauthService, err = oauth.NewService(db, access, identityService, oauth.Config{PublicBaseURL: config.PublicBaseURL, HMACSecret: oauthKey, AllowInsecureLoopback: config.AllowLocalHTTP, Redis: oauthRedisClient, Box: box, OIDCProviders: oidcProviders})
+		// ciphertext live in the shared Redis client; single-replica builds
+		// without Redis fall back to the domain's in-process TTL table (same
+		// test semantics).
+		oauthService, err = oauth.NewService(db, access, identityService, oauth.Config{PublicBaseURL: config.PublicBaseURL, HMACSecret: oauthKey, AllowInsecureLoopback: config.AllowLocalHTTP, Redis: sharedRedis, Box: box, OIDCProviders: oidcProviders})
 		if err != nil {
-			_ = oauthRedisClient.Close()
 			_ = store.Close(db)
 			return nil, err
 		}
@@ -244,28 +265,20 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	}
 	sessions, err := session.New(session.Config{RedisAddress: config.RedisAddress, PublicBaseURL: config.PublicBaseURL, CookieKey: config.SessionKey, CSRFKey: config.CSRFKey, AllowLocalHTTP: config.AllowLocalHTTP, BehindTLSProxy: config.BehindTLSProxy, TrustedProxyCIDRs: config.TrustedProxyCIDRs, OAuth: authenticateOAuth}, identityService, access)
 	if err != nil {
-		if oauthRedisClient != nil {
-			_ = oauthRedisClient.Close()
-		}
 		_ = store.Close(db)
 		return nil, err
 	}
 	sourceStore, ownedStore, err := openSourceStore(config)
 	if err != nil {
 		_ = sessions.Close()
-		if oauthRedisClient != nil {
-			_ = oauthRedisClient.Close()
-		}
 		_ = store.Close(db)
 		return nil, err
 	}
-	// 自建的 S3 客户端持有空闲连接，装配失败的每条路径与 Close 都要释放。
+	// 自建的 S3 客户端持有空闲连接，装配失败的每条路径与 Close 都要释放
+	//（共享 Redis 客户端由 openWithDatabase 顶部的 defer 统一释放）。
 	closeOwnedStore := func() {
 		if ownedStore != nil {
 			ownedStore.Close()
-		}
-		if oauthRedisClient != nil {
-			_ = oauthRedisClient.Close()
 		}
 	}
 	sources, err := source.NewService(db, access, source.Config{Store: sourceStore})
@@ -297,7 +310,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		// OnExecOutput 先注册占位闭包，终端 Broker 在网关构造完成后回填；
 		// 终端未装配时（不可能出现在本分支）静默丢弃输出帧。OnDisconnect 同理：
 		// 节点唯一连接从会话表移除时立即终结该节点的全部浏览器终端会话。
-		gateway, err = newWorkerGateway(workergateway.Config{DB: db, Peers: enrollmentService, Builds: buildService, BuildMaterial: materials, Deployments: deploymentService, DeploymentMaterial: materials, Guard: workerGenerationGuard{service: deploymentService}, ApplicationCleanup: applicationService, OnExecOutput: func(out *platformv1.WorkerExecOutput) error {
+		gateway, err = newWorkerGateway(workergateway.Config{DB: db, Peers: enrollmentService, Builds: buildService, BuildMaterial: materials, Deployments: deploymentService, DeploymentMaterial: materials, Guard: workerGenerationGuard{service: deploymentService}, ApplicationCleanup: applicationService, Redis: sharedRedis, OnExecOutput: func(out *platformv1.WorkerExecOutput) error {
 			if terminalBroker == nil {
 				return nil
 			}
@@ -319,6 +332,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		terminalHandler, handlerErr = terminal.NewHandler(terminal.Config{PublicBaseURL: config.PublicBaseURL, Resolver: terminalTargets, Transport: gateway, Auditor: terminalAuditor{db: db}})
 		if handlerErr != nil {
 			gateway.Close()
+			gateway.Wait()
 			_ = sources.Close()
 			closeOwnedStore()
 			_ = sessions.Close()
@@ -380,6 +394,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	if webhookIPsErr != nil {
 		if gateway != nil {
 			gateway.Close()
+			gateway.Wait()
 		}
 		_ = sources.Close()
 		closeOwnedStore()
@@ -387,7 +402,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		_ = store.Close(db)
 		return nil, webhookIPsErr
 	}
-	gitWebhook := transport.NewGitWebhookHandler(gitSourceService, buildService, db, log, webhookClientIPs)
+	gitWebhook := transport.NewGitWebhookHandler(gitSourceService, buildService, db, log, webhookClientIPs).WithRedis(sharedRedis)
 	router.GET("/auth/oidc/status", gin.WrapF(oidcLogin.Status))
 	router.POST("/auth/oidc/start", gin.WrapF(oidcLogin.Start))
 	router.GET(transport.OIDCCallbackPath, gin.WrapF(oidcLogin.Callback))
@@ -434,6 +449,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	if err != nil {
 		if gateway != nil {
 			gateway.Close()
+			gateway.Wait()
 		}
 		_ = sources.Close()
 		closeOwnedStore()
@@ -534,19 +550,52 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		public.Handle("/ws/", observability.TraceResponseHeader(sessions.Middleware(terminalHandler)))
 	}
 	public.Handle("/", http.TimeoutHandler(handler, 30*time.Second, "请求处理超时"))
-	// 管理入口与业务分离：healthz 与 /metrics 只在管理监听暴露，公网不可达；
+	// 管理入口与业务分离：healthz、readyz 与 /metrics 只在管理监听暴露，公网不可达；
 	// Prometheus 抓取走管理端口或由运维侧代理并做访问控制。
 	admin := http.NewServeMux()
+	var product *Server
 	admin.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		// Liveness only: cheap and dependency-free so a restarting or
+		// draining replica still counts as alive; routing decisions belong
+		// to /readyz below.
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	admin.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		// Readiness gates load-balancer routing: a draining replica answers
+		// 503 first, then PostgreSQL and the shared Redis client must answer
+		// within a 2s probe budget. Content-Type is always set before any
+		// branch returns.
+		w.Header().Set("Content-Type", "application/json")
+		if product.draining.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"draining"}`))
+			return
+		}
+		probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		sqlDB, err := product.DB.DB()
+		if err != nil || sqlDB.PingContext(probeCtx) != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"database unavailable"}`))
+			return
+		}
+		if product.ownedRedis != nil && product.ownedRedis.Ping(probeCtx).Err() != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"redis unavailable"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ready"}`))
 	})
 	if obs.MetricsHandler != nil {
 		admin.Handle("/metrics", obs.MetricsHandler)
 	}
-	product := &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, artifactVerifier: buildVerifier, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: oauthRedisClient, terminalBroker: terminalBroker}
+	product = &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, artifactVerifier: buildVerifier, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: sharedRedis, terminalBroker: terminalBroker}
 	// 请求外后台循环与 Server 同生命周期；Close 时先停循环再释放数据库与会话。
 	product.lifecycle = product.startLifecycle()
+	// Assembly fully succeeded: disarm the deferred shared-Redis close.
+	startupOK = true
 	return product, nil
 }
 
@@ -682,7 +731,18 @@ func (s *Server) CloseTerminals() {
 	}
 }
 
+// MarkDraining flips the readiness probe to 503 so load balancers stop
+// routing new traffic while graceful shutdown finishes in-flight work. The
+// CLI shutdown path calls it before closing any listener, and Close calls
+// it first so direct callers drain too.
+func (s *Server) MarkDraining() {
+	s.draining.Store(true)
+}
+
 func (s *Server) Close() error {
+	// Readiness flips before anything is torn down, mirroring the CLI's
+	// drain-first shutdown order for direct callers of Close.
+	s.MarkDraining()
 	s.lifecycle.Close()
 	// 先终结终端会话再关网关：会话拆除要经网关给 worker 发 CLOSE。
 	s.CloseTerminals()

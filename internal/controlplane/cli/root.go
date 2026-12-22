@@ -112,6 +112,15 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Hot-reload the worker server certificate: the reloader stats
+			// the cert/key files on handshakes past its TTL and serves the
+			// renewed pair without restarting the listener; startup fails
+			// fast on a missing or invalid pair.
+			reloader, err := server.NewCertReloader(config.GetString("worker-cert"), config.GetString("worker-key"))
+			if err != nil {
+				return err
+			}
+			tlsConfig.GetCertificate = reloader.GetCertificate
 			workerServer = &http.Server{Addr: config.GetString("worker-addr"), Handler: obs.HTTPHandler("yumme-worker-gateway", product.WorkerHandler), TLSConfig: tlsConfig, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 		} else if config.GetString("worker-cert") != "" || config.GetString("worker-key") != "" {
 			return errors.New("配置 worker HTTPS 证书时必须同时配置 worker CA")
@@ -125,7 +134,10 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 		go func() { errorsChannel <- adminServer.ListenAndServe() }()
 		if workerServer != nil {
 			go func() {
-				errorsChannel <- workerServer.ListenAndServeTLS(config.GetString("worker-cert"), config.GetString("worker-key"))
+				// Empty cert/key paths: TLSConfig.GetCertificate supplies the
+				// live certificate dynamically on every handshake, so renewed
+				// files are picked up without restarting the listener.
+				errorsChannel <- workerServer.ListenAndServeTLS("", "")
 			}()
 		}
 		var runErr error
@@ -136,10 +148,12 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 			}
 		case <-cmd.Context().Done():
 		}
-		// 优雅退出顺序：先终结终端会话（浏览器 WebSocket 关闭 + CLOSE 命令
-		// 仍经存活 worker 流送达），再关网关，最后三个监听并发 Shutdown。
-		// 终端 CLOSE 若晚于网关关闭就送不出去；三监听并发共享同一 10s 预算，
-		// 一条慢速 /transfer 流不再拖住 admin/worker 监听的退出。
+		// 优雅退出顺序：先翻转就绪探针（负载均衡立即停止引流），再终结终端
+		// 会话（浏览器 WebSocket 关闭 + CLOSE 命令仍经存活 worker 流送达），
+		// 然后关网关，最后三个监听并发 Shutdown。终端 CLOSE 若晚于网关关闭
+		// 就送不出去；三监听并发共享同一 10s 预算，一条慢速 /transfer 流不再
+		// 拖住 admin/worker 监听的退出。
+		product.MarkDraining()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		product.CloseTerminals()
@@ -188,7 +202,7 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 		{"worker-addr", "worker 专用 HTTPS 监听地址（默认127.0.0.1:8443）"},
 		{"worker-cert", "worker 监听器服务端 TLS 证书路径"},
 		{"worker-key", "worker 监听器服务端 TLS 私钥路径"},
-		{"admin-addr", "管理监听地址：/healthz 与 /metrics，默认只绑回环，公网不可达（默认127.0.0.1:8082）"},
+		{"admin-addr", "管理监听地址：/healthz、/readyz 与 /metrics，默认只绑回环，公网不可达（默认127.0.0.1:8082）"},
 	} {
 		serve.Flags().String(flag.name, config.GetString(flag.name), flag.description)
 		_ = config.BindPFlag(flag.name, serve.Flags().Lookup(flag.name))

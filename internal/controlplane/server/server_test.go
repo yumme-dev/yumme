@@ -1140,3 +1140,40 @@ func TestGatewayOnDisconnectWiredToTerminalBroker(t *testing.T) {
 		t.Fatalf("未知节点回调后终端会话数 %d", got)
 	}
 }
+
+// /readyz gates load-balancer routing: 200 while PostgreSQL and Redis answer,
+// immediately 503 draining after MarkDraining, while /healthz keeps reporting
+// liveness 200 throughout the drain.
+func TestReadyzReflectsDependenciesAndDrain(t *testing.T) {
+	f := openWiringFixture(t, false, false)
+	serveAdmin := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		f.product.AdminHandler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		return recorder
+	}
+	// Ready: both live dependencies answer within the probe budget.
+	readyz := serveAdmin("/readyz")
+	if readyz.Code != http.StatusOK || readyz.Body.String() != `{"status":"ready"}` {
+		t.Fatalf("readyz 应就绪: %d %s", readyz.Code, readyz.Body.String())
+	}
+	if contentType := readyz.Header().Get("Content-Type"); contentType != "application/json" {
+		t.Fatalf("readyz Content-Type: %q", contentType)
+	}
+	// Draining: readiness flips to 503 immediately, liveness stays 200.
+	f.product.MarkDraining()
+	draining := serveAdmin("/readyz")
+	if draining.Code != http.StatusServiceUnavailable || draining.Body.String() != `{"status":"draining"}` {
+		t.Fatalf("draining readyz 应 503: %d %s", draining.Code, draining.Body.String())
+	}
+	if contentType := draining.Header().Get("Content-Type"); contentType != "application/json" {
+		t.Fatalf("draining readyz Content-Type: %q", contentType)
+	}
+	stillAlive := serveAdmin("/healthz")
+	if stillAlive.Code != http.StatusOK || stillAlive.Body.String() != `{"status":"ok"}` {
+		t.Fatalf("draining healthz 应保持 200: %d %s", stillAlive.Code, stillAlive.Body.String())
+	}
+	if contentType := stillAlive.Header().Get("Content-Type"); contentType != "application/json" {
+		t.Fatalf("healthz Content-Type: %q", contentType)
+	}
+}
