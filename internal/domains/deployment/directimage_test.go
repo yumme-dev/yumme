@@ -331,6 +331,77 @@ func TestDirectImageRollbackPreservesReference(t *testing.T) {
 	}
 }
 
+// TestArm64RuntimeNodeArtifactAndDirectImage proves multi-arch runtime
+// placement: an arm64 runtime node deploys a linux/arm64 artifact and a
+// direct image cleanly (each converging to RUNNING), while a mismatched
+// linux/amd64 artifact is rejected as permanently invalid.
+func TestArm64RuntimeNodeArtifactAndDirectImage(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	// Re-report the runtime node as arm64; fixture artifacts stay frozen amd64.
+	mustExec(t, e.db, "UPDATE execution_nodes SET arch='arm64' WHERE id=?", e.node.ID)
+	// App 302's verified fixture artifact is re-frozen for linux/arm64.
+	mustExec(t, e.db, "UPDATE builds SET platform='linux/arm64' WHERE id='302'")
+
+	// A linux/amd64 artifact can never run on an arm64 runtime node.
+	if _, err := e.service.CreateDeployment(ctx, e.root, "201", "301", createInput("arch-mismatch")); !errors.Is(err, ErrArtifactInvalid) {
+		t.Fatalf("amd64产物在arm64节点应被拒绝: %v", err)
+	}
+
+	// The linux/arm64 artifact deploys cleanly on the arm64 node.
+	artifactIn := CreateInput{ArtifactID: "302", RuntimeConfigRevision: 1, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: 1}, IdempotencyKey: "arm64-artifact"}
+	artifact, err := e.service.CreateDeployment(ctx, e.root, "201", "302", artifactIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if artifact.Release.Artifact.Platform != "linux/arm64" {
+		t.Fatalf("arm64产物平台错误: %#v", artifact.Release.Artifact)
+	}
+	if _, err = e.service.ClaimPending(ctx, e.worker); err != nil {
+		t.Fatal(err)
+	}
+	observe := func(r Result, seq int64) Observation {
+		return Observation{WorkspaceID: "201", ApplicationID: "302", OperationID: r.Operation.ID, ReleaseID: r.Release.ID, Generation: r.Operation.Generation, Seq: seq, ClusterNodeUID: "node-uid", DeploymentUID: "deployment-uid", PodUID: "pod-" + r.Release.ID, Digest: "sha256:" + strings.Repeat("b", 64), CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true, ServiceEndpoints: true, Kind: "OBSERVED", CollectedAt: time.Now().UTC()}
+	}
+	if _, err = e.service.ApplyObservation(ctx, e.worker, observe(artifact, 1)); err != nil {
+		t.Fatal(err)
+	}
+	for _, domain := range artifact.Release.Domains {
+		if err := e.service.ApplyProbe(ctx, ProbeEvidence{WorkspaceID: "201", ApplicationID: "302", OperationID: artifact.Operation.ID, Generation: artifact.Operation.Generation, Domain: domain, Path: "/health", PodUID: "pod-" + artifact.Release.ID, TLSVerified: true, Healthy: true, ObservedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v, err := e.service.GetStatus(ctx, e.root, "201", "302"); err != nil || v.ObservedState != "RUNNING" {
+		t.Fatalf("arm64产物未收敛为运行: %#v %v", v, err)
+	}
+
+	// A direct image freezes the arm64 node's own platform instead of the
+	// historical amd64 default, and converges to RUNNING end to end.
+	direct := directImage(t, e, "301", "arm64-direct", "nginx:alpine", "")
+	if direct.Release.Artifact.Platform != "linux/arm64" {
+		t.Fatalf("直接镜像未冻结节点平台: %#v", direct.Release.Artifact)
+	}
+	var row releaseRecord
+	if err := e.db.First(&row, "id = ?", direct.Release.ID).Error; err != nil || row.Platform != "linux/arm64" {
+		t.Fatalf("直接镜像平台未落库: %q, %v", row.Platform, err)
+	}
+	if _, err = e.service.ClaimPending(ctx, e.worker); err != nil {
+		t.Fatal(err)
+	}
+	directEvent := Observation{WorkspaceID: "201", ApplicationID: "301", OperationID: direct.Operation.ID, ReleaseID: direct.Release.ID, Generation: direct.Operation.Generation, Seq: 1, ClusterNodeUID: "node-uid", DeploymentUID: "deployment-uid", PodUID: "pod-" + direct.Release.ID, CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true, ServiceEndpoints: true, Kind: "OBSERVED", CollectedAt: time.Now().UTC()}
+	if _, err = e.service.ApplyObservation(ctx, e.worker, directEvent); err != nil {
+		t.Fatal(err)
+	}
+	for _, domain := range direct.Release.Domains {
+		if err := e.service.ApplyProbe(ctx, ProbeEvidence{WorkspaceID: "201", ApplicationID: "301", OperationID: direct.Operation.ID, Generation: direct.Operation.Generation, Domain: domain, Path: "/health", PodUID: directEvent.PodUID, TLSVerified: true, Healthy: true, ObservedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v, err := e.service.GetStatus(ctx, e.root, "201", "301"); err != nil || v.ObservedState != "RUNNING" {
+		t.Fatalf("arm64直接镜像未收敛为运行: %#v %v", v, err)
+	}
+}
+
 func TestFrozenDeploymentForDirectImageRelease(t *testing.T) {
 	e := setup(t)
 	digest := "sha256:" + strings.Repeat("d", 64)

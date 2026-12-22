@@ -19,6 +19,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -285,10 +286,11 @@ func (s *Service) prepareExecution(tx *gorm.DB, app string, expectedPolicyRevisi
 	if !nodeReady(node, now) {
 		// Multi-worker pool resilience: the policy's build node is only a
 		// display hint while queued. When it is not ready, any other ACTIVE,
-		// build-ready linux/amd64 node in the pool can host the build; the
-		// node is bound for real when a worker claims the shared queue.
+		// build-ready linux (amd64 or arm64) node in the pool can host the
+		// build; the node is bound for real when a worker claims the shared
+		// queue and the platform follows the claiming node.
 		var pool []nodeRecord
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id <> ? AND status = ? AND build_ready = ? AND os = ? AND arch = ?", spec.BuildNodeID, "ACTIVE", true, "linux", "amd64").Order("id").Find(&pool).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id <> ? AND status = ? AND build_ready = ? AND os = ? AND arch IN (?)", spec.BuildNodeID, "ACTIVE", true, "linux", []string{"amd64", "arm64"}).Order("id").Find(&pool).Error; err != nil {
 			return fail(err)
 		}
 		fallback := nodeRecord{}
@@ -315,11 +317,15 @@ func (s *Service) prepareExecution(tx *gorm.DB, app string, expectedPolicyRevisi
 		repo += prefix + "/"
 	}
 	repo += app
-	execution := inventory.ExecutionSummary{PolicyRevision: revision, Platform: Platform, NodeID: node.ID, NodeName: node.Name, ImageRepository: repo, ResourceDefault: spec.ResourceDefault, ResourceLimits: spec.ResourceLimits, AutoRecoveryEnabled: spec.AutoRecoveryEnabled, Ready: true}
+	// The frozen platform follows the node that will actually host the build:
+	// an arm64 build node freezes linux/arm64 instead of the amd64 default.
+	resolvedPlatform, _ := platform.FromOSArch(node.OS, node.Arch)
+	execution := inventory.ExecutionSummary{PolicyRevision: revision, Platform: resolvedPlatform, NodeID: node.ID, NodeName: node.Name, ImageRepository: repo, ResourceDefault: spec.ResourceDefault, ResourceLimits: spec.ResourceLimits, AutoRecoveryEnabled: spec.AutoRecoveryEnabled, Ready: true}
 	return revision, registry, execution, nil
 }
 func nodeReady(node nodeRecord, now time.Time) bool {
-	return node.Status == "ACTIVE" && node.BuildReady && node.OS == "linux" && node.Arch == "amd64" && node.ClusterNodeUID != "" && node.LastSeen != nil && now.Sub(*node.LastSeen) <= 90*time.Second && !node.LastSeen.After(now.Add(30*time.Second))
+	_, platformOK := platform.FromOSArch(node.OS, node.Arch)
+	return node.Status == "ACTIVE" && node.BuildReady && platformOK && node.ClusterNodeUID != "" && node.LastSeen != nil && now.Sub(*node.LastSeen) <= 90*time.Second && !node.LastSeen.After(now.Add(30*time.Second))
 }
 func (s *Service) CreatePreview(ctx context.Context, p authorization.Principal, ws, app string, in CreateInput) (Preview, error) {
 	var out Preview
@@ -401,8 +407,10 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		}
 		now := time.Now().UTC()
 		// NodeID stays NULL while QUEUED: late binding assigns the node when a
-		// ready worker claims the shared queue.
-		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, NodeID: nil, RegistryID: registry.ID, Repository: preview.Execution.ImageRepository, Tag: id, Platform: Platform, ExecutionSnapshot: preview.Execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
+		// ready worker claims the shared queue. The frozen platform is the one
+		// resolved from the execution snapshot's node (linux/amd64 default).
+		buildPlatform, _ := platform.Effective(preview.Execution.Platform)
+		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, NodeID: nil, RegistryID: registry.ID, Repository: preview.Execution.ImageRepository, Tag: id, Platform: buildPlatform, ExecutionSnapshot: preview.Execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
 		if in.ExpectedServingRelease != "" {
 			record.ExpectedServingRelease = &in.ExpectedServingRelease
 		}

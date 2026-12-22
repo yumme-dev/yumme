@@ -21,6 +21,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -430,12 +431,22 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if err != nil {
 			return err
 		}
-		placement, policy, fresh, err := s.placement(tx, ws, app, state, in.ExpectedPolicyRevision, material.View)
+		placement, policy, fresh, nodePlatform, err := s.placement(tx, ws, app, state, in.ExpectedPolicyRevision, material.View)
 		if err != nil {
 			return err
 		}
 		if action == Rollback && !samePlacement(selected.PlacementSnapshot, placement) {
 			return invalid("历史发布运行位置与已固定位置不一致")
+		}
+		// The runtime node's own platform is the acceptance gate: an artifact
+		// frozen for another architecture can never run here, and a direct
+		// image release freezes the node's platform instead of a hardcoded one.
+		if snapshot.ImageRef == "" {
+			if snapshot.Platform != nodePlatform {
+				return fmt.Errorf("%w: 产物平台 %s 与运行节点平台 %s 不一致", ErrArtifactInvalid, snapshot.Platform, nodePlatform)
+			}
+		} else {
+			snapshot.Platform = nodePlatform
 		}
 		if fresh {
 			// 首次发布：六个冻结位置列原子写入运行状态行（连同下面的 Save
@@ -451,7 +462,13 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if err = claimDomains(tx, ws, app, placement.DefaultDomain, domains); err != nil {
 			return err
 		}
-		release := releaseRecord{WorkspaceID: ws, ApplicationID: app, BuildID: optional(snapshot.ID), RuntimeConfigRevision: in.RuntimeConfigRevision, RegistryID: optional(snapshot.RegistryID), Repository: snapshot.Repository, Digest: snapshot.Digest, Platform: snapshot.Platform, ImageRef: snapshot.ImageRef, PlacementSnapshot: placement, Domains: domains, PreviousServingID: state.ServingReleaseID, RollbackOf: optional(target), Source: action, AutoRecoveryEnabled: policy.AutoRecoveryEnabled, CreatedBy: current.UserID}
+		// Rollback copies the target release's frozen replica count; deploy
+		// derives it from the materialized runtime config (omitted 0 -> 1).
+		releaseReplicas := runtimeconfig.EffectiveReplicas(material.View.Replicas)
+		if action == Rollback {
+			releaseReplicas = runtimeconfig.EffectiveReplicas(selected.Replicas)
+		}
+		release := releaseRecord{WorkspaceID: ws, ApplicationID: app, BuildID: optional(snapshot.ID), RuntimeConfigRevision: in.RuntimeConfigRevision, RegistryID: optional(snapshot.RegistryID), Repository: snapshot.Repository, Digest: snapshot.Digest, Platform: snapshot.Platform, ImageRef: snapshot.ImageRef, Replicas: releaseReplicas, PlacementSnapshot: placement, Domains: domains, PreviousServingID: state.ServingReleaseID, RollbackOf: optional(target), Source: action, AutoRecoveryEnabled: policy.AutoRecoveryEnabled, CreatedBy: current.UserID}
 		if err = tx.Create(&release).Error; err != nil {
 			return err
 		}
@@ -468,10 +485,10 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 	return result, err
 }
 
-func (s *Service) placement(tx *gorm.DB, ws, app string, state stateRecord, expectedPolicy int64, config runtimeconfig.View) (Placement, inventory.ExecutionPolicySpec, bool, error) {
+func (s *Service) placement(tx *gorm.DB, ws, app string, state stateRecord, expectedPolicy int64, config runtimeconfig.View) (Placement, inventory.ExecutionPolicySpec, bool, string, error) {
 	var out Placement
-	fail := func(err error) (Placement, inventory.ExecutionPolicySpec, bool, error) {
-		return out, inventory.ExecutionPolicySpec{}, false, err
+	fail := func(err error) (Placement, inventory.ExecutionPolicySpec, bool, string, error) {
+		return out, inventory.ExecutionPolicySpec{}, false, "", err
 	}
 	// 执行策略统一经 inventory.LoadExecutionPolicy 读取（instance_settings
 	// execution_policy 组）；期望版本不匹配按冲突处理，绝不静默回退。
@@ -495,6 +512,9 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, state stateRecord, expe
 	if !runtimeNodeReady(node, config.Type == runtimeconfig.TypeHTTP) {
 		return fail(ErrNotReady)
 	}
+	// The node's OS/arch decides the execution platform (linux/amd64 or
+	// linux/arm64); callers freeze it into the release snapshot.
+	nodePlatform, _ := platform.FromOSArch(node.OS, node.Arch)
 	if config.Resources.CPULimitMilli > spec.ResourceLimits.CPUMillis || config.Resources.MemoryLimitMiB > spec.ResourceLimits.MemoryMiB {
 		return fail(invalid("运行资源超过实例配额"))
 	}
@@ -503,7 +523,7 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, state stateRecord, expe
 			return fail(invalid("运行位置和类型已固定，不能隐式迁移"))
 		}
 		out = Placement{WorkspaceID: ws, ApplicationID: app, NodeID: node.ID, WorkerID: state.WorkerID, ClusterNodeUID: state.ClusterNodeUID, PolicyRevision: *state.PolicyRevision, RuntimeType: state.RuntimeType, DefaultDomain: state.DefaultDomain}
-		return out, spec, false, nil
+		return out, spec, false, nodePlatform, nil
 	}
 	out = Placement{WorkspaceID: ws, ApplicationID: app, NodeID: node.ID, WorkerID: node.WorkerID, ClusterNodeUID: node.ClusterNodeUID, PolicyRevision: revision, RuntimeType: config.Type}
 	if config.Type == runtimeconfig.TypeHTTP {
@@ -519,11 +539,12 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, state stateRecord, expe
 		}
 		out.DefaultDomain = domain
 	}
-	return out, spec, true, nil
+	return out, spec, true, nodePlatform, nil
 }
 func runtimeNodeReady(v nodeRecord, http bool) bool {
 	now := time.Now()
-	return v.Status == "ACTIVE" && v.OS == "linux" && v.Arch == "amd64" && v.ClusterNodeUID != "" && v.RuntimeReady && v.MetricsReady && (!http || v.IngressReady) && v.LastSeen != nil && now.Sub(*v.LastSeen) <= 90*time.Second && !v.LastSeen.After(now.Add(30*time.Second))
+	_, platformOK := platform.FromOSArch(v.OS, v.Arch)
+	return v.Status == "ACTIVE" && platformOK && v.ClusterNodeUID != "" && v.RuntimeReady && v.MetricsReady && (!http || v.IngressReady) && v.LastSeen != nil && now.Sub(*v.LastSeen) <= 90*time.Second && !v.LastSeen.After(now.Add(30*time.Second))
 }
 func releaseDomains(config runtimeconfig.View, placement Placement) []string {
 	// 空域名必须序列化为 JSON 数组，后台进程无域名。
@@ -579,11 +600,17 @@ func newOperation(tx *gorm.DB, state *stateRecord, release releaseRecord, actor,
 	state.DesiredReleaseID = &release.ID
 	state.ActiveOperationID = &op.ID
 	state.DesiredState = Run
+	// The desired replica count tracks the frozen release: stop drains to zero
+	// and every other action restores the release's replica count.
 	if action == Stop {
 		state.DesiredState = DesiredStop
+		state.DesiredReplicas = 0
 		state.ObservedState = "STOPPING"
-	} else if state.ServingReleaseID == nil {
-		state.ObservedState = "PENDING"
+	} else {
+		state.DesiredReplicas = runtimeconfig.EffectiveReplicas(release.Replicas)
+		if state.ServingReleaseID == nil {
+			state.ObservedState = "PENDING"
+		}
 	}
 	return op, tx.Save(state).Error
 }

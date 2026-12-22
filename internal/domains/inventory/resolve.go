@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"gorm.io/gorm"
 
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
@@ -72,6 +73,9 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		if err := tx.First(&node, "id = ?", nodeID).Error; err != nil {
 			return missing(err)
 		}
+		// The node's own OS/arch decides the frozen platform: an arm64 cluster
+		// node resolves linux/arm64 instead of failing or defaulting to amd64.
+		resolvedPlatform, platformOK := platform.FromOSArch(node.OS, node.Arch)
 		var registry registryRecord
 		if err := tx.First(&registry, "id = ?", spec.RegistryID).Error; err != nil {
 			return missing(err)
@@ -82,7 +86,7 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 			repository += prefix + "/"
 		}
 		repository += applicationID
-		result = ExecutionSummary{PolicyRevision: revision, Platform: Platform, NodeID: node.ID, NodeName: node.Name, ImageRepository: repository, ResourceDefault: spec.ResourceDefault, ResourceLimits: spec.ResourceLimits, AutoRecoveryEnabled: spec.AutoRecoveryEnabled}
+		result = ExecutionSummary{PolicyRevision: revision, Platform: resolvedPlatform, NodeID: node.ID, NodeName: node.Name, ImageRepository: repository, ResourceDefault: spec.ResourceDefault, ResourceLimits: spec.ResourceLimits, AutoRecoveryEnabled: spec.AutoRecoveryEnabled}
 		if spec.BaseDomain != "" {
 			// Default address format: <app name>-<6 char suffix>.<base domain>;
 			// the suffix is generated at creation time and never changes.
@@ -91,8 +95,8 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		if node.Status != "ACTIVE" {
 			return notReady(&result, "目标节点已停用或正在排空")
 		}
-		if node.OS != "linux" || node.Arch != "amd64" || node.ClusterNodeUID == "" {
-			return notReady(&result, "目标节点尚未通过Linux/AMD64身份检查")
+		if !platformOK || node.ClusterNodeUID == "" {
+			return notReady(&result, "目标节点尚未通过Linux(amd64/arm64)身份检查")
 		}
 		if node.LastSeen == nil || time.Since(*node.LastSeen) > 90*time.Second || node.LastSeen.After(time.Now().Add(30*time.Second)) {
 			return notReady(&result, "目标节点连接状态已过期")

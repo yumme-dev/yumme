@@ -10,6 +10,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -126,7 +127,12 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 			return missing(err)
 		}
 		now := time.Now()
-		if !nodeReady(node, now) || node.WorkerID != w.WorkerID {
+		// The claiming node must expose a supported platform (linux/amd64 or
+		// linux/arm64); nodeReady covers the remaining eligibility facts. The
+		// platform also scopes every claim below so an arm64 worker only claims
+		// linux/arm64 builds and an amd64 worker only claims linux/amd64 ones.
+		nodePlatform, platformOK := platform.FromOSArch(node.OS, node.Arch)
+		if !platformOK || !nodeReady(node, now) || node.WorkerID != w.WorkerID {
 			// This node cannot host builds right now; nothing is claimed and
 			// queued builds keep waiting for a capable worker.
 			return nil
@@ -140,7 +146,7 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 		}
 		if nodeCount >= int64(effectiveNodeCapacity(node)) {
 			var waiting buildRecord
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("(node_id IS NULL OR node_id = ?) AND state = ? AND queue_reason = ''", w.NodeID, Queued).Order("created_at, id").First(&waiting).Error
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("(node_id IS NULL OR node_id = ?) AND state = ? AND queue_reason = '' AND platform = ?", w.NodeID, Queued, nodePlatform).Order("created_at, id").First(&waiting).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}
@@ -153,8 +159,10 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 		// SKIP LOCKED 在 PostgreSQL 与 MySQL 8.0+ 均支持，无需方言特判。
 		// Unbound builds (node_id IS NULL) form the shared queue any matching
 		// ready worker claims from; explicitly bound builds keep their node.
+		// The platform predicate prevents wrong-arch cross-claiming: the
+		// build's frozen platform must equal the claiming node's platform.
 		var candidates []buildRecord
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("(node_id IS NULL OR node_id = ?) AND state = ? AND platform = ?", w.NodeID, Queued, node.OS+"/"+node.Arch).Order("created_at, id").Limit(32).Find(&candidates).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("(node_id IS NULL OR node_id = ?) AND state = ? AND platform = ?", w.NodeID, Queued, nodePlatform).Order("created_at, id").Limit(32).Find(&candidates).Error; err != nil {
 			return err
 		}
 		for i := range candidates {
@@ -225,11 +233,13 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 			}
 			// Late binding: the claimed build binds to this worker's node from
 			// the shared queue; the frozen execution snapshot is refreshed so
-			// dispatch reports the node that actually runs the build.
+			// dispatch reports the node (and its platform) that actually runs
+			// the build.
 			nodeID := w.NodeID
 			b.NodeID = &nodeID
 			b.ExecutionSnapshot.NodeID = node.ID
 			b.ExecutionSnapshot.NodeName = node.Name
+			b.ExecutionSnapshot.Platform = nodePlatform
 			id, err := store.NextID(tx, "build_attempts")
 			if err != nil {
 				return err

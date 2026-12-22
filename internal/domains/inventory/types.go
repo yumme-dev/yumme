@@ -3,14 +3,19 @@ package inventory
 import (
 	"errors"
 	"time"
+
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 )
 
 // ErrNotReady reports that platform execution resources are not usable yet;
 // callers surface ExecutionSummary.Reason to the operator.
 var ErrNotReady = errors.New("平台执行资源尚未就绪")
 
-// Platform is the only execution platform supported in the first milestone.
-const Platform = "linux/amd64"
+// Platform is the historical default execution platform kept for backward
+// compatibility with existing external references. The full supported set
+// (linux/amd64 and linux/arm64) lives in internal/lib/platform; resolution
+// derives the actual node platform via platform.FromOSArch.
+const Platform = platform.Default
 
 type Resources struct {
 	CPUMillis int64 `json:"cpuMillis"`

@@ -236,7 +236,7 @@ func (s *Service) GetStatus(ctx context.Context, p authorization.Principal, ws, 
 		if v.LastObservedAt != nil && time.Since(*v.LastObservedAt) > 90*time.Second && observed != Stopped {
 			observed = Unknown
 		}
-		result = Status{WorkspaceID: ws, ApplicationID: app, Generation: v.Generation, DesiredState: v.DesiredState, DesiredReleaseID: text(v.DesiredReleaseID), ServingReleaseID: text(v.ServingReleaseID), ServingGeneration: v.ServingGeneration, ServingConfigRevision: servingConfigRevision, ObservedGeneration: v.ObservedGeneration, ObservedState: observed, ActiveOperationID: text(v.ActiveOperationID), LastObservedAt: v.LastObservedAt}
+		result = Status{WorkspaceID: ws, ApplicationID: app, Generation: v.Generation, DesiredState: v.DesiredState, DesiredReleaseID: text(v.DesiredReleaseID), ServingReleaseID: text(v.ServingReleaseID), ServingGeneration: v.ServingGeneration, ServingConfigRevision: servingConfigRevision, ObservedGeneration: v.ObservedGeneration, ObservedState: observed, DesiredReplicas: v.DesiredReplicas, ReadyReplicas: v.ReadyReplicas, ActiveOperationID: text(v.ActiveOperationID), LastObservedAt: v.LastObservedAt}
 		return nil
 	})
 	return result, err

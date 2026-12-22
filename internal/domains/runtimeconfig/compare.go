@@ -42,6 +42,7 @@ func (s *Service) Compare(ctx context.Context, p authorization.Principal, ws, ap
 			{"command", !slices.Equal(a.Command, b.Command)}, {"args", !slices.Equal(a.Args, b.Args)},
 			{"domains", !slices.Equal(a.Domains, b.Domains)}, {"resources", a.Resources != b.Resources},
 			{"volumes", !slices.Equal(a.Volumes, b.Volumes)}, {"confirmed", base.Confirmed != target.Confirmed},
+			{"replicas", runtimeconfig.EffectiveReplicas(a.Replicas) != runtimeconfig.EffectiveReplicas(b.Replicas)},
 		} {
 			if field.changed {
 				changes = append(changes, Change{Field: field.name, Operation: "UPDATED"})

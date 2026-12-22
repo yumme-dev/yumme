@@ -424,6 +424,18 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 		op.LastObservedAt = &event.CollectedAt
 		state.LastObservedAt = &event.CollectedAt
 		state.ObservedGeneration = event.Generation
+		// Replica observations follow the event: the ready count tracks the
+		// worker's report, a proven stop zeroes both counts, and an OBSERVED
+		// event re-anchors the desired count to the frozen release.
+		if event.Kind == "STOPPED" {
+			state.DesiredReplicas = 0
+			state.ReadyReplicas = 0
+		} else {
+			state.ReadyReplicas = event.ReadyReplicas
+			if event.Kind == "OBSERVED" {
+				state.DesiredReplicas = runtimeconfig.EffectiveReplicas(release.Replicas)
+			}
+		}
 		if monitoring {
 			// 历史发布结果保持 SUCCEEDED，后续失联或不健康仅更新运行观察事实。
 			op.KubernetesReady = observationReady(event, release)
@@ -551,9 +563,11 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 
 // observationReady requires Kubernetes evidence plus ServiceEndpoints for
 // HTTP and TCP deployments: both back a Kubernetes Service whose endpoints
-// must exist. Only WORKER (no Service) skips the endpoint check.
+// must exist. Only WORKER (no Service) skips the endpoint check. The replica
+// evidence must match the frozen release's replica count (0 normalizes to 1).
 func observationReady(event Observation, release releaseRecord) bool {
-	ready := event.Kind == "OBSERVED" && event.CorrectGeneration && event.DeploymentUID != "" && event.PodUID != "" && imageDigestObserved(event, release) && event.Replicas == 1 && event.ReadyReplicas == 1 && event.OldPodsGone
+	want := runtimeconfig.EffectiveReplicas(release.Replicas)
+	ready := event.Kind == "OBSERVED" && event.CorrectGeneration && event.DeploymentUID != "" && event.PodUID != "" && imageDigestObserved(event, release) && event.Replicas == want && event.ReadyReplicas == want && event.OldPodsGone
 	if release.PlacementSnapshot.RuntimeType != runtimeconfig.TypeWorker {
 		ready = ready && event.ServiceEndpoints
 	}

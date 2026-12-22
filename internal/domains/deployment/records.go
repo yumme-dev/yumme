@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
 // releaseRecord maps application_releases. BuildID/RegistryID are nullable:
@@ -20,6 +21,7 @@ type releaseRecord struct {
 	RegistryID                    *string
 	Repository, Digest, Platform  string
 	ImageRef                      string    `gorm:"column:image_ref"`
+	Replicas                      int32     `gorm:"column:replicas"`
 	PlacementSnapshot             Placement `gorm:"serializer:json;type:jsonb"`
 	Domains                       []string  `gorm:"serializer:json;type:jsonb"`
 	PreviousServingID, RollbackOf *string
@@ -78,6 +80,8 @@ type stateRecord struct {
 	DesiredReleaseID, ServingReleaseID, ActiveOperationID *string
 	ServingGeneration, ObservedGeneration                 int64
 	ObservedState, DeploymentUID, PodUID                  string
+	DesiredReplicas                                       int32 `gorm:"column:desired_replicas"`
+	ReadyReplicas                                         int32 `gorm:"column:ready_replicas"`
 	LastObservedAt                                        *time.Time
 	CreatedAt                                             time.Time `gorm:"column:created_at"`
 	CreatedBy                                             *string   `gorm:"column:created_by"`
@@ -166,7 +170,7 @@ func releaseView(v releaseRecord) ReleaseView {
 	// identity; the public DTO only exposes the business-visible node summary.
 	placement := v.PlacementSnapshot
 	placement.WorkerID, placement.ClusterNodeUID = "", ""
-	return ReleaseView{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, Artifact: ArtifactSnapshot{ID: text(v.BuildID), WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: text(v.RegistryID), Repository: v.Repository, Digest: v.Digest, Platform: v.Platform, ImageRef: v.ImageRef}, RuntimeConfigRevision: v.RuntimeConfigRevision, Placement: placement, Domains: v.Domains, PreviousServingID: text(v.PreviousServingID), RollbackOf: text(v.RollbackOf), Source: v.Source, ActorID: v.CreatedBy, CreatedAt: v.CreatedAt}
+	return ReleaseView{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, Artifact: ArtifactSnapshot{ID: text(v.BuildID), WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: text(v.RegistryID), Repository: v.Repository, Digest: v.Digest, Platform: v.Platform, ImageRef: v.ImageRef}, RuntimeConfigRevision: v.RuntimeConfigRevision, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Placement: placement, Domains: v.Domains, PreviousServingID: text(v.PreviousServingID), RollbackOf: text(v.RollbackOf), Source: v.Source, ActorID: v.CreatedBy, CreatedAt: v.CreatedAt}
 }
 func operationView(v operationRecord) Operation {
 	return Operation{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, ReleaseID: v.ReleaseID, Generation: v.Generation, Action: v.Action, State: v.State, Active: v.Active, ActorID: v.CreatedBy, ErrorCode: v.ErrorCode, RecoveryOf: text(v.RecoveryOf), CreatedAt: v.CreatedAt, FinishedAt: v.FinishedAt}

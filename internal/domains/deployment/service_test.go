@@ -588,6 +588,88 @@ func TestWorkerFirstDeploymentPersistsEmptyDomains(t *testing.T) {
 	}
 }
 
+// TestMultiReplicaDeploymentLifecycle proves replica-aware deployments:
+// a release frozen with replicas=3 stays WAITING_READY on 1/1 evidence,
+// converges on 3/3 evidence, exposes DesiredReplicas/ReadyReplicas on the
+// status view, drains to zero on STOP, and restores the count on START.
+func TestMultiReplicaDeploymentLifecycle(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	// Save revision 2 with replicas=3 (no volumes: the RWO limit does not apply).
+	cfg := runtimeconfig.DefaultInput()
+	cfg.Confirmed = true
+	cfg.Replicas = 3
+	cfg.ExpectedRevision = 1
+	if _, err := e.configs.Save(ctx, e.root, "201", "301", cfg); err != nil {
+		t.Fatal(err)
+	}
+	in := createInput("replicas-3")
+	in.RuntimeConfigRevision = 2
+	in.Expected.ConfigRevision = 2
+	r, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Release.Replicas != 3 {
+		t.Fatalf("发布未冻结副本数=3:%#v", r.Release)
+	}
+	var releaseRow releaseRecord
+	if err := e.db.First(&releaseRow, "id = ?", r.Release.ID).Error; err != nil || releaseRow.Replicas != 3 {
+		t.Fatalf("副本数未落库: %#v, %v", releaseRow.Replicas, err)
+	}
+	// 1/1 evidence is not enough for a 3-replica release: stay WAITING_READY.
+	if ack, err := e.service.ApplyObservation(ctx, e.worker, readyEvent(r, 1)); err != nil || ack.State != WaitingReady {
+		t.Fatalf("1/1 观察应停留等待: %#v %v", ack, err)
+	}
+	if v := status(t, e); v.ObservedState != "PENDING" || v.DesiredReplicas != 3 {
+		t.Fatalf("等待期状态=%#v", v)
+	}
+	// 3/3 evidence advances HTTP convergence to ingress verification.
+	full := readyEvent(r, 2)
+	full.Replicas = 3
+	full.ReadyReplicas = 3
+	if ack, err := e.service.ApplyObservation(ctx, e.worker, full); err != nil || ack.State != VerifyingIngress {
+		t.Fatalf("3/3 观察未推进: %#v %v", ack, err)
+	}
+	for _, domain := range r.Release.Domains {
+		if err := e.service.ApplyProbe(ctx, ProbeEvidence{WorkspaceID: "201", ApplicationID: "301", OperationID: r.Operation.ID, Generation: r.Operation.Generation, Domain: domain, Path: "/health", PodUID: full.PodUID, TLSVerified: true, Healthy: true, ObservedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v := status(t, e); v.ObservedState != "RUNNING" || v.DesiredReplicas != 3 || v.ReadyReplicas != 3 {
+		t.Fatalf("3副本未收敛为运行: %#v", v)
+	}
+	history, err := e.service.Get(ctx, e.root, "201", "301", r.Operation.ID)
+	if err != nil || history.Operation.State != Succeeded {
+		t.Fatalf("操作未成功: %#v %v", history, err)
+	}
+	// STOP drains the desired count to zero and the STOPPED proof zeroes ready.
+	stopped, err := e.service.Stop(ctx, e.root, "201", "301", ChangeInput{Expected: expected(status(t, e), 2), IdempotencyKey: "stop-replicas"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := status(t, e); v.DesiredReplicas != 0 {
+		t.Fatalf("停止未清零期望副本: %#v", v)
+	}
+	stopEvent := readyEvent(stopped, 1)
+	stopEvent.Kind = "STOPPED"
+	stopEvent.Replicas = 0
+	stopEvent.ReadyReplicas = 0
+	if _, err = e.service.ApplyObservation(ctx, e.worker, stopEvent); err != nil {
+		t.Fatal(err)
+	}
+	if v := status(t, e); v.ObservedState != Stopped || v.DesiredReplicas != 0 || v.ReadyReplicas != 0 {
+		t.Fatalf("停止后状态=%#v", v)
+	}
+	// START restores the frozen release's replica count.
+	if _, err = e.service.Start(ctx, e.root, "201", "301", ChangeInput{Expected: expected(status(t, e), 2), IdempotencyKey: "start-replicas"}); err != nil {
+		t.Fatal(err)
+	}
+	if v := status(t, e); v.DesiredReplicas != 3 {
+		t.Fatalf("启动未恢复期望副本=3: %#v", v)
+	}
+}
+
 func TestDeploymentPreviewChecksArtifactWithoutCreatingRuntimeResources(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()

@@ -10,6 +10,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/enrollment"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 )
 
@@ -252,7 +253,7 @@ func (g *Gateway) sendDeployment(ctx context.Context, s *session, value deployme
 }
 func deploymentCommand(value deployment.Dispatch) *platformv1.WorkerDeploymentCommand {
 	view := value.Config.View
-	config := &platformv1.RuntimeConfig{WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, Revision: view.Revision, Confirmed: view.Confirmed, Type: view.Type, Port: view.Port, Command: view.Command, Args: view.Args, Domains: view.Domains, Probe: &platformv1.RuntimeProbe{Path: view.Probe.Path, InitialDelaySeconds: view.Probe.InitialDelaySeconds, PeriodSeconds: view.Probe.PeriodSeconds, TimeoutSeconds: view.Probe.TimeoutSeconds, FailureThreshold: view.Probe.FailureThreshold}, Resources: &platformv1.RuntimeResources{CpuRequestMilli: view.Resources.CPURequestMilli, CpuLimitMilli: view.Resources.CPULimitMilli, MemoryRequestMib: view.Resources.MemoryRequestMiB, MemoryLimitMib: view.Resources.MemoryLimitMiB}}
+	config := &platformv1.RuntimeConfig{WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, Revision: view.Revision, Confirmed: view.Confirmed, Type: view.Type, Port: view.Port, Replicas: runtimeconfig.EffectiveReplicas(view.Replicas), Command: view.Command, Args: view.Args, Domains: view.Domains, Probe: &platformv1.RuntimeProbe{Path: view.Probe.Path, InitialDelaySeconds: view.Probe.InitialDelaySeconds, PeriodSeconds: view.Probe.PeriodSeconds, TimeoutSeconds: view.Probe.TimeoutSeconds, FailureThreshold: view.Probe.FailureThreshold}, Resources: &platformv1.RuntimeResources{CpuRequestMilli: view.Resources.CPURequestMilli, CpuLimitMilli: view.Resources.CPULimitMilli, MemoryRequestMib: view.Resources.MemoryRequestMiB, MemoryLimitMib: view.Resources.MemoryLimitMiB}}
 	for _, volume := range view.Volumes {
 		config.Volumes = append(config.Volumes, &platformv1.RuntimeVolume{Name: volume.Name, MountPath: volume.MountPath, SizeGib: volume.SizeGiB})
 	}

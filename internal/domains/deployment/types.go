@@ -179,6 +179,7 @@ type ReleaseView struct {
 	ApplicationID         string           `json:"applicationId"`
 	Artifact              ArtifactSnapshot `json:"artifact"`
 	RuntimeConfigRevision int64            `json:"runtimeConfigRevision"`
+	Replicas              int32            `json:"replicas"`
 	Placement             Placement        `json:"placement"`
 	Domains               []string         `json:"domains"`
 	PreviousServingID     string           `json:"previousServingId"`
@@ -220,6 +221,8 @@ type Status struct {
 	ServingConfigRevision int64      `json:"servingConfigRevision"`
 	ObservedGeneration    int64      `json:"observedGeneration"`
 	ObservedState         string     `json:"observedState"`
+	DesiredReplicas       int32      `json:"desiredReplicas"`
+	ReadyReplicas         int32      `json:"readyReplicas"`
 	ActiveOperationID     string     `json:"activeOperationId"`
 	LastObservedAt        *time.Time `json:"lastObservedAt,omitempty"`
 }

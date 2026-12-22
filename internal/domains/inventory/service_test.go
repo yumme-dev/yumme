@@ -338,3 +338,33 @@ func TestUnconfiguredPolicyResolvesAsNotReady(t *testing.T) {
 		t.Fatalf("未配置根域名=%q,%v", base, err)
 	}
 }
+
+// TestResolvePlatformFollowsNodeArch proves multi-arch resolution: an arm64
+// cluster node resolves Ready with Platform linux/arm64 (no hardcoded amd64),
+// while an unsupported architecture is rejected as ErrNotReady.
+func TestResolvePlatformFollowsNodeArch(t *testing.T) {
+	env := setup(t)
+	ctx := context.Background()
+	node, registry, policy := configure(t, env)
+	qualify(t, env, node, registry)
+	// Re-report the node identity as arm64 and keep every readiness fact.
+	if err := env.db.Model(&nodeRecord{}).Where("id = ?", node.ID).Update("arch", "arm64").Error; err != nil {
+		t.Fatal(err)
+	}
+	summary, err := env.service.ResolveRuntime(ctx, env.viewer, "201", "301", policy.Revision)
+	if err != nil || !summary.Ready || summary.Platform != "linux/arm64" {
+		t.Fatalf("arm64节点应就绪且解析为linux/arm64=%#v,%v", summary, err)
+	}
+	buildSummary, err := env.service.ResolveBuild(ctx, env.viewer, "201", "301", policy.Revision)
+	if err != nil || !buildSummary.Ready || buildSummary.Platform != "linux/arm64" {
+		t.Fatalf("arm64构建解析=%#v,%v", buildSummary, err)
+	}
+	// An architecture outside the supported set fails the identity check.
+	if err := env.db.Model(&nodeRecord{}).Where("id = ?", node.ID).Update("arch", "386").Error; err != nil {
+		t.Fatal(err)
+	}
+	summary, err = env.service.ResolveBuild(ctx, env.viewer, "201", "301", policy.Revision)
+	if !errors.Is(err, ErrNotReady) || summary.Ready || summary.Platform != "" {
+		t.Fatalf("不受支持的架构应拒绝=%#v,%v", summary, err)
+	}
+}

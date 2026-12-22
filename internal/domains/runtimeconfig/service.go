@@ -56,6 +56,7 @@ type storedSpec struct {
 	// Service (dual-port middleware); they never create public Ingress.
 	ExtraPorts []runtimeconfig.ExtraPort `json:"extraPorts,omitempty"`
 	Resources  runtimeconfig.Resources   `json:"resources"`
+	Replicas   int32                     `json:"replicas,omitempty"`
 }
 
 type Service struct {
@@ -70,7 +71,7 @@ func NewService(db *gorm.DB, access *authorization.Access, box *security.SecretB
 
 func suggested(workspaceID, applicationID string) runtimeconfig.View {
 	input := runtimeconfig.DefaultInput()
-	return runtimeconfig.View{WorkspaceID: workspaceID, ApplicationID: applicationID, Type: input.Type, Port: input.Port, Probe: input.Probe, Resources: input.Resources, Variables: []runtimeconfig.Variable{}, Files: []runtimeconfig.ConfigFile{}, Volumes: []runtimeconfig.Volume{}, Domains: []string{}, ExtraPorts: []runtimeconfig.ExtraPort{}, Command: []string{}, Args: []string{}}
+	return runtimeconfig.View{WorkspaceID: workspaceID, ApplicationID: applicationID, Type: input.Type, Port: input.Port, Probe: input.Probe, Resources: input.Resources, Replicas: input.Replicas, Variables: []runtimeconfig.Variable{}, Files: []runtimeconfig.ConfigFile{}, Volumes: []runtimeconfig.Volume{}, Domains: []string{}, ExtraPorts: []runtimeconfig.ExtraPort{}, Command: []string{}, Args: []string{}}
 }
 
 func latest(tx *gorm.DB, workspaceID, applicationID string) (record, storedSpec, error) {
@@ -90,7 +91,7 @@ func latest(tx *gorm.DB, workspaceID, applicationID string) (record, storedSpec,
 }
 
 func asView(value record, spec storedSpec) runtimeconfig.View {
-	result := runtimeconfig.View{WorkspaceID: value.WorkspaceID, ApplicationID: value.ApplicationID, Revision: value.Revision, Confirmed: value.Confirmed, Type: spec.Type, Port: spec.Port, Probe: spec.Probe, Command: spec.Command, Args: spec.Args, Resources: spec.Resources, Domains: spec.Domains, ExtraPorts: spec.ExtraPorts, Volumes: spec.Volumes, CreatedAt: value.CreatedAt, Variables: make([]runtimeconfig.Variable, 0, len(spec.Variables)), Files: make([]runtimeconfig.ConfigFile, 0, len(spec.Files))}
+	result := runtimeconfig.View{WorkspaceID: value.WorkspaceID, ApplicationID: value.ApplicationID, Revision: value.Revision, Confirmed: value.Confirmed, Type: spec.Type, Port: spec.Port, Probe: spec.Probe, Command: spec.Command, Args: spec.Args, Resources: spec.Resources, Replicas: runtimeconfig.EffectiveReplicas(spec.Replicas), Domains: spec.Domains, ExtraPorts: spec.ExtraPorts, Volumes: spec.Volumes, CreatedAt: value.CreatedAt, Variables: make([]runtimeconfig.Variable, 0, len(spec.Variables)), Files: make([]runtimeconfig.ConfigFile, 0, len(spec.Files))}
 	for _, v := range spec.Variables {
 		plain := v.Value
 		if v.Sensitive {
@@ -243,7 +244,7 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 		}
 		// 首次成功部署后的类型冻结由部署模块在同一应用锁下核对。
 		revision := previous.Revision + 1
-		spec := storedSpec{Type: input.Type, Port: input.Port, Probe: input.Probe, Command: input.Command, Args: input.Args, Resources: input.Resources, Domains: input.Domains, ExtraPorts: input.ExtraPorts, Volumes: input.Volumes}
+		spec := storedSpec{Type: input.Type, Port: input.Port, Probe: input.Probe, Command: input.Command, Args: input.Args, Resources: input.Resources, Replicas: runtimeconfig.EffectiveReplicas(input.Replicas), Domains: input.Domains, ExtraPorts: input.ExtraPorts, Volumes: input.Volumes}
 		for _, variable := range input.Variables {
 			value, err := s.prepareSecret(workspaceID, applicationID, "variable", variable.Name, revision, previous.Revision, variable.Value, variable.Sensitive, variable.KeepExisting, oldSpec.Variables)
 			if err != nil {
@@ -265,6 +266,13 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 			}
 			spec = baseSpec
 			input.Confirmed = base.Confirmed
+			// Restored revisions keep the frozen replica count: omitted (0)
+			// normalizes to the default, and an out-of-range legacy value fails
+			// closed instead of propagating into a new revision.
+			spec.Replicas = runtimeconfig.EffectiveReplicas(baseSpec.Replicas)
+			if spec.Replicas < runtimeconfig.MinReplicas || spec.Replicas > runtimeconfig.MaxReplicas {
+				return invalid("副本数必须为1～16")
+			}
 			if err := s.reencrypt(workspaceID, applicationID, "variable", sourceRevision, revision, spec.Variables); err != nil {
 				return err
 			}

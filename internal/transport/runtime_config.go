@@ -22,7 +22,7 @@ func NewRuntimeConfigHandler(service *runtimeconfigdomain.Service, log *zap.Logg
 	return platformv1connect.NewRuntimeConfigServiceHandler(&RuntimeConfigHandler{service, log}, append(opts, connect.WithCodec(StrictJSONCodec{}), connect.WithReadMaxBytes(4<<20), connect.WithInterceptors(ValidationInterceptor()))...)
 }
 func runtimeMessage(v runtimeconfig.View) *platformv1.RuntimeConfig {
-	result := &platformv1.RuntimeConfig{WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, Revision: v.Revision, Confirmed: v.Confirmed, Type: v.Type, Port: v.Port, Command: v.Command, Args: v.Args, Domains: v.Domains, CreatedAt: timestamp(v.CreatedAt),
+	result := &platformv1.RuntimeConfig{WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, Revision: v.Revision, Confirmed: v.Confirmed, Type: v.Type, Port: v.Port, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Command: v.Command, Args: v.Args, Domains: v.Domains, CreatedAt: timestamp(v.CreatedAt),
 		Probe:     &platformv1.RuntimeProbe{Path: v.Probe.Path, InitialDelaySeconds: v.Probe.InitialDelaySeconds, PeriodSeconds: v.Probe.PeriodSeconds, TimeoutSeconds: v.Probe.TimeoutSeconds, FailureThreshold: v.Probe.FailureThreshold},
 		Resources: &platformv1.RuntimeResources{CpuRequestMilli: v.Resources.CPURequestMilli, CpuLimitMilli: v.Resources.CPULimitMilli, MemoryRequestMib: v.Resources.MemoryRequestMiB, MemoryLimitMib: v.Resources.MemoryLimitMiB}}
 	for _, extra := range v.ExtraPorts {
@@ -61,7 +61,7 @@ func (h *RuntimeConfigHandler) SaveRuntimeConfig(ctx context.Context, req *conne
 		return nil, RPCError(h.Log, err)
 	}
 	msg := req.Msg
-	input := runtimeconfig.Input{Type: msg.Type, Port: msg.Port, ExpectedRevision: msg.ExpectedRevision, Confirmed: msg.Confirmed, IdempotencyKey: msg.IdempotencyKey, Command: msg.Command, Args: msg.Args, Domains: msg.Domains}
+	input := runtimeconfig.Input{Type: msg.Type, Port: msg.Port, Replicas: msg.Replicas, ExpectedRevision: msg.ExpectedRevision, Confirmed: msg.Confirmed, IdempotencyKey: msg.IdempotencyKey, Command: msg.Command, Args: msg.Args, Domains: msg.Domains}
 	if msg.Probe != nil {
 		input.Probe = runtimeconfig.Probe{Path: msg.Probe.Path, InitialDelaySeconds: msg.Probe.InitialDelaySeconds, PeriodSeconds: msg.Probe.PeriodSeconds, TimeoutSeconds: msg.Probe.TimeoutSeconds, FailureThreshold: msg.Probe.FailureThreshold}
 	}

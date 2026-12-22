@@ -234,6 +234,49 @@ func TestAutoCapacityFollowsHeartbeatReportedValue(t *testing.T) {
 	}
 }
 
+// TestArm64BuildNodeEndToEndAndNoCrossArchClaim proves multi-arch builds:
+// an arm64 build node previews, creates, claims and verifies a linux/arm64
+// build, while an amd64 worker can never claim a linux/arm64 build.
+func TestArm64BuildNodeEndToEndAndNoCrossArchClaim(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	node2, worker2 := secondReadyNode(t, e, "worker-two", "b2")
+	// Re-report the policy build node as arm64; the amd64 pool node stays ready.
+	mustExec(t, e.db, "UPDATE execution_nodes SET arch='arm64' WHERE id=?", e.node.ID)
+	preview, err := e.service.CreatePreview(ctx, e.admin, "201", "301", input("arm64-preview"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Execution.Platform != "linux/arm64" || !preview.Execution.Ready {
+		t.Fatalf("arm64预览=%#v,%v", preview.Execution, err)
+	}
+	b, err := e.service.CreateBuild(ctx, e.admin, "201", "301", input("arm64-build"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Platform != "linux/arm64" {
+		t.Fatalf("构建平台未随节点解析=%#v", b)
+	}
+	// The amd64 pool worker must never cross-claim a linux/arm64 build.
+	if _, err := e.service.Claim(ctx, worker2); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("amd64 worker领取arm64构建=%v", err)
+	}
+	// The arm64 worker claims it; late binding refreshes the frozen snapshot.
+	d, err := e.service.Claim(ctx, e.worker)
+	if err != nil || d.BuildID != b.ID || d.Platform != "linux/arm64" || d.Execution.Platform != "linux/arm64" || d.NodeID != e.node.ID {
+		t.Fatalf("arm64 worker领取=%#v,%v", d, err)
+	}
+	_ = node2
+	success(t, e, d)
+	if err := e.service.VerifyArtifact(ctx, b.ID, verifier(goodVerifier)); err != nil {
+		t.Fatal(err)
+	}
+	v := get(t, e, b.ID)
+	if v.State != Succeeded || v.Artifact == nil || v.Artifact.State != "VERIFIED" || v.Artifact.Platform != "linux/arm64" {
+		t.Fatalf("arm64构建未验证成功=%#v", v)
+	}
+}
+
 func TestPrepareExecutionFallsBackToReadyPoolNode(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()

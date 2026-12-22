@@ -436,3 +436,60 @@ func TestRevealLatestVariablesAuditsAndControlsAccess(t *testing.T) {
 		t.Fatalf("揭示审计字段错误:%#v", event)
 	}
 }
+
+// TestReplicasSaveCompareRestoreAndVolumeLimit 验证副本数的完整生命周期：保存
+// replicas=3 并原样回读，replicas 差异进入 Compare（与既有标量字段同一风格），
+// 恢复历史版本保留冻结副本数，挂载持久卷的应用拒绝多副本（RWO 卷约束）。
+func TestReplicasSaveCompareRestoreAndVolumeLimit(t *testing.T) {
+	s, db, p := setup(t)
+	ctx := context.Background()
+	three := runtimeconfig.DefaultInput()
+	three.Confirmed = true
+	three.Replicas = 3
+	saved, err := s.Save(ctx, p, "201", "301", three)
+	if err != nil || saved.Replicas != 3 {
+		t.Fatalf("保存 replicas=3 = %#v, %v", saved, err)
+	}
+	var raw record
+	if err := db.First(&raw, "application_id = ? AND revision = ?", "301", 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	var stored storedSpec
+	if err := json.Unmarshal(raw.Spec, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Replicas != 3 {
+		t.Fatalf("副本数未持久化:%d", stored.Replicas)
+	}
+	one := three
+	one.ExpectedRevision = 1
+	one.Replicas = 1
+	if _, err := s.Save(ctx, p, "201", "301", one); err != nil {
+		t.Fatal(err)
+	}
+	changes, err := s.Compare(ctx, p, "201", "301", 1, 2)
+	if err != nil || len(changes) != 1 || changes[0] != (Change{Field: "replicas", Operation: "UPDATED"}) {
+		t.Fatalf("副本差异=%#v,%v", changes, err)
+	}
+	// Restoring revision 1 (replicas=3) preserves the frozen replica count.
+	restored, err := s.RestoreRevision(ctx, p, "201", "301", 1, 2, "restore-replicas")
+	if err != nil || restored.Replicas != 3 {
+		t.Fatalf("恢复未保留副本数 = %#v, %v", restored, err)
+	}
+	// RWO volumes stay single-replica: replicas=2 with a mounted volume is rejected.
+	volume := runtimeconfig.DefaultInput()
+	volume.ExpectedRevision = 3
+	volume.Replicas = 2
+	volume.Volumes = []runtimeconfig.Volume{{Name: "data", MountPath: "/app/data", SizeGiB: 1}}
+	if _, err := s.Save(ctx, p, "201", "301", volume); err == nil {
+		t.Fatal("挂载持久卷的多副本未拒绝")
+	}
+	// An omitted replica count keeps working: it normalizes to the default 1.
+	legacy := runtimeconfig.DefaultInput()
+	legacy.ExpectedRevision = 3
+	legacy.Replicas = 0
+	omitted, err := s.Save(ctx, p, "201", "301", legacy)
+	if err != nil || omitted.Replicas != runtimeconfig.DefaultReplicas {
+		t.Fatalf("省略副本数未回退默认 = %#v, %v", omitted, err)
+	}
+}

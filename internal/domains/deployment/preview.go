@@ -60,6 +60,9 @@ func (s *Service) prepareRelease(tx *gorm.DB, ws, app string, in *CreateInput, t
 		if err != nil {
 			return selected, snapshot, runtimeconfig.View{}, err
 		}
+		// The platform here is only a placeholder: the runtime node's own
+		// platform (linux/amd64 or linux/arm64) is frozen after placement
+		// resolves in Preview and create.
 		snapshot = ArtifactSnapshot{WorkspaceID: ws, ApplicationID: app, Repository: repo, Digest: digest, Platform: build.Platform, ImageRef: in.ImageRef}
 		if in.RegistryID != "" {
 			registry, err := resolveDirectImageRegistry(tx, in.RegistryID, repo)
@@ -124,12 +127,21 @@ func (s *Service) Preview(ctx context.Context, p authorization.Principal, ws, ap
 		if err != nil {
 			return err
 		}
-		placement, _, _, err := s.placement(tx, ws, app, state, in.ExpectedPolicyRevision, config)
+		placement, _, _, nodePlatform, err := s.placement(tx, ws, app, state, in.ExpectedPolicyRevision, config)
 		if err != nil {
 			return err
 		}
 		if target != "" && !samePlacement(selected.PlacementSnapshot, placement) {
 			return invalid("历史发布运行位置与已固定位置不一致")
+		}
+		// Same platform gate as acceptance: artifact platforms must match the
+		// runtime node; direct images freeze the node's own platform.
+		if prepared.ImageRef == "" {
+			if prepared.Platform != nodePlatform {
+				return fmt.Errorf("%w: 产物平台 %s 与运行节点平台 %s 不一致", ErrArtifactInvalid, prepared.Platform, nodePlatform)
+			}
+		} else {
+			prepared.Platform = nodePlatform
 		}
 		snapshot = prepared
 		result = PreviewResult{Artifact: prepared, RuntimeConfigRevision: in.RuntimeConfigRevision, Domains: releaseDomains(config, placement)}

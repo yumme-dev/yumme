@@ -13,6 +13,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -341,7 +342,10 @@ func (s *Service) VerifyArtifact(ctx context.Context, id string, v ArtifactVerif
 	if verifyErr != nil && !errors.Is(verifyErr, ErrVerification) {
 		return verifyErr
 	}
-	valid := verifyErr == nil && result.Repository == req.Repository && result.Digest == req.Digest && result.Platform == Platform
+	// The artifact must match the build's own frozen platform (amd64 or
+	// arm64): a linux/arm64 verified artifact succeeds on an arm64 build,
+	// while any unsupported platform string fails the verification.
+	valid := verifyErr == nil && result.Repository == req.Repository && result.Digest == req.Digest && result.Platform == req.Platform && platform.Supported(req.Platform)
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current buildRecord
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; err != nil {
