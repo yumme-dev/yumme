@@ -12,6 +12,7 @@ import (
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -168,6 +169,22 @@ func (e *Executor) runtimeChange(command *platformv1.WorkerDeploymentCommand) (k
 	}
 	for _, volume := range config.GetVolumes() {
 		view.Volumes = append(view.Volumes, runtimeconfig.Volume{Name: volume.GetName(), MountPath: volume.GetMountPath(), SizeGiB: volume.GetSizeGib()})
+	}
+	// Replica count: an omitted count normalizes to the default (1) and is
+	// frozen into both the view and the release so Apply, Observe, Start,
+	// Restart and Stop — which all rebuild the RuntimeChange through this
+	// translator — compute the exact same snapshot fingerprint.
+	view.Replicas = runtimeconfig.EffectiveReplicas(config.GetReplicas())
+	change.Release.Replicas = view.Replicas
+	// Platform: canonicalized when the command carries one; empty keeps the
+	// historical amd64 scheduling and legacy fingerprints untouched. Unknown
+	// platforms fail closed at translation time instead of reaching the cluster.
+	if raw := command.GetPlatform(); raw != "" {
+		canonical, ok := platform.Effective(raw)
+		if !ok {
+			return kube.RuntimeChange{}, runtimeconfig.Materialized{}, fmt.Errorf("workerexec: 部署命令携带不支持的运行平台 %q", raw)
+		}
+		change.Release.Platform = canonical
 	}
 	material.View = view
 	return change, material, nil

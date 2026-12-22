@@ -26,9 +26,40 @@ type Artifact struct {
 	MediaType    string `json:"mediaType"`
 }
 
+// parseExpectedPlatform parses the platform selector accepted by Verify.
+// Only linux/amd64 and linux/arm64 are supported; anything else reports false
+// so the caller can reject it with ErrPlatform.
+func parseExpectedPlatform(expectedPlatform string) (osName, arch string, ok bool) {
+	switch expectedPlatform {
+	case "linux/amd64":
+		return "linux", "amd64", true
+	case "linux/arm64":
+		return "linux", "arm64", true
+	}
+	return "", "", false
+}
+
+// platformMatches reports whether an image platform (os/arch/variant) matches
+// the expected os/arch. Real-world multi-arch indexes frequently publish ARM64
+// manifests as linux/arm64/v8, so the v8 variant is accepted for arm64; amd64
+// requires an empty variant.
+func platformMatches(osName, arch, variant, wantOS, wantArch string) bool {
+	if osName != wantOS || arch != wantArch {
+		return false
+	}
+	switch wantArch {
+	case "amd64":
+		return variant == ""
+	case "arm64":
+		return variant == "" || variant == "v8"
+	}
+	return false
+}
+
 // Verify 读取 manifest 和 config 并独立验证内容摘要，不把构建器成功日志作为产物事实。
 func (c *Client) Verify(ctx context.Context, reference, expectedPlatform string) (Artifact, error) {
-	if expectedPlatform != "linux/amd64" {
+	wantOS, wantArch, ok := parseExpectedPlatform(expectedPlatform)
+	if !ok {
 		return Artifact{}, ErrPlatform
 	}
 	ref, err := c.reference(reference)
@@ -53,7 +84,7 @@ func (c *Client) Verify(ctx context.Context, reference, expectedPlatform string)
 		}
 		var candidates []v1.Descriptor
 		for _, child := range index.Manifests {
-			if child.Platform == nil || child.Platform.OS != "linux" || child.Platform.Architecture != "amd64" || child.Platform.Variant != "" {
+			if child.Platform == nil || !platformMatches(child.Platform.OS, child.Platform.Architecture, child.Platform.Variant, wantOS, wantArch) {
 				continue
 			}
 			if child.MediaType != types.OCIManifestSchema1 && child.MediaType != types.DockerManifestSchema2 {
@@ -124,7 +155,7 @@ func (c *Client) Verify(ctx context.Context, reference, expectedPlatform string)
 			return Artifact{}, ErrManifest
 		}
 	}
-	if configFile.OS != "linux" || configFile.Architecture != "amd64" || configFile.Variant != "" {
+	if !platformMatches(configFile.OS, configFile.Architecture, configFile.Variant, wantOS, wantArch) {
 		return Artifact{}, ErrPlatform
 	}
 	return Artifact{Repository: ref.Context().Name(), Digest: rootDigest, ImageDigest: digestOf(selected.Manifest), ConfigDigest: manifest.Config.Digest.String(), Platform: expectedPlatform, MediaType: string(selected.MediaType)}, nil
@@ -190,6 +221,8 @@ func (c *Client) Probe(ctx context.Context, readReference string) (ProbeResult, 
 		result.Message += "；仓库允许匿名访问/v2/，未据此验证所存凭据"
 	}
 	if strings.TrimSpace(readReference) != "" {
+		// The health probe contract stays fixed on linux/amd64; the probe
+		// signature has no platform parameter, so keep the existing selector.
 		if _, err := c.Verify(ctx, readReference, "linux/amd64"); err != nil {
 			return result, err
 		}

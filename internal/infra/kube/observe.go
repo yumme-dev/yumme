@@ -208,7 +208,7 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 		desired = *d.Spec.Replicas
 	}
 	e.Stopped = desired == 0 && activeCount == 0 && e.CorrectGeneration && d.Status.Replicas == 0
-	e.Ready = desired == 1 && currentReady == 1 && activeCount == 1 && d.Status.ReadyReplicas == 1 && d.Status.UpdatedReplicas == 1 && d.Status.AvailableReplicas == 1
+	e.Ready = desired >= 1 && int32(currentReady) == desired && int32(activeCount) == desired && d.Status.ReadyReplicas == desired && d.Status.UpdatedReplicas == desired && d.Status.AvailableReplicas == desired
 	// 可运维性：副本未就绪时输出各计数子条件。
 	if !e.Ready {
 		e.Reasons = append(e.Reasons, fmt.Sprintf("副本计数: desired=%d currentReady=%d active=%d statusReady=%d updated=%d available=%d", desired, currentReady, activeCount, d.Status.ReadyReplicas, d.Status.UpdatedReplicas, d.Status.AvailableReplicas))
@@ -252,7 +252,7 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 				matched[ref.UID] = true
 			}
 		}
-		e.ServiceEndpoints = len(matched) == 1 && !unexpected
+		e.ServiceEndpoints = len(matched) == int(desired) && !unexpected
 	}
 	if runtimeType == runtimeconfig.TypeHTTP && desired > 0 {
 		ingress, err := a.client.NetworkingV1().Ingresses(ns).Get(ctx, name, metav1.GetOptions{})
@@ -271,7 +271,7 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 		e.Reasons = append(e.Reasons, "目标镜像digest证据不足或不匹配")
 	}
 	if !e.Ready {
-		e.Reasons = append(e.Reasons, "目标唯一副本尚未就绪")
+		e.Reasons = append(e.Reasons, "目标副本尚未全部就绪")
 	}
 	if !e.OldPodsExited {
 		e.Reasons = append(e.Reasons, "旧操作Pod尚未退出")

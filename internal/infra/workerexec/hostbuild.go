@@ -143,8 +143,10 @@ func (e *Executor) runHostBuild(ctx context.Context, command *platformv1.WorkerB
 		}
 	}
 	// 并发槽位由 BuildKit pool 分发（多节点发现 + 缓存感知粘性路由），取代旧的全局单槽：
-	// 不同应用可真正并行，各自使用互不干扰的 attempt 隔离目录。
-	targetAddr, _, release, err := e.buildPool.Acquire(ctx, task.ApplicationID)
+	// 不同应用可真正并行，各自使用互不干扰的 attempt 隔离目录。AcquireForPlatform
+	// applies strict multi-arch routing: a linux/arm64 build only lands on an
+	// arm64 BuildKit node, and the pool fails fast when no backend matches.
+	targetAddr, _, release, err := e.buildPool.AcquireForPlatform(ctx, task.ApplicationID, task.Platform)
 	if err != nil {
 		return err
 	}

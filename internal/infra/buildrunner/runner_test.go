@@ -145,7 +145,7 @@ func TestStrictBuildctlArguments(t *testing.T) {
 	if err := validateBuildArgs(args, p); err != nil {
 		t.Fatal(err)
 	}
-	for _, extra := range []string{"--allow=network.host", "--addr=unix:///host/docker.sock", "--import-cache=type=local,src=/host", "--opt=platform=linux/arm64", "--opt=filename=../Dockerfile", "--local=context=/host", "--secret=id=x,src=/host/token", "--ssh=default", "--output=type=local,dest=/host"} {
+	for _, extra := range []string{"--allow=network.host", "--addr=unix:///host/docker.sock", "--import-cache=type=local,src=/host", "--opt=platform=linux/386", "--opt=filename=../Dockerfile", "--local=context=/host", "--secret=id=x,src=/host/token", "--ssh=default", "--output=type=local,dest=/host"} {
 		if err := validateBuildArgs(append(append([]string{}, args...), extra), p); err == nil {
 			t.Fatalf("未拒绝%s", extra)
 		}

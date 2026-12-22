@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 )
 
 // ValidateBuildArgs限制buildctl的受支持子集；不允许用户注入addr/entitlement/cache/ssh/executor。
@@ -107,7 +109,7 @@ func validateRailpackBuildArgs(args []string, p paths) error {
 					return ErrInvalid
 				}
 			case "platform":
-				if val != "linux/amd64" {
+				if !platform.Supported(val) {
 					return ErrInvalid
 				}
 			case "build-arg:secrets-hash":
@@ -229,7 +231,7 @@ func validateDockerfileBuildArgs(args []string, p paths) error {
 				filename = val
 				unique[kind] = true
 			case kind == "platform":
-				if val != "linux/amd64" || unique[kind] {
+				if !platform.Supported(val) || unique[kind] {
 					return ErrInvalid
 				}
 				unique[kind] = true

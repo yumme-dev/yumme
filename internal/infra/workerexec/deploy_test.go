@@ -3,6 +3,7 @@ package workerexec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -71,6 +72,67 @@ func copyLabelsForTest(source map[string]string) map[string]string {
 		result[k] = v
 	}
 	return result
+}
+
+// deployCommandWithReplicas builds a deployment command with an explicit
+// desired replica count in the frozen runtime config (multi-replica tests).
+func deployCommandWithReplicas(action, operationID string, generation int64, http bool, replicas int32) *platformv1.WorkerDeploymentCommand {
+	command := deployCommand(action, operationID, generation, http)
+	command.Config.Replicas = replicas
+	return command
+}
+
+// TestRuntimeChangeMapsReplicasAndPlatform proves the deploy translation
+// freezes replica count and platform into both the view and the release so
+// every action path computes the identical snapshot fingerprint, and rejects
+// unknown platforms fail-closed at translation time.
+func TestRuntimeChangeMapsReplicasAndPlatform(t *testing.T) {
+	executor, _, _, _ := newExecutorFixture(t)
+	change, material, err := executor.runtimeChange(deployCommandWithReplicas("DEPLOY", "operation-1", 1, false, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if material.View.Replicas != 3 || change.Release.Replicas != 3 {
+		t.Fatalf("副本数必须同时进入冻结视图与发布快照: view=%d release=%d", material.View.Replicas, change.Release.Replicas)
+	}
+	// All action paths must build the identical release (fingerprint stability
+	// across Apply / Observe / Start / Restart / Stop).
+	for _, action := range []string{"DEPLOY", "START", "RESTART", "STOP", "RECONCILE"} {
+		actionChange, actionMaterial, err := executor.runtimeChange(deployCommandWithReplicas(action, "operation-1", 1, false, 3))
+		if err != nil {
+			t.Fatalf("%s 翻译失败: %v", action, err)
+		}
+		if actionChange.Release.Replicas != 3 || actionMaterial.View.Replicas != 3 || actionChange.Release.Platform != change.Release.Platform || actionChange.Release.Image != change.Release.Image {
+			t.Fatalf("%s 必须构造出完全一致的发布快照: %+v", action, actionChange.Release)
+		}
+	}
+	// An omitted replica count normalizes to the default (1); commands also
+	// carry a platform in the general case, so clear it to model the legacy
+	// platform-less command shape.
+	legacy := deployCommand("DEPLOY", "operation-1", 1, false)
+	legacy.Platform = ""
+	legacyChange, legacyMaterial, err := executor.runtimeChange(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyChange.Release.Replicas != 1 || legacyMaterial.View.Replicas != 1 {
+		t.Fatalf("缺省副本数必须归一化为1: release=%d view=%d", legacyChange.Release.Replicas, legacyMaterial.View.Replicas)
+	}
+	if legacyChange.Release.Platform != "" {
+		t.Fatalf("旧命令不携带平台，必须保持空以维持历史指纹: %q", legacyChange.Release.Platform)
+	}
+	// Explicit platform canonicalizes into the release; unknown platforms fail closed.
+	arm := deployCommand("DEPLOY", "operation-1", 1, false)
+	arm.Platform = "linux/arm64"
+	armChange, _, err := executor.runtimeChange(arm)
+	if err != nil || armChange.Release.Platform != "linux/arm64" {
+		t.Fatalf("arm64 平台必须原样冻结: %+v %v", armChange.Release, err)
+	}
+	bad := deployCommand("DEPLOY", "operation-1", 1, false)
+	bad.Platform = "linux/riscv"
+	if _, _, err := executor.runtimeChange(bad); err == nil {
+		t.Fatal("不支持的运行平台必须失败关闭")
+	}
 }
 
 func TestDeployHTTPCreatesDeploymentServiceAndObservation(t *testing.T) {
@@ -592,4 +654,119 @@ func TestProgressDeadlineExceededDetectsSpaceNamespaceDeployment(t *testing.T) {
 	if executor.progressDeadlineExceeded(context.Background(), change, kube.RuntimeEvidence{DeploymentUID: types.UID("other-uid")}) {
 		t.Fatal("UID不一致时不得上报失败")
 	}
+}
+
+// completeWorkerReadinessReplicas simulates Deployment controller convergence
+// for an n-replica worker release: one managed ReplicaSet, n ready pods of the
+// current release, and matching status fields.
+func completeWorkerReadinessReplicas(t *testing.T, client *fake.Clientset, n int32) {
+	t.Helper()
+	ctx := context.Background()
+	deploymentName := kube.AppName(testApplication)
+	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, deploymentName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replicaSet, err := client.AppsV1().ReplicaSets(testRuntimeNamespace).Create(ctx, &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "rs-1", Namespace: testRuntimeNamespace, Labels: copyLabelsForTest(deployment.Spec.Template.Labels), OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: deploymentName, UID: deployment.UID, Controller: boolPtr(true)}}}}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := int32(1); i <= n; i++ {
+		_, err := client.CoreV1().Pods(testRuntimeNamespace).Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pod-%d", i), Namespace: testRuntimeNamespace, Labels: copyLabelsForTest(deployment.Spec.Template.Labels), Annotations: copyLabelsForTest(deployment.Spec.Template.Annotations), OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: replicaSet.Name, UID: replicaSet.UID, Controller: boolPtr(true)}}}, Spec: corev1.PodSpec{NodeName: testNodeName, Containers: []corev1.Container{{Name: "app", Image: deployment.Spec.Template.Spec.Containers[0].Image}}}, Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}, ContainerStatuses: []corev1.ContainerStatus{{Name: "app", ImageID: "containerd://" + testAppDigest, RestartCount: 0}}}}, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: deployment.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n, AvailableReplicas: n}
+	if _, err := client.AppsV1().Deployments(testRuntimeNamespace).UpdateStatus(ctx, deployment, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// completeWorkerGateReplicas only fixes the Deployment status fields for an
+// n-replica release; pods must already exist (used by sidecar tests that
+// create pods through startRuntimePod).
+func completeWorkerGateReplicas(t *testing.T, client *fake.Clientset, n int32) {
+	t.Helper()
+	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: deployment.Generation, Replicas: n, ReadyReplicas: n, UpdatedReplicas: n, AvailableReplicas: n}
+	if _, err := client.AppsV1().Deployments(testRuntimeNamespace).UpdateStatus(context.Background(), deployment, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Deploy with Config.Replicas = 3 creates a 3-replica Deployment with the
+// rolling-update strategy and converges to OBSERVED with Replicas: 3,
+// ReadyReplicas: 3 once all three pods are ready.
+func TestDeployMultiReplicaCreatesThreeReplicaDeploymentAndObserves(t *testing.T) {
+	executor, client, _, emitter := newExecutorFixture(t)
+	command := deployCommandWithReplicas("DEPLOY", "operation-1", 1, false, 3)
+	done := make(chan error, 1)
+	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
+	deploymentName := kube.AppName(testApplication)
+	waitFor(t, 2*time.Second, func() bool {
+		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
+		return err == nil
+	})
+	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 3 {
+		t.Fatalf("部署副本数应为3: %+v", deployment.Spec.Replicas)
+	}
+	if deployment.Spec.Strategy.Type != appsv1.RollingUpdateDeploymentStrategyType {
+		t.Fatalf("无卷多副本应用必须使用滚动更新策略: %+v", deployment.Spec.Strategy)
+	}
+	completeWorkerReadinessReplicas(t, client, 3)
+	waitObservationOrDone(t, 2*time.Second, done, emitter, client)
+	observations := emitter.observationsList()
+	last := observations[len(observations)-1]
+	if last.Kind != observationKindObserved || last.Replicas != 3 || last.ReadyReplicas != 3 {
+		t.Fatalf("三副本部署应收敛为OBSERVED且上报3/3副本: %+v", last)
+	}
+	if last.PodUid == "" {
+		t.Fatalf("就绪Pod证据必须存在: %+v", last)
+	}
+	executor.stopRuntimeCollector(testWorkspace, testApplication)
+}
+
+// STOP scales a 3-replica app to 0; START must scale back to the release's
+// frozen replica count (3), not collapse to 1.
+func TestDeployStopThenStartScalesBackToThreeReplicas(t *testing.T) {
+	executor, client, _, emitter := newExecutorFixture(t)
+	t.Cleanup(executor.StopAllCollectors)
+	ctx := context.Background()
+	change, material, err := executor.runtimeChange(deployCommandWithReplicas("DEPLOY", "operation-1", 1, false, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executor.runtime.Apply(ctx, change, material, kube.Route{}); err != nil {
+		t.Fatal(err)
+	}
+	stop := deployCommandWithReplicas("STOP", "operation-stop", 2, false, 3)
+	if err := executor.Deploy(ctx, stop, false, emitter); err != nil {
+		t.Fatalf("STOP返回错误: %v", err)
+	}
+	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, kube.AppName(testApplication), metav1.GetOptions{})
+	if err != nil || deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 {
+		t.Fatalf("STOP只应缩容为0: %+v %v", deployment.Spec.Replicas, err)
+	}
+	start := deployCommandWithReplicas("START", "operation-start", 3, false, 3)
+	startCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- executor.Deploy(startCtx, start, false, emitter) }()
+	waitFor(t, 2*time.Second, func() bool {
+		deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+		return err == nil && deployment.Spec.Replicas != nil && *deployment.Spec.Replicas == 3
+	})
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("START观察循环应随ctx取消退出: %v", err)
+	}
+	executor.stopRuntimeCollector(testWorkspace, testApplication)
 }

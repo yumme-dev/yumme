@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -36,6 +37,7 @@ type BuildSecret struct {
 	ID, Version string
 	Value       []byte `json:"-"`
 }
+
 // MethodRailpack 标记源码没有 Dockerfile 的构建：由 runner 内固定版本的 Railpack 生成计划，
 // 再交给 BuildKit 的 Railpack 前端执行。BuildTask.Method 为空表示 Dockerfile 构建。
 const MethodRailpack = "RAILPACK"
@@ -80,8 +82,10 @@ func (t BuildTask) validateIdentity() error {
 			return fmt.Errorf("%w: 构建身份", ErrInvalid)
 		}
 	}
-	if t.StableJobName == "" || t.JobName != t.StableJobName || len(validation.IsDNS1123Label(t.StableJobName)) != 0 || len(t.StableJobName) > 48 || t.Platform != Platform {
-		return fmt.Errorf("%w: Job名或平台未冻结", ErrInvalid)
+	// Multi-arch: any supported execution platform is accepted (and frozen via
+	// the Job snapshot fingerprint); empty or unknown platforms stay rejected.
+	if t.StableJobName == "" || t.JobName != t.StableJobName || len(validation.IsDNS1123Label(t.StableJobName)) != 0 || len(t.StableJobName) > 48 || !platform.Supported(t.Platform) {
+		return fmt.Errorf("%w: Job名或平台不合法", ErrInvalid)
 	}
 	return nil
 }
@@ -178,7 +182,7 @@ func (a *Adapter) buildObjects(t BuildTask) (*batchv1.Job, *corev1.Secret, error
 		for _, s := range t.Secrets {
 			secrets = append(secrets, buildrunner.RailpackSecret{ID: s.ID, Value: s.Value})
 		}
-		controlArgs, mounts, err := buildrunner.RailpackBuildArgs(buildrunner.RailpackBuildInput{FrontendImage: a.config.Installed.RailpackFrontendImage, Context: t.Context, ImageTag: t.ImageTag, ApplicationID: t.ApplicationID, Args: t.BuildArgs, Secrets: secrets})
+		controlArgs, mounts, err := buildrunner.RailpackBuildArgs(buildrunner.RailpackBuildInput{FrontendImage: a.config.Installed.RailpackFrontendImage, Context: t.Context, ImageTag: t.ImageTag, ApplicationID: t.ApplicationID, Args: t.BuildArgs, Secrets: secrets, Platform: t.Platform})
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: Railpack 构建参数或前端镜像", ErrInvalid)
 		}
@@ -196,7 +200,7 @@ func (a *Adapter) buildObjects(t BuildTask) (*batchv1.Job, *corev1.Secret, error
 			authItems = append(authItems, corev1.KeyToPath{Key: mount.File, Path: mount.File})
 		}
 	} else {
-		args = []string{"build", "--metadata-output=/dev/termination-log", "--", "build", "--frontend=dockerfile.v0", "--metadata-file=/workspace/buildkit-metadata.json", "--local=context=/workspace/source/" + t.Context, "--local=dockerfile=/workspace/source/" + path.Dir(t.Dockerfile), "--opt=filename=" + path.Base(t.Dockerfile), "--opt=platform=" + Platform, "--output=type=image,name=" + t.ImageTag + ",push=true"}
+		args = []string{"build", "--metadata-output=/dev/termination-log", "--", "build", "--frontend=dockerfile.v0", "--metadata-file=/workspace/buildkit-metadata.json", "--local=context=/workspace/source/" + t.Context, "--local=dockerfile=/workspace/source/" + path.Dir(t.Dockerfile), "--opt=filename=" + path.Base(t.Dockerfile), "--opt=platform=" + t.Platform, "--output=type=image,name=" + t.ImageTag + ",push=true"}
 		if t.Target != "" {
 			args = append(args, "--opt=target="+t.Target)
 		}
@@ -235,7 +239,14 @@ func (a *Adapter) buildObjects(t BuildTask) (*batchv1.Job, *corev1.Secret, error
 	build := corev1.Container{Name: "build", Image: a.config.Installed.RunnerImage, ImagePullPolicy: corev1.PullIfNotPresent, Command: []string{"/usr/local/bin/yumme-runner"}, Args: args, SecurityContext: security, Resources: buildResources(), VolumeMounts: mounts, Env: []corev1.EnvVar{{Name: "DOCKER_CONFIG", Value: "/run/build-auth"}}, TerminationMessagePath: "/dev/termination-log", TerminationMessagePolicy: corev1.TerminationMessageReadFile}
 	podSpec := corev1.PodSpec{AutomountServiceAccountToken: ptr(false), RestartPolicy: corev1.RestartPolicyNever, SecurityContext: sec, EnableServiceLinks: ptr(false), Volumes: []corev1.Volume{workspace, state, auth, runtime, {Name: "source-auth", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name, DefaultMode: ptr(int32(0440)), Items: []corev1.KeyToPath{{Key: "source-token", Path: "source-token"}}}}}}, InitContainers: []corev1.Container{prepare}, Containers: []corev1.Container{build}}
 	if a.config.ClusterMode {
-		podSpec.NodeSelector = map[string]string{"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}
+		// Multi-arch: build pods schedule on nodes matching the task's frozen
+		// platform (empty/invalid platforms are already rejected by validation;
+		// fail closed here too since buildObjects is reachable via recovery paths).
+		osName, arch, ok := platform.Parse(t.Platform)
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: 不支持的构建平台 %q", ErrInvalid, t.Platform)
+		}
+		podSpec.NodeSelector = map[string]string{"kubernetes.io/os": osName, "kubernetes.io/arch": arch}
 	} else {
 		podSpec.NodeName = t.Node.Name
 	}

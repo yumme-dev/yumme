@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -34,6 +35,15 @@ type Release struct {
 	// Tagged with omitempty so existing v0.1.0 build-artifact releases keep the
 	// exact same JSON snapshot fingerprint across upgrades.
 	DirectImage bool `json:"directImage,omitempty"`
+	// Replicas is the desired replica count frozen by the control plane. The
+	// omitempty tag keeps releases without an explicit count (legacy snapshots
+	// and the Stop path) on their historical fingerprint; EffectiveReplicas
+	// normalizes an omitted count to the default (1).
+	Replicas int32 `json:"replicas,omitempty"`
+	// Platform is the frozen execution platform ("linux/amd64" or
+	// "linux/arm64"). Empty keeps the historical linux/amd64 scheduling so
+	// legacy releases and legacy commands fingerprint unchanged.
+	Platform string `json:"platform,omitempty"`
 	// 拉取凭据只供受限worker内部使用，不参与快照公开序列化。
 	// 凭据轮换不再携带版本号：发布快照只冻结拉取密钥本身，停止/恢复
 	// 路径不依赖任何历史凭据事实。
@@ -83,6 +93,10 @@ func (c RuntimeChange) validate() error {
 	}
 	return nil
 }
+
+// EffectiveReplicas normalizes an omitted replica count to the default (1),
+// matching the runtimeconfig contract enforced by the control plane.
+func (r Release) EffectiveReplicas() int32 { return runtimeconfig.EffectiveReplicas(r.Replicas) }
 func runtimeLabels(c RuntimeChange) map[string]string {
 	l := labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID)
 	l[LabelRelease] = c.Release.ID
@@ -169,7 +183,10 @@ func validateMaterialized(c RuntimeChange, m runtimeconfig.Materialized) error {
 	if v.WorkspaceID != c.Release.WorkspaceID || v.ApplicationID != c.Release.ApplicationID || v.Revision != c.Release.ConfigRevision || !v.Confirmed {
 		return fmt.Errorf("%w: release与配置版本不一致", ErrInvalid)
 	}
-	input := runtimeconfig.Input{Type: v.Type, Port: v.Port, Probe: v.Probe, Command: slices.Clone(v.Command), Args: slices.Clone(v.Args), Volumes: slices.Clone(v.Volumes), Domains: slices.Clone(v.Domains), ExtraPorts: slices.Clone(v.ExtraPorts), Resources: v.Resources, Confirmed: v.Confirmed}
+	// Replicas rides into the shared contract validation so the worker side
+	// re-enforces the 1..16 bounds and the read-write-once volume exclusivity
+	// (fail closed) even when the control plane validation regresses.
+	input := runtimeconfig.Input{Type: v.Type, Port: v.Port, Probe: v.Probe, Command: slices.Clone(v.Command), Args: slices.Clone(v.Args), Volumes: slices.Clone(v.Volumes), Domains: slices.Clone(v.Domains), ExtraPorts: slices.Clone(v.ExtraPorts), Resources: v.Resources, Replicas: v.Replicas, Confirmed: v.Confirmed}
 	if len(m.Variables) != len(v.Variables) || len(m.Files) != len(v.Files) {
 		return fmt.Errorf("%w: materialized字段数量不一致", ErrInvalid)
 	}
@@ -189,6 +206,12 @@ func validateMaterialized(c RuntimeChange, m runtimeconfig.Materialized) error {
 	}
 	if _, err := runtimeconfig.Validate(input); err != nil {
 		return err
+	}
+	// The frozen release replica count must agree with the materialized view
+	// whenever the command carries one; disagreement means a stale or mixed
+	// command and must never reach the cluster.
+	if c.Release.Replicas > 0 && c.Release.EffectiveReplicas() != runtimeconfig.EffectiveReplicas(v.Replicas) {
+		return fmt.Errorf("%w: release副本数与配置版本不一致", ErrInvalid)
 	}
 	return nil
 }
@@ -253,6 +276,12 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 	name := a.deployedName(c.Release)
 	configName := name + "-" + shortHash(c.Release.ID)[:12]
 	objects := runtimeObjects{}
+	replicas := runtimeconfig.EffectiveReplicas(v.Replicas)
+	// Fail closed even when the control-plane contract validation somehow
+	// passed: read-write-once volumes cannot mount on multiple nodes.
+	if len(v.Volumes) > 0 && replicas > 1 {
+		return objects, fmt.Errorf("%w: 挂载持久卷的应用暂仅支持 1 副本", ErrInvalid)
+	}
 	cm := &corev1.ConfigMap{ObjectMeta: runtimeMeta(configName, ns, c), Immutable: ptr(true), Data: map[string]string{}}
 	secret := &corev1.Secret{ObjectMeta: runtimeMeta(configName, ns, c), Immutable: ptr(true), Type: corev1.SecretTypeOpaque, Data: map[string][]byte{}}
 	cm.Annotations = map[string]string{annotationSnapshot: fingerprint(c.Release)}
@@ -261,8 +290,19 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 		SecurityContext: containerSecurity(InstalledCapabilities{}), Resources: runtimeResources(v.Resources)}
 	pod := corev1.PodSpec{AutomountServiceAccountToken: ptr(false), SecurityContext: podSecurity(), EnableServiceLinks: ptr(false), RestartPolicy: corev1.RestartPolicyAlways}
 	if a.config.ClusterMode {
-		// 集群级模式不固定 NodeName，交给 kube-scheduler 在集群内所有就绪 linux/amd64 节点间调度。
-		pod.NodeSelector = map[string]string{"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}
+		// Cluster mode never pins NodeName: kube-scheduler spreads pods across
+		// every Ready node matching the frozen release platform. An omitted
+		// platform keeps the historical linux/amd64 selector so legacy releases
+		// schedule exactly as before.
+		osName, arch := "linux", "amd64"
+		if c.Release.Platform != "" {
+			parsedOS, parsedArch, ok := platform.Parse(c.Release.Platform)
+			if !ok {
+				return objects, fmt.Errorf("%w: 不支持的运行平台 %q", ErrInvalid, c.Release.Platform)
+			}
+			osName, arch = parsedOS, parsedArch
+		}
+		pod.NodeSelector = map[string]string{"kubernetes.io/os": osName, "kubernetes.io/arch": arch}
 	} else {
 		pod.NodeName = c.Release.Placement.Name
 	}
@@ -406,7 +446,7 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 		return objects, fmt.Errorf("%w: 后台进程不创建入口", ErrInvalid)
 	}
 	pod.Containers = []corev1.Container{container}
-	objects.deployment = &appsv1.Deployment{ObjectMeta: runtimeMeta(name, ns, c), Spec: appsv1.DeploymentSpec{Replicas: ptr(int32(1)), Selector: &metav1.LabelSelector{MatchLabels: selector}, Strategy: strategy, RevisionHistoryLimit: ptr(int32(2)), ProgressDeadlineSeconds: ptr(int32(600)), Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: runtimeLabels(c), Annotations: map[string]string{"yumme.dev/operation": c.OperationID, annotationSnapshot: fingerprint(c.Release)}}, Spec: pod}}}
+	objects.deployment = &appsv1.Deployment{ObjectMeta: runtimeMeta(name, ns, c), Spec: appsv1.DeploymentSpec{Replicas: ptr(replicas), Selector: &metav1.LabelSelector{MatchLabels: selector}, Strategy: strategy, RevisionHistoryLimit: ptr(int32(2)), ProgressDeadlineSeconds: ptr(int32(600)), Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: runtimeLabels(c), Annotations: map[string]string{"yumme.dev/operation": c.OperationID, annotationSnapshot: fingerprint(c.Release)}}, Spec: pod}}}
 	return objects, nil
 }
 
@@ -622,10 +662,15 @@ func (r *Runtime) scale(ctx context.Context, c RuntimeChange, replicas int32, re
 }
 
 // Stop仅缩容为0；返回nil只是写入成功，停止确认仍必须Observe检查Pod退出，PVC保留。
-func (r *Runtime) Stop(ctx context.Context, c RuntimeChange) error  { return r.scale(ctx, c, 0, false) }
-func (r *Runtime) Start(ctx context.Context, c RuntimeChange) error { return r.scale(ctx, c, 1, false) }
+// Start/Restart scale back to the release's effective replica count so stopping
+// and starting (or restarting) a multi-replica app restores its full count
+// instead of silently collapsing to a single replica.
+func (r *Runtime) Stop(ctx context.Context, c RuntimeChange) error { return r.scale(ctx, c, 0, false) }
+func (r *Runtime) Start(ctx context.Context, c RuntimeChange) error {
+	return r.scale(ctx, c, c.Release.EffectiveReplicas(), false)
+}
 func (r *Runtime) Restart(ctx context.Context, c RuntimeChange) error {
-	return r.scale(ctx, c, 1, true)
+	return r.scale(ctx, c, c.Release.EffectiveReplicas(), true)
 }
 
 func correctImageID(id, image string) bool {

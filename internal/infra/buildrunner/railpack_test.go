@@ -383,7 +383,7 @@ func TestValidatorRejectsTamperedRailpackArgs(t *testing.T) {
 		"前端 digest 形态错":  replace("--opt=source=", "--opt=source=ghcr.io/x/y@sha256:abc"),
 		"计划目录指向源码":       replace("--local=dockerfile=", "--local=dockerfile=/workspace/source"),
 		"计划文件名被改":        replace("--opt=filename=", "--opt=filename=other.json"),
-		"平台被改":           replace("--opt=platform=", "--opt=platform=linux/arm64"),
+		"平台被改":           replace("--opt=platform=", "--opt=platform=linux/386"),
 		"摘要形态错":          replace("--opt=build-arg:secrets-hash=", "--opt=build-arg:secrets-hash=zzz"),
 		"缓存键含空格":         replace("--opt=build-arg:cache-key=", "--opt=build-arg:cache-key=a b"),
 		"输出到 latest":     replace("--output=", "--output=type=image,name=registry.example.com/app:latest,push=true"),

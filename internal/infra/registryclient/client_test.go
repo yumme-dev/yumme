@@ -34,6 +34,16 @@ func imageFixture(t *testing.T, os, arch string) ociFixture {
 	manifest, _ := json.Marshal(v1.Manifest{SchemaVersion: 2, MediaType: types.OCIManifestSchema1, Config: v1.Descriptor{MediaType: types.OCIConfigJSON, Size: int64(len(config)), Digest: configHash}, Layers: []v1.Descriptor{}})
 	return ociFixture{manifest: manifest, config: config, manifestDigest: digestOf(manifest), configDigest: digestOf(config), mediaType: types.OCIManifestSchema1}
 }
+func imageFixtureWithVariant(t *testing.T, os, arch, variant string) ociFixture {
+	t.Helper()
+	config, _ := json.Marshal(v1.ConfigFile{OS: os, Architecture: arch, Variant: variant, RootFS: v1.RootFS{Type: "layers"}})
+	configHash, err := v1.NewHash(digestOf(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, _ := json.Marshal(v1.Manifest{SchemaVersion: 2, MediaType: types.OCIManifestSchema1, Config: v1.Descriptor{MediaType: types.OCIConfigJSON, Size: int64(len(config)), Digest: configHash}, Layers: []v1.Descriptor{}})
+	return ociFixture{manifest: manifest, config: config, manifestDigest: digestOf(manifest), configDigest: digestOf(config), mediaType: types.OCIManifestSchema1}
+}
 func fixtureHandler(fixture ociFixture) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -143,6 +153,84 @@ func TestIndexSelectsActualImageNotAttestationAndRejectsAmbiguity(t *testing.T) 
 				t.Fatal("无效index未拒绝")
 			}
 		})
+	}
+}
+func TestVerifyArm64SingleArch(t *testing.T) {
+	fixture := imageFixture(t, "linux", "arm64")
+	client, server := newTLSClient(t, fixtureHandler(fixture), nil)
+	reference := strings.TrimPrefix(server.URL, "https://") + "/app@" + fixture.manifestDigest
+	artifact, err := client.Verify(context.Background(), reference, "linux/arm64")
+	if err != nil || artifact.Platform != "linux/arm64" || artifact.ImageDigest != fixture.manifestDigest || artifact.ConfigDigest != fixture.configDigest {
+		t.Fatalf("arm64 result=%#v,%v", artifact, err)
+	}
+	if _, err := client.Verify(context.Background(), reference, "linux/amd64"); !errors.Is(err, ErrPlatform) {
+		t.Fatalf("arm64镜像用amd64期望ErrPlatform=%v", err)
+	}
+}
+func TestVerifyArm64VariantV8(t *testing.T) {
+	fixture := imageFixtureWithVariant(t, "linux", "arm64", "v8")
+	client, server := newTLSClient(t, fixtureHandler(fixture), nil)
+	reference := strings.TrimPrefix(server.URL, "https://") + "/app@" + fixture.manifestDigest
+	artifact, err := client.Verify(context.Background(), reference, "linux/arm64")
+	if err != nil || artifact.Platform != "linux/arm64" || artifact.ImageDigest != fixture.manifestDigest {
+		t.Fatalf("arm64/v8 result=%#v,%v", artifact, err)
+	}
+}
+func TestIndexSelectsAmd64AndArm64(t *testing.T) {
+	amd64Image := imageFixture(t, "linux", "amd64")
+	arm64Image := imageFixtureWithVariant(t, "linux", "arm64", "v8")
+	amd64Hash, err := v1.NewHash(amd64Image.manifestDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arm64Hash, err := v1.NewHash(arm64Image.manifestDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	amd64Desc := v1.Descriptor{MediaType: types.OCIManifestSchema1, Digest: amd64Hash, Size: int64(len(amd64Image.manifest)), Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}}
+	arm64Desc := v1.Descriptor{MediaType: types.OCIManifestSchema1, Digest: arm64Hash, Size: int64(len(arm64Image.manifest)), Platform: &v1.Platform{OS: "linux", Architecture: "arm64", Variant: "v8"}}
+	attestation := amd64Desc
+	attestation.Annotations = map[string]string{"vnd.docker.reference.type": "attestation-manifest"}
+	index, _ := json.Marshal(v1.IndexManifest{SchemaVersion: 2, MediaType: types.OCIImageIndex, Manifests: []v1.Descriptor{amd64Desc, arm64Desc, attestation}})
+	indexDigest := digestOf(index)
+	fixtures := []ociFixture{amd64Image, arm64Image}
+	client, server := newTLSClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/manifests/"+indexDigest) {
+			w.Header().Set("Content-Type", string(types.OCIImageIndex))
+			_, _ = w.Write(index)
+			return
+		}
+		for _, fixture := range fixtures {
+			if strings.HasSuffix(r.URL.Path, "/manifests/"+fixture.manifestDigest) {
+				w.Header().Set("Content-Type", string(fixture.mediaType))
+				_, _ = w.Write(fixture.manifest)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/blobs/"+fixture.configDigest) {
+				w.Header().Set("Content-Type", string(types.OCIConfigJSON))
+				_, _ = w.Write(fixture.config)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}), nil)
+	reference := strings.TrimPrefix(server.URL, "https://") + "/app@" + indexDigest
+	for _, test := range []struct {
+		name, platform, imageDigest string
+	}{{"amd64", "linux/amd64", amd64Image.manifestDigest}, {"arm64", "linux/arm64", arm64Image.manifestDigest}} {
+		t.Run(test.name, func(t *testing.T) {
+			artifact, err := client.Verify(context.Background(), reference, test.platform)
+			if err != nil || artifact.Digest != indexDigest || artifact.ImageDigest != test.imageDigest || artifact.Platform != test.platform {
+				t.Fatalf("%s result=%#v,%v", test.platform, artifact, err)
+			}
+		})
+	}
+	if _, err := client.Verify(context.Background(), reference, "linux/386"); !errors.Is(err, ErrPlatform) {
+		t.Fatalf("不支持平台linux/386期望ErrPlatform=%v", err)
 	}
 }
 func TestRedirectAndForeignBearerRealmNeverReceiveCredentials(t *testing.T) {

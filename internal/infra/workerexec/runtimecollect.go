@@ -1,21 +1,32 @@
 package workerexec
 
-// 运行日志跟随与基础监控采样是 Deploy 观察循环的尽力而为旁路：
-// - 日志按 (pod_uid, "app", restart_count) 流键跟随当前发布的存活 Pod，分块
-//   不超过 LogChunkBytes，按观察间隔逐块发射（发射频率不高于 ObserveInterval）；
-//   Pod 重启后开新流，同一键排空后不再重复跟随，Pod 消失或 Deploy 结束即停止。
-// - 指标在 MetricsEnabled 且显式注入 Kubelet 凭据时才启用：每个观察间隔对
-//   Ready 且非 Deleting 的当前发布 Pod 采样一次，CPU 复用 kube.MetricsCollector
-//   的同 startup counter 差值，首样本、counter 重置或字段缺测如实跳过不发。
-// 所有旁路 goroutine 由观察循环派生的 ctx 驱动，任何失败只丢弃旁路工作，
-// 绝不影响 observeLoop 状态机收敛；Seq=0 交给 workerclient.Journal 递增，
-// 重连重放按 journal 与控制面两侧的幂等键去重。
+// Runtime log following and basic metric sampling are best-effort sidecars of
+// the Deploy observe loop:
+// - Logs follow every live pod of the current release, one stream per
+//   (pod_uid, "app", restart_count) key, up to maxRuntimeFollowers concurrent
+//   followers; chunks are bounded by LogChunkBytes and emitted at most at the
+//   observe interval cadence. A pod restart opens a new stream, a drained key
+//   is never re-followed, and disappearing pods or the end of Deploy stop the
+//   matching followers. During rolling updates, when no current-release pod
+//   exists yet, followers fall back to the previous release's live pods so
+//   logs never go dark.
+// - Metrics are enabled only when MetricsEnabled is set and kubelet
+//   credentials are explicitly injected: each observe interval samples every
+//   Ready, non-Deleting pod of the current release from the single shared
+//   metrics-hub snapshot (zero extra kubelet scrapes), reusing the
+//   kube.MetricsCollector startup-counter deltas; the first sample, counter
+//   resets, or missing fields are truthfully skipped.
+// All sidecar goroutines are driven by a ctx derived from the observe loop;
+// any failure only discards sidecar work and never affects observeLoop state
+// convergence; Seq=0 is delegated to workerclient.Journal, and redelivery
+// replay deduplicates on both the journal and the control plane.
 
 import (
 	"context"
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -28,6 +39,11 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 )
+
+// maxRuntimeFollowers caps concurrent log followers and metric targets per
+// release: the runtimeconfig contract allows at most 16 replicas, so 16 is
+// also the natural ceiling for per-pod sidecar work.
+const maxRuntimeFollowers = 16
 
 // runtimeLogChunk 是待发射的运行日志块：流身份在入队时固定，发射节奏由
 // 管理循环按观察间隔节流。
@@ -50,9 +66,12 @@ type runtimeTarget struct {
 	podUID types.UID
 }
 
-// runtimeSidecar 挂接 observeLoop 生命周期：管理循环负责切换日志跟随流并按
-// 观察间隔发射日志块，指标循环独立采样。updates/finished/chunks 均有界，
-// followKey/followCancel/drained 只被管理循环访问，target 由互斥锁保护。
+// runtimeSidecar attaches to the observeLoop lifecycle: the management loop
+// reconciles the follower set against the latest evidence and emits log
+// chunks at the observe interval, while the metrics loop samples every Ready
+// target from the shared hub snapshot. updates/finished/chunks are bounded;
+// followers/drained/foundNone/metricErrLogged are owned by the management
+// loop goroutine only; targets is guarded by the mutex for the metrics loop.
 type runtimeSidecar struct {
 	exec    *Executor
 	command *platformv1.WorkerDeploymentCommand
@@ -64,11 +83,10 @@ type runtimeSidecar struct {
 	chunks   chan runtimeLogChunk
 	wg       sync.WaitGroup
 
-	mu     sync.Mutex
-	target runtimeTarget
+	mu      sync.Mutex
+	targets []runtimeTarget
 
-	followKey       string
-	followCancel    context.CancelFunc
+	followers       map[string]context.CancelFunc
 	drained         map[string]bool
 	foundNone       bool
 	metricErrLogged map[string]bool
@@ -76,16 +94,20 @@ type runtimeSidecar struct {
 
 func newRuntimeSidecar(exec *Executor, command *platformv1.WorkerDeploymentCommand, change kube.RuntimeChange, emitter Emitter) *runtimeSidecar {
 	return &runtimeSidecar{
-		exec:     exec,
-		command:  command,
-		change:   change,
-		emitter:  emitter,
-		updates:  make(chan kube.RuntimeEvidence, 1),
-		finished: make(chan streamResult, 1),
-		// 缓冲只吸收一个观察间隔内的读取抖动；通道满时跟随流读取侧背压暂停，
-		// kubelet 会继续落盘日志文件，不丢数据。
-		chunks:  make(chan runtimeLogChunk, 8),
-		drained: map[string]bool{},
+		exec:    exec,
+		command: command,
+		change:  change,
+		emitter: emitter,
+		updates: make(chan kube.RuntimeEvidence, 1),
+		// Concurrent followers must never deadlock while exiting: the finished
+		// buffer absorbs every follower reporting at once during reconciliation.
+		finished: make(chan streamResult, maxRuntimeFollowers),
+		// The chunk buffer only smooths read jitter within one observe interval;
+		// when it fills, follower read sides back-pressure and kubelet keeps
+		// buffering log files, no data loss.
+		chunks:    make(chan runtimeLogChunk, 32),
+		followers: map[string]context.CancelFunc{},
+		drained:   map[string]bool{},
 	}
 }
 
@@ -109,7 +131,8 @@ func (s *runtimeSidecar) update(evidence kube.RuntimeEvidence) {
 	}
 }
 
-// run 是旁路管理循环：按最新证据切换跟随流，并按观察间隔逐块发射运行日志。
+// run is the sidecar management loop: reconcile followers against the latest
+// evidence, and emit queued log chunks at the observe interval.
 func (s *runtimeSidecar) run(ctx context.Context) {
 	defer s.wg.Done()
 	ticker := time.NewTicker(s.exec.options.ObserveInterval)
@@ -117,7 +140,7 @@ func (s *runtimeSidecar) run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			s.stopFollower()
+			s.stopAllFollowers()
 			return
 		case evidence := <-s.updates:
 			s.applyEvidence(ctx, evidence)
@@ -125,64 +148,98 @@ func (s *runtimeSidecar) run(ctx context.Context) {
 			if result.drained {
 				s.drained[result.key] = true
 			}
-			if s.followKey == result.key {
-				s.followKey, s.followCancel = "", nil
+			// Cancel the per-follower context even on natural drain so finished
+			// streams never leak their contexts; the stream is already closed.
+			if cancel, active := s.followers[result.key]; active {
+				cancel()
+				delete(s.followers, result.key)
 			}
 		case <-ticker.C:
-			s.emitLogChunk()
+			s.emitLogChunks()
 		}
 	}
 }
 
-// applyEvidence 依据最新证据选择旁路目标。日志优先当前发布，可在新 Pod 出现前
-// 继续读取老 Pod；指标只记录当前发布中 Ready 且未删除的 Pod。
+// applyEvidence reconciles the sidecar with the latest runtime evidence: log
+// followers track every live current-release pod (falling back to previous
+// release pods during rolling updates), and metric targets record every
+// Ready, non-Deleting current-release pod.
 func (s *runtimeSidecar) applyEvidence(ctx context.Context, evidence kube.RuntimeEvidence) {
-	logPod, metricPod := runtimeTargets(s.command, evidence)
-	target := runtimeTarget{}
-	if metricPod != nil {
-		target = runtimeTarget{podUID: metricPod.UID}
+	logPods, metricPods := runtimeTargets(s.command, evidence)
+	targets := make([]runtimeTarget, 0, len(metricPods))
+	for i := range metricPods {
+		targets = append(targets, runtimeTarget{podUID: metricPods[i].UID})
 	}
 	s.mu.Lock()
-	s.target = target
+	s.targets = targets
 	s.mu.Unlock()
 
-	if logPod == nil {
-		// 可运维性：无合格跟随目标时输出一次原因（pod 数与资格），便于节点侧定位旁路静默。
-		if s.followKey == "" {
+	if len(logPods) == 0 {
+		// Operability: when no eligible follow target exists, log the reason
+		// once (pod count and eligibility) to make sidecar silence locatable.
+		if len(s.followers) == 0 {
 			s.foundNone = true
 			fmt.Fprintln(os.Stderr, "worker日志旁路: 本轮无合格跟随目标, pods=", len(evidence.Pods))
 		}
-		s.stopFollower()
+		s.stopAllFollowers()
 		return
 	}
 	if s.foundNone {
 		s.foundNone = false
-		fmt.Fprintln(os.Stderr, "worker日志旁路: 恢复跟随", logPod.Name)
+		fmt.Fprintln(os.Stderr, "worker日志旁路: 恢复跟随", logPods[0].Name)
 	}
-	key := string(logPod.UID) + "/" + strconv.Itoa(int(logPod.Restarts))
-	if key == s.followKey {
-		return
+	desired := make(map[string]bool, len(logPods))
+	podsByKey := make(map[string]kube.PodEvidence, len(logPods))
+	for _, pod := range logPods {
+		key := followerKey(pod.UID, pod.Restarts)
+		desired[key] = true
+		podsByKey[key] = pod
 	}
-	s.stopFollower()
-	if s.drained[key] {
-		return
+	// Stop followers whose stream keys are no longer desired (pod exited,
+	// restarted, or the rolling update moved on); drained keys never restart.
+	for key, cancel := range s.followers {
+		if !desired[key] {
+			cancel()
+			delete(s.followers, key)
+		}
 	}
-	s.startFollower(ctx, key, *logPod)
+	for key := range desired {
+		if _, active := s.followers[key]; active {
+			continue
+		}
+		if s.drained[key] {
+			continue
+		}
+		if len(s.followers) >= maxRuntimeFollowers {
+			break
+		}
+		s.startFollower(ctx, key, podsByKey[key])
+	}
 }
 
-// stopFollower 停止当前日志跟随；未发射的待发块按旁路语义直接丢弃。
-func (s *runtimeSidecar) stopFollower() {
-	if s.followCancel != nil {
-		s.followCancel()
-	}
-	s.followKey, s.followCancel = "", nil
+// followerKey is the stream identity of one container instance: pod UID plus
+// its current restart count.
+func followerKey(podUID types.UID, restarts int32) string {
+	return string(podUID) + "/" + strconv.Itoa(int(restarts))
 }
 
-// startFollower 为给定流键打开跟随流。FollowLogs 的归属与 restart 一致性校验
-// 全部由 kube 适配器完成；打开失败按旁路失败处理，等待下一次证据更新重试。
+// stopAllFollowers stops every active log follower; pending unemitted chunks
+// are discarded per best-effort sidecar semantics.
+func (s *runtimeSidecar) stopAllFollowers() {
+	for key, cancel := range s.followers {
+		cancel()
+		delete(s.followers, key)
+	}
+}
+
+// startFollower opens a follow stream for the given stream key. FollowLogs
+// ownership and restart consistency checks all happen in the kube adapter;
+// open failures are best-effort sidecar failures and wait for the next
+// evidence update to retry.
 func (s *runtimeSidecar) startFollower(ctx context.Context, key string, pod kube.PodEvidence) {
 	streamCtx, cancel := context.WithCancel(ctx)
-	// 命名空间与 change 派生一致（按空间或旧配置回退），保持 FollowLogs 归属校验通过。
+	// The namespace derives from the change (space slug or legacy fallback)
+	// so FollowLogs ownership checks pass.
 	logNS := s.exec.options.RuntimeNamespace
 	if s.change.Release.SpaceSlug != "" {
 		logNS = kube.RuntimeNamespaceFor(s.change.Release.SpaceSlug)
@@ -196,12 +253,13 @@ func (s *runtimeSidecar) startFollower(ctx context.Context, key string, pod kube
 		RestartCount: pod.Restarts,
 	})
 	if err != nil {
-		// 可运维性：跟随流打开失败原样落节点日志（旁路语义不重试不告警）。
+		// Operability: follow stream open failures land in the node log as-is
+		// (sidecar semantics: no retry, no alert).
 		fmt.Fprintln(os.Stderr, "worker日志旁路: 跟随流打开失败:", err)
 		cancel()
 		return
 	}
-	s.followKey, s.followCancel = key, cancel
+	s.followers[key] = cancel
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -331,43 +389,60 @@ func (s *runtimeSidecar) followRuntimeStream(ctx context.Context, stream *kube.L
 	}
 }
 
-// emitLogChunk 每个观察间隔最多发射一块运行日志：字段如实取当前命令与运行证据，
-// Seq 固定 0 由 journal 按流键递增；发射失败只停止当前跟随（等待下一次证据更新
-// 决定是否重试），绝不影响观察循环。
-func (s *runtimeSidecar) emitLogChunk() {
-	var chunk runtimeLogChunk
-	select {
-	case chunk = <-s.chunks:
-	default:
-		return
+// emitLogChunks drains up to max(1, len(s.followers)) (capped at
+// maxRuntimeFollowers) queued chunks each observe interval so multi-pod log
+// streams all make progress instead of one pod starving the others. Fields
+// come truthfully from the current command and runtime evidence; Seq is fixed
+// 0 and incremented by the journal per stream key. An emit failure stops only
+// the failed follower (the next evidence update decides whether to retry);
+// it never affects the observe loop.
+func (s *runtimeSidecar) emitLogChunks() {
+	budget := len(s.followers)
+	if budget < 1 {
+		budget = 1
 	}
-	value := &platformv1.WorkerRuntimeLog{
-		WorkspaceId:   s.command.WorkspaceId,
-		ApplicationId: s.command.ApplicationId,
-		OperationId:   s.command.OperationId,
-		ReleaseId:     s.command.ReleaseId,
-		Generation:    s.command.Generation,
-		PodUid:        string(chunk.podUID),
-		PodReleaseId:  chunk.podReleaseID,
-		Container:     "app",
-		RestartCount:  chunk.restarts,
-		Seq:           0,
-		Content:       chunk.content,
+	if budget > maxRuntimeFollowers {
+		budget = maxRuntimeFollowers
 	}
-	if err := s.emitter.RuntimeLog(value); err != nil {
-		fmt.Fprintln(os.Stderr, "worker日志旁路: 发射失败:", err)
-		s.stopFollower()
+	for i := 0; i < budget; i++ {
+		var chunk runtimeLogChunk
+		select {
+		case chunk = <-s.chunks:
+		default:
+			return
+		}
+		value := &platformv1.WorkerRuntimeLog{
+			WorkspaceId:   s.command.WorkspaceId,
+			ApplicationId: s.command.ApplicationId,
+			OperationId:   s.command.OperationId,
+			ReleaseId:     s.command.ReleaseId,
+			Generation:    s.command.Generation,
+			PodUid:        string(chunk.podUID),
+			PodReleaseId:  chunk.podReleaseID,
+			Container:     "app",
+			RestartCount:  chunk.restarts,
+			Seq:           0,
+			Content:       chunk.content,
+		}
+		if err := s.emitter.RuntimeLog(value); err != nil {
+			fmt.Fprintln(os.Stderr, "worker日志旁路: 发射失败:", err)
+			if cancel, active := s.followers[followerKey(chunk.podUID, chunk.restarts)]; active {
+				cancel()
+				delete(s.followers, followerKey(chunk.podUID, chunk.restarts))
+			}
+		}
 	}
 }
 
-// runMetrics reads this release's pod sample from the shared cluster metrics
-// hub: the hub performs at most ONE kubelet scrape per observe interval for all
-// apps on the node (single-flight), so scrape cost stays O(1) regardless of app
-// count, and windowMillis comes from the hub's coherent scrape cadence instead
-// of per-sidecar timings. Failures only skip the round; lastSent keeps the
-// journal idempotency key (pod_uid, collected_unix_milli) strictly increasing
-// per pod, and lastEmittedAt suppresses re-emitting a snapshot the sidecar has
-// already sent when an overlapping tick served the same hub snapshot.
+// runMetrics emits one metric sample per Ready target pod of this release
+// from the shared cluster metrics hub: the hub performs at most ONE kubelet
+// scrape per observe interval for the whole node (single-flight), so scrape
+// cost stays O(1) regardless of app or replica count, and windowMillis comes
+// from the hub's coherent scrape cadence instead of per-sidecar timings.
+// Failures only skip the round; lastSent keys the journal idempotency key
+// (pod_uid, collected_unix_milli) strictly increasing PER POD, so emitting
+// pod A never suppresses pod B in the same snapshot, and lastEmittedAt
+// suppresses re-emitting a hub snapshot an overlapping tick has already sent.
 func (s *runtimeSidecar) runMetrics(ctx context.Context) {
 	defer s.wg.Done()
 	ticker := time.NewTicker(s.exec.options.ObserveInterval)
@@ -380,14 +455,17 @@ func (s *runtimeSidecar) runMetrics(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.mu.Lock()
-			target := s.target
+			targets := slices.Clone(s.targets)
 			s.mu.Unlock()
-			if target.podUID == "" {
+			if len(targets) == 0 {
 				continue
 			}
-			sample, observedAt, windowMillis, err := s.exec.metricsHub.Sample(ctx, target.podUID)
+			// One shared cluster snapshot per round: zero extra kubelet scrapes
+			// no matter how many replicas this release runs.
+			snapshot, observedAt, windowMillis, err := s.exec.metricsHub.Latest(ctx)
 			if err != nil {
-				// 可运维性：指标采集失败按旁路语义静默重试，但把首轮失败落节点日志。
+				// Operability: metric collection failures silently retry per
+				// sidecar semantics, but the first failure lands in the node log.
 				if _, seen := s.metricErrLogged[err.Error()]; !seen {
 					if s.metricErrLogged == nil {
 						s.metricErrLogged = map[string]bool{}
@@ -406,8 +484,15 @@ func (s *runtimeSidecar) runMetrics(ctx context.Context) {
 			if observedAt.Equal(lastEmittedAt) {
 				continue
 			}
-			s.emitMetric(sample, windowMillis, lastSent)
 			lastEmittedAt = observedAt
+			for _, target := range targets {
+				sample, ok := snapshot[target.podUID]
+				if !ok {
+					// Pod missing from this scrape pass: truthfully skip.
+					continue
+				}
+				s.emitMetric(sample, windowMillis, lastSent)
+			}
 		}
 	}
 }
@@ -443,45 +528,36 @@ func (s *runtimeSidecar) emitMetric(sample kube.MetricSample, windowMillis int64
 	})
 }
 
-// runtimeTargets 从运行证据中选择旁路目标：就绪的当前发布 Pod 同时作为日志与
-// 指标的首选目标；无就绪 Pod 时日志回退到存活（未终止、非 Deleting）的当前
-// 发布 Pod，指标保持无目标。选择与 deploymentObservation 的 PodUid 一致，
-// 绝不冒充其他发布的证据。
-func runtimeTargets(command *platformv1.WorkerDeploymentCommand, evidence kube.RuntimeEvidence) (*kube.PodEvidence, *kube.PodEvidence) {
-	var (
-		logPod, metricPod, priorPod *kube.PodEvidence
-		fallback                    kube.PodEvidence
-		hasFallback                 bool
-	)
+// runtimeTargets selects sidecar targets from runtime evidence. Log pods are
+// every live (non-terminal, non-deleting) pod of the current release — ready
+// or not — so logs stream through the whole rollout; when the current release
+// has no live pod yet (initial rollout window), they fall back to the previous
+// release's live pods so logs never go dark, capped at maxRuntimeFollowers.
+// Metric pods are only the Ready, non-Deleting pods of the current release.
+// Selection never fakes another release's evidence, matching the PodUid
+// reporting in deploymentObservation.
+func runtimeTargets(command *platformv1.WorkerDeploymentCommand, evidence kube.RuntimeEvidence) ([]kube.PodEvidence, []kube.PodEvidence) {
+	var logPods, metricPods, priorPods []kube.PodEvidence
 	for i := range evidence.Pods {
 		pod := &evidence.Pods[i]
 		if pod.ReleaseID == "" || pod.Deleting || pod.Phase == string(corev1.PodSucceeded) || pod.Phase == string(corev1.PodFailed) {
 			continue
 		}
 		if pod.ReleaseID != command.ReleaseId {
-			if priorPod == nil {
-				priorPod = pod
+			if len(priorPods) < maxRuntimeFollowers {
+				priorPods = append(priorPods, *pod)
 			}
 			continue
 		}
-		if pod.Ready {
-			if metricPod == nil {
-				metricPod = pod
-			}
-			if logPod == nil {
-				logPod = pod
-			}
-			continue
+		if pod.Ready && len(metricPods) < maxRuntimeFollowers {
+			metricPods = append(metricPods, *pod)
 		}
-		if !hasFallback {
-			fallback, hasFallback = *pod, true
+		if len(logPods) < maxRuntimeFollowers {
+			logPods = append(logPods, *pod)
 		}
 	}
-	if logPod == nil {
-		logPod = priorPod
-		if hasFallback {
-			logPod = &fallback
-		}
+	if len(logPods) == 0 {
+		logPods = priorPods
 	}
-	return logPod, metricPod
+	return logPods, metricPods
 }

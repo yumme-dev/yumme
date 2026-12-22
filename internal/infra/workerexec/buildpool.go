@@ -12,13 +12,16 @@ package workerexec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"net"
+	"runtime"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -39,13 +42,18 @@ const (
 
 // BuildBackend is one discovered (or fallback) BuildKit endpoint with its
 // current slot usage. Capacity comes from the node's effective build
-// concurrency; Active counts in-flight Acquire slots.
+// concurrency; Active counts in-flight Acquire slots. Arch is the node's CPU
+// architecture ("amd64"/"arm64"), used for strict multi-arch build routing.
 type BuildBackend struct {
 	NodeName string
 	Addr     string
+	Arch     string
 	Capacity int
 	Active   int
 	Ready    bool
+	// isFallback marks the single static endpoint backend (never discovered
+	// from a DaemonSet pod); unexported on purpose — routing policy only.
+	isFallback bool
 }
 
 // BuildPoolOptions carries everything the pool needs from the worker
@@ -130,8 +138,29 @@ func (p *BuildPool) Refresh(ctx context.Context) {
 // every Ready backend is full, Acquire blocks until a release, a snapshot
 // change, or ctx cancellation.
 func (p *BuildPool) Acquire(ctx context.Context, appID string) (addr, nodeName string, release func(), err error) {
+	return p.AcquireForPlatform(ctx, appID, "")
+}
+
+// AcquireForPlatform reserves one build slot like Acquire, but when any Ready
+// backend serves the target platform's architecture, candidates are strictly
+// restricted to that architecture: linux/arm64 builds only land on arm64
+// BuildKit nodes and linux/amd64 builds only on amd64 nodes. An empty (or
+// unsupported) targetPlatform keeps the legacy arch-agnostic routing. When a
+// platform is requested and the cluster runs discovered DaemonSet backends
+// but none matches its architecture, the call fails fast with a non-retryable
+// error instead of blocking forever; the static fallback endpoint is exempt
+// (single-node workers have exactly one daemon of a fixed architecture).
+func (p *BuildPool) AcquireForPlatform(ctx context.Context, appID, targetPlatform string) (addr, nodeName string, release func(), err error) {
 	if appID == "" {
 		return "", "", nil, errors.New("workerexec: 构建 pool 需要应用标识")
+	}
+	wantArch := ""
+	if targetPlatform != "" {
+		_, arch, ok := platform.Parse(targetPlatform)
+		if !ok {
+			return "", "", nil, fmt.Errorf("workerexec: 不支持的构建平台 %q", targetPlatform)
+		}
+		wantArch = arch
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -139,8 +168,14 @@ func (p *BuildPool) Acquire(ctx context.Context, appID string) (addr, nodeName s
 		}
 		p.ensureFresh(ctx)
 		p.mu.Lock()
-		backend := p.pickLocked(appID)
+		backend := p.pickLocked(appID, wantArch)
 		if backend == nil {
+			// Fail fast when a strict arch request can never be satisfied by the
+			// discovered backends; blocking forever would strand the build.
+			if wantArch != "" && p.hasDaemonSetBackendsLocked() && !p.hasReadyArchLocked(wantArch) {
+				p.mu.Unlock()
+				return "", "", nil, fmt.Errorf("workerexec: 集群中没有匹配 %s 架构的就绪 BuildKit 构建节点", targetPlatform)
+			}
 			notify := p.notify
 			p.mu.Unlock()
 			select {
@@ -223,16 +258,51 @@ func (p *BuildPool) ensureFresh(ctx context.Context) {
 //     affinity), then
 //  2. the consistent-hash primary for the app (rendezvous hashing), then
 //  3. the least-utilized backend with a free slot (fair spill-over).
-func (p *BuildPool) pickLocked(appID string) *BuildBackend {
+//
+// wantArch applies strict multi-arch routing: when at least one Ready backend
+// serves the requested architecture, the whole candidate set is restricted to
+// that architecture (sticky affinity included) so builds never land on a
+// daemon of the wrong architecture. When no backend matches, the full
+// candidate set applies and the caller decides between waiting and the
+// non-retryable arch-mismatch error (the static fallback endpoint stays
+// usable regardless of the requested architecture).
+func (p *BuildPool) pickLocked(appID, wantArch string) *BuildBackend {
 	if len(p.backends) == 0 {
 		return nil
 	}
-	if name, ok := p.lastBackendByApp[appID]; ok {
-		if backend := p.backends[name]; backend != nil && backend.Ready && backend.Capacity > 0 && backend.Active < backend.Capacity {
-			return backend
+	ready := p.readyBackendsLocked()
+	if wantArch != "" {
+		filtered := make([]*BuildBackend, 0, len(ready))
+		for _, backend := range ready {
+			if backend.Arch == wantArch {
+				filtered = append(filtered, backend)
+			}
+		}
+		switch {
+		case len(filtered) > 0:
+			// Strict multi-arch routing: candidates are restricted to the
+			// requested architecture (sticky affinity included) so builds never
+			// land on a daemon of the wrong architecture.
+			ready = filtered
+		case p.hasDaemonSetBackendsLocked():
+			// Discovered backends exist but none matches: return nil so the
+			// caller fails fast instead of silently serving a wrong-arch daemon.
+			return nil
+		default:
+			// Static fallback only: single-node workers have exactly one daemon
+			// of a fixed arch; serve it regardless of the requested platform.
 		}
 	}
-	ready := p.readyBackendsLocked()
+	if len(ready) == 0 {
+		return nil
+	}
+	if name, ok := p.lastBackendByApp[appID]; ok {
+		for _, backend := range ready {
+			if backend.NodeName == name && backend.Capacity > 0 && backend.Active < backend.Capacity {
+				return backend
+			}
+		}
+	}
 	var primary *BuildBackend
 	var best uint64
 	for _, backend := range ready {
@@ -256,6 +326,29 @@ func (p *BuildPool) pickLocked(appID string) *BuildBackend {
 		}
 	}
 	return chosen
+}
+
+// hasDaemonSetBackendsLocked reports whether the snapshot contains at least
+// one Ready DaemonSet-discovered backend (as opposed to only the static
+// fallback endpoint).
+func (p *BuildPool) hasDaemonSetBackendsLocked() bool {
+	for _, backend := range p.backends {
+		if backend.Ready && !backend.isFallback {
+			return true
+		}
+	}
+	return false
+}
+
+// hasReadyArchLocked reports whether at least one Ready backend serves the
+// given architecture ("amd64"/"arm64").
+func (p *BuildPool) hasReadyArchLocked(arch string) bool {
+	for _, backend := range p.backends {
+		if backend.Ready && backend.Arch == arch {
+			return true
+		}
+	}
+	return false
 }
 
 // readyBackendsLocked lists Ready backends in stable (node-name) order.
@@ -339,8 +432,19 @@ func (p *BuildPool) discover(ctx context.Context) ([]BuildBackend, bool) {
 	for i := range ready {
 		pod := &ready[i]
 		capacity := 1
+		arch := ""
 		if node, found := nodeByName[pod.Spec.NodeName]; found {
 			_, _, _, capacity = ParseNodeBuildConfig(node)
+			// Multi-arch routing facts: prefer the stable well-known label,
+			// then the node's reported architecture, then this worker's own arch
+			// when the API omits both.
+			arch = node.Labels["kubernetes.io/arch"]
+			if arch == "" {
+				arch = node.Status.NodeInfo.Architecture
+			}
+		}
+		if arch == "" {
+			arch = runtime.GOARCH
 		}
 		// Multiple pods per node (DaemonSet rollout overlap) must not stack
 		// capacity on one backend or the node ends up 2x oversubscribed; the
@@ -356,6 +460,7 @@ func (p *BuildPool) discover(ctx context.Context) ([]BuildBackend, bool) {
 		backends = append(backends, BuildBackend{
 			NodeName: pod.Spec.NodeName,
 			Addr:     "tcp://" + net.JoinHostPort(pod.Status.PodIP, buildkitPort),
+			Arch:     arch,
 			Capacity: capacity,
 			Ready:    true,
 		})
@@ -405,12 +510,13 @@ func (p *BuildPool) fallbackCapacity(ctx context.Context, client kubernetes.Inte
 }
 
 // newFallbackBackend builds the single static backend used when no Ready
-// DaemonSet pod exists.
+// DaemonSet pod exists. Its architecture is this worker's own: single-node
+// workers run exactly one node-level BuildKit daemon of a fixed architecture.
 func newFallbackBackend(options BuildPoolOptions, capacity int) BuildBackend {
 	if capacity < 1 {
 		capacity = 1
 	}
-	return BuildBackend{NodeName: options.DefaultNodeName, Addr: options.FallbackAddr, Capacity: capacity, Ready: true}
+	return BuildBackend{NodeName: options.DefaultNodeName, Addr: options.FallbackAddr, Arch: runtime.GOARCH, Capacity: capacity, Ready: true, isFallback: true}
 }
 
 // anyBuildNode reports whether at least one cluster node is labeled as

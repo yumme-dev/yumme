@@ -2,6 +2,7 @@ package workerexec
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -492,6 +493,108 @@ func TestBuildPoolFallbackStillAppliesWithoutBuildNodesWhenUnlabeled(t *testing.
 	addr, _, release, err := pool.Acquire(context.Background(), "app-w")
 	if err != nil || addr != "tcp://fallback:1234" {
 		t.Fatalf("pod未就绪应使用静态回退端点: %q %v", addr, err)
+	}
+	release()
+}
+
+// archPoolFixture builds a two-node cluster: build-amd (kubernetes.io/arch=
+// amd64) and build-arm (kubernetes.io/arch=arm64), each with a Ready BuildKit
+// DaemonSet pod, so strict multi-arch routing is exercisable.
+func archPoolFixture(t *testing.T) (*BuildPool, *fake.Clientset) {
+	t.Helper()
+	nodeAmd := buildPoolNode("build-amd", 4000, 8192, buildconcurrency.RoleShared, "")
+	nodeAmd.Labels["kubernetes.io/arch"] = "amd64"
+	nodeArm := buildPoolNode("build-arm", 4000, 8192, buildconcurrency.RoleShared, "")
+	nodeArm.Labels["kubernetes.io/arch"] = "arm64"
+	client := fake.NewClientset(
+		nodeAmd, nodeArm,
+		buildPoolPod("buildkit-amd", "build-amd", "10.0.1.1"),
+		buildPoolPod("buildkit-arm", "build-arm", "10.0.2.1"),
+	)
+	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "build-amd"})
+	pool.Refresh(context.Background())
+	return pool, client
+}
+
+// AcquireForPlatform strictly routes by target architecture: linux/arm64
+// builds only land on the arm64 BuildKit node, linux/amd64 only on the amd64
+// node, regardless of cache affinity.
+func TestBuildPoolAcquireForPlatformRoutesByArchitecture(t *testing.T) {
+	pool, _ := archPoolFixture(t)
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		addr, node, release, err := pool.AcquireForPlatform(ctx, "app-arm", "linux/arm64")
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		if node != "build-arm" || addr != "tcp://10.0.2.1:1234" {
+			t.Fatalf("arm64 构建必须严格路由到 arm64 节点: %s %s", node, addr)
+		}
+	}
+	addr, node, release, err := pool.AcquireForPlatform(ctx, "app-amd", "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if node != "build-amd" || addr != "tcp://10.0.1.1:1234" {
+		t.Fatalf("amd64 构建必须严格路由到 amd64 节点: %s %s", node, addr)
+	}
+}
+
+// Arch facts fall back from the well-known node label to NodeInfo.Architecture,
+// so nodes without the label still route strictly.
+func TestBuildPoolArchFromNodeInfoFallback(t *testing.T) {
+	node := buildPoolNode("build-fallback", 4000, 8192, buildconcurrency.RoleShared, "")
+	node.Status.NodeInfo.Architecture = "arm64"
+	client := fake.NewClientset(node, buildPoolPod("buildkit-fb", "build-fallback", "10.0.3.1"))
+	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "build-fallback"})
+	pool.Refresh(context.Background())
+	addr, node2, release, err := pool.AcquireForPlatform(context.Background(), "app", "linux/arm64")
+	if err != nil || node2 != "build-fallback" || addr != "tcp://10.0.3.1:1234" {
+		t.Fatalf("NodeInfo.Architecture 必须参与架构路由: %s %s %v", node2, addr, err)
+	}
+	release()
+}
+
+// When the cluster runs DaemonSet backends but none matches the requested
+// architecture, AcquireForPlatform fails immediately with a clear non-retryable
+// error instead of blocking forever. Acquire (empty platform) stays
+// arch-agnostic and invalid platforms fail closed.
+func TestBuildPoolAcquireForPlatformFailsFastWithoutMatchingArch(t *testing.T) {
+	nodeAmd := buildPoolNode("build-amd", 4000, 8192, buildconcurrency.RoleShared, "")
+	nodeAmd.Labels["kubernetes.io/arch"] = "amd64"
+	client := fake.NewClientset(nodeAmd, buildPoolPod("buildkit-amd", "build-amd", "10.0.1.1"))
+	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "build-amd"})
+	pool.Refresh(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	_, _, _, err := pool.AcquireForPlatform(ctx, "app", "linux/arm64")
+	if err == nil || !strings.Contains(err.Error(), "没有匹配") {
+		t.Fatalf("必须是架构不匹配的立即错误而非阻塞: %v", err)
+	}
+	// Empty platform keeps the legacy arch-agnostic routing (Acquire delegates).
+	addr, node, release, err := pool.Acquire(ctx, "app")
+	if err != nil || node != "build-amd" || addr != "tcp://10.0.1.1:1234" {
+		t.Fatalf("空平台必须保持跨架构路由: %s %s %v", node, addr, err)
+	}
+	release()
+	// Unsupported platforms fail closed at the entry.
+	if _, _, _, err := pool.AcquireForPlatform(ctx, "app", "linux/riscv"); err == nil {
+		t.Fatal("不支持的构建平台必须拒绝")
+	}
+}
+
+// Static fallback mode (no Ready DaemonSet pods) serves any requested
+// architecture: single-node workers have exactly one daemon of a fixed arch
+// and must not hard-fail multi-arch requests.
+func TestBuildPoolFallbackServesAnyRequestedArch(t *testing.T) {
+	client := fake.NewClientset()
+	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "worker-node"})
+	pool.Refresh(context.Background())
+	addr, node, release, err := pool.AcquireForPlatform(context.Background(), "app", "linux/arm64")
+	if err != nil || addr != "tcp://fallback:1234" || node != "worker-node" {
+		t.Fatalf("静态回退必须继续服务任意架构: %s %s %v", addr, node, err)
 	}
 	release()
 }

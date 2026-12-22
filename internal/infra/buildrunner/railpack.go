@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 )
 
 // Railpack 构建路径（2026-11-23 构建方式自动选择）：源码没有 Dockerfile 时，固定版本的 Railpack
@@ -454,6 +456,9 @@ type RailpackBuildInput struct {
 	// buildctl as the dockerfile local source. Empty keeps RailpackPlanDir
 	// ("/workspace/railpack"). Must be a cleaned absolute path.
 	PlanDir string
+	// Platform selects the target OCI platform (linux/amd64 or linux/arm64);
+	// empty defaults to platform.Default ("linux/amd64").
+	Platform string
 }
 
 // RailpackBuildArgs 生成交给固定校验器的 buildctl 参数（args[0] 是子命令标记 build）及需要落盘的挂载文件。
@@ -500,6 +505,10 @@ func RailpackBuildArgs(in RailpackBuildInput) ([]string, []RailpackMount, error)
 			return nil, nil, ErrInvalid
 		}
 	}
+	targetPlatform, ok := platform.Effective(in.Platform)
+	if !ok {
+		return nil, nil, ErrInvalid
+	}
 	mounts := RailpackMounts(in.Args, in.Secrets)
 	args := []string{"build", "--frontend=gateway.v0",
 		"--metadata-file=" + p.metadata,
@@ -507,7 +516,7 @@ func RailpackBuildArgs(in RailpackBuildInput) ([]string, []RailpackMount, error)
 		"--local=dockerfile=" + p.plan,
 		"--opt=source=" + in.FrontendImage,
 		"--opt=filename=" + RailpackPlanFile,
-		"--opt=platform=linux/amd64",
+		"--opt=platform=" + targetPlatform,
 		"--opt=build-arg:secrets-hash=" + RailpackSecretsHash(in.ApplicationID, mounts),
 		"--opt=build-arg:cache-key=" + in.ApplicationID,
 		"--output=type=image,name=" + in.ImageTag + ",push=true"}

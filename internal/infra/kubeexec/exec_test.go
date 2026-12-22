@@ -308,6 +308,28 @@ func TestResolveTargetPodExplicitPodOwnership(t *testing.T) {
 	}
 }
 
+func TestResolveTargetPodByUID(t *testing.T) {
+	pod := terminalPod("app-replica-2", "prod-alpha", "ws_1", "app_1", corev1.PodRunning, true, "app")
+	pod.UID = "uid-replica-2"
+	foreign := terminalPod("other-ws-pod", "prod-alpha", "ws_2", "app_1", corev1.PodRunning, true, "app")
+	foreign.UID = "uid-foreign"
+	manager, _ := newTestManager(t, fake.NewClientset(pod, foreign), nil, nil)
+
+	// Owned pod is resolved by UID and returns its real Kubernetes pod name.
+	ns, podName, container, err := manager.resolveTargetPod(context.Background(), openCommand("t", func(cmd *platformv1.WorkerExecCommand) {
+		cmd.PodName = "uid-replica-2"
+	}))
+	if err != nil || ns != "prod-alpha" || podName != "app-replica-2" || container != "app" {
+		t.Fatalf("expected prod-alpha/app-replica-2/app, got %s/%s/%s err=%v", ns, podName, container, err)
+	}
+	// Foreign-workspace UID is never visible through the ownership-scoped list.
+	if _, _, _, err := manager.resolveTargetPod(context.Background(), openCommand("t", func(cmd *platformv1.WorkerExecCommand) {
+		cmd.PodName = "uid-foreign"
+	})); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for foreign UID, got %v", err)
+	}
+}
+
 func TestResolveTargetPodValidatesContainer(t *testing.T) {
 	manager, _ := newTestManager(t, fixtureClientset(), nil, nil)
 	if _, _, container, err := manager.resolveTargetPod(context.Background(), openCommand("t", func(cmd *platformv1.WorkerExecCommand) {

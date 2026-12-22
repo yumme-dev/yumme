@@ -847,3 +847,154 @@ func TestFollowLogsValidatesSpaceDerivedBuildNamespace(t *testing.T) {
 		t.Fatalf("旧固定命名空间应被拒绝: %v", err)
 	}
 }
+
+// runtimePodForTest creates one managed current-release pod for multi-replica
+// observation tests, cloned from the applied deployment template.
+func runtimePodForTest(t *testing.T, client *fake.Clientset, deployment *appsv1.Deployment, c RuntimeChange, name, uid string, ready bool) *corev1.Pod {
+	t.Helper()
+	var conditions []corev1.PodCondition
+	if ready {
+		conditions = append(conditions, corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionTrue})
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: "runtime", UID: types.UID(uid),
+			Labels:          runtimeLabels(c),
+			Annotations:     copyLabels(deployment.Spec.Template.Annotations),
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "rs", UID: "rs-uid", Controller: ptr(true)}},
+		},
+		Spec:   *deployment.Spec.Template.Spec.DeepCopy(),
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: conditions, ContainerStatuses: []corev1.ContainerStatus{{Name: "app", ImageID: image, Ready: ready}}},
+	}
+	if _, err := client.CoreV1().Pods("runtime").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	return pod
+}
+
+// setDeploymentStatusForTest writes deployment status fields for an n-of-3
+// replica rollout state.
+func setDeploymentStatusForTest(t *testing.T, client *fake.Clientset, deployment *appsv1.Deployment, ready int32) {
+	t.Helper()
+	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: deployment.Generation, Replicas: 3, ReadyReplicas: ready, UpdatedReplicas: 3, AvailableReplicas: ready}
+	if _, err := client.AppsV1().Deployments("runtime").UpdateStatus(ctx, deployment, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRuntimeMultiReplicaApplyObserveStartRestart covers the full 3-replica
+// lifecycle: Apply writes Spec.Replicas=3 with the rolling-update strategy,
+// Observe rejects 2/3-ready and passes on 3/3-ready, Stop scales to 0, and
+// Start/Restart scale back to the release's frozen count (3, not 1).
+func TestRuntimeMultiReplicaApplyObserveStartRestart(t *testing.T) {
+	r, client, c, m := runtimeFixture(t)
+	c.Release.Replicas = 3
+	m.View.Replicas = 3
+	if _, err := r.Apply(ctx, c, m, Route{}); err != nil {
+		t.Fatal(err)
+	}
+	deployment, err := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 3 || deployment.Spec.Strategy.Type != appsv1.RollingUpdateDeploymentStrategyType {
+		t.Fatalf("三副本应用必须使用Spec.Replicas=3与滚动更新: %v %+v", deployment.Spec.Replicas, deployment.Spec.Strategy)
+	}
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "rs", Namespace: "runtime", UID: "rs-uid", Labels: runtimeLabels(c), OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: deployment.Name, UID: deployment.UID, Controller: ptr(true)}}}}
+	_ = client.Tracker().Add(rs)
+	pod1 := runtimePodForTest(t, client, deployment, c, "pod-1", "pod-uid-1", true)
+	pod2 := runtimePodForTest(t, client, deployment, c, "pod-2", "pod-uid-2", true)
+	pod3 := runtimePodForTest(t, client, deployment, c, "pod-3", "pod-uid-3", false)
+	setDeploymentStatusForTest(t, client, deployment, 2)
+	// 2/3 ready must NOT converge.
+	e, err := r.Observe(ctx, c, runtimeconfig.TypeWorker)
+	if err != nil || e.Ready || e.KubernetesReady {
+		t.Fatalf("2/3 就绪不得收敛: %+v %v", e, err)
+	}
+	// Third pod becomes ready → 3/3 converges.
+	pod3.Status.Conditions = append(pod3.Status.Conditions, corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionTrue})
+	pod3.Status.ContainerStatuses[0].Ready = true
+	_, _ = client.CoreV1().Pods("runtime").UpdateStatus(ctx, pod3, metav1.UpdateOptions{})
+	setDeploymentStatusForTest(t, client, deployment, 3)
+	e, err = r.Observe(ctx, c, runtimeconfig.TypeWorker)
+	if err != nil || !e.Ready || !e.OldPodsExited || !e.KubernetesReady {
+		t.Fatalf("3/3 就绪应收敛: %+v %v", e, err)
+	}
+	if len(e.Pods) != 3 {
+		t.Fatalf("观察证据应包含全部3个Pod: %+v", e.Pods)
+	}
+	_ = pod1
+	_ = pod2
+	// Stop scales to 0.
+	stop := c
+	stop.ExpectedGeneration, stop.OperationID = 2, "stop-2"
+	if err := r.Stop(ctx, stop); err != nil {
+		t.Fatal(err)
+	}
+	deployment, _ = client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 {
+		t.Fatalf("Stop应缩容为0: %v", deployment.Spec.Replicas)
+	}
+	// Start scales back to the frozen release count (3), not 1.
+	start := c
+	start.ExpectedGeneration, start.OperationID = 3, "start-3"
+	if err := r.Start(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	deployment, _ = client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 3 {
+		t.Fatalf("Start必须恢复到3副本: %v", deployment.Spec.Replicas)
+	}
+	// Restart keeps the release count as well.
+	restart := c
+	restart.ExpectedGeneration, restart.OperationID = 4, "restart-4"
+	if err := r.Restart(ctx, restart); err != nil {
+		t.Fatal(err)
+	}
+	deployment, _ = client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 3 {
+		t.Fatalf("Restart必须保持3副本: %v", deployment.Spec.Replicas)
+	}
+}
+
+// Multi-replica with persistent volumes must be rejected both by the shared
+// runtimeconfig contract (fail-closed worker-side re-validation) and by the
+// adapter's own objects() guard; release/view replica disagreement is also
+// rejected by validateMaterialized.
+func TestApplyRejectsMultiReplicaWithVolumes(t *testing.T) {
+	r, _, c, m := runtimeFixture(t)
+	m.View.Volumes = []runtimeconfig.Volume{{Name: "data", MountPath: "/data", SizeGiB: 1}}
+	m.View.Replicas = 2
+	c.Release.Replicas = 2
+	if _, err := r.Apply(ctx, c, m, Route{}); err == nil {
+		t.Fatal("带持久卷的多副本Apply必须拒绝")
+	}
+	// Adapter-side defense in depth: objects() fails closed even if the
+	// contract validation were bypassed.
+	if _, err := r.objects(c, m, Route{}); err == nil || !strings.Contains(err.Error(), "1 副本") {
+		t.Fatalf("objects必须独立失败关闭: %v", err)
+	}
+}
+
+func TestValidateMaterializedRejectsReplicaMismatch(t *testing.T) {
+	_, _, c, m := runtimeFixture(t)
+	c.Release.Replicas = 3
+	m.View.Replicas = 2
+	if err := validateMaterialized(c, m); err == nil {
+		t.Fatal("release与配置视图副本数不一致必须拒绝")
+	}
+	// Consistent counts (both 3) pass.
+	m.View.Replicas = 3
+	if err := validateMaterialized(c, m); err != nil {
+		t.Fatalf("一致的3副本必须通过: %v", err)
+	}
+	// Legacy releases without an explicit count (Release.Replicas == 0) skip
+	// the cross-check and default to 1.
+	_, _, lc, _ := runtimeFixture(t)
+	lc.Release.Replicas = 0
+	lcMaterial := materialized(lc, false)
+	lcMaterial.View.Replicas = 0
+	if err := validateMaterialized(lc, lcMaterial); err != nil {
+		t.Fatalf("旧快照缺省副本必须兼容: %v", err)
+	}
+}

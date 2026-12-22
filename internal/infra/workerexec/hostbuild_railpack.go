@@ -29,7 +29,7 @@ func (e *Executor) hostRailpackArgsAt(task kube.BuildTask, bp buildrunner.BuildP
 	}
 	return buildrunner.RailpackBuildArgs(buildrunner.RailpackBuildInput{
 		FrontendImage: e.options.Installed.RailpackFrontendImage, Context: task.Context, ImageTag: task.ImageTag,
-		ApplicationID: task.ApplicationID, Args: task.BuildArgs, Secrets: secrets,
+		ApplicationID: task.ApplicationID, Args: task.BuildArgs, Secrets: secrets, Platform: task.Platform,
 		WorkspaceDir: bp.Workspace, BuildAuthDir: bp.BuildAuth, MetadataPath: bp.Metadata, PlanDir: bp.Plan,
 	})
 }

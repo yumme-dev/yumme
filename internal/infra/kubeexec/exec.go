@@ -557,10 +557,27 @@ func (m *Manager) resolveTargetPod(ctx context.Context, cmd *platformv1.WorkerEx
 	if cmd.PodName != "" {
 		fetched, getErr := m.client.CoreV1().Pods(namespace).Get(ctx, cmd.PodName, metav1.GetOptions{})
 		if getErr != nil {
-			if apierrors.IsNotFound(getErr) {
+			if !apierrors.IsNotFound(getErr) {
+				return "", "", "", fmt.Errorf("fetch terminal pod: %w", getErr)
+			}
+			// Fallback: allow targeting a specific replica by Kubernetes Pod UID
+			// (discovered by the console from runtime logs/metrics), strictly
+			// scoped to pods matching this application's ownership labels.
+			fetched = nil
+			pods, listErr := m.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.SelectorFromSet(ownership).String()})
+			if listErr != nil {
+				return "", "", "", fmt.Errorf("list terminal pods: %w", listErr)
+			}
+			for i := range pods.Items {
+				if string(pods.Items[i].UID) == cmd.PodName {
+					candidate := pods.Items[i]
+					fetched = &candidate
+					break
+				}
+			}
+			if fetched == nil {
 				return "", "", "", ErrNotFound
 			}
-			return "", "", "", fmt.Errorf("fetch terminal pod: %w", getErr)
 		}
 		if !ownsPod(fetched, ownership) || fetched.Status.Phase != corev1.PodRunning {
 			return "", "", "", ErrForbidden

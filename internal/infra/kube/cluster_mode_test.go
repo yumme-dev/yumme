@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -286,5 +287,72 @@ func TestIngressCertResolverAutoACMEAndExplicitSecretPrecedence(t *testing.T) {
 		IngressCertResolver: "bad resolver!",
 	}); err == nil {
 		t.Fatal("非法 IngressCertResolver 必须被拒绝")
+	}
+}
+
+// Multi-arch scheduling in cluster mode: an explicit release platform must
+// translate into os/arch nodeSelector constraints (arm64 releases schedule on
+// arm64 nodes), unknown platforms fail closed, and the pod-mode build path
+// accepts linux/arm64 tasks and schedules their Job pods accordingly.
+func TestClusterModeMultiArchSchedulingAndBuildTask(t *testing.T) {
+	a, client := clusterFixture(t)
+	r, err := a.Runtime(guardFunc(func(context.Context, RuntimeChange) error { return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := change(a)
+	m := materialized(c, false)
+	c.Release.Platform = "linux/arm64"
+	if _, err := r.Apply(ctx, c, m, Route{}); err != nil {
+		t.Fatalf("arm64 集群级 Apply 失败: %v", err)
+	}
+	dep, err := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dep.Spec.Template.Spec.NodeName != "" {
+		t.Fatalf("集群级模式不得硬编码 NodeName: %q", dep.Spec.Template.Spec.NodeName)
+	}
+	sel := dep.Spec.Template.Spec.NodeSelector
+	if sel["kubernetes.io/os"] != "linux" || sel["kubernetes.io/arch"] != "arm64" {
+		t.Fatalf("arm64 发布必须通过 NodeSelector 约束: %+v", sel)
+	}
+	// Unknown platforms are rejected fail-closed before any cluster write.
+	bad := change(a)
+	bad.Release.Platform = "linux/riscv"
+	bad.ExpectedGeneration, bad.OperationID = 2, "operation-2"
+	if _, err := r.Apply(ctx, bad, materialized(bad, false), Route{}); err == nil {
+		t.Fatal("未知运行平台必须失败关闭")
+	}
+	// Pod-mode build path: a linux/arm64 task validates and its Job pod
+	// carries the matching nodeSelector and buildctl platform flag.
+	task := BuildTask{AttemptID: "attempt-arm", WorkspaceID: "ws-1", ApplicationID: "app-1", Node: a.config.Node, Platform: "linux/arm64", Source: SourceGrant{URI: "https://source.example/grants/one", ArchiveSHA256: "sha256:" + strings.Repeat("b", 64), MaxBytes: 1024, Token: []byte("SOURCE-TOKEN")}, ImageTag: "registry.example/app:build-1", Dockerfile: "Dockerfile", Context: ".", RegistryDockerConfig: []byte(`{"auths":{"registry.example":{"auth":"REGISTRY-CREDENTIAL"}}}`)}
+	task.JobName = JobName(task.AttemptID)
+	task.StableJobName = task.JobName
+	if err := task.validate(); err != nil {
+		t.Fatalf("linux/arm64 构建任务必须被接受: %v", err)
+	}
+	job, _, err := a.buildObjects(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel = job.Spec.Template.Spec.NodeSelector
+	if sel["kubernetes.io/os"] != "linux" || sel["kubernetes.io/arch"] != "arm64" {
+		t.Fatalf("arm64 构建 Pod 应调度到 arm64 节点: %+v", sel)
+	}
+	args := strings.Join(job.Spec.Template.Spec.Containers[0].Args, "|")
+	if !strings.Contains(args, "--opt=platform=linux/arm64") {
+		t.Fatalf("buildctl 必须收到任务平台而非硬编码值: %s", args)
+	}
+	// Empty or unsupported build platforms stay rejected (fail closed).
+	empty := task
+	empty.Platform = ""
+	if err := empty.validateIdentity(); err == nil {
+		t.Fatal("空构建平台必须拒绝")
+	}
+	unknown := task
+	unknown.Platform = "linux/riscv"
+	if err := unknown.validateIdentity(); err == nil {
+		t.Fatal("未知构建平台必须拒绝")
 	}
 }
