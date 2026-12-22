@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-23
+
 ### 新增
 - **分层 BuildKit 双 DaemonSet 与节点构建角色一步声明**：`yumme-buildkit` 拆分为共用同名 Service 与 NetworkPolicy 的 shared / dedicated 双 DaemonSet——shared 层运行在普通构建节点（沿用安装档位资源配额与缓存预算），dedicated 层（`yumme-buildkit-dedicated`）仅运行在 `yumme.dev/build-only=true` 标签 + `yumme.dev/build-only=true:NoSchedule` 污点的专用构建机，不设 CPU/内存 limits 吃满整机做并行构建，缓存预算由 `BUILDKIT_DEDICATED_CACHE_SIZE_LIMIT`（默认 `40Gi`）控制；控制台「集群机器」的 `DEDICATED` 构建角色在同一 merge patch 中同步写入标签与污点（`SHARED` / `NONE` 同步清除）；`scripts/join.sh` 新增 `--build-role <none|shared|dedicated>`（默认 `none`）在加入集群时直接声明构建角色，并已支持 `linux/amd64` 与 `linux/arm64` 主机加入（`install.sh` 仍仅认证 amd64）。
 - **历史发布配置与镜像产物自动回收**：① 部署 / 回滚收敛后自动清理超出「当前 + 最近 5 个历史发布」的 K8s 发布级 ConfigMap 与 Secret（PVC、工作负载、TLS Secret 与当前/并发发布永不触碰，回滚与发布历史查询不受影响）；② 控制面每小时经 Redis 租约运行 `registry.gc` 后台循环，按引用核验回收未被任何发布引用的镜像产物——被发布引用（含全部可回滚历史）的镜像永久保留，未被引用的已验证产物每应用保留最新 10 个，残留/校验失败与已删除应用的产物即时回收，远端删除后标记 `PRUNED`（`builds.artifact_state` 新增终态），共享 digest 只改行不删远端清单；③ All-in-One 内置仓库新增每日凌晨 3 点 `yumme-registry-gc` CronJob（`concurrencyPolicy: Forbid`）执行 `registry garbage-collect --delete-untagged` 回收 RustFS 桶内无引用镜像层 blob。
@@ -33,6 +35,7 @@
 - **Linux CI `gitsource` 时间精度比对修复**：`gitsource.Service` 写后在同事务回读持久化 `TIMESTAMPTZ`（微秒 UTC、无单调时钟）并规范化测试断言，修复 Linux 环境下 `TestSaveGetRoundtripAndSecretOnce` 因纳秒/单调时钟差异导致的 CI 失败。
 - **闲置标签页 CSRF 失效自愈**：`yumme_csrf` Cookie 有效期与会话 7 天绝对期限对齐（原为 gorilla/csrf 固定 12 小时默认值，长时间挂机的标签页会话仍有效但 CSRF Cookie 已过期）；CSRF 拒绝统一返回 `403` 并携带 `X-Yumme-Error: csrf_invalid` 响应头，Web 控制台据此单飞静默 `GET /auth/csrf` 刷新令牌并对原请求至多重试一次，不再要求手动刷新页面；业务 `403` 不重试，CSRF 安全属性与来源校验全部保持不变。
 - **自动部署扫描与调度索引加固**：`builds` 新增 `auto_deploy_handled` 标记（已消费的自动部署候选翻转为已处理，扫描窗口不再被旧 `auto_deploy` 历史占满），长构建历史下 Git 推送触发的自动部署依旧及时；基线新增活跃构建、节点在途占用、产物校验、自动部署候选、快照引用、发布构建与过期观察共 7 个部分/复合索引；删除应用时在同一事务释放其自定义域名声明，域名立即可复用；过期源码快照回收时清空 `entries` JSONB 大字段；审计事件按实例保留期（默认 90 天）在后台循环中以 1,000 行批次清理。
+- **内置仓库空桶 GC 优雅跳过与终端停机状态码修正**：`yumme-registry-gc` CronJob 在全新空仓库（尚未创建 `/docker/registry/v2/repositories` 前缀）按 no-op 退出 0，真实存储/鉴权错误仍原样失败；控制面停机关闭终端 broker 后拒绝新会话返回 `503 Service Unavailable` 并审计 `SHUTDOWN`，不再误报 `429` 容量耗尽。
 
 ### 优化
 - **BuildKit 按宿主机规格自适应配置**：两层 BuildKit 的 `render-config` initContainer 按宿主机 CPU/内存自适应改写 `max-parallelism` 与 `gckeepstorage`（专用层并发钳位 `[1, 16]`、GC 缓存 `[4, 32] GiB` 全自适应；共享层以档位基线起步、仅 ≥4 CPU 且 >5 GiB 内存的大规格宿主机只增不减），镜像加速源与内部 CA 条目原样保留。
