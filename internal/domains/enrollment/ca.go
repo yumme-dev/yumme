@@ -20,7 +20,20 @@ import (
 	"time"
 )
 
-func loadCA(config Config) (*x509.Certificate, crypto.Signer, []byte, error) {
+// maxCABundleCertificates caps how many CA certificates a bundle may
+// contain, so a hostile or misconfigured PEM file cannot balloon parsing
+// work. One certificate is the steady state; two appear during rollover.
+const maxCABundleCertificates = 8
+
+// loadCA parses every CERTIFICATE block in CACertificatePath as a CA bundle
+// supporting zero-downtime Worker CA rollover: block 1 is the active issuing
+// CA, blocks 2..N are additional verification CAs (typically the previous
+// CA) that workers and the mTLS listener keep trusting while certificates
+// issued by them expire. Every block must parse as a valid, unexpired CA
+// certificate; the issuing CA must additionally be currently valid, cover a
+// full CertificateLifetime, and pair with CAPrivateKeyPath. Non-CERTIFICATE
+// blocks and trailing garbage are rejected.
+func loadCA(config Config) ([]*x509.Certificate, crypto.Signer, []byte, error) {
 	certificateData, err := readCAFile(config.CACertificatePath, false)
 	if err != nil {
 		return nil, nil, nil, ErrCA
@@ -30,19 +43,39 @@ func loadCA(config Config) (*x509.Certificate, crypto.Signer, []byte, error) {
 		return nil, nil, nil, ErrCA
 	}
 	defer clear(keyData)
-	block, rest := pem.Decode(certificateData)
-	if block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) != 0 {
-		return nil, nil, nil, ErrCA
-	}
-	certificate, err := x509.ParseCertificate(block.Bytes)
-	if err != nil || !certificate.IsCA || !certificate.BasicConstraintsValid || certificate.KeyUsage&x509.KeyUsageCertSign == 0 {
-		return nil, nil, nil, ErrCA
-	}
 	now := time.Now()
-	if now.Before(certificate.NotBefore) || now.Add(CertificateLifetime).After(certificate.NotAfter) {
+	var certificates []*x509.Certificate
+	rest := certificateData
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return nil, nil, nil, ErrCA
+		}
+		certificate, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !certificate.IsCA || !certificate.BasicConstraintsValid || certificate.KeyUsage&x509.KeyUsageCertSign == 0 {
+			return nil, nil, nil, ErrCA
+		}
+		// Verification CAs from a previous rollover may predate the current
+		// issuance window, but no bundle member may already be expired.
+		if !now.Before(certificate.NotAfter) {
+			return nil, nil, nil, ErrCA
+		}
+		certificates = append(certificates, certificate)
+		if len(bytes.TrimSpace(rest)) == 0 {
+			break
+		}
+		if len(certificates) >= maxCABundleCertificates {
+			return nil, nil, nil, ErrCA
+		}
+	}
+	// The first certificate is the active issuing CA: valid right now, long
+	// enough to cover a full leaf lifetime, and its key pairs with the file.
+	issuing := certificates[0]
+	if now.Before(issuing.NotBefore) || now.Add(CertificateLifetime).After(issuing.NotAfter) {
 		return nil, nil, nil, ErrCA
 	}
-	block, rest = pem.Decode(keyData)
+	block, rest := pem.Decode(keyData)
 	if block == nil || len(bytes.TrimSpace(rest)) != 0 || x509.IsEncryptedPEMBlock(block) {
 		return nil, nil, nil, ErrCA
 	}
@@ -66,10 +99,16 @@ func loadCA(config Config) (*x509.Certificate, crypto.Signer, []byte, error) {
 		return nil, nil, nil, ErrCA
 	}
 	publicDER, err := x509.MarshalPKIXPublicKey(signer.Public())
-	if err != nil || !bytes.Equal(publicDER, certificate.RawSubjectPublicKeyInfo) {
+	if err != nil || !bytes.Equal(publicDER, issuing.RawSubjectPublicKeyInfo) {
 		return nil, nil, nil, ErrCA
 	}
-	return certificate, signer, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw}), nil
+	// Re-encode the whole bundle in file order: workers receive every CA
+	// they must trust (issuing first, rollover predecessors after).
+	bundle := make([]byte, 0, len(certificateData))
+	for _, certificate := range certificates {
+		bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw})...)
+	}
+	return certificates, signer, bundle, nil
 }
 
 // 只接受单个普通文件；私钥至少 0600（或0400），不接受链接和组/其他用户权限。

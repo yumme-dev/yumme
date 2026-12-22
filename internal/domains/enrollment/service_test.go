@@ -152,10 +152,11 @@ func TestCAFileProtectionAndIdentity(t *testing.T) {
 			case "公私钥不匹配":
 				config.CAPrivateKeyPath = makeCA(t).CAPrivateKeyPath
 			case "非CA", "证书不足30天":
-				certificate, signer, _, err := loadCA(config)
+				certificates, signer, _, err := loadCA(config)
 				if err != nil {
 					t.Fatal(err)
 				}
+				certificate := certificates[0]
 				if name == "非CA" {
 					certificate.IsCA = false
 				} else {
@@ -179,6 +180,182 @@ func TestCAFileProtectionAndIdentity(t *testing.T) {
 	config := makeCA(t)
 	if _, _, _, err := loadCA(config); err != nil {
 		t.Fatalf("合法CA被拒: %v", err)
+	}
+}
+
+// makeCACertificate mints a self-signed CA certificate and returns its PEM
+// form plus the PEM and in-memory signer of its private key.
+func makeCACertificate(t *testing.T, commonName string) (certPEM, keyPEM []byte, signer crypto.Signer) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: commonName}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(365 * 24 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), key
+}
+
+// parseCertificatesPEM decodes every CERTIFICATE block of a PEM bundle.
+func parseCertificatesPEM(t *testing.T, bundle []byte) []*x509.Certificate {
+	t.Helper()
+	var certificates []*x509.Certificate
+	rest := bundle
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		certificate, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		certificates = append(certificates, certificate)
+	}
+	return certificates
+}
+
+// writeCAFiles materializes a CA bundle plus private key into a fresh temp
+// directory as a loadCA/NewService Config.
+func writeCAFiles(t *testing.T, certificatePEM, keyPEM []byte) Config {
+	t.Helper()
+	root := t.TempDir()
+	config := Config{CACertificatePath: filepath.Join(root, "node-ca.pem"), CAPrivateKeyPath: filepath.Join(root, "node-ca-key.pem")}
+	if err := os.WriteFile(config.CACertificatePath, certificatePEM, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.CAPrivateKeyPath, keyPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return config
+}
+
+// signLeaf issues a client-auth leaf certificate under the given CA.
+func signLeaf(t *testing.T, ca *x509.Certificate, caSigner crypto.Signer) *x509.Certificate {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	template := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "worker-x"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, template, ca, key.Public(), caSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return certificate
+}
+
+// TestMultiCABundleRollover covers zero-downtime CA rollover: a two-CA PEM
+// bundle loads, the listener pool trusts certificates from both CAs, new
+// issuance uses the active (first) CA and hands workers the full bundle,
+// and insecure bundles are rejected with ErrCA.
+func TestMultiCABundleRollover(t *testing.T) {
+	newCAPEM, newKeyPEM, newSigner := makeCACertificate(t, "Yumme滚动新CA")
+	oldCAPEM, oldKeyPEM, oldSigner := makeCACertificate(t, "Yumme滚动旧CA")
+	newCA, oldCA := parseCertificatesPEM(t, newCAPEM)[0], parseCertificatesPEM(t, oldCAPEM)[0]
+	bundle := append(bytes.Clone(newCAPEM), bytes.Clone(oldCAPEM)...)
+
+	// A two-CA bundle loads cleanly: issuing CA first, predecessor second.
+	config := writeCAFiles(t, bundle, newKeyPEM)
+	certificates, _, caPEM, err := loadCA(config)
+	if err != nil {
+		t.Fatalf("双CA捆绑被拒: %v", err)
+	}
+	if len(certificates) != 2 || !certificates[0].Equal(newCA) || !certificates[1].Equal(oldCA) {
+		t.Fatalf("捆绑内容或顺序错误: %d", len(certificates))
+	}
+	if !bytes.Equal(caPEM, bundle) {
+		t.Fatal("返回的CA捆绑与文件不一致")
+	}
+	// A single-certificate file remains valid (no rollover in progress).
+	if single, _, singlePEM, err := loadCA(writeCAFiles(t, newCAPEM, newKeyPEM)); err != nil || len(single) != 1 || !bytes.Equal(singlePEM, newCAPEM) {
+		t.Fatalf("单CA捆绑被拒: %d %v", len(single), err)
+	}
+
+	// Service-level behavior over the two-CA bundle.
+	db := testkit.OpenDatabase(t)
+	if err := db.Create(&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO execution_nodes(id, name, worker_id) VALUES('301','节点甲','worker-a')").Error; err != nil {
+		t.Fatal(err)
+	}
+	access, err := authorization.NewAccess(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewService(db, access, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ClientCAPool verifies certificates signed by BOTH the new and the old CA.
+	pool := service.ClientCAPool()
+	for _, ca := range []struct {
+		name        string
+		certificate *x509.Certificate
+		signer      crypto.Signer
+	}{
+		{"新CA", newCA, newSigner}, {"旧CA", oldCA, oldSigner},
+	} {
+		leafCertificate := signLeaf(t, ca.certificate, ca.signer)
+		if _, err := leafCertificate.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+			t.Fatalf("ClientCAPool无法验证%s签发的证书: %v", ca.name, err)
+		}
+	}
+
+	// Fresh issuance signs with the active issuing CA and returns the full
+	// bundle so workers trust old and new CAs seamlessly.
+	ctx := context.Background()
+	token, err := service.CreateRegistration(ctx, authorization.Principal{UserID: "101", AuthVersion: 1}, "301")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := service.Register(ctx, RegisterInput{Token: token.Token, CSRPEM: edCSR(t), Transport: Transport{TLS: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerCertificate := leaf(t, issued)
+	if err := workerCertificate.CheckSignatureFrom(newCA); err != nil {
+		t.Fatalf("新证书不是由新CA签发: %v", err)
+	}
+	returnedBundle := parseCertificatesPEM(t, issued.CACertificatePEM)
+	if len(returnedBundle) != 2 || !returnedBundle[0].Equal(newCA) || !returnedBundle[1].Equal(oldCA) {
+		t.Fatalf("返回的CA捆绑应包含新旧CA: %d", len(returnedBundle))
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(issued.CACertificatePEM) {
+		t.Fatal("返回的CA捆绑无法解析为信任池")
+	}
+	if _, err := workerCertificate.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		t.Fatalf("新证书未通过返回捆绑验证: %v", err)
+	}
+
+	// Rejections: issuing certificate must pair with the private key file.
+	if _, _, _, err := loadCA(writeCAFiles(t, bundle, oldKeyPEM)); !errors.Is(err, ErrCA) {
+		t.Fatal("首证书与私钥不匹配被接受")
+	}
+	// A non-CA certificate inside the bundle is rejected.
+	nonCAPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: signLeaf(t, newCA, newSigner).Raw})
+	if _, _, _, err := loadCA(writeCAFiles(t, append(bytes.Clone(newCAPEM), nonCAPEM...), newKeyPEM)); !errors.Is(err, ErrCA) {
+		t.Fatal("捆绑中的非CA证书被接受")
+	}
+	// Trailing junk after the last PEM block is rejected.
+	if _, _, _, err := loadCA(writeCAFiles(t, append(bytes.Clone(bundle), []byte("trailing junk\n")...), newKeyPEM)); !errors.Is(err, ErrCA) {
+		t.Fatal("捆绑尾随垃圾被接受")
 	}
 }
 

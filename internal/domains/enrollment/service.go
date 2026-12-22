@@ -19,14 +19,15 @@ import (
 )
 
 type Service struct {
-	db            *gorm.DB
-	access        *authorization.Access
-	ca            *x509.Certificate
-	signer        crypto.Signer
-	caPEM         []byte
-	allowLoopback bool
-	onRevoke      func(Identity)
-	now           func() time.Time
+	db              *gorm.DB
+	access          *authorization.Access
+	ca              *x509.Certificate
+	verificationCAs []*x509.Certificate
+	signer          crypto.Signer
+	caPEM           []byte
+	allowLoopback   bool
+	onRevoke        func(Identity)
+	now             func() time.Time
 }
 
 func NewService(db *gorm.DB, access *authorization.Access, config Config) (*Service, error) {
@@ -37,15 +38,21 @@ func NewService(db *gorm.DB, access *authorization.Access, config Config) (*Serv
 	if err != nil {
 		return nil, err
 	}
-	return &Service{db: db, access: access, ca: ca, signer: signer, caPEM: caPEM, allowLoopback: config.AllowInsecureLoopback, onRevoke: config.OnRevoke, now: func() time.Time { return time.Now().UTC() }}, nil
+	// ca[0] is the active issuing CA; the remaining entries are additional
+	// verification CAs from the bundle (the previous CA during rollover).
+	return &Service{db: db, access: access, ca: ca[0], verificationCAs: ca[1:], signer: signer, caPEM: caPEM, allowLoopback: config.AllowInsecureLoopback, onRevoke: config.OnRevoke, now: func() time.Time { return time.Now().UTC() }}, nil
 }
 
-// ClientCAPool provides an independent pool containing only this instance's
-// issuing CA for the standalone worker listener; it never exposes the
-// signing key.
+// ClientCAPool provides an independent pool containing the full CA bundle:
+// the active issuing CA plus any additional verification CAs (e.g. the
+// previous CA during rollover), so worker certificates issued by either CA
+// verify on the standalone worker listener; it never exposes the signing key.
 func (s *Service) ClientCAPool() *x509.CertPool {
 	pool := x509.NewCertPool()
 	pool.AddCert(s.ca)
+	for _, certificate := range s.verificationCAs {
+		pool.AddCert(certificate)
+	}
 	return pool
 }
 
