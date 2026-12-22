@@ -262,6 +262,10 @@ type RotationManagerConfig struct {
 	OnRotated func(context.Context) error
 	// OnRotationError 轮换失败的观测出口（不影响运行，仅在窗口内重试）。
 	OnRotationError func(error)
+	// SyncRetryBackoff overrides the short exponential backoff (default
+	// 1s/2s/4s) used for the OnRotated callback before the failure degrades to
+	// per-tick retries.
+	SyncRetryBackoff []time.Duration
 }
 
 // RotationManager 周期检查身份文件的 RotateAfter：到达轮换点即执行
@@ -269,13 +273,15 @@ type RotationManagerConfig struct {
 // OnRotationError 观测并按检查间隔重试（服务端 7 天窗口提供充足兜底）。
 // ctx 取消后 Run 返回，不留下未退出的定时器。
 type RotationManager struct {
-	options   RotateOptions
-	interval  time.Duration
-	holder    *CertificateHolder
-	onRotated func(context.Context) error
-	onError   func(error)
-	mu        sync.Mutex
-	state     NodeState
+	options     RotateOptions
+	interval    time.Duration
+	holder      *CertificateHolder
+	onRotated   func(context.Context) error
+	onError     func(error)
+	syncBackoff []time.Duration
+	mu          sync.Mutex
+	state       NodeState
+	pendingSync bool
 }
 
 // NewRotationManager 装配轮换管理器：启动即读取状态目录身份文件（拿到
@@ -303,13 +309,32 @@ func NewRotationManager(config RotationManagerConfig, holder *CertificateHolder)
 		interval = time.Hour
 	}
 	return &RotationManager{
-		options:   RotateOptions{Server: server, StateDir: config.StateDir, ServerCA: config.ServerCA},
-		interval:  interval,
-		holder:    holder,
-		onRotated: config.OnRotated,
-		onError:   config.OnRotationError,
-		state:     state,
+		options:     RotateOptions{Server: server, StateDir: config.StateDir, ServerCA: config.ServerCA},
+		interval:    interval,
+		holder:      holder,
+		onRotated:   config.OnRotated,
+		onError:     config.OnRotationError,
+		syncBackoff: normalizeSyncBackoff(config.SyncRetryBackoff),
+		state:       state,
 	}, nil
+}
+
+// defaultSyncRetryBackoff retries the post-rotation Secret sync quickly before
+// degrading to per-tick retries, so a transient API hiccup does not leave the
+// cluster Secret stale until the next rotation window (~23 days).
+var defaultSyncRetryBackoff = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+
+func normalizeSyncBackoff(backoff []time.Duration) []time.Duration {
+	result := make([]time.Duration, 0, len(backoff))
+	for _, delay := range backoff {
+		if delay > 0 {
+			result = append(result, delay)
+		}
+	}
+	if len(result) == 0 {
+		return defaultSyncRetryBackoff
+	}
+	return result
 }
 
 // State 返回最近一次已知的身份状态（轮换成功后为新证书身份）。
@@ -336,7 +361,16 @@ func (m *RotationManager) Run(ctx context.Context) error {
 }
 
 func (m *RotationManager) rotateOnce(ctx context.Context) {
-	if ctx.Err() != nil || !m.shouldRotate(time.Now()) {
+	if ctx.Err() != nil {
+		return
+	}
+	// A previous tick may have rotated the certificate but failed to sync the
+	// Secret back to the cluster: retry the sync on every tick until it
+	// succeeds, even when no new rotation is due.
+	if m.retryPendingSync(ctx) {
+		return
+	}
+	if !m.shouldRotate(time.Now()) {
 		return
 	}
 	state, err := RotateCertificate(ctx, m.options)
@@ -355,14 +389,61 @@ func (m *RotationManager) rotateOnce(ctx context.Context) {
 		m.report(err)
 		return
 	}
-	if m.onRotated != nil {
-		if err := m.onRotated(ctx); err != nil {
-			m.report(fmt.Errorf("workerexec: 轮换后同步状态失败: %w", err))
-		}
-	}
+	// The rotated identity is already live (holder + disk): record it now so
+	// State() stays truthful even while the Secret sync is still pending.
 	m.mu.Lock()
 	m.state = state
 	m.mu.Unlock()
+	if m.onRotated != nil {
+		if err := m.syncRotated(ctx); err != nil {
+			// Never abandon the Secret sync: the certificate rotated locally but
+			// the cluster Secret still holds the old material. Flag the sync as
+			// pending so subsequent ticks retry it instead of silently waiting
+			// for the next rotation window.
+			m.mu.Lock()
+			m.pendingSync = true
+			m.mu.Unlock()
+			m.report(fmt.Errorf("workerexec: 轮换后同步状态失败，将在后续检查间隔重试: %w", err))
+		}
+	}
+}
+
+// retryPendingSync retries a pending Secret sync once; it reports whether the
+// tick has been fully consumed by the retry.
+func (m *RotationManager) retryPendingSync(ctx context.Context) bool {
+	m.mu.Lock()
+	pending := m.pendingSync && m.onRotated != nil
+	m.mu.Unlock()
+	if !pending {
+		return false
+	}
+	if err := m.syncRotated(ctx); err != nil {
+		m.report(fmt.Errorf("workerexec: 轮换后同步状态重试失败，将在下一检查间隔重试: %w", err))
+		return true
+	}
+	m.mu.Lock()
+	m.pendingSync = false
+	m.mu.Unlock()
+	return false
+}
+
+// syncRotated invokes the OnRotated callback with a short exponential backoff
+// (3 retries) so transient Secret-sync failures are absorbed immediately.
+func (m *RotationManager) syncRotated(ctx context.Context) error {
+	err := m.onRotated(ctx)
+	for _, delay := range m.syncBackoff {
+		if err == nil {
+			return nil
+		}
+		m.report(fmt.Errorf("workerexec: 轮换后同步状态失败，即将重试: %w", err))
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		err = m.onRotated(ctx)
+	}
+	return err
 }
 
 // shouldRotate 判断当前时间是否已到轮换点。

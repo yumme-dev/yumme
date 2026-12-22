@@ -544,3 +544,52 @@ func TestRuntimeCollectorEmitsLostWhenDeploymentDisappears(t *testing.T) {
 	}
 	waitFor(t, 2*time.Second, func() bool { return executor.collectorHandle(testWorkspace, testApplication) == nil })
 }
+
+// TestProgressDeadlineExceededDetectsSpaceNamespaceDeployment proves the
+// deadline check looks up the deployment in prod-<space_slug> by its
+// <app_name>-default name: before the fix the lookup ran against the legacy
+// fixed namespace and ID-derived name and never found the deployment, so the
+// release hung in WAITING_READY forever.
+func TestProgressDeadlineExceededDetectsSpaceNamespaceDeployment(t *testing.T) {
+	executor, client, _, _ := newExecutorFixture(t)
+	change := kube.RuntimeChange{Release: kube.Release{ID: "release-1", WorkspaceID: testWorkspace, ApplicationID: testApplication, SpaceSlug: "team", AppName: "demo-app", Image: testAppImage, ConfigRevision: 1, Placement: kube.NodeTarget{Name: testNodeName, UID: types.UID(testNodeUID)}}, OperationID: "operation-1", ExpectedGeneration: 1}
+	namespace := kube.RuntimeNamespaceFor("team")
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: kube.DeployedName("demo-app"), Namespace: namespace, UID: types.UID("deploy-uid"),
+		Labels: map[string]string{kube.LabelManaged: "worker", kube.LabelGeneration: "1", kube.LabelOperation: "operation-1", kube.LabelRelease: "release-1"},
+	}, Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}}}
+	if _, err := client.AppsV1().Deployments(namespace).Create(context.Background(), deployment, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// The test fixture reactor reassigns UIDs on create; read back the stored
+	// object and key the evidence to the UID the fake actually persisted.
+	stored, err := client.AppsV1().Deployments(namespace).Get(context.Background(), kube.DeployedName("demo-app"), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !executor.progressDeadlineExceeded(context.Background(), change, kube.RuntimeEvidence{DeploymentUID: stored.UID}) {
+		t.Fatal("prod-<space> 中的 ProgressDeadlineExceeded 未被识别为 FAILED")
+	}
+	// Legacy commands without space/app names keep falling back to the
+	// installed fixed namespace and ID-derived deployment name.
+	legacyChange := change
+	legacyChange.Release.SpaceSlug, legacyChange.Release.AppName = "", ""
+	legacy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: kube.AppName(testApplication), Namespace: testRuntimeNamespace, UID: types.UID("legacy-uid"),
+		Labels: map[string]string{kube.LabelManaged: "worker", kube.LabelGeneration: "1", kube.LabelOperation: "operation-1", kube.LabelRelease: "release-1"},
+	}, Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}}}
+	if _, err := client.AppsV1().Deployments(testRuntimeNamespace).Create(context.Background(), legacy, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	legacyStored, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !executor.progressDeadlineExceeded(context.Background(), legacyChange, kube.RuntimeEvidence{DeploymentUID: legacyStored.UID}) {
+		t.Fatal("旧命令的 ProgressDeadlineExceeded 未被识别为 FAILED")
+	}
+	// Evidence pointing at a different UID must never report failure.
+	if executor.progressDeadlineExceeded(context.Background(), change, kube.RuntimeEvidence{DeploymentUID: types.UID("other-uid")}) {
+		t.Fatal("UID不一致时不得上报失败")
+	}
+}

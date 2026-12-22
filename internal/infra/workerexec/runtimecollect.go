@@ -93,7 +93,7 @@ func newRuntimeSidecar(exec *Executor, command *platformv1.WorkerDeploymentComma
 func (s *runtimeSidecar) start(ctx context.Context) {
 	s.wg.Add(1)
 	go s.run(ctx)
-	if s.exec.metrics != nil {
+	if s.exec.metricsHub != nil {
 		s.wg.Add(1)
 		go s.runMetrics(ctx)
 	}
@@ -360,16 +360,20 @@ func (s *runtimeSidecar) emitLogChunk() {
 	}
 }
 
-// runMetrics 按观察间隔对当前发布 Pod 采样一次；任何失败只跳过本轮。
-// seen 与 kube.MetricsCollector 的内部基线同步记账（每次采集出现的 Pod 都记录
-// 采集时刻），保证发射窗口与采集器差值窗口一致；lastSent 保证 journal 幂等键
-// (pod_uid, collected_unix_milli) 对同一 Pod 严格递增。
+// runMetrics reads this release's pod sample from the shared cluster metrics
+// hub: the hub performs at most ONE kubelet scrape per observe interval for all
+// apps on the node (single-flight), so scrape cost stays O(1) regardless of app
+// count, and windowMillis comes from the hub's coherent scrape cadence instead
+// of per-sidecar timings. Failures only skip the round; lastSent keeps the
+// journal idempotency key (pod_uid, collected_unix_milli) strictly increasing
+// per pod, and lastEmittedAt suppresses re-emitting a snapshot the sidecar has
+// already sent when an overlapping tick served the same hub snapshot.
 func (s *runtimeSidecar) runMetrics(ctx context.Context) {
 	defer s.wg.Done()
 	ticker := time.NewTicker(s.exec.options.ObserveInterval)
 	defer ticker.Stop()
-	seen := map[types.UID]time.Time{}
 	lastSent := map[types.UID]int64{}
+	var lastEmittedAt time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -381,7 +385,7 @@ func (s *runtimeSidecar) runMetrics(ctx context.Context) {
 			if target.podUID == "" {
 				continue
 			}
-			samples, err := s.exec.metrics.Collect(ctx)
+			sample, observedAt, windowMillis, err := s.exec.metricsHub.Sample(ctx, target.podUID)
 			if err != nil {
 				// 可运维性：指标采集失败按旁路语义静默重试，但把首轮失败落节点日志。
 				if _, seen := s.metricErrLogged[err.Error()]; !seen {
@@ -399,25 +403,21 @@ func (s *runtimeSidecar) runMetrics(ctx context.Context) {
 					delete(s.metricErrLogged, key)
 				}
 			}
-			for _, sample := range samples {
-				previous, hasPrevious := seen[sample.PodUID]
-				if sample.PodUID == target.podUID {
-					s.emitMetric(sample, previous, hasPrevious, lastSent)
-				}
-				seen[sample.PodUID] = sample.CollectedAt
+			if observedAt.Equal(lastEmittedAt) {
+				continue
 			}
+			s.emitMetric(sample, windowMillis, lastSent)
+			lastEmittedAt = observedAt
 		}
 	}
 }
 
 // emitMetric 只在 CPU 差值与内存同时可得且窗口为正时发射一次采样；
-// collected_unix_milli 使用 worker 本地时钟（服务端只拒时间回退与同键异值）。
-func (s *runtimeSidecar) emitMetric(sample kube.MetricSample, previous time.Time, hasPrevious bool, lastSent map[types.UID]int64) {
-	if !hasPrevious || sample.CPUCores == nil || sample.MemoryWorkingSetBytes == nil {
-		return
-	}
-	windowMillis := sample.CollectedAt.Sub(previous).Milliseconds()
-	if windowMillis <= 0 {
+// windowMillis 由共享 metricsHub 提供（两次成功集群抓取的精确间隔，与采集器
+// CPU counter 差值窗口一致）；collected_unix_milli 使用 worker 本地时钟
+// （服务端只拒时间回退与同键异值）。
+func (s *runtimeSidecar) emitMetric(sample kube.MetricSample, windowMillis int64, lastSent map[types.UID]int64) {
+	if sample.CPUCores == nil || sample.MemoryWorkingSetBytes == nil || windowMillis <= 0 {
 		return
 	}
 	nanoCores := math.Round(*sample.CPUCores * float64(windowMillis) * 1e6)

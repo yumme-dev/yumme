@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	goruntime "runtime"
 	"sync"
 	"testing"
 	"time"
@@ -648,4 +649,95 @@ func waitForCondition(t *testing.T, condition func() bool, description string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", description)
+}
+
+// ---------------------------------------------------------------------------
+// Bounded stdin queue (dedicated writer goroutine)
+// ---------------------------------------------------------------------------
+
+// A container that stops reading stdin must never block the worker control
+// stream: STDIN enqueues are non-blocking and drop surplus payloads, and
+// CLOSE unwinds every session goroutine (verified under -race).
+func TestStdinBackpressureDropsInsteadOfBlockingAndCleansUp(t *testing.T) {
+	manager, executor := newTestManager(t, fixtureClientset(), nil, nil)
+	baseline := goruntime.NumGoroutine()
+	// The stream never reads stdin: every payload parks in the bounded queue.
+	executor.onStream = func(ctx context.Context, _ remotecommand.StreamOptions) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	outputs := newEmitCollector()
+	if err := manager.HandleCommand(context.Background(), openCommand("bp", nil), outputs.emit); err != nil {
+		t.Fatalf("OPEN: %v", err)
+	}
+	outputs.waitFor(t, KindOpened)
+	// Far more payloads than the queue holds; every enqueue must return
+	// immediately instead of blocking the caller.
+	deadline := time.Now().Add(2 * time.Second)
+	for i := 0; i < stdinQueueDepth*4; i++ {
+		if time.Now().After(deadline) {
+			t.Fatal("STDIN enqueue blocked on a full queue")
+		}
+		cmd := &platformv1.WorkerExecCommand{SessionId: "bp", Kind: KindStdin, Stdin: []byte("x")}
+		if err := manager.HandleCommand(context.Background(), cmd, outputs.emit); err != nil {
+			t.Fatalf("STDIN: %v", err)
+		}
+	}
+	// CLOSE unwinds the session and its goroutines.
+	if err := manager.HandleCommand(context.Background(), &platformv1.WorkerExecCommand{SessionId: "bp", Kind: KindClose}, outputs.emit); err != nil {
+		t.Fatalf("CLOSE: %v", err)
+	}
+	exit := outputs.waitFor(t, KindExit)
+	if exit.ExitCode != 0 || exit.ErrorCode != "" {
+		t.Fatalf("expected clean EXIT, got code=%d errCode=%q", exit.ExitCode, exit.ErrorCode)
+	}
+	waitForCondition(t, func() bool { return manager.ActiveSessions() == 0 }, "session cleanup")
+	// No goroutine leaks: the dedicated stdin writer, the idle watchdog, the
+	// reader-close watcher and the stream goroutine must all have exited.
+	waitForCondition(t, func() bool { return goruntime.NumGoroutine() <= baseline+1 }, "session goroutines to settle")
+}
+
+// The dedicated stdin writer applies payloads strictly in order even when
+// STDIN commands arrive back to back, and CLOSE after delivery exits cleanly.
+func TestStdinDeliversPayloadsInOrder(t *testing.T) {
+	manager, executor := newTestManager(t, fixtureClientset(), nil, nil)
+	const payloads = 16
+	digits := []byte("0123456789abcdef")
+	received := make(chan byte, payloads)
+	executor.onStream = func(ctx context.Context, opts remotecommand.StreamOptions) error {
+		buf := make([]byte, payloads)
+		if _, err := io.ReadFull(opts.Stdin, buf); err != nil {
+			return err
+		}
+		for _, b := range buf {
+			received <- b
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	outputs := newEmitCollector()
+	if err := manager.HandleCommand(context.Background(), openCommand("order", nil), outputs.emit); err != nil {
+		t.Fatalf("OPEN: %v", err)
+	}
+	outputs.waitFor(t, KindOpened)
+	for i := 0; i < payloads; i++ {
+		cmd := &platformv1.WorkerExecCommand{SessionId: "order", Kind: KindStdin, Stdin: digits[i : i+1]}
+		if err := manager.HandleCommand(context.Background(), cmd, outputs.emit); err != nil {
+			t.Fatalf("STDIN %d: %v", i, err)
+		}
+	}
+	for i := 0; i < payloads; i++ {
+		select {
+		case got := <-received:
+			if got != digits[i] {
+				t.Fatalf("payload %d out of order: got %q want %q", i, got, digits[i])
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("payload %d never arrived", i)
+		}
+	}
+	if err := manager.HandleCommand(context.Background(), &platformv1.WorkerExecCommand{SessionId: "order", Kind: KindClose}, outputs.emit); err != nil {
+		t.Fatalf("CLOSE: %v", err)
+	}
+	waitForCondition(t, func() bool { return manager.ActiveSessions() == 0 }, "session cleanup")
 }

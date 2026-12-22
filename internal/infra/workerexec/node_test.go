@@ -164,6 +164,11 @@ func TestNodeRESTConfigValidatesInputs(t *testing.T) {
 	if config.Host != "https://kube.example:6443" || config.TLSClientConfig.Insecure || len(config.TLSClientConfig.CAData) == 0 || config.BearerTokenFile != tokenPath {
 		t.Fatalf("rest.Config装配不正确: %+v", config)
 	}
+	// The client-go defaults (5 QPS / 10 burst) throttle steady-state worker
+	// operations at roughly 3-4 apps; the worker must run with raised limits.
+	if config.QPS != 50 || config.Burst != 100 {
+		t.Fatalf("worker客户端限速配置不正确: QPS=%v Burst=%d", config.QPS, config.Burst)
+	}
 }
 
 func TestLoadInstalledCapabilitiesDefaultsAndOverrides(t *testing.T) {

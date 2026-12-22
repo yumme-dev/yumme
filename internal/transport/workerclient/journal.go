@@ -9,7 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
+	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
@@ -22,6 +25,20 @@ const maxAttemptLogBytes = 20 << 20
 // 超出即截断保护本地发送队列。
 const maxRuntimeLogStreamBytes = 4 << 20
 
+// maxTrackedExecutions bounds tracked executions; only active (non-done) or
+// unacked executions count against it because completed executions with no
+// pending entries are compacted away on the paths below.
+const maxTrackedExecutions = 1024
+
+// completedDedupWindow keeps this many most-recently-completed executions so
+// immediate redelivery of the same command is still detected as duplicate;
+// older completed executions are evicted with their bookkeeping.
+const completedDedupWindow = 256
+
+// journalFlushInterval drives the coalesced background flush of high-frequency
+// mutations (log chunks, acks); critical transitions still flush inline.
+const journalFlushInterval = 50 * time.Millisecond
+
 type journalEntry struct {
 	Channel, ExecutionID string
 	Seq                  int64
@@ -30,6 +47,10 @@ type journalEntry struct {
 type journalExecution struct {
 	Fingerprint string
 	Done        bool
+	// Order is a monotonic completion counter identifying the most recently
+	// completed executions during compaction. Legacy snapshots carry Order 0
+	// and simply compact first, which is safe: Version stays 1.
+	Order uint64
 }
 type journalState struct {
 	Version     int
@@ -43,12 +64,26 @@ type journalState struct {
 
 // Journal 用0600快照、同目录原子替换及文件/目录fsync保存待确认事件；不持久化调度秘密。
 // 占满时失败关闭，不删除未ACK的成功/失败状态；运维需恢复连接或明确处理磁盘容量。
+// 关键状态转换（begin/done/generation/序号播种/终态事件）同步落盘；高频日志块
+// 与 ACK 在内存中合并，由后台 flusher 周期性写盘，不再阻塞流接收循环。
 type Journal struct {
 	mu        sync.Mutex
 	directory string
 	root      *os.Root
 	maxBytes  int64
 	state     journalState
+	// dirty marks state mutated in memory but not yet persisted by the
+	// coalesced flusher (high-frequency log appends and acks).
+	dirty bool
+	// completedCounter is the monotonic source of journalExecution.Order.
+	completedCounter uint64
+	// flushKick wakes the flusher as soon as dirty work exists; flushStop /
+	// flushDone own the flusher lifecycle.
+	flushKick chan struct{}
+	flushStop chan struct{}
+	flushDone chan struct{}
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func OpenJournal(directory string, maxBytes int64) (*Journal, error) {
@@ -79,9 +114,10 @@ func OpenJournal(directory string, maxBytes int64) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	journal := &Journal{directory: absolute, root: root, maxBytes: maxBytes, state: journalState{Version: 1, Sequences: map[string]int64{}, LogBytes: map[string]int64{}, Truncated: map[string]bool{}, Executions: map[string]journalExecution{}, Generations: map[string]int64{}}}
+	journal := &Journal{directory: absolute, root: root, maxBytes: maxBytes, state: journalState{Version: 1, Sequences: map[string]int64{}, LogBytes: map[string]int64{}, Truncated: map[string]bool{}, Executions: map[string]journalExecution{}, Generations: map[string]int64{}}, flushKick: make(chan struct{}, 1), flushStop: make(chan struct{}), flushDone: make(chan struct{})}
 	file, err := root.Open("journal.json")
 	if errors.Is(err, os.ErrNotExist) {
+		go journal.flushLoop()
 		return journal, nil
 	}
 	if err != nil {
@@ -129,14 +165,79 @@ func OpenJournal(directory string, maxBytes int64) (*Journal, error) {
 			return nil, workerprotocol.ErrProtocol
 		}
 	}
+	// Resume the completion counter above any persisted order so newly
+	// completed executions always sort newer than reloaded ones.
+	for _, value := range journal.state.Executions {
+		if value.Order > journal.completedCounter {
+			journal.completedCounter = value.Order
+		}
+	}
+	go journal.flushLoop()
 	return journal, nil
 }
-func (j *Journal) Close() error { return j.root.Close() }
+func (j *Journal) Close() error {
+	j.closeOnce.Do(func() {
+		close(j.flushStop)
+		<-j.flushDone
+		j.mu.Lock()
+		if j.dirty {
+			j.closeErr = j.save()
+		}
+		j.mu.Unlock()
+		j.closeErr = errors.Join(j.closeErr, j.root.Close())
+	})
+	return j.closeErr
+}
+
+// flushLoop coalesces high-frequency journal mutations into periodic disk
+// writes so log appends and acks never stall the worker stream on fsync.
+// Failures keep the dirty flag so the next tick retries; callers observe the
+// latest error through Flush and Close.
+func (j *Journal) flushLoop() {
+	defer close(j.flushDone)
+	ticker := time.NewTicker(journalFlushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-j.flushStop:
+			return
+		case <-j.flushKick:
+		case <-ticker.C:
+		}
+		// Coalesce bursts: one snapshot per wake covers concurrent mutations.
+		select {
+		case <-j.flushKick:
+		default:
+		}
+		_ = j.Flush()
+	}
+}
+
+// Flush persists pending high-frequency mutations to disk; it is a no-op
+// when nothing is dirty and safe to call concurrently.
+func (j *Journal) Flush() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.dirty {
+		return nil
+	}
+	return j.save()
+}
 func (j *Journal) save() error {
 	data, err := json.Marshal(j.state)
 	if err != nil {
 		return err
 	}
+	if err := j.writeSnapshot(data); err != nil {
+		return err
+	}
+	j.dirty = false
+	return nil
+}
+
+// writeSnapshot atomically replaces journal.json with the pre-marshaled
+// snapshot bytes (0600, fsync on file and directory). Callers hold j.mu.
+func (j *Journal) writeSnapshot(data []byte) error {
 	if int64(len(data)) > j.maxBytes {
 		return workerprotocol.ErrSpoolFull
 	}
@@ -169,6 +270,14 @@ func (j *Journal) save() error {
 	}
 	defer directory.Close()
 	return directory.Sync()
+}
+
+func (j *Journal) markDirtyLocked() {
+	j.dirty = true
+	select {
+	case j.flushKick <- struct{}{}:
+	default:
+	}
 }
 func eventIdentity(message *platformv1.WorkerEnvelope) (string, string, int64, error) {
 	switch value := message.Payload.(type) {
@@ -286,22 +395,41 @@ func (j *Journal) append(message *platformv1.WorkerEnvelope) error {
 	entry := journalEntry{Channel: channel, ExecutionID: id, Seq: seq, Payload: payload}
 	j.state.Entries = append(j.state.Entries, entry)
 	j.state.Sequences[key] = seq
-	// 给关键状态保留1MiB空间，日志满时不能阻塞成功/停止事实的持久发送。
-	if channel == "build-log" || channel == "runtime-log" {
-		data, _ := json.Marshal(j.state)
+	// Marshal once: the same bytes feed both the capacity guards and the
+	// snapshot write, removing the previous per-chunk double marshal.
+	data, err := json.Marshal(j.state)
+	if err == nil && (channel == "build-log" || channel == "runtime-log") {
+		// 给关键状态保留1MiB空间，日志满时不能阻塞成功/停止事实的持久发送。
 		if int64(len(data)) > j.maxBytes-(1<<20) {
-			j.state.Entries = j.state.Entries[:len(j.state.Entries)-1]
-			j.state.Sequences[key] = oldSeq
-			j.state.LogBytes[id], j.state.Truncated[id] = oldLog, oldTruncated
-			return workerprotocol.ErrSpoolFull
+			err = workerprotocol.ErrSpoolFull
 		}
 	}
-	if err := j.save(); err != nil {
+	if err != nil {
 		j.state.Entries = j.state.Entries[:len(j.state.Entries)-1]
 		j.state.Sequences[key] = oldSeq
 		j.state.LogBytes[id], j.state.Truncated[id] = oldLog, oldTruncated
 		return err
 	}
+	rollback := func() {
+		j.state.Entries = j.state.Entries[:len(j.state.Entries)-1]
+		j.state.Sequences[key] = oldSeq
+		j.state.LogBytes[id], j.state.Truncated[id] = oldLog, oldTruncated
+	}
+	if channel == "build-event" || channel == "deployment" {
+		// Critical durability transition: terminal build facts and deployment
+		// observations flush synchronously so crash recovery invariants hold.
+		// writeSnapshot persists the whole state, including earlier coalesced
+		// mutations, so a successful write clears the dirty flag.
+		if err := j.writeSnapshot(data); err != nil {
+			rollback()
+			return err
+		}
+		j.dirty = false
+		return nil
+	}
+	// High-frequency log/metric chunks take the coalesced path: mutate
+	// memory, mark dirty and wake the flusher without ever fsyncing inline.
+	j.markDirtyLocked()
 	return nil
 }
 func (j *Journal) ack(value *platformv1.WorkerAck) error {
@@ -323,28 +451,28 @@ func (j *Journal) ack(value *platformv1.WorkerAck) error {
 	old := j.state.Entries
 	j.state.Entries = append(append([]journalEntry(nil), old[:index]...), old[index+1:]...)
 	// 运行日志流长期存活：条目全部确认后清零流预算记账，避免一次溢出把该流永久截断。
-	// 记账与删除同一次落盘，崩溃后重载不会残留过期的截断标记。
-	oldBytes, oldTruncated := j.state.LogBytes[value.ExecutionId], j.state.Truncated[value.ExecutionId]
-	drained := value.Channel == "runtime-log"
-	if drained {
-		for _, entry := range j.state.Entries {
-			if entry.Channel == value.Channel && entry.ExecutionID == value.ExecutionId {
-				drained = false
-				break
-			}
+	// 记账与删除合并到同一次快照落盘，崩溃后重载不会残留过期的截断标记。
+	lastForStream := true
+	for _, entry := range j.state.Entries {
+		if entry.Channel == value.Channel && entry.ExecutionID == value.ExecutionId {
+			lastForStream = false
+			break
 		}
 	}
+	drained := value.Channel == "runtime-log" && lastForStream
 	if drained {
 		delete(j.state.LogBytes, value.ExecutionId)
 		delete(j.state.Truncated, value.ExecutionId)
 	}
-	if err := j.save(); err != nil {
-		j.state.Entries = old
-		if drained {
-			j.state.LogBytes[value.ExecutionId], j.state.Truncated[value.ExecutionId] = oldBytes, oldTruncated
-		}
-		return err
+	// The ack may have fully drained a completed execution: compact now so
+	// its bookkeeping does not linger forever.
+	if lastForStream {
+		j.pruneCompletedLocked()
 	}
+	// Acks are high-frequency: mutate memory and coalesce the disk write.
+	// A crash before the flush only loses the ack itself; the entry is then
+	// redelivered at-least-once, which the control plane deduplicates.
+	j.markDirtyLocked()
 	return nil
 }
 
@@ -453,8 +581,14 @@ func (j *Journal) begin(key, fingerprint string) (bool, bool, error) {
 		}
 		return true, value.Done, nil
 	}
-	if len(j.state.Executions) >= 1024 {
-		return false, false, workerprotocol.ErrSpoolFull
+	// Capacity check: completed executions with no pending entries are
+	// compacted first, so only genuinely active or unacked executions count
+	// against the wall and long-lived workers never hit a cumulative limit.
+	if len(j.state.Executions) >= maxTrackedExecutions {
+		j.pruneCompletedLocked()
+		if len(j.state.Executions) >= maxTrackedExecutions {
+			return false, false, workerprotocol.ErrSpoolFull
+		}
 	}
 	j.state.Executions[key] = journalExecution{Fingerprint: fingerprint}
 	if err := j.save(); err != nil {
@@ -472,12 +606,82 @@ func (j *Journal) done(key string) error {
 	}
 	old := value
 	value.Done = true
+	j.completedCounter++
+	value.Order = j.completedCounter
 	j.state.Executions[key] = value
+	// A freshly completed execution with nothing pending makes older
+	// completed executions evictable; compact before persisting so the
+	// snapshot stays small no matter how many executions ever ran.
+	j.pruneCompletedLocked()
 	if err := j.save(); err != nil {
 		j.state.Executions[key] = old
 		return err
 	}
 	return nil
+}
+
+// pruneCompleted evicts completed executions that carry no pending entries,
+// keeping the newest completedDedupWindow for immediate-redelivery dedup.
+// Their sequence and log-accounting keys are evicted with them so the spool
+// stays bounded. Active (non-done) executions and completed ones with
+// unacked entries always survive; unknown key shapes are never evicted.
+// Caller must hold j.mu.
+func (j *Journal) pruneCompletedLocked() {
+	if len(j.state.Executions) == 0 {
+		return
+	}
+	pendingBuild := make(map[string]bool)
+	pendingDeploy := make(map[string]bool)
+	for _, entry := range j.state.Entries {
+		switch entry.Channel {
+		case "build-event", "build-log":
+			pendingBuild[entry.ExecutionID] = true
+		case "deployment":
+			pendingDeploy[entry.ExecutionID] = true
+		}
+	}
+	type evictable struct {
+		key   string
+		id    string
+		order uint64
+	}
+	var evictableExecutions []evictable
+	for key, value := range j.state.Executions {
+		if !value.Done {
+			continue
+		}
+		var id string
+		switch {
+		case strings.HasPrefix(key, "build:"):
+			id = strings.TrimPrefix(key, "build:")
+			if pendingBuild[id] {
+				continue
+			}
+		case strings.HasPrefix(key, "deployment:"):
+			id = strings.TrimPrefix(key, "deployment:")
+			if reconciled, ok := strings.CutSuffix(id, ":RECONCILE"); ok {
+				id = reconciled
+			}
+			if pendingDeploy[id] {
+				continue
+			}
+		default:
+			continue
+		}
+		evictableExecutions = append(evictableExecutions, evictable{key: key, id: id, order: value.Order})
+	}
+	if len(evictableExecutions) <= completedDedupWindow {
+		return
+	}
+	sort.Slice(evictableExecutions, func(a, b int) bool { return evictableExecutions[a].order < evictableExecutions[b].order })
+	for _, candidate := range evictableExecutions[:len(evictableExecutions)-completedDedupWindow] {
+		delete(j.state.Executions, candidate.key)
+		delete(j.state.LogBytes, candidate.id)
+		delete(j.state.Truncated, candidate.id)
+		delete(j.state.Sequences, "build-event:"+candidate.id)
+		delete(j.state.Sequences, "build-log:"+candidate.id)
+		delete(j.state.Sequences, "deployment:"+candidate.id)
+	}
 }
 func (j *Journal) generation(app string, generation int64) error {
 	j.mu.Lock()

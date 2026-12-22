@@ -2,15 +2,22 @@ package workerexec
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // 宿主构建的真实执行需要 root、/workspace 与节点级 BuildKit 守护，单元测试只覆盖
@@ -291,5 +298,100 @@ func TestDetectGitBuildMethod(t *testing.T) {
 	}
 	if _, railpack := detectGitBuildMethod(root, "."); !railpack {
 		t.Fatal("目录形态的 Dockerfile 不能按 DOCKERFILE 构建")
+	}
+}
+
+// hostBuildExecutor builds an executor wired for host-build tests with fake
+// roots and a stub buildctl; returns the three roots for assertions.
+func hostBuildExecutor(t *testing.T, buildCtl string, buildConcurrency int) (*Executor, string, string, string) {
+	t.Helper()
+	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: testNodeName, UID: types.UID(testNodeUID), Labels: map[string]string{"yumme.dev/build-node": "true"}}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}, Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}})
+	adapter, err := kube.New(client, kube.Config{Node: kube.NodeTarget{Name: testNodeName, UID: types.UID(testNodeUID)}, BuildNamespace: testBuildNamespace, RuntimeNamespace: testRuntimeNamespace, BuildDeadline: time.Minute, StorageClass: "local-path", IngressClass: "traefik", Installed: kube.InstalledCapabilities{Build: true, Runtime: true, Ingress: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspaceRoot := filepath.Join(t.TempDir(), "workspace")
+	sourceAuthRoot := filepath.Join(t.TempDir(), "source-auth")
+	buildAuthRoot := filepath.Join(t.TempDir(), "build-auth")
+	executor, err := NewExecutor(Options{
+		Adapter: adapter, Client: client, Node: kube.NodeTarget{Name: testNodeName, UID: types.UID(testNodeUID)},
+		BuildNamespace: testBuildNamespace, RuntimeNamespace: testRuntimeNamespace, Generation: &stubGeneration{},
+		Installed: kube.InstalledCapabilities{HostBuild: true}, BuildKitAddr: "tcp://127.0.0.1:1", HostBuildCtl: buildCtl,
+		BuildConcurrency: buildConcurrency, BuildWorkspaceRoot: workspaceRoot, SourceAuthRoot: sourceAuthRoot, BuildAuthRoot: buildAuthRoot,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return executor, workspaceRoot, sourceAuthRoot, buildAuthRoot
+}
+
+// Regression: RECONCILE without a source grant must recover the digest from
+// the attempt's trusted metadata file. The old code removed the metadata
+// before checking, making every tokenless RECONCILE after a worker restart
+// fail even though the build had completed.
+func TestHostBuildReconcileRecoversMetadata(t *testing.T) {
+	requireHostBuildFixture(t)
+	executor, _, _, _ := hostBuildExecutor(t, "/bin/true", 0)
+	dirName, err := attemptDirName(testAttempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attemptWorkspace := filepath.Join(executor.options.BuildWorkspaceRoot, dirName)
+	if err := os.MkdirAll(attemptWorkspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	digest := `{"containerimage.digest":"sha256:` + strings.Repeat("b", 64) + `"}`
+	if err := os.WriteFile(filepath.Join(attemptWorkspace, "buildkit-metadata.json"), []byte(digest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	command := &platformv1.WorkerBuildCommand{BuildId: "build-rec", AttemptId: testAttempt, WorkspaceId: testWorkspace, ApplicationId: testApplication, Action: "RECONCILE", StableJobName: kube.JobName(testAttempt), Repository: "registry.example/app", Tag: "build-1", Platform: kube.Platform}
+	emitter := newRecordingEmitter()
+	if err := executor.Build(context.Background(), command, false, emitter); err != nil {
+		t.Fatalf("RECONCILE应从metadata恢复: %v", err)
+	}
+	events := emitter.buildEvents()
+	if len(events) == 0 || events[len(events)-1].Kind != "SUCCEEDED" || events[len(events)-1].Digest != "sha256:"+strings.Repeat("b", 64) {
+		t.Fatalf("RECONCILE应上报携带digest的SUCCEEDED: %+v", events)
+	}
+}
+
+// The startup orphan sweep removes leftover attempt-* directories under all
+// three roots while keeping the roots themselves and unrelated files.
+func TestSweepOrphanBuildDirs(t *testing.T) {
+	executor, workspaceRoot, sourceAuthRoot, buildAuthRoot := hostBuildExecutor(t, "/bin/true", 0)
+	for _, root := range []string{workspaceRoot, sourceAuthRoot, buildAuthRoot} {
+		for _, name := range []string{"attempt-leftover", "attempt-stale"} {
+			if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(root, "keep.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := executor.SweepOrphanBuildDirs(); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{workspaceRoot, sourceAuthRoot, buildAuthRoot} {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatalf("根目录必须保留: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "keep.txt" {
+			t.Fatalf("只应保留无关文件: %s %+v", root, entries)
+		}
+	}
+}
+
+// An expired command deadline fails the build at the worker before any
+// buildctl run: Acquire and hostBuildRun both see the expired context.
+func TestHostBuildDeadlineExpiredFailsFast(t *testing.T) {
+	requireHostBuildFixture(t)
+	executor, _, _, _ := hostBuildExecutor(t, "/bin/true", 0)
+	command := &platformv1.WorkerBuildCommand{BuildId: "build-dl", AttemptId: testAttempt, WorkspaceId: testWorkspace, ApplicationId: testApplication, Action: "RUN", StableJobName: kube.JobName(testAttempt), Repository: "registry.example/app", Tag: "build-1", Platform: kube.Platform, DeadlineUnix: time.Now().Add(-time.Minute).Unix()}
+	emitter := newRecordingEmitter()
+	err := executor.Build(context.Background(), command, false, emitter)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("过期deadline应快速失败: %v", err)
 	}
 }

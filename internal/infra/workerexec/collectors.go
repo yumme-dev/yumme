@@ -67,7 +67,10 @@ func (e *Executor) startRuntimeCollector(command *platformv1.WorkerDeploymentCom
 		}
 		stale = handle
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	// Derive from the worker lifecycle context when the process bound one, so
+	// StopAllCollectors/shutdown tears down every persistent collector; tests
+	// and embedded use fall back to a detached background context.
+	ctx, cancel := context.WithCancel(e.lifecycleContext())
 	handle := &collectorHandle{ctx: ctx, cancel: cancel, command: command, change: change, runtimeType: runtimeType, emitter: emitter}
 	e.collectors[key] = handle
 	e.collectorsMu.Unlock()

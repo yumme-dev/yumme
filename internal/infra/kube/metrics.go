@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,11 +36,19 @@ type MetricsConfig struct {
 	KubeletPort                          int
 	CAData, ClientCertificate, ClientKey []byte
 	BearerToken                          string
+	// BearerTokenFile points at a token file (e.g. the projected service
+	// account token). When set it takes precedence over BearerToken and is
+	// re-read at request time so hourly SA token rotation is picked up live.
+	BearerTokenFile string
 }
 type MetricsCollector struct {
 	adapter         *Adapter
 	client          *http.Client
 	endpoint, token string
+	tokenFile       string
+	tokenMu         sync.Mutex
+	tokenValue      string
+	tokenReadAt     time.Time
 	clusterScope    bool
 	kubeletPort     int
 	mu              sync.Mutex
@@ -98,21 +108,80 @@ func (a *Adapter) Metrics(config MetricsConfig) (*MetricsCollector, error) {
 		}
 		tlsConfig.Certificates = []tls.Certificate{cert}
 	}
-	if config.BearerToken == "" && len(tlsConfig.Certificates) == 0 {
+	if config.BearerToken == "" && config.BearerTokenFile == "" && len(tlsConfig.Certificates) == 0 {
 		return nil, fmt.Errorf("%w: 缺少nodes/metrics受限凭证", ErrInvalid)
 	}
 	transport := &http.Transport{TLSClientConfig: tlsConfig, Proxy: nil, ResponseHeaderTimeout: 10 * time.Second}
 	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &MetricsCollector{adapter: a, client: client, endpoint: config.Endpoint, token: config.BearerToken, clusterScope: config.ClusterScope, kubeletPort: kubeletPort, previous: map[metricIdentity]cpuPoint{}}, nil
+	return &MetricsCollector{adapter: a, client: client, endpoint: config.Endpoint, token: config.BearerToken, tokenFile: config.BearerTokenFile, clusterScope: config.ClusterScope, kubeletPort: kubeletPort, previous: map[metricIdentity]cpuPoint{}}, nil
 }
 func (m *MetricsCollector) Close() { m.client.CloseIdleConnections() }
+
+// metricsTokenCacheTTL bounds how often the bearer token file is re-read.
+const metricsTokenCacheTTL = 60 * time.Second
+
+// bearerToken returns the credential for kubelet requests. When BearerTokenFile
+// is configured the value is read from disk with a short cache TTL so a rotated
+// token is picked up without restarting the worker.
+func (m *MetricsCollector) bearerToken() string {
+	if m.tokenFile == "" {
+		return m.token
+	}
+	m.tokenMu.Lock()
+	defer m.tokenMu.Unlock()
+	if m.tokenValue != "" && time.Since(m.tokenReadAt) < metricsTokenCacheTTL {
+		return m.tokenValue
+	}
+	if data, err := os.ReadFile(m.tokenFile); err == nil {
+		if token := strings.TrimSpace(string(data)); token != "" {
+			m.tokenValue = token
+			m.tokenReadAt = time.Now()
+			return m.tokenValue
+		}
+	}
+	// Transient read failure: keep serving the last known token if we have one.
+	return m.tokenValue
+}
+
+// invalidateToken drops the cached file token so the next request re-reads it.
+func (m *MetricsCollector) invalidateToken() {
+	if m.tokenFile == "" {
+		return
+	}
+	m.tokenMu.Lock()
+	m.tokenReadAt = time.Time{}
+	m.tokenMu.Unlock()
+}
+
+// kubeletStatusError preserves the concrete kubelet HTTP status for callers.
+type kubeletStatusError struct{ status int }
+
+func (e *kubeletStatusError) Error() string {
+	return fmt.Sprintf("kubelet metrics响应HTTP%d", e.status)
+}
+
 func (m *MetricsCollector) fetchEndpoint(ctx context.Context, endpoint string) ([]byte, error) {
+	data, err := m.fetchEndpointOnce(ctx, endpoint)
+	if err == nil || m.tokenFile == "" {
+		return data, err
+	}
+	var statusErr *kubeletStatusError
+	if !errors.As(err, &statusErr) || statusErr.status != http.StatusUnauthorized {
+		return data, err
+	}
+	// 401 means the cached token was rejected (the projected SA token rotates
+	// hourly): force a re-read from the token file and retry exactly once.
+	m.invalidateToken()
+	return m.fetchEndpointOnce(ctx, endpoint)
+}
+
+func (m *MetricsCollector) fetchEndpointOnce(ctx context.Context, endpoint string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
-	if m.token != "" {
-		req.Header.Set("Authorization", "Bearer "+m.token)
+	if token := m.bearerToken(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	response, err := m.client.Do(req)
 	if err != nil {
@@ -120,7 +189,7 @@ func (m *MetricsCollector) fetchEndpoint(ctx context.Context, endpoint string) (
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("kubelet metrics响应HTTP%d", response.StatusCode)
+		return nil, &kubeletStatusError{status: response.StatusCode}
 	}
 	const maxBytes = 8 << 20
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
@@ -194,20 +263,84 @@ func (m *MetricsCollector) Collect(ctx context.Context) ([]MetricSample, error) 
 	if err != nil {
 		return nil, err
 	}
-	payloads := make([][]byte, 0, len(endpoints))
-	var lastErr error
-	for _, endpoint := range endpoints {
-		data, err := m.fetchEndpoint(ctx, endpoint)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		payloads = append(payloads, data)
-	}
+	payloads, scrapeErr := scrapeEndpointsConcurrently(ctx, endpoints, 8, 10*time.Second, m.fetchEndpoint)
 	if len(payloads) == 0 {
-		return nil, lastErr
+		if scrapeErr == nil {
+			scrapeErr = fmt.Errorf("%w: 没有节点成功返回metrics", ErrNotReady)
+		}
+		return nil, scrapeErr
 	}
 	return m.samples(ctx, payloads, time.Now().UTC())
+}
+
+// scrapeEndpointsConcurrently fetches all endpoints in parallel with bounded
+// concurrency and a per-node timeout so one slow or unreachable node cannot
+// stall the remaining nodes in a cluster-wide collection pass. Successful
+// payloads keep their input order; failed endpoints are dropped and the first
+// error is returned when nothing succeeded.
+func scrapeEndpointsConcurrently(ctx context.Context, endpoints []string, concurrency int, perNodeTimeout time.Duration, fetch func(context.Context, string) ([]byte, error)) ([][]byte, error) {
+	if len(endpoints) == 0 {
+		return nil, fmt.Errorf("%w: 没有可抓取的metrics端点", ErrNotReady)
+	}
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	type scrapePayload struct {
+		index int
+		data  []byte
+	}
+	results := make(chan scrapePayload, len(endpoints))
+	var (
+		wg       sync.WaitGroup
+		stateMu  sync.Mutex
+		firstErr error
+	)
+	sem := make(chan struct{}, concurrency)
+	for i, endpoint := range endpoints {
+		wg.Add(1)
+		go func(i int, endpoint string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				stateMu.Lock()
+				if firstErr == nil {
+					firstErr = ctx.Err()
+				}
+				stateMu.Unlock()
+				return
+			}
+			defer func() { <-sem }()
+			nodeCtx, cancel := context.WithTimeout(ctx, perNodeTimeout)
+			defer cancel()
+			data, err := fetch(nodeCtx, endpoint)
+			if err != nil {
+				stateMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				stateMu.Unlock()
+				return
+			}
+			results <- scrapePayload{index: i, data: data}
+		}(i, endpoint)
+	}
+	wg.Wait()
+	close(results)
+	payloads := make([][]byte, len(endpoints))
+	for result := range results {
+		payloads[result.index] = result.data
+	}
+	collected := make([][]byte, 0, len(endpoints))
+	for _, data := range payloads {
+		if data != nil {
+			collected = append(collected, data)
+		}
+	}
+	if len(collected) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return collected, nil
 }
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
 

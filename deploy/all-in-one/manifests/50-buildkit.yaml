@@ -100,3 +100,27 @@ spec:
     - name: buildkit
       port: 1234
       targetPort: buildkit
+---
+# Cluster-internal access to buildkitd is restricted to workers: the default
+# deny ingress posture keeps every other in-cluster workload (and the outside
+# world) from talking to the build backend on TCP/1234.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: yumme-buildkit-ingress
+  namespace: yumme-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: yumme-buildkit
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # Same-namespace worker pods only (no namespaceSelector).
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: yumme-worker
+      ports:
+        - protocol: TCP
+          port: 1234

@@ -89,9 +89,11 @@ const (
 	stdoutChunk = 16 << 10
 	// maxStdinBytes bounds a single STDIN payload; larger payloads are truncated.
 	maxStdinBytes = 64 << 10
-	// stdinWriteTimeout bounds a single STDIN pipe write so a stuck container
-	// or apiserver stream cannot deadlock the worker control stream.
-	stdinWriteTimeout = 2 * time.Second
+	// stdinQueueDepth bounds queued STDIN payloads per session. The payloads
+	// are drained by one dedicated writer goroutine, so the worker receive
+	// loop never blocks on a slow container and no per-write goroutines are
+	// spawned; surplus input is dropped when the queue is full.
+	stdinQueueDepth = 64
 	// resizeQueueDepth bounds queued resize events; surplus resizes are dropped.
 	resizeQueueDepth = 8
 )
@@ -152,9 +154,10 @@ type execSession struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	reader io.ReadCloser  // stdin pipe reader handed to pods/exec
-	stdin  io.WriteCloser // stdin pipe writer fed by STDIN commands
-	resize chan remotecommand.TerminalSize
+	reader  io.ReadCloser  // stdin pipe reader handed to pods/exec
+	stdin   io.WriteCloser // stdin pipe writer fed by the dedicated writer goroutine
+	stdinCh chan []byte    // bounded STDIN queue drained by the writer goroutine
+	resize  chan remotecommand.TerminalSize
 
 	// idle fires the idle timeout; reset on every STDIN/RESIZE command.
 	idle *time.Timer
@@ -313,9 +316,11 @@ func (m *Manager) stream(session *execSession, command []string, emit EmitFunc) 
 	emitSessionExit(session, emit, exitCode, code)
 }
 
-// stdin writes one bounded payload into the session stdin pipe. The write is
-// time-bounded so a stuck container cannot block the worker control stream.
-func (m *Manager) stdin(ctx context.Context, cmd *platformv1.WorkerExecCommand) error {
+// stdin hands one bounded payload to the session's dedicated stdin writer
+// goroutine. The enqueue never blocks: when the queue is full (a container
+// that stopped reading stdin), the payload is dropped and the worker control
+// stream stays healthy.
+func (m *Manager) stdin(_ context.Context, cmd *platformv1.WorkerExecCommand) error {
 	if cmd.SessionId == "" {
 		return fmt.Errorf("%w: STDIN requires a session id", ErrInvalid)
 	}
@@ -333,18 +338,11 @@ func (m *Manager) stdin(ctx context.Context, cmd *platformv1.WorkerExecCommand) 
 	if len(payload) > maxStdinBytes {
 		payload = payload[:maxStdinBytes]
 	}
-	done := make(chan struct{})
-	go func() {
-		_, _ = session.stdin.Write(payload)
-		close(done)
-	}()
 	select {
-	case <-done:
-	case <-time.After(stdinWriteTimeout):
-		// Drop this keystroke burst; the session stays alive until the idle
-		// timeout or an explicit CLOSE.
-	case <-ctx.Done():
-		return ctx.Err()
+	case session.stdinCh <- payload:
+	default:
+		// Queue full: drop this keystroke burst; the session stays alive
+		// until the idle timeout or an explicit CLOSE.
 	}
 	return nil
 }
@@ -442,19 +440,38 @@ func (m *Manager) register(sessionID string, parent context.Context) (*execSessi
 	ctx, cancel := context.WithCancel(parent)
 	reader, writer := io.Pipe()
 	session := &execSession{
-		id:     sessionID,
-		ctx:    ctx,
-		cancel: cancel,
-		reader: reader,
-		stdin:  writer,
-		resize: make(chan remotecommand.TerminalSize, resizeQueueDepth),
-		idle:   nil,
+		id:      sessionID,
+		ctx:     ctx,
+		cancel:  cancel,
+		reader:  reader,
+		stdin:   writer,
+		stdinCh: make(chan []byte, stdinQueueDepth),
+		resize:  make(chan remotecommand.TerminalSize, resizeQueueDepth),
+		idle:    nil,
 	}
 	// Closing the reader when the session ends releases the pods/exec stdin
 	// copier even if it is parked in Read.
 	go func() {
 		<-ctx.Done()
 		_ = reader.Close()
+	}()
+	// Dedicated stdin writer: the only goroutine that writes the pipe, so
+	// STDIN payloads are applied strictly in order and a blocked write can
+	// never stall the worker receive loop or leak per-write goroutines. It
+	// exits when the session context ends or the pipe closes (CLOSE,
+	// removal, CloseAll unblock a pending Write with an error).
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case payload := <-session.stdinCh:
+				if _, err := writer.Write(payload); err != nil {
+					// Pipe closed: pods/exec is gone; drop queued input.
+					return
+				}
+			}
+		}
 	}()
 	// Idle watchdog: a plain Timer plus a draining touch() avoids the
 	// AfterFunc Reset race where an already-fired callback still cancels.
@@ -536,18 +553,19 @@ func (m *Manager) resolveTargetPod(ctx context.Context, cmd *platformv1.WorkerEx
 		kube.LabelWorkspace:   cmd.WorkspaceId,
 		kube.LabelApplication: cmd.ApplicationId,
 	}
+	var pod *corev1.Pod
 	if cmd.PodName != "" {
-		pod, getErr := m.client.CoreV1().Pods(namespace).Get(ctx, cmd.PodName, metav1.GetOptions{})
+		fetched, getErr := m.client.CoreV1().Pods(namespace).Get(ctx, cmd.PodName, metav1.GetOptions{})
 		if getErr != nil {
 			if apierrors.IsNotFound(getErr) {
 				return "", "", "", ErrNotFound
 			}
 			return "", "", "", fmt.Errorf("fetch terminal pod: %w", getErr)
 		}
-		if !ownsPod(pod, ownership) || pod.Status.Phase != corev1.PodRunning {
+		if !ownsPod(fetched, ownership) || fetched.Status.Phase != corev1.PodRunning {
 			return "", "", "", ErrForbidden
 		}
-		podName = pod.Name
+		pod = fetched
 	} else {
 		pods, listErr := m.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.SelectorFromSet(ownership).String()})
 		if listErr != nil {
@@ -557,20 +575,16 @@ func (m *Manager) resolveTargetPod(ctx context.Context, cmd *platformv1.WorkerEx
 		if chosen == nil {
 			return "", "", "", ErrNotFound
 		}
-		podName = chosen.Name
+		pod = chosen
 	}
-	pod, getErr := m.client.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
-	if getErr != nil {
-		if apierrors.IsNotFound(getErr) {
-			return "", "", "", ErrNotFound
-		}
-		return "", "", "", fmt.Errorf("fetch terminal pod: %w", getErr)
+	// The pod object from the Get/List above already carries the spec, so no
+	// second round trip is needed to resolve the container.
+	var resolveErr error
+	container, resolveErr = resolveContainer(pod, cmd.Container)
+	if resolveErr != nil {
+		return "", "", "", resolveErr
 	}
-	container, err = resolveContainer(pod, cmd.Container)
-	if err != nil {
-		return "", "", "", err
-	}
-	return namespace, podName, container, nil
+	return namespace, pod.Name, container, nil
 }
 
 // resolveShellCommand maps the OPEN command onto the strict shell allowlist.

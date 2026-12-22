@@ -143,6 +143,15 @@ type Executor struct {
 	// metrics 为 nil 表示未启用指标采集（MetricsEnabled 默认 false 失败关闭）；
 	// 启用时跨 Deploy 复用，CPU counter 基线因此跨发布保持连续。
 	metrics *kube.MetricsCollector
+	// metricsHub 单飞合并全部应用的指标采集：每个观察间隔只做一次集群抓取
+	// （O(1) 抓取与 N 个应用数无关），并为每个旁路提供相干一致的 CPU 窗口。
+	metricsHub *metricsHub
+	// lifecycle 绑定 worker 进程生命周期：持久采集器从此派生 context，停机时
+	// StopAllCollectors 统一取消并等待退出；未绑定时（测试/嵌入使用）退化为
+	// 独立后台 context。
+	lifecycleMu     sync.Mutex
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
 	// collectorsMu/collectors 管理按 release 的持久运行采集器（生命周期挂部署
 	// 本体，见 collectors.go）；进程关闭时统一等待退出。
 	collectorsMu sync.Mutex
@@ -210,13 +219,57 @@ func NewExecutor(options Options) (*Executor, error) {
 		}
 		metrics = collector
 	}
-	return &Executor{
+	executor := &Executor{
 		options:             options,
 		runtime:             runtime,
 		metrics:             metrics,
+		metricsHub:          newMetricsHubFromCollector(metrics, options.ObserveInterval),
 		buildPool:           NewBuildPool(BuildPoolOptions{Client: options.Client, FallbackAddr: options.BuildKitAddr, DefaultNodeName: options.Node.Name, ManualConcurrency: options.BuildConcurrency}),
 		hostBuildExecutions: map[string]*hostBuildExecution{},
-	}, nil
+	}
+	// Startup orphan sweep: at init no builds are active, so leftover attempt-*
+	// directories from a crashed worker are safe to remove. Best-effort — never
+	// block startup on sweep failures.
+	_ = executor.SweepOrphanBuildDirs()
+	return executor, nil
+}
+
+// newMetricsHubFromCollector builds the shared hub over the concrete kubelet
+// collector; a nil collector (metrics disabled) yields a nil hub.
+func newMetricsHubFromCollector(metrics *kube.MetricsCollector, interval time.Duration) *metricsHub {
+	if metrics == nil {
+		return nil
+	}
+	return newMetricsHub(metrics, interval)
+}
+
+// SetLifecycleContext binds the executor's persistent background work (runtime
+// collectors) to the worker process lifecycle: collectors started afterwards
+// derive from this context, so worker shutdown can cancel them all by binding a
+// cancelable root. Call once during worker startup before serving commands;
+// rebinding cancels the previously derived tree.
+func (e *Executor) SetLifecycleContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	derived, cancel := context.WithCancel(ctx)
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	if e.lifecycleCancel != nil {
+		e.lifecycleCancel()
+	}
+	e.lifecycleCtx, e.lifecycleCancel = derived, cancel
+}
+
+// lifecycleContext returns the bound worker lifecycle context, or a detached
+// background context when no lifecycle was bound (embedded/test use).
+func (e *Executor) lifecycleContext() context.Context {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	if e.lifecycleCtx != nil {
+		return e.lifecycleCtx
+	}
+	return context.Background()
 }
 
 // cleanAbsolutePath reports whether value is a cleaned absolute path without

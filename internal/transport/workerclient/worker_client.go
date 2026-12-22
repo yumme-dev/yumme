@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"sync"
 	"time"
 
@@ -26,6 +27,15 @@ type Executor interface {
 }
 
 var _ Executor = (*workerexec.Executor)(nil)
+
+// retransmitCooldown keeps per-entry retransmissions from hammering the
+// control plane every tick: unacked journal entries are re-sent at most
+// this often instead of blindly every retransmit interval.
+const retransmitCooldown = 5 * time.Second
+
+// outboundBuffer absorbs send bursts (log chunks, observations, heartbeats)
+// without blocking the receive/select loop on a momentarily slow link.
+const outboundBuffer = 64
 
 type WorkerConfig struct {
 	URL, NodeID, WorkerID, Version, ServerID              string
@@ -110,6 +120,12 @@ func (c *WorkerClient) Run(ctx context.Context) error {
 			return nil
 		}
 		c.report(err)
+		// Coalesced journal mutations (log chunks, acks) must reach disk
+		// before the next connection starts retransmitting from a stale
+		// snapshot; a failed flush is reported but never tears down Run.
+		if flushErr := c.config.Journal.Flush(); flushErr != nil {
+			c.report(flushErr)
+		}
 		timer := time.NewTimer(c.config.ReconnectDelay)
 		select {
 		case <-ctx.Done():
@@ -127,7 +143,7 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 	defer stream.CloseRequest()
 	defer stream.CloseResponse()
 	// 唯一发送循环拥有stream.Send；接收/执行管理器均不直接写流。
-	outbound := make(chan *platformv1.WorkerEnvelope, 8)
+	outbound := make(chan *platformv1.WorkerEnvelope, outboundBuffer)
 	sendErrors := make(chan error, 1)
 	go func() {
 		for {
@@ -164,6 +180,27 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 		}
 	}
 	receiveErrors := make(chan error, 1)
+	// Exec commands run on a dedicated goroutine so Kubernetes API calls
+	// (OPEN) and terminal relays never stall stream.Receive(); per-stream
+	// command order is preserved and the pipeline is bounded, so a saturated
+	// one drops commands instead of blocking the receive loop.
+	execCommands := make(chan *platformv1.WorkerExecCommand, outboundBuffer)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case command := <-execCommands:
+				if err := c.handleExecCommand(ctx, command, outbound); err != nil {
+					select {
+					case receiveErrors <- err:
+					default:
+						c.report(err)
+					}
+				}
+			}
+		}
+	}()
 	go func() {
 		for {
 			message, err := stream.Receive()
@@ -196,18 +233,33 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 				c.report(workerprotocol.ErrQualification)
 			case *platformv1.ControlEnvelope_BuildCommand:
 				if err := c.startBuild(parent, value.BuildCommand); err != nil {
+					if errors.Is(err, workerprotocol.ErrSpoolFull) {
+						// Per-command capacity exhaustion is not a stream
+						// failure: report it and keep the mTLS stream healthy.
+						c.report(err)
+						continue
+					}
 					receiveErrors <- err
 					return
 				}
 			case *platformv1.ControlEnvelope_DeploymentCommand:
 				if err := c.startDeployment(parent, value.DeploymentCommand); err != nil {
+					if errors.Is(err, workerprotocol.ErrSpoolFull) {
+						c.report(err)
+						continue
+					}
 					receiveErrors <- err
 					return
 				}
 			case *platformv1.ControlEnvelope_ExecCommand:
-				if err := c.handleExecCommand(ctx, value.ExecCommand, outbound); err != nil {
-					receiveErrors <- err
+				if value.ExecCommand == nil {
+					receiveErrors <- workerprotocol.ErrProtocol
 					return
+				}
+				select {
+				case execCommands <- value.ExecCommand:
+				default:
+					c.report(fmt.Errorf("exec command dropped, pipeline saturated: session=%s kind=%s", value.ExecCommand.SessionId, value.ExecCommand.Kind))
 				}
 			case *platformv1.ControlEnvelope_ApplicationCleanup:
 				if err := c.startCleanup(ctx, client, welcome.ConnectionEpoch, value.ApplicationCleanup, outbound); err != nil {
@@ -228,16 +280,47 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 	defer heartbeat.Stop()
 	retransmit := time.NewTicker(c.config.RetransmitInterval)
 	defer retransmit.Stop()
+	lastSent := make(map[string]time.Time)
 	pending := func() error {
 		messages, err := c.config.Journal.pending()
 		if err != nil {
 			return err
 		}
+		type retransmitCandidate struct {
+			message *platformv1.WorkerEnvelope
+			key     string
+		}
+		candidates := make([]retransmitCandidate, 0, len(messages))
+		live := make(map[string]bool, len(messages))
 		for _, message := range messages {
+			channel, id, seq, err := eventIdentity(message)
+			if err != nil {
+				return err
+			}
+			key := channel + "|" + id + "|" + strconv.FormatInt(seq, 10)
+			candidates = append(candidates, retransmitCandidate{message: message, key: key})
+			live[key] = true
+		}
+		// Drop cooldown state for entries no longer pending (acked or
+		// resynced) so the map stays proportional to the journal.
+		for key := range lastSent {
+			if !live[key] {
+				delete(lastSent, key)
+			}
+		}
+		for _, candidate := range candidates {
+			if sent, ok := lastSent[candidate.key]; ok && time.Since(sent) < retransmitCooldown {
+				continue
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case outbound <- message:
+			case outbound <- candidate.message:
+				lastSent[candidate.key] = time.Now()
+			default:
+				// outbound full: stop pushing for this tick instead of
+				// blocking the main select loop indefinitely.
+				return nil
 			}
 		}
 		return nil
@@ -323,9 +406,22 @@ func (c *WorkerClient) startBuild(ctx context.Context, command *platformv1.Worke
 	if err != nil {
 		return err
 	}
-	return c.start(ctx, "build:"+command.AttemptId, command.Action, fingerprint, func(reconcile bool, emitter workerexec.Emitter) error {
+	execute := func(reconcile bool, emitter workerexec.Emitter) error {
 		return c.config.Executor.Build(ctx, command, reconcile, emitter)
-	})
+	}
+	// Host builds and source acquires can hang forever: enforce the control
+	// plane's absolute deadline on the execution context (parent cancellation
+	// still propagates). CANCEL keeps the parent context so a stale deadline
+	// can never prevent cancellation itself from running.
+	if command.DeadlineUnix > 0 && command.Action != "CANCEL" {
+		deadline := time.Unix(command.DeadlineUnix, 0)
+		execute = func(reconcile bool, emitter workerexec.Emitter) error {
+			deadlineCtx, cancel := context.WithDeadline(ctx, deadline)
+			defer cancel()
+			return c.config.Executor.Build(deadlineCtx, command, reconcile, emitter)
+		}
+	}
+	return c.start(ctx, "build:"+command.AttemptId, command.Action, fingerprint, execute)
 }
 func (c *WorkerClient) startDeployment(ctx context.Context, command *platformv1.WorkerDeploymentCommand) error {
 	if command == nil || command.OperationId == "" || command.Generation < 1 || command.NodeId != c.config.NodeID || command.WorkerId != c.config.WorkerID {

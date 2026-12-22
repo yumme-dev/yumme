@@ -14,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -22,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -492,4 +494,72 @@ func mustRead(t *testing.T, stateDir, name string) []byte {
 		t.Fatalf("读取 %s 失败: %v", name, err)
 	}
 	return data
+}
+
+// TestRotationManagerOnRotatedRetriesUntilSuccess proves a transient Secret
+// sync failure is retried with short backoff inside the same tick and, when it
+// keeps failing, is retried again on every subsequent tick instead of being
+// abandoned until the next rotation window (~23 days).
+func TestRotationManagerOnRotatedRetriesUntilSuccess(t *testing.T) {
+	caKey, caCertificate, caPEM := testCA(t)
+	fixture := newRotateFixture(t, "2020-01-01T00:00:00Z", func(w http.ResponseWriter, request *x509.CertificateRequest, oldCertificate *x509.Certificate) {
+		respondIssuedCertificate(w, caKey, caCertificate, caPEM, request, 3, "2031-01-01T00:00:00Z", "2030-12-01T00:00:00Z")
+	})
+	holder, err := workerexec.NewCertificateHolder(mustRead(t, fixture.StateDir, workerexec.StateCertFile), mustRead(t, fixture.StateDir, workerexec.StateKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var syncCalls atomic.Int64
+	manager, err := workerexec.NewRotationManager(workerexec.RotationManagerConfig{
+		Server: fixture.Server.URL, StateDir: fixture.StateDir, ServerCA: fixture.ServerCAPEM, RotationCheckInterval: 50 * time.Millisecond,
+		SyncRetryBackoff: []time.Duration{10 * time.Millisecond, 10 * time.Millisecond, 10 * time.Millisecond},
+		OnRotated: func(context.Context) error {
+			// Fail the first 5 attempts: the rotation tick performs the initial
+			// call plus 3 backoff retries (4 failures), then the pending-sync
+			// path retries on the next tick and succeeds on call 5.
+			if syncCalls.Add(1) <= 5 {
+				return errors.New("transient secret sync outage")
+			}
+			return nil
+		},
+	}, holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- manager.Run(ctx) }()
+	// The rotation itself must succeed even while the sync keeps failing.
+	serialDeadline := time.Now().Add(3 * time.Second)
+	for manager.State().Serial != "3" && time.Now().Before(serialDeadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if manager.State().Serial != "3" {
+		t.Fatalf("同步失败不得阻止轮换成功: %+v", manager.State())
+	}
+	// The pending sync must be retried on subsequent ticks until it succeeds
+	// (the stub fails calls 1-5; call 6 succeeds inside tick 2's retry loop).
+	syncDeadline := time.Now().Add(3 * time.Second)
+	for syncCalls.Load() < 6 && time.Now().Before(syncDeadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if syncCalls.Load() < 6 {
+		t.Fatalf("失败的Secret同步必须被重试直至成功: calls=%d", syncCalls.Load())
+	}
+	// After success, pending sync is cleared: subsequent ticks must not call
+	// OnRotated again.
+	time.Sleep(250 * time.Millisecond)
+	if got := syncCalls.Load(); got != 6 {
+		t.Fatalf("同步成功后不得继续调用OnRotated: calls=%d", got)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run退出必须无错误: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ctx取消后Run必须退出")
+	}
 }

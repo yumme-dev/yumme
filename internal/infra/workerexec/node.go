@@ -338,7 +338,15 @@ func NodeRESTConfig(apiserver, caFile, tokenFile string) (*rest.Config, error) {
 	if _, err := readBoundedFile(tokenFile, 64<<10); err != nil {
 		return nil, fmt.Errorf("workerexec: 读取 --kube-token-file 失败: %w", err)
 	}
-	return &rest.Config{Host: apiserver, TLSClientConfig: rest.TLSClientConfig{Insecure: false, CAData: caPEM}, BearerTokenFile: tokenFile}, nil
+	config := &rest.Config{Host: apiserver, TLSClientConfig: rest.TLSClientConfig{Insecure: false, CAData: caPEM}, BearerTokenFile: tokenFile}
+	// Steady-state worker operations (heartbeats, deploys, metrics) share one
+	// clientset: the client-go defaults (5 QPS / 10 burst) saturate at roughly
+	// 3-4 apps. kube.NewFromRESTConfig keeps long-lived log/exec streams on a
+	// dedicated zero-timeout client and defaults normal REST calls to 30s, so
+	// raising these limits does not affect stream lifetimes.
+	config.QPS = 50
+	config.Burst = 100
+	return config, nil
 }
 
 // InClusterKubeDefaults 在 Kubernetes Pod 容器内运行且未显式传入 API 参数时，

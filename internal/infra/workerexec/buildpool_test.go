@@ -403,7 +403,9 @@ func TestBuildPoolReleaseAcrossRefreshDoesNotLeakSlots(t *testing.T) {
 
 // Multiple Ready pods on the same node during a DaemonSet rollout overlap
 // must stack capacity onto the backend entry in the discovered slice.
-func TestBuildPoolRolloutOverlapStacksCapacity(t *testing.T) {
+func TestBuildPoolRolloutOverlapKeepsNodeCapacity(t *testing.T) {
+	// During a DaemonSet rollout two Ready pods exist on the same node; the
+	// node must keep its single effective capacity (never 2x oversubscribed).
 	client := fake.NewClientset(
 		buildPoolNode("build-a", 4000, 8192, buildconcurrency.RoleShared, "2"),
 		buildPoolPod("buildkit-a-old", "build-a", "10.0.0.1"),
@@ -411,7 +413,85 @@ func TestBuildPoolRolloutOverlapStacksCapacity(t *testing.T) {
 	)
 	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "build-a"})
 	pool.Refresh(context.Background())
-	if got := pool.ReportedBuildCapacity(); got != 4 {
-		t.Fatalf("expected stacked capacity 4 across 2 overlapping Ready pods, got %d", got)
+	if got := pool.ReportedBuildCapacity(); got != 2 {
+		t.Fatalf("rollout重叠时节点应保持单份有效容量 2, got %d", got)
 	}
+	// The backend endpoint points at one of the overlapping Ready pods.
+	addr, node, release, err := pool.Acquire(context.Background(), "app-x")
+	if err != nil || node != "build-a" {
+		t.Fatal(node, err)
+	}
+	release()
+	if addr != "tcp://10.0.0.1:1234" && addr != "tcp://10.0.0.2:1234" {
+		t.Fatalf("重叠期应使用任一Ready pod的端点, got %q", addr)
+	}
+}
+
+func TestBuildPoolIgnoresTerminatingPods(t *testing.T) {
+	// A pod with a DeletionTimestamp is on its way out (old rollout pod) and
+	// must never count as build capacity.
+	terminating := buildPoolPod("buildkit-a-old", "build-a", "10.0.0.1")
+	now := metav1.Now()
+	terminating.DeletionTimestamp = &now
+	client := fake.NewClientset(
+		buildPoolNode("build-a", 4000, 8192, buildconcurrency.RoleShared, ""),
+		terminating,
+		buildPoolPod("buildkit-a-new", "build-a", "10.0.0.2"),
+	)
+	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "build-a"})
+	pool.Refresh(context.Background())
+	if got := pool.ReportedBuildCapacity(); got != 2 {
+		t.Fatalf("terminating pod不应计入容量, got %d", got)
+	}
+	addr, _, release, err := pool.Acquire(context.Background(), "app-y")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if addr != "tcp://10.0.0.2:1234" {
+		t.Fatalf("应选中非terminating pod的端点, got %q", addr)
+	}
+}
+
+// A cluster where the admin disabled every build node (all NONE role, no
+// yumme.dev/build-node=true label) reports zero capacity: no fallback endpoint
+// pretending to host builds.
+func TestBuildPoolAllNoneNodesReportZeroCapacity(t *testing.T) {
+	client := fake.NewClientset(
+		buildPoolNode("plain-a", 4000, 8192, buildconcurrency.RoleNone, ""),
+		buildPoolNode("plain-b", 8000, 16384, buildconcurrency.RoleNone, ""),
+	)
+	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "plain-a"})
+	pool.Refresh(context.Background())
+	if got := pool.ReportedBuildCapacity(); got != 0 {
+		t.Fatalf("全NONE节点应上报容量0, got %d", got)
+	}
+	// With zero backends Acquire blocks for a slot; it must never serve the
+	// static fallback endpoint and must unwind on cancellation.
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if addr, _, _, err := pool.Acquire(ctx, "app-z"); err == nil || addr != "" {
+		t.Fatalf("全NONE节点不得提供任何构建槽位: addr=%q err=%v", addr, err)
+	}
+}
+
+// A populated cluster whose only nodes are unlabeled but whose DaemonSet pods
+// are simply not Ready yet (or a Nodes().List error) keeps the legacy fallback
+// endpoint behavior instead of reporting 0.
+func TestBuildPoolFallbackStillAppliesWithoutBuildNodesWhenUnlabeled(t *testing.T) {
+	// No pods at all + build-labeled node exists (pod still starting up):
+	// fallback endpoint stays available.
+	client := fake.NewClientset(
+		buildPoolNode("build-a", 4000, 8192, buildconcurrency.RoleShared, ""),
+	)
+	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "build-a"})
+	pool.Refresh(context.Background())
+	if got := pool.ReportedBuildCapacity(); got < 1 {
+		t.Fatalf("pod未就绪时应回退到静态端点(容量>=1), got %d", got)
+	}
+	addr, _, release, err := pool.Acquire(context.Background(), "app-w")
+	if err != nil || addr != "tcp://fallback:1234" {
+		t.Fatalf("pod未就绪应使用静态回退端点: %q %v", addr, err)
+	}
+	release()
 }

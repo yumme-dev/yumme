@@ -12,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -358,7 +359,7 @@ func (a *Adapter) FollowLogs(ctx context.Context, t BuildTask, request LogReques
 	if err := t.validate(); err != nil {
 		return nil, err
 	}
-	if request.Namespace != a.config.BuildNamespace || request.Container != "build" {
+	if request.Namespace != a.buildNamespace(t) || request.Container != "build" {
 		return nil, ErrOwnership
 	}
 	j, err := a.client.BatchV1().Jobs(request.Namespace).Get(ctx, t.JobName, metav1.GetOptions{})
@@ -473,12 +474,26 @@ func (a *Adapter) BootstrapRuntimeNamespace(ctx context.Context, spaceSlug, work
 			},
 		}},
 	}
-	_, err := a.client.NetworkingV1().NetworkPolicies(name).Get(ctx, policy.Name, metav1.GetOptions{})
+	policies := a.client.NetworkingV1().NetworkPolicies(name)
+	existing, err := policies.Get(ctx, policy.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		_, err = a.client.NetworkingV1().NetworkPolicies(name).Create(ctx, policy, metav1.CreateOptions{})
-	} else if err == nil {
-		_, err = a.client.NetworkingV1().NetworkPolicies(name).Update(ctx, policy, metav1.UpdateOptions{})
+		if _, err := policies.Create(ctx, policy, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+		return nil
 	}
+	if err != nil {
+		return err
+	}
+	if equality.Semantic.DeepEqual(existing.Spec, policy.Spec) {
+		// Spec already matches: skip the update so bootstrap stays a no-op for
+		// resourceVersion-based watches.
+		return nil
+	}
+	// Update must carry the observed ResourceVersion or the API server rejects
+	// the write as a conflict.
+	policy.ResourceVersion = existing.ResourceVersion
+	_, err = policies.Update(ctx, policy, metav1.UpdateOptions{})
 	return err
 }
 

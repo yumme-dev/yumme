@@ -303,7 +303,20 @@ func (e *Executor) progressDeadlineExceeded(ctx context.Context, change kube.Run
 	if evidence.DeploymentUID == "" {
 		return false
 	}
-	deployment, err := e.options.Client.AppsV1().Deployments(e.options.RuntimeNamespace).Get(ctx, kube.AppName(change.Release.ApplicationID), metav1.GetOptions{})
+	// Resolve the space-derived namespace and app name exactly like the adapter
+	// does: legacy commands (no SpaceSlug/AppName) fall back to the installed
+	// fixed namespace and the ID-derived historical name. Without this, a
+	// ProgressDeadlineExceeded deployment in prod-<space> is never found and
+	// the release hangs in WAITING_READY forever.
+	namespace := e.options.RuntimeNamespace
+	if change.Release.SpaceSlug != "" {
+		namespace = kube.RuntimeNamespaceFor(change.Release.SpaceSlug)
+	}
+	name := kube.AppName(change.Release.ApplicationID)
+	if change.Release.AppName != "" {
+		name = kube.DeployedName(change.Release.AppName)
+	}
+	deployment, err := e.options.Client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil || deployment.UID != evidence.DeploymentUID {
 		return false
 	}

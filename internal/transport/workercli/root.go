@@ -252,17 +252,22 @@ func newRoot(settings map[string]any) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			tokenData, err := os.ReadFile(kubeTokenFile)
-			if err != nil {
+			// The SA token is projected as a file and rotates hourly: pass the
+			// path (existence-checked, never read once into a static string) so
+			// the metrics collector hot-reloads it after a 401.
+			if _, err := os.Stat(kubeTokenFile); err != nil {
 				return err
 			}
 			runOptions.MetricsEnabled = true
-			runOptions.KubeletMetrics = &kube.MetricsConfig{Endpoint: kubeletMetricsEndpoint, ClusterScope: clusterMode, KubeletPort: kubeletPort, CAData: caData, BearerToken: strings.TrimSpace(string(tokenData))}
+			runOptions.KubeletMetrics = &kube.MetricsConfig{Endpoint: kubeletMetricsEndpoint, ClusterScope: clusterMode, KubeletPort: kubeletPort, CAData: caData, BearerTokenFile: kubeTokenFile}
 		}
 		executor, err := workerexec.NewExecutor(runOptions)
 		if err != nil {
 			return err
 		}
+		// Bind persistent collectors to the worker process lifecycle so shutdown
+		// tears them down deterministically via StopAllCollectors.
+		executor.SetLifecycleContext(cmd.Context())
 		if journalDir == "" {
 			journalDir = filepath.Join(runStateDir, "journal")
 		}
@@ -339,6 +344,8 @@ func newRoot(settings map[string]any) *cobra.Command {
 		if execManager != nil {
 			execManager.CloseAll()
 		}
+		// 进程退出时停止全部持久运行采集器并等待退出。
+		executor.StopAllCollectors()
 		return err
 	}}
 	run.Flags().StringVar(&runServer, "server", "", "控制面 worker 专用HTTPS入口地址（缺省用身份文件记录值）")

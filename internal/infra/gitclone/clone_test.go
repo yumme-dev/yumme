@@ -328,6 +328,85 @@ func TestRedactRemovesEverySecretOccurrence(t *testing.T) {
 	}
 }
 
+// The git subprocess environment must carry only PATH/HOME/TMPDIR, explicit
+// Git prompt suppression and proxy settings: worker credentials and platform
+// secrets (source grants, node tokens) are scrubbed so git, /bin/sh (askpass)
+// and any child process never see them.
+func TestGitEnvironmentScrubsWorkerSecrets(t *testing.T) {
+	t.Setenv("YUMME_SOURCE_GRANT", "super-secret-grant")
+	t.Setenv("YUMME_WORKER_TOKEN", "hunter2-token")
+	t.Setenv("HTTP_PROXY", "http://proxy.internal:3128")
+	t.Setenv("no_proxy", "localhost")
+	t.Setenv("HOME", "/home/builder")
+	t.Setenv("TMPDIR", "/tmp/gitwork")
+	env := gitEnvironment()
+	joined := strings.Join(env, "\n")
+	for _, want := range []string{
+		"PATH=", "HOME=/home/builder", "TMPDIR=/tmp/gitwork",
+		"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1",
+		"HTTP_PROXY=http://proxy.internal:3128", "no_proxy=localhost",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("git environment missing %q: %s", want, joined)
+		}
+	}
+	for _, banned := range []string{"YUMME_SOURCE_GRANT", "YUMME_WORKER_TOKEN", "super-secret-grant", "hunter2-token"} {
+		if strings.Contains(joined, banned) {
+			t.Fatalf("worker secret leaked into git environment: %s", banned)
+		}
+	}
+	if !strings.HasPrefix(joined, "PATH=") {
+		t.Fatalf("PATH must come first: %s", joined)
+	}
+}
+
+// limitedBuffer must cap captured stderr at the 64 KiB budget while still
+// reporting the full write length so stderr capture never fails git.
+func TestLimitedStderrCapsCapturedBytes(t *testing.T) {
+	buf := newLimitedStderr()
+	payload := bytes.Repeat([]byte("e"), maxCapturedStderrBytes*2)
+	n, err := buf.Write(payload)
+	if err != nil || n != len(payload) {
+		t.Fatalf("write must absorb the full payload: n=%d err=%v", n, err)
+	}
+	if !buf.truncated {
+		t.Fatal("truncation must be flagged")
+	}
+	if len(buf.buf) != maxCapturedStderrBytes {
+		t.Fatalf("captured stderr not capped: %d", len(buf.buf))
+	}
+	// Subsequent writes keep the cap and the flag.
+	if n, err := buf.Write([]byte("more")); err != nil || n != 4 {
+		t.Fatalf("post-cap write: n=%d err=%v", n, err)
+	}
+	if len(buf.buf) != maxCapturedStderrBytes {
+		t.Fatalf("cap exceeded after post-cap write: %d", len(buf.buf))
+	}
+}
+
+// runGit must bound captured stderr: a chatty failing git subprocess cannot
+// inflate the returned error beyond the 64 KiB capture budget.
+func TestRunGitCapsCapturedStderr(t *testing.T) {
+	dir := t.TempDir()
+	// Stub git on PATH: writes 200 KiB to stderr and exits non-zero.
+	stub := filepath.Join(dir, "git")
+	script := "#!/bin/sh\nyes 'git error line' | head -c 200000 >&2\nexit 3\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := append(gitEnvironment(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// exec.Command resolves "git" from the process PATH, not cmd.Env, so the
+	// stub must come first there too.
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	err := runGit(context.Background(), "", env, nil, "version")
+	if err == nil {
+		t.Fatal("stub git failure must surface")
+	}
+	if len(err.Error()) > maxCapturedStderrBytes+2048 {
+		t.Fatalf("returned error exceeds capture budget: %d bytes", len(err.Error()))
+	}
+}
+
 func TestAskPassScriptContainsNoSecretMaterial(t *testing.T) {
 	opts := Options{Username: "u", Token: "sekrit"}
 	script, err := writeAskPass(opts, os.Environ())

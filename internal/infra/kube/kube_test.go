@@ -13,6 +13,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
@@ -771,5 +772,78 @@ func TestRuntimeHTTPExtraPortsStayInternal(t *testing.T) {
 	}
 	if ingress.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Port.Name != "http" {
 		t.Fatalf("Ingress必须继续指向http后端端口: %+v", ingress.Spec.Rules[0])
+	}
+}
+
+// TestBootstrapRuntimeNamespaceIsIdempotent proves the space NetworkPolicy
+// bootstrap is a true no-op when the spec already matches and repairs a
+// drifted spec via a ResourceVersion-preserving update.
+func TestBootstrapRuntimeNamespaceIsIdempotent(t *testing.T) {
+	a, client, _ := fixture(t)
+	if err := a.BootstrapRuntimeNamespace(ctx, "policy", "ws-1"); err != nil {
+		t.Fatal(err)
+	}
+	name := RuntimeNamespaceFor("policy")
+	policy, err := client.NetworkingV1().NetworkPolicies(name).Get(ctx, "yumme-workspace-isolation", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(policy.Spec.Ingress) != 1 || len(policy.Spec.Ingress[0].From) != 2 {
+		t.Fatalf("初次引导必须下发完整隔离规则: %+v", policy.Spec)
+	}
+	// A drifted (deny-all) policy pre-created with an explicit ResourceVersion
+	// must be repaired without losing that ResourceVersion.
+	driftedName := RuntimeNamespaceFor("policy2")
+	if err := a.ensureNamespace(ctx, driftedName, map[string]string{LabelManaged: "worker", LabelWorkspace: "ws-1", "yumme.dev/env": EnvProd, "yumme.dev/role": "runtime"}); err != nil {
+		t.Fatal(err)
+	}
+	drifted := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "yumme-workspace-isolation", Namespace: driftedName, ResourceVersion: "77", Labels: map[string]string{LabelManaged: "worker", LabelWorkspace: "ws-1"}}, Spec: networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{}, PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}}}
+	if _, err := client.NetworkingV1().NetworkPolicies(driftedName).Create(ctx, drifted, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	updates := 0
+	client.PrependReactor("update", "networkpolicies", func(action ktesting.Action) (bool, kruntime.Object, error) {
+		updates++
+		return false, nil, nil
+	})
+	if err := a.BootstrapRuntimeNamespace(ctx, "policy2", "ws-1"); err != nil {
+		t.Fatal(err)
+	}
+	if updates != 1 {
+		t.Fatalf("漂移策略应恰好触发一次修复更新: %d", updates)
+	}
+	fixed, err := client.NetworkingV1().NetworkPolicies(driftedName).Get(ctx, "yumme-workspace-isolation", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fixed.Spec.Ingress) != 1 || len(fixed.Spec.Ingress[0].From) != 2 {
+		t.Fatalf("损坏的隔离规则未被修复: %+v", fixed.Spec)
+	}
+	if fixed.ResourceVersion != "77" {
+		t.Fatalf("修复更新必须沿用观察到的ResourceVersion: %q", fixed.ResourceVersion)
+	}
+	// Bootstrap with a matching spec must not issue any update at all.
+	updates = 0
+	if err := a.BootstrapRuntimeNamespace(ctx, "policy2", "ws-1"); err != nil {
+		t.Fatal(err)
+	}
+	if updates != 0 {
+		t.Fatalf("spec已匹配时不得改写策略: %d", updates)
+	}
+}
+
+// TestFollowLogsValidatesSpaceDerivedBuildNamespace proves FollowLogs checks
+// the space-derived build namespace instead of the legacy fixed one.
+func TestFollowLogsValidatesSpaceDerivedBuildNamespace(t *testing.T) {
+	a, _, task := fixture(t)
+	task.SpaceSlug = "team"
+	// The derived build-<slug> namespace must pass validation (the request then
+	// fails later on the missing Job, which proves it got past the check).
+	if _, err := a.FollowLogs(ctx, task, LogRequest{Namespace: BuildNamespaceFor("team"), PodName: "build-pod", PodUID: "pod-uid", Container: "build", RestartCount: 1, TailLines: 100}); errors.Is(err, ErrOwnership) {
+		t.Fatalf("space派生的构建命名空间被拒绝: %v", err)
+	}
+	// The legacy fixed namespace must stay rejected for space-scoped tasks.
+	if _, err := a.FollowLogs(ctx, task, LogRequest{Namespace: "build", PodName: "build-pod", PodUID: "pod-uid", Container: "build", RestartCount: 1, TailLines: 100}); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("旧固定命名空间应被拒绝: %v", err)
 	}
 }

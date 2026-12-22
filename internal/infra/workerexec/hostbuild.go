@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -121,6 +120,13 @@ func (e *Executor) runHostBuild(ctx context.Context, command *platformv1.WorkerB
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	if command.DeadlineUnix > 0 {
+		// Enforce the control-plane build deadline at the worker: expired builds
+		// unwind via ctx before Acquire and never start a doomed buildctl run.
+		deadlineCtx, deadlineCancel := context.WithDeadline(ctx, time.Unix(command.DeadlineUnix, 0))
+		defer deadlineCancel()
+		ctx = deadlineCtx
+	}
 	execution := &hostBuildExecution{cancel: cancel, done: make(chan struct{}), jobUID: jobUID}
 	e.hostBuildExecutions[task.AttemptID] = execution
 	e.hostBuildMu.Unlock()
@@ -152,6 +158,40 @@ func (e *Executor) runHostBuild(ctx context.Context, command *platformv1.WorkerB
 		return fmt.Errorf("workerexec: 宿主构建 %s: %w", command.AttemptId, err)
 	}
 	return nil
+}
+
+// SweepOrphanBuildDirs removes leftover attempt-* subdirectories under the
+// build workspace, source-auth and build-auth roots. It runs once at executor
+// init (worker startup) when no builds are active: a crashed worker leaves
+// attempt directories behind (extracted sources, secrets, metadata) and they
+// must not accumulate forever. The parent roots themselves are never removed;
+// unset roots are skipped. Sweep failures are reported but never fatal.
+func (e *Executor) SweepOrphanBuildDirs() error {
+	var firstErr error
+	for _, root := range []string{e.options.BuildWorkspaceRoot, e.options.SourceAuthRoot, e.options.BuildAuthRoot} {
+		if root == "" {
+			continue
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if firstErr == nil {
+				firstErr = fmt.Errorf("workerexec: 清理孤儿构建目录失败: %w", err)
+			}
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "attempt-") {
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("workerexec: 清理孤儿构建目录失败: %w", err)
+			}
+		}
+	}
+	return firstErr
 }
 
 // hostBuildArgsAt 生成交给固定校验器的 buildctl 参数（attempt 隔离坐标）；args[0] 是校验契约
@@ -338,7 +378,6 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 	defer os.RemoveAll(attemptWorkspace)
 	defer os.RemoveAll(attemptSourceAuthDir)
 	defer os.RemoveAll(attemptBuildAuthDir)
-	_ = os.Remove(attemptMetadataPath)
 
 	// RECONCILE may omit the source grant token (e.g. recovery after worker restart):
 	// if no live process or metadata exists, report the error truthfully without faking completion.
@@ -351,6 +390,10 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 		}
 		return fmt.Errorf("workerexec: RECONCILE 缺少源码授权令牌且无可信 metadata")
 	}
+	// Stale metadata from a previous invocation is cleared only here — after
+	// the RECONCILE recovery read above — so a fresh buildctl run never finds a
+	// leftover digest and RECONCILE replay can still recover it.
+	_ = os.Remove(attemptMetadataPath)
 	// Clear previous source tree: both archive extraction and git clone expect an empty target.
 	if err := os.RemoveAll(attemptSourceDir); err != nil {
 		return err
@@ -467,21 +510,19 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 
 	// 日志脱敏与 Pod 路径同一实现：仓库凭据与构建密钥的已知明文替换为 [REDACTED]。
 	// 脱敏器会扣留最长秘密长度的尾部，输出读完后必须 Close 才会冲出；识别输出与构建输出共用同一条日志序列。
-	logSeq := 0
-	var logMu sync.Mutex
+	// Journal owns monotonic sequencing: Seq 0 matches every other emitter
+	// caller so the journal assigns clean per-stream sequences. A per-process
+	// counter desyncs across RECONCILE replays (replayed chunks carry stale
+	// higher sequence numbers) and poisons Journal.done().
 	emitChunk := func(content []byte) {
 		if len(content) == 0 {
 			return
 		}
-		logMu.Lock()
-		logSeq++
-		seq := logSeq
-		logMu.Unlock()
 		chunk := content
 		if len(chunk) > maxLogChunk {
 			chunk = chunk[:maxLogChunk]
 		}
-		_ = emitter.BuildLog(&platformv1.WorkerBuildLog{AttemptId: command.AttemptId, Seq: int64(seq), Content: chunk})
+		_ = emitter.BuildLog(&platformv1.WorkerBuildLog{AttemptId: command.AttemptId, Seq: 0, Content: chunk})
 	}
 	redactor := buildrunner.NewRedactingWriter(hostLogWriter{emit: emitChunk}, redactionSecrets)
 	// 提前返回的路径也要冲出被扣留的尾部；重复 Close 无副作用。
@@ -523,7 +564,17 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 	cmdArgs := append([]string{"--addr", buildkitAddr}, args...)
 	cmd := exec.CommandContext(ctx, e.options.HostBuildCtl, cmdArgs...)
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DOCKER_CONFIG=" + credDir, "TMPDIR=" + credDir}
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	// Process-group isolation: buildctl spawns helpers (tar, local workers) and
+	// a canceled build must never orphan them. Run in its own process group and
+	// signal the whole group; WaitDelay bounds the graceful SIGTERM window
+	// before the Context kill escalates.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	}
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdout = redactor
 	cmd.Stderr = redactor

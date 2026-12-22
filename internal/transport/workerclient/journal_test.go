@@ -3,6 +3,7 @@ package workerclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -265,5 +266,128 @@ func TestExecutionManagerAcceptsCancelWhileRunIsActiveAndReconcilesJournal(t *te
 	pending, _ := journal.pending()
 	if len(pending) != 2 {
 		t.Fatalf("取消/成功关键状态未持久化=%d", len(pending))
+	}
+}
+
+// Completing well over the legacy 1,024 cumulative-execution wall must
+// succeed: finished executions with no pending entries are compacted away
+// (keeping a recent dedup window), so only genuinely active or unacked
+// executions count against the cap. Evicted executions leave no stale
+// bookkeeping and journal.json stays small.
+func TestJournalCompactsCompletedExecutionsBeyondLegacyCap(t *testing.T) {
+	directory := journalDirectory(t)
+	journal, err := OpenJournal(directory, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	const total = 1200
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("attempt-%d", i)
+		key := "build:" + id
+		seen, done, err := journal.begin(key, "fingerprint")
+		if err != nil || seen || done {
+			t.Fatalf("begin %d: seen=%t done=%t err=%v", i, seen, done, err)
+		}
+		event := &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_BuildEvent{BuildEvent: &platformv1.WorkerBuildEvent{AttemptId: id, Kind: "SUCCEEDED"}}}
+		if err := journal.append(event); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+		if err := journal.ack(&platformv1.WorkerAck{Channel: "build-event", ExecutionId: id, Seq: 1}); err != nil {
+			t.Fatalf("ack %d: %v", i, err)
+		}
+		if err := journal.done(key); err != nil {
+			t.Fatalf("done %d: %v", i, err)
+		}
+	}
+	// The recent dedup window still recognizes immediate redelivery of the
+	// most recent completed command as duplicate/done.
+	seen, done, err := journal.begin("build:attempt-1199", "fingerprint")
+	if err != nil || !seen || !done {
+		t.Fatalf("recent completed execution must stay deduplicated: seen=%t done=%t err=%v", seen, done, err)
+	}
+	if got := len(journal.state.Executions); got > completedDedupWindow {
+		t.Fatalf("completed executions not compacted: %d", got)
+	}
+	if len(journal.state.Entries) != 0 {
+		t.Fatalf("acked entries must be drained: %d", len(journal.state.Entries))
+	}
+	// Evicted executions leave no stale sequences/log accounting behind.
+	if _, exists := journal.state.Sequences["build-event:attempt-0"]; exists {
+		t.Fatal("evicted execution sequence not removed")
+	}
+	if _, exists := journal.state.LogBytes["attempt-0"]; exists {
+		t.Fatal("evicted execution log accounting not removed")
+	}
+	if _, exists := journal.state.Truncated["attempt-0"]; exists {
+		t.Fatal("evicted execution truncation flag not removed")
+	}
+	if journal.state.Sequences["build-event:attempt-1199"] != 1 {
+		t.Fatalf("recent execution sequence must survive: %d", journal.state.Sequences["build-event:attempt-1199"])
+	}
+	// The compacted snapshot stays far below the spool budget.
+	if err := journal.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(directory, "journal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() > 1<<20 {
+		t.Fatalf("journal.json not compacted: %d bytes", info.Size())
+	}
+}
+
+// High-frequency log appends and acks are coalesced in memory; Close must
+// flush them synchronously, and reopening must restore every pending entry
+// and sequence so streaming resumes cleanly. Close is idempotent.
+func TestJournalCoalescedFlushReloadsPendingEntriesAndSequences(t *testing.T) {
+	directory := journalDirectory(t)
+	journal, err := OpenJournal(directory, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := func(seq int64) *platformv1.WorkerEnvelope {
+		return &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_BuildLog{BuildLog: &platformv1.WorkerBuildLog{AttemptId: "attempt", Content: []byte("chunk"), Seq: seq}}}
+	}
+	if err := journal.append(chunk(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.append(chunk(2)); err != nil {
+		t.Fatal(err)
+	}
+	// No explicit flush here: Close must persist the coalesced mutations.
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Close(); err != nil {
+		t.Fatalf("double close must be idempotent: %v", err)
+	}
+	restarted, err := OpenJournal(directory, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	pending, err := restarted.pending()
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("coalesced entries lost across restart: %d %v", len(pending), err)
+	}
+	if restarted.state.Sequences["build-log:attempt"] != 2 {
+		t.Fatalf("sequence not reloaded: %d", restarted.state.Sequences["build-log:attempt"])
+	}
+	// Sequence continuity continues after the reload.
+	if err := restarted.append(chunk(3)); err != nil {
+		t.Fatal(err)
+	}
+	pending, _ = restarted.pending()
+	if len(pending) != 3 || pending[2].GetBuildLog().Seq != 3 {
+		t.Fatalf("append after reload must continue the sequence: %#v", pending)
+	}
+	if err := restarted.ack(&platformv1.WorkerAck{Channel: "build-log", ExecutionId: "attempt", Seq: 2}); err != nil {
+		t.Fatal(err)
+	}
+	pending, _ = restarted.pending()
+	if len(pending) != 2 {
+		t.Fatalf("ack after reload must drain exactly one entry: %d", len(pending))
 	}
 }

@@ -157,7 +157,7 @@ func (e *recordingEmitter) runtimeMetricsList() []*platformv1.WorkerRuntimeMetri
 
 func newKubeFixture(t *testing.T) (*kube.Adapter, *fake.Clientset) {
 	t.Helper()
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: testNodeName, UID: types.UID(testNodeUID)}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}, Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: testNodeName, UID: types.UID(testNodeUID), Labels: map[string]string{"yumme.dev/build-node": "true"}}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}, Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
 	client := fake.NewClientset(node)
 	// fake不运行admission/controller；UID只为适配逻辑测试显式模拟，不是集群验收。
 	client.PrependReactor("create", "*", func(action ktesting.Action) (bool, kruntime.Object, error) {

@@ -79,8 +79,8 @@ type BuildPool struct {
 	mu        sync.Mutex
 	// notify broadcasts slot availability: waiters hold the channel snapshot
 	// and wake when release() or a snapshot swap closes it.
-	notify           chan struct{}
-	backends         map[string]*BuildBackend
+	notify   chan struct{}
+	backends map[string]*BuildBackend
 	// activeByNode is the single source of truth for in-flight build slots per
 	// node, so Refresh() snapshot swaps can never orphan a release() callback.
 	activeByNode     map[string]int
@@ -316,6 +316,14 @@ func (p *BuildPool) discover(ctx context.Context) ([]BuildBackend, bool) {
 		ready = append(ready, *pod)
 	}
 	if len(ready) == 0 {
+		// Admins disable building cluster-wide by setting the build-node role to
+		// NONE on every node (removing yumme.dev/build-node=true): with zero
+		// build-labeled nodes in a populated cluster, report zero capacity
+		// instead of pretending the static fallback endpoint can host builds.
+		nodes, err := p.options.Client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+		if err == nil && len(nodes.Items) > 0 && !anyBuildNode(nodes.Items) {
+			return []BuildBackend{}, true
+		}
 		return []BuildBackend{newFallbackBackend(p.options, p.fallbackCapacity(ctx, p.options.Client))}, true
 	}
 	nodes, err := p.options.Client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
@@ -334,10 +342,14 @@ func (p *BuildPool) discover(ctx context.Context) ([]BuildBackend, bool) {
 		if node, found := nodeByName[pod.Spec.NodeName]; found {
 			_, _, _, capacity = ParseNodeBuildConfig(node)
 		}
-		// Multiple pods per node (DaemonSet rollout overlap) stack capacity on
-		// one backend; the first Ready pod wins the endpoint address.
+		// Multiple pods per node (DaemonSet rollout overlap) must not stack
+		// capacity on one backend or the node ends up 2x oversubscribed; the
+		// first Ready pod wins the endpoint address and the node keeps its
+		// single effective capacity (the max across the overlapping pods).
 		if idx, ok := byNode[pod.Spec.NodeName]; ok {
-			backends[idx].Capacity += capacity
+			if capacity > backends[idx].Capacity {
+				backends[idx].Capacity = capacity
+			}
 			continue
 		}
 		byNode[pod.Spec.NodeName] = len(backends)
@@ -401,8 +413,24 @@ func newFallbackBackend(options BuildPoolOptions, capacity int) BuildBackend {
 	return BuildBackend{NodeName: options.DefaultNodeName, Addr: options.FallbackAddr, Capacity: capacity, Ready: true}
 }
 
-// podReady reports the standard PodReady condition.
+// anyBuildNode reports whether at least one cluster node is labeled as
+// build-capable (yumme.dev/build-node=true). An empty or unlabeled node list
+// keeps the legacy fallback behavior.
+func anyBuildNode(nodes []corev1.Node) bool {
+	for i := range nodes {
+		if nodes[i].Labels[buildconcurrency.LabelBuildNode] == buildconcurrency.LabelBuildNodeValue {
+			return true
+		}
+	}
+	return false
+}
+
+// podReady reports the standard PodReady condition; pods already terminating
+// (DeletionTimestamp set) never count as build capacity.
 func podReady(pod *corev1.Pod) bool {
+	if pod.DeletionTimestamp != nil {
+		return false
+	}
 	for i := range pod.Status.Conditions {
 		if pod.Status.Conditions[i].Type == corev1.PodReady {
 			return pod.Status.Conditions[i].Status == corev1.ConditionTrue

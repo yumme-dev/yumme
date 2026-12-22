@@ -2,11 +2,18 @@ package workerclient
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/kubeexec"
 	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 )
+
+// execOutputSendTimeout bounds one exec output enqueue so a saturated worker
+// stream unwinds the exec session (EXEC_FAILED) instead of parking the exec
+// pipeline goroutine forever.
+const execOutputSendTimeout = 5 * time.Second
 
 // Optional capability interface implemented by workerexec.Executor when the
 // node enables the container web terminal. The worker client degrades
@@ -17,9 +24,10 @@ type ExecCommandExecutor interface {
 }
 
 // handleExecCommand feeds one container web terminal command to the exec
-// session manager. OPEN returns immediately (the pods/exec stream runs on a
-// background goroutine); STDIN is bounded by the manager's write timeout, so
-// inline handling cannot stall the receive loop beyond that.
+// session manager. It runs on the dedicated exec pipeline goroutine (see
+// runOnce), never inline on the stream receive loop: OPEN performs Kubernetes
+// API calls, and STDIN/RESIZE/CLOSE enqueue without blocking, so the receive
+// loop can never stall behind terminal traffic.
 func (c *WorkerClient) handleExecCommand(ctx context.Context, command *platformv1.WorkerExecCommand, outbound chan<- *platformv1.WorkerEnvelope) error {
 	if command == nil || command.SessionId == "" || command.Kind == "" {
 		return workerprotocol.ErrProtocol
@@ -40,9 +48,15 @@ func (c *WorkerClient) sendExecOutput(ctx context.Context, out *platformv1.Worke
 	if out == nil || out.SessionId == "" {
 		return workerprotocol.ErrProtocol
 	}
+	timer := time.NewTimer(execOutputSendTimeout)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-timer.C:
+		// Bounded enqueue: a saturated outbound stream fails this frame
+		// instead of parking the exec pipeline on a dead connection.
+		return fmt.Errorf("exec output enqueue timed out after %s", execOutputSendTimeout)
 	case outbound <- &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_ExecOutput{ExecOutput: out}}:
 		return nil
 	}

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -27,6 +28,12 @@ const (
 	maxBranchBytes  = 255
 	// DefaultUsername is used for token auth when Options.Username is empty.
 	DefaultUsername = "x-access-token"
+	// DefaultMaxCloneBytes bounds the checked-out working tree size so an
+	// adversarial repository cannot fill the worker's workspace disk.
+	DefaultMaxCloneBytes = int64(2) << 30
+	// maxCapturedStderrBytes caps git stderr kept in memory for error
+	// messages; progress output from a hostile remote is otherwise unbounded.
+	maxCapturedStderrBytes = 64 << 10
 )
 
 // commitRE accepts an optional short/full lowercase hex commit SHA.
@@ -47,6 +54,9 @@ type Options struct {
 	AuthDir string
 	// Timeout bounds the whole clone; zero means DefaultCloneTimeout.
 	Timeout time.Duration
+	// MaxBytes bounds the total size of the checked-out working tree;
+	// zero means DefaultMaxCloneBytes (2 GiB).
+	MaxBytes int64
 }
 
 // Clone shallow-clones opts.RepoURL at opts.Branch into opts.DestDir, checks
@@ -64,10 +74,12 @@ func Clone(ctx context.Context, opts Options) (string, error) {
 	defer cancel()
 
 	secrets := make([]string, 0, 2)
-	env := os.Environ()
-	// Never prompt interactively and never delegate to configured credential
-	// helpers: an https clone must either succeed with the askpass material or fail.
-	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_PAGER=cat")
+	// Minimal scrubbed environment: the worker process env carries source
+	// grants, node credentials and other secrets that must never leak into
+	// git subprocesses (or the askpass /bin/sh), so nothing beyond PATH,
+	// HOME, TMPDIR, explicit Git prompt suppression and proxy settings is
+	// inherited.
+	env := gitEnvironment()
 	cleanup := func() {}
 	if opts.Token != "" {
 		script, err := writeAskPass(opts, env)
@@ -113,7 +125,111 @@ func Clone(ctx context.Context, opts Options) (string, error) {
 	if err := os.RemoveAll(filepath.Join(opts.DestDir, ".git")); err != nil {
 		return "", fmt.Errorf("removing .git: %w", err)
 	}
+	// Refuse to keep a working tree beyond the size budget: adversarial
+	// repositories must not be able to fill the worker's workspace disk.
+	maxBytes := opts.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxCloneBytes
+	}
+	total, err := directoryBytes(opts.DestDir)
+	if err != nil {
+		return "", fmt.Errorf("measuring cloned tree: %w", err)
+	}
+	if total > maxBytes {
+		return "", fmt.Errorf("cloned tree is %d bytes, exceeding the %d byte budget", total, maxBytes)
+	}
 	return resolved, nil
+}
+
+// gitEnvironment builds a minimal environment for git subprocesses. Only
+// PATH, HOME, TMPDIR, explicit Git prompt suppression and proxy settings
+// pass through; everything else in the worker environment (credentials,
+// source grants, platform secrets) is scrubbed.
+func gitEnvironment() []string {
+	env := make([]string, 0, 12)
+	path := os.Getenv("PATH")
+	if path == "" {
+		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	}
+	env = append(env, "PATH="+path)
+	for _, key := range []string{"HOME", "TMPDIR"} {
+		if value := os.Getenv(key); value != "" {
+			env = append(env, key+"="+value)
+		}
+	}
+	// Never prompt interactively and never delegate to configured credential
+	// helpers: an https clone must either succeed with the askpass material or fail.
+	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_PAGER=cat")
+	// Both cases are honored by different tools in the git/curl stack.
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+		if value := os.Getenv(key); value != "" {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
+}
+
+// isolateProcessGroup runs git in its own process group and wires context
+// cancellation to a group-wide SIGKILL, so a cancelled or timed-out clone
+// never orphans git-remote-https/git-fetch-pack children. WaitDelay force-
+// closes inherited pipes 5s after cancellation even if a child ignores the
+// signal, so cmd.Wait cannot block forever on pipe drains.
+func isolateProcessGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return os.ErrProcessDone
+		}
+		// Negative pid targets the whole process group.
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 5 * time.Second
+}
+
+// limitedBuffer caps captured stderr so a chatty git subprocess cannot grow
+// memory without bound; surplus bytes are discarded and flagged.
+type limitedBuffer struct {
+	buf       []byte
+	max       int
+	truncated bool
+}
+
+func newLimitedStderr() *limitedBuffer {
+	return &limitedBuffer{max: maxCapturedStderrBytes}
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if room := b.max - len(b.buf); room > 0 {
+		captured := min(room, len(p))
+		b.buf = append(b.buf, p[:captured]...)
+		if captured < len(p) {
+			b.truncated = true
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	// Always report the full write: stderr capture must never fail git.
+	return len(p), nil
+}
+
+// directoryBytes sums the sizes of regular files under root.
+func directoryBytes(root string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(root, func(_ string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
 }
 
 // askPassScript carries the ephemeral askpass file and its cleanup hook.
@@ -228,8 +344,9 @@ func runGit(ctx context.Context, dir string, env []string, secrets []string, arg
 		cmd.Dir = dir
 	}
 	cmd.Env = env
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	isolateProcessGroup(cmd)
+	stderr := newLimitedStderr()
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("git %s: %w", args[0], ctxErr)
@@ -248,9 +365,11 @@ func revParseHEAD(ctx context.Context, dir string, env []string, secrets []strin
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
 	cmd.Dir = dir
 	cmd.Env = env
-	var stdout, stderr bytes.Buffer
+	isolateProcessGroup(cmd)
+	var stdout bytes.Buffer
+	stderr := newLimitedStderr()
 	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", fmt.Errorf("git rev-parse: %w", ctxErr)
@@ -263,6 +382,8 @@ func revParseHEAD(ctx context.Context, dir string, env []string, secrets []strin
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }
+
+func (b *limitedBuffer) String() string { return string(b.buf) }
 
 // redact replaces every secret occurrence in message with a fixed marker.
 func redact(message string, secrets []string) string {
