@@ -178,10 +178,24 @@ spec:
             - name: registry-gc
               image: "${IMAGE_REGISTRY}"
               command:
-                - registry
-                - garbage-collect
-                - --delete-untagged
-                - /etc/docker/registry/config.yml
+                - /bin/sh
+                - -ec
+                - |
+                  if out="$(registry garbage-collect --delete-untagged /etc/docker/registry/config.yml 2>&1)"; then
+                    printf '%s\n' "$out"
+                    exit 0
+                  else
+                    rc=$?
+                  fi
+                  printf '%s\n' "$out" >&2
+                  # distribution/registry exits non-zero on a fresh S3 bucket before the
+                  # first image push creates /docker/registry/v2/repositories; treat that
+                  # exact case as an empty-registry no-op while failing on real errors.
+                  if printf '%s\n' "$out" | grep -Fq 'Path not found: /docker/registry/v2/repositories'; then
+                    echo "registry-gc: repository tree not initialized yet, nothing to collect"
+                    exit 0
+                  fi
+                  exit "$rc"
               env:
                 - name: REGISTRY_STORAGE
                   value: s3
