@@ -14,6 +14,7 @@
 - **容器 Web 终端**：应用维护者与管理员可在应用「运行观测」打开浏览器交互式容器终端（`/bin/sh` 或 `/bin/bash`），经同源校验、RBAC（`runtime:write`）与审计后，由无状态控制面经 worker mTLS 流桥接至目标应用容器；明确拒绝访问 `yumme-system` 与 `kube-system`。
 - **运行期多 OIDC 身份源管理（数据库 `oidc_providers`，免重启即时生效）**：全局管理员可在「全局管理」运行时配置多个 OIDC 身份源，可为身份源开启首次登录自动建号（JIT），也可为已有账号绑定身份源返回的 subject；启动配置中的 `oidc-*` 参数仅作为首组身份源的引导种子。
 - **可选 VictoriaLogs / VictoriaMetrics 观测数据外迁**：构建/运行日志与 worker 事件流写入 VictoriaLogs，运行时指标采样写入 VictoriaMetrics（保留边界由两者在客户集群侧的保留策略管理，控制面经 worker mTLS 隧道代理查询）；未配置外部地址时回退进程内内存存储（重启即失）。
+- **控制面多副本高可用（HA）**：`yumme-server` 支持 `replicas >= 2` 无会话粘滞多副本部署——授权写读经 PostgreSQL 事务级咨询锁跨副本串行化，8 个单例后台循环经 Redis 租约选主（优雅停机即时交还），worker 网关心跳快照、集群机器构建配置、系统组件日志与容器 Web 终端经 Redis Pub/Sub 中继到持有 worker mTLS 流的副本，自动发布/恢复退避与 Git Webhook 频控改为跨副本共享 Redis 键；管理监听新增 `/readyz` 就绪探针（排空标记 + PostgreSQL/Redis 2 秒探测），停机先排空再关监听，All-in-One 清单支持 `SERVER_REPLICAS`（默认 1）与软反亲和；worker 监听服务端证书 30 秒窗口热重载（保留最后可用证书），worker CA 支持最多 8 张证书的 PEM bundle 滚动轮换（首张为签发 CA，其余在过期前持续受信）。
 
 ### 变更
 - **许可证由 `FSL-1.1-ALv2` 变更为 Apache License 2.0**；代码注释与 git 提交信息规范切换为英文（产品与技术文档仍为中文）。

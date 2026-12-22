@@ -44,9 +44,9 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 | 参数 | 说明 |
 |---|---|
 | `--database-url` | PostgreSQL 连接地址 |
-| `--redis-addr` | Redis 地址或 redis(s) URL |
+| `--redis-addr` | Redis 地址或 redis(s) URL；承载会话与跨副本协调（见 [控制面多副本部署](#控制面多副本部署ha)） |
 | `--public-addr` | HTTP 监听地址（默认 127.0.0.1:8080） |
-| `--admin-addr` | 管理监听：/healthz 与 /metrics（默认 127.0.0.1:8082，只绑回环，公网不可达，不进反向代理） |
+| `--admin-addr` | 管理监听：/healthz（存活）、/readyz（就绪）与 /metrics（默认 127.0.0.1:8082，只绑回环，公网不可达，不进反向代理） |
 | `--public-base-url` | 明确的公开站点根 URL，不从请求头推断 |
 | `--session-key` / `--csrf-key` / `--master-key` | 三把独立密钥；master-key 丢失则已加密的源码授权令牌、仓库凭据、构建密钥、所有工作空间的数据密钥与实例数据密钥（含账号联系方式等可搜索字段）不可解密，当前不支持轮换，必须随数据库一同备份 |
 | `--oauth-key` | 留空关闭 OAuth 与远程 MCP |
@@ -54,7 +54,7 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 | `--object-store-access-key` / `--object-store-secret-key` | 对象存储访问密钥（必填，推荐用环境变量 `OBJECT_STORE_ACCESS_KEY`、`OBJECT_STORE_SECRET_KEY`） |
 | `--object-store-region` | 签名区域，默认 `us-east-1`；RustFS 不校验 |
 | `--worker-ca-cert` / `--worker-ca-key` | worker 登记签发 CA；留空禁用登记与 worker 网关 |
-| `--worker-cert` / `--worker-key` / `--worker-addr` | worker mTLS 监听的服务端证书与地址（默认 127.0.0.1:8443） |
+| `--worker-cert` / `--worker-key` / `--worker-addr` | worker mTLS 监听的服务端证书与地址（默认 127.0.0.1:8443）；证书文件更新后 30 秒内热加载，无需重启 |
 | `--allow-local-http` | 仅开发：允许回环 HTTP（控制台与对象存储端点都适用）；生产必须 HTTPS |
 | `--victoria-logs-url` | VictoriaLogs HTTP 根地址；构建/运行日志与 worker 事件写入外部存储，保留边界由其保留策略管理。留空时使用进程内内存存储（重启即失） |
 | `--victoria-metrics-url` | VictoriaMetrics HTTP 根地址；运行时指标写入外部存储。留空时使用进程内内存存储（重启即失） |
@@ -62,6 +62,19 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 | `--disable-system-status` | 可选关闭「全局管理 → 系统状态」预设只读观测与组件日志入口（适用于控制面与客户集群分离的托管控制面形态；开源自部署默认开启） |
 
 产品冒烟：`make smoke`（临时库自动清理，验证迁移→管理员→启动→登录→建空间→OAuth 元数据）。
+
+### 控制面多副本部署（HA）
+
+`yumme-server` 无状态，支持 `replicas >= 2` 多副本部署以消除控制面单点。所有副本共用同一 PostgreSQL、Redis 与对象存储，跨副本协调全部走 Redis，控制台会话不需要粘滞路由：任一副本都能服务 Web、API、CLI 与远程 MCP。
+
+- **副本间协调**：授权写与业务授权读经 PostgreSQL 事务级咨询锁跨副本串行化；8 个单例后台循环（构建对账、产物验证、自动发布、入口探测、观察收敛、源码清理、OAuth 清理、瞬态清理）经 Redis 租约（`yumme:lease:<scope>`）保证每轮至多一个副本执行，副本优雅停机立即释放租约交还存活副本；Redis 短暂不可用时循环整轮跳过（fail-closed），不会多副本重复执行外部探测或清理。
+- **探针与排空**：管理监听 `/healthz` 是轻量存活探针（恒 200，不探依赖），`/readyz` 是就绪探针（先查排空标记，再在 2 秒预算内 ping PostgreSQL 与 Redis，排空或依赖失败返回 503）。副本收到退出信号先置 `/readyz` 为 503 再排空，进行中的请求处理完后退出，k8s Service 与负载均衡按 `/readyz` 摘除流量；健康检查应指向管理监听，不进反向代理。
+- **扩缩容**：All-in-One 安装编辑 `profiles/2c4g.env` / `profiles/standard.env` 中的 `SERVER_REPLICAS`（默认 `1`，HA 设 `2+`）后执行安装，或对已装实例直接 `kubectl -n yumme-system scale deployment/yumme-server --replicas=<N>`；清单内置按主机名的软反亲和，多副本尽量分散到不同节点（单节点多副本仍可运行），生产 HA 建议至少 2 个节点。worker 网关跨副本中继、Git Webhook 频控（30 次/分钟/(IP, token)）与发布退避在多副本下自动经共享 Redis 键生效，无需额外配置。
+
+### worker 证书热更新与 CA 滚动轮换
+
+- **worker 监听服务端证书热更新**：`--worker-cert` / `--worker-key` 指向的文件内容变化（修改时间或大小）后，进程在 30 秒窗口内自动重新加载并在下一次 TLS 握手生效，mTLS 监听不重启、worker 长连接不断开；文件读取失败或内容损坏时继续使用最后一份可用证书并等待下一窗口重试。All-in-One 部署对应 Secret `yumme-worker-tls`，更新 Secret 后待 kubelet 同步挂载文件即可。
+- **worker CA 滚动轮换（零停机）**：`--worker-ca-cert` 接受 1–8 张 CA 证书组成的 PEM bundle：第 1 张是当前签发 CA（须与 `--worker-ca-key` 配对，且有效期覆盖一个完整 worker 证书寿命），其余为仍在有效期内的历史验证 CA（控制面 mTLS 校验与下发给 worker 信任的证书池都包含整份 bundle）。轮换步骤：① 签发新 CA，把「新 CA 证书在前、旧 CA 证书在后」写入 bundle 文件，`--worker-ca-key` 指向新 CA 私钥；② 逐副本滚动重启控制面（CA 属启动配置）；重启后新签发的 worker 证书由新 CA 签发，新旧 CA 同时受信任，旧 CA 签发的存量证书在到期或完成轮换前持续可用。All-in-One 部署 bundle 存于 Secret `yumme-ca-bundle`。
 
 ### 对象存储
 
@@ -140,7 +153,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 
 - 切换到当前数据库基线时，按下文 [空库重建](#空库重建) 流程更新。开发期数据库结构变化直接合入空库基线 [01_init.sql](../migrations/01_init.sql)（版本 `1`），升级到含基线变更的版本需重建到全新实例；基线冻结后的增量迁移另行按发版版本提供。控制面和 worker 使用同一 Git 版本。
 - worker 为无状态进程：Pod 或宿主重启后事件序号与控制面不一致时，控制面在序号冲突回执中携带期望序号（`WorkerRejection.expected_next_seq`），worker journal 自动播种并重同步 `deployment` / `runtime-log` 通道（详见 [技术文档](technical.md#5-运行观测与平台可观测性)）；升级后 worker 重启不再产生 `SEQUENCE_CONFLICT` 日志噪音。
-- 控制面停机排空：`yumme-server` 收到退出信号后先终结全部容器终端会话（CLOSE 帧经存活的 worker mTLS 流送达），再关闭 worker 网关并等待流收尾，最后并发 Shutdown 公共、worker 与管理三个 HTTP 监听；进行中的请求先处理完再退出。
+- 控制面停机排空：`yumme-server` 收到退出信号后先把 `/readyz` 置为 503（负载均衡停止路由新流量），再终结全部容器终端会话（CLOSE 帧经存活的 worker mTLS 流送达），随后关闭 worker 网关并等待流收尾，最后并发 Shutdown 公共、worker 与管理三个 HTTP 监听；进行中的请求先处理完再退出，退出收尾停止后台循环并释放 Redis 租约，把单例循环立即交还存活副本。
 - 备份必须成套：PostgreSQL + master-key。缺任何一个，源码授权/仓库凭据恢复即不完整。对象存储里的源码归档只是上传到构建完成、快照到期之间的缓冲，用户本地仍有源码；建议随数据库同一恢复点备份该桶，但不备份也不阻碍恢复，丢失的快照需要重新上传，已发布的应用不受影响。
 - 会话存于 Redis，可整库丢失重建（用户重新登录）；OAuth 授权族随 oauth-key 丢失失效。
 
@@ -175,6 +188,6 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 ### 7.2 当前范围与已知限制
 
 - Railpack Pod 模式目前通过日志查看规划阶段，任务失败对外仍使用通用构建失败码。
-- 第一期不含：多副本、跨节点自动迁移、多容器编排、模板应用（含托管数据库）的定时备份与公网暴露、Git PR 预览环境、复杂告警/APM/Trace、计费、跨实例自动迁移。
+- 第一期不含：应用多副本、跨节点自动迁移、多容器编排、模板应用（含托管数据库）的定时备份与公网暴露、Git PR 预览环境、复杂告警/APM/Trace、计费、跨实例自动迁移（控制面本身已支持多副本，见 [控制面多副本部署](#控制面多副本部署ha)）。
 - rootless BuildKit 不构成对任意陌生租户代码的强隔离承诺；节点权限最小 RBAC 与 NetworkPolicy 是否生效仍取决于安装侧 CNI 与集群配置。
 - 已知权衡：自动化 E2E 连续全量运行前需清理登录/授权频控键或等待频控窗口。测试与自动化验证入口见 [技术文档](technical.md#8-测试与验证入口)。

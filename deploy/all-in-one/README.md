@@ -46,6 +46,13 @@
 - **并发槽位**：每节点构建槽位默认自动推导（每槽位按 2 vCPU + 2 GiB 估算：共享节点预留 2 GiB、上限 8，专用构建节点预留 1 GiB、上限 16；2C4G 自动 = 1、4C8G = 2、8C16G = 4）。可用 `yumme-worker run --build-concurrency=<N>`（`0` = 自动，手动上限 32）覆盖，或在控制台「全局管理 → 执行节点 → 集群机器」按机器设置构建角色（`NONE` / `SHARED` / `DEDICATED`）与并发模式（`AUTO` / `MANUAL` 1–32）；控制台配置经活跃 worker 的 mTLS 流转发为最小的 `nodes:patch`（只触碰 `yumme.dev/build-node` 标签、`yumme.dev/build-only` 污点与 `yumme.dev/build-concurrency` 注解）并记入审计。
 - **专职构建 worker（可选）**：需要更高构建吞吐时，可追加 `yumme-worker run --build-only`，该 worker 只承担构建能力；构建在排队时不绑定节点，开始时才分配给有空闲槽位的 worker。
 
+## 控制面多副本（HA）
+
+`yumme-server` 无状态（0 PVC），支持 `replicas >= 2` 多副本部署以消除控制面单点：所有副本共用 PostgreSQL、Redis 与 RustFS，跨副本协调全部走共享 Redis（后台循环租约、worker 网关跨副本中继、频控与退避键），控制台、API、CLI、远程 MCP 与容器 Web 终端均无需会话粘滞，任一副本可服务。
+
+- **设置副本数**：编辑所用档位 `profiles/2c4g.env` 或 `profiles/standard.env` 的 `SERVER_REPLICAS`（默认 `1`，HA 设 `2` 或更高）后执行安装；已安装实例可直接扩缩：`kubectl -n yumme-system scale deployment/yumme-server --replicas=2`。清单内置按主机名的软反亲和，多副本尽量分散到不同节点（单节点多副本也可运行），生产 HA 建议至少 2 个节点。
+- **探针**：`livenessProbe` 指向管理端口 `/healthz`（轻量存活，恒 200），`readinessProbe` 指向 `/readyz`（排空标记 + PostgreSQL/Redis 在 2 秒预算内 ping，失败或排空返回 503）；副本退出先置 `/readyz` 为 503，滚动更新与缩容自动摘除流量。
+
 ## 快速执行（人类与 AI Agent 通用）
 
 ### AI Agent 执行安装前确认清单
