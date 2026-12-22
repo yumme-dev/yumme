@@ -27,6 +27,10 @@
 - **无状态 worker 事件序号自愈**：部署命令携带下一事件序号（`next_event_seq`）、序号冲突回执携带期望序号（`expected_next_seq`），worker journal 在 Pod 重启后按控制面回执播种并重同步 `deployment` / `runtime-log` 通道序号，消除重启后的 `SEQUENCE_CONFLICT` 日志噪音。
 - **Linux CI `gitsource` 时间精度比对修复**：`gitsource.Service` 写后在同事务回读持久化 `TIMESTAMPTZ`（微秒 UTC、无单调时钟）并规范化测试断言，修复 Linux 环境下 `TestSaveGetRoundtripAndSecretOnce` 因纳秒/单调时钟差异导致的 CI 失败。
 - **闲置标签页 CSRF 失效自愈**：`yumme_csrf` Cookie 有效期与会话 7 天绝对期限对齐（原为 gorilla/csrf 固定 12 小时默认值，长时间挂机的标签页会话仍有效但 CSRF Cookie 已过期）；CSRF 拒绝统一返回 `403` 并携带 `X-Yumme-Error: csrf_invalid` 响应头，Web 控制台据此单飞静默 `GET /auth/csrf` 刷新令牌并对原请求至多重试一次，不再要求手动刷新页面；业务 `403` 不重试，CSRF 安全属性与来源校验全部保持不变。
+- **自动部署扫描与调度索引加固**：`builds` 新增 `auto_deploy_handled` 标记（已消费的自动部署候选翻转为已处理，扫描窗口不再被旧 `auto_deploy` 历史占满），长构建历史下 Git 推送触发的自动部署依旧及时；基线新增活跃构建、节点在途占用、产物校验、自动部署候选、快照引用、发布构建与过期观察共 7 个部分/复合索引；删除应用时在同一事务释放其自定义域名声明，域名立即可复用；过期源码快照回收时清空 `entries` JSONB 大字段；审计事件按实例保留期（默认 90 天）在后台循环中以 1,000 行批次清理。
+
+### 优化
+- **稳定性、安全与吞吐内部加固（用户可见行为不变）**：观测写入（运行日志/指标、构建日志与事件）不再跨 VictoriaLogs/VictoriaMetrics HTTP 调用持有数据库行锁，去重改用有界分片缓存并以 `LatestRuntimeLog` 尾部单查询冷启动；授权校验在外部 I/O 前释放实例权限锁与事务，源码上传接收限 16 路并发、`CompleteSourceUpload` 单独 10 分钟超时预算；worker 网关增加 5 秒对端校验缓存与非致命终端命令队列（队满不拆除 worker mTLS 流），worker journal 压缩已完成执行并将高频写盘合并到 50ms 后台刷盘、构建命令统一执行 `DeadlineUnix` 截止；kubelet 指标令牌热加载（401 即时重读）与最多 8 路并发节点抓取、全应用指标按观察间隔单飞合并采集；Git 克隆进程环境清洗、进程组隔离、stderr 64 KiB 上限与 2 GiB 工作树预算；`yumme-buildkit-ingress` NetworkPolicy 将构建后端 TCP/1234 限制为集群内 `yumme-worker` 访问；控制面优雅停机先终结终端会话再关网关并并发排空三个监听。
 
 ## [v0.1.0] - 2026-12-13
 

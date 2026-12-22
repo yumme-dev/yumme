@@ -108,7 +108,7 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 3. worker 机上：`yumme-worker register --server https://控制面:8443 --token <一次性码> --state-dir /var/lib/yumme-worker --server-ca-file <控制面CA>`。状态目录 0700（私钥/证书/CA/身份），注册码一次性、不可重放。
 4. 能力就绪：worker 经 mTLS 认证后自探测集群节点身份（如 `kube-system` 命名空间 UID）、OS、架构与构建/运行/入口/指标能力，直接上报到执行节点记录并附原因说明；控制面直接信任上报内容并据此展示与调度，无线下资格审批环节。
 5. `yumme-worker run` 支持两种运行形态：
-   - **集群级模式（推荐默认，不传 `--node-name`）**：一个 k3s 集群只需运行 1 个 `yumme-worker`（可容器化跑在 `yumme-system`）。容器内留空 `--kube-apiserver`/`--kube-ca-file`/`--kube-token-file` 时自动读取标准 In-Cluster ServiceAccount 凭据（仍经 HTTPS/CA 校验，绝不读 kubeconfig），以 `kube-system` 命名空间 UID 为集群身份，交由 `kube-scheduler` 在全集群节点间调度并自动按 `nodes:list` 抓取全部就绪节点的 Kubelet `/metrics/resource`；支持 `--register-token-file` 自动引导首次登记。
+   - **集群级模式（推荐默认，不传 `--node-name`）**：一个 k3s 集群只需运行 1 个 `yumme-worker`（可容器化跑在 `yumme-system`）。容器内留空 `--kube-apiserver`/`--kube-ca-file`/`--kube-token-file` 时自动读取标准 In-Cluster ServiceAccount 凭据（仍经 HTTPS/CA 校验，绝不读 kubeconfig），以 `kube-system` 命名空间 UID 为集群身份，交由 `kube-scheduler` 在全集群节点间调度并自动按 `nodes:list` 抓取全部就绪节点的 Kubelet `/metrics/resource`（kubelet 凭据取自 ServiceAccount 令牌文件，60 秒缓存内复用，收到 401 立即重读——projected SA 令牌轮换无需重启 worker；多节点并发抓取，每节点 10 秒超时）；支持 `--register-token-file` 自动引导首次登记。
    - **单节点兼容模式（显式传入 `--node-name`）**：需显式传入 `--state-dir`、`--kube-apiserver`、`--kube-ca-file`、`--kube-token-file`、`--node-name`、`--build-namespace` 和 `--runtime-namespace`。可选 `--storage-class`、`--ingress-class`、`--runner-image`、`--buildkit-image`（非 `host_build` 时镜像必须固定 digest）。`--journal-dir` 用于持久化事件，默认是状态目录下的 `journal`。
    - **构建角色与并发槽位**：`--build-only` 使 worker 只上报构建能力（运行 / 入口 / 指标子系统全部关闭），用于在集群内追加专职构建的 worker；`--build-concurrency=<N>` 指定并发构建槽位上限（`0` = 自动：多节点按 BuildKit DaemonSet 池容量推导，单端点按本节点 Allocatable 资源推导——共享节点预留 2 GiB、上限 8，专用构建节点预留 1 GiB、上限 16，每槽位按 2 vCPU + 2 GiB 估算；手动上限 32）。`AUTO` 模式下推导容量随心跳回报（`reported_build_capacity`）实时同步到执行节点记录。
 6. 证书轮换：7 天轮换窗（`/worker/rotate` 自动）；轮换与撤销不影响在途构建下载（节点粒度信任），节点全部证书撤销才阻断。
@@ -132,6 +132,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 - 登录与匿名端点频控：20 次/15 分钟/账号与来源 IP（Redis `yumme:login:*`；`yumme:endpoint:*` 限 `/oauth/authorize`）。来源地址按可信代理配置解析（见 §4），未配置时按直连对端计数。自动化测试连续全量运行前需清理这两个前缀键或等待窗口。
 - OAuth 客户端收敛：CIMD 未验证发布者客户端追加资源前校验为实例规范资源（`/api` 或 `/mcp`），单客户端资源数组上限 100；从未建立授权的激活客户端保留 24 小时，由控制面后台清理循环随过期授权请求一并删除。被停用或有授权记录（含已撤销）的客户端保留——停用是管理员意志，删除会被 CIMD 再登记复活。
 - 源码保留：快照与上传各自有到期时间；控制面后台循环每 10 分钟清理过期上传与无引用快照；被构建引用的快照仅删除对象、保留墓碑行；在途构建引用的对象绝不删除。收包临时对象（`source/part/` 前缀）超过 1 小时仍在，视为进程崩溃遗留并回收。数据库是源码清单的事实源：对象丢失后，对应快照读取返回「源码存储不可用，请重新上传」。
+- 审计事件定期清理：保留窗口读取实例设置（保留分组的 `days` 键，默认 90 天，可配 1–36500）；控制面后台循环按 1,000 行有界批次删除过期事件，单批不满即停，不与业务写事务争撞长锁。
 - 运行日志与构建日志存储在 VictoriaLogs，指标采样存储在 VictoriaMetrics；保留边界由两者在客户集群侧的保留策略管理，控制面经 worker mTLS 隧道代理查询。未配置 `--victoria-logs-url` / `--victoria-metrics-url` 时使用进程内内存存储（重启即失），生产实例应配置外部观测后端。
 - 空间管理员可在「应用 → 已归档应用」发起删除。平台等待正在执行的构建结束，再由 worker 清理集群资源。若仍有持久卷，需输入应用名单独确认。删除 PVC 前按存储回收策略核对备份和底层数据影响。清理需要更新后的 worker 和对应 RBAC，worker 离线或版本未更新时任务等待。完成后释放名称，原应用 ID 与审计、历史数据的关联继续保留。
 
@@ -139,6 +140,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 
 - 切换到当前数据库基线时，按下文 [空库重建](#空库重建) 流程更新。开发期数据库结构变化直接合入空库基线 [01_init.sql](../migrations/01_init.sql)（版本 `1`），升级到含基线变更的版本需重建到全新实例；基线冻结后的增量迁移另行按发版版本提供。控制面和 worker 使用同一 Git 版本。
 - worker 为无状态进程：Pod 或宿主重启后事件序号与控制面不一致时，控制面在序号冲突回执中携带期望序号（`WorkerRejection.expected_next_seq`），worker journal 自动播种并重同步 `deployment` / `runtime-log` 通道（详见 [技术文档](technical.md#5-运行观测与平台可观测性)）；升级后 worker 重启不再产生 `SEQUENCE_CONFLICT` 日志噪音。
+- 控制面停机排空：`yumme-server` 收到退出信号后先终结全部容器终端会话（CLOSE 帧经存活的 worker mTLS 流送达），再关闭 worker 网关并等待流收尾，最后并发 Shutdown 公共、worker 与管理三个 HTTP 监听；进行中的请求先处理完再退出。
 - 备份必须成套：PostgreSQL + master-key。缺任何一个，源码授权/仓库凭据恢复即不完整。对象存储里的源码归档只是上传到构建完成、快照到期之间的缓冲，用户本地仍有源码；建议随数据库同一恢复点备份该桶，但不备份也不阻碍恢复，丢失的快照需要重新上传，已发布的应用不受影响。
 - 会话存于 Redis，可整库丢失重建（用户重新登录）；OAuth 授权族随 oauth-key 丢失失效。
 
@@ -166,7 +168,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 
 - **反代终止 TLS**：公网入口由可信反向代理终止 HTTPS 时，控制面必须启用 `--behind-tls-proxy`（豁免 gorilla/csrf 的直连 TLS 检查；Cookie `Secure`、Host 与 Origin 校验不变），否则 Cookie 会话写请求会被拒绝（403）。
 - **输出仓库校验**：输出仓库凭据必须先经全局管理员执行 `VerifyRegistry`（真实网络/认证探测，可选读取引用）通过后方可用于构建与部署；凭据更新会重置校验状态，需重新验证。
-- **构建执行形态**：All-in-One 全容器化部署默认以 DaemonSet 形态在每个构建节点（标签 `yumme.dev/build-node=true`）运行无状态 rootless `yumme-buildkit`（各 Pod `tcp://<pod-ip>:1234`，worker 按「上次节点优先 → 应用一致性哈希 → 溢出最空闲节点」粘性调度；无可达 Pod 时回退 `tcp://yumme-buildkit:1234`），并发构建按尝试隔离目录互不干扰；若改用宿主机 rootless BuildKit 守护（`--buildkit-addr unix://...` + `--buildctl-path`），宿主机需配置 `uidmap` 与 `kernel.apparmor_restrict_unprivileged_userns=0`，并为守护的 `buildkitd.toml` 单独配置镜像加速；使用 Railpack 时，worker 执行用户需对 `--railpack-path` 二进制具备 `0755` 权限，离线或访问 GitHub 受限环境可预置 `mise` 并通过 `--railpack-frontend-image` 固定前端镜像 digest。
+- **构建执行形态**：All-in-One 全容器化部署默认以 DaemonSet 形态在每个构建节点（标签 `yumme.dev/build-node=true`）运行无状态 rootless `yumme-buildkit`（各 Pod `tcp://<pod-ip>:1234`，worker 按「上次节点优先 → 应用一致性哈希 → 溢出最空闲节点」粘性调度；无可达 Pod 时回退 `tcp://yumme-buildkit:1234`），并发构建按尝试隔离目录互不干扰；若改用宿主机 rootless BuildKit 守护（`--buildkit-addr unix://...` + `--buildctl-path`），宿主机需配置 `uidmap` 与 `kernel.apparmor_restrict_unprivileged_userns=0`，并为守护的 `buildkitd.toml` 单独配置镜像加速；使用 Railpack 时，worker 执行用户需对 `--railpack-path` 二进制具备 `0755` 权限，离线或访问 GitHub 受限环境可预置 `mise` 并通过 `--railpack-frontend-image` 固定前端镜像 digest。集群清单内置 `yumme-buildkit-ingress` NetworkPolicy：TCP/1234 仅允许 `yumme-system` 内 `yumme-worker` 的 Pod 访问，构建后端不对集群外暴露（策略是否生效取决于安装侧 CNI）。
 - **非 root 应用镜像**：应用运行容器默认要求 `runAsNonRoot`（固定非 root UID），使用官方镜像时应选择非 root 变体（如 `nginxinc/nginx-unprivileged:alpine`），示例见 [部署示例](../examples/README.md)。
 - **k3s 与私有仓库配置**：带端口的私有仓库凭据键使用完整 `host:port`；k3s 的 `certs.d` 目录名须为字面主机名（含端口），`config.yaml` 中避免残留占位 `tls-san`。
 
