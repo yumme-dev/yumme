@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"time"
 
+	goredis "github.com/redis/go-redis/v9"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/domains/application"
 	"github.com/yumme-dev/yumme/internal/domains/build"
@@ -73,7 +74,11 @@ type Config struct {
 	// stream is removed from the session table; the terminal broker uses it
 	// to end browser sessions bound to that node instead of idling until the
 	// idle watchdog fires. Nil disables the callback.
-	OnDisconnect     func(nodeID string)
+	OnDisconnect func(nodeID string)
+	// Redis enables cross-replica worker gateway coordination (shared heartbeat
+	// snapshots, RPC/terminal relay, and revocation broadcast). Nil keeps the
+	// gateway purely in-process (single-replica / unit-test mode).
+	Redis            *goredis.Client
 	ServerID         string
 	MaxSessions      int
 	QueueSize        int

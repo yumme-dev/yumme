@@ -41,7 +41,12 @@ type session struct {
 	// ConfigureClusterMachineBuild calls to the matching worker response by
 	// request ID; entries are bounded per session and removed on completion.
 	machineBuildConfigWaiters map[string]chan *platformv1.WorkerMachineBuildConfigResponse
-	applicationCleanup        bool
+	// remoteExecSessions tracks web-terminal sessions opened from another
+	// replica through the Redis relay; their output frames route back over
+	// Redis instead of the local terminal broker. Guarded by g.mu and
+	// bounded to keep one session's relay state small.
+	remoteExecSessions map[string]bool
+	applicationCleanup bool
 	// checkMu guards checkedAt: the writer, receiver, and schedule goroutines
 	// of one stream all call check concurrently.
 	checkMu   sync.Mutex
@@ -54,6 +59,9 @@ type Gateway struct {
 	closed   bool
 	streams  sync.WaitGroup
 	closing  chan struct{}
+	// relay is nil unless Config.Redis is set; it owns every cross-replica
+	// Pub/Sub goroutine and is drained by Close/Wait.
+	relay *gatewayRelay
 }
 
 func New(config Config) (*Gateway, error) {
@@ -81,7 +89,11 @@ func New(config Config) (*Gateway, error) {
 	if config.ScheduleInterval < 10*time.Millisecond || config.ScheduleInterval > time.Minute {
 		return nil, workerprotocol.ErrProtocol
 	}
-	return &Gateway{config: config, sessions: make(map[string]*session), closing: make(chan struct{})}, nil
+	gateway := &Gateway{config: config, sessions: make(map[string]*session), closing: make(chan struct{})}
+	if config.Redis != nil {
+		gateway.relay = newGatewayRelay(gateway)
+	}
+	return gateway, nil
 }
 func (g *Gateway) Handler() (string, http.Handler) {
 	path, handler := platformv1connect.NewWorkerGatewayHandler(g, connect.WithReadMaxBytes(1<<20), connect.WithSendMaxBytes(1<<20))
@@ -196,7 +208,18 @@ func (g *Gateway) report(err error) {
 }
 
 // Revoke可直接桥接enrollment.OnRevoke；只关闭匹配证书的流，不会误关已轮换的新证书。
+// With Redis configured the revocation is also broadcast cluster-wide so the
+// replica holding the worker stream tears it down immediately.
 func (g *Gateway) Revoke(nodeID, serial string) {
+	g.revokeLocal(nodeID, serial)
+	if g.relay != nil {
+		g.relay.publishRevoke(nodeID, serial)
+	}
+}
+
+// revokeLocal cancels the matching local session without publishing; it is
+// the shared body of the direct API and of the Redis broadcast receiver.
+func (g *Gateway) revokeLocal(nodeID, serial string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if current := g.sessions[nodeID]; current != nil && (serial == "" || current.identity.Serial == serial) {
@@ -210,19 +233,28 @@ func (g *Gateway) Revoke(nodeID, serial string) {
 func (g *Gateway) DisconnectCallback() func(string) { return g.config.OnDisconnect }
 
 // SendExecCommand relays one container web terminal exec command onto the
-// node's live control stream, implementing terminal.ExecTransport. Offline
-// or unknown nodes fail closed; the broker surfaces the failure to the browser.
-func (g *Gateway) SendExecCommand(_ context.Context, nodeID string, command *platformv1.WorkerExecCommand) error {
+// node's live control stream, implementing terminal.ExecTransport. A node
+// with a local session uses the in-process queue; with Redis configured an
+// offline-locally node is relayed to the replica that owns the worker
+// stream. Offline or unknown nodes fail closed; the broker surfaces the
+// failure to the browser.
+func (g *Gateway) SendExecCommand(ctx context.Context, nodeID string, command *platformv1.WorkerExecCommand) error {
 	g.mu.Lock()
 	s := g.sessions[nodeID]
 	closed := g.closed
 	g.mu.Unlock()
-	if closed || s == nil || command == nil {
+	if closed || command == nil {
 		return workerprotocol.ErrIdentity
 	}
-	// A bursty web terminal must never tear down the cluster's worker mTLS
-	// stream; a full queue surfaces ErrSpoolFull to the browser instead.
-	return g.enqueueNonFatal(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_ExecCommand{ExecCommand: command}})
+	if s != nil {
+		// A bursty web terminal must never tear down the cluster's worker mTLS
+		// stream; a full queue surfaces ErrSpoolFull to the browser instead.
+		return g.enqueueNonFatal(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_ExecCommand{ExecCommand: command}})
+	}
+	if g.relay == nil {
+		return workerprotocol.ErrIdentity
+	}
+	return g.relay.sendRemoteExecCommand(ctx, nodeID, command)
 }
 
 // Close 阻止后续认证流并取消现有流；调用 Wait 等待异步数据库清理完成。
@@ -237,10 +269,20 @@ func (g *Gateway) Close() {
 	for _, value := range g.sessions {
 		value.cancel()
 	}
+	// Stop accepting new relay work and cancel every Pub/Sub goroutine;
+	// Wait drains the remaining ones.
+	if g.relay != nil {
+		g.relay.close()
+	}
 }
 
 // Wait 必须在 Close 后调用，使关闭数据库不会与流的最终 presence 清理并发。
-func (g *Gateway) Wait() { g.streams.Wait() }
+func (g *Gateway) Wait() {
+	g.streams.Wait()
+	if g.relay != nil {
+		g.relay.wait()
+	}
+}
 func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platformv1.WorkerEnvelope, platformv1.ControlEnvelope]) error {
 	g.mu.Lock()
 	if g.closed {
@@ -299,7 +341,7 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 	if err != nil {
 		return err
 	}
-	s := &session{identity: identity, certificate: certificate, owner: owner, nonce: nonce, ctx: connectionCtx, cancel: cancel, queue: make(chan *platformv1.ControlEnvelope, g.config.QueueSize), applicationCleanup: hello.GetApplicationCleanup()}
+	s := &session{identity: identity, certificate: certificate, owner: owner, nonce: nonce, ctx: connectionCtx, cancel: cancel, queue: make(chan *platformv1.ControlEnvelope, g.config.QueueSize), remoteExecSessions: make(map[string]bool), applicationCleanup: hello.GetApplicationCleanup()}
 	// Reserve the node slot first so concurrent connections for the same node
 	// serialize deterministically, then run the openPresence UPDATE without
 	// holding g.mu: the DB round-trip must not stall Close, Revoke, or
@@ -340,6 +382,11 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 			old.cancel()
 		}
 	}
+	if g.relay != nil {
+		// Serve this node's cross-replica relay channels while this replica
+		// owns the session; it exits with the stream context.
+		g.relay.track(func() { g.runNodeRelay(s) })
+	}
 	defer func() {
 		replaced := false
 		g.mu.Lock()
@@ -356,7 +403,16 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		g.report(g.closePresence(cleanup, s))
+		cleared, err := g.closePresence(cleanup, s)
+		g.report(err)
+		if !replaced && cleared && g.relay != nil {
+			// Only clear shared snapshots and broadcast disconnect when this
+			// session actually cleared the active presence row; if another
+			// replica already accepted a reconnect (higher connection_epoch),
+			// leaving its fresh snapshots and sessions intact avoids failover races.
+			g.relay.clearNodeSnapshots(identity.NodeID)
+			g.relay.publishDisconnect(identity.NodeID)
+		}
 	}()
 	writerErr := make(chan error, 1)
 	writerDone := make(chan struct{})
@@ -411,6 +467,11 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 			if err := g.check(connectionCtx, s); err != nil {
 				receiveErr <- err
 				return
+			}
+			// Remote web-terminal sessions opened from another replica route
+			// their output back over Redis; everything else stays local.
+			if execOutput := message.GetExecOutput(); g.relayForwardExecOutput(s, execOutput) {
+				continue
 			}
 			if err := g.receive(connectionCtx, s, message); err != nil {
 				receiveErr <- err

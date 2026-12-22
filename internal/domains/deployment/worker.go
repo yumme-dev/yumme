@@ -34,7 +34,7 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 			// 无可领取操作时尝试合成观察恢复：worker 重启丢失内存中的运行采集器，
 			// 已完成的部署操作不会重投，恢复只能由控制面按停更事实主动下发。
 			// 恢复命令不动集群资源，不需要镜像校验与第二段事务。
-			resume, resumeErr := s.claimResume(tx, worker)
+			resume, resumeErr := s.claimResume(ctx, tx, worker)
 			if resumeErr != nil {
 				return resumeErr
 			}
@@ -165,7 +165,8 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 const (
 	// resumeStaleAfter：观察停更多久才合成恢复命令，取观察间隔的数倍，容忍
 	// 网络抖动与单次观察失败；resumeBackoffWindow：同节点同发布的合成退避，
-	// 恢复完成前（LastObservedAt 刷新）的周期轮询不重复下发。
+	// 恢复完成前（LastObservedAt 刷新）的周期轮询不重复下发。配置 Redis 时
+	// 同一窗口改写为共享键 TTL，多副本互见。
 	resumeStaleAfterSeconds = 120
 	resumeBackoffWindow     = time.Minute
 	// resumeCandidateBatch 是恢复候选的批量：一个正在退避的应用绝不能队首
@@ -176,13 +177,20 @@ const (
 	dispatchMarkSeconds = 60
 )
 
+// resumeBackoffKey is the shared Redis key claiming one stale application's
+// observation resume: the SETNX claim is the cross-replica race, so exactly
+// one control-plane replica dispatches the resume command per backoff window.
+func resumeBackoffKey(nodeID, releaseID string) string {
+	return "yumme:deploy:resume-backoff:" + nodeID + ":" + releaseID
+}
+
 // claimResume 在无可领取操作时为观察停更的 serving release 合成观察恢复命令
 // （Action=RECONCILE）：worker 重启丢失内存中的运行采集器（运行日志/指标），
 // 而已完成部署操作不会重投，恢复只能由控制面按停更事实主动下发。worker 收到
 // 后不动集群资源，只重建观察循环与采集器，观察经 monitoring 路径续传
 // （ApplyObservation：op SUCCEEDED、无在飞操作、DesiredState=RUN）。
 // 只排除停止意图（DesiredState != RUN）：停止后的应用不再观察，绝不为它合成。
-func (s *Service) claimResume(tx *gorm.DB, worker WorkerIdentity) (Dispatch, error) {
+func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIdentity) (Dispatch, error) {
 	var result Dispatch
 	// 取一批候选而非队首单条：正在退避的应用绝不能队首阻塞同一 worker 其余
 	// 健康应用的恢复合成（head-of-line blocking）。
@@ -205,28 +213,51 @@ func (s *Service) claimResume(tx *gorm.DB, worker WorkerIdentity) (Dispatch, err
 	if len(candidates) == 0 {
 		return result, ErrNoPending
 	}
-	// 过期退避随手回收（映射不无限泄漏），选第一个不在退避窗口内的候选并当场记账。
-	now := time.Now()
+	// 选第一个不在退避窗口内的候选并当场记账：配置 Redis 时以共享键上的
+	// SETNX 领取（多副本互见，两副本绝不为同一停更应用重复下发恢复命令），
+	// Redis 短暂不可用时整段决策回退本进程映射（与单副本行为一致）。
 	chosen := -1
-	s.resumeMu.Lock()
-	for key, until := range s.resumeBackoff {
-		if now.After(until) {
-			delete(s.resumeBackoff, key)
+	redisDecided := s.redis != nil
+	if redisDecided {
+		for i := range candidates {
+			redisCtx, cancel := context.WithTimeout(ctx, redisBackoffTimeout)
+			claimed, err := s.redis.SetNX(redisCtx, resumeBackoffKey(worker.NodeID, candidates[i].ServingReleaseID), 1, resumeBackoffWindow).Result()
+			cancel()
+			if err != nil {
+				// Transient Redis error: nothing was claimed on this path, so
+				// the whole decision falls back to the in-process map below.
+				redisDecided = false
+				break
+			}
+			if claimed {
+				chosen = i
+				break
+			}
 		}
 	}
-	for i := range candidates {
-		key := worker.NodeID + "|" + candidates[i].ServingReleaseID
-		if next, ok := s.resumeBackoff[key]; ok && now.Before(next) {
-			continue
+	if !redisDecided {
+		// 过期退避随手回收（映射不无限泄漏），本地映射承载同一决策。
+		now := time.Now()
+		s.resumeMu.Lock()
+		for key, until := range s.resumeBackoff {
+			if now.After(until) {
+				delete(s.resumeBackoff, key)
+			}
 		}
-		if s.resumeBackoff == nil {
-			s.resumeBackoff = map[string]time.Time{}
+		for i := range candidates {
+			key := worker.NodeID + "|" + candidates[i].ServingReleaseID
+			if next, ok := s.resumeBackoff[key]; ok && now.Before(next) {
+				continue
+			}
+			if s.resumeBackoff == nil {
+				s.resumeBackoff = map[string]time.Time{}
+			}
+			s.resumeBackoff[key] = now.Add(resumeBackoffWindow)
+			chosen = i
+			break
 		}
-		s.resumeBackoff[key] = now.Add(resumeBackoffWindow)
-		chosen = i
-		break
+		s.resumeMu.Unlock()
 	}
-	s.resumeMu.Unlock()
 	if chosen < 0 {
 		// 全部候选都在退避窗口内：安静返回，等窗口过期后的下一轮。
 		return result, ErrNoPending

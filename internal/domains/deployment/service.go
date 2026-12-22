@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	goredis "github.com/redis/go-redis/v9"
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
@@ -44,8 +45,11 @@ type Service struct {
 	resumeBackoff map[string]time.Time
 	// publishMu/publishBackoff 保护自动发布暂态失败的内存退避（进程内状态）：
 	// 仓库暂不可用的候选在退避窗口内跳过扫描处理，重启即清零重新重试，幂等无害。
+	// redis 非空时两类退避改写共享 Redis 键，多控制面副本互见；Redis 短暂不可用
+	// 时按退避键逐条回退本进程映射（与单副本行为一致）。
 	publishMu      sync.Mutex
 	publishBackoff map[string]time.Time
+	redis          *goredis.Client
 	// logStripes/metricStripes are the bounded in-process ingestion caches for
 	// the out-of-transaction observability path: striped per-stream locks let
 	// chunks of the same stream serialize on the tail facts while unrelated
@@ -210,6 +214,20 @@ func (s *Service) WithObservability(logs victoria.LogStore, metrics victoria.Met
 	}
 	if metrics != nil {
 		s.metrics = metrics
+	}
+	return s
+}
+
+// WithRedis injects a shared Redis client so publishBackoff and
+// resumeBackoff coordinate across multiple control-plane replicas: a build
+// deferred on one replica is skipped by the scans of every replica, and the
+// resume claim is a SETNX race so two replicas never double-dispatch resume
+// commands for the same stale application. A nil client keeps the existing
+// in-process maps for single-replica/test use. Assembly-only: never swap
+// dependencies while requests are in flight.
+func (s *Service) WithRedis(client *goredis.Client) *Service {
+	if client != nil {
+		s.redis = client
 	}
 	return s
 }

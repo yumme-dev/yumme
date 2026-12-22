@@ -64,17 +64,34 @@ func (g *Gateway) storeClusterMachines(s *session, uid string, report *platformv
 		s.clusterMachines = proto.CloneOf(report)
 	}
 	s.machinesObservedAt = time.Now().UTC()
+	if g.relay != nil {
+		// Share the snapshot with sibling replicas; a private clone is
+		// marshaled outside the gateway lock while session state mutates on.
+		g.relay.storeSnapshot(machinesSnapshotKey(s.identity.NodeID), proto.CloneOf(s.clusterMachines), s.machinesObservedAt)
+	}
 }
 
 // ClusterMachines 只读取当前有效连接的近期报告，断开或过期后不显示旧清单。
+// A live local session is answered from memory with zero Redis calls; when
+// the worker stream lives on another replica and Redis is configured, the
+// shared 90s TTL snapshot serves the request instead.
 func (g *Gateway) ClusterMachines(nodeID string) (*platformv1.ClusterMachinesReport, time.Time) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	s := g.sessions[nodeID]
-	if s == nil || s.ctx.Err() != nil || s.clusterMachines == nil || time.Since(s.machinesObservedAt) > 90*time.Second {
+	if s != nil && s.ctx.Err() == nil {
+		var report *platformv1.ClusterMachinesReport
+		var observedAt time.Time
+		if s.clusterMachines != nil && time.Since(s.machinesObservedAt) <= 90*time.Second {
+			report, observedAt = proto.CloneOf(s.clusterMachines), s.machinesObservedAt
+		}
+		g.mu.Unlock()
+		return report, observedAt
+	}
+	g.mu.Unlock()
+	if g.relay == nil {
 		return nil, time.Time{}
 	}
-	return proto.CloneOf(s.clusterMachines), s.machinesObservedAt
+	return g.relay.fetchMachinesSnapshot(nodeID)
 }
 
 func (g *Gateway) receiveMachineBuildConfigResponse(s *session, resp *platformv1.WorkerMachineBuildConfigResponse) error {
@@ -120,6 +137,16 @@ func (g *Gateway) ConfigureClusterMachineBuild(ctx context.Context, nodeID strin
 	s := g.sessions[nodeID]
 	if s == nil || s.ctx.Err() != nil {
 		g.mu.Unlock()
+		if g.relay != nil {
+			// The worker stream lives on another replica; relay the RPC and
+			// surface the in-process wait timeout as UNAVAILABLE like the
+			// local path does.
+			response, err := g.relay.configureClusterMachineBuildRemote(ctx, nodeID, req)
+			if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return &platformv1.WorkerMachineBuildConfigResponse{ErrorCode: "UNAVAILABLE"}, nil
+			}
+			return response, err
+		}
 		return nil, errors.New("worker 尚未在线连接")
 	}
 	if s.machineBuildConfigWaiters == nil {
@@ -177,6 +204,11 @@ func (g *Gateway) applyMachineBuildConfig(s *session, machine *platformv1.Cluste
 	for index, cached := range s.clusterMachines.Machines {
 		if cached != nil && cached.Name == machine.Name {
 			s.clusterMachines.Machines[index] = proto.CloneOf(machine)
+			if g.relay != nil {
+				// Share the patched snapshot so sibling replicas read the
+				// post-config state without waiting for the next heartbeat.
+				g.relay.storeSnapshot(machinesSnapshotKey(s.identity.NodeID), proto.CloneOf(s.clusterMachines), s.machinesObservedAt)
+			}
 			return
 		}
 	}

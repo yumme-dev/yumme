@@ -2,9 +2,14 @@ package deployment
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
+
+	goredis "github.com/redis/go-redis/v9"
 )
 
 // starvationBuildCount exceeds the old fetch-window starvation point: with the
@@ -109,4 +114,118 @@ func TestAutoPublishBeyondSeventyBuildsNeverStarves(t *testing.T) {
 // isUndefinedColumn reports PostgreSQL undefined-column (42703) errors.
 func isUndefinedColumn(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "42703")
+}
+
+// newTestRedis returns a shared Redis client when TEST_REDIS_ADDR is set so
+// the cross-replica backoff tests exercise the real coordination; without it
+// they skip and the in-process fallback paths keep running (same convention
+// as the session/oauth suites).
+func newTestRedis(t *testing.T) *goredis.Client {
+	t.Helper()
+	address := os.Getenv("TEST_REDIS_ADDR")
+	if address == "" {
+		t.Skip("TEST_REDIS_ADDR not set")
+	}
+	client := goredis.NewClient(&goredis.Options{Addr: address})
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// replicaService derives an independent control-plane replica from the test
+// environment: the same database and domain dependencies as the environment's
+// service, but fresh in-process backoff state and the given shared Redis.
+func replicaService(e environment, redis *goredis.Client) *Service {
+	s := &Service{
+		db: e.service.db, access: e.service.access, configs: e.service.configs, builds: e.service.builds, verifier: e.service.verifier,
+		logs: e.service.logs, metrics: e.service.metrics,
+	}
+	if redis != nil {
+		s.redis = redis
+	}
+	return s
+}
+
+// randomTestID returns a fresh identifier so repeated runs and parallel
+// packages never collide on a backoff key left in the shared Redis.
+func randomTestID(t *testing.T) string {
+	t.Helper()
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("bkf-%x", b)
+}
+
+// TestPublishBackoffSharedAcrossReplicas proves the auto-deploy publish
+// backoff is multi-replica safe: deferPublish on replica A is observed by
+// publishDeferred on replica B sharing the same Redis, the key carries the
+// backoff window as its TTL, and clearPublishBackoff clears it for both.
+func TestPublishBackoffSharedAcrossReplicas(t *testing.T) {
+	client := newTestRedis(t)
+	e := setup(t)
+	replicaB := replicaService(e, client)
+	e.service.WithRedis(client) // replica A
+	replicaA := e.service
+	buildID := randomTestID(t)
+	other := randomTestID(t)
+	t.Cleanup(func() {
+		_ = client.Del(context.Background(), publishBackoffKey(buildID)).Err()
+		_ = client.Del(context.Background(), publishBackoffKey(other)).Err()
+	})
+
+	replicaA.deferPublish(buildID)
+	if !replicaB.publishDeferred(buildID) {
+		t.Fatal("replica B did not observe replica A's publish backoff")
+	}
+	pttl, err := client.PTTL(context.Background(), publishBackoffKey(buildID)).Result()
+	if err != nil || pttl <= 0 || pttl > publishRetryBackoff {
+		t.Fatalf("backoff key must carry the window TTL: %v %v", pttl, err)
+	}
+	// A build that was never deferred inherits no backoff.
+	if replicaB.publishDeferred(other) {
+		t.Fatal("an unrelated build inherited a backoff")
+	}
+	// Clearing on either replica lifts the window for both.
+	replicaA.clearPublishBackoff(buildID)
+	if replicaA.publishDeferred(buildID) || replicaB.publishDeferred(buildID) {
+		t.Fatal("cleared backoff still observed")
+	}
+}
+
+// TestResumeBackoffSharedAcrossReplicas proves the observation-resume claim
+// is the cross-replica race: after replica A synthesizes the RECONCILE
+// dispatch through the Redis SETNX claim, replica B sharing the same Redis
+// stays quiet — two replicas never double-dispatch resume commands for the
+// same stale application.
+func TestResumeBackoffSharedAcrossReplicas(t *testing.T) {
+	client := newTestRedis(t)
+	e := setup(t)
+	replicaB := replicaService(e, client)
+	e.service.WithRedis(client) // replica A
+	r := create(t, e, "resume-redis")
+	finishHTTP(t, e, r)
+	ctx := context.Background()
+	// Stale the observation past the resume threshold (the worker-restart
+	// shape) so both replicas see the same resume candidate.
+	mustExec(t, e.db, "UPDATE application_runtime_states SET last_observed_at = NOW() - INTERVAL '3 minutes' WHERE workspace_id='201' AND application_id='301'")
+	dispatch, err := e.service.ClaimPending(ctx, e.worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dispatch.Action != Reconcile || dispatch.ReleaseID != r.Release.ID {
+		t.Fatalf("replica A must synthesize the resume dispatch: %+v", dispatch)
+	}
+	key := resumeBackoffKey(e.worker.NodeID, r.Release.ID)
+	pttl, err := client.PTTL(ctx, key).Result()
+	if err != nil || pttl <= 0 || pttl > resumeBackoffWindow {
+		t.Fatalf("resume claim must carry the window TTL: %v %v", pttl, err)
+	}
+	t.Cleanup(func() { _ = client.Del(context.Background(), key).Err() })
+	// Replica B must not double-dispatch the same stale application's resume.
+	if _, err := replicaB.ClaimPending(ctx, e.worker); !errors.Is(err, ErrNoPending) {
+		t.Fatalf("replica B double-dispatched the resume: %v", err)
+	}
+	// The in-process fallback path stays consistent: with Redis unreachable
+	// the replica decides from its own map — placeholder for the unit path
+	// covered by TestClaimPendingSynthesizesObservationResume (no Redis).
 }

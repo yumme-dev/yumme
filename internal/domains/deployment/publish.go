@@ -21,9 +21,21 @@ const (
 	// 有效构建（永久失效候选已被关停，不再进入扫描）。
 	autoDeployOverfetch = 4
 	// publishRetryBackoff 是仓库暂不可用的内存退避窗口：失败候选在窗口内跳过
-	// 扫描处理，不重复访问仓库；重启即清零重新重试，幂等无害。
+	// 扫描处理，不重复访问仓库；重启即清零重新重试，幂等无害。配置 Redis 时
+	// 同一窗口改写为共享键 TTL，多副本互见。
 	publishRetryBackoff = time.Minute
+	// redisBackoffTimeout bounds every Redis round-trip of the backoff paths:
+	// these checks sit inside background scans and must never stall them; on
+	// timeout the caller falls back to the in-process maps.
+	redisBackoffTimeout = 2 * time.Second
 )
+
+// publishBackoffKey is the shared Redis key marking one build as inside its
+// publish retry backoff window; any replica's scan skips it until the TTL
+// expires or a successful publish clears the key.
+func publishBackoffKey(buildID string) string {
+	return "yumme:deploy:publish-backoff:" + buildID
+}
 
 // AutoPublish 扫描 auto_deploy=TRUE、state='SUCCEEDED' 且产物已 VERIFIED、尚未产生发布的构建并受理发布。
 // 判重采用双重手段：扫描后过滤已有关联 release 的 artifact（任何路径发布过该产物即算已发布），
@@ -255,8 +267,20 @@ func (s *Service) auditAutoDeploySkip(ctx context.Context, candidate build.AutoD
 }
 
 // publishDeferred 报告候选是否处于暂态退避窗口内；窗口由 deferPublish 写入。
-// 检查与写入都先回收过期条目：退避映射不随历史候选无限增长。
+// 配置 Redis 时退避窗口以共享键为准（多副本互见），Redis 短暂不可用时回退
+// 本进程映射。检查与写入都先回收过期条目：退避映射不随历史候选无限增长。
 func (s *Service) publishDeferred(buildID string) bool {
+	if s.redis != nil {
+		// 无请求上下文的后台扫描路径：每次探测都以 2 秒上界自建上下文，慢 Redis
+		// 不拖垮扫描轮；超时按瞬态错误回退本进程映射。
+		redisCtx, cancel := context.WithTimeout(context.Background(), redisBackoffTimeout)
+		defer cancel()
+		exists, err := s.redis.Exists(redisCtx, publishBackoffKey(buildID)).Result()
+		if err == nil {
+			return exists > 0
+		}
+		// Transient Redis error: decide from the in-process map below.
+	}
 	now := time.Now()
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
@@ -270,6 +294,16 @@ func (s *Service) publishDeferred(buildID string) bool {
 }
 
 func (s *Service) deferPublish(buildID string) {
+	if s.redis != nil {
+		// 同上：后台路径无请求上下文，2 秒上界自建，瞬态错误回退本进程映射。
+		redisCtx, cancel := context.WithTimeout(context.Background(), redisBackoffTimeout)
+		defer cancel()
+		err := s.redis.Set(redisCtx, publishBackoffKey(buildID), 1, publishRetryBackoff).Err()
+		if err == nil {
+			return
+		}
+		// Transient Redis error: keep the backoff locally instead of losing it.
+	}
 	now := time.Now()
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
@@ -285,6 +319,13 @@ func (s *Service) deferPublish(buildID string) {
 }
 
 func (s *Service) clearPublishBackoff(buildID string) {
+	if s.redis != nil {
+		// Best-effort delete: a leftover key only extends a backoff window the
+		// TTL would end anyway, so losing the delete is harmless.
+		redisCtx, cancel := context.WithTimeout(context.Background(), redisBackoffTimeout)
+		defer cancel()
+		_ = s.redis.Del(redisCtx, publishBackoffKey(buildID)).Err()
+	}
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
 	delete(s.publishBackoff, buildID)

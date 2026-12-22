@@ -20,8 +20,9 @@ func (g *Gateway) openPresence(ctx context.Context, s *session) error {
 	}
 	return nil
 }
-func (g *Gateway) closePresence(ctx context.Context, s *session) error {
-	return g.config.DB.WithContext(ctx).Table("execution_nodes").Where("id = ? AND connection_epoch = ? AND connection_owner = ?", s.identity.NodeID, s.epoch, s.owner).Updates(map[string]any{"connected_at": nil, "connection_owner": "", "build_ready": false, "runtime_ready": false, "ingress_ready": false, "metrics_ready": false, "readiness_reason": "连接已断开，等待恢复核验"}).Error
+func (g *Gateway) closePresence(ctx context.Context, s *session) (bool, error) {
+	updated := g.config.DB.WithContext(ctx).Table("execution_nodes").Where("id = ? AND connection_epoch = ? AND connection_owner = ?", s.identity.NodeID, s.epoch, s.owner).Updates(map[string]any{"connected_at": nil, "connection_owner": "", "build_ready": false, "runtime_ready": false, "ingress_ready": false, "metrics_ready": false, "readiness_reason": "连接已断开，等待恢复核验"})
+	return updated.RowsAffected > 0, updated.Error
 }
 func (g *Gateway) heartbeat(ctx context.Context, s *session, message *platformv1.WorkerHeartbeat) error {
 	if len(message.ClusterNodeUid) > 256 || len(message.Os) > 32 || len(message.Arch) > 32 {

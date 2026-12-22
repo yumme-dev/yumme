@@ -55,17 +55,34 @@ func (g *Gateway) storeSystemComponents(s *session, uid string, report *platform
 		s.systemComponents = proto.CloneOf(report)
 	}
 	s.systemObservedAt = time.Now().UTC()
+	if g.relay != nil {
+		// Share the snapshot with sibling replicas; a private clone is
+		// marshaled outside the gateway lock while session state mutates on.
+		g.relay.storeSnapshot(syscompSnapshotKey(s.identity.NodeID), proto.CloneOf(s.systemComponents), s.systemObservedAt)
+	}
 }
 
 // SystemComponents 只读取当前有效连接的近期平台组件快照，断开或过期后不展示旧数据。
+// A live local session is answered from memory with zero Redis calls; when
+// the worker stream lives on another replica and Redis is configured, the
+// shared 90s TTL snapshot serves the request instead.
 func (g *Gateway) SystemComponents(nodeID string) (*platformv1.SystemComponentsReport, time.Time) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	s := g.sessions[nodeID]
-	if s == nil || s.ctx.Err() != nil || s.systemComponents == nil || time.Since(s.systemObservedAt) > 90*time.Second {
+	if s != nil && s.ctx.Err() == nil {
+		var report *platformv1.SystemComponentsReport
+		var observedAt time.Time
+		if s.systemComponents != nil && time.Since(s.systemObservedAt) <= 90*time.Second {
+			report, observedAt = proto.CloneOf(s.systemComponents), s.systemObservedAt
+		}
+		g.mu.Unlock()
+		return report, observedAt
+	}
+	g.mu.Unlock()
+	if g.relay == nil {
 		return nil, time.Time{}
 	}
-	return proto.CloneOf(s.systemComponents), s.systemObservedAt
+	return g.relay.fetchSystemComponentsSnapshot(nodeID)
 }
 
 func (g *Gateway) receiveSystemLogResponse(s *session, resp *platformv1.WorkerSystemLogResponse) error {
@@ -104,6 +121,16 @@ func (g *Gateway) ReadSystemComponentLogs(ctx context.Context, nodeID string, re
 	s := g.sessions[nodeID]
 	if s == nil || s.ctx.Err() != nil {
 		g.mu.Unlock()
+		if g.relay != nil {
+			// The worker stream lives on another replica; relay the RPC and
+			// surface the in-process wait timeout as UNAVAILABLE like the
+			// local path does.
+			response, err := g.relay.readSystemComponentLogsRemote(ctx, nodeID, req)
+			if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return &platformv1.WorkerSystemLogResponse{ErrorCode: "UNAVAILABLE"}, nil
+			}
+			return response, err
+		}
 		return nil, errors.New("worker 尚未在线连接")
 	}
 	if s.systemLogWaiters == nil {
