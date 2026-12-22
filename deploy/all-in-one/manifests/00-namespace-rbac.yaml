@@ -14,9 +14,9 @@ metadata:
 # Least privilege for the cluster-level worker: one yumme-worker per k3s
 # cluster. Grants managed namespace/workload management, node read access,
 # nodes/patch strictly scoped by workerexec to managing only the
-# yumme.dev/build-node label, the yumme.dev/build-only taint, and the
-# yumme.dev/build-concurrency annotation when global admins configure build
-# nodes, and per-node Kubelet /metrics/resource scraping. pods/exec exists
+# yumme.dev/build-node label, the yumme.dev/build-only label and taint, and
+# the yumme.dev/build-concurrency annotation when global admins configure
+# build nodes, and per-node Kubelet /metrics/resource scraping. pods/exec exists
 # only for container web terminals: it is strictly restricted at the
 # application layer by workerexec to owned application pods in
 # prod-<space_slug> namespaces, and is explicitly denied for yumme-system

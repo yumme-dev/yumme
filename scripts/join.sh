@@ -23,6 +23,7 @@ NON_INTERACTIVE=false
 DRY_RUN=false
 JSON_OUTPUT=false
 FORCE=false
+BUILD_ROLE="none"
 
 CURRENT_STAGE="init"
 EXIT_REPORTED=false
@@ -50,6 +51,7 @@ usage() {
   --registry-ca-file <path>     可选内部 CA 证书 PEM 文件路径（与 --registry-endpoint 配合）
   --registry-ca-b64 <base64>    可选内部 CA 证书 Base64 内容（便于 AI Agent 单命令执行，无需传文件）
   --registry-mirror <url>       覆盖国内 Docker Hub 镜像加速地址（逗号分隔）
+  --build-role <role>           可选节点构建角色：none（默认，不参与构建）、shared（共享构建节点）、dedicated（专用构建节点，自动打 yumme.dev/build-only 标签与 NoSchedule taint）
   --non-interactive             非交互模式（AI Agent 推荐）
   --dry-run                     仅执行环境与网络预检，不改动系统
   --json                        在 stdout 输出严格 JSON 结果（日志全部输出到 stderr）
@@ -159,6 +161,7 @@ while [[ $# -gt 0 ]]; do
     --registry-ca-file) REGISTRY_CA_FILE="${2:-}"; shift 2 ;;
     --registry-ca-b64) REGISTRY_CA_B64="${2:-}"; shift 2 ;;
     --registry-mirror) REGISTRY_MIRROR="${2:-}"; shift 2 ;;
+    --build-role) BUILD_ROLE="${2:-}"; shift 2 ;;
     --non-interactive) NON_INTERACTIVE=true; shift ;;
     --dry-run) DRY_RUN=true; shift ;;
     --json) JSON_OUTPUT=true; shift ;;
@@ -181,6 +184,10 @@ fi
 case "${REGION}" in
   auto|cn|global) ;;
   *) emit_error 2 "无效的 --region: ${REGION}" "仅支持 auto、cn 或 global" ;;
+esac
+case "${BUILD_ROLE}" in
+  none|shared|dedicated) ;;
+  *) emit_error 2 "无效的 --build-role: ${BUILD_ROLE}" "仅支持 none、shared 或 dedicated" ;;
 esac
 if [[ -n "${REGISTRY_CA_FILE}" && ! -f "${REGISTRY_CA_FILE}" ]]; then
   emit_error 2 "指定的 --registry-ca-file 不存在: ${REGISTRY_CA_FILE}" ""
@@ -235,8 +242,10 @@ EFFECTIVE_NODE_NAME="${NODE_NAME:-$(hostname)}"
 if [[ "${OS_NAME}" != "linux" && "${DRY_RUN}" != "true" ]]; then
   emit_error 10 "集群节点加入仅支持 Linux 主机（当前: ${OS_NAME}）" ""
 fi
-if [[ "${ARCH}" != "amd64" && "${DRY_RUN}" != "true" && "${FORCE}" != "true" ]]; then
-  emit_error 10 "当前一期受管应用仅认证 linux/amd64 节点（当前: ${ARCH}）" "如需强行加入请追加 --force"
+# Accept both amd64 and arm64 hosts: k3s and the managed build images are
+# multi-arch; other architectures still require --force.
+if [[ "${ARCH}" != "amd64" && "${ARCH}" != "arm64" && "${DRY_RUN}" != "true" && "${FORCE}" != "true" ]]; then
+  emit_error 10 "当前受管应用仅认证 linux/amd64 与 linux/arm64 节点（当前: ${ARCH}）" "如需强行加入请追加 --force"
 fi
 if [[ "${EUID:-$(id -u)}" -ne 0 && "${DRY_RUN}" != "true" ]]; then
   emit_error 10 "安装 k3s-agent 需要 root 权限" "请使用 sudo bash scripts/join.sh ..."
@@ -263,14 +272,14 @@ fi
 if [[ "${DRY_RUN}" == "true" ]]; then
   EXIT_REPORTED=true
   if [[ "${JSON_OUTPUT}" == "true" ]]; then
-    printf '{"ok":true,"dry_run":true,"stage":"preflight","os":"%s","arch":"%s","cpu_cores":%d,"memory_mib":%d,"node_name":"%s","region":"%s","data_dir":"%s","k3s_data_dir":"%s","server_url":"%s","server_reachable":%s,"sync_registry":%s}\n' \
-      "${OS_NAME}" "${ARCH}" "${CPU_CORES}" "${MEM_MIB}" \
+    printf '{"ok":true,"dry_run":true,"stage":"preflight","os":"%s","arch":"%s","build_role":"%s","cpu_cores":%d,"memory_mib":%d,"node_name":"%s","region":"%s","data_dir":"%s","k3s_data_dir":"%s","server_url":"%s","server_reachable":%s,"sync_registry":%s}\n' \
+      "${OS_NAME}" "${ARCH}" "${BUILD_ROLE}" "${CPU_CORES}" "${MEM_MIB}" \
       "$(json_escape "${EFFECTIVE_NODE_NAME}")" "${RESOLVED_REGION}" \
       "$(json_escape "${RESOLVED_DATA_DIR}")" "$(json_escape "${K3S_DATA_DIR}")" \
       "$(json_escape "${SERVER_URL}")" "${REACHABLE}" \
       "$([[ -n "${REGISTRY_ENDPOINT}" ]] && echo true || echo false)"
   else
-    log "预检完成（--dry-run 未改动系统）：node=${EFFECTIVE_NODE_NAME} region=${RESOLVED_REGION} reachable=${REACHABLE}"
+    log "预检完成（--dry-run 未改动系统）：node=${EFFECTIVE_NODE_NAME} region=${RESOLVED_REGION} build_role=${BUILD_ROLE} reachable=${REACHABLE}"
   fi
   exit 0
 fi
@@ -355,6 +364,19 @@ AGENT_EXEC="agent --node-name=${EFFECTIVE_NODE_NAME} --data-dir=${K3S_DATA_DIR}"
 if [[ -n "${NODE_IP}" ]]; then
   AGENT_EXEC+=" --node-ip=${NODE_IP}"
 fi
+# Wire the requested build role into the agent's node labels/taint so the
+# cluster-level worker and the BuildKit DaemonSets classify this node without
+# manual kubectl steps (shared -> build-node label only; dedicated -> also the
+# build-only label plus the NoSchedule taint).
+case "${BUILD_ROLE}" in
+  shared)
+    AGENT_EXEC+=" --node-label=yumme.dev/build-node=true"
+    ;;
+  dedicated)
+    AGENT_EXEC+=" --node-label=yumme.dev/build-node=true --node-label=yumme.dev/build-only=true --node-taint=yumme.dev/build-only=true:NoSchedule"
+    ;;
+  none) ;;
+esac
 
 log "正在将节点 ${EFFECTIVE_NODE_NAME} 加入集群 ${SERVER_URL}（region=${RESOLVED_REGION}，k3s 数据目录=${K3S_DATA_DIR}）..."
 if [[ -n "${K3S_INSTALL_MIRROR}" ]]; then
@@ -380,14 +402,15 @@ fi
 CURRENT_STAGE="done"
 EXIT_REPORTED=true
 if [[ "${JSON_OUTPUT}" == "true" ]]; then
-  printf '{"ok":true,"stage":"done","node_name":"%s","region":"%s","data_dir":"%s","k3s_data_dir":"%s","server_url":"%s","registry_synced":%s,"service_active":true,"note":"集群级 yumme-worker 将在数秒内自动发现本节点并纳入调度与指标采集，无需在本节点安装 yumme-worker"}\n' \
-    "$(json_escape "${EFFECTIVE_NODE_NAME}")" "${RESOLVED_REGION}" "$(json_escape "${RESOLVED_DATA_DIR}")" "$(json_escape "${K3S_DATA_DIR}")" "$(json_escape "${SERVER_URL}")" \
+  printf '{"ok":true,"stage":"done","node_name":"%s","region":"%s","build_role":"%s","data_dir":"%s","k3s_data_dir":"%s","server_url":"%s","registry_synced":%s,"service_active":true,"note":"集群级 yumme-worker 将在数秒内自动发现本节点并纳入调度与指标采集，无需在本节点安装 yumme-worker"}\n' \
+    "$(json_escape "${EFFECTIVE_NODE_NAME}")" "${RESOLVED_REGION}" "${BUILD_ROLE}" "$(json_escape "${RESOLVED_DATA_DIR}")" "$(json_escape "${K3S_DATA_DIR}")" "$(json_escape "${SERVER_URL}")" \
     "$([[ -n "${REGISTRY_ENDPOINT}" && "${HAS_CA}" == "true" ]] && echo true || echo false)"
 else
   cat >&2 <<EOF
 
 ============================================================
 节点 ${EFFECTIVE_NODE_NAME} 已成功加入 Yumme k3s 集群！
+  - 构建角色: ${BUILD_ROLE}（none=不参与构建 / shared=共享构建节点 / dedicated=专用构建节点）；
   - 集群级 yumme-worker 将在 15 秒内自动发现本节点并在「全局管理 → 执行节点 → 集群机器」展示；
   - 新部署的应用将自动由 kube-scheduler 调度至集群内就绪节点，并自动纳入 Kubelet 指标采集；
   - 无需在本节点安装 yumme-worker 或 BuildKit。

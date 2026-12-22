@@ -147,3 +147,85 @@ spec:
       port: 5000
       targetPort: https
       nodePort: ${REGISTRY_NODE_PORT}
+---
+# 每日凌晨 3 点对内置私有仓库执行 S3 blob 垃圾回收（--delete-untagged 删除
+# 未标记 manifest 与无引用 blob），防止 CI 反复构建产生的悬空层无限增长
+# RustFS 桶。registry garbage-collect 与 registry serve 相同：通过
+# REGISTRY_STORAGE* 环境变量读取存储驱动配置，无需挂载自定义配置文件；
+# 不设 REGISTRY_HTTP_* 即无端口监听，与运行中的 registry Deployment 天然无冲突。
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: yumme-registry-gc
+  namespace: yumme-system
+  labels:
+    app.kubernetes.io/name: yumme-registry-gc
+    app.kubernetes.io/part-of: yumme
+spec:
+  schedule: "0 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: registry-gc
+              image: "${IMAGE_REGISTRY}"
+              command:
+                - registry
+                - garbage-collect
+                - --delete-untagged
+                - /etc/docker/registry/config.yml
+              env:
+                - name: REGISTRY_STORAGE
+                  value: s3
+                - name: REGISTRY_STORAGE_S3_REGION
+                  value: us-east-1
+                - name: REGISTRY_STORAGE_S3_REGIONENDPOINT
+                  value: >-
+                    https://yumme-rustfs.yumme-system.svc.cluster.local:9000
+                - name: REGISTRY_STORAGE_S3_BUCKET
+                  value: yumme-registry
+                - name: REGISTRY_STORAGE_S3_ROOTDIRECTORY
+                  value: /registry
+                - name: REGISTRY_STORAGE_S3_FORCEPATHSTYLE
+                  value: "true"
+                - name: REGISTRY_STORAGE_S3_SECURE
+                  value: "true"
+                - name: REGISTRY_STORAGE_S3_ACCESSKEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: yumme-infra-secrets
+                      key: RUSTFS_ACCESS_KEY
+                - name: REGISTRY_STORAGE_S3_SECRETKEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: yumme-infra-secrets
+                      key: RUSTFS_SECRET_KEY
+                - name: REGISTRY_STORAGE_DELETE_ENABLED
+                  value: "true"
+                - name: REGISTRY_STORAGE_REDIRECT_DISABLE
+                  value: "true"
+                - name: SSL_CERT_FILE
+                  value: /etc/yumme/ca/ca-bundle.crt
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 32Mi
+                limits:
+                  cpu: 300m
+                  memory: 256Mi
+              volumeMounts:
+                - name: ca
+                  mountPath: /etc/yumme/ca
+                  readOnly: true
+          volumes:
+            - name: ca
+              secret:
+                secretName: yumme-ca-bundle

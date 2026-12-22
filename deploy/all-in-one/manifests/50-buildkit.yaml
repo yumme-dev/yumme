@@ -1,6 +1,15 @@
 # 容器化无状态 rootless BuildKit 服务（缓存落有界 emptyDir，可随时重建）。
-# 以 DaemonSet 形态运行在每个标记 yumme.dev/build-node=true 的构建节点上，
-# 并容忍 yumme.dev/build-only=true:NoSchedule 专用构建节点。
+# 双 DaemonSet 分层调度到 yumme.dev/build-node=true 构建节点，共用同一
+# Service/NetworkPolicy（app.kubernetes.io/name: yumme-buildkit）：
+#   - yumme-buildkit（shared）：共享构建节点；nodeAffinity 排除带
+#     yumme.dev/build-only 标签的节点，且不容忍该 taint，绝不落专用构建机。
+#   - yumme-buildkit-dedicated（dedicated）：仅调度到 yumme.dev/build-only=true
+#     专用节点，容忍 yumme.dev/build-only=true:NoSchedule；不设 CPU/内存
+#     limits，吃满整机（8C16G/16C32G）做并行构建，缓存预算由
+#     BUILDKIT_DEDICATED_CACHE_SIZE_LIMIT 控制。
+# initContainer render-config 依据宿主机 CPU/内存自适应改写 buildkitd.toml
+# 的 max-parallelism 与 gckeepstorage（专用层全自适应；共享层以 profile 基线
+# 起步、仅在大规格宿主机上只增不减），registry 镜像源与内部 CA 条目原样保留。
 # 回退入口为集群内 ClusterIP Service，地址：
 #   tcp://yumme-buildkit.yumme-system.svc.cluster.local:1234
 # yumme-worker 通过 pods:list 直接发现各就绪 buildkit Pod IP 并做粘性调度，
@@ -12,23 +21,131 @@ metadata:
   namespace: yumme-system
   labels:
     app.kubernetes.io/name: yumme-buildkit
+    yumme.dev/buildkit-tier: shared
 spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: yumme-buildkit
+      yumme.dev/buildkit-tier: shared
   template:
     metadata:
       labels:
         app.kubernetes.io/name: yumme-buildkit
+        yumme.dev/buildkit-tier: shared
     spec:
-      # 每个 build-node 标记节点各调度一个 Pod，并容忍专用构建节点的 taint。
+      # 共享构建节点各调度一个 Pod：nodeAffinity 排除 yumme.dev/build-only
+      # 标签节点，且无该 taint 的 toleration，双层防护不落专用构建机。
       nodeSelector:
         yumme.dev/build-node: "true"
-      tolerations:
-        - key: yumme.dev/build-only
-          operator: Equal
-          value: "true"
-          effect: NoSchedule
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: yumme.dev/build-only
+                    operator: DoesNotExist
+      initContainers:
+        # 按宿主机规格自适应渲染 buildkitd.toml：基础模板来自 ConfigMap，
+        # 仅替换 max-parallelism 与 gckeepstorage，registry 镜像源/CA 条目
+        # 逐字保留。
+        - name: render-config
+          image: "${IMAGE_BUSYBOX}"
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              CPUS="$(nproc 2>/dev/null || echo 2)"
+              MEM_MIB="$(awk '/^MemTotal:/ {printf "%d", $2/1024}' \
+                /proc/meminfo 2>/dev/null || echo 4096)"
+              PARALLEL=1
+              GC_MB=3072
+              if [ "$BUILDKIT_TIER" = "dedicated" ]; then
+                # Dedicated tier: one builder slot per CPU, capped by the
+                # 1GiB per-slot memory budget, clamped to [1, 16] (min 2 on
+                # any 2C2G+ host); GC keeps up to 2x host RAM of cache,
+                # clamped to [4096, 32768] MiB.
+                MEM_SLOTS=$(( MEM_MIB / 1024 ))
+                if [ "$MEM_SLOTS" -lt 1 ]; then
+                  MEM_SLOTS=1
+                fi
+                PARALLEL=$CPUS
+                if [ "$MEM_SLOTS" -lt "$PARALLEL" ]; then
+                  PARALLEL=$MEM_SLOTS
+                fi
+                if [ "$PARALLEL" -lt 1 ]; then
+                  PARALLEL=1
+                fi
+                if [ "$PARALLEL" -gt 16 ]; then
+                  PARALLEL=16
+                fi
+                if [ "$CPUS" -ge 2 ] && [ "$MEM_SLOTS" -ge 2 ] \
+                  && [ "$PARALLEL" -lt 2 ]; then
+                  PARALLEL=2
+                fi
+                GC_MB=$(( MEM_MIB * 2 ))
+                if [ "$GC_MB" -lt 4096 ]; then
+                  GC_MB=4096
+                fi
+                if [ "$GC_MB" -gt 32768 ]; then
+                  GC_MB=32768
+                fi
+              else
+                # Shared tier: start from the profile baseline and only grow
+                # on larger hosts (>=4 CPUs and >5GiB RAM): half the CPUs,
+                # capped by 2GiB-per-slot memory and 8 slots; the GC
+                # baseline may grow up to host RAM, capped at 16384 MiB.
+                if [ -n "$BASE_MAX_PARALLELISM" ]; then
+                  PARALLEL=$BASE_MAX_PARALLELISM
+                fi
+                if [ -n "$BASE_GC_KEEP_STORAGE_MB" ]; then
+                  GC_MB=$BASE_GC_KEEP_STORAGE_MB
+                fi
+                if [ "$CPUS" -ge 4 ] && [ "$MEM_MIB" -gt 5120 ]; then
+                  CALC_P=$(( CPUS / 2 ))
+                  MEM_CAP=$(( MEM_MIB / 2048 ))
+                  if [ "$MEM_CAP" -lt "$CALC_P" ]; then
+                    CALC_P=$MEM_CAP
+                  fi
+                  if [ "$CALC_P" -gt 8 ]; then
+                    CALC_P=8
+                  fi
+                  if [ "$CALC_P" -gt "$PARALLEL" ]; then
+                    PARALLEL=$CALC_P
+                  fi
+                  CALC_GC=$MEM_MIB
+                  if [ "$CALC_GC" -gt 16384 ]; then
+                    CALC_GC=16384
+                  fi
+                  if [ "$CALC_GC" -gt "$GC_MB" ]; then
+                    GC_MB=$CALC_GC
+                  fi
+                fi
+              fi
+              echo "render-config: tier=$BUILDKIT_TIER cpus=$CPUS" \
+                "mem_mib=$MEM_MIB parallel=$PARALLEL gc_keep_mb=$GC_MB"
+              # Rewrite only max-parallelism/gckeepstorage; mirrors and CA
+              # entries from the base ConfigMap are preserved verbatim.
+              SED_P="^[[:space:]]*max-parallelism[[:space:]]*=.*"
+              SED_G="^[[:space:]]*gckeepstorage[[:space:]]*=.*"
+              sed -e "s|$SED_P|  max-parallelism = $PARALLEL|" \
+                  -e "s|$SED_G|  gckeepstorage = $GC_MB|" \
+                  /etc/buildkit-base/buildkitd.toml \
+                  > /run/buildkit-config/buildkitd.toml
+          env:
+            - name: BUILDKIT_TIER
+              value: "shared"
+            - name: BASE_MAX_PARALLELISM
+              value: "${BUILDKIT_MAX_PARALLELISM}"
+            - name: BASE_GC_KEEP_STORAGE_MB
+              value: "${BUILDKIT_GC_KEEP_STORAGE_MB}"
+          volumeMounts:
+            - name: base-config
+              mountPath: /etc/buildkit-base
+              readOnly: true
+            - name: runtime-config
+              mountPath: /run/buildkit-config
       containers:
         - name: buildkitd
           image: "${IMAGE_BUILDKIT}"
@@ -38,7 +155,7 @@ spec:
             - --addr
             - tcp://0.0.0.0:1234
             - --config
-            - /etc/buildkit/buildkitd.toml
+            - /run/buildkit-config/buildkitd.toml
             - --oci-worker-no-process-sandbox
           ports:
             - name: buildkit
@@ -52,7 +169,12 @@ spec:
               type: Unconfined
           readinessProbe:
             exec:
-              command: ["buildctl", "--addr", "unix:///run/user/1000/buildkit/buildkitd.sock", "debug", "workers"]
+              command:
+                - buildctl
+                - --addr
+                - unix:///run/user/1000/buildkit/buildkitd.sock
+                - debug
+                - workers
             initialDelaySeconds: 2
             periodSeconds: 5
           resources:
@@ -63,9 +185,8 @@ spec:
               cpu: "${BUILDKIT_CPU_LIMIT}"
               memory: "${BUILDKIT_MEM_LIMIT}"
           volumeMounts:
-            - name: config
-              mountPath: /etc/buildkit/buildkitd.toml
-              subPath: buildkitd.toml
+            - name: runtime-config
+              mountPath: /run/buildkit-config
               readOnly: true
             - name: ca
               mountPath: /etc/buildkit/certs
@@ -75,15 +196,212 @@ spec:
             - name: run
               mountPath: /run/user/1000
       volumes:
-        - name: config
+        - name: base-config
           configMap:
             name: yumme-buildkit-config
+        - name: runtime-config
+          emptyDir:
+            sizeLimit: 1Mi
         - name: ca
           secret:
             secretName: yumme-internal-ca
         - name: cache
           emptyDir:
             sizeLimit: "${BUILDKIT_CACHE_SIZE_LIMIT}"
+        - name: run
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: yumme-buildkit-dedicated
+  namespace: yumme-system
+  labels:
+    app.kubernetes.io/name: yumme-buildkit
+    yumme.dev/buildkit-tier: dedicated
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: yumme-buildkit
+      yumme.dev/buildkit-tier: dedicated
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: yumme-buildkit
+        yumme.dev/buildkit-tier: dedicated
+    spec:
+      # 专用构建节点各调度一个 Pod：必须同时带 build-node 与 build-only
+      # 标签，并容忍 yumme.dev/build-only=true:NoSchedule 专用节点 taint。
+      nodeSelector:
+        yumme.dev/build-node: "true"
+        yumme.dev/build-only: "true"
+      tolerations:
+        - key: yumme.dev/build-only
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      initContainers:
+        # 与 shared 层同一段自适应渲染脚本，仅 BUILDKIT_TIER 不同。
+        - name: render-config
+          image: "${IMAGE_BUSYBOX}"
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              CPUS="$(nproc 2>/dev/null || echo 2)"
+              MEM_MIB="$(awk '/^MemTotal:/ {printf "%d", $2/1024}' \
+                /proc/meminfo 2>/dev/null || echo 4096)"
+              PARALLEL=1
+              GC_MB=3072
+              if [ "$BUILDKIT_TIER" = "dedicated" ]; then
+                # Dedicated tier: one builder slot per CPU, capped by the
+                # 1GiB per-slot memory budget, clamped to [1, 16] (min 2 on
+                # any 2C2G+ host); GC keeps up to 2x host RAM of cache,
+                # clamped to [4096, 32768] MiB.
+                MEM_SLOTS=$(( MEM_MIB / 1024 ))
+                if [ "$MEM_SLOTS" -lt 1 ]; then
+                  MEM_SLOTS=1
+                fi
+                PARALLEL=$CPUS
+                if [ "$MEM_SLOTS" -lt "$PARALLEL" ]; then
+                  PARALLEL=$MEM_SLOTS
+                fi
+                if [ "$PARALLEL" -lt 1 ]; then
+                  PARALLEL=1
+                fi
+                if [ "$PARALLEL" -gt 16 ]; then
+                  PARALLEL=16
+                fi
+                if [ "$CPUS" -ge 2 ] && [ "$MEM_SLOTS" -ge 2 ] \
+                  && [ "$PARALLEL" -lt 2 ]; then
+                  PARALLEL=2
+                fi
+                GC_MB=$(( MEM_MIB * 2 ))
+                if [ "$GC_MB" -lt 4096 ]; then
+                  GC_MB=4096
+                fi
+                if [ "$GC_MB" -gt 32768 ]; then
+                  GC_MB=32768
+                fi
+              else
+                # Shared tier: start from the profile baseline and only grow
+                # on larger hosts (>=4 CPUs and >5GiB RAM): half the CPUs,
+                # capped by 2GiB-per-slot memory and 8 slots; the GC
+                # baseline may grow up to host RAM, capped at 16384 MiB.
+                if [ -n "$BASE_MAX_PARALLELISM" ]; then
+                  PARALLEL=$BASE_MAX_PARALLELISM
+                fi
+                if [ -n "$BASE_GC_KEEP_STORAGE_MB" ]; then
+                  GC_MB=$BASE_GC_KEEP_STORAGE_MB
+                fi
+                if [ "$CPUS" -ge 4 ] && [ "$MEM_MIB" -gt 5120 ]; then
+                  CALC_P=$(( CPUS / 2 ))
+                  MEM_CAP=$(( MEM_MIB / 2048 ))
+                  if [ "$MEM_CAP" -lt "$CALC_P" ]; then
+                    CALC_P=$MEM_CAP
+                  fi
+                  if [ "$CALC_P" -gt 8 ]; then
+                    CALC_P=8
+                  fi
+                  if [ "$CALC_P" -gt "$PARALLEL" ]; then
+                    PARALLEL=$CALC_P
+                  fi
+                  CALC_GC=$MEM_MIB
+                  if [ "$CALC_GC" -gt 16384 ]; then
+                    CALC_GC=16384
+                  fi
+                  if [ "$CALC_GC" -gt "$GC_MB" ]; then
+                    GC_MB=$CALC_GC
+                  fi
+                fi
+              fi
+              echo "render-config: tier=$BUILDKIT_TIER cpus=$CPUS" \
+                "mem_mib=$MEM_MIB parallel=$PARALLEL gc_keep_mb=$GC_MB"
+              # Rewrite only max-parallelism/gckeepstorage; mirrors and CA
+              # entries from the base ConfigMap are preserved verbatim.
+              SED_P="^[[:space:]]*max-parallelism[[:space:]]*=.*"
+              SED_G="^[[:space:]]*gckeepstorage[[:space:]]*=.*"
+              sed -e "s|$SED_P|  max-parallelism = $PARALLEL|" \
+                  -e "s|$SED_G|  gckeepstorage = $GC_MB|" \
+                  /etc/buildkit-base/buildkitd.toml \
+                  > /run/buildkit-config/buildkitd.toml
+          env:
+            - name: BUILDKIT_TIER
+              value: "dedicated"
+            - name: BASE_MAX_PARALLELISM
+              value: "${BUILDKIT_MAX_PARALLELISM}"
+            - name: BASE_GC_KEEP_STORAGE_MB
+              value: "${BUILDKIT_GC_KEEP_STORAGE_MB}"
+          volumeMounts:
+            - name: base-config
+              mountPath: /etc/buildkit-base
+              readOnly: true
+            - name: runtime-config
+              mountPath: /run/buildkit-config
+      containers:
+        - name: buildkitd
+          image: "${IMAGE_BUILDKIT}"
+          args:
+            - --addr
+            - unix:///run/user/1000/buildkit/buildkitd.sock
+            - --addr
+            - tcp://0.0.0.0:1234
+            - --config
+            - /run/buildkit-config/buildkitd.toml
+            - --oci-worker-no-process-sandbox
+          ports:
+            - name: buildkit
+              containerPort: 1234
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: Unconfined
+            appArmorProfile:
+              type: Unconfined
+          readinessProbe:
+            exec:
+              command:
+                - buildctl
+                - --addr
+                - unix:///run/user/1000/buildkit/buildkitd.sock
+                - debug
+                - workers
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            # Conservative requests only, no CPU/memory limits: dedicated
+            # build nodes (8C16G / 16C32G) give builds full host capacity.
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+          volumeMounts:
+            - name: runtime-config
+              mountPath: /run/buildkit-config
+              readOnly: true
+            - name: ca
+              mountPath: /etc/buildkit/certs
+              readOnly: true
+            - name: cache
+              mountPath: /home/user/.local/share/buildkit
+            - name: run
+              mountPath: /run/user/1000
+      volumes:
+        - name: base-config
+          configMap:
+            name: yumme-buildkit-config
+        - name: runtime-config
+          emptyDir:
+            sizeLimit: 1Mi
+        - name: ca
+          secret:
+            secretName: yumme-internal-ca
+        - name: cache
+          emptyDir:
+            sizeLimit: "${BUILDKIT_DEDICATED_CACHE_SIZE_LIMIT}"
         - name: run
           emptyDir:
             sizeLimit: 64Mi

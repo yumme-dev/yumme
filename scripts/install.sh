@@ -1010,6 +1010,8 @@ render_template() {
   export RUSTFS_CPU_REQUEST RUSTFS_CPU_LIMIT RUSTFS_MEM_REQUEST RUSTFS_MEM_LIMIT RUSTFS_STORAGE_SIZE
   export REGISTRY_CPU_REQUEST REGISTRY_CPU_LIMIT REGISTRY_MEM_REQUEST REGISTRY_MEM_LIMIT REGISTRY_NODE_PORT
   export BUILDKIT_MAX_PARALLELISM BUILDKIT_GC_KEEP_STORAGE_MB BUILDKIT_CACHE_SIZE_LIMIT BUILDKIT_CPU_REQUEST BUILDKIT_CPU_LIMIT BUILDKIT_MEM_REQUEST BUILDKIT_MEM_LIMIT
+  # Dedicated-tier BuildKit cache budget (independent of the shared profile baseline)
+  export BUILDKIT_DEDICATED_CACHE_SIZE_LIMIT="${BUILDKIT_DEDICATED_CACHE_SIZE_LIMIT:-40Gi}"
   export SERVER_DB_MAX_OPEN_CONNS SERVER_GOMEMLIMIT SERVER_CPU_REQUEST SERVER_CPU_LIMIT SERVER_MEM_REQUEST SERVER_MEM_LIMIT
   # Server replicas (1 = single-node default; set 2+ for multi-replica HA)
   export SERVER_REPLICAS="${SERVER_REPLICAS:-1}"
@@ -1017,6 +1019,9 @@ render_template() {
   # Worker build concurrency (0 = auto-compute from node/pool resources)
   export WORKER_BUILD_CONCURRENCY="${WORKER_BUILD_CONCURRENCY:-0}"
   export IMAGE_POSTGRES IMAGE_REDIS IMAGE_RUSTFS IMAGE_REGISTRY IMAGE_BUILDKIT IMAGE_YUMME_SERVER IMAGE_YUMME_WORKER
+  # Busybox doubles as the BuildKit initContainer config renderer (the same
+  # image as the local-path helper above, so it is already pre-pulled)
+  export IMAGE_BUSYBOX="${LOCAL_PATH_HELPER_IMAGE:-docker.io/rancher/mirrored-library-busybox:1.38.0}"
   export CONSOLE_DOMAIN RAILPACK_FRONTEND_IMAGE INGRESS_CERT_RESOLVER
   python3 - "$src" "$dst" <<'PY' 2>/dev/null || perl -pe 's/\$\{([A-Za-z0-9_]+)\}/exists $ENV{$1} ? $ENV{$1} : $&/ge' "$src" > "$dst"
 import os, re, sys
@@ -1188,6 +1193,17 @@ fi
 # old Deployment first (no-op on fresh installs and repeat runs via --ignore-not-found), otherwise the
 # old Deployment and the new DaemonSet would both manage pods under the same selector.
 k3s kubectl -n yumme-system delete deployment yumme-buildkit --ignore-not-found >/dev/null 2>&1 || true
+# Upgrade path: the Phase 3C split adds the immutable yumme.dev/buildkit-tier selector
+# key to DaemonSet/yumme-buildkit. A DaemonSet selector cannot be updated in place, so
+# delete a legacy tier-less DaemonSet first (its pods reschedule under the new shared
+# DaemonSet within seconds); --ignore-not-found keeps fresh installs and repeat runs
+# as no-ops. A DaemonSet already carrying tier=shared is left untouched.
+_ds_tier="$(k3s kubectl -n yumme-system get daemonset yumme-buildkit -o jsonpath='{.spec.selector.matchLabels.yumme\.dev/buildkit-tier}' 2>/dev/null || true)"
+if k3s kubectl -n yumme-system get daemonset yumme-buildkit >/dev/null 2>&1; then
+  if [[ "${_ds_tier}" != "shared" ]]; then
+    k3s kubectl -n yumme-system delete daemonset yumme-buildkit --ignore-not-found >/dev/null 2>&1 || true
+  fi
+fi
 for tpl in 10-postgres.yaml 20-redis.yaml 30-rustfs.yaml 50-buildkit.yaml; do
   render_template "${ALL_IN_ONE_DIR}/manifests/${tpl}" "${YUMME_ETC}/rendered/${tpl}"
   k3s kubectl apply -f "${YUMME_ETC}/rendered/${tpl}" >&2
@@ -1234,7 +1250,19 @@ k3s kubectl -n yumme-system rollout status deployment/yumme-server --timeout=600
 if [[ "${ENABLE_INTERNAL_REGISTRY}" == "true" ]]; then
   k3s kubectl -n yumme-system rollout status deployment/yumme-registry --timeout=600s >&2 || emit_error 30 "内置私有仓库启动超时" ""
 fi
-k3s kubectl -n yumme-system rollout status daemonset/yumme-buildkit --timeout=600s >&2 || emit_error 30 "BuildKit 容器启动超时" ""
+# Wait only on BuildKit DaemonSets that can actually schedule a pod so the
+# rollout never hangs on a 0-pod DaemonSet: the shared tier is awaited when at
+# least one non-dedicated build node exists, and the dedicated tier when at
+# least one yumme.dev/build-only=true node exists. The default build-node
+# labeling above guarantees a shared node on fresh single-node installs.
+_buildkit_node_total="$(k3s kubectl get nodes -l 'yumme.dev/build-node=true' --no-headers 2>/dev/null | grep -c . || true)"
+_buildkit_node_dedicated="$(k3s kubectl get nodes -l 'yumme.dev/build-node=true,yumme.dev/build-only=true' --no-headers 2>/dev/null | grep -c . || true)"
+if (( ${_buildkit_node_total:-0} - ${_buildkit_node_dedicated:-0} > 0 )); then
+  k3s kubectl -n yumme-system rollout status daemonset/yumme-buildkit --timeout=600s >&2 || emit_error 30 "BuildKit 容器启动超时" ""
+fi
+if (( ${_buildkit_node_dedicated:-0} > 0 )); then
+  k3s kubectl -n yumme-system rollout status daemonset/yumme-buildkit-dedicated --timeout=600s >&2 || emit_error 30 "专用构建节点 BuildKit 启动超时" ""
+fi
 STAGE_CONTROLPLANE_S=$(( $(date +%s) - _t_cp_start ))
 log "控制面、内置仓库与 BuildKit 已就绪（耗时 ${STAGE_CONTROLPLANE_S}s）"
 
