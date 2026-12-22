@@ -107,6 +107,7 @@ type Server struct {
 	Enrollment       *enrollment.Service
 	OAuth            *oauth.Service
 	artifactVerifier buildArtifactVerifier
+	artifactDeleter  build.ArtifactDeleter
 	DB               *gorm.DB
 	Identity         *identity.Service
 	Access           *authorization.Access
@@ -239,6 +240,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	buildService.SetSecretResolver(secretService)
 	reader := &artifactReader{db: db, inventory: inventoryService, authHosts: config.RegistryAuthHosts, deniedHosts: config.RegistryDeniedHosts}
 	buildVerifier := buildArtifactVerifier{reader: reader}
+	buildDeleter := buildArtifactDeleter{reader: reader}
 	deploymentService := deployment.NewService(db, access, configService, buildService, deploymentArtifactVerifier{reader: reader}).WithObservability(logStore, metricStore).WithRedis(sharedRedis)
 	applicationService := application.NewService(db, access, deploymentService, buildService)
 	// Git 源域：db+access+box 纯构造，webhook URL 以 PUBLIC_BASE_URL 渲染。
@@ -591,7 +593,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	if obs.MetricsHandler != nil {
 		admin.Handle("/metrics", obs.MetricsHandler)
 	}
-	product = &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, artifactVerifier: buildVerifier, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: sharedRedis, terminalBroker: terminalBroker}
+	product = &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, artifactVerifier: buildVerifier, artifactDeleter: buildDeleter, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: sharedRedis, terminalBroker: terminalBroker}
 	// 请求外后台循环与 Server 同生命周期；Close 时先停循环再释放数据库与会话。
 	product.lifecycle = product.startLifecycle()
 	// Assembly fully succeeded: disarm the deferred shared-Redis close.

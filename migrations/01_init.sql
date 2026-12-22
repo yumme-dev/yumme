@@ -700,7 +700,7 @@ CREATE TABLE builds (
     CONSTRAINT builds_desired_state_check CHECK (desired_state = ANY (ARRAY['RUN'::text, 'CANCEL'::text])),
     CONSTRAINT builds_version_check CHECK (version >= 1),
     CONSTRAINT builds_artifact_digest_check CHECK (artifact_digest = ''::text OR artifact_digest ~ '^sha256:[0-9a-f]{64}$'),
-    CONSTRAINT builds_artifact_state_check CHECK (artifact_state = ANY (ARRAY[''::text, 'VERIFYING'::text, 'VERIFIED'::text, 'RESIDUAL'::text, 'INVALID'::text])),
+    CONSTRAINT builds_artifact_state_check CHECK (artifact_state = ANY (ARRAY[''::text, 'VERIFYING'::text, 'VERIFIED'::text, 'RESIDUAL'::text, 'INVALID'::text, 'PRUNED'::text])),
     CONSTRAINT builds_deadline_check CHECK (deadline_at > created_at)
 );
 CREATE INDEX idx_builds_application ON builds (workspace_id, application_id, created_at DESC, id DESC);

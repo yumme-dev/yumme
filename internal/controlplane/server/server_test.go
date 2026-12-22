@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +40,8 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/enrollment"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/infra/registryclient"
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
@@ -1175,5 +1178,152 @@ func TestReadyzReflectsDependenciesAndDrain(t *testing.T) {
 	}
 	if contentType := stillAlive.Header().Get("Content-Type"); contentType != "application/json" {
 		t.Fatalf("healthz Content-Type: %q", contentType)
+	}
+}
+
+// gcDeleteHit records one inbound mock-registry request so the deleter test
+// can assert the exact method, path, and credential presentation.
+type gcDeleteHit struct{ method, path, authorization string }
+
+// TestBuildArtifactDeleterDeletesThroughGuardedRegistryClient verifies that
+// buildArtifactDeleter.Delete issues an authenticated DELETE of the digest
+// pinned manifest through the same guarded registry client as the verifier:
+// 202 succeeds, 404 is idempotent success, 405 maps to
+// build.ErrArtifactDeleteUnsupported, a missing registry row is treated as
+// already deleted, and invalid targets fail closed without network I/O.
+func TestBuildArtifactDeleterDeletesThroughGuardedRegistryClient(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+	if err := db.Create(&model.User{ID: "101", Username: "gc-root", PasswordHash: "hash", InstanceAdmin: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	access, err := authorization.NewAccess(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := security.NewSecretBox(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := inventory.NewService(db, access, box)
+	ctx := context.Background()
+	digest := "sha256:" + strings.Repeat("a", 64)
+
+	var mu sync.Mutex
+	var hits []gcDeleteHit
+	record := func(hit gcDeleteHit) {
+		mu.Lock()
+		defer mu.Unlock()
+		hits = append(hits, hit)
+	}
+	manifestRequests := func() []gcDeleteHit {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []gcDeleteHit
+		for _, hit := range hits {
+			if strings.Contains(hit.path, "/manifests/") {
+				out = append(out, hit)
+			}
+		}
+		return out
+	}
+
+	// newDeleteStatusServer answers the OCI auth challenge and manifest
+	// DELETE with a fixed status; credentials match the registered registry.
+	newDeleteStatusServer := func(deleteStatus int) *httptest.Server {
+		var server *httptest.Server
+		server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			record(gcDeleteHit{method: r.Method, path: r.URL.Path, authorization: r.Header.Get("Authorization")})
+			switch {
+			case r.URL.Path == "/v2/":
+				w.Header().Set("WWW-Authenticate", `Bearer realm="`+server.URL+`/token",service="test"`)
+				w.WriteHeader(http.StatusUnauthorized)
+			case r.URL.Path == "/token":
+				if username, password, ok := r.BasicAuth(); !ok || username != "robot" || password != "registry-password" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"token":"gc-token","expires_in":60}`))
+			case strings.Contains(r.URL.Path, "/manifests/"):
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(deleteStatus)
+				if deleteStatus != http.StatusOK && deleteStatus != http.StatusAccepted {
+					_, _ = w.Write([]byte(`{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown","detail":{}}]}`))
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+
+	servers := map[string]*httptest.Server{
+		"accepted":    newDeleteStatusServer(http.StatusAccepted),
+		"gone":        newDeleteStatusServer(http.StatusNotFound),
+		"unsupported": newDeleteStatusServer(http.StatusMethodNotAllowed),
+	}
+	registryTrust := x509.NewCertPool()
+	for _, server := range servers {
+		registryTrust.AddCert(server.Certificate())
+	}
+	// 白盒接缝：与核验器测试相同，真实删除器访问本地自签仓库时信任其证书。
+	testRegistryTLS = &tls.Config{RootCAs: registryTrust, MinVersion: tls.VersionTLS12}
+	t.Cleanup(func() { testRegistryTLS = nil })
+
+	reader := &artifactReader{db: db, inventory: inv}
+	deleter := buildArtifactDeleter{reader: reader}
+	var acceptedRegistryID, acceptedRepository string
+	for name, server := range servers {
+		registry, err := inv.CreateRegistry(ctx, authorization.Principal{UserID: "101", AuthVersion: 1}, inventory.RegistryInput{Name: "GC仓库-" + name, URL: server.URL, Username: "robot", Password: "registry-password"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "accepted" {
+			acceptedRegistryID = registry.ID
+			acceptedRepository = strings.TrimPrefix(server.URL, "https://") + "/tenant/app"
+		}
+		repository := strings.TrimPrefix(server.URL, "https://") + "/tenant/app"
+		before := len(manifestRequests())
+		deleteErr := deleter.Delete(ctx, registry.ID, repository, digest)
+		requests := manifestRequests()[before:]
+		switch name {
+		case "accepted":
+			if deleteErr != nil {
+				t.Fatalf("202删除应成功: %v", deleteErr)
+			}
+			if len(requests) != 1 || requests[0].method != http.MethodDelete || requests[0].path != "/v2/tenant/app/manifests/"+digest {
+				t.Fatalf("删除请求=%#v", requests)
+			}
+			if requests[0].authorization != "Bearer gc-token" {
+				t.Fatalf("删除请求未携带交换令牌=%q", requests[0].authorization)
+			}
+		case "gone":
+			if deleteErr != nil {
+				t.Fatalf("404应按幂等成功处理: %v", deleteErr)
+			}
+		case "unsupported":
+			if !errors.Is(deleteErr, build.ErrArtifactDeleteUnsupported) {
+				t.Fatalf("405期望ErrArtifactDeleteUnsupported: %v", deleteErr)
+			}
+		}
+	}
+
+	// Invalid targets fail closed without any network I/O: foreign-host
+	// repository and non-sha256 digest never reach the mock registries.
+	before := len(manifestRequests())
+	if err := deleter.Delete(ctx, acceptedRegistryID, "attacker.example/tenant/app", digest); !errors.Is(err, registryclient.ErrInvalid) {
+		t.Fatalf("跨主机仓库期望ErrInvalid: %v", err)
+	}
+	if err := deleter.Delete(ctx, acceptedRegistryID, acceptedRepository, "deadbeef"); !errors.Is(err, registryclient.ErrInvalid) {
+		t.Fatalf("非法digest期望ErrInvalid: %v", err)
+	}
+	if len(manifestRequests()) != before {
+		t.Fatal("非法目标不得发起任何 manifest 网络请求")
+	}
+	// A registry row that is already gone is treated as idempotent success so
+	// the DB row may converge to PRUNED.
+	if err := deleter.Delete(ctx, "999999", acceptedRepository, digest); err != nil {
+		t.Fatalf("登记仓库已删除应视为幂等成功: %v", err)
 	}
 }

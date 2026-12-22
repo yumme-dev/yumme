@@ -68,6 +68,51 @@ func (v buildArtifactVerifier) Verify(ctx context.Context, in build.Verification
 	return build.VerificationResult{Repository: artifact.Repository, Digest: artifact.Digest, Platform: artifact.Platform}, nil
 }
 
+// delete deletes a digest-pinned manifest from the registered registry using
+// the same short credential transaction and guarded client construction as
+// read; the network call itself runs outside any database transaction.
+func (r *artifactReader) delete(ctx context.Context, registryID, repository, digest string) error {
+	var credential inventory.RegistryCredential
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		credential, err = r.inventory.MaterializeRegistryCredential(tx, registryID)
+		return err
+	})
+	if errors.Is(err, authorization.ErrNotFound) {
+		// The registry row is already gone: nothing is left to delete remotely,
+		// so the DB row may converge to PRUNED.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer credential.Clear()
+	origin, err := url.Parse(credential.URL)
+	if err != nil || origin.Scheme != "https" || !strings.HasPrefix(repository, origin.Host+"/") {
+		return registryclient.ErrInvalid
+	}
+	client, err := registryclient.New(registryclient.Config{URL: credential.URL, Username: credential.Username, Password: string(credential.Password), AllowPrivate: true, AllowedAuthHosts: r.authHosts[registryID], DeniedHosts: r.deniedHosts, TLSConfig: testRegistryTLS})
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	if err := client.DeleteManifest(ctx, repository+"@"+digest); err != nil {
+		if errors.Is(err, registryclient.ErrDeleteUnsupported) {
+			return build.ErrArtifactDeleteUnsupported
+		}
+		return err
+	}
+	return nil
+}
+
+// buildArtifactDeleter adapts artifactReader to the build domain's
+// ArtifactDeleter interface for the registry GC loop.
+type buildArtifactDeleter struct{ reader *artifactReader }
+
+func (d buildArtifactDeleter) Delete(ctx context.Context, registryID, repository, digest string) error {
+	return d.reader.delete(ctx, registryID, repository, digest)
+}
+
 type deploymentArtifactVerifier struct{ reader *artifactReader }
 
 func (v deploymentArtifactVerifier) Verify(ctx context.Context, in deployment.ArtifactSnapshot) error {

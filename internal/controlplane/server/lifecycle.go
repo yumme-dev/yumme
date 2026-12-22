@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"go.uber.org/zap"
 )
@@ -19,6 +20,10 @@ const (
 	publishInterval   = 10 * time.Second
 	probeInterval     = 15 * time.Second
 	cleanupInterval   = 10 * time.Minute
+	// 仓库清单回收是低频批处理：保留窗口内的产物本就长期驻留，按小时推进即可；
+	// 删除是网络操作且逐条守卫，租约窗口覆盖单轮批处理的上限。
+	registryGCInterval = time.Hour
+	registryGCLeaseTTL = 5 * time.Minute
 )
 
 // Lease TTLs keep singleton loops single-owner across replicas: roughly 3x
@@ -111,6 +116,14 @@ func (s *Server) startLifecycle() *lifecycle {
 	run("source.cleanup", cleanupInterval, cleanupLeaseTTL, func(ctx context.Context) {
 		report("source.cleanup")(func() error {
 			_, err := s.Sources.Cleanup(ctx, time.Now().UTC(), 100)
+			return err
+		}())
+	})
+	// 仓库清单回收：引用核对后的无主镜像 manifest 删除，发布引用与保留窗口内的
+	// 产物绝不清除；删除是网络操作且逐条守卫，单个失败不中断整轮。
+	run("registry.gc", registryGCInterval, registryGCLeaseTTL, func(ctx context.Context) {
+		report("registry.gc")(func() error {
+			_, err := s.Builds.PruneArtifacts(ctx, s.artifactDeleter, build.DefaultKeepArtifactsPerApp, build.DefaultPruneArtifactBatch)
 			return err
 		}())
 	})

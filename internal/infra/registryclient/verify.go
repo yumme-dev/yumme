@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -24,6 +25,39 @@ type Artifact struct {
 	ConfigDigest string `json:"configDigest"`
 	Platform     string `json:"platform"`
 	MediaType    string `json:"mediaType"`
+}
+
+// ErrDeleteUnsupported signals a registry rejects manifest deletion (HTTP 405,
+// e.g. deletion disabled on an external registry); callers can treat it as a
+// permanent condition distinct from transient network failures.
+var ErrDeleteUnsupported = errors.New("仓库不支持删除镜像清单")
+
+// DeleteManifest deletes a digest-pinned manifest from the configured registry
+// using the same guarded transport, host allowlist, and TLS policy as Verify.
+// A 404 / MANIFEST_UNKNOWN response is treated as idempotent success.
+func (c *Client) DeleteManifest(ctx context.Context, reference string) error {
+	// Fail closed before any network I/O: only digest references matching the
+	// configured origin host are ever sent a DELETE.
+	ref, err := c.reference(reference)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	if err := remote.Delete(ref, c.options(ctx)...); err != nil {
+		var transportErr *registrytransport.Error
+		if errors.As(err, &transportErr) {
+			switch transportErr.StatusCode {
+			case http.StatusNotFound:
+				// Idempotent success: the manifest is already gone.
+				return nil
+			case http.StatusMethodNotAllowed:
+				return ErrDeleteUnsupported
+			}
+		}
+		return safeError(err)
+	}
+	return nil
 }
 
 // parseExpectedPlatform parses the platform selector accepted by Verify.

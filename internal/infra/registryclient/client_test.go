@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -343,5 +344,138 @@ func TestNetworkPolicyRejectsMetadataAndUntrustedPrivateTargets(t *testing.T) {
 	}
 	if _, err := New(Config{URL: "https://registry.example.com", DeniedHosts: []string{"registry.example.com"}}); !errors.Is(err, ErrUnsafeTarget) {
 		t.Fatal("显式拒绝目标未执行")
+	}
+}
+
+// deleteHit records one inbound request so tests can assert the exact method,
+// path, and credential presentation of the DELETE call.
+type deleteHit struct {
+	method, path, authorization string
+}
+
+// deleteHits is a mutex-guarded hit log shared with the mock registry handler.
+type deleteHits struct {
+	mu    sync.Mutex
+	items []deleteHit
+}
+
+func (h *deleteHits) add(hit deleteHit) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.items = append(h.items, hit)
+}
+
+func (h *deleteHits) manifestRequests() []deleteHit {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []deleteHit
+	for _, hit := range h.items {
+		if strings.Contains(hit.path, "/manifests/") {
+			out = append(out, hit)
+		}
+	}
+	return out
+}
+
+func (h *deleteHits) total() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.items)
+}
+
+// newDeleteRegistry starts a TLS mock registry that authenticates via a Bearer
+// challenge answered with fixed credentials and answers manifest DELETE
+// requests with the given status code.
+func newDeleteRegistry(t *testing.T, deleteStatus int) (*httptest.Server, *deleteHits) {
+	t.Helper()
+	hits := &deleteHits{}
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.add(deleteHit{method: r.Method, path: r.URL.Path, authorization: r.Header.Get("Authorization")})
+		switch {
+		case r.URL.Path == "/v2/":
+			w.Header().Set("WWW-Authenticate", `Bearer realm="`+server.URL+`/token",service="test"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case r.URL.Path == "/token":
+			if username, password, ok := r.BasicAuth(); !ok || username != "robot" || password != "registry-password" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"gc-token","expires_in":60}`))
+		case strings.HasPrefix(r.URL.Path, "/v2/") && strings.Contains(r.URL.Path, "/manifests/"):
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(deleteStatus)
+			if deleteStatus != http.StatusOK && deleteStatus != http.StatusAccepted {
+				_, _ = w.Write([]byte(`{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown","detail":{}}]}`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, hits
+}
+
+func newDeleteClient(t *testing.T, deleteStatus int) (*Client, *httptest.Server, *deleteHits, string) {
+	t.Helper()
+	server, hits := newDeleteRegistry(t, deleteStatus)
+	transport := server.Client().Transport.(*http.Transport)
+	client, err := New(Config{URL: server.URL, Username: "robot", Password: "registry-password", AllowPrivate: true, TLSConfig: transport.TLSClientConfig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	return client, server, hits, strings.TrimPrefix(server.URL, "https://") + "/tenant/app"
+}
+
+func TestDeleteManifestDeletesDigestPinnedReferenceWithCredentials(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	client, _, hits, repository := newDeleteClient(t, http.StatusAccepted)
+	if err := client.DeleteManifest(context.Background(), repository+"@"+digest); err != nil {
+		t.Fatalf("202删除应成功=%v", err)
+	}
+	requests := hits.manifestRequests()
+	if len(requests) != 1 {
+		t.Fatalf("manifest请求数=%d", len(requests))
+	}
+	if requests[0].method != http.MethodDelete || requests[0].path != "/v2/tenant/app/manifests/"+digest {
+		t.Fatalf("删除请求=%#v", requests[0])
+	}
+	if requests[0].authorization != "Bearer gc-token" {
+		t.Fatalf("删除请求未携带交换令牌=%q", requests[0].authorization)
+	}
+}
+
+func TestDeleteManifestTreats404AsIdempotentSuccess(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("b", 64)
+	client, _, _, repository := newDeleteClient(t, http.StatusNotFound)
+	if err := client.DeleteManifest(context.Background(), repository+"@"+digest); err != nil {
+		t.Fatalf("404应按幂等成功处理=%v", err)
+	}
+}
+
+func TestDeleteManifestMaps405ToDeleteUnsupported(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("c", 64)
+	client, _, _, repository := newDeleteClient(t, http.StatusMethodNotAllowed)
+	if err := client.DeleteManifest(context.Background(), repository+"@"+digest); !errors.Is(err, ErrDeleteUnsupported) {
+		t.Fatalf("405期望ErrDeleteUnsupported=%v", err)
+	}
+}
+
+func TestDeleteManifestRejectsNonDigestAndForeignHostWithoutNetwork(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("d", 64)
+	client, _, hits, repository := newDeleteClient(t, http.StatusAccepted)
+	for name, reference := range map[string]string{
+		"mutable-tag":  repository + ":latest",
+		"foreign-host": "evil.example/tenant/app@" + digest,
+		"bare-digest":  "@" + digest,
+	} {
+		if err := client.DeleteManifest(context.Background(), reference); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s期望ErrInvalid=%v", name, err)
+		}
+	}
+	if hits.total() != 0 {
+		t.Fatalf("非法引用不得发起任何网络请求=%d", hits.total())
 	}
 }

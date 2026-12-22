@@ -596,6 +596,16 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 		 VALUES (109, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '109', 'linux/amd64', '{}', now() + interval '1 hour',
 			?, 'VERIFIED', now())`,
 		hexOf(109, 64), "sha256:"+hexOf(109, 64))
+	// PRUNED is the manifest GC state: the build history row stays while the
+	// registry manifest was garbage collected.
+	expectAccepted(t, db, "pruned build artifact",
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
+			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
+			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at,
+			artifact_digest, artifact_state)
+		 VALUES (116, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '116', 'linux/amd64', '{}', now() + interval '1 hour',
+			?, 'PRUNED')`,
+		hexOf(116, 64), "sha256:"+hexOf(116, 64))
 	expectRejected(t, db, codeCheckViolation, "malformed artifact digest",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,

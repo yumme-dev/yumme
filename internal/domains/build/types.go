@@ -64,6 +64,25 @@ const (
 	SourceTypeGit = "GIT"
 )
 
+// Artifact states (migrations/01_init.sql builds.artifact_state); the empty
+// string means no artifact facts were reported yet.
+const (
+	// ArtifactVerifying marks a build awaiting independent control-plane
+	// verification of its reported artifact.
+	ArtifactVerifying = "VERIFYING"
+	// ArtifactVerified marks a build whose manifest/config passed independent
+	// digest verification.
+	ArtifactVerified = "VERIFIED"
+	// ArtifactResidual marks a build whose artifact verification was skipped
+	// (canceled, terminal, or not applicable) while the manifest still exists.
+	ArtifactResidual = "RESIDUAL"
+	// ArtifactInvalid marks a build whose reported artifact failed verification.
+	ArtifactInvalid = "INVALID"
+	// ArtifactPruned marks a build whose registry manifest was garbage
+	// collected; the build history row stays for audit.
+	ArtifactPruned = "PRUNED"
+)
+
 // Config 的 Dockerfile 为空表示不显式指定：保存的应用配置与单次构建覆盖都允许为空，
 // 受理时按上下文根目录自动选择。Method 只在受理冻结后的配置快照中出现，保存配置时忽略。
 // 冻结后 Dockerfile 为实际使用的文件路径（相对源码归档根），Railpack 构建为空。
