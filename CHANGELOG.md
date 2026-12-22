@@ -5,6 +5,8 @@
 ## [Unreleased]
 
 ### 新增
+- **分层 BuildKit 双 DaemonSet 与节点构建角色一步声明**：`yumme-buildkit` 拆分为共用同名 Service 与 NetworkPolicy 的 shared / dedicated 双 DaemonSet——shared 层运行在普通构建节点（沿用安装档位资源配额与缓存预算），dedicated 层（`yumme-buildkit-dedicated`）仅运行在 `yumme.dev/build-only=true` 标签 + `yumme.dev/build-only=true:NoSchedule` 污点的专用构建机，不设 CPU/内存 limits 吃满整机做并行构建，缓存预算由 `BUILDKIT_DEDICATED_CACHE_SIZE_LIMIT`（默认 `40Gi`）控制；控制台「集群机器」的 `DEDICATED` 构建角色在同一 merge patch 中同步写入标签与污点（`SHARED` / `NONE` 同步清除）；`scripts/join.sh` 新增 `--build-role <none|shared|dedicated>`（默认 `none`）在加入集群时直接声明构建角色，并已支持 `linux/amd64` 与 `linux/arm64` 主机加入（`install.sh` 仍仅认证 amd64）。
+- **历史发布配置与镜像产物自动回收**：① 部署 / 回滚收敛后自动清理超出「当前 + 最近 5 个历史发布」的 K8s 发布级 ConfigMap 与 Secret（PVC、工作负载、TLS Secret 与当前/并发发布永不触碰，回滚与发布历史查询不受影响）；② 控制面每小时经 Redis 租约运行 `registry.gc` 后台循环，按引用核验回收未被任何发布引用的镜像产物——被发布引用（含全部可回滚历史）的镜像永久保留，未被引用的已验证产物每应用保留最新 10 个，残留/校验失败与已删除应用的产物即时回收，远端删除后标记 `PRUNED`（`builds.artifact_state` 新增终态），共享 digest 只改行不删远端清单；③ All-in-One 内置仓库新增每日凌晨 3 点 `yumme-registry-gc` CronJob（`concurrencyPolicy: Forbid`）执行 `registry garbage-collect --delete-untagged` 回收 RustFS 桶内无引用镜像层 blob。
 - **统一应用模型与三种交付模式（`SOURCE` / `IMAGE` / `TEMPLATE`）**：应用是唯一的一等交付载体，创建应用时在「源码部署（本地上传 / Git Webhook 自动构建）」「镜像直部署（直接指定 OCI/Docker 镜像）」「模板一键部署（内置目录的托管服务与开源应用）」三种模式中选择；工作空间列表提供交付模式筛选，镜像与模板应用隐藏无关的「构建」子视图，应用概览新增「连接与访问信息」卡片（内网地址、端口与连接串汇总，凭据按需解密并记入 `application.connection.reveal` 审计）。
 - **内置应用模板目录（9 个模板、4 类）**：数据库（PostgreSQL `18-alpine`、Redis `8-alpine`、MySQL `8.4`）、消息队列（Apache Kafka `3.9.0` KRaft 单节点、Apache Pulsar `4.0.4` Standalone，基于 JVM 建议节点预留至少 1 GiB 可用内存）、对象存储（RustFS，S3 API 9000 + 内网控制台 9001）、开源与可观测应用（Grafana `11.6.0`、VictoriaMetrics `v1.115.0`、VictoriaLogs `v1.20.0`）。模板部署自动生成持久卷、资源默认值、探针与预设变量；敏感变量（数据库密码、管理密码等）部署时以加密随机值生成并密文保存，仅在「连接与访问信息」按需解密。原独立的「一键托管基础数据库」入口由模板一键部署取代。
 - **`TCP` 运行类型与 `extra_ports` 附加端口**：`TCP` 应用仅创建集群内网 ClusterIP Service 与 TCP 端口探针，绝不绑定公网域名或 Ingress；`HTTP` 与 `TCP` 应用可声明最多 8 个附加内网端口（同一 Service 上追加 ClusterIP TCP 端口），服务双端口中间件（如 Pulsar 6650+8080、RustFS 9000+9001）。
@@ -33,6 +35,8 @@
 - **自动部署扫描与调度索引加固**：`builds` 新增 `auto_deploy_handled` 标记（已消费的自动部署候选翻转为已处理，扫描窗口不再被旧 `auto_deploy` 历史占满），长构建历史下 Git 推送触发的自动部署依旧及时；基线新增活跃构建、节点在途占用、产物校验、自动部署候选、快照引用、发布构建与过期观察共 7 个部分/复合索引；删除应用时在同一事务释放其自定义域名声明，域名立即可复用；过期源码快照回收时清空 `entries` JSONB 大字段；审计事件按实例保留期（默认 90 天）在后台循环中以 1,000 行批次清理。
 
 ### 优化
+- **BuildKit 按宿主机规格自适应配置**：两层 BuildKit 的 `render-config` initContainer 按宿主机 CPU/内存自适应改写 `max-parallelism` 与 `gckeepstorage`（专用层并发钳位 `[1, 16]`、GC 缓存 `[4, 32] GiB` 全自适应；共享层以档位基线起步、仅 ≥4 CPU 且 >5 GiB 内存的大规格宿主机只增不减），镜像加速源与内部 CA 条目原样保留。
+- **应用清理并发化与构建对象自动级联回收**：应用删除的集群清理每批单次代次守卫后按有界并发 4 执行删除，单次清理命令超时预算由 25 秒放宽到 60 秒，历史遗留大量对象的应用可一次清完；Pod 模式构建 Job 携带 1 小时 `TTLSecondsAfterFinished`，尝试认证 Secret 附加指向 Job 的 controller OwnerReference，完成后由 Kubernetes 自动级联清理。
 - **稳定性、安全与吞吐内部加固（用户可见行为不变）**：观测写入（运行日志/指标、构建日志与事件）不再跨 VictoriaLogs/VictoriaMetrics HTTP 调用持有数据库行锁，去重改用有界分片缓存并以 `LatestRuntimeLog` 尾部单查询冷启动；授权校验在外部 I/O 前释放实例权限锁与事务，源码上传接收限 16 路并发、`CompleteSourceUpload` 单独 10 分钟超时预算；worker 网关增加 5 秒对端校验缓存与非致命终端命令队列（队满不拆除 worker mTLS 流），worker journal 压缩已完成执行并将高频写盘合并到 50ms 后台刷盘、构建命令统一执行 `DeadlineUnix` 截止；kubelet 指标令牌热加载（401 即时重读）与最多 8 路并发节点抓取、全应用指标按观察间隔单飞合并采集；Git 克隆进程环境清洗、进程组隔离、stderr 64 KiB 上限与 2 GiB 工作树预算；`yumme-buildkit-ingress` NetworkPolicy 将构建后端 TCP/1234 限制为集群内 `yumme-worker` 访问；控制面优雅停机先终结终端会话再关网关并并发排空三个监听。
 
 ## [v0.1.0] - 2026-12-13
