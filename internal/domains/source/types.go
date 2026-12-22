@@ -24,7 +24,18 @@ const (
 
 	defaultTxStoreTimeout     = 10 * time.Second
 	defaultMaxConcurrentOpens = 4
+	// defaultMaxConcurrentUploads bounds concurrent PutUpload receptions:
+	// each in-flight upload streams up to MaxCompressedBytes through buffered
+	// reads into the object store, so an unbounded burst would multiply that
+	// memory footprint. The control plane runs as a single process, so the
+	// cap is process-wide.
+	defaultMaxConcurrentUploads = 16
 )
+
+// uploadSem caps concurrent PutUpload receptions (see
+// defaultMaxConcurrentUploads); acquireUploadSlot queues the streaming
+// section so bursty uploads cannot allocate unbounded part buffers.
+var uploadSem = make(chan struct{}, defaultMaxConcurrentUploads)
 
 // Config.Store 是保存源码归档的对象存储，控制面不使用本地磁盘。
 // Limits 可收紧默认限制，但不可扩大首期认证边界。

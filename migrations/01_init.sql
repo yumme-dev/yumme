@@ -656,6 +656,10 @@ CREATE TABLE builds (
     platform TEXT NOT NULL,
     execution_snapshot JSONB NOT NULL,
     auto_deploy BOOLEAN DEFAULT false NOT NULL,
+    -- Set once the deployment domain consumed this build's auto-deploy so the
+    -- candidate scan stops returning it; auto_deploy itself stays untouched so
+    -- build history preserves whether auto-deploy was requested.
+    auto_deploy_handled BOOLEAN DEFAULT false NOT NULL,
     runtime_config_revision BIGINT,
     expected_serving_release BIGINT,
     expected_runtime_generation BIGINT,
@@ -701,6 +705,17 @@ CREATE TABLE builds (
 );
 CREATE INDEX idx_builds_application ON builds (workspace_id, application_id, created_at DESC, id DESC);
 CREATE INDEX idx_builds_queue ON builds (created_at, id) WHERE state = 'QUEUED'::text;
+-- Active (non-terminal) builds: lifecycle scans walk the whole active set by id.
+CREATE INDEX idx_builds_active ON builds (id) WHERE state NOT IN ('SUCCEEDED'::text, 'FAILED'::text, 'CANCELED'::text);
+-- Per-node active builds: dispatch/reconcile scans bind attempts to live rows.
+CREATE INDEX idx_builds_node_active ON builds (node_id, id) WHERE state NOT IN ('SUCCEEDED'::text, 'FAILED'::text, 'CANCELED'::text) AND node_id IS NOT NULL;
+-- Pending artifact verification batch (VerifyPending).
+CREATE INDEX idx_builds_verifying ON builds (id) WHERE artifact_state = 'VERIFYING'::text;
+-- Auto-deploy candidate scan: consumed candidates flip auto_deploy_handled and
+-- leave this partial index, keeping the recurring scan bounded.
+CREATE INDEX idx_builds_autodeploy ON builds (created_at, id) WHERE auto_deploy = TRUE AND auto_deploy_handled = FALSE AND state = 'SUCCEEDED'::text AND artifact_state = 'VERIFIED'::text AND artifact_verified_at IS NOT NULL;
+-- Build provenance lookups by source snapshot (expiry cleanup reference checks).
+CREATE INDEX idx_builds_source_snapshot ON builds (source_snapshot_id) WHERE source_snapshot_id IS NOT NULL;
 
 -- Hot scheduling/occupancy table isolated from builds; tracks worker dispatch and deduplicates event delivery via event_seq + last_event_hash.
 CREATE TABLE build_attempts (
@@ -796,6 +811,8 @@ CREATE TABLE application_releases (
     CONSTRAINT application_releases_source_check CHECK (source = ANY (ARRAY['DEPLOY'::text, 'ROLLBACK'::text, 'RECOVERY'::text]))
 );
 CREATE INDEX idx_application_releases_application ON application_releases (application_id, created_at DESC, id DESC);
+-- Release history lookup by originating build.
+CREATE INDEX idx_application_releases_build ON application_releases (build_id) WHERE build_id IS NOT NULL;
 
 -- Global unique domain reservations with TLS binding and latest in-place ingress probe status.
 CREATE TABLE application_domain_claims (
@@ -907,6 +924,9 @@ CREATE TABLE application_runtime_states (
 );
 CREATE INDEX idx_application_runtime_states_node ON application_runtime_states (node_id) WHERE node_id IS NOT NULL;
 CREATE INDEX idx_application_runtime_states_workspace ON application_runtime_states (workspace_id, application_id);
+-- Stale-runtime sweep: rows whose last observation is missing or outdated, i.e.
+-- every observed_state except the settled/not-deployed ones.
+CREATE INDEX idx_runtime_states_stale ON application_runtime_states (last_observed_at) WHERE observed_state NOT IN ('STOPPED'::text, 'NOT_DEPLOYED'::text, 'UNKNOWN'::text);
 
 -- Align Goose's internal migration tracking table to BIGINT identity.
 ALTER TABLE goose_db_version ALTER COLUMN id TYPE BIGINT;

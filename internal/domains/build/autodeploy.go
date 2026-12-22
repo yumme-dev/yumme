@@ -39,9 +39,11 @@ type AutoDeployCandidate struct {
 	Artifact                  VerifiedArtifact
 }
 
-// AutoDeployCandidates 返回最多 limit 条自动发布候选（auto_deploy=TRUE、构建
-// SUCCEEDED、产物 VERIFIED 且 verified_at 非空），按 (created_at, id) 升序；
-// 调用方传入自己的 ctx，查询不经授权（调用方为控制面后台循环或装配方）。
+// AutoDeployCandidates 返回最多 limit 条自动发布候选（auto_deploy=TRUE、未被
+// 消费、构建 SUCCEEDED、产物 VERIFIED 且 verified_at 非空），按 (created_at, id)
+// 升序；调用方传入自己的 ctx，查询不经授权（调用方为控制面后台循环或装配方）。
+// 已消费的候选由 MarkAutoDeployHandled 置位 auto_deploy_handled 后不再返回，
+// 避免成功发布被反复重复受理（64 条上限下的发布饥饿）。
 func (s *Service) AutoDeployCandidates(ctx context.Context, limit int) ([]AutoDeployCandidate, error) {
 	if limit < 1 {
 		return nil, authorization.ErrInvalid
@@ -62,7 +64,7 @@ func (s *Service) AutoDeployCandidates(ctx context.Context, limit int) ([]AutoDe
 	}
 	err := s.db.WithContext(ctx).Table("builds").
 		Select("id AS build_id, workspace_id, application_id, actor_id, actor_auth_version, runtime_config_revision, expected_serving_release, expected_runtime_generation, registry_id, repository, artifact_digest AS digest, platform").
-		Where("auto_deploy = TRUE AND state = ? AND artifact_state = 'VERIFIED' AND artifact_verified_at IS NOT NULL", Succeeded).
+		Where("auto_deploy = TRUE AND auto_deploy_handled = FALSE AND state = ? AND artifact_state = 'VERIFIED' AND artifact_verified_at IS NOT NULL", Succeeded).
 		Order("created_at, id").
 		Limit(limit).
 		Scan(&rows).Error
@@ -123,4 +125,24 @@ func (s *Service) VerifiedArtifact(tx *gorm.DB, workspaceID, applicationID, buil
 		Digest:        row.Digest,
 		Platform:      row.Platform,
 	}, nil
+}
+
+// MarkAutoDeployHandled flags one auto-deploy build as consumed so
+// AutoDeployCandidates stops returning it, preventing successful publishes
+// from being re-accepted forever and starving newer candidates under the
+// scan limit. auto_deploy itself stays untouched so build history preserves
+// whether auto-deploy was requested. Runs outside any authorization
+// transaction: the caller is the control-plane auto-deploy loop, which
+// already resolved the candidate from build facts.
+func (s *Service) MarkAutoDeployHandled(ctx context.Context, buildID string) error {
+	result := s.db.WithContext(ctx).Model(&buildRecord{}).
+		Where("id = ?", buildID).
+		Update("auto_deploy_handled", true)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return missing(gorm.ErrRecordNotFound)
+	}
+	return nil
 }

@@ -68,7 +68,9 @@ func (s *Service) GrantForBuild(tx *gorm.DB, box *security.SecretBox, identity b
 		return BuildGrant{}, grantError(err)
 	}
 	var snapshot snapshotRecord
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&snapshot, "id = ? AND workspace_id = ? AND application_id = ?", frozen.SnapshotID, frozen.WorkspaceID, frozen.ApplicationID).Error; err != nil {
+	// Metadata-only read: grant issuance checks state/sha/size/key; the
+	// multi-MB entries JSONB file list is never needed under these row locks.
+	if err := tx.Omit("entries").Clauses(clause.Locking{Strength: "SHARE"}).First(&snapshot, "id = ? AND workspace_id = ? AND application_id = ?", frozen.SnapshotID, frozen.WorkspaceID, frozen.ApplicationID).Error; err != nil {
 		return BuildGrant{}, grantError(err)
 	}
 	if snapshot.State != StateReady || snapshot.SHA256 != frozen.SourceSHA256 || snapshot.CompressedBytes < 1 || !storageKeyPattern.MatchString(snapshot.StorageKey) {
@@ -127,7 +129,9 @@ func (s *Service) OpenBuildGrant(ctx context.Context, box *security.SecretBox, t
 			return grantError(err)
 		}
 		var snapshot snapshotRecord
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&snapshot, "id = ? AND workspace_id = ? AND application_id = ? AND state = ?", claims.SnapshotID, b.WorkspaceID, b.ApplicationID, StateReady).Error; err != nil {
+		// Metadata-only read under the snapshot share lock: the entries JSONB
+		// file list is not needed to authorize or open the archive stream.
+		if err := tx.Omit("entries").Clauses(clause.Locking{Strength: "SHARE"}).First(&snapshot, "id = ? AND workspace_id = ? AND application_id = ? AND state = ?", claims.SnapshotID, b.WorkspaceID, b.ApplicationID, StateReady).Error; err != nil {
 			return grantError(err)
 		}
 		if !snapshot.ExpiresAt.After(time.Now()) {

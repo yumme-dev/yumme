@@ -208,6 +208,9 @@ func TestIndexAndUniqueNamingConventions(t *testing.T) {
 		// Non-unique indexes (idx_).
 		"idx_access_tokens_user_created", "idx_one_time_tokens_target",
 		"idx_one_time_tokens_expiry", "idx_builds_queue",
+		"idx_builds_active", "idx_builds_node_active", "idx_builds_verifying",
+		"idx_builds_autodeploy", "idx_builds_source_snapshot",
+		"idx_application_releases_build", "idx_runtime_states_stale",
 	}
 	for _, name := range contractNames {
 		var exists bool
@@ -621,6 +624,22 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, state)
 		 VALUES (113, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '113', 'linux/amd64', '{}', now() + interval '1 hour', 'BROKEN')`,
 		hexOf(113, 64))
+
+	// auto_deploy_handled defaults to false and flips independently of
+	// auto_deploy so build history preserves whether auto-deploy was requested.
+	var autoDeployHandled bool
+	if err := db.Raw(`SELECT auto_deploy_handled FROM builds WHERE id = 101`).Row().Scan(&autoDeployHandled); err != nil {
+		t.Fatal(err)
+	}
+	if autoDeployHandled {
+		t.Errorf("auto_deploy_handled must default to false")
+	}
+	expectAccepted(t, db, "handled flag on a non-auto build",
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
+			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
+			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, auto_deploy_handled)
+		 VALUES (115, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '115', 'linux/amd64', '{}', now() + interval '1 hour', true)`,
+		hexOf(115, 64))
 }
 
 func TestCheckConstraintsReleasesAndRuntimeStates(t *testing.T) {

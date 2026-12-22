@@ -80,20 +80,20 @@ func (s *Service) recordArtifact(tx *gorm.DB, b *buildRecord, digest, state stri
 	return nil
 }
 
-// emitEvent streams one build kernel event to the observability store. It
-// runs inside the caller's acceptance transaction so database facts and the
-// event stream commit atomically: a VictoriaLogs failure rolls back the event
-// sequence advance and the worker retries the whole delivery.
-func (s *Service) emitEvent(ctx context.Context, tx *gorm.DB, b buildRecord, a attemptRecord, e Event, now time.Time) error {
+// buildEventEntry marshals one accepted event into its VictoriaLogs entry.
+// The entry is captured inside the caller's transaction and handed to
+// WriteEvent AFTER that transaction commits, so the observability HTTP call
+// never runs while build/attempt row locks are held.
+func buildEventEntry(b buildRecord, a attemptRecord, e Event, now time.Time) (victoria.EventEntry, error) {
 	payloadRaw, err := json.Marshal(e)
 	if err != nil {
-		return err
+		return victoria.EventEntry{}, err
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(payloadRaw, &payload); err != nil {
-		return err
+		return victoria.EventEntry{}, err
 	}
-	return s.logs.WriteEvent(ctx, victoria.EventEntry{
+	return victoria.EventEntry{
 		Stream:        victoria.StreamBuildEvent,
 		WorkspaceID:   b.WorkspaceID,
 		ApplicationID: b.ApplicationID,
@@ -102,7 +102,7 @@ func (s *Service) emitEvent(ctx context.Context, tx *gorm.DB, b buildRecord, a a
 		Kind:          e.Kind,
 		Payload:       payload,
 		Timestamp:     now,
-	})
+	}, nil
 }
 
 // ApplyEvent 的 SUCCEEDED/FAILED/STOPPED 表示 worker 已核实原 Job 及 Pod 停止。
@@ -113,6 +113,13 @@ func (s *Service) emitEvent(ctx context.Context, tx *gorm.DB, b buildRecord, a a
 // event when the payload hash matches (Duplicate) and conflicts otherwise;
 // e.Seq < a.EventSeq is always a duplicate; only e.Seq == a.EventSeq+1
 // advances the state machine and the stream.
+//
+// The event entry is captured inside the acceptance transaction and written
+// to the stream AFTER the transaction commits: state facts persist first and
+// no row locks are held during the observability HTTP call. A failed
+// post-commit stream write returns an error so the worker retries the whole
+// delivery; the exact-duplicate replay below then re-emits the same entry
+// (key-idempotent upsert) to repair the stream.
 func (s *Service) ApplyEvent(ctx context.Context, w WorkerIdentity, e Event) (Ack, error) {
 	var ack Ack
 	if err := validateEvent(e); err != nil {
@@ -120,6 +127,8 @@ func (s *Service) ApplyEvent(ctx context.Context, w WorkerIdentity, e Event) (Ac
 	}
 	raw, _ := json.Marshal(e)
 	payloadHash := hash(raw)
+	var emit victoria.EventEntry
+	emitCaptured := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		b, a, err := lockAttempt(tx, w, e.AttemptID)
 		if err != nil {
@@ -130,7 +139,12 @@ func (s *Service) ApplyEvent(ctx context.Context, w WorkerIdentity, e Event) (Ac
 				return authorization.ErrConflict
 			}
 			ack = Ack{Seq: e.Seq, Duplicate: true, State: b.State}
-			return nil
+			// The accepted delivery committed its state earlier; its stream
+			// write may have failed after that commit, so the replayed event
+			// is re-emitted below to repair the stream.
+			emit, err = buildEventEntry(b, a, e, time.Now().UTC())
+			emitCaptured = err == nil
+			return err
 		}
 		if e.Seq < a.EventSeq {
 			ack = Ack{Seq: e.Seq, Duplicate: true, State: b.State}
@@ -226,51 +240,87 @@ func (s *Service) ApplyEvent(ctx context.Context, w WorkerIdentity, e Event) (Ac
 		if err := tx.Save(&a).Error; err != nil {
 			return err
 		}
-		if err := s.emitEvent(ctx, tx, b, a, e, now); err != nil {
+		emit, err = buildEventEntry(b, a, e, now)
+		if err != nil {
 			return err
 		}
 		if err := audit.Record(tx, b.ActorID, "build.event."+e.Kind, "build", b.ID, &b.WorkspaceID, &b.ApplicationID); err != nil {
 			return err
 		}
 		ack = Ack{Seq: e.Seq, State: b.State}
+		emitCaptured = true
 		return nil
 	})
-	return ack, err
+	if err != nil {
+		return ack, err
+	}
+	if !emitCaptured {
+		// Older duplicate (e.Seq < a.EventSeq): its stream entry was already
+		// written when that event was accepted; nothing to repair.
+		return ack, nil
+	}
+	// Zero DB locks are held here: the transaction has committed (or rolled
+	// back), so the observability HTTP call cannot hold rows hostage. A
+	// failed post-commit stream write is surfaced alone (the state
+	// transition is safely persisted) and repaired by the exact-duplicate
+	// replay path on the worker's retry.
+	return ack, s.writeEvent(ctx, emit)
+}
+
+// writeEvent streams one captured event entry to the observability store
+// with no database transaction or row lock held by this call path.
+func (s *Service) writeEvent(ctx context.Context, entry victoria.EventEntry) error {
+	return s.logs.WriteEvent(ctx, entry)
 }
 
 // ApplyLog persists one build log chunk through the VictoriaLogs facade.
 // Delivery is idempotent by (attempt, seq): the observability store upserts
 // the chunk key, so retries of the same chunk stay harmless and conflicting
-// content resolves last-writer-wins inside the log store. The attempt row is
-// still locked to verify the worker identity and serialize per-attempt
-// ordering; no build/attempt column records log state anymore.
+// content resolves last-writer-wins inside the log store. Worker identity
+// and attempt ownership are verified in a short read-only pass (no FOR
+// UPDATE) that closes before the log store call: no PostgreSQL transaction
+// or row lock is held while bytes stream to VictoriaLogs. No build/attempt
+// column records log state anymore.
 func (s *Service) ApplyLog(ctx context.Context, w WorkerIdentity, input LogInput) (Ack, error) {
 	var ack Ack
 	if input.Seq < 1 || len(input.Content) > MaxLogChunk {
 		return ack, authorization.ErrInvalid
 	}
+	var b buildRecord
+	var a attemptRecord
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		b, a, err := lockAttempt(tx, w, input.AttemptID)
-		if err != nil {
+		if err := verifyWorker(tx, w); err != nil {
 			return err
 		}
-		// BuildLogChunk.content 为 protobuf string 字段，要求合法 UTF-8；
-		// 对任意非 UTF-8 构建输出或截断边界做替代收敛，防止写出非法载荷。
-		if err := s.logs.WriteBuildLog(ctx, victoria.BuildLogEntry{
-			WorkspaceID:   b.WorkspaceID,
-			ApplicationID: b.ApplicationID,
-			BuildID:       b.ID,
-			AttemptID:     a.ID,
-			Seq:           input.Seq,
-			Content:       strings.ToValidUTF8(string(input.Content), "\uFFFD"),
-			Timestamp:     time.Now().UTC(),
-		}); err != nil {
+		// Read-only ownership check: log delivery mutates no rows, so the
+		// transaction only proves identity and captures the stream scope.
+		if err := tx.Where("id = ? AND node_id = ? AND worker_id = ?", input.AttemptID, w.NodeID, w.WorkerID).Take(&a).Error; err != nil {
+			return missing(err)
+		}
+		if err := tx.First(&b, "id = ?", a.BuildID).Error; err != nil {
 			return err
 		}
-		ack = Ack{Seq: input.Seq, State: b.State}
 		return nil
 	})
-	return ack, err
+	if err != nil {
+		return ack, err
+	}
+	// The transaction has committed: the log write runs outside PostgreSQL.
+	// BuildLogChunk.content 为 protobuf string 字段，要求合法 UTF-8；
+	// 对任意非 UTF-8 构建输出或截断边界做替代收敛，防止写出非法载荷。
+	if err := s.logs.WriteBuildLog(ctx, victoria.BuildLogEntry{
+		WorkspaceID:   b.WorkspaceID,
+		ApplicationID: b.ApplicationID,
+		BuildID:       b.ID,
+		AttemptID:     a.ID,
+		Seq:           input.Seq,
+		Content:       strings.ToValidUTF8(string(input.Content), "\uFFFD"),
+		Timestamp:     time.Now().UTC(),
+	}); err != nil {
+		return ack, err
+	}
+	ack = Ack{Seq: input.Seq, State: b.State}
+	return ack, nil
 }
 
 // VerifyArtifact 网络验证在事务外；提交时再次锁 build，保证取消先提交时不能成功。

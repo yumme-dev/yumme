@@ -45,14 +45,40 @@ func RecordWithMetadata(tx *gorm.DB, actorID, action, objectType, objectID strin
 	}).Error
 }
 
+// pruneBatchSize bounds each DELETE statement: pruning millions of expired
+// rows must never hold one giant lock/transaction or produce an unbounded WAL
+// burst, so the loop removes at most this many rows per statement.
+const pruneBatchSize = 1000
+
 // PruneExpired deletes audit events created strictly before the cutoff and
-// returns the number of removed rows. Retention (how far back the cutoff sits)
-// belongs to the instance retention setting consumed by the background cleanup
-// loop, which passes a plain (non-transactional) db handle.
+// returns the number of removed rows. Deletion runs in bounded batches of
+// pruneBatchSize rows per statement — each an individual autocommit — until a
+// batch removes fewer rows than the batch size. Retention (how far back the
+// cutoff sits) belongs to the instance retention setting consumed by the
+// background cleanup loop, which passes a plain (non-transactional) db handle.
+//
+// PG-specific: DELETE … WHERE id IN (SELECT … LIMIT n) keeps each statement's
+// lock and WAL footprint bounded without re-evaluating created_at per deleted
+// row. MySQL alternative: DELETE … WHERE created_at < ? LIMIT n (single-table
+// LIMIT DELETE is supported there).
 func PruneExpired(ctx context.Context, db *gorm.DB, cutoff time.Time) (int64, error) {
 	if db == nil {
 		return 0, errors.New("audit prune requires a database handle")
 	}
-	result := db.WithContext(ctx).Where("created_at < ?", cutoff).Delete(&model.AuditEvent{})
-	return result.RowsAffected, result.Error
+	var removed int64
+	for {
+		result := db.WithContext(ctx).Exec(
+			"DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE created_at < ? LIMIT ?)", cutoff, pruneBatchSize)
+		if result.Error != nil {
+			return removed, result.Error
+		}
+		removed += result.RowsAffected
+		if result.RowsAffected < pruneBatchSize {
+			return removed, nil
+		}
+		// Cooperate with cancellation between bounded batches.
+		if err := ctx.Err(); err != nil {
+			return removed, err
+		}
+	}
 }

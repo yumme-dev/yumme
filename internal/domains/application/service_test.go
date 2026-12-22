@@ -455,6 +455,50 @@ func TestDeleteArchivedUnusedApplicationPreservesHistoryAndReleasesName(t *testi
 	}
 }
 
+// TestDeleteReleasesDomainClaimsForNewApps proves that an application's
+// global custom-domain reservations are deleted when the application reaches
+// status DELETED, so another application can claim the same domain right away
+// (uk_application_domain_claims_domain is instance-global). Both deletion
+// paths (direct delete and worker cleanup completion) share markDeleted.
+func TestDeleteReleasesDomainClaimsForNewApps(t *testing.T) {
+	db, service, root, _ := fixture(t)
+	ctx := context.Background()
+	const domain = "gateway.example.com"
+	app, err := service.Create(ctx, root, spaceAID, application.CreateInput{Name: "gateway", IdempotencyKey: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed a global domain claim owned by the app (claims are written by the
+	// deployment domain at release acceptance; the row shape mirrors the
+	// application_domain_claims baseline columns).
+	if err := db.Exec("INSERT INTO application_domain_claims (domain, workspace_id, application_id) VALUES (?, ?, ?)", domain, spaceAID, app.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Archive(ctx, root, spaceAID, app.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Delete(ctx, root, spaceAID, app.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int64
+	if err := db.Table("application_domain_claims").Where("workspace_id = ? AND application_id = ?", spaceAID, app.ID).Count(&remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("删除应用后域名占用未释放: %d", remaining)
+	}
+	// The freed domain must be claimable by a new application: inserting the
+	// same domain for another app would violate the UNIQUE(domain) index while
+	// the deleted app's claim leaked.
+	other, err := service.Create(ctx, root, spaceAID, application.CreateInput{Name: "gateway-two", IdempotencyKey: "two"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO application_domain_claims (domain, workspace_id, application_id) VALUES (?, ?, ?)", domain, spaceAID, other.ID).Error; err != nil {
+		t.Fatalf("新应用应能认领已删除应用的域名: %v", err)
+	}
+}
+
 // TestCreateApplicationDeployModes 验证统一应用模型的三种部署方式：空部署方式
 // 默认 SOURCE；IMAGE 不允许携带模板；TEMPLATE 必须携带真实存在的模板；非法
 // 组合与未知模板被拒绝；部署方式参与幂等指纹；列表与详情回读部署方式。

@@ -26,11 +26,15 @@ type buildRecord struct {
 	// NodeID stays NULL while QUEUED: the execution node is bound when a
 	// worker claims the shared queue, so any matching ready node in the pool
 	// can pick the build up (late binding).
-	NodeID                                            *string `gorm:"column:node_id"`
-	RegistryID                                        string
-	Repository, Tag, Platform                         string
-	ExecutionSnapshot                                 inventory.ExecutionSummary `gorm:"serializer:json;type:jsonb"`
-	AutoDeploy                                        bool
+	NodeID                    *string `gorm:"column:node_id"`
+	RegistryID                string
+	Repository, Tag, Platform string
+	ExecutionSnapshot         inventory.ExecutionSummary `gorm:"serializer:json;type:jsonb"`
+	AutoDeploy                bool
+	// AutoDeployHandled marks the build's auto-deploy as consumed so the
+	// candidate scan stops returning it; AutoDeploy stays untouched so build
+	// history preserves whether auto-deploy was requested.
+	AutoDeployHandled                                 bool `gorm:"column:auto_deploy_handled"`
 	RuntimeConfigRevision                             *int64
 	ExpectedServingRelease                            *string `gorm:"column:expected_serving_release"`
 	ExpectedRuntimeGeneration                         *int64  `gorm:"column:expected_runtime_generation"`

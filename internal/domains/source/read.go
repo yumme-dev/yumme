@@ -12,7 +12,6 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // ListSnapshots 按创建时间倒序分页列出应用的源码快照元数据（省略条目树，减小列表载荷）。
@@ -88,21 +87,27 @@ func (s *Service) GetSnapshot(ctx context.Context, principal authorization.Princ
 // OpenSnapshot 返回的读取句柄由调用者关闭；授权在打开时复核，传输层仍负责截止时间。
 // 过期元数据可查询，过期原始内容不可读取。物理回收由系统级 Cleanup 执行：确认无
 // 在途构建引用后才删除文件；保留文件不代表延长源快照的可用有效期。
+// Authorization and metadata reading run in a short read-locked transaction
+// (via Access.Authorize) that closes before the object-store stream opens, so
+// no Access.mu read lock and no PostgreSQL transaction/row lock are held
+// while bytes stream from the object store.
 func (s *Service) OpenSnapshot(ctx context.Context, principal authorization.Principal, workspaceID, applicationID, snapshotID string) (reader io.ReadCloser, result Snapshot, err error) {
 	release, err := s.acquireOpenSlot(ctx)
 	if err != nil {
 		return nil, result, err
 	}
 	defer release()
-	err = s.access.Do(ctx, principal, false, func(tx *gorm.DB, current authorization.Principal) error {
+	var snapshot snapshotRecord
+	err = s.access.Authorize(ctx, principal, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.SourceRead); err != nil {
 			return err
 		}
 		if !store.ValidID(snapshotID) {
 			return authorization.ErrNotFound
 		}
-		var snapshot snapshotRecord
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&snapshot, "id = ? AND workspace_id = ? AND application_id = ?", snapshotID, workspaceID, applicationID).Error; err != nil {
+		// entries is a multi-MB JSONB file list this path never uses; omit it
+		// so authorization stays a cheap metadata read.
+		if err := tx.Omit("entries").First(&snapshot, "id = ? AND workspace_id = ? AND application_id = ?", snapshotID, workspaceID, applicationID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return authorization.ErrNotFound
 			}
@@ -114,22 +119,22 @@ func (s *Service) OpenSnapshot(ctx context.Context, principal authorization.Prin
 		if !snapshot.ExpiresAt.After(time.Now()) {
 			return ErrExpired
 		}
-		file, size, err := s.openStored(ctx, snapshot.StorageKey)
-		if err != nil {
-			return err
-		}
-		if size != snapshot.CompressedBytes {
-			file.Close()
-			return ErrUnavailable
-		}
-		reader, result = file, snapshotDTO(snapshot, time.Now())
 		return nil
 	})
-	if err != nil && reader != nil {
-		reader.Close()
-		reader = nil
+	if err != nil {
+		return nil, result, err
 	}
-	return reader, result, err
+	// Access.mu and the DB transaction are released: the object-store open
+	// runs with no database locks held.
+	file, size, err := s.openStored(ctx, snapshot.StorageKey)
+	if err != nil {
+		return nil, result, err
+	}
+	if size != snapshot.CompressedBytes {
+		file.Close()
+		return nil, result, ErrUnavailable
+	}
+	return file, snapshotDTO(snapshot, time.Now()), nil
 }
 
 // acquireOpenSlot 在进入数据库事务与行锁之前获取并发信号量，确保对象存储慢响应

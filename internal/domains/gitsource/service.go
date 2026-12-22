@@ -238,6 +238,10 @@ func validateSaveInput(in SaveInput) (*string, error) {
 // generates the webhook token and a random 32-byte hex webhook secret and
 // returns the secret once; on update the existing webhook endpoint and secret
 // are kept and an empty string is returned for the secret. Requires ConfigWrite.
+// The shared (non-exclusive) Access lock suffices: saving repository settings
+// and per-app credentials never mutates user/workspace/application RBAC roles,
+// so it must not queue behind exclusive permission mutations. Per-application
+// serialization still holds via the application row lock below.
 func (s *Service) Save(ctx context.Context, p authorization.Principal, workspaceID, appID string, in SaveInput) (GitSource, string, error) {
 	var out GitSource
 	token, err := validateSaveInput(in)
@@ -245,7 +249,7 @@ func (s *Service) Save(ctx context.Context, p authorization.Principal, workspace
 		return out, "", err
 	}
 	var secret string
-	err = s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
+	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, appID, authorization.ConfigWrite); err != nil {
 			return err
 		}
@@ -380,8 +384,10 @@ func (s *Service) decryptWebhookSecret(value record) (string, error) {
 }
 
 // Delete removes the Git source configuration. Requires ConfigWrite.
+// Shared (non-exclusive) Access lock: deleting the per-app Git source row
+// never mutates RBAC roles or credentials.
 func (s *Service) Delete(ctx context.Context, p authorization.Principal, workspaceID, appID string) error {
-	return s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
+	return s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, appID, authorization.ConfigWrite); err != nil {
 			return err
 		}
@@ -397,11 +403,13 @@ func (s *Service) Delete(ctx context.Context, p authorization.Principal, workspa
 }
 
 // RotateWebhookSecret generates and stores a new webhook secret, returning the
-// new plaintext secret exactly once. Requires ConfigWrite.
+// new plaintext secret exactly once. Requires ConfigWrite. The shared
+// (non-exclusive) Access lock suffices: rotating the webhook secret does not
+// touch user/workspace/application RBAC facts.
 func (s *Service) RotateWebhookSecret(ctx context.Context, p authorization.Principal, workspaceID, appID string) (GitSource, string, error) {
 	var out GitSource
 	var secret string
-	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
+	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, appID, authorization.ConfigWrite); err != nil {
 			return err
 		}

@@ -184,8 +184,11 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 			// GIT builds carry their own repo/branch/commit and skip the source
 			// snapshot freshness gate entirely (source_snapshot_id is NULL).
 			if b.SourceType != SourceTypeGit {
+				// Only State and ExpiresAt are checked here; omitting the
+				// entries JSONB file list keeps multi-MB TOAST payloads from
+				// being read while the build/attempt rows are locked.
 				var src sourceRecord
-				if err := tx.Where("id = ? AND workspace_id = ? AND application_id = ?", *b.SourceSnapshotID, b.WorkspaceID, b.ApplicationID).Take(&src).Error; err != nil {
+				if err := tx.Omit("entries").Where("id = ? AND workspace_id = ? AND application_id = ?", *b.SourceSnapshotID, b.WorkspaceID, b.ApplicationID).Take(&src).Error; err != nil {
 					return err
 				}
 				if src.State != "READY" || !src.ExpiresAt.After(time.Now()) {

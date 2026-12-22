@@ -20,7 +20,9 @@ func (s *Service) ListArchived(ctx context.Context, p authorization.Principal, w
 	if err != nil {
 		return result, authorization.ErrInvalid
 	}
-	err = s.Access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
+	// Read-only listing: a shared (non-exclusive) Access lock avoids queueing
+	// behind exclusive permission mutations; no auth/membership fact changes here.
+	err = s.Access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.Access.RequireWorkspaceAdmin(tx, current, ws); err != nil {
 			return err
 		}
@@ -173,6 +175,15 @@ func recordCleanupRequest(tx *gorm.DB, job cleanupJob, actor string, volumes boo
 
 func markDeleted(tx *gorm.DB, row model.Application, actor string) error {
 	if err := tx.Model(&row).Updates(map[string]any{"status": model.ApplicationDeleted, "revision": row.Revision + 1}).Error; err != nil {
+		return err
+	}
+	// Release the application's global custom-domain reservations in the same
+	// transaction so the domains become claimable by other applications
+	// immediately (uk_application_domain_claims_domain is instance-global).
+	// The claims table belongs to the deployment domain on the shared 30-table
+	// baseline; the delete runs by (workspace_id, application_id) ownership
+	// scope only, without touching claim columns this domain does not own.
+	if err := tx.Exec("DELETE FROM application_domain_claims WHERE workspace_id = ? AND application_id = ?", row.WorkspaceID, row.ID).Error; err != nil {
 		return err
 	}
 	return audit.Record(tx, actor, "application.delete", "application", row.ID, &row.WorkspaceID, &row.ID)

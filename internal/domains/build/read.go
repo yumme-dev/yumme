@@ -109,7 +109,8 @@ func (s *Service) ReadLogs(ctx context.Context, p authorization.Principal, ws, a
 	if limit > 500 {
 		return out, authorization.ErrInvalid
 	}
-	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+	var buildID, buildState string
+	err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, ws, app, authorization.LogsRead); err != nil {
 			return err
 		}
@@ -119,25 +120,32 @@ func (s *Service) ReadLogs(ctx context.Context, p authorization.Principal, ws, a
 		}
 		// Build log chunks live in VictoriaLogs, keyed by attempt; the build
 		// row only proves authorization and supplies the workspace/application
-		// scope for the query.
-		entries, err := s.logs.QueryBuildLogs(ctx, victoria.BuildLogQuery{WorkspaceID: ws, ApplicationID: app, BuildID: b.ID, AfterSeq: after, Limit: limit})
-		if err != nil {
-			return err
-		}
-		// Protocol order is seq order: the facade sorts by (timestamp, seq),
-		// so re-sort here to keep chunk pages deterministic even when a retry
-		// redelivers an old seq out of band.
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Seq < entries[j].Seq })
-		for _, v := range entries {
-			out.Items = append(out.Items, LogChunk{Seq: v.Seq, Content: strings.ToValidUTF8(v.Content, "\uFFFD"), Truncated: v.Truncated, CreatedAt: v.Timestamp})
-			out.NextSeq = v.Seq
-		}
-		// A terminal build can no longer produce chunks, so the returned page
-		// is complete; running builds always leave the stream open.
-		out.Complete = terminal(b.State) && len(entries) < limit
+		// scope for the query. Capture the facts and let the short
+		// authorization transaction close before the log query runs.
+		buildID, buildState = b.ID, b.State
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	// Access.mu and the DB transaction are released: the observability query
+	// runs as plain I/O with no PostgreSQL transaction or row lock held.
+	entries, err := s.logs.QueryBuildLogs(ctx, victoria.BuildLogQuery{WorkspaceID: ws, ApplicationID: app, BuildID: buildID, AfterSeq: after, Limit: limit})
+	if err != nil {
+		return out, err
+	}
+	// Protocol order is seq order: the facade sorts by (timestamp, seq),
+	// so re-sort here to keep chunk pages deterministic even when a retry
+	// redelivers an old seq out of band.
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Seq < entries[j].Seq })
+	for _, v := range entries {
+		out.Items = append(out.Items, LogChunk{Seq: v.Seq, Content: strings.ToValidUTF8(v.Content, "\uFFFD"), Truncated: v.Truncated, CreatedAt: v.Timestamp})
+		out.NextSeq = v.Seq
+	}
+	// A terminal build can no longer produce chunks, so the returned page
+	// is complete; running builds always leave the stream open.
+	out.Complete = terminal(buildState) && len(entries) < limit
+	return out, nil
 }
 func (s *Service) Cancel(ctx context.Context, p authorization.Principal, ws, app, id string) (View, error) {
 	var out View

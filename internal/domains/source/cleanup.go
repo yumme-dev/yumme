@@ -76,9 +76,11 @@ func (s *Service) Cleanup(ctx context.Context, now time.Time, limit int) (remove
 
 // selectExpiredSnapshots 选取全部非 EXPIRED 且已过期的行（PENDING/UPLOADED
 // 会话与 READY 快照统一回收）；在途构建引用的 READY 条目在执行阶段复核后跳过。
+// entries 不进扫描投影：多 MB 的 JSONB 文件清单与回收判定无关。
 func (s *Service) selectExpiredSnapshots(ctx context.Context, now time.Time, limit int) ([]cleanupTarget, error) {
 	var targets []cleanupTarget
 	err := s.db.WithContext(ctx).Table("source_snapshots").
+		Omit("entries").
 		Select("id").
 		Where("state <> ? AND expires_at <= ?", StateExpired, now).
 		Order("expires_at, id").
@@ -134,7 +136,9 @@ func (s *Service) cleanupSnapshot(ctx context.Context, target cleanupTarget, now
 		// The schema CHECK ties completed_at to the READY state
 		// ((state = 'READY') = (completed_at IS NOT NULL)), so expiring a row
 		// must clear completed_at as well; the row stays for build history.
-		result := tx.Exec("UPDATE source_snapshots SET state = ?, completed_at = NULL WHERE id = ? AND state = ?", StateExpired, snapshot.ID, snapshot.State)
+		// Resetting entries to an empty JSONB array releases the multi-MB TOAST
+		// storage held by expired snapshots instead of pinning it forever.
+		result := tx.Exec("UPDATE source_snapshots SET state = ?, completed_at = NULL, entries = '[]'::jsonb WHERE id = ? AND state = ?", StateExpired, snapshot.ID, snapshot.State)
 		if result.Error != nil {
 			return result.Error
 		}

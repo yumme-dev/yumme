@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
@@ -14,6 +15,21 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 )
+
+// acquireUploadSlot takes one bounded upload reception slot before streaming
+// archive bytes into the object store; the slot is released by the returned
+// func. Bursty uploads therefore queue here instead of each allocating part
+// buffers, bounding the process-wide memory footprint of concurrent
+// receptions (defaultMaxConcurrentUploads).
+func acquireUploadSlot(ctx context.Context) (func(), error) {
+	select {
+	case uploadSem <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-uploadSem }) }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 // PutUpload 仅接受上传会话既定的一份完整内容。中断不会修改会话状态，可以整包重传。
 // reader 必须遵守外层传输 deadline/关闭语义：此处仅在 Read 边界检查 context，
@@ -47,6 +63,14 @@ func (s *Service) PutUpload(ctx context.Context, principal authorization.Princip
 	if err != nil {
 		return result, err
 	}
+	// 流式收包前领取有界并发槽位：突发的上传在信号量上排队，而不是各自
+	// 分配接收缓冲，把并发收包的内存占用上限固定在 defaultMaxConcurrentUploads。
+	// 会话与授权事实已核对完毕，无效请求不占用槽位。
+	releaseSlot, err := acquireUploadSlot(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer releaseSlot()
 	// 每个请求先写自己的临时对象，校验通过后才复制到会话的最终键。并发的两个请求
 	// 因此互不覆盖：校验失败的请求只删自己的临时对象，不会破坏另一个请求已经提交的内容。
 	temporary := partPrefix + id

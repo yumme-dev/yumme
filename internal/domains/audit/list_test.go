@@ -111,11 +111,13 @@ func TestListAuditEventsScopeAndPagination(t *testing.T) {
 	admin := authorization.Principal{UserID: "102", AuthVersion: 1}
 	member := authorization.Principal{UserID: "103", AuthVersion: 1}
 	first, err := service.List(ctx, admin, space, 1, "")
-	if err != nil || len(first.Events) != 1 || first.Events[0].ID != "601" || first.NextCursor == "" {
+	if err != nil || len(first.Events) != 1 || first.Events[0].ID != "602" || first.NextCursor == "" {
 		t.Fatalf("空间第一页 = %#v, %v", first, err)
 	}
+	// Ordering is (created_at DESC, id DESC), matching idx_audit_events_created:
+	// same-timestamp rows page newest id first.
 	next, err := service.List(ctx, admin, space, 1, first.NextCursor)
-	if err != nil || len(next.Events) != 1 || next.Events[0].ID != "602" || next.NextCursor != "" {
+	if err != nil || len(next.Events) != 1 || next.Events[0].ID != "601" || next.NextCursor != "" {
 		t.Fatalf("空间末页 = %#v, %v", next, err)
 	}
 	global, err := service.List(ctx, root, "", 10, "")

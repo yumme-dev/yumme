@@ -69,6 +69,14 @@ func (a *Access) DoInTx(ctx context.Context, supplied Principal, tx *gorm.DB, fn
 	return fn(tx.WithContext(ctx), current)
 }
 
+// Authorize validates the principal and runs an authorization-only callback
+// inside a short read-locked transaction, releasing Access.mu and the DB
+// transaction before returning so callers can run external I/O (object-store
+// streams, observability writes) safely outside both.
+func (a *Access) Authorize(ctx context.Context, supplied Principal, fn func(*gorm.DB, Principal) error) error {
+	return a.Do(ctx, supplied, false, fn)
+}
+
 // PublicMutation 仅供初始化、邀请消费、密码重设等持有专用凭证的入口使用。
 // 调用方仍须在事务内检查一次性凭证，不能用它绕开已登录操作的授权。
 func (a *Access) PublicMutation(ctx context.Context, fn func(*gorm.DB) error) error {

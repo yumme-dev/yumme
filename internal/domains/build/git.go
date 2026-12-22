@@ -113,6 +113,12 @@ func (s *Service) resolveAutoDeployRevision(tx *gorm.DB, ws, app string, request
 // (optionally pinned to CommitSHA) during dispatch instead of pulling a source
 // snapshot. Requires BuildWrite, plus DeploymentWrite and ConfigRead when
 // auto-deploying. Snapshot builds (CreateBuild) are unaffected.
+//
+// The acceptance runs under a shared (non-exclusive) Access lock: creating a
+// build freezes facts but does not mutate user/workspace/application RBAC
+// roles or credentials, so it must not queue behind exclusive permission
+// mutations. Application-level serialization still holds via the application
+// row lock and the idempotency key below.
 func (s *Service) CreateGitBuild(ctx context.Context, p authorization.Principal, ws, app string, in GitBuildInput) (View, error) {
 	var out View
 	if err := validateGitBuildInput(in); err != nil {
@@ -123,7 +129,7 @@ func (s *Service) CreateGitBuild(ctx context.Context, p authorization.Principal,
 		Input GitBuildInput
 	}{app, in})
 	fingerprint := hash(raw)
-	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
+	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		actions := []authorization.Action{authorization.BuildWrite}
 		if in.AutoDeploy {
 			actions = append(actions, authorization.DeploymentWrite, authorization.ConfigRead)

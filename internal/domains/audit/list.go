@@ -56,9 +56,11 @@ func (s *Service) List(ctx context.Context, p authorization.Principal, workspace
 			if err != nil {
 				return err
 			}
-			events = events.Where("(created_at < ? OR (created_at = ? AND id > ?))", last.CreatedAt, last.CreatedAt, last.ID)
+			events = events.Where("(created_at < ? OR (created_at = ? AND id < ?))", last.CreatedAt, last.CreatedAt, last.ID)
 		}
-		return events.Order("created_at DESC, id ASC").Limit(limit + 1).Find(&page.Events).Error
+		// ORDER BY matches idx_audit_events_created (created_at DESC, id DESC)
+		// so pages scan the index without an extra sort step.
+		return events.Order("created_at DESC, id DESC").Limit(limit + 1).Find(&page.Events).Error
 	})
 	if err != nil {
 		return Page{}, err

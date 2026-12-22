@@ -615,6 +615,52 @@ func TestPATRefreshReadScopesCancelQueuedAndStopActor(t *testing.T) {
 	}
 }
 
+// TestAutoDeployCandidatesStopAfterHandledMarking 验证自动发布候选在标记
+// 已处理后不再被反复返回：没有该机制时，64 条扫描上限会被已发布完成的候选
+// 永久占据，新候选永远排不进来（发布饥饿）。
+func TestAutoDeployCandidatesStopAfterHandledMarking(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,revision,confirmed,spec,created_by) VALUES ('601','201','301',1,TRUE,'{}','102')")
+	in := input("autodeploy")
+	in.AutoDeploy = true
+	in.RuntimeConfigRevision = 1
+	b, err := e.service.CreateBuild(ctx, e.admin, "201", "301", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := claim(t, e)
+	success(t, e, d)
+	if err := e.service.VerifyArtifact(ctx, b.ID, verifier(goodVerifier)); err != nil {
+		t.Fatal(err)
+	}
+	// SUCCEEDED + VERIFIED + auto_deploy 的候选进入扫描结果。
+	candidates, err := e.service.AutoDeployCandidates(ctx, 10)
+	if err != nil || len(candidates) != 1 || candidates[0].BuildID != b.ID {
+		t.Fatalf("自动发布候选=%#v,%v", candidates, err)
+	}
+	// 标记已处理后退出候选扫描；auto_deploy 本身保留，构建历史仍记录它
+	// 是否请求过自动发布。
+	if err := e.service.MarkAutoDeployHandled(ctx, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	candidates, err = e.service.AutoDeployCandidates(ctx, 10)
+	if err != nil || len(candidates) != 0 {
+		t.Fatalf("标记后仍返回候选=%#v,%v", candidates, err)
+	}
+	var row buildRecord
+	if err := e.db.First(&row, "id=?", b.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !row.AutoDeployHandled || !row.AutoDeploy {
+		t.Fatalf("handled/auto_deploy 标记=%v/%v", row.AutoDeployHandled, row.AutoDeploy)
+	}
+	// 未知构建标记返回 ErrNotFound。
+	if err := e.service.MarkAutoDeployHandled(ctx, "999999"); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("未知构建=%v", err)
+	}
+}
+
 // TestVerifyPendingContinuesAfterFailure 验证核验批次不被单个失败产物阻塞：
 // 仓库错误只汇总返回并保留该记录 VERIFYING 下轮重试，其余产物照常完成核验。
 func TestVerifyPendingContinuesAfterFailure(t *testing.T) {
