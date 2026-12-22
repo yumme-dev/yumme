@@ -684,7 +684,7 @@ func TestClientMetricExportRoundTrip(t *testing.T) {
 	}
 	selector := params.Get("match[]")
 	for _, want := range []string{
-		`__name__="^yumme_runtime_(cpu_nano_cores|cpu_window_millis|memory_working_set_bytes)$"`,
+		`__name__=~"^yumme_runtime_(cpu_nano_cores|cpu_window_millis|memory_working_set_bytes)$"`,
 		`workspace_id="ws"`,
 		`application_id="app"`,
 	} {
@@ -723,14 +723,14 @@ func TestClientMetricExportFilteringAndLimit(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// Limit keeps the oldest samples of the window.
+	// Limit keeps the newest samples of the window, in ascending order.
 	got, err := client.QueryRuntimeMetrics(ctx, RuntimeMetricQuery{
 		WorkspaceID: "ws", ApplicationID: "app", Limit: 2,
 	})
 	if err != nil {
 		t.Fatalf("QueryRuntimeMetrics: %v", err)
 	}
-	if len(got) != 2 || got[0].CPUNanoCores != 100 || got[1].CPUNanoCores != 101 {
+	if len(got) != 2 || got[0].CPUNanoCores != 101 || got[1].CPUNanoCores != 102 {
 		t.Fatalf("limit semantics mismatch: %#v", got)
 	}
 
@@ -789,6 +789,98 @@ func TestClientQueryScopeValidation(t *testing.T) {
 	}
 	if _, err := client.QueryRuntimeMetrics(ctx, RuntimeMetricQuery{WorkspaceID: "ws"}); !errors.Is(err, ErrMissingScope) {
 		t.Fatalf("QueryRuntimeMetrics scope = %v, want ErrMissingScope", err)
+	}
+	if _, err := client.LatestRuntimeLog(ctx, "ws", "app", "", "main", 0); !errors.Is(err, ErrMissingScope) {
+		t.Fatalf("LatestRuntimeLog scope = %v, want ErrMissingScope", err)
+	}
+}
+
+func TestRuntimeMetricSelectorRegexMatcher(t *testing.T) {
+	selector := runtimeMetricSelector(RuntimeMetricQuery{WorkspaceID: "ws", ApplicationID: "app"})
+	// The metric-name filter must be a regex matcher; a plain __name__=
+	// equality matcher would compare the whole series name against the regex
+	// text and select nothing.
+	for _, want := range []string{
+		`__name__=~"^yumme_runtime_(cpu_nano_cores|cpu_window_millis|memory_working_set_bytes)$"`,
+		`workspace_id="ws"`,
+		`application_id="app"`,
+	} {
+		if !strings.Contains(selector, want) {
+			t.Fatalf("selector %q missing fragment %q", selector, want)
+		}
+	}
+	if strings.Contains(selector, `__name__="`) {
+		t.Fatalf("selector %q must use the regex matcher __name__=~", selector)
+	}
+}
+
+func TestClientLatestRuntimeLog(t *testing.T) {
+	rec := &logsRecorder{}
+	client := newLogsClient(t, rec.handler())
+
+	// Three chunks of one stream, deliberately out of Seq order with a later
+	// timestamp on a lower Seq; the tail lookup must still surface Seq 9.
+	mk := func(seq int64, ts time.Time) RuntimeLogEntry {
+		return RuntimeLogEntry{
+			WorkspaceID: "ws", ApplicationID: "app", ReleaseID: "rel1",
+			PodUID: "pod-1", Container: "main", RestartCount: 2,
+			Seq: seq, Content: fmt.Sprintf("chunk-%d", seq), Timestamp: ts,
+		}
+	}
+	if err := client.WriteRuntimeLog(context.Background(),
+		mk(9, testTime),
+		mk(3, testTime.Add(time.Second)),
+		mk(7, testTime),
+	); err != nil {
+		t.Fatalf("WriteRuntimeLog: %v", err)
+	}
+
+	got, err := client.LatestRuntimeLog(context.Background(), "ws", "app", "pod-1", "main", 2)
+	if err != nil {
+		t.Fatalf("LatestRuntimeLog: %v", err)
+	}
+	if got == nil {
+		t.Fatalf("LatestRuntimeLog = nil, want the Seq-9 entry")
+	}
+	if got.Seq != 9 || got.Content != "chunk-9" {
+		t.Fatalf("LatestRuntimeLog = seq %d content %q, want seq 9 chunk-9", got.Seq, got.Content)
+	}
+	if got.PodUID != "pod-1" || got.Container != "main" || got.RestartCount != 2 ||
+		got.WorkspaceID != "ws" || got.ApplicationID != "app" {
+		t.Fatalf("LatestRuntimeLog stream identity mismatch: %#v", got)
+	}
+	mustEqualTime(t, got.Timestamp, testTime, "LatestRuntimeLog timestamp")
+
+	// The query must target the exact stream with a bounded newest-first tail.
+	snap := rec.snapshot()
+	query := snap.queryForm.Get("query")
+	for _, want := range []string{
+		`stream:="runtime_log"`,
+		`workspace_id:="ws"`,
+		`application_id:="app"`,
+		`pod_uid:="pod-1"`,
+		`container:="main"`,
+		`restart_count:=2`,
+		`| sort by (_time desc) | limit 16`,
+	} {
+		if !strings.Contains(query, want) {
+			t.Fatalf("query %q missing fragment %q", query, want)
+		}
+	}
+	if gotLimit := snap.queryRawQuery.Get("limit"); gotLimit != strconv.Itoa(latestRuntimeLogTailLimit) {
+		t.Fatalf("limit param = %q, want %d", gotLimit, latestRuntimeLogTailLimit)
+	}
+}
+
+func TestClientLatestRuntimeLogEmptyStream(t *testing.T) {
+	rec := &logsRecorder{}
+	client := newLogsClient(t, rec.handler())
+	got, err := client.LatestRuntimeLog(context.Background(), "ws", "app", "pod-1", "main", 0)
+	if err != nil {
+		t.Fatalf("LatestRuntimeLog: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("LatestRuntimeLog = %#v, want nil on empty stream", got)
 	}
 }
 
@@ -977,7 +1069,8 @@ func TestMemoryStoreMetrics(t *testing.T) {
 		t.Fatalf("window+step mismatch: %#v (err=%v)", got, err)
 	}
 	got, err = store.QueryRuntimeMetrics(ctx, RuntimeMetricQuery{WorkspaceID: "ws", ApplicationID: "app", Limit: 1})
-	if err != nil || len(got) != 1 || got[0].CPUNanoCores != 111 {
+	// Newest-1 tail of the window: the pod-b sample at base+1s.
+	if err != nil || len(got) != 1 || got[0].CPUNanoCores != 300 {
 		t.Fatalf("metric limit mismatch: %#v (err=%v)", got, err)
 	}
 }
@@ -1094,5 +1187,73 @@ func TestMemoryStoreMissingScope(t *testing.T) {
 	}
 	if _, err := store.QueryRuntimeMetrics(ctx, RuntimeMetricQuery{}); !errors.Is(err, ErrMissingScope) {
 		t.Fatalf("QueryRuntimeMetrics scope = %v", err)
+	}
+	if _, err := store.LatestRuntimeLog(ctx, "ws", "app", "", "main", 0); !errors.Is(err, ErrMissingScope) {
+		t.Fatalf("LatestRuntimeLog scope = %v, want ErrMissingScope", err)
+	}
+}
+
+func TestMemoryStoreLatestRuntimeLog(t *testing.T) {
+	store := NewMemoryStore(0)
+	ctx := context.Background()
+
+	// Empty stream -> (nil, nil).
+	entry, err := store.LatestRuntimeLog(ctx, "ws", "app", "pod-1", "main", 0)
+	if err != nil {
+		t.Fatalf("LatestRuntimeLog empty store: %v", err)
+	}
+	if entry != nil {
+		t.Fatalf("LatestRuntimeLog empty store = %#v, want nil", entry)
+	}
+
+	mk := func(pod string, restart int32, seq int64) RuntimeLogEntry {
+		return RuntimeLogEntry{
+			WorkspaceID: "ws", ApplicationID: "app",
+			PodUID: pod, Container: "main", RestartCount: restart,
+			Seq: seq, Content: fmt.Sprintf("chunk-%d", seq),
+			Timestamp: testTime.Add(time.Duration(seq) * time.Millisecond),
+		}
+	}
+	if err := store.WriteRuntimeLog(ctx,
+		mk("pod-1", 0, 1),
+		mk("pod-1", 0, 5),
+		mk("pod-1", 0, 3),
+		mk("pod-1", 1, 2), // restart_count isolates the stream
+		mk("pod-2", 0, 9), // pod isolates the stream
+	); err != nil {
+		t.Fatalf("WriteRuntimeLog: %v", err)
+	}
+
+	got, err := store.LatestRuntimeLog(ctx, "ws", "app", "pod-1", "main", 0)
+	if err != nil || got == nil {
+		t.Fatalf("LatestRuntimeLog = %#v, err=%v; want the Seq-5 entry", got, err)
+	}
+	if got.Seq != 5 || got.Content != "chunk-5" {
+		t.Fatalf("LatestRuntimeLog = seq %d content %q, want seq 5 chunk-5", got.Seq, got.Content)
+	}
+	// The returned pointer must reference a copy, never the stored entry.
+	got.Content = "mutated"
+	again, err := store.LatestRuntimeLog(ctx, "ws", "app", "pod-1", "main", 0)
+	if err != nil || again == nil || again.Content != "chunk-5" {
+		t.Fatalf("caller mutation leaked into the store: %#v (err=%v)", again, err)
+	}
+
+	// Restart count and pod isolate streams even for the same app.
+	restart1, err := store.LatestRuntimeLog(ctx, "ws", "app", "pod-1", "main", 1)
+	if err != nil || restart1 == nil || restart1.Seq != 2 {
+		t.Fatalf("LatestRuntimeLog restart=1 = %#v, err=%v; want the Seq-2 entry", restart1, err)
+	}
+	pod2, err := store.LatestRuntimeLog(ctx, "ws", "app", "pod-2", "main", 0)
+	if err != nil || pod2 == nil || pod2.Seq != 9 {
+		t.Fatalf("LatestRuntimeLog pod-2 = %#v, err=%v; want the Seq-9 entry", pod2, err)
+	}
+
+	// Unknown stream -> (nil, nil).
+	missing, err := store.LatestRuntimeLog(ctx, "ws", "app", "pod-1", "sidecar", 0)
+	if err != nil {
+		t.Fatalf("LatestRuntimeLog unknown stream: %v", err)
+	}
+	if missing != nil {
+		t.Fatalf("LatestRuntimeLog unknown stream = %#v, want nil", missing)
 	}
 }

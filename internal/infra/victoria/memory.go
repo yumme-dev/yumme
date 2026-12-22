@@ -197,6 +197,31 @@ func (s *MemoryStore) QueryRuntimeLogs(_ context.Context, q RuntimeLogQuery) ([]
 	return out, nil
 }
 
+// LatestRuntimeLog implements LogStore. It returns the entry with the highest
+// Seq for the exact (workspace, application, pod, container, restart_count)
+// stream, or (nil, nil) when the stream has no stored entries. The returned
+// pointer references a copy, never the stored entry.
+func (s *MemoryStore) LatestRuntimeLog(_ context.Context, workspaceID, applicationID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
+	if workspaceID == "" || applicationID == "" || podUID == "" || container == "" {
+		return nil, ErrMissingScope
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var best *RuntimeLogEntry
+	for i := range s.runtimeLogs {
+		e := &s.runtimeLogs[i]
+		if e.WorkspaceID != workspaceID || e.ApplicationID != applicationID ||
+			e.PodUID != podUID || e.Container != container || e.RestartCount != restartCount {
+			continue
+		}
+		if best == nil || e.Seq > best.Seq {
+			copied := *e
+			best = &copied
+		}
+	}
+	return best, nil
+}
+
 // WriteEvent implements LogStore. Event streams are validated for parity with
 // Client.WriteEvent so both implementations enforce the same contract.
 func (s *MemoryStore) WriteEvent(_ context.Context, entries ...EventEntry) error {
@@ -291,7 +316,8 @@ func (s *MemoryStore) WriteRuntimeMetric(_ context.Context, samples ...RuntimeMe
 // QueryRuntimeMetrics implements MetricStore. Every non-empty filter is
 // applied; Since and Until bound CollectedAt inclusively; Step is accepted but
 // ignored so callers always receive exact raw samples, sorted ascending by
-// (CollectedAt, PodUID) and truncated to Limit.
+// (CollectedAt, PodUID) and truncated to the newest Limit samples, matching
+// the Client tail semantics.
 func (s *MemoryStore) QueryRuntimeMetrics(_ context.Context, q RuntimeMetricQuery) ([]RuntimeMetricSample, error) {
 	if q.WorkspaceID == "" || q.ApplicationID == "" {
 		return nil, ErrMissingScope
@@ -320,7 +346,8 @@ func (s *MemoryStore) QueryRuntimeMetrics(_ context.Context, q RuntimeMetricQuer
 	}
 	sortMetrics(out)
 	if len(out) > limit {
-		out = out[:limit]
+		// Keep the newest limit samples; the ascending order is preserved.
+		out = out[len(out)-limit:]
 	}
 	return out, nil
 }

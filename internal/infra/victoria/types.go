@@ -16,9 +16,10 @@
 //   - Results are sorted chronologically ascending by timestamp, with Seq and
 //     stable tiebreakers after it.
 //   - Limit <= 0 means DefaultQueryLimit; any Limit above MaxQueryLimit is
-//     clamped. After sorting ascending, at most Limit entries are returned
-//     (i.e. the oldest Limit entries of the filtered window); callers bound
-//     the window with Since/Until/AfterSeq for pagination.
+//     clamped. After sorting ascending, at most Limit entries are returned:
+//     log and event queries keep the oldest Limit entries (callers bound the
+//     window with Since/Until/AfterSeq for forward pagination), while metric
+//     queries keep the newest Limit samples in ascending CollectedAt order.
 //   - Since/Until bounds are inclusive on both ends.
 package victoria
 
@@ -200,6 +201,10 @@ type LogStore interface {
 	QueryBuildLogs(ctx context.Context, q BuildLogQuery) ([]BuildLogEntry, error)
 	WriteRuntimeLog(ctx context.Context, entries ...RuntimeLogEntry) error
 	QueryRuntimeLogs(ctx context.Context, q RuntimeLogQuery) ([]RuntimeLogEntry, error)
+	// LatestRuntimeLog returns the highest-seq runtime log entry for the exact
+	// (workspace, app, pod, container, restartCount) stream, or (nil, nil) when
+	// the stream has no stored entries.
+	LatestRuntimeLog(ctx context.Context, workspaceID, applicationID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error)
 	WriteEvent(ctx context.Context, entries ...EventEntry) error
 	QueryEvents(ctx context.Context, q EventQuery) ([]EventEntry, error)
 }

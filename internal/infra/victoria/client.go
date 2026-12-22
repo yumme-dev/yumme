@@ -62,7 +62,8 @@ func (e *Error) Error() string {
 // Config configures Client. Both URLs are optional: a Client built without
 // LogsURL rejects log/event operations and one built without MetricsURL
 // rejects metric operations (ErrNotConfigured). HTTPClient may be nil, in
-// which case a client with a 60s timeout is used.
+// which case a client with a 60s timeout and a tuned idle-connection pool is
+// used.
 type Config struct {
 	LogsURL     string
 	MetricsURL  string
@@ -85,7 +86,15 @@ type Client struct {
 func NewClient(cfg Config) (*Client, error) {
 	c := &Client{token: cfg.BearerToken, http: cfg.HTTPClient}
 	if c.http == nil {
-		c.http = &http.Client{Timeout: defaultHTTPTimeout}
+		// http.DefaultTransport keeps only two idle connections per host,
+		// which serializes bursts of concurrent Victoria queries. Clone it
+		// with a deeper per-host pool so parallel log/metric reads reuse
+		// connections instead of churn-dialing new ones.
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.MaxIdleConns = 64
+		tr.MaxIdleConnsPerHost = 32
+		tr.IdleConnTimeout = 90 * time.Second
+		c.http = &http.Client{Timeout: defaultHTTPTimeout, Transport: tr}
 	}
 	if raw := strings.TrimSpace(cfg.LogsURL); raw != "" {
 		u, err := parseBaseURL("LogsURL", raw)
@@ -512,6 +521,70 @@ func (c *Client) QueryRuntimeLogs(ctx context.Context, q RuntimeLogQuery) ([]Run
 	return entries, nil
 }
 
+// latestRuntimeLogTailLimit bounds the newest entries LatestRuntimeLog
+// inspects. A small newest-first tail tolerates _time ties (chunks ingested
+// within the same millisecond) while the lookup stays O(1) regardless of how
+// long the stream is.
+const latestRuntimeLogTailLimit = 16
+
+// LatestRuntimeLog implements LogStore. It returns the entry with the highest
+// Seq for the exact (workspace, application, pod, container, restart_count)
+// runtime log stream, or (nil, nil) when the stream has no stored entries.
+// Runtime log ingestion uses it to cold-load the next sequence number without
+// scanning the whole stream.
+func (c *Client) LatestRuntimeLog(ctx context.Context, workspaceID, applicationID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
+	if workspaceID == "" || applicationID == "" || podUID == "" || container == "" {
+		return nil, ErrMissingScope
+	}
+	if c.logsURL == nil {
+		return nil, fmt.Errorf("%w: LogsURL (VictoriaLogs query)", ErrNotConfigured)
+	}
+	filters := []string{
+		exactField("stream", StreamRuntimeLog),
+		exactField("workspace_id", workspaceID),
+		exactField("application_id", applicationID),
+		exactField("pod_uid", podUID),
+		exactField("container", container),
+		// restart_count is stored as a number; use an unquoted numeric
+		// literal so the equality filter matches the stored value.
+		"restart_count:=" + strconv.FormatInt(int64(restartCount), 10),
+	}
+	logSQL := strings.Join(filters, " AND ") +
+		fmt.Sprintf(" | sort by (_time desc) | limit %d", latestRuntimeLogTailLimit)
+	records, err := c.queryLogs(ctx, logSQL, latestRuntimeLogTailLimit)
+	if err != nil {
+		return nil, err
+	}
+	var best *RuntimeLogEntry
+	for _, rec := range records {
+		if fieldString(rec, "stream") != StreamRuntimeLog {
+			continue
+		}
+		ts, err := recordTime(rec)
+		if err != nil {
+			return nil, err
+		}
+		entry := RuntimeLogEntry{
+			WorkspaceID:   fieldString(rec, "workspace_id"),
+			ApplicationID: fieldString(rec, "application_id"),
+			ReleaseID:     fieldString(rec, "release_id"),
+			PodUID:        fieldString(rec, "pod_uid"),
+			Container:     fieldString(rec, "container"),
+			RestartCount:  int32(fieldInt64(rec, "restart_count")),
+			Seq:           fieldInt64(rec, "seq"),
+			Content:       fieldString(rec, "_msg"),
+			Truncated:     fieldBool(rec, "truncated"),
+			Timestamp:     ts,
+		}
+		// Pick the highest Seq so _time ties between chunks ingested in the
+		// same millisecond still resolve to the newest chunk.
+		if best == nil || entry.Seq > best.Seq {
+			best = &entry
+		}
+	}
+	return best, nil
+}
+
 // QueryEvents implements LogStore.
 func (c *Client) QueryEvents(ctx context.Context, q EventQuery) ([]EventEntry, error) {
 	if q.WorkspaceID == "" || q.ApplicationID == "" {
@@ -847,7 +920,10 @@ const metricNamesRegex = "^yumme_runtime_(cpu_nano_cores|cpu_window_millis|memor
 
 func runtimeMetricSelector(q RuntimeMetricQuery) string {
 	matchers := []string{
-		"__name__=" + quotePromString(metricNamesRegex),
+		// The metric-name filter must use the regex matcher: a plain
+		// __name__= equality matcher would compare the whole series name
+		// against the regex text itself and select nothing.
+		"__name__=~" + quotePromString(metricNamesRegex),
 		"workspace_id=" + quotePromString(q.WorkspaceID),
 		"application_id=" + quotePromString(q.ApplicationID),
 	}
@@ -863,7 +939,9 @@ func runtimeMetricSelector(q RuntimeMetricQuery) string {
 // QueryRuntimeMetrics implements MetricStore. It uses /api/v1/export to fetch
 // raw samples without downsampling loss, reconstructs exact sample points by
 // grouping the three metric series on (pod_uid, collected_at), sorts them
-// ascending by CollectedAt and applies the time window and limit.
+// ascending by CollectedAt, applies the time window and returns the newest
+// limit samples in ascending order (tail semantics, matching MemoryStore and
+// deployment.ListRuntimeMetrics).
 func (c *Client) QueryRuntimeMetrics(ctx context.Context, q RuntimeMetricQuery) ([]RuntimeMetricSample, error) {
 	if q.WorkspaceID == "" || q.ApplicationID == "" {
 		return nil, ErrMissingScope
@@ -916,7 +994,8 @@ func (c *Client) QueryRuntimeMetrics(ctx context.Context, q RuntimeMetricQuery) 
 	sortMetrics(filtered)
 	limit := clampLimit(q.Limit)
 	if len(filtered) > limit {
-		filtered = filtered[:limit]
+		// Keep the newest limit samples; the ascending order is preserved.
+		filtered = filtered[len(filtered)-limit:]
 	}
 	return filtered, nil
 }

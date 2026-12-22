@@ -46,6 +46,152 @@ type Service struct {
 	// 仓库暂不可用的候选在退避窗口内跳过扫描处理，重启即清零重新重试，幂等无害。
 	publishMu      sync.Mutex
 	publishBackoff map[string]time.Time
+	// logStripes/metricStripes are the bounded in-process ingestion caches for
+	// the out-of-transaction observability path: striped per-stream locks let
+	// chunks of the same stream serialize on the tail facts while unrelated
+	// applications keep ingesting in parallel. Entries are derived facts only
+	// (they re-seed from the victoria store), so the process stays stateless.
+	logStripes    [observabilityCacheStripes]logStreamStripe
+	metricStripes [observabilityCacheStripes]metricSampleStripe
+}
+
+const (
+	// observabilityCacheStripes is the stripe count for the ingestion caches:
+	// the stream key hashes onto one stripe whose mutex serializes that
+	// stripe's streams, so concurrent chunks of one pod/container stream never
+	// race on the cached tail seq while unrelated streams stay lock-free.
+	observabilityCacheStripes = 64
+	// observabilityCacheEntries bounds the total number of cached stream and
+	// metric facts across all stripes; memory can never grow unbounded no
+	// matter how many distinct pods report.
+	observabilityCacheEntries = 4096
+	// runtimeLogReplayWindow bounds the recent-chunk ring cached per stream:
+	// replays of seqs inside this window are decided from memory, older
+	// replays fall back to a bounded victoria tail query on the rare path.
+	runtimeLogReplayWindow = 64
+)
+
+// logStreamKey identifies one runtime log chunk stream: the exact tuple the
+// victoria store uses for stream identity.
+type logStreamKey struct {
+	WorkspaceID, ApplicationID, PodUID, Container string
+	RestartCount                                  int32
+}
+
+// logChunkFacts are the cached per-chunk contiguity facts of one stored
+// runtime log chunk.
+type logChunkFacts struct {
+	seq             int64
+	hash, releaseID string
+	truncated       bool
+}
+
+// logStreamState caches one stream's tail facts (highest stored seq) plus a
+// bounded ring of recent chunks so idempotent replays are answered from
+// memory. Derived facts only: a cold cache re-seeds from LatestRuntimeLog.
+type logStreamState struct {
+	lastSeq             int64
+	lastHash, releaseID string
+	lastTruncated       bool
+	replay              []logChunkFacts
+}
+
+// logStreamStripe owns the map segment and mutex of one cache stripe.
+type logStreamStripe struct {
+	mu      sync.Mutex
+	streams map[logStreamKey]*logStreamState
+}
+
+// runtimeMetricKey is the metric idempotency key: one pod's sample at one
+// millisecond collection instant.
+type runtimeMetricKey struct {
+	WorkspaceID, ApplicationID, PodUID string
+	CollectedAtMillis                  int64
+}
+
+// runtimeMetricFacts are the comparable sample facts of one stored metric
+// sample: identical facts replay as a duplicate, drifted facts conflict.
+type runtimeMetricFacts struct {
+	ReleaseID             string
+	Generation            int64
+	CPUNanoCores          int64
+	CPUWindowMillis       int64
+	MemoryWorkingSetBytes int64
+}
+
+// metricSampleStripe owns the map segment and mutex of one cache stripe.
+type metricSampleStripe struct {
+	mu      sync.Mutex
+	samples map[runtimeMetricKey]runtimeMetricFacts
+}
+
+// observabilityStripeIndex maps a cache key onto its stripe with FNV-1a: a
+// stable, allocation-free hash whose only job is even distribution.
+func observabilityStripeIndex(seed string, index uint32) int {
+	h := uint32(2166136261)
+	for i := 0; i < len(seed); i++ {
+		h ^= uint32(seed[i])
+		h *= 16777619
+	}
+	return int((h ^ index) % observabilityCacheStripes)
+}
+
+// contentFingerprint hashes one log chunk body for cached duplicate
+// comparison; raw content never stays in the cache.
+func contentFingerprint(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+// logStreamStateFor returns the cached state for one stream, seeding the tail
+// facts from LatestRuntimeLog (a single-tail query) on a cold cache. Runs
+// under the stripe mutex: the seeding HTTP call serializes only streams of
+// the same stripe, and every later chunk of the stream reuses the cached
+// tail. When the stripe is full it resets wholesale (simple eviction): the
+// cache only accelerates the contiguity decision, so a cold re-seed is always
+// safe and memory stays bounded.
+func (s *Service) logStreamStateFor(ctx context.Context, stripe *logStreamStripe, key logStreamKey) (*logStreamState, error) {
+	if state, ok := stripe.streams[key]; ok {
+		return state, nil
+	}
+	tail, err := s.logs.LatestRuntimeLog(ctx, key.WorkspaceID, key.ApplicationID, key.PodUID, key.Container, key.RestartCount)
+	if err != nil {
+		return nil, err
+	}
+	state := &logStreamState{}
+	if tail != nil {
+		state.lastSeq = tail.Seq
+		state.lastHash = contentFingerprint([]byte(tail.Content))
+		state.lastTruncated = tail.Truncated
+		state.releaseID = tail.ReleaseID
+		state.replay = append(state.replay, logChunkFacts{seq: tail.Seq, hash: state.lastHash, releaseID: tail.ReleaseID, truncated: tail.Truncated})
+	}
+	if stripe.streams == nil || len(stripe.streams) >= observabilityCacheEntries/observabilityCacheStripes {
+		stripe.streams = make(map[logStreamKey]*logStreamState)
+	}
+	stripe.streams[key] = state
+	return state, nil
+}
+
+// metricSampleLoad returns the cached facts for one sample key under the
+// stripe mutex; a miss is decided against the victoria store by the caller.
+func metricSampleLoad(stripe *metricSampleStripe, key runtimeMetricKey) (runtimeMetricFacts, bool) {
+	facts, ok := stripe.samples[key]
+	return facts, ok
+}
+
+// metricSampleStore caches one sample key's decided facts under the stripe
+// mutex. A new key into a full stripe resets the stripe wholesale (simple
+// eviction): the cache only accelerates the dedup decision, so a cold
+// re-check against the store is always safe and memory stays bounded.
+func metricSampleStore(stripe *metricSampleStripe, key runtimeMetricKey, facts runtimeMetricFacts) {
+	if stripe.samples == nil {
+		stripe.samples = make(map[runtimeMetricKey]runtimeMetricFacts)
+	}
+	if _, exists := stripe.samples[key]; !exists && len(stripe.samples) >= observabilityCacheEntries/observabilityCacheStripes {
+		stripe.samples = make(map[runtimeMetricKey]runtimeMetricFacts)
+	}
+	stripe.samples[key] = facts
 }
 
 func NewService(db *gorm.DB, access *authorization.Access, configs RuntimeConfigs, builds BuildFacts, verifier Verifier) *Service {

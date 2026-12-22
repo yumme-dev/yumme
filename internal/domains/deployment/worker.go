@@ -168,6 +168,9 @@ const (
 	// 恢复完成前（LastObservedAt 刷新）的周期轮询不重复下发。
 	resumeStaleAfterSeconds = 120
 	resumeBackoffWindow     = time.Minute
+	// resumeCandidateBatch 是恢复候选的批量：一个正在退避的应用绝不能队首
+	// 阻塞同一 worker 其余健康应用的恢复合成，批内跳过退避键取首个可用候选。
+	resumeCandidateBatch = 32
 	// dispatchMarkSeconds 是领取候选的核验标记窗口：候选在访问仓库前先出队
 	// 该窗口，核验成功立即领取（租约覆盖标记），失败或崩溃后按窗口重试。
 	dispatchMarkSeconds = 60
@@ -181,7 +184,9 @@ const (
 // 只排除停止意图（DesiredState != RUN）：停止后的应用不再观察，绝不为它合成。
 func (s *Service) claimResume(tx *gorm.DB, worker WorkerIdentity) (Dispatch, error) {
 	var result Dispatch
-	var candidate struct {
+	// 取一批候选而非队首单条：正在退避的应用绝不能队首阻塞同一 worker 其余
+	// 健康应用的恢复合成（head-of-line blocking）。
+	var candidates []struct {
 		WorkspaceID, ApplicationID, ServingReleaseID string
 	}
 	err := tx.Table("application_runtime_states AS st").
@@ -192,25 +197,41 @@ func (s *Service) claimResume(tx *gorm.DB, worker WorkerIdentity) (Dispatch, err
 		Where("st.active_operation_id IS NULL").
 		Where("st.last_observed_at IS NULL OR st.last_observed_at < NOW() - (? * INTERVAL '1 second')", resumeStaleAfterSeconds).
 		Order("st.last_observed_at ASC NULLS FIRST").
-		Limit(1).
-		Take(&candidate).Error
+		Limit(resumeCandidateBatch).
+		Find(&candidates).Error
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return result, ErrNoPending
-		}
 		return result, err
 	}
-	key := worker.NodeID + "|" + candidate.ServingReleaseID
-	s.resumeMu.Lock()
-	if next, ok := s.resumeBackoff[key]; ok && time.Now().Before(next) {
-		s.resumeMu.Unlock()
+	if len(candidates) == 0 {
 		return result, ErrNoPending
 	}
-	if s.resumeBackoff == nil {
-		s.resumeBackoff = map[string]time.Time{}
+	// 过期退避随手回收（映射不无限泄漏），选第一个不在退避窗口内的候选并当场记账。
+	now := time.Now()
+	chosen := -1
+	s.resumeMu.Lock()
+	for key, until := range s.resumeBackoff {
+		if now.After(until) {
+			delete(s.resumeBackoff, key)
+		}
 	}
-	s.resumeBackoff[key] = time.Now().Add(resumeBackoffWindow)
+	for i := range candidates {
+		key := worker.NodeID + "|" + candidates[i].ServingReleaseID
+		if next, ok := s.resumeBackoff[key]; ok && now.Before(next) {
+			continue
+		}
+		if s.resumeBackoff == nil {
+			s.resumeBackoff = map[string]time.Time{}
+		}
+		s.resumeBackoff[key] = now.Add(resumeBackoffWindow)
+		chosen = i
+		break
+	}
 	s.resumeMu.Unlock()
+	if chosen < 0 {
+		// 全部候选都在退避窗口内：安静返回，等窗口过期后的下一轮。
+		return result, ErrNoPending
+	}
+	candidate := candidates[chosen]
 	release, err := readRelease(tx, candidate.WorkspaceID, candidate.ApplicationID, candidate.ServingReleaseID)
 	if err != nil {
 		return result, err
@@ -271,6 +292,12 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 	}
 	hash := fingerprint(event)
 	var ack Ack
+	// The event entry is captured inside the acceptance transaction and written
+	// to the VictoriaLogs stream AFTER the transaction commits (same pattern as
+	// build.ApplyEvent): state facts persist first and no application row locks
+	// are held during the observability HTTP call.
+	var pendingEvent victoria.EventEntry
+	emitCaptured := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := authenticateWorker(tx, worker); err != nil {
 			return err
@@ -305,6 +332,22 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 		if state.Generation != event.Generation || op.Generation != event.Generation || text(state.DesiredReleaseID) != event.ReleaseID || op.State == Superseded {
 			return ErrStaleObservation
 		}
+		// captureEvent freezes the accepted observation into the VictoriaLogs
+		// event entry (RefID = operation id). It only captures; the stream write
+		// happens after the transaction commits.
+		captureEvent := func() error {
+			raw, err := json.Marshal(event)
+			if err != nil {
+				return err
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				return err
+			}
+			pendingEvent = victoria.EventEntry{Stream: victoria.StreamRuntimeObservation, WorkspaceID: event.WorkspaceID, ApplicationID: event.ApplicationID, RefID: op.ID, Seq: event.Seq, Kind: event.Kind, Payload: payload, Timestamp: event.CollectedAt}
+			emitCaptured = true
+			return nil
+		}
 		// Deduplication lives on the operation row itself (event_seq +
 		// last_event_hash); the runtime_observations table is gone from the
 		// 30-table baseline. Same seq with the same payload hash is an
@@ -315,6 +358,16 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				return &SequenceConflictError{ExpectedNextSeq: op.EventSeq + 1}
 			}
 			ack = Ack{Seq: event.Seq, Duplicate: true, State: op.State}
+			if event.Seq == op.EventSeq {
+				// The accepted delivery committed its state earlier; its
+				// post-commit stream write may have failed, so the replayed
+				// event re-emits the same entry below to repair the stream
+				// (WriteEvent is key-idempotent). Strictly older seqs keep the
+				// plain duplicate ack.
+				if err := captureEvent(); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 		monitoring := op.State == Succeeded && state.ActiveOperationID == nil
@@ -340,21 +393,6 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 		op.LastObservedAt = &event.CollectedAt
 		state.LastObservedAt = &event.CollectedAt
 		state.ObservedGeneration = event.Generation
-		// emitEvent publishes the accepted observation to the VictoriaLogs
-		// event stream (RefID = operation id). Called inside the transaction on
-		// purpose: a write failure rolls the whole acceptance back so the worker
-		// retry replays the same seq idempotently instead of losing the event.
-		emitEvent := func() error {
-			raw, err := json.Marshal(event)
-			if err != nil {
-				return err
-			}
-			var payload map[string]any
-			if err := json.Unmarshal(raw, &payload); err != nil {
-				return err
-			}
-			return s.logs.WriteEvent(ctx, victoria.EventEntry{Stream: victoria.StreamRuntimeObservation, WorkspaceID: event.WorkspaceID, ApplicationID: event.ApplicationID, RefID: op.ID, Seq: event.Seq, Kind: event.Kind, Payload: payload, Timestamp: event.CollectedAt})
-		}
 		if monitoring {
 			// 历史发布结果保持 SUCCEEDED，后续失联或不健康仅更新运行观察事实。
 			op.KubernetesReady = observationReady(event, release)
@@ -391,7 +429,7 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			if err = tx.Save(&state).Error; err != nil {
 				return err
 			}
-			if err := emitEvent(); err != nil {
+			if err := captureEvent(); err != nil {
 				return err
 			}
 			ack = Ack{Seq: event.Seq, State: op.State}
@@ -458,13 +496,26 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				return err
 			}
 		}
-		if err := emitEvent(); err != nil {
+		if err := captureEvent(); err != nil {
 			return err
 		}
 		ack = Ack{Seq: event.Seq, State: op.State}
 		return nil
 	})
-	return ack, err
+	if err != nil {
+		return ack, err
+	}
+	if emitCaptured {
+		// Post-commit stream write: a failure returns an error so the worker
+		// retries the whole delivery; the state facts above are already
+		// committed and the exact-seq duplicate replay re-emits the same entry
+		// (key-idempotent upsert) to repair the stream. VictoriaLogs latency
+		// therefore never holds application row locks.
+		if err := s.logs.WriteEvent(ctx, pendingEvent); err != nil {
+			return ack, err
+		}
+	}
+	return ack, nil
 }
 
 // observationReady requires Kubernetes evidence plus ServiceEndpoints for
@@ -722,5 +773,7 @@ func (s *Service) MarkStale(ctx context.Context, cutoff time.Time) error {
 	if cutoff.After(time.Now().Add(-30 * time.Second)) {
 		return fmt.Errorf("%w: 陈旧阈值过短", authorization.ErrInvalid)
 	}
-	return s.db.WithContext(ctx).Model(&stateRecord{}).Where("last_observed_at < ? AND observed_state NOT IN ('STOPPED','NOT_DEPLOYED')", cutoff).Update("observed_state", Unknown).Error
+	// 'UNKNOWN' 同样排除：已是 UNKNOWN 的行不随 30s 巡检被一遍遍改写，谓词与
+	// idx_runtime_states_stale 部分索引完全对齐。
+	return s.db.WithContext(ctx).Model(&stateRecord{}).Where("last_observed_at < ? AND observed_state NOT IN ('STOPPED','NOT_DEPLOYED','UNKNOWN')", cutoff).Update("observed_state", Unknown).Error
 }

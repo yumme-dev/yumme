@@ -159,12 +159,18 @@ type RuntimeConfigs interface {
 	LatestRevision(tx *gorm.DB, workspaceID, applicationID string) (revision int64, confirmed bool, err error)
 }
 
-// BuildFacts 是构建域的产物事实（消费方声明）：发布受理所需的已验证产物与
-// 自动发布候选只经此依赖，部署域不直查 builds/build_artifacts；发布事实
-// （是否已产生 release）与最终一致性校验仍归部署域。
+// BuildFacts 是构建域的产物事实（消费方声明）：发布受理所需的已验证产物、
+// 自动发布候选与候选消费标记只经此依赖，部署域不直查 builds/build_artifacts；
+// 发布事实（是否已产生 release）与最终一致性校验仍归部署域。
 type BuildFacts interface {
 	AutoDeployCandidates(ctx context.Context, limit int) ([]build.AutoDeployCandidate, error)
 	VerifiedArtifact(tx *gorm.DB, workspaceID, applicationID, artifactID string) (build.VerifiedArtifact, error)
+	// MarkAutoDeployHandled flags one auto-deploy build as consumed so
+	// AutoDeployCandidates stops returning it: successful publishes, idempotent
+	// replays and already-published artifacts leave the scan immediately
+	// instead of filling every fetch window (starvation guard under the
+	// candidate limit).
+	MarkAutoDeployHandled(ctx context.Context, buildID string) error
 }
 
 type ReleaseView struct {

@@ -85,7 +85,14 @@ func (s *Service) autoPublishCandidates(ctx context.Context, limit int) ([]build
 	}
 	out := make([]build.AutoDeployCandidate, 0, limit)
 	for _, candidate := range fetched {
-		if publishedArtifacts[candidate.Artifact.ID] || s.publishDeferred(candidate.BuildID) {
+		if publishedArtifacts[candidate.Artifact.ID] {
+			// Already published through any path: flag the build consumed
+			// (best-effort) so it leaves the scan permanently instead of
+			// filling every fetch window and starving newer candidates.
+			_ = s.builds.MarkAutoDeployHandled(ctx, candidate.BuildID)
+			continue
+		}
+		if s.publishDeferred(candidate.BuildID) {
 			continue
 		}
 		out = append(out, candidate)
@@ -136,14 +143,18 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	// Idempotency pre-check through the shared idempotency_keys store with the
 	// exact acceptance-time fingerprint: an existing key (same-fingerprint
 	// replay or fingerprint-drift conflict) means this build already recorded
-	// an auto deploy, so the scan skips it without double counting.
+	// an auto deploy, so the scan skips it without double counting. Either way
+	// the build is flagged consumed (best-effort) so it leaves the scan for
+	// good instead of starving newer candidates under the fetch limit.
 	hash := deploymentFingerprint(Deploy, input, "")
 	if _, found, err := store.LookupIdempotencyKey(s.db.WithContext(ctx), candidate.WorkspaceID, candidate.ActorID, idempotencyAction(Deploy, candidate.ApplicationID), key, hash); err != nil {
 		if errors.Is(err, store.ErrIdempotencyConflict) {
+			_ = s.builds.MarkAutoDeployHandled(ctx, candidate.BuildID)
 			return false, nil
 		}
 		return false, err
 	} else if found {
+		_ = s.builds.MarkAutoDeployHandled(ctx, candidate.BuildID)
 		return false, nil
 	}
 	if _, err = s.create(ctx, principal, candidate.WorkspaceID, candidate.ApplicationID, input, "", Deploy); err != nil {
@@ -158,6 +169,10 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 		}
 		return false, s.auditAutoDeploySkip(ctx, candidate, reason)
 	}
+	// The release+operation now exist: flag the build consumed (best-effort)
+	// so the next scan stops returning it — successful publishes must never
+	// occupy the candidate window forever.
+	_ = s.builds.MarkAutoDeployHandled(ctx, candidate.BuildID)
 	return true, nil
 }
 
@@ -199,10 +214,12 @@ var permanentSkipReasons = map[string]bool{
 // auditAutoDeploySkip 记录跳过原因。跳过条件每轮都会重现，同一构建同一原因只记录一次，
 // 避免后台循环以发布间隔刷屏审计；瞬时原因（conflict/not_ready 等）条件解除后仍会正常发布。
 // 永久失效的候选在同一事务内关停 auto_deploy：关停以审计已记为前提，保证审计与
-// 移出队列要么同轮发生、要么都不发生。
+// 移出队列要么同轮发生、要么都不发生；事务提交后再补记消费标记（best-effort），
+// 即使 auto_deploy 之后被重新打开，候选也不会重新进入扫描队列。
 func (s *Service) auditAutoDeploySkip(ctx context.Context, candidate build.AutoDeployCandidate, reason string) error {
 	action := "application.deployment.autodeploy.skip." + reason
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	permanent := permanentSkipReasons[reason]
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var seen int64
 		if err := tx.Model(&model.AuditEvent{}).Where("actor_id = ? AND action = ? AND object_id = ?", candidate.ActorID, action, candidate.BuildID).Count(&seen).Error; err != nil {
 			return err
@@ -213,7 +230,7 @@ func (s *Service) auditAutoDeploySkip(ctx context.Context, candidate build.AutoD
 		if err := audit.Record(tx, candidate.ActorID, action, "build", candidate.BuildID, &candidate.WorkspaceID, &candidate.ApplicationID); err != nil {
 			return err
 		}
-		if permanentSkipReasons[reason] {
+		if permanent {
 			// builds 的 CHECK 约束把 auto_deploy 与 runtime_config_revision 同现
 			// 绑定（auto_deploy = (runtime_config_revision IS NOT NULL)）：关停
 			// 标记必须同时释放冻结版本指针，版本事实本身仍在 runtime_config_revisions。
@@ -225,23 +242,46 @@ func (s *Service) auditAutoDeploySkip(ctx context.Context, candidate build.AutoD
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if permanent {
+		// Post-commit consumption flag (best-effort): the in-transaction
+		// auto_deploy shutdown already removed the candidate; auto_deploy_handled
+		// keeps it out of the scan even if auto_deploy is ever re-enabled.
+		_ = s.builds.MarkAutoDeployHandled(ctx, candidate.BuildID)
+	}
+	return nil
 }
 
 // publishDeferred 报告候选是否处于暂态退避窗口内；窗口由 deferPublish 写入。
+// 检查与写入都先回收过期条目：退避映射不随历史候选无限增长。
 func (s *Service) publishDeferred(buildID string) bool {
+	now := time.Now()
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
+	for key, until := range s.publishBackoff {
+		if now.After(until) {
+			delete(s.publishBackoff, key)
+		}
+	}
 	next, ok := s.publishBackoff[buildID]
-	return ok && time.Now().Before(next)
+	return ok && now.Before(next)
 }
 
 func (s *Service) deferPublish(buildID string) {
+	now := time.Now()
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
+	for key, until := range s.publishBackoff {
+		if now.After(until) {
+			delete(s.publishBackoff, key)
+		}
+	}
 	if s.publishBackoff == nil {
 		s.publishBackoff = map[string]time.Time{}
 	}
-	s.publishBackoff[buildID] = time.Now().Add(publishRetryBackoff)
+	s.publishBackoff[buildID] = now.Add(publishRetryBackoff)
 }
 
 func (s *Service) clearPublishBackoff(buildID string) {
