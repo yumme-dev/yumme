@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,8 +18,10 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
 )
 
 // deployCommand 构造控制面下发的部署命令；HTTP/WORKER 两种运行类型覆盖
@@ -769,4 +773,135 @@ func TestDeployStopThenStartScalesBackToThreeReplicas(t *testing.T) {
 		t.Fatalf("START观察循环应随ctx取消退出: %v", err)
 	}
 	executor.stopRuntimeCollector(testWorkspace, testApplication)
+}
+
+// seedHistoricalReleaseObject creates one release-scoped ConfigMap or Secret
+// in the runtime namespace with the worker-managed owner labels.
+func seedHistoricalReleaseObject(t *testing.T, client *fake.Clientset, kind, name, release string, generation int64) {
+	t.Helper()
+	labels := map[string]string{kube.LabelManaged: "worker", kube.LabelWorkspace: testWorkspace, kube.LabelApplication: testApplication, kube.LabelNodeUID: testNodeUID, kube.LabelRelease: release, kube.LabelGeneration: strconv.FormatInt(generation, 10)}
+	metadata := metav1.ObjectMeta{Name: name, Namespace: testRuntimeNamespace, ResourceVersion: "42", Labels: labels}
+	var err error
+	if kind == "configmap" {
+		_, err = client.CoreV1().ConfigMaps(testRuntimeNamespace).Create(context.Background(), &corev1.ConfigMap{ObjectMeta: metadata}, metav1.CreateOptions{})
+	} else {
+		_, err = client.CoreV1().Secrets(testRuntimeNamespace).Create(context.Background(), &corev1.Secret{ObjectMeta: metadata, Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// expectHistoricalObject asserts a seeded historical object's presence.
+func expectHistoricalObject(t *testing.T, client *fake.Clientset, kind, name string, present bool) {
+	t.Helper()
+	ctx := context.Background()
+	var err error
+	if kind == "configmap" {
+		_, err = client.CoreV1().ConfigMaps(testRuntimeNamespace).Get(ctx, name, metav1.GetOptions{})
+	} else {
+		_, err = client.CoreV1().Secrets(testRuntimeNamespace).Get(ctx, name, metav1.GetOptions{})
+	}
+	if present && err != nil {
+		t.Fatalf("%s 应保留: %v", name, err)
+	}
+	if !present && !apierrors.IsNotFound(err) {
+		t.Fatalf("%s 应已删除: %v", name, err)
+	}
+}
+
+// After DEPLOY/ROLLBACK converge to OBSERVED, release-scoped ConfigMaps and
+// Secrets of the oldest historical releases are garbage-collected (current +
+// newest DefaultKeepHistoricalReleases retained); the terminal observation is
+// never delayed by the pruning.
+func TestDeployPrunesHistoricalReleasesAfterObserved(t *testing.T) {
+	for _, action := range []string{"DEPLOY", "ROLLBACK"} {
+		t.Run(action, func(t *testing.T) {
+			executor, client, _, emitter := newExecutorFixture(t)
+			ctx := context.Background()
+			command := deployCommand(action, "operation-1", 9, true)
+			for generation := int64(1); generation <= 7; generation++ {
+				seedHistoricalReleaseObject(t, client, "configmap", fmt.Sprintf("cm-hist-%d", generation), fmt.Sprintf("release-old-%d", generation), generation)
+				seedHistoricalReleaseObject(t, client, "secret", fmt.Sprintf("sec-hist-%d", generation), fmt.Sprintf("release-old-%d", generation), generation)
+			}
+			done := make(chan error, 1)
+			go func() { done <- executor.Deploy(ctx, command, false, emitter) }()
+			waitFor(t, 2*time.Second, func() bool {
+				_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, kube.AppName(testApplication), metav1.GetOptions{})
+				return err == nil
+			})
+			completeHTTPReadiness(t, client)
+			waitObservationOrDone(t, 2*time.Second, done, emitter, client)
+			observations := emitter.observationsList()
+			if last := observations[len(observations)-1]; last.Kind != "OBSERVED" {
+				t.Fatalf("终态观察应为OBSERVED: %+v", last)
+			}
+			// Generations 1-2 (oldest two of seven historical releases) are
+			// pruned; 3-7 stay within the default retention window.
+			for _, name := range []string{"cm-hist-1", "sec-hist-1", "cm-hist-2", "sec-hist-2"} {
+				kind := "configmap"
+				if strings.HasPrefix(name, "sec-") {
+					kind = "secret"
+				}
+				expectHistoricalObject(t, client, kind, name, false)
+			}
+			for generation := int64(3); generation <= 7; generation++ {
+				expectHistoricalObject(t, client, "configmap", fmt.Sprintf("cm-hist-%d", generation), true)
+				expectHistoricalObject(t, client, "secret", fmt.Sprintf("sec-hist-%d", generation), true)
+			}
+		})
+	}
+}
+
+// A pruning API failure must never fail Deploy or suppress the OBSERVED
+// terminal state; historical objects simply survive until the next deploy.
+func TestDeployObservedSurvivesPruneFailure(t *testing.T) {
+	executor, client, _, emitter := newExecutorFixture(t)
+	ctx := context.Background()
+	client.PrependReactor("list", "configmaps", func(ktesting.Action) (bool, kruntime.Object, error) {
+		return true, nil, errors.New("api offline")
+	})
+	command := deployCommand("DEPLOY", "operation-1", 9, true)
+	for generation := int64(1); generation <= 7; generation++ {
+		seedHistoricalReleaseObject(t, client, "configmap", fmt.Sprintf("cm-hist-%d", generation), fmt.Sprintf("release-old-%d", generation), generation)
+	}
+	done := make(chan error, 1)
+	go func() { done <- executor.Deploy(ctx, command, false, emitter) }()
+	waitFor(t, 2*time.Second, func() bool {
+		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, kube.AppName(testApplication), metav1.GetOptions{})
+		return err == nil
+	})
+	completeHTTPReadiness(t, client)
+	waitObservationOrDone(t, 2*time.Second, done, emitter, client)
+	observations := emitter.observationsList()
+	if last := observations[len(observations)-1]; last.Kind != "OBSERVED" {
+		t.Fatalf("终态观察应为OBSERVED: %+v", last)
+	}
+	for generation := int64(1); generation <= 7; generation++ {
+		expectHistoricalObject(t, client, "configmap", fmt.Sprintf("cm-hist-%d", generation), true)
+	}
+}
+
+// STOP converges to STOPPED without ever touching historical release objects.
+func TestDeployStopDoesNotPruneHistoricalReleases(t *testing.T) {
+	executor, client, _, emitter := newExecutorFixture(t)
+	ctx := context.Background()
+	change, material, err := executor.runtimeChange(deployCommand("DEPLOY", "operation-1", 1, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executor.runtime.Apply(ctx, change, material, kube.Route{}); err != nil {
+		t.Fatal(err)
+	}
+	seedHistoricalReleaseObject(t, client, "configmap", "cm-hist-1", "release-old-1", 1)
+	seedHistoricalReleaseObject(t, client, "secret", "sec-hist-1", "release-old-1", 1)
+	if err := executor.Deploy(ctx, deployCommand("STOP", "operation-stop", 2, false), false, emitter); err != nil {
+		t.Fatalf("STOP返回错误: %v", err)
+	}
+	observations := emitter.observationsList()
+	if last := observations[len(observations)-1]; last.Kind != "STOPPED" {
+		t.Fatalf("停止终态应为STOPPED: %+v", last)
+	}
+	expectHistoricalObject(t, client, "configmap", "cm-hist-1", true)
+	expectHistoricalObject(t, client, "secret", "sec-hist-1", true)
 }

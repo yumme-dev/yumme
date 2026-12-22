@@ -238,6 +238,13 @@ func (e *Executor) observeLoop(ctx context.Context, command *platformv1.WorkerDe
 		}
 		switch kind {
 		case observationKindObserved, observationKindStopped, observationKindFailed:
+			// After a DEPLOY/ROLLBACK converged to OBSERVED, prune release-scoped
+			// ConfigMaps/Secrets of older releases best-effort; the terminal
+			// observation is already emitted and must never be failed or delayed
+			// by historical GC. STOP/RESTART/RECONCILE never prune.
+			if kind == observationKindObserved && (command.Action == "DEPLOY" || command.Action == "ROLLBACK") {
+				e.pruneHistoricalReleases(ctx, change)
+			}
 			return nil
 		}
 		select {
@@ -245,6 +252,20 @@ func (e *Executor) observeLoop(ctx context.Context, command *platformv1.WorkerDe
 			return ctx.Err()
 		case <-ticker.C:
 		}
+	}
+}
+
+// pruneHistoricalReleases garbage-collects release-scoped ConfigMaps and
+// Secrets left over from older releases after a DEPLOY/ROLLBACK converged to
+// OBSERVED (see kube.DefaultKeepHistoricalReleases). Strictly best-effort:
+// failures are logged to stderr and never fail or delay the already-emitted
+// OBSERVED terminal state; the bounded timeout keeps the observe loop snappy.
+func (e *Executor) pruneHistoricalReleases(ctx context.Context, change kube.RuntimeChange) {
+	pruneCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	deleted, err := e.runtime.PruneOldReleases(pruneCtx, change, kube.DefaultKeepHistoricalReleases)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "worker历史发布清理失败:", deleted, err)
 	}
 }
 

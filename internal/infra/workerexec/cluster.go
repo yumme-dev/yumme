@@ -102,8 +102,13 @@ func clusterMachineFromNode(node corev1.Node, activeByNode map[string]int, build
 // ParseNodeBuildConfig derives a node's build facts from its allocatable
 // resources plus the well-known build labels, taints, and annotations:
 //   - role: NONE unless labeled yumme.dev/build-node=true; labeled nodes are
-//     DEDICATED when they carry the yumme.dev/build-only=true:NoSchedule taint,
-//     SHARED otherwise;
+//     DEDICATED only when they carry the yumme.dev/build-only=true:NoSchedule
+//     taint, SHARED otherwise. The taint stays the source of truth for
+//     DEDICATED (backward compatible and exact): join.sh --build-role
+//     dedicated and ConfigureClusterMachineBuild always set label and taint
+//     together, while the yumme.dev/build-only label additionally satisfies
+//     the yumme-buildkit-dedicated DaemonSet node selector and console
+//     display, so the label alone never flips a node to DEDICATED;
 //   - override: the yumme.dev/build-concurrency annotation when it parses as
 //     a manual slot count within [1, MaxManualConcurrency], else 0 (AUTO);
 //   - recommended/effective: buildconcurrency.AutoConcurrency and
@@ -141,10 +146,13 @@ func isBuildOnlyTaint(taint corev1.Taint) bool {
 
 // ConfigureClusterMachineBuild applies a global admin's build-role and
 // concurrency decision to one cluster machine by patching ONLY the well-known
-// build label, annotation, and taint on the Kubernetes node, then returns the
-// refreshed ClusterMachine projection. All validation failures and Kubernetes
-// errors surface as structured error codes; the node is never patched
-// partially (a single JSON merge patch covers label, annotation, and taints).
+// build labels (yumme.dev/build-node, and yumme.dev/build-only so the console
+// DEDICATED projection stays aligned with the yumme-buildkit-dedicated
+// DaemonSet node selector), the concurrency annotation, and the build-only
+// taint on the Kubernetes node, then returns the refreshed ClusterMachine
+// projection. All validation failures and Kubernetes errors surface as
+// structured error codes; the node is never patched partially (a single JSON
+// merge patch covers labels, annotation, and taints).
 func ConfigureClusterMachineBuild(ctx context.Context, client kubernetes.Interface, pool *BuildPool, req *platformv1.WorkerMachineBuildConfigRequest) *platformv1.WorkerMachineBuildConfigResponse {
 	invalid := func(format string, args ...any) *platformv1.WorkerMachineBuildConfigResponse {
 		return &platformv1.WorkerMachineBuildConfigResponse{ErrorCode: "INVALID_ARGUMENT", Message: fmt.Sprintf(format, args...)}
@@ -210,16 +218,22 @@ func k8sMachineConfigError(action, name string, err error) *platformv1.WorkerMac
 }
 
 // nodeBuildConfigPatch builds the RFC-7386 merge patch for one build-role
-// decision: label set for SHARED/DEDICATED and removed (null) for NONE;
-// annotation set only for non-NONE MANUAL and removed otherwise; taints
-// replaced by the preserved list plus/minus the build-only entry.
+// decision: build-node label set for SHARED/DEDICATED and removed (null) for
+// NONE; the build-only label set only for DEDICATED and removed for
+// SHARED/NONE; annotation set only for non-NONE MANUAL and removed otherwise;
+// taints replaced by the preserved list plus/minus the build-only entry.
 func nodeBuildConfigPatch(node *corev1.Node, role, mode string, manual int) nodeBuildPatch {
 	labels := map[string]*string{
-		buildconcurrency.LabelBuildNode: nil,
+		buildconcurrency.LabelBuildNode:    nil,
+		buildconcurrency.TaintBuildOnlyKey: nil,
 	}
 	if role != buildconcurrency.RoleNone {
 		value := buildconcurrency.LabelBuildNodeValue
 		labels[buildconcurrency.LabelBuildNode] = &value
+	}
+	if role == buildconcurrency.RoleDedicated {
+		value := buildconcurrency.TaintBuildOnlyValue
+		labels[buildconcurrency.TaintBuildOnlyKey] = &value
 	}
 	annotations := map[string]*string{
 		buildconcurrency.AnnotationBuildConcurrency: nil,

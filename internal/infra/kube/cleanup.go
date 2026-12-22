@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	corev1 "k8s.io/api/core/v1"
@@ -18,6 +19,11 @@ type CleanupTask struct {
 	WorkspaceID, ApplicationID, SpaceSlug, AppName string
 	DeleteVolumes                                  bool
 }
+
+// cleanupDeleteConcurrency bounds how many Kubernetes delete calls a single
+// cleanup batch issues in parallel; enough to drain accumulated objects well
+// within the cleanup command timeout, small enough to stay polite to etcd.
+const cleanupDeleteConcurrency = 4
 
 type cleanupTarget struct {
 	object metav1.Object
@@ -165,30 +171,85 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 
 	hasVolumes = len(volumes) > 0
 	if len(workload) > 0 {
-		return false, hasVolumes, removeCleanupTargets(ctx, workload, before)
+		if _, err := removeCleanupTargets(ctx, workload, before); err != nil {
+			return false, hasVolumes, err
+		}
+		return false, hasVolumes, nil
 	}
 	if pendingEndpoints {
 		return false, hasVolumes, nil
 	}
 	if t.DeleteVolumes && hasVolumes {
-		return false, true, removeCleanupTargets(ctx, volumes, before)
+		if _, err := removeCleanupTargets(ctx, volumes, before); err != nil {
+			return false, true, err
+		}
+		return false, true, nil
 	}
 	return true, hasVolumes, nil
 }
 
-func removeCleanupTargets(ctx context.Context, targets []cleanupTarget, before func(context.Context) error) error {
+func removeCleanupTargets(ctx context.Context, targets []cleanupTarget, before func(context.Context) error) (int, error) {
+	work := make([]cleanupTarget, 0, len(targets))
 	for _, target := range targets {
-		if target.object.GetDeletionTimestamp() != nil {
-			continue
-		}
-		if err := before(ctx); err != nil {
-			return err
-		}
-		uid, rv := target.object.GetUID(), target.object.GetResourceVersion()
-		options := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}, PropagationPolicy: ptr(metav1.DeletePropagationForeground)}
-		if err := target.remove(ctx, target.object.GetName(), options); err != nil && !apierrors.IsNotFound(err) {
-			return err
+		if target.object.GetDeletionTimestamp() == nil {
+			work = append(work, target)
 		}
 	}
-	return nil
+	if len(work) == 0 {
+		return 0, nil
+	}
+	// Node identity / authorization is validated once for the whole batch
+	// instead of once per object; every delete below still carries full
+	// UID+ResourceVersion preconditions.
+	if err := before(ctx); err != nil {
+		return 0, err
+	}
+	// Bounded concurrent deletion: a buffered-channel semaphore caps in-flight
+	// deletes, new dispatches stop on the first fatal (non-NotFound) error,
+	// and the derived batch context cancels in-flight calls while wg.Wait
+	// drains them cleanly.
+	batchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	semaphore := make(chan struct{}, cleanupDeleteConcurrency)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	deleted := 0
+	var firstErr error
+dispatch:
+	for _, target := range work {
+		mu.Lock()
+		failed := firstErr != nil
+		mu.Unlock()
+		if failed {
+			break
+		}
+		select {
+		case semaphore <- struct{}{}:
+		case <-batchCtx.Done():
+			break dispatch
+		}
+		wg.Add(1)
+		go func(target cleanupTarget) {
+			defer wg.Done()
+			defer func() { <-semaphore }()
+			uid, rv := target.object.GetUID(), target.object.GetResourceVersion()
+			options := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}, PropagationPolicy: ptr(metav1.DeletePropagationForeground)}
+			err := target.remove(batchCtx, target.object.GetName(), options)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil && !apierrors.IsNotFound(err) {
+				if firstErr == nil {
+					firstErr = err
+					cancel()
+				}
+				return
+			}
+			deleted++
+		}(target)
+	}
+	wg.Wait()
+	if firstErr == nil && ctx.Err() != nil {
+		return deleted, ctx.Err()
+	}
+	return deleted, firstErr
 }

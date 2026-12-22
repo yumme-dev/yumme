@@ -3,7 +3,9 @@ package kube
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -671,6 +674,148 @@ func (r *Runtime) Start(ctx context.Context, c RuntimeChange) error {
 }
 func (r *Runtime) Restart(ctx context.Context, c RuntimeChange) error {
 	return r.scale(ctx, c, c.Release.EffectiveReplicas(), true)
+}
+
+// DefaultKeepHistoricalReleases is the number of distinct historical releases
+// (beyond the current one) whose release-scoped ConfigMaps and Secrets
+// PruneOldReleases retains after each successful deploy/rollback.
+const DefaultKeepHistoricalReleases = 5
+
+// pruneCandidate is one release-scoped ConfigMap/Secret that may be deleted if
+// its release falls outside the retention window.
+type pruneCandidate struct {
+	releaseID       string
+	remove          func(context.Context, string, metav1.DeleteOptions) error
+	name            string
+	uid             types.UID
+	resourceVersion string
+}
+
+// PruneOldReleases deletes older release-scoped ConfigMaps and Secrets for the
+// application in its runtime namespace, retaining the current release plus the
+// newest keepLastN distinct historical releases (keepLastN < 0 falls back to
+// DefaultKeepHistoricalReleases). Never touches PVCs, Deployments, Services,
+// Ingresses, or TLS secrets. Selection is strictly bounded:
+//
+//   - only objects owned by this workspace/app/node placement are considered;
+//   - only objects carrying a non-empty release label and a positive integer
+//     generation label group into a historical release;
+//   - the current release ID is always protected, and no object with a
+//     generation at or above c.ExpectedGeneration (newer/concurrent) is ever
+//     touched.
+//
+// Deletes carry UID+ResourceVersion preconditions; IsNotFound and IsConflict
+// outcomes are treated as already handled. Returns the number of deleted
+// objects plus a joined error for any unexpected API failure.
+func (r *Runtime) PruneOldReleases(ctx context.Context, c RuntimeChange, keepLastN int) (int, error) {
+	if keepLastN < 0 {
+		keepLastN = DefaultKeepHistoricalReleases
+	}
+	for _, id := range []string{c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.ID, string(c.Release.Placement.UID)} {
+		if !validIdentity(id) {
+			return 0, fmt.Errorf("%w: 发布身份", ErrInvalid)
+		}
+	}
+	a := r.adapter
+	namespace := a.runtimeNamespace(c)
+	owner := labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID)
+	options := metav1.ListOptions{LabelSelector: labels.SelectorFromSet(owner).String()}
+
+	// Retention facts per distinct historical release ID: highest generation,
+	// with the newest creation timestamp as tiebreaker.
+	type retention struct {
+		generation int64
+		created    metav1.Time
+	}
+	history := map[string]retention{}
+	var candidates []pruneCandidate
+	consider := func(meta metav1.Object, remove func(context.Context, string, metav1.DeleteOptions) error) {
+		if owns(meta, owner, "") != nil {
+			return
+		}
+		releaseID := meta.GetLabels()[LabelRelease]
+		generation, err := strconv.ParseInt(meta.GetLabels()[LabelGeneration], 10, 64)
+		if releaseID == "" || err != nil || generation < 1 {
+			return
+		}
+		if releaseID == c.Release.ID || generation >= c.ExpectedGeneration {
+			return
+		}
+		candidates = append(candidates, pruneCandidate{releaseID: releaseID, remove: remove, name: meta.GetName(), uid: meta.GetUID(), resourceVersion: meta.GetResourceVersion()})
+		if current, ok := history[releaseID]; !ok || generation > current.generation || (generation == current.generation && meta.GetCreationTimestamp().After(current.created.Time)) {
+			history[releaseID] = retention{generation: generation, created: meta.GetCreationTimestamp()}
+		}
+	}
+
+	configMaps, err := a.client.CoreV1().ConfigMaps(namespace).List(ctx, options)
+	if err != nil {
+		return 0, err
+	}
+	for i := range configMaps.Items {
+		item := &configMaps.Items[i]
+		consider(item, func(ctx context.Context, name string, opts metav1.DeleteOptions) error {
+			return a.client.CoreV1().ConfigMaps(namespace).Delete(ctx, name, opts)
+		})
+	}
+	secrets, err := a.client.CoreV1().Secrets(namespace).List(ctx, options)
+	if err != nil {
+		return 0, err
+	}
+	for i := range secrets.Items {
+		item := &secrets.Items[i]
+		// TLS secrets hold pre-provisioned ingress certificates: never touch them.
+		if item.Type == corev1.SecretTypeTLS {
+			continue
+		}
+		consider(item, func(ctx context.Context, name string, opts metav1.DeleteOptions) error {
+			return a.client.CoreV1().Secrets(namespace).Delete(ctx, name, opts)
+		})
+	}
+
+	// Sort distinct historical releases newest-first by (maxGeneration,
+	// newestCreationTime, releaseID) and retain only the top keepLastN.
+	releaseIDs := slices.Collect(maps.Keys(history))
+	slices.SortFunc(releaseIDs, func(a, b string) int {
+		ra, rb := history[a], history[b]
+		if ra.generation != rb.generation {
+			if ra.generation > rb.generation {
+				return -1
+			}
+			return 1
+		}
+		if order := ra.created.Time.Compare(rb.created.Time); order != 0 {
+			return -order
+		}
+		return strings.Compare(b, a)
+	})
+	if len(releaseIDs) <= keepLastN {
+		return 0, nil
+	}
+	releaseIDs = releaseIDs[keepLastN:]
+	obsolete := make(map[string]bool, len(releaseIDs))
+	for _, id := range releaseIDs {
+		obsolete[id] = true
+	}
+
+	deleted := 0
+	var failures []error
+	for _, candidate := range candidates {
+		if !obsolete[candidate.releaseID] {
+			continue
+		}
+		uid, resourceVersion := candidate.uid, candidate.resourceVersion
+		opts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &resourceVersion}}
+		err := candidate.remove(ctx, candidate.name, opts)
+		switch {
+		case err == nil || apierrors.IsNotFound(err):
+			deleted++
+		case apierrors.IsConflict(err):
+			// Preconditions failed: someone else moved or deleted the object.
+		default:
+			failures = append(failures, fmt.Errorf("删除 %s/%s: %w", namespace, candidate.name, err))
+		}
+	}
+	return deleted, errors.Join(failures...)
 }
 
 func correctImageID(id, image string) bool {

@@ -71,11 +71,15 @@ func TestParseNodeBuildConfig(t *testing.T) {
 	}
 
 	// Labeled but without the build-only taint stays SHARED even with the
-	// taint present under a different value/effect.
-	wrongTaint := clusterFixtureNode("wrong-taint", buildconcurrency.RoleShared, "")
-	wrongTaint.Spec.Taints = append(wrongTaint.Spec.Taints, corev1.Taint{Key: buildconcurrency.TaintBuildOnlyKey, Value: "false", Effect: corev1.TaintEffectNoSchedule})
-	if role, _, _, _ := ParseNodeBuildConfig(*wrongTaint); role != buildconcurrency.RoleShared {
-		t.Fatalf("不同 value/effect 的 taint 不应视为 DEDICATED: %s", role)
+	// dedicated label present: the taint is the source of truth for DEDICATED.
+	// join.sh --build-role dedicated and ConfigureClusterMachineBuild always
+	// set label and taint together; the label alone (e.g. from the
+	// yumme-buildkit-dedicated DaemonSet selector view) never flips the role.
+	labelOnly := clusterFixtureNode("label-only", buildconcurrency.RoleShared, "")
+	labelOnly.Labels[buildconcurrency.TaintBuildOnlyKey] = buildconcurrency.TaintBuildOnlyValue
+	labelOnly.Spec.Taints = nil
+	if role, _, _, _ := ParseNodeBuildConfig(*labelOnly); role != buildconcurrency.RoleShared {
+		t.Fatalf("仅有 build-only 标签而无 taint 不应视为 DEDICATED: %s", role)
 	}
 
 	// Out-of-range annotation values are ignored (fall back to AUTO).
@@ -192,6 +196,9 @@ func TestConfigureClusterMachineBuild(t *testing.T) {
 		if !foundBuildOnly || !foundPlain {
 			t.Fatalf("应加入 build-only taint 且保留既有 taint: %v", node.Spec.Taints)
 		}
+		if node.Labels[buildconcurrency.LabelBuildNode] != buildconcurrency.LabelBuildNodeValue || node.Labels[buildconcurrency.TaintBuildOnlyKey] != buildconcurrency.TaintBuildOnlyValue {
+			t.Fatalf("DEDICATED 应同时携带 build-node 与 build-only 标签: %v", node.Labels)
+		}
 		if got := node.Annotations[buildconcurrency.AnnotationBuildConcurrency]; got != "4" {
 			t.Fatalf("手动并发注解应为 4: %v", node.Annotations)
 		}
@@ -199,13 +206,26 @@ func TestConfigureClusterMachineBuild(t *testing.T) {
 
 	t.Run("DEDICATED becomes NONE removing label taint and annotation", func(t *testing.T) {
 		client := fake.NewClientset(clusterFixtureNode("n1", buildconcurrency.RoleDedicated, "3", plainTaint))
+		// Model a node provisioned by join.sh --build-role dedicated, which sets
+		// the build-only label and taint together.
+		node, err := client.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		node.Labels[buildconcurrency.TaintBuildOnlyKey] = buildconcurrency.TaintBuildOnlyValue
+		if _, err := client.CoreV1().Nodes().Update(context.Background(), node, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
 		resp := ConfigureClusterMachineBuild(context.Background(), client, nil, &platformv1.WorkerMachineBuildConfigRequest{MachineName: "n1", BuildRole: buildconcurrency.RoleNone, ConcurrencyMode: buildconcurrency.ModeAuto})
 		if resp.ErrorCode != "" {
 			t.Fatalf("应成功: %v %s", resp.ErrorCode, resp.Message)
 		}
-		node, _ := client.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+		node, _ = client.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
 		if _, has := node.Labels[buildconcurrency.LabelBuildNode]; has {
 			t.Fatalf("NONE 应移除 build-node 标签: %v", node.Labels)
+		}
+		if _, has := node.Labels[buildconcurrency.TaintBuildOnlyKey]; has {
+			t.Fatalf("NONE 应移除 build-only 标签: %v", node.Labels)
 		}
 		if _, has := node.Annotations[buildconcurrency.AnnotationBuildConcurrency]; has {
 			t.Fatalf("NONE 应移除并发注解: %v", node.Annotations)
@@ -232,6 +252,43 @@ func TestConfigureClusterMachineBuild(t *testing.T) {
 		node, _ := client.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
 		if _, has := node.Annotations[buildconcurrency.AnnotationBuildConcurrency]; has {
 			t.Fatalf("AUTO 应清除既有注解: %v", node.Annotations)
+		}
+	})
+
+	// Downgrading DEDICATED to SHARED must remove BOTH the build-only label
+	// (so the yumme-buildkit-dedicated DaemonSet stops scheduling there) and
+	// the build-only taint, while keeping the build-node label.
+	t.Run("DEDICATED becomes SHARED removing build-only label and taint", func(t *testing.T) {
+		client := fake.NewClientset(clusterFixtureNode("n1", buildconcurrency.RoleDedicated, ""))
+		node, err := client.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		node.Labels[buildconcurrency.TaintBuildOnlyKey] = buildconcurrency.TaintBuildOnlyValue
+		if _, err := client.CoreV1().Nodes().Update(context.Background(), node, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		resp := ConfigureClusterMachineBuild(context.Background(), client, nil, &platformv1.WorkerMachineBuildConfigRequest{MachineName: "n1", BuildRole: buildconcurrency.RoleShared, ConcurrencyMode: buildconcurrency.ModeAuto})
+		if resp.ErrorCode != "" {
+			t.Fatalf("应成功: %v %s", resp.ErrorCode, resp.Message)
+		}
+		node, _ = client.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+		if node.Labels[buildconcurrency.LabelBuildNode] != buildconcurrency.LabelBuildNodeValue {
+			t.Fatalf("SHARED 应保留 build-node 标签: %v", node.Labels)
+		}
+		if _, has := node.Labels[buildconcurrency.TaintBuildOnlyKey]; has {
+			t.Fatalf("SHARED 应移除 build-only 标签: %v", node.Labels)
+		}
+		if resp.Machine.BuildRole != buildconcurrency.RoleShared {
+			t.Fatalf("返回投影应为 SHARED: %+v", resp.Machine)
+		}
+		for _, taint := range node.Spec.Taints {
+			if taint.Key == buildconcurrency.TaintBuildOnlyKey {
+				t.Fatalf("SHARED 应移除 build-only taint: %v", node.Spec.Taints)
+			}
+		}
+		if role, _, _, _ := ParseNodeBuildConfig(*node); role != buildconcurrency.RoleShared {
+			t.Fatalf("打补丁后的节点应解析为 SHARED: %s", role)
 		}
 	})
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -112,7 +114,7 @@ func TestBuildRunSpecSecretsAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRestricted(t, job.Spec.Template.Spec)
-	if *job.Spec.BackoffLimit != 0 || job.Spec.Template.Spec.RestartPolicy != corev1.RestartPolicyNever || *job.Spec.ActiveDeadlineSeconds != 60 || job.Spec.TTLSecondsAfterFinished != nil {
+	if *job.Spec.BackoffLimit != 0 || job.Spec.Template.Spec.RestartPolicy != corev1.RestartPolicyNever || *job.Spec.ActiveDeadlineSeconds != 60 || job.Spec.TTLSecondsAfterFinished == nil || *job.Spec.TTLSecondsAfterFinished != defaultBuildJobTTLSeconds {
 		t.Fatal("Job生命周期配置")
 	}
 	data, _ := json.Marshal(job)
@@ -133,6 +135,9 @@ func TestBuildRunSpecSecretsAndIdempotency(t *testing.T) {
 	secret, err := client.CoreV1().Secrets("build").Get(ctx, task.JobName+"-auth", metav1.GetOptions{})
 	if err != nil || string(secret.Data["source-token"]) != "SOURCE-TOKEN" || string(secret.Data["secret-0"]) != "BUILD-SECRET" {
 		t.Fatal(secret, err)
+	}
+	if len(secret.OwnerReferences) != 1 || secret.OwnerReferences[0].APIVersion != "batch/v1" || secret.OwnerReferences[0].Kind != "Job" || secret.OwnerReferences[0].Name != job.Name || secret.OwnerReferences[0].UID != job.UID || secret.OwnerReferences[0].Controller == nil || !*secret.OwnerReferences[0].Controller {
+		t.Fatalf("构建Secret必须挂到Job的controller OwnerReference: %+v", secret.OwnerReferences)
 	}
 	client.ClearActions()
 	task.JobUID = e.JobUID
@@ -996,5 +1001,476 @@ func TestValidateMaterializedRejectsReplicaMismatch(t *testing.T) {
 	lcMaterial.View.Replicas = 0
 	if err := validateMaterialized(lc, lcMaterial); err != nil {
 		t.Fatalf("旧快照缺省副本必须兼容: %v", err)
+	}
+}
+
+// A lost auth Secret must be rebuilt by the next Run against the surviving
+// verified Job: Job carries the 1h finished-TTL, the Secret carries the Job's
+// controller OwnerReference, and the retry never recreates the Job itself.
+func TestBuildRunSetsJobTTLAndRecreatesSecretWithJobOwnerReference(t *testing.T) {
+	a, client, task := fixture(t)
+	first, err := a.Run(ctx, task)
+	if err != nil || first.JobUID == "" {
+		t.Fatal(first, err)
+	}
+	job, err := client.BatchV1().Jobs("build").Get(ctx, task.JobName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Spec.TTLSecondsAfterFinished == nil || *job.Spec.TTLSecondsAfterFinished != defaultBuildJobTTLSeconds {
+		t.Fatalf("Pod模式构建Job必须携带1小时TTL: %+v", job.Spec.TTLSecondsAfterFinished)
+	}
+	readSecret := func() *corev1.Secret {
+		s, err := client.CoreV1().Secrets("build").Get(ctx, task.JobName+"-auth", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	assertJobOwner := func(s *corev1.Secret) {
+		if len(s.OwnerReferences) != 1 || s.OwnerReferences[0].APIVersion != "batch/v1" || s.OwnerReferences[0].Kind != "Job" || s.OwnerReferences[0].Name != job.Name || s.OwnerReferences[0].UID != job.UID || s.OwnerReferences[0].Controller == nil || !*s.OwnerReferences[0].Controller {
+			t.Fatalf("构建Secret必须挂Job controller OwnerReference: %+v", s.OwnerReferences)
+		}
+	}
+	assertJobOwner(readSecret())
+	// Simulate a crash between Job creation and Secret creation: the retry on
+	// the found-Job path rebuilds the Secret without recreating the Job.
+	if err := client.CoreV1().Secrets("build").Delete(ctx, task.JobName+"-auth", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	client.ClearActions()
+	again, err := a.Run(ctx, task)
+	if err != nil || again.JobUID != first.JobUID {
+		t.Fatalf("重投必须恢复同一Job: %+v %v", again, err)
+	}
+	for _, action := range client.Actions() {
+		if action.GetVerb() == "create" && action.GetResource().Resource == "jobs" {
+			t.Fatal("重投不得重建Job")
+		}
+	}
+	assertJobOwner(readSecret())
+}
+
+// releaseObjectMeta builds metadata for a release-scoped runtime object with
+// explicit UID/RV so delete preconditions are deterministic under the fake.
+func releaseObjectMeta(namespace, name, workspace, application string, nodeUID types.UID, release string, generation int64) metav1.ObjectMeta {
+	labels := labelsFor(workspace, application, nodeUID)
+	labels[LabelRelease] = release
+	labels[LabelGeneration] = strconv.FormatInt(generation, 10)
+	return metav1.ObjectMeta{Name: name, Namespace: namespace, ResourceVersion: "42", Labels: labels}
+}
+
+// seedHistoricalReleaseObjects creates one ConfigMap and one Opaque Secret for
+// a historical release in the runtime namespace.
+func seedHistoricalReleaseObjects(t *testing.T, client *fake.Clientset, namespace, workspace, application string, nodeUID types.UID, release string, generation int64) (string, string) {
+	t.Helper()
+	cmName, secretName := "cm-hist-"+release, "sec-hist-"+release
+	if _, err := client.CoreV1().ConfigMaps(namespace).Create(ctx, &corev1.ConfigMap{ObjectMeta: releaseObjectMeta(namespace, cmName, workspace, application, nodeUID, release, generation)}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CoreV1().Secrets(namespace).Create(ctx, &corev1.Secret{ObjectMeta: releaseObjectMeta(namespace, secretName, workspace, application, nodeUID, release, generation), Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	return cmName, secretName
+}
+
+// Eight historical releases plus the current one: pruning must retain the
+// current release and the newest five historical releases, deleting only the
+// oldest two historical releases' ConfigMaps and Secrets — never TLS secrets,
+// PVCs, Deployments, the current release, or newer/concurrent generations.
+func TestPruneOldReleasesRetainsRecentHistoryAndProtectedObjects(t *testing.T) {
+	r, client, c, _ := runtimeFixture(t)
+	a := r.adapter
+	c.Release.ID, c.ExpectedGeneration = "release-9", 9
+	ns := a.runtimeNamespace(c)
+	owned := func(gone bool, name string) {
+		t.Helper()
+		_, err := client.CoreV1().ConfigMaps(ns).Get(ctx, name, metav1.GetOptions{})
+		if gone && !apierrors.IsNotFound(err) {
+			t.Fatalf("%s 应已删除: %v", name, err)
+		}
+		if !gone && err != nil {
+			t.Fatalf("%s 应保留: %v", name, err)
+		}
+	}
+	ownedSecret := func(gone bool, name string) {
+		t.Helper()
+		_, err := client.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+		if gone && !apierrors.IsNotFound(err) {
+			t.Fatalf("%s 应已删除: %v", name, err)
+		}
+		if !gone && err != nil {
+			t.Fatalf("%s 应保留: %v", name, err)
+		}
+	}
+	for generation := int64(1); generation <= 7; generation++ {
+		release := "release-" + strconv.FormatInt(generation, 10)
+		seedHistoricalReleaseObjects(t, client, ns, c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, release, generation)
+	}
+	// Protected object shapes inside pruned releases: TLS secret of release-1,
+	// PVC of release-2, Deployment of release-3.
+	if _, err := client.CoreV1().Secrets(ns).Create(ctx, &corev1.Secret{ObjectMeta: releaseObjectMeta(ns, "tls-hist-release-1", c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, "release-1", 1), Type: corev1.SecretTypeTLS}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CoreV1().PersistentVolumeClaims(ns).Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: releaseObjectMeta(ns, "pvc-hist-release-2", c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, "release-2", 2)}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.AppsV1().Deployments(ns).Create(ctx, &appsv1.Deployment{ObjectMeta: releaseObjectMeta(ns, "dep-hist-release-3", c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, "release-3", 3)}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Current release and a concurrent newer generation are always protected.
+	if _, err := client.CoreV1().ConfigMaps(ns).Create(ctx, &corev1.ConfigMap{ObjectMeta: releaseObjectMeta(ns, "cm-current", c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, "release-9", 9)}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CoreV1().Secrets(ns).Create(ctx, &corev1.Secret{ObjectMeta: releaseObjectMeta(ns, "sec-current", c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, "release-9", 9), Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CoreV1().ConfigMaps(ns).Create(ctx, &corev1.ConfigMap{ObjectMeta: releaseObjectMeta(ns, "cm-concurrent", c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, "release-10", 10)}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Objects that fail the strict filter: foreign application, missing release
+	// label, non-integer generation.
+	foreign := releaseObjectMeta(ns, "cm-foreign", c.Release.WorkspaceID, "other-app", c.Release.Placement.UID, "release-1", 1)
+	if _, err := client.CoreV1().ConfigMaps(ns).Create(ctx, &corev1.ConfigMap{ObjectMeta: foreign}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	unlabeled := releaseObjectMeta(ns, "cm-unlabeled", c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, "", 1)
+	delete(unlabeled.Labels, LabelRelease)
+	if _, err := client.CoreV1().ConfigMaps(ns).Create(ctx, &corev1.ConfigMap{ObjectMeta: unlabeled}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	badGeneration := releaseObjectMeta(ns, "cm-badgen", c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, "release-0", 1)
+	badGeneration.Labels[LabelGeneration] = "not-a-number"
+	if _, err := client.CoreV1().ConfigMaps(ns).Create(ctx, &corev1.ConfigMap{ObjectMeta: badGeneration}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err := r.PruneOldReleases(ctx, c, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// release-1 and release-2 lose their ConfigMap+Secret (4 objects).
+	if deleted != 4 {
+		t.Fatalf("应恰好删除4个对象: %d", deleted)
+	}
+	owned(true, "cm-hist-release-1")
+	owned(true, "cm-hist-release-2")
+	ownedSecret(true, "sec-hist-release-1")
+	ownedSecret(true, "sec-hist-release-2")
+	for _, release := range []string{"release-3", "release-4", "release-5", "release-6", "release-7"} {
+		owned(false, "cm-hist-"+release)
+		ownedSecret(false, "sec-hist-"+release)
+	}
+	ownedSecret(false, "tls-hist-release-1")
+	if _, err := client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, "pvc-hist-release-2", metav1.GetOptions{}); err != nil {
+		t.Fatalf("PVC永不删除: %v", err)
+	}
+	if _, err := client.AppsV1().Deployments(ns).Get(ctx, "dep-hist-release-3", metav1.GetOptions{}); err != nil {
+		t.Fatalf("Deployment永不删除: %v", err)
+	}
+	owned(false, "cm-current")
+	ownedSecret(false, "sec-current")
+	owned(false, "cm-concurrent")
+	owned(false, "cm-foreign")
+	owned(false, "cm-unlabeled")
+	owned(false, "cm-badgen")
+}
+
+// keepLastN < 0 falls back to DefaultKeepHistoricalReleases.
+func TestPruneOldReleasesNegativeKeepUsesDefault(t *testing.T) {
+	r, client, c, _ := runtimeFixture(t)
+	a := r.adapter
+	c.Release.ID, c.ExpectedGeneration = "release-9", 9
+	ns := a.runtimeNamespace(c)
+	for generation := int64(1); generation <= 8; generation++ {
+		seedHistoricalReleaseObjects(t, client, ns, c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, "release-"+strconv.FormatInt(generation, 10), generation)
+	}
+	deleted, err := r.PruneOldReleases(ctx, c, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep 5 of 8 historical releases: the oldest 3 lose their ConfigMap+Secret.
+	if deleted != 6 {
+		t.Fatalf("默认保留5个历史发布，应删除最旧3个发布的CM+Secret: %d", deleted)
+	}
+	for _, release := range []string{"release-4", "release-8"} {
+		if _, err := client.CoreV1().ConfigMaps(ns).Get(ctx, "cm-hist-"+release, metav1.GetOptions{}); err != nil {
+			t.Fatalf("%s 应保留: %v", release, err)
+		}
+	}
+	// Calling PruneOldReleases again when remaining historical releases are
+	// within keepLastN (5 <= 5) must be a no-op and preserve every object.
+	secondDeleted, err := r.PruneOldReleases(ctx, c, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secondDeleted != 0 {
+		t.Fatalf("历史发布数不超过保留上限时不得删除任何对象: %d", secondDeleted)
+	}
+	for _, release := range []string{"release-4", "release-5", "release-6", "release-7", "release-8"} {
+		if _, err := client.CoreV1().ConfigMaps(ns).Get(ctx, "cm-hist-"+release, metav1.GetOptions{}); err != nil {
+			t.Fatalf("二次修剪后 %s ConfigMap 应保留: %v", release, err)
+		}
+		if _, err := client.CoreV1().Secrets(ns).Get(ctx, "sec-hist-"+release, metav1.GetOptions{}); err != nil {
+			t.Fatalf("二次修剪后 %s Secret 应保留: %v", release, err)
+		}
+	}
+	for _, release := range []string{"release-1", "release-3"} {
+		if _, err := client.CoreV1().ConfigMaps(ns).Get(ctx, "cm-hist-"+release, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("%s 应已删除: %v", release, err)
+		}
+	}
+}
+
+func TestPruneOldReleasesRejectsInvalidIdentity(t *testing.T) {
+	r, _, c, _ := runtimeFixture(t)
+	c.Release.ID = ""
+	if _, err := r.PruneOldReleases(ctx, c, 5); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("缺少发布身份必须拒绝: %v", err)
+	}
+}
+
+// Cleanup deletes the whole collected batch with the lease checked exactly
+// once per batch, unowned objects untouched, and IsNotFound outcomes tolerated.
+// (True parallelism is asserted separately in
+// TestRemoveCleanupTargetsRunsDeletesConcurrently because the fake clientset
+// serializes every API invocation under one lock.)
+func TestApplicationCleanupChecksLeaseOncePerBatchAndToleratesNotFound(t *testing.T) {
+	a, client, _ := fixture(t)
+	task := CleanupTask{WorkspaceID: "workspace-1", ApplicationID: "app-1", SpaceSlug: "team", AppName: "demo"}
+	if err := a.BootstrapBuildNamespace(ctx, task.SpaceSlug, task.WorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BootstrapRuntimeNamespace(ctx, task.SpaceSlug, task.WorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	buildNS, runtimeNS := BuildNamespaceFor(task.SpaceSlug), RuntimeNamespaceFor(task.SpaceSlug)
+	metadata := func(namespace, name, application string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Namespace: namespace, Name: name, ResourceVersion: "42", Labels: labelsFor(task.WorkspaceID, application, a.config.Node.UID)}
+	}
+	for i := 0; i < 4; i++ {
+		name := "build-job-" + strconv.Itoa(i)
+		if _, err := client.BatchV1().Jobs(buildNS).Create(ctx, &batchv1.Job{ObjectMeta: metadata(buildNS, name, task.ApplicationID)}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.CoreV1().Secrets(buildNS).Create(ctx, &corev1.Secret{ObjectMeta: metadata(buildNS, "build-secret-"+strconv.Itoa(i), task.ApplicationID), Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, object := range []struct{ kind, name string }{
+		{"deployment", DeployedName(task.AppName)},
+		{"configmap", "runtime-config"},
+		{"secret", "runtime-secret"},
+	} {
+		switch object.kind {
+		case "deployment":
+			if _, err := client.AppsV1().Deployments(runtimeNS).Create(ctx, &appsv1.Deployment{ObjectMeta: metadata(runtimeNS, object.name, task.ApplicationID)}, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		case "configmap":
+			if _, err := client.CoreV1().ConfigMaps(runtimeNS).Create(ctx, &corev1.ConfigMap{ObjectMeta: metadata(runtimeNS, object.name, task.ApplicationID)}, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		case "secret":
+			if _, err := client.CoreV1().Secrets(runtimeNS).Create(ctx, &corev1.Secret{ObjectMeta: metadata(runtimeNS, object.name, task.ApplicationID), Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A different application's secret must survive cleanup untouched.
+	if _, err := client.CoreV1().Secrets(runtimeNS).Create(ctx, &corev1.Secret{ObjectMeta: metadata(runtimeNS, "other-secret", "other-app"), Type: corev1.SecretTypeOpaque}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// IsNotFound on one delete must not fail the batch (already-gone target).
+	client.PrependReactor("delete", "jobs", func(action ktesting.Action) (bool, kruntime.Object, error) {
+		if action.(ktesting.DeleteAction).GetName() == "build-job-2" {
+			return true, nil, apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: "jobs"}, "build-job-2")
+		}
+		return false, nil, nil
+	})
+	var mu sync.Mutex
+	beforeCalls := 0
+	check := func(context.Context) error {
+		mu.Lock()
+		defer mu.Unlock()
+		beforeCalls++
+		return nil
+	}
+	done, volumes, err := a.CleanupApplication(ctx, task, check)
+	if err != nil || done || volumes {
+		t.Fatalf("首轮清理: done=%v volumes=%v err=%v", done, volumes, err)
+	}
+	mu.Lock()
+	calls := beforeCalls
+	mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("授权检查应每批一次: %d", calls)
+	}
+	for i := 0; i < 4; i++ {
+		if i == 2 {
+			continue
+		}
+		if _, err := client.BatchV1().Jobs(buildNS).Get(ctx, "build-job-"+strconv.Itoa(i), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("build-job-%d 应已删除: %v", i, err)
+		}
+		if _, err := client.CoreV1().Secrets(buildNS).Get(ctx, "build-secret-"+strconv.Itoa(i), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("build-secret-%d 应已删除: %v", i, err)
+		}
+	}
+	if _, err := client.BatchV1().Jobs(buildNS).Get(ctx, "build-job-2", metav1.GetOptions{}); err != nil {
+		t.Fatalf("NotFound目标应视为已处理: %v", err)
+	}
+	if _, err := client.AppsV1().Deployments(runtimeNS).Get(ctx, DeployedName(task.AppName), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("runtime Deployment 应已删除")
+	}
+	if _, err := client.CoreV1().ConfigMaps(runtimeNS).Get(ctx, "runtime-config", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("runtime ConfigMap 应已删除")
+	}
+	if _, err := client.CoreV1().Secrets(runtimeNS).Get(ctx, "runtime-secret", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("runtime Secret 应已删除")
+	}
+	if _, err := client.CoreV1().Secrets(runtimeNS).Get(ctx, "other-secret", metav1.GetOptions{}); err != nil {
+		t.Fatalf("其他应用不得被清理: %v", err)
+	}
+	// Second pass with an empty workload: no delete batch, so the lease is not
+	// checked again and cleanup reports done. (Tracker-level delete bypasses
+	// the NotFound reactor above.)
+	if err := client.Tracker().Delete(schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}, buildNS, "build-job-2"); err != nil {
+		t.Fatal(err)
+	}
+	done, volumes, err = a.CleanupApplication(ctx, task, check)
+	if err != nil || !done || volumes {
+		t.Fatalf("收尾确认: done=%v volumes=%v err=%v", done, volumes, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if beforeCalls != 1 {
+		t.Fatalf("空批次不得再次检查授权: %d", beforeCalls)
+	}
+}
+
+// removeCleanupTargets must delete a batch with bounded concurrency and exact
+// UID+ResourceVersion preconditions. Injected remove closures coordinate via
+// channels, so a serial implementation fails deterministically (arrivals
+// stall until the deadline) instead of depending on timing luck.
+func TestRemoveCleanupTargetsRunsDeletesConcurrently(t *testing.T) {
+	const total = 4
+	var mu sync.Mutex
+	inFlight, maxInFlight, beforeCalls := 0, 0, 0
+	arrived := make(chan string, total)
+	release := make(chan struct{})
+	targets := make([]cleanupTarget, 0, total)
+	for i := 0; i < total; i++ {
+		name := "target-" + strconv.Itoa(i)
+		uid := types.UID("uid-" + name)
+		targets = append(targets, cleanupTarget{
+			object: &metav1.ObjectMeta{Name: name, Namespace: "runtime", UID: uid, ResourceVersion: "42"},
+			remove: func(_ context.Context, n string, options metav1.DeleteOptions) error {
+				if options.Preconditions == nil || options.Preconditions.UID == nil || *options.Preconditions.UID != uid || options.Preconditions.ResourceVersion == nil || *options.Preconditions.ResourceVersion != "42" {
+					return errors.New("删除缺少 UID/resourceVersion 前置条件")
+				}
+				mu.Lock()
+				inFlight++
+				if inFlight > maxInFlight {
+					maxInFlight = inFlight
+				}
+				mu.Unlock()
+				arrived <- n
+				select {
+				case <-release:
+				case <-time.After(3 * time.Second):
+				}
+				mu.Lock()
+				inFlight--
+				mu.Unlock()
+				return nil
+			},
+		})
+	}
+	done := make(chan error, 1)
+	var deleted int
+	go func() {
+		count, err := removeCleanupTargets(ctx, targets, func(context.Context) error {
+			mu.Lock()
+			defer mu.Unlock()
+			beforeCalls++
+			return nil
+		})
+		mu.Lock()
+		deleted = count
+		mu.Unlock()
+		done <- err
+	}()
+	deadline := time.After(1 * time.Second)
+	for i := 0; i < total; i++ {
+		select {
+		case <-arrived:
+		case <-deadline:
+			t.Fatal("删除未并发执行（串行实现会在截止时间内卡住）")
+		}
+	}
+	mu.Lock()
+	peak := maxInFlight
+	mu.Unlock()
+	if peak < 2 {
+		t.Fatalf("并发删除应至少同时有两个在途: %d", peak)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("并发批次不应报错: %v", err)
+	}
+	if deleted != total {
+		t.Fatalf("应删除全部目标: %d", deleted)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if beforeCalls != 1 {
+		t.Fatalf("before 应每批一次: %d", beforeCalls)
+	}
+}
+
+// Deletion targets already marked deleting are skipped without an API call
+// (before is not invoked for them), and an empty batch authorizes nothing.
+func TestRemoveCleanupTargetsSkipsDeletingAndEmptyBatches(t *testing.T) {
+	var mu sync.Mutex
+	removes, beforeCalls := 0, 0
+	live := cleanupTarget{
+		object: &metav1.ObjectMeta{Name: "live", Namespace: "runtime", UID: "uid-live", ResourceVersion: "1"},
+		remove: func(context.Context, string, metav1.DeleteOptions) error {
+			mu.Lock()
+			defer mu.Unlock()
+			removes++
+			return nil
+		},
+	}
+	deleting := cleanupTarget{
+		object: &metav1.ObjectMeta{Name: "deleting", Namespace: "runtime", UID: "uid-deleting", ResourceVersion: "1", DeletionTimestamp: ptr(metav1.Now())},
+		remove: func(context.Context, string, metav1.DeleteOptions) error {
+			t.Fatal("deleting中的目标不得再次删除")
+			return nil
+		},
+	}
+	count, err := removeCleanupTargets(ctx, []cleanupTarget{live, deleting}, func(context.Context) error {
+		mu.Lock()
+		defer mu.Unlock()
+		beforeCalls++
+		return nil
+	})
+	if err != nil || count != 1 {
+		t.Fatalf("只应删除活跃目标: %d %v", count, err)
+	}
+	count, err = removeCleanupTargets(ctx, nil, func(context.Context) error {
+		mu.Lock()
+		defer mu.Unlock()
+		beforeCalls++
+		return nil
+	})
+	if err != nil || count != 0 {
+		t.Fatalf("空批次必须直接返回: %d %v", count, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if removes != 1 || beforeCalls != 1 {
+		t.Fatalf("批次授权与删除次数不符: removes=%d before=%d", removes, beforeCalls)
 	}
 }

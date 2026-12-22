@@ -73,6 +73,11 @@ type BuildEvidence struct {
 var buildIDPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,127}$`)
 var snapshotHashPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
+// defaultBuildJobTTLSeconds expires finished pod-mode build Jobs one hour
+// after completion so completed Jobs (and, via the controller OwnerReference
+// on the auth Secret, their build credentials) stop accumulating on the node.
+const defaultBuildJobTTLSeconds int32 = 3600
+
 func safeRelative(value string) bool {
 	return value != "" && !path.IsAbs(value) && path.Clean(value) == value && value != ".." && !strings.HasPrefix(value, "../") && !strings.ContainsAny(value, "\\\x00\r\n")
 }
@@ -250,7 +255,7 @@ func (a *Adapter) buildObjects(t BuildTask) (*batchv1.Job, *corev1.Secret, error
 	} else {
 		podSpec.NodeName = t.Node.Name
 	}
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: t.JobName, Namespace: a.buildNamespace(t), Labels: l, Annotations: annotations}, Spec: batchv1.JobSpec{BackoffLimit: ptr(int32(0)), ActiveDeadlineSeconds: ptr(int64(a.config.BuildDeadline.Seconds())), Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: copyLabels(l)}, Spec: podSpec}}}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: t.JobName, Namespace: a.buildNamespace(t), Labels: l, Annotations: annotations}, Spec: batchv1.JobSpec{BackoffLimit: ptr(int32(0)), ActiveDeadlineSeconds: ptr(int64(a.config.BuildDeadline.Seconds())), TTLSecondsAfterFinished: ptr(defaultBuildJobTTLSeconds), Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: copyLabels(l)}, Spec: podSpec}}}
 	return job, secret, nil
 }
 func (a *Adapter) verifyJob(t BuildTask, job *batchv1.Job) error {
@@ -303,7 +308,23 @@ func (a *Adapter) verifyExistingJob(t BuildTask, job *batchv1.Job) error {
 	return nil
 }
 
-func (a *Adapter) ensureBuildSecret(ctx context.Context, want *corev1.Secret) error {
+// ensureBuildSecret idempotently creates the attempt-scoped auth Secret after
+// its Job exists, attaching a controller OwnerReference to the verified Job so
+// the Secret is garbage-collected together with the TTL-expired Job and no
+// build credential outlives its attempt. Called only on fully validated Run
+// paths (never on the credential-less Reconcile recovery path), it relies on
+// the existing create verb only: K8s accepts metadata.ownerReferences on
+// immutable Secrets, and the retry-on-next-Run flow covers a Job that was
+// created before a crash lost its Secret (kubelet retries the volume mount
+// until the Secret appears moments later).
+func (a *Adapter) ensureBuildSecret(ctx context.Context, t BuildTask, job *batchv1.Job) error {
+	_, want, err := a.buildObjects(t)
+	if err != nil {
+		return err
+	}
+	if job.UID != "" {
+		want.OwnerReferences = []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID, Controller: ptr(true), BlockOwnerDeletion: ptr(true)}}
+	}
 	got, err := a.client.CoreV1().Secrets(want.Namespace).Get(ctx, want.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		got, err = a.client.CoreV1().Secrets(want.Namespace).Create(ctx, want, metav1.CreateOptions{})
@@ -324,6 +345,12 @@ func (a *Adapter) ensureBuildSecret(ctx context.Context, want *corev1.Secret) er
 }
 
 // Run 同一attempt永远使用同一Job名，先读后建；不明确的创建结果交给下一次同名查询恢复。
+// Pod-mode builds create the Job (carrying TTLSecondsAfterFinished) first and
+// only then create the attempt's auth Secret with a controller OwnerReference
+// to the verified Job: no new RBAC verbs are needed (secrets/create only),
+// the Secret is garbage-collected together with the TTL-expired Job, and a
+// retry rebuilds a Secret lost between Job and Secret creation (the Pod
+// volume mount waits for the Secret to appear).
 func (a *Adapter) Run(ctx context.Context, t BuildTask) (BuildEvidence, error) {
 	if err := t.validate(); err != nil {
 		return BuildEvidence{}, err
@@ -339,6 +366,11 @@ func (a *Adapter) Run(ctx context.Context, t BuildTask) (BuildEvidence, error) {
 		if err = a.verifyJob(t, job); err != nil {
 			return BuildEvidence{}, err
 		}
+		// The Job survived but its auth Secret may have been lost mid-Run (Job
+		// is created first): a retry rebuilds the Secret against the verified Job.
+		if err := a.ensureBuildSecret(ctx, t, job); err != nil {
+			return BuildEvidence{}, err
+		}
 		return a.buildEvidence(ctx, t, job)
 	}
 	if !apierrors.IsNotFound(err) {
@@ -350,11 +382,8 @@ func (a *Adapter) Run(ctx context.Context, t BuildTask) (BuildEvidence, error) {
 	if err := a.checkNode(ctx, t.Node); err != nil {
 		return BuildEvidence{}, err
 	}
-	want, secret, err := a.buildObjects(t)
+	want, _, err := a.buildObjects(t)
 	if err != nil {
-		return BuildEvidence{}, err
-	}
-	if err := a.ensureBuildSecret(ctx, secret); err != nil {
 		return BuildEvidence{}, err
 	}
 	job, err = a.client.BatchV1().Jobs(a.buildNamespace(t)).Create(ctx, want, metav1.CreateOptions{})
@@ -365,6 +394,9 @@ func (a *Adapter) Run(ctx context.Context, t BuildTask) (BuildEvidence, error) {
 		return BuildEvidence{}, err
 	}
 	if err = a.verifyJob(t, job); err != nil {
+		return BuildEvidence{}, err
+	}
+	if err := a.ensureBuildSecret(ctx, t, job); err != nil {
 		return BuildEvidence{}, err
 	}
 	return a.buildEvidence(ctx, t, job)

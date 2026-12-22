@@ -26,7 +26,11 @@ func (c *WorkerClient) startCleanup(ctx context.Context, client platformv1connec
 	// 清理操作可重复执行。连接中断或结果未送达时，由控制面在租约到期后重新投递。
 	go func() {
 		defer func() { c.mu.Lock(); delete(c.active, key); c.mu.Unlock() }()
-		work, cancel := context.WithTimeout(ctx, 25*time.Second)
+		// Per-cleanup-command timeout must cover one generation-guard check plus
+		// a bounded-concurrency delete batch (see kube.cleanupDeleteConcurrency):
+		// applications accumulated many historical objects before release GC
+		// existed, so the old 25s budget could expire mid-batch.
+		work, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
 		check := func(checkCtx context.Context) error {
 			response, err := client.CheckApplicationCleanup(checkCtx, connect.NewRequest(lease))
