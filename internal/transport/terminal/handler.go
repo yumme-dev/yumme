@@ -139,6 +139,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 5. Capacity: limits are enforced before hijacking the connection.
 	session, reserveErr := h.broker.Reserve(principal, target, shell, podName, container, uint32(cols), uint32(rows))
 	if reserveErr != nil {
+		if errors.Is(reserveErr, ErrClosed) {
+			h.reject(w, workspaceID, appID, principal, http.StatusServiceUnavailable, "unavailable", "服务正在关闭", ReasonShutdown)
+			return
+		}
 		h.reject(w, workspaceID, appID, principal, http.StatusTooManyRequests, "resource_exhausted", "终端会话数已达上限", "DENIED_CAPACITY")
 		return
 	}

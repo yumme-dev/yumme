@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -146,11 +147,20 @@ func TestReserveRunCloseAllRace(t *testing.T) {
 		}
 	}
 	f.transport.waitForKind(t, KindClose, 1)
-	// After CloseAll every new upgrade is rejected outright.
-	conn, _, dialErr := dialTerminal(t, f, testPublicBaseURL)
+	// After CloseAll every new upgrade is rejected with 503 Service Unavailable
+	// and audited as SHUTDOWN rather than capacity exhaustion.
+	conn, resp, dialErr := dialTerminal(t, f, testPublicBaseURL)
 	if dialErr == nil {
 		_ = conn.Close()
 		t.Fatal("closed broker must reject new sessions")
+	}
+	if resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("closed broker must return 503, got %v", resp)
+	}
+	for _, record := range f.auditor.all() {
+		if record.result != ReasonShutdown {
+			t.Fatalf("unexpected post-close audit reason %q, want %s", record.result, ReasonShutdown)
+		}
 	}
 	waitFor(t, func() bool { return f.broker.ActiveSessions() == 0 }, "all sessions cleanup")
 }

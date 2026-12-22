@@ -104,6 +104,10 @@ const (
 // ErrCapacity reports the per-application or global session limit is reached.
 var ErrCapacity = errors.New("terminal session limit reached")
 
+// ErrClosed reports the terminal broker is shutting down and no longer accepts
+// new sessions.
+var ErrClosed = errors.New("terminal broker closed")
+
 // Target identifies the exec destination resolved for one browser session.
 type Target struct {
 	// NodeID is the enrolled worker node running the application pod.
@@ -237,7 +241,7 @@ func (b *Broker) Reserve(principal authorization.Principal, target Target, shell
 	// A broker closed by CloseAll must not register new sessions: Run would
 	// reject the connection and the table entry would leak.
 	if b.closed {
-		return nil, ErrCapacity
+		return nil, ErrClosed
 	}
 	if len(b.sessions) >= b.maxGlobal {
 		return nil, ErrCapacity
