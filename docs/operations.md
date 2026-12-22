@@ -183,11 +183,13 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 - **输出仓库校验**：输出仓库凭据必须先经全局管理员执行 `VerifyRegistry`（真实网络/认证探测，可选读取引用）通过后方可用于构建与部署；凭据更新会重置校验状态，需重新验证。
 - **构建执行形态**：All-in-One 全容器化部署默认以 DaemonSet 形态在每个构建节点（标签 `yumme.dev/build-node=true`）运行无状态 rootless `yumme-buildkit`（各 Pod `tcp://<pod-ip>:1234`，worker 按「上次节点优先 → 应用一致性哈希 → 溢出最空闲节点」粘性调度；无可达 Pod 时回退 `tcp://yumme-buildkit:1234`），并发构建按尝试隔离目录互不干扰；若改用宿主机 rootless BuildKit 守护（`--buildkit-addr unix://...` + `--buildctl-path`），宿主机需配置 `uidmap` 与 `kernel.apparmor_restrict_unprivileged_userns=0`，并为守护的 `buildkitd.toml` 单独配置镜像加速；使用 Railpack 时，worker 执行用户需对 `--railpack-path` 二进制具备 `0755` 权限，离线或访问 GitHub 受限环境可预置 `mise` 并通过 `--railpack-frontend-image` 固定前端镜像 digest。集群清单内置 `yumme-buildkit-ingress` NetworkPolicy：TCP/1234 仅允许 `yumme-system` 内 `yumme-worker` 的 Pod 访问，构建后端不对集群外暴露（策略是否生效取决于安装侧 CNI）。
 - **非 root 应用镜像**：应用运行容器默认要求 `runAsNonRoot`（固定非 root UID），使用官方镜像时应选择非 root 变体（如 `nginxinc/nginx-unprivileged:alpine`），示例见 [部署示例](../examples/README.md)。
+- **混合架构节点（`linux/amd64` + `linux/arm64`）**：集群可混合两种架构的节点，应用与构建 Pod 按 `kubernetes.io/os` / `kubernetes.io/arch` `nodeSelector` 交由 `kube-scheduler` 匹配节点；构建按目标架构严格路由到运行匹配架构 BuildKit 的构建节点，无匹配架构的就绪构建节点时构建快速失败并提示原因。构建产物面向受理时执行节点的架构，部署校验产物平台与运行节点平台一致；直接镜像发布要求镜像与运行节点架构兼容（发布平台冻结为运行节点平台）。
 - **k3s 与私有仓库配置**：带端口的私有仓库凭据键使用完整 `host:port`；k3s 的 `certs.d` 目录名须为字面主机名（含端口），`config.yaml` 中避免残留占位 `tls-san`。
 
 ### 7.2 当前范围与已知限制
 
 - Railpack Pod 模式目前通过日志查看规划阶段，任务失败对外仍使用通用构建失败码。
-- 第一期不含：应用多副本、跨节点自动迁移、多容器编排、模板应用（含托管数据库）的定时备份与公网暴露、Git PR 预览环境、复杂告警/APM/Trace、计费、跨实例自动迁移（控制面本身已支持多副本，见 [控制面多副本部署](#控制面多副本部署ha)）。
+- 第一期不含：跨节点自动迁移、多容器编排、模板应用（含托管数据库）的定时备份与公网暴露、Git PR 预览环境、复杂告警/APM/Trace、计费、跨实例自动迁移（控制面本身已支持多副本，见 [控制面多副本部署](#控制面多副本部署ha)；应用运行副本数支持 1～16，挂载持久卷的应用固定 1 副本，见 [技术文档](technical.md#4-运行发布与资源回收)）。
+- 一键安装与扩容脚本（`install.sh` / `join.sh`）当前默认仅放行 `linux/amd64` 主机，非 amd64 主机直接报错退出（`--force` 可跳过该检查）；控制面 / worker 镜像与应用、构建的平台调度已支持 `linux/amd64` + `linux/arm64`。
 - rootless BuildKit 不构成对任意陌生租户代码的强隔离承诺；节点权限最小 RBAC 与 NetworkPolicy 是否生效仍取决于安装侧 CNI 与集群配置。
 - 已知权衡：自动化 E2E 连续全量运行前需清理登录/授权频控键或等待频控窗口。测试与自动化验证入口见 [技术文档](technical.md#8-测试与验证入口)。
