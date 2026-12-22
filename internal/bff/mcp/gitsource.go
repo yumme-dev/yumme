@@ -28,13 +28,13 @@ func registerGitSourceTools(server *sdk.Server, s scope) {
 		return
 	}
 	typedTool(server, "git_source_get", "读取指定应用已保存的 Git 仓库配置与 webhook 地址；令牌永不回传。", annotations(true, false, true, false), func(ctx context.Context, in gitSourceGetInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位无效")
 		}
-		v, err := s.services.GitSources.Get(ctx, s.principal, in.WorkspaceID, in.ApplicationID)
+		v, err := s.services.GitSources.Get(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -44,7 +44,7 @@ func registerGitSourceTools(server *sdk.Server, s scope) {
 		return map[string]any{"configured": true, "source": *v}, nil
 	})
 	typedTool(server, "git_build_trigger", "从已保存的 Git 仓库触发一次构建；worker 在派发时浅克隆仓库，控制面不拉取源码。", annotations(false, false, true, true), func(ctx context.Context, in gitBuildTriggerInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || in.ExpectedPolicyRevision < 1 {
@@ -61,7 +61,7 @@ func registerGitSourceTools(server *sdk.Server, s scope) {
 		if in.AutoDeploy && in.RuntimeConfigRevision < 1 {
 			return nil, toolError("INVALID_ARGUMENT", "autoDeploy 需要运行配置版本")
 		}
-		source, err := s.services.GitSources.Get(ctx, s.principal, in.WorkspaceID, in.ApplicationID)
+		source, err := s.services.GitSources.Get(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -72,7 +72,7 @@ func registerGitSourceTools(server *sdk.Server, s scope) {
 		if branch == "" {
 			branch = source.Branch
 		}
-		v, err := s.services.Builds.CreateGitBuild(ctx, s.principal, in.WorkspaceID, in.ApplicationID, build.GitBuildInput{
+		v, err := s.services.Builds.CreateGitBuild(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, build.GitBuildInput{
 			RepoURL: source.RepoURL, Branch: branch, CommitSHA: in.CommitSHA,
 			AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: in.RuntimeConfigRevision,
 			ExpectedPolicyRevision: in.ExpectedPolicyRevision, IdempotencyKey: in.IdempotencyKey,

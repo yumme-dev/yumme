@@ -25,7 +25,9 @@ type GitSourceHandler struct {
 }
 
 func NewGitSourceHandler(sources *gitsource.Service, builds *build.Service, log *zap.Logger, opts ...connect.HandlerOption) (string, http.Handler) {
-	return platformv1connect.NewGitSourceServiceHandler(&GitSourceHandler{Sources: sources, Builds: builds, Log: log}, append(opts, connect.WithCodec(StrictJSONCodec{}), connect.WithInterceptors(ValidationInterceptor()))...)
+	// ReadMaxBytes matches every other Connect handler: a request body past
+	// 1 MiB is rejected before decoding instead of being buffered whole.
+	return platformv1connect.NewGitSourceServiceHandler(&GitSourceHandler{Sources: sources, Builds: builds, Log: log}, append(opts, connect.WithReadMaxBytes(1<<20), connect.WithCodec(StrictJSONCodec{}), connect.WithInterceptors(ValidationInterceptor()))...)
 }
 
 func gitSourceMessage(v gitsource.GitSource) *platformv1.GitSource {

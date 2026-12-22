@@ -42,6 +42,10 @@ type session struct {
 	// request ID; entries are bounded per session and removed on completion.
 	machineBuildConfigWaiters map[string]chan *platformv1.WorkerMachineBuildConfigResponse
 	applicationCleanup        bool
+	// checkMu guards checkedAt: the writer, receiver, and schedule goroutines
+	// of one stream all call check concurrently.
+	checkMu   sync.Mutex
+	checkedAt time.Time
 }
 type Gateway struct {
 	config   Config
@@ -62,8 +66,11 @@ func New(config Config) (*Gateway, error) {
 	if config.MaxSessions < 1 || config.MaxSessions > 10000 {
 		return nil, workerprotocol.ErrProtocol
 	}
+	// 256 absorbs container web terminal bursts: exec commands are relayed
+	// onto the same per-node queue as build/deployment traffic, and the
+	// non-fatal drop path keeps a full queue from killing the stream.
 	if config.QueueSize == 0 {
-		config.QueueSize = 64
+		config.QueueSize = 256
 	}
 	if config.QueueSize < 4 || config.QueueSize > 1024 {
 		return nil, workerprotocol.ErrProtocol
@@ -121,7 +128,21 @@ func peer(ctx context.Context) (*x509.Certificate, error) {
 	}
 	return certificate, nil
 }
+
+// peerCheckTTL bounds how long a verified peer identity plus live presence
+// row stays trusted between stream frames. Frames arrive far more often than
+// identities rotate, so the cache removes ~3 PostgreSQL queries per frame;
+// the TTL only delays re-verification, never revocation: Revoke cancels the
+// session context directly and every send/receive path exits on ctx.
+const peerCheckTTL = 5 * time.Second
+
 func (g *Gateway) check(ctx context.Context, s *session) error {
+	s.checkMu.Lock()
+	fresh := !s.checkedAt.IsZero() && time.Since(s.checkedAt) < peerCheckTTL
+	s.checkMu.Unlock()
+	if fresh {
+		return nil
+	}
 	identity, err := g.config.Peers.VerifyPeer(ctx, s.certificate)
 	if err != nil {
 		return workerprotocol.ErrIdentity
@@ -136,6 +157,9 @@ func (g *Gateway) check(ctx context.Context, s *session) error {
 	if count != 1 {
 		return workerprotocol.ErrIdentity
 	}
+	s.checkMu.Lock()
+	s.checkedAt = time.Now()
+	s.checkMu.Unlock()
 	return nil
 }
 func (g *Gateway) enqueue(s *session, message *platformv1.ControlEnvelope) error {
@@ -146,6 +170,22 @@ func (g *Gateway) enqueue(s *session, message *platformv1.ControlEnvelope) error
 		return nil
 	default:
 		s.cancel()
+		return workerprotocol.ErrSpoolFull
+	}
+}
+
+// enqueueNonFatal places message on the session queue but never cancels the
+// stream when the queue is full: it is used for commands a caller already
+// treats as best-effort (container web terminal input), where one dropped
+// frame must not disconnect the whole node's worker mTLS stream. Protocol
+// traffic such as acks and welcome frames keeps using enqueue.
+func (g *Gateway) enqueueNonFatal(s *session, message *platformv1.ControlEnvelope) error {
+	select {
+	case <-s.ctx.Done():
+		return workerprotocol.ErrIdentity
+	case s.queue <- message:
+		return nil
+	default:
 		return workerprotocol.ErrSpoolFull
 	}
 }
@@ -164,6 +204,11 @@ func (g *Gateway) Revoke(nodeID, serial string) {
 	}
 }
 
+// DisconnectCallback exposes the configured OnDisconnect hook (nil when
+// unset) so assembly tests can verify the terminal broker is wired without
+// reaching into gateway internals.
+func (g *Gateway) DisconnectCallback() func(string) { return g.config.OnDisconnect }
+
 // SendExecCommand relays one container web terminal exec command onto the
 // node's live control stream, implementing terminal.ExecTransport. Offline
 // or unknown nodes fail closed; the broker surfaces the failure to the browser.
@@ -175,7 +220,9 @@ func (g *Gateway) SendExecCommand(_ context.Context, nodeID string, command *pla
 	if closed || s == nil || command == nil {
 		return workerprotocol.ErrIdentity
 	}
-	return g.enqueue(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_ExecCommand{ExecCommand: command}})
+	// A bursty web terminal must never tear down the cluster's worker mTLS
+	// stream; a full queue surfaces ErrSpoolFull to the browser instead.
+	return g.enqueueNonFatal(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_ExecCommand{ExecCommand: command}})
 }
 
 // Close 阻止后续认证流并取消现有流；调用 Wait 等待异步数据库清理完成。
@@ -253,6 +300,10 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 		return err
 	}
 	s := &session{identity: identity, certificate: certificate, owner: owner, nonce: nonce, ctx: connectionCtx, cancel: cancel, queue: make(chan *platformv1.ControlEnvelope, g.config.QueueSize), applicationCleanup: hello.GetApplicationCleanup()}
+	// Reserve the node slot first so concurrent connections for the same node
+	// serialize deterministically, then run the openPresence UPDATE without
+	// holding g.mu: the DB round-trip must not stall Close, Revoke, or
+	// SendExecCommand, which all take the same lock.
 	g.mu.Lock()
 	if g.closed {
 		g.mu.Unlock()
@@ -263,21 +314,46 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 		g.mu.Unlock()
 		return connect.NewError(connect.CodeResourceExhausted, workerprotocol.ErrSpoolFull)
 	}
+	g.sessions[identity.NodeID] = s
+	g.mu.Unlock()
 	if err := g.openPresence(connectionCtx, s); err != nil {
+		// Roll the reservation back only if a newer session has not already
+		// replaced us; that replacement owns the slot from here on.
+		g.mu.Lock()
+		if g.sessions[identity.NodeID] == s {
+			if old != nil {
+				g.sessions[identity.NodeID] = old
+			} else {
+				delete(g.sessions, identity.NodeID)
+			}
+		}
 		g.mu.Unlock()
 		return connect.NewError(connect.CodeUnauthenticated, workerprotocol.ErrIdentity)
 	}
-	g.sessions[identity.NodeID] = s
 	if old != nil {
-		old.cancel()
+		// The presence epoch/owner now belong to this stream; stop the
+		// replaced connection unless an even newer session took the slot.
+		g.mu.Lock()
+		replacedAgain := g.sessions[identity.NodeID] != s
+		g.mu.Unlock()
+		if !replacedAgain {
+			old.cancel()
+		}
 	}
-	g.mu.Unlock()
 	defer func() {
+		replaced := false
 		g.mu.Lock()
 		if g.sessions[identity.NodeID] == s {
 			delete(g.sessions, identity.NodeID)
+		} else {
+			replaced = true
 		}
 		g.mu.Unlock()
+		// Fire outside g.mu: the callback tears down terminal sessions and
+		// must not run while the gateway lock is held.
+		if !replaced && g.config.OnDisconnect != nil {
+			g.config.OnDisconnect(identity.NodeID)
+		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		g.report(g.closePresence(cleanup, s))

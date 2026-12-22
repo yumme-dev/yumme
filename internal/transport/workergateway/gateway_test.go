@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -499,6 +500,136 @@ func TestBuildLogAcknowledgesIdenticalRetransmissionAndRejectsConflictingPayload
 		if index == 2 && message.GetRejection() == nil {
 			t.Fatal("冲突内容未拒绝")
 		}
+	}
+}
+
+type countingPeerVerifier struct {
+	PeerVerifier
+	mu    sync.Mutex
+	calls int
+}
+
+func (v *countingPeerVerifier) VerifyPeer(ctx context.Context, certificate *x509.Certificate) (enrollment.Identity, error) {
+	v.mu.Lock()
+	v.calls++
+	v.mu.Unlock()
+	return v.PeerVerifier.VerifyPeer(ctx, certificate)
+}
+
+func (v *countingPeerVerifier) callCount() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.calls
+}
+
+// check() must cache the VerifyPeer + presence-row verification for the
+// short peerCheckTTL so per-frame checks stop issuing 3 PostgreSQL queries
+// per frame, and must re-verify once the TTL lapses.
+func TestCheckCachesPeerVerificationWithinTTL(t *testing.T) {
+	env := setupTLS(t, nil)
+	counter := &countingPeerVerifier{PeerVerifier: env.enroll}
+	env.gateway.config.Peers = counter
+	workerCert, err := x509.ParseCertificate(env.tlsConfig.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.Exec("UPDATE execution_nodes SET connection_epoch = 7, connection_owner = 'conn_cache' WHERE id = 301").Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &session{ctx: ctx, identity: env.identity, certificate: workerCert, epoch: 7, owner: "conn_cache"}
+	for i := 0; i < 10; i++ {
+		if err := env.gateway.check(ctx, s); err != nil {
+			t.Fatalf("check %d: %v", i, err)
+		}
+	}
+	if calls := counter.callCount(); calls != 1 {
+		t.Fatalf("TTL 内重复 check 应命中缓存，VerifyPeer=%d", calls)
+	}
+	s.checkMu.Lock()
+	s.checkedAt = time.Now().Add(-2 * peerCheckTTL)
+	s.checkMu.Unlock()
+	if err := env.gateway.check(ctx, s); err != nil {
+		t.Fatalf("过期后 check: %v", err)
+	}
+	if calls := counter.callCount(); calls != 2 {
+		t.Fatalf("TTL 过期后必须重新校验，VerifyPeer=%d", calls)
+	}
+}
+
+// A bursty web terminal must never cancel the worker mTLS stream: a full
+// queue drops the exec command with ErrSpoolFull and leaves the session
+// running, while a drained queue delivers it normally.
+func TestSendExecCommandFullQueueDropsWithoutCancelingStream(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &session{ctx: ctx, identity: enrollment.Identity{NodeID: "301"}, queue: make(chan *platformv1.ControlEnvelope, 1)}
+	s.queue <- &platformv1.ControlEnvelope{}
+	gateway := &Gateway{config: Config{QueueSize: 1}, sessions: map[string]*session{"301": s}}
+	command := &platformv1.WorkerExecCommand{SessionId: "term_1", Kind: "STDIN"}
+	if err := gateway.SendExecCommand(context.Background(), "301", command); !errors.Is(err, workerprotocol.ErrSpoolFull) {
+		t.Fatalf("队满应返回 ErrSpoolFull=%v", err)
+	}
+	if s.ctx.Err() != nil {
+		t.Fatal("队满不得取消 worker 会话流")
+	}
+	select {
+	case <-s.queue:
+	default:
+		t.Fatal("预置消息丢失")
+	}
+	if err := gateway.SendExecCommand(context.Background(), "301", command); err != nil {
+		t.Fatalf("空闲队列应接受命令=%v", err)
+	}
+	select {
+	case message := <-s.queue:
+		if message.GetExecCommand() != command {
+			t.Fatal("命令未入队")
+		}
+	default:
+		t.Fatal("命令未入队")
+	}
+	if s.ctx.Err() != nil {
+		t.Fatal("正常投递不得取消 worker 会话流")
+	}
+}
+
+// OnDisconnect fires exactly when the node's only live stream is removed;
+// the terminal broker uses it to end browser sessions bound to the node.
+func TestOnDisconnectFiresWhenWorkerStreamDrops(t *testing.T) {
+	fired := make(chan string, 4)
+	env := setupTLS(t, func(config *Config) {
+		config.OnDisconnect = func(nodeID string) { fired <- nodeID }
+	})
+	stream, cancel := openStream(t, env, "301", "worker-1")
+	defer cancel()
+	if _, err := stream.Receive(); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case nodeID := <-fired:
+		if nodeID != "301" {
+			t.Fatalf("OnDisconnect 节点=%s", nodeID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker 断开后 OnDisconnect 未触发")
+	}
+	// OnDisconnect fires immediately upon removing the session (before the
+	// post-disconnect closePresence DB update completes), so poll briefly for
+	// ConnectedAt to clear.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		var state struct{ ConnectedAt *time.Time }
+		err := env.db.Table("execution_nodes").Where("id='301'").Take(&state).Error
+		if err == nil && state.ConnectedAt == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("断开后在线事实未清理: %+v %v", state, err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

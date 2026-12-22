@@ -39,6 +39,12 @@ func NewHTTPHandler(config Config, services Services) (http.Handler, error) {
 	}
 	resource := base + ResourcePath
 	metadataURL := base + MetadataPath
+	// SDK 服务器与全部工具注册只在启动时构建一次；每请求主体经
+	// context.Context 传入，共享单例不再按请求重建全部工具 schema。
+	server := newServer(scope{baseURL: base, services: services})
+	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{
+		Stateless: true, MaxRequestBodyBytes: maxRequestBytes, PropagateRequestCancellation: true,
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.EscapedPath() != r.URL.Path || r.URL.RawQuery != "" || r.URL.Fragment != "" {
@@ -96,13 +102,16 @@ func NewHTTPHandler(config Config, services Services) (http.Handler, error) {
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		var p authorization.Principal
+		// 认证结果写入请求局部变量：闭包外层的 err 被所有并发请求共享，
+		// 这里绝不能复用（并发认证会互相覆写）。
+		var authErr error
 		if strings.HasPrefix(token, "ym_pat_") {
 			if config.AuthenticatePAT == nil {
 				writeUnauthorized("凭证无效", "invalid_token")
 				return
 			}
-			p, err = config.AuthenticatePAT(ctx, token, resource)
-			if err != nil || p.UserID == "" || p.TokenID == "" || p.AuthKind != "" || p.Audience != resource {
+			p, authErr = config.AuthenticatePAT(ctx, token, resource)
+			if authErr != nil || p.UserID == "" || p.TokenID == "" || p.AuthKind != "" || p.Audience != resource {
 				writeUnauthorized("PAT 凭证无效", "invalid_token")
 				return
 			}
@@ -111,18 +120,15 @@ func NewHTTPHandler(config Config, services Services) (http.Handler, error) {
 				writeUnauthorized("OAuth 未启用或凭证无效", "invalid_token")
 				return
 			}
-			p, err = config.AuthenticateOAuth(ctx, token, resource)
-			if err != nil || p.UserID == "" || p.AuthKind != "oauth" || p.TokenID != "" || p.OAuthGrantID == "" || p.OAuthTokenSignature == "" || p.Audience != resource {
+			p, authErr = config.AuthenticateOAuth(ctx, token, resource)
+			if authErr != nil || p.UserID == "" || p.AuthKind != "oauth" || p.TokenID != "" || p.OAuthGrantID == "" || p.OAuthTokenSignature == "" || p.Audience != resource {
 				writeUnauthorized("OAuth 凭证无效", "invalid_token")
 				return
 			}
 		}
-		server := newServer(scope{principal: p, baseURL: base, services: services})
-		handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{
-			Stateless: true, MaxRequestBodyBytes: maxRequestBytes, PropagateRequestCancellation: true,
-		})
-		// SDK 对每次 stateless 请求建立独立会话。移除认证头，防止工具意外读取原始令牌。
-		request := r.Clone(ctx)
+		// SDK 对每次 stateless 请求建立独立会话。移除认证头，防止工具意外读取原始令牌；
+		// 主体只经 context.Context 传给工具处理器，缺失时闭环拒绝。
+		request := r.Clone(withPrincipal(ctx, p))
 		request.Header = r.Header.Clone()
 		request.Header.Del("Authorization")
 		request.Header.Del("Cookie")

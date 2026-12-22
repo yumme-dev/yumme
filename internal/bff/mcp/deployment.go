@@ -153,20 +153,20 @@ func safeDeployment(v deployment.Result) deploymentView {
 
 func registerDeploymentTools(server *sdk.Server, s scope) {
 	typedTool(server, "runtime_status", "读取应用当前期望状态、实际观察与正在服务的 release；缺测不会当作正常。", annotations(true, false, true, false), func(ctx context.Context, in appTarget) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位无效")
 		}
-		v, err := s.services.Deployments.GetStatus(ctx, s.principal, in.WorkspaceID, in.ApplicationID)
+		v, err := s.services.Deployments.GetStatus(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID)
 		if err != nil {
 			return nil, failure(err)
 		}
 		return v, nil
 	})
 	typedTool(server, "runtime_logs", "按游标及可选筛选条件读取指定应用的运行日志，返回续读位置。", annotations(true, false, true, false), func(ctx context.Context, in runtimeLogsInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || !validPage(in.pageInput) {
@@ -180,7 +180,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if !ok {
 			return nil, toolError("INVALID_ARGUMENT", "until 必须为 RFC3339 时间")
 		}
-		v, err := s.services.Deployments.ListRuntimeLogs(ctx, s.principal, in.WorkspaceID, in.ApplicationID, deployment.RuntimeLogQuery{
+		v, err := s.services.Deployments.ListRuntimeLogs(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.RuntimeLogQuery{
 			Limit:     in.Limit,
 			Cursor:    in.Cursor,
 			PodUID:    in.PodUID,
@@ -195,7 +195,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		return v, nil
 	})
 	typedTool(server, "runtime_metrics", "读取指定应用保留窗口内的 CPU 与内存采样，支持 since/until 时间范围筛选。", annotations(true, false, true, false), func(ctx context.Context, in runtimeMetricsInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) {
@@ -209,7 +209,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if !ok {
 			return nil, toolError("INVALID_ARGUMENT", "until 必须为 RFC3339 时间")
 		}
-		v, err := s.services.Deployments.ListRuntimeMetrics(ctx, s.principal, in.WorkspaceID, in.ApplicationID, since, until)
+		v, err := s.services.Deployments.ListRuntimeMetrics(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, since, until)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -218,7 +218,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		}{v}, nil
 	})
 	typedTool(server, "deployment_preview", "预检发布或回滚的镜像产物、运行配置、域名与 TLS 状态，不创建发布。", annotations(true, false, true, false), func(ctx context.Context, in deployPreviewInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || in.ExpectedPolicyRevision < 1 || !in.Expected.valid() {
@@ -230,7 +230,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if in.TargetReleaseID != "" && !validID(in.TargetReleaseID) {
 			return nil, toolError("INVALID_ARGUMENT", "目标发布 ID 无效")
 		}
-		v, err := s.services.Deployments.Preview(ctx, s.principal, in.WorkspaceID, in.ApplicationID, deployment.CreateInput{
+		v, err := s.services.Deployments.Preview(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.CreateInput{
 			ArtifactID:             in.ArtifactID,
 			ImageRef:               in.ImageRef,
 			RegistryID:             in.RegistryID,
@@ -251,13 +251,13 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		}, nil
 	})
 	typedTool(server, "deployment_create", "使用已验证产物和固定配置版本创建发布；返回操作状态而非提前宣告上线。", annotations(false, true, true, true), func(ctx context.Context, in deployInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || in.RuntimeConfigRevision < 1 || in.ExpectedPolicyRevision < 1 || !in.Expected.valid() || in.Expected.ConfigRevision != in.RuntimeConfigRevision || !validKey(in.IdempotencyKey) || !validateArtifactOrImage(in.ArtifactID, in.ImageRef, in.RegistryID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、产物、版本或幂等键无效")
 		}
-		v, err := s.services.Deployments.CreateDeployment(ctx, s.principal, in.WorkspaceID, in.ApplicationID, deployment.CreateInput{
+		v, err := s.services.Deployments.CreateDeployment(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.CreateInput{
 			ArtifactID:             in.ArtifactID,
 			ImageRef:               in.ImageRef,
 			RegistryID:             in.RegistryID,
@@ -272,26 +272,26 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		return safeDeployment(v), nil
 	})
 	typedTool(server, "deployment_get", "读取指定应用的发布操作及其不可变 release。", annotations(true, false, true, false), func(ctx context.Context, in deploymentGetInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || !validID(in.OperationID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或操作 ID 无效")
 		}
-		v, err := s.services.Deployments.Get(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.OperationID)
+		v, err := s.services.Deployments.Get(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.OperationID)
 		if err != nil {
 			return nil, failure(err)
 		}
 		return safeDeployment(v), nil
 	})
 	typedTool(server, "deployment_list", "分页列出指定应用的发布操作和 release。", annotations(true, false, true, false), func(ctx context.Context, in deploymentListInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || !validPage(in.pageInput) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或分页参数无效")
 		}
-		v, err := s.services.Deployments.List(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.Limit, in.Cursor)
+		v, err := s.services.Deployments.List(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.Limit, in.Cursor)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -305,13 +305,13 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		}{items, v.NextCursor}, nil
 	})
 	typedTool(server, "deployment_rollback", "回滚到指定应用的历史成功 release；不会回退持久数据。", annotations(false, true, true, true), func(ctx context.Context, in rollbackInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || !validID(in.TargetReleaseID) || in.ExpectedPolicyRevision < 1 || !in.Expected.valid() || !validKey(in.IdempotencyKey) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、目标、版本或幂等键无效")
 		}
-		v, err := s.services.Deployments.Rollback(ctx, s.principal, in.WorkspaceID, in.ApplicationID, deployment.RollbackInput{
+		v, err := s.services.Deployments.Rollback(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.RollbackInput{
 			TargetReleaseID:        in.TargetReleaseID,
 			ExpectedPolicyRevision: in.ExpectedPolicyRevision,
 			Expected:               in.Expected.domain(),
@@ -324,13 +324,13 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 	})
 	registerChange := func(name, description string, call func(context.Context, authorization.Principal, string, string, deployment.ChangeInput) (deployment.Result, error)) {
 		typedTool(server, name, description, annotations(false, true, true, true), func(ctx context.Context, in changeInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validApp(in.appTarget) || !in.Expected.valid() || !validKey(in.IdempotencyKey) {
 				return nil, toolError("INVALID_ARGUMENT", "应用定位、预期版本或幂等键无效")
 			}
-			v, err := call(ctx, s.principal, in.WorkspaceID, in.ApplicationID, deployment.ChangeInput{Expected: in.Expected.domain(), IdempotencyKey: in.IdempotencyKey})
+			v, err := call(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.ChangeInput{Expected: in.Expected.domain(), IdempotencyKey: in.IdempotencyKey})
 			if err != nil {
 				return nil, failure(err)
 			}

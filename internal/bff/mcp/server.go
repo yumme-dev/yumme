@@ -17,10 +17,35 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 )
 
+// scope 携带单例服务器的注册期装配：baseURL 与各业务服务。每请求主体经
+// context.Context 传递，不再捕获进闭包，一个服务器即可服务全部调用方。
 type scope struct {
-	principal authorization.Principal
-	baseURL   string
-	services  Services
+	baseURL  string
+	services Services
+}
+
+// principalCtxKey is the context key carrying the authenticated principal
+// for one MCP tool invocation.
+type principalCtxKey struct{}
+
+// withPrincipal stores the authenticated principal on the request context.
+func withPrincipal(ctx context.Context, principal authorization.Principal) context.Context {
+	return context.WithValue(ctx, principalCtxKey{}, principal)
+}
+
+// principalFromContext resolves the authenticated principal stashed by the
+// HTTP entry; ok is false for unauthenticated contexts.
+func principalFromContext(ctx context.Context) (authorization.Principal, bool) {
+	principal, ok := ctx.Value(principalCtxKey{}).(authorization.Principal)
+	return principal, ok
+}
+
+// caller resolves the per-request principal for one tool invocation; an
+// empty principal means the request never carried one (treated as
+// unauthenticated by checkAuth and the typedTool wrapper).
+func (s scope) caller(ctx context.Context) authorization.Principal {
+	principal, _ := principalFromContext(ctx)
+	return principal
 }
 
 type errorBody struct {
@@ -73,8 +98,9 @@ func failure(err error) *sdk.CallToolResult {
 	}
 }
 
-func (s scope) checkAuth() *sdk.CallToolResult {
-	if s.principal.UserID == "" || !s.principal.IsBearer() {
+func (s scope) checkAuth(ctx context.Context) *sdk.CallToolResult {
+	principal, ok := principalFromContext(ctx)
+	if !ok || principal.UserID == "" || !principal.IsBearer() {
 		return toolError("UNAUTHENTICATED", "缺少有效身份")
 	}
 	return nil
@@ -85,9 +111,16 @@ func annotations(readOnly, destructive, idempotent, openWorld bool) *sdk.ToolAnn
 }
 
 // typedTool 使用 SDK 根据 Go 类型生成并验证禁止未知字段的 JSON Schema。
+// 每次调用先从 context 解析主体并闭环拒绝：缺失或无效主体直接返回
+// UNAUTHENTICATED，再把主体回填进上下文交给具体工具，单一共享服务器由此
+// 严格隔离并发调用方。
 func typedTool[In any](server *sdk.Server, name, description string, ann *sdk.ToolAnnotations, h func(context.Context, In) (any, *sdk.CallToolResult)) {
 	sdk.AddTool[In, any](server, &sdk.Tool{Name: name, Description: description, Annotations: ann}, func(ctx context.Context, _ *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
-		out, fail := h(ctx, in)
+		principal, ok := principalFromContext(ctx)
+		if !ok || principal.UserID == "" || !principal.IsBearer() {
+			return toolError("UNAUTHENTICATED", "缺少有效身份"), nil, nil
+		}
+		out, fail := h(withPrincipal(ctx, principal), in)
 		if fail != nil {
 			return fail, nil, nil
 		}

@@ -155,43 +155,43 @@ type previewView struct {
 
 func registerBuildTools(server *sdk.Server, s scope) {
 	typedTool(server, "build_config_get", "读取指定应用的构建配置及版本。", annotations(true, false, true, false), func(ctx context.Context, in appTarget) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位无效")
 		}
-		v, err := s.services.Builds.GetConfig(ctx, s.principal, in.WorkspaceID, in.ApplicationID)
+		v, err := s.services.Builds.GetConfig(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID)
 		if err != nil {
 			return nil, failure(err)
 		}
 		return v, nil
 	})
 	typedTool(server, "build_config_save", "保存指定应用的构建配置并生成新版本。", annotations(false, true, true, false), func(ctx context.Context, in buildConfigSaveInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || in.ExpectedRevision < 0 {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或版本号无效")
 		}
-		revision, err := s.services.Builds.SaveConfig(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.ExpectedRevision, in.Config)
+		revision, err := s.services.Builds.SaveConfig(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.ExpectedRevision, in.Config)
 		if err != nil {
 			return nil, failure(err)
 		}
-		v, err := s.services.Builds.GetConfigRevision(ctx, s.principal, in.WorkspaceID, in.ApplicationID, revision)
+		v, err := s.services.Builds.GetConfigRevision(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, revision)
 		if err != nil {
 			return nil, failure(err)
 		}
 		return v, nil
 	})
 	typedTool(server, "build_preview", "检查已上传快照、配置和平台策略，不创建构建。", annotations(true, false, true, false), func(ctx context.Context, in buildInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !in.valid(false) {
 			return nil, toolError("INVALID_ARGUMENT", "构建参数或版本无效")
 		}
-		v, err := s.services.Builds.CreatePreview(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.domain())
+		v, err := s.services.Builds.CreatePreview(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.domain())
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -202,39 +202,39 @@ func registerBuildTools(server *sdk.Server, s scope) {
 		return previewView{v.SourceSnapshotID, v.SourceSHA256, v.ConfigRevision, v.Config, v.Execution.PolicyRevision, v.Execution.Platform, v.Execution.ImageRepository, v.Execution.Ready, reasons, v.AutoDeploy, v.RuntimeConfigRevision}, nil
 	})
 	typedTool(server, "build_create", "创建应用构建，受理后继续在后台运行；相同幂等键只能提交相同请求。", annotations(false, false, true, true), func(ctx context.Context, in buildInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !in.valid(true) {
 			return nil, toolError("INVALID_ARGUMENT", "构建参数、版本或幂等键无效")
 		}
-		v, err := s.services.Builds.CreateBuild(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.domain())
+		v, err := s.services.Builds.CreateBuild(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.domain())
 		if err != nil {
 			return nil, failure(err)
 		}
 		return safeBuild(v), nil
 	})
 	typedTool(server, "build_get", "读取指定应用的一次构建状态。", annotations(true, false, true, false), func(ctx context.Context, in buildIDInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || !validID(in.BuildID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或构建 ID 无效")
 		}
-		v, err := s.services.Builds.Get(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.BuildID)
+		v, err := s.services.Builds.Get(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.BuildID)
 		if err != nil {
 			return nil, failure(err)
 		}
 		return safeBuild(v), nil
 	})
 	typedTool(server, "build_list", "分页列出指定应用的构建。", annotations(true, false, true, false), func(ctx context.Context, in buildListInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || !validPage(in.pageInput) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或分页参数无效")
 		}
-		v, err := s.services.Builds.List(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.Limit, in.Cursor)
+		v, err := s.services.Builds.List(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.Limit, in.Cursor)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -248,7 +248,7 @@ func registerBuildTools(server *sdk.Server, s scope) {
 		}{items, v.NextCursor}, nil
 	})
 	typedTool(server, "build_logs", "分页读取原始构建日志，afterSeq 从零开始；日志可能含用户输出，请勿把秘密写入日志。", annotations(true, false, true, false), func(ctx context.Context, in buildLogsInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || !validID(in.BuildID) || in.AfterSeq < 0 || in.Limit < 0 || in.Limit > 100 {
@@ -257,46 +257,46 @@ func registerBuildTools(server *sdk.Server, s scope) {
 		if in.Limit == 0 {
 			in.Limit = 16
 		}
-		v, err := s.services.Builds.ReadLogs(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.BuildID, in.AfterSeq, in.Limit)
+		v, err := s.services.Builds.ReadLogs(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.BuildID, in.AfterSeq, in.Limit)
 		if err != nil {
 			return nil, failure(err)
 		}
 		return v, nil
 	})
 	typedTool(server, "build_cancel", "请求停止构建，停止需等待 worker 确认，不能提前宣告任务已停止。", annotations(false, true, true, true), func(ctx context.Context, in buildIDInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || !validID(in.BuildID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或构建 ID 无效")
 		}
-		v, err := s.services.Builds.Cancel(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.BuildID)
+		v, err := s.services.Builds.Cancel(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.BuildID)
 		if err != nil {
 			return nil, failure(err)
 		}
 		return safeBuild(v), nil
 	})
 	typedTool(server, "build_retry", "重试已结束构建；使用新的幂等键和完整当前快照、配置及策略版本。", annotations(false, false, true, true), func(ctx context.Context, in buildRetryInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validID(in.BuildID) || !in.Input.valid(true) {
 			return nil, toolError("INVALID_ARGUMENT", "构建 ID、版本或幂等键无效")
 		}
-		v, err := s.services.Builds.Retry(ctx, s.principal, in.Input.WorkspaceID, in.Input.ApplicationID, in.BuildID, in.Input.domain())
+		v, err := s.services.Builds.Retry(ctx, s.caller(ctx), in.Input.WorkspaceID, in.Input.ApplicationID, in.BuildID, in.Input.domain())
 		if err != nil {
 			return nil, failure(err)
 		}
 		return safeBuild(v), nil
 	})
 	typedTool(server, "build_artifact_get", "读取指定构建的镜像产物状态；未验证产物不等于可部署。", annotations(true, false, true, false), func(ctx context.Context, in buildIDInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(in.appTarget) || !validID(in.BuildID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或构建 ID 无效")
 		}
-		v, err := s.services.Builds.Get(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.BuildID)
+		v, err := s.services.Builds.Get(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.BuildID)
 		if err != nil {
 			return nil, failure(err)
 		}

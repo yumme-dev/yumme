@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -135,16 +136,37 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 			}
 		case <-cmd.Context().Done():
 		}
+		// 优雅退出顺序：先终结终端会话（浏览器 WebSocket 关闭 + CLOSE 命令
+		// 仍经存活 worker 流送达），再关网关，最后三个监听并发 Shutdown。
+		// 终端 CLOSE 若晚于网关关闭就送不出去；三监听并发共享同一 10s 预算，
+		// 一条慢速 /transfer 流不再拖住 admin/worker 监听的退出。
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		product.CloseTerminals()
 		if product.WorkerGateway != nil {
 			product.WorkerGateway.Close()
 		}
-		var workerErr error
+		var shutdownWG sync.WaitGroup
+		var workerErr, publicErr, adminErr error
 		if workerServer != nil {
-			workerErr = workerServer.Shutdown(shutdown)
+			shutdownWG.Add(1)
+			go func() {
+				defer shutdownWG.Done()
+				workerErr = workerServer.Shutdown(shutdown)
+			}()
 		}
-		return errors.Join(runErr, workerErr, httpServer.Shutdown(shutdown), adminServer.Shutdown(shutdown))
+		shutdownWG.Add(1)
+		go func() {
+			defer shutdownWG.Done()
+			publicErr = httpServer.Shutdown(shutdown)
+		}()
+		shutdownWG.Add(1)
+		go func() {
+			defer shutdownWG.Done()
+			adminErr = adminServer.Shutdown(shutdown)
+		}()
+		shutdownWG.Wait()
+		return errors.Join(runErr, workerErr, publicErr, adminErr)
 	}}
 	for _, flag := range []struct{ name, description string }{
 		{"redis-addr", "Redis 地址或 redis(s) URL"}, {"public-addr", "HTTP 监听地址"}, {"public-base-url", "明确的公开站点根 URL，不从请求头推断"},

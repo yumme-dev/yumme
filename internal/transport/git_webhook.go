@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +15,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/gitsource"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/lib/clientip"
 	"go.uber.org/zap"
 	"golang.org/x/time/rate"
 	"gorm.io/gorm"
@@ -23,7 +24,9 @@ import (
 // Git webhook public endpoint: POST /webhooks/git/:token. The route runs
 // outside the cookie session and CSRF middleware; the webhook token plus its
 // HMAC signature are the only credentials. Request bodies are capped at 1 MiB
-// and each (source IP, token) pair is rate limited in memory.
+// and each (client IP, token) pair is rate limited in memory. Tokens that
+// cannot be a stored token at all are rejected before rate-limit accounting
+// so junk floods never populate the limiter table.
 const (
 	gitWebhookMaxBodyBytes = 1 << 20
 	// gitWebhookRatePerMinute bounds webhook events per (IP, token) pair to a
@@ -33,18 +36,28 @@ const (
 	gitWebhookMaxIDLen      = 100
 )
 
+// webhookTokenPattern mirrors the migration CHECK on
+// application_git_sources.webhook_token (^\[A-Za-z0-9_-\]{24,128}$): anything
+// failing it cannot exist in the database, so it is rejected before the rate
+// limiter and never occupies a limiter entry.
+var webhookTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{24,128}$`)
+
 // GitWebhookHandler verifies provider push webhooks and turns them into Git
 // builds attributed to the stored trigger user.
 type GitWebhookHandler struct {
-	Sources *gitsource.Service
-	Builds  *build.Service
-	DB      *gorm.DB
-	Log     *zap.Logger
-	limits  *webhookLimiter
+	Sources   *gitsource.Service
+	Builds    *build.Service
+	DB        *gorm.DB
+	Log       *zap.Logger
+	clientIPs *clientip.Resolver
+	limits    *webhookLimiter
 }
 
-func NewGitWebhookHandler(sources *gitsource.Service, builds *build.Service, db *gorm.DB, log *zap.Logger) *GitWebhookHandler {
-	return &GitWebhookHandler{Sources: sources, Builds: builds, DB: db, Log: log, limits: newWebhookLimiter()}
+// NewGitWebhookHandler wires the public webhook route. clientIPs resolves the
+// true client address behind trusted reverse proxies (X-Forwarded-For right
+// to left, skipping trusted CIDRs); nil falls back to the peer address.
+func NewGitWebhookHandler(sources *gitsource.Service, builds *build.Service, db *gorm.DB, log *zap.Logger, clientIPs *clientip.Resolver) *GitWebhookHandler {
+	return &GitWebhookHandler{Sources: sources, Builds: builds, DB: db, Log: log, clientIPs: clientIPs, limits: newWebhookLimiter()}
 }
 
 // ServeHTTP implements the public webhook route. Rejections are plain HTTP so
@@ -58,11 +71,13 @@ func (h *GitWebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := strings.TrimPrefix(r.URL.Path, gitsource.WebhookURLPath)
-	if token == "" || strings.Contains(token, "/") {
+	if token == "" || strings.Contains(token, "/") || !webhookTokenPattern.MatchString(token) {
+		// Reject structurally impossible tokens before rate-limit accounting:
+		// a flood of junk paths never populates the limiter table.
 		gitWebhookUnauthorized(w)
 		return
 	}
-	if !h.limits.allow(webhookClientIP(r), token) {
+	if !h.limits.allow(h.clientIP(r), token) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
@@ -169,15 +184,13 @@ func gitWebhookJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// webhookClientIP extracts the peer host for rate limiting. The entry
-// middleware already rejects untrusted proxies; no forwarded header is
-// honored here.
-func webhookClientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+// clientIP extracts the rate-limit source address: behind trusted proxies
+// (RemoteAddr inside a trusted CIDR) it is the first untrusted element of
+// X-Forwarded-For read right to left; otherwise the peer host. With no
+// trusted CIDRs configured every request counts on its peer address, so a
+// single proxy cannot collapse all providers onto one limiter key.
+func (h *GitWebhookHandler) clientIP(r *http.Request) string {
+	return h.clientIPs.FromRequest(r)
 }
 
 // webhookLimiter is a small bounded in-memory rate limiter keyed by
@@ -206,9 +219,26 @@ func (l *webhookLimiter) allow(clientIP, token string) bool {
 	l.mu.Lock()
 	now := time.Now()
 	if len(l.entries) >= maxWebhookLimiterEntries {
+		// First drop entries idle past the eviction window.
 		for id, entry := range l.entries {
 			if now.Sub(entry.lastSeen) > webhookLimiterIdle {
 				delete(l.entries, id)
+			}
+		}
+		// Still full: evict the least recently seen entry instead of
+		// rejecting. A flood of distinct unauthenticated tokens then evicts
+		// itself FIFO-style and can never wedge legitimate providers out
+		// for the whole idle window.
+		if len(l.entries) >= maxWebhookLimiterEntries {
+			oldestID := ""
+			var oldest time.Time
+			for id, entry := range l.entries {
+				if oldestID == "" || entry.lastSeen.Before(oldest) {
+					oldestID, oldest = id, entry.lastSeen
+				}
+			}
+			if oldestID != "" {
+				delete(l.entries, oldestID)
 			}
 		}
 	}

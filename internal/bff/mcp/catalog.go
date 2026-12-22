@@ -130,7 +130,7 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		return
 	}
 	typedTool(server, "catalog_list_templates", "列出内置应用模板目录（数据库、消息队列、存储、开源应用），可按分类过滤。", annotations(true, false, true, false), func(ctx context.Context, in catalogListTemplatesInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		switch in.Category {
@@ -148,7 +148,7 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		}{out}, nil
 	})
 	typedTool(server, "catalog_deploy_template", "按内置模板一键部署应用：创建 TEMPLATE 应用、写入已确认运行配置并受理首次部署；相同幂等键重试折叠为同一次部署。", annotations(false, true, true, true), func(ctx context.Context, in catalogDeployTemplateInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validID(in.WorkspaceID) || in.Name == "" || !validKey(in.IdempotencyKey) {
@@ -158,11 +158,11 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		if !ok {
 			return nil, toolError("INVALID_ARGUMENT", "模板不存在，请先通过 catalog_list_templates 查询")
 		}
-		workspace, err := s.services.Workspaces.Get(ctx, s.principal, in.WorkspaceID, "")
+		workspace, err := s.services.Workspaces.Get(ctx, s.caller(ctx), in.WorkspaceID, "")
 		if err != nil {
 			return nil, failure(err)
 		}
-		app, err := s.services.Applications.Create(ctx, s.principal, in.WorkspaceID, application.CreateInput{
+		app, err := s.services.Applications.Create(ctx, s.caller(ctx), in.WorkspaceID, application.CreateInput{
 			Name: in.Name, DeployMode: model.DeployModeTemplate, TemplateID: template.ID,
 			IdempotencyKey: derivedIdempotencyKey(in.IdempotencyKey, ":app"),
 		})
@@ -188,7 +188,7 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		if err != nil {
 			return nil, toolError("INVALID_ARGUMENT", err.Error())
 		}
-		config, err := s.services.RuntimeConfigs.Get(ctx, s.principal, app.WorkspaceID, app.ID)
+		config, err := s.services.RuntimeConfigs.Get(ctx, s.caller(ctx), app.WorkspaceID, app.ID)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -196,20 +196,20 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 			input := built.RuntimeInput
 			input.ExpectedRevision = 0
 			input.IdempotencyKey = derivedIdempotencyKey(in.IdempotencyKey, ":cfg")
-			config, err = s.services.RuntimeConfigs.Save(ctx, s.principal, app.WorkspaceID, app.ID, input)
+			config, err = s.services.RuntimeConfigs.Save(ctx, s.caller(ctx), app.WorkspaceID, app.ID, input)
 			if err != nil {
 				return nil, failure(err)
 			}
 		}
-		placement, err := s.services.Inventory.ResolveRuntime(ctx, s.principal, app.WorkspaceID, app.ID, 0)
+		placement, err := s.services.Inventory.ResolveRuntime(ctx, s.caller(ctx), app.WorkspaceID, app.ID, 0)
 		if err != nil {
 			return nil, failure(err)
 		}
-		status, err := s.services.Deployments.GetStatus(ctx, s.principal, app.WorkspaceID, app.ID)
+		status, err := s.services.Deployments.GetStatus(ctx, s.caller(ctx), app.WorkspaceID, app.ID)
 		if err != nil {
 			return nil, failure(err)
 		}
-		result, err := s.services.Deployments.CreateDeployment(ctx, s.principal, app.WorkspaceID, app.ID, deployment.CreateInput{
+		result, err := s.services.Deployments.CreateDeployment(ctx, s.caller(ctx), app.WorkspaceID, app.ID, deployment.CreateInput{
 			ImageRef: built.ImageRef, RuntimeConfigRevision: config.Revision,
 			ExpectedPolicyRevision: placement.PolicyRevision,
 			Expected:               deployment.Expected{Generation: status.Generation, ServingReleaseID: status.ServingReleaseID, ConfigRevision: config.Revision},
@@ -224,21 +224,21 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		}{app, result.Operation}, nil
 	})
 	typedTool(server, "app_connection_get", "读取应用连接信息（内网域名、服务端口、附加端口与默认域名）；敏感凭据保持掩码，明文只能经控制台审计揭示流程获取。", annotations(true, false, true, false), func(ctx context.Context, in appConnectionGetInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(); err != nil {
+		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
 		if !validApp(appTarget(in)) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位无效")
 		}
-		app, err := s.services.Applications.Get(ctx, s.principal, in.WorkspaceID, in.ApplicationID, "")
+		app, err := s.services.Applications.Get(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, "")
 		if err != nil {
 			return nil, failure(err)
 		}
-		workspace, err := s.services.Workspaces.Get(ctx, s.principal, in.WorkspaceID, "")
+		workspace, err := s.services.Workspaces.Get(ctx, s.caller(ctx), in.WorkspaceID, "")
 		if err != nil {
 			return nil, failure(err)
 		}
-		config, err := s.services.RuntimeConfigs.Get(ctx, s.principal, in.WorkspaceID, in.ApplicationID)
+		config, err := s.services.RuntimeConfigs.Get(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID)
 		if err != nil {
 			return nil, failure(err)
 		}

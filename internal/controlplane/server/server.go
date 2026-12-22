@@ -34,6 +34,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
+	"github.com/yumme-dev/yumme/internal/lib/clientip"
 	"github.com/yumme-dev/yumme/internal/lib/observability"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"github.com/yumme-dev/yumme/internal/transport"
@@ -294,12 +295,17 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 			return nil, err
 		}
 		// OnExecOutput 先注册占位闭包，终端 Broker 在网关构造完成后回填；
-		// 终端未装配时（不可能出现在本分支）静默丢弃输出帧。
+		// 终端未装配时（不可能出现在本分支）静默丢弃输出帧。OnDisconnect 同理：
+		// 节点唯一连接从会话表移除时立即终结该节点的全部浏览器终端会话。
 		gateway, err = newWorkerGateway(workergateway.Config{DB: db, Peers: enrollmentService, Builds: buildService, BuildMaterial: materials, Deployments: deploymentService, DeploymentMaterial: materials, Guard: workerGenerationGuard{service: deploymentService}, ApplicationCleanup: applicationService, OnExecOutput: func(out *platformv1.WorkerExecOutput) error {
 			if terminalBroker == nil {
 				return nil
 			}
 			return terminalBroker.HandleWorkerOutput(out)
+		}, OnDisconnect: func(nodeID string) {
+			if terminalBroker != nil {
+				terminalBroker.CloseNodeSessions(nodeID)
+			}
 		}, OnError: func(error) { log.Error("worker 网关调度或状态更新失败") }})
 		if err != nil {
 			_ = sources.Close()
@@ -368,8 +374,20 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	}
 	oidcLogin := transport.NewOIDCLogin(oauthService, sessions, strings.HasPrefix(config.PublicBaseURL, "https://"), oauthService != nil)
 	// Git webhook 公共入口：token+HMAC 即凭证，运行在 Cookie 会话与 CSRF 之外，
-	// 由入口分流器在受保护路由之前直接接住（见下方 entry handler）。
-	gitWebhook := transport.NewGitWebhookHandler(gitSourceService, buildService, db, log)
+	// 由入口分流器在受保护路由之前直接接住（见下方 entry handler）。频控来源
+	// 地址与登录端点共用同一可信代理网段配置，代理后面的提供商不会全部挤在代理 IP。
+	webhookClientIPs, webhookIPsErr := clientip.NewResolver(config.TrustedProxyCIDRs)
+	if webhookIPsErr != nil {
+		if gateway != nil {
+			gateway.Close()
+		}
+		_ = sources.Close()
+		closeOwnedStore()
+		_ = sessions.Close()
+		_ = store.Close(db)
+		return nil, webhookIPsErr
+	}
+	gitWebhook := transport.NewGitWebhookHandler(gitSourceService, buildService, db, log, webhookClientIPs)
 	router.GET("/auth/oidc/status", gin.WrapF(oidcLogin.Status))
 	router.POST("/auth/oidc/start", gin.WrapF(oidcLogin.Start))
 	router.GET(transport.OIDCCallbackPath, gin.WrapF(oidcLogin.Callback))
@@ -498,12 +516,18 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		}
 		userTransfer.ServeHTTP(w, r)
 	})
+	// completeSourceUploadPath 是 CompleteSourceUpload 的 Connect 过程路径；
+	// 该请求在服务端解包并校验整个源码归档，耗时贴近 UploadLifetime（10 分钟）
+	// 预算，256 MiB / 1 GiB 量级的合法归档不能被 30s 业务超时截断，在公共入口
+	// 上单独挂载 10 分钟超时预算（与 UploadLifetime 对齐）。
+	const completeSourceUploadPath = "/api/platform.v1.SourceService/CompleteSourceUpload"
 	// 公共入口按前缀分流：/transfer 是源码与构建产物的大文件传输（内部已用
 	// ResponseController 自设 10 分钟绝对截止），不套整体超时；其余业务路由套
 	// 30s 超时预算，等价于原先服务器级 Read/WriteTimeout，二者合一端口后大文件
 	// 传输不再被业务超时截断，业务请求也保留慢速请求防护。
 	public := http.NewServeMux()
 	public.Handle("/transfer/", transfer)
+	public.Handle(completeSourceUploadPath, http.TimeoutHandler(handler, 10*time.Minute, "请求处理超时"))
 	if terminalHandler != nil {
 		// Mount WebSocket terminal outside http.TimeoutHandler so gorilla/websocket
 		// can hijack the underlying connection; idle limits are enforced by terminal.Broker.
@@ -571,9 +595,10 @@ var _ mcp.OIDCProviders = oidcProviderAdmin{}
 
 // SweepTransient purges expired or consumed intermediate rows that no consumer
 // can use anymore: one-time activation/reset tokens, shared idempotency keys
-// past their TTL, and OAuth sessions (consumed authorize codes / expired
-// grants). Run from the background lifecycle alongside the other cleanup
-// loops; failures are reported and retried on the next tick.
+// past their TTL, expired OAuth sessions (consumed authorize codes / expired
+// grants), and audit events past the instance retention window. Run from the
+// background lifecycle alongside the other cleanup loops; failures are
+// reported and retried on the next tick.
 func (s *Server) SweepTransient(ctx context.Context) error {
 	now := time.Now().UTC()
 	var errs []error
@@ -588,7 +613,42 @@ func (s *Server) SweepTransient(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
+	// 审计事件按实例 retention 设置的保留天数过期清理；未配置时按默认 90 天。
+	// 保留窗口读取失败只记录并跳过本轮审计清理，不影响其他瞬态清理。
+	cutoff, retentionErr := auditRetentionCutoff(ctx, s.DB, now)
+	if retentionErr != nil {
+		errs = append(errs, retentionErr)
+	} else if removed, pruneErr := audit.PruneExpired(ctx, s.DB, cutoff); pruneErr != nil {
+		errs = append(errs, pruneErr)
+	} else if removed > 0 {
+		s.Log.Info("audit events pruned", zap.Int64("removed", removed), zap.Time("cutoff", cutoff))
+	}
 	return errors.Join(errs...)
+}
+
+// auditRetentionDefault is the audit retention window when the instance has
+// not configured the retention group ("days" key), matching the retention
+// setting documented for the platform (90 days).
+const auditRetentionDefault = 90 * 24 * time.Hour
+
+// auditRetentionCutoff resolves the audit prune cutoff from the instance
+// retention setting; authorization-style "not configured" (no row) falls
+// back to the default window. Out-of-range values fall back to the default
+// as well so a corrupted setting cannot prune everything or nothing.
+func auditRetentionCutoff(ctx context.Context, db *gorm.DB, now time.Time) (time.Time, error) {
+	var row model.InstanceSetting
+	err := db.WithContext(ctx).First(&row, "group_key = ?", model.SettingGroupRetention).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return now.Add(-auditRetentionDefault), nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	days := int(auditRetentionDefault / (24 * time.Hour))
+	if raw, ok := row.Value["days"].(float64); ok && raw >= 1 && raw <= 36500 {
+		days = int(raw)
+	}
+	return now.AddDate(0, 0, -days), nil
 }
 
 // openSourceStore 返回源码归档使用的对象存储。注入的 SourceStore 原样使用；否则按
@@ -611,12 +671,21 @@ func openSourceStore(config Config) (objectstore.Store, *objectstore.S3, error) 
 	return client, client, nil
 }
 
-func (s *Server) Close() error {
-	s.lifecycle.Close()
-	// 先终结终端会话再关网关：会话拆除要经网关给 worker 发 CLOSE。
+// CloseTerminals ends every live container web terminal session: browser
+// WebSockets close and each session's CLOSE command is relayed over the
+// still-live worker mTLS streams. Graceful shutdown must call this BEFORE
+// WorkerGateway.Close so the CLOSE frames actually reach the workers; Close()
+// below follows that order, and the broker's CloseAll is idempotent.
+func (s *Server) CloseTerminals() {
 	if s.terminalBroker != nil {
 		s.terminalBroker.CloseAll()
 	}
+}
+
+func (s *Server) Close() error {
+	s.lifecycle.Close()
+	// 先终结终端会话再关网关：会话拆除要经网关给 worker 发 CLOSE。
+	s.CloseTerminals()
 	if s.WorkerGateway != nil {
 		s.WorkerGateway.Close()
 		s.WorkerGateway.Wait()

@@ -166,13 +166,21 @@ func (g *Gateway) schedule(ctx context.Context, s *session) error {
 		return err
 	}
 	if g.config.Deployments != nil {
-		value, err := g.config.Deployments.ClaimPending(ctx, deploymentIdentity(s.identity, s.certificate))
-		if err == nil {
+		// Bounded multi-claim mirrors the build path: keep claiming until the
+		// backend reports nothing pending (or the per-tick cap is reached)
+		// so a worker with several queued deployments receives them all in
+		// one schedule tick instead of one per ticker cycle.
+		for claim := 0; claim < maxClaimsPerScheduleTick; claim++ {
+			value, err := g.config.Deployments.ClaimPending(ctx, deploymentIdentity(s.identity, s.certificate))
+			if errors.Is(err, deployment.ErrNoPending) {
+				break
+			}
+			if err != nil {
+				return err
+			}
 			if err := g.sendDeployment(ctx, s, value); err != nil {
 				return err
 			}
-		} else if !errors.Is(err, deployment.ErrNoPending) {
-			return err
 		}
 	}
 	return nil

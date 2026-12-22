@@ -493,6 +493,7 @@ type wiringFixture struct {
 	base      string
 	client    *http.Client
 	csrf      connect.ClientOption
+	csrfToken string
 	masterKey string
 	ws, app   string
 }
@@ -592,7 +593,7 @@ func openWiringFixture(t *testing.T, withWorkerCA, withOAuth bool) wiringFixture
 	if err != nil {
 		t.Fatal(err)
 	}
-	return wiringFixture{product: product, base: base, client: client, csrf: csrf, masterKey: key(43), ws: createdSpace.Msg.Workspace.Id, app: createdApp.Msg.Application.Id}
+	return wiringFixture{product: product, base: base, client: client, csrf: csrf, csrfToken: bootstrap.CSRFToken, masterKey: key(43), ws: createdSpace.Msg.Workspace.Id, app: createdApp.Msg.Application.Id}
 }
 
 // seedExecutionFixture 保存已确认运行配置，并搭建节点/仓库/执行策略/空间配额 fixture，
@@ -1034,5 +1035,108 @@ func TestProductTerminalWiring(t *testing.T) {
 	}
 	if audited < 1 {
 		t.Fatalf("expected at least 1 application.terminal audit event, got %d", audited)
+	}
+}
+
+// CompleteSourceUpload 解包校验整个源码归档，耗时贴近 UploadLifetime（10 分钟）：
+// 它必须在公共入口上按自己的 10 分钟预算挂载，而不是落在 30s 业务超时里。
+// 该路径经入口会话中间件可达（未登录 401），不再被 gin 兜底 404。
+func TestCompleteSourceUploadMountsWithOwnTimeoutBudget(t *testing.T) {
+	f := openWiringFixture(t, true, false)
+	// 已登录 + CSRF：真实过程到达 Connect handler（返回带 code 的 JSON 错误），
+	// 未知过程留在 gin 兜底 404（空响应体），以此区分挂载与否。
+	probe := func(procedure string) (int, string) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodPost, f.base+"/api/platform.v1.SourceService/"+procedure, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-CSRF-Token", f.csrfToken)
+		response, err := f.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.StatusCode, string(body)
+	}
+	status, body := probe("CompleteSourceUpload")
+	if status == http.StatusNotFound && !strings.Contains(body, "\"code\"") {
+		t.Fatalf("CompleteSourceUpload 未挂载到 Connect handler: %d %s", status, body)
+	}
+	missingStatus, missingBody := probe("NotARealProcedure")
+	if missingStatus != http.StatusNotFound || strings.Contains(missingBody, "\"code\"") {
+		t.Fatalf("未知 /api 过程应保持 gin 兜底 404: %d %q", missingStatus, missingBody)
+	}
+}
+
+// SweepTransient 必须把审计事件清理接进瞬态收敛循环：默认 90 天保留，配置
+// retention.days 后按配置收紧；其他瞬态清理不受审计清理失败影响。
+func TestSweepTransientPrunesExpiredAuditEvents(t *testing.T) {
+	f := openWiringFixture(t, true, false)
+	now := time.Now().UTC()
+	ctx := context.Background()
+	insertAudit := func(marker string, ageDays int) {
+		t.Helper()
+		if err := f.product.DB.Exec(`INSERT INTO audit_events(action, object_type, object_id, result, created_at) VALUES(?,?,?,'SUCCESS',?)`,
+			"test.audit.prune."+marker, "test", marker, now.AddDate(0, 0, -ageDays)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	countMarker := func(marker string) int64 {
+		t.Helper()
+		var count int64
+		if err := f.product.DB.Table("audit_events").Where("object_id = ?", marker).Count(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	// 未配置 retention：默认 90 天窗口，200 天前行清理，1 小时前行保留。
+	insertAudit("default-expired", 200)
+	insertAudit("default-fresh", 0)
+	if err := f.product.SweepTransient(ctx); err != nil {
+		t.Fatalf("SweepTransient: %v", err)
+	}
+	if countMarker("default-expired") != 0 {
+		t.Fatal("超过默认保留窗口的审计行未被清理")
+	}
+	if countMarker("default-fresh") != 1 {
+		t.Fatal("保留窗口内的审计行被误删")
+	}
+	// 配置 retention.days=1 后按配置收紧：2 天前行清理，新鲜行保留。
+	if err := f.product.DB.Exec(`INSERT INTO instance_settings(group_key, value, revision) VALUES('retention', '{"days": 1}'::jsonb, 1)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertAudit("configured-expired", 2)
+	if err := f.product.SweepTransient(ctx); err != nil {
+		t.Fatalf("SweepTransient: %v", err)
+	}
+	if countMarker("configured-expired") != 0 {
+		t.Fatal("超过配置保留窗口的审计行未被清理")
+	}
+	if countMarker("default-fresh") != 1 {
+		t.Fatal("配置保留窗口内的审计行被误删")
+	}
+}
+
+// 网关注册 OnDisconnect 后，worker 断流回调可以安全触发（未知节点为空操作），
+// 终端 Broker 的具体终结行为由 terminal 包测试覆盖。
+func TestGatewayOnDisconnectWiredToTerminalBroker(t *testing.T) {
+	f := openWiringFixture(t, true, false)
+	if f.product.WorkerGateway == nil {
+		t.Fatal("配置 worker CA 后网关必须装配")
+	}
+	onDisconnect := f.product.WorkerGateway.DisconnectCallback()
+	if onDisconnect == nil {
+		t.Fatal("网关 OnDisconnect 未接线到终端 Broker")
+	}
+	// 不存在的节点必须安全返回，不得 panic 或改动会话表。
+	onDisconnect("node-not-connected")
+	if got := f.product.terminalBroker.ActiveSessions(); got != 0 {
+		t.Fatalf("未知节点回调后终端会话数 %d", got)
 	}
 }

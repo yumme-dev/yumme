@@ -68,7 +68,12 @@ type Config struct {
 	DeploymentMaterial DeploymentMaterializer
 	// OnExecOutput routes container web terminal output frames from the
 	// worker stream to the terminal broker; nil disables the terminal.
-	OnExecOutput     func(*platformv1.WorkerExecOutput) error
+	OnExecOutput func(*platformv1.WorkerExecOutput) error
+	// OnDisconnect fires (outside the gateway lock) when a node's only live
+	// stream is removed from the session table; the terminal broker uses it
+	// to end browser sessions bound to that node instead of idling until the
+	// idle watchdog fires. Nil disables the callback.
+	OnDisconnect     func(nodeID string)
 	ServerID         string
 	MaxSessions      int
 	QueueSize        int

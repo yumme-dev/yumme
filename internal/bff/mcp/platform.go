@@ -204,7 +204,7 @@ func toOIDCProviderView(v oauth.OIDCProviderView) oidcProviderView {
 func registerPlatformTools(server *sdk.Server, s scope) {
 	if s.services.Inventory != nil {
 		typedTool(server, "execution_resolve", "解析应用当前平台执行策略、默认地址、镜像路径与最新 policyRevision。", annotations(true, false, true, false), func(ctx context.Context, in executionResolveInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validApp(in.appTarget) || in.ExpectedPolicyRevision < 0 {
@@ -215,9 +215,9 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 				err error
 			)
 			if in.Runtime {
-				out, err = s.services.Inventory.ResolveRuntime(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.ExpectedPolicyRevision)
+				out, err = s.services.Inventory.ResolveRuntime(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.ExpectedPolicyRevision)
 			} else {
-				out, err = s.services.Inventory.ResolveBuild(ctx, s.principal, in.WorkspaceID, in.ApplicationID, in.ExpectedPolicyRevision)
+				out, err = s.services.Inventory.ResolveBuild(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.ExpectedPolicyRevision)
 			}
 			if err != nil {
 				return nil, failure(err)
@@ -225,111 +225,111 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			return out, nil
 		})
 		typedTool(server, "runtime_setting_get", "读取一个分组实例运行期设置（general、security、retention、object_store、notifications、execution_policy）；密钥永不回传，仅报告是否存在（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in settingGetInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if strings.TrimSpace(in.GroupKey) == "" || len(in.GroupKey) > 64 {
 				return nil, toolError("INVALID_ARGUMENT", "设置分组无效")
 			}
-			out, err := s.services.Inventory.GetSetting(ctx, s.principal, strings.TrimSpace(in.GroupKey))
+			out, err := s.services.Inventory.GetSetting(ctx, s.caller(ctx), strings.TrimSpace(in.GroupKey))
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "runtime_setting_update", "替换一个可更新分组的实例运行期设置值与密钥表（general、security、retention、object_store、notifications）；value 留空保持当前值，仅密钥轮换；execution_policy 请使用 platform_policy_save（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in settingUpdateInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if strings.TrimSpace(in.GroupKey) == "" || len(in.GroupKey) > 64 || in.ExpectedRevision < 0 || (in.ClearSecrets && len(in.Secrets) > 0) {
 				return nil, toolError("INVALID_ARGUMENT", "设置分组、版本号或密钥参数无效")
 			}
-			out, err := s.services.Inventory.UpdateSetting(ctx, s.principal, strings.TrimSpace(in.GroupKey), in.Value, in.Secrets, in.ClearSecrets, in.ExpectedRevision)
+			out, err := s.services.Inventory.UpdateSetting(ctx, s.caller(ctx), strings.TrimSpace(in.GroupKey), in.Value, in.Secrets, in.ClearSecrets, in.ExpectedRevision)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_node_list", "分页列出实例已登记的执行节点（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in pageInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validPage(in) {
 				return nil, toolError("INVALID_ARGUMENT", "分页参数无效")
 			}
-			out, err := s.services.Inventory.ListNodes(ctx, s.principal, in.Limit, in.Cursor)
+			out, err := s.services.Inventory.ListNodes(ctx, s.caller(ctx), in.Limit, in.Cursor)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_node_get", "读取执行节点详情（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in nodeIDInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.NodeID) {
 				return nil, toolError("INVALID_ARGUMENT", "节点 ID 无效")
 			}
-			out, err := s.services.Inventory.GetNode(ctx, s.principal, in.NodeID)
+			out, err := s.services.Inventory.GetNode(ctx, s.caller(ctx), in.NodeID)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_node_create", "登记新的执行节点（仅全局管理员）。", annotations(false, false, false, false), func(ctx context.Context, in nodeCreateInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			out, err := s.services.Inventory.CreateNode(ctx, s.principal, inventory.NodeInput{Name: in.Name, WorkerID: in.WorkerID, Capacity: in.Capacity})
+			out, err := s.services.Inventory.CreateNode(ctx, s.caller(ctx), inventory.NodeInput{Name: in.Name, WorkerID: in.WorkerID, Capacity: in.Capacity})
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_node_update", "修改执行节点配置或状态（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in nodeUpdateInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.NodeID) || in.ExpectedRevision < 1 {
 				return nil, toolError("INVALID_ARGUMENT", "节点 ID 或版本号无效")
 			}
-			out, err := s.services.Inventory.UpdateNode(ctx, s.principal, in.NodeID, inventory.UpdateNodeInput{Name: in.Name, Status: in.Status, Capacity: in.Capacity, ExpectedRevision: in.ExpectedRevision})
+			out, err := s.services.Inventory.UpdateNode(ctx, s.caller(ctx), in.NodeID, inventory.UpdateNodeInput{Name: in.Name, Status: in.Status, Capacity: in.Capacity, ExpectedRevision: in.ExpectedRevision})
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_registry_list", "分页列出输出镜像仓库（仅全局管理员，不含凭据明文）。", annotations(true, false, true, false), func(ctx context.Context, in pageInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validPage(in) {
 				return nil, toolError("INVALID_ARGUMENT", "分页参数无效")
 			}
-			out, err := s.services.Inventory.ListRegistries(ctx, s.principal, in.Limit, in.Cursor)
+			out, err := s.services.Inventory.ListRegistries(ctx, s.caller(ctx), in.Limit, in.Cursor)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_registry_get", "读取输出镜像仓库详情（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in registryIDInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.RegistryID) {
 				return nil, toolError("INVALID_ARGUMENT", "仓库 ID 无效")
 			}
-			out, err := s.services.Inventory.GetRegistry(ctx, s.principal, in.RegistryID)
+			out, err := s.services.Inventory.GetRegistry(ctx, s.caller(ctx), in.RegistryID)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_registry_create", "创建输出镜像仓库配置（仅全局管理员）。", annotations(false, false, false, false), func(ctx context.Context, in registryCreateInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			out, err := s.services.Inventory.CreateRegistry(ctx, s.principal, inventory.RegistryInput{
+			out, err := s.services.Inventory.CreateRegistry(ctx, s.caller(ctx), inventory.RegistryInput{
 				Name: in.Name, URL: in.URL, RepositoryPrefix: in.RepositoryPrefix, Username: in.Username, Password: in.Password,
 			})
 			if err != nil {
@@ -338,13 +338,13 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			return out, nil
 		})
 		typedTool(server, "platform_registry_update", "更新输出镜像仓库配置与凭据（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in registryUpdateInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.RegistryID) || in.ExpectedRevision < 1 {
 				return nil, toolError("INVALID_ARGUMENT", "仓库 ID 或版本号无效")
 			}
-			out, err := s.services.Inventory.UpdateRegistry(ctx, s.principal, in.RegistryID, inventory.UpdateRegistryInput{
+			out, err := s.services.Inventory.UpdateRegistry(ctx, s.caller(ctx), in.RegistryID, inventory.UpdateRegistryInput{
 				Name: in.Name, URL: in.URL, RepositoryPrefix: in.RepositoryPrefix, Status: in.Status,
 				ExpectedRevision: in.ExpectedRevision, Username: in.Username, Password: in.Password,
 			})
@@ -354,39 +354,39 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			return out, nil
 		})
 		typedTool(server, "platform_registry_verify", "验证输出镜像仓库的连通与读写权限（仅全局管理员）。", annotations(false, false, true, true), func(ctx context.Context, in registryVerifyInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.RegistryID) || in.ExpectedRevision < 1 {
 				return nil, toolError("INVALID_ARGUMENT", "仓库 ID 或版本号无效")
 			}
-			reg, probe, ok, err := s.services.Inventory.VerifyRegistry(ctx, s.principal, in.RegistryID, in.ExpectedRevision, in.ReadReference)
+			reg, probe, ok, err := s.services.Inventory.VerifyRegistry(ctx, s.caller(ctx), in.RegistryID, in.ExpectedRevision, in.ReadReference)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return map[string]any{"registry": reg, "probe": probe, "verified": ok}, nil
 		})
 		typedTool(server, "platform_policy_get", "读取实例执行策略（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in policyGetInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if in.Revision < 0 {
 				return nil, toolError("INVALID_ARGUMENT", "策略版本号无效")
 			}
-			out, err := s.services.Inventory.GetPolicy(ctx, s.principal, in.Revision)
+			out, err := s.services.Inventory.GetPolicy(ctx, s.caller(ctx), in.Revision)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_policy_save", "保存实例执行策略并递增策略版本（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in policySaveInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if in.ExpectedRevision < 0 {
 				return nil, toolError("INVALID_ARGUMENT", "策略版本号无效")
 			}
-			out, err := s.services.Inventory.SavePolicy(ctx, s.principal, inventory.PolicyInput{
+			out, err := s.services.Inventory.SavePolicy(ctx, s.caller(ctx), inventory.PolicyInput{
 				BuildNodeID: in.BuildNodeID, RuntimeNodeID: in.RuntimeNodeID, RegistryID: in.RegistryID,
 				RepositoryPrefix: in.RepositoryPrefix, BaseDomain: in.BaseDomain,
 				ResourceDefault: in.ResourceDefault, ResourceLimits: in.ResourceLimits,
@@ -398,20 +398,20 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			return out, nil
 		})
 		typedTool(server, "platform_domain_tls_get", "读取域名的预置 TLS Secret 绑定状态（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in domainTLSGetInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			out, err := s.services.Inventory.GetDomainTLSSecret(ctx, s.principal, in.Domain)
+			out, err := s.services.Inventory.GetDomainTLSSecret(ctx, s.caller(ctx), in.Domain)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_domain_tls_set", "为自定义域名绑定运行命名空间内预置的 TLS Secret（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in domainTLSSetInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			out, err := s.services.Inventory.SetDomainTLSSecret(ctx, s.principal, in.Domain, in.TLSSecretName)
+			out, err := s.services.Inventory.SetDomainTLSSecret(ctx, s.caller(ctx), in.Domain, in.TLSSecretName)
 			if err != nil {
 				return nil, failure(err)
 			}
@@ -420,47 +420,47 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 	}
 	if s.services.Enrollment != nil {
 		typedTool(server, "platform_node_registration_create", "为执行节点生成一次性 worker 注册码（仅全局管理员）。", annotations(false, false, false, false), func(ctx context.Context, in nodeIDInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.NodeID) {
 				return nil, toolError("INVALID_ARGUMENT", "节点 ID 无效")
 			}
-			out, err := s.services.Enrollment.CreateRegistration(ctx, s.principal, in.NodeID)
+			out, err := s.services.Enrollment.CreateRegistration(ctx, s.caller(ctx), in.NodeID)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_worker_cert_revoke", "吊销指定序列号的 worker mTLS 证书（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in workerCertRevokeInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			if err := s.services.Enrollment.RevokeCertificate(ctx, s.principal, in.Serial); err != nil {
+			if err := s.services.Enrollment.RevokeCertificate(ctx, s.caller(ctx), in.Serial); err != nil {
 				return nil, failure(err)
 			}
 			return map[string]any{"revoked": true, "serial": in.Serial}, nil
 		})
 		typedTool(server, "platform_node_disable", "停用执行节点并断开调度（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in nodeIDInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.NodeID) {
 				return nil, toolError("INVALID_ARGUMENT", "节点 ID 无效")
 			}
-			if err := s.services.Enrollment.DisableNode(ctx, s.principal, in.NodeID); err != nil {
+			if err := s.services.Enrollment.DisableNode(ctx, s.caller(ctx), in.NodeID); err != nil {
 				return nil, failure(err)
 			}
 			return map[string]any{"disabled": true, "nodeId": in.NodeID}, nil
 		})
 		typedTool(server, "platform_node_enable", "重新启用执行节点（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in nodeIDInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.NodeID) {
 				return nil, toolError("INVALID_ARGUMENT", "节点 ID 无效")
 			}
-			if err := s.services.Enrollment.EnableNode(ctx, s.principal, in.NodeID); err != nil {
+			if err := s.services.Enrollment.EnableNode(ctx, s.caller(ctx), in.NodeID); err != nil {
 				return nil, failure(err)
 			}
 			return map[string]any{"enabled": true, "nodeId": in.NodeID}, nil
@@ -468,60 +468,60 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 	}
 	if s.services.Identity != nil {
 		typedTool(server, "user_create", "由全局管理员直接创建新用户账号（无密码），返回一次性激活令牌与过期时间；用户首次凭它设置初始密码。", annotations(false, false, false, false), func(ctx context.Context, in userCreateInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if strings.TrimSpace(in.Username) == "" || len(in.Username) > 64 {
 				return nil, toolError("INVALID_ARGUMENT", "用户名无效")
 			}
-			out, err := s.services.Identity.CreateUser(ctx, s.principal, strings.TrimSpace(in.Username), in.InstanceAdmin)
+			out, err := s.services.Identity.CreateUser(ctx, s.caller(ctx), strings.TrimSpace(in.Username), in.InstanceAdmin)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_user_list", "列出实例内全部用户账号（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, _ emptyInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			users, err := s.services.Identity.ListUsers(ctx, s.principal)
+			users, err := s.services.Identity.ListUsers(ctx, s.caller(ctx))
 			if err != nil {
 				return nil, failure(err)
 			}
 			return map[string]any{"users": users}, nil
 		})
 		typedTool(server, "platform_user_set_status", "启用或停用指定用户账号（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in userStatusInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.UserID) {
 				return nil, toolError("INVALID_ARGUMENT", "用户 ID 无效")
 			}
-			if err := s.services.Identity.SetUserStatus(ctx, s.principal, in.UserID, in.Status); err != nil {
+			if err := s.services.Identity.SetUserStatus(ctx, s.caller(ctx), in.UserID, in.Status); err != nil {
 				return nil, failure(err)
 			}
 			return map[string]any{"updated": true, "userId": in.UserID, "status": in.Status}, nil
 		})
 		typedTool(server, "platform_user_set_admin", "授予或取消指定用户的全局管理员身份（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in userInstanceAdminInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.UserID) {
 				return nil, toolError("INVALID_ARGUMENT", "用户 ID 无效")
 			}
-			if err := s.services.Identity.SetUserInstanceAdmin(ctx, s.principal, in.UserID, in.InstanceAdmin); err != nil {
+			if err := s.services.Identity.SetUserInstanceAdmin(ctx, s.caller(ctx), in.UserID, in.InstanceAdmin); err != nil {
 				return nil, failure(err)
 			}
 			return map[string]any{"updated": true, "userId": in.UserID, "instanceAdmin": in.InstanceAdmin}, nil
 		})
 		typedTool(server, "platform_user_password_reset", "为指定用户生成一次性密码重置令牌（仅全局管理员）。", annotations(false, true, false, false), func(ctx context.Context, in userIDInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.UserID) {
 				return nil, toolError("INVALID_ARGUMENT", "用户 ID 无效")
 			}
-			token, err := s.services.Identity.CreatePasswordReset(ctx, s.principal, in.UserID)
+			token, err := s.services.Identity.CreatePasswordReset(ctx, s.caller(ctx), in.UserID)
 			if err != nil {
 				return nil, failure(err)
 			}
@@ -530,13 +530,13 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 	}
 	if s.services.Audit != nil {
 		typedTool(server, "audit_list", "分页查询审计日志（workspaceId 留空为全局审计，传入为空间审计）。", annotations(true, false, true, false), func(ctx context.Context, in auditListInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if (in.WorkspaceID != "" && !validID(in.WorkspaceID)) || !validPage(in.pageInput) {
 				return nil, toolError("INVALID_ARGUMENT", "工作空间 ID 或分页参数无效")
 			}
-			out, err := s.services.Audit.List(ctx, s.principal, in.WorkspaceID, in.Limit, in.Cursor)
+			out, err := s.services.Audit.List(ctx, s.caller(ctx), in.WorkspaceID, in.Limit, in.Cursor)
 			if err != nil {
 				return nil, failure(err)
 			}
@@ -545,10 +545,10 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 	}
 	if s.services.OIDCProviders != nil {
 		typedTool(server, "oidc_provider_list", "列出实例全部 OIDC 登录提供商（不含客户端密钥，仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, _ emptyInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			items, err := s.services.OIDCProviders.List(ctx, s.principal)
+			items, err := s.services.OIDCProviders.List(ctx, s.caller(ctx))
 			if err != nil {
 				return nil, failure(err)
 			}
@@ -559,13 +559,13 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			return map[string]any{"providers": views}, nil
 		})
 		typedTool(server, "oidc_provider_create", "登记新的 OIDC 登录提供商；行编辑即时热生效，无需重启（仅全局管理员）。", annotations(false, false, false, false), func(ctx context.Context, in oidcProviderCreateInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Issuer) == "" || strings.TrimSpace(in.ClientID) == "" {
 				return nil, toolError("INVALID_ARGUMENT", "名称、Issuer 或 ClientID 无效")
 			}
-			out, err := s.services.OIDCProviders.Create(ctx, s.principal, oauth.OIDCProviderInput{
+			out, err := s.services.OIDCProviders.Create(ctx, s.caller(ctx), oauth.OIDCProviderInput{
 				Name: strings.TrimSpace(in.Name), DisplayName: in.DisplayName, Issuer: strings.TrimSpace(in.Issuer),
 				ClientID: strings.TrimSpace(in.ClientID), ClientSecret: in.ClientSecret,
 				Scopes: in.Scopes, Enabled: in.Enabled, AutoProvision: in.AutoProvision,
@@ -576,13 +576,13 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			return toOIDCProviderView(out), nil
 		})
 		typedTool(server, "oidc_provider_update", "按行 ID 部分更新 OIDC 提供商；留空字段保持当前值，协议名不可修改（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in oidcProviderUpdateInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.ProviderID) {
 				return nil, toolError("INVALID_ARGUMENT", "提供商 ID 无效")
 			}
-			out, err := s.services.OIDCProviders.Update(ctx, s.principal, in.ProviderID, oauth.OIDCProviderUpdateInput{
+			out, err := s.services.OIDCProviders.Update(ctx, s.caller(ctx), in.ProviderID, oauth.OIDCProviderUpdateInput{
 				DisplayName: in.DisplayName, Issuer: in.Issuer, ClientID: in.ClientID, ClientSecret: in.ClientSecret,
 				Scopes: in.Scopes, Enabled: in.Enabled, AutoProvision: in.AutoProvision,
 			})
@@ -592,13 +592,13 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			return toOIDCProviderView(out), nil
 		})
 		typedTool(server, "oidc_provider_delete", "删除指定 OIDC 登录提供商，立即收回该登录入口（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in oidcProviderIDInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validID(in.ProviderID) {
 				return nil, toolError("INVALID_ARGUMENT", "提供商 ID 无效")
 			}
-			if err := s.services.OIDCProviders.Delete(ctx, s.principal, in.ProviderID); err != nil {
+			if err := s.services.OIDCProviders.Delete(ctx, s.caller(ctx), in.ProviderID); err != nil {
 				return nil, failure(err)
 			}
 			return map[string]any{"deleted": true, "providerId": in.ProviderID}, nil
@@ -606,23 +606,23 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 	}
 	if s.services.OAuthAdmin != nil {
 		typedTool(server, "platform_oauth_client_list", "分页列出实例已登记的 OAuth 公共客户端（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in pageInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validPage(in) {
 				return nil, toolError("INVALID_ARGUMENT", "分页参数无效")
 			}
-			out, err := s.services.OAuthAdmin.ListClients(ctx, s.principal, in.Limit, in.Cursor)
+			out, err := s.services.OAuthAdmin.ListClients(ctx, s.caller(ctx), in.Limit, in.Cursor)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
 		typedTool(server, "platform_oauth_client_register", "登记预注册的 OAuth 公共客户端（仅全局管理员）。", annotations(false, false, false, false), func(ctx context.Context, in oauthClientRegisterInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			out, err := s.services.OAuthAdmin.RegisterClientView(ctx, s.principal, oauth.ClientInput{
+			out, err := s.services.OAuthAdmin.RegisterClientView(ctx, s.caller(ctx), oauth.ClientInput{
 				ID: in.ClientID, Name: in.Name, RedirectURIs: in.RedirectURIs, Scopes: in.Scopes, Resources: in.Resources,
 			})
 			if err != nil {
@@ -631,10 +631,10 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			return out, nil
 		})
 		typedTool(server, "platform_oauth_client_set_active", "启用或停用 OAuth 客户端（停用即撤销其既有授权，仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in oauthClientActiveInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(); err != nil {
+			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			out, err := s.services.OAuthAdmin.SetClientActiveView(ctx, s.principal, in.ClientID, in.Active)
+			out, err := s.services.OAuthAdmin.SetClientActiveView(ctx, s.caller(ctx), in.ClientID, in.Active)
 			if err != nil {
 				return nil, failure(err)
 			}

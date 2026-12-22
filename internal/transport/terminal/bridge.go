@@ -63,12 +63,13 @@ const (
 
 // Session end reasons recorded via Auditor.RecordTerminalSession.
 const (
-	ReasonExit         = "EXIT"
-	ReasonDisconnected = "DISCONNECTED"
-	ReasonIdleTimeout  = "IDLE_TIMEOUT"
-	ReasonOpenFailed   = "OPEN_FAILED"
-	ReasonBroken       = "BROKEN"
-	ReasonShutdown     = "SHUTDOWN"
+	ReasonExit          = "EXIT"
+	ReasonDisconnected  = "DISCONNECTED"
+	ReasonIdleTimeout   = "IDLE_TIMEOUT"
+	ReasonOpenFailed    = "OPEN_FAILED"
+	ReasonBroken        = "BROKEN"
+	ReasonShutdown      = "SHUTDOWN"
+	ReasonWorkerOffline = "WORKER_OFFLINE"
 )
 
 // Broker defaults and hard bounds.
@@ -80,6 +81,18 @@ const (
 	maxSessionsGlobalBound   = 256
 	outboundBuffer           = 256
 	auditTimeout             = 5 * time.Second
+	// maxInboundFrameBytes caps one browser WebSocket frame at 64 KiB: a
+	// hostile or buggy tab cannot balloon server memory or exceed the
+	// gateway's 1 MiB control-stream frame ceiling.
+	maxInboundFrameBytes = 64 << 10
+	// writeTimeout bounds every browser write so a stalled or half-open
+	// browser connection releases the write lock instead of wedging the
+	// relay (and the idle watchdog) forever.
+	writeTimeout = 10 * time.Second
+	// controlDeliveryTimeout bounds how long a lifecycle control frame
+	// (OPENED/EXIT) may wait on a full outbound buffer; past it the session
+	// is torn down so a slow browser tab cannot hang until the idle watchdog.
+	controlDeliveryTimeout = 2 * time.Second
 )
 
 // Terminal size clamp bounds shared with the worker runner.
@@ -135,6 +148,7 @@ type Broker struct {
 	maxGlobal   int
 
 	mu       sync.Mutex
+	closed   bool
 	sessions map[string]*bridgeSession
 	perApp   map[string]int
 }
@@ -159,7 +173,12 @@ type bridgeSession struct {
 	done     chan struct{}
 	reasonMu sync.Mutex
 	reason   string
-	opened   bool
+	// opened records whether the worker accepted the session; guarded by the
+	// broker lock alongside conn so teardown paths agree on the lifecycle.
+	opened bool
+	// ended is set inside end() under the broker lock; Run checks it to
+	// avoid adopting a connection on a session that already tore down.
+	ended bool
 
 	conn    *websocket.Conn
 	writeMu sync.Mutex
@@ -215,6 +234,11 @@ func (b *Broker) Reserve(principal authorization.Principal, target Target, shell
 	appKey := target.WorkspaceID + "/" + target.ApplicationID
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// A broker closed by CloseAll must not register new sessions: Run would
+	// reject the connection and the table entry would leak.
+	if b.closed {
+		return nil, ErrCapacity
+	}
 	if len(b.sessions) >= b.maxGlobal {
 		return nil, ErrCapacity
 	}
@@ -268,30 +292,69 @@ func (b *Broker) HandleWorkerOutput(out *platformv1.WorkerExecOutput) error {
 		// ignoring them keeps the gateway stream healthy.
 		return nil
 	}
-	select {
-	case session.inbound <- out:
-	case <-session.done:
+	switch out.Kind {
+	case KindOpened, KindExit:
+		// Lifecycle control frames decide the session outcome; never drop
+		// them on a full buffer. Deliver with a short timeout, and end the
+		// session cleanly on timeout so the browser tab cannot hang until
+		// the idle watchdog.
+		select {
+		case session.inbound <- out:
+		case <-session.done:
+		case <-time.After(controlDeliveryTimeout):
+			session.setReason(ReasonBroken)
+			b.end(session)
+		}
 	default:
-		// Bounded buffer full: drop this frame instead of blocking the
-		// gateway receive loop; the session keeps draining older frames.
+		select {
+		case session.inbound <- out:
+		case <-session.done:
+		default:
+			// Bounded buffer full: drop this frame instead of blocking the
+			// gateway receive loop; the session keeps draining older frames.
+		}
 	}
 	return nil
 }
 
 // CloseAll terminates every live session; called on control plane shutdown.
+// Subsequent Run calls reject their connections immediately, so an upgrade
+// racing with shutdown cannot leak a live relay.
 func (b *Broker) CloseAll() {
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.closed = true
 	sessions := make([]*bridgeSession, 0, len(b.sessions))
 	for _, session := range b.sessions {
+		session.setReason(ReasonShutdown)
 		sessions = append(sessions, session)
 	}
 	b.mu.Unlock()
 	for _, session := range sessions {
-		session.setReason(ReasonShutdown)
 		session.cancel()
-		if session.conn != nil {
-			_ = session.conn.Close()
+		b.end(session)
+	}
+}
+
+// CloseNodeSessions terminates every live terminal session bound to nodeID.
+// Wired to workergateway.Config.OnDisconnect: when a worker's mTLS stream
+// drops, its browser sessions end immediately with WORKER_OFFLINE instead of
+// idling until the idle watchdog fires.
+func (b *Broker) CloseNodeSessions(nodeID string) {
+	b.mu.Lock()
+	var targets []*bridgeSession
+	for _, session := range b.sessions {
+		if session.target.NodeID == nodeID {
+			session.setReason(ReasonWorkerOffline)
+			targets = append(targets, session)
 		}
+	}
+	b.mu.Unlock()
+	for _, session := range targets {
+		session.cancel()
 		b.end(session)
 	}
 }
@@ -300,7 +363,17 @@ func (b *Broker) CloseAll() {
 // pumps browser→worker commands, worker→browser frames, and finishes with
 // CLOSE plus audit. It blocks until the session ends.
 func (b *Broker) Run(session *bridgeSession, conn *websocket.Conn) {
+	// Cap one browser frame at 64 KiB before any read; gorilla surfaces
+	// oversized frames as read errors and the session ends as DISCONNECTED.
+	conn.SetReadLimit(maxInboundFrameBytes)
+	b.mu.Lock()
+	if b.closed || session.ended {
+		b.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
 	session.conn = conn
+	b.mu.Unlock()
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
@@ -311,7 +384,9 @@ func (b *Broker) Run(session *bridgeSession, conn *websocket.Conn) {
 		session.setReason(ReasonOpenFailed)
 		_ = session.writeJSON(&serverFrame{Type: ServerFrameError, SessionId: session.id, Message: "WORKER_OFFLINE"})
 	} else {
+		b.mu.Lock()
 		session.opened = true
+		b.mu.Unlock()
 		session.readLoop()
 	}
 	b.end(session)
@@ -319,11 +394,16 @@ func (b *Broker) Run(session *bridgeSession, conn *websocket.Conn) {
 }
 
 // end performs the once-only session teardown: unregister, notify the worker,
-// close the connection, and audit the outcome.
+// close the connection, and audit the outcome. conn and opened are read under
+// the broker lock so concurrent Reserve/Run/CloseAll/CloseNodeSessions paths
+// agree on the session lifecycle.
 func (b *Broker) end(session *bridgeSession) {
 	session.endOnce.Do(func() {
 		appKey := session.target.WorkspaceID + "/" + session.target.ApplicationID
 		b.mu.Lock()
+		session.ended = true
+		conn := session.conn
+		opened := session.opened
 		if _, ok := b.sessions[session.id]; ok {
 			delete(b.sessions, session.id)
 			b.perApp[appKey]--
@@ -334,14 +414,17 @@ func (b *Broker) end(session *bridgeSession) {
 		b.mu.Unlock()
 		session.cancel()
 		close(session.done)
-		if session.opened {
+		// Closing the connection first unblocks a writeLoop stalled on a
+		// half-open browser socket; the worker CLOSE below rides the live
+		// worker stream and is unaffected.
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if opened {
 			// Always tell the worker, even on idle timeout or client drop;
 			// use a detached context so teardown survives the request.
 			_ = b.transport.SendExecCommand(context.Background(), session.target.NodeID,
 				&platformv1.WorkerExecCommand{SessionId: session.id, Kind: KindClose})
-		}
-		if session.conn != nil {
-			_ = session.conn.Close()
 		}
 		auditCtx, cancel := context.WithTimeout(context.Background(), auditTimeout)
 		defer cancel()
@@ -482,11 +565,17 @@ func (s *bridgeSession) writeJSON(frame *serverFrame) error {
 	return s.writeMessage(websocket.TextMessage, payload)
 }
 
-// writeMessage serializes writes; gorilla/websocket supports exactly one
-// concurrent writer and control frames may run concurrently.
+// writeMessage serializes writes and bounds each one with a write deadline:
+// gorilla/websocket supports exactly one concurrent writer, and a deadline
+// keeps a stalled browser socket from holding the lock forever. end() also
+// closes conn, which immediately unblocks an in-flight write.
 func (s *bridgeSession) writeMessage(messageType int, data []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if s.conn == nil {
+		return errors.New("terminal connection not open")
+	}
+	_ = s.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	return s.conn.WriteMessage(messageType, data)
 }
 
