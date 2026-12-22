@@ -10,6 +10,7 @@ const fields: Record<string, string> = {
   args: "启动参数",
   domains: "自定义域名",
   resources: "资源请求与限制",
+  replicas: "副本数",
   volumes: "持久卷",
   confirmed: "配置确认状态",
   variable: "运行变量",

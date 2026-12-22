@@ -6,6 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { Eraser, PlugZap, RefreshCw, SquareTerminal, Unplug } from "lucide-react";
 import type { StatusTone } from "../lib/status";
 import { useTheme } from "../lib/theme";
+import { shortValue } from "../lib/format";
 import { Empty, Notice } from "./console-kit";
 import { StatusBadge } from "./status-badge";
 import { Button } from "./ui/button";
@@ -13,6 +14,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 
 export type TerminalShell = "sh" | "bash";
 export type TerminalStatus = "idle" | "connecting" | "connected" | "exited";
+
+// Select sentinel for "let the gateway pick a ready replica" (Radix items need non-empty values).
+const ALL_PODS_VALUE = "__all_pods__";
 
 const STATUS_META: Record<TerminalStatus, { label: string; tone: StatusTone; pulse?: boolean }> = {
   idle: { label: "未连接", tone: "neutral" },
@@ -30,6 +34,8 @@ type TerminalControlFrame =
 /**
  * Builds the terminal WebSocket URL following the gateway contract:
  * `${protocol}//${host}/ws/workspaces/:workspaceId/apps/:appId/terminal?shell=..&cols=..&rows=..`.
+ * `pod` is optional: when non-empty it is appended as `&pod=..` so multi-replica apps
+ * can target a specific instance; omitting it preserves the exact original URL.
  */
 export function buildTerminalUrl(
   workspaceId: string,
@@ -37,9 +43,11 @@ export function buildTerminalUrl(
   shell: TerminalShell,
   cols: number,
   rows: number,
+  pod?: string,
 ): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/ws/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(applicationId)}/terminal?shell=${shell}&cols=${cols}&rows=${rows}`;
+  const podQuery = pod ? `&pod=${encodeURIComponent(pod)}` : "";
+  return `${protocol}//${window.location.host}/ws/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(applicationId)}/terminal?shell=${shell}&cols=${cols}&rows=${rows}${podQuery}`;
 }
 
 // Resolve semantic palette entries at call time so the terminal follows the
@@ -69,13 +77,19 @@ export function RuntimeTerminal({
   applicationId,
   canExec,
   running,
+  pods,
+  desiredReplicas,
 }: {
   workspaceId: string;
   applicationId: string;
   canExec: boolean;
   running: boolean;
+  /** Known pod instances for multi-replica apps; omit (or keep <= 1) for the single-instance UI. */
+  pods?: string[];
+  desiredReplicas?: number;
 }) {
   const [shell, setShell] = useState<TerminalShell>("sh");
+  const [pod, setPod] = useState("");
   const [status, setStatus] = useState<TerminalStatus>("idle");
   const [banner, setBanner] = useState<{ tone: "info" | "error"; text: string } | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -83,6 +97,9 @@ export function RuntimeTerminal({
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const { resolved } = useTheme();
+
+  // Ignore a pod selection that disappeared from the discovered list; empty means the gateway picks a ready replica.
+  const effectivePod = pod && pods?.includes(pod) ? pod : "";
 
   // Send a JSON control frame; silently drops when the socket is not usable.
   const sendFrame = useCallback((frame: unknown) => {
@@ -165,7 +182,7 @@ export function RuntimeTerminal({
     const cols = dimensions?.cols ?? 80;
     const rows = dimensions?.rows ?? 24;
 
-    const socket = new WebSocket(buildTerminalUrl(workspaceId, applicationId, shell, cols, rows));
+    const socket = new WebSocket(buildTerminalUrl(workspaceId, applicationId, shell, cols, rows, effectivePod || undefined));
     socket.binaryType = "arraybuffer";
     socketRef.current = socket;
 
@@ -203,7 +220,7 @@ export function RuntimeTerminal({
       // A clean manual disconnect (already "idle") keeps its state; everything else reads as exited.
       setStatus((current) => (current === "idle" ? current : "exited"));
     };
-  }, [applicationId, shell, workspaceId]);
+  }, [applicationId, effectivePod, shell, workspaceId]);
 
   if (!canExec) {
     return (
@@ -251,6 +268,25 @@ export function RuntimeTerminal({
           </SelectContent>
         </Select>
 
+        {pods && pods.length > 1 && (
+          <Select
+            value={effectivePod || ALL_PODS_VALUE}
+            onValueChange={(value) => setPod(value === ALL_PODS_VALUE ? "" : value)}
+          >
+            <SelectTrigger className="w-56" aria-label="目标副本">
+              <SelectValue placeholder="选择副本" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_PODS_VALUE}>自动选择就绪副本</SelectItem>
+              {pods.map((item) => (
+                <SelectItem key={item} value={item}>
+                  {shortValue(item, 12, 6)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+
         <Button size="sm" disabled={sessionActive} onClick={connect}>
           {status === "idle" ? <PlugZap /> : <RefreshCw />}
           {status === "idle" ? "连接终端" : "重新连接"}
@@ -264,6 +300,12 @@ export function RuntimeTerminal({
           清屏
         </Button>
       </div>
+
+      {desiredReplicas !== undefined && desiredReplicas > 1 && !(pods && pods.length > 1) && (
+        <p className="text-xs text-muted-foreground">
+          应用配置了 {desiredReplicas} 个副本；实例列表来自运行日志，加载后可在此选择要连接的目标实例。
+        </p>
+      )}
 
       {banner && (
         <Notice tone={banner.tone === "error" ? "error" : "neutral"}>{banner.text}</Notice>

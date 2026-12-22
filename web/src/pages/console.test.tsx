@@ -474,3 +474,74 @@ describe("正式页面权限与作用域", () => {
     });
   });
 });
+
+describe("运行配置副本数", () => {
+  // 运行配置页共用传输层桩：未覆盖的方法回空初始化值，避免每个用例重复罗列。
+  function mockRuntimeConfigTransport(config: Record<string, unknown> = {}) {
+    vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
+      const values =
+        method.name === "GetWorkspace"
+          ? { workspace: { id: "w1", slug: "w1", name: "空间", capabilities: ["workspace:read"] } }
+          : method.name === "ListWorkspaces"
+            ? { workspaces: [] }
+            : method.name === "GetApplication"
+              ? { application: { id: "a1", workspaceId: "w1", name: "app", capabilities: ["config:read", "config:write"] } }
+              : method.name === "ResolveExecution"
+                ? { summary: { policyRevision: 1n, ready: true, platform: "linux/amd64" } }
+                : { config: { workspaceId: "w1", applicationId: "a1", revision: 1n, type: "HTTP", port: 8080, ...config } };
+      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
+    });
+  }
+
+  it("保存运行配置时把副本数 3 提交到 saveRuntimeConfig", async () => {
+    mockRuntimeConfigTransport();
+    const save = vi.spyOn(platform.runtime, "saveRuntimeConfig").mockResolvedValue(create(SaveRuntimeConfigResponseSchema, { config: { revision: 2n } }));
+    mount("/w/w1/apps/a1/deployments/runtime-config");
+    const user = userEvent.setup();
+    const replicas = await screen.findByLabelText("副本数（1～16）") as HTMLInputElement;
+    expect(replicas.value).toBe("1");
+    await user.clear(replicas);
+    await user.type(replicas, "3");
+    await user.click(screen.getByRole("button", { name: "保存并确认配置" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ replicas: 3 })));
+  });
+
+  it("副本数超出 1～16 时客户端拦截并不发起保存", async () => {
+    mockRuntimeConfigTransport();
+    const save = vi.spyOn(platform.runtime, "saveRuntimeConfig").mockResolvedValue(create(SaveRuntimeConfigResponseSchema, { config: { revision: 2n } }));
+    mount("/w/w1/apps/a1/deployments/runtime-config");
+    const user = userEvent.setup();
+    const replicas = await screen.findByLabelText("副本数（1～16）") as HTMLInputElement;
+    await user.clear(replicas);
+    await user.type(replicas, "20");
+    await user.click(screen.getByRole("button", { name: "保存并确认配置" }));
+    expect(await screen.findByText("副本数必须为 1～16 的整数")).toBeTruthy();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("挂载持久卷时副本数锁定为 1、展示 RWO 提示并提交 1", async () => {
+    mockRuntimeConfigTransport({ volumes: [{ name: "data", mountPath: "/var/lib/data", sizeGib: 5n }] });
+    const save = vi.spyOn(platform.runtime, "saveRuntimeConfig").mockResolvedValue(create(SaveRuntimeConfigResponseSchema, { config: { revision: 2n } }));
+    mount("/w/w1/apps/a1/deployments/runtime-config");
+    const user = userEvent.setup();
+    const replicas = await screen.findByLabelText("副本数（1～16）") as HTMLInputElement;
+    expect(replicas.disabled).toBe(true);
+    expect(replicas.value).toBe("1");
+    expect(screen.getByText("挂载持久卷的应用暂仅支持 1 副本，避免 RWO 卷多节点挂载冲突")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "保存并确认配置" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ replicas: 1 })));
+  });
+
+  it("新增持久卷后副本数输入立即锁定为 1", async () => {
+    mockRuntimeConfigTransport();
+    mount("/w/w1/apps/a1/deployments/runtime-config");
+    const user = userEvent.setup();
+    const replicas = await screen.findByLabelText("副本数（1～16）") as HTMLInputElement;
+    expect(replicas.disabled).toBe(false);
+    await user.click(screen.getByRole("button", { name: "添加卷" }));
+    const locked = screen.getByLabelText("副本数（1～16）") as HTMLInputElement;
+    expect(locked.disabled).toBe(true);
+    expect(locked.value).toBe("1");
+    expect(screen.getByText("挂载持久卷的应用暂仅支持 1 副本，避免 RWO 卷多节点挂载冲突")).toBeTruthy();
+  });
+});

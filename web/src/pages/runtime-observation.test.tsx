@@ -12,6 +12,34 @@ import { sessionOptions } from "../session";
 import { GetSessionResponseSchema } from "../gen/platform/v1/identity_pb";
 import { GetApplicationResponseSchema, GetWorkspaceResponseSchema, ListWorkspacesResponseSchema } from "../gen/platform/v1/resources_pb";
 import { ListDeploymentsResponseSchema, GetRuntimeLogsResponseSchema, GetRuntimeMetricsResponseSchema, GetRuntimeStatusResponseSchema, RuntimeLogChunkSchema, type RuntimeLogChunk, type RuntimeMetricSample } from "../gen/platform/v1/deployment_pb";
+import { buildTerminalUrl } from "../components/runtime-terminal";
+
+// 终端相关用例只验证选择器渲染与 URL 拼接，xterm 实例统一替换为空实现，避免 jsdom 下的 canvas 依赖。
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    options: Record<string, unknown> = {};
+    loadAddon() {}
+    open() {}
+    write() {}
+    clear() {}
+    dispose() {}
+    onData() {
+      return { dispose() {} };
+    }
+    onResize() {
+      return { dispose() {} };
+    }
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    proposeDimensions() {
+      return { cols: 104, rows: 28 };
+    }
+    fit() {}
+    dispose() {}
+  },
+}));
 
 const encoder = new TextEncoder();
 type Message = Record<string, unknown>;
@@ -55,13 +83,16 @@ function mount(handlers: Record<string, Handler>) {
   return calls;
 }
 
-function baseHandlers(observedState: string): Record<string, Handler> {
+function baseHandlers(
+  observedState: string,
+  replicas: { desiredReplicas: number; readyReplicas: number } = { desiredReplicas: 0, readyReplicas: 0 },
+): Record<string, Handler> {
   return {
     ListWorkspaces: () => create(ListWorkspacesResponseSchema, { workspaces: [] }),
     GetWorkspace: () => create(GetWorkspaceResponseSchema, { workspace: { id: "w1", slug: "w1", name: "空间", capabilities: ["workspace:read"] } }),
     GetApplication: () => create(GetApplicationResponseSchema, { application: { id: "a1", workspaceId: "w1", name: "应用", status: "ACTIVE", revision: 3n, capabilities: ["application:read", "deployment:read", "runtime:read", "logs:read"] } }),
     ListDeployments: () => create(ListDeploymentsResponseSchema, { deployments: [] }),
-    GetRuntimeStatus: () => create(GetRuntimeStatusResponseSchema, { status: { workspaceId: "w1", applicationId: "a1", generation: 2n, desiredState: "RUN", observedState, servingReleaseId: "rel-1", observedGeneration: 2n, lastObservedAt: "2026-11-10T10:00:00Z" } }),
+    GetRuntimeStatus: () => create(GetRuntimeStatusResponseSchema, { status: { workspaceId: "w1", applicationId: "a1", generation: 2n, desiredState: "RUN", observedState, servingReleaseId: "rel-1", observedGeneration: 2n, lastObservedAt: "2026-11-10T10:00:00Z", ...replicas } }),
   };
 }
 
@@ -226,5 +257,64 @@ describe("应用运行日志与基础监控", () => {
     expect(summary.textContent).toContain("812 毫核");
     expect(summary.textContent).toContain("128 MiB");
     expect(document.querySelector(".recharts-surface")).toBeNull();
+  });
+});
+
+describe("多副本状态与终端副本选择", () => {
+  it("期望 3 副本全部就绪时展示副本 3 / 3", async () => {
+    mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 3, readyReplicas: 3 }),
+      GetRuntimeLogs: () => create(GetRuntimeLogsResponseSchema, { chunks: [] }),
+      GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
+    });
+    const badge = await screen.findByText("副本 3 / 3");
+    expect(badge.parentElement?.className).toContain("text-success");
+  });
+
+  it("部分副本未就绪时副本徽标降级为警告色", async () => {
+    mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 3, readyReplicas: 2 }),
+      GetRuntimeLogs: () => create(GetRuntimeLogsResponseSchema, { chunks: [] }),
+      GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
+    });
+    const badge = await screen.findByText("副本 2 / 3");
+    expect(badge.parentElement?.className).toContain("text-warning");
+  });
+
+  it("停止的应用展示副本 0 / 0", async () => {
+    mount({
+      ...baseHandlers("STOPPED"),
+      GetRuntimeLogs: () => create(GetRuntimeLogsResponseSchema, { chunks: [] }),
+    });
+    expect(await screen.findByText("副本 0 / 0")).toBeTruthy();
+  });
+
+  it("buildTerminalUrl 仅在指定 Pod 时追加 pod 查询参数", () => {
+    const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const baseUrl = (shell: string) =>
+      `${wsProtocol}//${window.location.host}/ws/workspaces/w1/apps/a1/terminal?shell=${shell}&cols=120&rows=30`;
+    expect(buildTerminalUrl("w1", "a1", "sh", 120, 30)).toBe(baseUrl("sh"));
+    expect(buildTerminalUrl("w1", "a1", "sh", 120, 30, "")).toBe(baseUrl("sh"));
+    expect(buildTerminalUrl("w1", "a1", "bash", 120, 30, "pod-9")).toBe(`${baseUrl("bash")}&pod=pod-9`);
+    expect(buildTerminalUrl("w1", "a1", "sh", 120, 30, "pod/with:special?chars")).toBe(
+      `${baseUrl("sh")}&pod=${encodeURIComponent("pod/with:special?chars")}`,
+    );
+  });
+
+  it("发现多副本实例后容器终端展示目标副本选择器", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 3, readyReplicas: 2 }),
+      GetApplication: () => create(GetApplicationResponseSchema, { application: { id: "a1", workspaceId: "w1", name: "应用", status: "ACTIVE", revision: 3n, capabilities: ["application:read", "deployment:read", "runtime:read", "runtime:write", "logs:read"] } }),
+      GetRuntimeLogs: () => create(GetRuntimeLogsResponseSchema, { chunks: [
+        makeChunk("log-1", encoder.encode("a"), "2026-11-10T10:00:01Z", { podUid: "pod-aaaaaaaa-1111" }),
+        makeChunk("log-2", encoder.encode("b"), "2026-11-10T10:00:02Z", { podUid: "pod-bbbbbbbb-2222" }),
+      ] }),
+      GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
+    });
+    expect(await screen.findByText("副本 2 / 3")).toBeTruthy();
+    await user.click(await screen.findByRole("tab", { name: /容器终端/ }));
+    expect(await screen.findByRole("combobox", { name: "目标副本" })).toBeTruthy();
   });
 });

@@ -131,6 +131,9 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
   const [volumes, setVolumes] = useState<Volume[]>(() =>
     config.volumes.map((v) => ({ ...v, key: crypto.randomUUID(), sizeGiB: v.sizeGib.toString() })),
   );
+  // RWO persistent volumes force a single replica; stateless apps may scale 1..16.
+  const hasVolumes = volumes.length > 0;
+  const [replicas, setReplicas] = useState(String(config.replicas > 0 ? config.replicas : 1));
   const [extraPorts, setExtraPorts] = useState<{ name: string; port: string; key: string }[]>(() =>
     config.extraPorts.map((port) => ({ name: port.name, port: String(port.port), key: crypto.randomUUID() })),
   );
@@ -179,6 +182,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
       memoryRequest: String(resources?.memoryRequestMib ?? 128n),
       memoryLimit: String(resources?.memoryLimitMib ?? 512n),
     });
+    setReplicas(String(config.replicas > 0 ? config.replicas : 1));
     setVariables(
       config.variables.map((v) => ({
         key: crypto.randomUUID(),
@@ -254,6 +258,11 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
       ) {
         throw new Error("资源请求不能超过相应限制。");
       }
+      // Volume-backed apps always submit 1 replica (RWO guard); otherwise enforce the 1..16 integer range.
+      const parsedReplicas = hasVolumes ? 1 : Number(replicas);
+      if (!Number.isInteger(parsedReplicas) || parsedReplicas < 1 || parsedReplicas > 16) {
+        throw new Error("副本数必须为 1～16 的整数");
+      }
       const variableNames = new Set<string>();
       for (const item of variables) {
         if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(item.name) || variableNames.has(item.name)) {
@@ -321,6 +330,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
           memoryRequestMib: BigInt(resource.memoryRequest),
           memoryLimitMib: BigInt(resource.memoryLimit),
         },
+        replicas: parsedReplicas,
         variables: variables.map((item) => ({
           name: item.name,
           sensitive: !!item.sensitive,
@@ -767,6 +777,23 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
               <EditorInput label="CPU 限制（毫核）" type="number" value={resource.cpuLimit} disabled={readOnly} onChange={(cpuLimit) => setResource({ ...resource, cpuLimit })} />
               <EditorInput label="内存请求（MiB）" type="number" value={resource.memoryRequest} disabled={readOnly} onChange={(memoryRequest) => setResource({ ...resource, memoryRequest })} />
               <EditorInput label="内存限制（MiB）" type="number" value={resource.memoryLimit} disabled={readOnly} onChange={(memoryLimit) => setResource({ ...resource, memoryLimit })} />
+            </div>
+            <div className="max-w-md space-y-1.5">
+              <Label htmlFor="runtime-replicas">副本数（1～16）</Label>
+              <Input
+                id="runtime-replicas"
+                type="number"
+                min={1}
+                max={16}
+                value={hasVolumes ? "1" : replicas}
+                disabled={readOnly || hasVolumes}
+                onChange={(event) => setReplicas(event.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                {hasVolumes
+                  ? "挂载持久卷的应用暂仅支持 1 副本，避免 RWO 卷多节点挂载冲突"
+                  : "无状态应用支持 1～16 副本；超过 1 副本时默认采用零停机滚动更新（RollingUpdate）"}
+              </p>
             </div>
           </section>
 

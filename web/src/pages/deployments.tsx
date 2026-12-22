@@ -47,10 +47,10 @@ import { DataTable, Empty, Notice, Pager, QueryState } from "../components/conso
 import { CopyableValue } from "../components/copyable-value";
 import { RelativeTime } from "../components/relative-time";
 import { TableSkeleton } from "../components/skeletons";
-import { StatusFromMeta } from "../components/status-badge";
+import { StatusFromMeta, StatusBadge } from "../components/status-badge";
 import { RuntimeObservation } from "../components/runtime-observation";
 import { RuntimeChanges } from "../components/runtime-changes";
-import { isRuntimeActive } from "../lib/runtime";
+import { isRuntimeActive, useRuntimeLogs } from "../lib/runtime";
 
 // Lazy-load xterm.js container terminal so the default observation bundle stays lean.
 const LazyRuntimeTerminal = lazy(() =>
@@ -116,6 +116,17 @@ export function DeploymentsPage() {
     { workspaceId: app.workspaceId, applicationId: app.id },
     { enabled: can(app, "runtime:read"), refetchInterval: 5000 },
   );
+  const statusData = status.data?.status;
+  // Discover pod instances from the same react-query cache entry the observation log
+  // card uses (identical default filters), so terminal pod selection adds no extra RPC.
+  const runtimeLogs = useRuntimeLogs(
+    { workspaceId: app.workspaceId, applicationId: app.id, podUid: "", container: "", releaseId: "", since: "", until: "" },
+    { enabled: can(app, "logs:read") && statusData !== undefined && statusData.observedState !== "NOT_DEPLOYED" },
+  );
+  const discoveredPods = useMemo(
+    () => [...new Set(runtimeLogs.data?.pages.flatMap((page) => page.chunks).map((chunk) => chunk.podUid).filter(Boolean))],
+    [runtimeLogs.data],
+  );
 
   useEffect(() => {
     if (search.artifactId || search.deploy) setDeployOpen(true);
@@ -144,7 +155,7 @@ export function DeploymentsPage() {
       {can(app, "runtime:read") ? (
         <>
           <QueryState query={status}>
-            {status.data?.status && <RuntimeControlBar status={status.data.status} />}
+            {statusData && <RuntimeControlBar status={statusData} />}
           </QueryState>
           <Tabs defaultValue="telemetry" className="space-y-4">
             <TabsList>
@@ -158,7 +169,7 @@ export function DeploymentsPage() {
               </TabsTrigger>
             </TabsList>
             <TabsContent value="telemetry" className="mt-0">
-              <RuntimeObservation status={status.data?.status} statusPending={status.isPending} />
+              <RuntimeObservation status={statusData} statusPending={status.isPending} />
             </TabsContent>
             <TabsContent value="terminal" className="mt-0">
               <Suspense fallback={<Notice tone="info">正在加载容器终端…</Notice>}>
@@ -166,7 +177,9 @@ export function DeploymentsPage() {
                   workspaceId={app.workspaceId}
                   applicationId={app.id}
                   canExec={can(app, "runtime:write")}
-                  running={isRuntimeActive(status.data?.status)}
+                  running={isRuntimeActive(statusData)}
+                  desiredReplicas={statusData?.desiredReplicas}
+                  pods={discoveredPods}
                 />
               </Suspense>
             </TabsContent>
@@ -265,9 +278,14 @@ export function DeploymentReleasesPage() {
                   title: "冻结配置与镜像",
                   cell: (deployment) => (
                     <div className="space-y-1 text-xs">
-                      <p className="tabular-nums font-medium">
-                        运行配置 v{deployment.release?.runtimeConfigRevision?.toString() ?? "—"}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="tabular-nums font-medium">
+                          运行配置 v{deployment.release?.runtimeConfigRevision?.toString() ?? "—"}
+                        </p>
+                        {(deployment.release?.replicas ?? 0) > 1 && (
+                          <Badge variant="secondary">副本 ×{deployment.release?.replicas}</Badge>
+                        )}
+                      </div>
                       {deployment.release?.artifact?.imageRef ? (
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge variant="secondary">直接镜像</Badge>
@@ -363,6 +381,18 @@ function RuntimeControlBar({ status }: { status: RuntimeStatus }) {
             <h2 className="section-title">运行状态与控制</h2>
             <StatusFromMeta meta={runtimeStateMeta(status.observedState)} />
             <Badge variant="outline">{desiredStateLabel(status.desiredState)}</Badge>
+            {(status.desiredReplicas > 0 || status.observedState === "STOPPED") && (
+              <StatusBadge
+                label={`副本 ${status.readyReplicas} / ${status.desiredReplicas}`}
+                tone={
+                  status.desiredReplicas > 0
+                    ? status.readyReplicas === status.desiredReplicas
+                      ? "success"
+                      : "warning"
+                    : "neutral"
+                }
+              />
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
             <span>
@@ -994,6 +1024,12 @@ export function DeploymentDetailPage() {
                     {deployment.release?.placement?.policyRevision?.toString() ?? "—"}
                   </dd>
                 </div>
+                {(deployment.release?.replicas ?? 0) > 1 && (
+                  <div>
+                    <dt>副本数</dt>
+                    <dd className="tabular-nums">副本 ×{deployment.release?.replicas}</dd>
+                  </div>
+                )}
                 <div>
                   <dt>运行节点 / 目标架构</dt>
                   <dd>
