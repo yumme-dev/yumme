@@ -18,7 +18,7 @@ var domainLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 var extraPortName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,14}$`)
 
 func DefaultInput() Input {
-	return Input{Type: TypeHTTP, Port: 8080, Probe: Probe{Path: "/health", PeriodSeconds: 10, TimeoutSeconds: 2, FailureThreshold: 3}, Resources: Resources{CPURequestMilli: 100, CPULimitMilli: 500, MemoryRequestMiB: 128, MemoryLimitMiB: 512}}
+	return Input{Type: TypeHTTP, Port: 8080, Probe: Probe{Path: "/health", PeriodSeconds: 10, TimeoutSeconds: 2, FailureThreshold: 3}, Resources: Resources{CPURequestMilli: 100, CPULimitMilli: 500, MemoryRequestMiB: 128, MemoryLimitMiB: 512}, Replicas: DefaultReplicas}
 }
 
 func Validate(input Input) (Input, error) {
@@ -72,6 +72,19 @@ func Validate(input Input) (Input, error) {
 	r := input.Resources
 	if r.CPURequestMilli < 10 || r.CPULimitMilli < r.CPURequestMilli || r.CPULimitMilli > 16000 || r.MemoryRequestMiB < 32 || r.MemoryLimitMiB < r.MemoryRequestMiB || r.MemoryLimitMiB > 32768 {
 		return input, errors.New("资源请求必须小于限制，CPU最多16核、内存最多32GiB；实际还受实例配额约束")
+	}
+	// Replicas: an omitted (0) count normalizes to the default; the accepted
+	// range must stay in sync with the application_releases.replicas CHECK
+	// constraint. Read-write-once volumes stay limited to a single replica to
+	// avoid multi-node RWO mount conflicts.
+	if input.Replicas == 0 {
+		input.Replicas = DefaultReplicas
+	}
+	if input.Replicas < MinReplicas || input.Replicas > MaxReplicas {
+		return input, errors.New("副本数必须为1～16")
+	}
+	if len(input.Volumes) > 0 && input.Replicas > 1 {
+		return input, errors.New("挂载持久卷的应用暂仅支持 1 副本，避免 RWO 卷多节点挂载冲突")
 	}
 	if len(input.Command) > 64 || len(input.Args) > 128 {
 		return input, errors.New("启动命令或参数过多")

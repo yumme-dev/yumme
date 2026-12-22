@@ -678,9 +678,29 @@ func TestCheckConstraintsReleasesAndRuntimeStates(t *testing.T) {
 			image_ref, platform, placement_snapshot, domains, source)
 		 VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '[]', '[]', 'DEPLOY')`)
 
+	// Release replicas must stay within 1..16 (ck_application_releases_replicas);
+	// omitted replicas default to 1 in the accepted inserts above.
+	expectAccepted(t, db, "release at the replica upper bound",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
+			image_ref, platform, placement_snapshot, domains, source, replicas)
+		 VALUES (1, 4, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 16)`)
+	expectRejected(t, db, codeCheckViolation, "release with zero replicas",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
+			image_ref, platform, placement_snapshot, domains, source, replicas)
+		 VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 0)`)
+	expectRejected(t, db, codeCheckViolation, "release above the replica upper bound",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
+			image_ref, platform, placement_snapshot, domains, source, replicas)
+		 VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 17)`)
+
 	// Runtime states: all-empty placement before the first deployment.
 	expectAccepted(t, db, "not-deployed runtime state",
 		`INSERT INTO application_runtime_states (workspace_id, application_id) VALUES (1, 1)`)
+	// Desired/ready replica counts persist on the runtime state row.
+	expectAccepted(t, db, "runtime state with replica counts",
+		`INSERT INTO application_runtime_states (workspace_id, application_id, node_id, worker_id, cluster_node_uid,
+			policy_revision, runtime_type, default_domain, desired_replicas, ready_replicas)
+		 VALUES (1, 9, 7, 'worker-f', 'node-uid-f', 1, 'HTTP', 'f.example.com', 4, 2)`)
 	// HTTP placement freezes the default domain.
 	expectAccepted(t, db, "http placement with a default domain",
 		`INSERT INTO application_runtime_states (workspace_id, application_id, node_id, worker_id, cluster_node_uid,

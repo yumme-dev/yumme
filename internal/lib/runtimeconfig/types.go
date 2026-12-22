@@ -9,6 +9,22 @@ const (
 	TypeWorker = "WORKER"
 )
 
+// Replica count bounds shared by the runtime config contract, the API layer
+// and the database CHECK constraint on application_releases.replicas.
+const (
+	DefaultReplicas int32 = 1
+	MinReplicas     int32 = 1
+	MaxReplicas     int32 = 16
+)
+
+// EffectiveReplicas normalizes an omitted (0) replica count to DefaultReplicas (1).
+func EffectiveReplicas(n int32) int32 {
+	if n == 0 {
+		return DefaultReplicas
+	}
+	return n
+}
+
 // ExtraPort defines an additional internal TCP port exposed on the
 // application's ClusterIP Service (for dual-port middleware such as
 // Pulsar admin or RustFS console). Extra ports never create Ingress.
@@ -79,6 +95,7 @@ type Input struct {
 	Domains          []string        `json:"domains"`
 	ExtraPorts       []ExtraPort     `json:"extraPorts,omitempty"`
 	Resources        Resources       `json:"resources"`
+	Replicas         int32           `json:"replicas,omitempty"`
 	Confirmed        bool            `json:"confirmed"`
 	ExpectedRevision int64           `json:"expectedRevision"`
 	IdempotencyKey   string          `json:"idempotencyKey,omitempty"`
@@ -100,6 +117,7 @@ type View struct {
 	Domains       []string     `json:"domains"`
 	ExtraPorts    []ExtraPort  `json:"extraPorts,omitempty"`
 	Resources     Resources    `json:"resources"`
+	Replicas      int32        `json:"replicas,omitempty"`
 	CreatedAt     time.Time    `json:"createdAt"`
 }
 

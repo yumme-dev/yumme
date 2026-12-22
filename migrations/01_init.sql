@@ -793,6 +793,7 @@ CREATE TABLE application_releases (
     previous_serving_id BIGINT,
     rollback_of BIGINT,
     source TEXT NOT NULL,
+    replicas INTEGER DEFAULT 1 NOT NULL,
     auto_recovery_enabled BOOLEAN DEFAULT false NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT now() NOT NULL,
@@ -808,7 +809,8 @@ CREATE TABLE application_releases (
     CONSTRAINT application_releases_platform_check CHECK (platform <> ''::text AND char_length(platform) <= 64),
     CONSTRAINT application_releases_placement_snapshot_check CHECK (jsonb_typeof(placement_snapshot) = 'object'::text),
     CONSTRAINT application_releases_domains_check CHECK (jsonb_typeof(domains) = 'array'::text),
-    CONSTRAINT application_releases_source_check CHECK (source = ANY (ARRAY['DEPLOY'::text, 'ROLLBACK'::text, 'RECOVERY'::text]))
+    CONSTRAINT application_releases_source_check CHECK (source = ANY (ARRAY['DEPLOY'::text, 'ROLLBACK'::text, 'RECOVERY'::text])),
+    CONSTRAINT ck_application_releases_replicas CHECK (replicas >= 1 AND replicas <= 16)
 );
 CREATE INDEX idx_application_releases_application ON application_releases (application_id, created_at DESC, id DESC);
 -- Release history lookup by originating build.
@@ -904,6 +906,8 @@ CREATE TABLE application_runtime_states (
     serving_generation BIGINT DEFAULT 0 NOT NULL,
     observed_generation BIGINT DEFAULT 0 NOT NULL,
     observed_state TEXT DEFAULT 'NOT_DEPLOYED'::text NOT NULL,
+    desired_replicas INTEGER DEFAULT 1 NOT NULL,
+    ready_replicas INTEGER DEFAULT 0 NOT NULL,
     deployment_uid TEXT DEFAULT ''::text NOT NULL,
     pod_uid TEXT DEFAULT ''::text NOT NULL,
     last_observed_at TIMESTAMPTZ,

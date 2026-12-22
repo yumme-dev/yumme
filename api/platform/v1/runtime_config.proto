@@ -26,6 +26,7 @@ message RuntimeConfig {
   repeated RuntimeVariable variables = 10; repeated RuntimeFile files = 11; repeated RuntimeVolume volumes = 12;
   repeated string domains = 13; RuntimeResources resources = 14; string created_at = 15;
   repeated RuntimePort extra_ports = 16;
+  int32 replicas = 17;
 }
 message GetRuntimeConfigRequest { string workspace_id = 1; string application_id = 2; int64 revision = 3; }
 message GetRuntimeConfigResponse { RuntimeConfig config = 1; }
@@ -36,6 +37,7 @@ message SaveRuntimeConfigRequest {
   repeated RuntimeVariableInput variables = 10; repeated RuntimeFileInput files = 11; repeated RuntimeVolume volumes = 12;
   repeated string domains = 13; RuntimeResources resources = 14; string idempotency_key = 15;
   repeated RuntimePort extra_ports = 16;
+  int32 replicas = 17;
 }
 message SaveRuntimeConfigResponse { RuntimeConfig config = 1; }
 // 复制指定历史版本为新草稿，已发布版本与历史配置仍保留。

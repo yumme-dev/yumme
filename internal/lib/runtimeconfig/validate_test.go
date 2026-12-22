@@ -238,3 +238,85 @@ func TestValidateKeepsExistingChecksForHTTP(t *testing.T) {
 	in.ExpectedRevision = -1
 	mustFail(t, in)
 }
+
+func TestDefaultInputReplicas(t *testing.T) {
+	if got := DefaultInput().Replicas; got != DefaultReplicas {
+		t.Fatalf("DefaultInput().Replicas = %d, want %d", got, DefaultReplicas)
+	}
+}
+
+func TestEffectiveReplicasNormalizesZero(t *testing.T) {
+	if got := EffectiveReplicas(0); got != DefaultReplicas {
+		t.Fatalf("EffectiveReplicas(0) = %d, want %d", got, DefaultReplicas)
+	}
+	for _, n := range []int32{1, 2, 16, -1, 17} {
+		if got := EffectiveReplicas(n); got != n {
+			t.Fatalf("EffectiveReplicas(%d) = %d, want %d", n, got, n)
+		}
+	}
+}
+
+func TestValidateReplicasOmittedNormalizesToOne(t *testing.T) {
+	for _, base := range []func() Input{httpBase, tcpBase, workerBase} {
+		in := base()
+		out := mustOK(t, in)
+		if out.Replicas != DefaultReplicas {
+			t.Fatalf("omitted replicas normalized to %d, want %d: %+v", out.Replicas, DefaultReplicas, out)
+		}
+	}
+}
+
+func TestValidateReplicasRangeAccepted(t *testing.T) {
+	for replicas := int32(1); replicas <= MaxReplicas; replicas++ {
+		for _, base := range []func() Input{httpBase, tcpBase, workerBase} {
+			in := base()
+			in.Replicas = replicas
+			out := mustOK(t, in)
+			if out.Replicas != replicas {
+				t.Fatalf("replicas %d not preserved: %+v", replicas, out)
+			}
+		}
+	}
+}
+
+func TestValidateReplicasRangeRejected(t *testing.T) {
+	for _, replicas := range []int32{-1, 0 - 1, 17, 100} {
+		for _, base := range []func() Input{httpBase, tcpBase, workerBase} {
+			in := base()
+			in.Replicas = replicas
+			_, err := Validate(in)
+			if err == nil || err.Error() != "副本数必须为1～16" {
+				t.Fatalf("Validate(replicas=%d) error = %v, want 副本数必须为1～16", replicas, err)
+			}
+		}
+	}
+}
+
+func TestValidateVolumesRequireSingleReplica(t *testing.T) {
+	withVolume := func(in Input) Input {
+		in.Volumes = []Volume{{Name: "data", MountPath: "/data", SizeGiB: 1}}
+		return in
+	}
+
+	// One replica with a volume is accepted.
+	in := withVolume(httpBase())
+	in.Replicas = 1
+	mustOK(t, in)
+
+	// More than one replica with a volume fails closed with the RWO message.
+	for replicas := int32(2); replicas <= MaxReplicas; replicas++ {
+		in = withVolume(httpBase())
+		in.Replicas = replicas
+		_, err := Validate(in)
+		if err == nil || err.Error() != "挂载持久卷的应用暂仅支持 1 副本，避免 RWO 卷多节点挂载冲突" {
+			t.Fatalf("Validate(replicas=%d, volumes) error = %v, want RWO single-replica message", replicas, err)
+		}
+	}
+
+	// The invariant also holds for TCP and WORKER runtimes.
+	for _, base := range []func() Input{tcpBase, workerBase} {
+		in = withVolume(base())
+		in.Replicas = 2
+		mustFail(t, in)
+	}
+}

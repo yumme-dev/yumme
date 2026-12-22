@@ -19,6 +19,7 @@ message Release {
   string id = 1; string workspace_id = 2; string application_id = 3; ReleaseArtifact artifact = 4;
   int64 runtime_config_revision = 5; Placement placement = 6; repeated string domains = 7;
   string previous_serving_id = 8; string rollback_of = 9; string source = 10; string actor_id = 11; string created_at = 12;
+  int32 replicas = 13;
 }
 message DeploymentOperation {
   string id = 1; string workspace_id = 2; string application_id = 3; string release_id = 4; int64 generation = 5;
@@ -31,6 +32,7 @@ message RuntimeStatus {
   string desired_release_id = 5; string serving_release_id = 6; int64 serving_generation = 7;
   int64 observed_generation = 8; string observed_state = 9; string active_operation_id = 10; string last_observed_at = 11;
   int64 serving_config_revision = 12;
+  int32 desired_replicas = 13; int32 ready_replicas = 14;
 }
 message PreviewDeploymentRequest {
   string workspace_id = 1; string application_id = 2; string artifact_id = 3; int64 runtime_config_revision = 4;

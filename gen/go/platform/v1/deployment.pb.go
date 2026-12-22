@@ -255,6 +255,7 @@ type Release struct {
 	Source                string                 `protobuf:"bytes,10,opt,name=source,proto3" json:"source,omitempty"`
 	ActorId               string                 `protobuf:"bytes,11,opt,name=actor_id,json=actorId,proto3" json:"actor_id,omitempty"`
 	CreatedAt             string                 `protobuf:"bytes,12,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	Replicas              int32                  `protobuf:"varint,13,opt,name=replicas,proto3" json:"replicas,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -371,6 +372,13 @@ func (x *Release) GetCreatedAt() string {
 		return x.CreatedAt
 	}
 	return ""
+}
+
+func (x *Release) GetReplicas() int32 {
+	if x != nil {
+		return x.Replicas
+	}
+	return 0
 }
 
 type DeploymentOperation struct {
@@ -579,6 +587,8 @@ type RuntimeStatus struct {
 	ActiveOperationId     string                 `protobuf:"bytes,10,opt,name=active_operation_id,json=activeOperationId,proto3" json:"active_operation_id,omitempty"`
 	LastObservedAt        string                 `protobuf:"bytes,11,opt,name=last_observed_at,json=lastObservedAt,proto3" json:"last_observed_at,omitempty"`
 	ServingConfigRevision int64                  `protobuf:"varint,12,opt,name=serving_config_revision,json=servingConfigRevision,proto3" json:"serving_config_revision,omitempty"`
+	DesiredReplicas       int32                  `protobuf:"varint,13,opt,name=desired_replicas,json=desiredReplicas,proto3" json:"desired_replicas,omitempty"`
+	ReadyReplicas         int32                  `protobuf:"varint,14,opt,name=ready_replicas,json=readyReplicas,proto3" json:"ready_replicas,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -693,6 +703,20 @@ func (x *RuntimeStatus) GetLastObservedAt() string {
 func (x *RuntimeStatus) GetServingConfigRevision() int64 {
 	if x != nil {
 		return x.ServingConfigRevision
+	}
+	return 0
+}
+
+func (x *RuntimeStatus) GetDesiredReplicas() int32 {
+	if x != nil {
+		return x.DesiredReplicas
+	}
+	return 0
+}
+
+func (x *RuntimeStatus) GetReadyReplicas() int32 {
+	if x != nil {
+		return x.ReadyReplicas
 	}
 	return 0
 }
@@ -2165,7 +2189,7 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"repository\x12\x16\n" +
 	"\x06digest\x18\x04 \x01(\tR\x06digest\x12\x1a\n" +
 	"\bplatform\x18\x05 \x01(\tR\bplatform\x12\x1b\n" +
-	"\timage_ref\x18\x06 \x01(\tR\bimageRef\"\xc8\x03\n" +
+	"\timage_ref\x18\x06 \x01(\tR\bimageRef\"\xe4\x03\n" +
 	"\aRelease\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -2181,7 +2205,8 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	" \x01(\tR\x06source\x12\x19\n" +
 	"\bactor_id\x18\v \x01(\tR\aactorId\x12\x1d\n" +
 	"\n" +
-	"created_at\x18\f \x01(\tR\tcreatedAt\"\x8f\x03\n" +
+	"created_at\x18\f \x01(\tR\tcreatedAt\x12\x1a\n" +
+	"\breplicas\x18\r \x01(\x05R\breplicas\"\x8f\x03\n" +
 	"\x13DeploymentOperation\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -2207,7 +2232,7 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\n" +
 	"Deployment\x12.\n" +
 	"\arelease\x18\x01 \x01(\v2\x14.platform.v1.ReleaseR\arelease\x12>\n" +
-	"\toperation\x18\x02 \x01(\v2 .platform.v1.DeploymentOperationR\toperation\"\x93\x04\n" +
+	"\toperation\x18\x02 \x01(\v2 .platform.v1.DeploymentOperationR\toperation\"\xe5\x04\n" +
 	"\rRuntimeStatus\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1e\n" +
@@ -2223,7 +2248,9 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x13active_operation_id\x18\n" +
 	" \x01(\tR\x11activeOperationId\x12(\n" +
 	"\x10last_observed_at\x18\v \x01(\tR\x0elastObservedAt\x126\n" +
-	"\x17serving_config_revision\x18\f \x01(\x03R\x15servingConfigRevision\"\x9b\x03\n" +
+	"\x17serving_config_revision\x18\f \x01(\x03R\x15servingConfigRevision\x12)\n" +
+	"\x10desired_replicas\x18\r \x01(\x05R\x0fdesiredReplicas\x12%\n" +
+	"\x0eready_replicas\x18\x0e \x01(\x05R\rreadyReplicas\"\x9b\x03\n" +
 	"\x18PreviewDeploymentRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1f\n" +

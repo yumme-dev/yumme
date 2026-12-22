@@ -568,6 +568,7 @@ type RuntimeConfig struct {
 	Resources     *RuntimeResources      `protobuf:"bytes,14,opt,name=resources,proto3" json:"resources,omitempty"`
 	CreatedAt     string                 `protobuf:"bytes,15,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	ExtraPorts    []*RuntimePort         `protobuf:"bytes,16,rep,name=extra_ports,json=extraPorts,proto3" json:"extra_ports,omitempty"`
+	Replicas      int32                  `protobuf:"varint,17,opt,name=replicas,proto3" json:"replicas,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -714,6 +715,13 @@ func (x *RuntimeConfig) GetExtraPorts() []*RuntimePort {
 	return nil
 }
 
+func (x *RuntimeConfig) GetReplicas() int32 {
+	if x != nil {
+		return x.Replicas
+	}
+	return 0
+}
+
 type GetRuntimeConfigRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
@@ -837,6 +845,7 @@ type SaveRuntimeConfigRequest struct {
 	Resources        *RuntimeResources       `protobuf:"bytes,14,opt,name=resources,proto3" json:"resources,omitempty"`
 	IdempotencyKey   string                  `protobuf:"bytes,15,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	ExtraPorts       []*RuntimePort          `protobuf:"bytes,16,rep,name=extra_ports,json=extraPorts,proto3" json:"extra_ports,omitempty"`
+	Replicas         int32                   `protobuf:"varint,17,opt,name=replicas,proto3" json:"replicas,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -981,6 +990,13 @@ func (x *SaveRuntimeConfigRequest) GetExtraPorts() []*RuntimePort {
 		return x.ExtraPorts
 	}
 	return nil
+}
+
+func (x *SaveRuntimeConfigRequest) GetReplicas() int32 {
+	if x != nil {
+		return x.Replicas
+	}
+	return 0
 }
 
 type SaveRuntimeConfigResponse struct {
@@ -1368,7 +1384,7 @@ const file_platform_v1_runtime_config_proto_rawDesc = "" +
 	"\bsize_gib\x18\x03 \x01(\x03R\asizeGib\"5\n" +
 	"\vRuntimePort\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
-	"\x04port\x18\x02 \x01(\x05R\x04port\"\xed\x04\n" +
+	"\x04port\x18\x02 \x01(\x05R\x04port\"\x89\x05\n" +
 	"\rRuntimeConfig\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1a\n" +
@@ -1388,13 +1404,14 @@ const file_platform_v1_runtime_config_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18\x0f \x01(\tR\tcreatedAt\x129\n" +
 	"\vextra_ports\x18\x10 \x03(\v2\x18.platform.v1.RuntimePortR\n" +
-	"extraPorts\"\x7f\n" +
+	"extraPorts\x12\x1a\n" +
+	"\breplicas\x18\x11 \x01(\x05R\breplicas\"\x7f\n" +
 	"\x17GetRuntimeConfigRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1a\n" +
 	"\brevision\x18\x03 \x01(\x03R\brevision\"N\n" +
 	"\x18GetRuntimeConfigResponse\x122\n" +
-	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\x9d\x05\n" +
+	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\xb9\x05\n" +
 	"\x18SaveRuntimeConfigRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12+\n" +
@@ -1413,7 +1430,8 @@ const file_platform_v1_runtime_config_proto_rawDesc = "" +
 	"\tresources\x18\x0e \x01(\v2\x1d.platform.v1.RuntimeResourcesR\tresources\x12'\n" +
 	"\x0fidempotency_key\x18\x0f \x01(\tR\x0eidempotencyKey\x129\n" +
 	"\vextra_ports\x18\x10 \x03(\v2\x18.platform.v1.RuntimePortR\n" +
-	"extraPorts\"O\n" +
+	"extraPorts\x12\x1a\n" +
+	"\breplicas\x18\x11 \x01(\x05R\breplicas\"O\n" +
 	"\x19SaveRuntimeConfigResponse\x122\n" +
 	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\xe6\x01\n" +
 	"\x1bRestoreRuntimeConfigRequest\x12!\n" +
