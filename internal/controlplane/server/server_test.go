@@ -1389,3 +1389,145 @@ func TestBuildArtifactDeleterDeletesThroughGuardedRegistryClient(t *testing.T) {
 		t.Fatalf("登记仓库已删除应视为幂等成功: %v", err)
 	}
 }
+
+// TestPlatformOpsRoutesWiredAndAdminGated verifies the three platform-ops RPCs
+// (CheckPlatformUpgrade / PruneBuildCache / TriggerPlatformUpgrade) are
+// registered on the assembled server and reject non-admins before any worker
+// relay. The release feed points at a local mock so no external network is
+// touched.
+func TestPlatformOpsRoutesWiredAndAdminGated(t *testing.T) {
+	redis := os.Getenv("TEST_REDIS_ADDR")
+	if redis == "" {
+		t.Skip("未设置TEST_REDIS_ADDR")
+	}
+	db := testkit.OpenDatabase(t)
+	releases := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tag_name":"v9.9.9","html_url":"https://github.com/yumme-dev/yumme/releases/tag/v9.9.9","published_at":"2026-01-01T00:00:00Z"}`))
+	}))
+	t.Cleanup(releases.Close)
+	web := httptest.NewUnstartedServer(nil)
+	base := "http://" + web.Listener.Addr().String()
+	key := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
+	product, err := openWithDatabase(context.Background(), db, Config{RedisAddress: redis, PublicBaseURL: base, SessionKey: key(51), CSRFKey: key(52), MasterKey: key(53), SourceStore: testkit.NewMemoryObjectStore(), AllowLocalHTTP: true, UpgradeReleasesURL: releases.URL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = product.Close() })
+	var suffix [4]byte
+	if _, err = rand.Read(suffix[:]); err != nil {
+		t.Fatal(err)
+	}
+	username := fmt.Sprintf("platops-%x", suffix)
+	viewerName := fmt.Sprintf("platopsviewer-%x", suffix)
+	remoteAddr := fmt.Sprintf("[2001:db8:beef::%x:%x]:5000", suffix[:2], suffix[2:])
+	if _, err = product.Identity.InitializeAdmin(context.Background(), username, "safe-integration-password"); err != nil {
+		t.Fatal(err)
+	}
+	web.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.RemoteAddr = remoteAddr
+		product.Handler.ServeHTTP(w, r)
+	})
+	web.Start()
+	t.Cleanup(web.Close)
+
+	login := func(name, password string) platformv1connect.InventoryServiceClient {
+		t.Helper()
+		jar, _ := cookiejar.New(nil)
+		client := &http.Client{Jar: jar}
+		response, err := client.Get(base + "/auth/csrf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bootstrap struct {
+			CSRFToken string `json:"csrfToken"`
+		}
+		if err = json.NewDecoder(response.Body).Decode(&bootstrap); err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		csrf := connect.WithInterceptors(connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+			return func(ctx context.Context, r connect.AnyRequest) (connect.AnyResponse, error) {
+				r.Header().Set("X-CSRF-Token", bootstrap.CSRFToken)
+				return next(ctx, r)
+			}
+		}))
+		identity := platformv1connect.NewIdentityServiceClient(client, base+"/api", csrf)
+		if _, err = identity.Login(context.Background(), connect.NewRequest(&platformv1.LoginRequest{Username: name, Password: password})); err != nil {
+			t.Fatal(err)
+		}
+		return platformv1connect.NewInventoryServiceClient(client, base+"/api", csrf)
+	}
+
+	// Admin session; also create and activate a regular user for the
+	// non-admin rejection assertions.
+	adminJar, _ := cookiejar.New(nil)
+	adminClient := &http.Client{Jar: adminJar}
+	response, err := adminClient.Get(base + "/auth/csrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bootstrap struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	if err = json.NewDecoder(response.Body).Decode(&bootstrap); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	adminCsrf := connect.WithInterceptors(connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, r connect.AnyRequest) (connect.AnyResponse, error) {
+			r.Header().Set("X-CSRF-Token", bootstrap.CSRFToken)
+			return next(ctx, r)
+		}
+	}))
+	identity := platformv1connect.NewIdentityServiceClient(adminClient, base+"/api", adminCsrf)
+	if _, err = identity.Login(context.Background(), connect.NewRequest(&platformv1.LoginRequest{Username: username, Password: "safe-integration-password"})); err != nil {
+		t.Fatal(err)
+	}
+	created, err := identity.CreateUser(context.Background(), connect.NewRequest(&platformv1.CreateUserRequest{Username: viewerName}))
+	if err != nil || created.Msg.ActivationToken == "" {
+		t.Fatalf("viewer 建号: %v", err)
+	}
+	if _, err = identity.CompletePasswordReset(context.Background(), connect.NewRequest(&platformv1.CompletePasswordResetRequest{Token: created.Msg.ActivationToken, NewPassword: "safe-viewer-password"})); err != nil {
+		t.Fatalf("viewer 激活: %v", err)
+	}
+	admin := login(username, "safe-integration-password")
+	viewer := login(viewerName, "safe-viewer-password")
+
+	// Non-admins are rejected on all three routes: a missing registration
+	// would surface as Unimplemented instead of PermissionDenied.
+	if _, err = viewer.CheckPlatformUpgrade(context.Background(), connect.NewRequest(&platformv1.CheckPlatformUpgradeRequest{})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("viewer版本检查=%v", err)
+	}
+	if _, err = viewer.PruneBuildCache(context.Background(), connect.NewRequest(&platformv1.PruneBuildCacheRequest{MachineName: "node-1"})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("viewer缓存清理=%v", err)
+	}
+	if _, err = viewer.TriggerPlatformUpgrade(context.Background(), connect.NewRequest(&platformv1.TriggerPlatformUpgradeRequest{TargetVersion: "v0.3.0"})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("viewer触发升级=%v", err)
+	}
+
+	// Admin reaches the real handlers: the release check answers from the
+	// local mock without a configured policy (worker not ready yet).
+	checked, err := admin.CheckPlatformUpgrade(context.Background(), connect.NewRequest(&platformv1.CheckPlatformUpgradeRequest{}))
+	if err != nil {
+		t.Fatalf("管理员版本检查=%v", err)
+	}
+	if checked.Msg.LatestVersion != "v9.9.9" || checked.Msg.CheckError != "" || checked.Msg.WorkerReady || checked.Msg.WorkerReason != "请先配置平台运行节点。" {
+		t.Fatalf("版本检查=%#v", checked.Msg)
+	}
+	if _, err = admin.PruneBuildCache(context.Background(), connect.NewRequest(&platformv1.PruneBuildCacheRequest{MachineName: "node-1"})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("未配置策略的缓存清理=%v", err)
+	}
+
+	// Configure a minimal execution policy so the upgrade target validation
+	// (which runs after the admin+policy gate) is exercised end to end.
+	if err = db.Exec(`INSERT INTO execution_nodes(id,name,worker_id) VALUES(301,'运行节点','platops-worker')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeNodeId": "301"}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = admin.TriggerPlatformUpgrade(context.Background(), connect.NewRequest(&platformv1.TriggerPlatformUpgradeRequest{TargetVersion: "latest"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("非法目标版本=%v", err)
+	}
+}

@@ -30,6 +30,10 @@ message WorkerEnvelope {
     WorkerExecOutput exec_output = 12;
     // Result of applying a build role/concurrency config on this machine.
     WorkerMachineBuildConfigResponse machine_build_config_response = 13;
+    // Result of pruning BuildKit cache across target cluster BuildKit daemons.
+    WorkerBuildCachePruneResponse build_cache_prune_response = 14;
+    // Result of executing a controlled yumme-system self-upgrade.
+    WorkerPlatformUpgradeResponse platform_upgrade_response = 15;
   }
 }
 message ControlEnvelope {
@@ -47,6 +51,10 @@ message ControlEnvelope {
     WorkerExecCommand exec_command = 9;
     // Push a new build role/concurrency config for one reported machine.
     WorkerMachineBuildConfigRequest machine_build_config_request = 10;
+    // Request the worker to prune BuildKit cache on one or all BuildKit pods.
+    WorkerBuildCachePruneRequest build_cache_prune_request = 11;
+    // Request the worker to run the migration Job and roll yumme-server/yumme-worker.
+    WorkerPlatformUpgradeRequest platform_upgrade_request = 12;
   }
 }
 message WorkerHello { string worker_id = 1; string node_id = 2; string version = 3; bool application_cleanup = 4; }
@@ -74,6 +82,32 @@ message WorkerMachineBuildConfigResponse {
   ClusterMachine machine = 2;
   string error_code = 3;
   string message = 4;
+}
+message WorkerBuildCachePruneRequest {
+  string request_id = 1;
+  string machine_name = 2;
+  bool all = 3;
+}
+message WorkerBuildCachePruneResponse {
+  string request_id = 1;
+  repeated BuildCachePruneTarget results = 2;
+  int64 total_reclaimed_bytes = 3;
+  string error_code = 4;
+  string message = 5;
+}
+message WorkerPlatformUpgradeRequest {
+  string request_id = 1;
+  string target_version = 2;
+  string image_prefix = 3;
+}
+message WorkerPlatformUpgradeResponse {
+  string request_id = 1;
+  string target_version = 2;
+  string server_image = 3;
+  string worker_image = 4;
+  string migrate_job_name = 5;
+  string error_code = 6;
+  string message = 7;
 }
 message WorkerSystemLogRequest {
   string request_id = 1;

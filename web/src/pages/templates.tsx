@@ -66,6 +66,10 @@ const SAMPLE_SPEC = JSON.stringify(
     port: 8080,
     probe: {
       path: "/",
+      initialDelaySeconds: 5,
+      periodSeconds: 10,
+      timeoutSeconds: 3,
+      failureThreshold: 3,
     },
     args: ["--port=8080"],
     defaultResources: {

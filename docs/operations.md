@@ -60,7 +60,9 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 | `--victoria-logs-url` | VictoriaLogs HTTP 根地址；构建/运行日志与 worker 事件写入外部存储，保留边界由其保留策略管理。留空时使用进程内内存存储（重启即失） |
 | `--victoria-metrics-url` | VictoriaMetrics HTTP 根地址；运行时指标写入外部存储。留空时使用进程内内存存储（重启即失） |
 | `--victoria-token` | VictoriaLogs/VictoriaMetrics 可选共享 Bearer 令牌（推荐用环境变量 `VICTORIA_TOKEN`） |
-| `--disable-system-status` | 可选关闭「全局管理 → 系统状态」预设只读观测与组件日志入口（适用于控制面与客户集群分离的托管控制面形态；开源自部署默认开启） |
+| `--disable-system-status` | 可选关闭「全局管理 → 系统状态」预设只读观测、组件日志入口与平台一键自升级（适用于控制面与客户集群分离的托管控制面形态；开源自部署默认开启） |
+| `--upgrade-image-prefix` | 平台一键自升级的镜像仓库前缀（留空为默认 `ghcr.io/yumme-dev`）；自升级镜像仅从该前缀拼接，杜绝任意镜像注入，见 [§6 升级与备份](#6-升级与备份) |
+| `--disable-upgrade-check` | 关闭平台新版本在线检查（离线部署适用）；不影响手动输入目标版本触发的自升级 |
 
 产品冒烟：`make smoke`（临时库自动清理，验证迁移→管理员→启动→登录→建空间→OAuth 元数据）。
 
@@ -127,7 +129,7 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
    - **构建角色与并发槽位**：`--build-only` 使 worker 只上报构建能力（运行 / 入口 / 指标子系统全部关闭），用于在集群内追加专职构建的 worker；`--build-concurrency=<N>` 指定并发构建槽位上限（`0` = 自动：多节点按 BuildKit DaemonSet 池容量推导，单端点按本节点 Allocatable 资源推导——共享节点预留 2 GiB、上限 8，专用构建节点预留 1 GiB、上限 16，每槽位按 2 vCPU + 2 GiB 估算；手动上限 32）。`AUTO` 模式下推导容量随心跳回报（`reported_build_capacity`）实时同步到执行节点记录。
 6. 证书轮换：7 天轮换窗（`/worker/rotate` 自动）；轮换与撤销不影响在途构建下载（节点粒度信任），节点全部证书撤销才阻断。
 
-「全局管理 → 执行节点」的集群机器清单读取默认运行节点 worker 的最新心跳。worker 服务账号需要 Kubernetes `nodes:list`，默认权限清单见 [RBAC 配置](../deploy/all-in-one/manifests/00-namespace-rbac.yaml)。单次最多 256 台，超过上限时标明截断。worker 离线、上报过期或权限不足时，页面显示原因；调度封锁一列反映节点的 `spec.unschedulable`。全局管理员可在同一页面按机器配置构建角色（`NONE` / `SHARED` / `DEDICATED`）与构建并发（`AUTO` / `MANUAL` 1–32）：请求经 `InventoryService.ConfigureClusterMachineBuild` 由活跃 worker 的 mTLS 流转发执行，worker 侧 `nodes:patch` 严格限定只触碰 `yumme.dev/build-node` 标签、`yumme.dev/build-only` 污点与 `yumme.dev/build-concurrency` 注解（不改动节点的其他字段），操作记入 `instance.machine.build_config` 审计；角色为 `NONE` 的机器有效构建并发为 0，仅承担应用运行负载。
+「全局管理 → 执行节点」的集群机器清单读取默认运行节点 worker 的最新心跳。worker 服务账号需要 Kubernetes `nodes:list`，默认权限清单见 [RBAC 配置](../deploy/all-in-one/manifests/00-namespace-rbac.yaml)。单次最多 256 台，超过上限时标明截断。worker 离线、上报过期或权限不足时，页面显示原因；调度封锁一列反映节点的 `spec.unschedulable`。全局管理员可在同一页面按机器配置构建角色（`NONE` / `SHARED` / `DEDICATED`）与构建并发（`AUTO` / `MANUAL` 1–32）：请求经 `InventoryService.ConfigureClusterMachineBuild` 由活跃 worker 的 mTLS 流转发执行，worker 侧 `nodes:patch` 严格限定只触碰 `yumme.dev/build-node` 标签、`yumme.dev/build-only` 污点与 `yumme.dev/build-concurrency` 注解（不改动节点的其他字段），操作记入 `instance.machine.build_config` 审计；角色为 `NONE` 的机器有效构建并发为 0，仅承担应用运行负载。同一页面还提供构建缓存清理：可对单台 BuildKit 就绪机器或全部就绪构建节点执行 `buildctl prune`（可选 `--all` 彻底清理未使用缓存层），请求同样经活跃 worker 的 mTLS 流转发，worker 对各就绪 BuildKit 后端并发清理并回传逐节点释放字节数，操作记入 `instance.buildkit.prune` 审计。
 
 v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile](../deploy/worker.Dockerfile)）已内置 `git`，用于集群内 Git 源码拉取构建；全容器化 All-in-One 清单（[00-namespace-rbac.yaml](../deploy/all-in-one/manifests/00-namespace-rbac.yaml)）中的 `yumme-cluster-worker` ClusterRole 新增 `pods/exec`（`create`、`get`），仅供容器 Web 终端使用——运行时由 worker 侧 `kubeexec` 严格限定为自有 `prod-<空间名>` 命名空间内、携带完整 `yumme.dev/*` 归属标签的应用 Pod，`yumme-system` 与 `kube-system` 显式拒绝，仍不授予 `nodes/proxy`、`pods/attach` 或 `delete namespaces`。
 
@@ -152,6 +154,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 
 ## 6. 升级与备份
 
+- **控制台一键自升级（推荐用于 `yumme-server` / `yumme-worker` 的小版本升级）**：全局管理员可在「全局管理 → 系统状态」的「平台版本与升级」横幅在线检查新版本（结果缓存 10 分钟，可强制刷新）并一键自升级，安全顺序与实现边界见 [技术文档](technical.md#平台版本检查与一键自升级)：worker 先以新镜像运行一次性数据库迁移 Job（失败或超时自动中止，任何 Deployment 都不会被触碰，现网服务不受影响），再滚动更新 `yumme-server`（`/readyz` 探针保障零停机）与 `yumme-worker`；目标版本仅接受 `vX.Y.Z` 与 `vX.Y.Z-rc.N`，镜像仅从 `--upgrade-image-prefix`（默认 `ghcr.io/yumme-dev`）拼接，升级复用 worker 既有 `deployments: update` 与 `jobs: create/get` RBAC（零新增权限），动作记入 `instance.platform.upgrade` 审计。离线环境用 `--disable-upgrade-check` 关闭在线检查（手动升级不受影响）；托管控制面（`--disable-system-status`）不提供该入口。自升级只更新 `yumme-server` 与 `yumme-worker` 两个 Deployment；k3s 本体与其余清单组件（PostgreSQL、Redis、RustFS、内置仓库、BuildKit、Traefik）仍按重跑安装脚本 / 清单包的路径升级，两种方式可并存。
 - 切换到当前数据库基线时，按下文 [空库重建](#空库重建) 流程更新。开发期数据库结构变化直接合入空库基线 [01_init.sql](../migrations/01_init.sql)（版本 `1`），升级到含基线变更的版本需重建到全新实例；基线冻结后的增量迁移另行按发版版本提供。控制面和 worker 使用同一 Git 版本。
 - worker 为无状态进程：Pod 或宿主重启后事件序号与控制面不一致时，控制面在序号冲突回执中携带期望序号（`WorkerRejection.expected_next_seq`），worker journal 自动播种并重同步 `deployment` / `runtime-log` 通道（详见 [技术文档](technical.md#5-运行观测与平台可观测性)）；升级后 worker 重启不再产生 `SEQUENCE_CONFLICT` 日志噪音。
 - **BuildKit 双 DaemonSet 升级说明**：从旧版本（单 `yumme-buildkit` DaemonSet）升级时，重跑安装脚本或重新 apply 新版清单包即可更新为 shared / dedicated 双 DaemonSet（同名 Service、NetworkPolicy 与 ConfigMap 不变，构建流量无感知）；不使用专用构建节点的集群无需其他操作，已打 `yumme.dev/build-only` 标签与污点的专用节点会在清单更新后自动运行 dedicated 层 Pod。

@@ -68,6 +68,11 @@ kubectl -n yumme-system logs -f job/yumme-registry-gc-manual
 - **设置副本数**：编辑所用档位 `profiles/2c4g.env` 或 `profiles/standard.env` 的 `SERVER_REPLICAS`（默认 `1`，HA 设 `2` 或更高）后执行安装；已安装实例可直接扩缩：`kubectl -n yumme-system scale deployment/yumme-server --replicas=2`。清单内置按主机名的软反亲和，多副本尽量分散到不同节点（单节点多副本也可运行），生产 HA 建议至少 2 个节点。
 - **探针**：`livenessProbe` 指向管理端口 `/healthz`（轻量存活，恒 200），`readinessProbe` 指向 `/readyz`（排空标记 + PostgreSQL/Redis 在 2 秒预算内 ping，失败或排空返回 503）；副本退出先置 `/readyz` 为 503，滚动更新与缩容自动摘除流量。
 
+## 平台一键自升级与构建缓存清理
+
+- **控制台一键自升级**：全局管理员可在「全局管理 → 系统状态」的「平台版本与升级」横幅在线检查新版本（GitHub Releases 查询结果缓存 10 分钟，可强制刷新；离线时降级提示且不影响手动升级）并一键自升级 `yumme-server` 与 `yumme-worker`：worker 先运行一次性数据库迁移 Job（失败自动中止，现网服务不受影响），再滚动更新两个 Deployment（`/readyz` 探针保障零停机），全程复用既有 RBAC、零新增权限；目标版本仅接受 `vX.Y.Z` 与 `vX.Y.Z-rc.N`，镜像仅从控制面启动参数 `--upgrade-image-prefix`（默认 `ghcr.io/yumme-dev`，与 GHCR 发布渠道一致）拼接，杜绝任意镜像注入。离线环境可给控制面追加 `--disable-upgrade-check` 关闭在线版本检查（手动输入目标版本的升级不受影响）。k3s 本体与其余清单组件（PostgreSQL、Redis、RustFS、内置仓库、BuildKit、Traefik）不在自升级范围，仍按重跑安装脚本 / 清单包的路径升级；多副本（HA）实例升级时逐副本滚动替换，无需会话粘滞。
+- **BuildKit 构建缓存清理**：反复构建累积的层缓存可由全局管理员在「全局管理 → 执行节点 → 集群机器」一键回收——可对单台 BuildKit 就绪机器或全部就绪构建节点执行 `buildctl prune`（确认弹窗可选「彻底清理全部未使用缓存（--all）」），完成后逐节点反馈释放的磁盘空间；清理不影响运行中的应用与在途构建，可作为 `yumme-registry-gc` 镜像层回收之外的日常磁盘维护手段。
+
 ## 快速执行（人类与 AI Agent 通用）
 
 ### AI Agent 执行安装前确认清单

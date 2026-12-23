@@ -293,6 +293,14 @@ func newRoot(settings map[string]any) *cobra.Command {
 			ConfigureMachineBuild: func(ctx context.Context, request *platformv1.WorkerMachineBuildConfigRequest) *platformv1.WorkerMachineBuildConfigResponse {
 				return workerexec.ConfigureClusterMachineBuild(ctx, client, executor.BuildPool(), request)
 			},
+			// BuildKit 缓存清理与受控自升级：直接落到本 worker 的 BuildPool 与
+			// 集群客户端；错误码由 workerexec 层结构化返回，不中断流。
+			PruneBuildCache: func(ctx context.Context, request *platformv1.WorkerBuildCachePruneRequest) *platformv1.WorkerBuildCachePruneResponse {
+				return workerexec.PruneBuildCache(ctx, executor.BuildPool(), workerexec.BuildCachePruneOptions{BuildctlPath: hostBuildCtl}, request)
+			},
+			UpgradePlatform: func(ctx context.Context, request *platformv1.WorkerPlatformUpgradeRequest) *platformv1.WorkerPlatformUpgradeResponse {
+				return workerexec.UpgradePlatform(ctx, client, workerexec.PlatformUpgradeOptions{}, request)
+			},
 			Heartbeat: func() *platformv1.WorkerHeartbeat {
 				probeContext, cancel := context.WithTimeout(cmd.Context(), 2*time.Second)
 				defer cancel()

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { router } from "../router";
@@ -301,5 +302,71 @@ describe("全局管理 · 集群机器构建角色与并发", () => {
       concurrencyMode: "AUTO",
       manualConcurrency: 0,
     });
+  });
+});
+
+describe("全局管理 · BuildKit 构建缓存清理", () => {
+  it("单机「清理缓存」发送精确载荷并反馈释放空间", async () => {
+    const successSpy = vi.spyOn(toast, "success");
+    const user = userEvent.setup();
+    const calls = mountNodesPage({
+      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+      ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
+      PruneBuildCache: () => ({
+        results: [
+          { machineName: "shared-node", endpoint: "http://shared-node:9889", ok: true, reclaimedBytes: 1572864n, message: "" },
+        ],
+        totalReclaimedBytes: 1572864n,
+      }),
+    });
+
+    await screen.findByText("shared-node");
+    // Rows without a ready BuildKit expose no prune entry.
+    expect(within(machineRow("app-node")).queryByRole("button", { name: "清理缓存" })).toBeNull();
+
+    await user.click(within(machineRow("shared-node")).getByRole("button", { name: "清理缓存" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("清理构建缓存 · shared-node")).toBeTruthy();
+
+    // The --all switch defaults to off.
+    const allSwitch = within(dialog).getByRole("switch", { name: "彻底清理全部未使用缓存（--all）" });
+    expect(allSwitch.getAttribute("aria-checked")).toBe("false");
+
+    await user.click(within(dialog).getByRole("button", { name: "确认清理" }));
+    await waitFor(() => expect(calls.PruneBuildCache).toHaveLength(1));
+    expect(calls.PruneBuildCache![0]).toMatchObject({ machineName: "shared-node", all: false });
+
+    // Reclaimed-size feedback mentions the formatted byte total.
+    await waitFor(() => expect(successSpy).toHaveBeenCalledWith(expect.stringContaining("1.5 MB")));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("「清理全部构建缓存」支持 --all 开关并广播到全部就绪构建节点", async () => {
+    const user = userEvent.setup();
+    const calls = mountNodesPage({
+      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+      ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
+      PruneBuildCache: () => ({
+        results: [
+          { machineName: "shared-node", endpoint: "", ok: true, reclaimedBytes: 0n, message: "" },
+          { machineName: "dedicated-node", endpoint: "", ok: true, reclaimedBytes: 0n, message: "" },
+        ],
+        totalReclaimedBytes: 0n,
+      }),
+    });
+
+    await screen.findByText("shared-node");
+    await user.click(screen.getByRole("button", { name: "清理全部构建缓存" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("清理构建缓存 · 全部就绪构建节点")).toBeTruthy();
+
+    await user.click(within(dialog).getByRole("switch", { name: "彻底清理全部未使用缓存（--all）" }));
+    expect(
+      within(dialog).getByRole("switch", { name: "彻底清理全部未使用缓存（--all）" }).getAttribute("aria-checked"),
+    ).toBe("true");
+
+    await user.click(within(dialog).getByRole("button", { name: "确认清理" }));
+    await waitFor(() => expect(calls.PruneBuildCache).toHaveLength(1));
+    expect(calls.PruneBuildCache![0]).toMatchObject({ machineName: "", all: true });
   });
 });

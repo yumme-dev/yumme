@@ -41,6 +41,14 @@ type session struct {
 	// ConfigureClusterMachineBuild calls to the matching worker response by
 	// request ID; entries are bounded per session and removed on completion.
 	machineBuildConfigWaiters map[string]chan *platformv1.WorkerMachineBuildConfigResponse
+	// buildCachePruneWaiters relays pending BuildKit build cache prune calls
+	// to the matching worker response by request ID; entries are bounded per
+	// session and removed on completion.
+	buildCachePruneWaiters map[string]chan *platformv1.WorkerBuildCachePruneResponse
+	// platformUpgradeWaiters relays pending platform self-upgrade calls to
+	// the matching worker response by request ID; entries are bounded per
+	// session and removed on completion.
+	platformUpgradeWaiters map[string]chan *platformv1.WorkerPlatformUpgradeResponse
 	// remoteExecSessions tracks web-terminal sessions opened from another
 	// replica through the Redis relay; their output frames route back over
 	// Redis instead of the local terminal broker. Guarded by g.mu and
@@ -471,6 +479,23 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 			// Remote web-terminal sessions opened from another replica route
 			// their output back over Redis; everything else stays local.
 			if execOutput := message.GetExecOutput(); g.relayForwardExecOutput(s, execOutput) {
+				continue
+			}
+			// Platform ops responses answer the bounded PruneBuildCache /
+			// TriggerPlatformUpgrade waiters; a protocol-violating frame kills
+			// the stream exactly like the typed receive adapter does.
+			if payload := message.GetBuildCachePruneResponse(); payload != nil {
+				if err := g.receiveBuildCachePruneResponse(s, payload); err != nil {
+					receiveErr <- err
+					return
+				}
+				continue
+			}
+			if payload := message.GetPlatformUpgradeResponse(); payload != nil {
+				if err := g.receivePlatformUpgradeResponse(s, payload); err != nil {
+					receiveErr <- err
+					return
+				}
 				continue
 			}
 			if err := g.receive(connectionCtx, s, message); err != nil {

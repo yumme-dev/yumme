@@ -102,3 +102,78 @@ func TestMachineBuildConfigAdminGateAndAudit(t *testing.T) {
 		t.Fatalf("越界手动并发=%v", err)
 	}
 }
+
+func TestPlatformOpsAdminGateAndAudit(t *testing.T) {
+	env := setup(t)
+	ctx := context.Background()
+
+	// RequireAdmin stays available before the execution policy exists: the
+	// upgrade check must still report the current version on a fresh install.
+	if err := env.service.RequireAdmin(ctx, env.root); err != nil {
+		t.Fatalf("未配置策略时管理员检查=%v", err)
+	}
+	if err := env.service.RequireAdmin(ctx, env.admin); !errors.Is(err, authorization.ErrDenied) {
+		t.Fatalf("空间管理员过全局管理员门=%v", err)
+	}
+
+	// Non-admins are rejected for both new audit actions before any row write.
+	if err := env.service.RecordBuildCachePruneAudit(ctx, env.admin, "pool-node-1", false, 3, 1024); !errors.Is(err, authorization.ErrDenied) {
+		t.Fatalf("空间管理员写缓存清理审计=%v", err)
+	}
+	if err := env.service.RecordPlatformUpgradeAudit(ctx, env.admin, "v0.3.0", "ghcr.io/yumme-dev/yumme-server:v0.3.0", "ghcr.io/yumme-dev/yumme-worker:v0.3.0", "yumme-migrate-v0-3-0"); !errors.Is(err, authorization.ErrDenied) {
+		t.Fatalf("空间管理员写平台升级审计=%v", err)
+	}
+
+	// Invalid release tags and oversized machine names are rejected even for admins.
+	if err := env.service.RecordPlatformUpgradeAudit(ctx, env.root, "latest", "", "", ""); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("非法版本=%v", err)
+	}
+	if err := env.service.RecordPlatformUpgradeAudit(ctx, env.root, "v0.3", "", "", ""); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("不完整版本=%v", err)
+	}
+	if err := env.service.RecordBuildCachePruneAudit(ctx, env.root, string(make([]byte, 254)), false, 0, 0); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("超长机器名=%v", err)
+	}
+
+	// Single-machine prune audit row.
+	if err := env.service.RecordBuildCachePruneAudit(ctx, env.root, "pool-node-1", false, 3, 2048); err != nil {
+		t.Fatal(err)
+	}
+	var pruneEvent model.AuditEvent
+	if err := env.db.First(&pruneEvent, "action = 'instance.buildkit.prune'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if pruneEvent.ObjectType != "buildkit_cache" || pruneEvent.ObjectID != "pool-node-1" {
+		t.Fatalf("清理审计身份=%#v", pruneEvent)
+	}
+	if pruneEvent.Metadata["machine_name"] != "pool-node-1" || pruneEvent.Metadata["all"] != false || pruneEvent.Metadata["target_count"] != float64(3) || pruneEvent.Metadata["reclaimed_bytes"] != float64(2048) {
+		t.Fatalf("清理审计元数据=%#v", pruneEvent.Metadata)
+	}
+
+	// Cluster-wide prune (empty machine name) is audited under "all".
+	if err := env.service.RecordBuildCachePruneAudit(ctx, env.root, "", true, 5, 4096); err != nil {
+		t.Fatal(err)
+	}
+	var allEvent model.AuditEvent
+	if err := env.db.First(&allEvent, "action = 'instance.buildkit.prune' AND object_id = 'all'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if allEvent.Metadata["machine_name"] != "" || allEvent.Metadata["all"] != true {
+		t.Fatalf("全量清理审计元数据=%#v", allEvent.Metadata)
+	}
+
+	// Platform upgrade audit row.
+	if err := env.service.RecordPlatformUpgradeAudit(ctx, env.root, "v0.3.0-rc.1", "ghcr.io/yumme-dev/yumme-server:v0.3.0-rc.1", "ghcr.io/yumme-dev/yumme-worker:v0.3.0-rc.1", "yumme-migrate-v0-3-0-rc-1"); err != nil {
+		t.Fatal(err)
+	}
+	var upgradeEvent model.AuditEvent
+	if err := env.db.First(&upgradeEvent, "action = 'instance.platform.upgrade'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if upgradeEvent.ObjectType != "platform_release" || upgradeEvent.ObjectID != "v0.3.0-rc.1" {
+		t.Fatalf("升级审计身份=%#v", upgradeEvent)
+	}
+	if upgradeEvent.Metadata["target_version"] != "v0.3.0-rc.1" || upgradeEvent.Metadata["server_image"] != "ghcr.io/yumme-dev/yumme-server:v0.3.0-rc.1" || upgradeEvent.Metadata["worker_image"] != "ghcr.io/yumme-dev/yumme-worker:v0.3.0-rc.1" || upgradeEvent.Metadata["migrate_job_name"] != "yumme-migrate-v0-3-0-rc-1" {
+		t.Fatalf("升级审计元数据=%#v", upgradeEvent.Metadata)
+	}
+}

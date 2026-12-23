@@ -31,6 +31,12 @@ service InventoryService {
   // 平台自身系统组件只读状态与容器日志（仅全局管理员可读，托管版可通过启动配置关闭）。
   rpc ListSystemComponents(ListSystemComponentsRequest) returns (ListSystemComponentsResponse);
   rpc ReadSystemComponentLogs(ReadSystemComponentLogsRequest) returns (ReadSystemComponentLogsResponse);
+  // Prune BuildKit build cache on one cluster machine or all Ready BuildKit nodes (global admin only).
+  rpc PruneBuildCache(PruneBuildCacheRequest) returns (PruneBuildCacheResponse);
+  // Inspect current platform version and check whether a newer release is available (global admin only).
+  rpc CheckPlatformUpgrade(CheckPlatformUpgradeRequest) returns (CheckPlatformUpgradeResponse);
+  // Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
+  rpc TriggerPlatformUpgrade(TriggerPlatformUpgradeRequest) returns (TriggerPlatformUpgradeResponse);
 }
 message ExecutionNode {
   string id = 1; string name = 2; string worker_id = 3; string status = 4; string cluster_node_uid = 5;
@@ -164,4 +170,45 @@ message ReadSystemComponentLogsResponse {
   string content = 1;
   bool truncated = 2;
   string reason = 3;
+}
+message PruneBuildCacheRequest {
+  string machine_name = 1;
+  bool all = 2;
+}
+message BuildCachePruneTarget {
+  string machine_name = 1;
+  string endpoint = 2;
+  bool ok = 3;
+  int64 reclaimed_bytes = 4;
+  string message = 5;
+}
+message PruneBuildCacheResponse {
+  repeated BuildCachePruneTarget results = 1;
+  int64 total_reclaimed_bytes = 2;
+}
+message CheckPlatformUpgradeRequest {
+  bool force_refresh = 1;
+}
+message CheckPlatformUpgradeResponse {
+  string current_version = 1;
+  string current_commit = 2;
+  string latest_version = 3;
+  string release_url = 4;
+  string published_at = 5;
+  bool upgrade_available = 6;
+  bool check_disabled = 7;
+  string check_error = 8;
+  string image_prefix = 9;
+  bool worker_ready = 10;
+  string worker_reason = 11;
+}
+message TriggerPlatformUpgradeRequest {
+  string target_version = 1;
+}
+message TriggerPlatformUpgradeResponse {
+  string target_version = 1;
+  string server_image = 2;
+  string worker_image = 3;
+  string migrate_job_name = 4;
+  string message = 5;
 }

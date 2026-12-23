@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -18,19 +19,42 @@ import (
 	"go.uber.org/zap"
 )
 
-// ClusterObserver 聚合控制面从 worker 网关只读获取的集群机器、系统组件与系统容器日志能力。
+// ClusterObserver 聚合控制面从 worker 网关只读获取的集群机器、系统组件与系统容器日志能力，
+// 以及 BuildKit 缓存清理与平台自升级的中继入口；Upgrade* 字段来自启动配置，运行期不可变。
 type ClusterObserver struct {
 	ReadClusterMachines          func(string) (*platformv1.ClusterMachinesReport, time.Time)
 	ReadSystemComponents         func(string) (*platformv1.SystemComponentsReport, time.Time)
 	ReadSystemComponentLogs      func(context.Context, string, *platformv1.WorkerSystemLogRequest) (*platformv1.WorkerSystemLogResponse, error)
 	ConfigureClusterMachineBuild func(context.Context, string, *platformv1.WorkerMachineBuildConfigRequest) (*platformv1.WorkerMachineBuildConfigResponse, error)
+	PruneBuildCache              func(context.Context, string, *platformv1.WorkerBuildCachePruneRequest) (*platformv1.WorkerBuildCachePruneResponse, error)
+	TriggerPlatformUpgrade       func(context.Context, string, *platformv1.WorkerPlatformUpgradeRequest) (*platformv1.WorkerPlatformUpgradeResponse, error)
 	SystemStatusEnabled          bool
+	// UpgradeImagePrefix 是平台自升级镜像仓库前缀；留空回退 buildinfo.DefaultPlatformImagePrefix。
+	UpgradeImagePrefix string
+	// UpgradeCheckDisabled 关闭在线新版本检查（离线部署）；不影响手动触发的升级。
+	UpgradeCheckDisabled bool
+	// UpgradeReleasesURL 覆盖 GitHub Releases API 地址（测试/镜像）；留空回退默认地址。
+	UpgradeReleasesURL string
+	// UpgradeHTTPClient 覆盖发布检查 HTTP 客户端（测试注入）；nil 时内置 5 秒超时客户端。
+	UpgradeHTTPClient *http.Client
 }
 
 type InventoryHandler struct {
 	Service  *inventory.Service
 	Log      *zap.Logger
 	Observer ClusterObserver
+	// upgradeMu 保护 latestRelease 的 10 分钟内存缓存；InventoryHandler 是单例，
+	// 串行化网络抓取避免并发请求重复打发布源。
+	upgradeMu    sync.Mutex
+	upgradeCache *releaseSnapshot
+}
+
+// releaseSnapshot 是最近一次成功解析的发布源快照。
+type releaseSnapshot struct {
+	tag         string
+	url         string
+	publishedAt string
+	fetchedAt   time.Time
 }
 
 func NewInventoryHandler(service *inventory.Service, log *zap.Logger, observer ClusterObserver, opts ...connect.HandlerOption) (string, http.Handler) {

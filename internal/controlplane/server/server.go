@@ -36,6 +36,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
+	"github.com/yumme-dev/yumme/internal/lib/buildinfo"
 	"github.com/yumme-dev/yumme/internal/lib/clientip"
 	"github.com/yumme-dev/yumme/internal/lib/observability"
 	"github.com/yumme-dev/yumme/internal/lib/security"
@@ -66,6 +67,13 @@ type Config struct {
 	// DisableSystemStatus 为 true 时关闭「全局管理 → 系统状态」预设只读观测与组件日志入口
 	// （用于控制面与客户集群分离的托管控制面形态；开源自部署默认为 false 即开启）。
 	DisableSystemStatus bool
+	// UpgradeImagePrefix 平台自升级镜像仓库前缀；留空回退 buildinfo.DefaultPlatformImagePrefix。
+	// 非空但非法时启动即失败（openWithDatabase 快速失败），避免运行期升级流程才发现配置错误。
+	UpgradeImagePrefix string
+	// UpgradeCheckDisabled 关闭平台新版本在线检查（离线部署适用）；不影响手动触发的升级。
+	UpgradeCheckDisabled bool
+	// UpgradeReleasesURL 覆盖 GitHub Releases API 地址（测试/镜像）；留空回退默认地址。
+	UpgradeReleasesURL string
 	// TrustedProxyCIDRs 声明可信反向代理网段；命中时登录与匿名端点频控按
 	// X-Forwarded-For 右起第一个不可信地址计数（docs/operations.md §4、§5）。
 	TrustedProxyCIDRs []string
@@ -143,6 +151,11 @@ func Open(ctx context.Context, config Config, assets fs.FS) (*Server, error) {
 
 // openWithDatabase 与正式入口共享完整装配，测试只替换随机隔离schema，不替换业务服务。
 func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs.FS) (*Server, error) {
+	// 平台自升级镜像前缀启动即校验，非法配置快速失败，避免运行期升级流程才发现。
+	if prefix := strings.TrimSpace(config.UpgradeImagePrefix); prefix != "" && !buildinfo.ValidImagePrefix(prefix) {
+		_ = store.Close(db)
+		return nil, errors.New("平台自升级镜像前缀配置无效")
+	}
 	obs := config.Obs
 	ownObs := obs == nil
 	if ownObs {
@@ -378,13 +391,18 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	mount(transport.NewRuntimeConfigHandler(configService, log, rpcOptions...))
 	mount(transport.NewSourceHandler(sources, log, rpcOptions...))
 	observer := transport.ClusterObserver{
-		SystemStatusEnabled: !config.DisableSystemStatus,
+		SystemStatusEnabled:  !config.DisableSystemStatus,
+		UpgradeImagePrefix:   strings.TrimSpace(config.UpgradeImagePrefix),
+		UpgradeCheckDisabled: config.UpgradeCheckDisabled,
+		UpgradeReleasesURL:   strings.TrimSpace(config.UpgradeReleasesURL),
 	}
 	if gateway != nil {
 		observer.ReadClusterMachines = gateway.ClusterMachines
 		observer.ReadSystemComponents = gateway.SystemComponents
 		observer.ReadSystemComponentLogs = gateway.ReadSystemComponentLogs
 		observer.ConfigureClusterMachineBuild = gateway.ConfigureClusterMachineBuild
+		observer.PruneBuildCache = gateway.PruneBuildCache
+		observer.TriggerPlatformUpgrade = gateway.TriggerPlatformUpgrade
 	}
 	mount(transport.NewInventoryHandler(inventoryService, log, observer, rpcOptions...))
 	mount(transport.NewBuildHandler(buildService, log, rpcOptions...))
@@ -548,7 +566,11 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	// 该请求在服务端解包并校验整个源码归档，耗时贴近 UploadLifetime（10 分钟）
 	// 预算，256 MiB / 1 GiB 量级的合法归档不能被 30s 业务超时截断，在公共入口
 	// 上单独挂载 10 分钟超时预算（与 UploadLifetime 对齐）。
-	const completeSourceUploadPath = "/api/platform.v1.SourceService/CompleteSourceUpload"
+	const (
+		completeSourceUploadPath   = "/api/platform.v1.SourceService/CompleteSourceUpload"
+		pruneBuildCachePath        = "/api/platform.v1.InventoryService/PruneBuildCache"
+		triggerPlatformUpgradePath = "/api/platform.v1.InventoryService/TriggerPlatformUpgrade"
+	)
 	// 公共入口按前缀分流：/transfer 是源码与构建产物的大文件传输（内部已用
 	// ResponseController 自设 10 分钟绝对截止），不套整体超时；其余业务路由套
 	// 30s 超时预算，等价于原先服务器级 Read/WriteTimeout，二者合一端口后大文件
@@ -556,6 +578,10 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	public := http.NewServeMux()
 	public.Handle("/transfer/", transfer)
 	public.Handle(completeSourceUploadPath, http.TimeoutHandler(handler, 10*time.Minute, "请求处理超时"))
+	// PruneBuildCache (90s worker budget) and TriggerPlatformUpgrade (120s
+	// migration Job + Deployment rollout budget) exceed the default 30s route cap.
+	public.Handle(pruneBuildCachePath, http.TimeoutHandler(handler, 2*time.Minute, "请求处理超时"))
+	public.Handle(triggerPlatformUpgradePath, http.TimeoutHandler(handler, 3*time.Minute, "请求处理超时"))
 	if terminalHandler != nil {
 		// Mount WebSocket terminal outside http.TimeoutHandler so gorilla/websocket
 		// can hijack the underlying connection; idle limits are enforced by terminal.Broker.

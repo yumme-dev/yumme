@@ -12,6 +12,7 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
+import { Switch } from "../components/ui/switch";
 import { DataTable, Notice, QueryState } from "../components/console-kit";
 import { RelativeTime } from "../components/relative-time";
 import { TableSkeleton } from "../components/skeletons";
@@ -41,6 +42,21 @@ function formatNodeCapacity(cpuMillis: bigint, memoryMib: bigint): string {
   return parts.length > 0 ? parts.join(" / ") : "—";
 }
 
+// Formats a byte count for cache prune feedback, using binary units (1 KB = 1024 B).
+function formatBytes(bytes: bigint): string {
+  if (bytes <= 0n) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = Number(bytes);
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  // Trim the trailing ".0" so whole values read as "1 MB" instead of "1.0 MB".
+  const text = unit === 0 ? String(value) : value.toFixed(1).replace(/\.0$/, "");
+  return `${text} ${units[unit]}`;
+}
+
 // Returns the parsed manual concurrency, or -1 when the value is not an integer in [1, 32].
 function parseManualConcurrency(value: string): number {
   if (!/^\d+$/.test(value.trim())) return -1;
@@ -53,6 +69,12 @@ export function ClusterMachines() {
   const client = useQueryClient();
   const [draft, setDraft] = useState<BuildConfigDraft>();
   const [submitting, setSubmitting] = useState(false);
+  // Target of the prune dialog: undefined = closed, "" = all ready BuildKit nodes,
+  // otherwise the machine name from the per-row action.
+  const [pruneTarget, setPruneTarget] = useState<string>();
+  const [pruneAll, setPruneAll] = useState(false);
+  const [pruneSubmitting, setPruneSubmitting] = useState(false);
+  const anyBuildkitReady = (query.data?.machines ?? []).some((node) => node.buildkitReady);
 
   function openBuildConfig(node: ClusterMachine) {
     setDraft({
@@ -102,6 +124,37 @@ export function ClusterMachines() {
     }
   }
 
+  // Opens the prune confirmation dialog; target "" means all ready BuildKit nodes.
+  function openPrune(target: string) {
+    setPruneAll(false);
+    setPruneTarget(target);
+  }
+
+  // Runs the BuildKit cache prune for the dialog target and reports the
+  // reclaimed space; partial failures stay visible without masking successes.
+  async function submitPruneCache() {
+    if (pruneTarget === undefined || pruneSubmitting) return;
+    setPruneSubmitting(true);
+    try {
+      const response = await platform.inventory.pruneBuildCache({ machineName: pruneTarget, all: pruneAll });
+      const succeeded = response.results.filter((target) => target.ok);
+      const failed = response.results.filter((target) => !target.ok);
+      toast.success(`缓存清理完成：${succeeded.length} 个构建节点成功，共释放 ${formatBytes(response.totalReclaimedBytes)}`);
+      if (failed.length > 0) {
+        toast.warning(
+          `有 ${failed.length} 个构建节点清理失败：${failed
+            .map((target) => `${target.machineName}（${target.message || "原因未知"}）`)
+            .join("、")}`,
+        );
+      }
+      setPruneTarget(undefined);
+    } catch (reason) {
+      toast.error(errorMessage(reason));
+    } finally {
+      setPruneSubmitting(false);
+    }
+  }
+
   return (
     <section className="section space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -113,10 +166,15 @@ export function ClusterMachines() {
             </p>
           )}
         </div>
-        <Button size="sm" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>
-          <RefreshCw className={query.isFetching ? "animate-spin" : ""} />
-          刷新机器清单
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" disabled={!anyBuildkitReady} onClick={() => openPrune("")}>
+            清理全部构建缓存
+          </Button>
+          <Button size="sm" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>
+            <RefreshCw className={query.isFetching ? "animate-spin" : ""} />
+            刷新机器清单
+          </Button>
+        </div>
       </div>
       <QueryState query={query} fallback={<TableSkeleton rows={2} cols={6} />}>
         {query.data?.reason ? (
@@ -189,9 +247,16 @@ export function ClusterMachines() {
                   id: "buildConfig",
                   title: "操作",
                   cell: (node) => (
-                    <Button variant="outline" size="sm" onClick={() => openBuildConfig(node)}>
-                      配置构建
-                    </Button>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button variant="outline" size="sm" onClick={() => openBuildConfig(node)}>
+                        配置构建
+                      </Button>
+                      {node.buildkitReady && (
+                        <Button variant="outline" size="sm" onClick={() => openPrune(node.name)}>
+                          清理缓存
+                        </Button>
+                      )}
+                    </div>
                   ),
                 },
               ]}
@@ -217,6 +282,41 @@ export function ClusterMachines() {
               onSubmit={() => void submitBuildConfig()}
             />
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pruneTarget !== undefined} onOpenChange={(open) => !open && setPruneTarget(undefined)}>
+        <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>清理构建缓存 · {pruneTarget === "" ? "全部就绪构建节点" : pruneTarget}</DialogTitle>
+            <DialogDescription>
+              通过 buildctl prune 释放不再被引用的 BuildKit 层缓存，不会中断正在运行的应用。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <label className="flex cursor-pointer items-start gap-2.5 text-sm">
+              <Switch
+                checked={pruneAll}
+                onCheckedChange={setPruneAll}
+                aria-label="彻底清理全部未使用缓存（--all）"
+                className="mt-0.5"
+              />
+              <span className="min-w-0">
+                <span className="font-medium">彻底清理全部未使用缓存（--all）</span>
+                <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                  默认关闭；开启后将清空所有未被当前构建占用的缓存层，下次构建会重新拉取基础层。
+                </span>
+              </span>
+            </label>
+            <DialogFooter className="gap-2">
+              <Button variant="outline" disabled={pruneSubmitting} onClick={() => setPruneTarget(undefined)}>
+                取消
+              </Button>
+              <Button disabled={pruneSubmitting} onClick={() => void submitPruneCache()}>
+                {pruneSubmitting ? "正在清理…" : "确认清理"}
+              </Button>
+            </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
     </section>

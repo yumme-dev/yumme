@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Activity, Copy, RefreshCw, ScrollText, Search } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Activity, Copy, RefreshCw, Rocket, ScrollText, Search } from "lucide-react";
 import { toast } from "sonner";
 import { InventoryService, type SystemComponent } from "../gen/platform/v1/inventory_pb";
 import { sessionOptions } from "../session";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
+import { Label } from "../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import { DataTable, Empty, Notice, QueryState } from "../components/console-kit";
@@ -15,7 +16,12 @@ import { RelativeTime } from "../components/relative-time";
 import { TableSkeleton } from "../components/skeletons";
 import { StatusBadge } from "../components/status-badge";
 import type { StatusTone } from "../lib/status";
-import { useRPC } from "../lib/queries";
+import { errorMessage, platform } from "../lib/platform";
+import { invalidateMethods, useRPC } from "../lib/queries";
+
+// Target versions must be a plain semver release or an rc prerelease; the
+// server enforces the same shape, this only guards against typos early.
+const TARGET_VERSION_PATTERN = /^v\d+\.\d+\.\d+(-rc\.\d+)?$/;
 
 const COMPONENT_ROLES: Record<string, string> = {
   "yumme-server": "控制面与 Web 控制台",
@@ -44,15 +50,80 @@ function componentStatusMeta(item: SystemComponent): { label: string; tone: Stat
   return { label: item.phase || "异常", tone: "danger" };
 }
 
+// Trims a git commit to the conventional 7-character short hash for display.
+function shortCommit(commit: string): string {
+  return commit.slice(0, 7);
+}
+
 export function SystemStatusPage() {
   const session = useQuery(sessionOptions);
   const disabled = session.data?.systemStatusDisabled === true;
+  const client = useQueryClient();
   const query = useRPC(
     InventoryService.method.listSystemComponents,
     {},
     { enabled: !disabled, refetchInterval: 15000 },
   );
+  const upgradeQuery = useRPC(
+    InventoryService.method.checkPlatformUpgrade,
+    { forceRefresh: false },
+    { enabled: !disabled },
+  );
+  const upgrade = upgradeQuery.data;
   const [selected, setSelected] = useState<SystemComponent | null>(null);
+  // Upgrade dialog draft: undefined = closed; targetVersion prefilled from the
+  // latest known release when available so a normal upgrade is one click.
+  const [upgradeDraft, setUpgradeDraft] = useState<{ targetVersion: string; error: string }>();
+  const [upgradeSubmitting, setUpgradeSubmitting] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const trimmedTarget = upgradeDraft?.targetVersion.trim() ?? "";
+  const versionInvalid = trimmedTarget !== "" && !TARGET_VERSION_PATTERN.test(trimmedTarget);
+
+  // Forces a fresh upstream release check, then refreshes the cached banner
+  // query; a plain forceRefresh=false read now returns the just-refreshed entry.
+  async function refreshUpgradeInfo() {
+    setCheckingUpdate(true);
+    try {
+      await platform.inventory.checkPlatformUpgrade({ forceRefresh: true });
+      await invalidateMethods(client, ["CheckPlatformUpgrade"]);
+    } catch (reason) {
+      toast.error(errorMessage(reason));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  function openUpgradeDialog() {
+    setUpgradeDraft({ targetVersion: upgrade?.latestVersion ?? "", error: "" });
+  }
+
+  // Triggers the controlled self-upgrade; on success the component list and the
+  // upgrade check are both refetched so the banner reflects the rollout.
+  async function submitUpgrade() {
+    if (!upgradeDraft || upgradeSubmitting) return;
+    const targetVersion = upgradeDraft.targetVersion.trim();
+    if (!TARGET_VERSION_PATTERN.test(targetVersion)) {
+      const message = "目标版本格式应为 vX.Y.Z 或 vX.Y.Z-rc.N，例如 v0.3.0、v0.3.0-rc.1。";
+      setUpgradeDraft({ ...upgradeDraft, error: message });
+      toast.error(message);
+      return;
+    }
+    setUpgradeSubmitting(true);
+    try {
+      const response = await platform.inventory.triggerPlatformUpgrade({ targetVersion });
+      toast.success(
+        `已开始升级到 ${response.targetVersion || targetVersion}（迁移任务 ${response.migrateJobName}），可在组件列表观察滚动进度。`,
+      );
+      setUpgradeDraft(undefined);
+      await invalidateMethods(client, ["ListSystemComponents", "CheckPlatformUpgrade"]);
+    } catch (reason) {
+      const message = errorMessage(reason);
+      setUpgradeDraft((current) => (current ? { ...current, error: message } : current));
+      toast.error(message);
+    } finally {
+      setUpgradeSubmitting(false);
+    }
+  }
 
   const components = query.data?.components ?? [];
   const summary = useMemo(() => {
@@ -81,7 +152,7 @@ export function SystemStatusPage() {
               <Badge variant="secondary">只读观测</Badge>
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              预设展示当前集群中 Yumme 控制面、执行内核、数据面与 Traefik 网关的运行状态与容器日志；受控重启与一键升级将于后续版本提供。
+              预设展示当前集群中 Yumme 控制面、执行内核、数据面与 Traefik 网关的运行状态与容器日志，并提供受控的平台一键自升级。
             </p>
             {query.data?.observedAt && (
               <p className="mt-1 text-xs text-muted-foreground">
@@ -93,6 +164,73 @@ export function SystemStatusPage() {
             <RefreshCw className={query.isFetching ? "animate-spin" : ""} />
             刷新状态
           </Button>
+        </div>
+
+        <div className="rounded-lg border border-border bg-card p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[15px] font-semibold">平台版本与升级</h3>
+                {upgrade && (
+                  <>
+                    <Badge variant="outline">{upgrade.currentVersion || "未知版本"}</Badge>
+                    {upgrade.currentCommit && <code className="inline-code">{shortCommit(upgrade.currentCommit)}</code>}
+                  </>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                {upgrade?.checkDisabled ? (
+                  <span>已关闭自动版本检查（可手动输入版本号升级）</span>
+                ) : upgrade?.checkError ? (
+                  <span className="text-warning">版本检查失败：{upgrade.checkError}</span>
+                ) : upgrade?.upgradeAvailable ? (
+                  <>
+                    <StatusBadge label={`有新版本可用：${upgrade.latestVersion}`} tone="warning" />
+                    {upgrade.releaseUrl && (
+                      <a
+                        href={upgrade.releaseUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-info underline-offset-2 hover:underline"
+                      >
+                        查看发布说明
+                      </a>
+                    )}
+                  </>
+                ) : upgrade?.latestVersion ? (
+                  <StatusBadge label={`已是最新版本（${upgrade.latestVersion}）`} tone="success" />
+                ) : upgradeQuery.error ? (
+                  <span className="text-warning">版本检查失败：{errorMessage(upgradeQuery.error)}</span>
+                ) : upgradeQuery.isPending ? (
+                  <span>正在获取版本信息…</span>
+                ) : (
+                  <span>暂无版本检查结果</span>
+                )}
+                {upgrade && !upgrade.workerReady && (
+                  <span>升级通道未就绪：{upgrade.workerReason || "worker 尚未接入，暂无法执行自升级"}</span>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={checkingUpdate || upgradeQuery.isFetching}
+                onClick={() => void refreshUpgradeInfo()}
+              >
+                <RefreshCw className={checkingUpdate ? "animate-spin" : ""} />
+                检查更新
+              </Button>
+              <Button
+                size="sm"
+                disabled={checkingUpdate || (upgrade !== undefined && !upgrade.workerReady)}
+                onClick={openUpgradeDialog}
+              >
+                <Rocket />
+                一键升级
+              </Button>
+            </div>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -215,6 +353,69 @@ export function SystemStatusPage() {
       </section>
 
       <SystemLogDialog component={selected} onOpenChange={(open) => !open && setSelected(null)} />
+
+      <Dialog open={upgradeDraft !== undefined} onOpenChange={(open) => !open && setUpgradeDraft(undefined)}>
+        <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>平台一键自升级</DialogTitle>
+            <DialogDescription>升级按以下安全步骤自动执行；任一步骤失败会自动中止，不影响现网服务。</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <ol className="space-y-1 text-xs leading-relaxed text-muted-foreground">
+              <li>① 使用新镜像运行一次性数据库迁移 Job（失败则自动中止，现网服务零影响）</li>
+              <li>② 滚动更新 yumme-server（/readyz 探针保障平滑切换）</li>
+              <li>③ 更新 yumme-worker</li>
+            </ol>
+            <div className="grid gap-2 rounded-md border border-border bg-muted/40 p-3 text-xs sm:grid-cols-3">
+              <div>
+                <div className="text-muted-foreground">当前版本</div>
+                <div className="mt-0.5 font-medium">{upgrade?.currentVersion || "未知"}</div>
+              </div>
+              <div>
+                <div className="text-muted-foreground">目标版本</div>
+                <div className="mt-0.5 font-medium tabular-nums">{trimmedTarget || "—"}</div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-muted-foreground">镜像前缀（仅信任该来源）</div>
+                <code className="mt-0.5 block truncate font-medium" title={upgrade?.imagePrefix}>
+                  {upgrade?.imagePrefix || "—"}
+                </code>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="upgrade-target-version">目标版本</Label>
+              <Input
+                id="upgrade-target-version"
+                value={upgradeDraft?.targetVersion ?? ""}
+                placeholder="v0.3.0"
+                aria-invalid={versionInvalid}
+                autoComplete="off"
+                onChange={(event) =>
+                  setUpgradeDraft((current) =>
+                    current ? { ...current, targetVersion: event.target.value, error: "" } : current,
+                  )
+                }
+              />
+              <p className="text-xs text-muted-foreground">支持 vX.Y.Z 与 vX.Y.Z-rc.N（预发布），例如 v0.3.0、v0.3.0-rc.1。</p>
+              {versionInvalid && (
+                <p className="text-xs text-destructive">目标版本格式不正确，应为 vX.Y.Z 或 vX.Y.Z-rc.N（如 v0.3.0、v0.3.0-rc.1）。</p>
+              )}
+              {upgradeDraft?.error && <Notice tone="error">{upgradeDraft.error}</Notice>}
+            </div>
+            <DialogFooter className="gap-2">
+              <Button variant="outline" disabled={upgradeSubmitting} onClick={() => setUpgradeDraft(undefined)}>
+                取消
+              </Button>
+              <Button
+                disabled={upgradeSubmitting || versionInvalid || trimmedTarget === ""}
+                onClick={() => void submitUpgrade()}
+              >
+                {upgradeSubmitting ? "正在提交升级…" : "确认并开始升级"}
+              </Button>
+            </DialogFooter>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

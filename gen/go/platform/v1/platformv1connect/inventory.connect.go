@@ -93,6 +93,15 @@ const (
 	// InventoryServiceReadSystemComponentLogsProcedure is the fully-qualified name of the
 	// InventoryService's ReadSystemComponentLogs RPC.
 	InventoryServiceReadSystemComponentLogsProcedure = "/platform.v1.InventoryService/ReadSystemComponentLogs"
+	// InventoryServicePruneBuildCacheProcedure is the fully-qualified name of the InventoryService's
+	// PruneBuildCache RPC.
+	InventoryServicePruneBuildCacheProcedure = "/platform.v1.InventoryService/PruneBuildCache"
+	// InventoryServiceCheckPlatformUpgradeProcedure is the fully-qualified name of the
+	// InventoryService's CheckPlatformUpgrade RPC.
+	InventoryServiceCheckPlatformUpgradeProcedure = "/platform.v1.InventoryService/CheckPlatformUpgrade"
+	// InventoryServiceTriggerPlatformUpgradeProcedure is the fully-qualified name of the
+	// InventoryService's TriggerPlatformUpgrade RPC.
+	InventoryServiceTriggerPlatformUpgradeProcedure = "/platform.v1.InventoryService/TriggerPlatformUpgrade"
 )
 
 // InventoryServiceClient is a client for the platform.v1.InventoryService service.
@@ -126,6 +135,12 @@ type InventoryServiceClient interface {
 	// 平台自身系统组件只读状态与容器日志（仅全局管理员可读，托管版可通过启动配置关闭）。
 	ListSystemComponents(context.Context, *connect.Request[v1.ListSystemComponentsRequest]) (*connect.Response[v1.ListSystemComponentsResponse], error)
 	ReadSystemComponentLogs(context.Context, *connect.Request[v1.ReadSystemComponentLogsRequest]) (*connect.Response[v1.ReadSystemComponentLogsResponse], error)
+	// Prune BuildKit build cache on one cluster machine or all Ready BuildKit nodes (global admin only).
+	PruneBuildCache(context.Context, *connect.Request[v1.PruneBuildCacheRequest]) (*connect.Response[v1.PruneBuildCacheResponse], error)
+	// Inspect current platform version and check whether a newer release is available (global admin only).
+	CheckPlatformUpgrade(context.Context, *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error)
+	// Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
+	TriggerPlatformUpgrade(context.Context, *connect.Request[v1.TriggerPlatformUpgradeRequest]) (*connect.Response[v1.TriggerPlatformUpgradeResponse], error)
 }
 
 // NewInventoryServiceClient constructs a client for the platform.v1.InventoryService service. By
@@ -259,6 +274,24 @@ func NewInventoryServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(inventoryServiceMethods.ByName("ReadSystemComponentLogs")),
 			connect.WithClientOptions(opts...),
 		),
+		pruneBuildCache: connect.NewClient[v1.PruneBuildCacheRequest, v1.PruneBuildCacheResponse](
+			httpClient,
+			baseURL+InventoryServicePruneBuildCacheProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("PruneBuildCache")),
+			connect.WithClientOptions(opts...),
+		),
+		checkPlatformUpgrade: connect.NewClient[v1.CheckPlatformUpgradeRequest, v1.CheckPlatformUpgradeResponse](
+			httpClient,
+			baseURL+InventoryServiceCheckPlatformUpgradeProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("CheckPlatformUpgrade")),
+			connect.WithClientOptions(opts...),
+		),
+		triggerPlatformUpgrade: connect.NewClient[v1.TriggerPlatformUpgradeRequest, v1.TriggerPlatformUpgradeResponse](
+			httpClient,
+			baseURL+InventoryServiceTriggerPlatformUpgradeProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("TriggerPlatformUpgrade")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -284,6 +317,9 @@ type inventoryServiceClient struct {
 	updateRuntimeSetting         *connect.Client[v1.UpdateRuntimeSettingRequest, v1.UpdateRuntimeSettingResponse]
 	listSystemComponents         *connect.Client[v1.ListSystemComponentsRequest, v1.ListSystemComponentsResponse]
 	readSystemComponentLogs      *connect.Client[v1.ReadSystemComponentLogsRequest, v1.ReadSystemComponentLogsResponse]
+	pruneBuildCache              *connect.Client[v1.PruneBuildCacheRequest, v1.PruneBuildCacheResponse]
+	checkPlatformUpgrade         *connect.Client[v1.CheckPlatformUpgradeRequest, v1.CheckPlatformUpgradeResponse]
+	triggerPlatformUpgrade       *connect.Client[v1.TriggerPlatformUpgradeRequest, v1.TriggerPlatformUpgradeResponse]
 }
 
 // ListClusterMachines calls platform.v1.InventoryService.ListClusterMachines.
@@ -386,6 +422,21 @@ func (c *inventoryServiceClient) ReadSystemComponentLogs(ctx context.Context, re
 	return c.readSystemComponentLogs.CallUnary(ctx, req)
 }
 
+// PruneBuildCache calls platform.v1.InventoryService.PruneBuildCache.
+func (c *inventoryServiceClient) PruneBuildCache(ctx context.Context, req *connect.Request[v1.PruneBuildCacheRequest]) (*connect.Response[v1.PruneBuildCacheResponse], error) {
+	return c.pruneBuildCache.CallUnary(ctx, req)
+}
+
+// CheckPlatformUpgrade calls platform.v1.InventoryService.CheckPlatformUpgrade.
+func (c *inventoryServiceClient) CheckPlatformUpgrade(ctx context.Context, req *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error) {
+	return c.checkPlatformUpgrade.CallUnary(ctx, req)
+}
+
+// TriggerPlatformUpgrade calls platform.v1.InventoryService.TriggerPlatformUpgrade.
+func (c *inventoryServiceClient) TriggerPlatformUpgrade(ctx context.Context, req *connect.Request[v1.TriggerPlatformUpgradeRequest]) (*connect.Response[v1.TriggerPlatformUpgradeResponse], error) {
+	return c.triggerPlatformUpgrade.CallUnary(ctx, req)
+}
+
 // InventoryServiceHandler is an implementation of the platform.v1.InventoryService service.
 type InventoryServiceHandler interface {
 	// 只读取当前运行集群中 worker 上报的机器清单。
@@ -417,6 +468,12 @@ type InventoryServiceHandler interface {
 	// 平台自身系统组件只读状态与容器日志（仅全局管理员可读，托管版可通过启动配置关闭）。
 	ListSystemComponents(context.Context, *connect.Request[v1.ListSystemComponentsRequest]) (*connect.Response[v1.ListSystemComponentsResponse], error)
 	ReadSystemComponentLogs(context.Context, *connect.Request[v1.ReadSystemComponentLogsRequest]) (*connect.Response[v1.ReadSystemComponentLogsResponse], error)
+	// Prune BuildKit build cache on one cluster machine or all Ready BuildKit nodes (global admin only).
+	PruneBuildCache(context.Context, *connect.Request[v1.PruneBuildCacheRequest]) (*connect.Response[v1.PruneBuildCacheResponse], error)
+	// Inspect current platform version and check whether a newer release is available (global admin only).
+	CheckPlatformUpgrade(context.Context, *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error)
+	// Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
+	TriggerPlatformUpgrade(context.Context, *connect.Request[v1.TriggerPlatformUpgradeRequest]) (*connect.Response[v1.TriggerPlatformUpgradeResponse], error)
 }
 
 // NewInventoryServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -546,6 +603,24 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 		connect.WithSchema(inventoryServiceMethods.ByName("ReadSystemComponentLogs")),
 		connect.WithHandlerOptions(opts...),
 	)
+	inventoryServicePruneBuildCacheHandler := connect.NewUnaryHandler(
+		InventoryServicePruneBuildCacheProcedure,
+		svc.PruneBuildCache,
+		connect.WithSchema(inventoryServiceMethods.ByName("PruneBuildCache")),
+		connect.WithHandlerOptions(opts...),
+	)
+	inventoryServiceCheckPlatformUpgradeHandler := connect.NewUnaryHandler(
+		InventoryServiceCheckPlatformUpgradeProcedure,
+		svc.CheckPlatformUpgrade,
+		connect.WithSchema(inventoryServiceMethods.ByName("CheckPlatformUpgrade")),
+		connect.WithHandlerOptions(opts...),
+	)
+	inventoryServiceTriggerPlatformUpgradeHandler := connect.NewUnaryHandler(
+		InventoryServiceTriggerPlatformUpgradeProcedure,
+		svc.TriggerPlatformUpgrade,
+		connect.WithSchema(inventoryServiceMethods.ByName("TriggerPlatformUpgrade")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/platform.v1.InventoryService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case InventoryServiceListClusterMachinesProcedure:
@@ -588,6 +663,12 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 			inventoryServiceListSystemComponentsHandler.ServeHTTP(w, r)
 		case InventoryServiceReadSystemComponentLogsProcedure:
 			inventoryServiceReadSystemComponentLogsHandler.ServeHTTP(w, r)
+		case InventoryServicePruneBuildCacheProcedure:
+			inventoryServicePruneBuildCacheHandler.ServeHTTP(w, r)
+		case InventoryServiceCheckPlatformUpgradeProcedure:
+			inventoryServiceCheckPlatformUpgradeHandler.ServeHTTP(w, r)
+		case InventoryServiceTriggerPlatformUpgradeProcedure:
+			inventoryServiceTriggerPlatformUpgradeHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -675,4 +756,16 @@ func (UnimplementedInventoryServiceHandler) ListSystemComponents(context.Context
 
 func (UnimplementedInventoryServiceHandler) ReadSystemComponentLogs(context.Context, *connect.Request[v1.ReadSystemComponentLogsRequest]) (*connect.Response[v1.ReadSystemComponentLogsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.ReadSystemComponentLogs is not implemented"))
+}
+
+func (UnimplementedInventoryServiceHandler) PruneBuildCache(context.Context, *connect.Request[v1.PruneBuildCacheRequest]) (*connect.Response[v1.PruneBuildCacheResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.PruneBuildCache is not implemented"))
+}
+
+func (UnimplementedInventoryServiceHandler) CheckPlatformUpgrade(context.Context, *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.CheckPlatformUpgrade is not implemented"))
+}
+
+func (UnimplementedInventoryServiceHandler) TriggerPlatformUpgrade(context.Context, *connect.Request[v1.TriggerPlatformUpgradeRequest]) (*connect.Response[v1.TriggerPlatformUpgradeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.TriggerPlatformUpgrade is not implemented"))
 }

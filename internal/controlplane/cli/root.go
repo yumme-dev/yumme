@@ -98,7 +98,7 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 			defer cancel()
 			_ = obs.Shutdown(shutdownCtx)
 		}()
-		product, err := server.Open(cmd.Context(), server.Config{DatabaseURL: config.GetString("database-url"), RedisAddress: config.GetString("redis-addr"), PublicBaseURL: config.GetString("public-base-url"), SessionKey: config.GetString("session-key"), CSRFKey: config.GetString("csrf-key"), MasterKey: config.GetString("master-key"), OAuthKey: config.GetString("oauth-key"), OIDCIssuer: config.GetString("oidc-issuer"), OIDCClientID: config.GetString("oidc-client-id"), OIDCClientSecret: config.GetString("oidc-client-secret"), ObjectStoreEndpoint: config.GetString("object-store-endpoint"), ObjectStoreBucket: config.GetString("object-store-bucket"), ObjectStoreRegion: config.GetString("object-store-region"), ObjectStoreAccessKey: config.GetString("object-store-access-key"), ObjectStoreSecretKey: config.GetString("object-store-secret-key"), VictoriaLogsURL: config.GetString("victoria-logs-url"), VictoriaMetricsURL: config.GetString("victoria-metrics-url"), VictoriaToken: config.GetString("victoria-token"), WorkerCACertificatePath: config.GetString("worker-ca-cert"), WorkerCAPrivateKeyPath: config.GetString("worker-ca-key"), AllowLocalHTTP: config.GetBool("allow-local-http"), BehindTLSProxy: config.GetBool("behind-tls-proxy"), DisableSystemStatus: config.GetBool("disable-system-status"), TrustedProxyCIDRs: config.GetStringSlice("trusted-proxy-cidrs"), Obs: obs}, assets)
+		product, err := server.Open(cmd.Context(), server.Config{DatabaseURL: config.GetString("database-url"), RedisAddress: config.GetString("redis-addr"), PublicBaseURL: config.GetString("public-base-url"), SessionKey: config.GetString("session-key"), CSRFKey: config.GetString("csrf-key"), MasterKey: config.GetString("master-key"), OAuthKey: config.GetString("oauth-key"), OIDCIssuer: config.GetString("oidc-issuer"), OIDCClientID: config.GetString("oidc-client-id"), OIDCClientSecret: config.GetString("oidc-client-secret"), ObjectStoreEndpoint: config.GetString("object-store-endpoint"), ObjectStoreBucket: config.GetString("object-store-bucket"), ObjectStoreRegion: config.GetString("object-store-region"), ObjectStoreAccessKey: config.GetString("object-store-access-key"), ObjectStoreSecretKey: config.GetString("object-store-secret-key"), VictoriaLogsURL: config.GetString("victoria-logs-url"), VictoriaMetricsURL: config.GetString("victoria-metrics-url"), VictoriaToken: config.GetString("victoria-token"), WorkerCACertificatePath: config.GetString("worker-ca-cert"), WorkerCAPrivateKeyPath: config.GetString("worker-ca-key"), AllowLocalHTTP: config.GetBool("allow-local-http"), BehindTLSProxy: config.GetBool("behind-tls-proxy"), DisableSystemStatus: config.GetBool("disable-system-status"), UpgradeImagePrefix: config.GetString("upgrade-image-prefix"), UpgradeCheckDisabled: config.GetBool("disable-upgrade-check"), TrustedProxyCIDRs: config.GetStringSlice("trusted-proxy-cidrs"), Obs: obs}, assets)
 		if err != nil {
 			return err
 		}
@@ -197,6 +197,7 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 		{"victoria-logs-url", "VictoriaLogs HTTP 根地址；构建/运行日志与事件写入外部存储，留空时使用进程内内存存储（重启即失）"},
 		{"victoria-metrics-url", "VictoriaMetrics HTTP 根地址；运行时指标写入外部存储，留空时使用进程内内存存储（重启即失）"},
 		{"victoria-token", "VictoriaLogs/VictoriaMetrics 可选共享 Bearer 令牌（推荐使用环境变量）"},
+		{"upgrade-image-prefix", "平台自升级镜像仓库前缀（留空为默认 ghcr.io/yumme-dev）"},
 		{"worker-ca-cert", "独立worker签发CA证书路径（留空禁用登记）"},
 		{"worker-ca-key", "独立worker签发CA私钥路径，仅本进程可读"},
 		{"worker-addr", "worker 专用 HTTPS 监听地址（默认127.0.0.1:8443）"},
@@ -215,6 +216,8 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 	_ = config.BindPFlag("behind-tls-proxy", serve.Flags().Lookup("behind-tls-proxy"))
 	serve.Flags().Bool("disable-system-status", false, "关闭「全局管理 → 系统状态」预设只读观测（托管控制面版适用；自部署默认开启）")
 	_ = config.BindPFlag("disable-system-status", serve.Flags().Lookup("disable-system-status"))
+	serve.Flags().Bool("disable-upgrade-check", false, "关闭平台新版本在线检查（离线部署适用；不影响手动触发的升级）")
+	_ = config.BindPFlag("disable-upgrade-check", serve.Flags().Lookup("disable-upgrade-check"))
 	serve.Flags().StringSlice("trusted-proxy-cidrs", nil, "可信反向代理网段（CIDR，逗号分隔或可重复）：命中时登录与匿名端点频控按 X-Forwarded-For 右起第一个不可信地址计数")
 	_ = config.BindPFlag("trusted-proxy-cidrs", serve.Flags().Lookup("trusted-proxy-cidrs"))
 	versionCmd := &cobra.Command{Use: "version", Short: "输出控制面版本信息", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {

@@ -240,6 +240,24 @@ func (p *BuildPool) ActiveByNode() map[string]int {
 	return active
 }
 
+// ReadyBackends returns a fresh snapshot of Ready BuildKit backends in
+// sorted NodeName order. Administrative flows (BuildKit cache pruning) call
+// it instead of re-implementing discovery: Refresh first keeps the snapshot
+// current, then the Ready entries are copied under the routing mutex so the
+// caller can iterate them without holding any pool locks. Safe for
+// concurrent use.
+func (p *BuildPool) ReadyBackends(ctx context.Context) []BuildBackend {
+	p.Refresh(ctx)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ready := p.readyBackendsLocked()
+	snapshot := make([]BuildBackend, 0, len(ready))
+	for _, backend := range ready {
+		snapshot = append(snapshot, *backend)
+	}
+	return snapshot
+}
+
 // ensureFresh lazily refreshes the snapshot under a TTL so Acquire never
 // hammers the Kubernetes API, and never blocks the caller's mutex during the
 // round trip.

@@ -38,13 +38,19 @@ const retransmitCooldown = 5 * time.Second
 const outboundBuffer = 64
 
 type WorkerConfig struct {
-	URL, NodeID, WorkerID, Version, ServerID              string
-	TLS                                                   *tls.Config
-	Journal                                               *Journal
-	Executor                                              Executor
-	Cleanup                                               func(context.Context, *platformv1.WorkerCleanupCommand, func(context.Context) error) (done, hasVolumes bool, errorCode string)
-	SystemLogs                                            func(context.Context, *platformv1.WorkerSystemLogRequest) *platformv1.WorkerSystemLogResponse
-	ConfigureMachineBuild                                 func(context.Context, *platformv1.WorkerMachineBuildConfigRequest) *platformv1.WorkerMachineBuildConfigResponse
+	URL, NodeID, WorkerID, Version, ServerID string
+	TLS                                      *tls.Config
+	Journal                                  *Journal
+	Executor                                 Executor
+	Cleanup                                  func(context.Context, *platformv1.WorkerCleanupCommand, func(context.Context) error) (done, hasVolumes bool, errorCode string)
+	SystemLogs                               func(context.Context, *platformv1.WorkerSystemLogRequest) *platformv1.WorkerSystemLogResponse
+	ConfigureMachineBuild                    func(context.Context, *platformv1.WorkerMachineBuildConfigRequest) *platformv1.WorkerMachineBuildConfigResponse
+	// PruneBuildCache 将控制面的 BuildKit 缓存清理请求落到本地 buildctl；
+	// nil 时 worker 对该类请求回 UNAVAILABLE。
+	PruneBuildCache func(context.Context, *platformv1.WorkerBuildCachePruneRequest) *platformv1.WorkerBuildCachePruneResponse
+	// UpgradePlatform 执行受控平台自升级（迁移 Job + Deployment 换镜像）；
+	// nil 时 worker 对该类请求回 UNAVAILABLE。
+	UpgradePlatform                                       func(context.Context, *platformv1.WorkerPlatformUpgradeRequest) *platformv1.WorkerPlatformUpgradeResponse
 	Heartbeat                                             func() *platformv1.WorkerHeartbeat
 	Qualification                                         func(string) *platformv1.WorkerQualification
 	HeartbeatInterval, ReconnectDelay, RetransmitInterval time.Duration
@@ -64,8 +70,15 @@ type WorkerClient struct {
 	// machineBuildSem bounds concurrent node build-role patches relayed over
 	// the stream; created lazily like systemLogSem.
 	machineBuildSem chan struct{}
-	running         bool
-	ctx             context.Context
+	// buildCachePruneSem bounds BuildKit cache prunes to one at a time: a
+	// prune is disk-heavy and a second concurrent one only fights the first.
+	buildCachePruneSem chan struct{}
+	// platformUpgradeSem bounds platform self-upgrades to one at a time: two
+	// overlapping upgrade flows would race the migration Job and the
+	// Deployment re-imaging.
+	platformUpgradeSem chan struct{}
+	running            bool
+	ctx                context.Context
 }
 
 func NewWorkerClient(config WorkerConfig) (*WorkerClient, error) {
@@ -270,6 +283,10 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 				c.handleSystemLogRequest(ctx, value.SystemLogRequest, outbound)
 			case *platformv1.ControlEnvelope_MachineBuildConfigRequest:
 				c.handleMachineBuildConfigRequest(ctx, value.MachineBuildConfigRequest, outbound)
+			case *platformv1.ControlEnvelope_BuildCachePruneRequest:
+				c.handleBuildCachePruneRequest(ctx, value.BuildCachePruneRequest, outbound)
+			case *platformv1.ControlEnvelope_PlatformUpgradeRequest:
+				c.handlePlatformUpgradeRequest(ctx, value.PlatformUpgradeRequest, outbound)
 			default:
 				receiveErrors <- workerprotocol.ErrProtocol
 				return

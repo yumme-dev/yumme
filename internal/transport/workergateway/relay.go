@@ -48,6 +48,18 @@ const (
 	// relayRPCCallTimeout bounds the worker-side execution of one relayed
 	// RPC, leaving headroom above the wait timeout for the reply publish.
 	relayRPCCallTimeout = 12 * time.Second
+	// buildCachePruneRelayWaitTimeout bounds the remote replica's wait for a
+	// cache prune reply; it mirrors the in-process prune wait timeout.
+	buildCachePruneRelayWaitTimeout = 90 * time.Second
+	// buildCachePruneRelayCallTimeout bounds the owning replica's execution
+	// of one relayed prune, leaving headroom above the wait timeout.
+	buildCachePruneRelayCallTimeout = 95 * time.Second
+	// platformUpgradeRelayWaitTimeout bounds the remote replica's wait for a
+	// platform upgrade reply; it mirrors the in-process upgrade wait timeout.
+	platformUpgradeRelayWaitTimeout = 120 * time.Second
+	// platformUpgradeRelayCallTimeout bounds the owning replica's execution
+	// of one relayed upgrade, leaving headroom above the wait timeout.
+	platformUpgradeRelayCallTimeout = 125 * time.Second
 	// maxRemoteExecSessionsPerSession bounds remote terminal sessions one
 	// relayed worker session may track, mirroring the queue-size guard that
 	// keeps a misbehaving caller from growing unbounded state.
@@ -90,6 +102,8 @@ const (
 const (
 	rpcKindMachineBuildConfig = "machine_build_config"
 	rpcKindSystemLog          = "system_log"
+	rpcKindBuildCachePrune    = "build_cache_prune"
+	rpcKindPlatformUpgrade    = "platform_upgrade"
 )
 
 // snapshotEnvelope carries one protobuf-marshaled heartbeat report plus the
@@ -489,7 +503,16 @@ func (g *Gateway) handleNodeRPCRelay(parent context.Context, s *session, payload
 		defer relay.wg.Done()
 		// The relayed call shares the session's fate: if the worker stream
 		// dies mid-RPC the local path unwinds through its own error path.
-		ctx, cancel := context.WithTimeout(parent, relayRPCCallTimeout)
+		// Long-running platform ops get a per-kind call timeout that keeps
+		// headroom above their remote wait timeout for the reply publish.
+		callTimeout := relayRPCCallTimeout
+		switch envelope.Kind {
+		case rpcKindBuildCachePrune:
+			callTimeout = buildCachePruneRelayCallTimeout
+		case rpcKindPlatformUpgrade:
+			callTimeout = platformUpgradeRelayCallTimeout
+		}
+		ctx, cancel := context.WithTimeout(parent, callTimeout)
 		defer cancel()
 		reply := rpcReplyEnvelope{}
 		switch envelope.Kind {
@@ -517,6 +540,40 @@ func (g *Gateway) handleNodeRPCRelay(parent context.Context, s *session, payload
 				break
 			}
 			response, err := g.ReadSystemComponentLogs(ctx, s.identity.NodeID, &request)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			data, err := proto.Marshal(response)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			reply.Payload = data
+		case rpcKindBuildCachePrune:
+			var request platformv1.WorkerBuildCachePruneRequest
+			if err := proto.Unmarshal(envelope.Payload, &request); err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			response, err := g.PruneBuildCache(ctx, s.identity.NodeID, &request)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			data, err := proto.Marshal(response)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			reply.Payload = data
+		case rpcKindPlatformUpgrade:
+			var request platformv1.WorkerPlatformUpgradeRequest
+			if err := proto.Unmarshal(envelope.Payload, &request); err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			response, err := g.TriggerPlatformUpgrade(ctx, s.identity.NodeID, &request)
 			if err != nil {
 				reply.Error = err.Error()
 				break
@@ -619,11 +676,18 @@ func (r *gatewayRelay) publishExecOutput(out *platformv1.WorkerExecOutput) {
 // confirmed before the request is published so the reply can never outrun
 // the subscriber.
 func (r *gatewayRelay) callNodeRPC(ctx context.Context, nodeID, kind string, payload []byte) ([]byte, error) {
+	return r.callNodeRPCWithTimeout(ctx, nodeID, kind, payload, relayRPCWaitTimeout)
+}
+
+// callNodeRPCWithTimeout is callNodeRPC with a per-kind wait timeout: short
+// management RPCs keep the 10s budget while long-running platform ops
+// (cache pruning, platform upgrade) use their own mirrored budgets.
+func (r *gatewayRelay) callNodeRPCWithTimeout(ctx context.Context, nodeID, kind string, payload []byte, waitTimeout time.Duration) ([]byte, error) {
 	requestID, err := security.NewID("gwrelay")
 	if err != nil {
 		return nil, err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, relayRPCWaitTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, waitTimeout)
 	defer cancel()
 	pubsub := r.client.Subscribe(callCtx, rpcReplyChannel(requestID))
 	defer pubsub.Close()
@@ -688,6 +752,42 @@ func (r *gatewayRelay) readSystemComponentLogsRemote(ctx context.Context, nodeID
 		return nil, err
 	}
 	var value platformv1.WorkerSystemLogResponse
+	if err := proto.Unmarshal(response, &value); err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
+// pruneBuildCacheRemote relays one BuildKit build cache prune RPC to the
+// replica that owns the worker stream using the prune wait budget.
+func (r *gatewayRelay) pruneBuildCacheRemote(ctx context.Context, nodeID string, request *platformv1.WorkerBuildCachePruneRequest) (*platformv1.WorkerBuildCachePruneResponse, error) {
+	payload, err := proto.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	response, err := r.callNodeRPCWithTimeout(ctx, nodeID, rpcKindBuildCachePrune, payload, buildCachePruneRelayWaitTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var value platformv1.WorkerBuildCachePruneResponse
+	if err := proto.Unmarshal(response, &value); err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
+// triggerPlatformUpgradeRemote relays one platform self-upgrade RPC to the
+// replica that owns the worker stream using the upgrade wait budget.
+func (r *gatewayRelay) triggerPlatformUpgradeRemote(ctx context.Context, nodeID string, request *platformv1.WorkerPlatformUpgradeRequest) (*platformv1.WorkerPlatformUpgradeResponse, error) {
+	payload, err := proto.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	response, err := r.callNodeRPCWithTimeout(ctx, nodeID, rpcKindPlatformUpgrade, payload, platformUpgradeRelayWaitTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var value platformv1.WorkerPlatformUpgradeResponse
 	if err := proto.Unmarshal(response, &value); err != nil {
 		return nil, err
 	}
