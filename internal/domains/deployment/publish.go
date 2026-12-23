@@ -123,7 +123,12 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	}
 	key := "autodeploy:" + candidate.BuildID
 	// 以下预读只用于构造期望条件和具体跳过原因；create 会在自己的事务内重验全部条件。
-	state, err := readState(s.db.WithContext(ctx), candidate.WorkspaceID, candidate.ApplicationID)
+	db := s.db.WithContext(ctx)
+	defaultEnv, err := resolveEnvironment(db, "")
+	if err != nil {
+		return false, err
+	}
+	state, err := readState(db, candidate.WorkspaceID, candidate.ApplicationID, defaultEnv.ID)
 	if err != nil {
 		return false, err
 	}
@@ -134,7 +139,7 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	if text(state.ServingReleaseID) != candidate.ExpectedServingRelease {
 		return false, s.auditAutoDeploySkip(ctx, candidate, "serving_mismatch")
 	}
-	revision, _, err := s.configs.LatestRevision(s.db.WithContext(ctx), candidate.WorkspaceID, candidate.ApplicationID)
+	revision, _, err := s.latestConfigRevision(db, candidate.WorkspaceID, candidate.ApplicationID, defaultEnv.ID)
 	if err != nil {
 		return false, err
 	}
@@ -142,12 +147,17 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	if revision != candidate.RuntimeConfigRevision {
 		return false, s.auditAutoDeploySkip(ctx, candidate, "stale_config")
 	}
-	// The execution policy is read uniformly through inventory.LoadExecutionPolicy;
-	// an unconfigured instance policy is an environment fact and, like the old
-	// settings read, surfaces as an error that aborts the scan round.
-	_, policyRevision, err := inventory.LoadExecutionPolicy(s.db.WithContext(ctx))
-	if err != nil {
-		return false, err
+	var policyRevision int64
+	if defaultEnv.HasRow {
+		policyRevision = defaultEnv.Revision
+	} else {
+		// The execution policy is read uniformly through inventory.LoadExecutionPolicy;
+		// an unconfigured instance policy is an environment fact and, like the old
+		// settings read, surfaces as an error that aborts the scan round.
+		_, policyRevision, err = inventory.LoadExecutionPolicy(db)
+		if err != nil {
+			return false, err
+		}
 	}
 	// actor 使用构建提交者身份（含构建时冻结的 AuthVersion）；权限、状态机与凭据校验全部复用 create 路径。
 	principal := authorization.Principal{UserID: candidate.ActorID, AuthVersion: candidate.ActorAuthVersion}
@@ -159,7 +169,7 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	// the build is flagged consumed (best-effort) so it leaves the scan for
 	// good instead of starving newer candidates under the fetch limit.
 	hash := deploymentFingerprint(Deploy, input, "")
-	if _, found, err := store.LookupIdempotencyKey(s.db.WithContext(ctx), candidate.WorkspaceID, candidate.ActorID, idempotencyAction(Deploy, candidate.ApplicationID), key, hash); err != nil {
+	if _, found, err := store.LookupIdempotencyKey(db, candidate.WorkspaceID, candidate.ActorID, idempotencyActionForEnv(Deploy, candidate.ApplicationID, defaultEnv), key, hash); err != nil {
 		if errors.Is(err, store.ErrIdempotencyConflict) {
 			_ = s.builds.MarkAutoDeployHandled(ctx, candidate.BuildID)
 			return false, nil

@@ -17,6 +17,7 @@ import (
 
 type CleanupTask struct {
 	WorkspaceID, ApplicationID, SpaceSlug, AppName string
+	EnvironmentSlug                                string
 	DeleteVolumes                                  bool
 }
 
@@ -107,15 +108,18 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 		!naming.ValidWorkspaceSlug(t.SpaceSlug) || !naming.ValidName(t.AppName) || before == nil {
 		return false, false, ErrInvalid
 	}
+	if t.EnvironmentSlug != "" && !naming.ValidEnvironmentSlug(t.EnvironmentSlug) {
+		return false, false, ErrInvalid
+	}
 	if err := a.checkNodeIdentity(ctx, a.config.Node); err != nil {
 		return false, false, err
 	}
-	build, prod := BuildNamespaceFor(t.SpaceSlug), RuntimeNamespaceFor(t.SpaceSlug)
+	build, runtimeNS := BuildNamespaceFor(t.SpaceSlug), RuntimeNamespaceForEnv(t.EnvironmentSlug, t.SpaceSlug)
 	buildExists, err := a.cleanupNamespace(ctx, build, t.WorkspaceID, "build")
 	if err != nil {
 		return false, false, err
 	}
-	prodExists, err := a.cleanupNamespace(ctx, prod, t.WorkspaceID, "runtime")
+	runtimeExists, err := a.cleanupNamespace(ctx, runtimeNS, t.WorkspaceID, "runtime")
 	if err != nil {
 		return false, false, err
 	}
@@ -131,11 +135,11 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 			return false, false, err
 		}
 	}
-	if prodExists {
+	if runtimeExists {
 		apps := a.client.AppsV1()
-		deployments, replicas, pods := apps.Deployments(prod), apps.ReplicaSets(prod), core.Pods(prod)
-		ingresses, services := a.client.NetworkingV1().Ingresses(prod), core.Services(prod)
-		configs, secrets := core.ConfigMaps(prod), core.Secrets(prod)
+		deployments, replicas, pods := apps.Deployments(runtimeNS), apps.ReplicaSets(runtimeNS), core.Pods(runtimeNS)
+		ingresses, services := a.client.NetworkingV1().Ingresses(runtimeNS), core.Services(runtimeNS)
+		configs, secrets := core.ConfigMaps(runtimeNS), core.Secrets(runtimeNS)
 		owner := labelsFor(t.WorkspaceID, t.ApplicationID, a.config.Node.UID)
 		for _, name := range []string{DeployedName(t.AppName), AppName(t.ApplicationID)} {
 			if err := checkCleanupName(ctx, name, owner, deployments.Get); err != nil {
@@ -148,7 +152,7 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 				return false, false, err
 			}
 			// EndpointSlice 由 Kubernetes 回收。旧入口未消失时继续保留应用名。
-			slices, err := a.client.DiscoveryV1().EndpointSlices(prod).List(ctx, metav1.ListOptions{LabelSelector: labels.Set{discoveryv1.LabelServiceName: name}.String()})
+			slices, err := a.client.DiscoveryV1().EndpointSlices(runtimeNS).List(ctx, metav1.ListOptions{LabelSelector: labels.Set{discoveryv1.LabelServiceName: name}.String()})
 			if err != nil {
 				return false, false, err
 			}
@@ -162,7 +166,7 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 			return false, false, err
 		}
 		workload = append(workload, runtime...)
-		claims := core.PersistentVolumeClaims(prod)
+		claims := core.PersistentVolumeClaims(runtimeNS)
 		volumes, err = collectCleanup(ctx, owner, cleanupKind(claims.List, claims.Delete))
 		if err != nil {
 			return false, false, err

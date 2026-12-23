@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | **1 台主机（最低 2 核 4G，推荐 4C8G+）** | 运行 [scripts/install.sh](../scripts/install.sh) 全容器化 All-in-One | 先装 k3s（关闭 `servicelb` 与 `metrics-server`，不额外安装 Docker），在 `yumme-system` 中容器化部署 PG、Redis、RustFS、内置轻量私有仓库（默认开启，S3 后端直存 RustFS `yumme-registry` 桶，可 `--external-registry` 关闭）、无状态 rootless BuildKit（shared / dedicated 分层双 DaemonSet，首个构建节点由安装脚本自动标记）、`yumme-server` 与 1 个集群级无状态 `yumme-worker`（证书存 K8s Secret，0 PVC）。整个平台仅 PG 与 RustFS 带 PVC；检测到 ≤4.5 GiB 内存自动启用 [2c4g.env](../deploy/all-in-one/profiles/2c4g.env) 轻量调优 |
 | **2 台及以上（同集群平滑扩容）** | 新机器运行 [scripts/join.sh](../scripts/join.sh)（或原生 `k3s agent`） | **一个 k3s 集群只需要运行一个集群级 `yumme-worker`**。新节点加入后自动进入 `kube-scheduler` 调度池并纳入全集群 Kubelet 指标采集，不需要在新节点重复装 `yumme-worker` 或 BuildKit；加入命令可用 `--build-role shared`（普通构建节点）或 `--build-role dedicated`（专用构建机，自动写入 `yumme.dev/build-only` 标签与 NoSchedule 污点）声明构建角色，也可事后给节点打上 `yumme.dev/build-node=true` 标签把它纳入共享构建节点池（对应 BuildKit DaemonSet 自动在该节点运行），还可追加只承担构建角色的 `yumme-worker`（`--build-only`） |
-| **多台分离（控制数据与执行解耦）** | 将 PG/Redis/RustFS/仓库外迁至独立机或云托管，执行集群保持 1 个集群级 worker + N 台 `k3s agent` | 控制面无状态可随时迁移重建；构建负载通过节点标签 `yumme.dev/build-node=true` 圈定构建节点，专用构建节点再加污点 `yumme.dev/build-only=true:NoSchedule` 隔离应用负载，同一应用的构建按缓存亲和优先回到上次使用的构建节点 |
+| **多台分离（控制数据与执行解耦 / 多集群多环境）** | 将 PG/Redis/RustFS/仓库外迁至独立机或云托管，或向同一控制面登记多个独立 k3s 集群（每集群 1 个集群级 worker + N 台 `k3s agent`） | 控制面无状态可随时迁移重建；在「全局管理 → 基础设施 → 环境与集群」为每个环境（如 `dev` / `staging` / `prod`）绑定各自集群节点、仓库与根域名，实现跨集群环境隔离与零重构建 Promote；构建负载通过节点标签 `yumme.dev/build-node=true` 圈定构建节点，专用构建节点再加污点 `yumme.dev/build-only=true:NoSchedule` 隔离应用负载，同一应用的构建按缓存亲和优先回到上次使用的构建节点 |
 
 - **免 `git clone` 单行远程安装与扩容**：`scripts/install.sh` 支持直接经 `curl -fsSL <脚本URL> | sudo bash -s -- ...` 管道运行（本机缺少 `deploy/all-in-one/` 时自动按版本拉取 Release 压缩包 `yumme-deploy-<tag>.tar.gz` 并校对 `SHA256SUMS.txt`，无发布包或 `latest`/`main` 时自动回退多源拉取轻量清单文件，结束后自动清理临时目录；亦支持 `--bundle-url` / `--repo` / `YUMME_ALL_IN_ONE_DIR` 覆盖）；两个脚本均认证 `linux/amd64` 与 `linux/arm64` 主机（其他架构预检报错退出，`--force` 可跳过检查）；安装完成后输出的 `join_command` 同样为免 `git clone` 的 `curl | sudo bash` 单行命令。
 - **自动 HTTPS（Traefik ACME）与零手工闭环初始化**：`scripts/install.sh` 传入 `--acme-email <email>`（可配合 `--acme-staging` 测试）时自动生成 k3s Traefik `HelmChartConfig` 开启 Let's Encrypt HTTP-01（持久化 `/data/acme.json`），为控制台与全部应用域名（经 worker `--ingress-cert-resolver=letsencrypt`）自动签发公网 HTTPS 证书；脚本同时调用 `yumme-server admin bootstrap-cluster` 幂等完成集群执行节点登记、worker 一次性注册码与首次 mTLS 登记、内置私有仓库校验及默认平台策略，安装完毕开箱即用。
@@ -112,8 +112,8 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 
 - 网页默认使用本地账号密码。OIDC 身份源在运行期由全局管理员在「全局管理」增删改（多身份源，免重启即时生效）：在身份提供方注册回调地址 `https://<控制台域名>/auth/oidc/callback`，按身份源开启首次登录自动建号（JIT）或为已有账号绑定返回的 `sub`。启动参数 `oidc-issuer` / `oidc-client-id` / `oidc-client-secret`（依赖 `oauth-key`）仅作为首组身份源的引导种子，完整的多 IdP 配置以数据库 `oidc_providers` 为准。绑定以 issuer 和 `sub` 为键，邮箱变化不影响绑定；账号创建与空间成员资格仍由 Yumme 管理。
 - CLI 可在个人「访问令牌」页创建个人访问令牌（PAT，只需名称与有效期，权限与当前账户角色实时一致），随后用 `yumme auth token --server <控制台地址> --token-stdin` 保存。启用 `oauth-key` 后也可执行 `yumme auth login --server <控制台地址>`，通过浏览器确认授权。个人「Agent 连接」可复制统一 MCP 地址并查询、撤销已有连接。
-- 在本地项目目录执行 `yumme use <空间名>/<应用名>`。确认运行配置后，`yumme deploy --dry-run` 预览文件与目标，`yumme deploy` 上传、构建、部署并等待结果。`--build-only` 停在构建阶段，`--no-wait` 返回构建 ID。两者可组合，异步且只构建。未加 `--build-only` 的异步发布由控制面在构建成功后受理，配置或运行版本在此期间发生变化时会拒绝覆盖。用 `--timeout` 调整本地等待时限。若镜像已由外部 CI（如 GitHub Actions）构建并推送至 GHCR 等镜像仓库，可直接执行 `yumme deploy --image <镜像引用> [--registry <id>]`（通过 `YUMME_SERVER` / `YUMME_TOKEN` / `YUMME_WORKSPACE` / `YUMME_APPLICATION` 环境变量即可运行，无需本地目录绑定），完整模板与 AI Agent 清单见 [GitHub CI/CD 接入指南](github-ci-cd.md)。
-- 已关联的目录可用 `yumme status` 查看运行状态、`yumme logs --follow` 追踪运行日志、`yumme logs --release <发布 ID>` 筛选来源发布、`yumme logs --build <构建 ID>` 查询构建日志，`yumme metrics` 查询 CPU 与内存采样。远程 MCP 同样提供 `runtime_status`、`runtime_logs`（支持 `releaseId`/`podUid`/`container`/`since`/`until`）和 `runtime_metrics`（支持 `since`/`until`）。
+- 在本地项目目录执行 `yumme use <空间名>/<应用名>`。可用 `yumme env list` 查看实例已配置的全部部署环境。确认运行配置后，`yumme deploy --dry-run` 预览文件与目标，`yumme deploy` 上传、构建、部署并等待结果；`deploy`、`runtime-config`、`status`、`logs`、`metrics` 均支持 `--env <环境ID或标识>` 指定目标环境（留空使用默认环境，涵盖 `deploy create/rollback/restart/stop/start/preview/list/status`）。`--build-only` 停在构建阶段，`--no-wait` 返回构建 ID。两者可组合，异步且只构建。未加 `--build-only` 的异步发布由控制面在构建成功后受理，配置或运行版本在此期间发生变化时会拒绝覆盖。用 `--timeout` 调整本地等待时限。若镜像已由外部 CI（如 GitHub Actions）构建并推送至 GHCR 等镜像仓库，可直接执行 `yumme deploy --image <镜像引用> [--registry <id>] [--env <环境>]`（通过 `YUMME_SERVER` / `YUMME_TOKEN` / `YUMME_WORKSPACE` / `YUMME_APPLICATION` 环境变量即可运行，无需本地目录绑定），完整模板与 AI Agent 清单见 [GitHub CI/CD 接入指南](github-ci-cd.md)。跨环境零重构建晋级可执行 `yumme promote --from <源环境> --to <目标环境> [--release <发布ID>]`，直接复用源发布已验证的不可变镜像摘要并应用目标环境的已确认运行配置。
+- 已关联的目录可用 `yumme status [--env <环境>]` 查看运行状态、`yumme logs [--env <环境>] --follow` 追踪运行日志、`yumme logs --release <发布 ID>` 筛选来源发布、`yumme logs --build <构建 ID>` 查询构建日志，`yumme metrics [--env <环境>]` 查询 CPU 与内存采样。远程 MCP 同样提供 `environment_list`、`app_environments_list`、`app_environment_enable`、`deployment_promote`，以及支持可选 `environmentId` 参数的 `runtime_status`、`runtime_logs`（支持 `releaseId`/`podUid`/`container`/`since`/`until`）、`runtime_metrics`（支持 `since`/`until`）、运行配置、部署与数据库备份工具。
 - 远程 MCP 统一地址为 `https://<控制台域名>/mcp`，可从个人「Agent 连接」复制。同时支持 PAT Bearer 与 OAuth 登录（即使未启用 OAuth，仍可用 PAT 接入），权限实时等同于当前用户在控制台上的角色权限（不含改密码与个人凭证管理）。MCP 可通过 `source_upload_files` 直接提交小规模源码文件（最多 200 个文件、总计 2 MiB），或通过 `source_upload_create` + `HTTP PUT` + `source_upload_complete` 上传大归档，也可使用 CLI 上传的已有快照，并按模块操作工作空间、应用、配置、构建、发布观测及平台管理。
 - OAuth 端点包括 `/.well-known/oauth-authorization-server`、`/oauth/authorize`、`/oauth/token` 和 `/oauth/revoke`，支持的 scope 为 `access` 与 `offline_access`，规范资源为 `<base>/api` 与 `<base>/mcp`。远程 MCP 发布 `/.well-known/oauth-protected-resource/mcp`，支持受管客户端与 CIMD。依赖匿名动态注册的客户端需要预先确认兼容性。真实外部身份提供方与目标 MCP 客户端的兼容性仍需逐一验收。
 
@@ -131,7 +131,7 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 
 「全局管理 → 执行节点」的集群机器清单读取默认运行节点 worker 的最新心跳。worker 服务账号需要 Kubernetes `nodes:list`，默认权限清单见 [RBAC 配置](../deploy/all-in-one/manifests/00-namespace-rbac.yaml)。单次最多 256 台，超过上限时标明截断。worker 离线、上报过期或权限不足时，页面显示原因；调度封锁一列反映节点的 `spec.unschedulable`。全局管理员可在同一页面按机器配置构建角色（`NONE` / `SHARED` / `DEDICATED`）与构建并发（`AUTO` / `MANUAL` 1–32）：请求经 `InventoryService.ConfigureClusterMachineBuild` 由活跃 worker 的 mTLS 流转发执行，worker 侧 `nodes:patch` 严格限定只触碰 `yumme.dev/build-node` 标签、`yumme.dev/build-only` 污点与 `yumme.dev/build-concurrency` 注解（不改动节点的其他字段），操作记入 `instance.machine.build_config` 审计；角色为 `NONE` 的机器有效构建并发为 0，仅承担应用运行负载。同一页面还提供构建缓存清理：可对单台 BuildKit 就绪机器或全部就绪构建节点执行 `buildctl prune`（可选 `--all` 彻底清理未使用缓存层），请求同样经活跃 worker 的 mTLS 流转发，worker 对各就绪 BuildKit 后端并发清理并回传逐节点释放字节数，操作记入 `instance.buildkit.prune` 审计。
 
-v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile](../deploy/worker.Dockerfile)）已内置 `git`，用于集群内 Git 源码拉取构建；全容器化 All-in-One 清单（[00-namespace-rbac.yaml](../deploy/all-in-one/manifests/00-namespace-rbac.yaml)）中的 `yumme-cluster-worker` ClusterRole 新增 `pods/exec`（`create`、`get`），仅供容器 Web 终端使用——运行时由 worker 侧 `kubeexec` 严格限定为自有 `prod-<空间名>` 命名空间内、携带完整 `yumme.dev/*` 归属标签的应用 Pod，`yumme-system` 与 `kube-system` 显式拒绝，仍不授予 `nodes/proxy`、`pods/attach` 或 `delete namespaces`。
+v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile](../deploy/worker.Dockerfile)）已内置 `git`，用于集群内 Git 源码拉取构建；全容器化 All-in-One 清单（[00-namespace-rbac.yaml](../deploy/all-in-one/manifests/00-namespace-rbac.yaml)）中的 `yumme-cluster-worker` ClusterRole 新增 `pods/exec`（`create`、`get`），仅供容器 Web 终端使用——运行时由 worker 侧 `kubeexec` 严格限定为自有 `<环境标识>-<空间名>`（默认 `prod-<空间名>`）命名空间内、携带完整 `yumme.dev/*` 归属标签的应用 Pod，`yumme-system` 与 `kube-system` 显式拒绝，仍不授予 `nodes/proxy`、`pods/attach` 或 `delete namespaces`。
 
 使用 VS Code 调试时，`Go: Control` 读取常规启动配置，`Go: Worker` 按 [启动配置](../.vscode/launch.json) 将本机环境中的执行参数传入 `yumme-worker run`。
 
@@ -160,7 +160,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 - **BuildKit 双 DaemonSet 升级说明**：从旧版本（单 `yumme-buildkit` DaemonSet）升级时，重跑安装脚本或重新 apply 新版清单包即可更新为 shared / dedicated 双 DaemonSet（同名 Service、NetworkPolicy 与 ConfigMap 不变，构建流量无感知）；不使用专用构建节点的集群无需其他操作，已打 `yumme.dev/build-only` 标签与污点的专用节点会在清单更新后自动运行 dedicated 层 Pod。
 - 控制面停机排空：`yumme-server` 收到退出信号后先把 `/readyz` 置为 503（负载均衡停止路由新流量），再终结全部容器终端会话（CLOSE 帧经存活的 worker mTLS 流送达），随后关闭 worker 网关并等待流收尾，最后并发 Shutdown 公共、worker 与管理三个 HTTP 监听；进行中的请求先处理完再退出，退出收尾停止后台循环并释放 Redis 租约，把单例循环立即交还存活副本。
 - 备份必须成套：PostgreSQL + master-key。缺任何一个，源码授权/仓库凭据恢复即不完整。对象存储里的源码归档只是上传到构建完成、快照到期之间的缓冲，用户本地仍有源码；建议随数据库同一恢复点备份该桶，但不备份也不阻碍恢复，丢失的快照需要重新上传，已发布的应用不受影响。
-- **应用数据库备份（数据库模板应用）**：PostgreSQL / Redis / MySQL 模板应用的定时备份与手动备份负载同样保存在控制面已配置的对象存储桶内（All-in-One 即 RustFS 的 `yumme-source` 桶），对象键为 `backups/<空间ID>/<应用ID>/<备份ID>.<扩展名>`，不引入任何额外持久卷；worker 与备份任务容器只持控制面签名的短期传输令牌，不接触对象存储凭据。实例级恢复（重建空库 / 丢失对象存储）会使这些备份对象与记录一并失效，应把该桶与 PostgreSQL 纳入同一恢复点备份。用户在「应用 → 备份与恢复」发起的一键恢复会用所选备份**覆盖**应用数据库的现有数据，受理时必须输入准确的应用名称确认（详见 [产品文档](product.md#数据库定时备份与一键恢复)）。
+- **应用数据库备份（数据库模板应用）**：PostgreSQL / Redis / MySQL 模板应用的定时备份与手动备份负载同样保存在控制面已配置的对象存储桶内（All-in-One 即 RustFS 的 `yumme-source` 桶），对象键为 `backups/<空间ID>/<应用ID>/<备份ID>.<扩展名>`，不引入任何额外持久卷；worker 与备份任务容器只持控制面签名的短期传输令牌，不接触对象存储凭据。`BACKUP` Job 以并列主容器运行 `dump` 与 `transfer`（经共享 `emptyDir` 标记文件协同），确保 Pod 立即进入 `Phase: Running`，避免 k3s `kube-router` 等 CNI NetworkPolicy 在 Init 阶段将 Pod IP 排除在同命名空间 `podSelector` 之外；`RESTORE` 保持 `InitContainer` 边下载边校验 SHA-256 失败关闭。实例级恢复（重建空库 / 丢失对象存储）会使这些备份对象与记录一并失效，应把该桶与 PostgreSQL 纳入同一恢复点备份。用户在「应用 → 备份与恢复」发起的一键恢复会用所选备份**覆盖**对应环境应用数据库的现有数据，受理时必须输入准确的应用名称确认（详见 [产品文档](product.md#数据库定时备份与一键恢复)）。
 - 会话存于 Redis，可整库丢失重建（用户重新登录）；OAuth 授权族随 oauth-key 丢失失效。
 
 备份恢复应覆盖三个位置：
@@ -175,7 +175,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 
 ### 空库重建
 
-[基线 01](../migrations/01_init.sql)（当前开发期合并后的 31 表空库基线，版本号 1；正式发版冻结后通过增量迁移演进）面向空库。同名表冲突会使基线事务回滚。
+[基线 01](../migrations/01_init.sql)（当前开发期合并后的 36 表空库基线，版本号 1；正式发版冻结后通过增量迁移演进）面向空库。同名表冲突会使基线事务回滚。
 
 1. 在旧实例仍运行时，按原流程处理需要清理的工作负载、域名和卷。完成后停止旧控制面和 worker。新实例的数字 ID 会从各表的序列起点开始分配。
 2. 为新版准备空 PostgreSQL 库、独立 Redis 实例或逻辑库、新的对象存储桶和 worker 状态目录。执行 `yumme-server migrate`，初始化管理员并启动新版。
@@ -195,7 +195,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 ### 7.2 当前范围与已知限制
 
 - Railpack Pod 模式目前通过日志查看规划阶段，任务失败对外仍使用通用构建失败码。
-- 第一期不含：跨节点自动迁移、多容器编排、模板应用的公网暴露、Git PR 预览环境、复杂告警/APM/Trace、计费、跨实例自动迁移（控制面本身已支持多副本，见 [控制面多副本部署](#控制面多副本部署ha)；应用运行副本数支持 1～16，挂载持久卷的应用固定 1 副本，见 [技术文档](technical.md#4-运行发布与资源回收)；数据库模板应用的定时备份与一键恢复已支持，见 [产品文档](product.md#数据库定时备份与一键恢复)）。
+- 当前暂不含：跨集群有状态卷自动迁移、多容器编排、模板应用的公网暴露、Git PR 预览环境、复杂告警/APM/Trace、计费、跨实例自动迁移（单应用多环境与多集群部署及零重构建 Promote 已支持，每个环境可绑定独立 k3s 集群节点，见 [产品文档](product.md#1-交付方式与首期范围)；控制面本身已支持多副本，见 [控制面多副本部署](#控制面多副本部署ha)；应用运行副本数支持 1～16，挂载持久卷的应用固定 1 副本，见 [技术文档](technical.md#4-运行发布与资源回收)；数据库模板应用的定时备份与一键恢复已支持，见 [产品文档](product.md#数据库定时备份与一键恢复)）。
 - 加入脚本 `join.sh` 与一键安装脚本 `install.sh` 均已支持 `linux/amd64` 与 `linux/arm64` 主机（其他架构预检报错退出，`--force` 可跳过检查），`join.sh` 并可通过 `--build-role <none|shared|dedicated>`（默认 `none`）在加入时声明构建角色；控制面 / worker 镜像与应用、构建的平台调度已支持 `linux/amd64` + `linux/arm64`。
 - rootless BuildKit 不构成对任意陌生租户代码的强隔离承诺；节点权限最小 RBAC 与 NetworkPolicy 是否生效仍取决于安装侧 CNI 与集群配置。
 - 已知权衡：自动化 E2E 连续全量运行前需清理登录/授权频控键或等待频控窗口。测试与自动化验证入口见 [技术文档](technical.md#8-测试与验证入口)。

@@ -40,7 +40,9 @@ func (g *Gateway) scheduleCleanup(ctx context.Context, s *session) error {
 		return err
 	}
 	lease := &platformv1.WorkerCleanupLease{CleanupId: dispatch.Lease.ID, Revision: dispatch.Lease.Revision, ConnectionEpoch: s.epoch, ClusterNodeUid: worker.ClusterUID}
-	command := &platformv1.WorkerCleanupCommand{Lease: lease, WorkspaceId: dispatch.WorkspaceID, ApplicationId: dispatch.ApplicationID, SpaceSlug: dispatch.SpaceSlug, AppName: dispatch.AppName, DeleteVolumes: dispatch.DeleteVolumes}
+	// Application cleanup jobs are not yet environment-scoped; empty
+	// EnvironmentSlug resolves to the default namespace on the worker.
+	command := &platformv1.WorkerCleanupCommand{Lease: lease, WorkspaceId: dispatch.WorkspaceID, ApplicationId: dispatch.ApplicationID, SpaceSlug: dispatch.SpaceSlug, AppName: dispatch.AppName, DeleteVolumes: dispatch.DeleteVolumes, EnvironmentSlug: ""}
 	return g.enqueue(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_ApplicationCleanup{ApplicationCleanup: command}})
 }
 

@@ -238,11 +238,11 @@ func (s *runtimeSidecar) stopAllFollowers() {
 // evidence update to retry.
 func (s *runtimeSidecar) startFollower(ctx context.Context, key string, pod kube.PodEvidence) {
 	streamCtx, cancel := context.WithCancel(ctx)
-	// The namespace derives from the change (space slug or legacy fallback)
-	// so FollowLogs ownership checks pass.
+	// The namespace derives from the change's environment and space slugs (or
+	// legacy fallback) so FollowLogs ownership checks pass.
 	logNS := s.exec.options.RuntimeNamespace
 	if s.change.Release.SpaceSlug != "" {
-		logNS = kube.RuntimeNamespaceFor(s.change.Release.SpaceSlug)
+		logNS = kube.RuntimeNamespaceForEnv(s.change.Release.EnvironmentSlug, s.change.Release.SpaceSlug)
 	}
 	stream, err := s.exec.runtime.FollowLogs(streamCtx, s.change, kube.LogRequest{
 		Namespace:    logNS,
@@ -293,6 +293,7 @@ func (s *runtimeSidecar) followRuntimeStream(ctx context.Context, stream *kube.L
 			RestartCount:  identity.restarts,
 			Seq:           0,
 			Content:       content,
+			EnvironmentId: s.command.EnvironmentId,
 		}
 		return emitter.RuntimeLog(value) == nil
 	}
@@ -423,6 +424,7 @@ func (s *runtimeSidecar) emitLogChunks() {
 			RestartCount:  chunk.restarts,
 			Seq:           0,
 			Content:       chunk.content,
+			EnvironmentId: s.command.EnvironmentId,
 		}
 		if err := s.emitter.RuntimeLog(value); err != nil {
 			fmt.Fprintln(os.Stderr, "worker日志旁路: 发射失败:", err)
@@ -525,6 +527,7 @@ func (s *runtimeSidecar) emitMetric(sample kube.MetricSample, windowMillis int64
 		CpuWindowMillis:       windowMillis,
 		MemoryWorkingSetBytes: *sample.MemoryWorkingSetBytes,
 		CollectedUnixMilli:    collected,
+		EnvironmentId:         s.command.EnvironmentId,
 	})
 }
 

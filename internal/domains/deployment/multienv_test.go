@@ -1,0 +1,573 @@
+package deployment
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
+	"gorm.io/gorm"
+)
+
+// envTestConfigs wraps RuntimeConfigs and implements the optional
+// envRuntimeConfigs interface directly against runtime_config_revisions so
+// multi-environment tests verify per-environment config isolation end-to-end
+// against PostgreSQL regardless of concurrent runtimeconfig domain changes.
+type envTestConfigs struct {
+	base RuntimeConfigs
+}
+
+func (c envTestConfigs) LatestRevision(tx *gorm.DB, ws, app string) (int64, bool, error) {
+	return c.base.LatestRevision(tx, ws, app)
+}
+
+func (c envTestConfigs) MaterializeForDeployment(tx *gorm.DB, ws, app string, rev int64) (runtimeconfig.Materialized, error) {
+	return c.base.MaterializeForDeployment(tx, ws, app, rev)
+}
+
+func (c envTestConfigs) LatestRevisionForEnv(tx *gorm.DB, ws, app, envID string) (int64, bool, error) {
+	var row struct {
+		Revision  int64 `gorm:"column:revision"`
+		Confirmed bool  `gorm:"column:confirmed"`
+	}
+	err := tx.Table("runtime_config_revisions").
+		Select("revision, confirmed").
+		Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, envID).
+		Order("revision DESC").
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, false, nil
+	}
+	return row.Revision, row.Confirmed, err
+}
+
+func (c envTestConfigs) MaterializeForDeploymentEnv(tx *gorm.DB, ws, app, envID string, rev int64) (runtimeconfig.Materialized, error) {
+	var row struct {
+		Revision  int64  `gorm:"column:revision"`
+		Confirmed bool   `gorm:"column:confirmed"`
+		Spec      []byte `gorm:"column:spec"`
+	}
+	err := tx.Table("runtime_config_revisions").
+		Select("revision, confirmed, spec").
+		Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND revision = ?", ws, app, envID, rev).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return runtimeconfig.Materialized{}, authorization.ErrNotFound
+	}
+	if err != nil {
+		return runtimeconfig.Materialized{}, err
+	}
+	if !row.Confirmed {
+		return runtimeconfig.Materialized{}, invalid("首次部署前必须确认运行配置")
+	}
+	var spec struct {
+		Type      string                   `json:"type"`
+		Port      int32                    `json:"port"`
+		Probe     runtimeconfig.Probe      `json:"probe"`
+		Resources runtimeconfig.Resources  `json:"resources"`
+		Replicas  int32                    `json:"replicas"`
+		Domains   []string                 `json:"domains"`
+		Variables []runtimeconfig.Variable `json:"variables"`
+	}
+	if err := json.Unmarshal(row.Spec, &spec); err != nil {
+		return runtimeconfig.Materialized{}, err
+	}
+	vars := make(map[string]string, len(spec.Variables))
+	for _, v := range spec.Variables {
+		vars[v.Name] = v.Value
+	}
+	return runtimeconfig.Materialized{
+		View: runtimeconfig.View{
+			WorkspaceID:   ws,
+			ApplicationID: app,
+			Revision:      row.Revision,
+			Confirmed:     row.Confirmed,
+			Type:          spec.Type,
+			Port:          spec.Port,
+			Probe:         spec.Probe,
+			Resources:     spec.Resources,
+			Replicas:      runtimeconfig.EffectiveReplicas(spec.Replicas),
+			Domains:       spec.Domains,
+			Variables:     spec.Variables,
+		},
+		Variables: vars,
+		Files:     map[string]string{},
+	}, nil
+}
+
+type multiEnvFixture struct {
+	environment
+	clusterA  inventory.NodeView
+	clusterB  inventory.NodeView
+	clusterC  inventory.NodeView // arm64 node for platform-mismatch test
+	workerA   WorkerIdentity
+	workerB   WorkerIdentity
+	workerC   WorkerIdentity
+	prodEnvID string
+	devEnvID  string
+	armEnvID  string
+}
+
+func seedEnvConfig(t *testing.T, db *gorm.DB, ws, app, envID string, rev int64, confirmed bool, replicas int32, appEnvVar string) {
+	t.Helper()
+	spec := map[string]any{
+		"type":      runtimeconfig.TypeHTTP,
+		"port":      8080,
+		"probe":     map[string]any{"path": "/health", "timeoutSeconds": 3, "periodSeconds": 10},
+		"resources": map[string]any{"cpuRequestMilli": 100, "cpuLimitMilli": 500, "memoryRequestMiB": 128, "memoryLimitMiB": 512},
+		"replicas":  replicas,
+		"domains":   []string{},
+		"variables": []map[string]any{{"name": "APP_ENV", "value": appEnvVar, "sensitive": false, "configured": true}},
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db,
+		`INSERT INTO runtime_config_revisions(workspace_id, application_id, environment_id, revision, confirmed, spec, created_by) VALUES (?, ?, ?, ?, ?, ?::jsonb, '101')`,
+		ws, app, envID, rev, confirmed, string(raw),
+	)
+}
+
+func setupMultiEnv(t *testing.T) multiEnvFixture {
+	t.Helper()
+	e := setup(t)
+	ctx := context.Background()
+	e.service.configs = envTestConfigs{base: e.configs}
+
+	// Cluster A = existing e.node (linux/amd64, worker-one).
+	// Cluster B = second amd64 node (worker-b) for dev environment.
+	nodeB, err := e.inventory.CreateNode(ctx, e.root, inventory.NodeInput{Name: "Cluster-B", WorkerID: "worker-b", Capacity: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, e.db, "UPDATE execution_nodes SET cluster_node_uid='cluster-b-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", nodeB.ID)
+	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (602,'b1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", nodeB.ID, nodeB.WorkerID, strings.Repeat("3", 64), strings.Repeat("4", 64))
+
+	// Cluster C = arm64 node (worker-c) for platform mismatch test.
+	nodeC, err := e.inventory.CreateNode(ctx, e.root, inventory.NodeInput{Name: "Cluster-C-ARM", WorkerID: "worker-c", Capacity: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, e.db, "UPDATE execution_nodes SET cluster_node_uid='cluster-c-uid',os='linux',arch='arm64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", nodeC.ID)
+	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (603,'c1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", nodeC.ID, nodeC.WorkerID, strings.Repeat("5", 64), strings.Repeat("6", 64))
+
+	// Seed environments: prod (default, Cluster A), dev (Cluster B), arm-prod (Cluster C).
+	mustExec(t, e.db, `DELETE FROM environments`)
+	mustExec(t, e.db,
+		`INSERT INTO environments(id, slug, name, cluster_node_id, build_node_id, registry_id, repository_prefix, base_domain, resource_default_cpu_millis, resource_default_memory_mib, resource_limit_cpu_millis, resource_limit_memory_mib, auto_recovery_enabled, sort_order, is_default, revision)
+		 VALUES
+		 (10, 'prod', '生产环境', ?, ?, ?, 'tenant', 'example.com', 100, 128, 2000, 2048, FALSE, 10, TRUE, 1),
+		 (20, 'dev', '开发环境', ?, ?, ?, 'tenant', 'dev.example.com', 100, 128, 2000, 2048, FALSE, 20, FALSE, 1),
+		 (30, 'arm-prod', 'ARM生产', ?, ?, ?, 'tenant', 'arm.example.com', 100, 128, 2000, 2048, FALSE, 30, FALSE, 1)`,
+		e.node.ID, e.node.ID, e.registry.ID,
+		nodeB.ID, e.node.ID, e.registry.ID,
+		nodeC.ID, e.node.ID, e.registry.ID,
+	)
+
+	// Bind application_environments for app 301 (dev uses custom suffix dev111).
+	mustExec(t, e.db,
+		`INSERT INTO application_environments(workspace_id, application_id, environment_id, address_suffix, status)
+		 VALUES ('201', '301', 10, 'axk101', 'ACTIVE'),
+		        ('201', '301', 20, 'dev111', 'ACTIVE'),
+		        ('201', '301', 30, 'arm111', 'ACTIVE')`,
+	)
+
+	// Seed isolated confirmed runtime configs for prod (rev 1, replicas 2) and dev (rev 1, replicas 1).
+	for _, app := range []string{"301", "302"} {
+		seedEnvConfig(t, e.db, "201", app, "10", 1, true, 2, "prod")
+		seedEnvConfig(t, e.db, "201", app, "20", 1, true, 1, "dev")
+		seedEnvConfig(t, e.db, "201", app, "30", 1, true, 1, "arm-prod")
+	}
+
+	return multiEnvFixture{
+		environment: e,
+		clusterA:    e.node,
+		clusterB:    nodeB,
+		clusterC:    nodeC,
+		workerA:     e.worker,
+		workerB:     WorkerIdentity{NodeID: nodeB.ID, WorkerID: nodeB.WorkerID, CertificateSerial: "b1", CertificateSHA256: strings.Repeat("3", 64)},
+		workerC:     WorkerIdentity{NodeID: nodeC.ID, WorkerID: nodeC.WorkerID, CertificateSerial: "c1", CertificateSHA256: strings.Repeat("5", 64)},
+		prodEnvID:   "10",
+		devEnvID:    "20",
+		armEnvID:    "30",
+	}
+}
+
+func finishMultiEnvHTTP(t *testing.T, svc *Service, worker WorkerIdentity, clusterUID string, r Result, replicas int32, podUID string) {
+	t.Helper()
+	ctx := context.Background()
+	ev := Observation{
+		WorkspaceID:       r.Release.WorkspaceID,
+		ApplicationID:     r.Release.ApplicationID,
+		EnvironmentID:     r.Release.EnvironmentID,
+		OperationID:       r.Operation.ID,
+		ReleaseID:         r.Release.ID,
+		Generation:        r.Operation.Generation,
+		Seq:               1,
+		ClusterNodeUID:    clusterUID,
+		DeploymentUID:     "dep-" + r.Release.EnvironmentSlug + "-" + r.Release.ID,
+		PodUID:            podUID,
+		Digest:            r.Release.Artifact.Digest,
+		CorrectGeneration: true,
+		Replicas:          replicas,
+		ReadyReplicas:     replicas,
+		OldPodsGone:       true,
+		ServiceEndpoints:  true,
+		Kind:              "OBSERVED",
+		CollectedAt:       time.Now().UTC(),
+	}
+	if _, err := svc.ApplyObservation(ctx, worker, ev); err != nil {
+		t.Fatalf("ApplyObservation(%s): %v", r.Release.EnvironmentSlug, err)
+	}
+	for _, domain := range r.Release.Domains {
+		if err := svc.ApplyProbe(ctx, ProbeEvidence{
+			WorkspaceID:   r.Release.WorkspaceID,
+			ApplicationID: r.Release.ApplicationID,
+			EnvironmentID: r.Release.EnvironmentID,
+			OperationID:   r.Operation.ID,
+			Generation:    r.Operation.Generation,
+			Domain:        domain,
+			Path:          "/health",
+			PodUID:        podUID,
+			TLSVerified:   true,
+			Healthy:       true,
+			ObservedAt:    time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("ApplyProbe(%s, %s): %v", r.Release.EnvironmentSlug, domain, err)
+		}
+	}
+}
+
+func TestMultiEnvSimultaneousDeploymentAndClusterIsolation(t *testing.T) {
+	f := setupMultiEnv(t)
+	ctx := context.Background()
+
+	// Deploy the SAME application (301) to BOTH dev (Cluster B) and prod (Cluster A) simultaneously.
+	devRes, err := f.service.CreateDeployment(ctx, f.root, "201", "301", CreateInput{
+		EnvironmentID:          "dev",
+		ArtifactID:             "301",
+		RuntimeConfigRevision:  1,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+		IdempotencyKey:         "deploy-dev-1",
+	})
+	if err != nil {
+		t.Fatalf("CreateDeployment(dev): %v", err)
+	}
+	prodRes, err := f.service.CreateDeployment(ctx, f.root, "201", "301", CreateInput{
+		EnvironmentID:          "", // empty resolves default env (prod)
+		ArtifactID:             "301",
+		RuntimeConfigRevision:  1,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+		IdempotencyKey:         "deploy-prod-1",
+	})
+	if err != nil {
+		t.Fatalf("CreateDeployment(prod): %v", err)
+	}
+
+	// Independent generations, active operations, placements, and default domains.
+	if devRes.Operation.Generation != 1 || prodRes.Operation.Generation != 1 {
+		t.Fatalf("expected independent generation=1 per env, got dev=%d prod=%d", devRes.Operation.Generation, prodRes.Operation.Generation)
+	}
+	if !devRes.Operation.Active || !prodRes.Operation.Active {
+		t.Fatalf("expected both envs active simultaneously: dev=%v prod=%v", devRes.Operation.Active, prodRes.Operation.Active)
+	}
+	if devRes.Release.EnvironmentID != f.devEnvID || devRes.Release.EnvironmentSlug != "dev" {
+		t.Fatalf("dev env metadata mismatch: %+v", devRes.Release)
+	}
+	if prodRes.Release.EnvironmentID != f.prodEnvID || prodRes.Release.EnvironmentSlug != "prod" {
+		t.Fatalf("prod env metadata mismatch: %+v", prodRes.Release)
+	}
+	if devRes.Release.Placement.NodeID != f.clusterB.ID || prodRes.Release.Placement.NodeID != f.clusterA.ID {
+		t.Fatalf("multi-cluster placement mismatch: dev=%s (want %s) prod=%s (want %s)", devRes.Release.Placement.NodeID, f.clusterB.ID, prodRes.Release.Placement.NodeID, f.clusterA.ID)
+	}
+	if devRes.Release.Placement.DefaultDomain != "one-dev-dev111.dev.example.com" {
+		t.Fatalf("dev default domain = %q, want one-dev-dev111.dev.example.com", devRes.Release.Placement.DefaultDomain)
+	}
+	if prodRes.Release.Placement.DefaultDomain != "one-axk101.example.com" {
+		t.Fatalf("prod default domain = %q, want one-axk101.example.com", prodRes.Release.Placement.DefaultDomain)
+	}
+	if devRes.Release.Replicas != 1 || prodRes.Release.Replicas != 2 {
+		t.Fatalf("per-env replicas mismatch: dev=%d prod=%d", devRes.Release.Replicas, prodRes.Release.Replicas)
+	}
+
+	// Cluster B claims ONLY dev (and cannot steal prod).
+	devDispatch, err := f.service.ClaimPending(ctx, f.workerB)
+	if err != nil {
+		t.Fatalf("ClaimPending(Cluster B): %v", err)
+	}
+	if devDispatch.OperationID != devRes.Operation.ID || devDispatch.EnvironmentID != f.devEnvID || devDispatch.EnvironmentSlug != "dev" || devDispatch.Config.Variables["APP_ENV"] != "dev" {
+		t.Fatalf("Cluster B dispatch mismatch: %+v", devDispatch)
+	}
+	if _, err := f.service.ClaimPending(ctx, f.workerB); !errors.Is(err, ErrNoPending) {
+		t.Fatalf("Cluster B should not claim prod: got %v", err)
+	}
+
+	// Cluster A claims ONLY prod.
+	prodDispatch, err := f.service.ClaimPending(ctx, f.workerA)
+	if err != nil {
+		t.Fatalf("ClaimPending(Cluster A): %v", err)
+	}
+	if prodDispatch.OperationID != prodRes.Operation.ID || prodDispatch.EnvironmentID != f.prodEnvID || prodDispatch.EnvironmentSlug != "prod" || prodDispatch.Config.Variables["APP_ENV"] != "prod" {
+		t.Fatalf("Cluster A dispatch mismatch: %+v", prodDispatch)
+	}
+	if _, err := f.service.ClaimPending(ctx, f.workerA); !errors.Is(err, ErrNoPending) {
+		t.Fatalf("Cluster A should have no more pending ops: got %v", err)
+	}
+
+	// Complete dev while prod is still PENDING.
+	finishMultiEnvHTTP(t, f.service, f.workerB, "cluster-b-uid", devRes, 1, "pod-dev-1")
+	devStatus, err := f.service.GetStatusForEnv(ctx, f.root, "201", "301", "dev")
+	if err != nil || devStatus.ObservedState != "RUNNING" || devStatus.EnvironmentSlug != "dev" || devStatus.ServingReleaseID != devRes.Release.ID {
+		t.Fatalf("dev status mismatch: %+v err=%v", devStatus, err)
+	}
+	prodStatus, err := f.service.GetStatusForEnv(ctx, f.root, "201", "301", "prod")
+	if err != nil || prodStatus.ObservedState != "PENDING" || prodStatus.EnvironmentSlug != "prod" || prodStatus.ServingReleaseID != "" {
+		t.Fatalf("prod status should still be PENDING: %+v err=%v", prodStatus, err)
+	}
+
+	// Complete prod.
+	finishMultiEnvHTTP(t, f.service, f.workerA, "node-uid", prodRes, 2, "pod-prod-1")
+	prodStatus, err = f.service.GetStatusForEnv(ctx, f.root, "201", "301", "prod")
+	if err != nil || prodStatus.ObservedState != "RUNNING" || prodStatus.ServingReleaseID != prodRes.Release.ID || prodStatus.ReadyReplicas != 2 {
+		t.Fatalf("prod status after finish mismatch: %+v err=%v", prodStatus, err)
+	}
+
+	// ListForEnv, ListReleases, ListOperations isolate dev vs prod.
+	devList, err := f.service.ListForEnv(ctx, f.root, "201", "301", "dev", 10, "")
+	if err != nil || len(devList.Items) != 1 || devList.Items[0].Release.ID != devRes.Release.ID {
+		t.Fatalf("ListForEnv(dev) mismatch: %+v err=%v", devList, err)
+	}
+	prodReleases, err := f.service.ListReleases(ctx, f.root, "201", "301", "prod", 10, "")
+	if err != nil || len(prodReleases.Items) != 1 || prodReleases.Items[0].ID != prodRes.Release.ID {
+		t.Fatalf("ListReleases(prod) mismatch: %+v err=%v", prodReleases, err)
+	}
+	devOps, err := f.service.ListOperations(ctx, f.root, "201", "301", "dev", 10, "")
+	if err != nil || len(devOps.Items) != 1 || devOps.Items[0].ID != devRes.Operation.ID {
+		t.Fatalf("ListOperations(dev) mismatch: %+v err=%v", devOps, err)
+	}
+
+	// Runtime logs, metrics, and events stay strictly isolated per environment in Victoria.
+	now := dbNow(t, f.environment)
+	if _, err := f.service.ApplyRuntimeLog(ctx, f.workerB, RuntimeLogInput{
+		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: f.devEnvID, OperationID: devRes.Operation.ID, ReleaseID: devRes.Release.ID,
+		Generation: 1, PodUID: "pod-dev-1", Container: "app", Seq: 1, Content: []byte("dev-only-log"),
+	}); err != nil {
+		t.Fatalf("ApplyRuntimeLog(dev): %v", err)
+	}
+	if _, err := f.service.ApplyRuntimeLog(ctx, f.workerA, RuntimeLogInput{
+		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: f.prodEnvID, OperationID: prodRes.Operation.ID, ReleaseID: prodRes.Release.ID,
+		Generation: 1, PodUID: "pod-prod-1", Container: "app", Seq: 1, Content: []byte("prod-only-log"),
+	}); err != nil {
+		t.Fatalf("ApplyRuntimeLog(prod): %v", err)
+	}
+	devLogs, err := f.service.ListRuntimeLogsForEnv(ctx, f.root, "201", "301", "dev", RuntimeLogQuery{Limit: 10})
+	if err != nil || len(devLogs.Items) != 1 || string(devLogs.Items[0].Content) != "dev-only-log" {
+		t.Fatalf("ListRuntimeLogsForEnv(dev) mismatch: %+v err=%v", devLogs, err)
+	}
+	prodLogs, err := f.service.ListRuntimeLogsForEnv(ctx, f.root, "201", "301", "prod", RuntimeLogQuery{Limit: 10})
+	if err != nil || len(prodLogs.Items) != 1 || string(prodLogs.Items[0].Content) != "prod-only-log" {
+		t.Fatalf("ListRuntimeLogsForEnv(prod) mismatch: %+v err=%v", prodLogs, err)
+	}
+
+	if _, err := f.service.ApplyRuntimeMetric(ctx, f.workerB, RuntimeMetricInput{
+		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: f.devEnvID, ReleaseID: devRes.Release.ID,
+		Generation: 1, PodUID: "pod-dev-1", CPUNanoCores: 111, CPUWindowMillis: 1000, MemoryWorkingSetBytes: 2048, CollectedAt: now.Add(-time.Second),
+	}); err != nil {
+		t.Fatalf("ApplyRuntimeMetric(dev): %v", err)
+	}
+	if _, err := f.service.ApplyRuntimeMetric(ctx, f.workerA, RuntimeMetricInput{
+		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: f.prodEnvID, ReleaseID: prodRes.Release.ID,
+		Generation: 1, PodUID: "pod-prod-1", CPUNanoCores: 999, CPUWindowMillis: 1000, MemoryWorkingSetBytes: 8192, CollectedAt: now.Add(-time.Second),
+	}); err != nil {
+		t.Fatalf("ApplyRuntimeMetric(prod): %v", err)
+	}
+	devMetrics, err := f.service.ListRuntimeMetricsForEnv(ctx, f.root, "201", "301", "dev", time.Time{}, time.Time{})
+	if err != nil || len(devMetrics) != 1 || devMetrics[0].CPUNanoCores != 111 {
+		t.Fatalf("ListRuntimeMetricsForEnv(dev) mismatch: %+v err=%v", devMetrics, err)
+	}
+	prodMetrics, err := f.service.ListRuntimeMetricsForEnv(ctx, f.root, "201", "301", "prod", time.Time{}, time.Time{})
+	if err != nil || len(prodMetrics) != 1 || prodMetrics[0].CPUNanoCores != 999 {
+		t.Fatalf("ListRuntimeMetricsForEnv(prod) mismatch: %+v err=%v", prodMetrics, err)
+	}
+
+	devEvents, err := f.service.ListRuntimeEventsForEnv(ctx, f.root, "201", "301", "dev", "", 10)
+	if err != nil || len(devEvents) != 1 || devEvents[0].RefID != devRes.Operation.ID {
+		t.Fatalf("ListRuntimeEventsForEnv(dev) mismatch: %+v err=%v", devEvents, err)
+	}
+	prodEvents, err := f.service.ListRuntimeEventsForEnv(ctx, f.root, "201", "301", "prod", "", 10)
+	if err != nil || len(prodEvents) != 1 || prodEvents[0].RefID != prodRes.Operation.ID {
+		t.Fatalf("ListRuntimeEventsForEnv(prod) mismatch: %+v err=%v", prodEvents, err)
+	}
+}
+
+func TestPromoteDeploymentBuildDirectImageAndGuards(t *testing.T) {
+	f := setupMultiEnv(t)
+	ctx := context.Background()
+
+	// 1. Reject promote when source environment has no running release yet.
+	if _, err := f.service.PromoteDeployment(ctx, f.root, "201", "301", PromoteInput{
+		SourceEnvironmentID:    "dev",
+		TargetEnvironmentID:    "prod",
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+		IdempotencyKey:         "promote-no-serving",
+	}); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("promote without serving release = %v, want ErrInvalid", err)
+	}
+
+	// 2. Deploy build artifact to dev (Cluster B) and bring it to RUNNING.
+	devRes, err := f.service.CreateDeployment(ctx, f.root, "201", "301", CreateInput{
+		EnvironmentID:          "dev",
+		ArtifactID:             "301",
+		RuntimeConfigRevision:  1,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+		IdempotencyKey:         "dev-build-1",
+	})
+	if err != nil {
+		t.Fatalf("CreateDeployment(dev): %v", err)
+	}
+	finishMultiEnvHTTP(t, f.service, f.workerB, "cluster-b-uid", devRes, 1, "pod-dev-build")
+
+	// 3. Reject same-environment promote (by slug or ID).
+	if _, err := f.service.PromoteDeployment(ctx, f.root, "201", "301", PromoteInput{
+		SourceEnvironmentID:    "dev",
+		TargetEnvironmentID:    f.devEnvID,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{Generation: 1, ServingReleaseID: devRes.Release.ID, ConfigRevision: 1},
+		IdempotencyKey:         "promote-same-env",
+	}); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("same-env promote = %v, want ErrInvalid", err)
+	}
+
+	// 4. Reject platform mismatch (linux/amd64 dev -> linux/arm64 arm-prod) fail-closed.
+	if _, err := f.service.PromoteDeployment(ctx, f.root, "201", "301", PromoteInput{
+		SourceEnvironmentID:    "dev",
+		TargetEnvironmentID:    "arm-prod",
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+		IdempotencyKey:         "promote-arm-mismatch",
+	}); !errors.Is(err, ErrArtifactInvalid) {
+		t.Fatalf("platform mismatch promote = %v, want ErrArtifactInvalid", err)
+	}
+
+	// 5. Viewer (lacking deployment:write) is rejected by application authorization.
+	viewer := authorization.Principal{UserID: "103", AuthVersion: 1}
+	if _, err := f.service.PromoteDeployment(ctx, viewer, "201", "301", PromoteInput{
+		SourceEnvironmentID:    "dev",
+		TargetEnvironmentID:    "prod",
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+		IdempotencyKey:         "promote-viewer",
+	}); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("viewer promote = %v, want ErrNotFound", err)
+	}
+
+	// 6. One-Click Promote from dev -> prod (auto-picks dev serving_release_id & prod latest confirmed config).
+	promoteIn := PromoteInput{
+		SourceEnvironmentID:    "dev",
+		TargetEnvironmentID:    "prod",
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+		IdempotencyKey:         "promote-dev-to-prod-1",
+	}
+	promoted, err := f.service.PromoteDeployment(ctx, f.root, "201", "301", promoteIn)
+	if err != nil {
+		t.Fatalf("PromoteDeployment(dev->prod): %v", err)
+	}
+	if promoted.Replayed {
+		t.Fatalf("first promote should not be marked Replayed")
+	}
+	if promoted.Release.Source != Promote {
+		t.Fatalf("promoted release source = %q, want %q", promoted.Release.Source, Promote)
+	}
+	if promoted.Release.EnvironmentID != f.prodEnvID || promoted.Release.EnvironmentSlug != "prod" {
+		t.Fatalf("promoted release env mismatch: %+v", promoted.Release)
+	}
+	if promoted.Operation.Action != Deploy || promoted.Operation.EnvironmentID != f.prodEnvID || promoted.Operation.EnvironmentSlug != "prod" {
+		t.Fatalf("promoted op mismatch: %+v", promoted.Operation)
+	}
+	// Exact immutable repository@digest copied from dev without rebuild.
+	if promoted.Release.Artifact.ID != devRes.Release.Artifact.ID ||
+		promoted.Release.Artifact.RegistryID != devRes.Release.Artifact.RegistryID ||
+		promoted.Release.Artifact.Repository != devRes.Release.Artifact.Repository ||
+		promoted.Release.Artifact.Digest != devRes.Release.Artifact.Digest ||
+		promoted.Release.Artifact.Platform != devRes.Release.Artifact.Platform {
+		t.Fatalf("promoted artifact mismatch: got %+v want %+v", promoted.Release.Artifact, devRes.Release.Artifact)
+	}
+	// Target env (prod) placement, domain, and replicas applied.
+	if promoted.Release.Placement.NodeID != f.clusterA.ID || promoted.Release.Placement.DefaultDomain != "one-axk101.example.com" || promoted.Release.Replicas != 2 {
+		t.Fatalf("promoted placement/replicas mismatch: %+v", promoted.Release)
+	}
+
+	// Audit record `deployment.promote` carries expected metadata.
+	var auditRow model.AuditEvent
+	if err := f.db.Where("action = ? AND object_id = ?", "deployment.promote", promoted.Operation.ID).First(&auditRow).Error; err != nil {
+		t.Fatalf("expected deployment.promote audit event: %v", err)
+	}
+	meta := auditRow.Metadata
+	if meta["source_environment_id"] != f.devEnvID || meta["target_environment_id"] != f.prodEnvID ||
+		meta["source_release_id"] != devRes.Release.ID || meta["target_release_id"] != promoted.Release.ID {
+		t.Fatalf("audit metadata mismatch: %+v", meta)
+	}
+
+	// Idempotent replay returns same release & operation with Replayed=true.
+	replayed, err := f.service.PromoteDeployment(ctx, f.root, "201", "301", promoteIn)
+	if err != nil {
+		t.Fatalf("PromoteDeployment replay: %v", err)
+	}
+	if !replayed.Replayed || replayed.Release.ID != promoted.Release.ID || replayed.Operation.ID != promoted.Operation.ID {
+		t.Fatalf("promote replay mismatch: got %+v want release=%s op=%s", replayed, promoted.Release.ID, promoted.Operation.ID)
+	}
+
+	// Cluster A claims promoted deployment with prod runtime config (APP_ENV=prod).
+	dispatch, err := f.service.ClaimPending(ctx, f.workerA)
+	if err != nil {
+		t.Fatalf("ClaimPending(Cluster A promoted): %v", err)
+	}
+	if dispatch.ReleaseID != promoted.Release.ID || dispatch.EnvironmentSlug != "prod" || dispatch.Config.Variables["APP_ENV"] != "prod" || dispatch.Artifact.Digest != devRes.Release.Artifact.Digest {
+		t.Fatalf("promoted dispatch mismatch: %+v", dispatch)
+	}
+
+	// 7. Direct-image promote (dev -> prod on app 302) copies image_ref verbatim.
+	directDev, err := f.service.CreateDeployment(ctx, f.root, "201", "302", CreateInput{
+		EnvironmentID:          "dev",
+		ImageRef:               "nginx:1.27-alpine",
+		RuntimeConfigRevision:  1,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+		IdempotencyKey:         "direct-dev-1",
+	})
+	if err != nil {
+		t.Fatalf("CreateDeployment(direct dev): %v", err)
+	}
+	finishMultiEnvHTTP(t, f.service, f.workerB, "cluster-b-uid", directDev, 1, "pod-direct-dev")
+
+	directPromoted, err := f.service.PromoteDeployment(ctx, f.root, "201", "302", PromoteInput{
+		SourceEnvironmentID:    "dev",
+		TargetEnvironmentID:    "prod",
+		SourceReleaseID:        directDev.Release.ID,
+		RuntimeConfigRevision:  1,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+		IdempotencyKey:         "promote-direct-1",
+	})
+	if err != nil {
+		t.Fatalf("PromoteDeployment(direct dev->prod): %v", err)
+	}
+	if directPromoted.Release.Source != Promote || directPromoted.Release.Artifact.ImageRef != "nginx:1.27-alpine" || directPromoted.Release.Artifact.ID != "" {
+		t.Fatalf("direct-image promoted release mismatch: %+v", directPromoted.Release)
+	}
+	if directPromoted.Release.Placement.NodeID != f.clusterA.ID || directPromoted.Release.Placement.DefaultDomain != "two-bxk202.example.com" {
+		t.Fatalf("direct-image promoted placement mismatch: %+v", directPromoted.Release.Placement)
+	}
+}

@@ -22,26 +22,53 @@ func (s *Service) Stop(ctx context.Context, p authorization.Principal, ws, app s
 // 调用方须持有应用的写授权，
 // 方法自身只读运行事实，供应用域归档边界经显式接口依赖。
 func (s *Service) StoppedForArchive(tx *gorm.DB, ws, app string) (bool, error) {
-	var runtime struct {
+	var rows []struct {
 		DesiredState      string
 		ObservedState     string
 		ActiveOperationID *string
 	}
-	err := tx.Table("application_runtime_states").Select("desired_state, observed_state, active_operation_id").Where("workspace_id = ? AND application_id = ?", ws, app).Take(&runtime).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return true, nil
-	}
+	err := tx.Table("application_runtime_states").Select("desired_state, observed_state, active_operation_id").Where("workspace_id = ? AND application_id = ?", ws, app).Find(&rows).Error
 	if err != nil {
 		return false, err
 	}
-	return runtime.DesiredState == DesiredStop && runtime.ObservedState == Stopped && runtime.ActiveOperationID == nil, nil
+	if len(rows) == 0 {
+		return true, nil
+	}
+	for _, runtime := range rows {
+		if runtime.DesiredState != DesiredStop || runtime.ObservedState != Stopped || runtime.ActiveOperationID != nil {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
-// CleanupPlacement 返回固定的运行位置，包含失败发布留下资源的情形。
-// 位置列自 30 表基线起冻结在 application_runtime_states 行上。
+// CleanupPlacement 返回默认环境的固定运行位置（若默认环境无记录则回退首条运行状态），
+// 包含失败发布留下资源的情形。位置列自 30 表基线起冻结在 application_runtime_states 行上。
 func (s *Service) CleanupPlacement(tx *gorm.DB, ws, app string) (string, string, error) {
+	defaultEnv, err := resolveEnvironment(tx, "")
+	if err != nil {
+		return "", "", err
+	}
 	var state stateRecord
-	err := tx.Select("node_id, cluster_node_uid").Where("workspace_id = ? AND application_id = ?", ws, app).Take(&state).Error
+	err = tx.Select("node_id, cluster_node_uid").Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, defaultEnv.ID).Take(&state).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = tx.Select("node_id, cluster_node_uid").Where("workspace_id = ? AND application_id = ?", ws, app).Order("environment_id ASC").Take(&state).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", "", nil
+		}
+	}
+	return text(state.NodeID), state.ClusterNodeUID, err
+}
+
+// CleanupPlacementForEnv returns the frozen placement for one specific
+// environment of an application.
+func (s *Service) CleanupPlacementForEnv(tx *gorm.DB, ws, app, envIDOrSlug string) (string, string, error) {
+	env, err := resolveEnvironment(tx, envIDOrSlug)
+	if err != nil {
+		return "", "", err
+	}
+	var state stateRecord
+	err = tx.Select("node_id, cluster_node_uid").Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, env.ID).Take(&state).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", "", nil
 	}
@@ -65,25 +92,31 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 	var result Result
 	var selected releaseRecord
 	var duplicate bool
+	var resolvedEnv envSpec
 	prepare := func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, ws, app, auth); err != nil {
 			return err
 		}
-		var err error
-		result, duplicate, err = existing(tx, ws, app, current.UserID, action, in.IdempotencyKey, hash)
-		if err != nil || duplicate {
-			return err
-		}
-		state, err := readState(tx, ws, app)
+		env, err := resolveEnvironment(tx, in.EnvironmentID)
 		if err != nil {
 			return err
 		}
-		if err = s.checkExpected(tx, ws, app, state, in.Expected); err != nil {
-			result, duplicate, err = resolveIdempotentConflict(tx, ws, app, current.UserID, action, in.IdempotencyKey, hash, err)
+		resolvedEnv = env
+		idempAction := idempotencyActionForEnv(action, app, env)
+		result, duplicate, err = existing(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash)
+		if err != nil || duplicate {
+			return err
+		}
+		state, err := readState(tx, ws, app, env.ID)
+		if err != nil {
+			return err
+		}
+		if err = s.checkExpected(tx, ws, app, env.ID, state, in.Expected); err != nil {
+			result, duplicate, err = resolveIdempotentConflict(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash, err)
 			return err
 		}
 		if action != Stop && state.ActiveOperationID != nil {
-			result, duplicate, err = resolveIdempotentConflict(tx, ws, app, current.UserID, action, in.IdempotencyKey, hash, authorization.ErrConflict)
+			result, duplicate, err = resolveIdempotentConflict(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash, authorization.ErrConflict)
 			return err
 		}
 		id := text(state.ServingReleaseID)
@@ -96,7 +129,7 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 		if id == "" {
 			return invalid("应用尚无可运行的发布")
 		}
-		selected, err = readRelease(tx, ws, app, id)
+		selected, err = readReleaseInEnv(tx, ws, app, env.ID, id)
 		if err != nil {
 			return err
 		}
@@ -108,7 +141,7 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 					return err
 				}
 			}
-			_, err = s.materialize(tx, ws, app, selected.RuntimeConfigRevision)
+			_, err = s.materializeForEnv(tx, ws, app, env.ID, selected.RuntimeConfigRevision)
 		}
 		return err
 	}
@@ -138,7 +171,7 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 		if selected.ID != verified {
 			return authorization.ErrConflict
 		}
-		state, err := readState(tx, ws, app)
+		state, err := readState(tx, ws, app, resolvedEnv.ID)
 		if err != nil {
 			return err
 		}
@@ -151,14 +184,15 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 				return err
 			}
 		}
-		op, err := newOperation(tx, &state, selected, current.UserID, action, in.IdempotencyKey, hash, nil)
+		idempAction := idempotencyActionForEnv(action, app, resolvedEnv)
+		op, err := newOperation(tx, &state, selected, current.UserID, action, idempAction, in.IdempotencyKey, hash, nil)
 		if err != nil {
 			return err
 		}
 		if err = audit.Record(tx, current.UserID, "application.runtime."+strings.ToLower(action), "deployment_operation", op.ID, &ws, &app); err != nil {
 			return err
 		}
-		result = Result{Release: releaseView(selected), Operation: operationView(op)}
+		result = Result{Release: releaseViewWithSlug(selected, resolvedEnv.Slug), Operation: operationViewWithSlug(op, resolvedEnv.Slug)}
 		return nil
 	})
 	return result, err
@@ -175,14 +209,27 @@ func (s *Service) Get(ctx context.Context, p authorization.Principal, ws, app, o
 			return missing(err)
 		}
 		release, err := readRelease(tx, ws, app, op.ReleaseID)
-		result = Result{Release: releaseView(release), Operation: operationView(op)}
-		return err
+		if err != nil {
+			return err
+		}
+		slug := envSlugByID(tx, op.EnvironmentID)
+		result = Result{Release: releaseViewWithSlug(release, slug), Operation: operationViewWithSlug(op, slug)}
+		return nil
 	})
 	return result, err
 }
 func (s *Service) List(ctx context.Context, p authorization.Principal, ws, app string, limit int, cursor string) (Page, error) {
+	return s.ListForEnv(ctx, p, ws, app, "", limit, cursor)
+}
+
+// ListForEnv lists deployment operations (paired with their release snapshots)
+// scoped to the resolved environment (empty = default environment).
+func (s *Service) ListForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, limit int, cursor string) (Page, error) {
 	result := Page{Items: []Result{}}
 	scope := "deployments:" + ws + ":" + app + ":" + p.UserID + ":" + p.TokenID
+	if envIDOrSlug != "" {
+		scope += ":" + envIDOrSlug
+	}
 	limit, after, err := store.ParseIDPage(limit, cursor, scope)
 	if err != nil {
 		return result, authorization.ErrInvalid
@@ -191,7 +238,11 @@ func (s *Service) List(ctx context.Context, p authorization.Principal, ws, app s
 		if _, _, err := s.access.Application(tx, current, ws, app, authorization.DeploymentRead); err != nil {
 			return err
 		}
-		query := tx.Where("workspace_id = ? AND application_id = ?", ws, app)
+		env, err := resolveEnvironment(tx, envIDOrSlug)
+		if err != nil {
+			return err
+		}
+		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, env.ID)
 		if after != "" {
 			query = query.Where("id > ?", after)
 		}
@@ -208,19 +259,110 @@ func (s *Service) List(ctx context.Context, p authorization.Principal, ws, app s
 			if err != nil {
 				return err
 			}
-			result.Items = append(result.Items, Result{Release: releaseView(release), Operation: operationView(op)})
+			result.Items = append(result.Items, Result{Release: releaseViewWithSlug(release, env.Slug), Operation: operationViewWithSlug(op, env.Slug)})
 		}
 		return nil
 	})
 	return result, err
 }
+
+// ListReleases lists immutable release snapshots scoped to the resolved
+// environment (empty = default environment).
+func (s *Service) ListReleases(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, limit int, cursor string) (ReleasePage, error) {
+	result := ReleasePage{Items: []ReleaseView{}}
+	scope := "releases:" + ws + ":" + app + ":" + p.UserID + ":" + p.TokenID
+	if envIDOrSlug != "" {
+		scope += ":" + envIDOrSlug
+	}
+	limit, after, err := store.ParseIDPage(limit, cursor, scope)
+	if err != nil {
+		return result, authorization.ErrInvalid
+	}
+	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if _, _, err := s.access.Application(tx, current, ws, app, authorization.DeploymentRead); err != nil {
+			return err
+		}
+		env, err := resolveEnvironment(tx, envIDOrSlug)
+		if err != nil {
+			return err
+		}
+		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, env.ID)
+		if after != "" {
+			query = query.Where("id > ?", after)
+		}
+		var releases []releaseRecord
+		if err := query.Order("id ASC").Limit(limit + 1).Find(&releases).Error; err != nil {
+			return err
+		}
+		if len(releases) > limit {
+			result.NextCursor = store.NextCursor(scope, releases[limit-1].ID)
+			releases = releases[:limit]
+		}
+		for _, rel := range releases {
+			result.Items = append(result.Items, releaseViewWithSlug(rel, env.Slug))
+		}
+		return nil
+	})
+	return result, err
+}
+
+// ListOperations lists deployment operations scoped to the resolved
+// environment (empty = default environment).
+func (s *Service) ListOperations(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, limit int, cursor string) (OperationPage, error) {
+	result := OperationPage{Items: []Operation{}}
+	scope := "operations:" + ws + ":" + app + ":" + p.UserID + ":" + p.TokenID
+	if envIDOrSlug != "" {
+		scope += ":" + envIDOrSlug
+	}
+	limit, after, err := store.ParseIDPage(limit, cursor, scope)
+	if err != nil {
+		return result, authorization.ErrInvalid
+	}
+	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if _, _, err := s.access.Application(tx, current, ws, app, authorization.DeploymentRead); err != nil {
+			return err
+		}
+		env, err := resolveEnvironment(tx, envIDOrSlug)
+		if err != nil {
+			return err
+		}
+		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, env.ID)
+		if after != "" {
+			query = query.Where("id > ?", after)
+		}
+		var ops []operationRecord
+		if err := query.Order("id ASC").Limit(limit + 1).Find(&ops).Error; err != nil {
+			return err
+		}
+		if len(ops) > limit {
+			result.NextCursor = store.NextCursor(scope, ops[limit-1].ID)
+			ops = ops[:limit]
+		}
+		for _, op := range ops {
+			result.Items = append(result.Items, operationViewWithSlug(op, env.Slug))
+		}
+		return nil
+	})
+	return result, err
+}
+
 func (s *Service) GetStatus(ctx context.Context, p authorization.Principal, ws, app string) (Status, error) {
+	return s.GetStatusForEnv(ctx, p, ws, app, "")
+}
+
+// GetStatusForEnv returns the runtime status of an application in the resolved
+// environment (empty = default environment).
+func (s *Service) GetStatusForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string) (Status, error) {
 	var result Status
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, ws, app, authorization.RuntimeRead); err != nil {
 			return err
 		}
-		v, err := readState(tx, ws, app)
+		env, err := resolveEnvironment(tx, envIDOrSlug)
+		if err != nil {
+			return err
+		}
+		v, err := readState(tx, ws, app, env.ID)
 		if err != nil {
 			return err
 		}
@@ -236,7 +378,7 @@ func (s *Service) GetStatus(ctx context.Context, p authorization.Principal, ws, 
 		if v.LastObservedAt != nil && time.Since(*v.LastObservedAt) > 90*time.Second && observed != Stopped {
 			observed = Unknown
 		}
-		result = Status{WorkspaceID: ws, ApplicationID: app, Generation: v.Generation, DesiredState: v.DesiredState, DesiredReleaseID: text(v.DesiredReleaseID), ServingReleaseID: text(v.ServingReleaseID), ServingGeneration: v.ServingGeneration, ServingConfigRevision: servingConfigRevision, ObservedGeneration: v.ObservedGeneration, ObservedState: observed, DesiredReplicas: v.DesiredReplicas, ReadyReplicas: v.ReadyReplicas, ActiveOperationID: text(v.ActiveOperationID), LastObservedAt: v.LastObservedAt}
+		result = Status{WorkspaceID: ws, ApplicationID: app, EnvironmentID: env.ID, EnvironmentSlug: env.Slug, Generation: v.Generation, DesiredState: v.DesiredState, DesiredReleaseID: text(v.DesiredReleaseID), ServingReleaseID: text(v.ServingReleaseID), ServingGeneration: v.ServingGeneration, ServingConfigRevision: servingConfigRevision, ObservedGeneration: v.ObservedGeneration, ObservedState: observed, DesiredReplicas: v.DesiredReplicas, ReadyReplicas: v.ReadyReplicas, ActiveOperationID: text(v.ActiveOperationID), LastObservedAt: v.LastObservedAt}
 		return nil
 	})
 	return result, err
@@ -248,16 +390,16 @@ func (s *Service) CheckGeneration(ctx context.Context, worker WorkerIdentity, ws
 		if err := authenticateWorker(tx, worker); err != nil {
 			return err
 		}
-		state, err := readState(tx, ws, app)
+		var op operationRecord
+		if err := tx.First(&op, "id = ? AND workspace_id = ? AND application_id = ?", operationID, ws, app).Error; err != nil {
+			return missing(err)
+		}
+		state, err := readState(tx, ws, app, op.EnvironmentID)
 		if err != nil {
 			return err
 		}
-		if state.Generation != generation || text(state.DesiredReleaseID) != releaseID {
+		if state.Generation != generation || text(state.DesiredReleaseID) != releaseID || op.ReleaseID != releaseID || op.Generation != generation {
 			return ErrStaleObservation
-		}
-		var op operationRecord
-		if err := tx.First(&op, "id = ? AND workspace_id = ? AND application_id = ? AND release_id = ? AND generation = ?", operationID, ws, app, releaseID, generation).Error; err != nil {
-			return missing(err)
 		}
 		if text(state.ActiveOperationID) != operationID && op.State != Succeeded {
 			return ErrStaleObservation

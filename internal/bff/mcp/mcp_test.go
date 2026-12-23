@@ -239,3 +239,152 @@ func builtinYAMLSpec(t *testing.T, id string) string {
 	}
 	return string(out)
 }
+
+// TestMCPMultiEnvironmentToolsAndIsolation verifies the 4 new multi-environment
+// MCP tools, env-scoped queries/mutations, and strict per-request principal
+// isolation across concurrent callers on the shared singleton server.
+func TestMCPMultiEnvironmentToolsAndIsolation(t *testing.T) {
+	ts, _, configs, _ := fixture(t, true)
+	defer ts.Close()
+
+	admin := connectClient(t, ts.URL+ResourcePath, "ym_pat_admin")
+	member := connectClient(t, ts.URL+ResourcePath, "ym_pat_member")
+
+	// 1. environment_list is read-only and accessible to any authenticated caller.
+	for _, session := range []*sdk.ClientSession{admin, member} {
+		res := call(t, session, "environment_list", map[string]any{})
+		body := contentJSON(t, res)
+		if res.IsError || !strings.Contains(body, `"slug":"prod"`) || !strings.Contains(body, `"slug":"staging"`) {
+			t.Fatalf("environment_list failed: %s", body)
+		}
+	}
+
+	// 2. app_environments_list and app_environment_enable.
+	before := call(t, admin, "app_environments_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"})
+	if before.IsError || !strings.Contains(contentJSON(t, before), `"environmentSlug":"prod"`) {
+		t.Fatalf("app_environments_list failed: %s", contentJSON(t, before))
+	}
+	deniedEnable := call(t, member, "app_environment_enable", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging"})
+	if !deniedEnable.IsError || !strings.Contains(contentJSON(t, deniedEnable), "PERMISSION_DENIED") {
+		t.Fatalf("member app_environment_enable must be denied: %s", contentJSON(t, deniedEnable))
+	}
+	enabled := call(t, admin, "app_environment_enable", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging"})
+	if enabled.IsError || !strings.Contains(contentJSON(t, enabled), `"environmentSlug":"staging"`) {
+		t.Fatalf("app_environment_enable failed: %s", contentJSON(t, enabled))
+	}
+	after := call(t, admin, "app_environments_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"})
+	if after.IsError || !strings.Contains(contentJSON(t, after), `"environmentSlug":"staging"`) {
+		t.Fatalf("app_environments_list missing enabled env: %s", contentJSON(t, after))
+	}
+
+	// 3. deployment_promote wires all promote fields and rejects same-env / unauthorized calls.
+	promoted := call(t, admin, "deployment_promote", map[string]any{
+		"workspaceId":            "ws_a",
+		"applicationId":          "app_a",
+		"sourceEnvironmentId":    "staging",
+		"targetEnvironmentId":    "prod",
+		"sourceReleaseId":        "rel_staging",
+		"runtimeConfigRevision":  3,
+		"expectedPolicyRevision": 5,
+		"idempotencyKey":         "promote-key-1",
+	})
+	promotedJSON := contentJSON(t, promoted)
+	if promoted.IsError || !strings.Contains(promotedJSON, `"id":"rel_promoted"`) || !strings.Contains(promotedJSON, `"source":"PROMOTE"`) || !strings.Contains(promotedJSON, `"environmentSlug":"prod"`) {
+		t.Fatalf("deployment_promote failed: %s", promotedJSON)
+	}
+	sameEnv := call(t, admin, "deployment_promote", map[string]any{
+		"workspaceId":         "ws_a",
+		"applicationId":       "app_a",
+		"sourceEnvironmentId": "prod",
+		"targetEnvironmentId": "prod",
+		"idempotencyKey":      "promote-same-env",
+	})
+	if !sameEnv.IsError || !strings.Contains(contentJSON(t, sameEnv), "INVALID_ARGUMENT") {
+		t.Fatalf("same-env promote must fail: %s", contentJSON(t, sameEnv))
+	}
+
+	// 4. Env-scoped queries across runtime_config, deployment, logs, metrics, and execution_resolve.
+	cfgStaging := call(t, admin, "runtime_config_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging"})
+	cfgBody := contentJSON(t, cfgStaging)
+	if cfgStaging.IsError || !strings.Contains(cfgBody, `"revision":7`) || !strings.Contains(cfgBody, `"environmentId":"staging"`) || strings.Contains(cfgBody, "do-not-return") {
+		t.Fatalf("runtime_config_get with environmentId failed: %s", cfgBody)
+	}
+	configs.mu.Lock()
+	lastCfgEnv := configs.lastEnv
+	configs.mu.Unlock()
+	if lastCfgEnv != "staging" {
+		t.Fatalf("expected runtime_config env staging, got %q", lastCfgEnv)
+	}
+	statusRes := call(t, admin, "runtime_status", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging"})
+	if statusRes.IsError || !strings.Contains(contentJSON(t, statusRes), `"environmentSlug":"staging"`) {
+		t.Fatalf("runtime_status with environmentId failed: %s", contentJSON(t, statusRes))
+	}
+	logsRes := call(t, admin, "runtime_logs", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging"})
+	if logsRes.IsError || !strings.Contains(contentJSON(t, logsRes), "env_staging") {
+		t.Fatalf("runtime_logs with environmentId failed: %s", contentJSON(t, logsRes))
+	}
+	metricsRes := call(t, admin, "runtime_metrics", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging"})
+	if metricsRes.IsError || !strings.Contains(contentJSON(t, metricsRes), "env_staging") {
+		t.Fatalf("runtime_metrics with environmentId failed: %s", contentJSON(t, metricsRes))
+	}
+	listRes := call(t, admin, "deployment_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging"})
+	if listRes.IsError || !strings.Contains(contentJSON(t, listRes), `"id":"rel_staging"`) {
+		t.Fatalf("deployment_list with environmentId failed: %s", contentJSON(t, listRes))
+	}
+	resolveRes := call(t, admin, "execution_resolve", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging", "runtime": true})
+	if resolveRes.IsError || !strings.Contains(contentJSON(t, resolveRes), `"environmentSlug":"staging"`) {
+		t.Fatalf("execution_resolve with environmentId failed: %s", contentJSON(t, resolveRes))
+	}
+
+	// 5. Concurrent principal isolation for deployment_promote and app_environment_enable.
+	const rounds = 20
+	var wg sync.WaitGroup
+	problems := make(chan string, 4*rounds)
+	for i := 0; i < rounds; i++ {
+		i := i
+		wg.Add(4)
+		promoteArgs := map[string]any{
+			"workspaceId":         "ws_a",
+			"applicationId":       "app_a",
+			"sourceEnvironmentId": "staging",
+			"targetEnvironmentId": "prod",
+			"idempotencyKey":      fmt.Sprintf("promote-conc-%d", i),
+		}
+		enableArgs := map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging"}
+		go func() {
+			defer wg.Done()
+			r, err := admin.CallTool(context.Background(), &sdk.CallToolParams{Name: "deployment_promote", Arguments: promoteArgs})
+			if err != nil || r.IsError {
+				problems <- fmt.Sprintf("admin promote failed: err=%v isError=%v", err, r != nil && r.IsError)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			r, err := member.CallTool(context.Background(), &sdk.CallToolParams{Name: "deployment_promote", Arguments: promoteArgs})
+			b, _ := json.Marshal(r)
+			if err != nil || !r.IsError || !strings.Contains(string(b), "PERMISSION_DENIED") {
+				problems <- fmt.Sprintf("member promote must be denied: err=%v body=%s", err, string(b))
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			r, err := admin.CallTool(context.Background(), &sdk.CallToolParams{Name: "app_environment_enable", Arguments: enableArgs})
+			if err != nil || r.IsError {
+				problems <- fmt.Sprintf("admin enable failed: err=%v isError=%v", err, r != nil && r.IsError)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			r, err := member.CallTool(context.Background(), &sdk.CallToolParams{Name: "app_environment_enable", Arguments: enableArgs})
+			b, _ := json.Marshal(r)
+			if err != nil || !r.IsError || !strings.Contains(string(b), "PERMISSION_DENIED") {
+				problems <- fmt.Sprintf("member enable must be denied: err=%v body=%s", err, string(b))
+			}
+		}()
+	}
+	wg.Wait()
+	close(problems)
+	for problem := range problems {
+		t.Error(problem)
+	}
+}

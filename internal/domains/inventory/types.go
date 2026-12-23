@@ -158,4 +158,64 @@ type ExecutionSummary struct {
 	AutoRecoveryEnabled bool      `json:"autoRecoveryEnabled"`
 	Ready               bool      `json:"ready"`
 	Reason              string    `json:"reason,omitempty"`
+	EnvironmentID       string    `json:"environmentId,omitempty"`
+	EnvironmentSlug     string    `json:"environmentSlug,omitempty"`
+}
+
+// EnvironmentView is the read model for one named deployment environment
+// (cluster node, optional build node, image registry, base domain, and defaults).
+type EnvironmentView struct {
+	ID                  string    `json:"id"`
+	Slug                string    `json:"slug"`
+	Name                string    `json:"name"`
+	Description         string    `json:"description"`
+	ClusterNodeID       string    `json:"clusterNodeId"`
+	ClusterNodeName     string    `json:"clusterNodeName"`
+	BuildNodeID         string    `json:"buildNodeId,omitempty"`
+	RegistryID          string    `json:"registryId"`
+	RepositoryPrefix    string    `json:"repositoryPrefix"`
+	BaseDomain          string    `json:"baseDomain"`
+	ResourceDefault     Resources `json:"resourceDefault"`
+	ResourceLimits      Resources `json:"resourceLimits"`
+	AutoRecoveryEnabled bool      `json:"autoRecoveryEnabled"`
+	SortOrder           int32     `json:"sortOrder"`
+	IsDefault           bool      `json:"isDefault"`
+	Revision            int64     `json:"revision"`
+	CreatedAt           time.Time `json:"createdAt"`
+	UpdatedAt           time.Time `json:"updatedAt"`
+}
+
+// CreateEnvironmentInput carries global-admin parameters for creating one
+// named deployment environment.
+type CreateEnvironmentInput struct {
+	Slug                string
+	Name                string
+	Description         string
+	ClusterNodeID       string
+	BuildNodeID         string
+	RegistryID          string
+	RepositoryPrefix    string
+	BaseDomain          string
+	ResourceDefault     Resources
+	ResourceLimits      Resources
+	AutoRecoveryEnabled bool
+	SortOrder           int32
+	IsDefault           bool
+}
+
+// UpdateEnvironmentInput carries global-admin updates to an existing
+// deployment environment guarded by ExpectedRevision.
+type UpdateEnvironmentInput struct {
+	Name                string
+	Description         string
+	ClusterNodeID       string
+	BuildNodeID         string
+	RegistryID          string
+	RepositoryPrefix    string
+	BaseDomain          string
+	ResourceDefault     Resources
+	ResourceLimits      Resources
+	AutoRecoveryEnabled bool
+	SortOrder           int32
+	ExpectedRevision    int64
 }

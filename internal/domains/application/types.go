@@ -45,3 +45,26 @@ type MemberPage struct {
 	Items      []MemberView `json:"items"`
 	NextCursor string       `json:"nextCursor,omitempty"`
 }
+
+// AppEnvironmentView describes one deployment environment enabled (or
+// disabled) for an application, combined with its live runtime state, latest
+// configuration revision, and any in-flight deployment operation.
+type AppEnvironmentView struct {
+	EnvironmentID         string `json:"environmentId"`
+	EnvironmentSlug       string `json:"environmentSlug"`
+	EnvironmentName       string `json:"environmentName"`
+	ClusterNodeID         string `json:"clusterNodeId"`
+	ClusterNodeName       string `json:"clusterNodeName"`
+	AddressSuffix         string `json:"addressSuffix"`
+	DefaultDomain         string `json:"defaultDomain"`
+	InternalHost          string `json:"internalHost"`
+	Status                string `json:"status"`
+	ObservedState         string `json:"observedState"`
+	ServingReleaseID      string `json:"servingReleaseId"`
+	ActiveOperationState  string `json:"activeOperationState"`
+	IsDefault             bool   `json:"isDefault"`
+	DesiredReplicas       int32  `json:"desiredReplicas"`
+	ReadyReplicas         int32  `json:"readyReplicas"`
+	LatestConfigRevision  int64  `json:"latestConfigRevision"`
+	LatestConfigConfirmed bool   `json:"latestConfigConfirmed"`
+}

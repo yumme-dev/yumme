@@ -33,8 +33,14 @@ func validateArtifactOrImage(artifactID, imageRef, registryID string) bool {
 	return artifactID == "" && (registryID == "" || validID(registryID))
 }
 
+type runtimeStatusInput struct {
+	appTarget
+	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+}
+
 type deployPreviewInput struct {
 	appTarget
+	EnvironmentID          string        `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
 	ArtifactID             string        `json:"artifactId,omitempty" jsonschema:"新发布时传入已验证产物 ID；回滚预检可省略"`
 	ImageRef               string        `json:"imageRef,omitempty" jsonschema:"直发镜像引用（如 nginx:1.27、ghcr.io/org/app:v1）；与 artifactId 互斥"`
 	RegistryID             string        `json:"registryId,omitempty" jsonschema:"可选托管仓库凭据 ID，仅 imageRef 有效"`
@@ -46,6 +52,7 @@ type deployPreviewInput struct {
 
 type deployInput struct {
 	appTarget
+	EnvironmentID          string        `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
 	ArtifactID             string        `json:"artifactId"`
 	ImageRef               string        `json:"imageRef,omitempty" jsonschema:"直发镜像引用；与 artifactId 互斥"`
 	RegistryID             string        `json:"registryId,omitempty" jsonschema:"可选托管仓库凭据 ID，仅 imageRef 有效"`
@@ -53,6 +60,17 @@ type deployInput struct {
 	ExpectedPolicyRevision int64         `json:"expectedPolicyRevision"`
 	Expected               expectedInput `json:"expected"`
 	IdempotencyKey         string        `json:"idempotencyKey"`
+}
+
+type promoteInput struct {
+	appTarget
+	SourceEnvironmentID    string         `json:"sourceEnvironmentId" jsonschema:"源部署环境 ID 或标识（slug）"`
+	TargetEnvironmentID    string         `json:"targetEnvironmentId" jsonschema:"目标部署环境 ID 或标识（slug）"`
+	SourceReleaseID        string         `json:"sourceReleaseId,omitempty" jsonschema:"可选源发布 ID；留空表示提升源环境当前运行中的 release"`
+	RuntimeConfigRevision  int64          `json:"runtimeConfigRevision,omitempty" jsonschema:"可选目标环境运行配置版本；0 或省略表示使用目标环境最新已确认配置"`
+	ExpectedPolicyRevision int64          `json:"expectedPolicyRevision,omitempty" jsonschema:"可选目标环境策略版本；0 或省略表示不校验版本"`
+	Expected               *expectedInput `json:"expected,omitempty" jsonschema:"可选目标环境预期运行状态；首次提升到空目标环境可省略"`
+	IdempotencyKey         string         `json:"idempotencyKey" jsonschema:"幂等键，相同键只能重试相同请求"`
 }
 
 type deploymentGetInput struct {
@@ -63,10 +81,12 @@ type deploymentGetInput struct {
 type deploymentListInput struct {
 	appTarget
 	pageInput
+	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
 }
 
 type rollbackInput struct {
 	appTarget
+	EnvironmentID          string        `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
 	TargetReleaseID        string        `json:"targetReleaseId"`
 	ExpectedPolicyRevision int64         `json:"expectedPolicyRevision"`
 	Expected               expectedInput `json:"expected"`
@@ -75,6 +95,7 @@ type rollbackInput struct {
 
 type changeInput struct {
 	appTarget
+	EnvironmentID  string        `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
 	Expected       expectedInput `json:"expected"`
 	IdempotencyKey string        `json:"idempotencyKey"`
 }
@@ -82,23 +103,27 @@ type changeInput struct {
 type runtimeLogsInput struct {
 	appTarget
 	pageInput
-	ReleaseID string `json:"releaseId,omitempty" jsonschema:"按来源发布 ID 筛选"`
-	PodUID    string `json:"podUid,omitempty" jsonschema:"按 Pod UID 筛选"`
-	Container string `json:"container,omitempty" jsonschema:"按容器名筛选"`
-	Since     string `json:"since,omitempty" jsonschema:"RFC3339 起始时间"`
-	Until     string `json:"until,omitempty" jsonschema:"RFC3339 截止时间"`
+	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	ReleaseID     string `json:"releaseId,omitempty" jsonschema:"按来源发布 ID 筛选"`
+	PodUID        string `json:"podUid,omitempty" jsonschema:"按 Pod UID 筛选"`
+	Container     string `json:"container,omitempty" jsonschema:"按容器名筛选"`
+	Since         string `json:"since,omitempty" jsonschema:"RFC3339 起始时间"`
+	Until         string `json:"until,omitempty" jsonschema:"RFC3339 截止时间"`
 }
 
 type runtimeMetricsInput struct {
 	appTarget
-	Since string `json:"since,omitempty" jsonschema:"RFC3339 起始时间"`
-	Until string `json:"until,omitempty" jsonschema:"RFC3339 截止时间"`
+	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	Since         string `json:"since,omitempty" jsonschema:"RFC3339 起始时间"`
+	Until         string `json:"until,omitempty" jsonschema:"RFC3339 截止时间"`
 }
 
 type releaseView struct {
 	ID                 string    `json:"id"`
 	WorkspaceID        string    `json:"workspaceId"`
 	ApplicationID      string    `json:"applicationId"`
+	EnvironmentID      string    `json:"environmentId,omitempty"`
+	EnvironmentSlug    string    `json:"environmentSlug,omitempty"`
 	ArtifactID         string    `json:"artifactId"`
 	ArtifactDigest     string    `json:"artifactDigest"`
 	ArtifactRepository string    `json:"artifactRepository"`
@@ -107,20 +132,24 @@ type releaseView struct {
 	ConfigRevision     int64     `json:"configRevision"`
 	PreviousServingID  string    `json:"previousServingId"`
 	RollbackOf         string    `json:"rollbackOf,omitempty"`
+	Source             string    `json:"source,omitempty"`
 	Domains            []string  `json:"domains"`
 	CreatedAt          time.Time `json:"createdAt"`
 }
 
 type deploymentView struct {
-	Release     releaseView `json:"release"`
-	OperationID string      `json:"operationId"`
-	Status      string      `json:"status"`
-	Action      string      `json:"action"`
-	Generation  int64       `json:"generation"`
-	Active      bool        `json:"active"`
-	ErrorCode   string      `json:"errorCode,omitempty"`
-	CreatedAt   time.Time   `json:"createdAt"`
-	FinishedAt  *time.Time  `json:"finishedAt,omitempty"`
+	Release         releaseView `json:"release"`
+	OperationID     string      `json:"operationId"`
+	EnvironmentID   string      `json:"environmentId,omitempty"`
+	EnvironmentSlug string      `json:"environmentSlug,omitempty"`
+	Status          string      `json:"status"`
+	Action          string      `json:"action"`
+	Generation      int64       `json:"generation"`
+	Active          bool        `json:"active"`
+	Replayed        bool        `json:"replayed,omitempty"`
+	ErrorCode       string      `json:"errorCode,omitempty"`
+	CreatedAt       time.Time   `json:"createdAt"`
+	FinishedAt      *time.Time  `json:"finishedAt,omitempty"`
 }
 
 func safeDeployment(v deployment.Result) deploymentView {
@@ -129,6 +158,8 @@ func safeDeployment(v deployment.Result) deploymentView {
 			ID:                 v.Release.ID,
 			WorkspaceID:        v.Release.WorkspaceID,
 			ApplicationID:      v.Release.ApplicationID,
+			EnvironmentID:      v.Release.EnvironmentID,
+			EnvironmentSlug:    v.Release.EnvironmentSlug,
 			ArtifactID:         v.Release.Artifact.ID,
 			ArtifactDigest:     v.Release.Artifact.Digest,
 			ArtifactRepository: v.Release.Artifact.Repository,
@@ -137,29 +168,33 @@ func safeDeployment(v deployment.Result) deploymentView {
 			ConfigRevision:     v.Release.RuntimeConfigRevision,
 			PreviousServingID:  v.Release.PreviousServingID,
 			RollbackOf:         v.Release.RollbackOf,
+			Source:             v.Release.Source,
 			Domains:            v.Release.Domains,
 			CreatedAt:          v.Release.CreatedAt,
 		},
-		OperationID: v.Operation.ID,
-		Status:      v.Operation.State,
-		Action:      v.Operation.Action,
-		Generation:  v.Operation.Generation,
-		Active:      v.Operation.Active,
-		ErrorCode:   v.Operation.ErrorCode,
-		CreatedAt:   v.Operation.CreatedAt,
-		FinishedAt:  v.Operation.FinishedAt,
+		OperationID:     v.Operation.ID,
+		EnvironmentID:   v.Operation.EnvironmentID,
+		EnvironmentSlug: v.Operation.EnvironmentSlug,
+		Status:          v.Operation.State,
+		Action:          v.Operation.Action,
+		Generation:      v.Operation.Generation,
+		Active:          v.Operation.Active,
+		Replayed:        v.Replayed,
+		ErrorCode:       v.Operation.ErrorCode,
+		CreatedAt:       v.Operation.CreatedAt,
+		FinishedAt:      v.Operation.FinishedAt,
 	}
 }
 
 func registerDeploymentTools(server *sdk.Server, s scope) {
-	typedTool(server, "runtime_status", "读取应用当前期望状态、实际观察与正在服务的 release；缺测不会当作正常。", annotations(true, false, true, false), func(ctx context.Context, in appTarget) (any, *sdk.CallToolResult) {
+	typedTool(server, "runtime_status", "读取应用当前期望状态、实际观察与正在服务的 release；缺测不会当作正常。", annotations(true, false, true, false), func(ctx context.Context, in runtimeStatusInput) (any, *sdk.CallToolResult) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位无效")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")
 		}
-		v, err := s.services.Deployments.GetStatus(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID)
+		v, err := s.services.Deployments.GetStatusForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -169,8 +204,8 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || !validPage(in.pageInput) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位或分页参数无效")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validPage(in.pageInput) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或分页参数无效")
 		}
 		since, ok := parseOptionalTime(in.Since)
 		if !ok {
@@ -180,7 +215,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if !ok {
 			return nil, toolError("INVALID_ARGUMENT", "until 必须为 RFC3339 时间")
 		}
-		v, err := s.services.Deployments.ListRuntimeLogs(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.RuntimeLogQuery{
+		v, err := s.services.Deployments.ListRuntimeLogsForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, deployment.RuntimeLogQuery{
 			Limit:     in.Limit,
 			Cursor:    in.Cursor,
 			PodUID:    in.PodUID,
@@ -198,8 +233,8 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位无效")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")
 		}
 		since, ok := parseOptionalTime(in.Since)
 		if !ok {
@@ -209,7 +244,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if !ok {
 			return nil, toolError("INVALID_ARGUMENT", "until 必须为 RFC3339 时间")
 		}
-		v, err := s.services.Deployments.ListRuntimeMetrics(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, since, until)
+		v, err := s.services.Deployments.ListRuntimeMetricsForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, since, until)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -221,8 +256,8 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || in.ExpectedPolicyRevision < 1 || !in.Expected.valid() {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位、策略版本或预期运行状态无效")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.ExpectedPolicyRevision < 1 || !in.Expected.valid() {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识、策略版本或预期运行状态无效")
 		}
 		if in.TargetReleaseID == "" && (!validateArtifactOrImage(in.ArtifactID, in.ImageRef, in.RegistryID) || in.RuntimeConfigRevision < 1 || in.Expected.ConfigRevision != in.RuntimeConfigRevision) {
 			return nil, toolError("INVALID_ARGUMENT", "产物或配置版本无效")
@@ -231,6 +266,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 			return nil, toolError("INVALID_ARGUMENT", "目标发布 ID 无效")
 		}
 		v, err := s.services.Deployments.Preview(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.CreateInput{
+			EnvironmentID:          in.EnvironmentID,
 			ArtifactID:             in.ArtifactID,
 			ImageRef:               in.ImageRef,
 			RegistryID:             in.RegistryID,
@@ -254,16 +290,45 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || in.RuntimeConfigRevision < 1 || in.ExpectedPolicyRevision < 1 || !in.Expected.valid() || in.Expected.ConfigRevision != in.RuntimeConfigRevision || !validKey(in.IdempotencyKey) || !validateArtifactOrImage(in.ArtifactID, in.ImageRef, in.RegistryID) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位、产物、版本或幂等键无效")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.RuntimeConfigRevision < 1 || in.ExpectedPolicyRevision < 1 || !in.Expected.valid() || in.Expected.ConfigRevision != in.RuntimeConfigRevision || !validKey(in.IdempotencyKey) || !validateArtifactOrImage(in.ArtifactID, in.ImageRef, in.RegistryID) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识、产物、版本或幂等键无效")
 		}
 		v, err := s.services.Deployments.CreateDeployment(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.CreateInput{
+			EnvironmentID:          in.EnvironmentID,
 			ArtifactID:             in.ArtifactID,
 			ImageRef:               in.ImageRef,
 			RegistryID:             in.RegistryID,
 			RuntimeConfigRevision:  in.RuntimeConfigRevision,
 			ExpectedPolicyRevision: in.ExpectedPolicyRevision,
 			Expected:               in.Expected.domain(),
+			IdempotencyKey:         in.IdempotencyKey,
+		})
+		if err != nil {
+			return nil, failure(err)
+		}
+		return safeDeployment(v), nil
+	})
+	typedTool(server, "deployment_promote", "免重建将源环境的不可变 release 一键提升到目标环境，沿用源镜像产物与目标环境运行配置。", annotations(false, true, true, true), func(ctx context.Context, in promoteInput) (any, *sdk.CallToolResult) {
+		if err := s.checkAuth(ctx); err != nil {
+			return nil, err
+		}
+		if !validApp(in.appTarget) || !validID(in.SourceEnvironmentID) || !validID(in.TargetEnvironmentID) || (in.SourceReleaseID != "" && !validID(in.SourceReleaseID)) || in.RuntimeConfigRevision < 0 || in.ExpectedPolicyRevision < 0 || !validKey(in.IdempotencyKey) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、源/目标环境、版本或幂等键无效")
+		}
+		var expected deployment.Expected
+		if in.Expected != nil {
+			if !in.Expected.valid() {
+				return nil, toolError("INVALID_ARGUMENT", "预期运行状态无效")
+			}
+			expected = in.Expected.domain()
+		}
+		v, err := s.services.Deployments.PromoteDeployment(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.PromoteInput{
+			SourceEnvironmentID:    in.SourceEnvironmentID,
+			TargetEnvironmentID:    in.TargetEnvironmentID,
+			SourceReleaseID:        in.SourceReleaseID,
+			RuntimeConfigRevision:  in.RuntimeConfigRevision,
+			ExpectedPolicyRevision: in.ExpectedPolicyRevision,
+			Expected:               expected,
 			IdempotencyKey:         in.IdempotencyKey,
 		})
 		if err != nil {
@@ -288,10 +353,10 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || !validPage(in.pageInput) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位或分页参数无效")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validPage(in.pageInput) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或分页参数无效")
 		}
-		v, err := s.services.Deployments.List(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.Limit, in.Cursor)
+		v, err := s.services.Deployments.ListForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.Limit, in.Cursor)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -308,10 +373,11 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || !validID(in.TargetReleaseID) || in.ExpectedPolicyRevision < 1 || !in.Expected.valid() || !validKey(in.IdempotencyKey) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位、目标、版本或幂等键无效")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validID(in.TargetReleaseID) || in.ExpectedPolicyRevision < 1 || !in.Expected.valid() || !validKey(in.IdempotencyKey) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识、目标、版本或幂等键无效")
 		}
 		v, err := s.services.Deployments.Rollback(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.RollbackInput{
+			EnvironmentID:          in.EnvironmentID,
 			TargetReleaseID:        in.TargetReleaseID,
 			ExpectedPolicyRevision: in.ExpectedPolicyRevision,
 			Expected:               in.Expected.domain(),
@@ -327,10 +393,14 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			if !validApp(in.appTarget) || !in.Expected.valid() || !validKey(in.IdempotencyKey) {
-				return nil, toolError("INVALID_ARGUMENT", "应用定位、预期版本或幂等键无效")
+			if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !in.Expected.valid() || !validKey(in.IdempotencyKey) {
+				return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识、预期版本或幂等键无效")
 			}
-			v, err := call(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.ChangeInput{Expected: in.Expected.domain(), IdempotencyKey: in.IdempotencyKey})
+			v, err := call(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.ChangeInput{
+				EnvironmentID:  in.EnvironmentID,
+				Expected:       in.Expected.domain(),
+				IdempotencyKey: in.IdempotencyKey,
+			})
 			if err != nil {
 				return nil, failure(err)
 			}

@@ -1,6 +1,8 @@
 package clientcli
 
 import (
+	"strings"
+
 	"github.com/spf13/cobra"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 )
@@ -27,7 +29,7 @@ func (f expectedFlags) expected() *platformv1.ExpectedRuntime {
 	return &platformv1.ExpectedRuntime{Generation: f.generation, ServingReleaseId: f.serving, ConfigRevision: f.config}
 }
 func (a *clientApp) deploymentCommand() *cobra.Command {
-	root := a.deploySourceCommand()
+	root, envID := a.deploySourceCommand()
 	status := &cobra.Command{Use: "status", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		c, p, e := a.client()
 		if e != nil {
@@ -37,7 +39,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 		if e != nil {
 			return e
 		}
-		return c.runtimeStatus(cmd, w, id)
+		return c.runtimeStatus(cmd, w, id, *envID)
 	}}
 	get := &cobra.Command{Use: "get OPERATION_ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		c, p, e := a.client()
@@ -65,7 +67,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 		if e != nil {
 			return e
 		}
-		r, e := c.deployment.ListDeployments(cmd.Context(), auth(c.token, &platformv1.ListDeploymentsRequest{WorkspaceId: w, ApplicationId: id, Limit: limit, Cursor: cursor}))
+		r, e := c.deployment.ListDeployments(cmd.Context(), auth(c.token, &platformv1.ListDeploymentsRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, Limit: limit, Cursor: cursor}))
 		if e != nil {
 			return rpcError(e)
 		}
@@ -102,7 +104,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 		if len(args) > 0 {
 			artifactID = args[0]
 		}
-		r, e := c.deployment.CreateDeployment(cmd.Context(), auth(c.token, &platformv1.CreateDeploymentRequest{WorkspaceId: w, ApplicationId: id, ArtifactId: artifactID, ImageRef: createImage, RegistryId: createRegistry, RuntimeConfigRevision: runtimeRevision, ExpectedPolicyRevision: f.policy, Expected: f.expected(), IdempotencyKey: key}))
+		r, e := c.deployment.CreateDeployment(cmd.Context(), auth(c.token, &platformv1.CreateDeploymentRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, ArtifactId: artifactID, ImageRef: createImage, RegistryId: createRegistry, RuntimeConfigRevision: runtimeRevision, ExpectedPolicyRevision: f.policy, Expected: f.expected(), IdempotencyKey: key}))
 		if e != nil {
 			return rpcError(e)
 		}
@@ -127,7 +129,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 		if e != nil {
 			return e
 		}
-		r, e := c.deployment.RollbackDeployment(cmd.Context(), auth(c.token, &platformv1.RollbackDeploymentRequest{WorkspaceId: w, ApplicationId: id, TargetReleaseId: args[0], ExpectedPolicyRevision: rb.policy, Expected: rb.expected(), IdempotencyKey: key}))
+		r, e := c.deployment.RollbackDeployment(cmd.Context(), auth(c.token, &platformv1.RollbackDeploymentRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, TargetReleaseId: args[0], ExpectedPolicyRevision: rb.policy, Expected: rb.expected(), IdempotencyKey: key}))
 		if e != nil {
 			return rpcError(e)
 		}
@@ -148,7 +150,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 			return e
 		}
 		r, e := c.deployment.PreviewDeployment(cmd.Context(), auth(c.token, &platformv1.PreviewDeploymentRequest{
-			WorkspaceId: w, ApplicationId: id, ArtifactId: previewArtifact, RuntimeConfigRevision: previewRuntimeRev,
+			WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, ArtifactId: previewArtifact, RuntimeConfigRevision: previewRuntimeRev,
 			TargetReleaseId: previewTargetRelease, ImageRef: previewImage, RegistryId: previewRegistry,
 			ExpectedPolicyRevision: pv.policy, Expected: pv.expected(),
 		}))
@@ -181,7 +183,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 				return e
 			}
 			actions := map[string]string{"start": "START", "stop": "STOP", "restart": "RESTART"}
-			r, e := c.deployment.ChangeRuntime(cmd.Context(), auth(c.token, &platformv1.ChangeRuntimeRequest{WorkspaceId: w, ApplicationId: id, Action: actions[action], Expected: eflags.expected(), IdempotencyKey: key}))
+			r, e := c.deployment.ChangeRuntime(cmd.Context(), auth(c.token, &platformv1.ChangeRuntimeRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, Action: actions[action], Expected: eflags.expected(), IdempotencyKey: key}))
 			if e != nil {
 				return rpcError(e)
 			}
@@ -191,4 +193,93 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 		root.AddCommand(cmd)
 	}
 	return root
+}
+
+// promoteCommand wires `yumme promote` to DeploymentService.PromoteDeployment,
+// promoting an immutable release from --from to --to without rebuilding.
+func (a *clientApp) promoteCommand() *cobra.Command {
+	var appFlag, fromEnv, toEnv, releaseID, idempotencyKey, expectedServing string
+	var runtimeRevision, policyRevision, expectedGeneration, expectedConfig int64
+	cmd := &cobra.Command{
+		Use:   "promote",
+		Short: "免重建将源环境的不可变 release 一键提升到目标环境",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			from := strings.TrimSpace(fromEnv)
+			to := strings.TrimSpace(toEnv)
+			if from == "" || to == "" {
+				return fail("INVALID_ARGUMENT", 2, false, "必须同时提供 --from 和 --to 环境标识")
+			}
+			if from == to {
+				return fail("INVALID_ARGUMENT", 2, false, "源环境与目标环境不能相同")
+			}
+			c, p, err := a.client()
+			if err != nil {
+				return err
+			}
+			if appFlag != "" {
+				if cmd.Flags().Changed("application") {
+					if flagApp, _ := cmd.Flags().GetString("application"); flagApp != "" && flagApp != appFlag {
+						return fail("INVALID_ARGUMENT", 2, false, "--app 与 --application 不一致")
+					}
+				}
+				p.Application = appFlag
+			}
+			var ws, app string
+			if p.Workspace != "" && p.Application != "" {
+				ws, app = p.Workspace, p.Application
+			} else if root, dirErr := projectDirectory("."); dirErr == nil {
+				if bound, ok := p.Projects[root]; ok {
+					if p.Workspace == "" {
+						p.Workspace = bound.Workspace
+					}
+					if p.Application == "" {
+						p.Application = bound.Application
+					}
+				}
+				ws, app, err = requireTarget(p)
+			} else {
+				ws, app, err = requireTarget(p)
+			}
+			if err != nil {
+				return err
+			}
+			key, err := mutationKey(cmd, idempotencyKey)
+			if err != nil {
+				return err
+			}
+			r, err := c.deployment.PromoteDeployment(cmd.Context(), auth(c.token, &platformv1.PromoteDeploymentRequest{
+				WorkspaceId:            ws,
+				ApplicationId:          app,
+				SourceEnvironmentId:    from,
+				TargetEnvironmentId:    to,
+				SourceReleaseId:        strings.TrimSpace(releaseID),
+				RuntimeConfigRevision:  runtimeRevision,
+				ExpectedPolicyRevision: policyRevision,
+				Expected: &platformv1.ExpectedRuntime{
+					Generation:       expectedGeneration,
+					ServingReleaseId: expectedServing,
+					ConfigRevision:   expectedConfig,
+				},
+				IdempotencyKey: key,
+			}))
+			if err != nil {
+				return rpcError(err)
+			}
+			return output(cmd, r.Msg)
+		},
+	}
+	cmd.Flags().StringVar(&appFlag, "app", "", "应用 ID（与 --application 等效）")
+	cmd.Flags().StringVar(&fromEnv, "from", "", "源部署环境 ID 或标识（slug）")
+	cmd.Flags().StringVar(&toEnv, "to", "", "目标部署环境 ID 或标识（slug）")
+	cmd.Flags().StringVar(&releaseID, "release", "", "可选源发布 ID；留空表示提升源环境当前运行中的 release")
+	cmd.Flags().Int64Var(&runtimeRevision, "runtime-revision", 0, "可选目标环境运行配置版本；0 表示使用最新已确认配置")
+	cmd.Flags().Int64Var(&policyRevision, "policy-revision", 0, "可选目标环境策略版本；0 表示不校验")
+	cmd.Flags().Int64Var(&expectedGeneration, "expected-generation", 0, "目标环境预期运行 generation")
+	cmd.Flags().Int64Var(&expectedConfig, "expected-config-revision", 0, "目标环境预期配置版本")
+	cmd.Flags().StringVar(&expectedServing, "expected-serving-release", "", "目标环境预期正在服务的 release ID")
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "重试沿用同一键与输入")
+	_ = cmd.MarkFlagRequired("from")
+	_ = cmd.MarkFlagRequired("to")
+	return cmd
 }

@@ -9,29 +9,38 @@ import (
 
 type runtimeConfigGetInput struct {
 	appTarget
-	Revision int64 `json:"revision,omitempty" jsonschema:"可选的历史配置版本号，0 或省略表示读取最新版本"`
+	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	Revision      int64  `json:"revision,omitempty" jsonschema:"可选的历史配置版本号，0 或省略表示读取最新版本"`
 }
 
 type runtimeConfigSaveInput struct {
 	appTarget
-	Config runtimeconfig.Input `json:"config" jsonschema:"完整运行配置；必须包含 expectedRevision 和 idempotencyKey"`
+	EnvironmentID string              `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	Config        runtimeconfig.Input `json:"config" jsonschema:"完整运行配置；必须包含 expectedRevision 和 idempotencyKey"`
 }
 
 type runtimeConfigCompareInput struct {
 	appTarget
-	BaseRevision   int64 `json:"baseRevision" jsonschema:"基准配置版本号"`
-	TargetRevision int64 `json:"targetRevision" jsonschema:"目标配置版本号"`
+	EnvironmentID  string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	BaseRevision   int64  `json:"baseRevision" jsonschema:"基准配置版本号"`
+	TargetRevision int64  `json:"targetRevision" jsonschema:"目标配置版本号"`
 }
 
 type runtimeConfigRestoreInput struct {
 	appTarget
+	EnvironmentID    string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
 	SourceRevision   int64  `json:"sourceRevision" jsonschema:"要恢复的历史配置版本号"`
 	ExpectedRevision int64  `json:"expectedRevision" jsonschema:"当前最新配置版本号"`
 	IdempotencyKey   string `json:"idempotencyKey" jsonschema:"幂等键"`
 }
 
+type runtimeConfigView struct {
+	runtimeconfig.View
+	EnvironmentID string `json:"environmentId,omitempty"`
+}
+
 func safeConfig(v runtimeconfig.View) runtimeconfig.View {
-	// 不信任下游 DTO 对敏感值的处理，边界再次清空。
+	// Scrub sensitive values again at the MCP boundary without trusting downstream DTOs.
 	for i := range v.Variables {
 		if v.Variables[i].Sensitive {
 			v.Variables[i].Value = ""
@@ -45,52 +54,57 @@ func safeConfig(v runtimeconfig.View) runtimeconfig.View {
 	return v
 }
 
+func safeConfigWithEnv(v runtimeconfig.View, envID string) runtimeConfigView {
+	return runtimeConfigView{View: safeConfig(v), EnvironmentID: envID}
+}
+
 func registerRuntimeConfigTools(server *sdk.Server, s scope) {
 	if s.services.RuntimeConfigs == nil {
 		return
 	}
-	typedTool(server, "runtime_config_get", "读取应用运行配置（支持指定历史 revision），敏感值只显示已配置状态。", annotations(true, false, true, false), func(ctx context.Context, in runtimeConfigGetInput) (any, *sdk.CallToolResult) {
+	typedTool(server, "runtime_config_get", "读取应用运行配置（支持指定环境与历史 revision），敏感值只显示已配置状态。", annotations(true, false, true, false), func(ctx context.Context, in runtimeConfigGetInput) (any, *sdk.CallToolResult) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || in.Revision < 0 {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位或版本号无效")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.Revision < 0 {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或版本号无效")
 		}
 		var (
-			out runtimeconfig.View
-			err error
+			out   runtimeconfig.View
+			envID string
+			err   error
 		)
 		if in.Revision == 0 {
-			out, err = s.services.RuntimeConfigs.Get(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID)
+			out, envID, err = s.services.RuntimeConfigs.GetForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID)
 		} else {
-			out, err = s.services.RuntimeConfigs.GetRevision(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.Revision)
+			out, envID, err = s.services.RuntimeConfigs.GetRevisionForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.Revision)
 		}
 		if err != nil {
 			return nil, failure(err)
 		}
-		return safeConfig(out), nil
+		return safeConfigWithEnv(out, envID), nil
 	})
 	typedTool(server, "runtime_config_save", "保存完整运行配置版本（不自动部署）。相同幂等键只能重试相同请求。", annotations(false, true, true, false), func(ctx context.Context, in runtimeConfigSaveInput) (any, *sdk.CallToolResult) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || !validKey(in.Config.IdempotencyKey) || in.Config.ExpectedRevision < 0 {
-			return nil, toolError("INVALID_ARGUMENT", "必须提供有效应用定位、幂等键与非负 expectedRevision")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validKey(in.Config.IdempotencyKey) || in.Config.ExpectedRevision < 0 {
+			return nil, toolError("INVALID_ARGUMENT", "必须提供有效应用定位、环境标识、幂等键与非负 expectedRevision")
 		}
-		out, err := s.services.RuntimeConfigs.Save(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.Config)
+		out, envID, err := s.services.RuntimeConfigs.SaveForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.Config)
 		if err != nil {
 			return nil, failure(err)
 		}
-		return safeConfig(out), nil
+		return safeConfigWithEnv(out, envID), nil
 	})
 	typedTool(server, "runtime_config_compare", "对比应用两个运行配置版本之间的差异（不包含敏感值明文）。", annotations(true, false, true, false), func(ctx context.Context, in runtimeConfigCompareInput) (any, *sdk.CallToolResult) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || in.BaseRevision < 1 || in.TargetRevision < 1 {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位或配置版本号无效")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.BaseRevision < 1 || in.TargetRevision < 1 {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或配置版本号无效")
 		}
-		changes, err := s.services.RuntimeConfigs.Compare(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.BaseRevision, in.TargetRevision)
+		changes, err := s.services.RuntimeConfigs.CompareForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.BaseRevision, in.TargetRevision)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -100,13 +114,13 @@ func registerRuntimeConfigTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || in.SourceRevision < 1 || in.ExpectedRevision < 0 || !validKey(in.IdempotencyKey) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位、版本号或幂等键无效")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.SourceRevision < 1 || in.ExpectedRevision < 0 || !validKey(in.IdempotencyKey) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识、版本号或幂等键无效")
 		}
-		out, err := s.services.RuntimeConfigs.RestoreRevision(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.SourceRevision, in.ExpectedRevision, in.IdempotencyKey)
+		out, envID, err := s.services.RuntimeConfigs.RestoreRevisionForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.SourceRevision, in.ExpectedRevision, in.IdempotencyKey)
 		if err != nil {
 			return nil, failure(err)
 		}
-		return safeConfig(out), nil
+		return safeConfigWithEnv(out, envID), nil
 	})
 }

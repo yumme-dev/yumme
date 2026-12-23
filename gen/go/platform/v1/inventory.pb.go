@@ -490,8 +490,11 @@ type ExecutionSummary struct {
 	AutoRecoveryEnabled bool                   `protobuf:"varint,9,opt,name=auto_recovery_enabled,json=autoRecoveryEnabled,proto3" json:"auto_recovery_enabled,omitempty"`
 	Ready               bool                   `protobuf:"varint,10,opt,name=ready,proto3" json:"ready,omitempty"`
 	Reason              string                 `protobuf:"bytes,11,opt,name=reason,proto3" json:"reason,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Resolved deployment environment; "" resolves to the built-in default.
+	EnvironmentId   string `protobuf:"bytes,12,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	EnvironmentSlug string `protobuf:"bytes,13,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ExecutionSummary) Reset() {
@@ -597,6 +600,20 @@ func (x *ExecutionSummary) GetReady() bool {
 func (x *ExecutionSummary) GetReason() string {
 	if x != nil {
 		return x.Reason
+	}
+	return ""
+}
+
+func (x *ExecutionSummary) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *ExecutionSummary) GetEnvironmentSlug() string {
+	if x != nil {
+		return x.EnvironmentSlug
 	}
 	return ""
 }
@@ -1735,6 +1752,7 @@ type ResolveExecutionRequest struct {
 	ApplicationId          string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
 	ExpectedPolicyRevision int64                  `protobuf:"varint,3,opt,name=expected_policy_revision,json=expectedPolicyRevision,proto3" json:"expected_policy_revision,omitempty"`
 	Runtime                bool                   `protobuf:"varint,4,opt,name=runtime,proto3" json:"runtime,omitempty"`
+	EnvironmentId          string                 `protobuf:"bytes,5,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -1795,6 +1813,13 @@ func (x *ResolveExecutionRequest) GetRuntime() bool {
 		return x.Runtime
 	}
 	return false
+}
+
+func (x *ResolveExecutionRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
 }
 
 type ResolveExecutionResponse struct {
@@ -3744,6 +3769,809 @@ func (x *TriggerPlatformUpgradeResponse) GetMessage() string {
 	return ""
 }
 
+// Deployment environment: one cluster node + build node + registry + base
+// domain combination applications are deployed into. The built-in default
+// environment carries the former instance-wide execution policy.
+type Environment struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Id                  string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Slug                string                 `protobuf:"bytes,2,opt,name=slug,proto3" json:"slug,omitempty"`
+	Name                string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	Description         string                 `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
+	ClusterNodeId       string                 `protobuf:"bytes,5,opt,name=cluster_node_id,json=clusterNodeId,proto3" json:"cluster_node_id,omitempty"`
+	ClusterNodeName     string                 `protobuf:"bytes,6,opt,name=cluster_node_name,json=clusterNodeName,proto3" json:"cluster_node_name,omitempty"`
+	BuildNodeId         string                 `protobuf:"bytes,7,opt,name=build_node_id,json=buildNodeId,proto3" json:"build_node_id,omitempty"`
+	RegistryId          string                 `protobuf:"bytes,8,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
+	RepositoryPrefix    string                 `protobuf:"bytes,9,opt,name=repository_prefix,json=repositoryPrefix,proto3" json:"repository_prefix,omitempty"`
+	BaseDomain          string                 `protobuf:"bytes,10,opt,name=base_domain,json=baseDomain,proto3" json:"base_domain,omitempty"`
+	ResourceDefault     *ExecutionResources    `protobuf:"bytes,11,opt,name=resource_default,json=resourceDefault,proto3" json:"resource_default,omitempty"`
+	ResourceLimits      *ExecutionResources    `protobuf:"bytes,12,opt,name=resource_limits,json=resourceLimits,proto3" json:"resource_limits,omitempty"`
+	AutoRecoveryEnabled bool                   `protobuf:"varint,13,opt,name=auto_recovery_enabled,json=autoRecoveryEnabled,proto3" json:"auto_recovery_enabled,omitempty"`
+	SortOrder           int32                  `protobuf:"varint,14,opt,name=sort_order,json=sortOrder,proto3" json:"sort_order,omitempty"`
+	IsDefault           bool                   `protobuf:"varint,15,opt,name=is_default,json=isDefault,proto3" json:"is_default,omitempty"`
+	Revision            int64                  `protobuf:"varint,16,opt,name=revision,proto3" json:"revision,omitempty"`
+	CreatedAt           string                 `protobuf:"bytes,17,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt           string                 `protobuf:"bytes,18,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *Environment) Reset() {
+	*x = Environment{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Environment) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Environment) ProtoMessage() {}
+
+func (x *Environment) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Environment.ProtoReflect.Descriptor instead.
+func (*Environment) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *Environment) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Environment) GetSlug() string {
+	if x != nil {
+		return x.Slug
+	}
+	return ""
+}
+
+func (x *Environment) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *Environment) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *Environment) GetClusterNodeId() string {
+	if x != nil {
+		return x.ClusterNodeId
+	}
+	return ""
+}
+
+func (x *Environment) GetClusterNodeName() string {
+	if x != nil {
+		return x.ClusterNodeName
+	}
+	return ""
+}
+
+func (x *Environment) GetBuildNodeId() string {
+	if x != nil {
+		return x.BuildNodeId
+	}
+	return ""
+}
+
+func (x *Environment) GetRegistryId() string {
+	if x != nil {
+		return x.RegistryId
+	}
+	return ""
+}
+
+func (x *Environment) GetRepositoryPrefix() string {
+	if x != nil {
+		return x.RepositoryPrefix
+	}
+	return ""
+}
+
+func (x *Environment) GetBaseDomain() string {
+	if x != nil {
+		return x.BaseDomain
+	}
+	return ""
+}
+
+func (x *Environment) GetResourceDefault() *ExecutionResources {
+	if x != nil {
+		return x.ResourceDefault
+	}
+	return nil
+}
+
+func (x *Environment) GetResourceLimits() *ExecutionResources {
+	if x != nil {
+		return x.ResourceLimits
+	}
+	return nil
+}
+
+func (x *Environment) GetAutoRecoveryEnabled() bool {
+	if x != nil {
+		return x.AutoRecoveryEnabled
+	}
+	return false
+}
+
+func (x *Environment) GetSortOrder() int32 {
+	if x != nil {
+		return x.SortOrder
+	}
+	return 0
+}
+
+func (x *Environment) GetIsDefault() bool {
+	if x != nil {
+		return x.IsDefault
+	}
+	return false
+}
+
+func (x *Environment) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *Environment) GetCreatedAt() string {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return ""
+}
+
+func (x *Environment) GetUpdatedAt() string {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return ""
+}
+
+type ListEnvironmentsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListEnvironmentsRequest) Reset() {
+	*x = ListEnvironmentsRequest{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListEnvironmentsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListEnvironmentsRequest) ProtoMessage() {}
+
+func (x *ListEnvironmentsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListEnvironmentsRequest.ProtoReflect.Descriptor instead.
+func (*ListEnvironmentsRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{57}
+}
+
+type ListEnvironmentsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Environments  []*Environment         `protobuf:"bytes,1,rep,name=environments,proto3" json:"environments,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListEnvironmentsResponse) Reset() {
+	*x = ListEnvironmentsResponse{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListEnvironmentsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListEnvironmentsResponse) ProtoMessage() {}
+
+func (x *ListEnvironmentsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListEnvironmentsResponse.ProtoReflect.Descriptor instead.
+func (*ListEnvironmentsResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *ListEnvironmentsResponse) GetEnvironments() []*Environment {
+	if x != nil {
+		return x.Environments
+	}
+	return nil
+}
+
+type CreateEnvironmentRequest struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Slug                string                 `protobuf:"bytes,1,opt,name=slug,proto3" json:"slug,omitempty"`
+	Name                string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Description         string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	ClusterNodeId       string                 `protobuf:"bytes,4,opt,name=cluster_node_id,json=clusterNodeId,proto3" json:"cluster_node_id,omitempty"`
+	BuildNodeId         string                 `protobuf:"bytes,5,opt,name=build_node_id,json=buildNodeId,proto3" json:"build_node_id,omitempty"`
+	RegistryId          string                 `protobuf:"bytes,6,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
+	RepositoryPrefix    string                 `protobuf:"bytes,7,opt,name=repository_prefix,json=repositoryPrefix,proto3" json:"repository_prefix,omitempty"`
+	BaseDomain          string                 `protobuf:"bytes,8,opt,name=base_domain,json=baseDomain,proto3" json:"base_domain,omitempty"`
+	ResourceDefault     *ExecutionResources    `protobuf:"bytes,9,opt,name=resource_default,json=resourceDefault,proto3" json:"resource_default,omitempty"`
+	ResourceLimits      *ExecutionResources    `protobuf:"bytes,10,opt,name=resource_limits,json=resourceLimits,proto3" json:"resource_limits,omitempty"`
+	AutoRecoveryEnabled bool                   `protobuf:"varint,11,opt,name=auto_recovery_enabled,json=autoRecoveryEnabled,proto3" json:"auto_recovery_enabled,omitempty"`
+	SortOrder           int32                  `protobuf:"varint,12,opt,name=sort_order,json=sortOrder,proto3" json:"sort_order,omitempty"`
+	IsDefault           bool                   `protobuf:"varint,13,opt,name=is_default,json=isDefault,proto3" json:"is_default,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *CreateEnvironmentRequest) Reset() {
+	*x = CreateEnvironmentRequest{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateEnvironmentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateEnvironmentRequest) ProtoMessage() {}
+
+func (x *CreateEnvironmentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateEnvironmentRequest.ProtoReflect.Descriptor instead.
+func (*CreateEnvironmentRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *CreateEnvironmentRequest) GetSlug() string {
+	if x != nil {
+		return x.Slug
+	}
+	return ""
+}
+
+func (x *CreateEnvironmentRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CreateEnvironmentRequest) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *CreateEnvironmentRequest) GetClusterNodeId() string {
+	if x != nil {
+		return x.ClusterNodeId
+	}
+	return ""
+}
+
+func (x *CreateEnvironmentRequest) GetBuildNodeId() string {
+	if x != nil {
+		return x.BuildNodeId
+	}
+	return ""
+}
+
+func (x *CreateEnvironmentRequest) GetRegistryId() string {
+	if x != nil {
+		return x.RegistryId
+	}
+	return ""
+}
+
+func (x *CreateEnvironmentRequest) GetRepositoryPrefix() string {
+	if x != nil {
+		return x.RepositoryPrefix
+	}
+	return ""
+}
+
+func (x *CreateEnvironmentRequest) GetBaseDomain() string {
+	if x != nil {
+		return x.BaseDomain
+	}
+	return ""
+}
+
+func (x *CreateEnvironmentRequest) GetResourceDefault() *ExecutionResources {
+	if x != nil {
+		return x.ResourceDefault
+	}
+	return nil
+}
+
+func (x *CreateEnvironmentRequest) GetResourceLimits() *ExecutionResources {
+	if x != nil {
+		return x.ResourceLimits
+	}
+	return nil
+}
+
+func (x *CreateEnvironmentRequest) GetAutoRecoveryEnabled() bool {
+	if x != nil {
+		return x.AutoRecoveryEnabled
+	}
+	return false
+}
+
+func (x *CreateEnvironmentRequest) GetSortOrder() int32 {
+	if x != nil {
+		return x.SortOrder
+	}
+	return 0
+}
+
+func (x *CreateEnvironmentRequest) GetIsDefault() bool {
+	if x != nil {
+		return x.IsDefault
+	}
+	return false
+}
+
+type CreateEnvironmentResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Environment   *Environment           `protobuf:"bytes,1,opt,name=environment,proto3" json:"environment,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateEnvironmentResponse) Reset() {
+	*x = CreateEnvironmentResponse{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateEnvironmentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateEnvironmentResponse) ProtoMessage() {}
+
+func (x *CreateEnvironmentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateEnvironmentResponse.ProtoReflect.Descriptor instead.
+func (*CreateEnvironmentResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *CreateEnvironmentResponse) GetEnvironment() *Environment {
+	if x != nil {
+		return x.Environment
+	}
+	return nil
+}
+
+// Update mutates an existing environment in place; expected_revision guards
+// concurrent edits. The slug is immutable after creation.
+type UpdateEnvironmentRequest struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	EnvironmentId       string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	Name                string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Description         string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	ClusterNodeId       string                 `protobuf:"bytes,4,opt,name=cluster_node_id,json=clusterNodeId,proto3" json:"cluster_node_id,omitempty"`
+	BuildNodeId         string                 `protobuf:"bytes,5,opt,name=build_node_id,json=buildNodeId,proto3" json:"build_node_id,omitempty"`
+	RegistryId          string                 `protobuf:"bytes,6,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
+	RepositoryPrefix    string                 `protobuf:"bytes,7,opt,name=repository_prefix,json=repositoryPrefix,proto3" json:"repository_prefix,omitempty"`
+	BaseDomain          string                 `protobuf:"bytes,8,opt,name=base_domain,json=baseDomain,proto3" json:"base_domain,omitempty"`
+	ResourceDefault     *ExecutionResources    `protobuf:"bytes,9,opt,name=resource_default,json=resourceDefault,proto3" json:"resource_default,omitempty"`
+	ResourceLimits      *ExecutionResources    `protobuf:"bytes,10,opt,name=resource_limits,json=resourceLimits,proto3" json:"resource_limits,omitempty"`
+	AutoRecoveryEnabled bool                   `protobuf:"varint,11,opt,name=auto_recovery_enabled,json=autoRecoveryEnabled,proto3" json:"auto_recovery_enabled,omitempty"`
+	SortOrder           int32                  `protobuf:"varint,12,opt,name=sort_order,json=sortOrder,proto3" json:"sort_order,omitempty"`
+	ExpectedRevision    int64                  `protobuf:"varint,13,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *UpdateEnvironmentRequest) Reset() {
+	*x = UpdateEnvironmentRequest{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateEnvironmentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateEnvironmentRequest) ProtoMessage() {}
+
+func (x *UpdateEnvironmentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateEnvironmentRequest.ProtoReflect.Descriptor instead.
+func (*UpdateEnvironmentRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *UpdateEnvironmentRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *UpdateEnvironmentRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *UpdateEnvironmentRequest) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *UpdateEnvironmentRequest) GetClusterNodeId() string {
+	if x != nil {
+		return x.ClusterNodeId
+	}
+	return ""
+}
+
+func (x *UpdateEnvironmentRequest) GetBuildNodeId() string {
+	if x != nil {
+		return x.BuildNodeId
+	}
+	return ""
+}
+
+func (x *UpdateEnvironmentRequest) GetRegistryId() string {
+	if x != nil {
+		return x.RegistryId
+	}
+	return ""
+}
+
+func (x *UpdateEnvironmentRequest) GetRepositoryPrefix() string {
+	if x != nil {
+		return x.RepositoryPrefix
+	}
+	return ""
+}
+
+func (x *UpdateEnvironmentRequest) GetBaseDomain() string {
+	if x != nil {
+		return x.BaseDomain
+	}
+	return ""
+}
+
+func (x *UpdateEnvironmentRequest) GetResourceDefault() *ExecutionResources {
+	if x != nil {
+		return x.ResourceDefault
+	}
+	return nil
+}
+
+func (x *UpdateEnvironmentRequest) GetResourceLimits() *ExecutionResources {
+	if x != nil {
+		return x.ResourceLimits
+	}
+	return nil
+}
+
+func (x *UpdateEnvironmentRequest) GetAutoRecoveryEnabled() bool {
+	if x != nil {
+		return x.AutoRecoveryEnabled
+	}
+	return false
+}
+
+func (x *UpdateEnvironmentRequest) GetSortOrder() int32 {
+	if x != nil {
+		return x.SortOrder
+	}
+	return 0
+}
+
+func (x *UpdateEnvironmentRequest) GetExpectedRevision() int64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
+type UpdateEnvironmentResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Environment   *Environment           `protobuf:"bytes,1,opt,name=environment,proto3" json:"environment,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateEnvironmentResponse) Reset() {
+	*x = UpdateEnvironmentResponse{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateEnvironmentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateEnvironmentResponse) ProtoMessage() {}
+
+func (x *UpdateEnvironmentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateEnvironmentResponse.ProtoReflect.Descriptor instead.
+func (*UpdateEnvironmentResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *UpdateEnvironmentResponse) GetEnvironment() *Environment {
+	if x != nil {
+		return x.Environment
+	}
+	return nil
+}
+
+type DeleteEnvironmentRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EnvironmentId string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteEnvironmentRequest) Reset() {
+	*x = DeleteEnvironmentRequest{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteEnvironmentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteEnvironmentRequest) ProtoMessage() {}
+
+func (x *DeleteEnvironmentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteEnvironmentRequest.ProtoReflect.Descriptor instead.
+func (*DeleteEnvironmentRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *DeleteEnvironmentRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+type DeleteEnvironmentResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteEnvironmentResponse) Reset() {
+	*x = DeleteEnvironmentResponse{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteEnvironmentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteEnvironmentResponse) ProtoMessage() {}
+
+func (x *DeleteEnvironmentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteEnvironmentResponse.ProtoReflect.Descriptor instead.
+func (*DeleteEnvironmentResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{64}
+}
+
+// Move the built-in default marker to another environment atomically; the
+// previous default keeps serving existing deployments until re-promoted.
+type SetDefaultEnvironmentRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EnvironmentId string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetDefaultEnvironmentRequest) Reset() {
+	*x = SetDefaultEnvironmentRequest{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetDefaultEnvironmentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetDefaultEnvironmentRequest) ProtoMessage() {}
+
+func (x *SetDefaultEnvironmentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetDefaultEnvironmentRequest.ProtoReflect.Descriptor instead.
+func (*SetDefaultEnvironmentRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *SetDefaultEnvironmentRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+type SetDefaultEnvironmentResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Environment   *Environment           `protobuf:"bytes,1,opt,name=environment,proto3" json:"environment,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetDefaultEnvironmentResponse) Reset() {
+	*x = SetDefaultEnvironmentResponse{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetDefaultEnvironmentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetDefaultEnvironmentResponse) ProtoMessage() {}
+
+func (x *SetDefaultEnvironmentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetDefaultEnvironmentResponse.ProtoReflect.Descriptor instead.
+func (*SetDefaultEnvironmentResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *SetDefaultEnvironmentResponse) GetEnvironment() *Environment {
+	if x != nil {
+		return x.Environment
+	}
+	return nil
+}
+
 var File_platform_v1_inventory_proto protoreflect.FileDescriptor
 
 const file_platform_v1_inventory_proto_rawDesc = "" +
@@ -3800,7 +4628,7 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x15auto_recovery_enabled\x18\t \x01(\bR\x13autoRecoveryEnabled\x12\x1d\n" +
 	"\n" +
 	"created_at\x18\n" +
-	" \x01(\tR\tcreatedAt\"\xd7\x03\n" +
+	" \x01(\tR\tcreatedAt\"\xa9\x04\n" +
 	"\x10ExecutionSummary\x12'\n" +
 	"\x0fpolicy_revision\x18\x01 \x01(\x03R\x0epolicyRevision\x12\x1a\n" +
 	"\bplatform\x18\x02 \x01(\tR\bplatform\x12\x17\n" +
@@ -3813,7 +4641,9 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x15auto_recovery_enabled\x18\t \x01(\bR\x13autoRecoveryEnabled\x12\x14\n" +
 	"\x05ready\x18\n" +
 	" \x01(\bR\x05ready\x12\x16\n" +
-	"\x06reason\x18\v \x01(\tR\x06reason\"@\n" +
+	"\x06reason\x18\v \x01(\tR\x06reason\x12%\n" +
+	"\x0eenvironment_id\x18\f \x01(\tR\renvironmentId\x12)\n" +
+	"\x10environment_slug\x18\r \x01(\tR\x0fenvironmentSlug\"@\n" +
 	"\x10ListNodesRequest\x12\x14\n" +
 	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x16\n" +
 	"\x06cursor\x18\x02 \x01(\tR\x06cursor\"f\n" +
@@ -3894,12 +4724,13 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x15auto_recovery_enabled\x18\b \x01(\bR\x13autoRecoveryEnabled\x12+\n" +
 	"\x11expected_revision\x18\t \x01(\x03R\x10expectedRevision\"S\n" +
 	"\x1bSaveExecutionPolicyResponse\x124\n" +
-	"\x06policy\x18\x01 \x01(\v2\x1c.platform.v1.ExecutionPolicyR\x06policy\"\xb7\x01\n" +
+	"\x06policy\x18\x01 \x01(\v2\x1c.platform.v1.ExecutionPolicyR\x06policy\"\xde\x01\n" +
 	"\x17ResolveExecutionRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x128\n" +
 	"\x18expected_policy_revision\x18\x03 \x01(\x03R\x16expectedPolicyRevision\x12\x18\n" +
-	"\aruntime\x18\x04 \x01(\bR\aruntime\"S\n" +
+	"\aruntime\x18\x04 \x01(\bR\aruntime\x12%\n" +
+	"\x0eenvironment_id\x18\x05 \x01(\tR\renvironmentId\"S\n" +
 	"\x18ResolveExecutionResponse\x127\n" +
 	"\asummary\x18\x01 \x01(\v2\x1d.platform.v1.ExecutionSummaryR\asummary\"J\n" +
 	"\x0fDomainTLSSecret\x12\x16\n" +
@@ -4062,7 +4893,84 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\fserver_image\x18\x02 \x01(\tR\vserverImage\x12!\n" +
 	"\fworker_image\x18\x03 \x01(\tR\vworkerImage\x12(\n" +
 	"\x10migrate_job_name\x18\x04 \x01(\tR\x0emigrateJobName\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage2\xe2\x11\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\"\xb0\x05\n" +
+	"\vEnvironment\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04slug\x18\x02 \x01(\tR\x04slug\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12 \n" +
+	"\vdescription\x18\x04 \x01(\tR\vdescription\x12&\n" +
+	"\x0fcluster_node_id\x18\x05 \x01(\tR\rclusterNodeId\x12*\n" +
+	"\x11cluster_node_name\x18\x06 \x01(\tR\x0fclusterNodeName\x12\"\n" +
+	"\rbuild_node_id\x18\a \x01(\tR\vbuildNodeId\x12\x1f\n" +
+	"\vregistry_id\x18\b \x01(\tR\n" +
+	"registryId\x12+\n" +
+	"\x11repository_prefix\x18\t \x01(\tR\x10repositoryPrefix\x12\x1f\n" +
+	"\vbase_domain\x18\n" +
+	" \x01(\tR\n" +
+	"baseDomain\x12J\n" +
+	"\x10resource_default\x18\v \x01(\v2\x1f.platform.v1.ExecutionResourcesR\x0fresourceDefault\x12H\n" +
+	"\x0fresource_limits\x18\f \x01(\v2\x1f.platform.v1.ExecutionResourcesR\x0eresourceLimits\x122\n" +
+	"\x15auto_recovery_enabled\x18\r \x01(\bR\x13autoRecoveryEnabled\x12\x1d\n" +
+	"\n" +
+	"sort_order\x18\x0e \x01(\x05R\tsortOrder\x12\x1d\n" +
+	"\n" +
+	"is_default\x18\x0f \x01(\bR\tisDefault\x12\x1a\n" +
+	"\brevision\x18\x10 \x01(\x03R\brevision\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x11 \x01(\tR\tcreatedAt\x12\x1d\n" +
+	"\n" +
+	"updated_at\x18\x12 \x01(\tR\tupdatedAt\"\x19\n" +
+	"\x17ListEnvironmentsRequest\"X\n" +
+	"\x18ListEnvironmentsResponse\x12<\n" +
+	"\fenvironments\x18\x01 \x03(\v2\x18.platform.v1.EnvironmentR\fenvironments\"\xa7\x04\n" +
+	"\x18CreateEnvironmentRequest\x12\x12\n" +
+	"\x04slug\x18\x01 \x01(\tR\x04slug\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
+	"\vdescription\x18\x03 \x01(\tR\vdescription\x12&\n" +
+	"\x0fcluster_node_id\x18\x04 \x01(\tR\rclusterNodeId\x12\"\n" +
+	"\rbuild_node_id\x18\x05 \x01(\tR\vbuildNodeId\x12\x1f\n" +
+	"\vregistry_id\x18\x06 \x01(\tR\n" +
+	"registryId\x12+\n" +
+	"\x11repository_prefix\x18\a \x01(\tR\x10repositoryPrefix\x12\x1f\n" +
+	"\vbase_domain\x18\b \x01(\tR\n" +
+	"baseDomain\x12J\n" +
+	"\x10resource_default\x18\t \x01(\v2\x1f.platform.v1.ExecutionResourcesR\x0fresourceDefault\x12H\n" +
+	"\x0fresource_limits\x18\n" +
+	" \x01(\v2\x1f.platform.v1.ExecutionResourcesR\x0eresourceLimits\x122\n" +
+	"\x15auto_recovery_enabled\x18\v \x01(\bR\x13autoRecoveryEnabled\x12\x1d\n" +
+	"\n" +
+	"sort_order\x18\f \x01(\x05R\tsortOrder\x12\x1d\n" +
+	"\n" +
+	"is_default\x18\r \x01(\bR\tisDefault\"W\n" +
+	"\x19CreateEnvironmentResponse\x12:\n" +
+	"\venvironment\x18\x01 \x01(\v2\x18.platform.v1.EnvironmentR\venvironment\"\xc8\x04\n" +
+	"\x18UpdateEnvironmentRequest\x12%\n" +
+	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
+	"\vdescription\x18\x03 \x01(\tR\vdescription\x12&\n" +
+	"\x0fcluster_node_id\x18\x04 \x01(\tR\rclusterNodeId\x12\"\n" +
+	"\rbuild_node_id\x18\x05 \x01(\tR\vbuildNodeId\x12\x1f\n" +
+	"\vregistry_id\x18\x06 \x01(\tR\n" +
+	"registryId\x12+\n" +
+	"\x11repository_prefix\x18\a \x01(\tR\x10repositoryPrefix\x12\x1f\n" +
+	"\vbase_domain\x18\b \x01(\tR\n" +
+	"baseDomain\x12J\n" +
+	"\x10resource_default\x18\t \x01(\v2\x1f.platform.v1.ExecutionResourcesR\x0fresourceDefault\x12H\n" +
+	"\x0fresource_limits\x18\n" +
+	" \x01(\v2\x1f.platform.v1.ExecutionResourcesR\x0eresourceLimits\x122\n" +
+	"\x15auto_recovery_enabled\x18\v \x01(\bR\x13autoRecoveryEnabled\x12\x1d\n" +
+	"\n" +
+	"sort_order\x18\f \x01(\x05R\tsortOrder\x12+\n" +
+	"\x11expected_revision\x18\r \x01(\x03R\x10expectedRevision\"W\n" +
+	"\x19UpdateEnvironmentResponse\x12:\n" +
+	"\venvironment\x18\x01 \x01(\v2\x18.platform.v1.EnvironmentR\venvironment\"A\n" +
+	"\x18DeleteEnvironmentRequest\x12%\n" +
+	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\"\x1b\n" +
+	"\x19DeleteEnvironmentResponse\"E\n" +
+	"\x1cSetDefaultEnvironmentRequest\x12%\n" +
+	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\"[\n" +
+	"\x1dSetDefaultEnvironmentResponse\x12:\n" +
+	"\venvironment\x18\x01 \x01(\v2\x18.platform.v1.EnvironmentR\venvironment2\xdf\x15\n" +
 	"\x10InventoryService\x12h\n" +
 	"\x13ListClusterMachines\x12'.platform.v1.ListClusterMachinesRequest\x1a(.platform.v1.ListClusterMachinesResponse\x12\x83\x01\n" +
 	"\x1cConfigureClusterMachineBuild\x120.platform.v1.ConfigureClusterMachineBuildRequest\x1a1.platform.v1.ConfigureClusterMachineBuildResponse\x12J\n" +
@@ -4088,7 +4996,12 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x17ReadSystemComponentLogs\x12+.platform.v1.ReadSystemComponentLogsRequest\x1a,.platform.v1.ReadSystemComponentLogsResponse\x12\\\n" +
 	"\x0fPruneBuildCache\x12#.platform.v1.PruneBuildCacheRequest\x1a$.platform.v1.PruneBuildCacheResponse\x12k\n" +
 	"\x14CheckPlatformUpgrade\x12(.platform.v1.CheckPlatformUpgradeRequest\x1a).platform.v1.CheckPlatformUpgradeResponse\x12q\n" +
-	"\x16TriggerPlatformUpgrade\x12*.platform.v1.TriggerPlatformUpgradeRequest\x1a+.platform.v1.TriggerPlatformUpgradeResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
+	"\x16TriggerPlatformUpgrade\x12*.platform.v1.TriggerPlatformUpgradeRequest\x1a+.platform.v1.TriggerPlatformUpgradeResponse\x12_\n" +
+	"\x10ListEnvironments\x12$.platform.v1.ListEnvironmentsRequest\x1a%.platform.v1.ListEnvironmentsResponse\x12b\n" +
+	"\x11CreateEnvironment\x12%.platform.v1.CreateEnvironmentRequest\x1a&.platform.v1.CreateEnvironmentResponse\x12b\n" +
+	"\x11UpdateEnvironment\x12%.platform.v1.UpdateEnvironmentRequest\x1a&.platform.v1.UpdateEnvironmentResponse\x12b\n" +
+	"\x11DeleteEnvironment\x12%.platform.v1.DeleteEnvironmentRequest\x1a&.platform.v1.DeleteEnvironmentResponse\x12n\n" +
+	"\x15SetDefaultEnvironment\x12).platform.v1.SetDefaultEnvironmentRequest\x1a*.platform.v1.SetDefaultEnvironmentResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
 
 var (
 	file_platform_v1_inventory_proto_rawDescOnce sync.Once
@@ -4102,7 +5015,7 @@ func file_platform_v1_inventory_proto_rawDescGZIP() []byte {
 	return file_platform_v1_inventory_proto_rawDescData
 }
 
-var file_platform_v1_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 57)
+var file_platform_v1_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 68)
 var file_platform_v1_inventory_proto_goTypes = []any{
 	(*ExecutionNode)(nil),                        // 0: platform.v1.ExecutionNode
 	(*RegistryConnection)(nil),                   // 1: platform.v1.RegistryConnection
@@ -4160,7 +5073,18 @@ var file_platform_v1_inventory_proto_goTypes = []any{
 	(*CheckPlatformUpgradeResponse)(nil),         // 53: platform.v1.CheckPlatformUpgradeResponse
 	(*TriggerPlatformUpgradeRequest)(nil),        // 54: platform.v1.TriggerPlatformUpgradeRequest
 	(*TriggerPlatformUpgradeResponse)(nil),       // 55: platform.v1.TriggerPlatformUpgradeResponse
-	nil,                                          // 56: platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
+	(*Environment)(nil),                          // 56: platform.v1.Environment
+	(*ListEnvironmentsRequest)(nil),              // 57: platform.v1.ListEnvironmentsRequest
+	(*ListEnvironmentsResponse)(nil),             // 58: platform.v1.ListEnvironmentsResponse
+	(*CreateEnvironmentRequest)(nil),             // 59: platform.v1.CreateEnvironmentRequest
+	(*CreateEnvironmentResponse)(nil),            // 60: platform.v1.CreateEnvironmentResponse
+	(*UpdateEnvironmentRequest)(nil),             // 61: platform.v1.UpdateEnvironmentRequest
+	(*UpdateEnvironmentResponse)(nil),            // 62: platform.v1.UpdateEnvironmentResponse
+	(*DeleteEnvironmentRequest)(nil),             // 63: platform.v1.DeleteEnvironmentRequest
+	(*DeleteEnvironmentResponse)(nil),            // 64: platform.v1.DeleteEnvironmentResponse
+	(*SetDefaultEnvironmentRequest)(nil),         // 65: platform.v1.SetDefaultEnvironmentRequest
+	(*SetDefaultEnvironmentResponse)(nil),        // 66: platform.v1.SetDefaultEnvironmentResponse
+	nil,                                          // 67: platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
 }
 var file_platform_v1_inventory_proto_depIdxs = []int32{
 	2,  // 0: platform.v1.ExecutionPolicy.resource_default:type_name -> platform.v1.ExecutionResources
@@ -4184,63 +5108,83 @@ var file_platform_v1_inventory_proto_depIdxs = []int32{
 	27, // 18: platform.v1.GetDomainTLSSecretResponse.binding:type_name -> platform.v1.DomainTLSSecret
 	1,  // 19: platform.v1.VerifyRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
 	34, // 20: platform.v1.GetRuntimeSettingResponse.setting:type_name -> platform.v1.RuntimeSetting
-	56, // 21: platform.v1.UpdateRuntimeSettingRequest.secrets:type_name -> platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
+	67, // 21: platform.v1.UpdateRuntimeSettingRequest.secrets:type_name -> platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
 	34, // 22: platform.v1.UpdateRuntimeSettingResponse.setting:type_name -> platform.v1.RuntimeSetting
 	39, // 23: platform.v1.ConfigureClusterMachineBuildResponse.machine:type_name -> platform.v1.ClusterMachine
 	39, // 24: platform.v1.ListClusterMachinesResponse.machines:type_name -> platform.v1.ClusterMachine
 	44, // 25: platform.v1.ListSystemComponentsResponse.components:type_name -> platform.v1.SystemComponent
 	50, // 26: platform.v1.PruneBuildCacheResponse.results:type_name -> platform.v1.BuildCachePruneTarget
-	42, // 27: platform.v1.InventoryService.ListClusterMachines:input_type -> platform.v1.ListClusterMachinesRequest
-	40, // 28: platform.v1.InventoryService.ConfigureClusterMachineBuild:input_type -> platform.v1.ConfigureClusterMachineBuildRequest
-	5,  // 29: platform.v1.InventoryService.ListNodes:input_type -> platform.v1.ListNodesRequest
-	7,  // 30: platform.v1.InventoryService.GetNode:input_type -> platform.v1.GetNodeRequest
-	9,  // 31: platform.v1.InventoryService.CreateNode:input_type -> platform.v1.CreateNodeRequest
-	11, // 32: platform.v1.InventoryService.UpdateNode:input_type -> platform.v1.UpdateNodeRequest
-	13, // 33: platform.v1.InventoryService.ListRegistries:input_type -> platform.v1.ListRegistriesRequest
-	15, // 34: platform.v1.InventoryService.GetRegistry:input_type -> platform.v1.GetRegistryRequest
-	17, // 35: platform.v1.InventoryService.CreateRegistry:input_type -> platform.v1.CreateRegistryRequest
-	19, // 36: platform.v1.InventoryService.UpdateRegistry:input_type -> platform.v1.UpdateRegistryRequest
-	21, // 37: platform.v1.InventoryService.GetExecutionPolicy:input_type -> platform.v1.GetExecutionPolicyRequest
-	23, // 38: platform.v1.InventoryService.SaveExecutionPolicy:input_type -> platform.v1.SaveExecutionPolicyRequest
-	25, // 39: platform.v1.InventoryService.ResolveExecution:input_type -> platform.v1.ResolveExecutionRequest
-	28, // 40: platform.v1.InventoryService.SetDomainTLSSecret:input_type -> platform.v1.SetDomainTLSSecretRequest
-	30, // 41: platform.v1.InventoryService.GetDomainTLSSecret:input_type -> platform.v1.GetDomainTLSSecretRequest
-	32, // 42: platform.v1.InventoryService.VerifyRegistry:input_type -> platform.v1.VerifyRegistryRequest
-	35, // 43: platform.v1.InventoryService.GetRuntimeSetting:input_type -> platform.v1.GetRuntimeSettingRequest
-	37, // 44: platform.v1.InventoryService.UpdateRuntimeSetting:input_type -> platform.v1.UpdateRuntimeSettingRequest
-	45, // 45: platform.v1.InventoryService.ListSystemComponents:input_type -> platform.v1.ListSystemComponentsRequest
-	47, // 46: platform.v1.InventoryService.ReadSystemComponentLogs:input_type -> platform.v1.ReadSystemComponentLogsRequest
-	49, // 47: platform.v1.InventoryService.PruneBuildCache:input_type -> platform.v1.PruneBuildCacheRequest
-	52, // 48: platform.v1.InventoryService.CheckPlatformUpgrade:input_type -> platform.v1.CheckPlatformUpgradeRequest
-	54, // 49: platform.v1.InventoryService.TriggerPlatformUpgrade:input_type -> platform.v1.TriggerPlatformUpgradeRequest
-	43, // 50: platform.v1.InventoryService.ListClusterMachines:output_type -> platform.v1.ListClusterMachinesResponse
-	41, // 51: platform.v1.InventoryService.ConfigureClusterMachineBuild:output_type -> platform.v1.ConfigureClusterMachineBuildResponse
-	6,  // 52: platform.v1.InventoryService.ListNodes:output_type -> platform.v1.ListNodesResponse
-	8,  // 53: platform.v1.InventoryService.GetNode:output_type -> platform.v1.GetNodeResponse
-	10, // 54: platform.v1.InventoryService.CreateNode:output_type -> platform.v1.CreateNodeResponse
-	12, // 55: platform.v1.InventoryService.UpdateNode:output_type -> platform.v1.UpdateNodeResponse
-	14, // 56: platform.v1.InventoryService.ListRegistries:output_type -> platform.v1.ListRegistriesResponse
-	16, // 57: platform.v1.InventoryService.GetRegistry:output_type -> platform.v1.GetRegistryResponse
-	18, // 58: platform.v1.InventoryService.CreateRegistry:output_type -> platform.v1.CreateRegistryResponse
-	20, // 59: platform.v1.InventoryService.UpdateRegistry:output_type -> platform.v1.UpdateRegistryResponse
-	22, // 60: platform.v1.InventoryService.GetExecutionPolicy:output_type -> platform.v1.GetExecutionPolicyResponse
-	24, // 61: platform.v1.InventoryService.SaveExecutionPolicy:output_type -> platform.v1.SaveExecutionPolicyResponse
-	26, // 62: platform.v1.InventoryService.ResolveExecution:output_type -> platform.v1.ResolveExecutionResponse
-	29, // 63: platform.v1.InventoryService.SetDomainTLSSecret:output_type -> platform.v1.SetDomainTLSSecretResponse
-	31, // 64: platform.v1.InventoryService.GetDomainTLSSecret:output_type -> platform.v1.GetDomainTLSSecretResponse
-	33, // 65: platform.v1.InventoryService.VerifyRegistry:output_type -> platform.v1.VerifyRegistryResponse
-	36, // 66: platform.v1.InventoryService.GetRuntimeSetting:output_type -> platform.v1.GetRuntimeSettingResponse
-	38, // 67: platform.v1.InventoryService.UpdateRuntimeSetting:output_type -> platform.v1.UpdateRuntimeSettingResponse
-	46, // 68: platform.v1.InventoryService.ListSystemComponents:output_type -> platform.v1.ListSystemComponentsResponse
-	48, // 69: platform.v1.InventoryService.ReadSystemComponentLogs:output_type -> platform.v1.ReadSystemComponentLogsResponse
-	51, // 70: platform.v1.InventoryService.PruneBuildCache:output_type -> platform.v1.PruneBuildCacheResponse
-	53, // 71: platform.v1.InventoryService.CheckPlatformUpgrade:output_type -> platform.v1.CheckPlatformUpgradeResponse
-	55, // 72: platform.v1.InventoryService.TriggerPlatformUpgrade:output_type -> platform.v1.TriggerPlatformUpgradeResponse
-	50, // [50:73] is the sub-list for method output_type
-	27, // [27:50] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	2,  // 27: platform.v1.Environment.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 28: platform.v1.Environment.resource_limits:type_name -> platform.v1.ExecutionResources
+	56, // 29: platform.v1.ListEnvironmentsResponse.environments:type_name -> platform.v1.Environment
+	2,  // 30: platform.v1.CreateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 31: platform.v1.CreateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
+	56, // 32: platform.v1.CreateEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	2,  // 33: platform.v1.UpdateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 34: platform.v1.UpdateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
+	56, // 35: platform.v1.UpdateEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	56, // 36: platform.v1.SetDefaultEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	42, // 37: platform.v1.InventoryService.ListClusterMachines:input_type -> platform.v1.ListClusterMachinesRequest
+	40, // 38: platform.v1.InventoryService.ConfigureClusterMachineBuild:input_type -> platform.v1.ConfigureClusterMachineBuildRequest
+	5,  // 39: platform.v1.InventoryService.ListNodes:input_type -> platform.v1.ListNodesRequest
+	7,  // 40: platform.v1.InventoryService.GetNode:input_type -> platform.v1.GetNodeRequest
+	9,  // 41: platform.v1.InventoryService.CreateNode:input_type -> platform.v1.CreateNodeRequest
+	11, // 42: platform.v1.InventoryService.UpdateNode:input_type -> platform.v1.UpdateNodeRequest
+	13, // 43: platform.v1.InventoryService.ListRegistries:input_type -> platform.v1.ListRegistriesRequest
+	15, // 44: platform.v1.InventoryService.GetRegistry:input_type -> platform.v1.GetRegistryRequest
+	17, // 45: platform.v1.InventoryService.CreateRegistry:input_type -> platform.v1.CreateRegistryRequest
+	19, // 46: platform.v1.InventoryService.UpdateRegistry:input_type -> platform.v1.UpdateRegistryRequest
+	21, // 47: platform.v1.InventoryService.GetExecutionPolicy:input_type -> platform.v1.GetExecutionPolicyRequest
+	23, // 48: platform.v1.InventoryService.SaveExecutionPolicy:input_type -> platform.v1.SaveExecutionPolicyRequest
+	25, // 49: platform.v1.InventoryService.ResolveExecution:input_type -> platform.v1.ResolveExecutionRequest
+	28, // 50: platform.v1.InventoryService.SetDomainTLSSecret:input_type -> platform.v1.SetDomainTLSSecretRequest
+	30, // 51: platform.v1.InventoryService.GetDomainTLSSecret:input_type -> platform.v1.GetDomainTLSSecretRequest
+	32, // 52: platform.v1.InventoryService.VerifyRegistry:input_type -> platform.v1.VerifyRegistryRequest
+	35, // 53: platform.v1.InventoryService.GetRuntimeSetting:input_type -> platform.v1.GetRuntimeSettingRequest
+	37, // 54: platform.v1.InventoryService.UpdateRuntimeSetting:input_type -> platform.v1.UpdateRuntimeSettingRequest
+	45, // 55: platform.v1.InventoryService.ListSystemComponents:input_type -> platform.v1.ListSystemComponentsRequest
+	47, // 56: platform.v1.InventoryService.ReadSystemComponentLogs:input_type -> platform.v1.ReadSystemComponentLogsRequest
+	49, // 57: platform.v1.InventoryService.PruneBuildCache:input_type -> platform.v1.PruneBuildCacheRequest
+	52, // 58: platform.v1.InventoryService.CheckPlatformUpgrade:input_type -> platform.v1.CheckPlatformUpgradeRequest
+	54, // 59: platform.v1.InventoryService.TriggerPlatformUpgrade:input_type -> platform.v1.TriggerPlatformUpgradeRequest
+	57, // 60: platform.v1.InventoryService.ListEnvironments:input_type -> platform.v1.ListEnvironmentsRequest
+	59, // 61: platform.v1.InventoryService.CreateEnvironment:input_type -> platform.v1.CreateEnvironmentRequest
+	61, // 62: platform.v1.InventoryService.UpdateEnvironment:input_type -> platform.v1.UpdateEnvironmentRequest
+	63, // 63: platform.v1.InventoryService.DeleteEnvironment:input_type -> platform.v1.DeleteEnvironmentRequest
+	65, // 64: platform.v1.InventoryService.SetDefaultEnvironment:input_type -> platform.v1.SetDefaultEnvironmentRequest
+	43, // 65: platform.v1.InventoryService.ListClusterMachines:output_type -> platform.v1.ListClusterMachinesResponse
+	41, // 66: platform.v1.InventoryService.ConfigureClusterMachineBuild:output_type -> platform.v1.ConfigureClusterMachineBuildResponse
+	6,  // 67: platform.v1.InventoryService.ListNodes:output_type -> platform.v1.ListNodesResponse
+	8,  // 68: platform.v1.InventoryService.GetNode:output_type -> platform.v1.GetNodeResponse
+	10, // 69: platform.v1.InventoryService.CreateNode:output_type -> platform.v1.CreateNodeResponse
+	12, // 70: platform.v1.InventoryService.UpdateNode:output_type -> platform.v1.UpdateNodeResponse
+	14, // 71: platform.v1.InventoryService.ListRegistries:output_type -> platform.v1.ListRegistriesResponse
+	16, // 72: platform.v1.InventoryService.GetRegistry:output_type -> platform.v1.GetRegistryResponse
+	18, // 73: platform.v1.InventoryService.CreateRegistry:output_type -> platform.v1.CreateRegistryResponse
+	20, // 74: platform.v1.InventoryService.UpdateRegistry:output_type -> platform.v1.UpdateRegistryResponse
+	22, // 75: platform.v1.InventoryService.GetExecutionPolicy:output_type -> platform.v1.GetExecutionPolicyResponse
+	24, // 76: platform.v1.InventoryService.SaveExecutionPolicy:output_type -> platform.v1.SaveExecutionPolicyResponse
+	26, // 77: platform.v1.InventoryService.ResolveExecution:output_type -> platform.v1.ResolveExecutionResponse
+	29, // 78: platform.v1.InventoryService.SetDomainTLSSecret:output_type -> platform.v1.SetDomainTLSSecretResponse
+	31, // 79: platform.v1.InventoryService.GetDomainTLSSecret:output_type -> platform.v1.GetDomainTLSSecretResponse
+	33, // 80: platform.v1.InventoryService.VerifyRegistry:output_type -> platform.v1.VerifyRegistryResponse
+	36, // 81: platform.v1.InventoryService.GetRuntimeSetting:output_type -> platform.v1.GetRuntimeSettingResponse
+	38, // 82: platform.v1.InventoryService.UpdateRuntimeSetting:output_type -> platform.v1.UpdateRuntimeSettingResponse
+	46, // 83: platform.v1.InventoryService.ListSystemComponents:output_type -> platform.v1.ListSystemComponentsResponse
+	48, // 84: platform.v1.InventoryService.ReadSystemComponentLogs:output_type -> platform.v1.ReadSystemComponentLogsResponse
+	51, // 85: platform.v1.InventoryService.PruneBuildCache:output_type -> platform.v1.PruneBuildCacheResponse
+	53, // 86: platform.v1.InventoryService.CheckPlatformUpgrade:output_type -> platform.v1.CheckPlatformUpgradeResponse
+	55, // 87: platform.v1.InventoryService.TriggerPlatformUpgrade:output_type -> platform.v1.TriggerPlatformUpgradeResponse
+	58, // 88: platform.v1.InventoryService.ListEnvironments:output_type -> platform.v1.ListEnvironmentsResponse
+	60, // 89: platform.v1.InventoryService.CreateEnvironment:output_type -> platform.v1.CreateEnvironmentResponse
+	62, // 90: platform.v1.InventoryService.UpdateEnvironment:output_type -> platform.v1.UpdateEnvironmentResponse
+	64, // 91: platform.v1.InventoryService.DeleteEnvironment:output_type -> platform.v1.DeleteEnvironmentResponse
+	66, // 92: platform.v1.InventoryService.SetDefaultEnvironment:output_type -> platform.v1.SetDefaultEnvironmentResponse
+	65, // [65:93] is the sub-list for method output_type
+	37, // [37:65] is the sub-list for method input_type
+	37, // [37:37] is the sub-list for extension type_name
+	37, // [37:37] is the sub-list for extension extendee
+	0,  // [0:37] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_inventory_proto_init() }
@@ -4255,7 +5199,7 @@ func file_platform_v1_inventory_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_inventory_proto_rawDesc), len(file_platform_v1_inventory_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   57,
+			NumMessages:   68,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -121,6 +121,23 @@ func TestHostHelpers(t *testing.T) {
 	}
 }
 
+func TestInternalHostForEnv(t *testing.T) {
+	tests := []struct {
+		appName, envSlug, spaceSlug string
+		want                        string
+	}{
+		{"kafka-app", "prod", "team-a", "kafka-app-default.prod-team-a.svc.cluster.local"},
+		{"kafka-app", "", "team-a", "kafka-app-default.prod-team-a.svc.cluster.local"},
+		{"myapp", "staging", "team-a", "myapp-default.staging-team-a.svc.cluster.local"},
+		{"myapp", "canary-1", "default", "myapp-default.canary-1-default.svc.cluster.local"},
+	}
+	for _, tt := range tests {
+		if got := InternalHostForEnv(tt.appName, tt.envSlug, tt.spaceSlug); got != tt.want {
+			t.Errorf("InternalHostForEnv(%q, %q, %q) = %q, want %q", tt.appName, tt.envSlug, tt.spaceSlug, got, tt.want)
+		}
+	}
+}
+
 func TestGenerateSecret(t *testing.T) {
 	alphabet := regexp.MustCompile(`^[A-Za-z0-9]+$`)
 	for _, length := range []int{0, -5, 24} {

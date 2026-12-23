@@ -16,7 +16,7 @@ import {
   runtimeStateMeta,
   runtimeTypeLabel,
 } from "../lib/status";
-import { useApplication } from "./workspaces";
+import { useApplication, useApplicationEnvironment } from "./workspaces";
 import { buildMethodName, buildMethodOf, buildStage } from "./builds";
 import { Notice, QueryState } from "../components/console-kit";
 import { CopyButton, CopyableValue } from "../components/copyable-value";
@@ -28,6 +28,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 
 export function ApplicationOverview() {
   const app = useApplication();
+  const { activeEnvironment, activeEnvironmentId, activeEnvironmentSlug } = useApplicationEnvironment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const params = { workspaceSlug, applicationSlug: app.name };
   const showBuildCard = app.deployMode !== "IMAGE" && app.deployMode !== "TEMPLATE";
@@ -40,12 +41,12 @@ export function ApplicationOverview() {
   );
   const releases = useRPC(
     DeploymentService.method.listDeployments,
-    { workspaceId: app.workspaceId, applicationId: app.id, limit: 1 },
+    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId, limit: 1 },
     { enabled: can(app, "deployment:read"), refetchInterval: 5000 },
   );
   const runtime = useRPC(
     DeploymentService.method.getRuntimeStatus,
-    { workspaceId: app.workspaceId, applicationId: app.id },
+    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId },
     { enabled: can(app, "runtime:read"), refetchInterval: 5000 },
   );
 
@@ -53,10 +54,12 @@ export function ApplicationOverview() {
   const latestRelease = releases.data?.deployments[0];
   const status = runtime.data?.status;
   const summary = app.summary;
-  const hasPendingConfig =
-    !!summary &&
-    summary.servingConfigRevision > 0n &&
-    summary.latestConfigRevision > summary.servingConfigRevision;
+  const servingConfigRev = activeEnvironment ? (status?.servingConfigRevision ?? 0n) : (summary?.servingConfigRevision ?? 0n);
+  const latestConfigRev = activeEnvironment ? activeEnvironment.latestConfigRevision : (summary?.latestConfigRevision ?? 0n);
+  const hasPendingConfig = servingConfigRev > 0n && latestConfigRev > servingConfigRev;
+  const envBadgeLabel = activeEnvironment
+    ? `${activeEnvironment.environmentName} (${activeEnvironment.environmentSlug})`
+    : activeEnvironmentSlug;
   const isDeployed = !!status?.servingReleaseId || (status?.observedState && status.observedState !== "NOT_DEPLOYED");
   const cliUse = `yumme use ${workspaceSlug}/${app.name}`;
 
@@ -66,8 +69,8 @@ export function ApplicationOverview() {
         <Notice tone="warning">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>
-              存在已保存但尚未部署的运行配置更改（当前生效 v{summary.servingConfigRevision.toString()} → 最新保存 v
-              {summary.latestConfigRevision.toString()}）。
+              存在已保存但尚未部署的运行配置更改（当前生效 v{servingConfigRev.toString()} → 最新保存 v
+              {latestConfigRev.toString()}）。
             </span>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" asChild>
@@ -191,7 +194,14 @@ export function ApplicationOverview() {
         <section className="section flex flex-col justify-between gap-4">
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="section-title">运行观察</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="section-title">运行观察</h2>
+                {envBadgeLabel && (
+                  <Badge variant="outline" className="font-mono text-xs">
+                    {envBadgeLabel}
+                  </Badge>
+                )}
+              </div>
               <HelpTip content="来自 worker 上报的实时运行事实；状态未知或失联不等于停止或健康。" />
             </div>
             {can(app, "runtime:read") ? (

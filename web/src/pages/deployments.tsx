@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   ArrowLeft,
+  ArrowUpRight,
   Hammer,
   History,
   LoaderCircle,
@@ -20,6 +21,7 @@ import { BuildService } from "../gen/platform/v1/build_pb";
 import {
   DeploymentService,
   type ExpectedRuntime,
+  type Release,
   type RuntimeStatus,
   type PreviewDeploymentResponse,
   CreateDeploymentRequestSchema,
@@ -35,7 +37,7 @@ import {
   desiredStateLabel,
   runtimeStateMeta,
 } from "../lib/status";
-import { useApplication, useCursor } from "./workspaces";
+import { useApplication, useApplicationEnvironment, useCursor } from "./workspaces";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
 import { Input } from "../components/ui/input";
@@ -107,13 +109,14 @@ export function deploySubNav(
 // 默认进入「运行观测」视图：紧凑运行控制条 + 运行日志 + 基础监控；部署新版本通过聚焦 Modal 承接。
 export function DeploymentsPage() {
   const app = useApplication();
+  const { activeEnvironmentId, activeEnvironmentSlug } = useApplicationEnvironment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const search = useSearch({ strict: false }) as { artifactId?: string; deploy?: string };
   const navigate = useNavigate();
   const [deployOpen, setDeployOpen] = useState(Boolean(search.artifactId || search.deploy));
   const status = useRPC(
     DeploymentService.method.getRuntimeStatus,
-    { workspaceId: app.workspaceId, applicationId: app.id },
+    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId },
     { enabled: can(app, "runtime:read"), refetchInterval: 5000 },
   );
   const statusData = status.data?.status;
@@ -169,13 +172,16 @@ export function DeploymentsPage() {
               </TabsTrigger>
             </TabsList>
             <TabsContent value="telemetry" className="mt-0">
-              <RuntimeObservation status={statusData} statusPending={status.isPending} />
+              <RuntimeObservation key={activeEnvironmentId} status={statusData} statusPending={status.isPending} />
             </TabsContent>
             <TabsContent value="terminal" className="mt-0">
               <Suspense fallback={<Notice tone="info">正在加载容器终端…</Notice>}>
                 <LazyRuntimeTerminal
+                  key={activeEnvironmentId}
                   workspaceId={app.workspaceId}
                   applicationId={app.id}
+                  environmentId={activeEnvironmentId}
+                  environmentSlug={activeEnvironmentSlug}
                   canExec={can(app, "runtime:write")}
                   running={isRuntimeActive(statusData)}
                   desiredReplicas={statusData?.desiredReplicas}
@@ -203,13 +209,16 @@ export function DeploymentsPage() {
 
 export function DeploymentReleasesPage() {
   const app = useApplication();
+  const { environments, activeEnvironmentId } = useApplicationEnvironment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const { cursor, onPage } = useCursor();
   const search = useSearch({ strict: false }) as { artifactId?: string; deploy?: string };
   const [deployOpen, setDeployOpen] = useState(Boolean(search.artifactId || search.deploy));
+  const [promoteTarget, setPromoteTarget] = useState<Release | null>(null);
+  const canPromote = environments.length > 1 && can(app, "deployment:write");
   const query = useRPC(
     DeploymentService.method.listDeployments,
-    { workspaceId: app.workspaceId, applicationId: app.id, limit: 24, cursor },
+    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId, limit: 24, cursor },
     { enabled: can(app, "deployment:read"), refetchInterval: 5000 },
   );
 
@@ -265,6 +274,7 @@ export function DeploymentReleasesPage() {
                       <div className="flex flex-wrap items-center gap-1.5">
                         <StatusFromMeta meta={deploymentStateMeta(deployment.operation?.state)} />
                         <Badge variant="outline">{deploymentActionLabel(deployment.operation?.action)}</Badge>
+                        {deployment.release?.source === "PROMOTE" && <Badge variant="secondary">晋级</Badge>}
                       </div>
                       <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
                         代次 #{deployment.operation?.generation?.toString() ?? "0"}
@@ -311,6 +321,28 @@ export function DeploymentReleasesPage() {
                     <RelativeTime value={deployment.operation?.createdAt} className="text-xs text-muted-foreground" />
                   ),
                 },
+                ...(canPromote
+                  ? [
+                      {
+                        id: "actions",
+                        title: "操作",
+                        cell: (deployment: NonNullable<typeof query.data>["deployments"][number]) =>
+                          deployment.release?.id ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setPromoteTarget(deployment.release!)}
+                            >
+                              <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                              晋级
+                            </Button>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          ),
+                      },
+                    ]
+                  : []),
               ]}
             />
             <Pager cursor={cursor} nextCursor={query.data.nextCursor} onPage={onPage} />
@@ -343,6 +375,8 @@ export function DeploymentReleasesPage() {
           </Empty>
         )}
       </QueryState>
+
+      {promoteTarget && <PromoteDialog release={promoteTarget} onClose={() => setPromoteTarget(null)} />}
 
       {can(app, "deployment:write") && (
         <DeployModal
@@ -453,6 +487,7 @@ function RuntimeControlBar({ status }: { status: RuntimeStatus }) {
 
 function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "RESTART"; onClose: () => void }) {
   const app = useApplication();
+  const { activeEnvironmentId } = useApplicationEnvironment();
   const client = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -466,8 +501,16 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
     setLoading(true);
     setError("");
     void Promise.all([
-      platform.deployments.getRuntimeStatus({ workspaceId: app.workspaceId, applicationId: app.id }),
-      platform.runtime.getRuntimeConfig({ workspaceId: app.workspaceId, applicationId: app.id }),
+      platform.deployments.getRuntimeStatus({
+        workspaceId: app.workspaceId,
+        applicationId: app.id,
+        environmentId: activeEnvironmentId,
+      }),
+      platform.runtime.getRuntimeConfig({
+        workspaceId: app.workspaceId,
+        applicationId: app.id,
+        environmentId: activeEnvironmentId,
+      }),
     ])
       .then(([fresh, config]) => {
         if (!active) return;
@@ -487,7 +530,7 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
     return () => {
       active = false;
     };
-  }, [app.workspaceId, app.id, action]);
+  }, [app.workspaceId, app.id, activeEnvironmentId, action]);
 
   async function confirm() {
     if (!expected || submitting) return;
@@ -497,11 +540,12 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
       await platform.deployments.changeRuntime({
         workspaceId: app.workspaceId,
         applicationId: app.id,
+        environmentId: activeEnvironmentId,
         action,
         expected,
         idempotencyKey: `${key.current}-${action}`,
       });
-      await invalidateMethods(client, ["GetRuntimeStatus", "ListDeployments", "GetApplication"]);
+      await invalidateMethods(client, ["GetRuntimeStatus", "ListDeployments", "GetApplication", "ListApplicationEnvironments"]);
       toast.success(`已受理「${label}${app.name}」操作，请结合运行观察确认生效`);
       onClose();
     } catch (reason) {
@@ -573,6 +617,7 @@ function DeployModal({
   workspaceSlug: string;
 }) {
   const app = useApplication();
+  const { activeEnvironmentId } = useApplicationEnvironment();
   const client = useQueryClient();
   const navigate = useNavigate();
   const builds = useRPC(
@@ -582,12 +627,18 @@ function DeployModal({
   );
   const runtime = useRPC(
     RuntimeConfigService.method.getRuntimeConfig,
-    { workspaceId: app.workspaceId, applicationId: app.id },
+    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId },
     { enabled: open },
   );
   const policy = useRPC(
     InventoryService.method.resolveExecution,
-    { workspaceId: app.workspaceId, applicationId: app.id, expectedPolicyRevision: 0n, runtime: true },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      expectedPolicyRevision: 0n,
+      runtime: true,
+    },
     { enabled: open },
   );
 
@@ -643,11 +694,20 @@ function DeployModal({
     setComparison(undefined);
     try {
       const [status, config, execution] = await Promise.all([
-        platform.deployments.getRuntimeStatus({ workspaceId: app.workspaceId, applicationId: app.id }),
-        platform.runtime.getRuntimeConfig({ workspaceId: app.workspaceId, applicationId: app.id }),
+        platform.deployments.getRuntimeStatus({
+          workspaceId: app.workspaceId,
+          applicationId: app.id,
+          environmentId: activeEnvironmentId,
+        }),
+        platform.runtime.getRuntimeConfig({
+          workspaceId: app.workspaceId,
+          applicationId: app.id,
+          environmentId: activeEnvironmentId,
+        }),
         platform.inventory.resolveExecution({
           workspaceId: app.workspaceId,
           applicationId: app.id,
+          environmentId: activeEnvironmentId,
           expectedPolicyRevision: 0n,
           runtime: true,
         }),
@@ -671,6 +731,7 @@ function DeployModal({
       const payload = {
         workspaceId: app.workspaceId,
         applicationId: app.id,
+        environmentId: activeEnvironmentId,
         // Direct image mode sends an empty artifactId plus the image/registry pair;
         // artifact mode keeps image fields empty so the server treats it as a build artifact.
         artifactId: sourceMode === "artifact" ? trimmedArtifact : "",
@@ -695,6 +756,7 @@ function DeployModal({
           ? platform.runtime.compareRuntimeConfigs({
               workspaceId: app.workspaceId,
               applicationId: app.id,
+              environmentId: activeEnvironmentId,
               baseRevision,
               targetRevision: config.config.revision,
             })
@@ -719,7 +781,7 @@ function DeployModal({
       if (!response.deployment?.operation?.id) {
         throw new Error("未返回发布操作，请刷新发布记录确认后再重试。");
       }
-      await invalidateMethods(client, ["GetRuntimeStatus", "ListDeployments", "GetApplication"]);
+      await invalidateMethods(client, ["GetRuntimeStatus", "ListDeployments", "GetApplication", "ListApplicationEnvironments"]);
       toast.success("发布操作已受理，正在等待实例就绪");
       onOpenChange(false);
       await navigate({
@@ -953,6 +1015,7 @@ function DeployModal({
 
 export function DeploymentDetailPage() {
   const app = useApplication();
+  const { environments } = useApplicationEnvironment();
   const { workspaceSlug, operationId } = useParams({ strict: false }) as { workspaceSlug: string; operationId: string };
   const query = useRPC(
     DeploymentService.method.getDeployment,
@@ -960,6 +1023,7 @@ export function DeploymentDetailPage() {
     { enabled: can(app, "deployment:read"), refetchInterval: 4000 },
   );
   const [rollbackOpen, setRollbackOpen] = useState(false);
+  const [promoteOpen, setPromoteOpen] = useState(false);
   const deployment = query.data?.deployment;
 
   if (!can(app, "deployment:read")) return <Notice>没有读取此发布的权限。</Notice>;
@@ -976,10 +1040,18 @@ export function DeploymentDetailPage() {
           返回发布记录
         </Link>
         {deployment?.release && can(app, "deployment:write") && (
-          <Button variant="outline" size="sm" onClick={() => setRollbackOpen(true)}>
-            <RotateCcw className="size-3.5" />
-            回滚到此版本
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {environments.length > 1 && (
+              <Button variant="outline" size="sm" onClick={() => setPromoteOpen(true)}>
+                <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                晋级
+              </Button>
+            )}
+            <Button variant="outline" size="sm" onClick={() => setRollbackOpen(true)}>
+              <RotateCcw className="size-3.5" />
+              回滚到此版本
+            </Button>
+          </div>
         )}
       </div>
 
@@ -994,6 +1066,7 @@ export function DeploymentDetailPage() {
                       {deploymentActionLabel(deployment.operation?.action)}
                     </h2>
                     <StatusFromMeta meta={deploymentStateMeta(deployment.operation?.state)} />
+                    {deployment.release?.source === "PROMOTE" && <Badge variant="secondary">晋级</Badge>}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <CopyableValue value={operationId} label="操作 ID" head={14} tail={6} />
@@ -1067,6 +1140,10 @@ export function DeploymentDetailPage() {
               </dl>
             </section>
 
+            {promoteOpen && deployment.release && (
+              <PromoteDialog release={deployment.release} onClose={() => setPromoteOpen(false)} />
+            )}
+
             {rollbackOpen && deployment.release && (
               <RollbackModal
                 releaseId={deployment.release.id}
@@ -1081,6 +1158,162 @@ export function DeploymentDetailPage() {
   );
 }
 
+function PromoteDialog({ release, onClose }: { release: Release; onClose: () => void }) {
+  const app = useApplication();
+  const { activeEnvironment, environments, activeEnvironmentId, activeEnvironmentSlug, setEnvironmentSlug } =
+    useApplicationEnvironment();
+  const client = useQueryClient();
+  const targets = useMemo(
+    () => environments.filter((env) => env.environmentId !== activeEnvironmentId),
+    [environments, activeEnvironmentId],
+  );
+  const [targetEnvironmentId, setTargetEnvironmentId] = useState(() => targets[0]?.environmentId ?? "");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const idempotency = useRef({ fingerprint: "", key: "" });
+
+  useEffect(() => {
+    if (targets.length > 0 && !targets.some((env) => env.environmentId === targetEnvironmentId)) {
+      setTargetEnvironmentId(targets[0].environmentId);
+    }
+  }, [targets, targetEnvironmentId]);
+
+  const targetEnv = targets.find((env) => env.environmentId === targetEnvironmentId);
+  const targetStatusQuery = useRPC(
+    DeploymentService.method.getRuntimeStatus,
+    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: targetEnvironmentId },
+    { enabled: Boolean(targetEnvironmentId) && can(app, "runtime:read") },
+  );
+
+  const imageSummary = release.artifact?.digest || release.artifact?.imageRef || "—";
+
+  async function confirmPromote() {
+    if (!targetEnvironmentId || submitting) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const fingerprint = `${activeEnvironmentId}:${targetEnvironmentId}:${release.id}`;
+      if (idempotency.current.fingerprint !== fingerprint) {
+        idempotency.current = { fingerprint, key: crypto.randomUUID() };
+      }
+      const targetStatus = targetStatusQuery.data?.status;
+      await platform.deployments.promoteDeployment({
+        workspaceId: app.workspaceId,
+        applicationId: app.id,
+        sourceEnvironmentId: activeEnvironmentId,
+        targetEnvironmentId,
+        sourceReleaseId: release.id,
+        ...(targetStatus
+          ? {
+              expected: {
+                generation: targetStatus.generation,
+                servingReleaseId: targetStatus.servingReleaseId,
+                configRevision: 0n,
+              },
+            }
+          : {}),
+        idempotencyKey: idempotency.current.key,
+      });
+      await invalidateMethods(client, ["ListDeployments", "GetRuntimeStatus", "ListApplicationEnvironments"]);
+      toast.success(`已将发布版本晋级至「${targetEnv?.environmentName ?? targetEnvironmentId}」`);
+      if (targetEnv?.environmentSlug) {
+        setEnvironmentSlug(targetEnv.environmentSlug);
+      }
+      onClose();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !submitting && onClose()}>
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>晋级发布版本到其他环境</DialogTitle>
+          <DialogDescription>
+            从当前环境将已验证的发布版本晋级到目标环境，零重构建复用不可变镜像。
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <dl className="space-y-2 rounded-lg border bg-surface-subtle/50 p-3.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt className="text-muted-foreground">源环境</dt>
+              <dd className="font-mono font-medium">
+                {activeEnvironment
+                  ? `${activeEnvironment.environmentName} (${activeEnvironment.environmentSlug})`
+                  : activeEnvironmentSlug}
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt className="text-muted-foreground">源发布版本</dt>
+              <dd className="font-mono">{shortValue(release.id, 12, 6)}</dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt className="text-muted-foreground">不可变镜像摘要</dt>
+              <dd className="min-w-0 break-all font-mono">{imageSummary}</dd>
+            </div>
+          </dl>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="promote-target-env">目标环境</Label>
+            <Select
+              value={targetEnvironmentId}
+              disabled={submitting || targets.length === 0}
+              onValueChange={setTargetEnvironmentId}
+            >
+              <SelectTrigger id="promote-target-env" aria-label="目标环境">
+                <SelectValue placeholder="请选择目标环境" />
+              </SelectTrigger>
+              <SelectContent>
+                {targets.map((env) => (
+                  <SelectItem key={env.environmentId} value={env.environmentId}>
+                    {env.environmentName} ({env.environmentSlug})
+                    {env.clusterNodeName ? ` · ${env.clusterNodeName}` : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <Notice tone="info">
+            零重构建：直接复用当前已校验的不可变镜像摘要，使用目标环境的运行配置与域名独立发布。
+          </Notice>
+
+          {targetEnv && !targetEnv.latestConfigConfirmed && (
+            <Notice tone="warning">
+              目标环境「{targetEnv.environmentName}」尚未确认运行配置；如尚未完成配置，晋级可能被控制面拒绝。
+            </Notice>
+          )}
+
+          {error && <Notice tone="error">{error}</Notice>}
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
+            取消
+          </Button>
+          <Button
+            type="button"
+            disabled={!targetEnvironmentId || submitting}
+            onClick={() => void confirmPromote()}
+          >
+            {submitting ? (
+              <>
+                <LoaderCircle className="animate-spin" />
+                正在提交晋级…
+              </>
+            ) : (
+              "确认晋级"
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function RollbackModal({
   releaseId,
   targetRevision,
@@ -1091,6 +1324,7 @@ function RollbackModal({
   onClose: () => void;
 }) {
   const app = useApplication();
+  const { activeEnvironmentId } = useApplicationEnvironment();
   const client = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -1111,11 +1345,20 @@ function RollbackModal({
     void (async () => {
       try {
         const [status, config, policy] = await Promise.all([
-          platform.deployments.getRuntimeStatus({ workspaceId: app.workspaceId, applicationId: app.id }),
-          platform.runtime.getRuntimeConfig({ workspaceId: app.workspaceId, applicationId: app.id }),
+          platform.deployments.getRuntimeStatus({
+            workspaceId: app.workspaceId,
+            applicationId: app.id,
+            environmentId: activeEnvironmentId,
+          }),
+          platform.runtime.getRuntimeConfig({
+            workspaceId: app.workspaceId,
+            applicationId: app.id,
+            environmentId: activeEnvironmentId,
+          }),
           platform.inventory.resolveExecution({
             workspaceId: app.workspaceId,
             applicationId: app.id,
+            environmentId: activeEnvironmentId,
             expectedPolicyRevision: 0n,
             runtime: true,
           }),
@@ -1133,6 +1376,7 @@ function RollbackModal({
           platform.deployments.previewDeployment({
             workspaceId: app.workspaceId,
             applicationId: app.id,
+            environmentId: activeEnvironmentId,
             targetReleaseId: releaseId,
             expectedPolicyRevision: policy.summary.policyRevision,
             expected,
@@ -1141,6 +1385,7 @@ function RollbackModal({
             ? platform.runtime.compareRuntimeConfigs({
                 workspaceId: app.workspaceId,
                 applicationId: app.id,
+                environmentId: activeEnvironmentId,
                 baseRevision,
                 targetRevision,
               })
@@ -1165,7 +1410,7 @@ function RollbackModal({
     return () => {
       active = false;
     };
-  }, [app.workspaceId, app.id, releaseId, targetRevision]);
+  }, [app.workspaceId, app.id, activeEnvironmentId, releaseId, targetRevision]);
 
   async function confirmRollback() {
     if (!data || submitting) return;
@@ -1175,12 +1420,13 @@ function RollbackModal({
       await platform.deployments.rollbackDeployment({
         workspaceId: app.workspaceId,
         applicationId: app.id,
+        environmentId: activeEnvironmentId,
         targetReleaseId: releaseId,
         expectedPolicyRevision: data.policyRevision,
         expected: data.expected,
         idempotencyKey: data.key,
       });
-      await invalidateMethods(client, ["GetRuntimeStatus", "ListDeployments", "GetApplication"]);
+      await invalidateMethods(client, ["GetRuntimeStatus", "ListDeployments", "GetApplication", "ListApplicationEnvironments"]);
       toast.success("回滚操作已受理，正在恢复目标版本");
       onClose();
     } catch (reason) {

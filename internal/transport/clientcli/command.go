@@ -221,7 +221,7 @@ func Command() *cobra.Command {
 	root.PersistentFlags().String("profile", "default", "本地配置名称")
 	root.PersistentFlags().String("config-dir", defaultDir, "安全配置目录")
 	root.PersistentFlags().String("server", "", "实例根 URL")
-	root.PersistentFlags().String("workspace", "", "工作空间 ID")
+	root.PersistentFlags().StringP("workspace", "w", "", "工作空间 ID")
 	root.PersistentFlags().String("application", "", "应用 ID")
 	root.PersistentFlags().String("output", "json", "输出格式")
 	root.PersistentFlags().Bool("allow-local-http", false, "仅开发时允许回环地址 HTTP")
@@ -240,7 +240,7 @@ func Command() *cobra.Command {
 		}
 		return nil
 	}
-	root.AddCommand(a.versionCommand(), a.authCommand(), a.configCommand(), a.workspaceCommand(), a.applicationCommand(), a.useProjectCommand(), a.runtimeConfigCommand(), a.sourceCommand(), a.buildCommand(), a.deploymentCommand(), a.statusCommand(), a.logsCommand(), a.metricsCommand())
+	root.AddCommand(a.versionCommand(), a.authCommand(), a.configCommand(), a.workspaceCommand(), a.applicationCommand(), a.environmentCommand(), a.useProjectCommand(), a.runtimeConfigCommand(), a.sourceCommand(), a.buildCommand(), a.deploymentCommand(), a.promoteCommand(), a.statusCommand(), a.logsCommand(), a.metricsCommand())
 	return root
 }
 func (a *clientApp) versionCommand() *cobra.Command {

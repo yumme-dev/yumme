@@ -102,11 +102,14 @@ type BuildLogQuery struct {
 
 // RuntimeLogEntry is one runtime container log chunk as reported by an
 // authenticated worker. The log stream identity is the tuple (WorkspaceID,
-// ApplicationID, PodUID, Container, RestartCount); Seq is contiguous inside
-// that stream and starts at 1.
+// ApplicationID, EnvironmentID, PodUID, Container, RestartCount); Seq is
+// contiguous inside that stream and starts at 1.
 type RuntimeLogEntry struct {
 	WorkspaceID   string
 	ApplicationID string
+	// EnvironmentID optionally scopes the entry to one deployment environment.
+	// Empty means legacy/unscoped for backward compatibility.
+	EnvironmentID string
 	// ReleaseID is the release the entry is attributed to.
 	ReleaseID    string
 	PodUID       string
@@ -124,6 +127,9 @@ type RuntimeLogEntry struct {
 type RuntimeLogQuery struct {
 	WorkspaceID   string
 	ApplicationID string
+	// EnvironmentID optionally filters entries to one deployment environment;
+	// empty matches all entries (including legacy entries without environment_id).
+	EnvironmentID string
 	ReleaseID     string
 	PodUID        string
 	Container     string
@@ -142,6 +148,9 @@ type EventEntry struct {
 	Stream        string
 	WorkspaceID   string
 	ApplicationID string
+	// EnvironmentID optionally scopes runtime observation events to one
+	// deployment environment; empty means legacy/unscoped.
+	EnvironmentID string
 	RefID         string
 	Seq           int64
 	Kind          string
@@ -156,17 +165,21 @@ type EventQuery struct {
 	Stream        string
 	WorkspaceID   string
 	ApplicationID string
+	EnvironmentID string
 	RefID         string
 	Limit         int
 }
 
 // RuntimeMetricSample is one runtime CPU/memory observation collected on a pod
-// and reported by a worker. The idempotency key is (PodUID, CollectedAt): the
-// same key always denotes the same sample, matching the worker journal
-// reconciliation contract.
+// and reported by a worker. The idempotency key is (EnvironmentID, PodUID,
+// CollectedAt): the same key always denotes the same sample, matching the
+// worker journal reconciliation contract.
 type RuntimeMetricSample struct {
-	WorkspaceID           string
-	ApplicationID         string
+	WorkspaceID   string
+	ApplicationID string
+	// EnvironmentID optionally scopes the sample to one deployment environment;
+	// empty means legacy/unscoped.
+	EnvironmentID         string
 	ReleaseID             string
 	Generation            int64
 	PodUID                string
@@ -186,6 +199,9 @@ type RuntimeMetricSample struct {
 type RuntimeMetricQuery struct {
 	WorkspaceID   string
 	ApplicationID string
+	// EnvironmentID optionally filters samples to one deployment environment;
+	// empty matches all samples (including legacy samples without environment_id).
+	EnvironmentID string
 	ReleaseID     string
 	PodUID        string
 	Since         time.Time

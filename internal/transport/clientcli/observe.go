@@ -8,28 +8,32 @@ import (
 )
 
 func (a *clientApp) statusCommand() *cobra.Command {
-	return &cobra.Command{Use: "status", Short: "查看当前目录关联应用的运行状态", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	var envID string
+	cmd := &cobra.Command{Use: "status", Short: "查看当前目录关联应用的运行状态", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		c, ws, app, err := a.currentProject()
 		if err != nil {
 			return err
 		}
-		return c.runtimeStatus(cmd, ws, app)
+		return c.runtimeStatus(cmd, ws, app, envID)
 	}}
+	cmd.Flags().StringVar(&envID, "env", "", "目标部署环境 ID 或标识（slug）；留空使用默认环境")
+	return cmd
 }
 
 func (a *clientApp) metricsCommand() *cobra.Command {
-	var since, until string
+	var since, until, envID string
 	cmd := &cobra.Command{Use: "metrics", Short: "读取当前目录关联应用的 CPU 与内存采样", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		c, ws, app, err := a.currentProject()
 		if err != nil {
 			return err
 		}
-		res, err := c.deployment.GetRuntimeMetrics(cmd.Context(), auth(c.token, &platformv1.GetRuntimeMetricsRequest{WorkspaceId: ws, ApplicationId: app, Since: since, Until: until}))
+		res, err := c.deployment.GetRuntimeMetrics(cmd.Context(), auth(c.token, &platformv1.GetRuntimeMetricsRequest{WorkspaceId: ws, ApplicationId: app, EnvironmentId: envID, Since: since, Until: until}))
 		if err != nil {
 			return rpcError(err)
 		}
 		return output(cmd, res.Msg)
 	}}
+	cmd.Flags().StringVar(&envID, "env", "", "目标部署环境 ID 或标识（slug）；留空使用默认环境")
 	cmd.Flags().StringVar(&since, "since", "", "RFC3339 起始时间")
 	cmd.Flags().StringVar(&until, "until", "", "RFC3339 截止时间")
 	return cmd
@@ -48,8 +52,8 @@ func (a *clientApp) currentProject() (*apiClient, string, string, error) {
 	return c, ws, app, err
 }
 
-func (c *apiClient) runtimeStatus(cmd *cobra.Command, ws, app string) error {
-	res, err := c.deployment.GetRuntimeStatus(cmd.Context(), auth(c.token, &platformv1.GetRuntimeStatusRequest{WorkspaceId: ws, ApplicationId: app}))
+func (c *apiClient) runtimeStatus(cmd *cobra.Command, ws, app, envID string) error {
+	res, err := c.deployment.GetRuntimeStatus(cmd.Context(), auth(c.token, &platformv1.GetRuntimeStatusRequest{WorkspaceId: ws, ApplicationId: app, EnvironmentId: envID}))
 	if err != nil {
 		return rpcError(err)
 	}
@@ -57,7 +61,7 @@ func (c *apiClient) runtimeStatus(cmd *cobra.Command, ws, app string) error {
 }
 
 func (a *clientApp) logsCommand() *cobra.Command {
-	var buildID, cursor, since, until, releaseID string
+	var buildID, cursor, since, until, releaseID, envID string
 	var limit int32
 	var follow bool
 	cmd := &cobra.Command{Use: "logs", Short: "读取当前目录关联应用的日志", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -66,8 +70,8 @@ func (a *clientApp) logsCommand() *cobra.Command {
 			return err
 		}
 		if buildID != "" {
-			if since != "" || until != "" || releaseID != "" {
-				return fail("INVALID_ARGUMENT", 2, false, "时间与发布筛选选项用于运行日志")
+			if since != "" || until != "" || releaseID != "" || envID != "" {
+				return fail("INVALID_ARGUMENT", 2, false, "环境、时间与发布筛选选项用于运行日志")
 			}
 			if cursor != "" {
 				return fail("INVALID_ARGUMENT", 2, false, "--cursor 用于运行日志；按序号续读构建日志请使用 yumme build logs --after")
@@ -75,7 +79,7 @@ func (a *clientApp) logsCommand() *cobra.Command {
 			return a.buildLogs(cmd, c, ws, app, buildID, 0, limit, follow)
 		}
 		for {
-			res, err := c.deployment.GetRuntimeLogs(cmd.Context(), auth(c.token, &platformv1.GetRuntimeLogsRequest{WorkspaceId: ws, ApplicationId: app, Cursor: cursor, Limit: limit, Since: since, Until: until, ReleaseId: releaseID}))
+			res, err := c.deployment.GetRuntimeLogs(cmd.Context(), auth(c.token, &platformv1.GetRuntimeLogsRequest{WorkspaceId: ws, ApplicationId: app, EnvironmentId: envID, Cursor: cursor, Limit: limit, Since: since, Until: until, ReleaseId: releaseID}))
 			if err != nil {
 				return rpcError(err)
 			}
@@ -102,6 +106,7 @@ func (a *clientApp) logsCommand() *cobra.Command {
 			}
 		}
 	}}
+	cmd.Flags().StringVar(&envID, "env", "", "目标部署环境 ID 或标识（slug）；留空使用默认环境")
 	cmd.Flags().StringVar(&buildID, "build", "", "查看指定构建的日志")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "从返回的运行日志游标继续读取")
 	cmd.Flags().StringVar(&releaseID, "release", "", "按来源发布 ID 筛选运行日志")

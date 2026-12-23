@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -522,8 +521,9 @@ func (m *Manager) lookup(sessionID string) *execSession {
 // namespace/pod/container the terminal may attach to.
 //
 // Security invariants:
-//  1. namespace is always derived as "prod-" + space slug; system namespaces
-//     and slugs the control plane could never have created are denied.
+//  1. namespace is always derived as "<env>-<space>" (defaulting to "prod");
+//     system namespaces and slugs the control plane could never have created
+//     are denied.
 //  2. The pod must carry all three ownership labels with exact values
 //     (managed-by, workspace, application).
 //  3. An explicitly requested pod must additionally be Running; automatic
@@ -538,14 +538,17 @@ func (m *Manager) resolveTargetPod(ctx context.Context, cmd *platformv1.WorkerEx
 	if !naming.ValidWorkspaceSlug(cmd.SpaceSlug) {
 		return "", "", "", fmt.Errorf("%w: space slug does not map to a provisioned workspace", ErrForbidden)
 	}
+	if cmd.EnvironmentSlug != "" && !naming.ValidEnvironmentSlug(cmd.EnvironmentSlug) {
+		return "", "", "", fmt.Errorf("%w: environment slug does not map to a provisioned environment", ErrForbidden)
+	}
 	if len(validation.IsValidLabelValue(cmd.WorkspaceId)) != 0 || len(validation.IsValidLabelValue(cmd.ApplicationId)) != 0 {
 		return "", "", "", fmt.Errorf("%w: workspace/application ids are not valid ownership labels", ErrInvalid)
 	}
-	namespace = kube.RuntimeNamespaceFor(cmd.SpaceSlug)
-	// Defense in depth: the derivation above already guarantees the prod-
-	// prefix, but keep the explicit system-namespace denial so this gate is
-	// obvious to future readers and audits.
-	if namespace == "yumme-system" || namespace == "kube-system" || !strings.HasPrefix(namespace, "prod-") {
+	namespace = kube.RuntimeNamespaceForEnv(cmd.EnvironmentSlug, cmd.SpaceSlug)
+	// Defense in depth: the derivation above already validates both slugs,
+	// but keep the explicit system-namespace and runtime-namespace gates so
+	// this boundary is obvious to future readers and audits.
+	if namespace == "yumme-system" || namespace == "kube-system" || !kube.ValidRuntimeNamespace(namespace) {
 		return "", "", "", fmt.Errorf("%w: namespace %q is a protected system namespace", ErrForbidden, namespace)
 	}
 	ownership := labels.Set{

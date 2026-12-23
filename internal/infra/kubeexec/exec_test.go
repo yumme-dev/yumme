@@ -217,6 +217,31 @@ func TestResolveTargetPodDeniesSystemAndReservedSlugs(t *testing.T) {
 	})); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("empty slug: expected ErrInvalid, got %v", err)
 	}
+	// Invalid or reserved environment slugs must also be denied before hitting the cluster.
+	for _, envSlug := range []string{"kube", "yumme", "default", "UPPER", "a--b"} {
+		if _, _, _, err := manager.resolveTargetPod(context.Background(), openCommand("t", func(cmd *platformv1.WorkerExecCommand) {
+			cmd.EnvironmentSlug = envSlug
+		})); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("environment slug %q: expected ErrForbidden, got %v", envSlug, err)
+		}
+	}
+}
+
+func TestResolveTargetPodSupportsNonProdEnvironmentNamespace(t *testing.T) {
+	clientset := fake.NewClientset(
+		terminalPod("dev-app-1", "dev-alpha", "ws_1", "app_1", corev1.PodRunning, true),
+		terminalPod("prod-app-1", "prod-alpha", "ws_1", "app_1", corev1.PodRunning, true),
+	)
+	manager, _ := newTestManager(t, clientset, nil, nil)
+	namespace, podName, container, err := manager.resolveTargetPod(context.Background(), openCommand("t", func(cmd *platformv1.WorkerExecCommand) {
+		cmd.EnvironmentSlug = "dev"
+	}))
+	if err != nil {
+		t.Fatalf("resolveTargetPod dev: %v", err)
+	}
+	if namespace != "dev-alpha" || podName != "dev-app-1" || container != "app" {
+		t.Fatalf("unexpected dev target %s/%s/%s, want dev-alpha/dev-app-1/app", namespace, podName, container)
+	}
 }
 
 func TestResolveTargetPodRequiresOwnershipIDs(t *testing.T) {

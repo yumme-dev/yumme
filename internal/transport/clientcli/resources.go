@@ -233,3 +233,34 @@ func (a *clientApp) applicationCommand() *cobra.Command {
 	root.AddCommand(list, get, create, use)
 	return root
 }
+
+// environmentCommand exposes read-only listing of instance deployment environments
+// under both `yumme env list` and `yumme environments`.
+func (a *clientApp) environmentCommand() *cobra.Command {
+	runList := func(cmd *cobra.Command, _ []string) error {
+		c, _, err := a.client()
+		if err != nil {
+			return err
+		}
+		r, err := c.inventory.ListEnvironments(cmd.Context(), auth(c.token, &platformv1.ListEnvironmentsRequest{}))
+		if err != nil {
+			return rpcError(err)
+		}
+		return output(cmd, r.Msg)
+	}
+	root := &cobra.Command{
+		Use:     "env",
+		Aliases: []string{"envs", "environment", "environments"},
+		Short:   "查看实例已配置的部署环境",
+		Args:    cobra.NoArgs,
+		RunE:    runList,
+	}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "列出实例已配置的部署环境",
+		Args:  cobra.NoArgs,
+		RunE:  runList,
+	}
+	root.AddCommand(list)
+	return root
+}

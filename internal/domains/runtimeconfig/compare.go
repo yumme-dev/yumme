@@ -18,19 +18,29 @@ type Change struct {
 }
 
 func (s *Service) Compare(ctx context.Context, p authorization.Principal, ws, app string, baseRevision, targetRevision int64) ([]Change, error) {
+	return s.CompareForEnv(ctx, p, ws, app, "", baseRevision, targetRevision)
+}
+
+// CompareForEnv computes the field-level diff between two revisions within the
+// specified environment (or the default environment when envIDOrSlug is empty).
+func (s *Service) CompareForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, baseRevision, targetRevision int64) ([]Change, error) {
 	if baseRevision < 1 || targetRevision < 1 {
 		return nil, authorization.ErrInvalid
 	}
 	var changes []Change
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if _, _, err := s.access.Application(tx, current, ws, app, authorization.ConfigRead); err != nil {
+		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.ConfigRead); err != nil {
 			return err
 		}
-		base, a, err := readRevision(tx, ws, app, baseRevision)
+		envID, err := resolveEnvironmentID(tx, envIDOrSlug)
 		if err != nil {
 			return err
 		}
-		target, b, err := readRevision(tx, ws, app, targetRevision)
+		base, a, err := readRevision(tx, workspaceID, applicationID, envID, baseRevision)
+		if err != nil {
+			return err
+		}
+		target, b, err := readRevision(tx, workspaceID, applicationID, envID, targetRevision)
 		if err != nil {
 			return err
 		}
@@ -85,7 +95,7 @@ func (s *Service) Compare(ctx context.Context, p authorization.Principal, ws, ap
 				delete(left, value.Name)
 				same := old.Sensitive == value.Sensitive && old.Value == value.Value
 				if same && value.Sensitive {
-					same, err = s.compareSecret(ws, app, fields.kind, baseRevision, targetRevision, old, value)
+					same, err = s.compareSecret(workspaceID, applicationID, fields.kind, baseRevision, targetRevision, old, value)
 					if err != nil {
 						return err
 					}

@@ -37,12 +37,13 @@ func deploymentMessage(v deployment.Result) *platformv1.Deployment {
 	return &platformv1.Deployment{
 		Release: &platformv1.Release{
 			Id: r.ID, WorkspaceId: r.WorkspaceID, ApplicationId: r.ApplicationID,
+			EnvironmentId: r.EnvironmentID, EnvironmentSlug: r.EnvironmentSlug,
 			Artifact:              &platformv1.ReleaseArtifact{Id: r.Artifact.ID, RegistryId: r.Artifact.RegistryID, Repository: r.Artifact.Repository, Digest: r.Artifact.Digest, Platform: r.Artifact.Platform, ImageRef: r.Artifact.ImageRef},
 			RuntimeConfigRevision: r.RuntimeConfigRevision, Replicas: r.Replicas,
 			Placement: &platformv1.Placement{NodeId: r.Placement.NodeID, PolicyRevision: r.Placement.PolicyRevision, RuntimeType: r.Placement.RuntimeType, DefaultDomain: r.Placement.DefaultDomain},
 			Domains:   r.Domains, PreviousServingId: r.PreviousServingID, RollbackOf: r.RollbackOf, Source: r.Source, ActorId: r.ActorID, CreatedAt: timestamp(r.CreatedAt),
 		},
-		Operation: &platformv1.DeploymentOperation{Id: o.ID, WorkspaceId: o.WorkspaceID, ApplicationId: o.ApplicationID, ReleaseId: o.ReleaseID, Generation: o.Generation, Action: o.Action, State: o.State, Active: o.Active, ActorId: o.ActorID, ErrorCode: o.ErrorCode, RecoveryOf: o.RecoveryOf, CreatedAt: timestamp(o.CreatedAt), FinishedAt: optionalTimestamp(o.FinishedAt)},
+		Operation: &platformv1.DeploymentOperation{Id: o.ID, WorkspaceId: o.WorkspaceID, ApplicationId: o.ApplicationID, EnvironmentId: o.EnvironmentID, EnvironmentSlug: o.EnvironmentSlug, ReleaseId: o.ReleaseID, Generation: o.Generation, Action: o.Action, State: o.State, Active: o.Active, ActorId: o.ActorID, ErrorCode: o.ErrorCode, RecoveryOf: o.RecoveryOf, CreatedAt: timestamp(o.CreatedAt), FinishedAt: optionalTimestamp(o.FinishedAt)},
 	}
 }
 
@@ -64,7 +65,7 @@ func (h *DeploymentHandler) PreviewDeployment(ctx context.Context, r *connect.Re
 		return nil, deploymentError(h.Log, err)
 	}
 	preview, err := h.Service.Preview(ctx, principal, msg.WorkspaceId, msg.ApplicationId, deployment.CreateInput{
-		ArtifactID: msg.ArtifactId, ImageRef: msg.ImageRef, RegistryID: msg.RegistryId, RuntimeConfigRevision: msg.RuntimeConfigRevision, ExpectedPolicyRevision: msg.ExpectedPolicyRevision, Expected: expected,
+		EnvironmentID: msg.EnvironmentId, ArtifactID: msg.ArtifactId, ImageRef: msg.ImageRef, RegistryID: msg.RegistryId, RuntimeConfigRevision: msg.RuntimeConfigRevision, ExpectedPolicyRevision: msg.ExpectedPolicyRevision, Expected: expected,
 	}, msg.TargetReleaseId)
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
@@ -84,11 +85,40 @@ func (h *DeploymentHandler) CreateDeployment(ctx context.Context, r *connect.Req
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
-	v, err := h.Service.CreateDeployment(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, deployment.CreateInput{ArtifactID: r.Msg.ArtifactId, ImageRef: r.Msg.ImageRef, RegistryID: r.Msg.RegistryId, RuntimeConfigRevision: r.Msg.RuntimeConfigRevision, ExpectedPolicyRevision: r.Msg.ExpectedPolicyRevision, Expected: expected, IdempotencyKey: r.Msg.IdempotencyKey})
+	v, err := h.Service.CreateDeployment(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, deployment.CreateInput{EnvironmentID: r.Msg.EnvironmentId, ArtifactID: r.Msg.ArtifactId, ImageRef: r.Msg.ImageRef, RegistryID: r.Msg.RegistryId, RuntimeConfigRevision: r.Msg.RuntimeConfigRevision, ExpectedPolicyRevision: r.Msg.ExpectedPolicyRevision, Expected: expected, IdempotencyKey: r.Msg.IdempotencyKey})
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
 	return connect.NewResponse(&platformv1.CreateDeploymentResponse{Deployment: deploymentMessage(v)}), nil
+}
+
+func (h *DeploymentHandler) PromoteDeployment(ctx context.Context, r *connect.Request[platformv1.PromoteDeploymentRequest]) (*connect.Response[platformv1.PromoteDeploymentResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	expected, err := expectedRuntime(r.Msg.Expected)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	v, err := h.Service.PromoteDeployment(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, deployment.PromoteInput{
+		SourceEnvironmentID:    r.Msg.SourceEnvironmentId,
+		TargetEnvironmentID:    r.Msg.TargetEnvironmentId,
+		SourceReleaseID:        r.Msg.SourceReleaseId,
+		RuntimeConfigRevision:  r.Msg.RuntimeConfigRevision,
+		ExpectedPolicyRevision: r.Msg.ExpectedPolicyRevision,
+		Expected:               expected,
+		IdempotencyKey:         r.Msg.IdempotencyKey,
+	})
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	projected := deploymentMessage(v)
+	return connect.NewResponse(&platformv1.PromoteDeploymentResponse{
+		Release:   projected.Release,
+		Operation: projected.Operation,
+		Replayed:  v.Replayed,
+	}), nil
 }
 
 func (h *DeploymentHandler) GetDeployment(ctx context.Context, r *connect.Request[platformv1.GetDeploymentRequest]) (*connect.Response[platformv1.GetDeploymentResponse], error) {
@@ -108,7 +138,7 @@ func (h *DeploymentHandler) ListDeployments(ctx context.Context, r *connect.Requ
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
-	v, err := h.Service.List(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, int(r.Msg.Limit), r.Msg.Cursor)
+	v, err := h.Service.ListForEnv(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, int(r.Msg.Limit), r.Msg.Cursor)
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
@@ -124,11 +154,11 @@ func (h *DeploymentHandler) GetRuntimeStatus(ctx context.Context, r *connect.Req
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
-	v, err := h.Service.GetStatus(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId)
+	v, err := h.Service.GetStatusForEnv(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId)
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
-	return connect.NewResponse(&platformv1.GetRuntimeStatusResponse{Status: &platformv1.RuntimeStatus{WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, Generation: v.Generation, DesiredState: v.DesiredState, DesiredReleaseId: v.DesiredReleaseID, ServingReleaseId: v.ServingReleaseID, ServingGeneration: v.ServingGeneration, ServingConfigRevision: v.ServingConfigRevision, ObservedGeneration: v.ObservedGeneration, ObservedState: v.ObservedState, DesiredReplicas: v.DesiredReplicas, ReadyReplicas: v.ReadyReplicas, ActiveOperationId: v.ActiveOperationID, LastObservedAt: optionalTimestamp(v.LastObservedAt)}}), nil
+	return connect.NewResponse(&platformv1.GetRuntimeStatusResponse{Status: &platformv1.RuntimeStatus{WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: v.EnvironmentID, EnvironmentSlug: v.EnvironmentSlug, Generation: v.Generation, DesiredState: v.DesiredState, DesiredReleaseId: v.DesiredReleaseID, ServingReleaseId: v.ServingReleaseID, ServingGeneration: v.ServingGeneration, ServingConfigRevision: v.ServingConfigRevision, ObservedGeneration: v.ObservedGeneration, ObservedState: v.ObservedState, DesiredReplicas: v.DesiredReplicas, ReadyReplicas: v.ReadyReplicas, ActiveOperationId: v.ActiveOperationID, LastObservedAt: optionalTimestamp(v.LastObservedAt)}}), nil
 }
 
 func (h *DeploymentHandler) RollbackDeployment(ctx context.Context, r *connect.Request[platformv1.RollbackDeploymentRequest]) (*connect.Response[platformv1.RollbackDeploymentResponse], error) {
@@ -140,7 +170,7 @@ func (h *DeploymentHandler) RollbackDeployment(ctx context.Context, r *connect.R
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
-	v, err := h.Service.Rollback(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, deployment.RollbackInput{TargetReleaseID: r.Msg.TargetReleaseId, ExpectedPolicyRevision: r.Msg.ExpectedPolicyRevision, Expected: expected, IdempotencyKey: r.Msg.IdempotencyKey})
+	v, err := h.Service.Rollback(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, deployment.RollbackInput{EnvironmentID: r.Msg.EnvironmentId, TargetReleaseID: r.Msg.TargetReleaseId, ExpectedPolicyRevision: r.Msg.ExpectedPolicyRevision, Expected: expected, IdempotencyKey: r.Msg.IdempotencyKey})
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
@@ -156,7 +186,7 @@ func (h *DeploymentHandler) ChangeRuntime(ctx context.Context, r *connect.Reques
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
-	input := deployment.ChangeInput{Expected: expected, IdempotencyKey: r.Msg.IdempotencyKey}
+	input := deployment.ChangeInput{EnvironmentID: r.Msg.EnvironmentId, Expected: expected, IdempotencyKey: r.Msg.IdempotencyKey}
 	var result deployment.Result
 	switch r.Msg.Action {
 	case deployment.Start:
@@ -200,7 +230,7 @@ func (h *DeploymentHandler) GetRuntimeLogs(ctx context.Context, r *connect.Reque
 		return nil, deploymentError(h.Log, err)
 	}
 	filter := deployment.RuntimeLogQuery{Limit: int(r.Msg.Limit), Cursor: r.Msg.Cursor, PodUID: r.Msg.PodUid, Container: r.Msg.Container, ReleaseID: r.Msg.ReleaseId, Since: since, Until: until}
-	v, err := h.Service.ListRuntimeLogs(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, filter)
+	v, err := h.Service.ListRuntimeLogsForEnv(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, filter)
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
@@ -226,7 +256,7 @@ func (h *DeploymentHandler) GetRuntimeMetrics(ctx context.Context, r *connect.Re
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
-	v, err := h.Service.ListRuntimeMetrics(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, since, until)
+	v, err := h.Service.ListRuntimeMetricsForEnv(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, since, until)
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}

@@ -9,12 +9,13 @@ import { RuntimeConfigService, type RuntimeConfig } from "../gen/platform/v1/run
 import { invalidateMethods, useRPC } from "../lib/queries";
 import { Link, useBlocker, useParams } from "@tanstack/react-router";
 import { can, errorMessage, platform } from "../lib/platform";
-import { useApplication } from "./workspaces";
+import { useApplication, useApplicationEnvironment } from "./workspaces";
 import { deploySubNav } from "./deployments";
 import { ConfirmAction, Notice, QueryState } from "../components/console-kit";
 import { KVEditor, type KVItem } from "../components/kv-editor";
 import { StickySaveBar } from "../components/sticky-save-bar";
 import { StatusBadge } from "../components/status-badge";
+import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { EnvImport } from "../components/env-import";
@@ -63,10 +64,11 @@ const templates = [
 
 export function RuntimePage() {
   const app = useApplication();
+  const { activeEnvironmentId } = useApplicationEnvironment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const query = useRPC(
     RuntimeConfigService.method.getRuntimeConfig,
-    { workspaceId: app.workspaceId, applicationId: app.id },
+    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId },
     { enabled: can(app, "config:read") },
   );
   if (!can(app, "config:read")) return <Notice>当前账户没有查看此应用配置的权限。</Notice>;
@@ -76,7 +78,7 @@ export function RuntimePage() {
       <QueryState query={query} empty={!query.data?.config}>
         {query.data?.config && (
           <RuntimeEditor
-            key={`${app.id}:${query.data.config.revision}`}
+            key={`${app.id}:${activeEnvironmentId}:${query.data.config.revision}`}
             config={query.data.config}
             workspaceSlug={workspaceSlug}
           />
@@ -88,6 +90,7 @@ export function RuntimePage() {
 
 function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; workspaceSlug: string }) {
   const app = useApplication();
+  const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
   const client = useQueryClient();
   const readOnly = !can(app, "config:write");
   const [dirty, setDirty] = useState(false);
@@ -143,6 +146,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
   const execution = useRPC(InventoryService.method.resolveExecution, {
     workspaceId: app.workspaceId,
     applicationId: app.id,
+    environmentId: activeEnvironmentId,
     expectedPolicyRevision: 0n,
     runtime: true,
   });
@@ -305,6 +309,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
       const payload = {
         workspaceId: app.workspaceId,
         applicationId: app.id,
+        environmentId: activeEnvironmentId,
         expectedRevision: config.revision,
         confirmed: confirmConfig,
         type,
@@ -370,7 +375,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
           ? `已保存并确认运行配置 v${response.config.revision.toString()}（部署后生效）`
           : `已保存为未确认草稿 v${response.config.revision.toString()}`,
       );
-      await invalidateMethods(client, ["GetRuntimeConfig", "GetApplication", "ListApplications"]);
+      await invalidateMethods(client, ["GetRuntimeConfig", "GetApplication", "ListApplications", "ListApplicationEnvironments"]);
     } catch (reason) {
       setFormError(errorMessage(reason));
     } finally {
@@ -397,6 +402,11 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-lg font-semibold">运行配置</h2>
+            {activeEnvironment && (
+              <Badge variant="outline" className="font-mono text-xs">
+                {activeEnvironment.environmentName} ({activeEnvironment.environmentSlug})
+              </Badge>
+            )}
             <StatusBadge
               label={config.revision === 0n ? "待确认建议" : config.confirmed ? `v${config.revision} 已确认` : `v${config.revision} 草稿`}
               tone={config.revision === 0n ? "warning" : config.confirmed ? "success" : "warning"}
@@ -1075,7 +1085,8 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
 function SavedChanges({ config, canRestore }: { config: RuntimeConfig; canRestore: boolean }) {
   const client = useQueryClient();
   const app = useApplication();
-  const application = { workspaceId: app.workspaceId, applicationId: app.id };
+  const { activeEnvironmentId } = useApplicationEnvironment();
+  const application = { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId };
   const status = useRPC(DeploymentService.method.getRuntimeStatus, application);
   const baseRevision = status.data?.status?.servingConfigRevision ?? 0n;
   const targetRevision = config.revision;

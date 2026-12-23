@@ -102,6 +102,21 @@ const (
 	// InventoryServiceTriggerPlatformUpgradeProcedure is the fully-qualified name of the
 	// InventoryService's TriggerPlatformUpgrade RPC.
 	InventoryServiceTriggerPlatformUpgradeProcedure = "/platform.v1.InventoryService/TriggerPlatformUpgrade"
+	// InventoryServiceListEnvironmentsProcedure is the fully-qualified name of the InventoryService's
+	// ListEnvironments RPC.
+	InventoryServiceListEnvironmentsProcedure = "/platform.v1.InventoryService/ListEnvironments"
+	// InventoryServiceCreateEnvironmentProcedure is the fully-qualified name of the InventoryService's
+	// CreateEnvironment RPC.
+	InventoryServiceCreateEnvironmentProcedure = "/platform.v1.InventoryService/CreateEnvironment"
+	// InventoryServiceUpdateEnvironmentProcedure is the fully-qualified name of the InventoryService's
+	// UpdateEnvironment RPC.
+	InventoryServiceUpdateEnvironmentProcedure = "/platform.v1.InventoryService/UpdateEnvironment"
+	// InventoryServiceDeleteEnvironmentProcedure is the fully-qualified name of the InventoryService's
+	// DeleteEnvironment RPC.
+	InventoryServiceDeleteEnvironmentProcedure = "/platform.v1.InventoryService/DeleteEnvironment"
+	// InventoryServiceSetDefaultEnvironmentProcedure is the fully-qualified name of the
+	// InventoryService's SetDefaultEnvironment RPC.
+	InventoryServiceSetDefaultEnvironmentProcedure = "/platform.v1.InventoryService/SetDefaultEnvironment"
 )
 
 // InventoryServiceClient is a client for the platform.v1.InventoryService service.
@@ -141,6 +156,14 @@ type InventoryServiceClient interface {
 	CheckPlatformUpgrade(context.Context, *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error)
 	// Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
 	TriggerPlatformUpgrade(context.Context, *connect.Request[v1.TriggerPlatformUpgradeRequest]) (*connect.Response[v1.TriggerPlatformUpgradeResponse], error)
+	// Deployment environments: named cluster/build/registry/domain targets an
+	// application can be deployed into. The built-in default environment
+	// (slug "prod") cannot be created or deleted, only updated in place.
+	ListEnvironments(context.Context, *connect.Request[v1.ListEnvironmentsRequest]) (*connect.Response[v1.ListEnvironmentsResponse], error)
+	CreateEnvironment(context.Context, *connect.Request[v1.CreateEnvironmentRequest]) (*connect.Response[v1.CreateEnvironmentResponse], error)
+	UpdateEnvironment(context.Context, *connect.Request[v1.UpdateEnvironmentRequest]) (*connect.Response[v1.UpdateEnvironmentResponse], error)
+	DeleteEnvironment(context.Context, *connect.Request[v1.DeleteEnvironmentRequest]) (*connect.Response[v1.DeleteEnvironmentResponse], error)
+	SetDefaultEnvironment(context.Context, *connect.Request[v1.SetDefaultEnvironmentRequest]) (*connect.Response[v1.SetDefaultEnvironmentResponse], error)
 }
 
 // NewInventoryServiceClient constructs a client for the platform.v1.InventoryService service. By
@@ -292,6 +315,36 @@ func NewInventoryServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(inventoryServiceMethods.ByName("TriggerPlatformUpgrade")),
 			connect.WithClientOptions(opts...),
 		),
+		listEnvironments: connect.NewClient[v1.ListEnvironmentsRequest, v1.ListEnvironmentsResponse](
+			httpClient,
+			baseURL+InventoryServiceListEnvironmentsProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("ListEnvironments")),
+			connect.WithClientOptions(opts...),
+		),
+		createEnvironment: connect.NewClient[v1.CreateEnvironmentRequest, v1.CreateEnvironmentResponse](
+			httpClient,
+			baseURL+InventoryServiceCreateEnvironmentProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("CreateEnvironment")),
+			connect.WithClientOptions(opts...),
+		),
+		updateEnvironment: connect.NewClient[v1.UpdateEnvironmentRequest, v1.UpdateEnvironmentResponse](
+			httpClient,
+			baseURL+InventoryServiceUpdateEnvironmentProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("UpdateEnvironment")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteEnvironment: connect.NewClient[v1.DeleteEnvironmentRequest, v1.DeleteEnvironmentResponse](
+			httpClient,
+			baseURL+InventoryServiceDeleteEnvironmentProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("DeleteEnvironment")),
+			connect.WithClientOptions(opts...),
+		),
+		setDefaultEnvironment: connect.NewClient[v1.SetDefaultEnvironmentRequest, v1.SetDefaultEnvironmentResponse](
+			httpClient,
+			baseURL+InventoryServiceSetDefaultEnvironmentProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("SetDefaultEnvironment")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -320,6 +373,11 @@ type inventoryServiceClient struct {
 	pruneBuildCache              *connect.Client[v1.PruneBuildCacheRequest, v1.PruneBuildCacheResponse]
 	checkPlatformUpgrade         *connect.Client[v1.CheckPlatformUpgradeRequest, v1.CheckPlatformUpgradeResponse]
 	triggerPlatformUpgrade       *connect.Client[v1.TriggerPlatformUpgradeRequest, v1.TriggerPlatformUpgradeResponse]
+	listEnvironments             *connect.Client[v1.ListEnvironmentsRequest, v1.ListEnvironmentsResponse]
+	createEnvironment            *connect.Client[v1.CreateEnvironmentRequest, v1.CreateEnvironmentResponse]
+	updateEnvironment            *connect.Client[v1.UpdateEnvironmentRequest, v1.UpdateEnvironmentResponse]
+	deleteEnvironment            *connect.Client[v1.DeleteEnvironmentRequest, v1.DeleteEnvironmentResponse]
+	setDefaultEnvironment        *connect.Client[v1.SetDefaultEnvironmentRequest, v1.SetDefaultEnvironmentResponse]
 }
 
 // ListClusterMachines calls platform.v1.InventoryService.ListClusterMachines.
@@ -437,6 +495,31 @@ func (c *inventoryServiceClient) TriggerPlatformUpgrade(ctx context.Context, req
 	return c.triggerPlatformUpgrade.CallUnary(ctx, req)
 }
 
+// ListEnvironments calls platform.v1.InventoryService.ListEnvironments.
+func (c *inventoryServiceClient) ListEnvironments(ctx context.Context, req *connect.Request[v1.ListEnvironmentsRequest]) (*connect.Response[v1.ListEnvironmentsResponse], error) {
+	return c.listEnvironments.CallUnary(ctx, req)
+}
+
+// CreateEnvironment calls platform.v1.InventoryService.CreateEnvironment.
+func (c *inventoryServiceClient) CreateEnvironment(ctx context.Context, req *connect.Request[v1.CreateEnvironmentRequest]) (*connect.Response[v1.CreateEnvironmentResponse], error) {
+	return c.createEnvironment.CallUnary(ctx, req)
+}
+
+// UpdateEnvironment calls platform.v1.InventoryService.UpdateEnvironment.
+func (c *inventoryServiceClient) UpdateEnvironment(ctx context.Context, req *connect.Request[v1.UpdateEnvironmentRequest]) (*connect.Response[v1.UpdateEnvironmentResponse], error) {
+	return c.updateEnvironment.CallUnary(ctx, req)
+}
+
+// DeleteEnvironment calls platform.v1.InventoryService.DeleteEnvironment.
+func (c *inventoryServiceClient) DeleteEnvironment(ctx context.Context, req *connect.Request[v1.DeleteEnvironmentRequest]) (*connect.Response[v1.DeleteEnvironmentResponse], error) {
+	return c.deleteEnvironment.CallUnary(ctx, req)
+}
+
+// SetDefaultEnvironment calls platform.v1.InventoryService.SetDefaultEnvironment.
+func (c *inventoryServiceClient) SetDefaultEnvironment(ctx context.Context, req *connect.Request[v1.SetDefaultEnvironmentRequest]) (*connect.Response[v1.SetDefaultEnvironmentResponse], error) {
+	return c.setDefaultEnvironment.CallUnary(ctx, req)
+}
+
 // InventoryServiceHandler is an implementation of the platform.v1.InventoryService service.
 type InventoryServiceHandler interface {
 	// 只读取当前运行集群中 worker 上报的机器清单。
@@ -474,6 +557,14 @@ type InventoryServiceHandler interface {
 	CheckPlatformUpgrade(context.Context, *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error)
 	// Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
 	TriggerPlatformUpgrade(context.Context, *connect.Request[v1.TriggerPlatformUpgradeRequest]) (*connect.Response[v1.TriggerPlatformUpgradeResponse], error)
+	// Deployment environments: named cluster/build/registry/domain targets an
+	// application can be deployed into. The built-in default environment
+	// (slug "prod") cannot be created or deleted, only updated in place.
+	ListEnvironments(context.Context, *connect.Request[v1.ListEnvironmentsRequest]) (*connect.Response[v1.ListEnvironmentsResponse], error)
+	CreateEnvironment(context.Context, *connect.Request[v1.CreateEnvironmentRequest]) (*connect.Response[v1.CreateEnvironmentResponse], error)
+	UpdateEnvironment(context.Context, *connect.Request[v1.UpdateEnvironmentRequest]) (*connect.Response[v1.UpdateEnvironmentResponse], error)
+	DeleteEnvironment(context.Context, *connect.Request[v1.DeleteEnvironmentRequest]) (*connect.Response[v1.DeleteEnvironmentResponse], error)
+	SetDefaultEnvironment(context.Context, *connect.Request[v1.SetDefaultEnvironmentRequest]) (*connect.Response[v1.SetDefaultEnvironmentResponse], error)
 }
 
 // NewInventoryServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -621,6 +712,36 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 		connect.WithSchema(inventoryServiceMethods.ByName("TriggerPlatformUpgrade")),
 		connect.WithHandlerOptions(opts...),
 	)
+	inventoryServiceListEnvironmentsHandler := connect.NewUnaryHandler(
+		InventoryServiceListEnvironmentsProcedure,
+		svc.ListEnvironments,
+		connect.WithSchema(inventoryServiceMethods.ByName("ListEnvironments")),
+		connect.WithHandlerOptions(opts...),
+	)
+	inventoryServiceCreateEnvironmentHandler := connect.NewUnaryHandler(
+		InventoryServiceCreateEnvironmentProcedure,
+		svc.CreateEnvironment,
+		connect.WithSchema(inventoryServiceMethods.ByName("CreateEnvironment")),
+		connect.WithHandlerOptions(opts...),
+	)
+	inventoryServiceUpdateEnvironmentHandler := connect.NewUnaryHandler(
+		InventoryServiceUpdateEnvironmentProcedure,
+		svc.UpdateEnvironment,
+		connect.WithSchema(inventoryServiceMethods.ByName("UpdateEnvironment")),
+		connect.WithHandlerOptions(opts...),
+	)
+	inventoryServiceDeleteEnvironmentHandler := connect.NewUnaryHandler(
+		InventoryServiceDeleteEnvironmentProcedure,
+		svc.DeleteEnvironment,
+		connect.WithSchema(inventoryServiceMethods.ByName("DeleteEnvironment")),
+		connect.WithHandlerOptions(opts...),
+	)
+	inventoryServiceSetDefaultEnvironmentHandler := connect.NewUnaryHandler(
+		InventoryServiceSetDefaultEnvironmentProcedure,
+		svc.SetDefaultEnvironment,
+		connect.WithSchema(inventoryServiceMethods.ByName("SetDefaultEnvironment")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/platform.v1.InventoryService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case InventoryServiceListClusterMachinesProcedure:
@@ -669,6 +790,16 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 			inventoryServiceCheckPlatformUpgradeHandler.ServeHTTP(w, r)
 		case InventoryServiceTriggerPlatformUpgradeProcedure:
 			inventoryServiceTriggerPlatformUpgradeHandler.ServeHTTP(w, r)
+		case InventoryServiceListEnvironmentsProcedure:
+			inventoryServiceListEnvironmentsHandler.ServeHTTP(w, r)
+		case InventoryServiceCreateEnvironmentProcedure:
+			inventoryServiceCreateEnvironmentHandler.ServeHTTP(w, r)
+		case InventoryServiceUpdateEnvironmentProcedure:
+			inventoryServiceUpdateEnvironmentHandler.ServeHTTP(w, r)
+		case InventoryServiceDeleteEnvironmentProcedure:
+			inventoryServiceDeleteEnvironmentHandler.ServeHTTP(w, r)
+		case InventoryServiceSetDefaultEnvironmentProcedure:
+			inventoryServiceSetDefaultEnvironmentHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -768,4 +899,24 @@ func (UnimplementedInventoryServiceHandler) CheckPlatformUpgrade(context.Context
 
 func (UnimplementedInventoryServiceHandler) TriggerPlatformUpgrade(context.Context, *connect.Request[v1.TriggerPlatformUpgradeRequest]) (*connect.Response[v1.TriggerPlatformUpgradeResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.TriggerPlatformUpgrade is not implemented"))
+}
+
+func (UnimplementedInventoryServiceHandler) ListEnvironments(context.Context, *connect.Request[v1.ListEnvironmentsRequest]) (*connect.Response[v1.ListEnvironmentsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.ListEnvironments is not implemented"))
+}
+
+func (UnimplementedInventoryServiceHandler) CreateEnvironment(context.Context, *connect.Request[v1.CreateEnvironmentRequest]) (*connect.Response[v1.CreateEnvironmentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.CreateEnvironment is not implemented"))
+}
+
+func (UnimplementedInventoryServiceHandler) UpdateEnvironment(context.Context, *connect.Request[v1.UpdateEnvironmentRequest]) (*connect.Response[v1.UpdateEnvironmentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.UpdateEnvironment is not implemented"))
+}
+
+func (UnimplementedInventoryServiceHandler) DeleteEnvironment(context.Context, *connect.Request[v1.DeleteEnvironmentRequest]) (*connect.Response[v1.DeleteEnvironmentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.DeleteEnvironment is not implemented"))
+}
+
+func (UnimplementedInventoryServiceHandler) SetDefaultEnvironment(context.Context, *connect.Request[v1.SetDefaultEnvironmentRequest]) (*connect.Response[v1.SetDefaultEnvironmentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.SetDefaultEnvironment is not implemented"))
 }

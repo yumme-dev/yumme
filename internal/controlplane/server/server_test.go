@@ -646,7 +646,7 @@ func seedExecutionFixture(t *testing.T, f wiringFixture, runtimeReady bool) stri
 // 供终端目标解析使用；放置列满足基线 placement_check（node_id 非空且策略修订≥1）。
 func insertRuntimeStatePlacement(t *testing.T, f wiringFixture, nodeID string) {
 	t.Helper()
-	if err := f.product.DB.Exec("INSERT INTO application_runtime_states(workspace_id, application_id, node_id, worker_id, cluster_node_uid, policy_revision, runtime_type, default_domain) VALUES (?, ?, ?, ?, 'test-node-uid', 1, 'HTTP', 'test.apps.example.com') ON CONFLICT (application_id) DO UPDATE SET node_id=EXCLUDED.node_id, worker_id=EXCLUDED.worker_id, cluster_node_uid=EXCLUDED.cluster_node_uid, policy_revision=EXCLUDED.policy_revision, runtime_type=EXCLUDED.runtime_type, default_domain=EXCLUDED.default_domain", f.ws, f.app, nodeID, "wiring-worker").Error; err != nil {
+	if err := f.product.DB.Exec("INSERT INTO application_runtime_states(workspace_id, application_id, environment_id, node_id, worker_id, cluster_node_uid, policy_revision, runtime_type, default_domain) VALUES (?, ?, 0, ?, ?, 'test-node-uid', 1, 'HTTP', 'test.apps.example.com') ON CONFLICT (application_id, environment_id) DO UPDATE SET node_id=EXCLUDED.node_id, worker_id=EXCLUDED.worker_id, cluster_node_uid=EXCLUDED.cluster_node_uid, policy_revision=EXCLUDED.policy_revision, runtime_type=EXCLUDED.runtime_type, default_domain=EXCLUDED.default_domain", f.ws, f.app, nodeID, "wiring-worker").Error; err != nil {
 		t.Fatal(err)
 	}
 }

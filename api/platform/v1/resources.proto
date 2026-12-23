@@ -28,6 +28,12 @@ service ApplicationService {
   rpc ListApplicationMembers(ListApplicationMembersRequest) returns (ListApplicationMembersResponse);
   rpc SetApplicationMember(SetApplicationMemberRequest) returns (SetApplicationMemberResponse);
   rpc RemoveApplicationMember(RemoveApplicationMemberRequest) returns (RemoveApplicationMemberResponse);
+  // Application × environment enablement (single-app multi-environment):
+  // list enabled environments with their runtime summary, or enable/disable
+  // one. Disabling keeps the row and its address-suffix reservation.
+  rpc ListApplicationEnvironments(ListApplicationEnvironmentsRequest) returns (ListApplicationEnvironmentsResponse);
+  rpc EnableApplicationEnvironment(EnableApplicationEnvironmentRequest) returns (EnableApplicationEnvironmentResponse);
+  rpc DisableApplicationEnvironment(DisableApplicationEnvironmentRequest) returns (DisableApplicationEnvironmentResponse);
 }
 message Workspace {
   string id = 1; string name = 2; string slug = 3; string description = 4;
@@ -120,3 +126,31 @@ message SetApplicationMemberRequest { string workspace_id = 1; string applicatio
 message SetApplicationMemberResponse {}
 message RemoveApplicationMemberRequest { string workspace_id = 1; string application_id = 2; string user_id = 3; }
 message RemoveApplicationMemberResponse {}
+
+// One enabled (application, environment) deployment target with the resolved
+// environment coordinates and the per-environment runtime summary.
+message ApplicationEnvironment {
+  string environment_id = 1;
+  string environment_slug = 2;
+  string environment_name = 3;
+  string cluster_node_id = 4;
+  string cluster_node_name = 5;
+  string address_suffix = 6;
+  string default_domain = 7;
+  string internal_host = 8;
+  bool is_default = 9;
+  string status = 10;
+  string observed_state = 11;
+  string serving_release_id = 12;
+  int32 desired_replicas = 13;
+  int32 ready_replicas = 14;
+  int64 latest_config_revision = 15;
+  bool latest_config_confirmed = 16;
+  string active_operation_state = 17;
+}
+message ListApplicationEnvironmentsRequest { string workspace_id = 1; string application_id = 2; }
+message ListApplicationEnvironmentsResponse { repeated ApplicationEnvironment environments = 1; }
+message EnableApplicationEnvironmentRequest { string workspace_id = 1; string application_id = 2; string environment_id = 3; }
+message EnableApplicationEnvironmentResponse { ApplicationEnvironment environment = 1; }
+message DisableApplicationEnvironmentRequest { string workspace_id = 1; string application_id = 2; string environment_id = 3; }
+message DisableApplicationEnvironmentResponse {}

@@ -101,6 +101,9 @@ func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, inp
 		if err := tx.First(&row, "group_key = ?", model.SettingGroupExecutionPolicy).Error; err != nil {
 			return err
 		}
+		if err := syncDefaultEnvironmentFromPolicy(tx, spec); err != nil {
+			return err
+		}
 		if err := audit.RecordWithMetadata(tx, current.UserID, "instance.policy.save", "instance_setting", model.SettingGroupExecutionPolicy, nil, nil, map[string]any{"group_key": model.SettingGroupExecutionPolicy, "revision": row.Revision}); err != nil {
 			return err
 		}

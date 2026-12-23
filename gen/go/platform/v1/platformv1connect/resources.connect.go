@@ -92,6 +92,15 @@ const (
 	// ApplicationServiceRemoveApplicationMemberProcedure is the fully-qualified name of the
 	// ApplicationService's RemoveApplicationMember RPC.
 	ApplicationServiceRemoveApplicationMemberProcedure = "/platform.v1.ApplicationService/RemoveApplicationMember"
+	// ApplicationServiceListApplicationEnvironmentsProcedure is the fully-qualified name of the
+	// ApplicationService's ListApplicationEnvironments RPC.
+	ApplicationServiceListApplicationEnvironmentsProcedure = "/platform.v1.ApplicationService/ListApplicationEnvironments"
+	// ApplicationServiceEnableApplicationEnvironmentProcedure is the fully-qualified name of the
+	// ApplicationService's EnableApplicationEnvironment RPC.
+	ApplicationServiceEnableApplicationEnvironmentProcedure = "/platform.v1.ApplicationService/EnableApplicationEnvironment"
+	// ApplicationServiceDisableApplicationEnvironmentProcedure is the fully-qualified name of the
+	// ApplicationService's DisableApplicationEnvironment RPC.
+	ApplicationServiceDisableApplicationEnvironmentProcedure = "/platform.v1.ApplicationService/DisableApplicationEnvironment"
 )
 
 // WorkspaceServiceClient is a client for the platform.v1.WorkspaceService service.
@@ -388,6 +397,12 @@ type ApplicationServiceClient interface {
 	ListApplicationMembers(context.Context, *connect.Request[v1.ListApplicationMembersRequest]) (*connect.Response[v1.ListApplicationMembersResponse], error)
 	SetApplicationMember(context.Context, *connect.Request[v1.SetApplicationMemberRequest]) (*connect.Response[v1.SetApplicationMemberResponse], error)
 	RemoveApplicationMember(context.Context, *connect.Request[v1.RemoveApplicationMemberRequest]) (*connect.Response[v1.RemoveApplicationMemberResponse], error)
+	// Application × environment enablement (single-app multi-environment):
+	// list enabled environments with their runtime summary, or enable/disable
+	// one. Disabling keeps the row and its address-suffix reservation.
+	ListApplicationEnvironments(context.Context, *connect.Request[v1.ListApplicationEnvironmentsRequest]) (*connect.Response[v1.ListApplicationEnvironmentsResponse], error)
+	EnableApplicationEnvironment(context.Context, *connect.Request[v1.EnableApplicationEnvironmentRequest]) (*connect.Response[v1.EnableApplicationEnvironmentResponse], error)
+	DisableApplicationEnvironment(context.Context, *connect.Request[v1.DisableApplicationEnvironmentRequest]) (*connect.Response[v1.DisableApplicationEnvironmentResponse], error)
 }
 
 // NewApplicationServiceClient constructs a client for the platform.v1.ApplicationService service.
@@ -461,21 +476,42 @@ func NewApplicationServiceClient(httpClient connect.HTTPClient, baseURL string, 
 			connect.WithSchema(applicationServiceMethods.ByName("RemoveApplicationMember")),
 			connect.WithClientOptions(opts...),
 		),
+		listApplicationEnvironments: connect.NewClient[v1.ListApplicationEnvironmentsRequest, v1.ListApplicationEnvironmentsResponse](
+			httpClient,
+			baseURL+ApplicationServiceListApplicationEnvironmentsProcedure,
+			connect.WithSchema(applicationServiceMethods.ByName("ListApplicationEnvironments")),
+			connect.WithClientOptions(opts...),
+		),
+		enableApplicationEnvironment: connect.NewClient[v1.EnableApplicationEnvironmentRequest, v1.EnableApplicationEnvironmentResponse](
+			httpClient,
+			baseURL+ApplicationServiceEnableApplicationEnvironmentProcedure,
+			connect.WithSchema(applicationServiceMethods.ByName("EnableApplicationEnvironment")),
+			connect.WithClientOptions(opts...),
+		),
+		disableApplicationEnvironment: connect.NewClient[v1.DisableApplicationEnvironmentRequest, v1.DisableApplicationEnvironmentResponse](
+			httpClient,
+			baseURL+ApplicationServiceDisableApplicationEnvironmentProcedure,
+			connect.WithSchema(applicationServiceMethods.ByName("DisableApplicationEnvironment")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // applicationServiceClient implements ApplicationServiceClient.
 type applicationServiceClient struct {
-	listApplications         *connect.Client[v1.ListApplicationsRequest, v1.ListApplicationsResponse]
-	getApplication           *connect.Client[v1.GetApplicationRequest, v1.GetApplicationResponse]
-	createApplication        *connect.Client[v1.CreateApplicationRequest, v1.CreateApplicationResponse]
-	updateApplication        *connect.Client[v1.UpdateApplicationRequest, v1.UpdateApplicationResponse]
-	archiveApplication       *connect.Client[v1.ArchiveApplicationRequest, v1.ArchiveApplicationResponse]
-	deleteApplication        *connect.Client[v1.DeleteApplicationRequest, v1.DeleteApplicationResponse]
-	deleteApplicationVolumes *connect.Client[v1.DeleteApplicationVolumesRequest, v1.DeleteApplicationVolumesResponse]
-	listApplicationMembers   *connect.Client[v1.ListApplicationMembersRequest, v1.ListApplicationMembersResponse]
-	setApplicationMember     *connect.Client[v1.SetApplicationMemberRequest, v1.SetApplicationMemberResponse]
-	removeApplicationMember  *connect.Client[v1.RemoveApplicationMemberRequest, v1.RemoveApplicationMemberResponse]
+	listApplications              *connect.Client[v1.ListApplicationsRequest, v1.ListApplicationsResponse]
+	getApplication                *connect.Client[v1.GetApplicationRequest, v1.GetApplicationResponse]
+	createApplication             *connect.Client[v1.CreateApplicationRequest, v1.CreateApplicationResponse]
+	updateApplication             *connect.Client[v1.UpdateApplicationRequest, v1.UpdateApplicationResponse]
+	archiveApplication            *connect.Client[v1.ArchiveApplicationRequest, v1.ArchiveApplicationResponse]
+	deleteApplication             *connect.Client[v1.DeleteApplicationRequest, v1.DeleteApplicationResponse]
+	deleteApplicationVolumes      *connect.Client[v1.DeleteApplicationVolumesRequest, v1.DeleteApplicationVolumesResponse]
+	listApplicationMembers        *connect.Client[v1.ListApplicationMembersRequest, v1.ListApplicationMembersResponse]
+	setApplicationMember          *connect.Client[v1.SetApplicationMemberRequest, v1.SetApplicationMemberResponse]
+	removeApplicationMember       *connect.Client[v1.RemoveApplicationMemberRequest, v1.RemoveApplicationMemberResponse]
+	listApplicationEnvironments   *connect.Client[v1.ListApplicationEnvironmentsRequest, v1.ListApplicationEnvironmentsResponse]
+	enableApplicationEnvironment  *connect.Client[v1.EnableApplicationEnvironmentRequest, v1.EnableApplicationEnvironmentResponse]
+	disableApplicationEnvironment *connect.Client[v1.DisableApplicationEnvironmentRequest, v1.DisableApplicationEnvironmentResponse]
 }
 
 // ListApplications calls platform.v1.ApplicationService.ListApplications.
@@ -528,6 +564,21 @@ func (c *applicationServiceClient) RemoveApplicationMember(ctx context.Context, 
 	return c.removeApplicationMember.CallUnary(ctx, req)
 }
 
+// ListApplicationEnvironments calls platform.v1.ApplicationService.ListApplicationEnvironments.
+func (c *applicationServiceClient) ListApplicationEnvironments(ctx context.Context, req *connect.Request[v1.ListApplicationEnvironmentsRequest]) (*connect.Response[v1.ListApplicationEnvironmentsResponse], error) {
+	return c.listApplicationEnvironments.CallUnary(ctx, req)
+}
+
+// EnableApplicationEnvironment calls platform.v1.ApplicationService.EnableApplicationEnvironment.
+func (c *applicationServiceClient) EnableApplicationEnvironment(ctx context.Context, req *connect.Request[v1.EnableApplicationEnvironmentRequest]) (*connect.Response[v1.EnableApplicationEnvironmentResponse], error) {
+	return c.enableApplicationEnvironment.CallUnary(ctx, req)
+}
+
+// DisableApplicationEnvironment calls platform.v1.ApplicationService.DisableApplicationEnvironment.
+func (c *applicationServiceClient) DisableApplicationEnvironment(ctx context.Context, req *connect.Request[v1.DisableApplicationEnvironmentRequest]) (*connect.Response[v1.DisableApplicationEnvironmentResponse], error) {
+	return c.disableApplicationEnvironment.CallUnary(ctx, req)
+}
+
 // ApplicationServiceHandler is an implementation of the platform.v1.ApplicationService service.
 type ApplicationServiceHandler interface {
 	ListApplications(context.Context, *connect.Request[v1.ListApplicationsRequest]) (*connect.Response[v1.ListApplicationsResponse], error)
@@ -540,6 +591,12 @@ type ApplicationServiceHandler interface {
 	ListApplicationMembers(context.Context, *connect.Request[v1.ListApplicationMembersRequest]) (*connect.Response[v1.ListApplicationMembersResponse], error)
 	SetApplicationMember(context.Context, *connect.Request[v1.SetApplicationMemberRequest]) (*connect.Response[v1.SetApplicationMemberResponse], error)
 	RemoveApplicationMember(context.Context, *connect.Request[v1.RemoveApplicationMemberRequest]) (*connect.Response[v1.RemoveApplicationMemberResponse], error)
+	// Application × environment enablement (single-app multi-environment):
+	// list enabled environments with their runtime summary, or enable/disable
+	// one. Disabling keeps the row and its address-suffix reservation.
+	ListApplicationEnvironments(context.Context, *connect.Request[v1.ListApplicationEnvironmentsRequest]) (*connect.Response[v1.ListApplicationEnvironmentsResponse], error)
+	EnableApplicationEnvironment(context.Context, *connect.Request[v1.EnableApplicationEnvironmentRequest]) (*connect.Response[v1.EnableApplicationEnvironmentResponse], error)
+	DisableApplicationEnvironment(context.Context, *connect.Request[v1.DisableApplicationEnvironmentRequest]) (*connect.Response[v1.DisableApplicationEnvironmentResponse], error)
 }
 
 // NewApplicationServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -609,6 +666,24 @@ func NewApplicationServiceHandler(svc ApplicationServiceHandler, opts ...connect
 		connect.WithSchema(applicationServiceMethods.ByName("RemoveApplicationMember")),
 		connect.WithHandlerOptions(opts...),
 	)
+	applicationServiceListApplicationEnvironmentsHandler := connect.NewUnaryHandler(
+		ApplicationServiceListApplicationEnvironmentsProcedure,
+		svc.ListApplicationEnvironments,
+		connect.WithSchema(applicationServiceMethods.ByName("ListApplicationEnvironments")),
+		connect.WithHandlerOptions(opts...),
+	)
+	applicationServiceEnableApplicationEnvironmentHandler := connect.NewUnaryHandler(
+		ApplicationServiceEnableApplicationEnvironmentProcedure,
+		svc.EnableApplicationEnvironment,
+		connect.WithSchema(applicationServiceMethods.ByName("EnableApplicationEnvironment")),
+		connect.WithHandlerOptions(opts...),
+	)
+	applicationServiceDisableApplicationEnvironmentHandler := connect.NewUnaryHandler(
+		ApplicationServiceDisableApplicationEnvironmentProcedure,
+		svc.DisableApplicationEnvironment,
+		connect.WithSchema(applicationServiceMethods.ByName("DisableApplicationEnvironment")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/platform.v1.ApplicationService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ApplicationServiceListApplicationsProcedure:
@@ -631,6 +706,12 @@ func NewApplicationServiceHandler(svc ApplicationServiceHandler, opts ...connect
 			applicationServiceSetApplicationMemberHandler.ServeHTTP(w, r)
 		case ApplicationServiceRemoveApplicationMemberProcedure:
 			applicationServiceRemoveApplicationMemberHandler.ServeHTTP(w, r)
+		case ApplicationServiceListApplicationEnvironmentsProcedure:
+			applicationServiceListApplicationEnvironmentsHandler.ServeHTTP(w, r)
+		case ApplicationServiceEnableApplicationEnvironmentProcedure:
+			applicationServiceEnableApplicationEnvironmentHandler.ServeHTTP(w, r)
+		case ApplicationServiceDisableApplicationEnvironmentProcedure:
+			applicationServiceDisableApplicationEnvironmentHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -678,4 +759,16 @@ func (UnimplementedApplicationServiceHandler) SetApplicationMember(context.Conte
 
 func (UnimplementedApplicationServiceHandler) RemoveApplicationMember(context.Context, *connect.Request[v1.RemoveApplicationMemberRequest]) (*connect.Response[v1.RemoveApplicationMemberResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.ApplicationService.RemoveApplicationMember is not implemented"))
+}
+
+func (UnimplementedApplicationServiceHandler) ListApplicationEnvironments(context.Context, *connect.Request[v1.ListApplicationEnvironmentsRequest]) (*connect.Response[v1.ListApplicationEnvironmentsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.ApplicationService.ListApplicationEnvironments is not implemented"))
+}
+
+func (UnimplementedApplicationServiceHandler) EnableApplicationEnvironment(context.Context, *connect.Request[v1.EnableApplicationEnvironmentRequest]) (*connect.Response[v1.EnableApplicationEnvironmentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.ApplicationService.EnableApplicationEnvironment is not implemented"))
+}
+
+func (UnimplementedApplicationServiceHandler) DisableApplicationEnvironment(context.Context, *connect.Request[v1.DisableApplicationEnvironmentRequest]) (*connect.Response[v1.DisableApplicationEnvironmentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.ApplicationService.DisableApplicationEnvironment is not implemented"))
 }

@@ -20,12 +20,13 @@ import (
 )
 
 type collectorHandle struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	command     *platformv1.WorkerDeploymentCommand
-	change      kube.RuntimeChange
-	runtimeType string
-	emitter     Emitter
+	ctx           context.Context
+	cancel        context.CancelFunc
+	environmentID string
+	command       *platformv1.WorkerDeploymentCommand
+	change        kube.RuntimeChange
+	runtimeType   string
+	emitter       Emitter
 }
 
 func (e *Executor) initCollectors() {
@@ -36,10 +37,23 @@ func (e *Executor) initCollectors() {
 	}
 }
 
-// collectorKey 按应用唯一标识采集器：运行 Deployment/Service 都按应用组织，
-// 同一应用同时最多只有一个运行中的发布。
-func collectorKey(workspaceID, applicationID string) string {
+// collectorKeyForEnv uniquely identifies a persistent collector per
+// (workspace, application, environment) so one application deployed to multiple
+// environments on the same cluster keeps independent log/metric collectors.
+// Legacy commands without environment metadata keep the historical key format.
+func collectorKeyForEnv(workspaceID, applicationID, environmentID, environmentSlug string) string {
+	if environmentID != "" {
+		return workspaceID + "|" + applicationID + "|id:" + environmentID
+	}
+	if environmentSlug != "" && environmentSlug != kube.EnvProd {
+		return workspaceID + "|" + applicationID + "|slug:" + environmentSlug
+	}
 	return workspaceID + "|" + applicationID
+}
+
+// collectorKey identifies the default-environment collector for an application.
+func collectorKey(workspaceID, applicationID string) string {
+	return collectorKeyForEnv(workspaceID, applicationID, "", "")
 }
 
 // startRuntimeCollector 按应用幂等启动持久采集器：同一应用同一 release+generation
@@ -54,7 +68,7 @@ func (e *Executor) startRuntimeCollector(command *platformv1.WorkerDeploymentCom
 	if command == nil || emitter == nil {
 		return errors.New("workerexec: 持久采集器缺少命令或发射器")
 	}
-	key := collectorKey(change.Release.WorkspaceID, change.Release.ApplicationID)
+	key := collectorKeyForEnv(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug)
 	e.collectorsMu.Lock()
 	if e.collectors == nil {
 		e.collectors = map[string]*collectorHandle{}
@@ -71,7 +85,7 @@ func (e *Executor) startRuntimeCollector(command *platformv1.WorkerDeploymentCom
 	// StopAllCollectors/shutdown tears down every persistent collector; tests
 	// and embedded use fall back to a detached background context.
 	ctx, cancel := context.WithCancel(e.lifecycleContext())
-	handle := &collectorHandle{ctx: ctx, cancel: cancel, command: command, change: change, runtimeType: runtimeType, emitter: emitter}
+	handle := &collectorHandle{ctx: ctx, cancel: cancel, environmentID: command.EnvironmentId, command: command, change: change, runtimeType: runtimeType, emitter: emitter}
 	e.collectors[key] = handle
 	e.collectorsMu.Unlock()
 	if stale != nil {
@@ -126,9 +140,16 @@ func (e *Executor) startRuntimeCollector(command *platformv1.WorkerDeploymentCom
 	return nil
 }
 
-// stopRuntimeCollector 停止并回收应用对应的采集器；不存在时为幂等空操作。
+// stopRuntimeCollector stops and removes the default-environment collector for
+// an application; missing entries are a no-op.
 func (e *Executor) stopRuntimeCollector(workspaceID, applicationID string) {
-	e.stopCollectorByKey(collectorKey(workspaceID, applicationID))
+	e.stopRuntimeCollectorForEnv(workspaceID, applicationID, "", "")
+}
+
+// stopRuntimeCollectorForEnv stops and removes the collector scoped to one
+// (workspace, application, environment); missing entries are a no-op.
+func (e *Executor) stopRuntimeCollectorForEnv(workspaceID, applicationID, environmentID, environmentSlug string) {
+	e.stopCollectorByKey(collectorKeyForEnv(workspaceID, applicationID, environmentID, environmentSlug))
 }
 
 // StopAllCollectors 停止当前全部运行采集器并等待其后台协程退出，供节点停机或测试清理使用。
@@ -147,9 +168,13 @@ func (e *Executor) StopAllCollectors() {
 }
 
 func (e *Executor) collectorHandle(workspaceID, applicationID string) *collectorHandle {
+	return e.collectorHandleForEnv(workspaceID, applicationID, "", "")
+}
+
+func (e *Executor) collectorHandleForEnv(workspaceID, applicationID, environmentID, environmentSlug string) *collectorHandle {
 	e.collectorsMu.Lock()
 	defer e.collectorsMu.Unlock()
-	return e.collectors[collectorKey(workspaceID, applicationID)]
+	return e.collectors[collectorKeyForEnv(workspaceID, applicationID, environmentID, environmentSlug)]
 }
 
 func (e *Executor) stopCollectorByKey(key string) {

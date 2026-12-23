@@ -109,3 +109,19 @@ func TestRejectOmitsExpectedNextSeqOnOtherErrors(t *testing.T) {
 		t.Fatalf("plain failure must stay REJECTED without expected_next_seq, got %+v", rejection)
 	}
 }
+
+func TestDeploymentCommandCarriesEnvironmentFields(t *testing.T) {
+	value := deployment.Dispatch{
+		WorkspaceID:     "201",
+		ApplicationID:   "301",
+		EnvironmentID:   "42",
+		EnvironmentSlug: "staging",
+	}
+	command := deploymentCommand(value)
+	if command.EnvironmentId != "42" || command.EnvironmentSlug != "staging" {
+		t.Fatalf("environment fields not mapped on WorkerDeploymentCommand: %+v", command)
+	}
+	if command.Config == nil || command.Config.EnvironmentId != "42" {
+		t.Fatalf("environment_id not mapped on RuntimeConfig: %+v", command.Config)
+	}
+}

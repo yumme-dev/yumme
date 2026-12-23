@@ -21,8 +21,8 @@ type RuntimeConfigHandler struct {
 func NewRuntimeConfigHandler(service *runtimeconfigdomain.Service, log *zap.Logger, opts ...connect.HandlerOption) (string, http.Handler) {
 	return platformv1connect.NewRuntimeConfigServiceHandler(&RuntimeConfigHandler{service, log}, append(opts, connect.WithCodec(StrictJSONCodec{}), connect.WithReadMaxBytes(4<<20), connect.WithInterceptors(ValidationInterceptor()))...)
 }
-func runtimeMessage(v runtimeconfig.View) *platformv1.RuntimeConfig {
-	result := &platformv1.RuntimeConfig{WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, Revision: v.Revision, Confirmed: v.Confirmed, Type: v.Type, Port: v.Port, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Command: v.Command, Args: v.Args, Domains: v.Domains, CreatedAt: timestamp(v.CreatedAt),
+func runtimeMessage(v runtimeconfig.View, environmentID string) *platformv1.RuntimeConfig {
+	result := &platformv1.RuntimeConfig{WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: environmentID, Revision: v.Revision, Confirmed: v.Confirmed, Type: v.Type, Port: v.Port, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Command: v.Command, Args: v.Args, Domains: v.Domains, CreatedAt: timestamp(v.CreatedAt),
 		Probe:     &platformv1.RuntimeProbe{Path: v.Probe.Path, InitialDelaySeconds: v.Probe.InitialDelaySeconds, PeriodSeconds: v.Probe.PeriodSeconds, TimeoutSeconds: v.Probe.TimeoutSeconds, FailureThreshold: v.Probe.FailureThreshold},
 		Resources: &platformv1.RuntimeResources{CpuRequestMilli: v.Resources.CPURequestMilli, CpuLimitMilli: v.Resources.CPULimitMilli, MemoryRequestMib: v.Resources.MemoryRequestMiB, MemoryLimitMib: v.Resources.MemoryLimitMiB}}
 	for _, extra := range v.ExtraPorts {
@@ -44,16 +44,19 @@ func (h *RuntimeConfigHandler) GetRuntimeConfig(ctx context.Context, req *connec
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}
-	var value runtimeconfig.View
+	var (
+		value runtimeconfig.View
+		envID string
+	)
 	if req.Msg.Revision == 0 {
-		value, err = h.Service.Get(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId)
+		value, envID, err = h.Service.GetForEnv(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId)
 	} else {
-		value, err = h.Service.GetRevision(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.Revision)
+		value, envID, err = h.Service.GetRevisionForEnv(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId, req.Msg.Revision)
 	}
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}
-	return connect.NewResponse(&platformv1.GetRuntimeConfigResponse{Config: runtimeMessage(value)}), nil
+	return connect.NewResponse(&platformv1.GetRuntimeConfigResponse{Config: runtimeMessage(value, envID)}), nil
 }
 func (h *RuntimeConfigHandler) SaveRuntimeConfig(ctx context.Context, req *connect.Request[platformv1.SaveRuntimeConfigRequest]) (*connect.Response[platformv1.SaveRuntimeConfigResponse], error) {
 	p, err := authorization.FromContext(ctx)
@@ -82,11 +85,11 @@ func (h *RuntimeConfigHandler) SaveRuntimeConfig(ctx context.Context, req *conne
 	for _, extra := range msg.ExtraPorts {
 		input.ExtraPorts = append(input.ExtraPorts, runtimeconfig.ExtraPort{Name: extra.Name, Port: extra.Port})
 	}
-	value, err := h.Service.Save(ctx, p, msg.WorkspaceId, msg.ApplicationId, input)
+	value, envID, err := h.Service.SaveForEnv(ctx, p, msg.WorkspaceId, msg.ApplicationId, msg.EnvironmentId, input)
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}
-	return connect.NewResponse(&platformv1.SaveRuntimeConfigResponse{Config: runtimeMessage(value)}), nil
+	return connect.NewResponse(&platformv1.SaveRuntimeConfigResponse{Config: runtimeMessage(value, envID)}), nil
 }
 
 func (h *RuntimeConfigHandler) RestoreRuntimeConfig(ctx context.Context, req *connect.Request[platformv1.RestoreRuntimeConfigRequest]) (*connect.Response[platformv1.RestoreRuntimeConfigResponse], error) {
@@ -95,11 +98,11 @@ func (h *RuntimeConfigHandler) RestoreRuntimeConfig(ctx context.Context, req *co
 		return nil, RPCError(h.Log, err)
 	}
 	msg := req.Msg
-	value, err := h.Service.RestoreRevision(ctx, p, msg.WorkspaceId, msg.ApplicationId, msg.SourceRevision, msg.ExpectedRevision, msg.IdempotencyKey)
+	value, envID, err := h.Service.RestoreRevisionForEnv(ctx, p, msg.WorkspaceId, msg.ApplicationId, msg.EnvironmentId, msg.SourceRevision, msg.ExpectedRevision, msg.IdempotencyKey)
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}
-	return connect.NewResponse(&platformv1.RestoreRuntimeConfigResponse{Config: runtimeMessage(value)}), nil
+	return connect.NewResponse(&platformv1.RestoreRuntimeConfigResponse{Config: runtimeMessage(value, envID)}), nil
 }
 
 func (h *RuntimeConfigHandler) CompareRuntimeConfigs(ctx context.Context, req *connect.Request[platformv1.CompareRuntimeConfigsRequest]) (*connect.Response[platformv1.CompareRuntimeConfigsResponse], error) {
@@ -108,7 +111,7 @@ func (h *RuntimeConfigHandler) CompareRuntimeConfigs(ctx context.Context, req *c
 		return nil, RPCError(h.Log, err)
 	}
 	msg := req.Msg
-	changes, err := h.Service.Compare(ctx, p, msg.WorkspaceId, msg.ApplicationId, msg.BaseRevision, msg.TargetRevision)
+	changes, err := h.Service.CompareForEnv(ctx, p, msg.WorkspaceId, msg.ApplicationId, msg.EnvironmentId, msg.BaseRevision, msg.TargetRevision)
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}

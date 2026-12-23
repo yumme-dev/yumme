@@ -203,7 +203,7 @@ func (s *Service) OpenDownloadTransfer(ctx context.Context, token string) (io.Re
 		if restore.State != StateRunning {
 			return fmt.Errorf("%w: 恢复任务不在执行中", authorization.ErrInvalid)
 		}
-		err = tx.First(&backup, "id = ? AND workspace_id = ? AND application_id = ?", restore.BackupID, restore.WorkspaceID, restore.ApplicationID).Error
+		err = tx.First(&backup, "id = ? AND workspace_id = ? AND application_id = ? AND environment_id = ?", restore.BackupID, restore.WorkspaceID, restore.ApplicationID, restore.EnvironmentID).Error
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return fmt.Errorf("%w: 备份不存在或尚未完成，无法恢复", authorization.ErrInvalid)

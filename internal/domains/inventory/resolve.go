@@ -14,18 +14,31 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 )
 
-// ResolveBuild previews the frozen execution digest for a build; it claims no
-// task and touches no external network.
+// ResolveBuild previews the frozen execution digest for a build in the default
+// environment; it claims no task and touches no external network.
 func (s *Service) ResolveBuild(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, expectedPolicyRevision int64) (ExecutionSummary, error) {
-	return s.resolve(ctx, p, workspaceID, applicationID, expectedPolicyRevision, false)
+	return s.ResolveBuildForEnv(ctx, p, workspaceID, applicationID, "", expectedPolicyRevision)
 }
 
-// ResolveRuntime only previews the digest; deployment acceptance must freeze
-// the actual run placement inside its own transaction.
-func (s *Service) ResolveRuntime(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, expectedPolicyRevision int64) (ExecutionSummary, error) {
-	return s.resolve(ctx, p, workspaceID, applicationID, expectedPolicyRevision, true)
+// ResolveBuildForEnv previews the frozen execution digest for a build targeting
+// a specific environment (by ID or slug; empty selects the default environment).
+func (s *Service) ResolveBuildForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, expectedPolicyRevision int64) (ExecutionSummary, error) {
+	return s.resolve(ctx, p, workspaceID, applicationID, envIDOrSlug, expectedPolicyRevision, false)
 }
-func (s *Service) resolve(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, expected int64, runtime bool) (ExecutionSummary, error) {
+
+// ResolveRuntime only previews the digest in the default environment;
+// deployment acceptance must freeze the actual run placement inside its own transaction.
+func (s *Service) ResolveRuntime(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, expectedPolicyRevision int64) (ExecutionSummary, error) {
+	return s.ResolveRuntimeForEnv(ctx, p, workspaceID, applicationID, "", expectedPolicyRevision)
+}
+
+// ResolveRuntimeForEnv previews the frozen runtime execution digest targeting a
+// specific environment (by ID or slug; empty selects the default environment).
+func (s *Service) ResolveRuntimeForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, expectedPolicyRevision int64) (ExecutionSummary, error) {
+	return s.resolve(ctx, p, workspaceID, applicationID, envIDOrSlug, expectedPolicyRevision, true)
+}
+
+func (s *Service) resolve(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, expected int64, runtime bool) (ExecutionSummary, error) {
 	var result ExecutionSummary
 	if expected < 0 {
 		return result, authorization.ErrInvalid
@@ -44,16 +57,77 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		if err := tx.First(&appRow, "workspace_id = ? AND id = ?", workspaceID, applicationID).Error; err != nil {
 			return err
 		}
-		spec, revision, err := LoadExecutionPolicy(tx)
-		if errors.Is(err, authorization.ErrNotFound) {
-			// The policy row is lazily created by the first instance admin
-			// operation; a fresh instance must surface as "not configured"
-			// instead of a generic not-found that reads like a permission bug.
-			return notReady(&result, "实例尚未配置执行策略")
-		}
+		env, envFound, err := ResolveEnvironment(tx, envIDOrSlug)
 		if err != nil {
 			return err
 		}
+		result.EnvironmentID = env.ID
+		result.EnvironmentSlug = env.Slug
+
+		var (
+			revision            int64
+			nodeID              string
+			registryID          string
+			repoPrefix          string
+			resourceDefault     Resources
+			resourceLimits      Resources
+			autoRecoveryEnabled bool
+			domainEnv           EnvironmentView
+			addressSuffix       = appRow.AddressSuffix
+		)
+		if envFound {
+			revision = env.Revision
+			if runtime {
+				nodeID = env.ClusterNodeID
+			} else if env.BuildNodeID != "" {
+				nodeID = env.BuildNodeID
+			} else {
+				nodeID = env.ClusterNodeID
+			}
+			registryID = env.RegistryID
+			repoPrefix = env.RepositoryPrefix
+			resourceDefault = env.ResourceDefault
+			resourceLimits = env.ResourceLimits
+			autoRecoveryEnabled = env.AutoRecoveryEnabled
+			domainEnv = env
+
+			// Prefer the environment-specific address suffix when bound.
+			var appEnv struct {
+				AddressSuffix string `gorm:"column:address_suffix"`
+			}
+			if err := tx.Table("application_environments").
+				Select("address_suffix").
+				Where("application_id = ? AND environment_id = ?", applicationID, env.ID).
+				Take(&appEnv).Error; err == nil && appEnv.AddressSuffix != "" {
+				addressSuffix = appEnv.AddressSuffix
+			} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		} else {
+			spec, policyRev, err := LoadExecutionPolicy(tx)
+			if errors.Is(err, authorization.ErrNotFound) {
+				// The policy row is lazily created by the first instance admin
+				// operation; a fresh instance must surface as "not configured"
+				// instead of a generic not-found that reads like a permission bug.
+				return notReady(&result, "实例尚未配置执行策略")
+			}
+			if err != nil {
+				return err
+			}
+			revision = policyRev
+			nodeID = spec.BuildNodeID
+			if runtime {
+				nodeID = spec.RuntimeNodeID
+			}
+			registryID = spec.RegistryID
+			repoPrefix = spec.RepositoryPrefix
+			resourceDefault = spec.ResourceDefault
+			resourceLimits = spec.ResourceLimits
+			autoRecoveryEnabled = spec.AutoRecoveryEnabled
+			domainEnv = env
+			domainEnv.BaseDomain = spec.BaseDomain
+		}
+
 		if expected == 0 {
 			expected = revision
 		}
@@ -65,10 +139,6 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		if revision != expected {
 			return authorization.ErrConflict
 		}
-		nodeID := spec.BuildNodeID
-		if runtime {
-			nodeID = spec.RuntimeNodeID
-		}
 		var node nodeRecord
 		if err := tx.First(&node, "id = ?", nodeID).Error; err != nil {
 			return missing(err)
@@ -77,20 +147,27 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		// node resolves linux/arm64 instead of failing or defaulting to amd64.
 		resolvedPlatform, platformOK := platform.FromOSArch(node.OS, node.Arch)
 		var registry registryRecord
-		if err := tx.First(&registry, "id = ?", spec.RegistryID).Error; err != nil {
+		if err := tx.First(&registry, "id = ?", registryID).Error; err != nil {
 			return missing(err)
 		}
-		prefix := strings.Trim(strings.Join([]string{registry.RepositoryPrefix, spec.RepositoryPrefix}, "/"), "/")
+		prefix := strings.Trim(strings.Join([]string{registry.RepositoryPrefix, repoPrefix}, "/"), "/")
 		repository := strings.TrimPrefix(registry.URL, "https://") + "/"
 		if prefix != "" {
 			repository += prefix + "/"
 		}
 		repository += applicationID
-		result = ExecutionSummary{PolicyRevision: revision, Platform: resolvedPlatform, NodeID: node.ID, NodeName: node.Name, ImageRepository: repository, ResourceDefault: spec.ResourceDefault, ResourceLimits: spec.ResourceLimits, AutoRecoveryEnabled: spec.AutoRecoveryEnabled}
-		if spec.BaseDomain != "" {
-			// Default address format: <app name>-<6 char suffix>.<base domain>;
-			// the suffix is generated at creation time and never changes.
-			result.DefaultDomain = appRow.Name + "-" + appRow.AddressSuffix + "." + spec.BaseDomain
+		result = ExecutionSummary{
+			PolicyRevision:      revision,
+			Platform:            resolvedPlatform,
+			NodeID:              node.ID,
+			NodeName:            node.Name,
+			ImageRepository:     repository,
+			DefaultDomain:       DefaultDomainForEnv(appRow.Name, addressSuffix, domainEnv),
+			ResourceDefault:     resourceDefault,
+			ResourceLimits:      resourceLimits,
+			AutoRecoveryEnabled: autoRecoveryEnabled,
+			EnvironmentID:       env.ID,
+			EnvironmentSlug:     env.Slug,
 		}
 		if node.Status != "ACTIVE" {
 			return notReady(&result, "目标节点已停用或正在排空")
@@ -121,10 +198,19 @@ func notReady(result *ExecutionSummary, reason string) error {
 	return fmt.Errorf("%w: %s", ErrNotReady, reason)
 }
 
-// CurrentBaseDomain returns the application base domain of the live platform
-// policy; an unconfigured instance returns an empty string without error.
+// CurrentBaseDomain returns the application base domain of the current default
+// environment (falling back to the legacy execution_policy setting when no
+// environment row exists); an unconfigured instance returns "" without error.
 func (s *Service) CurrentBaseDomain(ctx context.Context) (string, error) {
-	spec, _, err := LoadExecutionPolicy(s.db.WithContext(ctx))
+	tx := s.db.WithContext(ctx)
+	env, found, err := ResolveEnvironment(tx, "")
+	if err != nil {
+		return "", err
+	}
+	if found {
+		return env.BaseDomain, nil
+	}
+	spec, _, err := LoadExecutionPolicy(tx)
 	if errors.Is(err, authorization.ErrNotFound) {
 		return "", nil
 	}

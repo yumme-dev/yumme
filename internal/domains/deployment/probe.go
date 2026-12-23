@@ -44,7 +44,7 @@ func (s *Service) ProbeOnce(ctx context.Context, prober Prober, limit int) error
 			failures = append(failures, fmt.Errorf("probe %s%s: %w", target.Domain, target.Path, err))
 			continue
 		}
-		evidence := ProbeEvidence{WorkspaceID: target.WorkspaceID, ApplicationID: target.ApplicationID, OperationID: target.OperationID, Generation: target.Generation, Domain: target.Domain, Path: target.Path, PodUID: target.PodUID, TLSVerified: result.TLSVerified, Healthy: result.Healthy, ObservedAt: result.ObservedAt}
+		evidence := ProbeEvidence{WorkspaceID: target.WorkspaceID, ApplicationID: target.ApplicationID, EnvironmentID: target.EnvironmentID, OperationID: target.OperationID, Generation: target.Generation, Domain: target.Domain, Path: target.Path, PodUID: target.PodUID, TLSVerified: result.TLSVerified, Healthy: result.Healthy, ObservedAt: result.ObservedAt}
 		if err := s.ApplyProbe(ctx, evidence); err != nil {
 			failures = append(failures, fmt.Errorf("apply probe %s%s: %w", target.Domain, target.Path, err))
 		}

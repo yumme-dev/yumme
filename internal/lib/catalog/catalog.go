@@ -4,7 +4,8 @@
 //
 // The package is a public library under internal/lib and therefore must stay
 // free of gorm, k8s.io, internal/domains and internal/infra imports: it only
-// depends on internal/lib/runtimeconfig and the standard library.
+// depends on internal/lib/naming, internal/lib/runtimeconfig and the standard
+// library.
 package catalog
 
 import (
@@ -20,6 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
@@ -190,10 +192,21 @@ func Get(id string) (Template, bool) {
 	return BuiltinByID(id)
 }
 
+// InternalHostForEnv renders the fully qualified in-cluster DNS name of the
+// application's default ClusterIP service inside the environment's runtime
+// namespace (<env>-<space>). An empty environment slug resolves to the
+// default environment.
+func InternalHostForEnv(appName, envSlug, spaceSlug string) string {
+	if envSlug == "" {
+		envSlug = naming.DefaultEnvironmentSlug
+	}
+	return appName + "-default." + envSlug + "-" + spaceSlug + ".svc.cluster.local"
+}
+
 // InternalHost renders the fully qualified in-cluster DNS name of the
-// application's default ClusterIP service.
+// application's default ClusterIP service in the default environment.
 func InternalHost(appName, spaceSlug string) string {
-	return appName + "-default.prod-" + spaceSlug + ".svc.cluster.local"
+	return InternalHostForEnv(appName, naming.DefaultEnvironmentSlug, spaceSlug)
 }
 
 // ShortHost renders the short intra-namespace DNS name of the application's

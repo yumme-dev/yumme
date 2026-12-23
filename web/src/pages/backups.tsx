@@ -19,7 +19,7 @@ import type { StatusTone } from "../lib/status";
 import { formatBytes, shortValue } from "../lib/format";
 import { can, errorMessage, platform } from "../lib/platform";
 import { invalidateMethods, useRPC } from "../lib/queries";
-import { useApplication, useWorkspace } from "./workspaces";
+import { useApplication, useApplicationEnvironment, useWorkspace } from "./workspaces";
 
 // Backup engines are fixed by the template catalog (catalog.BackupSpec): POSTGRES / MYSQL / REDIS.
 const engineLabels: Record<string, string> = { POSTGRES: "PostgreSQL", MYSQL: "MySQL", REDIS: "Redis" };
@@ -60,7 +60,12 @@ const ACTIVE_POLL_MS = 10_000;
 export function BackupsPage() {
   const workspace = useWorkspace();
   const app = useApplication();
-  const policyQuery = useRPC(BackupService.method.getBackupPolicy, { workspaceId: app.workspaceId, applicationId: app.id }, { enabled: can(app, "runtime:read") });
+  const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
+  const policyQuery = useRPC(
+    BackupService.method.getBackupPolicy,
+    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId },
+    { enabled: can(app, "runtime:read") },
+  );
 
   if (!can(app, "runtime:read")) return <Notice>没有查看备份与恢复的权限。</Notice>;
 
@@ -73,7 +78,7 @@ export function BackupsPage() {
     <div className="stack">
       <Heading
         title="备份与恢复"
-        description={`管理应用 ${app.name}（空间 ${workspace.name}）的数据库定时备份、备份下载与数据恢复。`}
+        description={`管理应用 ${app.name}（空间 ${workspace.name}${activeEnvironment ? ` · 环境 ${activeEnvironment.environmentName}` : ""}）的数据库定时备份、备份下载与数据恢复。`}
       />
       <QueryState query={policyQuery}>
         {policyQuery.data && !policyQuery.data.supported ? (
@@ -85,9 +90,14 @@ export function BackupsPage() {
           supported &&
           policy && (
             <>
-              <PolicyCard application={app} policy={policy} />
-              <BackupRecordsSection application={app} />
-              <RestoreRecordsSection application={app} />
+              <PolicyCard
+                key={`${activeEnvironmentId}:${policy.revision.toString()}`}
+                application={app}
+                environmentId={activeEnvironmentId}
+                policy={policy}
+              />
+              <BackupRecordsSection application={app} environmentId={activeEnvironmentId} />
+              <RestoreRecordsSection application={app} environmentId={activeEnvironmentId} />
             </>
           )
         )}
@@ -96,9 +106,17 @@ export function BackupsPage() {
   );
 }
 
-// Draft form for the schedule policy. Keyed by server revision in the parent so
-// a refetch that actually changes the policy resets local edits.
-function PolicyCard({ application, policy }: { application: Application; policy: BackupPolicy }) {
+// Draft form for the schedule policy. Keyed by environment and server revision in the parent so
+// switching environments or refetching a changed policy resets local edits.
+function PolicyCard({
+  application,
+  environmentId,
+  policy,
+}: {
+  application: Application;
+  environmentId: string;
+  policy: BackupPolicy;
+}) {
   const client = useQueryClient();
   const [enabled, setEnabled] = useState(policy.enabled);
   const [cron, setCron] = useState(policy.cronExpr || cronPresets[0].value);
@@ -119,6 +137,7 @@ function PolicyCard({ application, policy }: { application: Application; policy:
       await platform.backups.saveBackupPolicy({
         workspaceId: application.workspaceId,
         applicationId: application.id,
+        environmentId,
         enabled,
         cronExpr: cron.trim(),
         retentionCount,
@@ -201,7 +220,7 @@ function PolicyCard({ application, policy }: { application: Application; policy:
   );
 }
 
-function BackupRecordsSection({ application }: { application: Application }) {
+function BackupRecordsSection({ application, environmentId }: { application: Application; environmentId: string }) {
   const client = useQueryClient();
   const [creating, setCreating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -209,7 +228,11 @@ function BackupRecordsSection({ application }: { application: Application }) {
   // Mirror the busy flag into state: react-query picks up the changed
   // refetchInterval on the re-render after QUEUED/RUNNING records appear.
   const [polling, setPolling] = useState(false);
-  const query = useRPC(BackupService.method.listBackups, { workspaceId: application.workspaceId, applicationId: application.id, limit: 20 }, { refetchInterval: polling ? ACTIVE_POLL_MS : false });
+  const query = useRPC(
+    BackupService.method.listBackups,
+    { workspaceId: application.workspaceId, applicationId: application.id, environmentId, limit: 20 },
+    { refetchInterval: polling ? ACTIVE_POLL_MS : false },
+  );
   const backups = query.data?.backups ?? [];
   const anyActive = backups.some((backup) => isActive(backup.state));
   useEffect(() => {
@@ -221,7 +244,7 @@ function BackupRecordsSection({ application }: { application: Application }) {
   async function createBackup() {
     setCreating(true);
     try {
-      await platform.backups.createBackup({ workspaceId: application.workspaceId, applicationId: application.id });
+      await platform.backups.createBackup({ workspaceId: application.workspaceId, applicationId: application.id, environmentId });
       toast.success("已创建备份任务，请稍候查看执行结果。");
       await invalidateMethods(client, ["ListBackups"]);
     } catch (reason) {
@@ -232,7 +255,12 @@ function BackupRecordsSection({ application }: { application: Application }) {
   }
 
   async function deleteBackup(backup: BackupRecord) {
-    await platform.backups.deleteBackup({ workspaceId: application.workspaceId, applicationId: application.id, backupId: backup.id });
+    await platform.backups.deleteBackup({
+      workspaceId: application.workspaceId,
+      applicationId: application.id,
+      environmentId,
+      backupId: backup.id,
+    });
     toast.success("备份已删除。");
     await invalidateMethods(client, ["ListBackups"]);
   }
@@ -345,14 +373,25 @@ function BackupRecordsSection({ application }: { application: Application }) {
           />
         )}
       </QueryState>
-      {restoreTarget && <RestoreDialog application={application} backup={restoreTarget} onClose={() => setRestoreTarget(null)} />}
+      {restoreTarget && (
+        <RestoreDialog
+          application={application}
+          environmentId={environmentId}
+          backup={restoreTarget}
+          onClose={() => setRestoreTarget(null)}
+        />
+      )}
     </section>
   );
 }
 
-function RestoreRecordsSection({ application }: { application: Application }) {
+function RestoreRecordsSection({ application, environmentId }: { application: Application; environmentId: string }) {
   const [polling, setPolling] = useState(false);
-  const query = useRPC(BackupService.method.listRestores, { workspaceId: application.workspaceId, applicationId: application.id, limit: 20 }, { refetchInterval: polling ? ACTIVE_POLL_MS : false });
+  const query = useRPC(
+    BackupService.method.listRestores,
+    { workspaceId: application.workspaceId, applicationId: application.id, environmentId, limit: 20 },
+    { refetchInterval: polling ? ACTIVE_POLL_MS : false },
+  );
   const restores = query.data?.restores ?? [];
   const anyActive = restores.some((restore) => isActive(restore.state));
   useEffect(() => {
@@ -421,7 +460,17 @@ function RestoreRecordsSection({ application }: { application: Application }) {
 }
 
 // High-risk restore confirmation: requires typing the exact application name.
-function RestoreDialog({ application, backup, onClose }: { application: Application; backup: BackupRecord; onClose: () => void }) {
+function RestoreDialog({
+  application,
+  environmentId,
+  backup,
+  onClose,
+}: {
+  application: Application;
+  environmentId: string;
+  backup: BackupRecord;
+  onClose: () => void;
+}) {
   const client = useQueryClient();
   const [confirmation, setConfirmation] = useState("");
   const [pending, setPending] = useState(false);
@@ -435,6 +484,7 @@ function RestoreDialog({ application, backup, onClose }: { application: Applicat
       await platform.backups.createRestore({
         workspaceId: application.workspaceId,
         applicationId: application.id,
+        environmentId,
         backupId: backup.id,
         confirmation: confirmation.trim(),
       });

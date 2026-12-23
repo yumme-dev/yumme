@@ -46,6 +46,15 @@ func mustExec(t *testing.T, db *gorm.DB, query string, args ...any) {
 	}
 }
 
+func defaultEnvID(t *testing.T, db *gorm.DB) string {
+	t.Helper()
+	id, _, _, err := resolveEnv(db, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func setup(t *testing.T) environment {
 	t.Helper()
 	db := testkit.OpenDatabase(t)
@@ -304,7 +313,7 @@ func TestManualBackupTransferAndRetention(t *testing.T) {
 	}
 
 	// Release image_ref overrides the template default on later dispatches.
-	mustExec(t, env.db, `INSERT INTO application_releases(workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source) VALUES ('201','301',1,'registry.example.com/tenant/one:v9','linux/amd64','{}','[]','DEPLOY')`)
+	mustExec(t, env.db, `INSERT INTO application_releases(workspace_id, application_id, environment_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source) VALUES ('201','301',?,1,'registry.example.com/tenant/one:v9','linux/amd64','{}','[]','DEPLOY')`, defaultEnvID(t, env.db))
 	secondDispatch, _, secondDone := runBackup(t, env, "301", []byte("second payload"))
 	if secondDispatch.ImageRef != "registry.example.com/tenant/one:v9" {
 		t.Fatalf("release image not used: %+v", secondDispatch)
@@ -567,6 +576,7 @@ func TestScheduleDueSkipsAndAdvances(t *testing.T) {
 	// Phase 2: a deleted app (303) and an app without a runtime node (304,
 	// execution policy removed) skip creation while their schedules advance.
 	mustExec(t, env.db, "UPDATE applications SET status = 'DELETED' WHERE id = '303'")
+	mustExec(t, env.db, "DELETE FROM environments")
 	mustExec(t, env.db, "DELETE FROM instance_settings WHERE group_key = ?", model.SettingGroupExecutionPolicy)
 	mustExec(t, env.db, "UPDATE database_backup_policies SET next_run_at = ? WHERE application_id IN ('303','304')", now.Add(-time.Minute))
 	created, err = env.service.ScheduleDue(ctx, now.Add(time.Minute), 10)
@@ -670,7 +680,7 @@ func TestReconcileStaleTimeouts(t *testing.T) {
 	// The single-task-per-app guard forbids one backup and one restore at the
 	// same time through the API, so the paired RUNNING backup row is seeded
 	// directly to exercise the reconcile sweep across both tables.
-	mustExec(t, env.db, `INSERT INTO database_backups(workspace_id, application_id, node_id, trigger_type, engine, state, object_key, started_at) VALUES ('201','301',?,'MANUAL','POSTGRES','RUNNING','backups/201/301/fake.dump',?)`, env.node.ID, now)
+	mustExec(t, env.db, `INSERT INTO database_backups(workspace_id, application_id, environment_id, node_id, trigger_type, engine, state, object_key, started_at) VALUES ('201','301',?,?,'MANUAL','POSTGRES','RUNNING','backups/201/301/fake.dump',?)`, defaultEnvID(t, env.db), env.node.ID, now)
 
 	marked, err := env.service.ReconcileStale(ctx, now)
 	if err != nil {
@@ -751,7 +761,7 @@ func TestClaimPendingMaterializeFailures(t *testing.T) {
 	}
 	mustExec(t, env.db, "DELETE FROM instance_settings WHERE group_key = ?", model.SettingGroupExecutionPolicy)
 	// TCP runtime states keep default_domain empty per placement_check.
-	mustExec(t, env.db, "INSERT INTO application_runtime_states(workspace_id, application_id, node_id, worker_id, cluster_node_uid, policy_revision, runtime_type, default_domain) VALUES ('201','306','888','worker-one','uid-1',1,'TCP','')")
+	mustExec(t, env.db, "INSERT INTO application_runtime_states(workspace_id, application_id, environment_id, node_id, worker_id, cluster_node_uid, policy_revision, runtime_type, default_domain) VALUES ('201','306',?,'888','worker-one','uid-1',1,'TCP','')", defaultEnvID(t, env.db))
 	sixth := queueBackup(t, env, "306")
 	dispatches, err = env.service.ClaimPending(ctx, "888", 10)
 	if err != nil {
@@ -856,5 +866,199 @@ func TestConcurrentCreateBackupBusy(t *testing.T) {
 	}
 	if successes != 1 || busy != 1 {
 		t.Fatalf("successes = %d busy = %d, want 1/1", successes, busy)
+	}
+}
+
+func TestMultiEnvironmentBackupIsolation(t *testing.T) {
+	env := setup(t)
+	ctx := context.Background()
+
+	// Create a second cluster node for dev and seed prod (default) + dev environments.
+	devNode, err := env.inv.CreateNode(ctx, env.root, inventory.NodeInput{Name: "开发节点", WorkerID: "worker-dev", Capacity: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, env.db, `DELETE FROM environments`)
+	mustExec(t, env.db, `
+		INSERT INTO environments (id, slug, name, cluster_node_id, registry_id, is_default)
+		VALUES (10, 'prod', 'Production', ?, 1, TRUE),
+		       (20, 'dev', 'Development', ?, 1, FALSE)
+	`, env.node.ID, devNode.ID)
+
+	// Save distinct confirmed runtime configs for app 301 in prod and dev.
+	for _, cfg := range []struct {
+		envSlug string
+		dbName  string
+		pass    string
+	}{
+		{"prod", "prod_db", "prod-secret"},
+		{"dev", "dev_db", "dev-secret"},
+	} {
+		in := runtimeconfig.DefaultInput()
+		in.Type = runtimeconfig.TypeTCP
+		in.Port = 5432
+		in.Probe = runtimeconfig.Probe{}
+		in.Confirmed = true
+		in.Variables = []runtimeconfig.VariableInput{
+			{Name: "POSTGRES_USER", Value: "yumme"},
+			{Name: "POSTGRES_DB", Value: cfg.dbName},
+			{Name: "POSTGRES_PASSWORD", Value: cfg.pass, Sensitive: true},
+		}
+		if _, _, err := env.configs.SaveForEnv(ctx, env.root, "201", "301", cfg.envSlug, in); err != nil {
+			t.Fatalf("SaveForEnv(%s): %v", cfg.envSlug, err)
+		}
+	}
+
+	// Unknown environment fails with ErrNotFound.
+	if _, err := env.service.GetPolicyForEnv(ctx, env.root, "201", "301", "unknown"); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("GetPolicyForEnv(unknown) = %v, want ErrNotFound", err)
+	}
+
+	// Independent policies per environment.
+	prodPolicy, err := env.service.SavePolicyForEnv(ctx, env.root, "201", "301", "prod", SavePolicyInput{
+		Enabled: true, CronExpr: "0 2 * * *", RetentionCount: 1,
+	})
+	if err != nil || prodPolicy.EnvironmentID != "10" || prodPolicy.Revision != 1 {
+		t.Fatalf("prod policy = (%+v, %v)", prodPolicy, err)
+	}
+	devPolicy, err := env.service.SavePolicyForEnv(ctx, env.root, "201", "301", "dev", SavePolicyInput{
+		Enabled: true, CronExpr: "0 3 * * *", RetentionCount: 2,
+	})
+	if err != nil || devPolicy.EnvironmentID != "20" || devPolicy.Revision != 1 {
+		t.Fatalf("dev policy = (%+v, %v)", devPolicy, err)
+	}
+	gotDefault, err := env.service.GetPolicy(ctx, env.root, "201", "301")
+	if err != nil || gotDefault.Policy == nil || gotDefault.Policy.EnvironmentID != "10" || gotDefault.Policy.RetentionCount != 1 {
+		t.Fatalf("GetPolicy(default) = (%+v, %v)", gotDefault, err)
+	}
+	gotDev, err := env.service.GetPolicyForEnv(ctx, env.root, "201", "301", "20")
+	if err != nil || gotDev.Policy == nil || gotDev.Policy.EnvironmentID != "20" || gotDev.Policy.RetentionCount != 2 {
+		t.Fatalf("GetPolicyForEnv(20) = (%+v, %v)", gotDev, err)
+	}
+
+	// Independent busy locks, node routing, and object keys.
+	prodBackup1, err := env.service.CreateBackupForEnv(ctx, env.root, "201", "301", "prod")
+	if err != nil {
+		t.Fatalf("CreateBackupForEnv(prod): %v", err)
+	}
+	if prodBackup1.EnvironmentID != "10" || prodBackup1.NodeID != env.node.ID || !strings.HasPrefix(prodBackup1.ObjectKey, "backups/201/301/10/") {
+		t.Fatalf("prodBackup1 = %+v", prodBackup1)
+	}
+	if _, err := env.service.CreateBackupForEnv(ctx, env.root, "201", "301", "prod"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("second concurrent prod backup = %v, want ErrBusy", err)
+	}
+	devBackup1, err := env.service.CreateBackupForEnv(ctx, env.root, "201", "301", "dev")
+	if err != nil {
+		t.Fatalf("CreateBackupForEnv(dev) while prod busy: %v", err)
+	}
+	if devBackup1.EnvironmentID != "20" || devBackup1.NodeID != devNode.ID || !strings.HasPrefix(devBackup1.ObjectKey, "backups/201/301/20/") {
+		t.Fatalf("devBackup1 = %+v", devBackup1)
+	}
+
+	// ClaimPending dispatches each task to its environment's node with its own slug and credentials.
+	prodDispatches, err := env.service.ClaimPending(ctx, env.node.ID, 10)
+	if err != nil || len(prodDispatches) != 1 {
+		t.Fatalf("ClaimPending(prodNode) = (%+v, %v)", prodDispatches, err)
+	}
+	if prodDispatches[0].EnvironmentID != "10" || prodDispatches[0].EnvironmentSlug != "prod" ||
+		prodDispatches[0].DBName != "prod_db" || string(prodDispatches[0].DBPassword) != "prod-secret" {
+		t.Fatalf("prod dispatch = %+v", prodDispatches[0])
+	}
+	devDispatches, err := env.service.ClaimPending(ctx, devNode.ID, 10)
+	if err != nil || len(devDispatches) != 1 {
+		t.Fatalf("ClaimPending(devNode) = (%+v, %v)", devDispatches, err)
+	}
+	if devDispatches[0].EnvironmentID != "20" || devDispatches[0].EnvironmentSlug != "dev" ||
+		devDispatches[0].DBName != "dev_db" || string(devDispatches[0].DBPassword) != "dev-secret" {
+		t.Fatalf("dev dispatch = %+v", devDispatches[0])
+	}
+
+	// Helper to upload and complete a claimed dispatch.
+	completeBackup := func(d WorkerDispatch, nodeID string, payload []byte) {
+		t.Helper()
+		if _, err := env.service.UploadTransfer(ctx, d.TransferToken, bytes.NewReader(payload)); err != nil {
+			t.Fatalf("UploadTransfer: %v", err)
+		}
+		if err := env.service.CompleteTask(ctx, nodeID, TaskCompletion{RecordID: d.RecordID, Action: ActionBackup, OK: true}); err != nil {
+			t.Fatalf("CompleteTask: %v", err)
+		}
+	}
+	completeBackup(prodDispatches[0], env.node.ID, []byte("prod-dump-1"))
+	completeBackup(devDispatches[0], devNode.ID, []byte("dev-dump-1"))
+
+	// Create 1 more backup in prod (retention=1 -> keeps 1) and 2 more in dev (retention=2 -> keeps 2).
+	runEnvBackup := func(envSlug, nodeID string, payload []byte) BackupView {
+		t.Helper()
+		b, err := env.service.CreateBackupForEnv(ctx, env.root, "201", "301", envSlug)
+		if err != nil {
+			t.Fatalf("CreateBackupForEnv(%s): %v", envSlug, err)
+		}
+		ds, err := env.service.ClaimPending(ctx, nodeID, 10)
+		if err != nil || len(ds) != 1 {
+			t.Fatalf("ClaimPending(%s) = (%+v, %v)", envSlug, ds, err)
+		}
+		completeBackup(ds[0], nodeID, payload)
+		return b
+	}
+	prodBackup2 := runEnvBackup("prod", env.node.ID, []byte("prod-dump-2"))
+	devBackup2 := runEnvBackup("dev", devNode.ID, []byte("dev-dump-2"))
+	devBackup3 := runEnvBackup("dev", devNode.ID, []byte("dev-dump-3"))
+
+	prodPage, err := env.service.ListBackupsForEnv(ctx, env.root, "201", "301", "prod", 20, "")
+	if err != nil || len(prodPage.Items) != 1 || prodPage.Items[0].ID != prodBackup2.ID {
+		t.Fatalf("prod backups after retention = (%+v, %v)", prodPage, err)
+	}
+	devPage, err := env.service.ListBackupsForEnv(ctx, env.root, "201", "301", "dev", 20, "")
+	if err != nil || len(devPage.Items) != 2 || devPage.Items[0].ID != devBackup3.ID || devPage.Items[1].ID != devBackup2.ID {
+		t.Fatalf("dev backups after retention = (%+v, %v)", devPage, err)
+	}
+
+	// Cross-environment delete and restore must fail cleanly.
+	if err := env.service.DeleteBackupForEnv(ctx, env.root, "201", "301", "prod", devBackup3.ID); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("cross-env DeleteBackupForEnv = %v, want ErrNotFound", err)
+	}
+	if _, err := env.service.CreateRestoreForEnv(ctx, env.root, "201", "301", "prod", devBackup3.ID, "one"); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("cross-env CreateRestoreForEnv = %v, want ErrInvalid", err)
+	}
+
+	// Same-environment restore dispatches with dev's slug, node, and credentials.
+	devRestore, err := env.service.CreateRestoreForEnv(ctx, env.root, "201", "301", "dev", devBackup3.ID, "one")
+	if err != nil || devRestore.EnvironmentID != "20" || devRestore.NodeID != devNode.ID {
+		t.Fatalf("CreateRestoreForEnv(dev) = (%+v, %v)", devRestore, err)
+	}
+	restoreDispatches, err := env.service.ClaimPending(ctx, devNode.ID, 10)
+	if err != nil || len(restoreDispatches) != 1 {
+		t.Fatalf("ClaimPending(dev restore) = (%+v, %v)", restoreDispatches, err)
+	}
+	if restoreDispatches[0].Action != ActionRestore || restoreDispatches[0].EnvironmentID != "20" ||
+		restoreDispatches[0].EnvironmentSlug != "dev" || restoreDispatches[0].DBName != "dev_db" {
+		t.Fatalf("dev restore dispatch = %+v", restoreDispatches[0])
+	}
+	if err := env.service.CompleteTask(ctx, devNode.ID, TaskCompletion{RecordID: devRestore.ID, Action: ActionRestore, OK: true}); err != nil {
+		t.Fatalf("CompleteTask(dev restore): %v", err)
+	}
+	devRestores, err := env.service.ListRestoresForEnv(ctx, env.root, "201", "301", "dev", 20, "")
+	if err != nil || len(devRestores.Items) != 1 || devRestores.Items[0].ID != devRestore.ID {
+		t.Fatalf("ListRestoresForEnv(dev) = (%+v, %v)", devRestores, err)
+	}
+	prodRestores, err := env.service.ListRestoresForEnv(ctx, env.root, "201", "301", "prod", 20, "")
+	if err != nil || len(prodRestores.Items) != 0 {
+		t.Fatalf("ListRestoresForEnv(prod) = (%+v, %v)", prodRestores, err)
+	}
+
+	// ScheduleDue triggers both environments independently on their own nodes.
+	now := time.Now().UTC().Truncate(time.Second)
+	mustExec(t, env.db, "UPDATE database_backup_policies SET next_run_at = ? WHERE application_id = '301'", now.Add(-time.Minute))
+	created, err := env.service.ScheduleDue(ctx, now, 10)
+	if err != nil || created != 2 {
+		t.Fatalf("ScheduleDue = (%d, %v), want (2, nil)", created, err)
+	}
+	prodDue, err := env.service.ClaimPending(ctx, env.node.ID, 10)
+	if err != nil || len(prodDue) != 1 || prodDue[0].EnvironmentSlug != "prod" {
+		t.Fatalf("scheduled prod dispatch = (%+v, %v)", prodDue, err)
+	}
+	devDue, err := env.service.ClaimPending(ctx, devNode.ID, 10)
+	if err != nil || len(devDue) != 1 || devDue[0].EnvironmentSlug != "dev" {
+		t.Fatalf("scheduled dev dispatch = (%+v, %v)", devDue, err)
 	}
 }

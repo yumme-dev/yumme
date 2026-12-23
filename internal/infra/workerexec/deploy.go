@@ -61,7 +61,7 @@ func (e *Executor) Deploy(ctx context.Context, command *platformv1.WorkerDeploym
 			route.HTTPS = command.GetHttps()
 			route.TLSSecretName = command.GetTlsSecretName()
 		}
-		if err := e.options.Adapter.BootstrapRuntimeNamespace(ctx, command.SpaceSlug, command.WorkspaceId); err != nil {
+		if err := e.options.Adapter.BootstrapRuntimeNamespaceForEnv(ctx, command.EnvironmentSlug, command.SpaceSlug, command.WorkspaceId); err != nil {
 			return err
 		}
 		if _, err := e.runtime.Apply(ctx, change, material, route); err != nil {
@@ -74,7 +74,7 @@ func (e *Executor) Deploy(ctx context.Context, command *platformv1.WorkerDeploym
 			return err
 		}
 	case "STOP":
-		e.stopRuntimeCollector(change.Release.WorkspaceID, change.Release.ApplicationID)
+		e.stopRuntimeCollectorForEnv(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug)
 		if err := e.runtime.Stop(ctx, change); err != nil {
 			return err
 		}
@@ -119,11 +119,12 @@ func (e *Executor) runtimeChange(command *platformv1.WorkerDeploymentCommand) (k
 	}
 	change := kube.RuntimeChange{
 		Release: kube.Release{
-			ID:            command.ReleaseId,
-			WorkspaceID:   command.WorkspaceId,
-			ApplicationID: command.ApplicationId,
-			SpaceSlug:     command.SpaceSlug,
-			AppName:       command.AppName,
+			ID:              command.ReleaseId,
+			WorkspaceID:     command.WorkspaceId,
+			ApplicationID:   command.ApplicationId,
+			SpaceSlug:       command.SpaceSlug,
+			AppName:         command.AppName,
+			EnvironmentSlug: command.EnvironmentSlug,
 			// Digest-pinned images keep the repository@digest form; direct image
 			// releases use the full reference sent by the control plane. The kube
 			// adapter relaxes validation for DirectImage and re-verifies the
@@ -199,7 +200,7 @@ func (e *Executor) observeLoop(ctx context.Context, command *platformv1.WorkerDe
 	// 运行日志/指标采集生命周期改挂部署本体（见 startRuntimeCollector）：Apply 成功
 	// 即启动持久采集器，部署消失（LOST）或 STOP 时停止；不再随操作跟踪窗口结束。
 	if stop {
-		e.stopRuntimeCollector(change.Release.WorkspaceID, change.Release.ApplicationID)
+		e.stopRuntimeCollectorForEnv(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug)
 	} else {
 		if err := e.startRuntimeCollector(command, change, runtimeType, emitter); err != nil {
 			return err
@@ -214,7 +215,7 @@ func (e *Executor) observeLoop(ctx context.Context, command *platformv1.WorkerDe
 		evidence, err := e.runtime.Observe(ctx, change, runtimeType)
 		if err != nil {
 			if apierrors.IsNotFound(err) {
-				e.stopRuntimeCollector(change.Release.WorkspaceID, change.Release.ApplicationID)
+				e.stopRuntimeCollectorForEnv(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug)
 				return emitter.Observation(e.deploymentObservation(command, kube.RuntimeEvidence{CollectedAt: time.Now().UTC()}, observationKindLost, ""))
 			}
 			return err
@@ -331,24 +332,24 @@ func (e *Executor) deploymentObservation(command *platformv1.WorkerDeploymentCom
 		Kind:               kind,
 		ErrorCode:          code,
 		CollectedUnixMilli: evidence.CollectedAt.UnixMilli(),
+		EnvironmentId:      command.EnvironmentId,
 	}
 }
 
-// progressDeadlineExceeded 用真实 Deployment 状态条件判定发布失败。只信任与本
-// 操作 generation/operation/release 标签及 UID 完全一致的 Deployment，避免把
-// 他人资源或旧代际误判为失败；读取失败一律不构成 FAILED。
+// progressDeadlineExceeded uses the real Deployment condition to classify a
+// rollout failure. Only a Deployment whose UID and managed labels match the
+// expected generation/operation/release is trusted; read errors never produce
+// FAILED.
 func (e *Executor) progressDeadlineExceeded(ctx context.Context, change kube.RuntimeChange, evidence kube.RuntimeEvidence) bool {
 	if evidence.DeploymentUID == "" {
 		return false
 	}
-	// Resolve the space-derived namespace and app name exactly like the adapter
-	// does: legacy commands (no SpaceSlug/AppName) fall back to the installed
-	// fixed namespace and the ID-derived historical name. Without this, a
-	// ProgressDeadlineExceeded deployment in prod-<space> is never found and
-	// the release hangs in WAITING_READY forever.
+	// Resolve the environment- and space-derived namespace and app name exactly
+	// like the adapter does: legacy commands (no SpaceSlug/AppName) fall back to
+	// the installed fixed namespace and the ID-derived historical name.
 	namespace := e.options.RuntimeNamespace
 	if change.Release.SpaceSlug != "" {
-		namespace = kube.RuntimeNamespaceFor(change.Release.SpaceSlug)
+		namespace = kube.RuntimeNamespaceForEnv(change.Release.EnvironmentSlug, change.Release.SpaceSlug)
 	}
 	name := kube.AppName(change.Release.ApplicationID)
 	if change.Release.AppName != "" {

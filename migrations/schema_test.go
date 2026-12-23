@@ -80,7 +80,7 @@ func TestMigrationVersionIsOne(t *testing.T) {
 }
 
 // TestNewBaselineTableSet asserts that the migrated schema contains exactly the
-// 34 business tables of the new baseline (excluding goose_db_version) and none
+// 36 business tables of the new baseline (excluding goose_db_version) and none
 // of the legacy or removed tables.
 func TestNewBaselineTableSet(t *testing.T) {
 	db := testkit.OpenDatabase(t)
@@ -101,6 +101,8 @@ func TestNewBaselineTableSet(t *testing.T) {
 		// Runtime Config, Releases & Operations (5).
 		"runtime_config_revisions", "application_releases", "application_domain_claims",
 		"deployment_operations", "application_runtime_states",
+		// Deployment Environments (2).
+		"environments", "application_environments",
 		// Template Catalog (1).
 		"catalog_templates",
 		// Database Backup & Restore (3).
@@ -687,6 +689,11 @@ func TestCheckConstraintsReleasesAndRuntimeStates(t *testing.T) {
 		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
 			image_ref, platform, placement_snapshot, domains, source)
 		 VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'MIGRATE')`)
+	// PROMOTE is the Phase 4 cross-environment promotion source.
+	expectAccepted(t, db, "promoted release",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
+			image_ref, platform, placement_snapshot, domains, source)
+		 VALUES (1, 5, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'PROMOTE')`)
 	expectRejected(t, db, codeCheckViolation, "array placement snapshot",
 		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
 			image_ref, platform, placement_snapshot, domains, source)
@@ -915,6 +922,181 @@ func TestCheckConstraintsDatabaseRestores(t *testing.T) {
 	expectRejected(t, db, codeCheckViolation, "unknown state",
 		`INSERT INTO database_restores (workspace_id, application_id, backup_id, node_id, engine, state)
 		 VALUES (1, 1, 1, 3, 'POSTGRES', 'CANCELLED')`)
+}
+
+func TestCheckConstraintsEnvironments(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// A valid environment is accepted and gets the documented defaults.
+	var description, repositoryPrefix, baseDomain string
+	var defaultCPU, defaultMemory, limitCPU, limitMemory int64
+	var autoRecovery, isDefault bool
+	var sortOrder int32
+	var revision int64
+	if err := db.Raw(`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
+		VALUES ('staging', 'Staging', 1, 1)
+		RETURNING description, repository_prefix, base_domain,
+			resource_default_cpu_millis, resource_default_memory_mib,
+			resource_limit_cpu_millis, resource_limit_memory_mib,
+			auto_recovery_enabled, sort_order, is_default, revision`).Row().Scan(
+		&description, &repositoryPrefix, &baseDomain,
+		&defaultCPU, &defaultMemory, &limitCPU, &limitMemory,
+		&autoRecovery, &sortOrder, &isDefault, &revision); err != nil {
+		t.Fatalf("valid environment must be accepted: %v", err)
+	}
+	if description != "" || repositoryPrefix != "" || baseDomain != "" ||
+		defaultCPU != 250 || defaultMemory != 256 || limitCPU != 2000 || limitMemory != 2048 ||
+		autoRecovery || sortOrder != 100 || isDefault || revision != 1 {
+		t.Errorf("environment defaults = description %q prefix %q domain %q resources %d/%d/%d/%d recovery %v sort %d default %v revision %d",
+			description, repositoryPrefix, baseDomain, defaultCPU, defaultMemory, limitCPU, limitMemory,
+			autoRecovery, sortOrder, isDefault, revision)
+	}
+	// The maximum-length slug is accepted.
+	expectAccepted(t, db, "20-character slug",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
+		 VALUES (?, 'Long Slug', 1, 1)`, strings.Repeat("a", 20))
+
+	// Slug uniqueness.
+	expectRejected(t, db, codeUniqueViolation, "duplicate slug",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
+		 VALUES ('staging', 'Another Staging', 1, 1)`)
+
+	// Slug format mirrors the shared naming rule.
+	expectRejected(t, db, codeCheckViolation, "uppercase slug",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
+		 VALUES ('Prod', 'Bad Slug', 1, 1)`)
+	expectRejected(t, db, codeCheckViolation, "slug with consecutive hyphens",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
+		 VALUES ('a--b', 'Bad Slug', 1, 1)`)
+	expectRejected(t, db, codeCheckViolation, "slug with leading hyphen",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
+		 VALUES ('-dev', 'Bad Slug', 1, 1)`)
+	expectRejected(t, db, codeCheckViolation, "overlong slug",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
+		 VALUES (?, 'Bad Slug', 1, 1)`, strings.Repeat("a", 21))
+
+	// Display name bounds.
+	expectRejected(t, db, codeCheckViolation, "blank name",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
+		 VALUES ('blank-name', '   ', 1, 1)`)
+	expectRejected(t, db, codeCheckViolation, "overlong name",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
+		 VALUES ('long-name', ?, 1, 1)`, strings.Repeat("n", 65))
+
+	// Resource defaults stay positive and limits bound the defaults.
+	expectRejected(t, db, codeCheckViolation, "zero default cpu",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, resource_default_cpu_millis)
+		 VALUES ('zero-cpu', 'Zero CPU', 1, 1, 0)`)
+	expectRejected(t, db, codeCheckViolation, "cpu limit below the default",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, resource_limit_cpu_millis)
+		 VALUES ('low-limit', 'Low Limit', 1, 1, 100)`)
+	expectRejected(t, db, codeCheckViolation, "memory limit below the default",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, resource_default_memory_mib, resource_limit_memory_mib)
+		 VALUES ('low-mem', 'Low Memory', 1, 1, 2048, 512)`)
+
+	// Optimistic-lock revision stays positive.
+	expectRejected(t, db, codeCheckViolation, "revision below one",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, revision)
+		 VALUES ('bad-rev', 'Bad Revision', 1, 1, 0)`)
+
+	// Exactly one default environment across the whole instance.
+	expectAccepted(t, db, "first default environment",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, is_default)
+		 VALUES ('prod', 'Production', 1, 1, TRUE)`)
+	expectRejected(t, db, codeUniqueViolation, "second default environment",
+		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, is_default)
+		 VALUES ('prodtwo', 'Second Default', 1, 1, TRUE)`)
+}
+
+func TestCheckConstraintsApplicationEnvironments(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// An enabled pair is accepted and defaults to ACTIVE.
+	var status string
+	if err := db.Raw(`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
+		VALUES (1, 1, 1, 'abc123') RETURNING status`).Row().Scan(&status); err != nil {
+		t.Fatalf("valid application environment must be accepted: %v", err)
+	}
+	if status != "ACTIVE" {
+		t.Errorf("application environment default status = %q, want ACTIVE", status)
+	}
+	// The same application may enable another environment.
+	expectAccepted(t, db, "second environment for the same application",
+		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
+		 VALUES (1, 1, 2, 'def456')`)
+
+	// One row per (application, environment).
+	expectRejected(t, db, codeUniqueViolation, "duplicate application environment",
+		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
+		 VALUES (1, 1, 1, 'ghi789')`)
+
+	// Address suffix stays six lowercase alphanumeric characters.
+	expectRejected(t, db, codeCheckViolation, "uppercase address suffix",
+		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
+		 VALUES (1, 2, 1, 'ABC123')`)
+	expectRejected(t, db, codeCheckViolation, "short address suffix",
+		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
+		 VALUES (1, 2, 1, 'abc12')`)
+	expectRejected(t, db, codeCheckViolation, "overlong address suffix",
+		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
+		 VALUES (1, 2, 1, 'abc1234')`)
+
+	// Status allowlist; DISABLED keeps the row without serving traffic.
+	expectAccepted(t, db, "disabled application environment",
+		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix, status)
+		 VALUES (1, 3, 1, 'aaa111', 'DISABLED')`)
+	expectRejected(t, db, codeCheckViolation, "unknown status",
+		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix, status)
+		 VALUES (1, 4, 1, 'bbb222', 'PAUSED')`)
+}
+
+// TestMultiEnvironmentUniqueKeys verifies the environment-scoped unique keys
+// added for single-app multi-environment deployments: revision numbering,
+// the single-active-operation rule, and the one-runtime-state rule now key on
+// (application, environment) instead of application alone.
+func TestMultiEnvironmentUniqueKeys(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// runtime_config_revisions: revision numbering restarts per environment.
+	expectAccepted(t, db, "first revision of the default environment",
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec)
+		 VALUES (1, 1, 1, '{}')`)
+	expectRejected(t, db, codeUniqueViolation, "duplicate revision of the default environment",
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec)
+		 VALUES (1, 1, 1, '{}')`)
+	expectAccepted(t, db, "same revision on another environment",
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, revision, spec)
+		 VALUES (1, 1, 1, 1, '{}')`)
+
+	// deployment_operations: one active operation per (application, environment).
+	expectAccepted(t, db, "active operation on the default environment",
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
+		 VALUES (1, 1, 1, 1, 'DEPLOY', 'QUEUED')`)
+	expectRejected(t, db, codeUniqueViolation, "second active operation on the default environment",
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
+		 VALUES (1, 1, 2, 2, 'DEPLOY', 'QUEUED')`)
+	expectAccepted(t, db, "active operation on another environment",
+		`INSERT INTO deployment_operations (workspace_id, application_id, environment_id, release_id, generation, action, state)
+		 VALUES (1, 1, 1, 3, 1, 'DEPLOY', 'QUEUED')`)
+
+	// application_runtime_states: one runtime state per (application, environment).
+	expectAccepted(t, db, "runtime state of the default environment",
+		`INSERT INTO application_runtime_states (workspace_id, application_id) VALUES (1, 1)`)
+	expectRejected(t, db, codeUniqueViolation, "duplicate runtime state of the default environment",
+		`INSERT INTO application_runtime_states (workspace_id, application_id) VALUES (1, 1)`)
+	expectAccepted(t, db, "runtime state of another environment",
+		`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id) VALUES (1, 1, 1)`)
+
+	// database_backup_policies: one policy per (application, environment).
+	expectAccepted(t, db, "backup policy on the default environment",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
+		 VALUES (1, 1, 'POSTGRES', '0 2 * * *')`)
+	expectAccepted(t, db, "backup policy on another environment",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, environment_id, engine, cron_expr)
+		 VALUES (1, 1, 1, 'POSTGRES', '0 2 * * *')`)
+	expectRejected(t, db, codeUniqueViolation, "duplicate backup policy on the default environment",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
+		 VALUES (1, 1, 'MYSQL', '0 3 * * *')`)
 }
 
 func TestIsolatedSchemasMigrateConcurrently(t *testing.T) {

@@ -82,6 +82,14 @@ func setup(t *testing.T) environment {
 	fixtureSource(t, e, "302", "402", time.Now().Add(time.Hour))
 	return e
 }
+func defaultEnvID(t *testing.T, e environment) string {
+	t.Helper()
+	env, err := e.inv.GetEnvironment(context.Background(), e.root, "prod")
+	if err != nil {
+		t.Fatalf("get default environment: %v", err)
+	}
+	return env.ID
+}
 func mustExec(t *testing.T, db *gorm.DB, sql string, args ...any) {
 	t.Helper()
 	if err := db.Exec(sql, args...).Error; err != nil {
@@ -496,7 +504,8 @@ func TestRuntimeBindingAndOnlyBuildDoesNotRequireConfirmation(t *testing.T) {
 	if _, err := e.service.CreateBuild(ctx, e.admin, "201", "301", in); err == nil {
 		t.Fatal("缺失运行配置接受")
 	}
-	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,revision,confirmed,spec,created_by) VALUES ('601','201','301',1,FALSE,'{}','102')")
+	envID := defaultEnvID(t, e)
+	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,environment_id,revision,confirmed,spec,created_by) VALUES ('601','201','301',?,1,FALSE,'{}','102')", envID)
 	if _, err := e.service.CreateBuild(ctx, e.admin, "201", "301", in); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatal(err)
 	}
@@ -505,7 +514,7 @@ func TestRuntimeBindingAndOnlyBuildDoesNotRequireConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,revision,confirmed,spec,created_by) VALUES ('602','201','301',2,TRUE,'{}','102')")
+	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,environment_id,revision,confirmed,spec,created_by) VALUES ('602','201','301',?,2,TRUE,'{}','102')", envID)
 	if v := get(t, e, b.ID); v.RuntimeConfigRevision == nil || *v.RuntimeConfigRevision != 1 {
 		t.Fatal(v)
 	}
@@ -621,7 +630,8 @@ func TestPATRefreshReadScopesCancelQueuedAndStopActor(t *testing.T) {
 func TestAutoDeployCandidatesStopAfterHandledMarking(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
-	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,revision,confirmed,spec,created_by) VALUES ('601','201','301',1,TRUE,'{}','102')")
+	envID := defaultEnvID(t, e)
+	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,environment_id,revision,confirmed,spec,created_by) VALUES ('601','201','301',?,1,TRUE,'{}','102')", envID)
 	in := input("autodeploy")
 	in.AutoDeploy = true
 	in.RuntimeConfigRevision = 1

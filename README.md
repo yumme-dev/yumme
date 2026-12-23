@@ -27,11 +27,13 @@ Deploy from source code, OCI images, or one-click templates to HTTPS production 
 - **Three Unified Delivery Modes**:
   - **Source Deployment** — Upload source archives or connect Git repositories with signed webhooks (`GitHub`, `Gitea`, `Forgejo`, `GitLab`). Automatically builds via `Dockerfile` or zero-config **Railpack** using rootless BuildKit.
   - **Direct OCI Image** — Deploy public or private container images directly (`yumme deploy --image ghcr.io/org/app:v1.0.0`), with full rollback, start/stop, and zero control-plane registry dependency.
-  - **One-Click App Templates** — 9 built-in templates across 4 categories: **PostgreSQL 18**, **Redis 8**, **MySQL 8.4**, **Apache Kafka 3.9 (KRaft)**, **Apache Pulsar 4.0**, **RustFS**, **Grafana**, **VictoriaMetrics**, and **VictoriaLogs**, supporting `TCP` internal services and `extra_ports`.
+  - **One-Click Declarative App Templates** — DB-backed template catalog (`catalog_templates`) with 9 built-in templates across 4 categories (**PostgreSQL 18**, **Redis 8**, **MySQL 8.4**, **Apache Kafka 3.9 (KRaft)**, **Apache Pulsar 4.0**, **RustFS**, **Grafana**, **VictoriaMetrics**, and **VictoriaLogs**), plus custom JSON/YAML templates managed in Console/MCP, supporting `TCP` internal services and `extra_ports`.
+- **Multi-Environment, Multi-Cluster & Zero-Rebuild Promote** — Define multiple deployment environments (e.g., `dev`, `staging`, `prod`) bound to independent enrolled k3s clusters, registries, and base domains. Builds stay app-level producing immutable digest-pinned images; runtime configs, `<env>-<space>` namespaces, domains, logs/metrics/Web Terminals, and backups isolate per environment, with one-click zero-rebuild **Promote** across environments and clusters.
+- **Scheduled Database Backups & One-Click Restore** — Cron-scheduled and on-demand backups for PostgreSQL, MySQL, and Redis template apps via non-root in-cluster Jobs with AEAD short-lived streaming transfer tokens (zero SSH, zero S3 credential exposure), retention pruning, SHA-256 fail-closed restore verification, and browser-authenticated downloads.
 - **Stateless Multi-Replica Control Plane (HA)** — `yumme-server` holds zero local disk state and scales to `replicas >= 2` without sticky sessions, backed by PostgreSQL advisory locks, Redis lease election for background loops, cross-replica Pub/Sub relay (gateway RPCs & Web Terminals), `/readyz` drain-first shutdown, and 30s hot-reloading TLS certificates with multi-CA rolling rotation.
-- **Zero-SSH Cluster-Level Worker** — One stateless `yumme-worker` per k3s cluster dials out to the control plane over mTLS (no SSH keys, no inbound node ports), managing builds, deployments, pod logs/metrics, and container Web Terminals with durable event journaling.
-- **Heterogeneous Concurrent Builds & Auto GC** — Split **shared** and **dedicated** BuildKit DaemonSets with adaptive per-node CPU/RAM `max-parallelism` & cache GC, per-app build exclusivity (`SUPERSEDED` queue collapse), cache-sticky routing across nodes, automatic K8s historical release ConfigMap/Secret pruning (current + last 5), and reference-checked OCI manifest & S3 blob garbage collection.
-- **Multi-Replica Scaling & Multi-Arch (`amd64` / `arm64`)** — Scale stateless apps from **1 to 16 replicas** with zero-downtime rolling updates (`maxUnavailable=0, maxSurge=1`), fail-closed RWO volume guards, per-pod live logs/metrics, pod-targeted Web Terminal (`/bin/sh` / `/bin/bash`), and end-to-end `linux/amd64` + `linux/arm64` build/verify/deploy support.
+- **Zero-SSH Cluster-Level Worker & One-Click Self-Upgrade** — One stateless `yumme-worker` per k3s cluster dials out to the control plane over mTLS (no SSH keys, no inbound node ports), managing builds, deployments, pod logs/metrics, container Web Terminals, and console one-click self-upgrades (pre-upgrade migration Job → rolling `yumme-server` → `yumme-worker` update) with durable event journaling.
+- **Heterogeneous Concurrent Builds, Cache Pruning & Auto GC** — Split **shared** and **dedicated** BuildKit DaemonSets with adaptive per-node CPU/RAM `max-parallelism` & cache GC, console one-click `buildctl prune` (single node or cluster-wide), per-app build exclusivity (`SUPERSEDED` queue collapse), cache-sticky routing across nodes, automatic K8s historical release ConfigMap/Secret pruning (current + last 5), and reference-checked OCI manifest & S3 blob garbage collection.
+- **Multi-Replica Scaling & End-to-End `amd64` / `arm64`** — Scale stateless apps from **1 to 16 replicas** with zero-downtime rolling updates (`maxUnavailable=0, maxSurge=1`), fail-closed RWO volume guards, per-pod live logs/metrics, pod-targeted Web Terminal (`/bin/sh` / `/bin/bash`), and full `linux/amd64` + `linux/arm64` support across `install.sh`, `join.sh`, builds, artifact verification, and deployment scheduling.
 - **Unified Auth, RBAC, CLI & Remote MCP** — Web Console (Dark / Light / System themes), ConnectRPC API, `yumme` CLI, and Streamable HTTP `/mcp` enforce the exact same real-time RBAC, runtime multi-OIDC identity providers (with JIT provisioning), PATs, and audit trails.
 - **2C4G-Friendly All-in-One Stack** — Single-line containerized k3s installer with automatic Let's Encrypt HTTPS (Traefik), PostgreSQL 18, Redis 8, RustFS (S3), built-in S3-backed OCI registry, rootless BuildKit, and only **2 PVCs** across the entire platform.
 
@@ -39,7 +41,7 @@ Deploy from source code, OCI images, or one-click templates to HTTPS production 
 
 ## Quick Start
 
-### 1. Single-Node Self-Hosting (Minimum 2 vCPU / 4 GiB RAM)
+### 1. Single-Node Self-Hosting (`linux/amd64` & `linux/arm64`, Minimum 2 vCPU / 4 GiB RAM)
 
 No `git clone` required. The installer deploys k3s and the full containerized Yumme stack in `yumme-system`:
 
@@ -97,10 +99,10 @@ flowchart LR
 
     CP --> PG[("PostgreSQL 18<br/>Source of Truth & Advisory Locks")]
     CP --> Redis[("Redis 8<br/>Sessions, Leases & Pub/Sub Relay")]
-    CP --> S3[("RustFS / S3<br/>Source Archives & Registry Blobs")]
+    CP --> S3[("RustFS / S3<br/>Source Archives, DB Backups & Registry Blobs")]
 
-    W["Cluster Worker (1 per k3s)<br/>yumme-worker (0 PVC)"] -->|"Outbound mTLS Bi-Stream"| CP
-    W --> K3S["k3s Cluster (amd64 / arm64)"]
+    W["Cluster Workers (1 per k3s cluster)<br/>yumme-worker (0 PVC)"] -->|"Outbound mTLS Bi-Stream"| CP
+    W --> K3S["k3s Clusters (amd64 / arm64 · Multi-Env)"]
 
     K3S --> BK["BuildKit DaemonSets<br/>shared + dedicated (Adaptive)"]
     K3S --> RT["App Deployments<br/>1..16 Replicas + Traefik Auto-HTTPS"]
@@ -131,7 +133,11 @@ yumme deploy --dry-run
 yumme deploy
 
 # Or deploy a prebuilt OCI image directly (ideal for GitHub Actions)
-yumme deploy --image ghcr.io/your-org/my-app:v1.0.0
+yumme deploy --image ghcr.io/your-org/my-app:v1.0.0 --env staging
+
+# List environments and promote a verified release across environments/clusters with zero rebuild
+yumme env list
+yumme promote --from staging --to prod
 ```
 
 - **Remote MCP**: Connect AI agents directly to `https://console.example.com/mcp` (Streamable HTTP) using OAuth or PAT — all tool calls respect the same per-workspace and per-application RBAC.

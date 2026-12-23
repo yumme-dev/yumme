@@ -65,7 +65,7 @@ func (f *fakeBackupBackend) completionCount() int {
 func TestBackupClaimDispatchesCommandAndCompletesResult(t *testing.T) {
 	backend := &fakeBackupBackend{dispatches: []backup.WorkerDispatch{{
 		TaskID: "task-1", RecordID: "501", Action: backup.ActionBackup,
-		WorkspaceID: "201", ApplicationID: "301", SpaceSlug: "space", AppName: "one",
+		WorkspaceID: "201", ApplicationID: "301", EnvironmentSlug: "staging", SpaceSlug: "space", AppName: "one",
 		Engine: "POSTGRES", ImageRef: "docker.io/library/postgres:18-alpine",
 		TargetHost: "one-default.prod.svc.cluster.local", TargetPort: 5432,
 		DBUsername: "yumme", DBPassword: []byte("secret-password"), DBName: "app",
@@ -90,7 +90,7 @@ func TestBackupClaimDispatchesCommandAndCompletesResult(t *testing.T) {
 	if command.TaskId != "task-1" || command.RecordId != "501" || command.Action != backup.ActionBackup {
 		t.Fatalf("任务标识未逐字映射: %+v", command)
 	}
-	if command.WorkspaceId != "201" || command.ApplicationId != "301" || command.SpaceSlug != "space" || command.AppName != "one" {
+	if command.WorkspaceId != "201" || command.ApplicationId != "301" || command.SpaceSlug != "space" || command.AppName != "one" || command.EnvironmentSlug != "staging" {
 		t.Fatalf("应用定位未逐字映射: %+v", command)
 	}
 	if command.Engine != "POSTGRES" || command.ImageRef != "docker.io/library/postgres:18-alpine" || command.TargetHost != "one-default.prod.svc.cluster.local" || command.TargetPort != 5432 {

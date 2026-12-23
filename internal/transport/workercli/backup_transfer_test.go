@@ -142,6 +142,22 @@ func TestBackupUploadDownloadRoundTrip(t *testing.T) {
 	if err := runTransferCommand(t, "upload", "--url", server.URL+"/put/backup2", "--token-file", badToken, "--file", dumpFile); err == nil {
 		t.Fatal("令牌错误时上传应失败")
 	}
+
+	// Marker coordination: upload waits for --wait-ready and aborts on --fail-marker.
+	readyPath := filepath.Join(dir, ".dump-done")
+	failPath := filepath.Join(dir, ".dump-failed")
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		_ = os.WriteFile(readyPath, []byte("ok"), 0o600)
+	}()
+	if err := runTransferCommand(t, "upload", "--url", server.URL+"/put/backup-ready", "--token-file", tokenFile, "--file", dumpFile, "--wait-ready", readyPath, "--fail-marker", failPath); err != nil {
+		t.Fatalf("等待就绪标记后上传应成功: %v", err)
+	}
+	_ = os.Remove(readyPath)
+	_ = os.WriteFile(failPath, []byte("boom"), 0o600)
+	if err := runTransferCommand(t, "upload", "--url", server.URL+"/put/backup-fail", "--token-file", tokenFile, "--file", dumpFile, "--wait-ready", readyPath, "--fail-marker", failPath); err == nil {
+		t.Fatal("出现失败标记时上传应立即中止并返回错误")
+	}
 }
 
 // --- Redis RESP2 dump/restore ---

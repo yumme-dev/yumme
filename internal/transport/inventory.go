@@ -79,7 +79,29 @@ func policyMessage(v inventory.PolicyView) *platformv1.ExecutionPolicy {
 	return &platformv1.ExecutionPolicy{Revision: v.Revision, BuildNodeId: v.BuildNodeID, RuntimeNodeId: v.RuntimeNodeID, RegistryId: v.RegistryID, RepositoryPrefix: v.RepositoryPrefix, BaseDomain: v.BaseDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, CreatedAt: timestamp(v.CreatedAt)}
 }
 func summaryMessage(v inventory.ExecutionSummary) *platformv1.ExecutionSummary {
-	return &platformv1.ExecutionSummary{PolicyRevision: v.PolicyRevision, Platform: v.Platform, NodeId: v.NodeID, NodeName: v.NodeName, ImageRepository: v.ImageRepository, DefaultDomain: v.DefaultDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, Ready: v.Ready, Reason: v.Reason}
+	return &platformv1.ExecutionSummary{PolicyRevision: v.PolicyRevision, Platform: v.Platform, NodeId: v.NodeID, NodeName: v.NodeName, ImageRepository: v.ImageRepository, DefaultDomain: v.DefaultDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, Ready: v.Ready, Reason: v.Reason, EnvironmentId: v.EnvironmentID, EnvironmentSlug: v.EnvironmentSlug}
+}
+func environmentMessage(v inventory.EnvironmentView) *platformv1.Environment {
+	return &platformv1.Environment{
+		Id:                  v.ID,
+		Slug:                v.Slug,
+		Name:                v.Name,
+		Description:         v.Description,
+		ClusterNodeId:       v.ClusterNodeID,
+		ClusterNodeName:     v.ClusterNodeName,
+		BuildNodeId:         v.BuildNodeID,
+		RegistryId:          v.RegistryID,
+		RepositoryPrefix:    v.RepositoryPrefix,
+		BaseDomain:          v.BaseDomain,
+		ResourceDefault:     executionResources(v.ResourceDefault),
+		ResourceLimits:      executionResources(v.ResourceLimits),
+		AutoRecoveryEnabled: v.AutoRecoveryEnabled,
+		SortOrder:           v.SortOrder,
+		IsDefault:           v.IsDefault,
+		Revision:            v.Revision,
+		CreatedAt:           timestamp(v.CreatedAt),
+		UpdatedAt:           timestamp(v.UpdatedAt),
+	}
 }
 func domainTLSSecretMessage(v inventory.DomainTLSView) *platformv1.DomainTLSSecret {
 	return &platformv1.DomainTLSSecret{Domain: v.Domain, SecretName: v.SecretName}
@@ -249,9 +271,9 @@ func (h *InventoryHandler) ResolveExecution(ctx context.Context, r *connect.Requ
 	}
 	var v inventory.ExecutionSummary
 	if r.Msg.Runtime {
-		v, e = h.Service.ResolveRuntime(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.ExpectedPolicyRevision)
+		v, e = h.Service.ResolveRuntimeForEnv(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.ExpectedPolicyRevision)
 	} else {
-		v, e = h.Service.ResolveBuild(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.ExpectedPolicyRevision)
+		v, e = h.Service.ResolveBuildForEnv(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.ExpectedPolicyRevision)
 	}
 	if errors.Is(e, inventory.ErrNotReady) {
 		if v.Reason == "" {
@@ -263,6 +285,114 @@ func (h *InventoryHandler) ResolveExecution(ctx context.Context, r *connect.Requ
 		return nil, inventoryError(h.Log, e)
 	}
 	return connect.NewResponse(&platformv1.ResolveExecutionResponse{Summary: summaryMessage(v)}), nil
+}
+
+func (h *InventoryHandler) ListEnvironments(ctx context.Context, _ *connect.Request[platformv1.ListEnvironmentsRequest]) (*connect.Response[platformv1.ListEnvironmentsResponse], error) {
+	p, e := authorization.FromContext(ctx)
+	if e != nil {
+		return nil, inventoryError(h.Log, e)
+	}
+	items, e := h.Service.ListEnvironments(ctx, p)
+	if e != nil {
+		return nil, inventoryError(h.Log, e)
+	}
+	resp := &platformv1.ListEnvironmentsResponse{Environments: make([]*platformv1.Environment, 0, len(items))}
+	for _, item := range items {
+		resp.Environments = append(resp.Environments, environmentMessage(item))
+	}
+	return connect.NewResponse(resp), nil
+}
+
+func (h *InventoryHandler) CreateEnvironment(ctx context.Context, r *connect.Request[platformv1.CreateEnvironmentRequest]) (*connect.Response[platformv1.CreateEnvironmentResponse], error) {
+	p, e := authorization.FromContext(ctx)
+	if e != nil {
+		return nil, inventoryError(h.Log, e)
+	}
+	m := r.Msg
+	input := inventory.CreateEnvironmentInput{
+		Slug:                m.Slug,
+		Name:                m.Name,
+		Description:         m.Description,
+		ClusterNodeID:       m.ClusterNodeId,
+		BuildNodeID:         m.BuildNodeId,
+		RegistryID:          m.RegistryId,
+		RepositoryPrefix:    m.RepositoryPrefix,
+		BaseDomain:          m.BaseDomain,
+		AutoRecoveryEnabled: m.AutoRecoveryEnabled,
+		SortOrder:           m.SortOrder,
+		IsDefault:           m.IsDefault,
+	}
+	if m.ResourceDefault != nil {
+		input.ResourceDefault = inventory.Resources{CPUMillis: m.ResourceDefault.CpuMillis, MemoryMiB: m.ResourceDefault.MemoryMib}
+	}
+	if m.ResourceLimits != nil {
+		input.ResourceLimits = inventory.Resources{CPUMillis: m.ResourceLimits.CpuMillis, MemoryMiB: m.ResourceLimits.MemoryMib}
+	}
+	v, e := h.Service.CreateEnvironment(ctx, p, input)
+	if e != nil {
+		if errors.Is(e, authorization.ErrConflict) {
+			return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("环境标识已存在"))
+		}
+		return nil, inventoryError(h.Log, e)
+	}
+	return connect.NewResponse(&platformv1.CreateEnvironmentResponse{Environment: environmentMessage(v)}), nil
+}
+
+func (h *InventoryHandler) UpdateEnvironment(ctx context.Context, r *connect.Request[platformv1.UpdateEnvironmentRequest]) (*connect.Response[platformv1.UpdateEnvironmentResponse], error) {
+	p, e := authorization.FromContext(ctx)
+	if e != nil {
+		return nil, inventoryError(h.Log, e)
+	}
+	m := r.Msg
+	input := inventory.UpdateEnvironmentInput{
+		Name:                m.Name,
+		Description:         m.Description,
+		ClusterNodeID:       m.ClusterNodeId,
+		BuildNodeID:         m.BuildNodeId,
+		RegistryID:          m.RegistryId,
+		RepositoryPrefix:    m.RepositoryPrefix,
+		BaseDomain:          m.BaseDomain,
+		AutoRecoveryEnabled: m.AutoRecoveryEnabled,
+		SortOrder:           m.SortOrder,
+		ExpectedRevision:    m.ExpectedRevision,
+	}
+	if m.ResourceDefault != nil {
+		input.ResourceDefault = inventory.Resources{CPUMillis: m.ResourceDefault.CpuMillis, MemoryMiB: m.ResourceDefault.MemoryMib}
+	}
+	if m.ResourceLimits != nil {
+		input.ResourceLimits = inventory.Resources{CPUMillis: m.ResourceLimits.CpuMillis, MemoryMiB: m.ResourceLimits.MemoryMib}
+	}
+	v, e := h.Service.UpdateEnvironment(ctx, p, m.EnvironmentId, input)
+	if e != nil {
+		return nil, inventoryError(h.Log, e)
+	}
+	return connect.NewResponse(&platformv1.UpdateEnvironmentResponse{Environment: environmentMessage(v)}), nil
+}
+
+func (h *InventoryHandler) DeleteEnvironment(ctx context.Context, r *connect.Request[platformv1.DeleteEnvironmentRequest]) (*connect.Response[platformv1.DeleteEnvironmentResponse], error) {
+	p, e := authorization.FromContext(ctx)
+	if e != nil {
+		return nil, inventoryError(h.Log, e)
+	}
+	if e := h.Service.DeleteEnvironment(ctx, p, r.Msg.EnvironmentId); e != nil {
+		if errors.Is(e, authorization.ErrConflict) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, e)
+		}
+		return nil, inventoryError(h.Log, e)
+	}
+	return connect.NewResponse(&platformv1.DeleteEnvironmentResponse{}), nil
+}
+
+func (h *InventoryHandler) SetDefaultEnvironment(ctx context.Context, r *connect.Request[platformv1.SetDefaultEnvironmentRequest]) (*connect.Response[platformv1.SetDefaultEnvironmentResponse], error) {
+	p, e := authorization.FromContext(ctx)
+	if e != nil {
+		return nil, inventoryError(h.Log, e)
+	}
+	v, e := h.Service.SetDefaultEnvironment(ctx, p, r.Msg.EnvironmentId)
+	if e != nil {
+		return nil, inventoryError(h.Log, e)
+	}
+	return connect.NewResponse(&platformv1.SetDefaultEnvironmentResponse{Environment: environmentMessage(v)}), nil
 }
 
 func (h *InventoryHandler) SetDomainTLSSecret(ctx context.Context, r *connect.Request[platformv1.SetDomainTLSSecretRequest]) (*connect.Response[platformv1.SetDomainTLSSecretResponse], error) {

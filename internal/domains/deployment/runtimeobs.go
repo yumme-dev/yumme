@@ -56,40 +56,70 @@ func windowSince(filter time.Time, after time.Time) time.Time {
 // alignRuntimeObservation 校验 worker 标签与当前期望代际、发布及冻结运行位置一致。
 // 运行日志/采样沿用的授权模型与 ApplyObservation 相同：只有被放置到该应用的已认证
 // worker 可以为它上报；标签必须对齐当前期望代际，旧 Pod 的数据也按当前操作标签上报。
-func alignRuntimeObservation(tx *gorm.DB, worker WorkerIdentity, ws, app, operationID, releaseID string, generation int64) error {
-	state, err := readState(tx, ws, app)
+// Returns the resolved environment_id of the target release/state so Victoria
+// writes carry the exact environment tag.
+func alignRuntimeObservation(tx *gorm.DB, worker WorkerIdentity, ws, app, envID, operationID, releaseID string, generation int64) (string, error) {
+	targetEnvID := ""
+	if envID != "" {
+		env, err := resolveEnvironment(tx, envID)
+		if err != nil {
+			return "", err
+		}
+		targetEnvID = env.ID
+	} else if releaseID != "" {
+		var rel releaseRecord
+		if err := tx.Select("environment_id").First(&rel, "workspace_id = ? AND application_id = ? AND id = ?", ws, app, releaseID).Error; err == nil {
+			targetEnvID = normalizeEnvID(rel.EnvironmentID)
+		} else {
+			env, envErr := resolveEnvironment(tx, "")
+			if envErr != nil {
+				return "", envErr
+			}
+			targetEnvID = env.ID
+		}
+	} else {
+		env, err := resolveEnvironment(tx, "")
+		if err != nil {
+			return "", err
+		}
+		targetEnvID = env.ID
+	}
+	state, err := readState(tx, ws, app, targetEnvID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if state.Generation != generation || text(state.DesiredReleaseID) != releaseID {
-		return ErrStaleObservation
+		return "", ErrStaleObservation
 	}
 	release, err := readRelease(tx, ws, app, releaseID)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if normalizeEnvID(release.EnvironmentID) != targetEnvID {
+		return "", authorization.ErrDenied
 	}
 	placement := release.PlacementSnapshot
 	if placement.NodeID != worker.NodeID || placement.WorkerID != worker.WorkerID {
-		return authorization.ErrDenied
+		return "", authorization.ErrDenied
 	}
 	var node nodeRecord
 	if err = tx.First(&node, "id = ?", worker.NodeID).Error; err != nil {
-		return err
+		return "", err
 	}
 	if node.ClusterNodeUID != placement.ClusterNodeUID {
-		return authorization.ErrDenied
+		return "", authorization.ErrDenied
 	}
 	if operationID == "" {
-		return nil
+		return targetEnvID, nil
 	}
 	var op operationRecord
 	if err = tx.First(&op, "workspace_id = ? AND application_id = ? AND id = ?", ws, app, operationID).Error; err != nil {
-		return missing(err)
+		return "", missing(err)
 	}
-	if op.ReleaseID != releaseID || op.Generation != generation {
-		return ErrStaleObservation
+	if op.ReleaseID != releaseID || op.Generation != generation || normalizeEnvID(op.EnvironmentID) != targetEnvID {
+		return "", ErrStaleObservation
 	}
-	return nil
+	return targetEnvID, nil
 }
 
 // readApplication verifies the application exists and is active WITHOUT a
@@ -118,6 +148,7 @@ func (s *Service) ApplyRuntimeLog(ctx context.Context, worker WorkerIdentity, in
 	// Phase 1: short read-only authorization transaction — the application row
 	// is verified to exist and be active without FOR UPDATE, so ingestion never
 	// serializes against deployments on the same row.
+	var resolvedEnvID string
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := authenticateWorker(tx, worker); err != nil {
 			return err
@@ -125,15 +156,17 @@ func (s *Service) ApplyRuntimeLog(ctx context.Context, worker WorkerIdentity, in
 		if err := readApplication(tx, input.WorkspaceID, input.ApplicationID); err != nil {
 			return err
 		}
-		if err := alignRuntimeObservation(tx, worker, input.WorkspaceID, input.ApplicationID, input.OperationID, input.ReleaseID, input.Generation); err != nil {
+		envID, err := alignRuntimeObservation(tx, worker, input.WorkspaceID, input.ApplicationID, input.EnvironmentID, input.OperationID, input.ReleaseID, input.Generation)
+		if err != nil {
 			return err
 		}
+		resolvedEnvID = envID
 		// Chunk attribution: a rolling worker journal reports PodReleaseID to
 		// override the default attribution; when it differs from the operation
 		// release the referenced release must really exist, so a forged label
 		// cannot hang logs on an arbitrary release.
 		if input.PodReleaseID != "" && input.PodReleaseID != input.ReleaseID {
-			if _, err := readRelease(tx, input.WorkspaceID, input.ApplicationID, input.PodReleaseID); err != nil {
+			if _, err := readReleaseInEnv(tx, input.WorkspaceID, input.ApplicationID, envID, input.PodReleaseID); err != nil {
 				return err
 			}
 		}
@@ -141,6 +174,7 @@ func (s *Service) ApplyRuntimeLog(ctx context.Context, worker WorkerIdentity, in
 	}); err != nil {
 		return Ack{}, err
 	}
+	input.EnvironmentID = resolvedEnvID
 	// Phase 2: contiguity decision and the observability write, completely
 	// outside any PG transaction.
 	return s.appendRuntimeLog(ctx, input)
@@ -166,9 +200,9 @@ func driftedChunk(stored logChunkFacts, input RuntimeLogInput, contentHash strin
 // unrelated streams keep ingesting in parallel. The ingestion timestamp is
 // the control-plane clock: workers never self-report times.
 func (s *Service) appendRuntimeLog(ctx context.Context, input RuntimeLogInput) (Ack, error) {
-	key := logStreamKey{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, PodUID: input.PodUID, Container: input.Container, RestartCount: input.RestartCount}
+	key := logStreamKey{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, PodUID: input.PodUID, Container: input.Container, RestartCount: input.RestartCount}
 	contentHash := contentFingerprint(input.Content)
-	stripe := &s.logStripes[observabilityStripeIndex(key.WorkspaceID+"\x00"+key.ApplicationID+"\x00"+key.PodUID+"\x00"+key.Container, uint32(key.RestartCount))]
+	stripe := &s.logStripes[observabilityStripeIndex(key.WorkspaceID+"\x00"+key.ApplicationID+"\x00"+key.EnvironmentID+"\x00"+key.PodUID+"\x00"+key.Container, uint32(key.RestartCount))]
 	stripe.mu.Lock()
 	defer stripe.mu.Unlock()
 	state, err := s.logStreamStateFor(ctx, stripe, key)
@@ -219,7 +253,7 @@ func (s *Service) appendRuntimeLog(ctx context.Context, input RuntimeLogInput) (
 		}
 		releaseID = input.PodReleaseID
 	}
-	entry := victoria.RuntimeLogEntry{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, ReleaseID: releaseID, PodUID: input.PodUID, Container: input.Container, RestartCount: input.RestartCount, Seq: input.Seq, Content: string(input.Content), Truncated: input.Truncated, Timestamp: time.Now().UTC()}
+	entry := victoria.RuntimeLogEntry{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, ReleaseID: releaseID, PodUID: input.PodUID, Container: input.Container, RestartCount: input.RestartCount, Seq: input.Seq, Content: string(input.Content), Truncated: input.Truncated, Timestamp: time.Now().UTC()}
 	if err := s.logs.WriteRuntimeLog(ctx, entry); err != nil {
 		return Ack{}, err
 	}
@@ -239,7 +273,7 @@ func (s *Service) appendRuntimeLog(ctx context.Context, input RuntimeLogInput) (
 // the rare out-of-order replay path (a journal replay after a cache
 // eviction); the sequential happy path never reaches here.
 func (s *Service) historicalRuntimeChunk(ctx context.Context, input RuntimeLogInput) (*victoria.RuntimeLogEntry, error) {
-	entries, err := s.logs.QueryRuntimeLogs(ctx, victoria.RuntimeLogQuery{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, PodUID: input.PodUID, Container: input.Container, Limit: victoria.MaxQueryLimit})
+	entries, err := s.logs.QueryRuntimeLogs(ctx, victoria.RuntimeLogQuery{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, PodUID: input.PodUID, Container: input.Container, Limit: victoria.MaxQueryLimit})
 	if err != nil {
 		return nil, err
 	}
@@ -268,6 +302,7 @@ func (s *Service) ApplyRuntimeMetric(ctx context.Context, worker WorkerIdentity,
 	}
 	// Phase 1: short read-only authorization transaction — no FOR UPDATE; the
 	// sample's clock freshness only compares against the database clock.
+	var resolvedEnvID string
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := authenticateWorker(tx, worker); err != nil {
 			return err
@@ -290,10 +325,16 @@ func (s *Service) ApplyRuntimeMetric(ctx context.Context, worker WorkerIdentity,
 		if window.Expired {
 			return ErrStaleObservation
 		}
-		return alignRuntimeObservation(tx, worker, input.WorkspaceID, input.ApplicationID, "", input.ReleaseID, input.Generation)
+		envID, err := alignRuntimeObservation(tx, worker, input.WorkspaceID, input.ApplicationID, input.EnvironmentID, "", input.ReleaseID, input.Generation)
+		if err != nil {
+			return err
+		}
+		resolvedEnvID = envID
+		return nil
 	}); err != nil {
 		return Ack{}, err
 	}
+	input.EnvironmentID = resolvedEnvID
 	// Phase 2: dedup decision and the observability write, completely outside
 	// any PG transaction.
 	return s.appendRuntimeMetric(ctx, input)
@@ -306,9 +347,9 @@ func (s *Service) ApplyRuntimeMetric(ctx context.Context, worker WorkerIdentity,
 // metric store persists millisecond precision) exactly once, then caches the
 // decided facts.
 func (s *Service) appendRuntimeMetric(ctx context.Context, input RuntimeMetricInput) (Ack, error) {
-	key := runtimeMetricKey{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, PodUID: input.PodUID, CollectedAtMillis: input.CollectedAt.UnixMilli()}
+	key := runtimeMetricKey{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, PodUID: input.PodUID, CollectedAtMillis: input.CollectedAt.UnixMilli()}
 	facts := runtimeMetricFacts{ReleaseID: input.ReleaseID, Generation: input.Generation, CPUNanoCores: input.CPUNanoCores, CPUWindowMillis: input.CPUWindowMillis, MemoryWorkingSetBytes: input.MemoryWorkingSetBytes}
-	stripe := &s.metricStripes[observabilityStripeIndex(key.WorkspaceID+"\x00"+key.ApplicationID+"\x00"+key.PodUID, uint32(key.CollectedAtMillis))]
+	stripe := &s.metricStripes[observabilityStripeIndex(key.WorkspaceID+"\x00"+key.ApplicationID+"\x00"+key.EnvironmentID+"\x00"+key.PodUID, uint32(key.CollectedAtMillis))]
 	stripe.mu.Lock()
 	defer stripe.mu.Unlock()
 	if cached, ok := metricSampleLoad(stripe, key); ok {
@@ -318,7 +359,7 @@ func (s *Service) appendRuntimeMetric(ctx context.Context, input RuntimeMetricIn
 		// ack.Seq 携带采集毫秒时间，与 worker journal 的采样序号对账。
 		return Ack{Seq: key.CollectedAtMillis, Duplicate: true}, nil
 	}
-	previous, err := s.metrics.QueryRuntimeMetrics(ctx, victoria.RuntimeMetricQuery{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, PodUID: input.PodUID, Since: input.CollectedAt.Add(-time.Millisecond), Until: input.CollectedAt.Add(time.Millisecond), Limit: victoria.MaxQueryLimit})
+	previous, err := s.metrics.QueryRuntimeMetrics(ctx, victoria.RuntimeMetricQuery{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, PodUID: input.PodUID, Since: input.CollectedAt.Add(-time.Millisecond), Until: input.CollectedAt.Add(time.Millisecond), Limit: victoria.MaxQueryLimit})
 	if err != nil {
 		return Ack{}, err
 	}
@@ -334,7 +375,7 @@ func (s *Service) appendRuntimeMetric(ctx context.Context, input RuntimeMetricIn
 		}
 		return Ack{Seq: key.CollectedAtMillis, Duplicate: true}, nil
 	}
-	sample := victoria.RuntimeMetricSample{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, ReleaseID: input.ReleaseID, Generation: input.Generation, PodUID: input.PodUID, CPUNanoCores: input.CPUNanoCores, CPUWindowMillis: input.CPUWindowMillis, MemoryWorkingSetBytes: input.MemoryWorkingSetBytes, CollectedAt: input.CollectedAt}
+	sample := victoria.RuntimeMetricSample{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, ReleaseID: input.ReleaseID, Generation: input.Generation, PodUID: input.PodUID, CPUNanoCores: input.CPUNanoCores, CPUWindowMillis: input.CPUWindowMillis, MemoryWorkingSetBytes: input.MemoryWorkingSetBytes, CollectedAt: input.CollectedAt}
 	if err := s.metrics.WriteRuntimeMetric(ctx, sample); err != nil {
 		return Ack{}, err
 	}
@@ -343,20 +384,54 @@ func (s *Service) appendRuntimeMetric(ctx context.Context, input RuntimeMetricIn
 }
 
 // ListRuntimeLogs returns runtime log chunks in ascending ingestion order,
-// filterable by release, pod, container, time window and case-sensitive
-// content substring. Authorization runs through access.Authorize (logs:read)
-// in a short transaction that releases Access.mu and the database transaction
-// before the VictoriaLogs query below; the cursor is bound to the query
-// scope, and cursors across applications or with tampered parameters are
-// rejected. Pagination is a timestamp keyset: the cursor carries the last
-// returned entry's UnixNano ingestion time and the continuation drops entries
-// at or before it so page boundaries never repeat.
+// filterable by environment, release, pod, container, time window and
+// case-sensitive content substring. When filter.EnvironmentID is empty,
+// legacy unscoped matching is preserved for backward compatibility.
 func (s *Service) ListRuntimeLogs(ctx context.Context, p authorization.Principal, ws, app string, filter RuntimeLogQuery) (RuntimeLogPage, error) {
+	if filter.EnvironmentID != "" {
+		return s.listRuntimeLogs(ctx, p, ws, app, filter.EnvironmentID, true, filter)
+	}
+	return s.listRuntimeLogs(ctx, p, ws, app, "", false, filter)
+}
+
+// ListRuntimeLogsForEnv returns runtime log chunks scoped to envIDOrSlug
+// (empty = default environment).
+func (s *Service) ListRuntimeLogsForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, filter RuntimeLogQuery) (RuntimeLogPage, error) {
+	if envIDOrSlug == "" && filter.EnvironmentID != "" {
+		envIDOrSlug = filter.EnvironmentID
+	}
+	return s.listRuntimeLogs(ctx, p, ws, app, envIDOrSlug, true, filter)
+}
+
+func (s *Service) listRuntimeLogs(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, scopeByEnv bool, filter RuntimeLogQuery) (RuntimeLogPage, error) {
 	result := RuntimeLogPage{Items: []RuntimeLog{}}
 	if len(filter.PodUID) > 64 || len(filter.Container) > 128 || (filter.ReleaseID != "" && !store.ValidID(filter.ReleaseID)) || !filter.Since.IsZero() && !filter.Until.IsZero() && filter.Until.Before(filter.Since) {
 		return result, authorization.ErrInvalid
 	}
+	// Phase 1: authorization (and environment resolution when env-scoped) —
+	// Access.mu and the PG transaction are released before any VictoriaLogs call.
+	var victoriaEnvID string
+	if err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
+		if _, _, err := s.access.Application(tx, current, ws, app, authorization.LogsRead); err != nil {
+			return err
+		}
+		if scopeByEnv {
+			env, err := resolveEnvironment(tx, envIDOrSlug)
+			if err != nil {
+				return err
+			}
+			if envIDOrSlug != "" || env.HasRow {
+				victoriaEnvID = env.ID
+			}
+		}
+		return nil
+	}); err != nil {
+		return result, err
+	}
 	scope := "runtime-logs:" + ws + ":" + app + ":" + p.UserID + ":" + p.TokenID + ":" + filter.PodUID + ":" + filter.Container
+	if victoriaEnvID != "" {
+		scope += "|env:" + victoriaEnvID
+	}
 	if filter.ReleaseID != "" {
 		scope += "|release:" + filter.ReleaseID
 	}
@@ -373,14 +448,6 @@ func (s *Service) ListRuntimeLogs(ctx context.Context, p authorization.Principal
 			return result, authorization.ErrInvalid
 		}
 	}
-	// Phase 1: authorization only — Access.mu and the PG transaction are
-	// released before any observability HTTP call.
-	if err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
-		_, _, err := s.access.Application(tx, current, ws, app, authorization.LogsRead)
-		return err
-	}); err != nil {
-		return result, err
-	}
 	// Phase 2: outside Access.mu and any PG transaction.
 	// The inclusive Since boundary at the cursor re-delivers one already-
 	// returned entry; fetch one extra slot so the page still holds limit+1
@@ -389,7 +456,7 @@ func (s *Service) ListRuntimeLogs(ctx context.Context, p authorization.Principal
 	if !afterTime.IsZero() {
 		fetchLimit = limit + 2
 	}
-	entries, err := s.logs.QueryRuntimeLogs(ctx, victoria.RuntimeLogQuery{WorkspaceID: ws, ApplicationID: app, ReleaseID: filter.ReleaseID, PodUID: filter.PodUID, Container: filter.Container, Search: filter.Search, Since: windowSince(filter.Since, afterTime), Until: filter.Until, Limit: fetchLimit})
+	entries, err := s.logs.QueryRuntimeLogs(ctx, victoria.RuntimeLogQuery{WorkspaceID: ws, ApplicationID: app, EnvironmentID: victoriaEnvID, ReleaseID: filter.ReleaseID, PodUID: filter.PodUID, Container: filter.Container, Search: filter.Search, Since: windowSince(filter.Since, afterTime), Until: filter.Until, Limit: fetchLimit})
 	if err != nil {
 		return result, err
 	}
@@ -411,32 +478,50 @@ func (s *Service) ListRuntimeLogs(ctx context.Context, p authorization.Principal
 		result.ResumeCursor = store.NextCursor(scope, runtimeLogCursor(entries[len(entries)-1]))
 	}
 	for _, e := range entries {
-		result.Items = append(result.Items, RuntimeLog{WorkspaceID: e.WorkspaceID, ApplicationID: e.ApplicationID, ReleaseID: e.ReleaseID, PodUID: e.PodUID, Container: e.Container, RestartCount: e.RestartCount, Seq: e.Seq, Content: []byte(e.Content), Truncated: e.Truncated, Timestamp: e.Timestamp})
+		result.Items = append(result.Items, RuntimeLog{WorkspaceID: e.WorkspaceID, ApplicationID: e.ApplicationID, EnvironmentID: e.EnvironmentID, ReleaseID: e.ReleaseID, PodUID: e.PodUID, Container: e.Container, RestartCount: e.RestartCount, Seq: e.Seq, Content: []byte(e.Content), Truncated: e.Truncated, Timestamp: e.Timestamp})
 	}
 	return result, nil
 }
 
 // ListRuntimeMetrics returns samples in ascending collection order within
-// the given window; zero since/until means unbounded. Authorization runs
-// through access.Authorize (runtime:read) in a short transaction that
-// releases Access.mu and the database transaction before the VictoriaMetrics
-// query; when the window exceeds the query cap only the most recent slice is
-// kept, matching the monitoring chart semantics of favouring the latest
-// samples.
+// the given window; zero since/until means unbounded. Preserves legacy
+// unscoped matching for backward compatibility.
 func (s *Service) ListRuntimeMetrics(ctx context.Context, p authorization.Principal, ws, app string, since, until time.Time) ([]RuntimeMetricSample, error) {
+	return s.listRuntimeMetrics(ctx, p, ws, app, "", false, since, until)
+}
+
+// ListRuntimeMetricsForEnv returns runtime metric samples scoped to
+// envIDOrSlug (empty = default environment).
+func (s *Service) ListRuntimeMetricsForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, since, until time.Time) ([]RuntimeMetricSample, error) {
+	return s.listRuntimeMetrics(ctx, p, ws, app, envIDOrSlug, true, since, until)
+}
+
+func (s *Service) listRuntimeMetrics(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, scopeByEnv bool, since, until time.Time) ([]RuntimeMetricSample, error) {
 	if !since.IsZero() && !until.IsZero() && until.Before(since) {
 		return nil, authorization.ErrInvalid
 	}
 	// Phase 1: authorization only — Access.mu and the PG transaction are
 	// released before the observability HTTP call.
+	var victoriaEnvID string
 	if err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
-		_, _, err := s.access.Application(tx, current, ws, app, authorization.RuntimeRead)
-		return err
+		if _, _, err := s.access.Application(tx, current, ws, app, authorization.RuntimeRead); err != nil {
+			return err
+		}
+		if scopeByEnv {
+			env, err := resolveEnvironment(tx, envIDOrSlug)
+			if err != nil {
+				return err
+			}
+			if envIDOrSlug != "" || env.HasRow {
+				victoriaEnvID = env.ID
+			}
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
 	// Phase 2: outside Access.mu and any PG transaction.
-	fetched, err := s.metrics.QueryRuntimeMetrics(ctx, victoria.RuntimeMetricQuery{WorkspaceID: ws, ApplicationID: app, Since: since, Until: until, Limit: victoria.MaxQueryLimit})
+	fetched, err := s.metrics.QueryRuntimeMetrics(ctx, victoria.RuntimeMetricQuery{WorkspaceID: ws, ApplicationID: app, EnvironmentID: victoriaEnvID, Since: since, Until: until, Limit: victoria.MaxQueryLimit})
 	if err != nil {
 		return nil, err
 	}
@@ -445,7 +530,37 @@ func (s *Service) ListRuntimeMetrics(ctx context.Context, p authorization.Princi
 	}
 	result := make([]RuntimeMetricSample, 0, len(fetched))
 	for _, row := range fetched {
-		result = append(result, RuntimeMetricSample{WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID, ReleaseID: row.ReleaseID, Generation: row.Generation, PodUID: row.PodUID, CPUNanoCores: row.CPUNanoCores, CPUWindowMillis: row.CPUWindowMillis, MemoryWorkingSetBytes: row.MemoryWorkingSetBytes, CollectedAt: row.CollectedAt})
+		result = append(result, RuntimeMetricSample{WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID, EnvironmentID: row.EnvironmentID, ReleaseID: row.ReleaseID, Generation: row.Generation, PodUID: row.PodUID, CPUNanoCores: row.CPUNanoCores, CPUWindowMillis: row.CPUWindowMillis, MemoryWorkingSetBytes: row.MemoryWorkingSetBytes, CollectedAt: row.CollectedAt})
 	}
 	return result, nil
+}
+
+// ListRuntimeEventsForEnv returns runtime observation events from VictoriaLogs
+// scoped to envIDOrSlug (empty = default environment) and optionally narrowed
+// to one operationID.
+func (s *Service) ListRuntimeEventsForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, operationID string, limit int) ([]victoria.EventEntry, error) {
+	var victoriaEnvID string
+	if err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
+		if _, _, err := s.access.Application(tx, current, ws, app, authorization.RuntimeRead); err != nil {
+			return err
+		}
+		env, err := resolveEnvironment(tx, envIDOrSlug)
+		if err != nil {
+			return err
+		}
+		if envIDOrSlug != "" || env.HasRow {
+			victoriaEnvID = env.ID
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return s.logs.QueryEvents(ctx, victoria.EventQuery{
+		Stream:        victoria.StreamRuntimeObservation,
+		WorkspaceID:   ws,
+		ApplicationID: app,
+		EnvironmentID: victoriaEnvID,
+		RefID:         operationID,
+		Limit:         limit,
+	})
 }

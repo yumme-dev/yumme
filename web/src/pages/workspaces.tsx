@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, Outlet, useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -10,13 +10,16 @@ import {
   FileClock,
   FolderKanban,
   Hammer,
+  Layers,
   LayoutDashboard,
   LayoutGrid,
   List,
+  LoaderCircle,
   Pencil,
   Plus,
   Rocket,
   Search,
+  Server,
   Settings2,
   SlidersHorizontal,
   UserPlus,
@@ -24,15 +27,30 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
-import { WorkspaceService, ApplicationService, type Workspace, type Application } from "../gen/platform/v1/resources_pb";
+import {
+  WorkspaceService,
+  ApplicationService,
+  type Workspace,
+  type Application,
+  type ApplicationEnvironment,
+} from "../gen/platform/v1/resources_pb";
 import { IdentityService } from "../gen/platform/v1/identity_pb";
+import { InventoryService } from "../gen/platform/v1/inventory_pb";
 import { CatalogService, type CatalogTemplate } from "../gen/platform/v1/catalog_pb";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "../components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
@@ -63,6 +81,28 @@ import { AuditEvents } from "./audit";
 
 const WorkspaceContext = createContext<Workspace | undefined>(undefined);
 const ApplicationContext = createContext<Application | undefined>(undefined);
+
+export type ApplicationEnvironmentContextValue = {
+  activeEnvironment?: ApplicationEnvironment;
+  environments: ApplicationEnvironment[];
+  activeEnvironmentId: string;
+  activeEnvironmentSlug: string;
+  setEnvironmentSlug: (slug: string) => void;
+  loading: boolean;
+};
+
+const defaultApplicationEnvironment: ApplicationEnvironmentContextValue = {
+  environments: [],
+  activeEnvironmentId: "",
+  activeEnvironmentSlug: "prod",
+  setEnvironmentSlug: () => {},
+  loading: false,
+};
+
+const ApplicationEnvironmentContext = createContext<ApplicationEnvironmentContextValue>(
+  defaultApplicationEnvironment,
+);
+
 export function useWorkspace() {
   const value = useContext(WorkspaceContext);
   if (!value) throw new Error("未加载工作空间");
@@ -72,6 +112,25 @@ export function useApplication() {
   const value = useContext(ApplicationContext);
   if (!value) throw new Error("未加载应用");
   return value;
+}
+export function useApplicationEnvironment() {
+  return useContext(ApplicationEnvironmentContext);
+}
+
+function readEnvFromLocation(search: unknown, searchStr?: string): string {
+  if (search && typeof search === "object" && "env" in search && typeof (search as { env?: unknown }).env === "string") {
+    const val = (search as { env: string }).env.trim();
+    if (val) return val;
+  }
+  if (searchStr) {
+    const val = new URLSearchParams(searchStr).get("env")?.trim();
+    if (val) return val;
+  }
+  if (typeof window !== "undefined") {
+    const val = new URLSearchParams(window.location.search).get("env")?.trim();
+    if (val) return val;
+  }
+  return "";
 }
 export function useCursor() {
   const search = useSearch({ strict: false }) as { cursor?: string };
@@ -1185,12 +1244,72 @@ function ArchivedApplicationAction({
 export function ApplicationLayout() {
   const workspace = useWorkspace();
   const { applicationSlug } = useParams({ strict: false }) as { applicationSlug: string };
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const location = useRouterState({ select: (state) => state.location });
+  const navigate = useNavigate();
+  const pathname = location.pathname;
   const query = useRPC(ApplicationService.method.getApplication, {
     workspaceId: workspace.id,
     applicationName: applicationSlug,
   });
   const application = query.data?.application;
+  const envQuery = useRPC(
+    ApplicationService.method.listApplicationEnvironments,
+    { workspaceId: workspace.id, applicationId: application?.id ?? "" },
+    { enabled: Boolean(application?.id) },
+  );
+
+  const [selectedByApp, setSelectedByApp] = useState<{ appId: string; slug: string }>({ appId: "", slug: "" });
+  const urlEnvSlug = readEnvFromLocation(location.search, location.searchStr);
+
+  useEffect(() => {
+    if (!application?.id || !urlEnvSlug) return;
+    setSelectedByApp({ appId: application.id, slug: urlEnvSlug });
+  }, [application?.id, urlEnvSlug]);
+
+  const environments = useMemo(
+    () => (envQuery.data?.environments ?? []).filter((item) => item.status !== "DISABLED"),
+    [envQuery.data],
+  );
+  const requestedSlug = (selectedByApp.appId === (application?.id ?? "") ? selectedByApp.slug : "") || urlEnvSlug;
+
+  const activeEnvironment = useMemo(() => {
+    if (!environments.length) return undefined;
+    if (requestedSlug) {
+      const matched = environments.find(
+        (item) => item.environmentSlug === requestedSlug || item.environmentId === requestedSlug,
+      );
+      if (matched) return matched;
+    }
+    return environments.find((item) => item.isDefault) ?? environments[0];
+  }, [environments, requestedSlug]);
+
+  const setEnvironmentSlug = useCallback(
+    (slug: string) => {
+      if (!application?.id) return;
+      setSelectedByApp({ appId: application.id, slug });
+      void navigate({
+        to: pathname as never,
+        search: ((prev: Record<string, unknown>) => ({ ...prev, env: slug })) as never,
+        replace: true,
+      });
+    },
+    [application?.id, navigate, pathname],
+  );
+
+  const envContextValue = useMemo<ApplicationEnvironmentContextValue>(
+    () => ({
+      activeEnvironment,
+      environments,
+      activeEnvironmentId: activeEnvironment?.environmentId ?? "",
+      activeEnvironmentSlug: activeEnvironment?.environmentSlug || requestedSlug || "prod",
+      setEnvironmentSlug,
+      loading: envQuery.isPending,
+    }),
+    [activeEnvironment, environments, requestedSlug, setEnvironmentSlug, envQuery.isPending],
+  );
+
+  const envSearch =
+    activeEnvironment && !activeEnvironment.isDefault ? { env: activeEnvironment.environmentSlug } : undefined;
   const basePath = `/w/${workspace.slug}/apps/${application?.name ?? applicationSlug}`;
   const inSettings = pathname.startsWith(`${basePath}/settings`);
   const inBuilds = pathname.startsWith(`${basePath}/builds`);
@@ -1202,159 +1321,387 @@ export function ApplicationLayout() {
     <QueryState query={query} empty={!application}>
       {application && (
         <ApplicationContext.Provider value={application}>
-          <div className="sticky top-13 z-20 border-b bg-card/95 backdrop-blur">
-            <div className="console-container">
-              <nav className="context-nav" aria-label="应用导航">
-                <Link
-                  to="/w/$workspaceSlug/apps/$applicationSlug"
-                  params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-                  activeOptions={{ exact: true }}
-                  aria-current={isOverview ? "page" : undefined}
-                >
-                  <LayoutDashboard className="size-3.5" aria-hidden="true" />
-                  概览
-                </Link>
-                {(can(application, "deployment:read") || can(application, "runtime:read") || can(application, "config:read")) && (
+          <ApplicationEnvironmentContext.Provider value={envContextValue}>
+            <div className="sticky top-13 z-20 border-b bg-card/95 backdrop-blur">
+              <div className="console-container">
+                <nav className="context-nav" aria-label="应用导航">
                   <Link
-                    to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                    to="/w/$workspaceSlug/apps/$applicationSlug"
                     params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-                    aria-current={inDeployments ? "page" : undefined}
+                    search={envSearch as never}
+                    activeOptions={{ exact: true }}
+                    aria-current={isOverview ? "page" : undefined}
                   >
-                    <Activity className="size-3.5" aria-hidden="true" />
-                    部署与运行
+                    <LayoutDashboard className="size-3.5" aria-hidden="true" />
+                    概览
                   </Link>
-                )}
-                {/* Build navigation only exists for source-built apps; image and template apps have nothing to build. */}
-                {application.deployMode !== "IMAGE" && application.deployMode !== "TEMPLATE" && can(application, "build:read") && (
+                  {(can(application, "deployment:read") || can(application, "runtime:read") || can(application, "config:read")) && (
+                    <Link
+                      to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                      params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
+                      search={envSearch as never}
+                      aria-current={inDeployments ? "page" : undefined}
+                    >
+                      <Activity className="size-3.5" aria-hidden="true" />
+                      部署与运行
+                    </Link>
+                  )}
+                  {/* Build navigation only exists for source-built apps; image and template apps have nothing to build. */}
+                  {application.deployMode !== "IMAGE" && application.deployMode !== "TEMPLATE" && can(application, "build:read") && (
+                    <Link
+                      to="/w/$workspaceSlug/apps/$applicationSlug/builds"
+                      params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
+                      search={envSearch as never}
+                      aria-current={inBuilds ? "page" : undefined}
+                    >
+                      <Hammer className="size-3.5" aria-hidden="true" />
+                      构建
+                    </Link>
+                  )}
+                  {/* Backup navigation only exists for template apps with a backup-capable engine. */}
+                  {application.deployMode === "TEMPLATE" && can(application, "runtime:read") && (
+                    <Link
+                      to="/w/$workspaceSlug/apps/$applicationSlug/backups"
+                      params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
+                      search={envSearch as never}
+                      aria-current={inBackups ? "page" : undefined}
+                    >
+                      <Database className="size-3.5" aria-hidden="true" />
+                      备份与恢复
+                    </Link>
+                  )}
                   <Link
-                    to="/w/$workspaceSlug/apps/$applicationSlug/builds"
+                    to="/w/$workspaceSlug/apps/$applicationSlug/settings/basic"
                     params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-                    aria-current={inBuilds ? "page" : undefined}
+                    search={envSearch as never}
+                    aria-current={inSettings ? "page" : undefined}
                   >
-                    <Hammer className="size-3.5" aria-hidden="true" />
-                    构建
+                    <Settings2 className="size-3.5" aria-hidden="true" />
+                    设置
                   </Link>
-                )}
-                {/* Backup navigation only exists for template apps with a backup-capable engine. */}
-                {application.deployMode === "TEMPLATE" && can(application, "runtime:read") && (
-                  <Link
-                    to="/w/$workspaceSlug/apps/$applicationSlug/backups"
-                    params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-                    aria-current={inBackups ? "page" : undefined}
-                  >
-                    <Database className="size-3.5" aria-hidden="true" />
-                    备份与恢复
-                  </Link>
-                )}
-                <Link
-                  to="/w/$workspaceSlug/apps/$applicationSlug/settings/basic"
-                  params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-                  aria-current={inSettings ? "page" : undefined}
-                >
-                  <Settings2 className="size-3.5" aria-hidden="true" />
-                  设置
-                </Link>
-              </nav>
+                </nav>
+              </div>
             </div>
-          </div>
 
-          <div className="page">
-            <AppIdentityHeader workspace={workspace} application={application} />
-            <div className="mt-6">
-              <Outlet key={application.id} />
+            <div className="page">
+              <AppIdentityHeader workspace={workspace} application={application} envLoaded={envQuery.isSuccess} />
+              <div className="mt-6">
+                <Outlet key={application.id} />
+              </div>
             </div>
-          </div>
+          </ApplicationEnvironmentContext.Provider>
         </ApplicationContext.Provider>
       )}
     </QueryState>
   );
 }
 
-function AppIdentityHeader({ workspace, application }: { workspace: Workspace; application: Application }) {
+function AppIdentityHeader({
+  workspace,
+  application,
+  envLoaded,
+}: {
+  workspace: Workspace;
+  application: Application;
+  envLoaded: boolean;
+}) {
+  const { activeEnvironment, environments, setEnvironmentSlug } = useApplicationEnvironment();
+  const [enableOpen, setEnableOpen] = useState(false);
   const summary = application.summary;
-  const domain = summary?.defaultDomain;
-  const tcpEndpoint = summary?.internalHost && (summary?.servicePort ?? 0) > 0 ? `${summary.internalHost}:${summary.servicePort}` : "";
-  const isRunning = summary?.observedState === "RUNNING";
+  const domain = activeEnvironment?.defaultDomain || summary?.defaultDomain;
+  const internalHost = activeEnvironment?.internalHost || summary?.internalHost || "";
+  const tcpEndpoint = internalHost && (summary?.servicePort ?? 0) > 0 ? `${internalHost}:${summary?.servicePort}` : "";
+  const observedState = activeEnvironment?.observedState || summary?.observedState;
+  const latestConfigRevision = activeEnvironment ? activeEnvironment.latestConfigRevision : (summary?.latestConfigRevision ?? 0n);
+  const latestConfigConfirmed = activeEnvironment ? activeEnvironment.latestConfigConfirmed : (summary?.latestConfigConfirmed ?? false);
+  const isRunning = observedState === "RUNNING";
+  const canEnableEnv =
+    can(application, "deployment:write") ||
+    can(application, "application:write") ||
+    can(application, "app:write") ||
+    can(application, "deploy:write");
+  const showEnvBar = environments.length > 0 || (envLoaded && canEnableEnv);
+
   return (
-    <div className="flex flex-wrap items-start justify-between gap-4 border-b pb-5">
-      <div className="flex min-w-0 items-start gap-3.5">
-        <span className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-lg border bg-card text-base font-semibold shadow-xs">
-          {entityInitial(application.name)}
-        </span>
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="truncate text-xl font-semibold tracking-tight sm:text-2xl">{application.name}</h1>
-            {summary?.observedState && <StatusFromMeta meta={runtimeStateMeta(summary.observedState)} />}
-            {summary?.runtimeType && <Badge variant="outline">{runtimeTypeLabel(summary.runtimeType)}</Badge>}
-            <Badge variant="outline">{deployModeLabel(application.deployMode)}</Badge>
-            {application.deployMode === "TEMPLATE" && application.templateId !== "" && (
-              <Badge variant="secondary" className="font-mono">{application.templateId}</Badge>
-            )}
+    <div className="space-y-4 border-b pb-5">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex min-w-0 items-start gap-3.5">
+          <span className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-lg border bg-card text-base font-semibold shadow-xs">
+            {entityInitial(application.name)}
+          </span>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="truncate text-xl font-semibold tracking-tight sm:text-2xl">{application.name}</h1>
+              {observedState && <StatusFromMeta meta={runtimeStateMeta(observedState)} />}
+              {summary?.runtimeType && <Badge variant="outline">{runtimeTypeLabel(summary.runtimeType)}</Badge>}
+              <Badge variant="outline">{deployModeLabel(application.deployMode)}</Badge>
+              {application.deployMode === "TEMPLATE" && application.templateId !== "" && (
+                <Badge variant="secondary" className="font-mono">{application.templateId}</Badge>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              {domain ? (
+                <span className="inline-flex max-w-full items-center gap-1">
+                  <CopyableValue value={`https://${domain}`} display={domain} label="默认访问地址" truncate={false} />
+                  {isRunning && (
+                    <a
+                      href={`https://${domain}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="在新窗口打开应用地址"
+                      className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      <ExternalLink className="size-3.5" />
+                    </a>
+                  )}
+                </span>
+              ) : tcpEndpoint ? (
+                <CopyableValue value={tcpEndpoint} display={tcpEndpoint} label="集群内网地址" truncate={false} />
+              ) : (
+                <span>{application.description || `归属工作空间「${workspace.name}」`}</span>
+              )}
+              {latestConfigRevision > 0n && (
+                <span className="tabular-nums">
+                  运行配置 v{latestConfigRevision.toString()}（{latestConfigConfirmed ? "已确认" : "未确认草稿"}）
+                </span>
+              )}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            {domain ? (
-              <span className="inline-flex max-w-full items-center gap-1">
-                <CopyableValue value={`https://${domain}`} display={domain} label="默认访问地址" truncate={false} />
-                {isRunning && (
-                  <a
-                    href={`https://${domain}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-label="在新窗口打开应用地址"
-                    className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  >
-                    <ExternalLink className="size-3.5" />
-                  </a>
-                )}
-              </span>
-            ) : tcpEndpoint ? (
-              <CopyableValue value={tcpEndpoint} display={tcpEndpoint} label="集群内网地址" truncate={false} />
-            ) : (
-              <span>{application.description || `归属工作空间「${workspace.name}」`}</span>
-            )}
-            {summary && summary.latestConfigRevision > 0n && (
-              <span className="tabular-nums">
-                运行配置 v{summary.latestConfigRevision.toString()}（{summary.latestConfigConfirmed ? "已确认" : "未确认草稿"}）
-              </span>
-            )}
-          </div>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {domain && isRunning && (
+            <Button variant="outline" size="sm" asChild>
+              <a href={`https://${domain}`} target="_blank" rel="noreferrer">
+                访问应用
+                <ExternalLink className="size-3.5" />
+              </a>
+            </Button>
+          )}
+          {can(application, "build:write") && (
+            <Button variant="outline" size="sm" asChild>
+              <Link
+                to="/w/$workspaceSlug/apps/$applicationSlug/builds/new"
+                params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
+              >
+                <Hammer className="size-3.5" />
+                创建构建
+              </Link>
+            </Button>
+          )}
+          {can(application, "deployment:write") && (
+            <Button size="sm" asChild>
+              <Link
+                to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
+                search={{ deploy: "1" } as never}
+              >
+                <Rocket className="size-3.5" />
+                部署新版本
+              </Link>
+            </Button>
+          )}
         </div>
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        {domain && isRunning && (
-          <Button variant="outline" size="sm" asChild>
-            <a href={`https://${domain}`} target="_blank" rel="noreferrer">
-              访问应用
-              <ExternalLink className="size-3.5" />
-            </a>
-          </Button>
-        )}
-        {can(application, "build:write") && (
-          <Button variant="outline" size="sm" asChild>
-            <Link
-              to="/w/$workspaceSlug/apps/$applicationSlug/builds/new"
-              params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-            >
-              <Hammer className="size-3.5" />
-              创建构建
-            </Link>
-          </Button>
-        )}
-        {can(application, "deployment:write") && (
-          <Button size="sm" asChild>
-            <Link
-              to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
-              params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-              search={{ deploy: "1" } as never}
-            >
-              <Rocket className="size-3.5" />
-              部署新版本
-            </Link>
-          </Button>
-        )}
-      </div>
+      {showEnvBar && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border bg-surface-subtle/50 px-3.5 py-2.5"
+          role="region"
+          aria-label="部署环境切换"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <Layers className="size-3.5" aria-hidden="true" />
+              部署环境
+            </span>
+            {environments.length > 0 && (
+              <Select
+                value={activeEnvironment?.environmentSlug ?? environments[0]?.environmentSlug ?? ""}
+                onValueChange={setEnvironmentSlug}
+              >
+                <SelectTrigger aria-label="切换部署环境" className="h-8 w-auto min-w-[160px] max-w-full bg-card text-xs">
+                  <SelectValue placeholder="选择部署环境" />
+                </SelectTrigger>
+                <SelectContent>
+                  {environments.map((env) => (
+                    <SelectItem key={env.environmentId} value={env.environmentSlug}>
+                      {env.environmentName} ({env.environmentSlug}){env.isDefault ? " · 默认" : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            {activeEnvironment?.isDefault && <Badge variant="secondary">默认</Badge>}
+            {activeEnvironment?.clusterNodeName && (
+              <Badge variant="outline" className="gap-1 font-mono text-xs">
+                <Server className="size-3" aria-hidden="true" />
+                {activeEnvironment.clusterNodeName}
+              </Badge>
+            )}
+            {(activeEnvironment?.defaultDomain || activeEnvironment?.internalHost) && (
+              <span className="min-w-0 break-all font-mono text-xs text-muted-foreground">
+                {activeEnvironment.defaultDomain || activeEnvironment.internalHost}
+              </span>
+            )}
+          </div>
+          {canEnableEnv && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setEnableOpen(true)}>
+                <Plus className="size-3.5" />
+                启用环境
+              </Button>
+              <EnableEnvironmentDialog
+                open={enableOpen}
+                onOpenChange={setEnableOpen}
+                workspace={workspace}
+                application={application}
+                enabledEnvironments={environments}
+                onEnabled={setEnvironmentSlug}
+              />
+            </div>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+function EnableEnvironmentDialog({
+  open,
+  onOpenChange,
+  workspace,
+  application,
+  enabledEnvironments,
+  onEnabled,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  workspace: Workspace;
+  application: Application;
+  enabledEnvironments: ApplicationEnvironment[];
+  onEnabled: (slug: string) => void;
+}) {
+  const client = useQueryClient();
+  const listQuery = useRPC(InventoryService.method.listEnvironments, {}, { enabled: open });
+  const [selectedEnvId, setSelectedEnvId] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  const enabledIds = useMemo(
+    () => new Set(enabledEnvironments.map((env) => env.environmentId)),
+    [enabledEnvironments],
+  );
+  const candidates = useMemo(
+    () => (listQuery.data?.environments ?? []).filter((env) => !enabledIds.has(env.id)),
+    [listQuery.data, enabledIds],
+  );
+
+  useEffect(() => {
+    if (!open) {
+      setSelectedEnvId("");
+      setError("");
+      return;
+    }
+    if (candidates.length > 0 && !candidates.some((env) => env.id === selectedEnvId)) {
+      setSelectedEnvId(candidates[0].id);
+    }
+  }, [open, candidates, selectedEnvId]);
+
+  const chosen = candidates.find((env) => env.id === selectedEnvId);
+
+  async function confirmEnable() {
+    if (!chosen || submitting) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const response = await platform.applications.enableApplicationEnvironment({
+        workspaceId: workspace.id,
+        applicationId: application.id,
+        environmentId: chosen.id,
+      });
+      await invalidateMethods(client, ["ListApplicationEnvironments", "GetApplication"]);
+      onEnabled(response.environment?.environmentSlug || chosen.slug);
+      toast.success(`已为应用启用环境「${chosen.name}」`);
+      onOpenChange(false);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>启用部署环境</DialogTitle>
+          <DialogDescription>
+            为「{application.name}」启用实例中尚未绑定的部署环境；启用后该环境将拥有独立的运行配置、发布记录与访问域名。
+          </DialogDescription>
+        </DialogHeader>
+        <QueryState query={listQuery}>
+          {candidates.length === 0 ? (
+            <Notice>所有实例环境均已为当前应用启用，无需重复绑定。</Notice>
+          ) : (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="enable-env-select">目标部署环境</Label>
+                <Select value={selectedEnvId} disabled={submitting} onValueChange={setSelectedEnvId}>
+                  <SelectTrigger id="enable-env-select" aria-label="选择要启用的环境">
+                    <SelectValue placeholder="请选择环境" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {candidates.map((env) => (
+                      <SelectItem key={env.id} value={env.id}>
+                        {env.name} ({env.slug})
+                        {env.clusterNodeName ? ` · ${env.clusterNodeName}` : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {chosen && (
+                <dl className="space-y-1.5 rounded-lg border bg-surface-subtle/50 p-3 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <dt>环境标识</dt>
+                    <dd className="font-mono text-foreground">{chosen.slug}</dd>
+                  </div>
+                  {chosen.clusterNodeName && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <dt>目标集群节点</dt>
+                      <dd className="font-mono text-foreground">{chosen.clusterNodeName}</dd>
+                    </div>
+                  )}
+                  {chosen.baseDomain && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <dt>基础域名</dt>
+                      <dd className="break-all font-mono text-foreground">{chosen.baseDomain}</dd>
+                    </div>
+                  )}
+                </dl>
+              )}
+            </div>
+          )}
+        </QueryState>
+        {error && <Notice tone="error">{error}</Notice>}
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button type="button" disabled={submitting || !chosen} onClick={() => void confirmEnable()}>
+            {submitting ? (
+              <>
+                <LoaderCircle className="animate-spin" />
+                正在启用…
+              </>
+            ) : (
+              "确认启用"
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

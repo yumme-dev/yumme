@@ -63,6 +63,11 @@ type appMemberRemoveInput struct {
 	UserID string `json:"userId" jsonschema:"成员用户 ID"`
 }
 
+type appEnvironmentEnableInput struct {
+	appTarget
+	EnvironmentID string `json:"environmentId" jsonschema:"目标部署环境 ID 或标识（slug）"`
+}
+
 type buildSecretListInput struct {
 	appTarget
 	pageInput
@@ -225,6 +230,35 @@ func registerApplicationTools(server *sdk.Server, s scope) {
 				return nil, failure(err)
 			}
 			return map[string]any{"removed": true, "applicationId": in.ApplicationID, "userId": in.UserID}, nil
+		})
+		typedTool(server, "app_environments_list", "列出应用已绑定的部署环境及其运行状态、最新配置版本与在途发布状态。", annotations(true, false, true, false), func(ctx context.Context, in appTarget) (any, *sdk.CallToolResult) {
+			if err := s.checkAuth(ctx); err != nil {
+				return nil, err
+			}
+			if !validApp(in) {
+				return nil, toolError("INVALID_ARGUMENT", "应用定位无效")
+			}
+			envs, err := s.services.Applications.ListEnvironments(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID)
+			if err != nil {
+				return nil, failure(err)
+			}
+			if envs == nil {
+				envs = []application.AppEnvironmentView{}
+			}
+			return map[string]any{"environments": envs}, nil
+		})
+		typedTool(server, "app_environment_enable", "为应用启用指定部署环境，生成固定域名后缀并初始化环境绑定。", annotations(false, false, true, false), func(ctx context.Context, in appEnvironmentEnableInput) (any, *sdk.CallToolResult) {
+			if err := s.checkAuth(ctx); err != nil {
+				return nil, err
+			}
+			if !validApp(in.appTarget) || !validID(in.EnvironmentID) {
+				return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")
+			}
+			out, err := s.services.Applications.EnableEnvironment(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID)
+			if err != nil {
+				return nil, failure(err)
+			}
+			return out, nil
 		})
 	}
 	if s.services.BuildSecrets != nil {

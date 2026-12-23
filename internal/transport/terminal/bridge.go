@@ -111,18 +111,20 @@ var ErrClosed = errors.New("terminal broker closed")
 // Target identifies the exec destination resolved for one browser session.
 type Target struct {
 	// NodeID is the enrolled worker node running the application pod.
-	NodeID        string
-	WorkspaceID   string
-	ApplicationID string
-	SpaceSlug     string
-	AppName       string
+	NodeID          string
+	WorkspaceID     string
+	ApplicationID   string
+	SpaceSlug       string
+	AppName         string
+	EnvironmentSlug string
 }
 
 // TargetResolver performs workspace/application lookup plus RBAC
-// (authorization.RuntimeWrite) and returns the worker node hosting the pod.
+// (authorization.RuntimeWrite) and returns the worker node hosting the pod for
+// the requested environment (empty selects the default environment).
 // It maps authorization errors onto ErrUnauthenticated/ErrDenied/ErrNotFound.
 type TargetResolver interface {
-	ResolveTerminalTarget(ctx context.Context, principal authorization.Principal, workspaceID, appID string) (Target, error)
+	ResolveTerminalTarget(ctx context.Context, principal authorization.Principal, workspaceID, appID, envIDOrSlug string) (Target, error)
 }
 
 // ExecTransport sends a WorkerExecCommand onto the worker mTLS stream.
@@ -438,17 +440,18 @@ func (b *Broker) end(session *bridgeSession) {
 
 func (s *bridgeSession) openCommand() *platformv1.WorkerExecCommand {
 	return &platformv1.WorkerExecCommand{
-		SessionId:     s.id,
-		Kind:          KindOpen,
-		WorkspaceId:   s.target.WorkspaceID,
-		ApplicationId: s.target.ApplicationID,
-		SpaceSlug:     s.target.SpaceSlug,
-		AppName:       s.target.AppName,
-		PodName:       s.podName,
-		Container:     s.container,
-		Command:       s.shell,
-		Cols:          s.cols,
-		Rows:          s.rows,
+		SessionId:       s.id,
+		Kind:            KindOpen,
+		WorkspaceId:     s.target.WorkspaceID,
+		ApplicationId:   s.target.ApplicationID,
+		SpaceSlug:       s.target.SpaceSlug,
+		AppName:         s.target.AppName,
+		PodName:         s.podName,
+		Container:       s.container,
+		Command:         s.shell,
+		Cols:            s.cols,
+		Rows:            s.rows,
+		EnvironmentSlug: s.target.EnvironmentSlug,
 	}
 }
 

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | **1 台主机**（最低 **2C4G**，推荐 4C8G+） | 运行 [scripts/install.sh](../../scripts/install.sh) | 先安装 k3s，再在 `yumme-system` 中容器化部署 PostgreSQL、Redis、RustFS、内置私有仓库（可关闭，含每日镜像层回收 CronJob）、无状态 rootless BuildKit（shared / dedicated 分层双 DaemonSet，首个构建节点由安装脚本自动标记）、`yumme-server` 与 1 个集群级 `yumme-worker`；不额外安装 Docker |
 | **2 台及以上（同集群扩容）** | 新机器运行 [scripts/join.sh](../../scripts/join.sh)（或原生 `k3s agent`） | **一个 k3s 集群只需要一个 `yumme-worker`**；新节点加入后自动进入 `kube-scheduler` 调度池并纳入全集群 Kubelet 指标采集，不需要在新节点重复安装 `yumme-worker` 或 BuildKit；加入命令可用 `--build-role shared`（普通构建节点）或 `--build-role dedicated`（专用构建机，自动写标签与污点）声明构建角色，也可事后打 `yumme.dev/build-node=true` 标签自动运行共享层 BuildKit |
-| **多台分离（高负载生产）** | 数据面（PG/Redis/S3/仓库）外迁至独立主机或云托管，执行机保持 1 集群 1 worker + 多台 `k3s agent` | 控制面严格无状态，可随时迁移重建；构建负载通过节点标签 `yumme.dev/build-node=true` 圈定构建节点，专用构建节点可加污点 `yumme.dev/build-only=true:NoSchedule` 隔离应用负载，同一应用的构建按缓存亲和优先回到上次使用的构建节点 |
+| **多台分离（高负载生产 / 多集群多环境）** | 数据面（PG/Redis/S3/仓库）外迁至独立主机或云托管，或向同一控制面登记多个独立 k3s 集群（每集群 1 个 `yumme-worker` + 多台 `k3s agent`） | 控制面严格无状态，可随时迁移重建；在「全局管理 → 基础设施 → 环境与集群」为 `dev` / `staging` / `prod` 等环境绑定各自集群节点、仓库与默认根域名，即可实现单应用多环境/多集群部署与零重构建一键晋级（Promote）；构建负载通过节点标签 `yumme.dev/build-node=true` 圈定构建节点，专用构建节点可加污点 `yumme.dev/build-only=true:NoSchedule` 隔离应用负载，同一应用的构建按缓存亲和优先回到上次使用的构建节点 |
 
 ### 有状态 vs 无状态边界（极简 2 个 PVC）
 

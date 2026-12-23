@@ -79,6 +79,8 @@ type Applications interface {
 	ListMembers(context.Context, authorization.Principal, string, string, int, string) (application.MemberPage, error)
 	SetMember(context.Context, authorization.Principal, string, string, string, string) error
 	RemoveMember(context.Context, authorization.Principal, string, string, string) error
+	ListEnvironments(context.Context, authorization.Principal, string, string) ([]application.AppEnvironmentView, error)
+	EnableEnvironment(context.Context, authorization.Principal, string, string, string) (application.AppEnvironmentView, error)
 }
 
 type BuildSecrets interface {
@@ -92,10 +94,15 @@ type BuildSecrets interface {
 
 type RuntimeConfigs interface {
 	Get(context.Context, authorization.Principal, string, string) (runtimeconfig.View, error)
+	GetForEnv(context.Context, authorization.Principal, string, string, string) (runtimeconfig.View, string, error)
 	GetRevision(context.Context, authorization.Principal, string, string, int64) (runtimeconfig.View, error)
+	GetRevisionForEnv(context.Context, authorization.Principal, string, string, string, int64) (runtimeconfig.View, string, error)
 	Save(context.Context, authorization.Principal, string, string, runtimeconfig.Input) (runtimeconfig.View, error)
+	SaveForEnv(context.Context, authorization.Principal, string, string, string, runtimeconfig.Input) (runtimeconfig.View, string, error)
 	Compare(context.Context, authorization.Principal, string, string, int64, int64) ([]runtimeconfigdomain.Change, error)
+	CompareForEnv(context.Context, authorization.Principal, string, string, string, int64, int64) ([]runtimeconfigdomain.Change, error)
 	RestoreRevision(context.Context, authorization.Principal, string, string, int64, int64, string) (runtimeconfig.View, error)
+	RestoreRevisionForEnv(context.Context, authorization.Principal, string, string, string, int64, int64, string) (runtimeconfig.View, string, error)
 }
 
 type Sources interface {
@@ -122,11 +129,16 @@ type Builds interface {
 type Deployments interface {
 	Preview(context.Context, authorization.Principal, string, string, deployment.CreateInput, string) (deployment.PreviewResult, error)
 	GetStatus(context.Context, authorization.Principal, string, string) (deployment.Status, error)
+	GetStatusForEnv(context.Context, authorization.Principal, string, string, string) (deployment.Status, error)
 	ListRuntimeLogs(context.Context, authorization.Principal, string, string, deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error)
+	ListRuntimeLogsForEnv(context.Context, authorization.Principal, string, string, string, deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error)
 	ListRuntimeMetrics(context.Context, authorization.Principal, string, string, time.Time, time.Time) ([]deployment.RuntimeMetricSample, error)
+	ListRuntimeMetricsForEnv(context.Context, authorization.Principal, string, string, string, time.Time, time.Time) ([]deployment.RuntimeMetricSample, error)
 	CreateDeployment(context.Context, authorization.Principal, string, string, deployment.CreateInput) (deployment.Result, error)
+	PromoteDeployment(context.Context, authorization.Principal, string, string, deployment.PromoteInput) (deployment.DeployResult, error)
 	Get(context.Context, authorization.Principal, string, string, string) (deployment.Result, error)
 	List(context.Context, authorization.Principal, string, string, int, string) (deployment.Page, error)
+	ListForEnv(context.Context, authorization.Principal, string, string, string, int, string) (deployment.Page, error)
 	Rollback(context.Context, authorization.Principal, string, string, deployment.RollbackInput) (deployment.Result, error)
 	Start(context.Context, authorization.Principal, string, string, deployment.ChangeInput) (deployment.Result, error)
 	Stop(context.Context, authorization.Principal, string, string, deployment.ChangeInput) (deployment.Result, error)
@@ -145,7 +157,10 @@ type GitSources interface {
 
 type Inventory interface {
 	ResolveBuild(context.Context, authorization.Principal, string, string, int64) (inventory.ExecutionSummary, error)
+	ResolveBuildForEnv(context.Context, authorization.Principal, string, string, string, int64) (inventory.ExecutionSummary, error)
 	ResolveRuntime(context.Context, authorization.Principal, string, string, int64) (inventory.ExecutionSummary, error)
+	ResolveRuntimeForEnv(context.Context, authorization.Principal, string, string, string, int64) (inventory.ExecutionSummary, error)
+	ListEnvironments(context.Context, authorization.Principal) ([]inventory.EnvironmentView, error)
 	// CurrentBaseDomain exposes the platform default domain so template
 	// deploys can derive public HTTP addresses without direct policy reads.
 	CurrentBaseDomain(context.Context) (string, error)
@@ -219,3 +234,11 @@ type Services struct {
 	Catalog        *catalogdomain.Service
 	Backups        *backup.Service
 }
+
+// Compile-time checks guarantee MCP interfaces stay aligned with concrete domain services.
+var (
+	_ Applications   = (*application.Service)(nil)
+	_ RuntimeConfigs = (*runtimeconfigdomain.Service)(nil)
+	_ Deployments    = (*deployment.Service)(nil)
+	_ Inventory      = (*inventory.Service)(nil)
+)

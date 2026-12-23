@@ -86,6 +86,7 @@ type PolicyView struct {
 	ID             string
 	WorkspaceID    string
 	ApplicationID  string
+	EnvironmentID  string
 	Engine         string
 	Enabled        bool
 	CronExpr       string
@@ -120,6 +121,7 @@ type BackupView struct {
 	ID            string
 	WorkspaceID   string
 	ApplicationID string
+	EnvironmentID string
 	PolicyID      string
 	NodeID        string
 	TriggerType   string
@@ -139,6 +141,7 @@ type RestoreView struct {
 	ID            string
 	WorkspaceID   string
 	ApplicationID string
+	EnvironmentID string
 	BackupID      string
 	NodeID        string
 	Engine        string
@@ -166,24 +169,26 @@ type RestorePage struct {
 // never persists anywhere; TransferToken is a short-lived signed grant bound
 // to (action, record, workspace, application, object key) with an expiry.
 type WorkerDispatch struct {
-	TaskID         string
-	RecordID       string
-	Action         string
-	WorkspaceID    string
-	ApplicationID  string
-	SpaceSlug      string
-	AppName        string
-	Engine         string
-	ImageRef       string
-	TargetHost     string
-	TargetPort     int32
-	DBUsername     string
-	DBPassword     []byte
-	DBName         string
-	TransferPath   string
-	TransferToken  string
-	ExpectedSHA256 string
-	DeadlineUnix   int64
+	TaskID          string
+	RecordID        string
+	Action          string
+	WorkspaceID     string
+	ApplicationID   string
+	EnvironmentID   string
+	EnvironmentSlug string
+	SpaceSlug       string
+	AppName         string
+	Engine          string
+	ImageRef        string
+	TargetHost      string
+	TargetPort      int32
+	DBUsername      string
+	DBPassword      []byte
+	DBName          string
+	TransferPath    string
+	TransferToken   string
+	ExpectedSHA256  string
+	DeadlineUnix    int64
 }
 
 // TaskCompletion is a worker's terminal report for one claimed task. It is
@@ -206,12 +211,13 @@ type UploadResult struct {
 	SHA256    string
 }
 
-// policyRecord maps database_backup_policies. application_id is UNIQUE, so
-// the row lock serializes concurrent policy saves.
+// policyRecord maps database_backup_policies. (application_id, environment_id)
+// is UNIQUE, so the row lock serializes concurrent policy saves per environment.
 type policyRecord struct {
 	ID             string     `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID    string     `gorm:"column:workspace_id"`
 	ApplicationID  string     `gorm:"column:application_id"`
+	EnvironmentID  string     `gorm:"column:environment_id;default:0"`
 	Engine         string     `gorm:"column:engine"`
 	Enabled        bool       `gorm:"column:enabled"`
 	CronExpr       string     `gorm:"column:cron_expr"`
@@ -234,6 +240,7 @@ type backupRecord struct {
 	ID            string     `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID   string     `gorm:"column:workspace_id"`
 	ApplicationID string     `gorm:"column:application_id"`
+	EnvironmentID string     `gorm:"column:environment_id;default:0"`
 	PolicyID      *string    `gorm:"column:policy_id;default:null"`
 	NodeID        string     `gorm:"column:node_id"`
 	TriggerType   string     `gorm:"column:trigger_type"`
@@ -258,6 +265,7 @@ type restoreRecord struct {
 	ID            string     `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID   string     `gorm:"column:workspace_id"`
 	ApplicationID string     `gorm:"column:application_id"`
+	EnvironmentID string     `gorm:"column:environment_id;default:0"`
 	BackupID      string     `gorm:"column:backup_id"`
 	NodeID        string     `gorm:"column:node_id"`
 	Engine        string     `gorm:"column:engine"`

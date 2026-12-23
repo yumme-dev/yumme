@@ -23,6 +23,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/kube"
 	"github.com/yumme-dev/yumme/internal/infra/kubeexec"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -722,6 +723,20 @@ func (e *Executor) HandleExecCommand(ctx context.Context, command *platformv1.Wo
 		// Capability disabled on this node: report a terminal exit instead of
 		// failing the stream, so the browser sees a clean terminal error.
 		return emit(&platformv1.WorkerExecOutput{SessionId: command.SessionId, Kind: "EXIT", ExitCode: -1, ErrorCode: "UNAVAILABLE"})
+	}
+	if command.Kind == kubeexec.KindOpen {
+		if command.EnvironmentSlug != "" && !naming.ValidEnvironmentSlug(command.EnvironmentSlug) {
+			return emit(&platformv1.WorkerExecOutput{SessionId: command.SessionId, Kind: kubeexec.KindExit, ExitCode: -1, ErrorCode: kubeexec.CodeForbidden})
+		}
+		if command.SpaceSlug != "" {
+			if !naming.ValidWorkspaceSlug(command.SpaceSlug) {
+				return emit(&platformv1.WorkerExecOutput{SessionId: command.SessionId, Kind: kubeexec.KindExit, ExitCode: -1, ErrorCode: kubeexec.CodeForbidden})
+			}
+			namespace := kube.RuntimeNamespaceForEnv(command.EnvironmentSlug, command.SpaceSlug)
+			if !kube.ValidRuntimeNamespace(namespace) {
+				return emit(&platformv1.WorkerExecOutput{SessionId: command.SessionId, Kind: kubeexec.KindExit, ExitCode: -1, ErrorCode: kubeexec.CodeForbidden})
+			}
+		}
 	}
 	return e.options.Exec.HandleCommand(ctx, command, emit)
 }

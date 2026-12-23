@@ -59,6 +59,7 @@ func sameBuildLogKey(a, b BuildLogEntry) bool {
 func sameRuntimeLogKey(a, b RuntimeLogEntry) bool {
 	return a.WorkspaceID == b.WorkspaceID &&
 		a.ApplicationID == b.ApplicationID &&
+		a.EnvironmentID == b.EnvironmentID &&
 		a.PodUID == b.PodUID &&
 		a.Container == b.Container &&
 		a.RestartCount == b.RestartCount &&
@@ -72,7 +73,7 @@ func sameEventKey(a, b EventEntry) bool {
 func sameMetricKey(a, b RuntimeMetricSample) bool {
 	// Samples are stored with millisecond precision (see Client), so the
 	// idempotency key uses the same granularity.
-	return a.PodUID == b.PodUID && a.CollectedAt.UnixMilli() == b.CollectedAt.UnixMilli()
+	return a.EnvironmentID == b.EnvironmentID && a.PodUID == b.PodUID && a.CollectedAt.UnixMilli() == b.CollectedAt.UnixMilli()
 }
 
 // ---------- LogStore ----------
@@ -170,6 +171,9 @@ func (s *MemoryStore) QueryRuntimeLogs(_ context.Context, q RuntimeLogQuery) ([]
 		if e.WorkspaceID != q.WorkspaceID || e.ApplicationID != q.ApplicationID {
 			continue
 		}
+		if q.EnvironmentID != "" && e.EnvironmentID != q.EnvironmentID {
+			continue
+		}
 		if q.ReleaseID != "" && e.ReleaseID != q.ReleaseID {
 			continue
 		}
@@ -201,7 +205,14 @@ func (s *MemoryStore) QueryRuntimeLogs(_ context.Context, q RuntimeLogQuery) ([]
 // Seq for the exact (workspace, application, pod, container, restart_count)
 // stream, or (nil, nil) when the stream has no stored entries. The returned
 // pointer references a copy, never the stored entry.
-func (s *MemoryStore) LatestRuntimeLog(_ context.Context, workspaceID, applicationID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
+func (s *MemoryStore) LatestRuntimeLog(ctx context.Context, workspaceID, applicationID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
+	return s.LatestRuntimeLogForEnv(ctx, workspaceID, applicationID, "", podUID, container, restartCount)
+}
+
+// LatestRuntimeLogForEnv narrows LatestRuntimeLog to a single deployment
+// environment when environmentID is non-empty; empty environmentID preserves
+// legacy unscoped matching.
+func (s *MemoryStore) LatestRuntimeLogForEnv(_ context.Context, workspaceID, applicationID, environmentID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
 	if workspaceID == "" || applicationID == "" || podUID == "" || container == "" {
 		return nil, ErrMissingScope
 	}
@@ -212,6 +223,9 @@ func (s *MemoryStore) LatestRuntimeLog(_ context.Context, workspaceID, applicati
 		e := &s.runtimeLogs[i]
 		if e.WorkspaceID != workspaceID || e.ApplicationID != applicationID ||
 			e.PodUID != podUID || e.Container != container || e.RestartCount != restartCount {
+			continue
+		}
+		if environmentID != "" && e.EnvironmentID != environmentID {
 			continue
 		}
 		if best == nil || e.Seq > best.Seq {
@@ -271,6 +285,9 @@ func (s *MemoryStore) QueryEvents(_ context.Context, q EventQuery) ([]EventEntry
 		if e.WorkspaceID != q.WorkspaceID || e.ApplicationID != q.ApplicationID {
 			continue
 		}
+		if q.EnvironmentID != "" && e.EnvironmentID != q.EnvironmentID {
+			continue
+		}
 		if q.Stream != "" && e.Stream != q.Stream {
 			continue
 		}
@@ -328,6 +345,9 @@ func (s *MemoryStore) QueryRuntimeMetrics(_ context.Context, q RuntimeMetricQuer
 	out := make([]RuntimeMetricSample, 0, len(s.metrics))
 	for _, sample := range s.metrics {
 		if sample.WorkspaceID != q.WorkspaceID || sample.ApplicationID != q.ApplicationID {
+			continue
+		}
+		if q.EnvironmentID != "" && sample.EnvironmentID != q.EnvironmentID {
 			continue
 		}
 		if q.ReleaseID != "" && sample.ReleaseID != q.ReleaseID {

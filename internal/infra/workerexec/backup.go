@@ -14,6 +14,7 @@ import (
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
 	"github.com/yumme-dev/yumme/internal/lib/buildinfo"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
@@ -77,9 +78,14 @@ func RunBackupTask(ctx context.Context, client kubernetes.Interface, opts Backup
 		return &platformv1.WorkerBackupResult{ErrorCode: "INVALID_ARGUMENT", Message: "backup command and Kubernetes client are required"}
 	}
 	result := &platformv1.WorkerBackupResult{TaskId: cmd.TaskId, RecordId: cmd.RecordId, Action: cmd.Action}
-	if strings.TrimSpace(cmd.SpaceSlug) == "" {
+	if strings.TrimSpace(cmd.SpaceSlug) == "" || !naming.ValidWorkspaceSlug(cmd.SpaceSlug) {
 		result.ErrorCode = "INVALID_ARGUMENT"
-		result.Message = "space_slug is required to derive the backup namespace"
+		result.Message = "space_slug is required and must be a valid workspace slug"
+		return result
+	}
+	if cmd.EnvironmentSlug != "" && !naming.ValidEnvironmentSlug(cmd.EnvironmentSlug) {
+		result.ErrorCode = "INVALID_ARGUMENT"
+		result.Message = "environment_slug is invalid"
 		return result
 	}
 	caPath := opts.CABundlePath
@@ -88,7 +94,7 @@ func RunBackupTask(ctx context.Context, client kubernetes.Interface, opts Backup
 	}
 	res := kube.RunBackupJob(ctx, client, kube.BackupJobSpec{
 		TaskID: cmd.TaskId, RecordID: cmd.RecordId, Action: cmd.Action,
-		Namespace: "prod-" + cmd.SpaceSlug,
+		Namespace: kube.RuntimeNamespaceForEnv(cmd.EnvironmentSlug, cmd.SpaceSlug),
 		AppName:   cmd.AppName, Engine: cmd.Engine, DBImage: cmd.ImageRef,
 		HelperImage: resolveBackupHelperImage(ctx, client, opts.HelperImage),
 		TargetHost:  cmd.TargetHost, TargetPort: cmd.TargetPort,

@@ -60,6 +60,9 @@ const (
 	// DeploymentServiceGetRuntimeMetricsProcedure is the fully-qualified name of the
 	// DeploymentService's GetRuntimeMetrics RPC.
 	DeploymentServiceGetRuntimeMetricsProcedure = "/platform.v1.DeploymentService/GetRuntimeMetrics"
+	// DeploymentServicePromoteDeploymentProcedure is the fully-qualified name of the
+	// DeploymentService's PromoteDeployment RPC.
+	DeploymentServicePromoteDeploymentProcedure = "/platform.v1.DeploymentService/PromoteDeployment"
 )
 
 // DeploymentServiceClient is a client for the platform.v1.DeploymentService service.
@@ -73,6 +76,9 @@ type DeploymentServiceClient interface {
 	ChangeRuntime(context.Context, *connect.Request[v1.ChangeRuntimeRequest]) (*connect.Response[v1.ChangeRuntimeResponse], error)
 	GetRuntimeLogs(context.Context, *connect.Request[v1.GetRuntimeLogsRequest]) (*connect.Response[v1.GetRuntimeLogsResponse], error)
 	GetRuntimeMetrics(context.Context, *connect.Request[v1.GetRuntimeMetricsRequest]) (*connect.Response[v1.GetRuntimeMetricsResponse], error)
+	// Cross-environment promotion: copy a source release into the target
+	// environment as a new release and start its deployment operation.
+	PromoteDeployment(context.Context, *connect.Request[v1.PromoteDeploymentRequest]) (*connect.Response[v1.PromoteDeploymentResponse], error)
 }
 
 // NewDeploymentServiceClient constructs a client for the platform.v1.DeploymentService service. By
@@ -140,6 +146,12 @@ func NewDeploymentServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(deploymentServiceMethods.ByName("GetRuntimeMetrics")),
 			connect.WithClientOptions(opts...),
 		),
+		promoteDeployment: connect.NewClient[v1.PromoteDeploymentRequest, v1.PromoteDeploymentResponse](
+			httpClient,
+			baseURL+DeploymentServicePromoteDeploymentProcedure,
+			connect.WithSchema(deploymentServiceMethods.ByName("PromoteDeployment")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -154,6 +166,7 @@ type deploymentServiceClient struct {
 	changeRuntime      *connect.Client[v1.ChangeRuntimeRequest, v1.ChangeRuntimeResponse]
 	getRuntimeLogs     *connect.Client[v1.GetRuntimeLogsRequest, v1.GetRuntimeLogsResponse]
 	getRuntimeMetrics  *connect.Client[v1.GetRuntimeMetricsRequest, v1.GetRuntimeMetricsResponse]
+	promoteDeployment  *connect.Client[v1.PromoteDeploymentRequest, v1.PromoteDeploymentResponse]
 }
 
 // PreviewDeployment calls platform.v1.DeploymentService.PreviewDeployment.
@@ -201,6 +214,11 @@ func (c *deploymentServiceClient) GetRuntimeMetrics(ctx context.Context, req *co
 	return c.getRuntimeMetrics.CallUnary(ctx, req)
 }
 
+// PromoteDeployment calls platform.v1.DeploymentService.PromoteDeployment.
+func (c *deploymentServiceClient) PromoteDeployment(ctx context.Context, req *connect.Request[v1.PromoteDeploymentRequest]) (*connect.Response[v1.PromoteDeploymentResponse], error) {
+	return c.promoteDeployment.CallUnary(ctx, req)
+}
+
 // DeploymentServiceHandler is an implementation of the platform.v1.DeploymentService service.
 type DeploymentServiceHandler interface {
 	PreviewDeployment(context.Context, *connect.Request[v1.PreviewDeploymentRequest]) (*connect.Response[v1.PreviewDeploymentResponse], error)
@@ -212,6 +230,9 @@ type DeploymentServiceHandler interface {
 	ChangeRuntime(context.Context, *connect.Request[v1.ChangeRuntimeRequest]) (*connect.Response[v1.ChangeRuntimeResponse], error)
 	GetRuntimeLogs(context.Context, *connect.Request[v1.GetRuntimeLogsRequest]) (*connect.Response[v1.GetRuntimeLogsResponse], error)
 	GetRuntimeMetrics(context.Context, *connect.Request[v1.GetRuntimeMetricsRequest]) (*connect.Response[v1.GetRuntimeMetricsResponse], error)
+	// Cross-environment promotion: copy a source release into the target
+	// environment as a new release and start its deployment operation.
+	PromoteDeployment(context.Context, *connect.Request[v1.PromoteDeploymentRequest]) (*connect.Response[v1.PromoteDeploymentResponse], error)
 }
 
 // NewDeploymentServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -275,6 +296,12 @@ func NewDeploymentServiceHandler(svc DeploymentServiceHandler, opts ...connect.H
 		connect.WithSchema(deploymentServiceMethods.ByName("GetRuntimeMetrics")),
 		connect.WithHandlerOptions(opts...),
 	)
+	deploymentServicePromoteDeploymentHandler := connect.NewUnaryHandler(
+		DeploymentServicePromoteDeploymentProcedure,
+		svc.PromoteDeployment,
+		connect.WithSchema(deploymentServiceMethods.ByName("PromoteDeployment")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/platform.v1.DeploymentService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case DeploymentServicePreviewDeploymentProcedure:
@@ -295,6 +322,8 @@ func NewDeploymentServiceHandler(svc DeploymentServiceHandler, opts ...connect.H
 			deploymentServiceGetRuntimeLogsHandler.ServeHTTP(w, r)
 		case DeploymentServiceGetRuntimeMetricsProcedure:
 			deploymentServiceGetRuntimeMetricsHandler.ServeHTTP(w, r)
+		case DeploymentServicePromoteDeploymentProcedure:
+			deploymentServicePromoteDeploymentHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -338,4 +367,8 @@ func (UnimplementedDeploymentServiceHandler) GetRuntimeLogs(context.Context, *co
 
 func (UnimplementedDeploymentServiceHandler) GetRuntimeMetrics(context.Context, *connect.Request[v1.GetRuntimeMetricsRequest]) (*connect.Response[v1.GetRuntimeMetricsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.DeploymentService.GetRuntimeMetrics is not implemented"))
+}
+
+func (UnimplementedDeploymentServiceHandler) PromoteDeployment(context.Context, *connect.Request[v1.PromoteDeploymentRequest]) (*connect.Response[v1.PromoteDeploymentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.DeploymentService.PromoteDeployment is not implemented"))
 }

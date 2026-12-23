@@ -2125,8 +2125,9 @@ type WorkerDeploymentCommand struct {
 	// worker 不得自行猜测或伪造证书证据。
 	TlsSecretName string `protobuf:"bytes,18,opt,name=tls_secret_name,json=tlsSecretName,proto3" json:"tls_secret_name,omitempty"`
 	Https         bool   `protobuf:"varint,19,opt,name=https,proto3" json:"https,omitempty"`
-	// 空间标识与应用名（统一命名规范）：worker 据此派生运行命名空间 prod-<space_slug>
-	// 与 Deployment/Service 名称 <应用名>-default。
+	// 空间标识与应用名（统一命名规范）：worker 据此派生运行命名空间
+	// <environment_slug>-<space_slug>（缺省环境为 prod）与 Deployment/Service 名称
+	// <应用名>-default。
 	SpaceSlug string `protobuf:"bytes,20,opt,name=space_slug,json=spaceSlug,proto3" json:"space_slug,omitempty"`
 	AppName   string `protobuf:"bytes,21,opt,name=app_name,json=appName,proto3" json:"app_name,omitempty"`
 	// Direct image deployment: when set, the worker deploys this image reference
@@ -2136,9 +2137,13 @@ type WorkerDeploymentCommand struct {
 	// connection the worker restarts its event journal at this value instead of
 	// replaying local history, so the control plane can resume dedup without
 	// relying on worker-local persistent state.
-	NextEventSeq  int64 `protobuf:"varint,23,opt,name=next_event_seq,json=nextEventSeq,proto3" json:"next_event_seq,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	NextEventSeq int64 `protobuf:"varint,23,opt,name=next_event_seq,json=nextEventSeq,proto3" json:"next_event_seq,omitempty"`
+	// Deployment environment: worker derives the runtime namespace from
+	// <environment_slug>-<space_slug> instead of the hardcoded prod prefix.
+	EnvironmentSlug string `protobuf:"bytes,24,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
+	EnvironmentId   string `protobuf:"bytes,25,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WorkerDeploymentCommand) Reset() {
@@ -2332,6 +2337,20 @@ func (x *WorkerDeploymentCommand) GetNextEventSeq() int64 {
 	return 0
 }
 
+func (x *WorkerDeploymentCommand) GetEnvironmentSlug() string {
+	if x != nil {
+		return x.EnvironmentSlug
+	}
+	return ""
+}
+
+func (x *WorkerDeploymentCommand) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
 type WorkerBuildEvent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	AttemptId     string                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
@@ -2512,6 +2531,7 @@ type WorkerDeploymentObservation struct {
 	Kind               string                 `protobuf:"bytes,16,opt,name=kind,proto3" json:"kind,omitempty"`
 	ErrorCode          string                 `protobuf:"bytes,17,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
 	CollectedUnixMilli int64                  `protobuf:"varint,18,opt,name=collected_unix_milli,json=collectedUnixMilli,proto3" json:"collected_unix_milli,omitempty"`
+	EnvironmentId      string                 `protobuf:"bytes,19,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -2672,6 +2692,13 @@ func (x *WorkerDeploymentObservation) GetCollectedUnixMilli() int64 {
 	return 0
 }
 
+func (x *WorkerDeploymentObservation) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
 // 单个容器实例（pod+container+restart）内连续的运行日志块；seq 在该流内连续。
 // 时间戳由控制面数据库时钟落库，worker 不自报日志时间。
 type WorkerRuntimeLog struct {
@@ -2689,6 +2716,7 @@ type WorkerRuntimeLog struct {
 	Truncated     bool                   `protobuf:"varint,11,opt,name=truncated,proto3" json:"truncated,omitempty"`
 	// 来源 Pod 的实际发布。release_id 仍表示授权操作对应的期望发布。
 	PodReleaseId  string `protobuf:"bytes,12,opt,name=pod_release_id,json=podReleaseId,proto3" json:"pod_release_id,omitempty"`
+	EnvironmentId string `protobuf:"bytes,13,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2807,6 +2835,13 @@ func (x *WorkerRuntimeLog) GetPodReleaseId() string {
 	return ""
 }
 
+func (x *WorkerRuntimeLog) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
 // 一次 CPU/内存采样；cpu_nano_cores 为自上次采样窗口的 CPU 纳秒消耗。
 // 幂等键是 (pod_uid, collected_unix_milli)，ack.Seq 复用 collected_unix_milli。
 type WorkerRuntimeMetric struct {
@@ -2820,6 +2855,7 @@ type WorkerRuntimeMetric struct {
 	CpuWindowMillis       int64                  `protobuf:"varint,7,opt,name=cpu_window_millis,json=cpuWindowMillis,proto3" json:"cpu_window_millis,omitempty"`
 	MemoryWorkingSetBytes int64                  `protobuf:"varint,8,opt,name=memory_working_set_bytes,json=memoryWorkingSetBytes,proto3" json:"memory_working_set_bytes,omitempty"`
 	CollectedUnixMilli    int64                  `protobuf:"varint,9,opt,name=collected_unix_milli,json=collectedUnixMilli,proto3" json:"collected_unix_milli,omitempty"`
+	EnvironmentId         string                 `protobuf:"bytes,10,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -2915,6 +2951,13 @@ func (x *WorkerRuntimeMetric) GetCollectedUnixMilli() int64 {
 		return x.CollectedUnixMilli
 	}
 	return 0
+}
+
+func (x *WorkerRuntimeMetric) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
 }
 
 type WorkerAck struct {
@@ -3269,15 +3312,16 @@ func (x *WorkerCleanupLease) GetClusterNodeUid() string {
 }
 
 type WorkerCleanupCommand struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Lease         *WorkerCleanupLease    `protobuf:"bytes,1,opt,name=lease,proto3" json:"lease,omitempty"`
-	WorkspaceId   string                 `protobuf:"bytes,2,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId string                 `protobuf:"bytes,3,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	SpaceSlug     string                 `protobuf:"bytes,4,opt,name=space_slug,json=spaceSlug,proto3" json:"space_slug,omitempty"`
-	AppName       string                 `protobuf:"bytes,5,opt,name=app_name,json=appName,proto3" json:"app_name,omitempty"`
-	DeleteVolumes bool                   `protobuf:"varint,6,opt,name=delete_volumes,json=deleteVolumes,proto3" json:"delete_volumes,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Lease           *WorkerCleanupLease    `protobuf:"bytes,1,opt,name=lease,proto3" json:"lease,omitempty"`
+	WorkspaceId     string                 `protobuf:"bytes,2,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId   string                 `protobuf:"bytes,3,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	SpaceSlug       string                 `protobuf:"bytes,4,opt,name=space_slug,json=spaceSlug,proto3" json:"space_slug,omitempty"`
+	AppName         string                 `protobuf:"bytes,5,opt,name=app_name,json=appName,proto3" json:"app_name,omitempty"`
+	DeleteVolumes   bool                   `protobuf:"varint,6,opt,name=delete_volumes,json=deleteVolumes,proto3" json:"delete_volumes,omitempty"`
+	EnvironmentSlug string                 `protobuf:"bytes,7,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WorkerCleanupCommand) Reset() {
@@ -3352,6 +3396,13 @@ func (x *WorkerCleanupCommand) GetDeleteVolumes() bool {
 	return false
 }
 
+func (x *WorkerCleanupCommand) GetEnvironmentSlug() string {
+	if x != nil {
+		return x.EnvironmentSlug
+	}
+	return ""
+}
+
 type WorkerCleanupResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Lease         *WorkerCleanupLease    `protobuf:"bytes,1,opt,name=lease,proto3" json:"lease,omitempty"`
@@ -3424,21 +3475,22 @@ func (x *WorkerCleanupResult) GetErrorCode() string {
 // OPEN starts the session (pod/container/command/cols/rows), STDIN carries input
 // bytes, RESIZE carries cols/rows, CLOSE terminates the session.
 type WorkerExecCommand struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
-	WorkspaceId   string                 `protobuf:"bytes,3,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId string                 `protobuf:"bytes,4,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	SpaceSlug     string                 `protobuf:"bytes,5,opt,name=space_slug,json=spaceSlug,proto3" json:"space_slug,omitempty"`
-	AppName       string                 `protobuf:"bytes,6,opt,name=app_name,json=appName,proto3" json:"app_name,omitempty"`
-	PodName       string                 `protobuf:"bytes,7,opt,name=pod_name,json=podName,proto3" json:"pod_name,omitempty"`
-	Container     string                 `protobuf:"bytes,8,opt,name=container,proto3" json:"container,omitempty"`
-	Command       []string               `protobuf:"bytes,9,rep,name=command,proto3" json:"command,omitempty"`
-	Stdin         []byte                 `protobuf:"bytes,10,opt,name=stdin,proto3" json:"stdin,omitempty"`
-	Cols          uint32                 `protobuf:"varint,11,opt,name=cols,proto3" json:"cols,omitempty"`
-	Rows          uint32                 `protobuf:"varint,12,opt,name=rows,proto3" json:"rows,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	SessionId       string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Kind            string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	WorkspaceId     string                 `protobuf:"bytes,3,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId   string                 `protobuf:"bytes,4,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	SpaceSlug       string                 `protobuf:"bytes,5,opt,name=space_slug,json=spaceSlug,proto3" json:"space_slug,omitempty"`
+	AppName         string                 `protobuf:"bytes,6,opt,name=app_name,json=appName,proto3" json:"app_name,omitempty"`
+	PodName         string                 `protobuf:"bytes,7,opt,name=pod_name,json=podName,proto3" json:"pod_name,omitempty"`
+	Container       string                 `protobuf:"bytes,8,opt,name=container,proto3" json:"container,omitempty"`
+	Command         []string               `protobuf:"bytes,9,rep,name=command,proto3" json:"command,omitempty"`
+	Stdin           []byte                 `protobuf:"bytes,10,opt,name=stdin,proto3" json:"stdin,omitempty"`
+	Cols            uint32                 `protobuf:"varint,11,opt,name=cols,proto3" json:"cols,omitempty"`
+	Rows            uint32                 `protobuf:"varint,12,opt,name=rows,proto3" json:"rows,omitempty"`
+	EnvironmentSlug string                 `protobuf:"bytes,13,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WorkerExecCommand) Reset() {
@@ -3555,6 +3607,13 @@ func (x *WorkerExecCommand) GetRows() uint32 {
 	return 0
 }
 
+func (x *WorkerExecCommand) GetEnvironmentSlug() string {
+	if x != nil {
+		return x.EnvironmentSlug
+	}
+	return ""
+}
+
 // Web terminal exec stream output; kind is one of OPENED, STDOUT, EXIT.
 // data carries STDOUT bytes; exit_code and error_code are filled on EXIT.
 type WorkerExecOutput struct {
@@ -3637,27 +3696,28 @@ func (x *WorkerExecOutput) GetErrorCode() string {
 // travel only on the certificate-authenticated worker channel and are never
 // logged or audited; action is one of BACKUP or RESTORE.
 type WorkerBackupCommand struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	TaskId         string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	RecordId       string                 `protobuf:"bytes,2,opt,name=record_id,json=recordId,proto3" json:"record_id,omitempty"`
-	Action         string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
-	WorkspaceId    string                 `protobuf:"bytes,4,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId  string                 `protobuf:"bytes,5,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	SpaceSlug      string                 `protobuf:"bytes,6,opt,name=space_slug,json=spaceSlug,proto3" json:"space_slug,omitempty"`
-	AppName        string                 `protobuf:"bytes,7,opt,name=app_name,json=appName,proto3" json:"app_name,omitempty"`
-	Engine         string                 `protobuf:"bytes,8,opt,name=engine,proto3" json:"engine,omitempty"`
-	ImageRef       string                 `protobuf:"bytes,9,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
-	TargetHost     string                 `protobuf:"bytes,10,opt,name=target_host,json=targetHost,proto3" json:"target_host,omitempty"`
-	TargetPort     int32                  `protobuf:"varint,11,opt,name=target_port,json=targetPort,proto3" json:"target_port,omitempty"`
-	DbUsername     string                 `protobuf:"bytes,12,opt,name=db_username,json=dbUsername,proto3" json:"db_username,omitempty"`
-	DbPassword     []byte                 `protobuf:"bytes,13,opt,name=db_password,json=dbPassword,proto3" json:"db_password,omitempty"`
-	DbName         string                 `protobuf:"bytes,14,opt,name=db_name,json=dbName,proto3" json:"db_name,omitempty"`
-	TransferUrl    string                 `protobuf:"bytes,15,opt,name=transfer_url,json=transferUrl,proto3" json:"transfer_url,omitempty"`
-	TransferToken  string                 `protobuf:"bytes,16,opt,name=transfer_token,json=transferToken,proto3" json:"transfer_token,omitempty"`
-	ExpectedSha256 string                 `protobuf:"bytes,17,opt,name=expected_sha256,json=expectedSha256,proto3" json:"expected_sha256,omitempty"`
-	DeadlineUnix   int64                  `protobuf:"varint,18,opt,name=deadline_unix,json=deadlineUnix,proto3" json:"deadline_unix,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	TaskId          string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	RecordId        string                 `protobuf:"bytes,2,opt,name=record_id,json=recordId,proto3" json:"record_id,omitempty"`
+	Action          string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
+	WorkspaceId     string                 `protobuf:"bytes,4,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId   string                 `protobuf:"bytes,5,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	SpaceSlug       string                 `protobuf:"bytes,6,opt,name=space_slug,json=spaceSlug,proto3" json:"space_slug,omitempty"`
+	AppName         string                 `protobuf:"bytes,7,opt,name=app_name,json=appName,proto3" json:"app_name,omitempty"`
+	Engine          string                 `protobuf:"bytes,8,opt,name=engine,proto3" json:"engine,omitempty"`
+	ImageRef        string                 `protobuf:"bytes,9,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
+	TargetHost      string                 `protobuf:"bytes,10,opt,name=target_host,json=targetHost,proto3" json:"target_host,omitempty"`
+	TargetPort      int32                  `protobuf:"varint,11,opt,name=target_port,json=targetPort,proto3" json:"target_port,omitempty"`
+	DbUsername      string                 `protobuf:"bytes,12,opt,name=db_username,json=dbUsername,proto3" json:"db_username,omitempty"`
+	DbPassword      []byte                 `protobuf:"bytes,13,opt,name=db_password,json=dbPassword,proto3" json:"db_password,omitempty"`
+	DbName          string                 `protobuf:"bytes,14,opt,name=db_name,json=dbName,proto3" json:"db_name,omitempty"`
+	TransferUrl     string                 `protobuf:"bytes,15,opt,name=transfer_url,json=transferUrl,proto3" json:"transfer_url,omitempty"`
+	TransferToken   string                 `protobuf:"bytes,16,opt,name=transfer_token,json=transferToken,proto3" json:"transfer_token,omitempty"`
+	ExpectedSha256  string                 `protobuf:"bytes,17,opt,name=expected_sha256,json=expectedSha256,proto3" json:"expected_sha256,omitempty"`
+	DeadlineUnix    int64                  `protobuf:"varint,18,opt,name=deadline_unix,json=deadlineUnix,proto3" json:"deadline_unix,omitempty"`
+	EnvironmentSlug string                 `protobuf:"bytes,19,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WorkerBackupCommand) Reset() {
@@ -3814,6 +3874,13 @@ func (x *WorkerBackupCommand) GetDeadlineUnix() int64 {
 		return x.DeadlineUnix
 	}
 	return 0
+}
+
+func (x *WorkerBackupCommand) GetEnvironmentSlug() string {
+	if x != nil {
+		return x.EnvironmentSlug
+	}
+	return ""
 }
 
 // Completion report for a database backup or restore Job.
@@ -4112,7 +4179,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"git_source\x18\x19 \x01(\v2\x1c.platform.v1.WorkerGitSourceR\tgitSource\x1a<\n" +
 	"\x0eBuildArgsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xde\b\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb0\t\n" +
 	"\x17WorkerDeploymentCommand\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12!\n" +
@@ -4143,7 +4210,9 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"space_slug\x18\x14 \x01(\tR\tspaceSlug\x12\x19\n" +
 	"\bapp_name\x18\x15 \x01(\tR\aappName\x12\x1b\n" +
 	"\timage_ref\x18\x16 \x01(\tR\bimageRef\x12$\n" +
-	"\x0enext_event_seq\x18\x17 \x01(\x03R\fnextEventSeq\x1aH\n" +
+	"\x0enext_event_seq\x18\x17 \x01(\x03R\fnextEventSeq\x12)\n" +
+	"\x10environment_slug\x18\x18 \x01(\tR\x0fenvironmentSlug\x12%\n" +
+	"\x0eenvironment_id\x18\x19 \x01(\tR\renvironmentId\x1aH\n" +
 	"\x1aMaterializedVariablesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1aD\n" +
@@ -4165,7 +4234,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x10\n" +
 	"\x03seq\x18\x02 \x01(\x03R\x03seq\x12\x18\n" +
 	"\acontent\x18\x03 \x01(\fR\acontent\x12\x1c\n" +
-	"\ttruncated\x18\x04 \x01(\bR\ttruncated\"\x85\x05\n" +
+	"\ttruncated\x18\x04 \x01(\bR\ttruncated\"\xac\x05\n" +
 	"\x1bWorkerDeploymentObservation\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12!\n" +
@@ -4189,7 +4258,8 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x04kind\x18\x10 \x01(\tR\x04kind\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x11 \x01(\tR\terrorCode\x120\n" +
-	"\x14collected_unix_milli\x18\x12 \x01(\x03R\x12collectedUnixMilli\"\x8a\x03\n" +
+	"\x14collected_unix_milli\x18\x12 \x01(\x03R\x12collectedUnixMilli\x12%\n" +
+	"\x0eenvironment_id\x18\x13 \x01(\tR\renvironmentId\"\xb1\x03\n" +
 	"\x10WorkerRuntimeLog\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12!\n" +
@@ -4206,7 +4276,8 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\acontent\x18\n" +
 	" \x01(\fR\acontent\x12\x1c\n" +
 	"\ttruncated\x18\v \x01(\bR\ttruncated\x12$\n" +
-	"\x0epod_release_id\x18\f \x01(\tR\fpodReleaseId\"\xf4\x02\n" +
+	"\x0epod_release_id\x18\f \x01(\tR\fpodReleaseId\x12%\n" +
+	"\x0eenvironment_id\x18\r \x01(\tR\renvironmentId\"\x9b\x03\n" +
 	"\x13WorkerRuntimeMetric\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1d\n" +
@@ -4219,7 +4290,9 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x0ecpu_nano_cores\x18\x06 \x01(\x03R\fcpuNanoCores\x12*\n" +
 	"\x11cpu_window_millis\x18\a \x01(\x03R\x0fcpuWindowMillis\x127\n" +
 	"\x18memory_working_set_bytes\x18\b \x01(\x03R\x15memoryWorkingSetBytes\x120\n" +
-	"\x14collected_unix_milli\x18\t \x01(\x03R\x12collectedUnixMilli\"\x8e\x01\n" +
+	"\x14collected_unix_milli\x18\t \x01(\x03R\x12collectedUnixMilli\x12%\n" +
+	"\x0eenvironment_id\x18\n" +
+	" \x01(\tR\renvironmentId\"\x8e\x01\n" +
 	"\tWorkerAck\x12\x18\n" +
 	"\achannel\x18\x01 \x01(\tR\achannel\x12!\n" +
 	"\fexecution_id\x18\x02 \x01(\tR\vexecutionId\x12\x10\n" +
@@ -4249,7 +4322,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"cleanup_id\x18\x01 \x01(\tR\tcleanupId\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\x12)\n" +
 	"\x10connection_epoch\x18\x03 \x01(\x03R\x0fconnectionEpoch\x12(\n" +
-	"\x10cluster_node_uid\x18\x04 \x01(\tR\x0eclusterNodeUid\"\xf8\x01\n" +
+	"\x10cluster_node_uid\x18\x04 \x01(\tR\x0eclusterNodeUid\"\xa3\x02\n" +
 	"\x14WorkerCleanupCommand\x125\n" +
 	"\x05lease\x18\x01 \x01(\v2\x1f.platform.v1.WorkerCleanupLeaseR\x05lease\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -4257,14 +4330,15 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\n" +
 	"space_slug\x18\x04 \x01(\tR\tspaceSlug\x12\x19\n" +
 	"\bapp_name\x18\x05 \x01(\tR\aappName\x12%\n" +
-	"\x0edelete_volumes\x18\x06 \x01(\bR\rdeleteVolumes\"\xa0\x01\n" +
+	"\x0edelete_volumes\x18\x06 \x01(\bR\rdeleteVolumes\x12)\n" +
+	"\x10environment_slug\x18\a \x01(\tR\x0fenvironmentSlug\"\xa0\x01\n" +
 	"\x13WorkerCleanupResult\x125\n" +
 	"\x05lease\x18\x01 \x01(\v2\x1f.platform.v1.WorkerCleanupLeaseR\x05lease\x12\x12\n" +
 	"\x04done\x18\x02 \x01(\bR\x04done\x12\x1f\n" +
 	"\vhas_volumes\x18\x03 \x01(\bR\n" +
 	"hasVolumes\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\x04 \x01(\tR\terrorCode\"\xdb\x02\n" +
+	"error_code\x18\x04 \x01(\tR\terrorCode\"\x86\x03\n" +
 	"\x11WorkerExecCommand\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x12\n" +
@@ -4280,7 +4354,8 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x05stdin\x18\n" +
 	" \x01(\fR\x05stdin\x12\x12\n" +
 	"\x04cols\x18\v \x01(\rR\x04cols\x12\x12\n" +
-	"\x04rows\x18\f \x01(\rR\x04rows\"\x95\x01\n" +
+	"\x04rows\x18\f \x01(\rR\x04rows\x12)\n" +
+	"\x10environment_slug\x18\r \x01(\tR\x0fenvironmentSlug\"\x95\x01\n" +
 	"\x10WorkerExecOutput\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x12\n" +
@@ -4288,7 +4363,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x04data\x18\x03 \x01(\fR\x04data\x12\x1b\n" +
 	"\texit_code\x18\x04 \x01(\x05R\bexitCode\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\x05 \x01(\tR\terrorCode\"\xd1\x04\n" +
+	"error_code\x18\x05 \x01(\tR\terrorCode\"\xfc\x04\n" +
 	"\x13WorkerBackupCommand\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1b\n" +
 	"\trecord_id\x18\x02 \x01(\tR\brecordId\x12\x16\n" +
@@ -4313,7 +4388,8 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\ftransfer_url\x18\x0f \x01(\tR\vtransferUrl\x12%\n" +
 	"\x0etransfer_token\x18\x10 \x01(\tR\rtransferToken\x12'\n" +
 	"\x0fexpected_sha256\x18\x11 \x01(\tR\x0eexpectedSha256\x12#\n" +
-	"\rdeadline_unix\x18\x12 \x01(\x03R\fdeadlineUnix\"\xe2\x01\n" +
+	"\rdeadline_unix\x18\x12 \x01(\x03R\fdeadlineUnix\x12)\n" +
+	"\x10environment_slug\x18\x13 \x01(\tR\x0fenvironmentSlug\"\xe2\x01\n" +
 	"\x12WorkerBackupResult\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1b\n" +
 	"\trecord_id\x18\x02 \x01(\tR\brecordId\x12\x16\n" +

@@ -2699,6 +2699,476 @@ func (*RemoveApplicationMemberResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_resources_proto_rawDescGZIP(), []int{43}
 }
 
+// One enabled (application, environment) deployment target with the resolved
+// environment coordinates and the per-environment runtime summary.
+type ApplicationEnvironment struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	EnvironmentId         string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	EnvironmentSlug       string                 `protobuf:"bytes,2,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
+	EnvironmentName       string                 `protobuf:"bytes,3,opt,name=environment_name,json=environmentName,proto3" json:"environment_name,omitempty"`
+	ClusterNodeId         string                 `protobuf:"bytes,4,opt,name=cluster_node_id,json=clusterNodeId,proto3" json:"cluster_node_id,omitempty"`
+	ClusterNodeName       string                 `protobuf:"bytes,5,opt,name=cluster_node_name,json=clusterNodeName,proto3" json:"cluster_node_name,omitempty"`
+	AddressSuffix         string                 `protobuf:"bytes,6,opt,name=address_suffix,json=addressSuffix,proto3" json:"address_suffix,omitempty"`
+	DefaultDomain         string                 `protobuf:"bytes,7,opt,name=default_domain,json=defaultDomain,proto3" json:"default_domain,omitempty"`
+	InternalHost          string                 `protobuf:"bytes,8,opt,name=internal_host,json=internalHost,proto3" json:"internal_host,omitempty"`
+	IsDefault             bool                   `protobuf:"varint,9,opt,name=is_default,json=isDefault,proto3" json:"is_default,omitempty"`
+	Status                string                 `protobuf:"bytes,10,opt,name=status,proto3" json:"status,omitempty"`
+	ObservedState         string                 `protobuf:"bytes,11,opt,name=observed_state,json=observedState,proto3" json:"observed_state,omitempty"`
+	ServingReleaseId      string                 `protobuf:"bytes,12,opt,name=serving_release_id,json=servingReleaseId,proto3" json:"serving_release_id,omitempty"`
+	DesiredReplicas       int32                  `protobuf:"varint,13,opt,name=desired_replicas,json=desiredReplicas,proto3" json:"desired_replicas,omitempty"`
+	ReadyReplicas         int32                  `protobuf:"varint,14,opt,name=ready_replicas,json=readyReplicas,proto3" json:"ready_replicas,omitempty"`
+	LatestConfigRevision  int64                  `protobuf:"varint,15,opt,name=latest_config_revision,json=latestConfigRevision,proto3" json:"latest_config_revision,omitempty"`
+	LatestConfigConfirmed bool                   `protobuf:"varint,16,opt,name=latest_config_confirmed,json=latestConfigConfirmed,proto3" json:"latest_config_confirmed,omitempty"`
+	ActiveOperationState  string                 `protobuf:"bytes,17,opt,name=active_operation_state,json=activeOperationState,proto3" json:"active_operation_state,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *ApplicationEnvironment) Reset() {
+	*x = ApplicationEnvironment{}
+	mi := &file_platform_v1_resources_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApplicationEnvironment) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApplicationEnvironment) ProtoMessage() {}
+
+func (x *ApplicationEnvironment) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApplicationEnvironment.ProtoReflect.Descriptor instead.
+func (*ApplicationEnvironment) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *ApplicationEnvironment) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *ApplicationEnvironment) GetEnvironmentSlug() string {
+	if x != nil {
+		return x.EnvironmentSlug
+	}
+	return ""
+}
+
+func (x *ApplicationEnvironment) GetEnvironmentName() string {
+	if x != nil {
+		return x.EnvironmentName
+	}
+	return ""
+}
+
+func (x *ApplicationEnvironment) GetClusterNodeId() string {
+	if x != nil {
+		return x.ClusterNodeId
+	}
+	return ""
+}
+
+func (x *ApplicationEnvironment) GetClusterNodeName() string {
+	if x != nil {
+		return x.ClusterNodeName
+	}
+	return ""
+}
+
+func (x *ApplicationEnvironment) GetAddressSuffix() string {
+	if x != nil {
+		return x.AddressSuffix
+	}
+	return ""
+}
+
+func (x *ApplicationEnvironment) GetDefaultDomain() string {
+	if x != nil {
+		return x.DefaultDomain
+	}
+	return ""
+}
+
+func (x *ApplicationEnvironment) GetInternalHost() string {
+	if x != nil {
+		return x.InternalHost
+	}
+	return ""
+}
+
+func (x *ApplicationEnvironment) GetIsDefault() bool {
+	if x != nil {
+		return x.IsDefault
+	}
+	return false
+}
+
+func (x *ApplicationEnvironment) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *ApplicationEnvironment) GetObservedState() string {
+	if x != nil {
+		return x.ObservedState
+	}
+	return ""
+}
+
+func (x *ApplicationEnvironment) GetServingReleaseId() string {
+	if x != nil {
+		return x.ServingReleaseId
+	}
+	return ""
+}
+
+func (x *ApplicationEnvironment) GetDesiredReplicas() int32 {
+	if x != nil {
+		return x.DesiredReplicas
+	}
+	return 0
+}
+
+func (x *ApplicationEnvironment) GetReadyReplicas() int32 {
+	if x != nil {
+		return x.ReadyReplicas
+	}
+	return 0
+}
+
+func (x *ApplicationEnvironment) GetLatestConfigRevision() int64 {
+	if x != nil {
+		return x.LatestConfigRevision
+	}
+	return 0
+}
+
+func (x *ApplicationEnvironment) GetLatestConfigConfirmed() bool {
+	if x != nil {
+		return x.LatestConfigConfirmed
+	}
+	return false
+}
+
+func (x *ApplicationEnvironment) GetActiveOperationState() string {
+	if x != nil {
+		return x.ActiveOperationState
+	}
+	return ""
+}
+
+type ListApplicationEnvironmentsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListApplicationEnvironmentsRequest) Reset() {
+	*x = ListApplicationEnvironmentsRequest{}
+	mi := &file_platform_v1_resources_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListApplicationEnvironmentsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListApplicationEnvironmentsRequest) ProtoMessage() {}
+
+func (x *ListApplicationEnvironmentsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListApplicationEnvironmentsRequest.ProtoReflect.Descriptor instead.
+func (*ListApplicationEnvironmentsRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *ListApplicationEnvironmentsRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ListApplicationEnvironmentsRequest) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+type ListApplicationEnvironmentsResponse struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	Environments  []*ApplicationEnvironment `protobuf:"bytes,1,rep,name=environments,proto3" json:"environments,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListApplicationEnvironmentsResponse) Reset() {
+	*x = ListApplicationEnvironmentsResponse{}
+	mi := &file_platform_v1_resources_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListApplicationEnvironmentsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListApplicationEnvironmentsResponse) ProtoMessage() {}
+
+func (x *ListApplicationEnvironmentsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListApplicationEnvironmentsResponse.ProtoReflect.Descriptor instead.
+func (*ListApplicationEnvironmentsResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *ListApplicationEnvironmentsResponse) GetEnvironments() []*ApplicationEnvironment {
+	if x != nil {
+		return x.Environments
+	}
+	return nil
+}
+
+type EnableApplicationEnvironmentRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EnableApplicationEnvironmentRequest) Reset() {
+	*x = EnableApplicationEnvironmentRequest{}
+	mi := &file_platform_v1_resources_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnableApplicationEnvironmentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnableApplicationEnvironmentRequest) ProtoMessage() {}
+
+func (x *EnableApplicationEnvironmentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnableApplicationEnvironmentRequest.ProtoReflect.Descriptor instead.
+func (*EnableApplicationEnvironmentRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *EnableApplicationEnvironmentRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *EnableApplicationEnvironmentRequest) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *EnableApplicationEnvironmentRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+type EnableApplicationEnvironmentResponse struct {
+	state         protoimpl.MessageState  `protogen:"open.v1"`
+	Environment   *ApplicationEnvironment `protobuf:"bytes,1,opt,name=environment,proto3" json:"environment,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EnableApplicationEnvironmentResponse) Reset() {
+	*x = EnableApplicationEnvironmentResponse{}
+	mi := &file_platform_v1_resources_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnableApplicationEnvironmentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnableApplicationEnvironmentResponse) ProtoMessage() {}
+
+func (x *EnableApplicationEnvironmentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnableApplicationEnvironmentResponse.ProtoReflect.Descriptor instead.
+func (*EnableApplicationEnvironmentResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *EnableApplicationEnvironmentResponse) GetEnvironment() *ApplicationEnvironment {
+	if x != nil {
+		return x.Environment
+	}
+	return nil
+}
+
+type DisableApplicationEnvironmentRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DisableApplicationEnvironmentRequest) Reset() {
+	*x = DisableApplicationEnvironmentRequest{}
+	mi := &file_platform_v1_resources_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DisableApplicationEnvironmentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DisableApplicationEnvironmentRequest) ProtoMessage() {}
+
+func (x *DisableApplicationEnvironmentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DisableApplicationEnvironmentRequest.ProtoReflect.Descriptor instead.
+func (*DisableApplicationEnvironmentRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *DisableApplicationEnvironmentRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *DisableApplicationEnvironmentRequest) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *DisableApplicationEnvironmentRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+type DisableApplicationEnvironmentResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DisableApplicationEnvironmentResponse) Reset() {
+	*x = DisableApplicationEnvironmentResponse{}
+	mi := &file_platform_v1_resources_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DisableApplicationEnvironmentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DisableApplicationEnvironmentResponse) ProtoMessage() {}
+
+func (x *DisableApplicationEnvironmentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DisableApplicationEnvironmentResponse.ProtoReflect.Descriptor instead.
+func (*DisableApplicationEnvironmentResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{50}
+}
+
 var File_platform_v1_resources_proto protoreflect.FileDescriptor
 
 const file_platform_v1_resources_proto_rawDesc = "" +
@@ -2905,7 +3375,43 @@ const file_platform_v1_resources_proto_rawDesc = "" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x17\n" +
 	"\auser_id\x18\x03 \x01(\tR\x06userId\"!\n" +
-	"\x1fRemoveApplicationMemberResponse2\x9f\a\n" +
+	"\x1fRemoveApplicationMemberResponse\"\xde\x05\n" +
+	"\x16ApplicationEnvironment\x12%\n" +
+	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\x12)\n" +
+	"\x10environment_slug\x18\x02 \x01(\tR\x0fenvironmentSlug\x12)\n" +
+	"\x10environment_name\x18\x03 \x01(\tR\x0fenvironmentName\x12&\n" +
+	"\x0fcluster_node_id\x18\x04 \x01(\tR\rclusterNodeId\x12*\n" +
+	"\x11cluster_node_name\x18\x05 \x01(\tR\x0fclusterNodeName\x12%\n" +
+	"\x0eaddress_suffix\x18\x06 \x01(\tR\raddressSuffix\x12%\n" +
+	"\x0edefault_domain\x18\a \x01(\tR\rdefaultDomain\x12#\n" +
+	"\rinternal_host\x18\b \x01(\tR\finternalHost\x12\x1d\n" +
+	"\n" +
+	"is_default\x18\t \x01(\bR\tisDefault\x12\x16\n" +
+	"\x06status\x18\n" +
+	" \x01(\tR\x06status\x12%\n" +
+	"\x0eobserved_state\x18\v \x01(\tR\robservedState\x12,\n" +
+	"\x12serving_release_id\x18\f \x01(\tR\x10servingReleaseId\x12)\n" +
+	"\x10desired_replicas\x18\r \x01(\x05R\x0fdesiredReplicas\x12%\n" +
+	"\x0eready_replicas\x18\x0e \x01(\x05R\rreadyReplicas\x124\n" +
+	"\x16latest_config_revision\x18\x0f \x01(\x03R\x14latestConfigRevision\x126\n" +
+	"\x17latest_config_confirmed\x18\x10 \x01(\bR\x15latestConfigConfirmed\x124\n" +
+	"\x16active_operation_state\x18\x11 \x01(\tR\x14activeOperationState\"n\n" +
+	"\"ListApplicationEnvironmentsRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\"n\n" +
+	"#ListApplicationEnvironmentsResponse\x12G\n" +
+	"\fenvironments\x18\x01 \x03(\v2#.platform.v1.ApplicationEnvironmentR\fenvironments\"\x96\x01\n" +
+	"#EnableApplicationEnvironmentRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\"m\n" +
+	"$EnableApplicationEnvironmentResponse\x12E\n" +
+	"\venvironment\x18\x01 \x01(\v2#.platform.v1.ApplicationEnvironmentR\venvironment\"\x97\x01\n" +
+	"$DisableApplicationEnvironmentRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\"'\n" +
+	"%DisableApplicationEnvironmentResponse2\x9f\a\n" +
 	"\x10WorkspaceService\x12Y\n" +
 	"\x0eListWorkspaces\x12\".platform.v1.ListWorkspacesRequest\x1a#.platform.v1.ListWorkspacesResponse\x12S\n" +
 	"\fGetWorkspace\x12 .platform.v1.GetWorkspaceRequest\x1a!.platform.v1.GetWorkspaceResponse\x12\\\n" +
@@ -2915,7 +3421,7 @@ const file_platform_v1_resources_proto_rawDesc = "" +
 	"\x14ListWorkspaceMembers\x12(.platform.v1.ListWorkspaceMembersRequest\x1a).platform.v1.ListWorkspaceMembersResponse\x12e\n" +
 	"\x12AddWorkspaceMember\x12&.platform.v1.AddWorkspaceMemberRequest\x1a'.platform.v1.AddWorkspaceMemberResponse\x12z\n" +
 	"\x19ChangeWorkspaceMemberRole\x12-.platform.v1.ChangeWorkspaceMemberRoleRequest\x1a..platform.v1.ChangeWorkspaceMemberRoleResponse\x12n\n" +
-	"\x15RemoveWorkspaceMember\x12).platform.v1.RemoveWorkspaceMemberRequest\x1a*.platform.v1.RemoveWorkspaceMemberResponse2\xb2\b\n" +
+	"\x15RemoveWorkspaceMember\x12).platform.v1.RemoveWorkspaceMemberRequest\x1a*.platform.v1.RemoveWorkspaceMemberResponse2\xc4\v\n" +
 	"\x12ApplicationService\x12_\n" +
 	"\x10ListApplications\x12$.platform.v1.ListApplicationsRequest\x1a%.platform.v1.ListApplicationsResponse\x12Y\n" +
 	"\x0eGetApplication\x12\".platform.v1.GetApplicationRequest\x1a#.platform.v1.GetApplicationResponse\x12b\n" +
@@ -2926,7 +3432,10 @@ const file_platform_v1_resources_proto_rawDesc = "" +
 	"\x18DeleteApplicationVolumes\x12,.platform.v1.DeleteApplicationVolumesRequest\x1a-.platform.v1.DeleteApplicationVolumesResponse\x12q\n" +
 	"\x16ListApplicationMembers\x12*.platform.v1.ListApplicationMembersRequest\x1a+.platform.v1.ListApplicationMembersResponse\x12k\n" +
 	"\x14SetApplicationMember\x12(.platform.v1.SetApplicationMemberRequest\x1a).platform.v1.SetApplicationMemberResponse\x12t\n" +
-	"\x17RemoveApplicationMember\x12+.platform.v1.RemoveApplicationMemberRequest\x1a,.platform.v1.RemoveApplicationMemberResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
+	"\x17RemoveApplicationMember\x12+.platform.v1.RemoveApplicationMemberRequest\x1a,.platform.v1.RemoveApplicationMemberResponse\x12\x80\x01\n" +
+	"\x1bListApplicationEnvironments\x12/.platform.v1.ListApplicationEnvironmentsRequest\x1a0.platform.v1.ListApplicationEnvironmentsResponse\x12\x83\x01\n" +
+	"\x1cEnableApplicationEnvironment\x120.platform.v1.EnableApplicationEnvironmentRequest\x1a1.platform.v1.EnableApplicationEnvironmentResponse\x12\x86\x01\n" +
+	"\x1dDisableApplicationEnvironment\x121.platform.v1.DisableApplicationEnvironmentRequest\x1a2.platform.v1.DisableApplicationEnvironmentResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
 
 var (
 	file_platform_v1_resources_proto_rawDescOnce sync.Once
@@ -2940,56 +3449,63 @@ func file_platform_v1_resources_proto_rawDescGZIP() []byte {
 	return file_platform_v1_resources_proto_rawDescData
 }
 
-var file_platform_v1_resources_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
+var file_platform_v1_resources_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
 var file_platform_v1_resources_proto_goTypes = []any{
-	(*Workspace)(nil),                         // 0: platform.v1.Workspace
-	(*ApplicationRuntimeSummary)(nil),         // 1: platform.v1.ApplicationRuntimeSummary
-	(*Application)(nil),                       // 2: platform.v1.Application
-	(*ApplicationGrant)(nil),                  // 3: platform.v1.ApplicationGrant
-	(*WorkspaceMember)(nil),                   // 4: platform.v1.WorkspaceMember
-	(*ApplicationMember)(nil),                 // 5: platform.v1.ApplicationMember
-	(*ListWorkspacesRequest)(nil),             // 6: platform.v1.ListWorkspacesRequest
-	(*ListWorkspacesResponse)(nil),            // 7: platform.v1.ListWorkspacesResponse
-	(*GetWorkspaceRequest)(nil),               // 8: platform.v1.GetWorkspaceRequest
-	(*GetWorkspaceResponse)(nil),              // 9: platform.v1.GetWorkspaceResponse
-	(*CreateWorkspaceRequest)(nil),            // 10: platform.v1.CreateWorkspaceRequest
-	(*CreateWorkspaceResponse)(nil),           // 11: platform.v1.CreateWorkspaceResponse
-	(*UpdateWorkspaceRequest)(nil),            // 12: platform.v1.UpdateWorkspaceRequest
-	(*UpdateWorkspaceResponse)(nil),           // 13: platform.v1.UpdateWorkspaceResponse
-	(*ArchiveWorkspaceRequest)(nil),           // 14: platform.v1.ArchiveWorkspaceRequest
-	(*ArchiveWorkspaceResponse)(nil),          // 15: platform.v1.ArchiveWorkspaceResponse
-	(*ListWorkspaceMembersRequest)(nil),       // 16: platform.v1.ListWorkspaceMembersRequest
-	(*ListWorkspaceMembersResponse)(nil),      // 17: platform.v1.ListWorkspaceMembersResponse
-	(*AddWorkspaceMemberRequest)(nil),         // 18: platform.v1.AddWorkspaceMemberRequest
-	(*AddWorkspaceMemberResponse)(nil),        // 19: platform.v1.AddWorkspaceMemberResponse
-	(*ChangeWorkspaceMemberRoleRequest)(nil),  // 20: platform.v1.ChangeWorkspaceMemberRoleRequest
-	(*ChangeWorkspaceMemberRoleResponse)(nil), // 21: platform.v1.ChangeWorkspaceMemberRoleResponse
-	(*RemoveWorkspaceMemberRequest)(nil),      // 22: platform.v1.RemoveWorkspaceMemberRequest
-	(*RemoveWorkspaceMemberResponse)(nil),     // 23: platform.v1.RemoveWorkspaceMemberResponse
-	(*ListApplicationsRequest)(nil),           // 24: platform.v1.ListApplicationsRequest
-	(*ListApplicationsResponse)(nil),          // 25: platform.v1.ListApplicationsResponse
-	(*GetApplicationRequest)(nil),             // 26: platform.v1.GetApplicationRequest
-	(*GetApplicationResponse)(nil),            // 27: platform.v1.GetApplicationResponse
-	(*CreateApplicationRequest)(nil),          // 28: platform.v1.CreateApplicationRequest
-	(*CreateApplicationResponse)(nil),         // 29: platform.v1.CreateApplicationResponse
-	(*UpdateApplicationRequest)(nil),          // 30: platform.v1.UpdateApplicationRequest
-	(*UpdateApplicationResponse)(nil),         // 31: platform.v1.UpdateApplicationResponse
-	(*ArchiveApplicationRequest)(nil),         // 32: platform.v1.ArchiveApplicationRequest
-	(*ArchiveApplicationResponse)(nil),        // 33: platform.v1.ArchiveApplicationResponse
-	(*DeleteApplicationRequest)(nil),          // 34: platform.v1.DeleteApplicationRequest
-	(*DeleteApplicationResponse)(nil),         // 35: platform.v1.DeleteApplicationResponse
-	(*DeleteApplicationVolumesRequest)(nil),   // 36: platform.v1.DeleteApplicationVolumesRequest
-	(*DeleteApplicationVolumesResponse)(nil),  // 37: platform.v1.DeleteApplicationVolumesResponse
-	(*ListApplicationMembersRequest)(nil),     // 38: platform.v1.ListApplicationMembersRequest
-	(*ListApplicationMembersResponse)(nil),    // 39: platform.v1.ListApplicationMembersResponse
-	(*SetApplicationMemberRequest)(nil),       // 40: platform.v1.SetApplicationMemberRequest
-	(*SetApplicationMemberResponse)(nil),      // 41: platform.v1.SetApplicationMemberResponse
-	(*RemoveApplicationMemberRequest)(nil),    // 42: platform.v1.RemoveApplicationMemberRequest
-	(*RemoveApplicationMemberResponse)(nil),   // 43: platform.v1.RemoveApplicationMemberResponse
-	(*RuntimePort)(nil),                       // 44: platform.v1.RuntimePort
+	(*Workspace)(nil),                             // 0: platform.v1.Workspace
+	(*ApplicationRuntimeSummary)(nil),             // 1: platform.v1.ApplicationRuntimeSummary
+	(*Application)(nil),                           // 2: platform.v1.Application
+	(*ApplicationGrant)(nil),                      // 3: platform.v1.ApplicationGrant
+	(*WorkspaceMember)(nil),                       // 4: platform.v1.WorkspaceMember
+	(*ApplicationMember)(nil),                     // 5: platform.v1.ApplicationMember
+	(*ListWorkspacesRequest)(nil),                 // 6: platform.v1.ListWorkspacesRequest
+	(*ListWorkspacesResponse)(nil),                // 7: platform.v1.ListWorkspacesResponse
+	(*GetWorkspaceRequest)(nil),                   // 8: platform.v1.GetWorkspaceRequest
+	(*GetWorkspaceResponse)(nil),                  // 9: platform.v1.GetWorkspaceResponse
+	(*CreateWorkspaceRequest)(nil),                // 10: platform.v1.CreateWorkspaceRequest
+	(*CreateWorkspaceResponse)(nil),               // 11: platform.v1.CreateWorkspaceResponse
+	(*UpdateWorkspaceRequest)(nil),                // 12: platform.v1.UpdateWorkspaceRequest
+	(*UpdateWorkspaceResponse)(nil),               // 13: platform.v1.UpdateWorkspaceResponse
+	(*ArchiveWorkspaceRequest)(nil),               // 14: platform.v1.ArchiveWorkspaceRequest
+	(*ArchiveWorkspaceResponse)(nil),              // 15: platform.v1.ArchiveWorkspaceResponse
+	(*ListWorkspaceMembersRequest)(nil),           // 16: platform.v1.ListWorkspaceMembersRequest
+	(*ListWorkspaceMembersResponse)(nil),          // 17: platform.v1.ListWorkspaceMembersResponse
+	(*AddWorkspaceMemberRequest)(nil),             // 18: platform.v1.AddWorkspaceMemberRequest
+	(*AddWorkspaceMemberResponse)(nil),            // 19: platform.v1.AddWorkspaceMemberResponse
+	(*ChangeWorkspaceMemberRoleRequest)(nil),      // 20: platform.v1.ChangeWorkspaceMemberRoleRequest
+	(*ChangeWorkspaceMemberRoleResponse)(nil),     // 21: platform.v1.ChangeWorkspaceMemberRoleResponse
+	(*RemoveWorkspaceMemberRequest)(nil),          // 22: platform.v1.RemoveWorkspaceMemberRequest
+	(*RemoveWorkspaceMemberResponse)(nil),         // 23: platform.v1.RemoveWorkspaceMemberResponse
+	(*ListApplicationsRequest)(nil),               // 24: platform.v1.ListApplicationsRequest
+	(*ListApplicationsResponse)(nil),              // 25: platform.v1.ListApplicationsResponse
+	(*GetApplicationRequest)(nil),                 // 26: platform.v1.GetApplicationRequest
+	(*GetApplicationResponse)(nil),                // 27: platform.v1.GetApplicationResponse
+	(*CreateApplicationRequest)(nil),              // 28: platform.v1.CreateApplicationRequest
+	(*CreateApplicationResponse)(nil),             // 29: platform.v1.CreateApplicationResponse
+	(*UpdateApplicationRequest)(nil),              // 30: platform.v1.UpdateApplicationRequest
+	(*UpdateApplicationResponse)(nil),             // 31: platform.v1.UpdateApplicationResponse
+	(*ArchiveApplicationRequest)(nil),             // 32: platform.v1.ArchiveApplicationRequest
+	(*ArchiveApplicationResponse)(nil),            // 33: platform.v1.ArchiveApplicationResponse
+	(*DeleteApplicationRequest)(nil),              // 34: platform.v1.DeleteApplicationRequest
+	(*DeleteApplicationResponse)(nil),             // 35: platform.v1.DeleteApplicationResponse
+	(*DeleteApplicationVolumesRequest)(nil),       // 36: platform.v1.DeleteApplicationVolumesRequest
+	(*DeleteApplicationVolumesResponse)(nil),      // 37: platform.v1.DeleteApplicationVolumesResponse
+	(*ListApplicationMembersRequest)(nil),         // 38: platform.v1.ListApplicationMembersRequest
+	(*ListApplicationMembersResponse)(nil),        // 39: platform.v1.ListApplicationMembersResponse
+	(*SetApplicationMemberRequest)(nil),           // 40: platform.v1.SetApplicationMemberRequest
+	(*SetApplicationMemberResponse)(nil),          // 41: platform.v1.SetApplicationMemberResponse
+	(*RemoveApplicationMemberRequest)(nil),        // 42: platform.v1.RemoveApplicationMemberRequest
+	(*RemoveApplicationMemberResponse)(nil),       // 43: platform.v1.RemoveApplicationMemberResponse
+	(*ApplicationEnvironment)(nil),                // 44: platform.v1.ApplicationEnvironment
+	(*ListApplicationEnvironmentsRequest)(nil),    // 45: platform.v1.ListApplicationEnvironmentsRequest
+	(*ListApplicationEnvironmentsResponse)(nil),   // 46: platform.v1.ListApplicationEnvironmentsResponse
+	(*EnableApplicationEnvironmentRequest)(nil),   // 47: platform.v1.EnableApplicationEnvironmentRequest
+	(*EnableApplicationEnvironmentResponse)(nil),  // 48: platform.v1.EnableApplicationEnvironmentResponse
+	(*DisableApplicationEnvironmentRequest)(nil),  // 49: platform.v1.DisableApplicationEnvironmentRequest
+	(*DisableApplicationEnvironmentResponse)(nil), // 50: platform.v1.DisableApplicationEnvironmentResponse
+	(*RuntimePort)(nil),                           // 51: platform.v1.RuntimePort
 }
 var file_platform_v1_resources_proto_depIdxs = []int32{
-	44, // 0: platform.v1.ApplicationRuntimeSummary.extra_ports:type_name -> platform.v1.RuntimePort
+	51, // 0: platform.v1.ApplicationRuntimeSummary.extra_ports:type_name -> platform.v1.RuntimePort
 	1,  // 1: platform.v1.Application.summary:type_name -> platform.v1.ApplicationRuntimeSummary
 	3,  // 2: platform.v1.WorkspaceMember.applications:type_name -> platform.v1.ApplicationGrant
 	0,  // 3: platform.v1.ListWorkspacesResponse.workspaces:type_name -> platform.v1.Workspace
@@ -3003,49 +3519,57 @@ var file_platform_v1_resources_proto_depIdxs = []int32{
 	2,  // 11: platform.v1.CreateApplicationResponse.application:type_name -> platform.v1.Application
 	2,  // 12: platform.v1.UpdateApplicationResponse.application:type_name -> platform.v1.Application
 	5,  // 13: platform.v1.ListApplicationMembersResponse.members:type_name -> platform.v1.ApplicationMember
-	6,  // 14: platform.v1.WorkspaceService.ListWorkspaces:input_type -> platform.v1.ListWorkspacesRequest
-	8,  // 15: platform.v1.WorkspaceService.GetWorkspace:input_type -> platform.v1.GetWorkspaceRequest
-	10, // 16: platform.v1.WorkspaceService.CreateWorkspace:input_type -> platform.v1.CreateWorkspaceRequest
-	12, // 17: platform.v1.WorkspaceService.UpdateWorkspace:input_type -> platform.v1.UpdateWorkspaceRequest
-	14, // 18: platform.v1.WorkspaceService.ArchiveWorkspace:input_type -> platform.v1.ArchiveWorkspaceRequest
-	16, // 19: platform.v1.WorkspaceService.ListWorkspaceMembers:input_type -> platform.v1.ListWorkspaceMembersRequest
-	18, // 20: platform.v1.WorkspaceService.AddWorkspaceMember:input_type -> platform.v1.AddWorkspaceMemberRequest
-	20, // 21: platform.v1.WorkspaceService.ChangeWorkspaceMemberRole:input_type -> platform.v1.ChangeWorkspaceMemberRoleRequest
-	22, // 22: platform.v1.WorkspaceService.RemoveWorkspaceMember:input_type -> platform.v1.RemoveWorkspaceMemberRequest
-	24, // 23: platform.v1.ApplicationService.ListApplications:input_type -> platform.v1.ListApplicationsRequest
-	26, // 24: platform.v1.ApplicationService.GetApplication:input_type -> platform.v1.GetApplicationRequest
-	28, // 25: platform.v1.ApplicationService.CreateApplication:input_type -> platform.v1.CreateApplicationRequest
-	30, // 26: platform.v1.ApplicationService.UpdateApplication:input_type -> platform.v1.UpdateApplicationRequest
-	32, // 27: platform.v1.ApplicationService.ArchiveApplication:input_type -> platform.v1.ArchiveApplicationRequest
-	34, // 28: platform.v1.ApplicationService.DeleteApplication:input_type -> platform.v1.DeleteApplicationRequest
-	36, // 29: platform.v1.ApplicationService.DeleteApplicationVolumes:input_type -> platform.v1.DeleteApplicationVolumesRequest
-	38, // 30: platform.v1.ApplicationService.ListApplicationMembers:input_type -> platform.v1.ListApplicationMembersRequest
-	40, // 31: platform.v1.ApplicationService.SetApplicationMember:input_type -> platform.v1.SetApplicationMemberRequest
-	42, // 32: platform.v1.ApplicationService.RemoveApplicationMember:input_type -> platform.v1.RemoveApplicationMemberRequest
-	7,  // 33: platform.v1.WorkspaceService.ListWorkspaces:output_type -> platform.v1.ListWorkspacesResponse
-	9,  // 34: platform.v1.WorkspaceService.GetWorkspace:output_type -> platform.v1.GetWorkspaceResponse
-	11, // 35: platform.v1.WorkspaceService.CreateWorkspace:output_type -> platform.v1.CreateWorkspaceResponse
-	13, // 36: platform.v1.WorkspaceService.UpdateWorkspace:output_type -> platform.v1.UpdateWorkspaceResponse
-	15, // 37: platform.v1.WorkspaceService.ArchiveWorkspace:output_type -> platform.v1.ArchiveWorkspaceResponse
-	17, // 38: platform.v1.WorkspaceService.ListWorkspaceMembers:output_type -> platform.v1.ListWorkspaceMembersResponse
-	19, // 39: platform.v1.WorkspaceService.AddWorkspaceMember:output_type -> platform.v1.AddWorkspaceMemberResponse
-	21, // 40: platform.v1.WorkspaceService.ChangeWorkspaceMemberRole:output_type -> platform.v1.ChangeWorkspaceMemberRoleResponse
-	23, // 41: platform.v1.WorkspaceService.RemoveWorkspaceMember:output_type -> platform.v1.RemoveWorkspaceMemberResponse
-	25, // 42: platform.v1.ApplicationService.ListApplications:output_type -> platform.v1.ListApplicationsResponse
-	27, // 43: platform.v1.ApplicationService.GetApplication:output_type -> platform.v1.GetApplicationResponse
-	29, // 44: platform.v1.ApplicationService.CreateApplication:output_type -> platform.v1.CreateApplicationResponse
-	31, // 45: platform.v1.ApplicationService.UpdateApplication:output_type -> platform.v1.UpdateApplicationResponse
-	33, // 46: platform.v1.ApplicationService.ArchiveApplication:output_type -> platform.v1.ArchiveApplicationResponse
-	35, // 47: platform.v1.ApplicationService.DeleteApplication:output_type -> platform.v1.DeleteApplicationResponse
-	37, // 48: platform.v1.ApplicationService.DeleteApplicationVolumes:output_type -> platform.v1.DeleteApplicationVolumesResponse
-	39, // 49: platform.v1.ApplicationService.ListApplicationMembers:output_type -> platform.v1.ListApplicationMembersResponse
-	41, // 50: platform.v1.ApplicationService.SetApplicationMember:output_type -> platform.v1.SetApplicationMemberResponse
-	43, // 51: platform.v1.ApplicationService.RemoveApplicationMember:output_type -> platform.v1.RemoveApplicationMemberResponse
-	33, // [33:52] is the sub-list for method output_type
-	14, // [14:33] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	44, // 14: platform.v1.ListApplicationEnvironmentsResponse.environments:type_name -> platform.v1.ApplicationEnvironment
+	44, // 15: platform.v1.EnableApplicationEnvironmentResponse.environment:type_name -> platform.v1.ApplicationEnvironment
+	6,  // 16: platform.v1.WorkspaceService.ListWorkspaces:input_type -> platform.v1.ListWorkspacesRequest
+	8,  // 17: platform.v1.WorkspaceService.GetWorkspace:input_type -> platform.v1.GetWorkspaceRequest
+	10, // 18: platform.v1.WorkspaceService.CreateWorkspace:input_type -> platform.v1.CreateWorkspaceRequest
+	12, // 19: platform.v1.WorkspaceService.UpdateWorkspace:input_type -> platform.v1.UpdateWorkspaceRequest
+	14, // 20: platform.v1.WorkspaceService.ArchiveWorkspace:input_type -> platform.v1.ArchiveWorkspaceRequest
+	16, // 21: platform.v1.WorkspaceService.ListWorkspaceMembers:input_type -> platform.v1.ListWorkspaceMembersRequest
+	18, // 22: platform.v1.WorkspaceService.AddWorkspaceMember:input_type -> platform.v1.AddWorkspaceMemberRequest
+	20, // 23: platform.v1.WorkspaceService.ChangeWorkspaceMemberRole:input_type -> platform.v1.ChangeWorkspaceMemberRoleRequest
+	22, // 24: platform.v1.WorkspaceService.RemoveWorkspaceMember:input_type -> platform.v1.RemoveWorkspaceMemberRequest
+	24, // 25: platform.v1.ApplicationService.ListApplications:input_type -> platform.v1.ListApplicationsRequest
+	26, // 26: platform.v1.ApplicationService.GetApplication:input_type -> platform.v1.GetApplicationRequest
+	28, // 27: platform.v1.ApplicationService.CreateApplication:input_type -> platform.v1.CreateApplicationRequest
+	30, // 28: platform.v1.ApplicationService.UpdateApplication:input_type -> platform.v1.UpdateApplicationRequest
+	32, // 29: platform.v1.ApplicationService.ArchiveApplication:input_type -> platform.v1.ArchiveApplicationRequest
+	34, // 30: platform.v1.ApplicationService.DeleteApplication:input_type -> platform.v1.DeleteApplicationRequest
+	36, // 31: platform.v1.ApplicationService.DeleteApplicationVolumes:input_type -> platform.v1.DeleteApplicationVolumesRequest
+	38, // 32: platform.v1.ApplicationService.ListApplicationMembers:input_type -> platform.v1.ListApplicationMembersRequest
+	40, // 33: platform.v1.ApplicationService.SetApplicationMember:input_type -> platform.v1.SetApplicationMemberRequest
+	42, // 34: platform.v1.ApplicationService.RemoveApplicationMember:input_type -> platform.v1.RemoveApplicationMemberRequest
+	45, // 35: platform.v1.ApplicationService.ListApplicationEnvironments:input_type -> platform.v1.ListApplicationEnvironmentsRequest
+	47, // 36: platform.v1.ApplicationService.EnableApplicationEnvironment:input_type -> platform.v1.EnableApplicationEnvironmentRequest
+	49, // 37: platform.v1.ApplicationService.DisableApplicationEnvironment:input_type -> platform.v1.DisableApplicationEnvironmentRequest
+	7,  // 38: platform.v1.WorkspaceService.ListWorkspaces:output_type -> platform.v1.ListWorkspacesResponse
+	9,  // 39: platform.v1.WorkspaceService.GetWorkspace:output_type -> platform.v1.GetWorkspaceResponse
+	11, // 40: platform.v1.WorkspaceService.CreateWorkspace:output_type -> platform.v1.CreateWorkspaceResponse
+	13, // 41: platform.v1.WorkspaceService.UpdateWorkspace:output_type -> platform.v1.UpdateWorkspaceResponse
+	15, // 42: platform.v1.WorkspaceService.ArchiveWorkspace:output_type -> platform.v1.ArchiveWorkspaceResponse
+	17, // 43: platform.v1.WorkspaceService.ListWorkspaceMembers:output_type -> platform.v1.ListWorkspaceMembersResponse
+	19, // 44: platform.v1.WorkspaceService.AddWorkspaceMember:output_type -> platform.v1.AddWorkspaceMemberResponse
+	21, // 45: platform.v1.WorkspaceService.ChangeWorkspaceMemberRole:output_type -> platform.v1.ChangeWorkspaceMemberRoleResponse
+	23, // 46: platform.v1.WorkspaceService.RemoveWorkspaceMember:output_type -> platform.v1.RemoveWorkspaceMemberResponse
+	25, // 47: platform.v1.ApplicationService.ListApplications:output_type -> platform.v1.ListApplicationsResponse
+	27, // 48: platform.v1.ApplicationService.GetApplication:output_type -> platform.v1.GetApplicationResponse
+	29, // 49: platform.v1.ApplicationService.CreateApplication:output_type -> platform.v1.CreateApplicationResponse
+	31, // 50: platform.v1.ApplicationService.UpdateApplication:output_type -> platform.v1.UpdateApplicationResponse
+	33, // 51: platform.v1.ApplicationService.ArchiveApplication:output_type -> platform.v1.ArchiveApplicationResponse
+	35, // 52: platform.v1.ApplicationService.DeleteApplication:output_type -> platform.v1.DeleteApplicationResponse
+	37, // 53: platform.v1.ApplicationService.DeleteApplicationVolumes:output_type -> platform.v1.DeleteApplicationVolumesResponse
+	39, // 54: platform.v1.ApplicationService.ListApplicationMembers:output_type -> platform.v1.ListApplicationMembersResponse
+	41, // 55: platform.v1.ApplicationService.SetApplicationMember:output_type -> platform.v1.SetApplicationMemberResponse
+	43, // 56: platform.v1.ApplicationService.RemoveApplicationMember:output_type -> platform.v1.RemoveApplicationMemberResponse
+	46, // 57: platform.v1.ApplicationService.ListApplicationEnvironments:output_type -> platform.v1.ListApplicationEnvironmentsResponse
+	48, // 58: platform.v1.ApplicationService.EnableApplicationEnvironment:output_type -> platform.v1.EnableApplicationEnvironmentResponse
+	50, // 59: platform.v1.ApplicationService.DisableApplicationEnvironment:output_type -> platform.v1.DisableApplicationEnvironmentResponse
+	38, // [38:60] is the sub-list for method output_type
+	16, // [16:38] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_resources_proto_init() }
@@ -3060,7 +3584,7 @@ func file_platform_v1_resources_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_resources_proto_rawDesc), len(file_platform_v1_resources_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   44,
+			NumMessages:   51,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

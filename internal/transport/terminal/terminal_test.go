@@ -27,25 +27,37 @@ const (
 // ---------------------------------------------------------------------------
 
 type fakeResolver struct {
-	mu     sync.Mutex
-	target Target
-	err    error
-	calls  int
+	mu      sync.Mutex
+	target  Target
+	err     error
+	calls   int
+	lastEnv string
 }
 
-func (r *fakeResolver) ResolveTerminalTarget(_ context.Context, principal authorization.Principal, workspaceID, appID string) (Target, error) {
+func (r *fakeResolver) ResolveTerminalTarget(_ context.Context, principal authorization.Principal, workspaceID, appID, envIDOrSlug string) (Target, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls++
+	r.lastEnv = envIDOrSlug
 	if r.err != nil {
 		return Target{}, r.err
 	}
 	target := r.target
 	if target.WorkspaceID == "" {
-		target = Target{NodeID: "node_1", WorkspaceID: workspaceID, ApplicationID: appID, SpaceSlug: "alpha", AppName: "demo"}
+		slug := envIDOrSlug
+		if slug == "" {
+			slug = "prod"
+		}
+		target = Target{NodeID: "node_1", WorkspaceID: workspaceID, ApplicationID: appID, SpaceSlug: "alpha", AppName: "demo", EnvironmentSlug: slug}
 	}
 	_ = principal
 	return target, nil
+}
+
+func (r *fakeResolver) lastEnvParam() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastEnv
 }
 
 func (r *fakeResolver) callCount() int {
@@ -536,5 +548,46 @@ func TestHandleWorkerOutputUnknownSessionIsNoop(t *testing.T) {
 	}
 	if err := f.broker.HandleWorkerOutput(nil); err != nil {
 		t.Fatalf("nil output must be a no-op, got %v", err)
+	}
+}
+
+func TestEnvironmentQuerySetsWorkerExecEnvironmentSlug(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		query    string
+		wantEnv  string
+		wantSlug string
+	}{
+		{name: "environment_id param", query: "?environment_id=staging", wantEnv: "staging", wantSlug: "staging"},
+		{name: "env fallback param", query: "?env=dev", wantEnv: "dev", wantSlug: "dev"},
+		{name: "default empty param", query: "", wantEnv: "", wantSlug: "prod"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, true, BrokerConfig{}, func(_ *fakeResolver, transport *fakeTransport) {
+				transport.onCommand = func(cmd *platformv1.WorkerExecCommand) {
+					if cmd.Kind == KindOpen {
+						transport.emit(&platformv1.WorkerExecOutput{SessionId: cmd.SessionId, Kind: KindOpened})
+					}
+				}
+			})
+			header := http.Header{}
+			header.Set("Origin", testPublicBaseURL)
+			conn, _, err := websocket.DefaultDialer.Dial(f.terminalURL()+tc.query, header)
+			if err != nil {
+				t.Fatalf("dial with query %q: %v", tc.query, err)
+			}
+			defer func() { _ = conn.Close() }()
+			ready := readJSONFrame(t, conn)
+			if ready["type"] != ServerFrameReady {
+				t.Fatalf("expected ready frame, got %v", ready)
+			}
+			if got := f.resolver.lastEnvParam(); got != tc.wantEnv {
+				t.Fatalf("resolver env param = %q, want %q", got, tc.wantEnv)
+			}
+			opens := f.transport.waitForKind(t, KindOpen, 1)
+			if opens[0].EnvironmentSlug != tc.wantSlug {
+				t.Fatalf("WorkerExecCommand.EnvironmentSlug = %q, want %q", opens[0].EnvironmentSlug, tc.wantSlug)
+			}
+		})
 	}
 }

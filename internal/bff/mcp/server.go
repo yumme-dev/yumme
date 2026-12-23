@@ -171,7 +171,8 @@ type appTarget struct {
 	ApplicationID string `json:"applicationId" jsonschema:"应用 ID"`
 }
 
-func validID(v string) bool { return resourceIDPattern.MatchString(v) }
+func validID(v string) bool          { return resourceIDPattern.MatchString(v) }
+func validOptionalEnv(v string) bool { return v == "" || validID(v) }
 func validKey(v string) bool {
 	return len(v) > 0 && len(v) <= 128 && v == strings.TrimSpace(v) && !strings.ContainsAny(v, "\x00\r\n")
 }

@@ -143,15 +143,15 @@ func TestRunBackupJobPostgresBackupSpec(t *testing.T) {
 		t.Fatalf("auth卷应以0400挂载临时Secret: %+v", authVolume)
 	}
 
-	if len(podSpec.InitContainers) != 1 || len(podSpec.Containers) != 1 {
-		t.Fatalf("应为init+main双容器: %d/%d", len(podSpec.InitContainers), len(podSpec.Containers))
+	if len(podSpec.InitContainers) != 0 || len(podSpec.Containers) != 2 {
+		t.Fatalf("备份Job应使用双主容器(无init容器以兼容kube-router NetworkPolicy): %d/%d", len(podSpec.InitContainers), len(podSpec.Containers))
 	}
-	dump := podSpec.InitContainers[0]
+	dump := podSpec.Containers[0]
 	if dump.Name != "dump" || dump.Image != spec.DBImage || len(dump.Command) != 3 || dump.Command[0] != "sh" || dump.Command[1] != "-ec" {
 		t.Fatalf("dump容器应为数据库镜像的sh脚本: %+v", dump)
 	}
 	script := dump.Command[2]
-	for _, fragment := range []string{"PGPASSWORD", "cat /run/backup-auth/db-password", "pg_dump", "-Fc", "-Z6", "/backup-work/dump.bin", "$DB_HOST", "$DB_PORT", "$DB_USER", "$DB_NAME"} {
+	for _, fragment := range []string{"PGPASSWORD", "cat /run/backup-auth/db-password", "pg_isready", "pg_dump", "-Fc", "-Z6", "/backup-work/dump.bin", "/backup-work/.dump-done", "/backup-work/.dump-failed", "$DB_HOST", "$DB_PORT", "$DB_USER", "$DB_NAME"} {
 		if !strings.Contains(script, fragment) {
 			t.Fatalf("pg_dump脚本缺少 %q: %s", fragment, script)
 		}
@@ -170,12 +170,12 @@ func TestRunBackupJobPostgresBackupSpec(t *testing.T) {
 		t.Fatalf("dump容器环境变量不符: %+v", envNames)
 	}
 
-	transfer := podSpec.Containers[0]
+	transfer := podSpec.Containers[1]
 	if transfer.Name != "transfer" || transfer.Image != spec.HelperImage {
 		t.Fatalf("transfer容器应为worker镜像: %+v", transfer)
 	}
 	uploadCommand := strings.Join(transfer.Command, " ")
-	for _, fragment := range []string{"backup-transfer", "upload", "--url " + spec.TransferURL, "--token-file /run/backup-auth/token", "--file /backup-work/dump.bin"} {
+	for _, fragment := range []string{"backup-transfer", "upload", "--url " + spec.TransferURL, "--token-file /run/backup-auth/token", "--file /backup-work/dump.bin", "--wait-ready /backup-work/.dump-done", "--fail-marker /backup-work/.dump-failed"} {
 		if !strings.Contains(uploadCommand, fragment) {
 			t.Fatalf("上传命令缺少 %q: %s", fragment, uploadCommand)
 		}
@@ -264,8 +264,8 @@ func TestRunBackupJobMySQLSpecs(t *testing.T) {
 			t.Fatalf("MySQL备份Job应完成: %+v", result)
 		}
 		job, _ := client.BatchV1().Jobs(spec.Namespace).Get(context.Background(), jobName, metav1.GetOptions{})
-		script := job.Spec.Template.Spec.InitContainers[0].Command[2]
-		for _, fragment := range []string{"MYSQL_PWD", "cat /run/backup-auth/db-password", "mysqldump", "--single-transaction", "--routines", "--triggers", "--no-tablespaces", "| gzip -c > /backup-work/dump.bin", "$DB_NAME"} {
+		script := job.Spec.Template.Spec.Containers[0].Command[2]
+		for _, fragment := range []string{"MYSQL_PWD", "cat /run/backup-auth/db-password", "mysqladmin ping", "mysqldump", "--single-transaction", "--routines", "--triggers", "--no-tablespaces", "| gzip -c > /backup-work/dump.bin", "/backup-work/.dump-done", "$DB_NAME"} {
 			if !strings.Contains(script, fragment) {
 				t.Fatalf("mysqldump脚本缺少 %q: %s", fragment, script)
 			}
@@ -309,13 +309,13 @@ func TestRunBackupJobRedisSpecs(t *testing.T) {
 			t.Fatalf("Redis备份Job应完成: %+v", result)
 		}
 		job, _ := client.BatchV1().Jobs(spec.Namespace).Get(context.Background(), jobName, metav1.GetOptions{})
-		dump := job.Spec.Template.Spec.InitContainers[0]
-		transfer := job.Spec.Template.Spec.Containers[0]
+		dump := job.Spec.Template.Spec.Containers[0]
+		transfer := job.Spec.Template.Spec.Containers[1]
 		if dump.Image != spec.HelperImage || transfer.Image != spec.HelperImage {
 			t.Fatalf("Redis两个容器都应为worker镜像: %s %s", dump.Image, transfer.Image)
 		}
 		dumpCommand := strings.Join(dump.Command, " ")
-		for _, fragment := range []string{"backup-transfer", "redis-dump", "--host " + spec.TargetHost, "--port 6379", "--password-file /run/backup-auth/db-password", "--file /backup-work/dump.bin"} {
+		for _, fragment := range []string{"backup-transfer", "redis-dump", "--host " + spec.TargetHost, "--port 6379", "--password-file /run/backup-auth/db-password", "--file /backup-work/dump.bin", "--ready-marker /backup-work/.dump-done", "--fail-marker /backup-work/.dump-failed"} {
 			if !strings.Contains(dumpCommand, fragment) {
 				t.Fatalf("redis-dump命令缺少 %q: %s", fragment, dumpCommand)
 			}
@@ -361,7 +361,7 @@ func TestRunBackupJobCABundle(t *testing.T) {
 		t.Fatalf("Secret应携带CA捆绑包: %+v", secret.Data)
 	}
 	job, _ := client.BatchV1().Jobs(spec.Namespace).Get(context.Background(), jobName, metav1.GetOptions{})
-	transfer := job.Spec.Template.Spec.Containers[0]
+	transfer := job.Spec.Template.Spec.Containers[1]
 	found := false
 	for _, item := range transfer.Env {
 		if item.Name == "SSL_CERT_FILE" && item.Value == "/run/backup-auth/ca-bundle.crt" {

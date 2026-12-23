@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -383,7 +384,13 @@ func (r *Runtime) FollowLogs(ctx context.Context, c RuntimeChange, request LogRe
 		return nil, err
 	}
 	a := r.adapter
-	if request.Namespace != a.runtimeNamespace(c) || request.Container != "app" {
+	ns := a.runtimeNamespace(c)
+	if request.Namespace != ns || request.Container != "app" {
+		return nil, ErrOwnership
+	}
+	// Reject system/build namespaces explicitly and require space-scoped
+	// releases to target a valid <env>-<space> runtime namespace.
+	if isForbiddenRuntimeNamespace(request.Namespace) || (c.Release.SpaceSlug != "" && !ValidRuntimeNamespace(request.Namespace)) {
 		return nil, ErrOwnership
 	}
 	p, err := a.client.CoreV1().Pods(request.Namespace).Get(ctx, request.PodName, metav1.GetOptions{})
@@ -412,11 +419,12 @@ func (a *Adapter) buildNamespace(t BuildTask) string {
 	return a.config.BuildNamespace
 }
 
-// runtimeNamespace 返回运行变更的命名空间：命令携带空间标识时按统一命名规范
-// 派生 prod-<space_slug>，否则回退到安装配置的固定命名空间。
+// runtimeNamespace returns <env>-<space> when SpaceSlug is set (defaulting an
+// empty EnvironmentSlug to prod), or falls back to the configured legacy fixed
+// RuntimeNamespace.
 func (a *Adapter) runtimeNamespace(c RuntimeChange) string {
 	if c.Release.SpaceSlug != "" {
-		return RuntimeNamespaceFor(c.Release.SpaceSlug)
+		return RuntimeNamespaceForEnv(c.Release.EnvironmentSlug, c.Release.SpaceSlug)
 	}
 	return a.config.RuntimeNamespace
 }
@@ -442,14 +450,34 @@ func (a *Adapter) BootstrapBuildNamespace(ctx context.Context, spaceSlug, worksp
 	return a.ensureNamespace(ctx, name, labels)
 }
 
-// BootstrapRuntimeNamespace 确保 prod-<space_slug> 存在，打归属标签并下发
-// 空间隔离 NetworkPolicy（同命名空间与 Traefik 可入站，2026-10-26 设计 §6）。
+// BootstrapRuntimeNamespace ensures prod-<space_slug> exists with platform
+// ownership labels and the workspace isolation NetworkPolicy.
 func (a *Adapter) BootstrapRuntimeNamespace(ctx context.Context, spaceSlug, workspaceID string) error {
-	name := RuntimeNamespaceFor(spaceSlug)
+	return a.BootstrapRuntimeNamespaceForEnv(ctx, "", spaceSlug, workspaceID)
+}
+
+// BootstrapRuntimeNamespaceForEnv ensures <env>-<space_slug> (defaulting an
+// empty envSlug to prod) exists with platform ownership labels and the
+// workspace isolation NetworkPolicy.
+func (a *Adapter) BootstrapRuntimeNamespaceForEnv(ctx context.Context, envSlug, spaceSlug, workspaceID string) error {
+	env := envSlug
+	if env == "" {
+		env = naming.DefaultEnvironmentSlug
+	}
+	if !naming.ValidEnvironmentSlug(env) {
+		return fmt.Errorf("%w: environment_slug %q", ErrInvalid, envSlug)
+	}
+	if spaceSlug != "" && !naming.ValidWorkspaceSlug(spaceSlug) {
+		return fmt.Errorf("%w: space_slug %q", ErrInvalid, spaceSlug)
+	}
+	name := RuntimeNamespaceForEnv(env, spaceSlug)
+	if spaceSlug != "" && !ValidRuntimeNamespace(name) {
+		return fmt.Errorf("%w: runtime namespace %q", ErrInvalid, name)
+	}
 	labels := map[string]string{
 		LabelManaged:     "worker",
 		LabelWorkspace:   workspaceID,
-		"yumme.dev/env":  EnvProd,
+		"yumme.dev/env":  env,
 		"yumme.dev/role": "runtime",
 	}
 	if err := a.ensureNamespace(ctx, name, labels); err != nil {

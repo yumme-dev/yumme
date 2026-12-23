@@ -9,6 +9,7 @@ import { useTheme } from "../lib/theme";
 import { shortValue } from "../lib/format";
 import { Empty, Notice } from "./console-kit";
 import { StatusBadge } from "./status-badge";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
@@ -34,8 +35,8 @@ type TerminalControlFrame =
 /**
  * Builds the terminal WebSocket URL following the gateway contract:
  * `${protocol}//${host}/ws/workspaces/:workspaceId/apps/:appId/terminal?shell=..&cols=..&rows=..`.
- * `pod` is optional: when non-empty it is appended as `&pod=..` so multi-replica apps
- * can target a specific instance; omitting it preserves the exact original URL.
+ * `pod` and `environmentId` are optional: when non-empty they are appended as
+ * `&pod=..` and `&environment_id=..`; omitting them preserves the exact original URL.
  */
 export function buildTerminalUrl(
   workspaceId: string,
@@ -44,10 +45,12 @@ export function buildTerminalUrl(
   cols: number,
   rows: number,
   pod?: string,
+  environmentId?: string,
 ): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const podQuery = pod ? `&pod=${encodeURIComponent(pod)}` : "";
-  return `${protocol}//${window.location.host}/ws/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(applicationId)}/terminal?shell=${shell}&cols=${cols}&rows=${rows}${podQuery}`;
+  const envQuery = environmentId ? `&environment_id=${encodeURIComponent(environmentId)}` : "";
+  return `${protocol}//${window.location.host}/ws/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(applicationId)}/terminal?shell=${shell}&cols=${cols}&rows=${rows}${podQuery}${envQuery}`;
 }
 
 // Resolve semantic palette entries at call time so the terminal follows the
@@ -79,6 +82,8 @@ export function RuntimeTerminal({
   running,
   pods,
   desiredReplicas,
+  environmentId,
+  environmentSlug,
 }: {
   workspaceId: string;
   applicationId: string;
@@ -87,6 +92,10 @@ export function RuntimeTerminal({
   /** Known pod instances for multi-replica apps; omit (or keep <= 1) for the single-instance UI. */
   pods?: string[];
   desiredReplicas?: number;
+  /** Target deployment environment ID forwarded as `environment_id` on the WebSocket URL. */
+  environmentId?: string;
+  /** Human-readable environment slug shown in the terminal header. */
+  environmentSlug?: string;
 }) {
   const [shell, setShell] = useState<TerminalShell>("sh");
   const [pod, setPod] = useState("");
@@ -182,7 +191,9 @@ export function RuntimeTerminal({
     const cols = dimensions?.cols ?? 80;
     const rows = dimensions?.rows ?? 24;
 
-    const socket = new WebSocket(buildTerminalUrl(workspaceId, applicationId, shell, cols, rows, effectivePod || undefined));
+    const socket = new WebSocket(
+      buildTerminalUrl(workspaceId, applicationId, shell, cols, rows, effectivePod || undefined, environmentId || undefined),
+    );
     socket.binaryType = "arraybuffer";
     socketRef.current = socket;
 
@@ -220,7 +231,7 @@ export function RuntimeTerminal({
       // A clean manual disconnect (already "idle") keeps its state; everything else reads as exited.
       setStatus((current) => (current === "idle" ? current : "exited"));
     };
-  }, [applicationId, effectivePod, shell, workspaceId]);
+  }, [applicationId, effectivePod, environmentId, shell, workspaceId]);
 
   if (!canExec) {
     return (
@@ -249,7 +260,14 @@ export function RuntimeTerminal({
     <section className="section space-y-4" aria-label="容器终端">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="section-title">容器终端</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="section-title">容器终端</h3>
+            {environmentSlug && (
+              <Badge variant="outline" className="font-mono">
+                {environmentSlug}
+              </Badge>
+            )}
+          </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             通过控制面 WebSocket 直连应用容器内的交互式 Shell，会话建立与断开均记入审计日志。
           </p>

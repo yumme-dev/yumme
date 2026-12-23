@@ -37,6 +37,14 @@ service InventoryService {
   rpc CheckPlatformUpgrade(CheckPlatformUpgradeRequest) returns (CheckPlatformUpgradeResponse);
   // Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
   rpc TriggerPlatformUpgrade(TriggerPlatformUpgradeRequest) returns (TriggerPlatformUpgradeResponse);
+  // Deployment environments: named cluster/build/registry/domain targets an
+  // application can be deployed into. The built-in default environment
+  // (slug "prod") cannot be created or deleted, only updated in place.
+  rpc ListEnvironments(ListEnvironmentsRequest) returns (ListEnvironmentsResponse);
+  rpc CreateEnvironment(CreateEnvironmentRequest) returns (CreateEnvironmentResponse);
+  rpc UpdateEnvironment(UpdateEnvironmentRequest) returns (UpdateEnvironmentResponse);
+  rpc DeleteEnvironment(DeleteEnvironmentRequest) returns (DeleteEnvironmentResponse);
+  rpc SetDefaultEnvironment(SetDefaultEnvironmentRequest) returns (SetDefaultEnvironmentResponse);
 }
 message ExecutionNode {
   string id = 1; string name = 2; string worker_id = 3; string status = 4; string cluster_node_uid = 5;
@@ -60,6 +68,8 @@ message ExecutionSummary {
   int64 policy_revision = 1; string platform = 2; string node_id = 3; string node_name = 4;
   string image_repository = 5; string default_domain = 6; ExecutionResources resource_default = 7;
   ExecutionResources resource_limits = 8; bool auto_recovery_enabled = 9; bool ready = 10; string reason = 11;
+  // Resolved deployment environment; "" resolves to the built-in default.
+  string environment_id = 12; string environment_slug = 13;
 }
 message ListNodesRequest { int32 limit = 1; string cursor = 2; }
 message ListNodesResponse { repeated ExecutionNode nodes = 1; string next_cursor = 2; }
@@ -84,7 +94,7 @@ message SaveExecutionPolicyRequest {
   ExecutionResources resource_default = 6; ExecutionResources resource_limits = 7; bool auto_recovery_enabled = 8; int64 expected_revision = 9;
 }
 message SaveExecutionPolicyResponse { ExecutionPolicy policy = 1; }
-message ResolveExecutionRequest { string workspace_id = 1; string application_id = 2; int64 expected_policy_revision = 3; bool runtime = 4; }
+message ResolveExecutionRequest { string workspace_id = 1; string application_id = 2; int64 expected_policy_revision = 3; bool runtime = 4; string environment_id = 5; }
 message ResolveExecutionResponse { ExecutionSummary summary = 1; }
 message DomainTLSSecret { string domain = 1; string secret_name = 2; }
 // 域必须已由发布声明占用；secret_name 合法 DNS1123 子域，空串解除绑定。
@@ -212,3 +222,52 @@ message TriggerPlatformUpgradeResponse {
   string migrate_job_name = 4;
   string message = 5;
 }
+// Deployment environment: one cluster node + build node + registry + base
+// domain combination applications are deployed into. The built-in default
+// environment carries the former instance-wide execution policy.
+message Environment {
+  string id = 1;
+  string slug = 2;
+  string name = 3;
+  string description = 4;
+  string cluster_node_id = 5;
+  string cluster_node_name = 6;
+  string build_node_id = 7;
+  string registry_id = 8;
+  string repository_prefix = 9;
+  string base_domain = 10;
+  ExecutionResources resource_default = 11;
+  ExecutionResources resource_limits = 12;
+  bool auto_recovery_enabled = 13;
+  int32 sort_order = 14;
+  bool is_default = 15;
+  int64 revision = 16;
+  string created_at = 17;
+  string updated_at = 18;
+}
+message ListEnvironmentsRequest {}
+message ListEnvironmentsResponse { repeated Environment environments = 1; }
+message CreateEnvironmentRequest {
+  string slug = 1; string name = 2; string description = 3;
+  string cluster_node_id = 4; string build_node_id = 5; string registry_id = 6;
+  string repository_prefix = 7; string base_domain = 8;
+  ExecutionResources resource_default = 9; ExecutionResources resource_limits = 10;
+  bool auto_recovery_enabled = 11; int32 sort_order = 12; bool is_default = 13;
+}
+message CreateEnvironmentResponse { Environment environment = 1; }
+// Update mutates an existing environment in place; expected_revision guards
+// concurrent edits. The slug is immutable after creation.
+message UpdateEnvironmentRequest {
+  string environment_id = 1; string name = 2; string description = 3;
+  string cluster_node_id = 4; string build_node_id = 5; string registry_id = 6;
+  string repository_prefix = 7; string base_domain = 8;
+  ExecutionResources resource_default = 9; ExecutionResources resource_limits = 10;
+  bool auto_recovery_enabled = 11; int32 sort_order = 12; int64 expected_revision = 13;
+}
+message UpdateEnvironmentResponse { Environment environment = 1; }
+message DeleteEnvironmentRequest { string environment_id = 1; }
+message DeleteEnvironmentResponse {}
+// Move the built-in default marker to another environment atomically; the
+// previous default keeps serving existing deployments until re-promoted.
+message SetDefaultEnvironmentRequest { string environment_id = 1; }
+message SetDefaultEnvironmentResponse { Environment environment = 1; }

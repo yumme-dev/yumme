@@ -106,7 +106,8 @@ func TestCreateGitBuildAutoDeployRevisionResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Unconfirmed latest revision is rejected.
-	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,revision,confirmed,spec,created_by) VALUES ('601','201','301',1,FALSE,'{}','102')")
+	envID := defaultEnvID(t, e)
+	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,environment_id,revision,confirmed,spec,created_by) VALUES ('601','201','301',?,1,FALSE,'{}','102')", envID)
 	if _, err := e.service.CreateGitBuild(ctx, e.admin, "201", "301", in); err == nil {
 		t.Fatal("unconfirmed runtime config accepted")
 	}

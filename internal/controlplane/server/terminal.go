@@ -6,14 +6,16 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/transport/terminal"
 	"gorm.io/gorm"
 )
 
 // terminalTargets resolves the browser terminal route onto the worker node
-// that currently hosts the application: it enforces authorization.RuntimeWrite
-// inside the access layer and reads the frozen placement from
+// that currently hosts the application in the target environment: it enforces
+// authorization.RuntimeWrite inside the access layer, resolves the environment
+// (default when envIDOrSlug is empty), and reads the frozen placement from
 // application_runtime_states (node identity columns), plus the workspace slug
 // and application name. authorization errors are passed through unchanged so
 // the terminal handler maps them onto 401/403/404/503.
@@ -22,10 +24,14 @@ type terminalTargets struct {
 	access *authorization.Access
 }
 
-func (t terminalTargets) ResolveTerminalTarget(ctx context.Context, principal authorization.Principal, workspaceID, appID string) (terminal.Target, error) {
+func (t terminalTargets) ResolveTerminalTarget(ctx context.Context, principal authorization.Principal, workspaceID, appID, envIDOrSlug string) (terminal.Target, error) {
 	var target terminal.Target
 	err := t.access.Do(ctx, principal, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := t.access.Application(tx, current, workspaceID, appID, authorization.RuntimeWrite); err != nil {
+			return err
+		}
+		env, envFound, err := inventory.ResolveEnvironment(tx, envIDOrSlug)
+		if err != nil {
 			return err
 		}
 		var row struct {
@@ -33,21 +39,35 @@ func (t terminalTargets) ResolveTerminalTarget(ctx context.Context, principal au
 			Slug   string
 			Name   string
 		}
-		// application_runtime_states 每个应用一行：冻结的放置列（node_id 非空）即
-		// 当前宿主节点；尚未部署的应用没有放置，按 not_found 掩盖存在性。
-		err := tx.Table("application_runtime_states").
+		// application_runtime_states carries one row per (application, environment):
+		// the frozen node_id is the owning cluster node; undeployed environments
+		// return not_found to avoid leaking resource existence.
+		query := tx.Table("application_runtime_states").
 			Select("application_runtime_states.node_id AS node_id, workspaces.slug AS slug, applications.name AS name").
 			Joins("JOIN workspaces ON workspaces.id = application_runtime_states.workspace_id").
 			Joins("JOIN applications ON applications.id = application_runtime_states.application_id").
-			Where("application_runtime_states.workspace_id = ? AND application_runtime_states.application_id = ? AND application_runtime_states.node_id IS NOT NULL", workspaceID, appID).
-			Take(&row).Error
+			Where("application_runtime_states.workspace_id = ? AND application_runtime_states.application_id = ? AND application_runtime_states.node_id IS NOT NULL", workspaceID, appID)
+		if envFound && env.IsDefault {
+			query = query.Where("application_runtime_states.environment_id IN (?, 0)", env.ID).
+				Order("CASE WHEN application_runtime_states.environment_id = 0 THEN 1 ELSE 0 END")
+		} else {
+			query = query.Where("application_runtime_states.environment_id = ?", env.ID)
+		}
+		err = query.Take(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && row.NodeID == "") {
 			return authorization.ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		target = terminal.Target{NodeID: row.NodeID, WorkspaceID: workspaceID, ApplicationID: appID, SpaceSlug: row.Slug, AppName: row.Name}
+		target = terminal.Target{
+			NodeID:          row.NodeID,
+			WorkspaceID:     workspaceID,
+			ApplicationID:   appID,
+			SpaceSlug:       row.Slug,
+			AppName:         row.Name,
+			EnvironmentSlug: env.Slug,
+		}
 		return nil
 	})
 	if err != nil {

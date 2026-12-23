@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	appsv1 "k8s.io/api/apps/v1"
@@ -29,11 +30,15 @@ import (
 // Release 是控制面已验证、不可变的发布快照。Placement不得由应用输入或当前默认策略重新计算。
 type Release struct {
 	ID, WorkspaceID, ApplicationID, Image string
-	// SpaceSlug/AppName 统一命名派生源：运行命名空间 prod-<space_slug>，
-	// Deployment/Service 名称 <app_name>-default（2026-10-26 设计）。
+	// SpaceSlug, AppName, and EnvironmentSlug derive runtime resource naming:
+	// runtime namespace <environment_slug>-<space_slug> (defaulting empty
+	// environment to prod) and Deployment/Service <app_name>-default.
 	SpaceSlug, AppName string
-	ConfigRevision     int64
-	Placement          NodeTarget
+	// EnvironmentSlug is tagged with omitempty so legacy prod releases without
+	// an explicit slug keep the exact same JSON snapshot fingerprint.
+	EnvironmentSlug string `json:"environmentSlug,omitempty"`
+	ConfigRevision  int64
+	Placement       NodeTarget
 	// DirectImage marks externally supplied OCI image references (e.g. nginx:alpine).
 	// Tagged with omitempty so existing v0.1.0 build-artifact releases keep the
 	// exact same JSON snapshot fingerprint across upgrades.
@@ -79,6 +84,12 @@ func (c RuntimeChange) validate() error {
 		if !validIdentity(id) {
 			return ErrInvalid
 		}
+	}
+	if c.Release.EnvironmentSlug != "" && !naming.ValidEnvironmentSlug(c.Release.EnvironmentSlug) {
+		return fmt.Errorf("%w: environment_slug", ErrInvalid)
+	}
+	if c.Release.SpaceSlug != "" && !naming.ValidWorkspaceSlug(c.Release.SpaceSlug) {
+		return fmt.Errorf("%w: space_slug", ErrInvalid)
 	}
 	if c.ExpectedGeneration < 1 || c.Release.ConfigRevision < 1 {
 		return fmt.Errorf("%w: generation/revision", ErrInvalid)
@@ -715,6 +726,12 @@ func (r *Runtime) PruneOldReleases(ctx context.Context, c RuntimeChange, keepLas
 		if !validIdentity(id) {
 			return 0, fmt.Errorf("%w: 发布身份", ErrInvalid)
 		}
+	}
+	if c.Release.EnvironmentSlug != "" && !naming.ValidEnvironmentSlug(c.Release.EnvironmentSlug) {
+		return 0, fmt.Errorf("%w: environment_slug", ErrInvalid)
+	}
+	if c.Release.SpaceSlug != "" && !naming.ValidWorkspaceSlug(c.Release.SpaceSlug) {
+		return 0, fmt.Errorf("%w: space_slug", ErrInvalid)
 	}
 	a := r.adapter
 	namespace := a.runtimeNamespace(c)

@@ -27,11 +27,13 @@
 - **统一应用模型与三种交付模式**：
   - **源码部署** — 支持本地归档上传或接入 Git 仓库 Webhook（`GitHub` / `Gitea` / `Forgejo` / `GitLab` 验签），按源码自动选择 `Dockerfile` 或免配置 **Railpack**，由无根（rootless）BuildKit 构建推送镜像。
   - **镜像直部署** — 跳过构建直接部署公网或私有 OCI 镜像（`yumme deploy --image ghcr.io/org/app:v1.0.0`），完整支持发布、回滚与启停，控制面零镜像仓库网络依赖。
-  - **模板一键部署** — 内置 4 类 9 个常用中间件与开源应用模板：**PostgreSQL 18**、**Redis 8**、**MySQL 8.4**、**Apache Kafka 3.9（KRaft）**、**Apache Pulsar 4.0**、**RustFS**、**Grafana**、**VictoriaMetrics**、**VictoriaLogs**，支持 `TCP` 内网服务与多端口 `extra_ports`。
+  - **声明式模板一键部署** — 全部模板持久化于控制面数据库（`catalog_templates`），内置 4 类 9 个常用中间件与开源应用模板（**PostgreSQL 18**、**Redis 8**、**MySQL 8.4**、**Apache Kafka 3.9（KRaft）**、**Apache Pulsar 4.0**、**RustFS**、**Grafana**、**VictoriaMetrics**、**VictoriaLogs**），并支持全局管理员通过控制台或 MCP 以 JSON/YAML 自定义与维护模板，支持 `TCP` 内网服务与多端口 `extra_ports`。
+- **单应用多环境、多集群与零重构建一键晋级（Promote）** — 可定义多个部署环境（如 `dev` / `staging` / `prod`）并分别绑定独立已登记的 k3s 集群、仓库与默认根域名；构建保持应用级并产出不可变摘要镜像，运行配置、`<env>-<space>` 命名空间、域名、日志/指标/终端与备份按环境隔离，支持跨环境/跨集群零重构建一键晋级。
+- **数据库定时备份与一键恢复** — PostgreSQL / MySQL / Redis 模板应用原生支持 UTC Cron 定时备份、手动备份、保留份数自动修剪与一键覆盖恢复：集群内非 root 一次性 Job 执行，经控制面 AEAD 短期令牌流式直传对象存储（零 SSH、零 S3 凭据泄露），恢复先 fail-closed 校验 SHA-256 摘要，支持浏览器会话认证下载。
 - **无状态控制面与多副本高可用（HA）** — `yumme-server` 不依赖任何本地持久磁盘，支持 `replicas >= 2` 无会话粘滞部署：PostgreSQL 事务级咨询锁串行授权、Redis 租约选主调度单例后台循环、跨副本 Redis Pub/Sub 中继（网关 RPC 与容器 Web 终端）、`/readyz` 排空停机，以及 30 秒证书热重载与多 CA 滚动轮换。
-- **零 SSH 集群级 Worker** — 每个 k3s 集群仅需运行 1 个无状态 `yumme-worker`，主动经 mTLS 双向长连接接入控制面（无需 SSH 密钥、无需开放节点入站端口），承担构建、部署、实时日志/指标采集与容器 Web 终端，并由本地 journal 保证事件幂等不丢。
-- **异构并发构建与全链路自动 GC** — BuildKit 拆分为 **shared / dedicated** 双 DaemonSet，启动时按宿主机 CPU/内存自适应计算 `max-parallelism` 与缓存 GC 上限；同应用构建互斥（新提交自动 `SUPERSEDED` 排队旧单）、多节点缓存亲和粘性路由；部署后自动修剪超出「当前 + 最近 5 个历史发布」的 K8s ConfigMap/Secret；控制面每小时按引用核验回收无主镜像清单（永久保护所有发布/回滚引用），内置仓库每日凌晨自动回收 RustFS S3 无引用镜像层 blob。
-- **应用多副本与多架构支持（`amd64` / `arm64`）** — 无状态应用支持 **1～16 副本**与零停机滚动更新（`maxUnavailable=0, maxSurge=1`），带 RWO 持久卷应用强制单副本 fail-closed 保护；支持每 Pod 实时日志/监控与指定副本 Web 终端（`/bin/sh` / `/bin/bash`）；构建、产物校验与运行调度全面支持 `linux/amd64` 与 `linux/arm64`。
+- **零 SSH 集群级 Worker 与控制台一键自升级** — 每个 k3s 集群仅需运行 1 个无状态 `yumme-worker`，主动经 mTLS 双向长连接接入控制面（无需 SSH 密钥、无需开放节点入站端口），承担构建、部署、实时日志/指标采集、容器 Web 终端与控制台平台一键自升级（迁移 Job 失败自动中止 → 滚动更新 `yumme-server` → 更新 `yumme-worker`），并由本地 journal 保证事件幂等不丢。
+- **异构并发构建、缓存清理与全链路自动 GC** — BuildKit 拆分为 **shared / dedicated** 双 DaemonSet，启动时按宿主机 CPU/内存自适应计算 `max-parallelism` 与缓存 GC 上限，支持控制台单节点/全集群一键 `buildctl prune` 释放构建缓存；同应用构建互斥（新提交自动 `SUPERSEDED` 排队旧单）、多节点缓存亲和粘性路由；部署后自动修剪超出「当前 + 最近 5 个历史发布」的 K8s ConfigMap/Secret；控制面每小时按引用核验回收无主镜像清单（永久保护所有发布/回滚引用），内置仓库每日凌晨自动回收 RustFS S3 无引用镜像层 blob。
+- **应用多副本与全链路多架构（`amd64` / `arm64`）** — 无状态应用支持 **1～16 副本**与零停机滚动更新（`maxUnavailable=0, maxSurge=1`），带 RWO 持久卷应用强制单副本 fail-closed 保护；支持每 Pod 实时日志/监控与指定副本 Web 终端（`/bin/sh` / `/bin/bash`）；主控与扩容一键脚本（`install.sh` / `join.sh`）、构建、产物校验与运行调度全面支持 `linux/amd64` 与 `linux/arm64`。
 - **四端统一权限、多 OIDC 与远程 MCP** — Web 控制台（深色 / 浅色 / 跟随系统主题）、ConnectRPC API、`yumme` CLI 与 Streamable HTTP `/mcp` 实时共用同一套 RBAC 权限与审计链路，支持运行期多 OIDC 身份源（含 JIT 自动建号）与个人访问令牌（PAT）。
 - **轻量 2C4G 全容器化部署** — 单行命令一键部署 k3s 与全套容器化组件（Traefik Let's Encrypt 自动 HTTPS、PostgreSQL 18、Redis 8、RustFS、内置 S3 私有仓库、rootless BuildKit），全平台仅 **2 个 PVC**，单台 2 核 4G 主机即可开箱运行。
 
@@ -39,7 +41,7 @@
 
 ## 快速开始
 
-### 1. 单机一键自部署（最低 2 核 4G，推荐 4 核 8G+）
+### 1. 单机一键自部署（支持 `linux/amd64` 与 `linux/arm64`，最低 2 核 4G，推荐 4 核 8G+）
 
 无需 `git clone`，单行命令即可自动安装 k3s 并在 `yumme-system` 命名空间完成全栈部署：
 
@@ -97,10 +99,10 @@ flowchart LR
 
     CP --> PG[("PostgreSQL 18<br/>业务事实源与咨询锁")]
     CP --> Redis[("Redis 8<br/>会话、租约与跨副本中继")]
-    CP --> S3[("RustFS / S3<br/>源码归档与私有仓库存储")]
+    CP --> S3[("RustFS / S3<br/>源码归档、数据库备份与私有仓库存储")]
 
     W["集群级 Worker（每集群 1 个）<br/>yumme-worker（0 PVC）"] -->|"主动出站 mTLS 双向流"| CP
-    W --> K3S["k3s 集群（amd64 / arm64）"]
+    W --> K3S["k3s 集群（amd64 / arm64 · 多环境多集群）"]
 
     K3S --> BK["BuildKit 双 DaemonSet<br/>shared + dedicated（自适应）"]
     K3S --> RT["应用 Deployment<br/>1..16 副本 + Traefik 自动 HTTPS"]
@@ -130,8 +132,12 @@ yumme use default/my-app
 yumme deploy --dry-run
 yumme deploy
 
-# 或直接部署已构建好的 OCI 镜像（推荐配合 GitHub Actions）
-yumme deploy --image ghcr.io/your-org/my-app:v1.0.0
+# 或直接部署已构建好的 OCI 镜像到指定环境（推荐配合 GitHub Actions）
+yumme deploy --image ghcr.io/your-org/my-app:v1.0.0 --env staging
+
+# 查看部署环境，并将已验证发布零重构建一键晋级到生产环境
+yumme env list
+yumme promote --from staging --to prod
 ```
 
 - **远程 MCP**：AI Agent 可直接连接控制面 `https://console.example.com/mcp`（Streamable HTTP），通过 OAuth 或 PAT 鉴权，实时遵循同一套工作空间与应用级 RBAC 权限。

@@ -373,9 +373,9 @@ func (m *MetricsCollector) samples(ctx context.Context, payloads [][]byte, at ti
 						key.container = label.GetValue()
 					}
 				}
-				// 命名空间按空间派生（prod-<slug>，2026-10-26 设计）：按前缀匹配本环境
-				// 的运行命名空间；旧固定命名空间保留兼容。
-				if !strings.HasPrefix(key.namespace, EnvProd+"-") && key.namespace != m.adapter.config.RuntimeNamespace || key.pod == "" || key.container != "app" {
+				// Match pods in any valid environment-scoped runtime namespace
+				// (<env>-<space>) as well as the legacy fixed RuntimeNamespace.
+				if (!ValidRuntimeNamespace(key.namespace) && key.namespace != m.adapter.config.RuntimeNamespace) || key.pod == "" || key.container != "app" {
 					continue
 				}
 				var value float64

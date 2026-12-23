@@ -320,3 +320,166 @@ func TestOAuthPKCECallbackAndRotation(t *testing.T) {
 		t.Fatalf("bad rotation %v", err)
 	}
 }
+
+// TestEnvFlagPropagationAndPromoteAndEnvList verifies --env propagation across
+// runtime/deployment/observe/config commands, `yumme promote` flag and RPC
+// wiring, and `yumme env list` / `yumme environments`.
+func TestEnvFlagPropagationAndPromoteAndEnvList(t *testing.T) {
+	t.Setenv("YUMME_TOKEN", "test-env-token")
+	t.Setenv("YUMME_WORKSPACE", "w1")
+	t.Setenv("YUMME_APPLICATION", "a1")
+
+	var mu sync.Mutex
+	seenEnv := map[string]string{}
+	var promoteReq map[string]any
+	var listEnvCalls atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-env-token" {
+			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			return
+		}
+		name, body, respond := rpcFixture(t, w, r)
+		if respond == nil {
+			return
+		}
+		mu.Lock()
+		if env, ok := body["environmentId"].(string); ok {
+			seenEnv[name] = env
+		}
+		mu.Unlock()
+		switch name {
+		case "ListEnvironments":
+			listEnvCalls.Add(1)
+			respond(`{"environments":[{"id":"env_prod","slug":"prod","name":"Production","isDefault":true},{"id":"env_stg","slug":"staging","name":"Staging"}]}`)
+		case "GetRuntimeStatus":
+			respond(`{"status":{"environmentId":"env_stg","environmentSlug":"staging","generation":"4","servingReleaseId":"rel_stg"}}`)
+		case "GetRuntimeLogs":
+			respond(`{"chunks":[{"id":"log_stg"}],"resumeCursor":"c2"}`)
+		case "GetRuntimeMetrics":
+			respond(`{"samples":[{"id":"met_stg","cpuNanoCores":"250"}]}`)
+		case "GetRuntimeConfig":
+			respond(`{"config":{"revision":"5","confirmed":true,"environmentId":"env_stg"}}`)
+		case "SaveRuntimeConfig":
+			respond(`{"config":{"revision":"6","confirmed":true,"environmentId":"env_stg"}}`)
+		case "CompareRuntimeConfigs":
+			respond(`{"changes":[{"field":"port","operation":"UPDATED"}]}`)
+		case "RestoreRuntimeConfig":
+			respond(`{"config":{"revision":"7","confirmed":true,"environmentId":"env_stg"}}`)
+		case "ListDeployments":
+			respond(`{"deployments":[{"release":{"id":"rel_stg","environmentSlug":"staging"},"operation":{"id":"op_stg","state":"SUCCEEDED"}}]}`)
+		case "PreviewDeployment":
+			respond(`{"imageRef":"ghcr.io/acme/demo:v1","platform":"linux/amd64"}`)
+		case "CreateDeployment":
+			respond(`{"deployment":{"release":{"id":"rel_stg","environmentSlug":"staging"},"operation":{"id":"op_create","state":"QUEUED"}}}`)
+		case "RollbackDeployment":
+			respond(`{"deployment":{"release":{"id":"rel_rb","environmentSlug":"staging"},"operation":{"id":"op_rb","state":"QUEUED"}}}`)
+		case "ChangeRuntime":
+			action, _ := body["action"].(string)
+			mu.Lock()
+			if env, ok := body["environmentId"].(string); ok {
+				seenEnv["ChangeRuntime:"+action] = env
+			}
+			mu.Unlock()
+			respond(`{"deployment":{"release":{"id":"rel_stg"},"operation":{"id":"op_chg","state":"QUEUED"}}}`)
+		case "ResolveExecution":
+			respond(`{"summary":{"policyRevision":"8","platform":"linux/amd64","ready":true,"environmentSlug":"staging"}}`)
+		case "PromoteDeployment":
+			mu.Lock()
+			promoteReq = body
+			mu.Unlock()
+			respond(`{"release":{"id":"rel_prod_2","environmentId":"env_prod","environmentSlug":"prod","source":"PROMOTE"},"operation":{"id":"op_promote","environmentSlug":"prod","action":"DEPLOY","state":"QUEUED"}}`)
+		default:
+			t.Errorf("unexpected RPC %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	dir := configDir(t)
+	ctx := context.Background()
+
+	// 1. yumme env list and yumme environments
+	for _, args := range [][]string{{"env", "list"}, {"environments"}} {
+		out, _, err := runCLI(ctx, dir, server.URL, args...)
+		if err != nil || !strings.Contains(out, `"slug":"prod"`) || !strings.Contains(out, `"slug":"staging"`) {
+			t.Fatalf("%v failed: out=%s err=%v", args, out, err)
+		}
+	}
+	if listEnvCalls.Load() != 2 {
+		t.Fatalf("expected 2 ListEnvironments calls, got %d", listEnvCalls.Load())
+	}
+
+	// 2. --env propagation across observe, runtime-config, and deploy subcommands
+	expectedFlags := []string{"--expected-generation", "4", "--expected-config-revision", "5", "--expected-serving-release", "rel_stg"}
+	policyFlags := append([]string{"--policy-revision", "8"}, expectedFlags...)
+
+	cfgFile := filepath.Join(t.TempDir(), "rc.json")
+	if err := os.WriteFile(cfgFile, []byte(`{"type":"HTTP","port":8080,"expected_revision":5}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	commands := [][]string{
+		{"status", "--env", "staging"},
+		{"logs", "--env", "staging"},
+		{"metrics", "--env", "staging"},
+		{"runtime-config", "get", "--env", "staging"},
+		{"runtime-config", "save", "--env", "staging", "--file", cfgFile, "--idempotency-key", "rc-save-1"},
+		{"runtime-config", "compare", "--env", "staging", "--base", "1", "--target", "2"},
+		{"runtime-config", "restore", "--env", "staging", "--source-revision", "1", "--expected-revision", "5", "--idempotency-key", "rc-res-1"},
+		{"deploy", "status", "--env", "staging"},
+		{"deploy", "list", "--env", "staging"},
+		append([]string{"deploy", "preview", "--env", "staging", "--image", "ghcr.io/acme/demo:v1"}, policyFlags...),
+		append([]string{"deploy", "create", "--env", "staging", "--image", "ghcr.io/acme/demo:v1", "--runtime-revision", "5", "--idempotency-key", "dep-1"}, policyFlags...),
+		append([]string{"deploy", "rollback", "--env", "staging", "rel_prev", "--idempotency-key", "rb-1"}, policyFlags...),
+		append([]string{"deploy", "start", "--env", "staging", "--idempotency-key", "st-1"}, expectedFlags...),
+		append([]string{"deploy", "stop", "--env", "staging", "--idempotency-key", "sp-1"}, expectedFlags...),
+		append([]string{"deploy", "restart", "--env", "staging", "--idempotency-key", "rs-1"}, expectedFlags...),
+		{"deploy", "--image", "ghcr.io/acme/demo:v1", "--env", "staging", "--dry-run"},
+	}
+	for _, args := range commands {
+		out, _, err := runCLI(ctx, dir, server.URL, args...)
+		if err != nil {
+			t.Fatalf("command %v failed: out=%s err=%v", args, out, err)
+		}
+	}
+	for _, rpcName := range []string{
+		"GetRuntimeStatus", "GetRuntimeLogs", "GetRuntimeMetrics",
+		"GetRuntimeConfig", "SaveRuntimeConfig", "CompareRuntimeConfigs", "RestoreRuntimeConfig",
+		"ListDeployments", "PreviewDeployment", "CreateDeployment", "RollbackDeployment",
+		"ChangeRuntime:START", "ChangeRuntime:STOP", "ChangeRuntime:RESTART", "ResolveExecution",
+	} {
+		if got := seenEnv[rpcName]; got != "staging" {
+			t.Errorf("RPC %s expected environmentId=staging, got %q", rpcName, got)
+		}
+	}
+
+	// 3. yumme promote flag & RPC wiring
+	out, _, err := runCLI(ctx, dir, server.URL,
+		"promote", "-w", "ws_custom", "--app", "app_custom",
+		"--from", "staging", "--to", "prod",
+		"--release", "rel_stg_1", "--idempotency-key", "promote-cli-1",
+	)
+	if err != nil {
+		t.Fatalf("promote failed: out=%s err=%v", out, err)
+	}
+	if !strings.Contains(out, `"id":"rel_prod_2"`) || !strings.Contains(out, `"id":"op_promote"`) {
+		t.Fatalf("unexpected promote output: %s", out)
+	}
+	if promoteReq["workspaceId"] != "ws_custom" || promoteReq["applicationId"] != "app_custom" ||
+		promoteReq["sourceEnvironmentId"] != "staging" || promoteReq["targetEnvironmentId"] != "prod" ||
+		promoteReq["sourceReleaseId"] != "rel_stg_1" || promoteReq["idempotencyKey"] != "promote-cli-1" {
+		t.Fatalf("unexpected PromoteDeployment request payload: %v", promoteReq)
+	}
+	if _, hasExpected := promoteReq["expected"]; !hasExpected {
+		t.Fatalf("PromoteDeployment request must include expected message: %v", promoteReq)
+	}
+
+	// 4. yumme promote validation errors
+	if _, _, err := runCLI(ctx, dir, server.URL, "promote", "-w", "w1", "--app", "a1", "--from", "prod", "--to", "prod"); err == nil || ExitCode(err) != 2 {
+		t.Fatalf("same-env promote should fail with exit 2, got %v", err)
+	}
+	if _, _, err := runCLI(ctx, dir, server.URL, "promote", "-w", "w1", "--app", "a1", "--application", "a2", "--from", "staging", "--to", "prod"); err == nil || ExitCode(err) != 2 {
+		t.Fatalf("conflicting --app and --application should fail with exit 2, got %v", err)
+	}
+}

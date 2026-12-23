@@ -120,9 +120,12 @@ func TestRunBackupTaskSuccess(t *testing.T) {
 	if !strings.HasPrefix(job.Name, "yumme-backup-rec-zz9-") {
 		t.Fatalf("Job名应来自记录ID: %q", job.Name)
 	}
-	transfer := job.Spec.Template.Spec.Containers[0]
-	if transfer.Image != "registry.example/yumme-worker:deployed" {
-		t.Fatalf("transfer容器应使用部署中的worker镜像: %s", transfer.Image)
+	if len(job.Spec.Template.Spec.InitContainers) != 0 || len(job.Spec.Template.Spec.Containers) != 2 {
+		t.Fatalf("备份Job应使用双主容器以兼容NetworkPolicy: init=%d main=%d", len(job.Spec.Template.Spec.InitContainers), len(job.Spec.Template.Spec.Containers))
+	}
+	transfer := job.Spec.Template.Spec.Containers[1]
+	if transfer.Name != "transfer" || transfer.Image != "registry.example/yumme-worker:deployed" {
+		t.Fatalf("transfer容器应使用部署中的worker镜像: %s (%s)", transfer.Image, transfer.Name)
 	}
 	secret, err := client.CoreV1().Secrets("prod-demo").Get(context.Background(), job.Name+"-auth", metav1.GetOptions{})
 	if err != nil {

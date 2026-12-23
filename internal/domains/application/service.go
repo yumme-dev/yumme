@@ -3,7 +3,6 @@ package application
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
@@ -213,19 +213,33 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, workspa
 			result = s.view(value, role, current)
 			return nil
 		}
-		// 默认地址后缀：创建时生成且不变（小写字母开头的6位小写字母数字）。
-		suffixBytes := make([]byte, 6)
-		if _, err := rand.Read(suffixBytes); err != nil {
+		// Default address suffix: generated once at creation time (6 lowercase
+		// alphanumeric characters starting with a letter) and never mutated.
+		suffix, err := generateAddressSuffix()
+		if err != nil {
 			return err
-		}
-		const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-		suffix := string(alphabet[int(suffixBytes[0])%26])
-		for _, b := range suffixBytes[1:] {
-			suffix += string(alphabet[int(b)%len(alphabet)])
 		}
 		value := model.Application{WorkspaceID: workspaceID, Name: name, AddressSuffix: suffix, Status: model.ResourceActive, DeployMode: deployMode, TemplateID: templateID, Revision: 1}
 		if err := tx.Create(&value).Error; err != nil {
 			return conflict(err)
+		}
+		// Automatically bind the application to the default deployment
+		// environment when one has already been configured.
+		defaultEnv, envFound, err := inventory.ResolveEnvironment(tx, "")
+		if err != nil {
+			return err
+		}
+		if envFound {
+			binding := appEnvironmentRecord{
+				WorkspaceID:   workspaceID,
+				ApplicationID: value.ID,
+				EnvironmentID: defaultEnv.ID,
+				AddressSuffix: value.AddressSuffix,
+				Status:        AppEnvironmentActive,
+			}
+			if err := tx.Create(&binding).Error; err != nil {
+				return err
+			}
 		}
 		if err := store.RecordIdempotencyKey(tx, workspaceID, current.UserID, action, input.IdempotencyKey, fingerprint, value.ID, store.DefaultIdempotencyTTL); err != nil {
 			return err

@@ -166,8 +166,9 @@ message WorkerDeploymentCommand {
   // 入口 TLS 由控制面按域名绑定的当下值汇聚后下发；未一致绑定全部域名时不携带（https=false），
   // worker 不得自行猜测或伪造证书证据。
   string tls_secret_name = 18; bool https = 19;
-  // 空间标识与应用名（统一命名规范）：worker 据此派生运行命名空间 prod-<space_slug>
-  // 与 Deployment/Service 名称 <应用名>-default。
+  // 空间标识与应用名（统一命名规范）：worker 据此派生运行命名空间
+  // <environment_slug>-<space_slug>（缺省环境为 prod）与 Deployment/Service 名称
+  // <应用名>-default。
   string space_slug = 20; string app_name = 21;
   // Direct image deployment: when set, the worker deploys this image reference
   // instead of repository/digest; registry (field 17) supplies pull credentials.
@@ -177,6 +178,9 @@ message WorkerDeploymentCommand {
   // replaying local history, so the control plane can resume dedup without
   // relying on worker-local persistent state.
   int64 next_event_seq = 23;
+  // Deployment environment: worker derives the runtime namespace from
+  // <environment_slug>-<space_slug> instead of the hardcoded prod prefix.
+  string environment_slug = 24; string environment_id = 25;
 }
 message WorkerBuildEvent { string attempt_id = 1; int64 seq = 2; string kind = 3; string job_uid = 4; string stage = 5; string digest = 6; string error_code = 7; }
 message WorkerBuildLog { string attempt_id = 1; int64 seq = 2; bytes content = 3; bool truncated = 4; }
@@ -185,6 +189,7 @@ message WorkerDeploymentObservation {
   int64 generation = 5; int64 seq = 6; string cluster_node_uid = 7; string deployment_uid = 8; string pod_uid = 9;
   string digest = 10; bool correct_generation = 11; int32 ready_replicas = 12; int32 replicas = 13;
   bool old_pods_gone = 14; bool service_endpoints = 15; string kind = 16; string error_code = 17; int64 collected_unix_milli = 18;
+  string environment_id = 19;
 }
 // 单个容器实例（pod+container+restart）内连续的运行日志块；seq 在该流内连续。
 // 时间戳由控制面数据库时钟落库，worker 不自报日志时间。
@@ -194,6 +199,7 @@ message WorkerRuntimeLog {
   int64 seq = 9; bytes content = 10; bool truncated = 11;
   // 来源 Pod 的实际发布。release_id 仍表示授权操作对应的期望发布。
   string pod_release_id = 12;
+  string environment_id = 13;
 }
 // 一次 CPU/内存采样；cpu_nano_cores 为自上次采样窗口的 CPU 纳秒消耗。
 // 幂等键是 (pod_uid, collected_unix_milli)，ack.Seq 复用 collected_unix_milli。
@@ -202,6 +208,7 @@ message WorkerRuntimeMetric {
   int64 generation = 4; string pod_uid = 5;
   int64 cpu_nano_cores = 6; int64 cpu_window_millis = 7; int64 memory_working_set_bytes = 8;
   int64 collected_unix_milli = 9;
+  string environment_id = 10;
 }
 message WorkerAck { string channel = 1; string execution_id = 2; int64 seq = 3; bool duplicate = 4; string state = 5; }
 message WorkerRejection {
@@ -219,6 +226,7 @@ message WorkerCleanupCommand {
   string workspace_id = 2; string application_id = 3;
   string space_slug = 4; string app_name = 5;
   bool delete_volumes = 6;
+  string environment_slug = 7;
 }
 message WorkerCleanupResult { WorkerCleanupLease lease = 1; bool done = 2; bool has_volumes = 3; string error_code = 4; }
 
@@ -229,6 +237,7 @@ message WorkerExecCommand {
   string session_id = 1; string kind = 2; string workspace_id = 3; string application_id = 4;
   string space_slug = 5; string app_name = 6; string pod_name = 7; string container = 8;
   repeated string command = 9; bytes stdin = 10; uint32 cols = 11; uint32 rows = 12;
+  string environment_slug = 13;
 }
 // Web terminal exec stream output; kind is one of OPENED, STDOUT, EXIT.
 // data carries STDOUT bytes; exit_code and error_code are filled on EXIT.
@@ -257,6 +266,7 @@ message WorkerBackupCommand {
   string transfer_token = 16;
   string expected_sha256 = 17;
   int64 deadline_unix = 18;
+  string environment_slug = 19;
 }
 // Completion report for a database backup or restore Job.
 message WorkerBackupResult {

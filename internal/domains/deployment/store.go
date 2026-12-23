@@ -31,16 +31,19 @@ type FrozenDeployment struct {
 // 收口在本文件，装配层只做授权与凭据校验编排。
 func FrozenDeploymentForDispatch(tx *gorm.DB, dispatch Dispatch, worker WorkerIdentity, certificateSHA256 string) (FrozenDeployment, error) {
 	var frozen FrozenDeployment
-	err := tx.Table("application_runtime_states AS s").
+	query := tx.Table("application_runtime_states AS s").
 		Select("COALESCE(CAST(r.registry_id AS TEXT), '') AS registry_id, r.repository, r.digest, r.platform, o.action").
-		Joins("JOIN deployment_operations o ON o.id = s.active_operation_id AND o.workspace_id = s.workspace_id AND o.application_id = s.application_id").
-		Joins("JOIN application_releases r ON r.id = o.release_id AND r.workspace_id = o.workspace_id AND r.application_id = o.application_id").
+		Joins("JOIN deployment_operations o ON o.id = s.active_operation_id AND o.workspace_id = s.workspace_id AND o.application_id = s.application_id AND o.environment_id = s.environment_id").
+		Joins("JOIN application_releases r ON r.id = o.release_id AND r.workspace_id = s.workspace_id AND r.application_id = s.application_id AND r.environment_id = s.environment_id").
 		Joins("JOIN execution_nodes n ON n.id = s.node_id AND n.worker_id = s.worker_id").
 		Joins("JOIN worker_certificates c ON c.node_id = n.id AND c.worker_id = n.worker_id").
 		Where("s.workspace_id = ? AND s.application_id = ? AND s.generation = ? AND s.desired_release_id = ? AND o.id = ? AND o.active = TRUE AND o.generation = s.generation AND o.action <> 'STOP' AND s.node_id = ? AND s.worker_id = ? AND s.cluster_node_uid = ? AND n.cluster_node_uid = s.cluster_node_uid AND n.status IN ('ACTIVE','DRAINING') AND c.serial = ? AND c.certificate_sha256 = ? AND c.revoked_at IS NULL AND c.not_before <= NOW() AND c.not_after > NOW()",
 			dispatch.WorkspaceID, dispatch.ApplicationID, dispatch.Generation, dispatch.ReleaseID, dispatch.OperationID,
 			worker.NodeID, worker.WorkerID, dispatch.Placement.ClusterNodeUID,
-			worker.CertificateSerial, certificateSHA256).
-		Take(&frozen).Error
+			worker.CertificateSerial, certificateSHA256)
+	if dispatch.EnvironmentID != "" {
+		query = query.Where("s.environment_id = ?", dispatch.EnvironmentID)
+	}
+	err := query.Take(&frozen).Error
 	return frozen, err
 }

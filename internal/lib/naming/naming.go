@@ -40,3 +40,45 @@ var ReservedWorkspaceNames = map[string]bool{
 func ValidWorkspaceSlug(slug string) bool {
 	return ValidName(slug) && !ReservedWorkspaceNames[slug]
 }
+
+// DefaultEnvironmentSlug is the slug of the built-in default deployment
+// environment; an empty environment slug always resolves to it.
+const DefaultEnvironmentSlug = "prod"
+
+// EnvironmentSlugMaxLen bounds environment slugs. Slugs are used as the first
+// segment of the runtime namespace <env>-<space>, so the combined name must
+// stay a valid DNS label; the 20-char cap leaves room for the 30-char space
+// slug without exceeding the 63-char K8s namespace limit.
+const EnvironmentSlugMaxLen = 20
+
+// ReservedEnvironmentSlugs lists environment slugs environment creation must
+// reject because they collide with K8s system namespaces, platform component
+// namespaces, or the build namespace prefix convention: an environment slug
+// derives the namespace <env>-<space>, so a bare reserved word would either
+// collide with a K8s built-in (kube, default, system) or with platform-owned
+// namespaces (k3s, yumme, build, traefik).
+var ReservedEnvironmentSlugs = map[string]bool{
+	"kube":    true,
+	"k3s":     true,
+	"yumme":   true,
+	"build":   true,
+	"traefik": true,
+	"default": true,
+	"system":  true,
+}
+
+// ValidEnvironmentSlug reports whether slug is a valid environment slug: the
+// shared name pattern, at most EnvironmentSlugMaxLen bytes, and not reserved.
+func ValidEnvironmentSlug(slug string) bool {
+	return len(slug) >= 1 && len(slug) <= EnvironmentSlugMaxLen && NamePattern.MatchString(slug) && !ReservedEnvironmentSlugs[slug]
+}
+
+// RuntimeNamespace derives the K8s namespace hosting an application's runtime
+// in the given environment: <env>-<space>. An empty environment slug resolves
+// to DefaultEnvironmentSlug.
+func RuntimeNamespace(envSlug, spaceSlug string) string {
+	if envSlug == "" {
+		envSlug = DefaultEnvironmentSlug
+	}
+	return envSlug + "-" + spaceSlug
+}

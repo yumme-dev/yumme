@@ -33,6 +33,14 @@ const (
 	backupRedisScanCount = "500"
 	// backupMaxErrorBody keeps a rejected transfer's diagnostic body short.
 	backupMaxErrorBody = 2 << 10
+	// backupMarkerPollInterval is the poll cadence used when upload waits for a
+	// peer dump container to emit its ready or fail marker.
+	backupMarkerPollInterval = 200 * time.Millisecond
+	// backupRedisDialTimeout retries transient connection-refused errors while
+	// CNI NetworkPolicy ipsets (such as k3s kube-router) program the Pod IP.
+	backupRedisDialTimeout = 20 * time.Second
+	// backupRedisDialRetryInterval is the sleep between Redis TCP dial retries.
+	backupRedisDialRetryInterval = 500 * time.Millisecond
 )
 
 // redisDumpRecord 是 Redis dump 文件中的一行 JSONL：key、剩余TTL毫秒数与
@@ -50,8 +58,11 @@ func newBackupTransferCommand() *cobra.Command {
 }
 
 func newBackupUploadCommand() *cobra.Command {
-	var targetURL, tokenFile, filePath string
+	var targetURL, tokenFile, filePath, waitReady, failMarker string
 	cmd := &cobra.Command{Use: "upload", Short: "以 HTTP PUT 将备份文件直传控制面对象存储（Bearer令牌来自文件）", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := waitForBackupReadyMarker(cmd.Context(), waitReady, failMarker); err != nil {
+			return err
+		}
 		written, _, err := backupTransferUpload(cmd.Context(), targetURL, tokenFile, filePath)
 		if err != nil {
 			return err
@@ -62,6 +73,8 @@ func newBackupUploadCommand() *cobra.Command {
 	cmd.Flags().StringVar(&targetURL, "url", "", "控制面签发的备份直传地址")
 	cmd.Flags().StringVar(&tokenFile, "token-file", "", "Bearer令牌文件路径（读取后去除首尾空白）")
 	cmd.Flags().StringVar(&filePath, "file", "", "待上传的备份文件路径")
+	cmd.Flags().StringVar(&waitReady, "wait-ready", "", "可选等待同Pod导出容器写出的就绪标记文件路径")
+	cmd.Flags().StringVar(&failMarker, "fail-marker", "", "可选同Pod导出容器失败标记文件路径（出现则立即失败退出）")
 	for _, name := range []string{"url", "token-file", "file"} {
 		_ = cmd.MarkFlagRequired(name)
 	}
@@ -89,12 +102,23 @@ func newBackupDownloadCommand() *cobra.Command {
 }
 
 func newRedisDumpCommand() *cobra.Command {
-	var host, passwordFile, filePath string
+	var host, passwordFile, filePath, readyMarker, failMarker string
 	var port int
 	cmd := &cobra.Command{Use: "redis-dump", Short: "以 RESP2 协议遍历 SCAN/PTTL/DUMP，将全库导出为 gzip 压缩的 JSONL", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		count, err := redisDump(cmd.Context(), host, port, passwordFile, filePath)
 		if err != nil {
+			if failMarker != "" {
+				_ = os.WriteFile(failMarker, []byte(err.Error()+"\n"), 0o600)
+			}
 			return err
+		}
+		if readyMarker != "" {
+			if writeErr := os.WriteFile(readyMarker, []byte("ok\n"), 0o600); writeErr != nil {
+				if failMarker != "" {
+					_ = os.WriteFile(failMarker, []byte(writeErr.Error()+"\n"), 0o600)
+				}
+				return fmt.Errorf("写入导出就绪标记失败: %w", writeErr)
+			}
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "dumped %d keys\n", count)
 		return nil
@@ -103,6 +127,8 @@ func newRedisDumpCommand() *cobra.Command {
 	cmd.Flags().IntVar(&port, "port", 6379, "Redis端口")
 	cmd.Flags().StringVar(&passwordFile, "password-file", "", "Redis密码文件路径（文件为空则不执行AUTH）")
 	cmd.Flags().StringVar(&filePath, "file", "", "dump文件输出路径")
+	cmd.Flags().StringVar(&readyMarker, "ready-marker", "", "导出成功后写出的就绪标记文件路径")
+	cmd.Flags().StringVar(&failMarker, "fail-marker", "", "导出失败后写出的失败标记文件路径")
 	for _, name := range []string{"host", "password-file", "file"} {
 		_ = cmd.MarkFlagRequired(name)
 	}
@@ -136,6 +162,33 @@ func readTrimmedFile(path string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(raw)), nil
+}
+
+// waitForBackupReadyMarker coordinates peer main containers inside a backup
+// Job Pod so both containers run in Phase=Running (required by CNI policies
+// such as k3s kube-router that exclude Pending/Init Pods from podSelector
+// ipsets) while preserving strict dump-then-upload ordering.
+func waitForBackupReadyMarker(ctx context.Context, readyPath, failPath string) error {
+	if strings.TrimSpace(readyPath) == "" {
+		return nil
+	}
+	ticker := time.NewTicker(backupMarkerPollInterval)
+	defer ticker.Stop()
+	for {
+		if failPath != "" {
+			if _, err := os.Stat(failPath); err == nil {
+				return errors.New("同Pod数据库导出容器执行失败，中止上传")
+			}
+		}
+		if _, err := os.Stat(readyPath); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("等待数据库导出完成被取消: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 // backupTransferUpload streams filePath to targetURL via HTTP PUT with a
@@ -409,16 +462,34 @@ type redisReply struct {
 func arg(value string) []byte { return []byte(value) }
 
 func dialRedis(ctx context.Context, host string, port int) (*redisConn, error) {
-	dialer := net.Dialer{}
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
-	if err != nil {
-		return nil, fmt.Errorf("连接 Redis 失败: %w", err)
+	address := net.JoinHostPort(host, strconv.Itoa(port))
+	dialer := net.Dialer{Timeout: 3 * time.Second}
+	deadline := time.Now().Add(backupRedisDialTimeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
 	}
-	// ctx 带有deadline时同步到连接上，防止失控的服务端挂死整个备份Job。
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+	var lastErr error
+	for {
+		conn, err := dialer.DialContext(ctx, "tcp", address)
+		if err == nil {
+			// Propagate ctx deadline onto the TCP connection so a stalled server cannot hang the backup Job.
+			if ctxDeadline, ok := ctx.Deadline(); ok {
+				_ = conn.SetDeadline(ctxDeadline)
+			}
+			return &redisConn{conn: conn, r: bufio.NewReaderSize(conn, 64<<10)}, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("连接 Redis 失败: %w", lastErr)
+		}
+		timer := time.NewTimer(backupRedisDialRetryInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, fmt.Errorf("连接 Redis 失败: %w", ctx.Err())
+		case <-timer.C:
+		}
 	}
-	return &redisConn{conn: conn, r: bufio.NewReaderSize(conn, 64<<10)}, nil
 }
 
 func (c *redisConn) Close() { _ = c.conn.Close() }

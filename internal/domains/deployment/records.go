@@ -16,6 +16,7 @@ import (
 type releaseRecord struct {
 	ID                            string `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID, ApplicationID    string
+	EnvironmentID                 string  `gorm:"column:environment_id;default:0"`
 	BuildID                       *string `gorm:"column:build_id"`
 	RuntimeConfigRevision         int64
 	RegistryID                    *string
@@ -40,6 +41,7 @@ func (releaseRecord) TableName() string { return "application_releases" }
 type operationRecord struct {
 	ID                                    string `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID, ApplicationID, ReleaseID string
+	EnvironmentID                         string `gorm:"column:environment_id;default:0"`
 	Generation                            int64
 	Action, State                         string
 	Active                                bool
@@ -68,6 +70,7 @@ type stateRecord struct {
 	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID   string `gorm:"column:workspace_id"`
 	ApplicationID string `gorm:"column:application_id"`
+	EnvironmentID string `gorm:"column:environment_id;default:0"`
 	// Placement fields frozen upon first deployment; NULL/empty before it.
 	NodeID                                                *string `gorm:"column:node_id"`
 	WorkerID                                              string  `gorm:"column:worker_id"`
@@ -108,6 +111,7 @@ type domainRecord struct {
 	Domain        string `gorm:"column:domain"`
 	WorkspaceID   string `gorm:"column:workspace_id"`
 	ApplicationID string `gorm:"column:application_id"`
+	EnvironmentID string `gorm:"column:environment_id;default:0"`
 	IsDefault     bool
 	// TLSSecretName is the instance-level ingress certificate secret preset by
 	// the platform administrator; empty means unbound. Every release claim reads
@@ -166,12 +170,21 @@ func verifiedArtifactSnapshot(v build.VerifiedArtifact) ArtifactSnapshot {
 	return ArtifactSnapshot{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: v.RegistryID, Repository: v.Repository, Digest: v.Digest, Platform: v.Platform}
 }
 func releaseView(v releaseRecord) ReleaseView {
+	return releaseViewWithSlug(v, "")
+}
+
+func releaseViewWithSlug(v releaseRecord, envSlug string) ReleaseView {
 	// The persisted snapshot and the internal Dispatch keep worker/cluster
 	// identity; the public DTO only exposes the business-visible node summary.
 	placement := v.PlacementSnapshot
 	placement.WorkerID, placement.ClusterNodeUID = "", ""
-	return ReleaseView{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, Artifact: ArtifactSnapshot{ID: text(v.BuildID), WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: text(v.RegistryID), Repository: v.Repository, Digest: v.Digest, Platform: v.Platform, ImageRef: v.ImageRef}, RuntimeConfigRevision: v.RuntimeConfigRevision, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Placement: placement, Domains: v.Domains, PreviousServingID: text(v.PreviousServingID), RollbackOf: text(v.RollbackOf), Source: v.Source, ActorID: v.CreatedBy, CreatedAt: v.CreatedAt}
+	return ReleaseView{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, Artifact: ArtifactSnapshot{ID: text(v.BuildID), WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: text(v.RegistryID), Repository: v.Repository, Digest: v.Digest, Platform: v.Platform, ImageRef: v.ImageRef}, RuntimeConfigRevision: v.RuntimeConfigRevision, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Placement: placement, Domains: v.Domains, PreviousServingID: text(v.PreviousServingID), RollbackOf: text(v.RollbackOf), Source: v.Source, ActorID: v.CreatedBy, CreatedAt: v.CreatedAt}
 }
+
 func operationView(v operationRecord) Operation {
-	return Operation{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, ReleaseID: v.ReleaseID, Generation: v.Generation, Action: v.Action, State: v.State, Active: v.Active, ActorID: v.CreatedBy, ErrorCode: v.ErrorCode, RecoveryOf: text(v.RecoveryOf), CreatedAt: v.CreatedAt, FinishedAt: v.FinishedAt}
+	return operationViewWithSlug(v, "")
+}
+
+func operationViewWithSlug(v operationRecord, envSlug string) Operation {
+	return Operation{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, ReleaseID: v.ReleaseID, Generation: v.Generation, Action: v.Action, State: v.State, Active: v.Active, ActorID: v.CreatedBy, ErrorCode: v.ErrorCode, RecoveryOf: text(v.RecoveryOf), CreatedAt: v.CreatedAt, FinishedAt: v.FinishedAt}
 }

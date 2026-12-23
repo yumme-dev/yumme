@@ -24,6 +24,7 @@ message BackupPolicy {
   string last_run_at = 9;
   int64 revision = 10;
   string updated_at = 11;
+  string environment_id = 12;
 }
 
 message BackupRecord {
@@ -41,6 +42,7 @@ message BackupRecord {
   string created_at = 12;
   string started_at = 13;
   string finished_at = 14;
+  string environment_id = 15;
 }
 
 message RestoreRecord {
@@ -54,11 +56,13 @@ message RestoreRecord {
   string created_at = 8;
   string started_at = 9;
   string finished_at = 10;
+  string environment_id = 11;
 }
 
 message GetBackupPolicyRequest {
   string workspace_id = 1;
   string application_id = 2;
+  string environment_id = 3;
 }
 message GetBackupPolicyResponse {
   bool supported = 1;
@@ -74,6 +78,7 @@ message SaveBackupPolicyRequest {
   string cron_expr = 4;
   int32 retention_count = 5;
   int64 expected_revision = 6;
+  string environment_id = 7;
 }
 message SaveBackupPolicyResponse {
   BackupPolicy policy = 1;
@@ -82,6 +87,7 @@ message SaveBackupPolicyResponse {
 message CreateBackupRequest {
   string workspace_id = 1;
   string application_id = 2;
+  string environment_id = 3;
 }
 message CreateBackupResponse {
   BackupRecord backup = 1;
@@ -92,6 +98,7 @@ message ListBackupsRequest {
   string application_id = 2;
   int32 limit = 3;
   string cursor = 4;
+  string environment_id = 5;
 }
 message ListBackupsResponse {
   repeated BackupRecord backups = 1;
@@ -102,6 +109,7 @@ message DeleteBackupRequest {
   string workspace_id = 1;
   string application_id = 2;
   string backup_id = 3;
+  string environment_id = 4;
 }
 message DeleteBackupResponse {}
 
@@ -111,6 +119,7 @@ message CreateRestoreRequest {
   string backup_id = 3;
   // Must match application name exactly to prevent accidental data overwrite.
   string confirmation = 4;
+  string environment_id = 5;
 }
 message CreateRestoreResponse {
   RestoreRecord restore = 1;
@@ -121,6 +130,7 @@ message ListRestoresRequest {
   string application_id = 2;
   int32 limit = 3;
   string cursor = 4;
+  string environment_id = 5;
 }
 message ListRestoresResponse {
   repeated RestoreRecord restores = 1;

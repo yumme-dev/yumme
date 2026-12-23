@@ -29,7 +29,7 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 		if err := authenticateWorker(tx, worker); err != nil {
 			return err
 		}
-		err := tx.Table("deployment_operations AS o").Select("o.*").Joins("JOIN application_runtime_states st ON st.workspace_id = o.workspace_id AND st.application_id = o.application_id").Where("o.active = TRUE AND o.next_dispatch_at <= NOW() AND st.node_id = ? AND st.worker_id = ?", worker.NodeID, worker.WorkerID).Order("CASE WHEN o.action = 'STOP' THEN 0 ELSE 1 END, o.next_dispatch_at, o.id").Take(&candidate).Error
+		err := tx.Table("deployment_operations AS o").Select("o.*").Joins("JOIN application_runtime_states st ON st.workspace_id = o.workspace_id AND st.application_id = o.application_id AND st.environment_id = o.environment_id").Where("o.active = TRUE AND o.next_dispatch_at <= NOW() AND st.node_id = ? AND st.worker_id = ?", worker.NodeID, worker.WorkerID).Order("CASE WHEN o.action = 'STOP' THEN 0 ELSE 1 END, o.next_dispatch_at, o.id").Take(&candidate).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// 无可领取操作时尝试合成观察恢复：worker 重启丢失内存中的运行采集器，
 			// 已完成的部署操作不会重投，恢复只能由控制面按停更事实主动下发。
@@ -98,7 +98,7 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 		if err != nil {
 			return err
 		}
-		state, err := readState(tx, op.WorkspaceID, op.ApplicationID)
+		state, err := readState(tx, op.WorkspaceID, op.ApplicationID, op.EnvironmentID)
 		if err != nil {
 			return err
 		}
@@ -128,7 +128,7 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 					return authorization.ErrConflict
 				}
 			}
-			material, err = s.materialize(tx, op.WorkspaceID, op.ApplicationID, release.RuntimeConfigRevision)
+			material, err = s.materializeForEnv(tx, op.WorkspaceID, op.ApplicationID, op.EnvironmentID, release.RuntimeConfigRevision)
 			if err != nil {
 				return err
 			}
@@ -144,7 +144,8 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 		if err := tx.Model(&model.Application{}).Select("name").Where("workspace_id = ? AND id = ?", op.WorkspaceID, op.ApplicationID).Take(&appName).Error; err != nil {
 			return err
 		}
-		result = Dispatch{WorkspaceID: op.WorkspaceID, ApplicationID: op.ApplicationID, SpaceSlug: spaceSlug, AppName: appName, OperationID: op.ID, ReleaseID: release.ID, Action: op.Action, Generation: op.Generation, NextEventSeq: op.EventSeq + 1, Placement: release.PlacementSnapshot, Artifact: releaseView(release).Artifact, Config: material, Domains: release.Domains}
+		envSlug := envSlugByID(tx, op.EnvironmentID)
+		result = Dispatch{WorkspaceID: op.WorkspaceID, ApplicationID: op.ApplicationID, EnvironmentID: op.EnvironmentID, EnvironmentSlug: envSlug, SpaceSlug: spaceSlug, AppName: appName, OperationID: op.ID, ReleaseID: release.ID, Action: op.Action, Generation: op.Generation, NextEventSeq: op.EventSeq + 1, Placement: release.PlacementSnapshot, Artifact: releaseView(release).Artifact, Config: material, Domains: release.Domains}
 		// 入口 TLS 是实例级运行设施的当下事实，不冻结进发布：证书轮换不应要求
 		// 重新发布。领取时按 release.Domains 查 application_domain_claims 当前绑定，
 		// 全部域名绑定同一非空 Secret 才下发 HTTPS；存在未绑定或绑定不一致时
@@ -195,10 +196,10 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 	// 取一批候选而非队首单条：正在退避的应用绝不能队首阻塞同一 worker 其余
 	// 健康应用的恢复合成（head-of-line blocking）。
 	var candidates []struct {
-		WorkspaceID, ApplicationID, ServingReleaseID string
+		WorkspaceID, ApplicationID, EnvironmentID, ServingReleaseID string
 	}
 	err := tx.Table("application_runtime_states AS st").
-		Select("st.workspace_id, st.application_id, st.serving_release_id").
+		Select("st.workspace_id, st.application_id, st.environment_id, st.serving_release_id").
 		Where("st.node_id = ? AND st.worker_id = ?", worker.NodeID, worker.WorkerID).
 		Where("st.serving_release_id IS NOT NULL").
 		Where("st.desired_state = ?", Run).
@@ -281,13 +282,13 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 	// serving 操作即恢复后观察续传的目标操作；绝不为停止意图（STOP serving）
 	// 合成——DesiredState 过滤已挡住，这里再按操作事实兜底。
 	var op operationRecord
-	if err := tx.Where("workspace_id = ? AND application_id = ? AND release_id = ? AND state = ?", candidate.WorkspaceID, candidate.ApplicationID, candidate.ServingReleaseID, Succeeded).Order("created_at DESC").Take(&op).Error; err != nil {
+	if err := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND release_id = ? AND state = ?", candidate.WorkspaceID, candidate.ApplicationID, candidate.EnvironmentID, candidate.ServingReleaseID, Succeeded).Order("created_at DESC").Take(&op).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return result, ErrNoPending
 		}
 		return result, err
 	}
-	material, err := s.materialize(tx, candidate.WorkspaceID, candidate.ApplicationID, release.RuntimeConfigRevision)
+	material, err := s.materializeForEnv(tx, candidate.WorkspaceID, candidate.ApplicationID, candidate.EnvironmentID, release.RuntimeConfigRevision)
 	if err != nil {
 		return result, err
 	}
@@ -305,7 +306,8 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 	if err := tx.Model(&model.Application{}).Select("name").Where("workspace_id = ? AND id = ?", candidate.WorkspaceID, candidate.ApplicationID).Take(&appName).Error; err != nil {
 		return result, err
 	}
-	result = Dispatch{WorkspaceID: candidate.WorkspaceID, ApplicationID: candidate.ApplicationID, SpaceSlug: spaceSlug, AppName: appName, OperationID: op.ID, ReleaseID: release.ID, Action: Reconcile, Generation: op.Generation, NextEventSeq: op.EventSeq + 1, Placement: release.PlacementSnapshot, Artifact: releaseView(release).Artifact, Config: material, Domains: release.Domains, TLS: tls}
+	envSlug := envSlugByID(tx, candidate.EnvironmentID)
+	result = Dispatch{WorkspaceID: candidate.WorkspaceID, ApplicationID: candidate.ApplicationID, EnvironmentID: candidate.EnvironmentID, EnvironmentSlug: envSlug, SpaceSlug: spaceSlug, AppName: appName, OperationID: op.ID, ReleaseID: release.ID, Action: Reconcile, Generation: op.Generation, NextEventSeq: op.EventSeq + 1, Placement: release.PlacementSnapshot, Artifact: releaseView(release).Artifact, Config: material, Domains: release.Domains, TLS: tls}
 	return result, nil
 }
 
@@ -336,13 +338,16 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 		if err := lockApplication(tx, event.WorkspaceID, event.ApplicationID); err != nil {
 			return err
 		}
-		state, err := readState(tx, event.WorkspaceID, event.ApplicationID)
+		var op operationRecord
+		if err := tx.First(&op, "workspace_id = ? AND application_id = ? AND id = ?", event.WorkspaceID, event.ApplicationID, event.OperationID).Error; err != nil {
+			return missing(err)
+		}
+		if event.EnvironmentID != "" && event.EnvironmentID != op.EnvironmentID {
+			return authorization.ErrDenied
+		}
+		state, err := readState(tx, event.WorkspaceID, event.ApplicationID, op.EnvironmentID)
 		if err != nil {
 			return err
-		}
-		var op operationRecord
-		if err = tx.First(&op, "workspace_id = ? AND application_id = ? AND id = ?", event.WorkspaceID, event.ApplicationID, event.OperationID).Error; err != nil {
-			return missing(err)
 		}
 		release, err := readRelease(tx, event.WorkspaceID, event.ApplicationID, op.ReleaseID)
 		if err != nil {
@@ -375,7 +380,7 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			if err := json.Unmarshal(raw, &payload); err != nil {
 				return err
 			}
-			pendingEvent = victoria.EventEntry{Stream: victoria.StreamRuntimeObservation, WorkspaceID: event.WorkspaceID, ApplicationID: event.ApplicationID, RefID: op.ID, Seq: event.Seq, Kind: event.Kind, Payload: payload, Timestamp: event.CollectedAt}
+			pendingEvent = victoria.EventEntry{Stream: victoria.StreamRuntimeObservation, WorkspaceID: event.WorkspaceID, ApplicationID: event.ApplicationID, EnvironmentID: op.EnvironmentID, RefID: op.ID, Seq: event.Seq, Kind: event.Kind, Payload: payload, Timestamp: event.CollectedAt}
 			emitCaptured = true
 			return nil
 		}
@@ -659,7 +664,12 @@ func (s *Service) scheduleRecovery(tx *gorm.DB, state *stateRecord, failed opera
 	if err = tx.Create(&recovery).Error; err != nil {
 		return err
 	}
-	op, err := newOperation(tx, state, recovery, failed.CreatedBy, Recovery, "recovery:"+failed.ID, fingerprint([]string{Recovery, failed.ID}), &failed.ID)
+	env, err := resolveEnvironment(tx, release.EnvironmentID)
+	if err != nil {
+		env = envSpec{ID: normalizeEnvID(release.EnvironmentID), IsDefault: release.EnvironmentID == "" || release.EnvironmentID == "0"}
+	}
+	idempAction := idempotencyActionForEnv(Recovery, recovery.ApplicationID, env)
+	op, err := newOperation(tx, state, recovery, failed.CreatedBy, Recovery, idempAction, "recovery:"+failed.ID, fingerprint([]string{Recovery, failed.ID}), &failed.ID)
 	if err != nil {
 		return err
 	}
@@ -686,7 +696,7 @@ func (s *Service) ProbeTargets(ctx context.Context, limit int) ([]ProbeTarget, e
 		// application_domain_claims: MIN(last_probed_at) covers the domains this
 		// operation probed most recently (via the last_probe_operation_id
 		// back-reference), and unprobed operations sort first with a NULL key.
-		if err := tx.Table("deployment_operations AS o").Select("o.*").Joins("JOIN application_runtime_states s ON s.workspace_id = o.workspace_id AND s.application_id = o.application_id AND s.generation = o.generation AND s.desired_release_id = o.release_id").Where("o.kubernetes_ready = TRUE AND o.action <> 'STOP' AND ((o.active = TRUE AND o.state = ?) OR (o.state = ? AND s.active_operation_id IS NULL)) AND o.id = (SELECT MAX(o2.id) FROM deployment_operations o2 WHERE o2.workspace_id = o.workspace_id AND o2.application_id = o.application_id AND o2.generation = o.generation)", VerifyingIngress, Succeeded).Order(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN o.active = TRUE AND o.state = ? THEN 0 ELSE 1 END, (SELECT MIN(c.last_probed_at) FROM application_domain_claims c WHERE c.workspace_id = o.workspace_id AND c.application_id = o.application_id AND c.last_probe_operation_id = o.id) ASC NULLS FIRST, o.id ASC", Vars: []interface{}{VerifyingIngress}}}).Limit(limit).Find(&ops).Error; err != nil {
+		if err := tx.Table("deployment_operations AS o").Select("o.*").Joins("JOIN application_runtime_states s ON s.workspace_id = o.workspace_id AND s.application_id = o.application_id AND s.environment_id = o.environment_id AND s.generation = o.generation AND s.desired_release_id = o.release_id").Where("o.kubernetes_ready = TRUE AND o.action <> 'STOP' AND ((o.active = TRUE AND o.state = ?) OR (o.state = ? AND s.active_operation_id IS NULL)) AND o.id = (SELECT MAX(o2.id) FROM deployment_operations o2 WHERE o2.workspace_id = o.workspace_id AND o2.application_id = o.application_id AND o2.environment_id = o.environment_id AND o2.generation = o.generation)", VerifyingIngress, Succeeded).Order(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN o.active = TRUE AND o.state = ? THEN 0 ELSE 1 END, (SELECT MIN(c.last_probed_at) FROM application_domain_claims c WHERE c.workspace_id = o.workspace_id AND c.application_id = o.application_id AND c.environment_id = o.environment_id AND c.last_probe_operation_id = o.id) ASC NULLS FIRST, o.id ASC", Vars: []interface{}{VerifyingIngress}}}).Limit(limit).Find(&ops).Error; err != nil {
 			return err
 		}
 		for _, op := range ops {
@@ -701,7 +711,7 @@ func (s *Service) ProbeTargets(ctx context.Context, limit int) ([]ProbeTarget, e
 			if release.PlacementSnapshot.RuntimeType != runtimeconfig.TypeHTTP {
 				continue
 			}
-			material, err := s.materialize(tx, op.WorkspaceID, op.ApplicationID, release.RuntimeConfigRevision)
+			material, err := s.materializeForEnv(tx, op.WorkspaceID, op.ApplicationID, op.EnvironmentID, release.RuntimeConfigRevision)
 			if err != nil {
 				return err
 			}
@@ -714,7 +724,7 @@ func (s *Service) ProbeTargets(ctx context.Context, limit int) ([]ProbeTarget, e
 				if connect == "" {
 					connect = domain
 				}
-				result = append(result, ProbeTarget{WorkspaceID: op.WorkspaceID, ApplicationID: op.ApplicationID, OperationID: op.ID, ReleaseID: op.ReleaseID, Generation: op.Generation, Domain: domain, ConnectDomain: connect, Path: material.View.Probe.Path, PodUID: op.PodUID})
+				result = append(result, ProbeTarget{WorkspaceID: op.WorkspaceID, ApplicationID: op.ApplicationID, EnvironmentID: op.EnvironmentID, OperationID: op.ID, ReleaseID: op.ReleaseID, Generation: op.Generation, Domain: domain, ConnectDomain: connect, Path: material.View.Probe.Path, PodUID: op.PodUID})
 			}
 		}
 		return nil
@@ -729,13 +739,16 @@ func (s *Service) ApplyProbe(ctx context.Context, e ProbeEvidence) error {
 		if err := lockApplication(tx, e.WorkspaceID, e.ApplicationID); err != nil {
 			return err
 		}
-		state, err := readState(tx, e.WorkspaceID, e.ApplicationID)
+		var op operationRecord
+		if err := tx.First(&op, "id = ? AND workspace_id = ? AND application_id = ?", e.OperationID, e.WorkspaceID, e.ApplicationID).Error; err != nil {
+			return missing(err)
+		}
+		if e.EnvironmentID != "" && e.EnvironmentID != op.EnvironmentID {
+			return authorization.ErrDenied
+		}
+		state, err := readState(tx, e.WorkspaceID, e.ApplicationID, op.EnvironmentID)
 		if err != nil {
 			return err
-		}
-		var op operationRecord
-		if err = tx.First(&op, "id = ? AND workspace_id = ? AND application_id = ?", e.OperationID, e.WorkspaceID, e.ApplicationID).Error; err != nil {
-			return missing(err)
 		}
 		monitoring := op.State == Succeeded && state.ActiveOperationID == nil && state.DesiredState == Run
 		pending := op.Active && text(state.ActiveOperationID) == op.ID && op.State == VerifyingIngress
@@ -749,7 +762,7 @@ func (s *Service) ApplyProbe(ctx context.Context, e ProbeEvidence) error {
 		if release.PlacementSnapshot.RuntimeType != runtimeconfig.TypeHTTP {
 			return authorization.ErrInvalid
 		}
-		material, err := s.materialize(tx, e.WorkspaceID, e.ApplicationID, release.RuntimeConfigRevision)
+		material, err := s.materializeForEnv(tx, e.WorkspaceID, e.ApplicationID, op.EnvironmentID, release.RuntimeConfigRevision)
 		if err != nil {
 			return err
 		}
@@ -766,7 +779,7 @@ func (s *Service) ApplyProbe(ctx context.Context, e ProbeEvidence) error {
 			return authorization.ErrDenied
 		}
 		var claim domainRecord
-		if err = tx.First(&claim, "domain = ? AND workspace_id = ? AND application_id = ?", e.Domain, e.WorkspaceID, e.ApplicationID).Error; err != nil {
+		if err = tx.First(&claim, "domain = ? AND workspace_id = ? AND application_id = ? AND environment_id = ?", e.Domain, e.WorkspaceID, e.ApplicationID, op.EnvironmentID).Error; err != nil {
 			return authorization.ErrDenied
 		}
 		// Probe evidence is stored in place on application_domain_claims (the
@@ -786,7 +799,7 @@ func (s *Service) ApplyProbe(ctx context.Context, e ProbeEvidence) error {
 		// 每个登记入口都需要对应同一 Pod、此次 Kubernetes 观察之后的新鲜 TLS/健康证据。
 		for _, domain := range release.Domains {
 			var proof domainRecord
-			err = tx.Where("domain = ? AND workspace_id = ? AND application_id = ?", domain, e.WorkspaceID, e.ApplicationID).Take(&proof).Error
+			err = tx.Where("domain = ? AND workspace_id = ? AND application_id = ? AND environment_id = ?", domain, e.WorkspaceID, e.ApplicationID, op.EnvironmentID).Take(&proof).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}

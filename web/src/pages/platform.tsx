@@ -8,6 +8,7 @@ import {
   FileClock,
   FolderKanban,
   KeyRound,
+  Layers,
   LoaderCircle,
   Pencil,
   Plus,
@@ -54,6 +55,7 @@ import { CreateWorkspaceDialog, useCursor } from "./workspaces";
 import { AuditEvents } from "./audit";
 import { PlatformSetup } from "./platform-setup";
 import { NodesPage, OIDCProvidersPage, PolicyPage, RegistriesPage, RuntimeSettingsPage } from "./inventory";
+import { EnvironmentsPage } from "./environments";
 import { SystemStatusPage } from "./system-status";
 import { TemplatesPage } from "./templates";
 
@@ -62,7 +64,7 @@ export function PlatformPage({
   tab,
 }: {
   users?: boolean;
-  tab?: "nodes" | "registries" | "templates" | "system" | "policy" | "settings" | "oidc" | "oauth-clients" | "audit";
+  tab?: "nodes" | "registries" | "environments" | "templates" | "system" | "policy" | "settings" | "oidc" | "oauth-clients" | "audit";
 }) {
   const user = useUser();
   const session = useQuery(sessionOptions);
@@ -79,6 +81,7 @@ export function PlatformPage({
   const infraItems = [
     { to: "/platform/nodes", label: "执行节点", icon: Server, active: activeKey === "nodes" },
     { to: "/platform/registries", label: "输出仓库", icon: Container, active: activeKey === "registries" },
+    { to: "/platform/environments", label: "环境与集群", icon: Layers, active: activeKey === "environments" },
     { to: "/platform/templates", label: "应用模板", icon: Blocks, active: activeKey === "templates" },
     ...(showSystemStatus
       ? [{ to: "/platform/system", label: "系统状态", icon: Activity, active: activeKey === "system" }]
@@ -124,6 +127,8 @@ export function PlatformPage({
         <NodesPage />
       ) : tab === "registries" ? (
         <RegistriesPage />
+      ) : tab === "environments" ? (
+        <EnvironmentsPage />
       ) : tab === "templates" ? (
         <TemplatesPage />
       ) : tab === "system" ? (
@@ -149,6 +154,7 @@ export const PlatformWorkspacesRoute = () => <PlatformPage />;
 export const PlatformUsersRoute = () => <PlatformPage users />;
 export const PlatformNodesRoute = () => <PlatformPage tab="nodes" />;
 export const PlatformRegistriesRoute = () => <PlatformPage tab="registries" />;
+export const PlatformEnvironmentsRoute = () => <PlatformPage tab="environments" />;
 export const PlatformTemplatesRoute = () => <PlatformPage tab="templates" />;
 export const PlatformSystemRoute = () => <PlatformPage tab="system" />;
 export const PlatformPolicyRoute = () => <PlatformPage tab="policy" />;

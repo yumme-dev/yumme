@@ -1,0 +1,759 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { Layers, Pencil, Plus, Star } from "lucide-react";
+import {
+  InventoryService,
+  type Environment,
+  type ExecutionNode,
+  type ExecutionResources,
+  type RegistryConnection,
+} from "../gen/platform/v1/inventory_pb";
+import { errorMessage, platform } from "../lib/platform";
+import { invalidateMethods, useRPC } from "../lib/queries";
+import { activeStatusMeta, nodeStatusMeta } from "../lib/status";
+import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { Label } from "../components/ui/label";
+import { Switch } from "../components/ui/switch";
+import { Textarea } from "../components/ui/textarea";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
+import { ConfirmAction, DataTable, Empty, Notice, QueryState } from "../components/console-kit";
+import { TableSkeleton } from "../components/skeletons";
+
+// Sentinel value for the optional build node selector because Radix Select
+// forbids empty-string SelectItem values.
+const AUTO_BUILD_NODE = "__auto__";
+
+// Matches naming.ValidEnvironmentSlug on the server: lowercase alphanumeric
+// segments separated by single hyphens, max 20 chars, excluding reserved words.
+const ENV_SLUG_PATTERN = /^[a-z](-?[a-z0-9])*$/;
+const ENV_SLUG_MAX_LEN = 20;
+const RESERVED_ENV_SLUGS = new Set(["kube", "k3s", "yumme", "build", "traefik", "default", "system"]);
+
+const INVALIDATE_ENV_POLICY_METHODS = ["ListEnvironments", "GetExecutionPolicy", "GetPolicy", "ResolveExecution"];
+
+type EnvironmentDraft = {
+  slug: string;
+  name: string;
+  description: string;
+  clusterNodeId: string;
+  buildNodeId: string;
+  registryId: string;
+  repositoryPrefix: string;
+  baseDomain: string;
+  defaultCpu: string;
+  defaultMemory: string;
+  limitCpu: string;
+  limitMemory: string;
+  autoRecoveryEnabled: boolean;
+  sortOrder: string;
+  isDefault: boolean;
+};
+
+function emptyDraft(): EnvironmentDraft {
+  return {
+    slug: "",
+    name: "",
+    description: "",
+    clusterNodeId: "",
+    buildNodeId: AUTO_BUILD_NODE,
+    registryId: "",
+    repositoryPrefix: "",
+    baseDomain: "",
+    defaultCpu: "250",
+    defaultMemory: "256",
+    limitCpu: "2000",
+    limitMemory: "2048",
+    autoRecoveryEnabled: false,
+    sortOrder: "100",
+    isDefault: false,
+  };
+}
+
+function draftFromEnvironment(env: Environment): EnvironmentDraft {
+  return {
+    slug: env.slug,
+    name: env.name,
+    description: env.description,
+    clusterNodeId: env.clusterNodeId,
+    buildNodeId: env.buildNodeId || AUTO_BUILD_NODE,
+    registryId: env.registryId,
+    repositoryPrefix: env.repositoryPrefix,
+    baseDomain: env.baseDomain,
+    defaultCpu: env.resourceDefault ? env.resourceDefault.cpuMillis.toString() : "250",
+    defaultMemory: env.resourceDefault ? env.resourceDefault.memoryMib.toString() : "256",
+    limitCpu: env.resourceLimits ? env.resourceLimits.cpuMillis.toString() : "2000",
+    limitMemory: env.resourceLimits ? env.resourceLimits.memoryMib.toString() : "2048",
+    autoRecoveryEnabled: env.autoRecoveryEnabled,
+    sortOrder: String(env.sortOrder),
+    isDefault: env.isDefault,
+  };
+}
+
+function parseInteger(value: string, min: number, max: number): number | null {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num < min || num > max) return null;
+  return num;
+}
+
+function formatResources(resources?: ExecutionResources): string {
+  if (!resources) return "—";
+  return `${resources.cpuMillis.toString()}m / ${resources.memoryMib.toString()} MiB`;
+}
+
+function validateDraft(draft: EnvironmentDraft, mode: "create" | "edit"): string | null {
+  if (mode === "create") {
+    const slug = draft.slug.trim();
+    if (!slug) return "请填写环境标识（slug）。";
+    if (slug.length > ENV_SLUG_MAX_LEN || !ENV_SLUG_PATTERN.test(slug)) {
+      return "环境标识须以小写字母开头，仅含小写字母、数字与单个连字符，且不超过 20 个字符。";
+    }
+    if (RESERVED_ENV_SLUGS.has(slug)) {
+      return `环境标识「${slug}」为平台保留名称，请改用其他标识。`;
+    }
+  }
+  const name = draft.name.trim();
+  if (!name) return "请填写环境名称。";
+  if (name.length > 64) return "环境名称不能超过 64 个字符。";
+  if (!draft.clusterNodeId) return "请选择绑定的集群节点。";
+  if (!draft.registryId) return "请选择输出镜像仓库。";
+
+  const defaultCpu = parseInteger(draft.defaultCpu, 1, 1_000_000);
+  const defaultMemory = parseInteger(draft.defaultMemory, 1, 1_048_576);
+  const limitCpu = parseInteger(draft.limitCpu, 1, 1_000_000);
+  const limitMemory = parseInteger(draft.limitMemory, 1, 1_048_576);
+  if (defaultCpu === null || defaultMemory === null || limitCpu === null || limitMemory === null) {
+    return "默认与上限资源均须填写正整数。";
+  }
+  if (defaultCpu > limitCpu || defaultMemory > limitMemory) {
+    return "默认资源不能超过资源上限。";
+  }
+  if (parseInteger(draft.sortOrder, 0, 1_000_000) === null) {
+    return "排序值须为不小于 0 的整数。";
+  }
+  return null;
+}
+
+export function EnvironmentsPage() {
+  const client = useQueryClient();
+  const environmentsQuery = useRPC(InventoryService.method.listEnvironments, {});
+  const nodesQuery = useRPC(InventoryService.method.listNodes, { limit: 100 });
+  const registriesQuery = useRPC(InventoryService.method.listRegistries, { limit: 100 });
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editing, setEditing] = useState<Environment>();
+  const [settingDefaultId, setSettingDefaultId] = useState<string>();
+
+  const environments = environmentsQuery.data?.environments ?? [];
+  const nodes = nodesQuery.data?.nodes ?? [];
+  const registries = registriesQuery.data?.registries ?? [];
+
+  const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  const registryById = useMemo(() => new Map(registries.map((registry) => [registry.id, registry])), [registries]);
+
+  async function handleSetDefault(env: Environment) {
+    if (settingDefaultId) return;
+    setSettingDefaultId(env.id);
+    try {
+      await platform.inventory.setDefaultEnvironment({ environmentId: env.id });
+      toast.success(`已将环境「${env.name}」设为默认环境`);
+      await invalidateMethods(client, INVALIDATE_ENV_POLICY_METHODS);
+    } catch (reason) {
+      toast.error(errorMessage(reason));
+    } finally {
+      setSettingDefaultId(undefined);
+    }
+  }
+
+  return (
+    <div className="stack">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-semibold">环境与集群</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            管理部署环境与集群节点、构建节点、输出镜像仓库及默认根域名的绑定关系；默认环境作为应用初始部署目标，不可直接删除。
+          </p>
+        </div>
+        <Button size="sm" onClick={() => setCreateOpen(true)}>
+          <Plus />
+          新建环境
+        </Button>
+      </div>
+
+      <QueryState query={environmentsQuery} fallback={<TableSkeleton rows={3} cols={6} />}>
+        {environments.length ? (
+          <div className="overflow-x-auto">
+            <DataTable
+              label="部署环境与集群列表"
+              rows={environments}
+              columns={[
+                {
+                  id: "environment",
+                  title: "环境",
+                  cell: (env) => (
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium">{env.name}</span>
+                        {env.isDefault && <Badge variant="secondary">默认</Badge>}
+                      </div>
+                      <code className="inline-code text-[11px] text-muted-foreground">{env.slug}</code>
+                      {env.description && (
+                        <p className="max-w-xs break-words text-xs text-muted-foreground">{env.description}</p>
+                      )}
+                    </div>
+                  ),
+                },
+                {
+                  id: "clusterNode",
+                  title: "绑定集群节点",
+                  cell: (env) => {
+                    const clusterName = env.clusterNodeName || nodeById.get(env.clusterNodeId)?.name || env.clusterNodeId || "—";
+                    const buildNodeLabel = env.buildNodeId
+                      ? nodeById.get(env.buildNodeId)?.name || env.buildNodeId
+                      : "自动选择";
+                    return (
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-sm font-medium">{clusterName}</p>
+                        <p className="text-xs text-muted-foreground">构建节点：{buildNodeLabel}</p>
+                      </div>
+                    );
+                  },
+                },
+                {
+                  id: "baseDomain",
+                  title: "默认域名",
+                  cell: (env) =>
+                    env.baseDomain ? (
+                      <code className="text-xs">{env.baseDomain}</code>
+                    ) : (
+                      <span className="text-sm text-muted-foreground">—</span>
+                    ),
+                },
+                {
+                  id: "registry",
+                  title: "镜像仓库前缀",
+                  cell: (env) => {
+                    const registryName = registryById.get(env.registryId)?.name || env.registryId || "—";
+                    return (
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-sm">{registryName}</p>
+                        <code className="block text-xs text-muted-foreground">{env.repositoryPrefix || "（根）"}</code>
+                      </div>
+                    );
+                  },
+                },
+                {
+                  id: "resources",
+                  title: "默认/上限资源",
+                  cell: (env) => (
+                    <div className="min-w-0 space-y-1 text-xs tabular-nums">
+                      <p>默认：{formatResources(env.resourceDefault)}</p>
+                      <p className="text-muted-foreground">上限：{formatResources(env.resourceLimits)}</p>
+                      <Badge variant={env.autoRecoveryEnabled ? "secondary" : "outline"} className="font-normal">
+                        {env.autoRecoveryEnabled ? "自动恢复已启用" : "自动恢复未启用"}
+                      </Badge>
+                    </div>
+                  ),
+                },
+                {
+                  id: "actions",
+                  title: "操作",
+                  cell: (env) => (
+                    <div className="flex flex-wrap gap-2">
+                      {!env.isDefault && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={settingDefaultId === env.id}
+                          onClick={() => void handleSetDefault(env)}
+                        >
+                          <Star className="size-3.5" aria-hidden="true" />
+                          设为默认
+                        </Button>
+                      )}
+                      <Button variant="outline" size="sm" onClick={() => setEditing(env)}>
+                        <Pencil className="size-3.5" aria-hidden="true" />
+                        编辑
+                      </Button>
+                      <ConfirmAction
+                        label="删除"
+                        destructive
+                        disabled={env.isDefault}
+                        title={`删除环境「${env.name}」`}
+                        description={`将删除部署环境「${env.name}」（${env.slug}）。若仍有应用绑定此环境，删除将被服务端拒绝。`}
+                        successToast={`已删除环境「${env.name}」`}
+                        onConfirm={async () => {
+                          await platform.inventory.deleteEnvironment({ environmentId: env.id });
+                          await invalidateMethods(client, ["ListEnvironments", "ResolveExecution"]);
+                        }}
+                      />
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          </div>
+        ) : (
+          <Empty
+            icon={<Layers className="size-5" />}
+            title="尚无部署环境"
+            description="新建环境并绑定执行节点、输出镜像仓库与默认根域名，应用即可按环境隔离部署与晋级。"
+          >
+            <Button size="sm" onClick={() => setCreateOpen(true)}>
+              <Plus />
+              新建环境
+            </Button>
+          </Empty>
+        )}
+      </QueryState>
+
+      <CreateEnvironmentDialog open={createOpen} onOpenChange={setCreateOpen} nodes={nodes} registries={registries} />
+      <EditEnvironmentDialog environment={editing} onClose={() => setEditing(undefined)} nodes={nodes} registries={registries} />
+    </div>
+  );
+}
+
+function EnvironmentFormFields({
+  idPrefix,
+  mode,
+  draft,
+  onChange,
+  nodes,
+  registries,
+}: {
+  idPrefix: string;
+  mode: "create" | "edit";
+  draft: EnvironmentDraft;
+  onChange: (patch: Partial<EnvironmentDraft>) => void;
+  nodes: ExecutionNode[];
+  registries: RegistryConnection[];
+}) {
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-slug`}>环境标识（slug）</Label>
+          {mode === "create" ? (
+            <>
+              <Input
+                id={`${idPrefix}-slug`}
+                placeholder="例如 dev 或 staging"
+                value={draft.slug}
+                onChange={(event) => onChange({ slug: event.target.value })}
+              />
+              <p className="text-xs text-muted-foreground">小写字母开头，支持数字与连字符，创建后不可修改。</p>
+            </>
+          ) : (
+            <div className="flex h-9 items-center rounded-md border bg-surface-subtle/60 px-3">
+              <code className="text-xs text-muted-foreground">{draft.slug}</code>
+            </div>
+          )}
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-name`}>环境名称</Label>
+          <Input
+            id={`${idPrefix}-name`}
+            placeholder="例如 开发环境"
+            value={draft.name}
+            onChange={(event) => onChange({ name: event.target.value })}
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor={`${idPrefix}-description`}>环境说明</Label>
+        <Textarea
+          id={`${idPrefix}-description`}
+          rows={2}
+          placeholder="说明该环境的用途、目标集群位置或发布约束（选填）"
+          value={draft.description}
+          onChange={(event) => onChange({ description: event.target.value })}
+        />
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-cluster-node`}>绑定集群节点</Label>
+          <Select value={draft.clusterNodeId} onValueChange={(value) => onChange({ clusterNodeId: value })}>
+            <SelectTrigger id={`${idPrefix}-cluster-node`} aria-label="绑定集群节点">
+              <SelectValue placeholder="选择集群节点" />
+            </SelectTrigger>
+            <SelectContent>
+              {nodes.map((node) => (
+                <SelectItem key={node.id} value={node.id}>
+                  {node.name}（{nodeStatusMeta(node.status).label}）
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-build-node`}>构建节点（选填）</Label>
+          <Select value={draft.buildNodeId} onValueChange={(value) => onChange({ buildNodeId: value })}>
+            <SelectTrigger id={`${idPrefix}-build-node`} aria-label="构建节点">
+              <SelectValue placeholder="自动选择" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={AUTO_BUILD_NODE}>自动选择</SelectItem>
+              {nodes.map((node) => (
+                <SelectItem key={node.id} value={node.id}>
+                  {node.name}（{nodeStatusMeta(node.status).label}）
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-registry`}>输出镜像仓库</Label>
+          <Select value={draft.registryId} onValueChange={(value) => onChange({ registryId: value })}>
+            <SelectTrigger id={`${idPrefix}-registry`} aria-label="输出镜像仓库">
+              <SelectValue placeholder="选择输出镜像仓库" />
+            </SelectTrigger>
+            <SelectContent>
+              {registries.map((registry) => (
+                <SelectItem key={registry.id} value={registry.id}>
+                  {registry.name}（{activeStatusMeta(registry.status).label}）
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-repo-prefix`}>镜像仓库前缀</Label>
+          <Input
+            id={`${idPrefix}-repo-prefix`}
+            placeholder="例如 yumme-apps"
+            value={draft.repositoryPrefix}
+            onChange={(event) => onChange({ repositoryPrefix: event.target.value })}
+          />
+        </div>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-base-domain`}>默认根域名</Label>
+          <Input
+            id={`${idPrefix}-base-domain`}
+            placeholder="例如 dev.apps.example.com"
+            value={draft.baseDomain}
+            onChange={(event) => onChange({ baseDomain: event.target.value })}
+          />
+          <p className="text-xs text-muted-foreground">仅 DNS 根域名，不含协议与路径。</p>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-sort-order`}>排序值</Label>
+          <Input
+            id={`${idPrefix}-sort-order`}
+            type="number"
+            min={0}
+            value={draft.sortOrder}
+            onChange={(event) => onChange({ sortOrder: event.target.value })}
+          />
+          <p className="text-xs text-muted-foreground">数字越小，在环境切换列表中越靠前。</p>
+        </div>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-default-cpu`}>默认 CPU（毫核）</Label>
+          <Input
+            id={`${idPrefix}-default-cpu`}
+            type="number"
+            min={1}
+            value={draft.defaultCpu}
+            onChange={(event) => onChange({ defaultCpu: event.target.value })}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-default-memory`}>默认内存（MiB）</Label>
+          <Input
+            id={`${idPrefix}-default-memory`}
+            type="number"
+            min={1}
+            value={draft.defaultMemory}
+            onChange={(event) => onChange({ defaultMemory: event.target.value })}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-limit-cpu`}>CPU 上限（毫核）</Label>
+          <Input
+            id={`${idPrefix}-limit-cpu`}
+            type="number"
+            min={1}
+            value={draft.limitCpu}
+            onChange={(event) => onChange({ limitCpu: event.target.value })}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor={`${idPrefix}-limit-memory`}>内存上限（MiB）</Label>
+          <Input
+            id={`${idPrefix}-limit-memory`}
+            type="number"
+            min={1}
+            value={draft.limitMemory}
+            onChange={(event) => onChange({ limitMemory: event.target.value })}
+          />
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="flex items-start justify-between gap-4 rounded-lg border p-3.5">
+          <div className="space-y-1">
+            <Label htmlFor={`${idPrefix}-auto-recovery`} className="font-medium">
+              启用自动恢复
+            </Label>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              允许该环境中的异常工作负载按策略自动恢复。
+            </p>
+          </div>
+          <Switch
+            id={`${idPrefix}-auto-recovery`}
+            aria-label="启用自动恢复"
+            checked={draft.autoRecoveryEnabled}
+            onCheckedChange={(checked) => onChange({ autoRecoveryEnabled: checked })}
+          />
+        </div>
+
+        {mode === "create" && (
+          <div className="flex items-start justify-between gap-4 rounded-lg border p-3.5">
+            <div className="space-y-1">
+              <Label htmlFor={`${idPrefix}-is-default`} className="font-medium">
+                设为默认环境
+              </Label>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                创建后立即作为新建应用的默认部署环境。
+              </p>
+            </div>
+            <Switch
+              id={`${idPrefix}-is-default`}
+              aria-label="设为默认环境"
+              checked={draft.isDefault}
+              onCheckedChange={(checked) => onChange({ isDefault: checked })}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CreateEnvironmentDialog({
+  open,
+  onOpenChange,
+  nodes,
+  registries,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  nodes: ExecutionNode[];
+  registries: RegistryConnection[];
+}) {
+  const client = useQueryClient();
+  const [draft, setDraft] = useState<EnvironmentDraft>(emptyDraft);
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  function close(next: boolean) {
+    if (submitting) return;
+    onOpenChange(next);
+    if (!next) setError("");
+  }
+
+  async function submit() {
+    if (submitting) return;
+    const validationError = validateDraft(draft, "create");
+    if (validationError) {
+      setError(validationError);
+      toast.error(validationError);
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    try {
+      await platform.inventory.createEnvironment({
+        slug: draft.slug.trim(),
+        name: draft.name.trim(),
+        description: draft.description.trim(),
+        clusterNodeId: draft.clusterNodeId,
+        buildNodeId: draft.buildNodeId === AUTO_BUILD_NODE ? "" : draft.buildNodeId,
+        registryId: draft.registryId,
+        repositoryPrefix: draft.repositoryPrefix.trim(),
+        baseDomain: draft.baseDomain.trim(),
+        resourceDefault: {
+          cpuMillis: BigInt(draft.defaultCpu.trim()),
+          memoryMib: BigInt(draft.defaultMemory.trim()),
+        },
+        resourceLimits: {
+          cpuMillis: BigInt(draft.limitCpu.trim()),
+          memoryMib: BigInt(draft.limitMemory.trim()),
+        },
+        autoRecoveryEnabled: draft.autoRecoveryEnabled,
+        sortOrder: Number(draft.sortOrder.trim()),
+        isDefault: draft.isDefault,
+      });
+      toast.success(`已创建环境「${draft.name.trim()}」`);
+      onOpenChange(false);
+      setDraft(emptyDraft());
+      await invalidateMethods(client, INVALIDATE_ENV_POLICY_METHODS);
+    } catch (reason) {
+      const message = errorMessage(reason);
+      setError(message);
+      toast.error(message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>新建环境</DialogTitle>
+          <DialogDescription>
+            配置新部署环境对应的集群节点、输出镜像仓库、默认域名与资源配额。
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <EnvironmentFormFields
+            idPrefix="create-env"
+            mode="create"
+            draft={draft}
+            onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
+            nodes={nodes}
+            registries={registries}
+          />
+          {error && <Notice tone="error">{error}</Notice>}
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" disabled={submitting} onClick={() => close(false)}>
+              取消
+            </Button>
+            <Button type="button" disabled={submitting} onClick={() => void submit()}>
+              {submitting ? "正在创建…" : "创建环境"}
+            </Button>
+          </DialogFooter>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditEnvironmentDialog({
+  environment,
+  onClose,
+  nodes,
+  registries,
+}: {
+  environment: Environment | undefined;
+  onClose: () => void;
+  nodes: ExecutionNode[];
+  registries: RegistryConnection[];
+}) {
+  const client = useQueryClient();
+  const [draft, setDraft] = useState<EnvironmentDraft>(emptyDraft);
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  // Seed once per opened environment ID so background refetches do not clobber in-flight edits.
+  const latest = useRef(environment);
+  latest.current = environment;
+  const environmentId = environment?.id;
+  useEffect(() => {
+    const current = latest.current;
+    if (current) {
+      setDraft(draftFromEnvironment(current));
+      setError("");
+    }
+  }, [environmentId]);
+
+  async function submit() {
+    const current = latest.current;
+    if (!current || submitting) return;
+    const validationError = validateDraft(draft, "edit");
+    if (validationError) {
+      setError(validationError);
+      toast.error(validationError);
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    try {
+      await platform.inventory.updateEnvironment({
+        environmentId: current.id,
+        name: draft.name.trim(),
+        description: draft.description.trim(),
+        clusterNodeId: draft.clusterNodeId,
+        buildNodeId: draft.buildNodeId === AUTO_BUILD_NODE ? "" : draft.buildNodeId,
+        registryId: draft.registryId,
+        repositoryPrefix: draft.repositoryPrefix.trim(),
+        baseDomain: draft.baseDomain.trim(),
+        resourceDefault: {
+          cpuMillis: BigInt(draft.defaultCpu.trim()),
+          memoryMib: BigInt(draft.defaultMemory.trim()),
+        },
+        resourceLimits: {
+          cpuMillis: BigInt(draft.limitCpu.trim()),
+          memoryMib: BigInt(draft.limitMemory.trim()),
+        },
+        autoRecoveryEnabled: draft.autoRecoveryEnabled,
+        sortOrder: Number(draft.sortOrder.trim()),
+        expectedRevision: current.revision,
+      });
+      toast.success(`已更新环境「${draft.name.trim()}」`);
+      onClose();
+      await invalidateMethods(client, INVALIDATE_ENV_POLICY_METHODS);
+    } catch (reason) {
+      const message = errorMessage(reason);
+      setError(message);
+      toast.error(message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open={!!environment}
+      onOpenChange={(open) => {
+        if (!open && !submitting) onClose();
+      }}
+    >
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>编辑环境</DialogTitle>
+          <DialogDescription>
+            修改环境「{environment?.name}」的节点绑定、仓库前缀、默认域名与资源配额；环境标识不可修改。
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <EnvironmentFormFields
+            idPrefix="edit-env"
+            mode="edit"
+            draft={draft}
+            onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
+            nodes={nodes}
+            registries={registries}
+          />
+          {error && <Notice tone="error">{error}</Notice>}
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
+              取消
+            </Button>
+            <Button type="button" disabled={submitting} onClick={() => void submit()}>
+              {submitting ? "正在保存…" : "保存更改"}
+            </Button>
+          </DialogFooter>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file platform/v1/backup.proto.
  */
 export const file_platform_v1_backup: GenFile = /*@__PURE__*/
-  fileDesc("ChhwbGF0Zm9ybS92MS9iYWNrdXAucHJvdG8SC3BsYXRmb3JtLnYxIuUBCgxCYWNrdXBQb2xpY3kSCgoCaWQYASABKAkSFAoMd29ya3NwYWNlX2lkGAIgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAMgASgJEg4KBmVuZ2luZRgEIAEoCRIPCgdlbmFibGVkGAUgASgIEhEKCWNyb25fZXhwchgGIAEoCRIXCg9yZXRlbnRpb25fY291bnQYByABKAUSEwoLbmV4dF9ydW5fYXQYCCABKAkSEwoLbGFzdF9ydW5fYXQYCSABKAkSEAoIcmV2aXNpb24YCiABKAMSEgoKdXBkYXRlZF9hdBgLIAEoCSKfAgoMQmFja3VwUmVjb3JkEgoKAmlkGAEgASgJEhQKDHdvcmtzcGFjZV9pZBgCIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgDIAEoCRIRCglwb2xpY3lfaWQYBCABKAkSFAoMdHJpZ2dlcl90eXBlGAUgASgJEg4KBmVuZ2luZRgGIAEoCRINCgVzdGF0ZRgHIAEoCRISCgpzaXplX2J5dGVzGAggASgDEg4KBnNoYTI1NhgJIAEoCRIVCg1lcnJvcl9tZXNzYWdlGAogASgJEhUKDWRvd25sb2FkX3BhdGgYCyABKAkSEgoKY3JlYXRlZF9hdBgMIAEoCRISCgpzdGFydGVkX2F0GA0gASgJEhMKC2ZpbmlzaGVkX2F0GA4gASgJIs8BCg1SZXN0b3JlUmVjb3JkEgoKAmlkGAEgASgJEhQKDHdvcmtzcGFjZV9pZBgCIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgDIAEoCRIRCgliYWNrdXBfaWQYBCABKAkSDgoGZW5naW5lGAUgASgJEg0KBXN0YXRlGAYgASgJEhUKDWVycm9yX21lc3NhZ2UYByABKAkSEgoKY3JlYXRlZF9hdBgIIAEoCRISCgpzdGFydGVkX2F0GAkgASgJEhMKC2ZpbmlzaGVkX2F0GAogASgJIkYKFkdldEJhY2t1cFBvbGljeVJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJIoMBChdHZXRCYWNrdXBQb2xpY3lSZXNwb25zZRIRCglzdXBwb3J0ZWQYASABKAgSDgoGZW5naW5lGAIgASgJEhoKEnVuc3VwcG9ydGVkX3JlYXNvbhgDIAEoCRIpCgZwb2xpY3kYBCABKAsyGS5wbGF0Zm9ybS52MS5CYWNrdXBQb2xpY3kinwEKF1NhdmVCYWNrdXBQb2xpY3lSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIPCgdlbmFibGVkGAMgASgIEhEKCWNyb25fZXhwchgEIAEoCRIXCg9yZXRlbnRpb25fY291bnQYBSABKAUSGQoRZXhwZWN0ZWRfcmV2aXNpb24YBiABKAMiRQoYU2F2ZUJhY2t1cFBvbGljeVJlc3BvbnNlEikKBnBvbGljeRgBIAEoCzIZLnBsYXRmb3JtLnYxLkJhY2t1cFBvbGljeSJDChNDcmVhdGVCYWNrdXBSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCSJBChRDcmVhdGVCYWNrdXBSZXNwb25zZRIpCgZiYWNrdXAYASABKAsyGS5wbGF0Zm9ybS52MS5CYWNrdXBSZWNvcmQiYQoSTGlzdEJhY2t1cHNSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRINCgVsaW1pdBgDIAEoBRIOCgZjdXJzb3IYBCABKAkiVgoTTGlzdEJhY2t1cHNSZXNwb25zZRIqCgdiYWNrdXBzGAEgAygLMhkucGxhdGZvcm0udjEuQmFja3VwUmVjb3JkEhMKC25leHRfY3Vyc29yGAIgASgJIlYKE0RlbGV0ZUJhY2t1cFJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhEKCWJhY2t1cF9pZBgDIAEoCSIWChREZWxldGVCYWNrdXBSZXNwb25zZSJtChRDcmVhdGVSZXN0b3JlUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSEQoJYmFja3VwX2lkGAMgASgJEhQKDGNvbmZpcm1hdGlvbhgEIAEoCSJEChVDcmVhdGVSZXN0b3JlUmVzcG9uc2USKwoHcmVzdG9yZRgBIAEoCzIaLnBsYXRmb3JtLnYxLlJlc3RvcmVSZWNvcmQiYgoTTGlzdFJlc3RvcmVzUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSDQoFbGltaXQYAyABKAUSDgoGY3Vyc29yGAQgASgJIlkKFExpc3RSZXN0b3Jlc1Jlc3BvbnNlEiwKCHJlc3RvcmVzGAEgAygLMhoucGxhdGZvcm0udjEuUmVzdG9yZVJlY29yZBITCgtuZXh0X2N1cnNvchgCIAEoCTL3BAoNQmFja3VwU2VydmljZRJcCg9HZXRCYWNrdXBQb2xpY3kSIy5wbGF0Zm9ybS52MS5HZXRCYWNrdXBQb2xpY3lSZXF1ZXN0GiQucGxhdGZvcm0udjEuR2V0QmFja3VwUG9saWN5UmVzcG9uc2USXwoQU2F2ZUJhY2t1cFBvbGljeRIkLnBsYXRmb3JtLnYxLlNhdmVCYWNrdXBQb2xpY3lSZXF1ZXN0GiUucGxhdGZvcm0udjEuU2F2ZUJhY2t1cFBvbGljeVJlc3BvbnNlElMKDENyZWF0ZUJhY2t1cBIgLnBsYXRmb3JtLnYxLkNyZWF0ZUJhY2t1cFJlcXVlc3QaIS5wbGF0Zm9ybS52MS5DcmVhdGVCYWNrdXBSZXNwb25zZRJQCgtMaXN0QmFja3VwcxIfLnBsYXRmb3JtLnYxLkxpc3RCYWNrdXBzUmVxdWVzdBogLnBsYXRmb3JtLnYxLkxpc3RCYWNrdXBzUmVzcG9uc2USUwoMRGVsZXRlQmFja3VwEiAucGxhdGZvcm0udjEuRGVsZXRlQmFja3VwUmVxdWVzdBohLnBsYXRmb3JtLnYxLkRlbGV0ZUJhY2t1cFJlc3BvbnNlElYKDUNyZWF0ZVJlc3RvcmUSIS5wbGF0Zm9ybS52MS5DcmVhdGVSZXN0b3JlUmVxdWVzdBoiLnBsYXRmb3JtLnYxLkNyZWF0ZVJlc3RvcmVSZXNwb25zZRJTCgxMaXN0UmVzdG9yZXMSIC5wbGF0Zm9ybS52MS5MaXN0UmVzdG9yZXNSZXF1ZXN0GiEucGxhdGZvcm0udjEuTGlzdFJlc3RvcmVzUmVzcG9uc2VCOlo4Z2l0aHViLmNvbS95dW1tZS1kZXYveXVtbWUvZ2VuL2dvL3BsYXRmb3JtL3YxO3BsYXRmb3JtdjFiBnByb3RvMw");
+  fileDesc("ChhwbGF0Zm9ybS92MS9iYWNrdXAucHJvdG8SC3BsYXRmb3JtLnYxIv0BCgxCYWNrdXBQb2xpY3kSCgoCaWQYASABKAkSFAoMd29ya3NwYWNlX2lkGAIgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAMgASgJEg4KBmVuZ2luZRgEIAEoCRIPCgdlbmFibGVkGAUgASgIEhEKCWNyb25fZXhwchgGIAEoCRIXCg9yZXRlbnRpb25fY291bnQYByABKAUSEwoLbmV4dF9ydW5fYXQYCCABKAkSEwoLbGFzdF9ydW5fYXQYCSABKAkSEAoIcmV2aXNpb24YCiABKAMSEgoKdXBkYXRlZF9hdBgLIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgMIAEoCSK3AgoMQmFja3VwUmVjb3JkEgoKAmlkGAEgASgJEhQKDHdvcmtzcGFjZV9pZBgCIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgDIAEoCRIRCglwb2xpY3lfaWQYBCABKAkSFAoMdHJpZ2dlcl90eXBlGAUgASgJEg4KBmVuZ2luZRgGIAEoCRINCgVzdGF0ZRgHIAEoCRISCgpzaXplX2J5dGVzGAggASgDEg4KBnNoYTI1NhgJIAEoCRIVCg1lcnJvcl9tZXNzYWdlGAogASgJEhUKDWRvd25sb2FkX3BhdGgYCyABKAkSEgoKY3JlYXRlZF9hdBgMIAEoCRISCgpzdGFydGVkX2F0GA0gASgJEhMKC2ZpbmlzaGVkX2F0GA4gASgJEhYKDmVudmlyb25tZW50X2lkGA8gASgJIucBCg1SZXN0b3JlUmVjb3JkEgoKAmlkGAEgASgJEhQKDHdvcmtzcGFjZV9pZBgCIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgDIAEoCRIRCgliYWNrdXBfaWQYBCABKAkSDgoGZW5naW5lGAUgASgJEg0KBXN0YXRlGAYgASgJEhUKDWVycm9yX21lc3NhZ2UYByABKAkSEgoKY3JlYXRlZF9hdBgIIAEoCRISCgpzdGFydGVkX2F0GAkgASgJEhMKC2ZpbmlzaGVkX2F0GAogASgJEhYKDmVudmlyb25tZW50X2lkGAsgASgJIl4KFkdldEJhY2t1cFBvbGljeVJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhYKDmVudmlyb25tZW50X2lkGAMgASgJIoMBChdHZXRCYWNrdXBQb2xpY3lSZXNwb25zZRIRCglzdXBwb3J0ZWQYASABKAgSDgoGZW5naW5lGAIgASgJEhoKEnVuc3VwcG9ydGVkX3JlYXNvbhgDIAEoCRIpCgZwb2xpY3kYBCABKAsyGS5wbGF0Zm9ybS52MS5CYWNrdXBQb2xpY3kitwEKF1NhdmVCYWNrdXBQb2xpY3lSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIPCgdlbmFibGVkGAMgASgIEhEKCWNyb25fZXhwchgEIAEoCRIXCg9yZXRlbnRpb25fY291bnQYBSABKAUSGQoRZXhwZWN0ZWRfcmV2aXNpb24YBiABKAMSFgoOZW52aXJvbm1lbnRfaWQYByABKAkiRQoYU2F2ZUJhY2t1cFBvbGljeVJlc3BvbnNlEikKBnBvbGljeRgBIAEoCzIZLnBsYXRmb3JtLnYxLkJhY2t1cFBvbGljeSJbChNDcmVhdGVCYWNrdXBSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgDIAEoCSJBChRDcmVhdGVCYWNrdXBSZXNwb25zZRIpCgZiYWNrdXAYASABKAsyGS5wbGF0Zm9ybS52MS5CYWNrdXBSZWNvcmQieQoSTGlzdEJhY2t1cHNSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRINCgVsaW1pdBgDIAEoBRIOCgZjdXJzb3IYBCABKAkSFgoOZW52aXJvbm1lbnRfaWQYBSABKAkiVgoTTGlzdEJhY2t1cHNSZXNwb25zZRIqCgdiYWNrdXBzGAEgAygLMhkucGxhdGZvcm0udjEuQmFja3VwUmVjb3JkEhMKC25leHRfY3Vyc29yGAIgASgJIm4KE0RlbGV0ZUJhY2t1cFJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhEKCWJhY2t1cF9pZBgDIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgEIAEoCSIWChREZWxldGVCYWNrdXBSZXNwb25zZSKFAQoUQ3JlYXRlUmVzdG9yZVJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhEKCWJhY2t1cF9pZBgDIAEoCRIUCgxjb25maXJtYXRpb24YBCABKAkSFgoOZW52aXJvbm1lbnRfaWQYBSABKAkiRAoVQ3JlYXRlUmVzdG9yZVJlc3BvbnNlEisKB3Jlc3RvcmUYASABKAsyGi5wbGF0Zm9ybS52MS5SZXN0b3JlUmVjb3JkInoKE0xpc3RSZXN0b3Jlc1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEg0KBWxpbWl0GAMgASgFEg4KBmN1cnNvchgEIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgFIAEoCSJZChRMaXN0UmVzdG9yZXNSZXNwb25zZRIsCghyZXN0b3JlcxgBIAMoCzIaLnBsYXRmb3JtLnYxLlJlc3RvcmVSZWNvcmQSEwoLbmV4dF9jdXJzb3IYAiABKAky9wQKDUJhY2t1cFNlcnZpY2USXAoPR2V0QmFja3VwUG9saWN5EiMucGxhdGZvcm0udjEuR2V0QmFja3VwUG9saWN5UmVxdWVzdBokLnBsYXRmb3JtLnYxLkdldEJhY2t1cFBvbGljeVJlc3BvbnNlEl8KEFNhdmVCYWNrdXBQb2xpY3kSJC5wbGF0Zm9ybS52MS5TYXZlQmFja3VwUG9saWN5UmVxdWVzdBolLnBsYXRmb3JtLnYxLlNhdmVCYWNrdXBQb2xpY3lSZXNwb25zZRJTCgxDcmVhdGVCYWNrdXASIC5wbGF0Zm9ybS52MS5DcmVhdGVCYWNrdXBSZXF1ZXN0GiEucGxhdGZvcm0udjEuQ3JlYXRlQmFja3VwUmVzcG9uc2USUAoLTGlzdEJhY2t1cHMSHy5wbGF0Zm9ybS52MS5MaXN0QmFja3Vwc1JlcXVlc3QaIC5wbGF0Zm9ybS52MS5MaXN0QmFja3Vwc1Jlc3BvbnNlElMKDERlbGV0ZUJhY2t1cBIgLnBsYXRmb3JtLnYxLkRlbGV0ZUJhY2t1cFJlcXVlc3QaIS5wbGF0Zm9ybS52MS5EZWxldGVCYWNrdXBSZXNwb25zZRJWCg1DcmVhdGVSZXN0b3JlEiEucGxhdGZvcm0udjEuQ3JlYXRlUmVzdG9yZVJlcXVlc3QaIi5wbGF0Zm9ybS52MS5DcmVhdGVSZXN0b3JlUmVzcG9uc2USUwoMTGlzdFJlc3RvcmVzEiAucGxhdGZvcm0udjEuTGlzdFJlc3RvcmVzUmVxdWVzdBohLnBsYXRmb3JtLnYxLkxpc3RSZXN0b3Jlc1Jlc3BvbnNlQjpaOGdpdGh1Yi5jb20veXVtbWUtZGV2L3l1bW1lL2dlbi9nby9wbGF0Zm9ybS92MTtwbGF0Zm9ybXYxYgZwcm90bzM");
 
 /**
  * @generated from message platform.v1.BackupPolicy
@@ -70,6 +70,11 @@ export type BackupPolicy = Message<"platform.v1.BackupPolicy"> & {
    * @generated from field: string updated_at = 11;
    */
   updatedAt: string;
+
+  /**
+   * @generated from field: string environment_id = 12;
+   */
+  environmentId: string;
 };
 
 /**
@@ -152,6 +157,11 @@ export type BackupRecord = Message<"platform.v1.BackupRecord"> & {
    * @generated from field: string finished_at = 14;
    */
   finishedAt: string;
+
+  /**
+   * @generated from field: string environment_id = 15;
+   */
+  environmentId: string;
 };
 
 /**
@@ -214,6 +224,11 @@ export type RestoreRecord = Message<"platform.v1.RestoreRecord"> & {
    * @generated from field: string finished_at = 10;
    */
   finishedAt: string;
+
+  /**
+   * @generated from field: string environment_id = 11;
+   */
+  environmentId: string;
 };
 
 /**
@@ -236,6 +251,11 @@ export type GetBackupPolicyRequest = Message<"platform.v1.GetBackupPolicyRequest
    * @generated from field: string application_id = 2;
    */
   applicationId: string;
+
+  /**
+   * @generated from field: string environment_id = 3;
+   */
+  environmentId: string;
 };
 
 /**
@@ -310,6 +330,11 @@ export type SaveBackupPolicyRequest = Message<"platform.v1.SaveBackupPolicyReque
    * @generated from field: int64 expected_revision = 6;
    */
   expectedRevision: bigint;
+
+  /**
+   * @generated from field: string environment_id = 7;
+   */
+  environmentId: string;
 };
 
 /**
@@ -349,6 +374,11 @@ export type CreateBackupRequest = Message<"platform.v1.CreateBackupRequest"> & {
    * @generated from field: string application_id = 2;
    */
   applicationId: string;
+
+  /**
+   * @generated from field: string environment_id = 3;
+   */
+  environmentId: string;
 };
 
 /**
@@ -398,6 +428,11 @@ export type ListBackupsRequest = Message<"platform.v1.ListBackupsRequest"> & {
    * @generated from field: string cursor = 4;
    */
   cursor: string;
+
+  /**
+   * @generated from field: string environment_id = 5;
+   */
+  environmentId: string;
 };
 
 /**
@@ -447,6 +482,11 @@ export type DeleteBackupRequest = Message<"platform.v1.DeleteBackupRequest"> & {
    * @generated from field: string backup_id = 3;
    */
   backupId: string;
+
+  /**
+   * @generated from field: string environment_id = 4;
+   */
+  environmentId: string;
 };
 
 /**
@@ -494,6 +534,11 @@ export type CreateRestoreRequest = Message<"platform.v1.CreateRestoreRequest"> &
    * @generated from field: string confirmation = 4;
    */
   confirmation: string;
+
+  /**
+   * @generated from field: string environment_id = 5;
+   */
+  environmentId: string;
 };
 
 /**
@@ -543,6 +588,11 @@ export type ListRestoresRequest = Message<"platform.v1.ListRestoresRequest"> & {
    * @generated from field: string cursor = 4;
    */
   cursor: string;
+
+  /**
+   * @generated from field: string environment_id = 5;
+   */
+  environmentId: string;
 };
 
 /**

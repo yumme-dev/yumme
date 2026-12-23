@@ -27,8 +27,10 @@ message RuntimeConfig {
   repeated string domains = 13; RuntimeResources resources = 14; string created_at = 15;
   repeated RuntimePort extra_ports = 16;
   int32 replicas = 17;
+  // Deployment environment the config belongs to; "" means the built-in default.
+  string environment_id = 18;
 }
-message GetRuntimeConfigRequest { string workspace_id = 1; string application_id = 2; int64 revision = 3; }
+message GetRuntimeConfigRequest { string workspace_id = 1; string application_id = 2; int64 revision = 3; string environment_id = 4; }
 message GetRuntimeConfigResponse { RuntimeConfig config = 1; }
 // 保存配置不会部署；revision=0表示尚未保存的系统建议。敏感旧值用keep_existing明确保留，不回传掩码。
 message SaveRuntimeConfigRequest {
@@ -38,6 +40,7 @@ message SaveRuntimeConfigRequest {
   repeated string domains = 13; RuntimeResources resources = 14; string idempotency_key = 15;
   repeated RuntimePort extra_ports = 16;
   int32 replicas = 17;
+  string environment_id = 18;
 }
 message SaveRuntimeConfigResponse { RuntimeConfig config = 1; }
 // 复制指定历史版本为新草稿，已发布版本与历史配置仍保留。
@@ -47,6 +50,7 @@ message RestoreRuntimeConfigRequest {
   int64 source_revision = 3;
   int64 expected_revision = 4;
   string idempotency_key = 5;
+  string environment_id = 6;
 }
 message RestoreRuntimeConfigResponse { RuntimeConfig config = 1; }
 message CompareRuntimeConfigsRequest {
@@ -54,6 +58,7 @@ message CompareRuntimeConfigsRequest {
   string application_id = 2;
   int64 base_revision = 3;
   int64 target_revision = 4;
+  string environment_id = 5;
 }
 // 只返回字段和键名，不返回变量值、文件内容或密文。
 message RuntimeConfigChange {

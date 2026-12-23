@@ -24,14 +24,15 @@ import (
 func invalid(message string) error { return fmt.Errorf("%w: %s", authorization.ErrInvalid, message) }
 
 type record struct {
-	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
-	WorkspaceID   string
-	ApplicationID string
-	Revision      int64
-	Confirmed     bool
-	Spec          []byte `gorm:"type:jsonb"`
-	CreatedBy     string `gorm:"column:created_by;default:null"`
-	CreatedAt     time.Time
+	ID            string    `gorm:"column:id;primaryKey;autoIncrement"`
+	WorkspaceID   string    `gorm:"column:workspace_id"`
+	ApplicationID string    `gorm:"column:application_id"`
+	EnvironmentID string    `gorm:"column:environment_id;default:0"`
+	Revision      int64     `gorm:"column:revision"`
+	Confirmed     bool      `gorm:"column:confirmed"`
+	Spec          []byte    `gorm:"column:spec;type:jsonb"`
+	CreatedBy     string    `gorm:"column:created_by;default:null"`
+	CreatedAt     time.Time `gorm:"column:created_at"`
 }
 
 func (record) TableName() string { return "runtime_config_revisions" }
@@ -74,10 +75,44 @@ func suggested(workspaceID, applicationID string) runtimeconfig.View {
 	return runtimeconfig.View{WorkspaceID: workspaceID, ApplicationID: applicationID, Type: input.Type, Port: input.Port, Probe: input.Probe, Resources: input.Resources, Replicas: input.Replicas, Variables: []runtimeconfig.Variable{}, Files: []runtimeconfig.ConfigFile{}, Volumes: []runtimeconfig.Volume{}, Domains: []string{}, ExtraPorts: []runtimeconfig.ExtraPort{}, Command: []string{}, Args: []string{}}
 }
 
-func latest(tx *gorm.DB, workspaceID, applicationID string) (record, storedSpec, error) {
+// resolveEnvironmentID resolves an environment identifier (numeric ID or slug)
+// against the environments table. An empty string or "0" resolves the built-in
+// default environment, falling back to "0" when no environment row exists yet.
+func resolveEnvironmentID(tx *gorm.DB, envIDOrSlug string) (string, error) {
+	envIDOrSlug = strings.TrimSpace(envIDOrSlug)
+	var row struct {
+		ID string `gorm:"column:id"`
+	}
+	if envIDOrSlug == "" || envIDOrSlug == "0" {
+		err := tx.Table("environments").Select("id").Where("is_default = ?", true).Limit(1).Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "0", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		return row.ID, nil
+	}
+	query := tx.Table("environments").Select("id")
+	if store.ValidID(envIDOrSlug) {
+		query = query.Where("id = ?", envIDOrSlug)
+	} else {
+		query = query.Where("slug = ?", envIDOrSlug)
+	}
+	err := query.Limit(1).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", authorization.ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return row.ID, nil
+}
+
+func latest(tx *gorm.DB, workspaceID, applicationID, envID string) (record, storedSpec, error) {
 	var value record
 	var spec storedSpec
-	err := tx.Where("workspace_id = ? AND application_id = ?", workspaceID, applicationID).Order("revision DESC").First(&value).Error
+	err := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, envID).Order("revision DESC").First(&value).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return record{}, spec, nil
 	}
@@ -110,12 +145,26 @@ func asView(value record, spec storedSpec) runtimeconfig.View {
 }
 
 func (s *Service) Get(ctx context.Context, p authorization.Principal, workspaceID, applicationID string) (runtimeconfig.View, error) {
+	view, _, err := s.GetForEnv(ctx, p, workspaceID, applicationID, "")
+	return view, err
+}
+
+// GetForEnv returns the latest runtime config view for the specified
+// environment (or the default environment when envIDOrSlug is empty) along with
+// the resolved environment ID.
+func (s *Service) GetForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string) (runtimeconfig.View, string, error) {
 	var result runtimeconfig.View
+	var resolvedEnvID string
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.ConfigRead); err != nil {
 			return err
 		}
-		value, spec, err := latest(tx, workspaceID, applicationID)
+		envID, err := resolveEnvironmentID(tx, envIDOrSlug)
+		if err != nil {
+			return err
+		}
+		resolvedEnvID = envID
+		value, spec, err := latest(tx, workspaceID, applicationID, envID)
 		if err != nil {
 			return err
 		}
@@ -126,29 +175,42 @@ func (s *Service) Get(ctx context.Context, p authorization.Principal, workspaceI
 		}
 		return nil
 	})
-	return result, err
+	return result, resolvedEnvID, err
 }
 
 func (s *Service) GetRevision(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, revision int64) (runtimeconfig.View, error) {
+	view, _, err := s.GetRevisionForEnv(ctx, p, workspaceID, applicationID, "", revision)
+	return view, err
+}
+
+// GetRevisionForEnv returns a specific runtime config revision for the
+// specified environment along with the resolved environment ID.
+func (s *Service) GetRevisionForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, revision int64) (runtimeconfig.View, string, error) {
 	var result runtimeconfig.View
+	var resolvedEnvID string
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.ConfigRead); err != nil {
 			return err
 		}
-		value, spec, err := readRevision(tx, workspaceID, applicationID, revision)
+		envID, err := resolveEnvironmentID(tx, envIDOrSlug)
+		if err != nil {
+			return err
+		}
+		resolvedEnvID = envID
+		value, spec, err := readRevision(tx, workspaceID, applicationID, envID, revision)
 		if err != nil {
 			return err
 		}
 		result = asView(value, spec)
 		return nil
 	})
-	return result, err
+	return result, resolvedEnvID, err
 }
 
-func readRevision(tx *gorm.DB, workspaceID, applicationID string, revision int64) (record, storedSpec, error) {
+func readRevision(tx *gorm.DB, workspaceID, applicationID, envID string, revision int64) (record, storedSpec, error) {
 	var value record
 	var spec storedSpec
-	if err := tx.First(&value, "workspace_id = ? AND application_id = ? AND revision = ?", workspaceID, applicationID, revision).Error; err != nil {
+	if err := tx.First(&value, "workspace_id = ? AND application_id = ? AND environment_id = ? AND revision = ?", workspaceID, applicationID, envID, revision).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return value, spec, authorization.ErrNotFound
 		}
@@ -160,12 +222,21 @@ func readRevision(tx *gorm.DB, workspaceID, applicationID string, revision int64
 	return value, spec, nil
 }
 
-// LatestRevision 返回应用当前最新配置版本号与确认状态（含未确认草稿；应用尚无
-// 任何版本时返回 0,false,nil）。配置版本事实只经本方法向构建域（冻结校验）与
-// 部署域（受理期望、自动发布过期判定）暴露，两个域不再各自直查
-// runtime_config_revisions；调用方传入自己的事务，由其负责授权与串行化。
+// LatestRevision returns the application's latest runtime config revision and
+// confirmation state for the default environment.
 func (s *Service) LatestRevision(tx *gorm.DB, workspaceID, applicationID string) (int64, bool, error) {
-	value, _, err := latest(tx, workspaceID, applicationID)
+	return s.LatestRevisionForEnv(tx, workspaceID, applicationID, "")
+}
+
+// LatestRevisionForEnv returns the application's latest runtime config revision
+// and confirmation state for the specified environment (0, false, nil when no
+// revision exists yet). Callers provide their own transaction and serialization.
+func (s *Service) LatestRevisionForEnv(tx *gorm.DB, workspaceID, applicationID, envID string) (int64, bool, error) {
+	resolvedEnvID, err := resolveEnvironmentID(tx, envID)
+	if err != nil {
+		return 0, false, err
+	}
+	value, _, err := latest(tx, workspaceID, applicationID, resolvedEnvID)
 	if err != nil {
 		return 0, false, err
 	}
@@ -173,23 +244,39 @@ func (s *Service) LatestRevision(tx *gorm.DB, workspaceID, applicationID string)
 }
 
 func (s *Service) Save(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, input runtimeconfig.Input) (runtimeconfig.View, error) {
+	view, _, err := s.SaveForEnv(ctx, p, workspaceID, applicationID, "", input)
+	return view, err
+}
+
+// SaveForEnv validates and persists a new immutable runtime config revision in
+// the specified environment, returning the public view and resolved environment
+// ID.
+func (s *Service) SaveForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, input runtimeconfig.Input) (runtimeconfig.View, string, error) {
 	input, err := runtimeconfig.Validate(input)
 	if err != nil {
-		return runtimeconfig.View{}, invalid(err.Error())
+		return runtimeconfig.View{}, "", invalid(err.Error())
 	}
-	return s.save(ctx, p, workspaceID, applicationID, input, 0)
+	return s.save(ctx, p, workspaceID, applicationID, envIDOrSlug, input, 0)
 }
 
 func (s *Service) RestoreRevision(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, sourceRevision, expectedRevision int64, idempotencyKey string) (runtimeconfig.View, error) {
-	if sourceRevision < 1 || sourceRevision >= expectedRevision || idempotencyKey == "" {
-		return runtimeconfig.View{}, authorization.ErrInvalid
-	}
-	return s.save(ctx, p, workspaceID, applicationID, runtimeconfig.Input{ExpectedRevision: expectedRevision, IdempotencyKey: idempotencyKey}, sourceRevision)
+	view, _, err := s.RestoreRevisionForEnv(ctx, p, workspaceID, applicationID, "", sourceRevision, expectedRevision, idempotencyKey)
+	return view, err
 }
 
-func (s *Service) save(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, input runtimeconfig.Input, sourceRevision int64) (runtimeconfig.View, error) {
+// RestoreRevisionForEnv creates a new revision in the specified environment by
+// copying an older revision from that same environment, returning the public
+// view and resolved environment ID.
+func (s *Service) RestoreRevisionForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, sourceRevision, expectedRevision int64, idempotencyKey string) (runtimeconfig.View, string, error) {
+	if sourceRevision < 1 || sourceRevision >= expectedRevision || idempotencyKey == "" {
+		return runtimeconfig.View{}, "", authorization.ErrInvalid
+	}
+	return s.save(ctx, p, workspaceID, applicationID, envIDOrSlug, runtimeconfig.Input{ExpectedRevision: expectedRevision, IdempotencyKey: idempotencyKey}, sourceRevision)
+}
+
+func (s *Service) save(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, input runtimeconfig.Input, sourceRevision int64) (runtimeconfig.View, string, error) {
 	if input.IdempotencyKey != "" && (len(input.IdempotencyKey) > 128 || input.IdempotencyKey != strings.TrimSpace(input.IdempotencyKey) || !utf8.ValidString(input.IdempotencyKey) || strings.ContainsAny(input.IdempotencyKey, "\x00\r\n")) {
-		return runtimeconfig.View{}, invalid("幂等键无效")
+		return runtimeconfig.View{}, "", invalid("幂等键无效")
 	}
 	payload, _ := json.Marshal(input)
 	auditAction := "application.config.save"
@@ -200,17 +287,23 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 	sum := sha256.Sum256(payload)
 	fingerprint := hex.EncodeToString(sum[:])
 	var result runtimeconfig.View
+	var resolvedEnvID string
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.ConfigWrite); err != nil {
 			return err
 		}
+		envID, err := resolveEnvironmentID(tx, envIDOrSlug)
+		if err != nil {
+			return err
+		}
+		resolvedEnvID = envID
 		var app model.Application
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&app, "id = ? AND workspace_id = ?", applicationID, workspaceID).Error; err != nil {
 			return err
 		}
-		action := "runtime.config.save:" + applicationID
+		action := "runtime.config.save:" + applicationID + ":" + envID
 		if sourceRevision != 0 {
-			action = "runtime.config.restore:" + applicationID
+			action = "runtime.config.restore:" + applicationID + ":" + envID
 		}
 		// Unified idempotency_keys: the same payload replays the stored
 		// revision, a different payload under the same key is a conflict.
@@ -224,7 +317,7 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 			}
 			if found {
 				var saved record
-				if err := tx.First(&saved, "id = ? AND workspace_id = ? AND application_id = ?", resultID, workspaceID, applicationID).Error; err != nil {
+				if err := tx.First(&saved, "id = ? AND workspace_id = ? AND application_id = ? AND environment_id = ?", resultID, workspaceID, applicationID, envID).Error; err != nil {
 					return err
 				}
 				var savedSpec storedSpec
@@ -235,14 +328,14 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 				return nil
 			}
 		}
-		previous, oldSpec, err := latest(tx, workspaceID, applicationID)
+		previous, oldSpec, err := latest(tx, workspaceID, applicationID, envID)
 		if err != nil {
 			return err
 		}
 		if previous.Revision != input.ExpectedRevision {
 			return fmt.Errorf("%w: 运行配置已被其他操作更新", authorization.ErrConflict)
 		}
-		// 首次成功部署后的类型冻结由部署模块在同一应用锁下核对。
+		// Runtime type immutability after first successful deployment is verified by the deployment domain under the same application lock.
 		revision := previous.Revision + 1
 		spec := storedSpec{Type: input.Type, Port: input.Port, Probe: input.Probe, Command: input.Command, Args: input.Args, Resources: input.Resources, Replicas: runtimeconfig.EffectiveReplicas(input.Replicas), Domains: input.Domains, ExtraPorts: input.ExtraPorts, Volumes: input.Volumes}
 		for _, variable := range input.Variables {
@@ -260,7 +353,7 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 			spec.Files = append(spec.Files, value)
 		}
 		if sourceRevision != 0 {
-			base, baseSpec, err := readRevision(tx, workspaceID, applicationID, sourceRevision)
+			base, baseSpec, err := readRevision(tx, workspaceID, applicationID, envID, sourceRevision)
 			if err != nil {
 				return err
 			}
@@ -280,7 +373,7 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 				return err
 			}
 		}
-		// KeepExisting 展开后按最终明文计算总量，不能用小请求累积绕过配额。
+		// Validate total plaintext size after expanding KeepExisting entries.
 		if err := s.validateFinalSize(workspaceID, applicationID, revision, spec); err != nil {
 			return err
 		}
@@ -288,7 +381,7 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 		if err != nil {
 			return err
 		}
-		value := record{WorkspaceID: workspaceID, ApplicationID: applicationID, Revision: revision, Confirmed: input.Confirmed, Spec: data, CreatedBy: current.UserID}
+		value := record{WorkspaceID: workspaceID, ApplicationID: applicationID, EnvironmentID: envID, Revision: revision, Confirmed: input.Confirmed, Spec: data, CreatedBy: current.UserID}
 		if err := tx.Create(&value).Error; err != nil {
 			return err
 		}
@@ -303,7 +396,7 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 		result = asView(value, spec)
 		return nil
 	})
-	return result, err
+	return result, resolvedEnvID, err
 }
 
 // reencrypt 保持敏感值只在控制面内流转，并为新版本重新绑定密文身份。
@@ -361,10 +454,22 @@ func (s *Service) prepareSecret(workspaceID, applicationID, kind, name string, r
 	return result, nil
 }
 
-// MaterializeForDeployment 只供已完成对象授权的部署调度服务使用，禁止挂载为公共接口。
-// 读取冻结revision而非最新草稿，确保构建并部署或回滚不带入后来保存的配置。
+// MaterializeForDeployment materializes a frozen confirmed revision in the
+// default environment for internal deployment/worker dispatch only.
 func (s *Service) MaterializeForDeployment(tx *gorm.DB, workspaceID, applicationID string, revision int64) (runtimeconfig.Materialized, error) {
-	value, spec, err := readRevision(tx, workspaceID, applicationID, revision)
+	return s.MaterializeForDeploymentEnv(tx, workspaceID, applicationID, "", revision)
+}
+
+// MaterializeForDeploymentEnv materializes a frozen confirmed revision in the
+// specified environment for internal deployment/worker dispatch only. Secret
+// AAD remains bound to (workspaceID, applicationID, kind, name, revision) so
+// backfilling environment_id 0 -> default environment never breaks decryption.
+func (s *Service) MaterializeForDeploymentEnv(tx *gorm.DB, workspaceID, applicationID, envID string, revision int64) (runtimeconfig.Materialized, error) {
+	resolvedEnvID, err := resolveEnvironmentID(tx, envID)
+	if err != nil {
+		return runtimeconfig.Materialized{}, err
+	}
+	value, spec, err := readRevision(tx, workspaceID, applicationID, resolvedEnvID, revision)
 	if err != nil {
 		return runtimeconfig.Materialized{}, err
 	}
@@ -397,7 +502,8 @@ func (s *Service) MaterializeForDeployment(tx *gorm.DB, workspaceID, application
 	return result, nil
 }
 
-// Summary 是提供给控制面 BFF 批量聚合的只读运行配置摘要，不包含变量、文件内容或任何敏感字段。
+// Summary is a read-only runtime config summary for BFF batch aggregation; it
+// never carries variables, files, or secrets.
 type Summary struct {
 	Revision   int64
 	Confirmed  bool
@@ -406,25 +512,35 @@ type Summary struct {
 	ExtraPorts []runtimeconfig.ExtraPort
 }
 
-// LatestSummaries 批量读取指定工作空间下多个应用的最新运行配置摘要（单次窗口查询，不触发 N+1）。
-// 调用方（控制面 BFF）必须按已授权的应用能力裁剪字段后再返回。
+// LatestSummaries returns the latest runtime config summary for each listed
+// application in the default environment using a single window query.
 func (s *Service) LatestSummaries(ctx context.Context, workspaceID string, appIDs []string) (map[string]Summary, error) {
+	return s.LatestSummariesForEnv(ctx, workspaceID, "", appIDs)
+}
+
+// LatestSummariesForEnv returns the latest runtime config summary for each
+// listed application in the specified environment using a single window query.
+func (s *Service) LatestSummariesForEnv(ctx context.Context, workspaceID, envIDOrSlug string, appIDs []string) (map[string]Summary, error) {
 	result := make(map[string]Summary, len(appIDs))
 	if workspaceID == "" || len(appIDs) == 0 {
 		return result, nil
 	}
+	envID, err := resolveEnvironmentID(s.db.WithContext(ctx), envIDOrSlug)
+	if err != nil {
+		return nil, err
+	}
 	var rows []record
-	// 使用 SQL 标准窗口函数（PostgreSQL 与 MySQL 8.0+ 通用），按应用取最大 revision。
-	err := s.db.WithContext(ctx).Raw(`
-		SELECT id, workspace_id, application_id, revision, confirmed, spec
+	// Standard SQL window function (PostgreSQL and MySQL 8.0+ compatible).
+	err = s.db.WithContext(ctx).Raw(`
+		SELECT id, workspace_id, application_id, environment_id, revision, confirmed, spec
 		FROM (
-			SELECT id, workspace_id, application_id, revision, confirmed, spec,
+			SELECT id, workspace_id, application_id, environment_id, revision, confirmed, spec,
 			       ROW_NUMBER() OVER (PARTITION BY application_id ORDER BY revision DESC) AS rn
 			FROM runtime_config_revisions
-			WHERE workspace_id = ? AND application_id IN ?
+			WHERE workspace_id = ? AND environment_id = ? AND application_id IN ?
 		) ranked
 		WHERE rn = 1
-	`, workspaceID, appIDs).Scan(&rows).Error
+	`, workspaceID, envID, appIDs).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -446,18 +562,28 @@ func (s *Service) LatestSummaries(ctx context.Context, workspaceID string, appID
 	return result, nil
 }
 
-// RevealLatestVariables decrypts the latest runtime config variables for an
-// authorized writer and records an application.connection.reveal audit event.
-// It backs the audited connection-card reveal: sensitive variable values are
-// only exposed through this method, never through Get or summary paths.
+// RevealLatestVariables decrypts the latest runtime config variables in the
+// default environment for an authorized writer and records an
+// application.connection.reveal audit event.
 func (s *Service) RevealLatestVariables(ctx context.Context, p authorization.Principal, workspaceID, applicationID string) (runtimeconfig.View, map[string]string, error) {
+	return s.RevealLatestVariablesForEnv(ctx, p, workspaceID, applicationID, "")
+}
+
+// RevealLatestVariablesForEnv decrypts the latest runtime config variables in
+// the specified environment for an authorized writer and records an
+// application.connection.reveal audit event.
+func (s *Service) RevealLatestVariablesForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string) (runtimeconfig.View, map[string]string, error) {
 	var result runtimeconfig.View
 	var vars map[string]string
 	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.ConfigWrite); err != nil {
 			return err
 		}
-		value, spec, err := latest(tx, workspaceID, applicationID)
+		envID, err := resolveEnvironmentID(tx, envIDOrSlug)
+		if err != nil {
+			return err
+		}
+		value, spec, err := latest(tx, workspaceID, applicationID, envID)
 		if err != nil {
 			return err
 		}

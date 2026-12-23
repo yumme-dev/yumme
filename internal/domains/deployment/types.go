@@ -15,6 +15,7 @@ const (
 	Deploy   = "DEPLOY"
 	Rollback = "ROLLBACK"
 	Recovery = "RECOVERY"
+	Promote  = "PROMOTE"
 	Restart  = "RESTART"
 	Stop     = "STOP"
 	Start    = "START"
@@ -77,7 +78,8 @@ type Expected struct {
 }
 
 type CreateInput struct {
-	ArtifactID string `json:"artifactId"`
+	EnvironmentID string `json:"environmentId,omitempty"`
+	ArtifactID    string `json:"artifactId"`
 	// ImageRef accepts a user-supplied OCI image reference (e.g. nginx:alpine,
 	// ghcr.io/org/app:v1.2.3) for direct image deployment; mutually exclusive
 	// with ArtifactID.
@@ -92,12 +94,29 @@ type CreateInput struct {
 }
 
 type ChangeInput struct {
+	EnvironmentID  string   `json:"environmentId,omitempty"`
 	Expected       Expected `json:"expected"`
 	IdempotencyKey string   `json:"idempotencyKey"`
 }
 
+// ControlInput aliases ChangeInput for callers using the control-action name.
+type ControlInput = ChangeInput
+
 type RollbackInput struct {
+	EnvironmentID          string   `json:"environmentId,omitempty"`
 	TargetReleaseID        string   `json:"targetReleaseId"`
+	ExpectedPolicyRevision int64    `json:"expectedPolicyRevision"`
+	Expected               Expected `json:"expected"`
+	IdempotencyKey         string   `json:"idempotencyKey"`
+}
+
+// PromoteInput specifies a zero-rebuild one-click promotion of an immutable
+// release from SourceEnvironmentID into TargetEnvironmentID.
+type PromoteInput struct {
+	SourceEnvironmentID    string   `json:"sourceEnvironmentId"`
+	TargetEnvironmentID    string   `json:"targetEnvironmentId"`
+	SourceReleaseID        string   `json:"sourceReleaseId,omitempty"`
+	RuntimeConfigRevision  int64    `json:"runtimeConfigRevision,omitempty"`
 	ExpectedPolicyRevision int64    `json:"expectedPolicyRevision"`
 	Expected               Expected `json:"expected"`
 	IdempotencyKey         string   `json:"idempotencyKey"`
@@ -177,6 +196,8 @@ type ReleaseView struct {
 	ID                    string           `json:"id"`
 	WorkspaceID           string           `json:"workspaceId"`
 	ApplicationID         string           `json:"applicationId"`
+	EnvironmentID         string           `json:"environmentId,omitempty"`
+	EnvironmentSlug       string           `json:"environmentSlug,omitempty"`
 	Artifact              ArtifactSnapshot `json:"artifact"`
 	RuntimeConfigRevision int64            `json:"runtimeConfigRevision"`
 	Replicas              int32            `json:"replicas"`
@@ -190,29 +211,37 @@ type ReleaseView struct {
 }
 
 type Operation struct {
-	ID            string     `json:"id"`
-	WorkspaceID   string     `json:"workspaceId"`
-	ApplicationID string     `json:"applicationId"`
-	ReleaseID     string     `json:"releaseId"`
-	Generation    int64      `json:"generation"`
-	Action        string     `json:"action"`
-	State         string     `json:"state"`
-	Active        bool       `json:"active"`
-	ActorID       string     `json:"actorId"`
-	ErrorCode     string     `json:"errorCode"`
-	RecoveryOf    string     `json:"recoveryOf"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	FinishedAt    *time.Time `json:"finishedAt,omitempty"`
+	ID              string     `json:"id"`
+	WorkspaceID     string     `json:"workspaceId"`
+	ApplicationID   string     `json:"applicationId"`
+	EnvironmentID   string     `json:"environmentId,omitempty"`
+	EnvironmentSlug string     `json:"environmentSlug,omitempty"`
+	ReleaseID       string     `json:"releaseId"`
+	Generation      int64      `json:"generation"`
+	Action          string     `json:"action"`
+	State           string     `json:"state"`
+	Active          bool       `json:"active"`
+	ActorID         string     `json:"actorId"`
+	ErrorCode       string     `json:"errorCode"`
+	RecoveryOf      string     `json:"recoveryOf"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	FinishedAt      *time.Time `json:"finishedAt,omitempty"`
 }
 
 type Result struct {
 	Release   ReleaseView `json:"release"`
 	Operation Operation   `json:"operation"`
+	Replayed  bool        `json:"replayed,omitempty"`
 }
+
+// DeployResult aliases Result for callers referring to deployment/promote results.
+type DeployResult = Result
 
 type Status struct {
 	WorkspaceID           string     `json:"workspaceId"`
 	ApplicationID         string     `json:"applicationId"`
+	EnvironmentID         string     `json:"environmentId,omitempty"`
+	EnvironmentSlug       string     `json:"environmentSlug,omitempty"`
 	Generation            int64      `json:"generation"`
 	DesiredState          string     `json:"desiredState"`
 	DesiredReleaseID      string     `json:"desiredReleaseId"`
@@ -232,6 +261,16 @@ type Page struct {
 	NextCursor string   `json:"nextCursor"`
 }
 
+type ReleasePage struct {
+	Items      []ReleaseView `json:"items"`
+	NextCursor string        `json:"nextCursor"`
+}
+
+type OperationPage struct {
+	Items      []Operation `json:"items"`
+	NextCursor string      `json:"nextCursor"`
+}
+
 // WorkerIdentity 只由已验证 mTLS 的内部网关构造，事件正文不得自行指定。
 type WorkerIdentity struct{ NodeID, WorkerID, CertificateSerial, CertificateSHA256 string }
 
@@ -247,8 +286,9 @@ type DispatchTLS struct {
 // Dispatch 含解密运行配置，只允许发送给冻结节点的认证 worker，不能作为公共 DTO。
 type Dispatch struct {
 	WorkspaceID, ApplicationID, OperationID, ReleaseID string
+	EnvironmentID, EnvironmentSlug                     string
 	// SpaceSlug/AppName 空间标识与应用名（统一命名规范）：worker 据此派生
-	// 运行命名空间 prod-<space_slug> 与 Deployment/Service 名称 <应用名>-default。
+	// 运行命名空间 <env_slug>-<space_slug> 与 Deployment/Service 名称 <应用名>-default。
 	SpaceSlug, AppName string
 	Action             string
 	Generation         int64
@@ -266,6 +306,7 @@ type Dispatch struct {
 type Observation struct {
 	WorkspaceID       string    `json:"workspaceId"`
 	ApplicationID     string    `json:"applicationId"`
+	EnvironmentID     string    `json:"environmentId,omitempty"`
 	OperationID       string    `json:"operationId"`
 	ReleaseID         string    `json:"releaseId"`
 	Generation        int64     `json:"generation"`
@@ -292,16 +333,16 @@ type Ack struct {
 
 // ProbeEvidence 仅供控制面探测器调用：目标必须先从 ProbeTargets 取得，外部请求无此入口。
 type ProbeEvidence struct {
-	WorkspaceID, ApplicationID, OperationID string
-	Generation                              int64
-	Domain, Path, PodUID                    string
-	TLSVerified, Healthy                    bool
-	ObservedAt                              time.Time
+	WorkspaceID, ApplicationID, EnvironmentID, OperationID string
+	Generation                                             int64
+	Domain, Path, PodUID                                   string
+	TLSVerified, Healthy                                   bool
+	ObservedAt                                             time.Time
 }
 
 type ProbeTarget struct {
-	WorkspaceID, ApplicationID, OperationID, ReleaseID, Domain, Path, PodUID string
-	Generation                                                               int64
+	WorkspaceID, ApplicationID, EnvironmentID, OperationID, ReleaseID, Domain, Path, PodUID string
+	Generation                                                                              int64
 	// ConnectDomain 是探测连接实际使用的域名：平台管理的默认域名。请求 Host
 	// 头仍用 Domain，由平台入口按域名路由；分离二者防止自定义域名公网解析
 	// 仍指向旧站点时，把旧站点响应误记为本次发布的证据。
@@ -311,34 +352,34 @@ type ProbeTarget struct {
 // RuntimeLogInput 是一个容器运行日志块；Content 为 worker 上报的原始字节分片。
 // 时间不由 worker 自报，落库时间取控制面数据库时钟。
 type RuntimeLogInput struct {
-	PodReleaseID                                       string
-	WorkspaceID, ApplicationID, OperationID, ReleaseID string
-	Generation                                         int64
-	PodUID, Container                                  string
-	RestartCount                                       int32
-	Seq                                                int64
-	Content                                            []byte
-	Truncated                                          bool
+	PodReleaseID                                                      string
+	WorkspaceID, ApplicationID, EnvironmentID, OperationID, ReleaseID string
+	Generation                                                        int64
+	PodUID, Container                                                 string
+	RestartCount                                                      int32
+	Seq                                                               int64
+	Content                                                           []byte
+	Truncated                                                         bool
 }
 
 // RuntimeMetricInput 是一次 CPU/内存采样；CollectedAt 由 worker 上报，
-// 窗口校验只与数据库时钟比较，幂等键为 (pod_uid, collected_at)。
+// 窗口校验只与数据库时钟比较，幂等键为 (environment_id, pod_uid, collected_at)。
 type RuntimeMetricInput struct {
-	WorkspaceID, ApplicationID, ReleaseID string
-	Generation                            int64
-	PodUID                                string
-	CPUNanoCores, CPUWindowMillis         int64
-	MemoryWorkingSetBytes                 int64
-	CollectedAt                           time.Time
+	WorkspaceID, ApplicationID, EnvironmentID, ReleaseID string
+	Generation                                           int64
+	PodUID                                               string
+	CPUNanoCores, CPUWindowMillis                        int64
+	MemoryWorkingSetBytes                                int64
+	CollectedAt                                          time.Time
 }
 
 // RuntimeLog 是运行日志块的对外只读投影；存储与查询经 victoria.LogStore 完成。
 type RuntimeLog struct {
-	WorkspaceID, ApplicationID, ReleaseID, PodUID, Container string
-	RestartCount                                             int32
-	Seq                                                      int64
-	Content                                                  []byte
-	Truncated                                                bool
+	WorkspaceID, ApplicationID, EnvironmentID, ReleaseID, PodUID, Container string
+	RestartCount                                                            int32
+	Seq                                                                     int64
+	Content                                                                 []byte
+	Truncated                                                               bool
 	// Timestamp is the control-plane ingestion clock for the chunk.
 	Timestamp time.Time
 }
@@ -346,10 +387,10 @@ type RuntimeLog struct {
 // RuntimeMetricSample 是基础监控采样点的对外只读投影；存储与查询经
 // victoria.MetricStore 完成。
 type RuntimeMetricSample struct {
-	WorkspaceID, ApplicationID, ReleaseID, PodUID        string
-	Generation                                           int64
-	CPUNanoCores, CPUWindowMillis, MemoryWorkingSetBytes int64
-	CollectedAt                                          time.Time
+	WorkspaceID, ApplicationID, EnvironmentID, ReleaseID, PodUID string
+	Generation                                                   int64
+	CPUNanoCores, CPUWindowMillis, MemoryWorkingSetBytes         int64
+	CollectedAt                                                  time.Time
 }
 
 // RuntimeLogPage 按 (created_at, id) 时间正序分页返回运行日志块。
@@ -362,6 +403,7 @@ type RuntimeLogPage struct {
 // RuntimeLogQuery 是运行日志读取过滤器；Cursor 为上一页最后一条的时间戳
 // （UnixNano 十进制），时间边界均含端点。
 type RuntimeLogQuery struct {
+	EnvironmentID                        string
 	Limit                                int
 	Cursor, PodUID, Container, ReleaseID string
 	// Search 是日志内容的区分大小写子串过滤；空串表示不过滤。

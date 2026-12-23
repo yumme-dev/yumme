@@ -54,3 +54,29 @@ type registryRecord struct {
 }
 
 func (registryRecord) TableName() string { return "registries" }
+
+type environmentRecord struct {
+	ID                       string    `gorm:"column:id;primaryKey;autoIncrement"`
+	Slug                     string    `gorm:"column:slug"`
+	Name                     string    `gorm:"column:name"`
+	Description              string    `gorm:"column:description"`
+	ClusterNodeID            string    `gorm:"column:cluster_node_id"`
+	BuildNodeID              *string   `gorm:"column:build_node_id"`
+	RegistryID               string    `gorm:"column:registry_id"`
+	RepositoryPrefix         string    `gorm:"column:repository_prefix"`
+	BaseDomain               string    `gorm:"column:base_domain"`
+	ResourceDefaultCPUMillis int64     `gorm:"column:resource_default_cpu_millis"`
+	ResourceDefaultMemoryMiB int64     `gorm:"column:resource_default_memory_mib"`
+	ResourceLimitCPUMillis   int64     `gorm:"column:resource_limit_cpu_millis"`
+	ResourceLimitMemoryMiB   int64     `gorm:"column:resource_limit_memory_mib"`
+	AutoRecoveryEnabled      bool      `gorm:"column:auto_recovery_enabled"`
+	SortOrder                int32     `gorm:"column:sort_order"`
+	IsDefault                bool      `gorm:"column:is_default"`
+	Revision                 int64     `gorm:"column:revision"`
+	CreatedAt                time.Time `gorm:"column:created_at"`
+	UpdatedAt                time.Time `gorm:"column:updated_at"`
+	CreatedBy                string    `gorm:"column:created_by;default:null"`
+	UpdatedBy                string    `gorm:"column:updated_by;default:null"`
+}
+
+func (environmentRecord) TableName() string { return "environments" }

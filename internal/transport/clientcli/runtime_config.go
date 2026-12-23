@@ -10,7 +10,9 @@ import (
 )
 
 func (a *clientApp) runtimeConfigCommand() *cobra.Command {
+	var envID string
 	root := &cobra.Command{Use: "runtime-config", Short: "读取或保存应用运行配置（保存不会部署）"}
+	root.PersistentFlags().StringVar(&envID, "env", "", "目标部署环境 ID 或标识（slug）；留空使用默认环境")
 	var revision int64
 	get := &cobra.Command{Use: "get", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		c, p, err := a.client()
@@ -21,7 +23,7 @@ func (a *clientApp) runtimeConfigCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		r, err := c.runtime.GetRuntimeConfig(cmd.Context(), auth(c.token, &platformv1.GetRuntimeConfigRequest{WorkspaceId: w, ApplicationId: id, Revision: revision}))
+		r, err := c.runtime.GetRuntimeConfig(cmd.Context(), auth(c.token, &platformv1.GetRuntimeConfigRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: envID, Revision: revision}))
 		if err != nil {
 			return rpcError(err)
 		}
@@ -64,6 +66,12 @@ func (a *clientApp) runtimeConfigCommand() *cobra.Command {
 		}
 		input.WorkspaceId = w
 		input.ApplicationId = id
+		if envID != "" && input.EnvironmentId != "" && envID != input.EnvironmentId {
+			return fail("INVALID_ARGUMENT", 2, false, "配置中的环境标识与 --env 不一致")
+		}
+		if envID != "" {
+			input.EnvironmentId = envID
+		}
 		if key != "" && input.IdempotencyKey != "" && key != input.IdempotencyKey {
 			return fail("INVALID_ARGUMENT", 2, false, "幂等键不一致")
 		}
@@ -92,7 +100,7 @@ func (a *clientApp) runtimeConfigCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		r, err := c.runtime.CompareRuntimeConfigs(cmd.Context(), auth(c.token, &platformv1.CompareRuntimeConfigsRequest{WorkspaceId: w, ApplicationId: id, BaseRevision: baseRev, TargetRevision: targetRev}))
+		r, err := c.runtime.CompareRuntimeConfigs(cmd.Context(), auth(c.token, &platformv1.CompareRuntimeConfigsRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: envID, BaseRevision: baseRev, TargetRevision: targetRev}))
 		if err != nil {
 			return rpcError(err)
 		}
@@ -117,7 +125,7 @@ func (a *clientApp) runtimeConfigCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		r, err := c.runtime.RestoreRuntimeConfig(cmd.Context(), auth(c.token, &platformv1.RestoreRuntimeConfigRequest{WorkspaceId: w, ApplicationId: id, SourceRevision: sourceRev, ExpectedRevision: expectedRev, IdempotencyKey: k}))
+		r, err := c.runtime.RestoreRuntimeConfig(cmd.Context(), auth(c.token, &platformv1.RestoreRuntimeConfigRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: envID, SourceRevision: sourceRev, ExpectedRevision: expectedRev, IdempotencyKey: k}))
 		if err != nil {
 			return rpcError(err)
 		}

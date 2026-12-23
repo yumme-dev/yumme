@@ -51,6 +51,8 @@ const (
 	backupWorkVolumeName = "work"
 	backupWorkMountPath  = "/backup-work"
 	backupDumpFilePath   = backupWorkMountPath + "/dump.bin"
+	backupDumpReadyPath  = backupWorkMountPath + "/.dump-done"
+	backupDumpFailedPath = backupWorkMountPath + "/.dump-failed"
 	// backupHelperBinary is the yumme-worker path inside the platform worker
 	// image (see deploy/worker.Dockerfile).
 	backupHelperBinary = "/usr/local/bin/yumme-worker"
@@ -133,10 +135,11 @@ func (s BackupJobSpec) validate() error {
 	if backupForbiddenNamespaces[s.Namespace] {
 		return fmt.Errorf("%w: 禁止在系统命名空间 %s 执行备份Job", ErrInvalid, s.Namespace)
 	}
-	// 应用备份/恢复命名空间统一由空间派生（RuntimeNamespaceFor = prod-<slug>），
-	// 拒绝其他前缀，避免误把平台自身命名空间当目标。
-	if !strings.HasPrefix(s.Namespace, "prod-") {
-		return fmt.Errorf("%w: 备份命名空间必须以 prod- 开头", ErrInvalid)
+	// Backup/restore Jobs may only target valid environment-scoped runtime
+	// namespaces (<env_slug>-<space_slug>), rejecting system, build, and
+	// arbitrary namespaces.
+	if !ValidRuntimeNamespace(s.Namespace) {
+		return fmt.Errorf("%w: backup namespace must be a valid <env>-<space> runtime namespace", ErrInvalid)
 	}
 	if s.TargetHost == "" {
 		return fmt.Errorf("%w: TargetHost 必填", ErrInvalid)
@@ -222,19 +225,27 @@ func backupObjects(spec BackupJobSpec) (*batchv1.Job, *corev1.Secret) {
 		{Name: "DB_NAME", Value: spec.DBName},
 	}
 
-	// 命令行只引用 Secret 文件与环境变量，凭据零暴露。pg_dump/mysqldump 只做
-	// TCP连接与 /backup-work 读写，UID 10001 下无需任何特权。
-	pgDumpScript := `export PGPASSWORD="$(cat /run/backup-auth/db-password)"; exec pg_dump -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -Fc -Z6 -f /backup-work/dump.bin`
-	pgRestoreScript := `export PGPASSWORD="$(cat /run/backup-auth/db-password)"; exec pg_restore -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" --clean --if-exists --no-owner /backup-work/dump.bin`
-	myDumpScript := `export MYSQL_PWD="$(cat /run/backup-auth/db-password)"; mysqldump -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" --single-transaction --routines --triggers --no-tablespaces "$DB_NAME" | gzip -c > /backup-work/dump.bin`
-	myRestoreScript := `export MYSQL_PWD="$(cat /run/backup-auth/db-password)"; gunzip -c /backup-work/dump.bin | mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME"`
+	// Commands only reference mounted Secret files and non-secret env vars so
+	// credentials never appear in pod specs. Both BACKUP stages run as peer main
+	// containers (so the Pod reaches Phase=Running immediately and CNI
+	// NetworkPolicies like k3s kube-router include the Pod IP in same-namespace
+	// ipsets) coordinated via .dump-done/.dump-failed marker files, and DB
+	// clients retry briefly until CNI ipset sync completes.
+	pgWait := `i=0; while [ "$i" -lt 20 ]; do pg_isready -h "$DB_HOST" -p "$DB_PORT" -t 2 >/dev/null 2>&1 && break; i=$((i+1)); sleep 1; done`
+	myWait := `i=0; while [ "$i" -lt 20 ]; do mysqladmin ping -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" --connect-timeout=2 >/dev/null 2>&1 && break; i=$((i+1)); sleep 1; done`
+	dumpFailTrap := `trap 'rc=$?; if [ "$rc" -ne 0 ]; then : > ` + backupDumpFailedPath + `; fi' EXIT`
 
-	helperUpload := []string{backupHelperBinary, "backup-transfer", "upload", "--url", spec.TransferURL, "--token-file", backupAuthMountPath + "/token", "--file", backupDumpFilePath}
+	pgDumpScript := dumpFailTrap + `; export PGPASSWORD="$(cat /run/backup-auth/db-password)"; ` + pgWait + `; pg_dump -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -Fc -Z6 -f ` + backupDumpFilePath + `; : > ` + backupDumpReadyPath
+	pgRestoreScript := `export PGPASSWORD="$(cat /run/backup-auth/db-password)"; ` + pgWait + `; exec pg_restore -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" --clean --if-exists --no-owner ` + backupDumpFilePath
+	myDumpScript := dumpFailTrap + `; export MYSQL_PWD="$(cat /run/backup-auth/db-password)"; ` + myWait + `; mysqldump -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" --single-transaction --routines --triggers --no-tablespaces "$DB_NAME" | gzip -c > ` + backupDumpFilePath + `; : > ` + backupDumpReadyPath
+	myRestoreScript := `export MYSQL_PWD="$(cat /run/backup-auth/db-password)"; ` + myWait + `; gunzip -c ` + backupDumpFilePath + ` | mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME"`
+
+	helperUpload := []string{backupHelperBinary, "backup-transfer", "upload", "--url", spec.TransferURL, "--token-file", backupAuthMountPath + "/token", "--file", backupDumpFilePath, "--wait-ready", backupDumpReadyPath, "--fail-marker", backupDumpFailedPath}
 	helperDownload := []string{backupHelperBinary, "backup-transfer", "download", "--url", spec.TransferURL, "--token-file", backupAuthMountPath + "/token", "--file", backupDumpFilePath}
 	if strings.TrimSpace(spec.ExpectedSHA256) != "" {
 		helperDownload = append(helperDownload, "--expected-sha256", strings.ToLower(strings.TrimSpace(spec.ExpectedSHA256)))
 	}
-	redisDumpArgs := []string{backupHelperBinary, "backup-transfer", "redis-dump", "--host", spec.TargetHost, "--port", strconv.FormatInt(int64(spec.port()), 10), "--password-file", backupAuthMountPath + "/db-password", "--file", backupDumpFilePath}
+	redisDumpArgs := []string{backupHelperBinary, "backup-transfer", "redis-dump", "--host", spec.TargetHost, "--port", strconv.FormatInt(int64(spec.port()), 10), "--password-file", backupAuthMountPath + "/db-password", "--file", backupDumpFilePath, "--ready-marker", backupDumpReadyPath, "--fail-marker", backupDumpFailedPath}
 	redisRestoreArgs := []string{backupHelperBinary, "backup-transfer", "redis-restore", "--host", spec.TargetHost, "--port", strconv.FormatInt(int64(spec.port()), 10), "--password-file", backupAuthMountPath + "/db-password", "--file", backupDumpFilePath}
 
 	newHelper := func(name string, args []string) corev1.Container {
@@ -247,20 +258,17 @@ func backupObjects(spec BackupJobSpec) (*batchv1.Job, *corev1.Secret) {
 	var initContainers, containers []corev1.Container
 	switch {
 	case spec.Engine == BackupEnginePostgres && spec.Action == BackupActionBackup:
-		initContainers = []corev1.Container{newDB("dump", pgDumpScript)}
-		containers = []corev1.Container{newHelper("transfer", helperUpload)}
+		containers = []corev1.Container{newDB("dump", pgDumpScript), newHelper("transfer", helperUpload)}
 	case spec.Engine == BackupEnginePostgres && spec.Action == BackupActionRestore:
 		initContainers = []corev1.Container{newHelper("transfer", helperDownload)}
 		containers = []corev1.Container{newDB("restore", pgRestoreScript)}
 	case spec.Engine == BackupEngineMySQL && spec.Action == BackupActionBackup:
-		initContainers = []corev1.Container{newDB("dump", myDumpScript)}
-		containers = []corev1.Container{newHelper("transfer", helperUpload)}
+		containers = []corev1.Container{newDB("dump", myDumpScript), newHelper("transfer", helperUpload)}
 	case spec.Engine == BackupEngineMySQL && spec.Action == BackupActionRestore:
 		initContainers = []corev1.Container{newHelper("transfer", helperDownload)}
 		containers = []corev1.Container{newDB("restore", myRestoreScript)}
 	case spec.Engine == BackupEngineRedis && spec.Action == BackupActionBackup:
-		initContainers = []corev1.Container{newHelper("dump", redisDumpArgs)}
-		containers = []corev1.Container{newHelper("transfer", helperUpload)}
+		containers = []corev1.Container{newHelper("dump", redisDumpArgs), newHelper("transfer", helperUpload)}
 	case spec.Engine == BackupEngineRedis && spec.Action == BackupActionRestore:
 		initContainers = []corev1.Container{newHelper("transfer", helperDownload)}
 		containers = []corev1.Container{newHelper("restore", redisRestoreArgs)}
@@ -371,10 +379,13 @@ func backupFailedPodLogs(ctx context.Context, client kubernetes.Interface, names
 		}
 	}
 	if failedContainer == "" {
+		// Prefer surfacing the database container (dump/restore) error over a
+		// secondary transfer container that exited due to the fail marker.
 		for _, status := range pod.Status.ContainerStatuses {
 			if status.State.Terminated != nil && status.State.Terminated.ExitCode != 0 {
-				failedContainer = status.Name
-				break
+				if failedContainer == "" || status.Name == "dump" || status.Name == "restore" {
+					failedContainer = status.Name
+				}
 			}
 		}
 	}

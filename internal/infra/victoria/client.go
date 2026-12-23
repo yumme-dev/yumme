@@ -203,7 +203,7 @@ func buildLogFields(e BuildLogEntry) map[string]any {
 }
 
 func runtimeLogFields(e RuntimeLogEntry) map[string]any {
-	return map[string]any{
+	fields := map[string]any{
 		"_time":          e.Timestamp.UTC().Format(time.RFC3339Nano),
 		"_msg":           e.Content,
 		"stream":         StreamRuntimeLog,
@@ -216,6 +216,10 @@ func runtimeLogFields(e RuntimeLogEntry) map[string]any {
 		"seq":            e.Seq,
 		"truncated":      e.Truncated,
 	}
+	if e.EnvironmentID != "" {
+		fields["environment_id"] = e.EnvironmentID
+	}
+	return fields
 }
 
 func eventFields(e EventEntry) (map[string]any, error) {
@@ -237,6 +241,9 @@ func eventFields(e EventEntry) (map[string]any, error) {
 		"ref_id":         e.RefID,
 		"kind":           e.Kind,
 		"seq":            e.Seq,
+	}
+	if e.EnvironmentID != "" {
+		fields["environment_id"] = e.EnvironmentID
 	}
 	if e.Payload != nil {
 		raw, err := json.Marshal(e.Payload)
@@ -398,6 +405,9 @@ func buildRuntimeLogsQuery(q RuntimeLogQuery) string {
 		exactField("workspace_id", q.WorkspaceID),
 		exactField("application_id", q.ApplicationID),
 	}
+	if q.EnvironmentID != "" {
+		filters = append(filters, exactField("environment_id", q.EnvironmentID))
+	}
 	if q.ReleaseID != "" {
 		filters = append(filters, exactField("release_id", q.ReleaseID))
 	}
@@ -427,6 +437,9 @@ func buildEventsQuery(q EventQuery) string {
 		exactField("workspace_id", q.WorkspaceID),
 		exactField("application_id", q.ApplicationID),
 	)
+	if q.EnvironmentID != "" {
+		filters = append(filters, exactField("environment_id", q.EnvironmentID))
+	}
 	if q.RefID != "" {
 		filters = append(filters, exactField("ref_id", q.RefID))
 	}
@@ -504,6 +517,7 @@ func (c *Client) QueryRuntimeLogs(ctx context.Context, q RuntimeLogQuery) ([]Run
 		entries = append(entries, RuntimeLogEntry{
 			WorkspaceID:   fieldString(rec, "workspace_id"),
 			ApplicationID: fieldString(rec, "application_id"),
+			EnvironmentID: fieldString(rec, "environment_id"),
 			ReleaseID:     fieldString(rec, "release_id"),
 			PodUID:        fieldString(rec, "pod_uid"),
 			Container:     fieldString(rec, "container"),
@@ -533,6 +547,13 @@ const latestRuntimeLogTailLimit = 16
 // Runtime log ingestion uses it to cold-load the next sequence number without
 // scanning the whole stream.
 func (c *Client) LatestRuntimeLog(ctx context.Context, workspaceID, applicationID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
+	return c.LatestRuntimeLogForEnv(ctx, workspaceID, applicationID, "", podUID, container, restartCount)
+}
+
+// LatestRuntimeLogForEnv narrows LatestRuntimeLog to one deployment
+// environment when environmentID is non-empty; empty environmentID preserves
+// legacy unscoped matching.
+func (c *Client) LatestRuntimeLogForEnv(ctx context.Context, workspaceID, applicationID, environmentID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
 	if workspaceID == "" || applicationID == "" || podUID == "" || container == "" {
 		return nil, ErrMissingScope
 	}
@@ -543,12 +564,17 @@ func (c *Client) LatestRuntimeLog(ctx context.Context, workspaceID, applicationI
 		exactField("stream", StreamRuntimeLog),
 		exactField("workspace_id", workspaceID),
 		exactField("application_id", applicationID),
+	}
+	if environmentID != "" {
+		filters = append(filters, exactField("environment_id", environmentID))
+	}
+	filters = append(filters,
 		exactField("pod_uid", podUID),
 		exactField("container", container),
 		// restart_count is stored as a number; use an unquoted numeric
 		// literal so the equality filter matches the stored value.
-		"restart_count:=" + strconv.FormatInt(int64(restartCount), 10),
-	}
+		"restart_count:="+strconv.FormatInt(int64(restartCount), 10),
+	)
 	logSQL := strings.Join(filters, " AND ") +
 		fmt.Sprintf(" | sort by (_time desc) | limit %d", latestRuntimeLogTailLimit)
 	records, err := c.queryLogs(ctx, logSQL, latestRuntimeLogTailLimit)
@@ -567,6 +593,7 @@ func (c *Client) LatestRuntimeLog(ctx context.Context, workspaceID, applicationI
 		entry := RuntimeLogEntry{
 			WorkspaceID:   fieldString(rec, "workspace_id"),
 			ApplicationID: fieldString(rec, "application_id"),
+			EnvironmentID: fieldString(rec, "environment_id"),
 			ReleaseID:     fieldString(rec, "release_id"),
 			PodUID:        fieldString(rec, "pod_uid"),
 			Container:     fieldString(rec, "container"),
@@ -612,6 +639,7 @@ func (c *Client) QueryEvents(ctx context.Context, q EventQuery) ([]EventEntry, e
 			Stream:        stream,
 			WorkspaceID:   fieldString(rec, "workspace_id"),
 			ApplicationID: fieldString(rec, "application_id"),
+			EnvironmentID: fieldString(rec, "environment_id"),
 			RefID:         fieldString(rec, "ref_id"),
 			Seq:           fieldInt64(rec, "seq"),
 			Kind:          fieldString(rec, "kind"),
@@ -863,11 +891,23 @@ func quotePromString(value string) string {
 }
 
 func metricLabels(s RuntimeMetricSample) string {
-	return "{workspace_id=" + quotePromString(s.WorkspaceID) +
-		",application_id=" + quotePromString(s.ApplicationID) +
-		",release_id=" + quotePromString(s.ReleaseID) +
-		",generation=" + quotePromString(strconv.FormatInt(s.Generation, 10)) +
-		",pod_uid=" + quotePromString(s.PodUID) + "}"
+	var b strings.Builder
+	b.WriteString("{workspace_id=")
+	b.WriteString(quotePromString(s.WorkspaceID))
+	b.WriteString(",application_id=")
+	b.WriteString(quotePromString(s.ApplicationID))
+	if s.EnvironmentID != "" {
+		b.WriteString(",environment_id=")
+		b.WriteString(quotePromString(s.EnvironmentID))
+	}
+	b.WriteString(",release_id=")
+	b.WriteString(quotePromString(s.ReleaseID))
+	b.WriteString(",generation=")
+	b.WriteString(quotePromString(strconv.FormatInt(s.Generation, 10)))
+	b.WriteString(",pod_uid=")
+	b.WriteString(quotePromString(s.PodUID))
+	b.WriteByte('}')
+	return b.String()
 }
 
 func metricLine(name string, s RuntimeMetricSample, value int64, timestampMillis int64) string {
@@ -926,6 +966,9 @@ func runtimeMetricSelector(q RuntimeMetricQuery) string {
 		"__name__=~" + quotePromString(metricNamesRegex),
 		"workspace_id=" + quotePromString(q.WorkspaceID),
 		"application_id=" + quotePromString(q.ApplicationID),
+	}
+	if q.EnvironmentID != "" {
+		matchers = append(matchers, "environment_id="+quotePromString(q.EnvironmentID))
 	}
 	if q.ReleaseID != "" {
 		matchers = append(matchers, "release_id="+quotePromString(q.ReleaseID))
@@ -1001,8 +1044,9 @@ func (c *Client) QueryRuntimeMetrics(ctx context.Context, q RuntimeMetricQuery) 
 }
 
 type sampleKey struct {
-	podUID      string
-	collectedMs int64
+	environmentID string
+	podUID        string
+	collectedMs   int64
 }
 
 type sampleAccum struct {
@@ -1040,6 +1084,7 @@ func parseMetricExport(data []byte) ([]RuntimeMetricSample, error) {
 			return nil, fmt.Errorf("victoria: metric export series %s has %d values but %d timestamps", name, len(series.Values), len(series.Timestamps))
 		}
 		podUID := fieldString(series.Metric, "pod_uid")
+		envID := fieldString(series.Metric, "environment_id")
 		for i := range series.Values {
 			value, err := parseExportValue(series.Values[i])
 			if err != nil {
@@ -1049,13 +1094,14 @@ func parseMetricExport(data []byte) ([]RuntimeMetricSample, error) {
 			if err != nil {
 				return nil, fmt.Errorf("victoria: metric export series %s: %w", name, err)
 			}
-			key := sampleKey{podUID: podUID, collectedMs: tsMillis}
+			key := sampleKey{environmentID: envID, podUID: podUID, collectedMs: tsMillis}
 			acc, ok := accums[key]
 			if !ok {
 				acc = &sampleAccum{collectedMs: tsMillis}
 				acc.sample = RuntimeMetricSample{
 					WorkspaceID:   fieldString(series.Metric, "workspace_id"),
 					ApplicationID: fieldString(series.Metric, "application_id"),
+					EnvironmentID: envID,
 					ReleaseID:     fieldString(series.Metric, "release_id"),
 					Generation:    fieldInt64(series.Metric, "generation"),
 					PodUID:        podUID,

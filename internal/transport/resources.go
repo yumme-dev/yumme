@@ -40,6 +40,27 @@ func workspaceMessage(v workspace.View) *platformv1.Workspace {
 func applicationMessage(v application.View) *platformv1.Application {
 	return &platformv1.Application{Id: v.ID, WorkspaceId: v.WorkspaceID, Name: v.Name, Description: v.Description, Status: v.Status, DeployMode: v.DeployMode, TemplateId: v.TemplateID, Revision: v.Revision, Capabilities: v.Capabilities, CreatedAt: timestamp(v.CreatedAt), UpdatedAt: timestamp(v.UpdatedAt), DeletionReady: v.DeletionReady, DeletionState: v.DeletionState, DeletionError: v.DeletionError, DeletingVolumes: v.DeletingVolumes}
 }
+func appEnvironmentMessage(v application.AppEnvironmentView) *platformv1.ApplicationEnvironment {
+	return &platformv1.ApplicationEnvironment{
+		EnvironmentId:         v.EnvironmentID,
+		EnvironmentSlug:       v.EnvironmentSlug,
+		EnvironmentName:       v.EnvironmentName,
+		ClusterNodeId:         v.ClusterNodeID,
+		ClusterNodeName:       v.ClusterNodeName,
+		AddressSuffix:         v.AddressSuffix,
+		DefaultDomain:         v.DefaultDomain,
+		InternalHost:          v.InternalHost,
+		IsDefault:             v.IsDefault,
+		Status:                v.Status,
+		ObservedState:         v.ObservedState,
+		ServingReleaseId:      v.ServingReleaseID,
+		DesiredReplicas:       v.DesiredReplicas,
+		ReadyReplicas:         v.ReadyReplicas,
+		LatestConfigRevision:  v.LatestConfigRevision,
+		LatestConfigConfirmed: v.LatestConfigConfirmed,
+		ActiveOperationState:  v.ActiveOperationState,
+	}
+}
 func (h *WorkspaceHandler) ListWorkspaces(ctx context.Context, req *connect.Request[platformv1.ListWorkspacesRequest]) (*connect.Response[platformv1.ListWorkspacesResponse], error) {
 	p, err := authorization.FromContext(ctx)
 	if err != nil {
@@ -289,4 +310,40 @@ func (h *ApplicationHandler) RemoveApplicationMember(ctx context.Context, req *c
 		return nil, RPCError(h.Log, err)
 	}
 	return connect.NewResponse(&platformv1.RemoveApplicationMemberResponse{}), nil
+}
+func (h *ApplicationHandler) ListApplicationEnvironments(ctx context.Context, req *connect.Request[platformv1.ListApplicationEnvironmentsRequest]) (*connect.Response[platformv1.ListApplicationEnvironmentsResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	items, err := h.Service.ListEnvironments(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	response := &platformv1.ListApplicationEnvironmentsResponse{Environments: make([]*platformv1.ApplicationEnvironment, 0, len(items))}
+	for _, item := range items {
+		response.Environments = append(response.Environments, appEnvironmentMessage(item))
+	}
+	return connect.NewResponse(response), nil
+}
+func (h *ApplicationHandler) EnableApplicationEnvironment(ctx context.Context, req *connect.Request[platformv1.EnableApplicationEnvironmentRequest]) (*connect.Response[platformv1.EnableApplicationEnvironmentResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	item, err := h.Service.EnableEnvironment(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.EnableApplicationEnvironmentResponse{Environment: appEnvironmentMessage(item)}), nil
+}
+func (h *ApplicationHandler) DisableApplicationEnvironment(ctx context.Context, req *connect.Request[platformv1.DisableApplicationEnvironmentRequest]) (*connect.Response[platformv1.DisableApplicationEnvironmentResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	if err := h.Service.DisableEnvironment(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId); err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.DisableApplicationEnvironmentResponse{}), nil
 }

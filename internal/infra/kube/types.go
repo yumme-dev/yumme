@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -124,14 +125,54 @@ func shortHash(value string) string {
 func JobName(attemptID string) string     { return "yb-" + shortHash(attemptID) }
 func AppName(applicationID string) string { return "ya-" + shortHash(applicationID) }
 
-// 命名空间与部署对象命名（2026-10-26 设计 §5）：第一版固定默认环境 prod，
-// 命名空间按空间派生，Deployment/Service 按应用派生；worker 在命名空间缺失
-// 时引导创建并打平台归属标签（见 Adapter.BootstrapBuild/RuntimeNamespace）。
-const EnvProd = "prod"
+// Namespace and workload naming: runtime namespaces follow <env>-<space>
+// (defaulting empty env to prod), build namespaces follow build-<space>, and
+// Deployment/Service names follow <app>-default. The worker bootstraps missing
+// namespaces with platform ownership labels (see BootstrapBuild/RuntimeNamespace*).
+const EnvProd = naming.DefaultEnvironmentSlug
 
-func BuildNamespaceFor(spaceSlug string) string   { return "build-" + spaceSlug }
-func RuntimeNamespaceFor(spaceSlug string) string { return EnvProd + "-" + spaceSlug }
+var forbiddenRuntimeNamespaces = map[string]bool{
+	"default":         true,
+	"kube-system":     true,
+	"kube-public":     true,
+	"kube-node-lease": true,
+	"yumme-system":    true,
+	"yumme-build":     true,
+	"yumme-runtime":   true,
+}
+
+func BuildNamespaceFor(spaceSlug string) string { return "build-" + spaceSlug }
+
+// RuntimeNamespaceForEnv derives the runtime namespace <env>-<space> for an
+// environment and workspace slug, defaulting an empty envSlug to prod.
+func RuntimeNamespaceForEnv(envSlug, spaceSlug string) string {
+	return naming.RuntimeNamespace(envSlug, spaceSlug)
+}
+
+func RuntimeNamespaceFor(spaceSlug string) string { return RuntimeNamespaceForEnv("", spaceSlug) }
 func DeployedName(appName string) string          { return appName + "-default" }
+
+func isForbiddenRuntimeNamespace(namespace string) bool {
+	return forbiddenRuntimeNamespaces[namespace] || strings.HasPrefix(namespace, "build-")
+}
+
+// ValidRuntimeNamespace reports whether namespace is a valid environment-scoped
+// runtime namespace (<env_slug>-<space_slug>) outside system and build
+// namespaces.
+func ValidRuntimeNamespace(namespace string) bool {
+	if namespace == "" || len(validation.IsDNS1123Label(namespace)) != 0 {
+		return false
+	}
+	if isForbiddenRuntimeNamespace(namespace) {
+		return false
+	}
+	for i := 1; i < len(namespace)-1; i++ {
+		if namespace[i] == '-' && naming.ValidEnvironmentSlug(namespace[:i]) && naming.ValidWorkspaceSlug(namespace[i+1:]) {
+			return true
+		}
+	}
+	return false
+}
 func validIdentity(value string) bool {
 	return value != "" && len(validation.IsValidLabelValue(value)) == 0
 }

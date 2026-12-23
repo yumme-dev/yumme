@@ -12,8 +12,9 @@ import (
 
 type executionResolveInput struct {
 	appTarget
-	ExpectedPolicyRevision int64 `json:"expectedPolicyRevision,omitempty" jsonschema:"可选，0 或省略返回当前最新平台策略版本"`
-	Runtime                bool  `json:"runtime,omitempty" jsonschema:"false 解析构建策略，true 解析运行策略"`
+	EnvironmentID          string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	ExpectedPolicyRevision int64  `json:"expectedPolicyRevision,omitempty" jsonschema:"可选，0 或省略返回当前最新平台策略版本"`
+	Runtime                bool   `json:"runtime,omitempty" jsonschema:"false 解析构建策略，true 解析运行策略"`
 }
 
 type auditListInput struct {
@@ -203,21 +204,34 @@ func toOIDCProviderView(v oauth.OIDCProviderView) oidcProviderView {
 
 func registerPlatformTools(server *sdk.Server, s scope) {
 	if s.services.Inventory != nil {
+		typedTool(server, "environment_list", "列出实例已配置的全部部署环境（按排序号与 ID 排序，只读）。", annotations(true, false, true, false), func(ctx context.Context, _ emptyInput) (any, *sdk.CallToolResult) {
+			if err := s.checkAuth(ctx); err != nil {
+				return nil, err
+			}
+			envs, err := s.services.Inventory.ListEnvironments(ctx, s.caller(ctx))
+			if err != nil {
+				return nil, failure(err)
+			}
+			if envs == nil {
+				envs = []inventory.EnvironmentView{}
+			}
+			return map[string]any{"environments": envs}, nil
+		})
 		typedTool(server, "execution_resolve", "解析应用当前平台执行策略、默认地址、镜像路径与最新 policyRevision。", annotations(true, false, true, false), func(ctx context.Context, in executionResolveInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			if !validApp(in.appTarget) || in.ExpectedPolicyRevision < 0 {
-				return nil, toolError("INVALID_ARGUMENT", "应用定位或策略版本无效")
+			if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.ExpectedPolicyRevision < 0 {
+				return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或策略版本无效")
 			}
 			var (
 				out inventory.ExecutionSummary
 				err error
 			)
 			if in.Runtime {
-				out, err = s.services.Inventory.ResolveRuntime(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.ExpectedPolicyRevision)
+				out, err = s.services.Inventory.ResolveRuntimeForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.ExpectedPolicyRevision)
 			} else {
-				out, err = s.services.Inventory.ResolveBuild(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.ExpectedPolicyRevision)
+				out, err = s.services.Inventory.ResolveBuildForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.ExpectedPolicyRevision)
 			}
 			if err != nil {
 				return nil, failure(err)

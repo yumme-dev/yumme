@@ -11,6 +11,9 @@ service DeploymentService {
   rpc ChangeRuntime(ChangeRuntimeRequest) returns (ChangeRuntimeResponse);
   rpc GetRuntimeLogs(GetRuntimeLogsRequest) returns (GetRuntimeLogsResponse);
   rpc GetRuntimeMetrics(GetRuntimeMetricsRequest) returns (GetRuntimeMetricsResponse);
+  // Cross-environment promotion: copy a source release into the target
+  // environment as a new release and start its deployment operation.
+  rpc PromoteDeployment(PromoteDeploymentRequest) returns (PromoteDeploymentResponse);
 }
 message ExpectedRuntime { int64 generation = 1; string serving_release_id = 2; int64 config_revision = 3; }
 message Placement { string node_id = 1; int64 policy_revision = 2; string runtime_type = 3; string default_domain = 4; string created_at = 5; }
@@ -20,11 +23,13 @@ message Release {
   int64 runtime_config_revision = 5; Placement placement = 6; repeated string domains = 7;
   string previous_serving_id = 8; string rollback_of = 9; string source = 10; string actor_id = 11; string created_at = 12;
   int32 replicas = 13;
+  string environment_id = 14; string environment_slug = 15;
 }
 message DeploymentOperation {
   string id = 1; string workspace_id = 2; string application_id = 3; string release_id = 4; int64 generation = 5;
   string action = 6; string state = 7; bool active = 8; string actor_id = 9; string error_code = 10;
   string recovery_of = 11; string created_at = 12; string finished_at = 13;
+  string environment_id = 14; string environment_slug = 15;
 }
 message Deployment { Release release = 1; DeploymentOperation operation = 2; }
 message RuntimeStatus {
@@ -33,6 +38,7 @@ message RuntimeStatus {
   int64 observed_generation = 8; string observed_state = 9; string active_operation_id = 10; string last_observed_at = 11;
   int64 serving_config_revision = 12;
   int32 desired_replicas = 13; int32 ready_replicas = 14;
+  string environment_id = 15; string environment_slug = 16;
 }
 message PreviewDeploymentRequest {
   string workspace_id = 1; string application_id = 2; string artifact_id = 3; int64 runtime_config_revision = 4;
@@ -40,6 +46,7 @@ message PreviewDeploymentRequest {
   // Direct image deployment: when image_ref is set, the preview targets that image
   // instead of a build artifact; registry_id selects the registry credential to verify it.
   string image_ref = 8; string registry_id = 9;
+  string environment_id = 10;
 }
 message PreviewDeploymentResponse {
   string artifact_digest = 1; string platform = 2; int64 runtime_config_revision = 3;
@@ -53,17 +60,18 @@ message CreateDeploymentRequest {
   // Direct image deployment: when image_ref is set, the release deploys that image
   // instead of a build artifact; registry_id selects the registry credential to pull it.
   string image_ref = 8; string registry_id = 9;
+  string environment_id = 10;
 }
 message CreateDeploymentResponse { Deployment deployment = 1; }
 message GetDeploymentRequest { string workspace_id = 1; string application_id = 2; string operation_id = 3; }
 message GetDeploymentResponse { Deployment deployment = 1; }
-message ListDeploymentsRequest { string workspace_id = 1; string application_id = 2; int32 limit = 3; string cursor = 4; }
+message ListDeploymentsRequest { string workspace_id = 1; string application_id = 2; int32 limit = 3; string cursor = 4; string environment_id = 5; }
 message ListDeploymentsResponse { repeated Deployment deployments = 1; string next_cursor = 2; }
-message GetRuntimeStatusRequest { string workspace_id = 1; string application_id = 2; }
+message GetRuntimeStatusRequest { string workspace_id = 1; string application_id = 2; string environment_id = 3; }
 message GetRuntimeStatusResponse { RuntimeStatus status = 1; }
-message RollbackDeploymentRequest { string workspace_id = 1; string application_id = 2; string target_release_id = 3; int64 expected_policy_revision = 4; ExpectedRuntime expected = 5; string idempotency_key = 6; }
+message RollbackDeploymentRequest { string workspace_id = 1; string application_id = 2; string target_release_id = 3; int64 expected_policy_revision = 4; ExpectedRuntime expected = 5; string idempotency_key = 6; string environment_id = 7; }
 message RollbackDeploymentResponse { Deployment deployment = 1; }
-message ChangeRuntimeRequest { string workspace_id = 1; string application_id = 2; string action = 3; ExpectedRuntime expected = 4; string idempotency_key = 5; }
+message ChangeRuntimeRequest { string workspace_id = 1; string application_id = 2; string action = 3; ExpectedRuntime expected = 4; string idempotency_key = 5; string environment_id = 6; }
 message ChangeRuntimeResponse { Deployment deployment = 1; }
 // 运行日志块：内容是 worker 上报的字节分块，时间为控制面数据库落库时间。
 message RuntimeLogChunk {
@@ -75,6 +83,7 @@ message GetRuntimeLogsRequest {
   // 可选的 RFC3339 落库时间边界，包含边界时刻。
   string since = 7; string until = 8;
   string release_id = 9;
+  string environment_id = 10;
 }
 message GetRuntimeLogsResponse {
   repeated RuntimeLogChunk chunks = 1; string next_cursor = 2;
@@ -87,5 +96,27 @@ message RuntimeMetricSample {
   int64 generation = 5; string pod_uid = 6; int64 cpu_nano_cores = 7; int64 cpu_window_millis = 8;
   int64 memory_working_set_bytes = 9; string collected_at = 10;
 }
-message GetRuntimeMetricsRequest { string workspace_id = 1; string application_id = 2; string since = 3; string until = 4; }
+message GetRuntimeMetricsRequest { string workspace_id = 1; string application_id = 2; string since = 3; string until = 4; string environment_id = 5; }
 message GetRuntimeMetricsResponse { repeated RuntimeMetricSample samples = 1; }
+
+// Promote an existing release from one environment into another: the target
+// environment gets a new release (source PROMOTE) plus its deployment
+// operation. runtime_config_revision optionally pins the config revision to
+// promote instead of the source release's serving revision; replayed reports
+// an idempotent retry of an already-accepted promotion.
+message PromoteDeploymentRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  string source_environment_id = 3;
+  string target_environment_id = 4;
+  string source_release_id = 5;
+  int64 runtime_config_revision = 6;
+  int64 expected_policy_revision = 7;
+  ExpectedRuntime expected = 8;
+  string idempotency_key = 9;
+}
+message PromoteDeploymentResponse {
+  Release release = 1;
+  DeploymentOperation operation = 2;
+  bool replayed = 3;
+}

@@ -120,7 +120,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 3. Authorization + target lookup (workspace/app membership + runtime:write).
-	target, resolveErr := h.resolver.ResolveTerminalTarget(r.Context(), principal, workspaceID, appID)
+	envIDOrSlug := trimQuery(r.URL.Query().Get("environment_id"))
+	if envIDOrSlug == "" {
+		envIDOrSlug = trimQuery(r.URL.Query().Get("env"))
+	}
+	target, resolveErr := h.resolver.ResolveTerminalTarget(r.Context(), principal, workspaceID, appID, envIDOrSlug)
 	if resolveErr != nil {
 		status, code, message := resolveStatus(resolveErr)
 		h.reject(w, workspaceID, appID, principal, status, code, message, "DENIED_"+strconv.Itoa(status))
