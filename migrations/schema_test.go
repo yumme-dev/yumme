@@ -80,7 +80,7 @@ func TestMigrationVersionIsOne(t *testing.T) {
 }
 
 // TestNewBaselineTableSet asserts that the migrated schema contains exactly the
-// 31 business tables of the new baseline (excluding goose_db_version) and none
+// 34 business tables of the new baseline (excluding goose_db_version) and none
 // of the legacy or removed tables.
 func TestNewBaselineTableSet(t *testing.T) {
 	db := testkit.OpenDatabase(t)
@@ -103,6 +103,8 @@ func TestNewBaselineTableSet(t *testing.T) {
 		"deployment_operations", "application_runtime_states",
 		// Template Catalog (1).
 		"catalog_templates",
+		// Database Backup & Restore (3).
+		"database_backup_policies", "database_backups", "database_restores",
 	}
 	slices.Sort(want)
 
@@ -809,6 +811,110 @@ func TestCheckConstraintsCatalogTemplates(t *testing.T) {
 	expectRejected(t, db, codeCheckViolation, "revision below one",
 		`INSERT INTO catalog_templates (slug, category, name, summary, spec, revision)
 		 VALUES ('demo-rev', 'APP', 'Demo Cache', 'Bad revision', '{"id":"demo-rev"}'::jsonb, 0)`)
+}
+
+func TestCheckConstraintsDatabaseBackupPolicies(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// A disabled POSTGRES policy is accepted and gets the documented defaults.
+	var enabled bool
+	var retention int32
+	var revision int64
+	if err := db.Raw(`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
+		VALUES (1, 1, 'POSTGRES', '0 2 * * *') RETURNING enabled, retention_count, revision`).Row().Scan(&enabled, &retention, &revision); err != nil {
+		t.Fatalf("valid backup policy must be accepted: %v", err)
+	}
+	if enabled || retention != 7 || revision != 1 {
+		t.Errorf("backup policy defaults = enabled %v retention %d revision %d, want false/7/1", enabled, retention, revision)
+	}
+	// All three engines are accepted and the schedule stays optional metadata.
+	expectAccepted(t, db, "MYSQL policy",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
+		 VALUES (1, 2, 'MYSQL', '0 */6 * * *')`)
+	expectAccepted(t, db, "REDIS policy",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
+		 VALUES (1, 3, 'REDIS', '*/15 * * * *')`)
+	expectAccepted(t, db, "enabled policy with schedule metadata",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, enabled, next_run_at, last_run_at)
+		 VALUES (1, 4, 'POSTGRES', '30 4 1-5 * *', TRUE, now() + interval '1 hour', now() - interval '1 day')`)
+	expectAccepted(t, db, "policy at the retention upper bound",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, retention_count)
+		 VALUES (1, 5, 'POSTGRES', '0 2 * * *', 90)`)
+
+	expectRejected(t, db, codeCheckViolation, "unknown engine",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
+		 VALUES (1, 6, 'MONGODB', '0 2 * * *')`)
+	expectRejected(t, db, codeCheckViolation, "retention below one",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, retention_count)
+		 VALUES (1, 7, 'POSTGRES', '0 2 * * *', 0)`)
+	expectRejected(t, db, codeCheckViolation, "retention above the upper bound",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, retention_count)
+		 VALUES (1, 8, 'POSTGRES', '0 2 * * *', 91)`)
+	expectRejected(t, db, codeCheckViolation, "revision below one",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, revision)
+		 VALUES (1, 9, 'POSTGRES', '0 2 * * *', 0)`)
+	// One policy per application.
+	expectRejected(t, db, codeUniqueViolation, "second policy for the same application",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
+		 VALUES (1, 1, 'MYSQL', '0 3 * * *')`)
+}
+
+func TestCheckConstraintsDatabaseBackups(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// A queued backup is accepted and gets the documented payload defaults.
+	var objectKey, sha256, errorMessage string
+	var sizeBytes int64
+	if err := db.Raw(`INSERT INTO database_backups (workspace_id, application_id, policy_id, node_id, trigger_type, engine, state)
+		VALUES (1, 1, 1, 1, 'SCHEDULED', 'POSTGRES', 'QUEUED')
+		RETURNING object_key, size_bytes, sha256, error_message`).Row().Scan(&objectKey, &sizeBytes, &sha256, &errorMessage); err != nil {
+		t.Fatalf("queued backup must be accepted: %v", err)
+	}
+	if objectKey != "" || sizeBytes != 0 || sha256 != "" || errorMessage != "" {
+		t.Errorf("backup payload defaults = object_key %q size %d sha256 %q error %q, want empty/0/empty/empty",
+			objectKey, sizeBytes, sha256, errorMessage)
+	}
+	// A succeeded manual backup carries the full result payload.
+	expectAccepted(t, db, "succeeded manual backup",
+		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state,
+			object_key, size_bytes, sha256, started_at, finished_at)
+		 VALUES (1, 1, 2, 'MANUAL', 'MYSQL', 'SUCCEEDED', 'backups/2026/01/demo.tar.zst', 4096, ?, now(), now())`,
+		hexOf(2, 64))
+	// DELETED is the retention tombstone: the history row stays without content.
+	expectAccepted(t, db, "deleted backup tombstone",
+		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state, finished_at)
+		 VALUES (1, 1, 2, 'SCHEDULED', 'REDIS', 'DELETED', now())`)
+
+	expectRejected(t, db, codeCheckViolation, "unknown trigger type",
+		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state)
+		 VALUES (1, 1, 3, 'RETRY', 'POSTGRES', 'QUEUED')`)
+	expectRejected(t, db, codeCheckViolation, "unknown engine",
+		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state)
+		 VALUES (1, 1, 3, 'SCHEDULED', 'MONGODB', 'QUEUED')`)
+	expectRejected(t, db, codeCheckViolation, "unknown state",
+		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state)
+		 VALUES (1, 1, 3, 'SCHEDULED', 'POSTGRES', 'ARCHIVED')`)
+	expectRejected(t, db, codeCheckViolation, "negative size",
+		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state, size_bytes)
+		 VALUES (1, 1, 3, 'SCHEDULED', 'POSTGRES', 'SUCCEEDED', -1)`)
+}
+
+func TestCheckConstraintsDatabaseRestores(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	expectAccepted(t, db, "queued restore",
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, node_id, engine, state)
+		 VALUES (1, 1, 1, 1, 'POSTGRES', 'QUEUED')`)
+	expectAccepted(t, db, "succeeded restore",
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, node_id, engine, state, started_at, finished_at)
+		 VALUES (1, 1, 1, 2, 'MYSQL', 'SUCCEEDED', now(), now())`)
+
+	expectRejected(t, db, codeCheckViolation, "unknown engine",
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, node_id, engine, state)
+		 VALUES (1, 1, 1, 3, 'MONGODB', 'QUEUED')`)
+	expectRejected(t, db, codeCheckViolation, "unknown state",
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, node_id, engine, state)
+		 VALUES (1, 1, 1, 3, 'POSTGRES', 'CANCELLED')`)
 }
 
 func TestIsolatedSchemasMigrateConcurrently(t *testing.T) {

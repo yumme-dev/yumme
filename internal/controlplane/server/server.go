@@ -19,6 +19,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/application"
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/backup"
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/buildsecret"
 	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
@@ -107,6 +108,7 @@ type Server struct {
 	WorkerGateway    *workergateway.Gateway
 	lifecycle        *lifecycle
 	Sources          *source.Service
+	Backups          *backup.Service
 	Inventory        *inventory.Service
 	Builds           *build.Service
 	BuildSecrets     *buildsecret.Service
@@ -312,6 +314,17 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		_ = store.Close(db)
 		return nil, err
 	}
+	// 数据库备份域：与源码归档共用对象存储与密钥箱；Catalog/RuntimeConfigs
+	// 缺席时领域内自回退（内置模板注册表 / 无运行配置读取），Store 为 nil 仍
+	// 可受理策略与列表，仅负载操作返回 ErrUnavailable。
+	backupService, err := backup.NewService(backup.Config{DB: db, Access: access, Catalog: catalogService, RuntimeConfigs: configService, Store: sourceStore, Box: box})
+	if err != nil {
+		_ = sources.Close()
+		closeOwnedStore()
+		_ = sessions.Close()
+		_ = store.Close(db)
+		return nil, err
+	}
 	materials := &workerMaterials{db: db, box: box, source: sources, secrets: secretService, inventory: inventoryService, gitsource: gitSourceService, baseURL: strings.TrimRight(config.PublicBaseURL, "/")}
 	var enrollmentService *enrollment.Service
 	var gateway *workergateway.Gateway
@@ -334,7 +347,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		// OnExecOutput 先注册占位闭包，终端 Broker 在网关构造完成后回填；
 		// 终端未装配时（不可能出现在本分支）静默丢弃输出帧。OnDisconnect 同理：
 		// 节点唯一连接从会话表移除时立即终结该节点的全部浏览器终端会话。
-		gateway, err = newWorkerGateway(workergateway.Config{DB: db, Peers: enrollmentService, Builds: buildService, BuildMaterial: materials, Deployments: deploymentService, DeploymentMaterial: materials, Guard: workerGenerationGuard{service: deploymentService}, ApplicationCleanup: applicationService, Redis: sharedRedis, OnExecOutput: func(out *platformv1.WorkerExecOutput) error {
+		gateway, err = newWorkerGateway(workergateway.Config{DB: db, Peers: enrollmentService, Builds: buildService, BuildMaterial: materials, Deployments: deploymentService, DeploymentMaterial: materials, Guard: workerGenerationGuard{service: deploymentService}, ApplicationCleanup: applicationService, Backups: backupService, PublicBaseURL: config.PublicBaseURL, Redis: sharedRedis, OnExecOutput: func(out *platformv1.WorkerExecOutput) error {
 			if terminalBroker == nil {
 				return nil
 			}
@@ -409,6 +422,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	mount(transport.NewBuildSecretHandler(secretService, log, rpcOptions...))
 	mount(transport.NewDeploymentHandler(deploymentService, log, rpcOptions...))
 	mount(transport.NewGitSourceHandler(gitSourceService, buildService, log, rpcOptions...))
+	mount(transport.NewBackupHandler(backupService, log, rpcOptions...))
 	mount(transport.NewCatalogHandler(transport.CatalogDeps{Workspaces: workspaceService, Applications: applicationService, RuntimeConfigs: configService, Deployments: deploymentService, Inventory: inventoryService, Catalog: catalogService}, log, rpcOptions...))
 	mount(transport.NewEnrollmentHandler(enrollmentService, log, rpcOptions...))
 	if oauthService != nil {
@@ -456,6 +470,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		Inventory:      inventoryService,
 		Audit:          auditService,
 		Catalog:        catalogService,
+		Backups:        backupService,
 	}
 	if enrollmentService != nil {
 		mcpServices.Enrollment = enrollmentService
@@ -555,9 +570,23 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	// 无状态构建源码授权下载：Bearer 令牌自校验，无浏览器会话；与 /transfer 的大
 	// 文件传输共用同一入口前缀分流。
 	buildTransfer := transport.NewBuildGrantHandler(sources, box)
+	// 数据库备份：worker 负载授权路由同样自校验 Bearer，与浏览器会话无关；
+	// 登录用户的备份下载与源码快照同走 TransferMiddleware 会话适配，资源归属
+	// 由领域服务按 runtime:read 复查。路由常量与 worker 派发路径共用，worker
+	// 只依赖派发里的 transfer_url。
+	backupGrants := transport.NewBackupGrantHandler(backupService)
+	backupUserTransfer := sessions.TransferMiddleware(transport.UserBackupDownloadHandler(backupService, log))
 	transfer := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == transport.BuildSourceGrantDownloadPath {
 			buildTransfer.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == transport.BackupGrantUploadPath || r.URL.Path == transport.BackupGrantDownloadPath {
+			backupGrants.ServeHTTP(w, r)
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/transfer/w/") && strings.Contains(r.URL.Path, "/backups/") {
+			backupUserTransfer.ServeHTTP(w, r)
 			return
 		}
 		userTransfer.ServeHTTP(w, r)
@@ -629,7 +658,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	if obs.MetricsHandler != nil {
 		admin.Handle("/metrics", obs.MetricsHandler)
 	}
-	product = &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Catalog: catalogService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, artifactVerifier: buildVerifier, artifactDeleter: buildDeleter, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: sharedRedis, terminalBroker: terminalBroker}
+	product = &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Backups: backupService, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Catalog: catalogService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, artifactVerifier: buildVerifier, artifactDeleter: buildDeleter, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: sharedRedis, terminalBroker: terminalBroker}
 	// 请求外后台循环与 Server 同生命周期；Close 时先停循环再释放数据库与会话。
 	product.lifecycle = product.startLifecycle()
 	// Assembly fully succeeded: disarm the deferred shared-Redis close.

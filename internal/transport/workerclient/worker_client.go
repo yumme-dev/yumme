@@ -50,7 +50,9 @@ type WorkerConfig struct {
 	PruneBuildCache func(context.Context, *platformv1.WorkerBuildCachePruneRequest) *platformv1.WorkerBuildCachePruneResponse
 	// UpgradePlatform 执行受控平台自升级（迁移 Job + Deployment 换镜像）；
 	// nil 时 worker 对该类请求回 UNAVAILABLE。
-	UpgradePlatform                                       func(context.Context, *platformv1.WorkerPlatformUpgradeRequest) *platformv1.WorkerPlatformUpgradeResponse
+	UpgradePlatform func(context.Context, *platformv1.WorkerPlatformUpgradeRequest) *platformv1.WorkerPlatformUpgradeResponse
+	// Backup 在本集群执行数据库备份/恢复Job；nil 时 worker 对该类命令回 UNAVAILABLE。
+	Backup                                                func(context.Context, *platformv1.WorkerBackupCommand) *platformv1.WorkerBackupResult
 	Heartbeat                                             func() *platformv1.WorkerHeartbeat
 	Qualification                                         func(string) *platformv1.WorkerQualification
 	HeartbeatInterval, ReconnectDelay, RetransmitInterval time.Duration
@@ -77,8 +79,12 @@ type WorkerClient struct {
 	// overlapping upgrade flows would race the migration Job and the
 	// Deployment re-imaging.
 	platformUpgradeSem chan struct{}
-	running            bool
-	ctx                context.Context
+	// backupSem bounds concurrent database backup/restore Jobs (created
+	// lazily like the other semaphores); each one streams a full dump over
+	// the cluster uplink, so four is already generous.
+	backupSem chan struct{}
+	running   bool
+	ctx       context.Context
 }
 
 func NewWorkerClient(config WorkerConfig) (*WorkerClient, error) {
@@ -287,6 +293,8 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 				c.handleBuildCachePruneRequest(ctx, value.BuildCachePruneRequest, outbound)
 			case *platformv1.ControlEnvelope_PlatformUpgradeRequest:
 				c.handlePlatformUpgradeRequest(ctx, value.PlatformUpgradeRequest, outbound)
+			case *platformv1.ControlEnvelope_BackupCommand:
+				c.handleBackupCommand(ctx, value.BackupCommand, outbound)
 			default:
 				receiveErrors <- workerprotocol.ErrProtocol
 				return

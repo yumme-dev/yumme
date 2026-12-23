@@ -24,6 +24,13 @@ const (
 	// 删除是网络操作且逐条守卫，租约窗口覆盖单轮批处理的上限。
 	registryGCInterval = time.Hour
 	registryGCLeaseTTL = 5 * time.Minute
+	// 数据库备份调度按分钟推进：策略的 cron 精度是分钟，下一轮窗口由领域内
+	// next_run_at 幂等去重，多副本抢不到租约也不会漏调度。陈旧任务收敛按
+	// 2 分钟推进，覆盖 30 分钟无进展超时的判定粒度。
+	backupScheduleInterval  = time.Minute
+	backupScheduleLeaseTTL  = 3 * time.Minute
+	backupReconcileInterval = 2 * time.Minute
+	backupReconcileLeaseTTL = 5 * time.Minute
 )
 
 // Lease TTLs keep singleton loops single-owner across replicas: roughly 3x
@@ -126,6 +133,14 @@ func (s *Server) startLifecycle() *lifecycle {
 			_, err := s.Builds.PruneArtifacts(ctx, s.artifactDeleter, build.DefaultKeepArtifactsPerApp, build.DefaultPruneArtifactBatch)
 			return err
 		}())
+	})
+	// 数据库备份：到期策略幂等受理排队任务（领取与派发由已认证 worker 网关
+	// 在连接内完成，这里不重复派发），并按超时收敛陈旧的 RUNNING 任务。
+	run("backup.schedule", backupScheduleInterval, backupScheduleLeaseTTL, func(ctx context.Context) {
+		report("backup.schedule")(func() error { _, err := s.Backups.ScheduleDue(ctx, time.Now().UTC(), 32); return err }())
+	})
+	run("backup.reconcile", backupReconcileInterval, backupReconcileLeaseTTL, func(ctx context.Context) {
+		report("backup.reconcile")(func() error { _, err := s.Backups.ReconcileStale(ctx, time.Now().UTC()); return err }())
 	})
 	// 授权请求清理：authorize 允许匿名发起，过期 oauth_requests 若不清理会无界增长。
 	if s.OAuth != nil {

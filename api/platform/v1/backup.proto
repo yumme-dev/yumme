@@ -1,0 +1,128 @@
+syntax = "proto3";
+package platform.v1;
+option go_package = "github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1";
+
+service BackupService {
+  rpc GetBackupPolicy(GetBackupPolicyRequest) returns (GetBackupPolicyResponse);
+  rpc SaveBackupPolicy(SaveBackupPolicyRequest) returns (SaveBackupPolicyResponse);
+  rpc CreateBackup(CreateBackupRequest) returns (CreateBackupResponse);
+  rpc ListBackups(ListBackupsRequest) returns (ListBackupsResponse);
+  rpc DeleteBackup(DeleteBackupRequest) returns (DeleteBackupResponse);
+  rpc CreateRestore(CreateRestoreRequest) returns (CreateRestoreResponse);
+  rpc ListRestores(ListRestoresRequest) returns (ListRestoresResponse);
+}
+
+message BackupPolicy {
+  string id = 1;
+  string workspace_id = 2;
+  string application_id = 3;
+  string engine = 4;
+  bool enabled = 5;
+  string cron_expr = 6;
+  int32 retention_count = 7;
+  string next_run_at = 8;
+  string last_run_at = 9;
+  int64 revision = 10;
+  string updated_at = 11;
+}
+
+message BackupRecord {
+  string id = 1;
+  string workspace_id = 2;
+  string application_id = 3;
+  string policy_id = 4;
+  string trigger_type = 5;
+  string engine = 6;
+  string state = 7;
+  int64 size_bytes = 8;
+  string sha256 = 9;
+  string error_message = 10;
+  string download_path = 11;
+  string created_at = 12;
+  string started_at = 13;
+  string finished_at = 14;
+}
+
+message RestoreRecord {
+  string id = 1;
+  string workspace_id = 2;
+  string application_id = 3;
+  string backup_id = 4;
+  string engine = 5;
+  string state = 6;
+  string error_message = 7;
+  string created_at = 8;
+  string started_at = 9;
+  string finished_at = 10;
+}
+
+message GetBackupPolicyRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+}
+message GetBackupPolicyResponse {
+  bool supported = 1;
+  string engine = 2;
+  string unsupported_reason = 3;
+  BackupPolicy policy = 4;
+}
+
+message SaveBackupPolicyRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  bool enabled = 3;
+  string cron_expr = 4;
+  int32 retention_count = 5;
+  int64 expected_revision = 6;
+}
+message SaveBackupPolicyResponse {
+  BackupPolicy policy = 1;
+}
+
+message CreateBackupRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+}
+message CreateBackupResponse {
+  BackupRecord backup = 1;
+}
+
+message ListBackupsRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  int32 limit = 3;
+  string cursor = 4;
+}
+message ListBackupsResponse {
+  repeated BackupRecord backups = 1;
+  string next_cursor = 2;
+}
+
+message DeleteBackupRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  string backup_id = 3;
+}
+message DeleteBackupResponse {}
+
+message CreateRestoreRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  string backup_id = 3;
+  // Must match application name exactly to prevent accidental data overwrite.
+  string confirmation = 4;
+}
+message CreateRestoreResponse {
+  RestoreRecord restore = 1;
+}
+
+message ListRestoresRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  int32 limit = 3;
+  string cursor = 4;
+}
+message ListRestoresResponse {
+  repeated RestoreRecord restores = 1;
+  string next_cursor = 2;
+}

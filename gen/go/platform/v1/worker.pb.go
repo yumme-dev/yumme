@@ -39,6 +39,7 @@ type WorkerEnvelope struct {
 	//	*WorkerEnvelope_MachineBuildConfigResponse
 	//	*WorkerEnvelope_BuildCachePruneResponse
 	//	*WorkerEnvelope_PlatformUpgradeResponse
+	//	*WorkerEnvelope_BackupResult
 	Payload       isWorkerEnvelope_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -207,6 +208,15 @@ func (x *WorkerEnvelope) GetPlatformUpgradeResponse() *WorkerPlatformUpgradeResp
 	return nil
 }
 
+func (x *WorkerEnvelope) GetBackupResult() *WorkerBackupResult {
+	if x != nil {
+		if x, ok := x.Payload.(*WorkerEnvelope_BackupResult); ok {
+			return x.BackupResult
+		}
+	}
+	return nil
+}
+
 type isWorkerEnvelope_Payload interface {
 	isWorkerEnvelope_Payload()
 }
@@ -272,6 +282,11 @@ type WorkerEnvelope_PlatformUpgradeResponse struct {
 	PlatformUpgradeResponse *WorkerPlatformUpgradeResponse `protobuf:"bytes,15,opt,name=platform_upgrade_response,json=platformUpgradeResponse,proto3,oneof"`
 }
 
+type WorkerEnvelope_BackupResult struct {
+	// Completion report for a database backup or restore Job.
+	BackupResult *WorkerBackupResult `protobuf:"bytes,16,opt,name=backup_result,json=backupResult,proto3,oneof"`
+}
+
 func (*WorkerEnvelope_Hello) isWorkerEnvelope_Payload() {}
 
 func (*WorkerEnvelope_Heartbeat) isWorkerEnvelope_Payload() {}
@@ -300,6 +315,8 @@ func (*WorkerEnvelope_BuildCachePruneResponse) isWorkerEnvelope_Payload() {}
 
 func (*WorkerEnvelope_PlatformUpgradeResponse) isWorkerEnvelope_Payload() {}
 
+func (*WorkerEnvelope_BackupResult) isWorkerEnvelope_Payload() {}
+
 type ControlEnvelope struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Payload:
@@ -315,6 +332,7 @@ type ControlEnvelope struct {
 	//	*ControlEnvelope_MachineBuildConfigRequest
 	//	*ControlEnvelope_BuildCachePruneRequest
 	//	*ControlEnvelope_PlatformUpgradeRequest
+	//	*ControlEnvelope_BackupCommand
 	Payload       isControlEnvelope_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -456,6 +474,15 @@ func (x *ControlEnvelope) GetPlatformUpgradeRequest() *WorkerPlatformUpgradeRequ
 	return nil
 }
 
+func (x *ControlEnvelope) GetBackupCommand() *WorkerBackupCommand {
+	if x != nil {
+		if x, ok := x.Payload.(*ControlEnvelope_BackupCommand); ok {
+			return x.BackupCommand
+		}
+	}
+	return nil
+}
+
 type isControlEnvelope_Payload interface {
 	isControlEnvelope_Payload()
 }
@@ -508,6 +535,11 @@ type ControlEnvelope_PlatformUpgradeRequest struct {
 	PlatformUpgradeRequest *WorkerPlatformUpgradeRequest `protobuf:"bytes,12,opt,name=platform_upgrade_request,json=platformUpgradeRequest,proto3,oneof"`
 }
 
+type ControlEnvelope_BackupCommand struct {
+	// Dispatch a database backup or restore Job to the cluster worker.
+	BackupCommand *WorkerBackupCommand `protobuf:"bytes,13,opt,name=backup_command,json=backupCommand,proto3,oneof"`
+}
+
 func (*ControlEnvelope_Welcome) isControlEnvelope_Payload() {}
 
 func (*ControlEnvelope_BuildCommand) isControlEnvelope_Payload() {}
@@ -529,6 +561,8 @@ func (*ControlEnvelope_MachineBuildConfigRequest) isControlEnvelope_Payload() {}
 func (*ControlEnvelope_BuildCachePruneRequest) isControlEnvelope_Payload() {}
 
 func (*ControlEnvelope_PlatformUpgradeRequest) isControlEnvelope_Payload() {}
+
+func (*ControlEnvelope_BackupCommand) isControlEnvelope_Payload() {}
 
 type WorkerHello struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
@@ -3599,11 +3633,295 @@ func (x *WorkerExecOutput) GetErrorCode() string {
 	return ""
 }
 
+// Database backup/restore Job dispatched to the cluster worker. Credentials
+// travel only on the certificate-authenticated worker channel and are never
+// logged or audited; action is one of BACKUP or RESTORE.
+type WorkerBackupCommand struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	TaskId         string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	RecordId       string                 `protobuf:"bytes,2,opt,name=record_id,json=recordId,proto3" json:"record_id,omitempty"`
+	Action         string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
+	WorkspaceId    string                 `protobuf:"bytes,4,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId  string                 `protobuf:"bytes,5,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	SpaceSlug      string                 `protobuf:"bytes,6,opt,name=space_slug,json=spaceSlug,proto3" json:"space_slug,omitempty"`
+	AppName        string                 `protobuf:"bytes,7,opt,name=app_name,json=appName,proto3" json:"app_name,omitempty"`
+	Engine         string                 `protobuf:"bytes,8,opt,name=engine,proto3" json:"engine,omitempty"`
+	ImageRef       string                 `protobuf:"bytes,9,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
+	TargetHost     string                 `protobuf:"bytes,10,opt,name=target_host,json=targetHost,proto3" json:"target_host,omitempty"`
+	TargetPort     int32                  `protobuf:"varint,11,opt,name=target_port,json=targetPort,proto3" json:"target_port,omitempty"`
+	DbUsername     string                 `protobuf:"bytes,12,opt,name=db_username,json=dbUsername,proto3" json:"db_username,omitempty"`
+	DbPassword     []byte                 `protobuf:"bytes,13,opt,name=db_password,json=dbPassword,proto3" json:"db_password,omitempty"`
+	DbName         string                 `protobuf:"bytes,14,opt,name=db_name,json=dbName,proto3" json:"db_name,omitempty"`
+	TransferUrl    string                 `protobuf:"bytes,15,opt,name=transfer_url,json=transferUrl,proto3" json:"transfer_url,omitempty"`
+	TransferToken  string                 `protobuf:"bytes,16,opt,name=transfer_token,json=transferToken,proto3" json:"transfer_token,omitempty"`
+	ExpectedSha256 string                 `protobuf:"bytes,17,opt,name=expected_sha256,json=expectedSha256,proto3" json:"expected_sha256,omitempty"`
+	DeadlineUnix   int64                  `protobuf:"varint,18,opt,name=deadline_unix,json=deadlineUnix,proto3" json:"deadline_unix,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *WorkerBackupCommand) Reset() {
+	*x = WorkerBackupCommand{}
+	mi := &file_platform_v1_worker_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkerBackupCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkerBackupCommand) ProtoMessage() {}
+
+func (x *WorkerBackupCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_worker_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkerBackupCommand.ProtoReflect.Descriptor instead.
+func (*WorkerBackupCommand) Descriptor() ([]byte, []int) {
+	return file_platform_v1_worker_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *WorkerBackupCommand) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetRecordId() string {
+	if x != nil {
+		return x.RecordId
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetSpaceSlug() string {
+	if x != nil {
+		return x.SpaceSlug
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetAppName() string {
+	if x != nil {
+		return x.AppName
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetEngine() string {
+	if x != nil {
+		return x.Engine
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetImageRef() string {
+	if x != nil {
+		return x.ImageRef
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetTargetHost() string {
+	if x != nil {
+		return x.TargetHost
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetTargetPort() int32 {
+	if x != nil {
+		return x.TargetPort
+	}
+	return 0
+}
+
+func (x *WorkerBackupCommand) GetDbUsername() string {
+	if x != nil {
+		return x.DbUsername
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetDbPassword() []byte {
+	if x != nil {
+		return x.DbPassword
+	}
+	return nil
+}
+
+func (x *WorkerBackupCommand) GetDbName() string {
+	if x != nil {
+		return x.DbName
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetTransferUrl() string {
+	if x != nil {
+		return x.TransferUrl
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetTransferToken() string {
+	if x != nil {
+		return x.TransferToken
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetExpectedSha256() string {
+	if x != nil {
+		return x.ExpectedSha256
+	}
+	return ""
+}
+
+func (x *WorkerBackupCommand) GetDeadlineUnix() int64 {
+	if x != nil {
+		return x.DeadlineUnix
+	}
+	return 0
+}
+
+// Completion report for a database backup or restore Job.
+type WorkerBackupResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	RecordId      string                 `protobuf:"bytes,2,opt,name=record_id,json=recordId,proto3" json:"record_id,omitempty"`
+	Action        string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
+	Ok            bool                   `protobuf:"varint,4,opt,name=ok,proto3" json:"ok,omitempty"`
+	SizeBytes     int64                  `protobuf:"varint,5,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	Sha256        string                 `protobuf:"bytes,6,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	ErrorCode     string                 `protobuf:"bytes,7,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	Message       string                 `protobuf:"bytes,8,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WorkerBackupResult) Reset() {
+	*x = WorkerBackupResult{}
+	mi := &file_platform_v1_worker_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkerBackupResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkerBackupResult) ProtoMessage() {}
+
+func (x *WorkerBackupResult) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_worker_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkerBackupResult.ProtoReflect.Descriptor instead.
+func (*WorkerBackupResult) Descriptor() ([]byte, []int) {
+	return file_platform_v1_worker_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *WorkerBackupResult) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *WorkerBackupResult) GetRecordId() string {
+	if x != nil {
+		return x.RecordId
+	}
+	return ""
+}
+
+func (x *WorkerBackupResult) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *WorkerBackupResult) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *WorkerBackupResult) GetSizeBytes() int64 {
+	if x != nil {
+		return x.SizeBytes
+	}
+	return 0
+}
+
+func (x *WorkerBackupResult) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *WorkerBackupResult) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *WorkerBackupResult) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
 var File_platform_v1_worker_proto protoreflect.FileDescriptor
 
 const file_platform_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x18platform/v1/worker.proto\x12\vplatform.v1\x1a platform/v1/runtime_config.proto\x1a\x1bplatform/v1/inventory.proto\"\x8e\t\n" +
+	"\x18platform/v1/worker.proto\x12\vplatform.v1\x1a platform/v1/runtime_config.proto\x1a\x1bplatform/v1/inventory.proto\"\xd6\t\n" +
 	"\x0eWorkerEnvelope\x120\n" +
 	"\x05hello\x18\x01 \x01(\v2\x18.platform.v1.WorkerHelloH\x00R\x05hello\x12<\n" +
 	"\theartbeat\x18\x02 \x01(\v2\x1c.platform.v1.WorkerHeartbeatH\x00R\theartbeat\x12H\n" +
@@ -3622,8 +3940,9 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"execOutput\x12r\n" +
 	"\x1dmachine_build_config_response\x18\r \x01(\v2-.platform.v1.WorkerMachineBuildConfigResponseH\x00R\x1amachineBuildConfigResponse\x12i\n" +
 	"\x1abuild_cache_prune_response\x18\x0e \x01(\v2*.platform.v1.WorkerBuildCachePruneResponseH\x00R\x17buildCachePruneResponse\x12h\n" +
-	"\x19platform_upgrade_response\x18\x0f \x01(\v2*.platform.v1.WorkerPlatformUpgradeResponseH\x00R\x17platformUpgradeResponseB\t\n" +
-	"\apayloadJ\x04\b\v\x10\f\"\x93\a\n" +
+	"\x19platform_upgrade_response\x18\x0f \x01(\v2*.platform.v1.WorkerPlatformUpgradeResponseH\x00R\x17platformUpgradeResponse\x12F\n" +
+	"\rbackup_result\x18\x10 \x01(\v2\x1f.platform.v1.WorkerBackupResultH\x00R\fbackupResultB\t\n" +
+	"\apayloadJ\x04\b\v\x10\f\"\xde\a\n" +
 	"\x0fControlEnvelope\x126\n" +
 	"\awelcome\x18\x01 \x01(\v2\x1a.platform.v1.WorkerWelcomeH\x00R\awelcome\x12F\n" +
 	"\rbuild_command\x18\x02 \x01(\v2\x1f.platform.v1.WorkerBuildCommandH\x00R\fbuildCommand\x12U\n" +
@@ -3636,7 +3955,8 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x1cmachine_build_config_request\x18\n" +
 	" \x01(\v2,.platform.v1.WorkerMachineBuildConfigRequestH\x00R\x19machineBuildConfigRequest\x12f\n" +
 	"\x19build_cache_prune_request\x18\v \x01(\v2).platform.v1.WorkerBuildCachePruneRequestH\x00R\x16buildCachePruneRequest\x12e\n" +
-	"\x18platform_upgrade_request\x18\f \x01(\v2).platform.v1.WorkerPlatformUpgradeRequestH\x00R\x16platformUpgradeRequestB\t\n" +
+	"\x18platform_upgrade_request\x18\f \x01(\v2).platform.v1.WorkerPlatformUpgradeRequestH\x00R\x16platformUpgradeRequest\x12I\n" +
+	"\x0ebackup_command\x18\r \x01(\v2 .platform.v1.WorkerBackupCommandH\x00R\rbackupCommandB\t\n" +
 	"\apayloadJ\x04\b\b\x10\t\"\x8e\x01\n" +
 	"\vWorkerHello\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x17\n" +
@@ -3968,7 +4288,43 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x04data\x18\x03 \x01(\fR\x04data\x12\x1b\n" +
 	"\texit_code\x18\x04 \x01(\x05R\bexitCode\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\x05 \x01(\tR\terrorCode2\x9c\x02\n" +
+	"error_code\x18\x05 \x01(\tR\terrorCode\"\xd1\x04\n" +
+	"\x13WorkerBackupCommand\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1b\n" +
+	"\trecord_id\x18\x02 \x01(\tR\brecordId\x12\x16\n" +
+	"\x06action\x18\x03 \x01(\tR\x06action\x12!\n" +
+	"\fworkspace_id\x18\x04 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x05 \x01(\tR\rapplicationId\x12\x1d\n" +
+	"\n" +
+	"space_slug\x18\x06 \x01(\tR\tspaceSlug\x12\x19\n" +
+	"\bapp_name\x18\a \x01(\tR\aappName\x12\x16\n" +
+	"\x06engine\x18\b \x01(\tR\x06engine\x12\x1b\n" +
+	"\timage_ref\x18\t \x01(\tR\bimageRef\x12\x1f\n" +
+	"\vtarget_host\x18\n" +
+	" \x01(\tR\n" +
+	"targetHost\x12\x1f\n" +
+	"\vtarget_port\x18\v \x01(\x05R\n" +
+	"targetPort\x12\x1f\n" +
+	"\vdb_username\x18\f \x01(\tR\n" +
+	"dbUsername\x12\x1f\n" +
+	"\vdb_password\x18\r \x01(\fR\n" +
+	"dbPassword\x12\x17\n" +
+	"\adb_name\x18\x0e \x01(\tR\x06dbName\x12!\n" +
+	"\ftransfer_url\x18\x0f \x01(\tR\vtransferUrl\x12%\n" +
+	"\x0etransfer_token\x18\x10 \x01(\tR\rtransferToken\x12'\n" +
+	"\x0fexpected_sha256\x18\x11 \x01(\tR\x0eexpectedSha256\x12#\n" +
+	"\rdeadline_unix\x18\x12 \x01(\x03R\fdeadlineUnix\"\xe2\x01\n" +
+	"\x12WorkerBackupResult\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1b\n" +
+	"\trecord_id\x18\x02 \x01(\tR\brecordId\x12\x16\n" +
+	"\x06action\x18\x03 \x01(\tR\x06action\x12\x0e\n" +
+	"\x02ok\x18\x04 \x01(\bR\x02ok\x12\x1d\n" +
+	"\n" +
+	"size_bytes\x18\x05 \x01(\x03R\tsizeBytes\x12\x16\n" +
+	"\x06sha256\x18\x06 \x01(\tR\x06sha256\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\a \x01(\tR\terrorCode\x12\x18\n" +
+	"\amessage\x18\b \x01(\tR\amessage2\x9c\x02\n" +
 	"\rWorkerGateway\x12H\n" +
 	"\aConnect\x12\x1b.platform.v1.WorkerEnvelope\x1a\x1c.platform.v1.ControlEnvelope(\x010\x01\x12^\n" +
 	"\x0fCheckGeneration\x12$.platform.v1.WorkerGenerationRequest\x1a%.platform.v1.WorkerGenerationResponse\x12a\n" +
@@ -3986,7 +4342,7 @@ func file_platform_v1_worker_proto_rawDescGZIP() []byte {
 	return file_platform_v1_worker_proto_rawDescData
 }
 
-var file_platform_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
+var file_platform_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
 var file_platform_v1_worker_proto_goTypes = []any{
 	(*WorkerEnvelope)(nil),                   // 0: platform.v1.WorkerEnvelope
 	(*ControlEnvelope)(nil),                  // 1: platform.v1.ControlEnvelope
@@ -4024,13 +4380,15 @@ var file_platform_v1_worker_proto_goTypes = []any{
 	(*WorkerCleanupResult)(nil),              // 33: platform.v1.WorkerCleanupResult
 	(*WorkerExecCommand)(nil),                // 34: platform.v1.WorkerExecCommand
 	(*WorkerExecOutput)(nil),                 // 35: platform.v1.WorkerExecOutput
-	nil,                                      // 36: platform.v1.WorkerBuildCommand.BuildArgsEntry
-	nil,                                      // 37: platform.v1.WorkerDeploymentCommand.MaterializedVariablesEntry
-	nil,                                      // 38: platform.v1.WorkerDeploymentCommand.MaterializedFilesEntry
-	(*ClusterMachine)(nil),                   // 39: platform.v1.ClusterMachine
-	(*SystemComponent)(nil),                  // 40: platform.v1.SystemComponent
-	(*BuildCachePruneTarget)(nil),            // 41: platform.v1.BuildCachePruneTarget
-	(*RuntimeConfig)(nil),                    // 42: platform.v1.RuntimeConfig
+	(*WorkerBackupCommand)(nil),              // 36: platform.v1.WorkerBackupCommand
+	(*WorkerBackupResult)(nil),               // 37: platform.v1.WorkerBackupResult
+	nil,                                      // 38: platform.v1.WorkerBuildCommand.BuildArgsEntry
+	nil,                                      // 39: platform.v1.WorkerDeploymentCommand.MaterializedVariablesEntry
+	nil,                                      // 40: platform.v1.WorkerDeploymentCommand.MaterializedFilesEntry
+	(*ClusterMachine)(nil),                   // 41: platform.v1.ClusterMachine
+	(*SystemComponent)(nil),                  // 42: platform.v1.SystemComponent
+	(*BuildCachePruneTarget)(nil),            // 43: platform.v1.BuildCachePruneTarget
+	(*RuntimeConfig)(nil),                    // 44: platform.v1.RuntimeConfig
 }
 var file_platform_v1_worker_proto_depIdxs = []int32{
 	2,  // 0: platform.v1.WorkerEnvelope.hello:type_name -> platform.v1.WorkerHello
@@ -4047,45 +4405,47 @@ var file_platform_v1_worker_proto_depIdxs = []int32{
 	8,  // 11: platform.v1.WorkerEnvelope.machine_build_config_response:type_name -> platform.v1.WorkerMachineBuildConfigResponse
 	10, // 12: platform.v1.WorkerEnvelope.build_cache_prune_response:type_name -> platform.v1.WorkerBuildCachePruneResponse
 	12, // 13: platform.v1.WorkerEnvelope.platform_upgrade_response:type_name -> platform.v1.WorkerPlatformUpgradeResponse
-	3,  // 14: platform.v1.ControlEnvelope.welcome:type_name -> platform.v1.WorkerWelcome
-	20, // 15: platform.v1.ControlEnvelope.build_command:type_name -> platform.v1.WorkerBuildCommand
-	21, // 16: platform.v1.ControlEnvelope.deployment_command:type_name -> platform.v1.WorkerDeploymentCommand
-	27, // 17: platform.v1.ControlEnvelope.ack:type_name -> platform.v1.WorkerAck
-	28, // 18: platform.v1.ControlEnvelope.rejection:type_name -> platform.v1.WorkerRejection
-	32, // 19: platform.v1.ControlEnvelope.application_cleanup:type_name -> platform.v1.WorkerCleanupCommand
-	13, // 20: platform.v1.ControlEnvelope.system_log_request:type_name -> platform.v1.WorkerSystemLogRequest
-	34, // 21: platform.v1.ControlEnvelope.exec_command:type_name -> platform.v1.WorkerExecCommand
-	7,  // 22: platform.v1.ControlEnvelope.machine_build_config_request:type_name -> platform.v1.WorkerMachineBuildConfigRequest
-	9,  // 23: platform.v1.ControlEnvelope.build_cache_prune_request:type_name -> platform.v1.WorkerBuildCachePruneRequest
-	11, // 24: platform.v1.ControlEnvelope.platform_upgrade_request:type_name -> platform.v1.WorkerPlatformUpgradeRequest
-	5,  // 25: platform.v1.WorkerHeartbeat.cluster_machines:type_name -> platform.v1.ClusterMachinesReport
-	6,  // 26: platform.v1.WorkerHeartbeat.system_components:type_name -> platform.v1.SystemComponentsReport
-	39, // 27: platform.v1.ClusterMachinesReport.machines:type_name -> platform.v1.ClusterMachine
-	40, // 28: platform.v1.SystemComponentsReport.components:type_name -> platform.v1.SystemComponent
-	39, // 29: platform.v1.WorkerMachineBuildConfigResponse.machine:type_name -> platform.v1.ClusterMachine
-	41, // 30: platform.v1.WorkerBuildCachePruneResponse.results:type_name -> platform.v1.BuildCachePruneTarget
-	36, // 31: platform.v1.WorkerBuildCommand.build_args:type_name -> platform.v1.WorkerBuildCommand.BuildArgsEntry
-	18, // 32: platform.v1.WorkerBuildCommand.source_grant:type_name -> platform.v1.WorkerSourceGrant
-	16, // 33: platform.v1.WorkerBuildCommand.registry:type_name -> platform.v1.WorkerRegistryCredential
-	17, // 34: platform.v1.WorkerBuildCommand.secrets:type_name -> platform.v1.WorkerBuildSecret
-	19, // 35: platform.v1.WorkerBuildCommand.git_source:type_name -> platform.v1.WorkerGitSource
-	42, // 36: platform.v1.WorkerDeploymentCommand.config:type_name -> platform.v1.RuntimeConfig
-	37, // 37: platform.v1.WorkerDeploymentCommand.materialized_variables:type_name -> platform.v1.WorkerDeploymentCommand.MaterializedVariablesEntry
-	38, // 38: platform.v1.WorkerDeploymentCommand.materialized_files:type_name -> platform.v1.WorkerDeploymentCommand.MaterializedFilesEntry
-	16, // 39: platform.v1.WorkerDeploymentCommand.registry:type_name -> platform.v1.WorkerRegistryCredential
-	31, // 40: platform.v1.WorkerCleanupCommand.lease:type_name -> platform.v1.WorkerCleanupLease
-	31, // 41: platform.v1.WorkerCleanupResult.lease:type_name -> platform.v1.WorkerCleanupLease
-	0,  // 42: platform.v1.WorkerGateway.Connect:input_type -> platform.v1.WorkerEnvelope
-	29, // 43: platform.v1.WorkerGateway.CheckGeneration:input_type -> platform.v1.WorkerGenerationRequest
-	31, // 44: platform.v1.WorkerGateway.CheckApplicationCleanup:input_type -> platform.v1.WorkerCleanupLease
-	1,  // 45: platform.v1.WorkerGateway.Connect:output_type -> platform.v1.ControlEnvelope
-	30, // 46: platform.v1.WorkerGateway.CheckGeneration:output_type -> platform.v1.WorkerGenerationResponse
-	30, // 47: platform.v1.WorkerGateway.CheckApplicationCleanup:output_type -> platform.v1.WorkerGenerationResponse
-	45, // [45:48] is the sub-list for method output_type
-	42, // [42:45] is the sub-list for method input_type
-	42, // [42:42] is the sub-list for extension type_name
-	42, // [42:42] is the sub-list for extension extendee
-	0,  // [0:42] is the sub-list for field type_name
+	37, // 14: platform.v1.WorkerEnvelope.backup_result:type_name -> platform.v1.WorkerBackupResult
+	3,  // 15: platform.v1.ControlEnvelope.welcome:type_name -> platform.v1.WorkerWelcome
+	20, // 16: platform.v1.ControlEnvelope.build_command:type_name -> platform.v1.WorkerBuildCommand
+	21, // 17: platform.v1.ControlEnvelope.deployment_command:type_name -> platform.v1.WorkerDeploymentCommand
+	27, // 18: platform.v1.ControlEnvelope.ack:type_name -> platform.v1.WorkerAck
+	28, // 19: platform.v1.ControlEnvelope.rejection:type_name -> platform.v1.WorkerRejection
+	32, // 20: platform.v1.ControlEnvelope.application_cleanup:type_name -> platform.v1.WorkerCleanupCommand
+	13, // 21: platform.v1.ControlEnvelope.system_log_request:type_name -> platform.v1.WorkerSystemLogRequest
+	34, // 22: platform.v1.ControlEnvelope.exec_command:type_name -> platform.v1.WorkerExecCommand
+	7,  // 23: platform.v1.ControlEnvelope.machine_build_config_request:type_name -> platform.v1.WorkerMachineBuildConfigRequest
+	9,  // 24: platform.v1.ControlEnvelope.build_cache_prune_request:type_name -> platform.v1.WorkerBuildCachePruneRequest
+	11, // 25: platform.v1.ControlEnvelope.platform_upgrade_request:type_name -> platform.v1.WorkerPlatformUpgradeRequest
+	36, // 26: platform.v1.ControlEnvelope.backup_command:type_name -> platform.v1.WorkerBackupCommand
+	5,  // 27: platform.v1.WorkerHeartbeat.cluster_machines:type_name -> platform.v1.ClusterMachinesReport
+	6,  // 28: platform.v1.WorkerHeartbeat.system_components:type_name -> platform.v1.SystemComponentsReport
+	41, // 29: platform.v1.ClusterMachinesReport.machines:type_name -> platform.v1.ClusterMachine
+	42, // 30: platform.v1.SystemComponentsReport.components:type_name -> platform.v1.SystemComponent
+	41, // 31: platform.v1.WorkerMachineBuildConfigResponse.machine:type_name -> platform.v1.ClusterMachine
+	43, // 32: platform.v1.WorkerBuildCachePruneResponse.results:type_name -> platform.v1.BuildCachePruneTarget
+	38, // 33: platform.v1.WorkerBuildCommand.build_args:type_name -> platform.v1.WorkerBuildCommand.BuildArgsEntry
+	18, // 34: platform.v1.WorkerBuildCommand.source_grant:type_name -> platform.v1.WorkerSourceGrant
+	16, // 35: platform.v1.WorkerBuildCommand.registry:type_name -> platform.v1.WorkerRegistryCredential
+	17, // 36: platform.v1.WorkerBuildCommand.secrets:type_name -> platform.v1.WorkerBuildSecret
+	19, // 37: platform.v1.WorkerBuildCommand.git_source:type_name -> platform.v1.WorkerGitSource
+	44, // 38: platform.v1.WorkerDeploymentCommand.config:type_name -> platform.v1.RuntimeConfig
+	39, // 39: platform.v1.WorkerDeploymentCommand.materialized_variables:type_name -> platform.v1.WorkerDeploymentCommand.MaterializedVariablesEntry
+	40, // 40: platform.v1.WorkerDeploymentCommand.materialized_files:type_name -> platform.v1.WorkerDeploymentCommand.MaterializedFilesEntry
+	16, // 41: platform.v1.WorkerDeploymentCommand.registry:type_name -> platform.v1.WorkerRegistryCredential
+	31, // 42: platform.v1.WorkerCleanupCommand.lease:type_name -> platform.v1.WorkerCleanupLease
+	31, // 43: platform.v1.WorkerCleanupResult.lease:type_name -> platform.v1.WorkerCleanupLease
+	0,  // 44: platform.v1.WorkerGateway.Connect:input_type -> platform.v1.WorkerEnvelope
+	29, // 45: platform.v1.WorkerGateway.CheckGeneration:input_type -> platform.v1.WorkerGenerationRequest
+	31, // 46: platform.v1.WorkerGateway.CheckApplicationCleanup:input_type -> platform.v1.WorkerCleanupLease
+	1,  // 47: platform.v1.WorkerGateway.Connect:output_type -> platform.v1.ControlEnvelope
+	30, // 48: platform.v1.WorkerGateway.CheckGeneration:output_type -> platform.v1.WorkerGenerationResponse
+	30, // 49: platform.v1.WorkerGateway.CheckApplicationCleanup:output_type -> platform.v1.WorkerGenerationResponse
+	47, // [47:50] is the sub-list for method output_type
+	44, // [44:47] is the sub-list for method input_type
+	44, // [44:44] is the sub-list for extension type_name
+	44, // [44:44] is the sub-list for extension extendee
+	0,  // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_worker_proto_init() }
@@ -4110,6 +4470,7 @@ func file_platform_v1_worker_proto_init() {
 		(*WorkerEnvelope_MachineBuildConfigResponse)(nil),
 		(*WorkerEnvelope_BuildCachePruneResponse)(nil),
 		(*WorkerEnvelope_PlatformUpgradeResponse)(nil),
+		(*WorkerEnvelope_BackupResult)(nil),
 	}
 	file_platform_v1_worker_proto_msgTypes[1].OneofWrappers = []any{
 		(*ControlEnvelope_Welcome)(nil),
@@ -4123,6 +4484,7 @@ func file_platform_v1_worker_proto_init() {
 		(*ControlEnvelope_MachineBuildConfigRequest)(nil),
 		(*ControlEnvelope_BuildCachePruneRequest)(nil),
 		(*ControlEnvelope_PlatformUpgradeRequest)(nil),
+		(*ControlEnvelope_BackupCommand)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -4130,7 +4492,7 @@ func file_platform_v1_worker_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_worker_proto_rawDesc), len(file_platform_v1_worker_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   39,
+			NumMessages:   41,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

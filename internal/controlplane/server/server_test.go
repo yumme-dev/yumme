@@ -37,6 +37,7 @@ import (
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/backup"
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/enrollment"
@@ -47,6 +48,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"github.com/yumme-dev/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/transport"
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
@@ -1529,5 +1531,40 @@ func TestPlatformOpsRoutesWiredAndAdminGated(t *testing.T) {
 	}
 	if _, err = admin.TriggerPlatformUpgrade(context.Background(), connect.NewRequest(&platformv1.TriggerPlatformUpgradeRequest{TargetVersion: "latest"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("非法目标版本=%v", err)
+	}
+}
+
+// 数据库备份接线：装配后的服务器在 /api 暴露 BackupService；postgres 模板
+// 应用读取到 supported=true / engine=POSTGRES，策略保存与回读走完整装配
+// （真实 PG/Redis、内存对象存储、目录域内置模板）。
+func TestProductBackupServiceWiring(t *testing.T) {
+	f := openWiringFixture(t, false, false)
+	seedExecutionFixture(t, f, true)
+	ctx := context.Background()
+	catalogs := platformv1connect.NewCatalogServiceClient(f.client, f.base+"/api", f.csrf)
+	deployed, err := catalogs.DeployTemplate(ctx, connect.NewRequest(&platformv1.DeployTemplateRequest{WorkspaceId: f.ws, Name: "orders-postgres", TemplateId: "postgres", IdempotencyKey: "deploy-postgres"}))
+	if err != nil || deployed.Msg.Application.Id == "" {
+		t.Fatalf("postgres 模板部署: %v", err)
+	}
+	backups := platformv1connect.NewBackupServiceClient(f.client, f.base+"/api", f.csrf)
+	supported, err := backups.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: deployed.Msg.Application.Id}))
+	if err != nil || !supported.Msg.Supported || supported.Msg.Engine != "POSTGRES" || supported.Msg.Policy != nil {
+		t.Fatalf("备份策略支持读取: %v %+v", err, supported.Msg)
+	}
+	saved, err := backups.SaveBackupPolicy(ctx, connect.NewRequest(&platformv1.SaveBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: deployed.Msg.Application.Id, Enabled: true, CronExpr: "0 2 * * *", RetentionCount: 7}))
+	if err != nil || saved.Msg.Policy == nil || saved.Msg.Policy.Revision != 1 || !saved.Msg.Policy.Enabled || saved.Msg.Policy.Engine != "POSTGRES" || saved.Msg.Policy.NextRunAt == "" {
+		t.Fatalf("备份策略保存: %v %+v", err, saved.Msg.GetPolicy())
+	}
+	reread, err := backups.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: deployed.Msg.Application.Id}))
+	if err != nil || reread.Msg.Policy == nil || reread.Msg.Policy.CronExpr != "0 2 * * *" || reread.Msg.Policy.RetentionCount != 7 {
+		t.Fatalf("备份策略回读: %v %+v", err, reread.Msg.GetPolicy())
+	}
+	// 非数据库模板应用仍如实返回不支持；传输授权路由常量与派发路径必须一致。
+	plain, err := backups.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: f.app}))
+	if err != nil || plain.Msg.Supported || plain.Msg.UnsupportedReason == "" {
+		t.Fatalf("非数据库模板应返回不支持: %v %+v", err, plain.Msg)
+	}
+	if transport.BackupGrantUploadPath != backup.TransferUploadPath || transport.BackupGrantDownloadPath != backup.TransferDownloadPath {
+		t.Fatal("备份授权路由常量与领域派发路径不一致")
 	}
 }

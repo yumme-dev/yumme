@@ -1,0 +1,506 @@
+import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Download, LoaderCircle, Plus, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
+import { BackupService, type BackupPolicy, type BackupRecord, type RestoreRecord } from "../gen/platform/v1/backup_pb";
+import type { Application } from "../gen/platform/v1/resources_pb";
+import { Button } from "../components/ui/button";
+import { Badge } from "../components/ui/badge";
+import { Input } from "../components/ui/input";
+import { Label } from "../components/ui/label";
+import { Switch } from "../components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
+import { ConfirmAction, DataTable, Empty, Heading, Notice, QueryState } from "../components/console-kit";
+import { RelativeTime } from "../components/relative-time";
+import { StatusBadge } from "../components/status-badge";
+import { TableSkeleton } from "../components/skeletons";
+import type { StatusTone } from "../lib/status";
+import { formatBytes, shortValue } from "../lib/format";
+import { can, errorMessage, platform } from "../lib/platform";
+import { invalidateMethods, useRPC } from "../lib/queries";
+import { useApplication, useWorkspace } from "./workspaces";
+
+// Backup engines are fixed by the template catalog (catalog.BackupSpec): POSTGRES / MYSQL / REDIS.
+const engineLabels: Record<string, string> = { POSTGRES: "PostgreSQL", MYSQL: "MySQL", REDIS: "Redis" };
+const engineLabel = (engine: string) => engineLabels[engine] ?? engine;
+
+const triggerLabels: Record<string, string> = { SCHEDULED: "定时", MANUAL: "手动" };
+const triggerLabel = (triggerType: string) => triggerLabels[triggerType] ?? triggerType;
+
+type StateMeta = { label: string; tone: StatusTone; pulse?: boolean };
+const backupStateMeta: Record<string, StateMeta> = {
+  QUEUED: { label: "排队中", tone: "info", pulse: true },
+  RUNNING: { label: "备份中", tone: "info", pulse: true },
+  SUCCEEDED: { label: "成功", tone: "success" },
+  FAILED: { label: "失败", tone: "danger" },
+  DELETING: { label: "删除中", tone: "warning", pulse: true },
+};
+const restoreStateMeta: Record<string, StateMeta> = {
+  QUEUED: { label: "排队中", tone: "info", pulse: true },
+  RUNNING: { label: "恢复中", tone: "info", pulse: true },
+  SUCCEEDED: { label: "成功", tone: "success" },
+  FAILED: { label: "失败", tone: "danger" },
+};
+function stateMeta(meta: Record<string, StateMeta>, state: string): StateMeta {
+  return meta[state] ?? { label: state || "未知", tone: "neutral" };
+}
+const isActive = (state: string) => state === "QUEUED" || state === "RUNNING";
+
+const cronPresets = [
+  { value: "0 2 * * *", label: "每天凌晨 02:00 UTC" },
+  { value: "0 */6 * * *", label: "每 6 小时" },
+  { value: "0 */12 * * *", label: "每 12 小时" },
+  { value: "0 3 * * 0", label: "每周日凌晨 03:00 UTC" },
+  { value: "custom", label: "自定义 5 段 Cron" },
+];
+
+const ACTIVE_POLL_MS = 10_000;
+
+export function BackupsPage() {
+  const workspace = useWorkspace();
+  const app = useApplication();
+  const policyQuery = useRPC(BackupService.method.getBackupPolicy, { workspaceId: app.workspaceId, applicationId: app.id }, { enabled: can(app, "runtime:read") });
+
+  if (!can(app, "runtime:read")) return <Notice>没有查看备份与恢复的权限。</Notice>;
+
+  // The record sections below mount only for supported applications, which
+  // also gates their list queries.
+  const policy = policyQuery.data?.policy;
+  const supported = policyQuery.data?.supported === true && policy !== undefined;
+
+  return (
+    <div className="stack">
+      <Heading
+        title="备份与恢复"
+        description={`管理应用 ${app.name}（空间 ${workspace.name}）的数据库定时备份、备份下载与数据恢复。`}
+      />
+      <QueryState query={policyQuery}>
+        {policyQuery.data && !policyQuery.data.supported ? (
+          <Notice>
+            当前应用不支持自动备份与恢复：仅 PostgreSQL、MySQL、Redis 数据库模板支持。
+            {policyQuery.data.unsupportedReason ? ` 控制面返回原因：${policyQuery.data.unsupportedReason}` : ""}
+          </Notice>
+        ) : (
+          supported &&
+          policy && (
+            <>
+              <PolicyCard application={app} policy={policy} />
+              <BackupRecordsSection application={app} />
+              <RestoreRecordsSection application={app} />
+            </>
+          )
+        )}
+      </QueryState>
+    </div>
+  );
+}
+
+// Draft form for the schedule policy. Keyed by server revision in the parent so
+// a refetch that actually changes the policy resets local edits.
+function PolicyCard({ application, policy }: { application: Application; policy: BackupPolicy }) {
+  const client = useQueryClient();
+  const [enabled, setEnabled] = useState(policy.enabled);
+  const [cron, setCron] = useState(policy.cronExpr || cronPresets[0].value);
+  const [retention, setRetention] = useState(String(policy.retentionCount > 0 ? policy.retentionCount : 7));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const cronFields = cron.trim().split(/\s+/);
+  const cronValid = cronFields.length === 5 && cronFields.every((field) => field.length > 0);
+  const retentionCount = Number.parseInt(retention, 10);
+  const retentionValid = Number.isInteger(retentionCount) && retentionCount >= 1 && retentionCount <= 90;
+  const preset = cronPresets.find((item) => item.value === cron)?.value ?? "custom";
+
+  async function save() {
+    setSaving(true);
+    setError("");
+    try {
+      await platform.backups.saveBackupPolicy({
+        workspaceId: application.workspaceId,
+        applicationId: application.id,
+        enabled,
+        cronExpr: cron.trim(),
+        retentionCount,
+        expectedRevision: policy.revision,
+      });
+      toast.success("备份策略已保存。");
+      await invalidateMethods(client, ["GetBackupPolicy"]);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="space-y-4 rounded-lg border bg-card p-5" aria-label="定时备份策略">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="section-title">定时备份策略</h2>
+        <Badge variant="secondary">{engineLabel(policy.engine)}</Badge>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Switch id="backup-policy-enabled" checked={enabled} onCheckedChange={setEnabled} disabled={saving} />
+        <Label htmlFor="backup-policy-enabled">启用定时备份</Label>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="backup-cron-preset">备份频率</Label>
+          <Select value={preset} onValueChange={(next) => { if (next !== "custom") setCron(next); }}>
+            <SelectTrigger id="backup-cron-preset">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {cronPresets.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="backup-cron">Cron 表达式</Label>
+          <Input id="backup-cron" value={cron} onChange={(event) => setCron(event.target.value)} autoComplete="off" />
+          <p className="text-xs text-muted-foreground">5 段格式：分 时 日 月 周（UTC）。</p>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="backup-retention">保留份数</Label>
+          <Input
+            id="backup-retention"
+            type="number"
+            min={1}
+            max={90}
+            value={retention}
+            onChange={(event) => setRetention(event.target.value)}
+          />
+          <p className="text-xs text-muted-foreground">保留最近 1～90 份备份，超出上限自动清理。</p>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted-foreground">
+        <span>
+          下次执行 <RelativeTime value={policy.nextRunAt} />
+        </span>
+        <span>
+          上次执行 <RelativeTime value={policy.lastRunAt} />
+        </span>
+      </div>
+      {!cronValid && <Notice tone="warning">Cron 表达式需要是 5 段格式（分 时 日 月 周），请修正后再保存。</Notice>}
+      {!retentionValid && <Notice tone="warning">保留份数需要是 1～90 之间的整数。</Notice>}
+      {error && <Notice tone="error">{error}</Notice>}
+      <div>
+        <Button
+          onClick={() => void save()}
+          disabled={!can(application, "runtime:write") || saving || !cronValid || !retentionValid}
+        >
+          {saving && <LoaderCircle className="animate-spin" />}
+          保存策略
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+function BackupRecordsSection({ application }: { application: Application }) {
+  const client = useQueryClient();
+  const [creating, setCreating] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [restoreTarget, setRestoreTarget] = useState<BackupRecord | null>(null);
+  // Mirror the busy flag into state: react-query picks up the changed
+  // refetchInterval on the re-render after QUEUED/RUNNING records appear.
+  const [polling, setPolling] = useState(false);
+  const query = useRPC(BackupService.method.listBackups, { workspaceId: application.workspaceId, applicationId: application.id, limit: 20 }, { refetchInterval: polling ? ACTIVE_POLL_MS : false });
+  const backups = query.data?.backups ?? [];
+  const anyActive = backups.some((backup) => isActive(backup.state));
+  useEffect(() => {
+    setPolling(anyActive);
+  }, [anyActive]);
+
+  const canWrite = can(application, "runtime:write");
+
+  async function createBackup() {
+    setCreating(true);
+    try {
+      await platform.backups.createBackup({ workspaceId: application.workspaceId, applicationId: application.id });
+      toast.success("已创建备份任务，请稍候查看执行结果。");
+      await invalidateMethods(client, ["ListBackups"]);
+    } catch (reason) {
+      toast.error(errorMessage(reason));
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function deleteBackup(backup: BackupRecord) {
+    await platform.backups.deleteBackup({ workspaceId: application.workspaceId, applicationId: application.id, backupId: backup.id });
+    toast.success("备份已删除。");
+    await invalidateMethods(client, ["ListBackups"]);
+  }
+
+  return (
+    <section className="space-y-4" aria-label="备份记录">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="section-title">备份记录</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" disabled={!canWrite || creating} onClick={() => void createBackup()}>
+            {creating ? <LoaderCircle className="animate-spin" /> : <Plus />}
+            立即备份
+          </Button>
+          <Button variant="outline" size="sm" disabled={refreshing} onClick={() => void query.refetch().finally(() => setRefreshing(false))}>
+            <RefreshCw />
+            刷新
+          </Button>
+        </div>
+      </div>
+      <QueryState query={query} fallback={<TableSkeleton rows={3} cols={5} />}>
+        {backups.length ? (
+          <DataTable
+            label="备份记录"
+            rows={backups}
+            columns={[
+              {
+                id: "id",
+                title: "备份 ID / 触发方式",
+                cell: (backup) => (
+                  <div className="min-w-0 space-y-0.5">
+                    <span className="block break-all font-mono text-xs">{backup.id}</span>
+                    <span className="text-xs text-muted-foreground">{triggerLabel(backup.triggerType)}</span>
+                  </div>
+                ),
+              },
+              {
+                id: "state",
+                title: "状态",
+                cell: (backup) => {
+                  const meta = stateMeta(backupStateMeta, backup.state);
+                  return <StatusBadge label={meta.label} tone={meta.tone} pulse={meta.pulse} />;
+                },
+              },
+              {
+                id: "size",
+                title: "大小 / 校验",
+                cell: (backup) => (
+                  <div className="min-w-0 space-y-0.5">
+                    <span className="block whitespace-nowrap tabular-nums">{formatBytes(backup.sizeBytes)}</span>
+                    {backup.sha256 && (
+                      <span className="block break-all font-mono text-xs text-muted-foreground" title={backup.sha256}>
+                        {shortValue(backup.sha256)}
+                      </span>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                id: "time",
+                title: "时间",
+                cell: (backup) => (
+                  <div className="space-y-0.5 text-sm">
+                    <div className="whitespace-nowrap">
+                      创建 <RelativeTime value={backup.createdAt} />
+                    </div>
+                    <div className="whitespace-nowrap">
+                      完成 <RelativeTime value={backup.finishedAt} />
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                id: "actions",
+                title: "操作",
+                className: "min-w-44",
+                cell: (backup) => (
+                  <div className="flex flex-wrap gap-1.5">
+                    {backup.state === "SUCCEEDED" && backup.downloadPath && (
+                      <Button asChild variant="outline" size="sm">
+                        <a href={backup.downloadPath} download>
+                          <Download />
+                          下载
+                        </a>
+                      </Button>
+                    )}
+                    {backup.state === "SUCCEEDED" && canWrite && (
+                      <Button variant="outline" size="sm" onClick={() => setRestoreTarget(backup)}>
+                        恢复
+                      </Button>
+                    )}
+                    {!isActive(backup.state) && canWrite && (
+                      <ConfirmAction
+                        label="删除"
+                        destructive
+                        title={`删除备份 ${backup.id}`}
+                        description={`将删除这份 ${engineLabel(backup.engine)} 备份文件；已完成的数据恢复不受影响。`}
+                        onConfirm={() => deleteBackup(backup)}
+                      />
+                    )}
+                  </div>
+                ),
+              },
+            ]}
+          />
+        ) : (
+          <Empty
+            title="还没有备份记录"
+            description="开启定时备份或点击「立即备份」，为数据库创建第一份备份。"
+            icon={<Download className="size-5" aria-hidden="true" />}
+          />
+        )}
+      </QueryState>
+      {restoreTarget && <RestoreDialog application={application} backup={restoreTarget} onClose={() => setRestoreTarget(null)} />}
+    </section>
+  );
+}
+
+function RestoreRecordsSection({ application }: { application: Application }) {
+  const [polling, setPolling] = useState(false);
+  const query = useRPC(BackupService.method.listRestores, { workspaceId: application.workspaceId, applicationId: application.id, limit: 20 }, { refetchInterval: polling ? ACTIVE_POLL_MS : false });
+  const restores = query.data?.restores ?? [];
+  const anyActive = restores.some((restore) => isActive(restore.state));
+  useEffect(() => {
+    setPolling(anyActive);
+  }, [anyActive]);
+
+  return (
+    <section className="space-y-4" aria-label="恢复记录">
+      <h2 className="section-title">恢复记录</h2>
+      <QueryState query={query} fallback={<TableSkeleton rows={2} cols={5} />}>
+        {restores.length ? (
+          <DataTable
+            label="恢复记录"
+            rows={restores}
+            columns={[
+              {
+                id: "id",
+                title: "恢复 ID",
+                cell: (restore) => <span className="block break-all font-mono text-xs">{restore.id}</span>,
+              },
+              {
+                id: "backup",
+                title: "备份 ID",
+                cell: (restore) => <span className="block break-all font-mono text-xs">{restore.backupId}</span>,
+              },
+              {
+                id: "state",
+                title: "状态",
+                cell: (restore) => {
+                  const meta = stateMeta(restoreStateMeta, restore.state);
+                  return <StatusBadge label={meta.label} tone={meta.tone} pulse={meta.pulse} />;
+                },
+              },
+              {
+                id: "error",
+                title: "错误信息",
+                cell: (restore) =>
+                  restore.state === "FAILED" && restore.errorMessage ? (
+                    <span className="block break-all text-xs text-destructive">{restore.errorMessage}</span>
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  ),
+              },
+              {
+                id: "time",
+                title: "开始 / 结束",
+                cell: (restore) => (
+                  <div className="space-y-0.5 text-sm">
+                    <div className="whitespace-nowrap">
+                      开始 <RelativeTime value={restore.startedAt} />
+                    </div>
+                    <div className="whitespace-nowrap">
+                      结束 <RelativeTime value={restore.finishedAt} />
+                    </div>
+                  </div>
+                ),
+              },
+            ]}
+          />
+        ) : (
+          <Empty title="还没有恢复记录" description="执行过数据恢复后，这里会保留每次恢复的状态与结果，便于追溯。" />
+        )}
+      </QueryState>
+    </section>
+  );
+}
+
+// High-risk restore confirmation: requires typing the exact application name.
+function RestoreDialog({ application, backup, onClose }: { application: Application; backup: BackupRecord; onClose: () => void }) {
+  const client = useQueryClient();
+  const [confirmation, setConfirmation] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const canSubmit = !pending && confirmation.trim() === application.name;
+
+  async function submit() {
+    setPending(true);
+    setError("");
+    try {
+      await platform.backups.createRestore({
+        workspaceId: application.workspaceId,
+        applicationId: application.id,
+        backupId: backup.id,
+        confirmation: confirmation.trim(),
+      });
+      toast.success("已提交恢复任务，可在恢复记录中查看进度。");
+      await invalidateMethods(client, ["ListRestores"]);
+      onClose();
+    } catch (reason) {
+      setError(errorMessage(reason));
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !pending) onClose();
+      }}
+    >
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>恢复数据库</DialogTitle>
+          <DialogDescription>将所选备份写回当前数据库，覆盖现有数据。</DialogDescription>
+        </DialogHeader>
+        <Notice tone="warning">恢复操作将清空并覆盖当前数据库中的数据，且不可撤销。请先确认已完成必要备份。</Notice>
+        <div className="space-y-1.5 rounded-lg border bg-surface-subtle/50 p-3 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5">
+            <span className="text-muted-foreground">备份 ID</span>
+            <span className="break-all font-mono text-xs">{backup.id}</span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5">
+            <span className="text-muted-foreground">大小</span>
+            <span className="tabular-nums">{formatBytes(backup.sizeBytes)}</span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5">
+            <span className="text-muted-foreground">创建时间</span>
+            <RelativeTime value={backup.createdAt} />
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="restore-confirmation">输入应用名称「{application.name}」以确认恢复</Label>
+          <Input
+            id="restore-confirmation"
+            value={confirmation}
+            onChange={(event) => setConfirmation(event.target.value)}
+            autoComplete="off"
+            disabled={pending}
+          />
+        </div>
+        {error && <Notice tone="error">{error}</Notice>}
+        <DialogFooter>
+          <Button variant="outline" disabled={pending} onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="destructive" disabled={!canSubmit} onClick={() => void submit()}>
+            {pending ? (
+              <>
+                <LoaderCircle className="animate-spin" />
+                正在提交…
+              </>
+            ) : (
+              "确认恢复"
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

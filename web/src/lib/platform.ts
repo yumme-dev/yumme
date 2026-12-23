@@ -11,6 +11,7 @@ import { BuildService } from "../gen/platform/v1/build_pb";
 import { BuildSecretService } from "../gen/platform/v1/build_secret_pb";
 import { CatalogService } from "../gen/platform/v1/catalog_pb";
 import { DeploymentService } from "../gen/platform/v1/deployment_pb";
+import { BackupService } from "../gen/platform/v1/backup_pb";
 
 export type OAuthConnection = { id: string; clientId: string; resource: string; scopes: string[]; createdAt: string; expiresAt: string; revoked: boolean };
 
@@ -164,6 +165,7 @@ export function createPlatformConnection(fetcher?: typeof fetch) {
     buildSecrets: createClient(BuildSecretService, transport),
     deployments: createClient(DeploymentService, transport),
     catalog: createClient(CatalogService, transport),
+    backups: createClient(BackupService, transport),
     async externalLoginEnabled(signal?: AbortSignal) {
       const response = await doFetch("/auth/oidc/status", { credentials: "same-origin", cache: "no-store", signal });
       if (!response.ok) return false;

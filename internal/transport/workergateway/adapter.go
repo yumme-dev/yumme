@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"strings"
 	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/domains/backup"
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/enrollment"
@@ -20,8 +22,35 @@ func buildIdentity(value enrollment.Identity) build.WorkerIdentity {
 func deploymentIdentity(value enrollment.Identity, certificate *x509.Certificate) deployment.WorkerIdentity {
 	return deployment.WorkerIdentity{NodeID: value.NodeID, WorkerID: value.WorkerID, CertificateSerial: value.Serial, CertificateSHA256: certificateHash(certificate)}
 }
+
+// sendBackup pushes one claimed database backup/restore task onto the node's
+// live control stream. transfer_url is resolved here from the instance's
+// public base URL so the dispatch never carries a host-dependent path and
+// the worker needs no knowledge of the deployment topology.
+func (g *Gateway) sendBackup(ctx context.Context, s *session, value backup.WorkerDispatch) error {
+	if value.TaskID == "" || value.RecordID == "" || (value.Action != backup.ActionBackup && value.Action != backup.ActionRestore) || value.TransferPath == "" || value.TransferToken == "" {
+		return workerprotocol.ErrProtocol
+	}
+	if err := g.check(ctx, s); err != nil {
+		return err
+	}
+	message := &platformv1.WorkerBackupCommand{TaskId: value.TaskID, RecordId: value.RecordID, Action: value.Action, WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, SpaceSlug: value.SpaceSlug, AppName: value.AppName, Engine: value.Engine, ImageRef: value.ImageRef, TargetHost: value.TargetHost, TargetPort: value.TargetPort, DbUsername: value.DBUsername, DbPassword: value.DBPassword, DbName: value.DBName, TransferUrl: strings.TrimRight(g.config.PublicBaseURL, "/") + value.TransferPath, TransferToken: value.TransferToken, ExpectedSha256: value.ExpectedSHA256, DeadlineUnix: value.DeadlineUnix}
+	if err := g.check(ctx, s); err != nil {
+		return err
+	}
+	return g.enqueue(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_BackupCommand{BackupCommand: message}})
+}
 func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.WorkerEnvelope) error {
 	switch payload := message.Payload.(type) {
+	case *platformv1.WorkerEnvelope_BackupResult:
+		if g.config.Backups == nil {
+			return workerprotocol.ErrProtocol
+		}
+		value := payload.BackupResult
+		if value == nil {
+			return workerprotocol.ErrProtocol
+		}
+		return g.config.Backups.CompleteTask(ctx, s.identity.NodeID, backup.TaskCompletion{RecordID: value.RecordId, Action: value.Action, OK: value.Ok, SizeBytes: value.SizeBytes, SHA256: value.Sha256, ErrorCode: value.ErrorCode, Message: value.Message})
 	case *platformv1.WorkerEnvelope_ApplicationCleanupResult:
 		return g.receiveCleanup(ctx, s, payload.ApplicationCleanupResult)
 	case *platformv1.WorkerEnvelope_SystemLogResponse:
@@ -134,7 +163,14 @@ func (g *Gateway) reject(s *session, channel, id string, seq int64, err error) e
 // maxClaimsPerScheduleTick bounds how many queued builds one schedule tick
 // claims on a single worker so a multi-slot worker receives its concurrent
 // builds on the same tick instead of waiting one ticker cycle per build.
-const maxClaimsPerScheduleTick = 8
+const (
+	maxClaimsPerScheduleTick = 8
+	// maxBackupClaimsPerScheduleTick bounds how many queued database
+	// backup/restore tasks one schedule tick claims per node; each task runs
+	// a dump/restore Job on the worker, so a small batch keeps one node's
+	// job runner from flooding while still draining a backlog quickly.
+	maxBackupClaimsPerScheduleTick = 4
+)
 
 func (g *Gateway) schedule(ctx context.Context, s *session) error {
 	if g.config.Builds != nil {
@@ -159,6 +195,17 @@ func (g *Gateway) schedule(ctx context.Context, s *session) error {
 				return err
 			}
 			if err := g.sendBuild(ctx, s, value); err != nil {
+				return err
+			}
+		}
+	}
+	if g.config.Backups != nil {
+		pending, err := g.config.Backups.ClaimPending(ctx, s.identity.NodeID, maxBackupClaimsPerScheduleTick)
+		if err != nil {
+			return err
+		}
+		for _, value := range pending {
+			if err := g.sendBackup(ctx, s, value); err != nil {
 				return err
 			}
 		}

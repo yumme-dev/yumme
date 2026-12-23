@@ -13,7 +13,7 @@
 ### 有状态 vs 无状态边界（极简 2 个 PVC）
 
 整个 `yumme-system` 命名空间**只有 2 个有状态 PVC**：
-- **有状态（带 PVC）**：`yumme-postgres`（业务事实源）与 `yumme-rustfs`（S3 对象存储，分两桶存放源码归档 `yumme-source` 与内置私有仓库镜像层 `yumme-registry`）；
+- **有状态（带 PVC）**：`yumme-postgres`（业务事实源）与 `yumme-rustfs`（S3 对象存储，分两桶存放源码归档与数据库备份 `yumme-source`、内置私有仓库镜像层 `yumme-registry`；数据库模板应用的备份负载同样落在 `yumme-source` 桶的 `backups/<空间ID>/<应用ID>/<备份ID>.<扩展名>` 前缀下，不引入额外 PVC，备份任务容器只持短期签名令牌、不接触对象存储凭据）；
 - **无状态（0 PVC，可随时重建或跨节点漂移）**：`yumme-server`、`yumme-worker`（mTLS 证书经 `--state-secret` 存于 Kubernetes Secret）、`yumme-buildkit`（DaemonSet，每构建节点一个，有界 `emptyDir` 缓存）、`yumme-registry`（S3 后端直连 RustFS `yumme-registry` 桶）、`yumme-redis`（纯内存会话/频控缓存）。
 
 ## 2 核 4G（`2c4g` 轻量档）内存与防 OOM 基线

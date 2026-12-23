@@ -301,6 +301,12 @@ func newRoot(settings map[string]any) *cobra.Command {
 			UpgradePlatform: func(ctx context.Context, request *platformv1.WorkerPlatformUpgradeRequest) *platformv1.WorkerPlatformUpgradeResponse {
 				return workerexec.UpgradePlatform(ctx, client, workerexec.PlatformUpgradeOptions{}, request)
 			},
+			// 数据库备份/恢复：落到本 worker 的集群客户端创建目标空间命名空间内的
+			// 一次性备份Job；helper镜像自动取自本 worker 自身Deployment，错误码由
+			// workerexec/kube 层结构化返回，不中断流。
+			Backup: func(ctx context.Context, request *platformv1.WorkerBackupCommand) *platformv1.WorkerBackupResult {
+				return workerexec.RunBackupTask(ctx, client, workerexec.BackupOptions{}, request)
+			},
 			Heartbeat: func() *platformv1.WorkerHeartbeat {
 				probeContext, cancel := context.WithTimeout(cmd.Context(), 2*time.Second)
 				defer cancel()
@@ -390,7 +396,7 @@ func newRoot(settings map[string]any) *cobra.Command {
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), buildinfo.String())
 		return err
 	}}
-	worker.AddCommand(register, run, versionCmd)
+	worker.AddCommand(register, run, versionCmd, newBackupTransferCommand())
 	return worker
 }
 

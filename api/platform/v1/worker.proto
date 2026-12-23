@@ -34,6 +34,8 @@ message WorkerEnvelope {
     WorkerBuildCachePruneResponse build_cache_prune_response = 14;
     // Result of executing a controlled yumme-system self-upgrade.
     WorkerPlatformUpgradeResponse platform_upgrade_response = 15;
+    // Completion report for a database backup or restore Job.
+    WorkerBackupResult backup_result = 16;
   }
 }
 message ControlEnvelope {
@@ -55,6 +57,8 @@ message ControlEnvelope {
     WorkerBuildCachePruneRequest build_cache_prune_request = 11;
     // Request the worker to run the migration Job and roll yumme-server/yumme-worker.
     WorkerPlatformUpgradeRequest platform_upgrade_request = 12;
+    // Dispatch a database backup or restore Job to the cluster worker.
+    WorkerBackupCommand backup_command = 13;
   }
 }
 message WorkerHello { string worker_id = 1; string node_id = 2; string version = 3; bool application_cleanup = 4; }
@@ -230,4 +234,38 @@ message WorkerExecCommand {
 // data carries STDOUT bytes; exit_code and error_code are filled on EXIT.
 message WorkerExecOutput {
   string session_id = 1; string kind = 2; bytes data = 3; int32 exit_code = 4; string error_code = 5;
+}
+// Database backup/restore Job dispatched to the cluster worker. Credentials
+// travel only on the certificate-authenticated worker channel and are never
+// logged or audited; action is one of BACKUP or RESTORE.
+message WorkerBackupCommand {
+  string task_id = 1;
+  string record_id = 2;
+  string action = 3;
+  string workspace_id = 4;
+  string application_id = 5;
+  string space_slug = 6;
+  string app_name = 7;
+  string engine = 8;
+  string image_ref = 9;
+  string target_host = 10;
+  int32 target_port = 11;
+  string db_username = 12;
+  bytes db_password = 13;
+  string db_name = 14;
+  string transfer_url = 15;
+  string transfer_token = 16;
+  string expected_sha256 = 17;
+  int64 deadline_unix = 18;
+}
+// Completion report for a database backup or restore Job.
+message WorkerBackupResult {
+  string task_id = 1;
+  string record_id = 2;
+  string action = 3;
+  bool ok = 4;
+  int64 size_bytes = 5;
+  string sha256 = 6;
+  string error_code = 7;
+  string message = 8;
 }

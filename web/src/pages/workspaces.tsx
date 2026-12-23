@@ -5,6 +5,7 @@ import {
   Activity,
   ArrowRight,
   Box,
+  Database,
   ExternalLink,
   FileClock,
   FolderKanban,
@@ -1194,6 +1195,7 @@ export function ApplicationLayout() {
   const inSettings = pathname.startsWith(`${basePath}/settings`);
   const inBuilds = pathname.startsWith(`${basePath}/builds`);
   const inDeployments = pathname.startsWith(`${basePath}/deployments`);
+  const inBackups = pathname.startsWith(`${basePath}/backups`);
   const isOverview = pathname === basePath || pathname === `${basePath}/`;
 
   return (
@@ -1231,6 +1233,17 @@ export function ApplicationLayout() {
                   >
                     <Hammer className="size-3.5" aria-hidden="true" />
                     构建
+                  </Link>
+                )}
+                {/* Backup navigation only exists for template apps with a backup-capable engine. */}
+                {application.deployMode === "TEMPLATE" && can(application, "runtime:read") && (
+                  <Link
+                    to="/w/$workspaceSlug/apps/$applicationSlug/backups"
+                    params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
+                    aria-current={inBackups ? "page" : undefined}
+                  >
+                    <Database className="size-3.5" aria-hidden="true" />
+                    备份与恢复
                   </Link>
                 )}
                 <Link

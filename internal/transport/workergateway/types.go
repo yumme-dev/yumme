@@ -9,6 +9,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/domains/application"
+	"github.com/yumme-dev/yumme/internal/domains/backup"
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/enrollment"
@@ -38,6 +39,12 @@ type GenerationChecker interface {
 	Check(context.Context, deployment.WorkerIdentity, GenerationCheck) error
 }
 
+// BackupBackend claims queued database backup/restore tasks for one node and
+// accepts the worker's terminal completions; *backup.Service implements it.
+type BackupBackend interface {
+	ClaimPending(ctx context.Context, nodeID string, limit int) ([]backup.WorkerDispatch, error)
+	CompleteTask(ctx context.Context, nodeID string, completion backup.TaskCompletion) error
+}
 type ApplicationCleanupBackend interface {
 	ClaimCleanup(context.Context, application.CleanupWorker) (application.CleanupDispatch, error)
 	CheckCleanup(context.Context, application.CleanupWorker, application.CleanupLease) error
@@ -65,6 +72,11 @@ type Config struct {
 	Deployments        DeploymentBackend
 	Guard              GenerationChecker
 	ApplicationCleanup ApplicationCleanupBackend
+	Backups            BackupBackend
+	// PublicBaseURL is the instance root URL rendered into every backup
+	// dispatch's transfer_url; the worker POSTs/GETs payloads there under a
+	// short-lived transfer grant. Used only when Backups is set.
+	PublicBaseURL      string
 	BuildMaterial      BuildMaterializer
 	DeploymentMaterial DeploymentMaterializer
 	// OnExecOutput routes container web terminal output frames from the

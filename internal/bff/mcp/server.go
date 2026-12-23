@@ -148,6 +148,9 @@ func newServer(s scope) *sdk.Server {
 	if s.services.Inventory != nil {
 		registerCatalogTools(server, s)
 	}
+	if s.services.Backups != nil {
+		registerBackupTools(server, s)
+	}
 	registerPlatformTools(server, s)
 	return server
 }

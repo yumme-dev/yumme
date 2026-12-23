@@ -194,6 +194,11 @@ const deploymentDetail = createRoute({
   path: "deployments/$operationId",
   component: lazyRouteComponent(() => import("./pages/deployments"), "DeploymentDetailPage"),
 });
+const backups = createRoute({
+  getParentRoute: () => app,
+  path: "backups",
+  component: lazyRouteComponent(() => import("./pages/backups"), "BackupsPage"),
+});
 const source = createRoute({
   getParentRoute: () => app,
   path: "builds/source",
@@ -270,6 +275,7 @@ const routeTree = root.addChildren([
         deployments,
         deploymentReleases,
         deploymentDetail,
+        backups,
       ]),
       manage.addChildren([manageIndex, settings, members, workspaceAudit]),
     ]),
