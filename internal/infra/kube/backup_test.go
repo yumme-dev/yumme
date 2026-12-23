@@ -422,11 +422,27 @@ func TestRunBackupJobFailedOutcome(t *testing.T) {
 		return false, nil, nil
 	})
 	results := runBackupJobAsync(t, client, spec)
-	jobName := settleBackupJob(t, client, spec.Namespace, true)
+	// Wait for the Job to be created, attach its failed Pod first, and only
+	// then mark the Job as Failed so RunBackupJob's poll loop cannot observe
+	// JobFailed before the Pod exists.
+	var jobName string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		jobs, err := client.BatchV1().Jobs(spec.Namespace).List(context.Background(), metav1.ListOptions{})
+		if err == nil && len(jobs.Items) == 1 {
+			jobName = jobs.Items[0].Name
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if jobName == "" {
+		t.Fatal("备份Job未在预期时间内创建")
+	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: jobName + "-abcde", Namespace: spec.Namespace, Labels: map[string]string{"job-name": jobName}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "restore"}}}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "restore", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}}}}}
 	if _, err := client.CoreV1().Pods(spec.Namespace).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("创建失败Pod失败: %v", err)
 	}
+	settleBackupJob(t, client, spec.Namespace, true)
 	result := awaitBackupResult(t, results)
 	if result.OK || result.ErrorCode != "JOB_FAILED" || result.JobName != jobName {
 		t.Fatalf("失败Job应返回JOB_FAILED: %+v", result)
