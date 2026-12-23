@@ -8,6 +8,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/yumme-dev/yumme/internal/domains/application"
+	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
@@ -15,9 +16,11 @@ import (
 )
 
 // catalog_list_templates / catalog_deploy_template / app_connection_get adapt
-// the built-in template catalog onto MCP. Connection reads stay non-sensitive:
-// plaintext credentials only ever surface through the audited web reveal flow,
-// never through MCP tools.
+// the template catalog onto MCP. Template specs resolve through the DB-backed
+// catalog domain service (falling back to the builtin registry only when it
+// is not wired), and a disabled template can never be newly deployed.
+// Connection reads stay non-sensitive: plaintext credentials only ever
+// surface through the audited web reveal flow, never through MCP tools.
 
 type catalogListTemplatesInput struct {
 	Category string `json:"category,omitempty" jsonschema:"可选模板分类：DATABASE、MQ、STORAGE 或 APP；省略返回全部"`
@@ -57,6 +60,9 @@ type catalogTemplateView struct {
 	Volumes        []catalogVolumeView   `json:"volumes,omitempty"`
 	Variables      []catalogVariableView `json:"variables"`
 	ResourceNote   string                `json:"resourceNote,omitempty"`
+	Source         string                `json:"source,omitempty"`
+	Enabled        bool                  `json:"enabled"`
+	Revision       int64                 `json:"revision"`
 }
 
 type catalogDeployTemplateInput struct {
@@ -72,6 +78,30 @@ type catalogDeployTemplateInput struct {
 type appConnectionGetInput struct {
 	WorkspaceID   string `json:"workspaceId" jsonschema:"工作空间 ID"`
 	ApplicationID string `json:"applicationId" jsonschema:"应用 ID"`
+}
+
+type catalogTemplateCreateInput struct {
+	SpecText  string `json:"specText" jsonschema:"声明式模板 spec（JSON 或 YAML，1～64KiB，写入前做完整校验）"`
+	Enabled   bool   `json:"enabled,omitempty" jsonschema:"是否立即可部署（默认 false）"`
+	SortOrder int64  `json:"sortOrder,omitempty" jsonschema:"可选显示排序（正整数，缺省 100）"`
+}
+
+type catalogTemplateUpdateInput struct {
+	TemplateID       string `json:"templateId" jsonschema:"模板 ID"`
+	SpecText         string `json:"specText" jsonschema:"新的声明式模板 spec（JSON 或 YAML）；spec 内的 id 必须与 templateId 一致"`
+	SortOrder        int64  `json:"sortOrder,omitempty" jsonschema:"可选显示排序（正整数；省略保持不变）"`
+	ExpectedRevision int64  `json:"expectedRevision" jsonschema:"乐观锁：当前 revision"`
+}
+
+type catalogTemplateSetEnabledInput struct {
+	TemplateID       string `json:"templateId" jsonschema:"模板 ID"`
+	Enabled          bool   `json:"enabled" jsonschema:"true 启用 / false 停用"`
+	ExpectedRevision int64  `json:"expectedRevision" jsonschema:"乐观锁：当前 revision"`
+}
+
+type catalogTemplateDeleteInput struct {
+	TemplateID       string `json:"templateId" jsonschema:"模板 ID（仅自定义模板可删除）"`
+	ExpectedRevision int64  `json:"expectedRevision" jsonschema:"乐观锁：当前 revision"`
 }
 
 // connectionFieldView is one user-facing row of the connection card.
@@ -112,7 +142,21 @@ func derivedIdempotencyKey(key, suffix string) string {
 }
 
 func templateMessage(t catalog.Template) catalogTemplateView {
-	view := catalogTemplateView{ID: t.ID, Name: t.Name, Category: t.Category, Summary: t.Summary, Description: t.Description, DefaultVersion: t.DefaultVersion, Versions: t.Versions, RuntimeType: t.RuntimeType, Port: t.Port, ResourceNote: t.ResourceNote, Variables: make([]catalogVariableView, 0, len(t.Variables))}
+	return entryMessage(catalogEntry(t))
+}
+
+// catalogEntry wraps a registry template into the catalog entry view; used
+// only when the DB-backed catalog service is not wired (isolated tests).
+// Registry templates are validated at startup, so marshalling the canonical
+// spec JSON cannot fail.
+func catalogEntry(t catalog.Template) catalogdomain.Entry {
+	data, _ := catalog.MarshalSpecJSON(t)
+	return catalogdomain.Entry{ID: t.ID, Slug: t.ID, Source: catalogdomain.SourceBuiltin, Enabled: true, Revision: 1, Spec: t, SpecJSON: string(data)}
+}
+
+func entryMessage(item catalogdomain.Entry) catalogTemplateView {
+	t := item.Spec
+	view := catalogTemplateView{ID: t.ID, Name: t.Name, Category: t.Category, Summary: t.Summary, Description: t.Description, DefaultVersion: t.DefaultVersion, Versions: t.Versions, RuntimeType: t.RuntimeType, Port: t.Port, ResourceNote: t.ResourceNote, Source: item.Source, Enabled: item.Enabled, Revision: item.Revision, Variables: make([]catalogVariableView, 0, len(t.Variables))}
 	for _, extra := range t.ExtraPorts {
 		view.ExtraPorts = append(view.ExtraPorts, catalogRuntimePort{Name: extra.Name, Port: extra.Port})
 	}
@@ -129,7 +173,7 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 	if s.services.Inventory == nil {
 		return
 	}
-	typedTool(server, "catalog_list_templates", "列出内置应用模板目录（数据库、消息队列、存储、开源应用），可按分类过滤。", annotations(true, false, true, false), func(ctx context.Context, in catalogListTemplatesInput) (any, *sdk.CallToolResult) {
+	typedTool(server, "catalog_list_templates", "列出应用模板目录（数据库、消息队列、存储、开源应用，含运营者自定义模板），可按分类过滤；已停用模板不会返回。", annotations(true, false, true, false), func(ctx context.Context, in catalogListTemplatesInput) (any, *sdk.CallToolResult) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
@@ -137,6 +181,20 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		case "", catalog.CategoryDatabase, catalog.CategoryMQ, catalog.CategoryStorage, catalog.CategoryApp:
 		default:
 			return nil, toolError("INVALID_ARGUMENT", "分类只支持 DATABASE、MQ、STORAGE 或 APP")
+		}
+		if s.services.Catalog != nil {
+			// 数据库目录域负责按主体过滤停用模板并保持稳定排序。
+			entries, err := s.services.Catalog.List(ctx, s.caller(ctx), in.Category, false)
+			if err != nil {
+				return nil, failure(err)
+			}
+			out := make([]catalogTemplateView, 0, len(entries))
+			for _, item := range entries {
+				out = append(out, entryMessage(item))
+			}
+			return struct {
+				Templates []catalogTemplateView `json:"templates"`
+			}{out}, nil
 		}
 		templates := catalog.List(in.Category)
 		out := make([]catalogTemplateView, 0, len(templates))
@@ -154,9 +212,25 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		if !validID(in.WorkspaceID) || in.Name == "" || !validKey(in.IdempotencyKey) {
 			return nil, toolError("INVALID_ARGUMENT", "工作空间 ID、应用名称或幂等键无效")
 		}
-		template, ok := catalog.Get(in.TemplateID)
-		if !ok {
-			return nil, toolError("INVALID_ARGUMENT", "模板不存在，请先通过 catalog_list_templates 查询")
+		// Template specs live in the DB-backed catalog; a disabled template
+		// cannot be newly deployed by anyone (deployed applications keep
+		// rendering their snapshot through app_connection_get).
+		var template catalog.Template
+		if s.services.Catalog != nil {
+			item, found, err := s.services.Catalog.Lookup(ctx, in.TemplateID)
+			if err != nil {
+				return nil, failure(err)
+			}
+			if !found || !item.Enabled {
+				return nil, toolError("INVALID_ARGUMENT", "模板不存在或已停用，请先通过 catalog_list_templates 查询")
+			}
+			template = item.Spec
+		} else {
+			resolved, ok := catalog.Get(in.TemplateID)
+			if !ok {
+				return nil, toolError("INVALID_ARGUMENT", "模板不存在，请先通过 catalog_list_templates 查询")
+			}
+			template = resolved
 		}
 		workspace, err := s.services.Workspaces.Get(ctx, s.caller(ctx), in.WorkspaceID, "")
 		if err != nil {
@@ -259,13 +333,24 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 			view.ConnectionURL = "https://" + view.DefaultDomain
 		}
 		if app.TemplateID != "" {
-			if template, ok := catalog.Get(app.TemplateID); ok {
-				view.TemplateName = template.Name
+			var item catalogdomain.Entry
+			var found bool
+			if s.services.Catalog != nil {
+				resolved, lookupFound, lookupErr := s.services.Catalog.Lookup(ctx, app.TemplateID)
+				if lookupErr != nil {
+					return nil, failure(lookupErr)
+				}
+				item, found = resolved, lookupFound
+			} else if template, ok := catalog.Get(app.TemplateID); ok {
+				item, found = catalogEntry(template), true
+			}
+			if found {
+				view.TemplateName = item.Spec.Name
 				vars := make(map[string]string, len(config.Variables))
 				for _, variable := range config.Variables {
 					vars[variable.Name] = variable.Value
 				}
-				info := catalog.RenderConnection(template, view.InternalHost, config.Port, view.DefaultDomain, vars, false)
+				info := catalog.RenderConnection(item.Spec, view.InternalHost, config.Port, view.DefaultDomain, vars, false)
 				view.ConnectionURL = info.ConnectionURL
 				view.SecretsRevealed = info.SecretsRevealed
 				for _, field := range info.Fields {
@@ -274,5 +359,54 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 			}
 		}
 		return view, nil
+	})
+
+	// The four admin tools below manage the catalog itself; instance-admin
+	// authorization and optimistic revision checks live in the domain service.
+	// They require the DB-backed catalog, so isolated fixtures without one do
+	// not expose fake capabilities.
+	if s.services.Catalog == nil {
+		return
+	}
+	typedTool(server, "catalog_template_create", "创建自定义应用模板（实例管理员）：声明式 spec 支持 JSON 或 YAML，写入前做完整校验（含可部署性）。", annotations(false, false, false, false), func(ctx context.Context, in catalogTemplateCreateInput) (any, *sdk.CallToolResult) {
+		if err := s.checkAuth(ctx); err != nil {
+			return nil, err
+		}
+		item, err := s.services.Catalog.Create(ctx, s.caller(ctx), in.SpecText, in.Enabled, int32(in.SortOrder))
+		if err != nil {
+			return nil, failure(err)
+		}
+		return entryMessage(item), nil
+	})
+	typedTool(server, "catalog_template_update", "更新模板（实例管理员）：替换声明式 spec 与展示字段，模板 ID 不可修改，需携带 expectedRevision 乐观锁。", annotations(false, false, false, false), func(ctx context.Context, in catalogTemplateUpdateInput) (any, *sdk.CallToolResult) {
+		if err := s.checkAuth(ctx); err != nil {
+			return nil, err
+		}
+		item, err := s.services.Catalog.Update(ctx, s.caller(ctx), in.TemplateID, in.SpecText, int32(in.SortOrder), in.ExpectedRevision)
+		if err != nil {
+			return nil, failure(err)
+		}
+		return entryMessage(item), nil
+	})
+	typedTool(server, "catalog_template_set_enabled", "启用或停用模板（实例管理员）：停用后新部署立即被拒绝，已部署应用不受影响，需携带 expectedRevision。", annotations(false, false, false, false), func(ctx context.Context, in catalogTemplateSetEnabledInput) (any, *sdk.CallToolResult) {
+		if err := s.checkAuth(ctx); err != nil {
+			return nil, err
+		}
+		item, err := s.services.Catalog.SetEnabled(ctx, s.caller(ctx), in.TemplateID, in.Enabled, in.ExpectedRevision)
+		if err != nil {
+			return nil, failure(err)
+		}
+		return entryMessage(item), nil
+	})
+	typedTool(server, "catalog_template_delete", "删除自定义模板（实例管理员）：内置模板不可删除（只能停用或重置），需携带 expectedRevision。", annotations(false, true, false, false), func(ctx context.Context, in catalogTemplateDeleteInput) (any, *sdk.CallToolResult) {
+		if err := s.checkAuth(ctx); err != nil {
+			return nil, err
+		}
+		if err := s.services.Catalog.Delete(ctx, s.caller(ctx), in.TemplateID, in.ExpectedRevision); err != nil {
+			return nil, failure(err)
+		}
+		return struct {
+			Deleted bool `json:"deleted"`
+		}{true}, nil
 	})
 }

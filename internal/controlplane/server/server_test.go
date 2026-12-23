@@ -45,7 +45,9 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"github.com/yumme-dev/yumme/internal/lib/security"
+	sigsyaml "sigs.k8s.io/yaml"
 )
 
 // 使用正式装配与真实 PG/Redis；源码归档用内存对象存储，S3 适配由 objectstore 的契约测试单独验证。
@@ -939,6 +941,66 @@ func TestProductCatalogServiceWiring(t *testing.T) {
 	if err != nil || httpCard.Msg.Connection.DefaultDomain == "" || !strings.HasPrefix(httpCard.Msg.Connection.DefaultDomain, "vm-metrics-") || !strings.HasSuffix(httpCard.Msg.Connection.DefaultDomain, ".apps.example.com") {
 		t.Fatalf("HTTP 默认域名: %v %+v", err, httpCard.Msg.GetConnection())
 	}
+	// 数据库目录接线：读取模板返回行状态与规范 spec JSON；自定义模板经 RPC
+	// 创建后立即可读；停用模板对任何人不可新部署，已部署应用的连接卡片仍
+	// 经 Lookup 渲染；重置恢复内置定义。
+	got, err := catalogs.GetTemplate(ctx, connect.NewRequest(&platformv1.GetTemplateRequest{TemplateId: "redis"}))
+	if err != nil || got.Msg.Template.Source != "BUILTIN" || !got.Msg.Template.Enabled || got.Msg.Template.Revision != 1 || got.Msg.Template.SortOrder != 20 || got.Msg.Template.ImageTemplate == "" || got.Msg.Template.ConnectionTemplate == "" || got.Msg.Template.BackupEngine != "REDIS" || got.Msg.Template.SpecJson == "" || got.Msg.Template.UpdatedAt == "" {
+		t.Fatalf("数据库模板读取: %v %+v", err, got.Msg.GetTemplate())
+	}
+	created, err := catalogs.CreateTemplate(ctx, connect.NewRequest(&platformv1.CreateTemplateRequest{SpecText: templateYAMLFor(t, "wiring-cache"), Enabled: true, SortOrder: 42}))
+	if err != nil || created.Msg.Template.Source != "CUSTOM" || created.Msg.Template.SortOrder != 42 || created.Msg.Template.Revision != 1 || created.Msg.Template.SpecJson == "" {
+		t.Fatalf("自定义模板创建: %v %+v", err, created.Msg.GetTemplate())
+	}
+	listed, err = catalogs.ListTemplates(ctx, connect.NewRequest(&platformv1.ListTemplatesRequest{IncludeDisabled: true}))
+	if err != nil || len(listed.Msg.Templates) != 10 {
+		t.Fatalf("含自定义模板列表: %v %d", err, len(listed.Msg.GetTemplates()))
+	}
+	if _, err = catalogs.SetTemplateEnabled(ctx, connect.NewRequest(&platformv1.SetTemplateEnabledRequest{TemplateId: "redis", Enabled: false, ExpectedRevision: 1})); err != nil {
+		t.Fatalf("停用 redis: %v", err)
+	}
+	_, err = catalogs.DeployTemplate(ctx, connect.NewRequest(&platformv1.DeployTemplateRequest{WorkspaceId: f.ws, Name: "blocked-redis", TemplateId: "redis", IdempotencyKey: "deploy-blocked"}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("停用模板部署未拒绝: %v", err)
+	}
+	stillCard, err := catalogs.GetApplicationConnection(ctx, connect.NewRequest(&platformv1.GetApplicationConnectionRequest{WorkspaceId: f.ws, ApplicationId: app.Id}))
+	if err != nil || stillCard.Msg.Connection.TemplateName != "Redis" || !strings.Contains(stillCard.Msg.Connection.ConnectionUrl, "********") {
+		t.Fatalf("停用后已部署应用连接卡片: %v %+v", err, stillCard.Msg.GetConnection())
+	}
+	reset, err := catalogs.ResetBuiltinTemplate(ctx, connect.NewRequest(&platformv1.ResetBuiltinTemplateRequest{TemplateId: "redis"}))
+	if err != nil || !reset.Msg.Template.Enabled || reset.Msg.Template.Revision != 3 { // seed 1 → 停用 2 → 重置 3
+		t.Fatalf("重置内置模板: %v %+v", err, reset.Msg.GetTemplate())
+	}
+	if _, err = catalogs.DeployTemplate(ctx, connect.NewRequest(&platformv1.DeployTemplateRequest{WorkspaceId: f.ws, Name: "blocked-cache", TemplateId: "wiring-cache", IdempotencyKey: "deploy-cache"})); err == nil {
+		t.Fatal("无节点资格的部署不应成功")
+	}
+	var catalogAudits int64
+	if err = f.product.DB.Table("audit_events").Where("object_type = ?", "catalog_template").Count(&catalogAudits).Error; err != nil || catalogAudits < 3 {
+		t.Fatalf("目录审计缺失: %v %d", err, catalogAudits)
+	}
+}
+
+// templateYAMLFor derives a valid YAML declarative spec from the redis
+// builtin so the catalog admin RPC round-trip exercises the YAML parsing path
+// through the fully assembled server.
+func templateYAMLFor(t *testing.T, id string) string {
+	t.Helper()
+	template, ok := catalog.BuiltinByID("redis")
+	if !ok {
+		t.Fatal("redis builtin missing")
+	}
+	template.ID = id
+	template.Category = catalog.CategoryApp
+	template.Name = "Custom " + id
+	data, err := catalog.MarshalSpecJSON(template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yamlText, err := sigsyaml.JSONToYAML(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(yamlText)
 }
 
 // testCSRFInterceptor fetches a fresh CSRF token for the given session client

@@ -80,7 +80,7 @@ func TestMigrationVersionIsOne(t *testing.T) {
 }
 
 // TestNewBaselineTableSet asserts that the migrated schema contains exactly the
-// 30 business tables of the new baseline (excluding goose_db_version) and none
+// 31 business tables of the new baseline (excluding goose_db_version) and none
 // of the legacy or removed tables.
 func TestNewBaselineTableSet(t *testing.T) {
 	db := testkit.OpenDatabase(t)
@@ -101,6 +101,8 @@ func TestNewBaselineTableSet(t *testing.T) {
 		// Runtime Config, Releases & Operations (5).
 		"runtime_config_revisions", "application_releases", "application_domain_claims",
 		"deployment_operations", "application_runtime_states",
+		// Template Catalog (1).
+		"catalog_templates",
 	}
 	slices.Sort(want)
 
@@ -739,6 +741,74 @@ func TestCheckConstraintsReleasesAndRuntimeStates(t *testing.T) {
 		`INSERT INTO application_runtime_states (workspace_id, application_id, desired_state) VALUES (1, 7, 'PAUSE')`)
 	expectRejected(t, db, codeCheckViolation, "unknown observed state",
 		`INSERT INTO application_runtime_states (workspace_id, application_id, observed_state) VALUES (1, 8, 'FLYING')`)
+}
+
+func TestCheckConstraintsCatalogTemplates(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// A valid custom row is accepted and gets the documented defaults.
+	var source string
+	var enabled bool
+	var sortOrder int32
+	var revision int64
+	if err := db.Raw(`INSERT INTO catalog_templates (slug, category, name, summary, spec)
+		VALUES ('demo-cache', 'APP', 'Demo Cache', 'A demo template', '{"id":"demo-cache"}'::jsonb)
+		RETURNING source, enabled, sort_order, revision`).Row().Scan(&source, &enabled, &sortOrder, &revision); err != nil {
+		t.Fatalf("valid catalog template must be accepted: %v", err)
+	}
+	if source != "CUSTOM" || !enabled || sortOrder != 100 || revision != 1 {
+		t.Errorf("catalog template defaults = source %q enabled %v sort_order %d revision %d, want CUSTOM/true/100/1",
+			source, enabled, sortOrder, revision)
+	}
+	// Seeded builtin rows use the BUILTIN source.
+	expectAccepted(t, db, "builtin-sourced row",
+		`INSERT INTO catalog_templates (slug, source, category, name, summary, spec)
+		 VALUES ('demo-db', 'BUILTIN', 'DATABASE', 'Demo DB', 'Seeded builtin', '{"id":"demo-db"}'::jsonb)`)
+
+	// Slug is unique.
+	expectRejected(t, db, codeUniqueViolation, "duplicate slug",
+		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
+		 VALUES ('demo-cache', 'APP', 'Another', 'Another demo', '{"id":"demo-cache"}'::jsonb)`)
+
+	// Source and category allowlists.
+	expectRejected(t, db, codeCheckViolation, "unknown source",
+		`INSERT INTO catalog_templates (slug, source, category, name, summary, spec)
+		 VALUES ('demo-src', 'SEED', 'APP', 'Bad Source', 'Bad source', '{"id":"demo-src"}'::jsonb)`)
+	expectRejected(t, db, codeCheckViolation, "unknown category",
+		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
+		 VALUES ('demo-cat', 'CACHE', 'Bad Category', 'Bad category', '{"id":"demo-cat"}'::jsonb)`)
+
+	// Slug format mirrors the workspace/application naming rule.
+	expectRejected(t, db, codeCheckViolation, "slug with consecutive hyphens",
+		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
+		 VALUES ('demo--cache', 'APP', 'Demo Cache', 'Bad slug', '{"id":"demo--cache"}'::jsonb)`)
+	expectRejected(t, db, codeCheckViolation, "uppercase slug",
+		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
+		 VALUES ('DemoCache', 'APP', 'Demo Cache', 'Bad slug', '{"id":"democache"}'::jsonb)`)
+	expectRejected(t, db, codeCheckViolation, "slug with trailing hyphen",
+		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
+		 VALUES ('demo-', 'APP', 'Demo Cache', 'Bad slug', '{"id":"demo"}'::jsonb)`)
+	expectRejected(t, db, codeCheckViolation, "overlong slug",
+		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
+		 VALUES (?, 'APP', 'Demo Cache', 'Bad slug', '{"id":"long"}'::jsonb)`, strings.Repeat("a", 31))
+
+	// Display field bounds.
+	expectRejected(t, db, codeCheckViolation, "blank name",
+		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
+		 VALUES ('demo-name', 'APP', '   ', 'Blank name', '{"id":"demo-name"}'::jsonb)`)
+	expectRejected(t, db, codeCheckViolation, "overlong summary",
+		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
+		 VALUES ('demo-summary', 'APP', 'Demo Cache', ?, '{"id":"demo-summary"}'::jsonb)`, strings.Repeat("s", 201))
+
+	// Spec must be a JSON object.
+	expectRejected(t, db, codeCheckViolation, "array-valued spec",
+		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
+		 VALUES ('demo-spec', 'APP', 'Demo Cache', 'Bad spec', '[]'::jsonb)`)
+
+	// Optimistic-lock revision stays positive.
+	expectRejected(t, db, codeCheckViolation, "revision below one",
+		`INSERT INTO catalog_templates (slug, category, name, summary, spec, revision)
+		 VALUES ('demo-rev', 'APP', 'Demo Cache', 'Bad revision', '{"id":"demo-rev"}'::jsonb, 0)`)
 }
 
 func TestIsolatedSchemasMigrateConcurrently(t *testing.T) {

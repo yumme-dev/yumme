@@ -10,7 +10,7 @@
 | **2 台及以上（同集群平滑扩容）** | 新机器运行 [scripts/join.sh](../scripts/join.sh)（或原生 `k3s agent`） | **一个 k3s 集群只需要运行一个集群级 `yumme-worker`**。新节点加入后自动进入 `kube-scheduler` 调度池并纳入全集群 Kubelet 指标采集，不需要在新节点重复装 `yumme-worker` 或 BuildKit；加入命令可用 `--build-role shared`（普通构建节点）或 `--build-role dedicated`（专用构建机，自动写入 `yumme.dev/build-only` 标签与 NoSchedule 污点）声明构建角色，也可事后给节点打上 `yumme.dev/build-node=true` 标签把它纳入共享构建节点池（对应 BuildKit DaemonSet 自动在该节点运行），还可追加只承担构建角色的 `yumme-worker`（`--build-only`） |
 | **多台分离（控制数据与执行解耦）** | 将 PG/Redis/RustFS/仓库外迁至独立机或云托管，执行集群保持 1 个集群级 worker + N 台 `k3s agent` | 控制面无状态可随时迁移重建；构建负载通过节点标签 `yumme.dev/build-node=true` 圈定构建节点，专用构建节点再加污点 `yumme.dev/build-only=true:NoSchedule` 隔离应用负载，同一应用的构建按缓存亲和优先回到上次使用的构建节点 |
 
-- **免 `git clone` 单行远程安装与扩容**：`scripts/install.sh` 支持直接经 `curl -fsSL <脚本URL> | sudo bash -s -- ...` 管道运行（本机缺少 `deploy/all-in-one/` 时自动按版本拉取 Release 压缩包 `yumme-deploy-<tag>.tar.gz` 并校对 `SHA256SUMS.txt`，无发布包或 `latest`/`main` 时自动回退多源拉取轻量清单文件，结束后自动清理临时目录；亦支持 `--bundle-url` / `--repo` / `YUMME_ALL_IN_ONE_DIR` 覆盖）；安装完成后输出的 `join_command` 同样为免 `git clone` 的 `curl | sudo bash` 单行命令。
+- **免 `git clone` 单行远程安装与扩容**：`scripts/install.sh` 支持直接经 `curl -fsSL <脚本URL> | sudo bash -s -- ...` 管道运行（本机缺少 `deploy/all-in-one/` 时自动按版本拉取 Release 压缩包 `yumme-deploy-<tag>.tar.gz` 并校对 `SHA256SUMS.txt`，无发布包或 `latest`/`main` 时自动回退多源拉取轻量清单文件，结束后自动清理临时目录；亦支持 `--bundle-url` / `--repo` / `YUMME_ALL_IN_ONE_DIR` 覆盖）；两个脚本均认证 `linux/amd64` 与 `linux/arm64` 主机（其他架构预检报错退出，`--force` 可跳过检查）；安装完成后输出的 `join_command` 同样为免 `git clone` 的 `curl | sudo bash` 单行命令。
 - **自动 HTTPS（Traefik ACME）与零手工闭环初始化**：`scripts/install.sh` 传入 `--acme-email <email>`（可配合 `--acme-staging` 测试）时自动生成 k3s Traefik `HelmChartConfig` 开启 Let's Encrypt HTTP-01（持久化 `/data/acme.json`），为控制台与全部应用域名（经 worker `--ingress-cert-resolver=letsencrypt`）自动签发公网 HTTPS 证书；脚本同时调用 `yumme-server admin bootstrap-cluster` 幂等完成集群执行节点登记、worker 一次性注册码与首次 mTLS 登记、内置私有仓库校验及默认平台策略，安装完毕开箱即用。
 - **国内外网络分流**：`scripts/install.sh` 与 `scripts/join.sh` 支持 `--region cn|global|auto`。国内（`cn`）自动切换 `INSTALL_K3S_MIRROR=cn`、写入 `/etc/rancher/k3s/registries.yaml` 镜像加速并为 BuildKit 同步加速源，同时支持 `--image-registry` 与 `--registry-mirror` 覆盖；国外（`global`）直连官方源。
 - **多节点构建扩容与并发控制**：BuildKit 拆分为共用同名 Service 的 shared / dedicated 双 DaemonSet（清单 [50-buildkit.yaml](../deploy/all-in-one/manifests/50-buildkit.yaml)）——shared 层调度到标签 `yumme.dev/build-node=true` 且不带 `yumme.dev/build-only` 标签的节点，沿用安装档位资源配额；dedicated 层仅调度到同时带 `build-node=true` 与 `build-only=true` 标签（并带 `yumme.dev/build-only=true:NoSchedule` 污点）的专用构建节点，不设 CPU/内存 limits 吃满整机，缓存预算由 `BUILDKIT_DEDICATED_CACHE_SIZE_LIMIT`（默认 `40Gi`）控制。两层均由 `render-config` initContainer 按宿主机 CPU/内存自适应改写 `max-parallelism` 与 `gckeepstorage`（专用层全自适应；共享层以档位基线起步、仅 ≥4 CPU 且 >5 GiB 内存的大规格宿主机只增不减），镜像加速源与内部 CA 条目原样保留。新节点加入可用 `join.sh --build-role <none|shared|dedicated>`（默认 `none`）声明构建角色（`dedicated` 自动写入标签与污点）；已有节点也可在控制台「全局管理 → 执行节点 → 集群机器」按机器调整。worker 按「上次节点优先 → 应用一致性哈希 → 溢出最空闲节点」的缓存亲和策略调度；并发槽位可用 `yumme-worker run --build-concurrency`（`0` = 自动按节点资源推导）或控制台按机器设置，详见 [§3 worker 登记与运行](#3-worker-登记与运行) 与 [All-in-One 部署指南](../deploy/all-in-one/README.md#多节点构建扩容buildkit-双-daemonset-分层池)。
@@ -40,7 +40,7 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
    `yumme-server admin init --database-url … --username <管理员> --password-stdin`
 4. 生成三把独立密钥（Base64 32 字节）：`openssl rand -base64 32`，分别作为 session-key / csrf-key / master-key；如需 OAuth 与远程 MCP 再加 oauth-key。
 5. 在对象存储里创建桶，并签发只限该桶的访问密钥。控制面启动时会写入、读回并删除一个探针对象，桶不存在或凭据无权限时拒绝启动。
-6. 启动：`yumme-server serve`。关键参数（均有同名环境变量，密钥推荐走环境变量）：
+6. 启动：`yumme-server serve`。控制面启动时自动幂等播种内置应用模板目录（`catalog_templates`，按 slug `ON CONFLICT DO NOTHING`：不覆盖运营者已做的编辑、停用与重置）。关键参数（均有同名环境变量，密钥推荐走环境变量）：
 
 | 参数 | 说明 |
 |---|---|
@@ -171,7 +171,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 
 ### 空库重建
 
-[基线 01](../migrations/01_init.sql)（当前开发期合并后的 30 表空库基线，版本号 1；正式发版冻结后通过增量迁移演进）面向空库。同名表冲突会使基线事务回滚。
+[基线 01](../migrations/01_init.sql)（当前开发期合并后的 31 表空库基线，版本号 1；正式发版冻结后通过增量迁移演进）面向空库。同名表冲突会使基线事务回滚。
 
 1. 在旧实例仍运行时，按原流程处理需要清理的工作负载、域名和卷。完成后停止旧控制面和 worker。新实例的数字 ID 会从各表的序列起点开始分配。
 2. 为新版准备空 PostgreSQL 库、独立 Redis 实例或逻辑库、新的对象存储桶和 worker 状态目录。执行 `yumme-server migrate`，初始化管理员并启动新版。
@@ -192,6 +192,6 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 
 - Railpack Pod 模式目前通过日志查看规划阶段，任务失败对外仍使用通用构建失败码。
 - 第一期不含：跨节点自动迁移、多容器编排、模板应用（含托管数据库）的定时备份与公网暴露、Git PR 预览环境、复杂告警/APM/Trace、计费、跨实例自动迁移（控制面本身已支持多副本，见 [控制面多副本部署](#控制面多副本部署ha)；应用运行副本数支持 1～16，挂载持久卷的应用固定 1 副本，见 [技术文档](technical.md#4-运行发布与资源回收)）。
-- 加入脚本 `join.sh` 已支持 `linux/amd64` 与 `linux/arm64` 主机，并可通过 `--build-role <none|shared|dedicated>`（默认 `none`）在加入时声明构建角色；一键安装脚本 `install.sh` 仍仅放行 `linux/amd64` 主机（非 amd64 主机报错退出，`--force` 可跳过检查），控制面 / worker 镜像与应用、构建的平台调度已支持 `linux/amd64` + `linux/arm64`。
+- 加入脚本 `join.sh` 与一键安装脚本 `install.sh` 均已支持 `linux/amd64` 与 `linux/arm64` 主机（其他架构预检报错退出，`--force` 可跳过检查），`join.sh` 并可通过 `--build-role <none|shared|dedicated>`（默认 `none`）在加入时声明构建角色；控制面 / worker 镜像与应用、构建的平台调度已支持 `linux/amd64` + `linux/arm64`。
 - rootless BuildKit 不构成对任意陌生租户代码的强隔离承诺；节点权限最小 RBAC 与 NetworkPolicy 是否生效仍取决于安装侧 CNI 与集群配置。
 - 已知权衡：自动化 E2E 连续全量运行前需清理登录/授权频控键或等待频控窗口。测试与自动化验证入口见 [技术文档](technical.md#8-测试与验证入口)。

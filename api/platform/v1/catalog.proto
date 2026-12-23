@@ -8,11 +8,21 @@ import "platform/v1/deployment.proto";
 
 // One-click template catalog: lists deployable templates, deploys a template as
 // a unified application, and resolves application connection endpoints.
+// Global admins manage the catalog itself through the CRUD RPCs below: custom
+// templates are stored in the catalog_templates table, builtin templates can
+// be overridden or reset, and every mutation carries an expected_revision for
+// optimistic concurrency.
 service CatalogService {
   rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse);
   rpc DeployTemplate(DeployTemplateRequest) returns (DeployTemplateResponse);
   rpc GetApplicationConnection(GetApplicationConnectionRequest) returns (GetApplicationConnectionResponse);
   rpc RevealApplicationConnection(RevealApplicationConnectionRequest) returns (RevealApplicationConnectionResponse);
+  rpc GetTemplate(GetTemplateRequest) returns (GetTemplateResponse);
+  rpc CreateTemplate(CreateTemplateRequest) returns (CreateTemplateResponse);
+  rpc UpdateTemplate(UpdateTemplateRequest) returns (UpdateTemplateResponse);
+  rpc SetTemplateEnabled(SetTemplateEnabledRequest) returns (SetTemplateEnabledResponse);
+  rpc DeleteTemplate(DeleteTemplateRequest) returns (DeleteTemplateResponse);
+  rpc ResetBuiltinTemplate(ResetBuiltinTemplateRequest) returns (ResetBuiltinTemplateResponse);
 }
 
 message TemplateVariableSpec {
@@ -46,13 +56,71 @@ message CatalogTemplate {
   RuntimeResources default_resources = 12;
   repeated TemplateVariableSpec variables = 13;
   string resource_note = 14;
+  string source = 15; // BUILTIN or CUSTOM
+  bool enabled = 16;
+  int64 revision = 17;
+  string image_template = 18;
+  string connection_template = 19;
+  repeated string command = 20;
+  repeated string args = 21;
+  RuntimeProbe probe = 22;
+  string backup_engine = 23; // "", POSTGRES, MYSQL, REDIS
+  string spec_json = 24; // Canonical JSON representation of the full declarative spec
+  string updated_at = 25;
+  int32 sort_order = 26;
 }
 
 message ListTemplatesRequest {
   string category = 1;
+  bool include_disabled = 2;
 }
 message ListTemplatesResponse {
   repeated CatalogTemplate templates = 1;
+}
+
+// Admin CRUD over the declarative template catalog.
+message GetTemplateRequest {
+  string template_id = 1;
+}
+message GetTemplateResponse {
+  CatalogTemplate template = 1;
+}
+message CreateTemplateRequest {
+  // Declarative template spec in JSON or YAML; validated before insert.
+  string spec_text = 1;
+  bool enabled = 2;
+  int32 sort_order = 3;
+}
+message CreateTemplateResponse {
+  CatalogTemplate template = 1;
+}
+message UpdateTemplateRequest {
+  string template_id = 1;
+  string spec_text = 2;
+  int32 sort_order = 3;
+  int64 expected_revision = 4;
+}
+message UpdateTemplateResponse {
+  CatalogTemplate template = 1;
+}
+message SetTemplateEnabledRequest {
+  string template_id = 1;
+  bool enabled = 2;
+  int64 expected_revision = 3;
+}
+message SetTemplateEnabledResponse {
+  CatalogTemplate template = 1;
+}
+message DeleteTemplateRequest {
+  string template_id = 1;
+  int64 expected_revision = 2;
+}
+message DeleteTemplateResponse {}
+message ResetBuiltinTemplateRequest {
+  string template_id = 1;
+}
+message ResetBuiltinTemplateResponse {
+  CatalogTemplate template = 1;
 }
 
 message DeployTemplateRequest {

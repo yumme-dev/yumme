@@ -16,6 +16,7 @@ import (
 	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
 	"github.com/yumme-dev/yumme/internal/domains/application"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	runtimeconfigdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
@@ -27,12 +28,14 @@ import (
 )
 
 // CatalogDeps 只声明目录服务需要的领域依赖；传输层只编排领域服务，不直接查询数据库表。
+// Catalog 为空时（未装配数据库目录服务的隔离测试）回退到内置模板注册表。
 type CatalogDeps struct {
 	Workspaces     *workspace.Service
 	Applications   *application.Service
 	RuntimeConfigs *runtimeconfigdomain.Service
 	Deployments    *deployment.Service
 	Inventory      *inventory.Service
+	Catalog        *catalogdomain.Service
 }
 
 // CatalogHandler exposes the built-in template catalog: listing templates,
@@ -68,9 +71,31 @@ func catalogSubKey(key, suffix string) string {
 	return hex.EncodeToString(sum[:16]) + suffix
 }
 
-func catalogTemplateMessage(t catalog.Template) *platformv1.CatalogTemplate {
+// catalogProbeMessage maps a runtimeconfig probe onto the shared proto probe.
+func catalogProbeMessage(probe runtimeconfig.Probe) *platformv1.RuntimeProbe {
+	return &platformv1.RuntimeProbe{Path: probe.Path, InitialDelaySeconds: probe.InitialDelaySeconds, PeriodSeconds: probe.PeriodSeconds, TimeoutSeconds: probe.TimeoutSeconds, FailureThreshold: probe.FailureThreshold}
+}
+
+// builtinEntry wraps a registry template into the catalog entry view; used
+// only when the DB-backed catalog service is not wired (isolated handler
+// tests). Registry templates are validated at startup, so marshalling the
+// canonical spec JSON cannot fail.
+func builtinEntry(t catalog.Template) catalogdomain.Entry {
+	data, _ := catalog.MarshalSpecJSON(t)
+	return catalogdomain.Entry{ID: t.ID, Slug: t.ID, Source: catalogdomain.SourceBuiltin, Enabled: true, Revision: 1, Spec: t, SpecJSON: string(data)}
+}
+
+// catalogEntryMessage assembles the full proto template from one catalog
+// entry: the declarative spec fields, the row state (source/enabled/revision/
+// sort order) and the canonical spec JSON for admin round-trips.
+func catalogEntryMessage(item catalogdomain.Entry) *platformv1.CatalogTemplate {
+	t := item.Spec
 	message := &platformv1.CatalogTemplate{Id: t.ID, Name: t.Name, Category: t.Category, Summary: t.Summary, Description: t.Description, DefaultVersion: t.DefaultVersion, Versions: t.Versions, RuntimeType: t.RuntimeType, Port: t.Port, ResourceNote: t.ResourceNote,
-		DefaultResources: &platformv1.RuntimeResources{CpuRequestMilli: t.DefaultResources.CPURequestMilli, CpuLimitMilli: t.DefaultResources.CPULimitMilli, MemoryRequestMib: t.DefaultResources.MemoryRequestMiB, MemoryLimitMib: t.DefaultResources.MemoryLimitMiB}}
+		DefaultResources: &platformv1.RuntimeResources{CpuRequestMilli: t.DefaultResources.CPURequestMilli, CpuLimitMilli: t.DefaultResources.CPULimitMilli, MemoryRequestMib: t.DefaultResources.MemoryRequestMiB, MemoryLimitMib: t.DefaultResources.MemoryLimitMiB},
+		Source:           item.Source, Enabled: item.Enabled, Revision: item.Revision, ImageTemplate: t.ImageTemplate, ConnectionTemplate: t.ConnectionTemplate, Command: t.Command, Args: t.Args, Probe: catalogProbeMessage(t.Probe), SpecJson: item.SpecJSON, UpdatedAt: timestamp(item.UpdatedAt), SortOrder: item.SortOrder}
+	if t.Backup != nil {
+		message.BackupEngine = t.Backup.Engine
+	}
 	for _, extra := range t.ExtraPorts {
 		message.ExtraPorts = append(message.ExtraPorts, &platformv1.RuntimePort{Name: extra.Name, Port: extra.Port})
 	}
@@ -81,6 +106,12 @@ func catalogTemplateMessage(t catalog.Template) *platformv1.CatalogTemplate {
 		message.Variables = append(message.Variables, &platformv1.TemplateVariableSpec{Name: variable.Name, Label: variable.Label, DefaultValue: variable.DefaultValue, Sensitive: variable.Sensitive, AutoGenerate: variable.AutoGenerate, Editable: variable.Editable, Description: variable.Description})
 	}
 	return message
+}
+
+// catalogTemplateMessage keeps the builtin-only projection used when the
+// DB-backed catalog service is absent; production paths always carry entries.
+func catalogTemplateMessage(t catalog.Template) *platformv1.CatalogTemplate {
+	return catalogEntryMessage(builtinEntry(t))
 }
 
 func catalogOperationMessage(o deployment.Operation) *platformv1.DeploymentOperation {
@@ -97,9 +128,12 @@ func catalogRuntimePorts(ports []runtimeconfig.ExtraPort) []*platformv1.RuntimeP
 
 // connectionMessage assembles the connection card from the runtime config view
 // and (for template applications) the rendered template connection template.
+// Template specs resolve through the DB-backed catalog service (falling back
+// to the builtin registry only when it is not wired), so cards keep rendering
+// after a template is disabled or edited.
 // When reveal is false, sensitive values stay masked; when reveal is true the
 // caller must have obtained the plaintext values through the audited reveal.
-func connectionMessage(app application.View, ws workspace.View, cfg runtimeconfig.View, baseDomain string, reveal bool, vars map[string]string) *platformv1.ApplicationConnection {
+func connectionMessage(ctx context.Context, catalogService *catalogdomain.Service, app application.View, ws workspace.View, cfg runtimeconfig.View, baseDomain string, reveal bool, vars map[string]string) (*platformv1.ApplicationConnection, error) {
 	message := &platformv1.ApplicationConnection{WorkspaceId: app.WorkspaceID, ApplicationId: app.ID, TemplateId: app.TemplateID, RuntimeType: cfg.Type, InternalHost: catalog.InternalHost(app.Name, ws.Slug), ShortHost: catalog.ShortHost(app.Name), ServicePort: cfg.Port, SecretsRevealed: reveal}
 	if baseDomain != "" && app.AddressSuffix != "" && cfg.Type == runtimeconfig.TypeHTTP {
 		message.DefaultDomain = app.Name + "-" + app.AddressSuffix + "." + baseDomain
@@ -114,9 +148,19 @@ func connectionMessage(app application.View, ws workspace.View, cfg runtimeconfi
 		}
 	}
 	if app.TemplateID != "" {
-		if template, ok := catalog.Get(app.TemplateID); ok {
-			message.TemplateName = template.Name
-			info := catalog.RenderConnection(template, message.InternalHost, cfg.Port, message.DefaultDomain, vars, reveal)
+		item, found := catalogdomain.Entry{}, false
+		if catalogService != nil {
+			resolved, lookupFound, lookupErr := catalogService.Lookup(ctx, app.TemplateID)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			item, found = resolved, lookupFound
+		} else if template, ok := catalog.Get(app.TemplateID); ok {
+			item, found = builtinEntry(template), true
+		}
+		if found {
+			message.TemplateName = item.Spec.Name
+			info := catalog.RenderConnection(item.Spec, message.InternalHost, cfg.Port, message.DefaultDomain, vars, reveal)
 			message.ConnectionUrl = info.ConnectionURL
 			message.SecretsRevealed = info.SecretsRevealed
 			for _, field := range info.Fields {
@@ -131,7 +175,7 @@ func connectionMessage(app application.View, ws workspace.View, cfg runtimeconfi
 			message.Fields = append(message.Fields, &platformv1.ConnectionCredential{Name: variable.Name, Label: variable.Name, Value: vars[variable.Name], Sensitive: variable.Sensitive})
 		}
 	}
-	return message
+	return message, nil
 }
 
 // resolveConnection loads the app, workspace, latest runtime config and base
@@ -154,13 +198,12 @@ func (h *CatalogHandler) resolveConnection(ctx context.Context, p authorization.
 	if err != nil {
 		return nil, err
 	}
-	return connectionMessage(app, ws, cfg, baseDomain, reveal, vars), nil
+	return connectionMessage(ctx, h.deps.Catalog, app, ws, cfg, baseDomain, reveal, vars)
 }
 
 func (h *CatalogHandler) ListTemplates(ctx context.Context, req *connect.Request[platformv1.ListTemplatesRequest]) (*connect.Response[platformv1.ListTemplatesResponse], error) {
-	// Templates are instance-level public metadata: any authenticated principal
-	// may list them; the principal itself is not needed further.
-	if _, authErr := authorization.FromContext(ctx); authErr != nil {
+	p, authErr := authorization.FromContext(ctx)
+	if authErr != nil {
 		return nil, RPCError(h.Log, authErr)
 	}
 	switch req.Msg.Category {
@@ -169,6 +212,18 @@ func (h *CatalogHandler) ListTemplates(ctx context.Context, req *connect.Request
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("分类只支持 DATABASE、MQ、STORAGE 或 APP"))
 	}
 	response := &platformv1.ListTemplatesResponse{}
+	if h.deps.Catalog != nil {
+		// The DB-backed catalog filters disabled entries for non-admins itself
+		// and keeps the stable sort order.
+		entries, err := h.deps.Catalog.List(ctx, p, req.Msg.Category, req.Msg.IncludeDisabled)
+		if err != nil {
+			return nil, catalogError(h.Log, err)
+		}
+		for _, item := range entries {
+			response.Templates = append(response.Templates, catalogEntryMessage(item))
+		}
+		return connect.NewResponse(response), nil
+	}
 	for _, template := range catalog.List(req.Msg.Category) {
 		response.Templates = append(response.Templates, catalogTemplateMessage(template))
 	}
@@ -194,9 +249,24 @@ func (h *CatalogHandler) DeployTemplate(ctx context.Context, req *connect.Reques
 	if key == "" || key != strings.TrimSpace(key) || len(key) > 128 || !utf8.ValidString(key) || strings.ContainsAny(key, "\x00\r\n") {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("必须提供1～128字节的幂等键"))
 	}
-	template, ok := catalog.Get(msg.TemplateId)
-	if !ok {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("模板不存在"))
+	// Template specs live in the DB-backed catalog; a disabled template cannot
+	// be newly deployed by anyone (deployed applications keep their snapshot).
+	var template catalog.Template
+	if h.deps.Catalog != nil {
+		item, found, err := h.deps.Catalog.Lookup(ctx, msg.TemplateId)
+		if err != nil {
+			return nil, catalogError(h.Log, err)
+		}
+		if !found || !item.Enabled {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("模板不存在或已停用"))
+		}
+		template = item.Spec
+	} else {
+		resolved, ok := catalog.Get(msg.TemplateId)
+		if !ok {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("模板不存在"))
+		}
+		template = resolved
 	}
 	ws, err := h.deps.Workspaces.Get(ctx, p, msg.WorkspaceId, "")
 	if err != nil {
@@ -300,4 +370,100 @@ func (h *CatalogHandler) RevealApplicationConnection(ctx context.Context, req *c
 		return nil, catalogError(h.Log, err)
 	}
 	return connect.NewResponse(&platformv1.RevealApplicationConnectionResponse{Connection: connection}), nil
+}
+
+// The five admin RPCs below manage the DB-backed catalog itself. Authorization
+// (instance admin) and optimistic revision checks live in the domain service;
+// failures map through catalogError to InvalidArgument / Aborted / NotFound.
+
+func (h *CatalogHandler) GetTemplate(ctx context.Context, req *connect.Request[platformv1.GetTemplateRequest]) (*connect.Response[platformv1.GetTemplateResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	if h.deps.Catalog == nil {
+		if template, ok := catalog.Get(req.Msg.TemplateId); ok {
+			return connect.NewResponse(&platformv1.GetTemplateResponse{Template: catalogTemplateMessage(template)}), nil
+		}
+		return nil, connect.NewError(connect.CodeNotFound, authorization.ErrNotFound)
+	}
+	item, err := h.deps.Catalog.Get(ctx, p, req.Msg.TemplateId)
+	if err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.GetTemplateResponse{Template: catalogEntryMessage(item)}), nil
+}
+
+func (h *CatalogHandler) CreateTemplate(ctx context.Context, req *connect.Request[platformv1.CreateTemplateRequest]) (*connect.Response[platformv1.CreateTemplateResponse], error) {
+	if h.deps.Catalog == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("目录服务未装配"))
+	}
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	item, err := h.deps.Catalog.Create(ctx, p, req.Msg.SpecText, req.Msg.Enabled, req.Msg.SortOrder)
+	if err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.CreateTemplateResponse{Template: catalogEntryMessage(item)}), nil
+}
+
+func (h *CatalogHandler) UpdateTemplate(ctx context.Context, req *connect.Request[platformv1.UpdateTemplateRequest]) (*connect.Response[platformv1.UpdateTemplateResponse], error) {
+	if h.deps.Catalog == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("目录服务未装配"))
+	}
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	item, err := h.deps.Catalog.Update(ctx, p, req.Msg.TemplateId, req.Msg.SpecText, req.Msg.SortOrder, req.Msg.ExpectedRevision)
+	if err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.UpdateTemplateResponse{Template: catalogEntryMessage(item)}), nil
+}
+
+func (h *CatalogHandler) SetTemplateEnabled(ctx context.Context, req *connect.Request[platformv1.SetTemplateEnabledRequest]) (*connect.Response[platformv1.SetTemplateEnabledResponse], error) {
+	if h.deps.Catalog == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("目录服务未装配"))
+	}
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	item, err := h.deps.Catalog.SetEnabled(ctx, p, req.Msg.TemplateId, req.Msg.Enabled, req.Msg.ExpectedRevision)
+	if err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.SetTemplateEnabledResponse{Template: catalogEntryMessage(item)}), nil
+}
+
+func (h *CatalogHandler) DeleteTemplate(ctx context.Context, req *connect.Request[platformv1.DeleteTemplateRequest]) (*connect.Response[platformv1.DeleteTemplateResponse], error) {
+	if h.deps.Catalog == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("目录服务未装配"))
+	}
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	if err := h.deps.Catalog.Delete(ctx, p, req.Msg.TemplateId, req.Msg.ExpectedRevision); err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.DeleteTemplateResponse{}), nil
+}
+
+func (h *CatalogHandler) ResetBuiltinTemplate(ctx context.Context, req *connect.Request[platformv1.ResetBuiltinTemplateRequest]) (*connect.Response[platformv1.ResetBuiltinTemplateResponse], error) {
+	if h.deps.Catalog == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("目录服务未装配"))
+	}
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	item, err := h.deps.Catalog.ResetBuiltin(ctx, p, req.Msg.TemplateId)
+	if err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.ResetBuiltinTemplateResponse{Template: catalogEntryMessage(item)}), nil
 }

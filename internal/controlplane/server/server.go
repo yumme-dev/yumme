@@ -21,6 +21,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/buildsecret"
+	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/enrollment"
 	"github.com/yumme-dev/yumme/internal/domains/gitsource"
@@ -102,6 +103,7 @@ type Server struct {
 	Builds           *build.Service
 	BuildSecrets     *buildsecret.Service
 	RuntimeConfigs   *runtimeconfig.Service
+	Catalog          *catalogdomain.Service
 	Deployments      *deployment.Service
 	GitSources       *gitsource.Service
 	Enrollment       *enrollment.Service
@@ -179,6 +181,13 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	}
 	access, err := authorization.NewAccess(db)
 	if err != nil {
+		_ = store.Close(db)
+		return nil, err
+	}
+	// Seed built-in declarative templates idempotently (ON CONFLICT (slug) DO NOTHING)
+	// so operator edits or disabled states are never overwritten on restart.
+	catalogService := catalogdomain.NewService(db, access)
+	if err := catalogService.SeedBuiltins(ctx); err != nil {
 		_ = store.Close(db)
 		return nil, err
 	}
@@ -382,7 +391,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	mount(transport.NewBuildSecretHandler(secretService, log, rpcOptions...))
 	mount(transport.NewDeploymentHandler(deploymentService, log, rpcOptions...))
 	mount(transport.NewGitSourceHandler(gitSourceService, buildService, log, rpcOptions...))
-	mount(transport.NewCatalogHandler(transport.CatalogDeps{Workspaces: workspaceService, Applications: applicationService, RuntimeConfigs: configService, Deployments: deploymentService, Inventory: inventoryService}, log, rpcOptions...))
+	mount(transport.NewCatalogHandler(transport.CatalogDeps{Workspaces: workspaceService, Applications: applicationService, RuntimeConfigs: configService, Deployments: deploymentService, Inventory: inventoryService, Catalog: catalogService}, log, rpcOptions...))
 	mount(transport.NewEnrollmentHandler(enrollmentService, log, rpcOptions...))
 	if oauthService != nil {
 		// 全局管理员专用 OAuth 客户端管理；oauthService 未装配（未配置 OAuthKey）时失败关闭不注册。
@@ -428,6 +437,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		GitSources:     gitSourceService,
 		Inventory:      inventoryService,
 		Audit:          auditService,
+		Catalog:        catalogService,
 	}
 	if enrollmentService != nil {
 		mcpServices.Enrollment = enrollmentService
@@ -593,7 +603,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	if obs.MetricsHandler != nil {
 		admin.Handle("/metrics", obs.MetricsHandler)
 	}
-	product = &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, artifactVerifier: buildVerifier, artifactDeleter: buildDeleter, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: sharedRedis, terminalBroker: terminalBroker}
+	product = &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Catalog: catalogService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, artifactVerifier: buildVerifier, artifactDeleter: buildDeleter, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: sharedRedis, terminalBroker: terminalBroker}
 	// 请求外后台循环与 Server 同生命周期；Close 时先停循环再释放数据库与会话。
 	product.lifecycle = product.startLifecycle()
 	// Assembly fully succeeded: disarm the deferred shared-Redis close.

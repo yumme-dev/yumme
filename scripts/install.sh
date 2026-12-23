@@ -45,7 +45,7 @@ REGISTRY_MIRROR="${YUMME_REGISTRY_MIRROR:-}"
 YUMME_VERSION="${YUMME_VERSION:-latest}"
 GITHUB_REPO="${YUMME_GITHUB_REPO:-yumme-dev/yumme}"
 BUNDLE_URL="${YUMME_BUNDLE_URL:-}"
-RAILPACK_FRONTEND_IMAGE="${YUMME_RAILPACK_FRONTEND_IMAGE:-ghcr.io/railwayapp/railpack-frontend:v0.43.0@sha256:39cd5231c0a33c8809eb0ec0b72d60de890125e5016531701f2eb8866722ee94}"
+RAILPACK_FRONTEND_IMAGE="${YUMME_RAILPACK_FRONTEND_IMAGE:-ghcr.io/railwayapp/railpack-frontend:v0.43.0@sha256:355ef61fae6f2551103cd8b10c710cb07167dd353d561f15c69b8d7ac1c676cc}"
 NON_INTERACTIVE=false
 DRY_RUN=false
 JSON_OUTPUT=false
@@ -567,8 +567,12 @@ WARNINGS=()
 if [[ "${OS_NAME}" != "linux" && "${DRY_RUN}" != "true" ]]; then
   emit_error 10 "生产安装仅支持 Linux 主机（当前: ${OS_NAME}）" "本地开发请使用 make dev；若仅做配置预检可加 --dry-run"
 fi
-if [[ "${ARCH}" != "amd64" && "${DRY_RUN}" != "true" && "${FORCE}" != "true" ]]; then
-  emit_error 10 "当前一期执行构建与运行仅认证 linux/amd64（当前: ${ARCH}）" "如需强行测试请追加 --force"
+# Accept both amd64 and arm64 hosts: k3s and all All-in-One container images
+# (postgres, redis, rustfs, registry, buildkit, yumme-server, yumme-worker,
+# railpack-frontend) ship multi-arch manifests; other architectures still
+# require --force.
+if [[ "${ARCH}" != "amd64" && "${ARCH}" != "arm64" && "${DRY_RUN}" != "true" && "${FORCE}" != "true" ]]; then
+  emit_error 10 "当前受管应用仅认证 linux/amd64 与 linux/arm64 主机（当前: ${ARCH}）" "如需强行测试请追加 --force"
 fi
 if [[ "${EUID:-$(id -u)}" -ne 0 && "${DRY_RUN}" != "true" ]]; then
   emit_error 10 "安装 k3s 与系统配置需要 root 权限" "请使用 sudo bash scripts/install.sh ..."

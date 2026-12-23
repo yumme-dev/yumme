@@ -11,6 +11,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/buildsecret"
+	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/enrollment"
 	"github.com/yumme-dev/yumme/internal/domains/gitsource"
@@ -197,7 +198,8 @@ type OIDCProviders interface {
 }
 
 // Services 为已装配的业务服务；业务服务必须在每次操作内重查实时权限。
-// 未配置的服务不会暴露为可成功调用的假能力。
+// 未配置的服务不会暴露为可成功调用的假能力。Catalog 是数据库模板目录域；
+// 为 nil 时目录工具回退到内置模板注册表（仅供隔离测试）。
 type Services struct {
 	Identity       Identity
 	Workspaces     Workspaces
@@ -213,4 +215,5 @@ type Services struct {
 	Audit          Audit
 	OAuthAdmin     OAuthAdmin
 	OIDCProviders  OIDCProviders
+	Catalog        *catalogdomain.Service
 }

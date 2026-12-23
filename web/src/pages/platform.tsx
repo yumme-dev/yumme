@@ -3,6 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  Blocks,
   Container,
   FileClock,
   FolderKanban,
@@ -54,13 +55,14 @@ import { AuditEvents } from "./audit";
 import { PlatformSetup } from "./platform-setup";
 import { NodesPage, OIDCProvidersPage, PolicyPage, RegistriesPage, RuntimeSettingsPage } from "./inventory";
 import { SystemStatusPage } from "./system-status";
+import { TemplatesPage } from "./templates";
 
 export function PlatformPage({
   users = false,
   tab,
 }: {
   users?: boolean;
-  tab?: "nodes" | "registries" | "system" | "policy" | "settings" | "oidc" | "oauth-clients" | "audit";
+  tab?: "nodes" | "registries" | "templates" | "system" | "policy" | "settings" | "oidc" | "oauth-clients" | "audit";
 }) {
   const user = useUser();
   const session = useQuery(sessionOptions);
@@ -77,6 +79,7 @@ export function PlatformPage({
   const infraItems = [
     { to: "/platform/nodes", label: "执行节点", icon: Server, active: activeKey === "nodes" },
     { to: "/platform/registries", label: "输出仓库", icon: Container, active: activeKey === "registries" },
+    { to: "/platform/templates", label: "应用模板", icon: Blocks, active: activeKey === "templates" },
     ...(showSystemStatus
       ? [{ to: "/platform/system", label: "系统状态", icon: Activity, active: activeKey === "system" }]
       : []),
@@ -121,6 +124,8 @@ export function PlatformPage({
         <NodesPage />
       ) : tab === "registries" ? (
         <RegistriesPage />
+      ) : tab === "templates" ? (
+        <TemplatesPage />
       ) : tab === "system" ? (
         <SystemStatusPage />
       ) : tab === "policy" ? (
@@ -144,6 +149,7 @@ export const PlatformWorkspacesRoute = () => <PlatformPage />;
 export const PlatformUsersRoute = () => <PlatformPage users />;
 export const PlatformNodesRoute = () => <PlatformPage tab="nodes" />;
 export const PlatformRegistriesRoute = () => <PlatformPage tab="registries" />;
+export const PlatformTemplatesRoute = () => <PlatformPage tab="templates" />;
 export const PlatformSystemRoute = () => <PlatformPage tab="system" />;
 export const PlatformPolicyRoute = () => <PlatformPage tab="policy" />;
 export const PlatformOAuthClientsRoute = () => <PlatformPage tab="oauth-clients" />;

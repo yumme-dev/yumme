@@ -45,6 +45,24 @@ const (
 	// CatalogServiceRevealApplicationConnectionProcedure is the fully-qualified name of the
 	// CatalogService's RevealApplicationConnection RPC.
 	CatalogServiceRevealApplicationConnectionProcedure = "/platform.v1.CatalogService/RevealApplicationConnection"
+	// CatalogServiceGetTemplateProcedure is the fully-qualified name of the CatalogService's
+	// GetTemplate RPC.
+	CatalogServiceGetTemplateProcedure = "/platform.v1.CatalogService/GetTemplate"
+	// CatalogServiceCreateTemplateProcedure is the fully-qualified name of the CatalogService's
+	// CreateTemplate RPC.
+	CatalogServiceCreateTemplateProcedure = "/platform.v1.CatalogService/CreateTemplate"
+	// CatalogServiceUpdateTemplateProcedure is the fully-qualified name of the CatalogService's
+	// UpdateTemplate RPC.
+	CatalogServiceUpdateTemplateProcedure = "/platform.v1.CatalogService/UpdateTemplate"
+	// CatalogServiceSetTemplateEnabledProcedure is the fully-qualified name of the CatalogService's
+	// SetTemplateEnabled RPC.
+	CatalogServiceSetTemplateEnabledProcedure = "/platform.v1.CatalogService/SetTemplateEnabled"
+	// CatalogServiceDeleteTemplateProcedure is the fully-qualified name of the CatalogService's
+	// DeleteTemplate RPC.
+	CatalogServiceDeleteTemplateProcedure = "/platform.v1.CatalogService/DeleteTemplate"
+	// CatalogServiceResetBuiltinTemplateProcedure is the fully-qualified name of the CatalogService's
+	// ResetBuiltinTemplate RPC.
+	CatalogServiceResetBuiltinTemplateProcedure = "/platform.v1.CatalogService/ResetBuiltinTemplate"
 )
 
 // CatalogServiceClient is a client for the platform.v1.CatalogService service.
@@ -53,6 +71,12 @@ type CatalogServiceClient interface {
 	DeployTemplate(context.Context, *connect.Request[v1.DeployTemplateRequest]) (*connect.Response[v1.DeployTemplateResponse], error)
 	GetApplicationConnection(context.Context, *connect.Request[v1.GetApplicationConnectionRequest]) (*connect.Response[v1.GetApplicationConnectionResponse], error)
 	RevealApplicationConnection(context.Context, *connect.Request[v1.RevealApplicationConnectionRequest]) (*connect.Response[v1.RevealApplicationConnectionResponse], error)
+	GetTemplate(context.Context, *connect.Request[v1.GetTemplateRequest]) (*connect.Response[v1.GetTemplateResponse], error)
+	CreateTemplate(context.Context, *connect.Request[v1.CreateTemplateRequest]) (*connect.Response[v1.CreateTemplateResponse], error)
+	UpdateTemplate(context.Context, *connect.Request[v1.UpdateTemplateRequest]) (*connect.Response[v1.UpdateTemplateResponse], error)
+	SetTemplateEnabled(context.Context, *connect.Request[v1.SetTemplateEnabledRequest]) (*connect.Response[v1.SetTemplateEnabledResponse], error)
+	DeleteTemplate(context.Context, *connect.Request[v1.DeleteTemplateRequest]) (*connect.Response[v1.DeleteTemplateResponse], error)
+	ResetBuiltinTemplate(context.Context, *connect.Request[v1.ResetBuiltinTemplateRequest]) (*connect.Response[v1.ResetBuiltinTemplateResponse], error)
 }
 
 // NewCatalogServiceClient constructs a client for the platform.v1.CatalogService service. By
@@ -90,6 +114,42 @@ func NewCatalogServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(catalogServiceMethods.ByName("RevealApplicationConnection")),
 			connect.WithClientOptions(opts...),
 		),
+		getTemplate: connect.NewClient[v1.GetTemplateRequest, v1.GetTemplateResponse](
+			httpClient,
+			baseURL+CatalogServiceGetTemplateProcedure,
+			connect.WithSchema(catalogServiceMethods.ByName("GetTemplate")),
+			connect.WithClientOptions(opts...),
+		),
+		createTemplate: connect.NewClient[v1.CreateTemplateRequest, v1.CreateTemplateResponse](
+			httpClient,
+			baseURL+CatalogServiceCreateTemplateProcedure,
+			connect.WithSchema(catalogServiceMethods.ByName("CreateTemplate")),
+			connect.WithClientOptions(opts...),
+		),
+		updateTemplate: connect.NewClient[v1.UpdateTemplateRequest, v1.UpdateTemplateResponse](
+			httpClient,
+			baseURL+CatalogServiceUpdateTemplateProcedure,
+			connect.WithSchema(catalogServiceMethods.ByName("UpdateTemplate")),
+			connect.WithClientOptions(opts...),
+		),
+		setTemplateEnabled: connect.NewClient[v1.SetTemplateEnabledRequest, v1.SetTemplateEnabledResponse](
+			httpClient,
+			baseURL+CatalogServiceSetTemplateEnabledProcedure,
+			connect.WithSchema(catalogServiceMethods.ByName("SetTemplateEnabled")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteTemplate: connect.NewClient[v1.DeleteTemplateRequest, v1.DeleteTemplateResponse](
+			httpClient,
+			baseURL+CatalogServiceDeleteTemplateProcedure,
+			connect.WithSchema(catalogServiceMethods.ByName("DeleteTemplate")),
+			connect.WithClientOptions(opts...),
+		),
+		resetBuiltinTemplate: connect.NewClient[v1.ResetBuiltinTemplateRequest, v1.ResetBuiltinTemplateResponse](
+			httpClient,
+			baseURL+CatalogServiceResetBuiltinTemplateProcedure,
+			connect.WithSchema(catalogServiceMethods.ByName("ResetBuiltinTemplate")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -99,6 +159,12 @@ type catalogServiceClient struct {
 	deployTemplate              *connect.Client[v1.DeployTemplateRequest, v1.DeployTemplateResponse]
 	getApplicationConnection    *connect.Client[v1.GetApplicationConnectionRequest, v1.GetApplicationConnectionResponse]
 	revealApplicationConnection *connect.Client[v1.RevealApplicationConnectionRequest, v1.RevealApplicationConnectionResponse]
+	getTemplate                 *connect.Client[v1.GetTemplateRequest, v1.GetTemplateResponse]
+	createTemplate              *connect.Client[v1.CreateTemplateRequest, v1.CreateTemplateResponse]
+	updateTemplate              *connect.Client[v1.UpdateTemplateRequest, v1.UpdateTemplateResponse]
+	setTemplateEnabled          *connect.Client[v1.SetTemplateEnabledRequest, v1.SetTemplateEnabledResponse]
+	deleteTemplate              *connect.Client[v1.DeleteTemplateRequest, v1.DeleteTemplateResponse]
+	resetBuiltinTemplate        *connect.Client[v1.ResetBuiltinTemplateRequest, v1.ResetBuiltinTemplateResponse]
 }
 
 // ListTemplates calls platform.v1.CatalogService.ListTemplates.
@@ -121,12 +187,48 @@ func (c *catalogServiceClient) RevealApplicationConnection(ctx context.Context, 
 	return c.revealApplicationConnection.CallUnary(ctx, req)
 }
 
+// GetTemplate calls platform.v1.CatalogService.GetTemplate.
+func (c *catalogServiceClient) GetTemplate(ctx context.Context, req *connect.Request[v1.GetTemplateRequest]) (*connect.Response[v1.GetTemplateResponse], error) {
+	return c.getTemplate.CallUnary(ctx, req)
+}
+
+// CreateTemplate calls platform.v1.CatalogService.CreateTemplate.
+func (c *catalogServiceClient) CreateTemplate(ctx context.Context, req *connect.Request[v1.CreateTemplateRequest]) (*connect.Response[v1.CreateTemplateResponse], error) {
+	return c.createTemplate.CallUnary(ctx, req)
+}
+
+// UpdateTemplate calls platform.v1.CatalogService.UpdateTemplate.
+func (c *catalogServiceClient) UpdateTemplate(ctx context.Context, req *connect.Request[v1.UpdateTemplateRequest]) (*connect.Response[v1.UpdateTemplateResponse], error) {
+	return c.updateTemplate.CallUnary(ctx, req)
+}
+
+// SetTemplateEnabled calls platform.v1.CatalogService.SetTemplateEnabled.
+func (c *catalogServiceClient) SetTemplateEnabled(ctx context.Context, req *connect.Request[v1.SetTemplateEnabledRequest]) (*connect.Response[v1.SetTemplateEnabledResponse], error) {
+	return c.setTemplateEnabled.CallUnary(ctx, req)
+}
+
+// DeleteTemplate calls platform.v1.CatalogService.DeleteTemplate.
+func (c *catalogServiceClient) DeleteTemplate(ctx context.Context, req *connect.Request[v1.DeleteTemplateRequest]) (*connect.Response[v1.DeleteTemplateResponse], error) {
+	return c.deleteTemplate.CallUnary(ctx, req)
+}
+
+// ResetBuiltinTemplate calls platform.v1.CatalogService.ResetBuiltinTemplate.
+func (c *catalogServiceClient) ResetBuiltinTemplate(ctx context.Context, req *connect.Request[v1.ResetBuiltinTemplateRequest]) (*connect.Response[v1.ResetBuiltinTemplateResponse], error) {
+	return c.resetBuiltinTemplate.CallUnary(ctx, req)
+}
+
 // CatalogServiceHandler is an implementation of the platform.v1.CatalogService service.
 type CatalogServiceHandler interface {
 	ListTemplates(context.Context, *connect.Request[v1.ListTemplatesRequest]) (*connect.Response[v1.ListTemplatesResponse], error)
 	DeployTemplate(context.Context, *connect.Request[v1.DeployTemplateRequest]) (*connect.Response[v1.DeployTemplateResponse], error)
 	GetApplicationConnection(context.Context, *connect.Request[v1.GetApplicationConnectionRequest]) (*connect.Response[v1.GetApplicationConnectionResponse], error)
 	RevealApplicationConnection(context.Context, *connect.Request[v1.RevealApplicationConnectionRequest]) (*connect.Response[v1.RevealApplicationConnectionResponse], error)
+	GetTemplate(context.Context, *connect.Request[v1.GetTemplateRequest]) (*connect.Response[v1.GetTemplateResponse], error)
+	CreateTemplate(context.Context, *connect.Request[v1.CreateTemplateRequest]) (*connect.Response[v1.CreateTemplateResponse], error)
+	UpdateTemplate(context.Context, *connect.Request[v1.UpdateTemplateRequest]) (*connect.Response[v1.UpdateTemplateResponse], error)
+	SetTemplateEnabled(context.Context, *connect.Request[v1.SetTemplateEnabledRequest]) (*connect.Response[v1.SetTemplateEnabledResponse], error)
+	DeleteTemplate(context.Context, *connect.Request[v1.DeleteTemplateRequest]) (*connect.Response[v1.DeleteTemplateResponse], error)
+	ResetBuiltinTemplate(context.Context, *connect.Request[v1.ResetBuiltinTemplateRequest]) (*connect.Response[v1.ResetBuiltinTemplateResponse], error)
 }
 
 // NewCatalogServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -160,6 +262,42 @@ func NewCatalogServiceHandler(svc CatalogServiceHandler, opts ...connect.Handler
 		connect.WithSchema(catalogServiceMethods.ByName("RevealApplicationConnection")),
 		connect.WithHandlerOptions(opts...),
 	)
+	catalogServiceGetTemplateHandler := connect.NewUnaryHandler(
+		CatalogServiceGetTemplateProcedure,
+		svc.GetTemplate,
+		connect.WithSchema(catalogServiceMethods.ByName("GetTemplate")),
+		connect.WithHandlerOptions(opts...),
+	)
+	catalogServiceCreateTemplateHandler := connect.NewUnaryHandler(
+		CatalogServiceCreateTemplateProcedure,
+		svc.CreateTemplate,
+		connect.WithSchema(catalogServiceMethods.ByName("CreateTemplate")),
+		connect.WithHandlerOptions(opts...),
+	)
+	catalogServiceUpdateTemplateHandler := connect.NewUnaryHandler(
+		CatalogServiceUpdateTemplateProcedure,
+		svc.UpdateTemplate,
+		connect.WithSchema(catalogServiceMethods.ByName("UpdateTemplate")),
+		connect.WithHandlerOptions(opts...),
+	)
+	catalogServiceSetTemplateEnabledHandler := connect.NewUnaryHandler(
+		CatalogServiceSetTemplateEnabledProcedure,
+		svc.SetTemplateEnabled,
+		connect.WithSchema(catalogServiceMethods.ByName("SetTemplateEnabled")),
+		connect.WithHandlerOptions(opts...),
+	)
+	catalogServiceDeleteTemplateHandler := connect.NewUnaryHandler(
+		CatalogServiceDeleteTemplateProcedure,
+		svc.DeleteTemplate,
+		connect.WithSchema(catalogServiceMethods.ByName("DeleteTemplate")),
+		connect.WithHandlerOptions(opts...),
+	)
+	catalogServiceResetBuiltinTemplateHandler := connect.NewUnaryHandler(
+		CatalogServiceResetBuiltinTemplateProcedure,
+		svc.ResetBuiltinTemplate,
+		connect.WithSchema(catalogServiceMethods.ByName("ResetBuiltinTemplate")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/platform.v1.CatalogService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case CatalogServiceListTemplatesProcedure:
@@ -170,6 +308,18 @@ func NewCatalogServiceHandler(svc CatalogServiceHandler, opts ...connect.Handler
 			catalogServiceGetApplicationConnectionHandler.ServeHTTP(w, r)
 		case CatalogServiceRevealApplicationConnectionProcedure:
 			catalogServiceRevealApplicationConnectionHandler.ServeHTTP(w, r)
+		case CatalogServiceGetTemplateProcedure:
+			catalogServiceGetTemplateHandler.ServeHTTP(w, r)
+		case CatalogServiceCreateTemplateProcedure:
+			catalogServiceCreateTemplateHandler.ServeHTTP(w, r)
+		case CatalogServiceUpdateTemplateProcedure:
+			catalogServiceUpdateTemplateHandler.ServeHTTP(w, r)
+		case CatalogServiceSetTemplateEnabledProcedure:
+			catalogServiceSetTemplateEnabledHandler.ServeHTTP(w, r)
+		case CatalogServiceDeleteTemplateProcedure:
+			catalogServiceDeleteTemplateHandler.ServeHTTP(w, r)
+		case CatalogServiceResetBuiltinTemplateProcedure:
+			catalogServiceResetBuiltinTemplateHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -193,4 +343,28 @@ func (UnimplementedCatalogServiceHandler) GetApplicationConnection(context.Conte
 
 func (UnimplementedCatalogServiceHandler) RevealApplicationConnection(context.Context, *connect.Request[v1.RevealApplicationConnectionRequest]) (*connect.Response[v1.RevealApplicationConnectionResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.CatalogService.RevealApplicationConnection is not implemented"))
+}
+
+func (UnimplementedCatalogServiceHandler) GetTemplate(context.Context, *connect.Request[v1.GetTemplateRequest]) (*connect.Response[v1.GetTemplateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.CatalogService.GetTemplate is not implemented"))
+}
+
+func (UnimplementedCatalogServiceHandler) CreateTemplate(context.Context, *connect.Request[v1.CreateTemplateRequest]) (*connect.Response[v1.CreateTemplateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.CatalogService.CreateTemplate is not implemented"))
+}
+
+func (UnimplementedCatalogServiceHandler) UpdateTemplate(context.Context, *connect.Request[v1.UpdateTemplateRequest]) (*connect.Response[v1.UpdateTemplateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.CatalogService.UpdateTemplate is not implemented"))
+}
+
+func (UnimplementedCatalogServiceHandler) SetTemplateEnabled(context.Context, *connect.Request[v1.SetTemplateEnabledRequest]) (*connect.Response[v1.SetTemplateEnabledResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.CatalogService.SetTemplateEnabled is not implemented"))
+}
+
+func (UnimplementedCatalogServiceHandler) DeleteTemplate(context.Context, *connect.Request[v1.DeleteTemplateRequest]) (*connect.Response[v1.DeleteTemplateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.CatalogService.DeleteTemplate is not implemented"))
+}
+
+func (UnimplementedCatalogServiceHandler) ResetBuiltinTemplate(context.Context, *connect.Request[v1.ResetBuiltinTemplateRequest]) (*connect.Response[v1.ResetBuiltinTemplateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.CatalogService.ResetBuiltinTemplate is not implemented"))
 }

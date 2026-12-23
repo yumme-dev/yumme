@@ -129,14 +129,14 @@ func TestMigrationsAreVersionedAndRepeatable(t *testing.T) {
 		t.Fatal(err)
 	}
 	if count != 1 || version != 1 {
-		t.Fatalf("applied %d migrations, highest version %d, want the single consolidated 30-table baseline (01_init.sql, Goose version 1)", count, version)
+		t.Fatalf("applied %d migrations, highest version %d, want the single consolidated 31-table baseline (01_init.sql, Goose version 1)", count, version)
 	}
 	var tables int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name <> 'goose_db_version'`).Scan(&tables); err != nil {
 		t.Fatal(err)
 	}
-	if tables != 30 {
-		t.Fatalf("business table count = %d, want 30", tables)
+	if tables != 31 {
+		t.Fatalf("business table count = %d, want 31", tables)
 	}
 }
 

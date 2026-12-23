@@ -9,6 +9,7 @@ package catalog
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -16,6 +17,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
@@ -28,57 +31,78 @@ const (
 	CategoryApp      = "APP"
 )
 
+// Backup engines supported by BackupSpec.
+const (
+	BackupEnginePostgres = "POSTGRES"
+	BackupEngineMySQL    = "MYSQL"
+	BackupEngineRedis    = "REDIS"
+)
+
 // VariableSpec describes one environment variable of a template.
 type VariableSpec struct {
-	Name         string
-	Label        string
-	DefaultValue string
-	Sensitive    bool
+	Name         string `json:"name"`
+	Label        string `json:"label,omitempty"`
+	DefaultValue string `json:"defaultValue,omitempty"`
+	Sensitive    bool   `json:"sensitive,omitempty"`
 	// AutoGenerate marks variables whose value is a freshly generated random
 	// secret at deploy time (falling back to GenerateSecret(24)).
-	AutoGenerate bool
+	AutoGenerate bool `json:"autoGenerate,omitempty"`
 	// Editable marks variables a user may override at deploy time; overrides
 	// targeting unknown or non-editable variables are rejected.
-	Editable    bool
-	Description string
+	Editable    bool   `json:"editable,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // VolumeSpec describes one persistent volume of a template.
 type VolumeSpec struct {
-	Name           string
-	MountPath      string
-	DefaultSizeGiB int64
+	Name           string `json:"name"`
+	MountPath      string `json:"mountPath"`
+	DefaultSizeGiB int64  `json:"defaultSizeGiB"`
 }
 
-// Template is a curated single-container application blueprint.
+// BackupSpec declares how a template's database can be backed up and restored.
+type BackupSpec struct {
+	Engine          string `json:"engine"`
+	UsernameVar     string `json:"usernameVar,omitempty"`
+	PasswordVar     string `json:"passwordVar,omitempty"`
+	DatabaseVar     string `json:"databaseVar,omitempty"`
+	RootPasswordVar string `json:"rootPasswordVar,omitempty"`
+	Port            int32  `json:"port,omitempty"`
+}
+
+// Template is a curated single-container application blueprint. The JSON tags
+// define the declarative spec schema persisted in catalog_templates.spec.
 type Template struct {
-	ID             string
-	Name           string
-	Category       string
-	Summary        string
-	Description    string
-	DefaultVersion string
-	Versions       []string
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Category       string   `json:"category"`
+	Summary        string   `json:"summary"`
+	Description    string   `json:"description,omitempty"`
+	DefaultVersion string   `json:"defaultVersion"`
+	Versions       []string `json:"versions"`
 	// ImageTemplate renders the final image reference by substituting
 	// {{version}}, e.g. "docker.io/library/postgres:{{version}}".
-	ImageTemplate string
+	ImageTemplate string `json:"imageTemplate"`
 	// RuntimeType is one of runtimeconfig.TypeHTTP / TypeTCP / TypeWorker.
-	RuntimeType string
-	Port        int32
-	Probe       runtimeconfig.Probe
-	ExtraPorts  []runtimeconfig.ExtraPort
-	Command     []string
-	Args        []string
-	Volumes     []VolumeSpec
+	RuntimeType string                    `json:"runtimeType"`
+	Port        int32                     `json:"port,omitempty"`
+	Probe       runtimeconfig.Probe       `json:"probe,omitempty"`
+	ExtraPorts  []runtimeconfig.ExtraPort `json:"extraPorts,omitempty"`
+	Command     []string                  `json:"command,omitempty"`
+	Args        []string                  `json:"args,omitempty"`
+	Volumes     []VolumeSpec              `json:"volumes,omitempty"`
 	// DefaultResources seeds the resource requests/limits; deploy options may
 	// only lower the limits (requests follow within Validate bounds).
-	DefaultResources runtimeconfig.Resources
-	Variables        []VariableSpec
+	DefaultResources runtimeconfig.Resources `json:"defaultResources,omitempty"`
+	Variables        []VariableSpec          `json:"variables,omitempty"`
+	// Backup declares how the template's database can be backed up and
+	// restored; nil for templates without backup support.
+	Backup *BackupSpec `json:"backup,omitempty"`
 	// ConnectionTemplate is rendered by RenderConnection with the {{host}},
 	// {{port}}, {{default_domain}} and {{VAR_NAME}} placeholders.
-	ConnectionTemplate string
+	ConnectionTemplate string `json:"connectionTemplate,omitempty"`
 	// ResourceNote carries user-facing sizing guidance for the template.
-	ResourceNote string
+	ResourceNote string `json:"resourceNote,omitempty"`
 }
 
 // DeployOptions captures the user-adjustable knobs when deploying a template.
@@ -126,13 +150,36 @@ const secretAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123
 // revealed.
 const mask = "********"
 
+// Builtins returns deep copies of all built-in templates in stable display
+// order.
+func Builtins() []Template {
+	out := make([]Template, 0, len(registry))
+	for _, tmpl := range registry {
+		out = append(out, tmpl.clone())
+	}
+	return out
+}
+
+// BuiltinByID returns a deep copy of the built-in template with the given ID.
+func BuiltinByID(id string) (Template, bool) {
+	for _, tmpl := range registry {
+		if tmpl.ID == id {
+			return tmpl.clone(), true
+		}
+	}
+	return Template{}, false
+}
+
 // List returns deep copies of the built-in templates in stable order,
 // optionally filtered by category. An empty category returns all templates.
 func List(category string) []Template {
+	if category == "" {
+		return Builtins()
+	}
 	var out []Template
-	for _, tmpl := range registry {
-		if category == "" || tmpl.Category == category {
-			out = append(out, tmpl.clone())
+	for _, tmpl := range Builtins() {
+		if tmpl.Category == category {
+			out = append(out, tmpl)
 		}
 	}
 	return out
@@ -140,12 +187,7 @@ func List(category string) []Template {
 
 // Get returns a deep copy of the built-in template with the given ID.
 func Get(id string) (Template, bool) {
-	for _, tmpl := range registry {
-		if tmpl.ID == id {
-			return tmpl.clone(), true
-		}
-	}
-	return Template{}, false
+	return BuiltinByID(id)
 }
 
 // InternalHost renders the fully qualified in-cluster DNS name of the
@@ -344,5 +386,188 @@ func (t Template) clone() Template {
 	t.Args = slices.Clone(t.Args)
 	t.Volumes = slices.Clone(t.Volumes)
 	t.Variables = slices.Clone(t.Variables)
+	if t.Backup != nil {
+		backup := *t.Backup
+		t.Backup = &backup
+	}
 	return t
+}
+
+// ============================================================================
+// Declarative spec validation and JSON codec
+// ============================================================================
+
+// slugPattern encodes the shared naming rule (workspace slugs, application
+// names and template IDs): lowercase letters, digits and hyphens, starting
+// with a letter, ending with a letter or digit, 1..30 characters. The pattern
+// already forbids trailing hyphens; consecutive hyphens are rejected
+// separately below. It is intentionally duplicated instead of importing
+// internal/lib/naming because this package only depends on the standard
+// library and internal/lib/runtimeconfig; the catalog_templates.slug CHECK
+// constraint uses the same two-part expression.
+var slugPattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
+
+// validCategory reports whether category is one of the built-in categories.
+func validCategory(category string) bool {
+	switch category {
+	case CategoryDatabase, CategoryMQ, CategoryStorage, CategoryApp:
+		return true
+	}
+	return false
+}
+
+// validateID enforces the shared slug rule for template IDs.
+func validateID(id string) error {
+	if id == "" {
+		return errors.New("模板 ID 不能为空")
+	}
+	if !slugPattern.MatchString(id) {
+		return errors.New("模板 ID 只能包含小写字母、数字和中划线，以字母开头、字母或数字结尾，长度 1～30")
+	}
+	if strings.Contains(id, "--") {
+		return errors.New("模板 ID 不能包含连续中划线")
+	}
+	return nil
+}
+
+// validateBackupSpec checks the optional backup declaration, including that
+// every referenced credential variable exists in the template's variables.
+func validateBackupSpec(spec *BackupSpec, variables []VariableSpec) error {
+	if spec == nil {
+		return nil
+	}
+	switch spec.Engine {
+	case BackupEnginePostgres, BackupEngineMySQL, BackupEngineRedis:
+	default:
+		return fmt.Errorf("备份引擎必须为 %s、%s 或 %s", BackupEnginePostgres, BackupEngineMySQL, BackupEngineRedis)
+	}
+	if spec.Port < 0 || spec.Port > 65535 {
+		return errors.New("备份端口必须在 0～65535 之间")
+	}
+	for field, name := range map[string]string{
+		"usernameVar":     spec.UsernameVar,
+		"passwordVar":     spec.PasswordVar,
+		"databaseVar":     spec.DatabaseVar,
+		"rootPasswordVar": spec.RootPasswordVar,
+	} {
+		if name == "" {
+			continue
+		}
+		if !slices.ContainsFunc(variables, func(v VariableSpec) bool { return v.Name == name }) {
+			return fmt.Errorf("备份 %s 引用的变量 %q 不在模板变量列表内", field, name)
+		}
+	}
+	return nil
+}
+
+// ValidateTemplate rejects templates that are malformed or not deployable:
+// display fields, version list, image reference, runtime type and the optional
+// backup declaration are checked individually, and the template must finally
+// render a deployment-ready runtime config through BuildDeployConfig with
+// defaults only (no deploy-time adjustments), so every template persisted to
+// the catalog deploys as-is.
+func ValidateTemplate(t Template) error {
+	if err := validateID(t.ID); err != nil {
+		return err
+	}
+	if name := strings.TrimSpace(t.Name); name == "" {
+		return errors.New("模板名称不能为空")
+	} else if utf8.RuneCountInString(name) > 64 {
+		return errors.New("模板名称最长 64 个字符")
+	}
+	if !validCategory(t.Category) {
+		return fmt.Errorf("模板分类必须为 %s、%s、%s 或 %s", CategoryDatabase, CategoryMQ, CategoryStorage, CategoryApp)
+	}
+	if summary := strings.TrimSpace(t.Summary); summary == "" {
+		return errors.New("模板简介不能为空")
+	} else if utf8.RuneCountInString(summary) > 200 {
+		return errors.New("模板简介最长 200 个字符")
+	}
+	if utf8.RuneCountInString(t.Description) > 2000 {
+		return errors.New("模板描述最长 2000 个字符")
+	}
+
+	if t.DefaultVersion == "" {
+		return errors.New("模板必须指定默认版本")
+	}
+	if !ociTagPattern.MatchString(t.DefaultVersion) {
+		return fmt.Errorf("默认版本 %q 不是合法镜像标签", t.DefaultVersion)
+	}
+	if len(t.Versions) < 1 || len(t.Versions) > 20 {
+		return errors.New("版本列表必须包含 1～20 个版本")
+	}
+	seenVersions := make(map[string]bool, len(t.Versions))
+	for _, version := range t.Versions {
+		if !ociTagPattern.MatchString(version) {
+			return fmt.Errorf("版本 %q 不是合法镜像标签", version)
+		}
+		if seenVersions[version] {
+			return fmt.Errorf("版本 %q 重复", version)
+		}
+		seenVersions[version] = true
+	}
+	if !slices.Contains(t.Versions, t.DefaultVersion) {
+		return fmt.Errorf("默认版本 %q 不在版本列表内", t.DefaultVersion)
+	}
+
+	if t.ImageTemplate == "" {
+		return errors.New("模板必须指定镜像模板")
+	}
+	if len(t.ImageTemplate) > 256 {
+		return errors.New("镜像模板最长 256 个字符")
+	}
+	for _, r := range t.ImageTemplate {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return errors.New("镜像模板不能包含空白或控制字符")
+		}
+	}
+	imageRef := strings.ReplaceAll(t.ImageTemplate, "{{version}}", t.DefaultVersion)
+	if imageRef == "" || strings.HasPrefix(imageRef, "/") || strings.HasSuffix(imageRef, "/") {
+		return fmt.Errorf("镜像引用 %q 不是合法的 OCI 镜像引用", imageRef)
+	}
+
+	switch t.RuntimeType {
+	case runtimeconfig.TypeHTTP, runtimeconfig.TypeTCP, runtimeconfig.TypeWorker:
+	default:
+		return errors.New("运行类型必须为 HTTP、TCP 或 WORKER")
+	}
+
+	if err := validateBackupSpec(t.Backup, t.Variables); err != nil {
+		return err
+	}
+
+	// Final structural invariant: the template must build a valid, confirmed
+	// runtime config from its defaults alone.
+	built, err := BuildDeployConfig(t, DeployOptions{
+		InternalHost:  "app-default.prod-default.svc.cluster.local",
+		DefaultDomain: "app-demo.example.test",
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("模板默认配置无法构建可部署运行配置: %w", err)
+	}
+	if _, err := runtimeconfig.Validate(built.RuntimeInput); err != nil {
+		return fmt.Errorf("模板默认配置未通过运行配置校验: %w", err)
+	}
+	return nil
+}
+
+// MarshalSpecJSON encodes the declarative template spec into compact JSON as
+// persisted in catalog_templates.spec.
+func MarshalSpecJSON(t Template) ([]byte, error) {
+	return json.Marshal(t)
+}
+
+// UnmarshalSpecJSON decodes a declarative template spec from JSON and returns
+// a fully independent, validated template. Unknown fields are tolerated so
+// new optional spec fields stay backward compatible; structurally invalid or
+// undeployable specs are rejected through ValidateTemplate.
+func UnmarshalSpecJSON(data []byte) (Template, error) {
+	var t Template
+	if err := json.Unmarshal(data, &t); err != nil {
+		return Template{}, fmt.Errorf("模板 JSON 解析失败: %w", err)
+	}
+	if err := ValidateTemplate(t); err != nil {
+		return Template{}, err
+	}
+	return t.clone(), nil
 }

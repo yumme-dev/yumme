@@ -1,7 +1,10 @@
 package catalog
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -507,4 +510,298 @@ func connectionFields(fields []ConnectionField) map[string]ConnectionField {
 		out[f.Name] = f
 	}
 	return out
+}
+
+// ============================================================================
+// Builtins/BuiltinByID accessors and BackupSpec metadata
+// ============================================================================
+
+func TestBuiltinsAndBuiltinByID(t *testing.T) {
+	builtins := Builtins()
+	if len(builtins) != 9 {
+		t.Fatalf("Builtins() = %d templates, want 9", len(builtins))
+	}
+	// Stable order identical to List("").
+	all := List("")
+	if !slices.EqualFunc(builtins, all, func(a, b Template) bool { return a.ID == b.ID }) {
+		t.Fatalf("Builtins() order diverges from List(\"\"): %v vs %v", ids(builtins), ids(all))
+	}
+
+	// Mutating a returned copy must not leak into the registry, including the
+	// Backup pointer.
+	builtins[0].ID = "mutated"
+	builtins[0].Versions[0] = "mutated"
+	if builtins[0].Backup != nil {
+		builtins[0].Backup.PasswordVar = "mutated"
+	}
+	fresh := Builtins()
+	if fresh[0].ID != allIDs()[0] || fresh[0].Versions[0] == "mutated" {
+		t.Fatalf("registry mutated through Builtins copy: %+v", fresh[0])
+	}
+	if fresh[0].Backup != nil && fresh[0].Backup.PasswordVar == "mutated" {
+		t.Fatalf("registry BackupSpec mutated through Builtins copy: %+v", fresh[0].Backup)
+	}
+
+	tmpl, ok := BuiltinByID("postgres")
+	if !ok || tmpl.ID != "postgres" {
+		t.Fatalf("BuiltinByID(postgres) = %+v, %v", tmpl, ok)
+	}
+	if _, ok := BuiltinByID("no-such-template"); ok {
+		t.Fatal("BuiltinByID should report missing templates")
+	}
+}
+
+func ids(templates []Template) []string {
+	out := make([]string, 0, len(templates))
+	for _, tmpl := range templates {
+		out = append(out, tmpl.ID)
+	}
+	return out
+}
+
+func TestBackupSpecsOnDatabaseTemplates(t *testing.T) {
+	want := map[string]BackupSpec{
+		"postgres": {
+			Engine:      BackupEnginePostgres,
+			UsernameVar: "POSTGRES_USER",
+			PasswordVar: "POSTGRES_PASSWORD",
+			DatabaseVar: "POSTGRES_DB",
+			Port:        5432,
+		},
+		"mysql": {
+			Engine:          BackupEngineMySQL,
+			UsernameVar:     "MYSQL_USER",
+			PasswordVar:     "MYSQL_PASSWORD",
+			DatabaseVar:     "MYSQL_DATABASE",
+			RootPasswordVar: "MYSQL_ROOT_PASSWORD",
+			Port:            3306,
+		},
+		"redis": {
+			Engine:      BackupEngineRedis,
+			PasswordVar: "REDIS_PASSWORD",
+			Port:        6379,
+		},
+	}
+	for id, expected := range want {
+		tmpl, ok := BuiltinByID(id)
+		if !ok {
+			t.Fatalf("builtin %q missing", id)
+		}
+		if tmpl.Backup == nil {
+			t.Fatalf("builtin %q has no BackupSpec", id)
+		}
+		if *tmpl.Backup != expected {
+			t.Fatalf("builtin %q backup = %+v, want %+v", id, *tmpl.Backup, expected)
+		}
+	}
+	for _, tmpl := range Builtins() {
+		if _, isDB := want[tmpl.ID]; !isDB && tmpl.Backup != nil {
+			t.Fatalf("non-database builtin %q unexpectedly declares a backup: %+v", tmpl.ID, tmpl.Backup)
+		}
+	}
+}
+
+// ============================================================================
+// ValidateTemplate
+// ============================================================================
+
+func TestAllBuiltinsPassValidateTemplate(t *testing.T) {
+	for _, tmpl := range Builtins() {
+		if err := ValidateTemplate(tmpl); err != nil {
+			t.Errorf("ValidateTemplate(%s) rejected a built-in: %v", tmpl.ID, err)
+		}
+	}
+}
+
+// validateBase returns a valid, mutable copy of the grafana template used as
+// the seed for rejection cases.
+func validateBase() Template {
+	tmpl, _ := BuiltinByID("grafana")
+	return tmpl
+}
+
+func TestValidateTemplateRejections(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Template)
+	}{
+		{"empty id", func(t *Template) { t.ID = "" }},
+		{"uppercase id", func(t *Template) { t.ID = "Postgres" }},
+		{"id starting with digit", func(t *Template) { t.ID = "1worker" }},
+		{"id with trailing hyphen", func(t *Template) { t.ID = "demo-" }},
+		{"id with double hyphen", func(t *Template) { t.ID = "de--mo" }},
+		{"overlong id", func(t *Template) { t.ID = strings.Repeat("a", 31) }},
+		{"blank name", func(t *Template) { t.Name = "   " }},
+		{"overlong name", func(t *Template) { t.Name = strings.Repeat("名", 65) }},
+		{"invalid category", func(t *Template) { t.Category = "CACHE" }},
+		{"empty summary", func(t *Template) { t.Summary = "" }},
+		{"overlong summary", func(t *Template) { t.Summary = strings.Repeat("s", 201) }},
+		{"overlong description", func(t *Template) { t.Description = strings.Repeat("d", 2001) }},
+		{"empty default version", func(t *Template) { t.DefaultVersion = "" }},
+		{"invalid default version tag", func(t *Template) {
+			t.DefaultVersion = "bad tag"
+			t.Versions = append(slices.Clone(t.Versions), "bad tag")
+		}},
+		{"default version missing from versions", func(t *Template) { t.DefaultVersion = "9.9.9" }},
+		{"empty versions", func(t *Template) { t.Versions = []string{} }},
+		{"duplicate versions", func(t *Template) { t.Versions = []string{t.DefaultVersion, t.DefaultVersion} }},
+		{"invalid version tag", func(t *Template) { t.Versions = []string{t.DefaultVersion, "..bad"} }},
+		{"too many versions", func(t *Template) {
+			versions := []string{t.DefaultVersion}
+			for i := 0; i < 20; i++ {
+				versions = append(versions, fmt.Sprintf("extra-tag-%d", i))
+			}
+			t.Versions = versions
+		}},
+		{"empty image template", func(t *Template) { t.ImageTemplate = "" }},
+		{"overlong image template", func(t *Template) { t.ImageTemplate = "docker.io/library/" + strings.Repeat("a", 241) }},
+		{"whitespace in image template", func(t *Template) { t.ImageTemplate = "docker.io/library/grafana :{{version}}" }},
+		{"control char in image template", func(t *Template) { t.ImageTemplate = "docker.io/library/\tgrafana:{{version}}" }},
+		{"image ref with leading slash", func(t *Template) { t.ImageTemplate = "/{{version}}" }},
+		{"image ref with trailing slash", func(t *Template) { t.ImageTemplate = "docker.io/library/grafana:{{version}}/" }},
+		{"invalid runtime type", func(t *Template) { t.RuntimeType = "DAEMON" }},
+		{"backup with unknown engine", func(t *Template) { t.Backup = &BackupSpec{Engine: "MONGO", Port: 27017} }},
+		{"backup with out-of-range port", func(t *Template) { t.Backup = &BackupSpec{Engine: BackupEnginePostgres, Port: 70000} }},
+		{"backup with negative port", func(t *Template) { t.Backup = &BackupSpec{Engine: BackupEngineRedis, Port: -1} }},
+		{"backup referencing unknown variable", func(t *Template) {
+			t.Backup = &BackupSpec{Engine: BackupEngineRedis, PasswordVar: "NO_SUCH_VAR", Port: 6379}
+		}},
+		// Structural invariant: undeployable defaults must be rejected.
+		{"http template without port", func(t *Template) { t.Port = 0 }},
+		{"missing default resources", func(t *Template) { t.DefaultResources = runtimeconfig.Resources{} }},
+		{"volume with zero default size", func(t *Template) {
+			t.Volumes = []VolumeSpec{{Name: "data", MountPath: "/data", DefaultSizeGiB: 0}}
+		}},
+		{"duplicate variable names", func(t *Template) { t.Variables = append(t.Variables, t.Variables[0]) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpl := validateBase()
+			tc.mutate(&tmpl)
+			if err := ValidateTemplate(tmpl); err == nil {
+				t.Fatalf("ValidateTemplate accepted invalid template: %s", tc.name)
+			}
+		})
+	}
+}
+
+// ============================================================================
+// Declarative spec JSON codec
+// ============================================================================
+
+// TestSpecJSONRoundTripAllBuiltins verifies the codec round-trips every
+// built-in template byte-stably and produces identical deploy output.
+func TestSpecJSONRoundTripAllBuiltins(t *testing.T) {
+	fixedSecret := func() (string, error) { return "fixed-secret", nil }
+	opts := func() DeployOptions {
+		return DeployOptions{
+			InternalHost:  "app-default.prod-default.svc.cluster.local",
+			DefaultDomain: "app-demo.example.test",
+		}
+	}
+	for _, tmpl := range Builtins() {
+		t.Run(tmpl.ID, func(t *testing.T) {
+			data, err := MarshalSpecJSON(tmpl)
+			if err != nil {
+				t.Fatalf("MarshalSpecJSON(%s) error: %v", tmpl.ID, err)
+			}
+			decoded, err := UnmarshalSpecJSON(data)
+			if err != nil {
+				t.Fatalf("UnmarshalSpecJSON(%s) error: %v", tmpl.ID, err)
+			}
+			reencoded, err := MarshalSpecJSON(decoded)
+			if err != nil {
+				t.Fatalf("re-marshal(%s) error: %v", tmpl.ID, err)
+			}
+			if !bytes.Equal(data, reencoded) {
+				t.Fatalf("spec round-trip is not byte-stable for %s:\n%s\n%s", tmpl.ID, data, reencoded)
+			}
+			// Decoded templates must deploy identically to the originals
+			// (deterministic secretGen keeps auto-generated variables stable).
+			originalBuilt, err := BuildDeployConfig(tmpl, opts(), fixedSecret)
+			if err != nil {
+				t.Fatalf("BuildDeployConfig(original %s) error: %v", tmpl.ID, err)
+			}
+			decodedBuilt, err := BuildDeployConfig(decoded, opts(), fixedSecret)
+			if err != nil {
+				t.Fatalf("BuildDeployConfig(decoded %s) error: %v", tmpl.ID, err)
+			}
+			if !reflect.DeepEqual(originalBuilt, decodedBuilt) {
+				t.Fatalf("decoded %s deploys differently:\n%+v\n%+v", tmpl.ID, originalBuilt, decodedBuilt)
+			}
+		})
+	}
+}
+
+func TestUnmarshalSpecJSONRejections(t *testing.T) {
+	if _, err := UnmarshalSpecJSON([]byte(`{"id": `)); err == nil {
+		t.Fatal("malformed JSON should be rejected cleanly")
+	}
+	if _, err := UnmarshalSpecJSON([]byte(`null`)); err == nil {
+		t.Fatal("null spec should be rejected")
+	}
+	// A structurally complete spec with a bad slug must be rejected by the
+	// validator even though it is valid JSON.
+	badSlug := `{
+		"id": "Bad_ID",
+		"name": "Demo",
+		"category": "APP",
+		"summary": "demo",
+		"defaultVersion": "1.0.0",
+		"versions": ["1.0.0"],
+		"imageTemplate": "docker.io/library/demo:{{version}}",
+		"runtimeType": "WORKER",
+		"defaultResources": {"cpuRequestMilli": 100, "cpuLimitMilli": 500, "memoryRequestMiB": 128, "memoryLimitMiB": 512}
+	}`
+	if _, err := UnmarshalSpecJSON([]byte(badSlug)); err == nil {
+		t.Fatal("spec with invalid slug should be rejected")
+	}
+}
+
+func TestUnmarshalSpecJSONMinimalWorkerSpec(t *testing.T) {
+	minimal := `{
+		"id": "demo-worker",
+		"name": "Demo Worker",
+		"category": "APP",
+		"summary": "后台任务示例",
+		"defaultVersion": "1.0.0",
+		"versions": ["1.0.0"],
+		"imageTemplate": "docker.io/library/demo:{{version}}",
+		"runtimeType": "WORKER",
+		"defaultResources": {"cpuRequestMilli": 100, "cpuLimitMilli": 500, "memoryRequestMiB": 128, "memoryLimitMiB": 512}
+	}`
+	tmpl, err := UnmarshalSpecJSON([]byte(minimal))
+	if err != nil {
+		t.Fatalf("minimal worker spec rejected: %v", err)
+	}
+	if tmpl.ID != "demo-worker" || tmpl.Backup != nil || tmpl.Volumes != nil || tmpl.Variables != nil {
+		t.Fatalf("unexpected decoded template: %+v", tmpl)
+	}
+	// Unknown fields are tolerated so new optional spec fields stay compatible.
+	withExtra := strings.Replace(minimal, `"id": "demo-worker",`, `"id": "demo-worker", "futureField": {"a": 1},`, 1)
+	if _, err := UnmarshalSpecJSON([]byte(withExtra)); err != nil {
+		t.Fatalf("unknown fields should be tolerated: %v", err)
+	}
+}
+
+// TestMarshalSpecJSONCamelCaseKeys pins the declarative wire format: camelCase
+// keys, backup object, and omission of unset optional fields.
+func TestMarshalSpecJSONCamelCaseKeys(t *testing.T) {
+	tmpl, _ := BuiltinByID("postgres")
+	data, err := MarshalSpecJSON(tmpl)
+	if err != nil {
+		t.Fatalf("MarshalSpecJSON error: %v", err)
+	}
+	for _, key := range []string{
+		`"id"`, `"defaultVersion"`, `"imageTemplate"`, `"runtimeType"`,
+		`"defaultResources"`, `"defaultSizeGiB"`, `"defaultValue"`, `"autoGenerate"`,
+		`"backup"`, `"usernameVar"`, `"passwordVar"`, `"databaseVar"`,
+	} {
+		if !bytes.Contains(data, []byte(key)) {
+			t.Fatalf("spec JSON missing key %s: %s", key, data)
+		}
+	}
+	if bytes.Contains(data, []byte(`"resource_note"`)) || bytes.Contains(data, []byte(`"default_version"`)) {
+		t.Fatalf("spec JSON contains snake_case keys: %s", data)
+	}
 }

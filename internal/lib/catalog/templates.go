@@ -28,6 +28,13 @@ var registry = []Template{
 			{Name: "POSTGRES_PASSWORD", Label: "超级用户密码", Sensitive: true, AutoGenerate: true, Description: "部署时自动生成的 24 位随机密码。"},
 			{Name: "PGDATA", Label: "数据目录", DefaultValue: "/var/lib/postgresql/data/pgdata", Description: "固定指向子目录 pgdata，避免卷根目录的 lost+found 干扰初始化。"},
 		},
+		Backup: &BackupSpec{
+			Engine:      BackupEnginePostgres,
+			UsernameVar: "POSTGRES_USER",
+			PasswordVar: "POSTGRES_PASSWORD",
+			DatabaseVar: "POSTGRES_DB",
+			Port:        5432,
+		},
 		ConnectionTemplate: "postgresql://{{POSTGRES_USER}}:{{POSTGRES_PASSWORD}}@{{host}}:{{port}}/{{POSTGRES_DB}}",
 	},
 	{
@@ -49,6 +56,11 @@ var registry = []Template{
 		},
 		Variables: []VariableSpec{
 			{Name: "REDIS_PASSWORD", Label: "访问密码", Sensitive: true, AutoGenerate: true, Description: "部署时自动生成的 24 位随机密码，用于 requirepass。"},
+		},
+		Backup: &BackupSpec{
+			Engine:      BackupEngineRedis,
+			PasswordVar: "REDIS_PASSWORD",
+			Port:        6379,
 		},
 		ConnectionTemplate: "redis://:{{REDIS_PASSWORD}}@{{host}}:{{port}}/0",
 	},
@@ -73,6 +85,14 @@ var registry = []Template{
 			{Name: "MYSQL_DATABASE", Label: "默认数据库", DefaultValue: "app", Editable: true, Description: "初始化时创建并授权给业务账号的数据库。"},
 			{Name: "MYSQL_PASSWORD", Label: "业务用户密码", Sensitive: true, AutoGenerate: true, Description: "部署时自动生成的 24 位随机密码。"},
 			{Name: "MYSQL_ROOT_PASSWORD", Label: "root 密码", Sensitive: true, AutoGenerate: true, Description: "部署时自动生成的 24 位随机 root 密码。"},
+		},
+		Backup: &BackupSpec{
+			Engine:          BackupEngineMySQL,
+			UsernameVar:     "MYSQL_USER",
+			PasswordVar:     "MYSQL_PASSWORD",
+			DatabaseVar:     "MYSQL_DATABASE",
+			RootPasswordVar: "MYSQL_ROOT_PASSWORD",
+			Port:            3306,
 		},
 		ConnectionTemplate: "mysql://{{MYSQL_USER}}:{{MYSQL_PASSWORD}}@{{host}}:{{port}}/{{MYSQL_DATABASE}}",
 	},
