@@ -10,38 +10,38 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file platform/v1/enrollment.proto.
  */
 export const file_platform_v1_enrollment: GenFile = /*@__PURE__*/
-  fileDesc("ChxwbGF0Zm9ybS92MS9lbnJvbGxtZW50LnByb3RvEgtwbGF0Zm9ybS52MSIwCh1DcmVhdGVOb2RlUmVnaXN0cmF0aW9uUmVxdWVzdBIPCgdub2RlX2lkGAEgASgJImAKHkNyZWF0ZU5vZGVSZWdpc3RyYXRpb25SZXNwb25zZRIKCgJpZBgBIAEoCRIPCgdub2RlX2lkGAIgASgJEg0KBXRva2VuGAMgASgJEhIKCmV4cGlyZXNfYXQYBCABKAkiMAoeUmV2b2tlV29ya2VyQ2VydGlmaWNhdGVSZXF1ZXN0Eg4KBnNlcmlhbBgBIAEoCSIhCh9SZXZva2VXb3JrZXJDZXJ0aWZpY2F0ZVJlc3BvbnNlIi4KG0Rpc2FibGVFeGVjdXRpb25Ob2RlUmVxdWVzdBIPCgdub2RlX2lkGAEgASgJIh4KHERpc2FibGVFeGVjdXRpb25Ob2RlUmVzcG9uc2UiLQoaRW5hYmxlRXhlY3V0aW9uTm9kZVJlcXVlc3QSDwoHbm9kZV9pZBgBIAEoCSIdChtFbmFibGVFeGVjdXRpb25Ob2RlUmVzcG9uc2Uy0wMKEUVucm9sbG1lbnRTZXJ2aWNlEnEKFkNyZWF0ZU5vZGVSZWdpc3RyYXRpb24SKi5wbGF0Zm9ybS52MS5DcmVhdGVOb2RlUmVnaXN0cmF0aW9uUmVxdWVzdBorLnBsYXRmb3JtLnYxLkNyZWF0ZU5vZGVSZWdpc3RyYXRpb25SZXNwb25zZRJ0ChdSZXZva2VXb3JrZXJDZXJ0aWZpY2F0ZRIrLnBsYXRmb3JtLnYxLlJldm9rZVdvcmtlckNlcnRpZmljYXRlUmVxdWVzdBosLnBsYXRmb3JtLnYxLlJldm9rZVdvcmtlckNlcnRpZmljYXRlUmVzcG9uc2USawoURGlzYWJsZUV4ZWN1dGlvbk5vZGUSKC5wbGF0Zm9ybS52MS5EaXNhYmxlRXhlY3V0aW9uTm9kZVJlcXVlc3QaKS5wbGF0Zm9ybS52MS5EaXNhYmxlRXhlY3V0aW9uTm9kZVJlc3BvbnNlEmgKE0VuYWJsZUV4ZWN1dGlvbk5vZGUSJy5wbGF0Zm9ybS52MS5FbmFibGVFeGVjdXRpb25Ob2RlUmVxdWVzdBooLnBsYXRmb3JtLnYxLkVuYWJsZUV4ZWN1dGlvbk5vZGVSZXNwb25zZUI6WjhnaXRodWIuY29tL3l1bW1lLWRldi95dW1tZS9nZW4vZ28vcGxhdGZvcm0vdjE7cGxhdGZvcm12MWIGcHJvdG8z");
+  fileDesc("ChxwbGF0Zm9ybS92MS9lbnJvbGxtZW50LnByb3RvEgtwbGF0Zm9ybS52MSI2CiBDcmVhdGVDbHVzdGVyUmVnaXN0cmF0aW9uUmVxdWVzdBISCgpjbHVzdGVyX2lkGAEgASgJImYKIUNyZWF0ZUNsdXN0ZXJSZWdpc3RyYXRpb25SZXNwb25zZRIKCgJpZBgBIAEoCRISCgpjbHVzdGVyX2lkGAIgASgJEg0KBXRva2VuGAMgASgJEhIKCmV4cGlyZXNfYXQYBCABKAkiMAoeUmV2b2tlV29ya2VyQ2VydGlmaWNhdGVSZXF1ZXN0Eg4KBnNlcmlhbBgBIAEoCSIhCh9SZXZva2VXb3JrZXJDZXJ0aWZpY2F0ZVJlc3BvbnNlIisKFURpc2FibGVDbHVzdGVyUmVxdWVzdBISCgpjbHVzdGVyX2lkGAEgASgJIhgKFkRpc2FibGVDbHVzdGVyUmVzcG9uc2UiKgoURW5hYmxlQ2x1c3RlclJlcXVlc3QSEgoKY2x1c3Rlcl9pZBgBIAEoCSIXChVFbmFibGVDbHVzdGVyUmVzcG9uc2UyuAMKEUVucm9sbG1lbnRTZXJ2aWNlEnoKGUNyZWF0ZUNsdXN0ZXJSZWdpc3RyYXRpb24SLS5wbGF0Zm9ybS52MS5DcmVhdGVDbHVzdGVyUmVnaXN0cmF0aW9uUmVxdWVzdBouLnBsYXRmb3JtLnYxLkNyZWF0ZUNsdXN0ZXJSZWdpc3RyYXRpb25SZXNwb25zZRJ0ChdSZXZva2VXb3JrZXJDZXJ0aWZpY2F0ZRIrLnBsYXRmb3JtLnYxLlJldm9rZVdvcmtlckNlcnRpZmljYXRlUmVxdWVzdBosLnBsYXRmb3JtLnYxLlJldm9rZVdvcmtlckNlcnRpZmljYXRlUmVzcG9uc2USWQoORGlzYWJsZUNsdXN0ZXISIi5wbGF0Zm9ybS52MS5EaXNhYmxlQ2x1c3RlclJlcXVlc3QaIy5wbGF0Zm9ybS52MS5EaXNhYmxlQ2x1c3RlclJlc3BvbnNlElYKDUVuYWJsZUNsdXN0ZXISIS5wbGF0Zm9ybS52MS5FbmFibGVDbHVzdGVyUmVxdWVzdBoiLnBsYXRmb3JtLnYxLkVuYWJsZUNsdXN0ZXJSZXNwb25zZUI6WjhnaXRodWIuY29tL3l1bW1lLWRldi95dW1tZS9nZW4vZ28vcGxhdGZvcm0vdjE7cGxhdGZvcm12MWIGcHJvdG8z");
 
 /**
- * @generated from message platform.v1.CreateNodeRegistrationRequest
+ * @generated from message platform.v1.CreateClusterRegistrationRequest
  */
-export type CreateNodeRegistrationRequest = Message<"platform.v1.CreateNodeRegistrationRequest"> & {
+export type CreateClusterRegistrationRequest = Message<"platform.v1.CreateClusterRegistrationRequest"> & {
   /**
-   * @generated from field: string node_id = 1;
+   * @generated from field: string cluster_id = 1;
    */
-  nodeId: string;
+  clusterId: string;
 };
 
 /**
- * Describes the message platform.v1.CreateNodeRegistrationRequest.
- * Use `create(CreateNodeRegistrationRequestSchema)` to create a new message.
+ * Describes the message platform.v1.CreateClusterRegistrationRequest.
+ * Use `create(CreateClusterRegistrationRequestSchema)` to create a new message.
  */
-export const CreateNodeRegistrationRequestSchema: GenMessage<CreateNodeRegistrationRequest> = /*@__PURE__*/
+export const CreateClusterRegistrationRequestSchema: GenMessage<CreateClusterRegistrationRequest> = /*@__PURE__*/
   messageDesc(file_platform_v1_enrollment, 0);
 
 /**
- * @generated from message platform.v1.CreateNodeRegistrationResponse
+ * @generated from message platform.v1.CreateClusterRegistrationResponse
  */
-export type CreateNodeRegistrationResponse = Message<"platform.v1.CreateNodeRegistrationResponse"> & {
+export type CreateClusterRegistrationResponse = Message<"platform.v1.CreateClusterRegistrationResponse"> & {
   /**
    * @generated from field: string id = 1;
    */
   id: string;
 
   /**
-   * @generated from field: string node_id = 2;
+   * @generated from field: string cluster_id = 2;
    */
-  nodeId: string;
+  clusterId: string;
 
   /**
    * @generated from field: string token = 3;
@@ -55,10 +55,10 @@ export type CreateNodeRegistrationResponse = Message<"platform.v1.CreateNodeRegi
 };
 
 /**
- * Describes the message platform.v1.CreateNodeRegistrationResponse.
- * Use `create(CreateNodeRegistrationResponseSchema)` to create a new message.
+ * Describes the message platform.v1.CreateClusterRegistrationResponse.
+ * Use `create(CreateClusterRegistrationResponseSchema)` to create a new message.
  */
-export const CreateNodeRegistrationResponseSchema: GenMessage<CreateNodeRegistrationResponse> = /*@__PURE__*/
+export const CreateClusterRegistrationResponseSchema: GenMessage<CreateClusterRegistrationResponse> = /*@__PURE__*/
   messageDesc(file_platform_v1_enrollment, 1);
 
 /**
@@ -92,63 +92,63 @@ export const RevokeWorkerCertificateResponseSchema: GenMessage<RevokeWorkerCerti
   messageDesc(file_platform_v1_enrollment, 3);
 
 /**
- * @generated from message platform.v1.DisableExecutionNodeRequest
+ * @generated from message platform.v1.DisableClusterRequest
  */
-export type DisableExecutionNodeRequest = Message<"platform.v1.DisableExecutionNodeRequest"> & {
+export type DisableClusterRequest = Message<"platform.v1.DisableClusterRequest"> & {
   /**
-   * @generated from field: string node_id = 1;
+   * @generated from field: string cluster_id = 1;
    */
-  nodeId: string;
+  clusterId: string;
 };
 
 /**
- * Describes the message platform.v1.DisableExecutionNodeRequest.
- * Use `create(DisableExecutionNodeRequestSchema)` to create a new message.
+ * Describes the message platform.v1.DisableClusterRequest.
+ * Use `create(DisableClusterRequestSchema)` to create a new message.
  */
-export const DisableExecutionNodeRequestSchema: GenMessage<DisableExecutionNodeRequest> = /*@__PURE__*/
+export const DisableClusterRequestSchema: GenMessage<DisableClusterRequest> = /*@__PURE__*/
   messageDesc(file_platform_v1_enrollment, 4);
 
 /**
- * @generated from message platform.v1.DisableExecutionNodeResponse
+ * @generated from message platform.v1.DisableClusterResponse
  */
-export type DisableExecutionNodeResponse = Message<"platform.v1.DisableExecutionNodeResponse"> & {
+export type DisableClusterResponse = Message<"platform.v1.DisableClusterResponse"> & {
 };
 
 /**
- * Describes the message platform.v1.DisableExecutionNodeResponse.
- * Use `create(DisableExecutionNodeResponseSchema)` to create a new message.
+ * Describes the message platform.v1.DisableClusterResponse.
+ * Use `create(DisableClusterResponseSchema)` to create a new message.
  */
-export const DisableExecutionNodeResponseSchema: GenMessage<DisableExecutionNodeResponse> = /*@__PURE__*/
+export const DisableClusterResponseSchema: GenMessage<DisableClusterResponse> = /*@__PURE__*/
   messageDesc(file_platform_v1_enrollment, 5);
 
 /**
- * @generated from message platform.v1.EnableExecutionNodeRequest
+ * @generated from message platform.v1.EnableClusterRequest
  */
-export type EnableExecutionNodeRequest = Message<"platform.v1.EnableExecutionNodeRequest"> & {
+export type EnableClusterRequest = Message<"platform.v1.EnableClusterRequest"> & {
   /**
-   * @generated from field: string node_id = 1;
+   * @generated from field: string cluster_id = 1;
    */
-  nodeId: string;
+  clusterId: string;
 };
 
 /**
- * Describes the message platform.v1.EnableExecutionNodeRequest.
- * Use `create(EnableExecutionNodeRequestSchema)` to create a new message.
+ * Describes the message platform.v1.EnableClusterRequest.
+ * Use `create(EnableClusterRequestSchema)` to create a new message.
  */
-export const EnableExecutionNodeRequestSchema: GenMessage<EnableExecutionNodeRequest> = /*@__PURE__*/
+export const EnableClusterRequestSchema: GenMessage<EnableClusterRequest> = /*@__PURE__*/
   messageDesc(file_platform_v1_enrollment, 6);
 
 /**
- * @generated from message platform.v1.EnableExecutionNodeResponse
+ * @generated from message platform.v1.EnableClusterResponse
  */
-export type EnableExecutionNodeResponse = Message<"platform.v1.EnableExecutionNodeResponse"> & {
+export type EnableClusterResponse = Message<"platform.v1.EnableClusterResponse"> & {
 };
 
 /**
- * Describes the message platform.v1.EnableExecutionNodeResponse.
- * Use `create(EnableExecutionNodeResponseSchema)` to create a new message.
+ * Describes the message platform.v1.EnableClusterResponse.
+ * Use `create(EnableClusterResponseSchema)` to create a new message.
  */
-export const EnableExecutionNodeResponseSchema: GenMessage<EnableExecutionNodeResponse> = /*@__PURE__*/
+export const EnableClusterResponseSchema: GenMessage<EnableClusterResponse> = /*@__PURE__*/
   messageDesc(file_platform_v1_enrollment, 7);
 
 /**
@@ -156,12 +156,12 @@ export const EnableExecutionNodeResponseSchema: GenMessage<EnableExecutionNodeRe
  */
 export const EnrollmentService: GenService<{
   /**
-   * @generated from rpc platform.v1.EnrollmentService.CreateNodeRegistration
+   * @generated from rpc platform.v1.EnrollmentService.CreateClusterRegistration
    */
-  createNodeRegistration: {
+  createClusterRegistration: {
     methodKind: "unary";
-    input: typeof CreateNodeRegistrationRequestSchema;
-    output: typeof CreateNodeRegistrationResponseSchema;
+    input: typeof CreateClusterRegistrationRequestSchema;
+    output: typeof CreateClusterRegistrationResponseSchema;
   },
   /**
    * @generated from rpc platform.v1.EnrollmentService.RevokeWorkerCertificate
@@ -172,20 +172,20 @@ export const EnrollmentService: GenService<{
     output: typeof RevokeWorkerCertificateResponseSchema;
   },
   /**
-   * @generated from rpc platform.v1.EnrollmentService.DisableExecutionNode
+   * @generated from rpc platform.v1.EnrollmentService.DisableCluster
    */
-  disableExecutionNode: {
+  disableCluster: {
     methodKind: "unary";
-    input: typeof DisableExecutionNodeRequestSchema;
-    output: typeof DisableExecutionNodeResponseSchema;
+    input: typeof DisableClusterRequestSchema;
+    output: typeof DisableClusterResponseSchema;
   },
   /**
-   * @generated from rpc platform.v1.EnrollmentService.EnableExecutionNode
+   * @generated from rpc platform.v1.EnrollmentService.EnableCluster
    */
-  enableExecutionNode: {
+  enableCluster: {
     methodKind: "unary";
-    input: typeof EnableExecutionNodeRequestSchema;
-    output: typeof EnableExecutionNodeResponseSchema;
+    input: typeof EnableClusterRequestSchema;
+    output: typeof EnableClusterResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_enrollment, 0);

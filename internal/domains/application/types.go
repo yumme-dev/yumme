@@ -53,8 +53,8 @@ type AppEnvironmentView struct {
 	EnvironmentID         string `json:"environmentId"`
 	EnvironmentSlug       string `json:"environmentSlug"`
 	EnvironmentName       string `json:"environmentName"`
-	ClusterNodeID         string `json:"clusterNodeId"`
-	ClusterNodeName       string `json:"clusterNodeName"`
+	ClusterID             string `json:"clusterId"`
+	ClusterName           string `json:"clusterName"`
 	AddressSuffix         string `json:"addressSuffix"`
 	DefaultDomain         string `json:"defaultDomain"`
 	InternalHost          string `json:"internalHost"`

@@ -78,7 +78,7 @@ type OneTimeToken struct {
 	ID      string `gorm:"column:id;primaryKey;autoIncrement"`
 	Purpose string `gorm:"column:purpose"`
 	// TargetID references users.id (USER_ACTIVATE / PASSWORD_RESET) or
-	// execution_nodes.id (WORKER_REGISTER); association checks belong to the
+	// clusters.id (WORKER_REGISTER); association checks belong to the
 	// owning domain's write path, there are no database foreign keys.
 	TargetID   string     `gorm:"column:target_id"`
 	TokenHash  string     `gorm:"column:token_hash" json:"-"`

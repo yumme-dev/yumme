@@ -128,9 +128,9 @@ type PromoteInput struct {
 type Placement struct {
 	WorkspaceID    string `json:"workspaceId"`
 	ApplicationID  string `json:"applicationId"`
-	NodeID         string `json:"nodeId"`
+	ClusterID      string `json:"clusterId"`
 	WorkerID       string `json:"workerId,omitempty"`
-	ClusterNodeUID string `json:"clusterNodeUid,omitempty"`
+	ClusterUID     string `json:"clusterUid,omitempty"`
 	PolicyRevision int64  `json:"policyRevision"`
 	RuntimeType    string `json:"runtimeType"`
 	DefaultDomain  string `json:"defaultDomain"`
@@ -142,9 +142,9 @@ type Placement struct {
 func samePlacement(a, b Placement) bool {
 	return a.WorkspaceID == b.WorkspaceID &&
 		a.ApplicationID == b.ApplicationID &&
-		a.NodeID == b.NodeID &&
+		a.ClusterID == b.ClusterID &&
 		a.WorkerID == b.WorkerID &&
-		a.ClusterNodeUID == b.ClusterNodeUID &&
+		a.ClusterUID == b.ClusterUID &&
 		a.PolicyRevision == b.PolicyRevision &&
 		a.RuntimeType == b.RuntimeType &&
 		a.DefaultDomain == b.DefaultDomain
@@ -171,11 +171,17 @@ type ArtifactSnapshot struct {
 type Verifier interface {
 	Verify(context.Context, ArtifactSnapshot) error
 }
+
+// RuntimeConfigs 是运行配置域的消费者声明接口：环境感知的两个 *ForEnv 方法
+// 由 runtimeconfig.Service 直接实现（默认环境以空串或哨兵 "0" 表示），部署域
+// 不再通过类型断言探测可选扩展，也不直查 runtime_config_revisions。
 type RuntimeConfigs interface {
-	MaterializeForDeployment(*gorm.DB, string, string, int64) (runtimeconfig.Materialized, error)
-	// LatestRevision 是运行配置域的版本事实：受理期望校验与自动发布过期判定
-	// 共用，部署域不直查 runtime_config_revisions。
-	LatestRevision(tx *gorm.DB, workspaceID, applicationID string) (revision int64, confirmed bool, err error)
+	// MaterializeForDeploymentEnv 在指定环境（""/"0" = 默认环境）材料化已确认
+	// 的冻结版本，供发布受理与 worker 派发使用。
+	MaterializeForDeploymentEnv(tx *gorm.DB, workspaceID, applicationID, envID string, revision int64) (runtimeconfig.Materialized, error)
+	// LatestRevisionForEnv 是指定环境的运行配置版本事实（含未确认草稿）：受理
+	// 期望校验与自动发布过期判定共用。
+	LatestRevisionForEnv(tx *gorm.DB, workspaceID, applicationID, envID string) (revision int64, confirmed bool, err error)
 }
 
 // BuildFacts 是构建域的产物事实（消费方声明）：发布受理所需的已验证产物、
@@ -272,7 +278,7 @@ type OperationPage struct {
 }
 
 // WorkerIdentity 只由已验证 mTLS 的内部网关构造，事件正文不得自行指定。
-type WorkerIdentity struct{ NodeID, WorkerID, CertificateSerial, CertificateSHA256 string }
+type WorkerIdentity struct{ ClusterID, WorkerID, CertificateSerial, CertificateSHA256 string }
 
 // DispatchTLS 是发布领取时刻汇聚的入口 TLS 事实：绑定属实例级运行设施，
 // 只在下发命令时取 application_domain_claims 的当前值，不冻结进 release。
@@ -311,7 +317,7 @@ type Observation struct {
 	ReleaseID         string    `json:"releaseId"`
 	Generation        int64     `json:"generation"`
 	Seq               int64     `json:"seq"`
-	ClusterNodeUID    string    `json:"clusterNodeUid"`
+	ClusterUID        string    `json:"clusterUid"`
 	DeploymentUID     string    `json:"deploymentUid"`
 	PodUID            string    `json:"podUid"`
 	Digest            string    `json:"digest"`

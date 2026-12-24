@@ -66,7 +66,7 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 
 		var (
 			revision            int64
-			nodeID              string
+			clusterID           string
 			registryID          string
 			repoPrefix          string
 			resourceDefault     Resources
@@ -78,11 +78,11 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		if envFound {
 			revision = env.Revision
 			if runtime {
-				nodeID = env.ClusterNodeID
-			} else if env.BuildNodeID != "" {
-				nodeID = env.BuildNodeID
+				clusterID = env.DefaultClusterID
+			} else if env.BuildClusterID != "" {
+				clusterID = env.BuildClusterID
 			} else {
-				nodeID = env.ClusterNodeID
+				clusterID = env.DefaultClusterID
 			}
 			registryID = env.RegistryID
 			repoPrefix = env.RepositoryPrefix
@@ -115,9 +115,9 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 				return err
 			}
 			revision = policyRev
-			nodeID = spec.BuildNodeID
+			clusterID = spec.BuildClusterID
 			if runtime {
-				nodeID = spec.RuntimeNodeID
+				clusterID = spec.RuntimeClusterID
 			}
 			registryID = spec.RegistryID
 			repoPrefix = spec.RepositoryPrefix
@@ -139,13 +139,13 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		if revision != expected {
 			return authorization.ErrConflict
 		}
-		var node nodeRecord
-		if err := tx.First(&node, "id = ?", nodeID).Error; err != nil {
+		var cluster clusterRecord
+		if err := tx.First(&cluster, "id = ?", clusterID).Error; err != nil {
 			return missing(err)
 		}
-		// The node's own OS/arch decides the frozen platform: an arm64 cluster
-		// node resolves linux/arm64 instead of failing or defaulting to amd64.
-		resolvedPlatform, platformOK := platform.FromOSArch(node.OS, node.Arch)
+		// The cluster's own OS/arch decides the frozen platform: an arm64
+		// cluster resolves linux/arm64 instead of failing or defaulting to amd64.
+		resolvedPlatform, platformOK := platform.FromOSArch(cluster.OS, cluster.Arch)
 		var registry registryRecord
 		if err := tx.First(&registry, "id = ?", registryID).Error; err != nil {
 			return missing(err)
@@ -159,8 +159,8 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		result = ExecutionSummary{
 			PolicyRevision:      revision,
 			Platform:            resolvedPlatform,
-			NodeID:              node.ID,
-			NodeName:            node.Name,
+			ClusterID:           cluster.ID,
+			ClusterName:         cluster.Name,
 			ImageRepository:     repository,
 			DefaultDomain:       DefaultDomainForEnv(appRow.Name, addressSuffix, domainEnv),
 			ResourceDefault:     resourceDefault,
@@ -169,21 +169,21 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 			EnvironmentID:       env.ID,
 			EnvironmentSlug:     env.Slug,
 		}
-		if node.Status != "ACTIVE" {
-			return notReady(&result, "目标节点已停用或正在排空")
+		if cluster.Status != "ACTIVE" {
+			return notReady(&result, "目标集群已停用或正在排空")
 		}
-		if !platformOK || node.ClusterNodeUID == "" {
-			return notReady(&result, "目标节点尚未通过Linux(amd64/arm64)身份检查")
+		if !platformOK || cluster.ClusterUID == "" {
+			return notReady(&result, "目标集群尚未通过Linux(amd64/arm64)身份检查")
 		}
-		if node.LastSeen == nil || time.Since(*node.LastSeen) > 90*time.Second || node.LastSeen.After(time.Now().Add(30*time.Second)) {
-			return notReady(&result, "目标节点连接状态已过期")
+		if cluster.LastSeen == nil || time.Since(*cluster.LastSeen) > 90*time.Second || cluster.LastSeen.After(time.Now().Add(30*time.Second)) {
+			return notReady(&result, "目标集群连接状态已过期")
 		}
 		if runtime {
-			if !node.RuntimeReady || !node.IngressReady || !node.MetricsReady {
-				return notReady(&result, "节点运行、入口或监控能力未就绪")
+			if !cluster.RuntimeReady || !cluster.IngressReady || !cluster.MetricsReady {
+				return notReady(&result, "集群运行、入口或监控能力未就绪")
 			}
-		} else if !node.BuildReady {
-			return notReady(&result, "节点构建能力未就绪")
+		} else if !cluster.BuildReady {
+			return notReady(&result, "集群构建能力未就绪")
 		}
 		if registry.Status != "ACTIVE" || registry.VerifiedAt == nil || registry.VerifiedRevision == nil || *registry.VerifiedRevision != registry.Revision {
 			return notReady(&result, "输出仓库尚未验证当前配置的推送与读取权限")

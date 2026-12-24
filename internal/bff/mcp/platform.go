@@ -43,21 +43,23 @@ type userCreateInput struct {
 	InstanceAdmin bool   `json:"instanceAdmin,omitempty" jsonschema:"是否同时授予全局管理员身份"`
 }
 
-type nodeIDInput struct {
-	NodeID string `json:"nodeId" jsonschema:"执行节点 ID"`
+type clusterIDInput struct {
+	ClusterID string `json:"clusterId" jsonschema:"执行集群 ID"`
 }
 
-type nodeCreateInput struct {
-	Name     string `json:"name"`
-	WorkerID string `json:"workerId"`
-	Capacity int    `json:"capacity"`
+type clusterCreateInput struct {
+	Name            string `json:"name"`
+	WorkerID        string `json:"workerId"`
+	Capacity        int    `json:"capacity"`
+	ConcurrencyMode string `json:"concurrencyMode,omitempty" jsonschema:"并发模式：留空为 AUTO，或 MANUAL"`
 }
 
-type nodeUpdateInput struct {
-	NodeID           string `json:"nodeId"`
+type clusterUpdateInput struct {
+	ClusterID        string `json:"clusterId"`
 	Name             string `json:"name"`
 	Status           string `json:"status"`
 	Capacity         int    `json:"capacity"`
+	ConcurrencyMode  string `json:"concurrencyMode,omitempty" jsonschema:"留空保持当前并发模式，否则为 AUTO 或 MANUAL"`
 	ExpectedRevision int64  `json:"expectedRevision"`
 }
 
@@ -99,8 +101,8 @@ type policyGetInput struct {
 }
 
 type policySaveInput struct {
-	BuildNodeID         string              `json:"buildNodeId"`
-	RuntimeNodeID       string              `json:"runtimeNodeId"`
+	BuildClusterID      string              `json:"buildClusterId"`
+	RuntimeClusterID    string              `json:"runtimeClusterId"`
 	RegistryID          string              `json:"registryId"`
 	RepositoryPrefix    string              `json:"repositoryPrefix,omitempty"`
 	BaseDomain          string              `json:"baseDomain,omitempty"`
@@ -264,50 +266,50 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			}
 			return out, nil
 		})
-		typedTool(server, "platform_node_list", "分页列出实例已登记的执行节点（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in pageInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "platform_cluster_list", "分页列出实例已登记的执行集群（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in pageInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
 			if !validPage(in) {
 				return nil, toolError("INVALID_ARGUMENT", "分页参数无效")
 			}
-			out, err := s.services.Inventory.ListNodes(ctx, s.caller(ctx), in.Limit, in.Cursor)
+			out, err := s.services.Inventory.ListClusters(ctx, s.caller(ctx), in.Limit, in.Cursor)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
-		typedTool(server, "platform_node_get", "读取执行节点详情（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in nodeIDInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "platform_cluster_get", "读取执行集群详情（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in clusterIDInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			if !validID(in.NodeID) {
-				return nil, toolError("INVALID_ARGUMENT", "节点 ID 无效")
+			if !validID(in.ClusterID) {
+				return nil, toolError("INVALID_ARGUMENT", "集群 ID 无效")
 			}
-			out, err := s.services.Inventory.GetNode(ctx, s.caller(ctx), in.NodeID)
+			out, err := s.services.Inventory.GetCluster(ctx, s.caller(ctx), in.ClusterID)
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
-		typedTool(server, "platform_node_create", "登记新的执行节点（仅全局管理员）。", annotations(false, false, false, false), func(ctx context.Context, in nodeCreateInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "platform_cluster_create", "登记新的执行集群（仅全局管理员）。", annotations(false, false, false, false), func(ctx context.Context, in clusterCreateInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			out, err := s.services.Inventory.CreateNode(ctx, s.caller(ctx), inventory.NodeInput{Name: in.Name, WorkerID: in.WorkerID, Capacity: in.Capacity})
+			out, err := s.services.Inventory.CreateCluster(ctx, s.caller(ctx), inventory.ClusterInput{Name: in.Name, WorkerID: in.WorkerID, Capacity: in.Capacity, ConcurrencyMode: in.ConcurrencyMode})
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
-		typedTool(server, "platform_node_update", "修改执行节点配置或状态（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in nodeUpdateInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "platform_cluster_update", "修改执行集群配置或状态（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in clusterUpdateInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			if !validID(in.NodeID) || in.ExpectedRevision < 1 {
-				return nil, toolError("INVALID_ARGUMENT", "节点 ID 或版本号无效")
+			if !validID(in.ClusterID) || in.ExpectedRevision < 1 {
+				return nil, toolError("INVALID_ARGUMENT", "集群 ID 或版本号无效")
 			}
-			out, err := s.services.Inventory.UpdateNode(ctx, s.caller(ctx), in.NodeID, inventory.UpdateNodeInput{Name: in.Name, Status: in.Status, Capacity: in.Capacity, ExpectedRevision: in.ExpectedRevision})
+			out, err := s.services.Inventory.UpdateCluster(ctx, s.caller(ctx), in.ClusterID, inventory.UpdateClusterInput{Name: in.Name, Status: in.Status, Capacity: in.Capacity, ConcurrencyMode: in.ConcurrencyMode, ExpectedRevision: in.ExpectedRevision})
 			if err != nil {
 				return nil, failure(err)
 			}
@@ -401,7 +403,7 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 				return nil, toolError("INVALID_ARGUMENT", "策略版本号无效")
 			}
 			out, err := s.services.Inventory.SavePolicy(ctx, s.caller(ctx), inventory.PolicyInput{
-				BuildNodeID: in.BuildNodeID, RuntimeNodeID: in.RuntimeNodeID, RegistryID: in.RegistryID,
+				BuildClusterID: in.BuildClusterID, RuntimeClusterID: in.RuntimeClusterID, RegistryID: in.RegistryID,
 				RepositoryPrefix: in.RepositoryPrefix, BaseDomain: in.BaseDomain,
 				ResourceDefault: in.ResourceDefault, ResourceLimits: in.ResourceLimits,
 				AutoRecoveryEnabled: in.AutoRecoveryEnabled, ExpectedRevision: in.ExpectedRevision,
@@ -433,14 +435,14 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 		})
 	}
 	if s.services.Enrollment != nil {
-		typedTool(server, "platform_node_registration_create", "为执行节点生成一次性 worker 注册码（仅全局管理员）。", annotations(false, false, false, false), func(ctx context.Context, in nodeIDInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "platform_cluster_registration_create", "为执行集群生成一次性 worker 注册码（仅全局管理员）。", annotations(false, false, false, false), func(ctx context.Context, in clusterIDInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			if !validID(in.NodeID) {
-				return nil, toolError("INVALID_ARGUMENT", "节点 ID 无效")
+			if !validID(in.ClusterID) {
+				return nil, toolError("INVALID_ARGUMENT", "集群 ID 无效")
 			}
-			out, err := s.services.Enrollment.CreateRegistration(ctx, s.caller(ctx), in.NodeID)
+			out, err := s.services.Enrollment.CreateClusterRegistration(ctx, s.caller(ctx), in.ClusterID)
 			if err != nil {
 				return nil, failure(err)
 			}
@@ -455,29 +457,29 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			}
 			return map[string]any{"revoked": true, "serial": in.Serial}, nil
 		})
-		typedTool(server, "platform_node_disable", "停用执行节点并断开调度（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in nodeIDInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "platform_cluster_disable", "停用执行集群并断开调度（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in clusterIDInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			if !validID(in.NodeID) {
-				return nil, toolError("INVALID_ARGUMENT", "节点 ID 无效")
+			if !validID(in.ClusterID) {
+				return nil, toolError("INVALID_ARGUMENT", "集群 ID 无效")
 			}
-			if err := s.services.Enrollment.DisableNode(ctx, s.caller(ctx), in.NodeID); err != nil {
+			if err := s.services.Enrollment.DisableCluster(ctx, s.caller(ctx), in.ClusterID); err != nil {
 				return nil, failure(err)
 			}
-			return map[string]any{"disabled": true, "nodeId": in.NodeID}, nil
+			return map[string]any{"disabled": true, "clusterId": in.ClusterID}, nil
 		})
-		typedTool(server, "platform_node_enable", "重新启用执行节点（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in nodeIDInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "platform_cluster_enable", "重新启用执行集群（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in clusterIDInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			if !validID(in.NodeID) {
-				return nil, toolError("INVALID_ARGUMENT", "节点 ID 无效")
+			if !validID(in.ClusterID) {
+				return nil, toolError("INVALID_ARGUMENT", "集群 ID 无效")
 			}
-			if err := s.services.Enrollment.EnableNode(ctx, s.caller(ctx), in.NodeID); err != nil {
+			if err := s.services.Enrollment.EnableCluster(ctx, s.caller(ctx), in.ClusterID); err != nil {
 				return nil, failure(err)
 			}
-			return map[string]any{"enabled": true, "nodeId": in.NodeID}, nil
+			return map[string]any{"enabled": true, "clusterId": in.ClusterID}, nil
 		})
 	}
 	if s.services.Identity != nil {

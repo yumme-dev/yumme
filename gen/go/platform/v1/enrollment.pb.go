@@ -21,27 +21,27 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type CreateNodeRegistrationRequest struct {
+type CreateClusterRegistrationRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ClusterId     string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *CreateNodeRegistrationRequest) Reset() {
-	*x = CreateNodeRegistrationRequest{}
+func (x *CreateClusterRegistrationRequest) Reset() {
+	*x = CreateClusterRegistrationRequest{}
 	mi := &file_platform_v1_enrollment_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *CreateNodeRegistrationRequest) String() string {
+func (x *CreateClusterRegistrationRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*CreateNodeRegistrationRequest) ProtoMessage() {}
+func (*CreateClusterRegistrationRequest) ProtoMessage() {}
 
-func (x *CreateNodeRegistrationRequest) ProtoReflect() protoreflect.Message {
+func (x *CreateClusterRegistrationRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_enrollment_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -53,42 +53,42 @@ func (x *CreateNodeRegistrationRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use CreateNodeRegistrationRequest.ProtoReflect.Descriptor instead.
-func (*CreateNodeRegistrationRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use CreateClusterRegistrationRequest.ProtoReflect.Descriptor instead.
+func (*CreateClusterRegistrationRequest) Descriptor() ([]byte, []int) {
 	return file_platform_v1_enrollment_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *CreateNodeRegistrationRequest) GetNodeId() string {
+func (x *CreateClusterRegistrationRequest) GetClusterId() string {
 	if x != nil {
-		return x.NodeId
+		return x.ClusterId
 	}
 	return ""
 }
 
-type CreateNodeRegistrationResponse struct {
+type CreateClusterRegistrationResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	NodeId        string                 `protobuf:"bytes,2,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ClusterId     string                 `protobuf:"bytes,2,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
 	Token         string                 `protobuf:"bytes,3,opt,name=token,proto3" json:"token,omitempty"`
 	ExpiresAt     string                 `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *CreateNodeRegistrationResponse) Reset() {
-	*x = CreateNodeRegistrationResponse{}
+func (x *CreateClusterRegistrationResponse) Reset() {
+	*x = CreateClusterRegistrationResponse{}
 	mi := &file_platform_v1_enrollment_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *CreateNodeRegistrationResponse) String() string {
+func (x *CreateClusterRegistrationResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*CreateNodeRegistrationResponse) ProtoMessage() {}
+func (*CreateClusterRegistrationResponse) ProtoMessage() {}
 
-func (x *CreateNodeRegistrationResponse) ProtoReflect() protoreflect.Message {
+func (x *CreateClusterRegistrationResponse) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_enrollment_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -100,33 +100,33 @@ func (x *CreateNodeRegistrationResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use CreateNodeRegistrationResponse.ProtoReflect.Descriptor instead.
-func (*CreateNodeRegistrationResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use CreateClusterRegistrationResponse.ProtoReflect.Descriptor instead.
+func (*CreateClusterRegistrationResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_enrollment_proto_rawDescGZIP(), []int{1}
 }
 
-func (x *CreateNodeRegistrationResponse) GetId() string {
+func (x *CreateClusterRegistrationResponse) GetId() string {
 	if x != nil {
 		return x.Id
 	}
 	return ""
 }
 
-func (x *CreateNodeRegistrationResponse) GetNodeId() string {
+func (x *CreateClusterRegistrationResponse) GetClusterId() string {
 	if x != nil {
-		return x.NodeId
+		return x.ClusterId
 	}
 	return ""
 }
 
-func (x *CreateNodeRegistrationResponse) GetToken() string {
+func (x *CreateClusterRegistrationResponse) GetToken() string {
 	if x != nil {
 		return x.Token
 	}
 	return ""
 }
 
-func (x *CreateNodeRegistrationResponse) GetExpiresAt() string {
+func (x *CreateClusterRegistrationResponse) GetExpiresAt() string {
 	if x != nil {
 		return x.ExpiresAt
 	}
@@ -213,27 +213,27 @@ func (*RevokeWorkerCertificateResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_enrollment_proto_rawDescGZIP(), []int{3}
 }
 
-type DisableExecutionNodeRequest struct {
+type DisableClusterRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ClusterId     string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *DisableExecutionNodeRequest) Reset() {
-	*x = DisableExecutionNodeRequest{}
+func (x *DisableClusterRequest) Reset() {
+	*x = DisableClusterRequest{}
 	mi := &file_platform_v1_enrollment_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *DisableExecutionNodeRequest) String() string {
+func (x *DisableClusterRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*DisableExecutionNodeRequest) ProtoMessage() {}
+func (*DisableClusterRequest) ProtoMessage() {}
 
-func (x *DisableExecutionNodeRequest) ProtoReflect() protoreflect.Message {
+func (x *DisableClusterRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_enrollment_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -245,38 +245,38 @@ func (x *DisableExecutionNodeRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use DisableExecutionNodeRequest.ProtoReflect.Descriptor instead.
-func (*DisableExecutionNodeRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use DisableClusterRequest.ProtoReflect.Descriptor instead.
+func (*DisableClusterRequest) Descriptor() ([]byte, []int) {
 	return file_platform_v1_enrollment_proto_rawDescGZIP(), []int{4}
 }
 
-func (x *DisableExecutionNodeRequest) GetNodeId() string {
+func (x *DisableClusterRequest) GetClusterId() string {
 	if x != nil {
-		return x.NodeId
+		return x.ClusterId
 	}
 	return ""
 }
 
-type DisableExecutionNodeResponse struct {
+type DisableClusterResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *DisableExecutionNodeResponse) Reset() {
-	*x = DisableExecutionNodeResponse{}
+func (x *DisableClusterResponse) Reset() {
+	*x = DisableClusterResponse{}
 	mi := &file_platform_v1_enrollment_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *DisableExecutionNodeResponse) String() string {
+func (x *DisableClusterResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*DisableExecutionNodeResponse) ProtoMessage() {}
+func (*DisableClusterResponse) ProtoMessage() {}
 
-func (x *DisableExecutionNodeResponse) ProtoReflect() protoreflect.Message {
+func (x *DisableClusterResponse) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_enrollment_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -288,32 +288,32 @@ func (x *DisableExecutionNodeResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use DisableExecutionNodeResponse.ProtoReflect.Descriptor instead.
-func (*DisableExecutionNodeResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use DisableClusterResponse.ProtoReflect.Descriptor instead.
+func (*DisableClusterResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_enrollment_proto_rawDescGZIP(), []int{5}
 }
 
-type EnableExecutionNodeRequest struct {
+type EnableClusterRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ClusterId     string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *EnableExecutionNodeRequest) Reset() {
-	*x = EnableExecutionNodeRequest{}
+func (x *EnableClusterRequest) Reset() {
+	*x = EnableClusterRequest{}
 	mi := &file_platform_v1_enrollment_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *EnableExecutionNodeRequest) String() string {
+func (x *EnableClusterRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*EnableExecutionNodeRequest) ProtoMessage() {}
+func (*EnableClusterRequest) ProtoMessage() {}
 
-func (x *EnableExecutionNodeRequest) ProtoReflect() protoreflect.Message {
+func (x *EnableClusterRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_enrollment_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -325,38 +325,38 @@ func (x *EnableExecutionNodeRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use EnableExecutionNodeRequest.ProtoReflect.Descriptor instead.
-func (*EnableExecutionNodeRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use EnableClusterRequest.ProtoReflect.Descriptor instead.
+func (*EnableClusterRequest) Descriptor() ([]byte, []int) {
 	return file_platform_v1_enrollment_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *EnableExecutionNodeRequest) GetNodeId() string {
+func (x *EnableClusterRequest) GetClusterId() string {
 	if x != nil {
-		return x.NodeId
+		return x.ClusterId
 	}
 	return ""
 }
 
-type EnableExecutionNodeResponse struct {
+type EnableClusterResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *EnableExecutionNodeResponse) Reset() {
-	*x = EnableExecutionNodeResponse{}
+func (x *EnableClusterResponse) Reset() {
+	*x = EnableClusterResponse{}
 	mi := &file_platform_v1_enrollment_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *EnableExecutionNodeResponse) String() string {
+func (x *EnableClusterResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*EnableExecutionNodeResponse) ProtoMessage() {}
+func (*EnableClusterResponse) ProtoMessage() {}
 
-func (x *EnableExecutionNodeResponse) ProtoReflect() protoreflect.Message {
+func (x *EnableClusterResponse) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_enrollment_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -368,8 +368,8 @@ func (x *EnableExecutionNodeResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use EnableExecutionNodeResponse.ProtoReflect.Descriptor instead.
-func (*EnableExecutionNodeResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use EnableClusterResponse.ProtoReflect.Descriptor instead.
+func (*EnableClusterResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_enrollment_proto_rawDescGZIP(), []int{7}
 }
 
@@ -377,29 +377,33 @@ var File_platform_v1_enrollment_proto protoreflect.FileDescriptor
 
 const file_platform_v1_enrollment_proto_rawDesc = "" +
 	"\n" +
-	"\x1cplatform/v1/enrollment.proto\x12\vplatform.v1\"8\n" +
-	"\x1dCreateNodeRegistrationRequest\x12\x17\n" +
-	"\anode_id\x18\x01 \x01(\tR\x06nodeId\"~\n" +
-	"\x1eCreateNodeRegistrationResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
-	"\anode_id\x18\x02 \x01(\tR\x06nodeId\x12\x14\n" +
+	"\x1cplatform/v1/enrollment.proto\x12\vplatform.v1\"A\n" +
+	" CreateClusterRegistrationRequest\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x01 \x01(\tR\tclusterId\"\x87\x01\n" +
+	"!CreateClusterRegistrationResponse\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x02 \x01(\tR\tclusterId\x12\x14\n" +
 	"\x05token\x18\x03 \x01(\tR\x05token\x12\x1d\n" +
 	"\n" +
 	"expires_at\x18\x04 \x01(\tR\texpiresAt\"8\n" +
 	"\x1eRevokeWorkerCertificateRequest\x12\x16\n" +
 	"\x06serial\x18\x01 \x01(\tR\x06serial\"!\n" +
 	"\x1fRevokeWorkerCertificateResponse\"6\n" +
-	"\x1bDisableExecutionNodeRequest\x12\x17\n" +
-	"\anode_id\x18\x01 \x01(\tR\x06nodeId\"\x1e\n" +
-	"\x1cDisableExecutionNodeResponse\"5\n" +
-	"\x1aEnableExecutionNodeRequest\x12\x17\n" +
-	"\anode_id\x18\x01 \x01(\tR\x06nodeId\"\x1d\n" +
-	"\x1bEnableExecutionNodeResponse2\xd3\x03\n" +
-	"\x11EnrollmentService\x12q\n" +
-	"\x16CreateNodeRegistration\x12*.platform.v1.CreateNodeRegistrationRequest\x1a+.platform.v1.CreateNodeRegistrationResponse\x12t\n" +
-	"\x17RevokeWorkerCertificate\x12+.platform.v1.RevokeWorkerCertificateRequest\x1a,.platform.v1.RevokeWorkerCertificateResponse\x12k\n" +
-	"\x14DisableExecutionNode\x12(.platform.v1.DisableExecutionNodeRequest\x1a).platform.v1.DisableExecutionNodeResponse\x12h\n" +
-	"\x13EnableExecutionNode\x12'.platform.v1.EnableExecutionNodeRequest\x1a(.platform.v1.EnableExecutionNodeResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
+	"\x15DisableClusterRequest\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x01 \x01(\tR\tclusterId\"\x18\n" +
+	"\x16DisableClusterResponse\"5\n" +
+	"\x14EnableClusterRequest\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x01 \x01(\tR\tclusterId\"\x17\n" +
+	"\x15EnableClusterResponse2\xb8\x03\n" +
+	"\x11EnrollmentService\x12z\n" +
+	"\x19CreateClusterRegistration\x12-.platform.v1.CreateClusterRegistrationRequest\x1a..platform.v1.CreateClusterRegistrationResponse\x12t\n" +
+	"\x17RevokeWorkerCertificate\x12+.platform.v1.RevokeWorkerCertificateRequest\x1a,.platform.v1.RevokeWorkerCertificateResponse\x12Y\n" +
+	"\x0eDisableCluster\x12\".platform.v1.DisableClusterRequest\x1a#.platform.v1.DisableClusterResponse\x12V\n" +
+	"\rEnableCluster\x12!.platform.v1.EnableClusterRequest\x1a\".platform.v1.EnableClusterResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
 
 var (
 	file_platform_v1_enrollment_proto_rawDescOnce sync.Once
@@ -415,24 +419,24 @@ func file_platform_v1_enrollment_proto_rawDescGZIP() []byte {
 
 var file_platform_v1_enrollment_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_platform_v1_enrollment_proto_goTypes = []any{
-	(*CreateNodeRegistrationRequest)(nil),   // 0: platform.v1.CreateNodeRegistrationRequest
-	(*CreateNodeRegistrationResponse)(nil),  // 1: platform.v1.CreateNodeRegistrationResponse
-	(*RevokeWorkerCertificateRequest)(nil),  // 2: platform.v1.RevokeWorkerCertificateRequest
-	(*RevokeWorkerCertificateResponse)(nil), // 3: platform.v1.RevokeWorkerCertificateResponse
-	(*DisableExecutionNodeRequest)(nil),     // 4: platform.v1.DisableExecutionNodeRequest
-	(*DisableExecutionNodeResponse)(nil),    // 5: platform.v1.DisableExecutionNodeResponse
-	(*EnableExecutionNodeRequest)(nil),      // 6: platform.v1.EnableExecutionNodeRequest
-	(*EnableExecutionNodeResponse)(nil),     // 7: platform.v1.EnableExecutionNodeResponse
+	(*CreateClusterRegistrationRequest)(nil),  // 0: platform.v1.CreateClusterRegistrationRequest
+	(*CreateClusterRegistrationResponse)(nil), // 1: platform.v1.CreateClusterRegistrationResponse
+	(*RevokeWorkerCertificateRequest)(nil),    // 2: platform.v1.RevokeWorkerCertificateRequest
+	(*RevokeWorkerCertificateResponse)(nil),   // 3: platform.v1.RevokeWorkerCertificateResponse
+	(*DisableClusterRequest)(nil),             // 4: platform.v1.DisableClusterRequest
+	(*DisableClusterResponse)(nil),            // 5: platform.v1.DisableClusterResponse
+	(*EnableClusterRequest)(nil),              // 6: platform.v1.EnableClusterRequest
+	(*EnableClusterResponse)(nil),             // 7: platform.v1.EnableClusterResponse
 }
 var file_platform_v1_enrollment_proto_depIdxs = []int32{
-	0, // 0: platform.v1.EnrollmentService.CreateNodeRegistration:input_type -> platform.v1.CreateNodeRegistrationRequest
+	0, // 0: platform.v1.EnrollmentService.CreateClusterRegistration:input_type -> platform.v1.CreateClusterRegistrationRequest
 	2, // 1: platform.v1.EnrollmentService.RevokeWorkerCertificate:input_type -> platform.v1.RevokeWorkerCertificateRequest
-	4, // 2: platform.v1.EnrollmentService.DisableExecutionNode:input_type -> platform.v1.DisableExecutionNodeRequest
-	6, // 3: platform.v1.EnrollmentService.EnableExecutionNode:input_type -> platform.v1.EnableExecutionNodeRequest
-	1, // 4: platform.v1.EnrollmentService.CreateNodeRegistration:output_type -> platform.v1.CreateNodeRegistrationResponse
+	4, // 2: platform.v1.EnrollmentService.DisableCluster:input_type -> platform.v1.DisableClusterRequest
+	6, // 3: platform.v1.EnrollmentService.EnableCluster:input_type -> platform.v1.EnableClusterRequest
+	1, // 4: platform.v1.EnrollmentService.CreateClusterRegistration:output_type -> platform.v1.CreateClusterRegistrationResponse
 	3, // 5: platform.v1.EnrollmentService.RevokeWorkerCertificate:output_type -> platform.v1.RevokeWorkerCertificateResponse
-	5, // 6: platform.v1.EnrollmentService.DisableExecutionNode:output_type -> platform.v1.DisableExecutionNodeResponse
-	7, // 7: platform.v1.EnrollmentService.EnableExecutionNode:output_type -> platform.v1.EnableExecutionNodeResponse
+	5, // 6: platform.v1.EnrollmentService.DisableCluster:output_type -> platform.v1.DisableClusterResponse
+	7, // 7: platform.v1.EnrollmentService.EnableCluster:output_type -> platform.v1.EnableClusterResponse
 	4, // [4:8] is the sub-list for method output_type
 	0, // [0:4] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name

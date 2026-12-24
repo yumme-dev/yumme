@@ -334,7 +334,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	if config.WorkerCACertificatePath != "" || config.WorkerCAPrivateKeyPath != "" {
 		enrollmentService, err = enrollment.NewService(db, access, enrollment.Config{CACertificatePath: config.WorkerCACertificatePath, CAPrivateKeyPath: config.WorkerCAPrivateKeyPath, OnRevoke: func(identity enrollment.Identity) {
 			if gateway != nil {
-				gateway.Revoke(identity.NodeID, identity.Serial)
+				gateway.Revoke(identity.ClusterID, identity.Serial)
 			}
 		}})
 		if err != nil {
@@ -352,9 +352,9 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 				return nil
 			}
 			return terminalBroker.HandleWorkerOutput(out)
-		}, OnDisconnect: func(nodeID string) {
+		}, OnDisconnect: func(clusterID string) {
 			if terminalBroker != nil {
-				terminalBroker.CloseNodeSessions(nodeID)
+				terminalBroker.CloseNodeSessions(clusterID)
 			}
 		}, OnError: func(error) { log.Error("worker 网关调度或状态更新失败") }})
 		if err != nil {

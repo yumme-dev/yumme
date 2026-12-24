@@ -35,15 +35,15 @@ func lockBuildApplication(tx *gorm.DB, applicationID string) error {
 	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "build-app/"+applicationID).Error
 }
 
-// lockDispatchableBuildsForNode 锁定节点上未终态且 attempt 租约已到期的构建，
+// lockDispatchableBuildsForCluster 锁定集群上未终态且 attempt 租约已到期的构建，
 // 供 PendingDispatch 重投（SKIP LOCKED 防止多 worker 抢同一行，两方言 8.0+/PG 通用）。
 // 到期比较用数据库时钟，与租约写入时钟一致。
 // 【方言兼容】EXISTS 相关子查询为标准 SQL；子查询引用外层别名 builds.id 做行级
 // 关联，gorm gen 类型安全字段无法自然表达，按约定收口在本文件。
-func lockDispatchableBuildsForNode(tx *gorm.DB, nodeID string, limit int) ([]buildRecord, error) {
+func lockDispatchableBuildsForCluster(tx *gorm.DB, clusterID string, limit int) ([]buildRecord, error) {
 	var records []buildRecord
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-		Where("node_id = ? AND state NOT IN ('SUCCEEDED','FAILED','CANCELED','TIMED_OUT') AND EXISTS (SELECT 1 FROM build_attempts a WHERE a.build_id = builds.id AND a.occupied AND a.next_dispatch_at <= NOW())", nodeID).
+		Where("cluster_id = ? AND state NOT IN ('SUCCEEDED','FAILED','CANCELED','TIMED_OUT') AND EXISTS (SELECT 1 FROM build_attempts a WHERE a.build_id = builds.id AND a.occupied AND a.next_dispatch_at <= NOW())", clusterID).
 		Order("created_at, id").Limit(limit).Find(&records).Error
 	return records, err
 }

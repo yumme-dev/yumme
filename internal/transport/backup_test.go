@@ -31,7 +31,7 @@ import (
 
 // backupTestEnv 以真实 PG schema 装配 BackupHandler 与授权型用户下载路由；
 // 备份负载走内存对象存储。catalog/runtimeconfig 域与执行策略 fixture 和
-// backup 域测试保持一致：CreateBackup 在受理时需要解析执行节点。
+// backup 域测试保持一致：CreateBackup 在受理时需要解析运行集群。
 type backupTestEnv struct {
 	db         *gorm.DB
 	service    *backup.Service
@@ -39,7 +39,7 @@ type backupTestEnv struct {
 	memory     *testkit.MemoryObjectStore
 	root       authorization.Principal
 	stranger   authorization.Principal
-	node       inventory.NodeView
+	cluster    inventory.ClusterView
 	client     platformv1connect.BackupServiceClient
 	dryClient  platformv1connect.BackupServiceClient
 	grantURL   string
@@ -88,7 +88,7 @@ func backupTestSetup(t *testing.T) backupTestEnv {
 	env := backupTestEnv{db: db, service: service, dry: dry, memory: memory,
 		root:     authorization.Principal{UserID: "101", AuthVersion: 1},
 		stranger: authorization.Principal{UserID: "103", AuthVersion: 1}}
-	env.node, err = inv.CreateNode(ctx, env.root, inventory.NodeInput{Name: "节点", WorkerID: "worker-one", Capacity: 2})
+	env.cluster, err = inv.CreateCluster(ctx, env.root, inventory.ClusterInput{Name: "默认集群", WorkerID: "worker-one", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func backupTestSetup(t *testing.T) backupTestEnv {
 		t.Fatal(err)
 	}
 	if _, err := inv.SavePolicy(ctx, env.root, inventory.PolicyInput{
-		BuildNodeID: env.node.ID, RuntimeNodeID: env.node.ID, RegistryID: registry.ID, BaseDomain: "apps.example.com",
+		BuildClusterID: env.cluster.ID, RuntimeClusterID: env.cluster.ID, RegistryID: registry.ID, BaseDomain: "apps.example.com",
 		ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048},
 	}); err != nil {
 		t.Fatal(err)
@@ -178,12 +178,12 @@ func succeedBackup(t *testing.T, env backupTestEnv, payload []byte) backup.Backu
 	if err != nil {
 		t.Fatalf("CreateBackup: %v", err)
 	}
-	dispatches, err := env.service.ClaimPending(ctx, env.node.ID, 4)
+	dispatches, err := env.service.ClaimPending(ctx, env.cluster.ID, 4)
 	if err != nil || len(dispatches) != 1 || dispatches[0].Action != backup.ActionBackup {
 		t.Fatalf("ClaimPending: %v %+v", err, dispatches)
 	}
 	uploadThroughGrantHandler(t, env, dispatches[0].TransferToken, payload)
-	if err := env.service.CompleteTask(ctx, env.node.ID, backup.TaskCompletion{RecordID: view.ID, Action: backup.ActionBackup, OK: true}); err != nil {
+	if err := env.service.CompleteTask(ctx, env.cluster.ID, backup.TaskCompletion{RecordID: view.ID, Action: backup.ActionBackup, OK: true}); err != nil {
 		t.Fatalf("CompleteTask: %v", err)
 	}
 	return view
@@ -233,14 +233,14 @@ func TestBackupHandlerBackupAndRestoreLifecycle(t *testing.T) {
 	if _, err := env.dryClient.CreateBackup(ctx, connect.NewRequest(&platformv1.CreateBackupRequest{WorkspaceId: "201", ApplicationId: "301"})); connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Fatalf("无对象存储未按 unavailable 拒绝: %v", err)
 	}
-	dispatches, err := env.service.ClaimPending(ctx, env.node.ID, 4)
+	dispatches, err := env.service.ClaimPending(ctx, env.cluster.ID, 4)
 	if err != nil || len(dispatches) != 1 {
 		t.Fatalf("领取备份任务: %v %+v", err, dispatches)
 	}
 	if got := uploadThroughGrantHandler(t, env, dispatches[0].TransferToken, payload); got.SizeBytes != int64(len(payload)) {
 		t.Fatalf("上传结果: %+v", got)
 	}
-	if err := env.service.CompleteTask(ctx, env.node.ID, backup.TaskCompletion{RecordID: dispatches[0].RecordID, Action: backup.ActionBackup, OK: true}); err != nil {
+	if err := env.service.CompleteTask(ctx, env.cluster.ID, backup.TaskCompletion{RecordID: dispatches[0].RecordID, Action: backup.ActionBackup, OK: true}); err != nil {
 		t.Fatalf("完成备份: %v", err)
 	}
 	listed, err := env.client.ListBackups(ctx, connect.NewRequest(&platformv1.ListBackupsRequest{WorkspaceId: "201", ApplicationId: "301"}))
@@ -262,7 +262,7 @@ func TestBackupHandlerBackupAndRestoreLifecycle(t *testing.T) {
 	if err != nil || len(restores.Msg.Restores) != 1 {
 		t.Fatalf("恢复列表: %v %+v", err, restores.Msg.GetRestores())
 	}
-	restoreDispatches, err := env.service.ClaimPending(ctx, env.node.ID, 4)
+	restoreDispatches, err := env.service.ClaimPending(ctx, env.cluster.ID, 4)
 	if err != nil || len(restoreDispatches) != 1 || restoreDispatches[0].Action != backup.ActionRestore {
 		t.Fatalf("领取恢复任务: %v %+v", err, restoreDispatches)
 	}
@@ -292,7 +292,7 @@ func TestBackupHandlerBackupAndRestoreLifecycle(t *testing.T) {
 	if response.Header.Get("X-Backup-SHA256") != listed.Msg.Backups[0].Sha256 || response.Header.Get("Content-Length") != "3000" {
 		t.Fatalf("下载头不完整: %+v", response.Header)
 	}
-	if err := env.service.CompleteTask(ctx, env.node.ID, backup.TaskCompletion{RecordID: restoreDispatches[0].RecordID, Action: backup.ActionRestore, OK: true}); err != nil {
+	if err := env.service.CompleteTask(ctx, env.cluster.ID, backup.TaskCompletion{RecordID: restoreDispatches[0].RecordID, Action: backup.ActionRestore, OK: true}); err != nil {
 		t.Fatalf("完成恢复: %v", err)
 	}
 	if _, err := env.client.DeleteBackup(ctx, connect.NewRequest(&platformv1.DeleteBackupRequest{WorkspaceId: "201", ApplicationId: "301", BackupId: listed.Msg.Backups[0].Id})); err != nil {

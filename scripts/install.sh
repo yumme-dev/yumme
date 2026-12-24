@@ -1280,7 +1280,7 @@ BOOTSTRAP_ARGS=(
   --admin-username "${ADMIN_USERNAME}"
   --cluster-uid "${CLUSTER_UID}"
   --worker-id cluster-default
-  --node-name "默认集群"
+  --cluster-name "默认集群"
   --worker-ca-cert /etc/yumme/tls/worker-ca.crt
   --worker-ca-key /etc/yumme/tls/worker-ca.key
   --app-domain "${APP_DOMAIN}"

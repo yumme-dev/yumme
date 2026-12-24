@@ -105,14 +105,14 @@ func (h *InventoryHandler) PruneBuildCache(ctx context.Context, r *connect.Reque
 	if len(machineName) > 253 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("machine_name 长度不能超过 253 字符"))
 	}
-	runtimeNodeID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
+	runtimeClusterID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
 	if h.Observer.PruneBuildCache == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("控制面尚未启用 worker 网关。"))
 	}
-	resp, err := h.Observer.PruneBuildCache(ctx, runtimeNodeID, &platformv1.WorkerBuildCachePruneRequest{MachineName: machineName, All: m.All})
+	resp, err := h.Observer.PruneBuildCache(ctx, runtimeClusterID, &platformv1.WorkerBuildCachePruneRequest{MachineName: machineName, All: m.All})
 	if err != nil {
 		return nil, relayWorkerError(err, "运行节点的 worker 尚未在线或响应超时，请稍后重试。")
 	}
@@ -154,7 +154,7 @@ func (h *InventoryHandler) CheckPlatformUpgrade(ctx context.Context, r *connect.
 		CurrentCommit:  current.Commit,
 		ImagePrefix:    h.upgradeImagePrefix(),
 	}
-	runtimeNodeID, policyErr := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
+	runtimeClusterID, policyErr := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
 	switch {
 	case errors.Is(policyErr, authorization.ErrNotFound):
 		result.WorkerReason = "请先配置平台运行节点。"
@@ -163,7 +163,7 @@ func (h *InventoryHandler) CheckPlatformUpgrade(ctx context.Context, r *connect.
 	case h.Observer.ReadSystemComponents == nil:
 		result.WorkerReason = "控制面尚未启用 worker 网关。"
 	default:
-		if report, _ := h.Observer.ReadSystemComponents(runtimeNodeID); report != nil && report.ErrorCode == "" {
+		if report, _ := h.Observer.ReadSystemComponents(runtimeClusterID); report != nil && report.ErrorCode == "" {
 			result.WorkerReady = true
 		} else {
 			result.WorkerReason = "等待策略运行节点的 worker 上报系统组件状态。"
@@ -198,7 +198,7 @@ func (h *InventoryHandler) TriggerPlatformUpgrade(ctx context.Context, r *connec
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	runtimeNodeID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
+	runtimeClusterID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
@@ -214,7 +214,7 @@ func (h *InventoryHandler) TriggerPlatformUpgrade(ctx context.Context, r *connec
 	if h.Observer.TriggerPlatformUpgrade == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("控制面尚未启用 worker 网关。"))
 	}
-	resp, err := h.Observer.TriggerPlatformUpgrade(ctx, runtimeNodeID, &platformv1.WorkerPlatformUpgradeRequest{TargetVersion: targetVersion, ImagePrefix: prefix})
+	resp, err := h.Observer.TriggerPlatformUpgrade(ctx, runtimeClusterID, &platformv1.WorkerPlatformUpgradeRequest{TargetVersion: targetVersion, ImagePrefix: prefix})
 	if err != nil {
 		return nil, relayWorkerError(err, "运行节点的 worker 尚未在线或响应超时，请稍后重试。")
 	}

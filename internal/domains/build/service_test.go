@@ -26,7 +26,7 @@ type environment struct {
 	service             *Service
 	inv                 *inventory.Service
 	root, admin, viewer authorization.Principal
-	node                inventory.NodeView
+	cluster             inventory.ClusterView
 	registry            inventory.RegistryView
 	worker              WorkerIdentity
 }
@@ -61,7 +61,7 @@ func setup(t *testing.T) environment {
 	configs := runtimeconfig.NewService(db, access, box)
 	e := environment{db: db, service: NewService(db, access, inv, configs), inv: inv, root: authorization.Principal{UserID: "101", AuthVersion: 1}, admin: authorization.Principal{UserID: "102", AuthVersion: 1}, viewer: authorization.Principal{UserID: "103", AuthVersion: 1}}
 	ctx := context.Background()
-	e.node, err = inv.CreateNode(ctx, e.root, inventory.NodeInput{Name: "节点", WorkerID: "worker-one", Capacity: 2})
+	e.cluster, err = inv.CreateCluster(ctx, e.root, inventory.ClusterInput{Name: "集群", WorkerID: "worker-one", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,15 +69,15 @@ func setup(t *testing.T) environment {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = inv.SavePolicy(ctx, e.root, inventory.PolicyInput{BuildNodeID: e.node.ID, RuntimeNodeID: e.node.ID, RegistryID: e.registry.ID, RepositoryPrefix: "apps", ResourceDefault: inventory.Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
+	_, err = inv.SavePolicy(ctx, e.root, inventory.PolicyInput{BuildClusterID: e.cluster.ID, RuntimeClusterID: e.cluster.ID, RegistryID: e.registry.ID, RepositoryPrefix: "apps", ResourceDefault: inventory.Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 只有测试显式写入 ready/verified 事实；不声称本机执行了 Linux BuildKit 或仓库验证。
-	mustExec(t, db, "UPDATE execution_nodes SET cluster_node_uid='node-uid', os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", e.node.ID)
+	mustExec(t, db, "UPDATE clusters SET cluster_uid='cluster-uid', os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", e.cluster.ID)
 	mustExec(t, db, "UPDATE registries SET verified_at=NOW(),verified_revision=revision WHERE id=?", e.registry.ID)
-	mustExec(t, db, "INSERT INTO worker_certificates(id,serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (601,'a1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", e.node.ID, e.node.WorkerID, strings.Repeat("1", 64), strings.Repeat("2", 64))
-	e.worker = WorkerIdentity{NodeID: e.node.ID, WorkerID: e.node.WorkerID, CertificateSerial: "a1"}
+	mustExec(t, db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (601,'a1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", e.cluster.ID, e.cluster.WorkerID, strings.Repeat("1", 64), strings.Repeat("2", 64))
+	e.worker = WorkerIdentity{ClusterID: e.cluster.ID, WorkerID: e.cluster.WorkerID, CertificateSerial: "a1"}
 	fixtureSource(t, e, "301", "401", time.Now().Add(time.Hour))
 	fixtureSource(t, e, "302", "402", time.Now().Add(time.Hour))
 	return e
@@ -401,12 +401,12 @@ func TestCancelBeforeAndDuringVerificationCannotBecomeSuccess(t *testing.T) {
 func TestLostKeepsOccupancyAndLateStopNeverRewritesTerminal(t *testing.T) {
 	e := setup(t)
 	// AUTO 模式随心跳动态同步 auto_capacity：测试需要真实 1 槽上限时两个容量事实都要压到 1。
-	mustExec(t, e.db, "UPDATE execution_nodes SET capacity=1, auto_capacity=1")
+	mustExec(t, e.db, "UPDATE clusters SET capacity=1, auto_capacity=1")
 	b := create(t, e, "lost")
 	d := claim(t, e)
 	create(t, e, "waiting")
 	now := time.Now().UTC()
-	mustExec(t, e.db, "UPDATE execution_nodes SET last_seen=?", now.Add(-2*time.Minute))
+	mustExec(t, e.db, "UPDATE clusters SET last_seen=?", now.Add(-2*time.Minute))
 	if err := e.service.Reconcile(context.Background(), now); err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +424,7 @@ func TestLostKeepsOccupancyAndLateStopNeverRewritesTerminal(t *testing.T) {
 	if !a.Occupied {
 		t.Fatal("LOST错误释放占用")
 	}
-	mustExec(t, e.db, "UPDATE execution_nodes SET last_seen=NOW()")
+	mustExec(t, e.db, "UPDATE clusters SET last_seen=NOW()")
 	if _, err := e.service.Claim(context.Background(), e.worker); !errors.Is(err, ErrNoCapacity) {
 		t.Fatal(err)
 	}
@@ -464,16 +464,16 @@ func TestSourceScopeExpiryReadinessAndRevisionCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustExec(t, e.db, "UPDATE registries SET verified_at=NOW(),verified_revision=revision")
-	mustExec(t, e.db, "UPDATE execution_nodes SET build_ready=FALSE")
+	mustExec(t, e.db, "UPDATE clusters SET build_ready=FALSE")
 	if _, err := e.service.CreateBuild(ctx, e.admin, "201", "301", input("unready")); !errors.Is(err, inventory.ErrNotReady) {
 		t.Fatal(err)
 	}
-	mustExec(t, e.db, "UPDATE execution_nodes SET build_ready=TRUE")
+	mustExec(t, e.db, "UPDATE clusters SET build_ready=TRUE")
 	if _, err := e.service.CreatePreview(ctx, e.admin, "201", "301", input("preview")); err != nil {
 		t.Fatal(err)
 	}
 	b := create(t, e, "frozen")
-	_, err := e.inv.SavePolicy(ctx, e.root, inventory.PolicyInput{ExpectedRevision: 1, BuildNodeID: e.node.ID, RuntimeNodeID: e.node.ID, RegistryID: e.registry.ID, RepositoryPrefix: "changed", ResourceDefault: inventory.Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
+	_, err := e.inv.SavePolicy(ctx, e.root, inventory.PolicyInput{ExpectedRevision: 1, BuildClusterID: e.cluster.ID, RuntimeClusterID: e.cluster.ID, RegistryID: e.registry.ID, RepositoryPrefix: "changed", ResourceDefault: inventory.Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -412,14 +412,14 @@ func servePlatformOpsRelayWorker(stream *connect.BidiStreamForClient[platformv1.
 // replies back through Redis.
 func TestRelayCrossReplicaPlatformOps(t *testing.T) {
 	pair := setupRelayPair(t)
-	stream, cancelStream := openStream(t, pair.a.tlsEnvironment, pair.nodeID, "worker-1")
+	stream, cancelStream := openStream(t, pair.a.tlsEnvironment, pair.clusterID, "worker-1")
 	defer cancelStream()
 	welcome, err := stream.Receive()
 	if err != nil {
 		t.Fatal(err)
 	}
 	nonce := welcome.GetWelcome().QualificationNonce
-	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Qualification{Qualification: &platformv1.WorkerQualification{Nonce: nonce, ClusterNodeUid: pair.nodeUID, Os: "linux", Arch: "amd64", Build: true}}}); err != nil {
+	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Qualification{Qualification: &platformv1.WorkerQualification{Nonce: nonce, ClusterNodeUid: pair.clusterUID, Os: "linux", Arch: "amd64", Build: true}}}); err != nil {
 		t.Fatal(err)
 	}
 	if ack, err := stream.Receive(); err != nil || ack.GetAck().GetState() != "VERIFIED" {
@@ -428,7 +428,7 @@ func TestRelayCrossReplicaPlatformOps(t *testing.T) {
 	go servePlatformOpsRelayWorker(stream)
 
 	pruneCtx, cancelPrune := context.WithTimeout(context.Background(), 15*time.Second)
-	pruneResponse, err := pair.b.gateway.PruneBuildCache(pruneCtx, pair.nodeID, &platformv1.WorkerBuildCachePruneRequest{MachineName: "node-1"})
+	pruneResponse, err := pair.b.gateway.PruneBuildCache(pruneCtx, pair.clusterID, &platformv1.WorkerBuildCachePruneRequest{MachineName: "node-1"})
 	cancelPrune()
 	if err != nil {
 		t.Fatal(err)
@@ -438,7 +438,7 @@ func TestRelayCrossReplicaPlatformOps(t *testing.T) {
 	}
 
 	upgradeCtx, cancelUpgrade := context.WithTimeout(context.Background(), 15*time.Second)
-	upgradeResponse, err := pair.b.gateway.TriggerPlatformUpgrade(upgradeCtx, pair.nodeID, &platformv1.WorkerPlatformUpgradeRequest{TargetVersion: "v9.9.9"})
+	upgradeResponse, err := pair.b.gateway.TriggerPlatformUpgrade(upgradeCtx, pair.clusterID, &platformv1.WorkerPlatformUpgradeRequest{TargetVersion: "v9.9.9"})
 	cancelUpgrade()
 	if err != nil {
 		t.Fatal(err)

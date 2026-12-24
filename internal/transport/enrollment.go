@@ -22,19 +22,19 @@ type EnrollmentHandler struct {
 func NewEnrollmentHandler(service *enrollment.Service, log *zap.Logger, opts ...connect.HandlerOption) (string, http.Handler) {
 	return platformv1connect.NewEnrollmentServiceHandler(&EnrollmentHandler{service, log}, append(opts, connect.WithCodec(StrictJSONCodec{}), connect.WithReadMaxBytes(128<<10), connect.WithInterceptors(ValidationInterceptor()))...)
 }
-func (h *EnrollmentHandler) CreateNodeRegistration(ctx context.Context, r *connect.Request[platformv1.CreateNodeRegistrationRequest]) (*connect.Response[platformv1.CreateNodeRegistrationResponse], error) {
+func (h *EnrollmentHandler) CreateClusterRegistration(ctx context.Context, r *connect.Request[platformv1.CreateClusterRegistrationRequest]) (*connect.Response[platformv1.CreateClusterRegistrationResponse], error) {
 	p, err := authorization.FromContext(ctx)
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}
 	if h.Service == nil {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("节点签发CA尚未配置"))
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群签发CA尚未配置"))
 	}
-	v, err := h.Service.CreateRegistration(ctx, p, r.Msg.NodeId)
+	v, err := h.Service.CreateClusterRegistration(ctx, p, r.Msg.ClusterId)
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}
-	return connect.NewResponse(&platformv1.CreateNodeRegistrationResponse{Id: v.ID, NodeId: v.NodeID, Token: v.Token, ExpiresAt: timestamp(v.ExpiresAt)}), nil
+	return connect.NewResponse(&platformv1.CreateClusterRegistrationResponse{Id: v.ID, ClusterId: v.ClusterID, Token: v.Token, ExpiresAt: timestamp(v.ExpiresAt)}), nil
 }
 func (h *EnrollmentHandler) RevokeWorkerCertificate(ctx context.Context, r *connect.Request[platformv1.RevokeWorkerCertificateRequest]) (*connect.Response[platformv1.RevokeWorkerCertificateResponse], error) {
 	p, err := authorization.FromContext(ctx)
@@ -49,29 +49,29 @@ func (h *EnrollmentHandler) RevokeWorkerCertificate(ctx context.Context, r *conn
 	}
 	return connect.NewResponse(&platformv1.RevokeWorkerCertificateResponse{}), nil
 }
-func (h *EnrollmentHandler) DisableExecutionNode(ctx context.Context, r *connect.Request[platformv1.DisableExecutionNodeRequest]) (*connect.Response[platformv1.DisableExecutionNodeResponse], error) {
+func (h *EnrollmentHandler) DisableCluster(ctx context.Context, r *connect.Request[platformv1.DisableClusterRequest]) (*connect.Response[platformv1.DisableClusterResponse], error) {
 	p, err := authorization.FromContext(ctx)
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}
 	if h.Service == nil {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("节点签发CA尚未配置"))
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群签发CA尚未配置"))
 	}
-	if err := h.Service.DisableNode(ctx, p, r.Msg.NodeId); err != nil {
+	if err := h.Service.DisableCluster(ctx, p, r.Msg.ClusterId); err != nil {
 		return nil, RPCError(h.Log, err)
 	}
-	return connect.NewResponse(&platformv1.DisableExecutionNodeResponse{}), nil
+	return connect.NewResponse(&platformv1.DisableClusterResponse{}), nil
 }
-func (h *EnrollmentHandler) EnableExecutionNode(ctx context.Context, r *connect.Request[platformv1.EnableExecutionNodeRequest]) (*connect.Response[platformv1.EnableExecutionNodeResponse], error) {
+func (h *EnrollmentHandler) EnableCluster(ctx context.Context, r *connect.Request[platformv1.EnableClusterRequest]) (*connect.Response[platformv1.EnableClusterResponse], error) {
 	p, err := authorization.FromContext(ctx)
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}
 	if h.Service == nil {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("节点签发CA尚未配置"))
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群签发CA尚未配置"))
 	}
-	if err := h.Service.EnableNode(ctx, p, r.Msg.NodeId); err != nil {
+	if err := h.Service.EnableCluster(ctx, p, r.Msg.ClusterId); err != nil {
 		return nil, RPCError(h.Log, err)
 	}
-	return connect.NewResponse(&platformv1.EnableExecutionNodeResponse{}), nil
+	return connect.NewResponse(&platformv1.EnableClusterResponse{}), nil
 }

@@ -45,7 +45,7 @@ func setupPlatformOps(t *testing.T) (*platformOpsEnvironment, context.Context, c
 			t.Fatal(err)
 		}
 	}
-	if err := db.Exec(`INSERT INTO execution_nodes(id,name,worker_id) VALUES(301,'运行节点','worker-1')`).Error; err != nil {
+	if err := db.Exec(`INSERT INTO clusters(id,name,worker_id) VALUES(301,'默认集群','worker-1')`).Error; err != nil {
 		t.Fatal(err)
 	}
 	access, err := authorization.NewAccess(db)
@@ -78,7 +78,7 @@ func setupPlatformOps(t *testing.T) (*platformOpsEnvironment, context.Context, c
 
 func configurePlatformOpsPolicy(t *testing.T, env *platformOpsEnvironment) {
 	t.Helper()
-	if err := env.db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeNodeId": "301"}}).Error; err != nil {
+	if err := env.db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeClusterId": "301"}}).Error; err != nil {
 		t.Fatal(err)
 	}
 }

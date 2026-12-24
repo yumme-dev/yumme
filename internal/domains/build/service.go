@@ -162,7 +162,7 @@ func (s *Service) SaveConfig(ctx context.Context, p authorization.Principal, ws,
 	})
 	return revision, err
 }
-func nodeIDOf(id *string) string {
+func clusterIDOf(id *string) string {
 	if id == nil {
 		return ""
 	}
@@ -278,32 +278,32 @@ func (s *Service) prepareExecution(tx *gorm.DB, app string, expectedPolicyRevisi
 	if revision != expectedPolicyRevision {
 		return fail(authorization.ErrConflict)
 	}
-	var node nodeRecord
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&node, "id = ?", spec.BuildNodeID).Error; err != nil {
+	var cluster clusterRecord
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&cluster, "id = ?", spec.BuildClusterID).Error; err != nil {
 		return fail(err)
 	}
 	now := time.Now()
-	if !nodeReady(node, now) {
-		// Multi-worker pool resilience: the policy's build node is only a
+	if !clusterReady(cluster, now) {
+		// Multi-worker pool resilience: the policy's build cluster is only a
 		// display hint while queued. When it is not ready, any other ACTIVE,
-		// build-ready linux (amd64 or arm64) node in the pool can host the
-		// build; the node is bound for real when a worker claims the shared
-		// queue and the platform follows the claiming node.
-		var pool []nodeRecord
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id <> ? AND status = ? AND build_ready = ? AND os = ? AND arch IN (?)", spec.BuildNodeID, "ACTIVE", true, "linux", []string{"amd64", "arm64"}).Order("id").Find(&pool).Error; err != nil {
+		// build-ready linux (amd64 or arm64) cluster in the pool can host the
+		// build; the cluster is bound for real when a worker claims the shared
+		// queue and the platform follows the claiming cluster.
+		var pool []clusterRecord
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id <> ? AND status = ? AND build_ready = ? AND os = ? AND arch IN (?)", spec.BuildClusterID, "ACTIVE", true, "linux", []string{"amd64", "arm64"}).Order("id").Find(&pool).Error; err != nil {
 			return fail(err)
 		}
-		fallback := nodeRecord{}
+		fallback := clusterRecord{}
 		for _, candidate := range pool {
-			if nodeReady(candidate, now) {
+			if clusterReady(candidate, now) {
 				fallback = candidate
 				break
 			}
 		}
 		if fallback.ID == "" {
-			return fail(fmt.Errorf("%w: 构建节点资格未通过 (%s/%s, %s, buildReady=%t)", inventory.ErrNotReady, node.OS, node.Arch, node.Status, node.BuildReady))
+			return fail(fmt.Errorf("%w: 构建集群资格未通过 (%s/%s, %s, buildReady=%t)", inventory.ErrNotReady, cluster.OS, cluster.Arch, cluster.Status, cluster.BuildReady))
 		}
-		node = fallback
+		cluster = fallback
 	}
 	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&registry, "id = ?", spec.RegistryID).Error; err != nil {
 		return fail(err)
@@ -317,15 +317,16 @@ func (s *Service) prepareExecution(tx *gorm.DB, app string, expectedPolicyRevisi
 		repo += prefix + "/"
 	}
 	repo += app
-	// The frozen platform follows the node that will actually host the build:
-	// an arm64 build node freezes linux/arm64 instead of the amd64 default.
-	resolvedPlatform, _ := platform.FromOSArch(node.OS, node.Arch)
-	execution := inventory.ExecutionSummary{PolicyRevision: revision, Platform: resolvedPlatform, NodeID: node.ID, NodeName: node.Name, ImageRepository: repo, ResourceDefault: spec.ResourceDefault, ResourceLimits: spec.ResourceLimits, AutoRecoveryEnabled: spec.AutoRecoveryEnabled, Ready: true}
+	// The frozen platform follows the cluster that will actually host the
+	// build: an arm64 build cluster freezes linux/arm64 instead of the amd64
+	// default.
+	resolvedPlatform, _ := platform.FromOSArch(cluster.OS, cluster.Arch)
+	execution := inventory.ExecutionSummary{PolicyRevision: revision, Platform: resolvedPlatform, ClusterID: cluster.ID, ClusterName: cluster.Name, ImageRepository: repo, ResourceDefault: spec.ResourceDefault, ResourceLimits: spec.ResourceLimits, AutoRecoveryEnabled: spec.AutoRecoveryEnabled, Ready: true}
 	return revision, registry, execution, nil
 }
-func nodeReady(node nodeRecord, now time.Time) bool {
-	_, platformOK := platform.FromOSArch(node.OS, node.Arch)
-	return node.Status == "ACTIVE" && node.BuildReady && platformOK && node.ClusterNodeUID != "" && node.LastSeen != nil && now.Sub(*node.LastSeen) <= 90*time.Second && !node.LastSeen.After(now.Add(30*time.Second))
+func clusterReady(cluster clusterRecord, now time.Time) bool {
+	_, platformOK := platform.FromOSArch(cluster.OS, cluster.Arch)
+	return cluster.Status == "ACTIVE" && cluster.BuildReady && platformOK && cluster.ClusterUID != "" && cluster.LastSeen != nil && now.Sub(*cluster.LastSeen) <= 90*time.Second && !cluster.LastSeen.After(now.Add(30*time.Second))
 }
 func (s *Service) CreatePreview(ctx context.Context, p authorization.Principal, ws, app string, in CreateInput) (Preview, error) {
 	var out Preview
@@ -406,11 +407,12 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 			return err
 		}
 		now := time.Now().UTC()
-		// NodeID stays NULL while QUEUED: late binding assigns the node when a
-		// ready worker claims the shared queue. The frozen platform is the one
-		// resolved from the execution snapshot's node (linux/amd64 default).
+		// ClusterID stays NULL while QUEUED: late binding assigns the cluster
+		// when a ready worker claims the shared queue. The frozen platform is
+		// the one resolved from the execution snapshot's cluster (linux/amd64
+		// default).
 		buildPlatform, _ := platform.Effective(preview.Execution.Platform)
-		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, NodeID: nil, RegistryID: registry.ID, Repository: preview.Execution.ImageRepository, Tag: id, Platform: buildPlatform, ExecutionSnapshot: preview.Execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
+		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registry.ID, Repository: preview.Execution.ImageRepository, Tag: id, Platform: buildPlatform, ExecutionSnapshot: preview.Execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
 		if in.ExpectedServingRelease != "" {
 			record.ExpectedServingRelease = &in.ExpectedServingRelease
 		}
@@ -463,7 +465,7 @@ func supersedeQueuedBuilds(tx *gorm.DB, ws, app, actorID string) error {
 }
 
 func (s *Service) view(tx *gorm.DB, b buildRecord) (View, error) {
-	out := View{ID: b.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, ActorID: b.ActorID, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, ConfigRevision: b.ConfigRevision, Config: b.ConfigSnapshot, PolicyRevision: b.PolicyRevision, NodeID: nodeIDOf(b.NodeID), Repository: b.Repository, Platform: b.Platform, State: b.State, Stage: b.Stage, DesiredState: b.DesiredState, ErrorCode: b.ErrorCode, StopReason: b.StopReason, QueueReason: b.QueueReason, Version: b.Version, AutoDeploy: b.AutoDeploy, RuntimeConfigRevision: b.RuntimeConfigRevision, RetryOf: b.RetryOf, CreatedAt: b.CreatedAt, FinishedAt: b.FinishedAt}
+	out := View{ID: b.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, ActorID: b.ActorID, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, ConfigRevision: b.ConfigRevision, Config: b.ConfigSnapshot, PolicyRevision: b.PolicyRevision, ClusterID: clusterIDOf(b.ClusterID), Repository: b.Repository, Platform: b.Platform, State: b.State, Stage: b.Stage, DesiredState: b.DesiredState, ErrorCode: b.ErrorCode, StopReason: b.StopReason, QueueReason: b.QueueReason, Version: b.Version, AutoDeploy: b.AutoDeploy, RuntimeConfigRevision: b.RuntimeConfigRevision, RetryOf: b.RetryOf, CreatedAt: b.CreatedAt, FinishedAt: b.FinishedAt}
 	if b.SourceSnapshotID != nil {
 		out.SourceSnapshotID = *b.SourceSnapshotID
 	}

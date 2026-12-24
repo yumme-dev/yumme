@@ -500,9 +500,16 @@ func TestMultiEnvironmentIsolationAndBackfillCompatibility(t *testing.T) {
 
 	// Seed two deployment environments: default prod (id=10) and non-default dev (id=20).
 	if err := db.Exec(`
-		INSERT INTO environments (id, slug, name, cluster_node_id, registry_id, is_default)
-		VALUES (10, 'prod', 'Production', 501, 601, TRUE),
-		       (20, 'dev', 'Development', 502, 601, FALSE)
+		INSERT INTO environments (id, slug, name, registry_id, is_default)
+		VALUES (10, 'prod', 'Production', 601, TRUE),
+		       (20, 'dev', 'Development', 601, FALSE)
+	`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`
+		INSERT INTO environment_clusters (environment_id, cluster_id, is_default)
+		VALUES (10, 501, TRUE),
+		       (20, 502, TRUE)
 	`).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -659,8 +666,13 @@ func TestSecretDecryptionSurvivesDefaultEnvironmentBackfill(t *testing.T) {
 
 	// Simulate SavePolicy creating the default environment and backfilling environment_id 0 -> 10.
 	if err := db.Exec(`
-		INSERT INTO environments (id, slug, name, cluster_node_id, registry_id, is_default)
-		VALUES (10, 'prod', 'Production', 501, 601, TRUE)
+		INSERT INTO environments (id, slug, name, registry_id, is_default)
+		VALUES (10, 'prod', 'Production', 601, TRUE)
+	`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`
+		INSERT INTO environment_clusters (environment_id, cluster_id, is_default) VALUES (10, 501, TRUE)
 	`).Error; err != nil {
 		t.Fatal(err)
 	}

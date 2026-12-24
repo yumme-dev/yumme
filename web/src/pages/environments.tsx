@@ -4,8 +4,8 @@ import { toast } from "sonner";
 import { Layers, Pencil, Plus, Star } from "lucide-react";
 import {
   InventoryService,
+  type Cluster,
   type Environment,
-  type ExecutionNode,
   type ExecutionResources,
   type RegistryConnection,
 } from "../gen/platform/v1/inventory_pb";
@@ -14,6 +14,7 @@ import { invalidateMethods, useRPC } from "../lib/queries";
 import { activeStatusMeta, nodeStatusMeta } from "../lib/status";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Switch } from "../components/ui/switch";
@@ -23,9 +24,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { ConfirmAction, DataTable, Empty, Notice, QueryState } from "../components/console-kit";
 import { TableSkeleton } from "../components/skeletons";
 
-// Sentinel value for the optional build node selector because Radix Select
+// Sentinel value for the optional build cluster selector because Radix Select
 // forbids empty-string SelectItem values.
-const AUTO_BUILD_NODE = "__auto__";
+const AUTO_BUILD_CLUSTER = "__auto__";
 
 // Matches naming.ValidEnvironmentSlug on the server: lowercase alphanumeric
 // segments separated by single hyphens, max 20 chars, excluding reserved words.
@@ -39,8 +40,9 @@ type EnvironmentDraft = {
   slug: string;
   name: string;
   description: string;
-  clusterNodeId: string;
-  buildNodeId: string;
+  clusterIds: string[];
+  defaultClusterId: string;
+  buildClusterId: string;
   registryId: string;
   repositoryPrefix: string;
   baseDomain: string;
@@ -58,8 +60,9 @@ function emptyDraft(): EnvironmentDraft {
     slug: "",
     name: "",
     description: "",
-    clusterNodeId: "",
-    buildNodeId: AUTO_BUILD_NODE,
+    clusterIds: [],
+    defaultClusterId: "",
+    buildClusterId: AUTO_BUILD_CLUSTER,
     registryId: "",
     repositoryPrefix: "",
     baseDomain: "",
@@ -78,8 +81,9 @@ function draftFromEnvironment(env: Environment): EnvironmentDraft {
     slug: env.slug,
     name: env.name,
     description: env.description,
-    clusterNodeId: env.clusterNodeId,
-    buildNodeId: env.buildNodeId || AUTO_BUILD_NODE,
+    clusterIds: env.clusters.map((binding) => binding.clusterId),
+    defaultClusterId: env.defaultClusterId,
+    buildClusterId: env.buildClusterId || AUTO_BUILD_CLUSTER,
     registryId: env.registryId,
     repositoryPrefix: env.repositoryPrefix,
     baseDomain: env.baseDomain,
@@ -91,6 +95,19 @@ function draftFromEnvironment(env: Environment): EnvironmentDraft {
     sortOrder: String(env.sortOrder),
     isDefault: env.isDefault,
   };
+}
+
+// Toggles one cluster in the draft selection. Unchecking the current default
+// cluster promotes the first remaining checked cluster so a default always
+// exists while any cluster stays selected; checking the first cluster makes it
+// the default automatically.
+function toggleClusterSelection(draft: EnvironmentDraft, clusterId: string, checked: boolean): Partial<EnvironmentDraft> {
+  const clusterIds = checked ? [...draft.clusterIds, clusterId] : draft.clusterIds.filter((id) => id !== clusterId);
+  const patch: Partial<EnvironmentDraft> = { clusterIds };
+  if (!clusterIds.includes(draft.defaultClusterId)) {
+    patch.defaultClusterId = clusterIds[0] ?? "";
+  }
+  return patch;
 }
 
 function parseInteger(value: string, min: number, max: number): number | null {
@@ -120,7 +137,8 @@ function validateDraft(draft: EnvironmentDraft, mode: "create" | "edit"): string
   const name = draft.name.trim();
   if (!name) return "请填写环境名称。";
   if (name.length > 64) return "环境名称不能超过 64 个字符。";
-  if (!draft.clusterNodeId) return "请选择绑定的集群节点。";
+  if (!draft.clusterIds.length) return "请至少关联一个集群。";
+  if (!draft.defaultClusterId) return "请选择默认集群。";
   if (!draft.registryId) return "请选择输出镜像仓库。";
 
   const defaultCpu = parseInteger(draft.defaultCpu, 1, 1_000_000);
@@ -142,7 +160,7 @@ function validateDraft(draft: EnvironmentDraft, mode: "create" | "edit"): string
 export function EnvironmentsPage() {
   const client = useQueryClient();
   const environmentsQuery = useRPC(InventoryService.method.listEnvironments, {});
-  const nodesQuery = useRPC(InventoryService.method.listNodes, { limit: 100 });
+  const clustersQuery = useRPC(InventoryService.method.listClusters, { limit: 100 });
   const registriesQuery = useRPC(InventoryService.method.listRegistries, { limit: 100 });
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -150,10 +168,10 @@ export function EnvironmentsPage() {
   const [settingDefaultId, setSettingDefaultId] = useState<string>();
 
   const environments = environmentsQuery.data?.environments ?? [];
-  const nodes = nodesQuery.data?.nodes ?? [];
+  const clusters = clustersQuery.data?.clusters ?? [];
   const registries = registriesQuery.data?.registries ?? [];
 
-  const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  const clusterById = useMemo(() => new Map(clusters.map((cluster) => [cluster.id, cluster])), [clusters]);
   const registryById = useMemo(() => new Map(registries.map((registry) => [registry.id, registry])), [registries]);
 
   async function handleSetDefault(env: Environment) {
@@ -176,7 +194,7 @@ export function EnvironmentsPage() {
         <div>
           <h2 className="text-lg font-semibold">环境与集群</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            管理部署环境与集群节点、构建节点、输出镜像仓库及默认根域名的绑定关系；默认环境作为应用初始部署目标，不可直接删除。
+            管理部署环境与关联集群（支持多选，含一个默认集群）、构建集群、输出镜像仓库及默认根域名的绑定关系；默认环境作为应用初始部署目标，不可直接删除。
           </p>
         </div>
         <Button size="sm" onClick={() => setCreateOpen(true)}>
@@ -209,17 +227,31 @@ export function EnvironmentsPage() {
                   ),
                 },
                 {
-                  id: "clusterNode",
-                  title: "绑定集群节点",
+                  id: "clusters",
+                  title: "关联集群",
                   cell: (env) => {
-                    const clusterName = env.clusterNodeName || nodeById.get(env.clusterNodeId)?.name || env.clusterNodeId || "—";
-                    const buildNodeLabel = env.buildNodeId
-                      ? nodeById.get(env.buildNodeId)?.name || env.buildNodeId
+                    const buildClusterLabel = env.buildClusterId
+                      ? clusterById.get(env.buildClusterId)?.name || env.buildClusterId
                       : "自动选择";
                     return (
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="text-sm font-medium">{clusterName}</p>
-                        <p className="text-xs text-muted-foreground">构建节点：{buildNodeLabel}</p>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap gap-1.5">
+                          {env.clusters.length ? (
+                            env.clusters.map((binding) => (
+                              <Badge
+                                key={binding.clusterId}
+                                variant={binding.isDefault ? "secondary" : "outline"}
+                                className="gap-1 font-normal"
+                              >
+                                <span>{binding.clusterName || clusterById.get(binding.clusterId)?.name || binding.clusterId}</span>
+                                {binding.isDefault && <span className="font-medium">默认</span>}
+                              </Badge>
+                            ))
+                          ) : (
+                            <span className="text-sm text-muted-foreground">—</span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">构建集群：{buildClusterLabel}</p>
                       </div>
                     );
                   },
@@ -302,7 +334,7 @@ export function EnvironmentsPage() {
           <Empty
             icon={<Layers className="size-5" />}
             title="尚无部署环境"
-            description="新建环境并绑定执行节点、输出镜像仓库与默认根域名，应用即可按环境隔离部署与晋级。"
+            description="新建环境并关联集群、输出镜像仓库与默认根域名，应用即可按环境隔离部署与晋级。"
           >
             <Button size="sm" onClick={() => setCreateOpen(true)}>
               <Plus />
@@ -312,8 +344,8 @@ export function EnvironmentsPage() {
         )}
       </QueryState>
 
-      <CreateEnvironmentDialog open={createOpen} onOpenChange={setCreateOpen} nodes={nodes} registries={registries} />
-      <EditEnvironmentDialog environment={editing} onClose={() => setEditing(undefined)} nodes={nodes} registries={registries} />
+      <CreateEnvironmentDialog open={createOpen} onOpenChange={setCreateOpen} clusters={clusters} registries={registries} />
+      <EditEnvironmentDialog environment={editing} onClose={() => setEditing(undefined)} clusters={clusters} registries={registries} />
     </div>
   );
 }
@@ -323,16 +355,17 @@ function EnvironmentFormFields({
   mode,
   draft,
   onChange,
-  nodes,
+  clusters,
   registries,
 }: {
   idPrefix: string;
   mode: "create" | "edit";
   draft: EnvironmentDraft;
   onChange: (patch: Partial<EnvironmentDraft>) => void;
-  nodes: ExecutionNode[];
+  clusters: Cluster[];
   registries: RegistryConnection[];
 }) {
+  const selectedClusters = clusters.filter((cluster) => draft.clusterIds.includes(cluster.id));
   return (
     <div className="space-y-4">
       <div className="grid gap-4 sm:grid-cols-2">
@@ -376,34 +409,63 @@ function EnvironmentFormFields({
         />
       </div>
 
+      <div className="space-y-1.5">
+        <Label>关联集群</Label>
+        {clusters.length === 0 ? (
+          <p className="text-xs text-muted-foreground">暂无已登记集群，请先在集群管理中登记集群。</p>
+        ) : (
+          <div className="grid gap-2 rounded-md border p-3 sm:grid-cols-2">
+            {clusters.map((cluster) => (
+              <label
+                key={cluster.id}
+                htmlFor={`${idPrefix}-cluster-${cluster.id}`}
+                className="flex cursor-pointer items-center gap-2.5 text-sm"
+              >
+                <Checkbox
+                  id={`${idPrefix}-cluster-${cluster.id}`}
+                  checked={draft.clusterIds.includes(cluster.id)}
+                  onChange={(event) => onChange(toggleClusterSelection(draft, cluster.id, event.target.checked))}
+                />
+                <span className="min-w-0 truncate">
+                  {cluster.name}
+                  <span className="ml-1.5 text-xs text-muted-foreground">（{nodeStatusMeta(cluster.status).label}）</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
+        <p className="text-xs text-muted-foreground">可多选；环境可部署到全部已关联集群，默认集群为应用初始部署目标。</p>
+      </div>
+
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-cluster-node`}>绑定集群节点</Label>
-          <Select value={draft.clusterNodeId} onValueChange={(value) => onChange({ clusterNodeId: value })}>
-            <SelectTrigger id={`${idPrefix}-cluster-node`} aria-label="绑定集群节点">
-              <SelectValue placeholder="选择集群节点" />
+          <Label htmlFor={`${idPrefix}-default-cluster`}>默认集群</Label>
+          <Select value={draft.defaultClusterId} onValueChange={(value) => onChange({ defaultClusterId: value })} disabled={!selectedClusters.length}>
+            <SelectTrigger id={`${idPrefix}-default-cluster`} aria-label="默认集群">
+              <SelectValue placeholder={selectedClusters.length ? "选择默认集群" : "请先关联集群"} />
             </SelectTrigger>
             <SelectContent>
-              {nodes.map((node) => (
-                <SelectItem key={node.id} value={node.id}>
-                  {node.name}（{nodeStatusMeta(node.status).label}）
+              {selectedClusters.map((cluster) => (
+                <SelectItem key={cluster.id} value={cluster.id}>
+                  {cluster.name}（{nodeStatusMeta(cluster.status).label}）
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          <p className="text-xs text-muted-foreground">仅在已关联集群中选择；取消勾选默认集群时自动改选剩余集群中的第一个。</p>
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-build-node`}>构建节点（选填）</Label>
-          <Select value={draft.buildNodeId} onValueChange={(value) => onChange({ buildNodeId: value })}>
-            <SelectTrigger id={`${idPrefix}-build-node`} aria-label="构建节点">
+          <Label htmlFor={`${idPrefix}-build-cluster`}>构建集群（选填）</Label>
+          <Select value={draft.buildClusterId} onValueChange={(value) => onChange({ buildClusterId: value })}>
+            <SelectTrigger id={`${idPrefix}-build-cluster`} aria-label="构建集群">
               <SelectValue placeholder="自动选择" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={AUTO_BUILD_NODE}>自动选择</SelectItem>
-              {nodes.map((node) => (
-                <SelectItem key={node.id} value={node.id}>
-                  {node.name}（{nodeStatusMeta(node.status).label}）
+              <SelectItem value={AUTO_BUILD_CLUSTER}>自动选择</SelectItem>
+              {clusters.map((cluster) => (
+                <SelectItem key={cluster.id} value={cluster.id}>
+                  {cluster.name}（{nodeStatusMeta(cluster.status).label}）
                 </SelectItem>
               ))}
             </SelectContent>
@@ -550,12 +612,12 @@ function EnvironmentFormFields({
 function CreateEnvironmentDialog({
   open,
   onOpenChange,
-  nodes,
+  clusters,
   registries,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  nodes: ExecutionNode[];
+  clusters: Cluster[];
   registries: RegistryConnection[];
 }) {
   const client = useQueryClient();
@@ -584,8 +646,9 @@ function CreateEnvironmentDialog({
         slug: draft.slug.trim(),
         name: draft.name.trim(),
         description: draft.description.trim(),
-        clusterNodeId: draft.clusterNodeId,
-        buildNodeId: draft.buildNodeId === AUTO_BUILD_NODE ? "" : draft.buildNodeId,
+        defaultClusterId: draft.defaultClusterId,
+        buildClusterId: draft.buildClusterId === AUTO_BUILD_CLUSTER ? "" : draft.buildClusterId,
+        clusterIds: [...draft.clusterIds],
         registryId: draft.registryId,
         repositoryPrefix: draft.repositoryPrefix.trim(),
         baseDomain: draft.baseDomain.trim(),
@@ -620,7 +683,7 @@ function CreateEnvironmentDialog({
         <DialogHeader>
           <DialogTitle>新建环境</DialogTitle>
           <DialogDescription>
-            配置新部署环境对应的集群节点、输出镜像仓库、默认域名与资源配额。
+            配置新部署环境关联的集群、输出镜像仓库、默认域名与资源配额。
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
@@ -629,7 +692,7 @@ function CreateEnvironmentDialog({
             mode="create"
             draft={draft}
             onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
-            nodes={nodes}
+            clusters={clusters}
             registries={registries}
           />
           {error && <Notice tone="error">{error}</Notice>}
@@ -650,12 +713,12 @@ function CreateEnvironmentDialog({
 function EditEnvironmentDialog({
   environment,
   onClose,
-  nodes,
+  clusters,
   registries,
 }: {
   environment: Environment | undefined;
   onClose: () => void;
-  nodes: ExecutionNode[];
+  clusters: Cluster[];
   registries: RegistryConnection[];
 }) {
   const client = useQueryClient();
@@ -691,8 +754,9 @@ function EditEnvironmentDialog({
         environmentId: current.id,
         name: draft.name.trim(),
         description: draft.description.trim(),
-        clusterNodeId: draft.clusterNodeId,
-        buildNodeId: draft.buildNodeId === AUTO_BUILD_NODE ? "" : draft.buildNodeId,
+        defaultClusterId: draft.defaultClusterId,
+        buildClusterId: draft.buildClusterId === AUTO_BUILD_CLUSTER ? "" : draft.buildClusterId,
+        clusterIds: [...draft.clusterIds],
         registryId: draft.registryId,
         repositoryPrefix: draft.repositoryPrefix.trim(),
         baseDomain: draft.baseDomain.trim(),
@@ -731,7 +795,7 @@ function EditEnvironmentDialog({
         <DialogHeader>
           <DialogTitle>编辑环境</DialogTitle>
           <DialogDescription>
-            修改环境「{environment?.name}」的节点绑定、仓库前缀、默认域名与资源配额；环境标识不可修改。
+            修改环境「{environment?.name}」的集群关联、仓库前缀、默认域名与资源配额；环境标识不可修改。
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
@@ -740,7 +804,7 @@ function EditEnvironmentDialog({
             mode="edit"
             draft={draft}
             onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
-            nodes={nodes}
+            clusters={clusters}
             registries={registries}
           />
           {error && <Notice tone="error">{error}</Notice>}

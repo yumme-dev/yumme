@@ -17,14 +17,14 @@ import (
 )
 
 func buildIdentity(value enrollment.Identity) build.WorkerIdentity {
-	return build.WorkerIdentity{NodeID: value.NodeID, WorkerID: value.WorkerID, CertificateSerial: value.Serial}
+	return build.WorkerIdentity{ClusterID: value.ClusterID, WorkerID: value.WorkerID, CertificateSerial: value.Serial}
 }
 func deploymentIdentity(value enrollment.Identity, certificate *x509.Certificate) deployment.WorkerIdentity {
-	return deployment.WorkerIdentity{NodeID: value.NodeID, WorkerID: value.WorkerID, CertificateSerial: value.Serial, CertificateSHA256: certificateHash(certificate)}
+	return deployment.WorkerIdentity{ClusterID: value.ClusterID, WorkerID: value.WorkerID, CertificateSerial: value.Serial, CertificateSHA256: certificateHash(certificate)}
 }
 
-// sendBackup pushes one claimed database backup/restore task onto the node's
-// live control stream. transfer_url is resolved here from the instance's
+// sendBackup pushes one claimed database backup/restore task onto the
+// cluster's live control stream. transfer_url is resolved here from the instance's
 // public base URL so the dispatch never carries a host-dependent path and
 // the worker needs no knowledge of the deployment topology.
 func (g *Gateway) sendBackup(ctx context.Context, s *session, value backup.WorkerDispatch) error {
@@ -50,7 +50,7 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		if value == nil {
 			return workerprotocol.ErrProtocol
 		}
-		return g.config.Backups.CompleteTask(ctx, s.identity.NodeID, backup.TaskCompletion{RecordID: value.RecordId, Action: value.Action, OK: value.Ok, SizeBytes: value.SizeBytes, SHA256: value.Sha256, ErrorCode: value.ErrorCode, Message: value.Message})
+		return g.config.Backups.CompleteTask(ctx, s.identity.ClusterID, backup.TaskCompletion{RecordID: value.RecordId, Action: value.Action, OK: value.Ok, SizeBytes: value.SizeBytes, SHA256: value.Sha256, ErrorCode: value.ErrorCode, Message: value.Message})
 	case *platformv1.WorkerEnvelope_ApplicationCleanupResult:
 		return g.receiveCleanup(ctx, s, payload.ApplicationCleanupResult)
 	case *platformv1.WorkerEnvelope_SystemLogResponse:
@@ -100,7 +100,7 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		if value == nil {
 			return workerprotocol.ErrProtocol
 		}
-		ack, err := g.config.Deployments.ApplyObservation(ctx, deploymentIdentity(s.identity, s.certificate), deployment.Observation{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, EnvironmentID: value.EnvironmentId, OperationID: value.OperationId, ReleaseID: value.ReleaseId, Generation: value.Generation, Seq: value.Seq, ClusterNodeUID: value.ClusterNodeUid, DeploymentUID: value.DeploymentUid, PodUID: value.PodUid, Digest: value.Digest, CorrectGeneration: value.CorrectGeneration, ReadyReplicas: value.ReadyReplicas, Replicas: value.Replicas, OldPodsGone: value.OldPodsGone, ServiceEndpoints: value.ServiceEndpoints, Kind: value.Kind, ErrorCode: value.ErrorCode, CollectedAt: time.UnixMilli(value.CollectedUnixMilli).UTC()})
+		ack, err := g.config.Deployments.ApplyObservation(ctx, deploymentIdentity(s.identity, s.certificate), deployment.Observation{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, EnvironmentID: value.EnvironmentId, OperationID: value.OperationId, ReleaseID: value.ReleaseId, Generation: value.Generation, Seq: value.Seq, ClusterUID: value.ClusterNodeUid, DeploymentUID: value.DeploymentUid, PodUID: value.PodUid, Digest: value.Digest, CorrectGeneration: value.CorrectGeneration, ReadyReplicas: value.ReadyReplicas, Replicas: value.Replicas, OldPodsGone: value.OldPodsGone, ServiceEndpoints: value.ServiceEndpoints, Kind: value.Kind, ErrorCode: value.ErrorCode, CollectedAt: time.UnixMilli(value.CollectedUnixMilli).UTC()})
 		if err != nil {
 			return g.reject(s, "deployment", value.OperationId, value.Seq, err)
 		}
@@ -166,8 +166,8 @@ func (g *Gateway) reject(s *session, channel, id string, seq int64, err error) e
 const (
 	maxClaimsPerScheduleTick = 8
 	// maxBackupClaimsPerScheduleTick bounds how many queued database
-	// backup/restore tasks one schedule tick claims per node; each task runs
-	// a dump/restore Job on the worker, so a small batch keeps one node's
+	// backup/restore tasks one schedule tick claims per cluster; each task runs
+	// a dump/restore Job on the worker, so a small batch keeps one cluster's
 	// job runner from flooding while still draining a backlog quickly.
 	maxBackupClaimsPerScheduleTick = 4
 )
@@ -200,7 +200,7 @@ func (g *Gateway) schedule(ctx context.Context, s *session) error {
 		}
 	}
 	if g.config.Backups != nil {
-		pending, err := g.config.Backups.ClaimPending(ctx, s.identity.NodeID, maxBackupClaimsPerScheduleTick)
+		pending, err := g.config.Backups.ClaimPending(ctx, s.identity.ClusterID, maxBackupClaimsPerScheduleTick)
 		if err != nil {
 			return err
 		}
@@ -234,7 +234,7 @@ func (g *Gateway) schedule(ctx context.Context, s *session) error {
 	return nil
 }
 func (g *Gateway) sendBuild(ctx context.Context, s *session, value build.Dispatch) error {
-	if value.NodeID != s.identity.NodeID || value.WorkerID != s.identity.WorkerID || value.AttemptID == "" || value.JobName == "" {
+	if value.ClusterID != s.identity.ClusterID || value.WorkerID != s.identity.WorkerID || value.AttemptID == "" || value.JobName == "" {
 		return workerprotocol.ErrIdentity
 	}
 	if err := g.check(ctx, s); err != nil {
@@ -246,7 +246,7 @@ func (g *Gateway) sendBuild(ctx context.Context, s *session, value build.Dispatc
 	if value.SourceType == build.SourceTypeGit {
 		buildMethod = value.Config.Method
 	}
-	message := &platformv1.WorkerBuildCommand{BuildId: value.BuildID, AttemptId: value.AttemptID, WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, NodeId: value.NodeID, WorkerId: value.WorkerID, Action: value.Command, StableJobName: value.JobName, JobUid: value.JobUID, SourceSnapshotId: value.SourceSnapshotID, SourceSha256: value.SourceSHA256, Dockerfile: value.Config.Dockerfile, ContextPath: value.Config.Context, BuildMethod: buildMethod, Target: value.Config.Target, BuildArgs: value.Config.Args, Repository: value.Repository, Tag: value.Tag, Platform: value.Platform, DeadlineUnix: value.DeadlineAt.Unix(), SpaceSlug: value.SpaceSlug}
+	message := &platformv1.WorkerBuildCommand{BuildId: value.BuildID, AttemptId: value.AttemptID, WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, NodeId: value.ClusterID, WorkerId: value.WorkerID, Action: value.Command, StableJobName: value.JobName, JobUid: value.JobUID, SourceSnapshotId: value.SourceSnapshotID, SourceSha256: value.SourceSHA256, Dockerfile: value.Config.Dockerfile, ContextPath: value.Config.Context, BuildMethod: buildMethod, Target: value.Config.Target, BuildArgs: value.Config.Args, Repository: value.Repository, Tag: value.Tag, Platform: value.Platform, DeadlineUnix: value.DeadlineAt.Unix(), SpaceSlug: value.SpaceSlug}
 	if value.Command == "RUN" {
 		if g.config.BuildMaterial == nil {
 			return workerprotocol.ErrQualification
@@ -269,7 +269,7 @@ func (g *Gateway) sendBuild(ctx context.Context, s *session, value build.Dispatc
 	return g.enqueue(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_BuildCommand{BuildCommand: message}})
 }
 func (g *Gateway) sendDeployment(ctx context.Context, s *session, value deployment.Dispatch) error {
-	if value.Placement.NodeID != s.identity.NodeID || value.Placement.WorkerID != s.identity.WorkerID {
+	if value.Placement.ClusterID != s.identity.ClusterID || value.Placement.WorkerID != s.identity.WorkerID {
 		return workerprotocol.ErrIdentity
 	}
 	if err := g.check(ctx, s); err != nil {
@@ -316,7 +316,7 @@ func deploymentCommand(value deployment.Dispatch) *platformv1.WorkerDeploymentCo
 	for _, extra := range view.ExtraPorts {
 		config.ExtraPorts = append(config.ExtraPorts, &platformv1.RuntimePort{Name: extra.Name, Port: extra.Port})
 	}
-	message := &platformv1.WorkerDeploymentCommand{WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, OperationId: value.OperationID, ReleaseId: value.ReleaseID, Action: value.Action, Generation: value.Generation, NodeId: value.Placement.NodeID, WorkerId: value.Placement.WorkerID, ClusterNodeUid: value.Placement.ClusterNodeUID, Repository: value.Artifact.Repository, Digest: value.Artifact.Digest, Platform: value.Artifact.Platform, ImageRef: value.Artifact.ImageRef, RestartMarker: value.RestartMarker, Config: config, MaterializedVariables: value.Config.Variables, MaterializedFiles: value.Config.Files, SpaceSlug: value.SpaceSlug, AppName: value.AppName, NextEventSeq: value.NextEventSeq, EnvironmentSlug: value.EnvironmentSlug, EnvironmentId: value.EnvironmentID}
+	message := &platformv1.WorkerDeploymentCommand{WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, OperationId: value.OperationID, ReleaseId: value.ReleaseID, Action: value.Action, Generation: value.Generation, NodeId: value.Placement.ClusterID, WorkerId: value.Placement.WorkerID, ClusterNodeUid: value.Placement.ClusterUID, Repository: value.Artifact.Repository, Digest: value.Artifact.Digest, Platform: value.Artifact.Platform, ImageRef: value.Artifact.ImageRef, RestartMarker: value.RestartMarker, Config: config, MaterializedVariables: value.Config.Variables, MaterializedFiles: value.Config.Files, SpaceSlug: value.SpaceSlug, AppName: value.AppName, NextEventSeq: value.NextEventSeq, EnvironmentSlug: value.EnvironmentSlug, EnvironmentId: value.EnvironmentID}
 	// 入口 TLS 是控制面领取时汇聚的当下绑定；未一致绑定时如实下发 https=false，worker 不猜证书。
 	if value.TLS != nil {
 		message.Https = value.TLS.HTTPS

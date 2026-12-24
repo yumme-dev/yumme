@@ -13,19 +13,19 @@ import (
 // fakeBackupBackend records the gateway's claim parameters and completions
 // and hands out one canned dispatch on the first claim.
 type fakeBackupBackend struct {
-	mu              sync.Mutex
-	dispatches      []backup.WorkerDispatch
-	claimNodeID     string
-	claimLimit      int
-	claimCalls      int
-	completions     []backup.TaskCompletion
-	completionNodes []string
+	mu                 sync.Mutex
+	dispatches         []backup.WorkerDispatch
+	claimClusterID     string
+	claimLimit         int
+	claimCalls         int
+	completions        []backup.TaskCompletion
+	completionClusters []string
 }
 
-func (f *fakeBackupBackend) ClaimPending(_ context.Context, nodeID string, limit int) ([]backup.WorkerDispatch, error) {
+func (f *fakeBackupBackend) ClaimPending(_ context.Context, clusterID string, limit int) ([]backup.WorkerDispatch, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.claimNodeID, f.claimLimit, f.claimCalls = nodeID, limit, f.claimCalls+1
+	f.claimClusterID, f.claimLimit, f.claimCalls = clusterID, limit, f.claimCalls+1
 	if len(f.dispatches) == 0 {
 		return nil, nil
 	}
@@ -34,24 +34,24 @@ func (f *fakeBackupBackend) ClaimPending(_ context.Context, nodeID string, limit
 	return pending, nil
 }
 
-func (f *fakeBackupBackend) CompleteTask(_ context.Context, nodeID string, completion backup.TaskCompletion) error {
+func (f *fakeBackupBackend) CompleteTask(_ context.Context, clusterID string, completion backup.TaskCompletion) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.completionNodes = append(f.completionNodes, nodeID)
+	f.completionClusters = append(f.completionClusters, clusterID)
 	f.completions = append(f.completions, completion)
 	return nil
 }
 
-func (f *fakeBackupBackend) claimSnapshot() (nodeID string, limit, calls int) {
+func (f *fakeBackupBackend) claimSnapshot() (clusterID string, limit, calls int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.claimNodeID, f.claimLimit, f.claimCalls
+	return f.claimClusterID, f.claimLimit, f.claimCalls
 }
 
 func (f *fakeBackupBackend) completionSnapshot() ([]backup.TaskCompletion, []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]backup.TaskCompletion(nil), f.completions...), append([]string(nil), f.completionNodes...)
+	return append([]backup.TaskCompletion(nil), f.completions...), append([]string(nil), f.completionClusters...)
 }
 
 func (f *fakeBackupBackend) completionCount() int {
@@ -84,7 +84,7 @@ func TestBackupClaimDispatchesCommandAndCompletesResult(t *testing.T) {
 		command = message.GetBackupCommand()
 	}
 	claimNode, claimLimit, claimCalls := backend.claimSnapshot()
-	if claimNode != env.identity.NodeID || claimLimit != maxBackupClaimsPerScheduleTick || claimCalls < 1 {
+	if claimNode != env.identity.ClusterID || claimLimit != maxBackupClaimsPerScheduleTick || claimCalls < 1 {
 		t.Fatalf("领取参数不正确: node=%q limit=%d calls=%d", claimNode, claimLimit, claimCalls)
 	}
 	if command.TaskId != "task-1" || command.RecordId != "501" || command.Action != backup.ActionBackup {
@@ -106,12 +106,12 @@ func TestBackupClaimDispatchesCommandAndCompletesResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, func() bool { return backend.completionCount() > 0 })
-	completions, completionNodes := backend.completionSnapshot()
-	if len(completions) != 1 || len(completionNodes) != 1 {
+	completions, completionClusters := backend.completionSnapshot()
+	if len(completions) != 1 || len(completionClusters) != 1 {
 		t.Fatalf("完成回执数量不正确: %+v", completions)
 	}
-	if completionNodes[0] != env.identity.NodeID {
-		t.Fatalf("完成回执节点身份不正确: %q", completionNodes[0])
+	if completionClusters[0] != env.identity.ClusterID {
+		t.Fatalf("完成回执节点身份不正确: %q", completionClusters[0])
 	}
 	done := completions[0]
 	if done.RecordID != "501" || done.Action != backup.ActionBackup || !done.OK || done.SizeBytes != 4096 || done.SHA256 != "abc123" {

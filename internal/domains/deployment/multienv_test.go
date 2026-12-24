@@ -15,21 +15,11 @@ import (
 	"gorm.io/gorm"
 )
 
-// envTestConfigs wraps RuntimeConfigs and implements the optional
-// envRuntimeConfigs interface directly against runtime_config_revisions so
-// multi-environment tests verify per-environment config isolation end-to-end
-// against PostgreSQL regardless of concurrent runtimeconfig domain changes.
-type envTestConfigs struct {
-	base RuntimeConfigs
-}
-
-func (c envTestConfigs) LatestRevision(tx *gorm.DB, ws, app string) (int64, bool, error) {
-	return c.base.LatestRevision(tx, ws, app)
-}
-
-func (c envTestConfigs) MaterializeForDeployment(tx *gorm.DB, ws, app string, rev int64) (runtimeconfig.Materialized, error) {
-	return c.base.MaterializeForDeployment(tx, ws, app, rev)
-}
+// envTestConfigs implements the RuntimeConfigs interface directly against
+// runtime_config_revisions so multi-environment tests verify per-environment
+// config isolation end-to-end against PostgreSQL regardless of concurrent
+// runtimeconfig domain changes.
+type envTestConfigs struct{}
 
 func (c envTestConfigs) LatestRevisionForEnv(tx *gorm.DB, ws, app, envID string) (int64, bool, error) {
 	var row struct {
@@ -103,9 +93,9 @@ func (c envTestConfigs) MaterializeForDeploymentEnv(tx *gorm.DB, ws, app, envID 
 
 type multiEnvFixture struct {
 	environment
-	clusterA  inventory.NodeView
-	clusterB  inventory.NodeView
-	clusterC  inventory.NodeView // arm64 node for platform-mismatch test
+	clusterA  inventory.ClusterView
+	clusterB  inventory.ClusterView
+	clusterC  inventory.ClusterView // arm64 node for platform-mismatch test
 	workerA   WorkerIdentity
 	workerB   WorkerIdentity
 	workerC   WorkerIdentity
@@ -139,36 +129,44 @@ func setupMultiEnv(t *testing.T) multiEnvFixture {
 	t.Helper()
 	e := setup(t)
 	ctx := context.Background()
-	e.service.configs = envTestConfigs{base: e.configs}
+	e.service.configs = envTestConfigs{}
 
-	// Cluster A = existing e.node (linux/amd64, worker-one).
-	// Cluster B = second amd64 node (worker-b) for dev environment.
-	nodeB, err := e.inventory.CreateNode(ctx, e.root, inventory.NodeInput{Name: "Cluster-B", WorkerID: "worker-b", Capacity: 2})
+	// Cluster A = existing e.cluster (linux/amd64, worker-one).
+	// Cluster B = second amd64 cluster (worker-b) for dev environment.
+	nodeB, err := e.inventory.CreateCluster(ctx, e.root, inventory.ClusterInput{Name: "Cluster-B", WorkerID: "worker-b", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, e.db, "UPDATE execution_nodes SET cluster_node_uid='cluster-b-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", nodeB.ID)
-	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (602,'b1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", nodeB.ID, nodeB.WorkerID, strings.Repeat("3", 64), strings.Repeat("4", 64))
+	mustExec(t, e.db, "UPDATE clusters SET cluster_uid='cluster-b-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", nodeB.ID)
+	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (602,'b1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", nodeB.ID, nodeB.WorkerID, strings.Repeat("3", 64), strings.Repeat("4", 64))
 
 	// Cluster C = arm64 node (worker-c) for platform mismatch test.
-	nodeC, err := e.inventory.CreateNode(ctx, e.root, inventory.NodeInput{Name: "Cluster-C-ARM", WorkerID: "worker-c", Capacity: 2})
+	nodeC, err := e.inventory.CreateCluster(ctx, e.root, inventory.ClusterInput{Name: "Cluster-C-ARM", WorkerID: "worker-c", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, e.db, "UPDATE execution_nodes SET cluster_node_uid='cluster-c-uid',os='linux',arch='arm64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", nodeC.ID)
-	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (603,'c1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", nodeC.ID, nodeC.WorkerID, strings.Repeat("5", 64), strings.Repeat("6", 64))
+	mustExec(t, e.db, "UPDATE clusters SET cluster_uid='cluster-c-uid',os='linux',arch='arm64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", nodeC.ID)
+	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (603,'c1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", nodeC.ID, nodeC.WorkerID, strings.Repeat("5", 64), strings.Repeat("6", 64))
 
 	// Seed environments: prod (default, Cluster A), dev (Cluster B), arm-prod (Cluster C).
+	// The default runtime cluster lives in the environment_clusters M:N join;
+	// environments.build_cluster_id stays a dedicated optional build cluster.
 	mustExec(t, e.db, `DELETE FROM environments`)
+	mustExec(t, e.db, `DELETE FROM environment_clusters`)
 	mustExec(t, e.db,
-		`INSERT INTO environments(id, slug, name, cluster_node_id, build_node_id, registry_id, repository_prefix, base_domain, resource_default_cpu_millis, resource_default_memory_mib, resource_limit_cpu_millis, resource_limit_memory_mib, auto_recovery_enabled, sort_order, is_default, revision)
+		`INSERT INTO environments(id, slug, name, build_cluster_id, registry_id, repository_prefix, base_domain, resource_default_cpu_millis, resource_default_memory_mib, resource_limit_cpu_millis, resource_limit_memory_mib, auto_recovery_enabled, sort_order, is_default, revision)
 		 VALUES
-		 (10, 'prod', '生产环境', ?, ?, ?, 'tenant', 'example.com', 100, 128, 2000, 2048, FALSE, 10, TRUE, 1),
-		 (20, 'dev', '开发环境', ?, ?, ?, 'tenant', 'dev.example.com', 100, 128, 2000, 2048, FALSE, 20, FALSE, 1),
-		 (30, 'arm-prod', 'ARM生产', ?, ?, ?, 'tenant', 'arm.example.com', 100, 128, 2000, 2048, FALSE, 30, FALSE, 1)`,
-		e.node.ID, e.node.ID, e.registry.ID,
-		nodeB.ID, e.node.ID, e.registry.ID,
-		nodeC.ID, e.node.ID, e.registry.ID,
+		 (10, 'prod', '生产环境', ?, ?, 'tenant', 'example.com', 100, 128, 2000, 2048, FALSE, 10, TRUE, 1),
+		 (20, 'dev', '开发环境', ?, ?, 'tenant', 'dev.example.com', 100, 128, 2000, 2048, FALSE, 20, FALSE, 1),
+		 (30, 'arm-prod', 'ARM生产', ?, ?, 'tenant', 'arm.example.com', 100, 128, 2000, 2048, FALSE, 30, FALSE, 1)`,
+		e.cluster.ID, e.registry.ID,
+		e.cluster.ID, e.registry.ID,
+		e.cluster.ID, e.registry.ID,
+	)
+	mustExec(t, e.db,
+		`INSERT INTO environment_clusters(environment_id, cluster_id, is_default)
+		 VALUES (10, ?, TRUE), (20, ?, TRUE), (30, ?, TRUE)`,
+		e.cluster.ID, nodeB.ID, nodeC.ID,
 	)
 
 	// Bind application_environments for app 301 (dev uses custom suffix dev111).
@@ -188,12 +186,12 @@ func setupMultiEnv(t *testing.T) multiEnvFixture {
 
 	return multiEnvFixture{
 		environment: e,
-		clusterA:    e.node,
+		clusterA:    e.cluster,
 		clusterB:    nodeB,
 		clusterC:    nodeC,
 		workerA:     e.worker,
-		workerB:     WorkerIdentity{NodeID: nodeB.ID, WorkerID: nodeB.WorkerID, CertificateSerial: "b1", CertificateSHA256: strings.Repeat("3", 64)},
-		workerC:     WorkerIdentity{NodeID: nodeC.ID, WorkerID: nodeC.WorkerID, CertificateSerial: "c1", CertificateSHA256: strings.Repeat("5", 64)},
+		workerB:     WorkerIdentity{ClusterID: nodeB.ID, WorkerID: nodeB.WorkerID, CertificateSerial: "b1", CertificateSHA256: strings.Repeat("3", 64)},
+		workerC:     WorkerIdentity{ClusterID: nodeC.ID, WorkerID: nodeC.WorkerID, CertificateSerial: "c1", CertificateSHA256: strings.Repeat("5", 64)},
 		prodEnvID:   "10",
 		devEnvID:    "20",
 		armEnvID:    "30",
@@ -211,7 +209,7 @@ func finishMultiEnvHTTP(t *testing.T, svc *Service, worker WorkerIdentity, clust
 		ReleaseID:         r.Release.ID,
 		Generation:        r.Operation.Generation,
 		Seq:               1,
-		ClusterNodeUID:    clusterUID,
+		ClusterUID:        clusterUID,
 		DeploymentUID:     "dep-" + r.Release.EnvironmentSlug + "-" + r.Release.ID,
 		PodUID:            podUID,
 		Digest:            r.Release.Artifact.Digest,
@@ -286,8 +284,8 @@ func TestMultiEnvSimultaneousDeploymentAndClusterIsolation(t *testing.T) {
 	if prodRes.Release.EnvironmentID != f.prodEnvID || prodRes.Release.EnvironmentSlug != "prod" {
 		t.Fatalf("prod env metadata mismatch: %+v", prodRes.Release)
 	}
-	if devRes.Release.Placement.NodeID != f.clusterB.ID || prodRes.Release.Placement.NodeID != f.clusterA.ID {
-		t.Fatalf("multi-cluster placement mismatch: dev=%s (want %s) prod=%s (want %s)", devRes.Release.Placement.NodeID, f.clusterB.ID, prodRes.Release.Placement.NodeID, f.clusterA.ID)
+	if devRes.Release.Placement.ClusterID != f.clusterB.ID || prodRes.Release.Placement.ClusterID != f.clusterA.ID {
+		t.Fatalf("multi-cluster placement mismatch: dev=%s (want %s) prod=%s (want %s)", devRes.Release.Placement.ClusterID, f.clusterB.ID, prodRes.Release.Placement.ClusterID, f.clusterA.ID)
 	}
 	if devRes.Release.Placement.DefaultDomain != "one-dev-dev111.dev.example.com" {
 		t.Fatalf("dev default domain = %q, want one-dev-dev111.dev.example.com", devRes.Release.Placement.DefaultDomain)
@@ -505,7 +503,7 @@ func TestPromoteDeploymentBuildDirectImageAndGuards(t *testing.T) {
 		t.Fatalf("promoted artifact mismatch: got %+v want %+v", promoted.Release.Artifact, devRes.Release.Artifact)
 	}
 	// Target env (prod) placement, domain, and replicas applied.
-	if promoted.Release.Placement.NodeID != f.clusterA.ID || promoted.Release.Placement.DefaultDomain != "one-axk101.example.com" || promoted.Release.Replicas != 2 {
+	if promoted.Release.Placement.ClusterID != f.clusterA.ID || promoted.Release.Placement.DefaultDomain != "one-axk101.example.com" || promoted.Release.Replicas != 2 {
 		t.Fatalf("promoted placement/replicas mismatch: %+v", promoted.Release)
 	}
 
@@ -567,7 +565,7 @@ func TestPromoteDeploymentBuildDirectImageAndGuards(t *testing.T) {
 	if directPromoted.Release.Source != Promote || directPromoted.Release.Artifact.ImageRef != "nginx:1.27-alpine" || directPromoted.Release.Artifact.ID != "" {
 		t.Fatalf("direct-image promoted release mismatch: %+v", directPromoted.Release)
 	}
-	if directPromoted.Release.Placement.NodeID != f.clusterA.ID || directPromoted.Release.Placement.DefaultDomain != "two-bxk202.example.com" {
+	if directPromoted.Release.Placement.ClusterID != f.clusterA.ID || directPromoted.Release.Placement.DefaultDomain != "two-bxk202.example.com" {
 		t.Fatalf("direct-image promoted placement mismatch: %+v", directPromoted.Release.Placement)
 	}
 }

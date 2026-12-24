@@ -135,7 +135,7 @@ export function CommandPalette({
       list.push(
         { id: "plat-ws", group: "全局管理", label: "全局管理 · 工作空间与接入检查", icon: Shield, onSelect: () => go("/platform/workspaces") },
         { id: "plat-users", group: "全局管理", label: "全局管理 · 用户与安全", icon: Shield, onSelect: () => go("/platform/users") },
-        { id: "plat-nodes", group: "全局管理", label: "全局管理 · 执行节点与集群机器", icon: Shield, onSelect: () => go("/platform/nodes") },
+        { id: "plat-clusters", group: "全局管理", label: "全局管理 · 集群管理与集群节点", icon: Shield, onSelect: () => go("/platform/clusters") },
         { id: "plat-reg", group: "全局管理", label: "全局管理 · 输出仓库", icon: Shield, onSelect: () => go("/platform/registries") },
         ...(showSystemStatus
           ? [{ id: "plat-sys", group: "全局管理", label: "全局管理 · 系统状态与组件日志", keywords: "yumme-system logs", icon: Shield, onSelect: () => go("/platform/system") }]

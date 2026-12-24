@@ -66,8 +66,8 @@ func inventoryError(log *zap.Logger, err error) error {
 	}
 	return RPCError(log, err)
 }
-func nodeMessage(v inventory.NodeView) *platformv1.ExecutionNode {
-	return &platformv1.ExecutionNode{Id: v.ID, Name: v.Name, WorkerId: v.WorkerID, Status: v.Status, ClusterNodeUid: v.ClusterNodeUID, Os: v.OS, Arch: v.Arch, ConnectedAt: optionalTimestamp(v.ConnectedAt), LastSeen: optionalTimestamp(v.LastSeen), BuildReady: v.BuildReady, RuntimeReady: v.RuntimeReady, IngressReady: v.IngressReady, MetricsReady: v.MetricsReady, ReadinessReason: v.ReadinessReason, Capacity: int32(v.Capacity), ConcurrencyMode: v.ConcurrencyMode, AutoCapacity: int32(v.AutoCapacity), EffectiveCapacity: int32(v.EffectiveCapacity), Revision: v.Revision}
+func clusterMessage(v inventory.ClusterView) *platformv1.Cluster {
+	return &platformv1.Cluster{Id: v.ID, Name: v.Name, WorkerId: v.WorkerID, Status: v.Status, ClusterUid: v.ClusterUID, Os: v.OS, Arch: v.Arch, ConnectedAt: optionalTimestamp(v.ConnectedAt), LastSeen: optionalTimestamp(v.LastSeen), BuildReady: v.BuildReady, RuntimeReady: v.RuntimeReady, IngressReady: v.IngressReady, MetricsReady: v.MetricsReady, ReadinessReason: v.ReadinessReason, Capacity: int32(v.Capacity), ConcurrencyMode: v.ConcurrencyMode, AutoCapacity: int32(v.AutoCapacity), EffectiveCapacity: int32(v.EffectiveCapacity), Revision: v.Revision}
 }
 func registryMessage(v inventory.RegistryView) *platformv1.RegistryConnection {
 	return &platformv1.RegistryConnection{Id: v.ID, Name: v.Name, Url: v.URL, RepositoryPrefix: v.RepositoryPrefix, Status: v.Status, CredentialConfigured: v.CredentialConfigured, Revision: v.Revision, VerifiedAt: optionalTimestamp(v.VerifiedAt)}
@@ -76,20 +76,20 @@ func executionResources(v inventory.Resources) *platformv1.ExecutionResources {
 	return &platformv1.ExecutionResources{CpuMillis: v.CPUMillis, MemoryMib: v.MemoryMiB}
 }
 func policyMessage(v inventory.PolicyView) *platformv1.ExecutionPolicy {
-	return &platformv1.ExecutionPolicy{Revision: v.Revision, BuildNodeId: v.BuildNodeID, RuntimeNodeId: v.RuntimeNodeID, RegistryId: v.RegistryID, RepositoryPrefix: v.RepositoryPrefix, BaseDomain: v.BaseDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, CreatedAt: timestamp(v.CreatedAt)}
+	return &platformv1.ExecutionPolicy{Revision: v.Revision, BuildClusterId: v.BuildClusterID, RuntimeClusterId: v.RuntimeClusterID, RegistryId: v.RegistryID, RepositoryPrefix: v.RepositoryPrefix, BaseDomain: v.BaseDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, CreatedAt: timestamp(v.CreatedAt)}
 }
 func summaryMessage(v inventory.ExecutionSummary) *platformv1.ExecutionSummary {
-	return &platformv1.ExecutionSummary{PolicyRevision: v.PolicyRevision, Platform: v.Platform, NodeId: v.NodeID, NodeName: v.NodeName, ImageRepository: v.ImageRepository, DefaultDomain: v.DefaultDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, Ready: v.Ready, Reason: v.Reason, EnvironmentId: v.EnvironmentID, EnvironmentSlug: v.EnvironmentSlug}
+	return &platformv1.ExecutionSummary{PolicyRevision: v.PolicyRevision, Platform: v.Platform, ClusterId: v.ClusterID, ClusterName: v.ClusterName, ImageRepository: v.ImageRepository, DefaultDomain: v.DefaultDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, Ready: v.Ready, Reason: v.Reason, EnvironmentId: v.EnvironmentID, EnvironmentSlug: v.EnvironmentSlug}
 }
 func environmentMessage(v inventory.EnvironmentView) *platformv1.Environment {
-	return &platformv1.Environment{
+	e := &platformv1.Environment{
 		Id:                  v.ID,
 		Slug:                v.Slug,
 		Name:                v.Name,
 		Description:         v.Description,
-		ClusterNodeId:       v.ClusterNodeID,
-		ClusterNodeName:     v.ClusterNodeName,
-		BuildNodeId:         v.BuildNodeID,
+		DefaultClusterId:    v.DefaultClusterID,
+		DefaultClusterName:  v.DefaultClusterName,
+		BuildClusterId:      v.BuildClusterID,
 		RegistryId:          v.RegistryID,
 		RepositoryPrefix:    v.RepositoryPrefix,
 		BaseDomain:          v.BaseDomain,
@@ -101,7 +101,12 @@ func environmentMessage(v inventory.EnvironmentView) *platformv1.Environment {
 		Revision:            v.Revision,
 		CreatedAt:           timestamp(v.CreatedAt),
 		UpdatedAt:           timestamp(v.UpdatedAt),
+		Clusters:            make([]*platformv1.EnvironmentCluster, 0, len(v.Clusters)),
 	}
+	for _, c := range v.Clusters {
+		e.Clusters = append(e.Clusters, &platformv1.EnvironmentCluster{ClusterId: c.ClusterID, ClusterName: c.ClusterName, IsDefault: c.IsDefault})
+	}
+	return e
 }
 func domainTLSSecretMessage(v inventory.DomainTLSView) *platformv1.DomainTLSSecret {
 	return &platformv1.DomainTLSSecret{Domain: v.Domain, SecretName: v.SecretName}
@@ -124,7 +129,7 @@ func (h *InventoryHandler) ListClusterMachines(ctx context.Context, _ *connect.R
 		result.Reason = "控制面尚未启用 worker 网关。"
 		return connect.NewResponse(result), nil
 	}
-	report, observed := h.Observer.ReadClusterMachines(policy.RuntimeNodeID)
+	report, observed := h.Observer.ReadClusterMachines(policy.RuntimeClusterID)
 	switch {
 	case report == nil:
 		result.Reason = "等待策略运行节点的 worker 上报集群机器。"
@@ -138,53 +143,53 @@ func (h *InventoryHandler) ListClusterMachines(ctx context.Context, _ *connect.R
 	}
 	return connect.NewResponse(result), nil
 }
-func (h *InventoryHandler) ListNodes(ctx context.Context, r *connect.Request[platformv1.ListNodesRequest]) (*connect.Response[platformv1.ListNodesResponse], error) {
+func (h *InventoryHandler) ListClusters(ctx context.Context, r *connect.Request[platformv1.ListClustersRequest]) (*connect.Response[platformv1.ListClustersResponse], error) {
 	p, e := authorization.FromContext(ctx)
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	v, e := h.Service.ListNodes(ctx, p, int(r.Msg.Limit), r.Msg.Cursor)
+	v, e := h.Service.ListClusters(ctx, p, int(r.Msg.Limit), r.Msg.Cursor)
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	o := &platformv1.ListNodesResponse{NextCursor: v.NextCursor}
-	for _, x := range v.Items {
-		o.Nodes = append(o.Nodes, nodeMessage(x))
+	o := &platformv1.ListClustersResponse{NextCursor: v.NextCursor}
+	for _, x := range v.Clusters {
+		o.Clusters = append(o.Clusters, clusterMessage(x))
 	}
 	return connect.NewResponse(o), nil
 }
-func (h *InventoryHandler) GetNode(ctx context.Context, r *connect.Request[platformv1.GetNodeRequest]) (*connect.Response[platformv1.GetNodeResponse], error) {
+func (h *InventoryHandler) GetCluster(ctx context.Context, r *connect.Request[platformv1.GetClusterRequest]) (*connect.Response[platformv1.GetClusterResponse], error) {
 	p, e := authorization.FromContext(ctx)
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	v, e := h.Service.GetNode(ctx, p, r.Msg.NodeId)
+	v, e := h.Service.GetCluster(ctx, p, r.Msg.ClusterId)
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	return connect.NewResponse(&platformv1.GetNodeResponse{Node: nodeMessage(v)}), nil
+	return connect.NewResponse(&platformv1.GetClusterResponse{Cluster: clusterMessage(v)}), nil
 }
-func (h *InventoryHandler) CreateNode(ctx context.Context, r *connect.Request[platformv1.CreateNodeRequest]) (*connect.Response[platformv1.CreateNodeResponse], error) {
+func (h *InventoryHandler) CreateCluster(ctx context.Context, r *connect.Request[platformv1.CreateClusterRequest]) (*connect.Response[platformv1.CreateClusterResponse], error) {
 	p, e := authorization.FromContext(ctx)
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	v, e := h.Service.CreateNode(ctx, p, inventory.NodeInput{Name: r.Msg.Name, WorkerID: r.Msg.WorkerId, Capacity: int(r.Msg.Capacity), ConcurrencyMode: r.Msg.ConcurrencyMode})
+	v, e := h.Service.CreateCluster(ctx, p, inventory.ClusterInput{Name: r.Msg.Name, WorkerID: r.Msg.WorkerId, Capacity: int(r.Msg.Capacity), ConcurrencyMode: r.Msg.ConcurrencyMode})
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	return connect.NewResponse(&platformv1.CreateNodeResponse{Node: nodeMessage(v)}), nil
+	return connect.NewResponse(&platformv1.CreateClusterResponse{Cluster: clusterMessage(v)}), nil
 }
-func (h *InventoryHandler) UpdateNode(ctx context.Context, r *connect.Request[platformv1.UpdateNodeRequest]) (*connect.Response[platformv1.UpdateNodeResponse], error) {
+func (h *InventoryHandler) UpdateCluster(ctx context.Context, r *connect.Request[platformv1.UpdateClusterRequest]) (*connect.Response[platformv1.UpdateClusterResponse], error) {
 	p, e := authorization.FromContext(ctx)
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	v, e := h.Service.UpdateNode(ctx, p, r.Msg.NodeId, inventory.UpdateNodeInput{Name: r.Msg.Name, Status: r.Msg.Status, Capacity: int(r.Msg.Capacity), ConcurrencyMode: r.Msg.ConcurrencyMode, ExpectedRevision: r.Msg.ExpectedRevision})
+	v, e := h.Service.UpdateCluster(ctx, p, r.Msg.ClusterId, inventory.UpdateClusterInput{Name: r.Msg.Name, Status: r.Msg.Status, Capacity: int(r.Msg.Capacity), ConcurrencyMode: r.Msg.ConcurrencyMode, ExpectedRevision: r.Msg.ExpectedRevision})
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	return connect.NewResponse(&platformv1.UpdateNodeResponse{Node: nodeMessage(v)}), nil
+	return connect.NewResponse(&platformv1.UpdateClusterResponse{Cluster: clusterMessage(v)}), nil
 }
 func (h *InventoryHandler) ListRegistries(ctx context.Context, r *connect.Request[platformv1.ListRegistriesRequest]) (*connect.Response[platformv1.ListRegistriesResponse], error) {
 	p, e := authorization.FromContext(ctx)
@@ -251,7 +256,7 @@ func (h *InventoryHandler) SaveExecutionPolicy(ctx context.Context, r *connect.R
 		return nil, inventoryError(h.Log, e)
 	}
 	m := r.Msg
-	i := inventory.PolicyInput{BuildNodeID: m.BuildNodeId, RuntimeNodeID: m.RuntimeNodeId, RegistryID: m.RegistryId, RepositoryPrefix: m.RepositoryPrefix, BaseDomain: m.BaseDomain, ExpectedRevision: m.ExpectedRevision, AutoRecoveryEnabled: m.AutoRecoveryEnabled}
+	i := inventory.PolicyInput{BuildClusterID: m.BuildClusterId, RuntimeClusterID: m.RuntimeClusterId, RegistryID: m.RegistryId, RepositoryPrefix: m.RepositoryPrefix, BaseDomain: m.BaseDomain, ExpectedRevision: m.ExpectedRevision, AutoRecoveryEnabled: m.AutoRecoveryEnabled}
 	if m.ResourceDefault != nil {
 		i.ResourceDefault = inventory.Resources{CPUMillis: m.ResourceDefault.CpuMillis, MemoryMiB: m.ResourceDefault.MemoryMib}
 	}
@@ -313,8 +318,9 @@ func (h *InventoryHandler) CreateEnvironment(ctx context.Context, r *connect.Req
 		Slug:                m.Slug,
 		Name:                m.Name,
 		Description:         m.Description,
-		ClusterNodeID:       m.ClusterNodeId,
-		BuildNodeID:         m.BuildNodeId,
+		ClusterIDs:          m.ClusterIds,
+		DefaultClusterID:    m.DefaultClusterId,
+		BuildClusterID:      m.BuildClusterId,
 		RegistryID:          m.RegistryId,
 		RepositoryPrefix:    m.RepositoryPrefix,
 		BaseDomain:          m.BaseDomain,
@@ -347,8 +353,9 @@ func (h *InventoryHandler) UpdateEnvironment(ctx context.Context, r *connect.Req
 	input := inventory.UpdateEnvironmentInput{
 		Name:                m.Name,
 		Description:         m.Description,
-		ClusterNodeID:       m.ClusterNodeId,
-		BuildNodeID:         m.BuildNodeId,
+		ClusterIDs:          m.ClusterIds,
+		DefaultClusterID:    m.DefaultClusterId,
+		BuildClusterID:      m.BuildClusterId,
 		RegistryID:          m.RegistryId,
 		RepositoryPrefix:    m.RepositoryPrefix,
 		BaseDomain:          m.BaseDomain,
@@ -509,7 +516,7 @@ func (h *InventoryHandler) ListSystemComponents(ctx context.Context, _ *connect.
 		result.Reason = "控制面尚未启用 worker 网关。"
 		return connect.NewResponse(result), nil
 	}
-	report, observed := h.Observer.ReadSystemComponents(policy.RuntimeNodeID)
+	report, observed := h.Observer.ReadSystemComponents(policy.RuntimeClusterID)
 	switch {
 	case report == nil:
 		result.Reason = "等待策略运行节点的 worker 上报系统组件状态。"
@@ -548,7 +555,7 @@ func (h *InventoryHandler) ReadSystemComponentLogs(ctx context.Context, r *conne
 	if h.Observer.ReadSystemComponentLogs == nil {
 		return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{Reason: "控制面尚未启用 worker 网关。"}), nil
 	}
-	resp, err := h.Observer.ReadSystemComponentLogs(ctx, policy.RuntimeNodeID, &platformv1.WorkerSystemLogRequest{
+	resp, err := h.Observer.ReadSystemComponentLogs(ctx, policy.RuntimeClusterID, &platformv1.WorkerSystemLogRequest{
 		Namespace: r.Msg.Namespace,
 		PodName:   r.Msg.PodName,
 		Container: r.Msg.Container,
@@ -578,7 +585,7 @@ func (h *InventoryHandler) ReadSystemComponentLogs(ctx context.Context, r *conne
 
 // ConfigureClusterMachineBuild relays a global admin's build role and
 // concurrency configuration for one cluster machine onto the policy runtime
-// node's live worker mTLS stream, maps worker-reported failures onto Connect
+// cluster's live worker mTLS stream, maps worker-reported failures onto Connect
 // error codes, and audits the change after the worker confirmed it.
 func (h *InventoryHandler) ConfigureClusterMachineBuild(ctx context.Context, r *connect.Request[platformv1.ConfigureClusterMachineBuildRequest]) (*connect.Response[platformv1.ConfigureClusterMachineBuildResponse], error) {
 	p, e := authorization.FromContext(ctx)
@@ -600,14 +607,14 @@ func (h *InventoryHandler) ConfigureClusterMachineBuild(ctx context.Context, r *
 	if m.BuildRole != buildconcurrency.RoleNone && m.ConcurrencyMode == buildconcurrency.ModeManual && manual < 1 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("MANUAL 模式必须提供 1..32 的 manual_concurrency"))
 	}
-	runtimeNodeID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
+	runtimeClusterID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
 	if h.Observer.ConfigureClusterMachineBuild == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("控制面尚未启用 worker 网关。"))
 	}
-	resp, err := h.Observer.ConfigureClusterMachineBuild(ctx, runtimeNodeID, &platformv1.WorkerMachineBuildConfigRequest{MachineName: machineName, BuildRole: m.BuildRole, ConcurrencyMode: m.ConcurrencyMode, ManualConcurrency: m.ManualConcurrency})
+	resp, err := h.Observer.ConfigureClusterMachineBuild(ctx, runtimeClusterID, &platformv1.WorkerMachineBuildConfigRequest{MachineName: machineName, BuildRole: m.BuildRole, ConcurrencyMode: m.ConcurrencyMode, ManualConcurrency: m.ManualConcurrency})
 	if err != nil {
 		switch {
 		case errors.Is(err, context.Canceled):

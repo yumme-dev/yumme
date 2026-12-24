@@ -50,14 +50,14 @@ func (s *Service) CleanupPlacement(tx *gorm.DB, ws, app string) (string, string,
 		return "", "", err
 	}
 	var state stateRecord
-	err = tx.Select("node_id, cluster_node_uid").Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, defaultEnv.ID).Take(&state).Error
+	err = tx.Select("cluster_id, cluster_uid").Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, defaultEnv.ID).Take(&state).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		err = tx.Select("node_id, cluster_node_uid").Where("workspace_id = ? AND application_id = ?", ws, app).Order("environment_id ASC").Take(&state).Error
+		err = tx.Select("cluster_id, cluster_uid").Where("workspace_id = ? AND application_id = ?", ws, app).Order("environment_id ASC").Take(&state).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", "", nil
 		}
 	}
-	return text(state.NodeID), state.ClusterNodeUID, err
+	return text(state.ClusterID), state.ClusterUID, err
 }
 
 // CleanupPlacementForEnv returns the frozen placement for one specific
@@ -68,11 +68,11 @@ func (s *Service) CleanupPlacementForEnv(tx *gorm.DB, ws, app, envIDOrSlug strin
 		return "", "", err
 	}
 	var state stateRecord
-	err = tx.Select("node_id, cluster_node_uid").Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, env.ID).Take(&state).Error
+	err = tx.Select("cluster_id, cluster_uid").Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, env.ID).Take(&state).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", "", nil
 	}
-	return text(state.NodeID), state.ClusterNodeUID, err
+	return text(state.ClusterID), state.ClusterUID, err
 }
 func (s *Service) Start(ctx context.Context, p authorization.Principal, ws, app string, in ChangeInput) (Result, error) {
 	return s.change(ctx, p, ws, app, in, Start)
@@ -408,14 +408,14 @@ func (s *Service) CheckGeneration(ctx context.Context, worker WorkerIdentity, ws
 		if err != nil {
 			return err
 		}
-		if release.PlacementSnapshot.NodeID != worker.NodeID || release.PlacementSnapshot.WorkerID != worker.WorkerID {
+		if release.PlacementSnapshot.ClusterID != worker.ClusterID || release.PlacementSnapshot.WorkerID != worker.WorkerID {
 			return authorization.ErrDenied
 		}
-		var node nodeRecord
-		if err = tx.First(&node, "id = ?", worker.NodeID).Error; err != nil {
+		var cluster clusterRecord
+		if err = tx.First(&cluster, "id = ?", worker.ClusterID).Error; err != nil {
 			return err
 		}
-		if nodeUID == "" || node.ClusterNodeUID != nodeUID || nodeUID != release.PlacementSnapshot.ClusterNodeUID {
+		if nodeUID == "" || cluster.ClusterUID != nodeUID || nodeUID != release.PlacementSnapshot.ClusterUID {
 			return authorization.ErrDenied
 		}
 		return nil
@@ -423,19 +423,19 @@ func (s *Service) CheckGeneration(ctx context.Context, worker WorkerIdentity, ws
 }
 
 func authenticateWorker(tx *gorm.DB, w WorkerIdentity) error {
-	if w.NodeID == "" || w.WorkerID == "" || w.CertificateSerial == "" || len(w.CertificateSHA256) != 64 {
+	if w.ClusterID == "" || w.WorkerID == "" || w.CertificateSerial == "" || len(w.CertificateSHA256) != 64 {
 		return authorization.ErrUnauthenticated
 	}
-	// 与证书撤销、轮换及节点停用保持 node→certificate 的锁顺序，避免死锁。
-	var node nodeRecord
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&node, "id = ? AND worker_id = ? AND status IN ('ACTIVE','DRAINING')", w.NodeID, w.WorkerID).Error; err != nil {
+	// 与证书撤销、轮换及节点停用保持 cluster→certificate 的锁顺序，避免死锁。
+	var cluster clusterRecord
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&cluster, "id = ? AND worker_id = ? AND status IN ('ACTIVE','DRAINING')", w.ClusterID, w.WorkerID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return authorization.ErrUnauthenticated
 		}
 		return err
 	}
 	var cert certificateRecord
-	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("serial = ? AND node_id = ? AND worker_id = ? AND certificate_sha256 = ? AND revoked_at IS NULL AND not_before <= NOW() AND not_after > NOW()", w.CertificateSerial, w.NodeID, w.WorkerID, w.CertificateSHA256).Take(&cert).Error
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("serial = ? AND cluster_id = ? AND worker_id = ? AND certificate_sha256 = ? AND revoked_at IS NULL AND not_before <= NOW() AND not_after > NOW()", w.CertificateSerial, w.ClusterID, w.WorkerID, w.CertificateSHA256).Take(&cert).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return authorization.ErrUnauthenticated
 	}

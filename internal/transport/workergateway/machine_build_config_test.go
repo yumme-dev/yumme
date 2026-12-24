@@ -15,7 +15,7 @@ import (
 
 // TestHeartbeatReportedBuildCapacitySyncsAutoCapacity verifies that the
 // self-reported live build capacity carried on the authenticated heartbeat is
-// clamped to [1, 1000] and synced into execution_nodes.auto_capacity alongside
+// clamped to [1, 1000] and synced into clusters.auto_capacity alongside
 // last_seen, while a zero value leaves the column untouched.
 func TestHeartbeatReportedBuildCapacitySyncsAutoCapacity(t *testing.T) {
 	env := setupTLS(t, nil)
@@ -26,7 +26,7 @@ func TestHeartbeatReportedBuildCapacitySyncsAutoCapacity(t *testing.T) {
 	}
 	autoCapacity := func() (int, error) {
 		var state struct{ AutoCapacity int }
-		if err := env.db.Table("execution_nodes").Where("id='301'").Take(&state).Error; err != nil {
+		if err := env.db.Table("clusters").Where("id='301'").Take(&state).Error; err != nil {
 			return 0, err
 		}
 		return state.AutoCapacity, nil
@@ -191,7 +191,7 @@ func (f *multiClaimBuild) Claim(_ context.Context, _ build.WorkerIdentity) (buil
 	}
 	f.remaining--
 	seq := f.claimed.Add(1)
-	return build.Dispatch{NodeID: "301", WorkerID: "worker-1", AttemptID: fmt.Sprintf("attempt-%d", seq), JobName: fmt.Sprintf("job-%d", seq), Command: "PREPARE"}, nil
+	return build.Dispatch{ClusterID: "301", WorkerID: "worker-1", AttemptID: fmt.Sprintf("attempt-%d", seq), JobName: fmt.Sprintf("job-%d", seq), Command: "PREPARE"}, nil
 }
 func (f *multiClaimBuild) PendingDispatch(context.Context, build.WorkerIdentity, int) ([]build.Dispatch, error) {
 	return nil, nil

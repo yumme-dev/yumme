@@ -27,7 +27,7 @@ func TestBuildGrantBoundToAttemptAndRevocable(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := inventory.NewService(e.db, e.access, box)
-	node, err := inv.CreateNode(ctx, e.admin, inventory.NodeInput{Name: "构建节点", WorkerID: "worker-source", Capacity: 2})
+	node, err := inv.CreateCluster(ctx, e.admin, inventory.ClusterInput{Name: "构建集群", WorkerID: "worker-source", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestBuildGrantBoundToAttemptAndRevocable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = inv.SavePolicy(ctx, e.admin, inventory.PolicyInput{BuildNodeID: node.ID, RuntimeNodeID: node.ID, RegistryID: registry.ID, ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
+	_, err = inv.SavePolicy(ctx, e.admin, inventory.PolicyInput{BuildClusterID: node.ID, RuntimeClusterID: node.ID, RegistryID: registry.ID, ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,9 +43,9 @@ func TestBuildGrantBoundToAttemptAndRevocable(t *testing.T) {
 		query string
 		args  []any
 	}{
-		{"UPDATE execution_nodes SET cluster_node_uid='node-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", []any{node.ID}},
+		{"UPDATE clusters SET cluster_uid='cluster-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", []any{node.ID}},
 		{"UPDATE registries SET verified_at=NOW(),verified_revision=revision WHERE id=?", []any{registry.ID}},
-		{"INSERT INTO worker_certificates(serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES ('a1',?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", []any{node.ID, node.WorkerID, strings.Repeat("1", 64), strings.Repeat("2", 64)}},
+		{"INSERT INTO worker_certificates(serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES ('a1',?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", []any{node.ID, node.WorkerID, strings.Repeat("1", 64), strings.Repeat("2", 64)}},
 	} {
 		if err := e.db.Exec(item.query, item.args...).Error; err != nil {
 			t.Fatal(err)
@@ -56,7 +56,7 @@ func TestBuildGrantBoundToAttemptAndRevocable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker := build.WorkerIdentity{NodeID: node.ID, WorkerID: node.WorkerID, CertificateSerial: "a1"}
+	worker := build.WorkerIdentity{ClusterID: node.ID, WorkerID: node.WorkerID, CertificateSerial: "a1"}
 	dispatch, err := service.Claim(ctx, worker)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func TestBuildGrantBoundToAttemptAndRevocable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foreignToken, err := foreignBox.SignBuildSourceGrant(security.BuildSourceGrantClaims{BuildID: dispatch.BuildID, AttemptID: dispatch.AttemptID, SnapshotID: snapshot.ID, NodeID: worker.NodeID, ExpiresAt: dispatch.DeadlineAt})
+	foreignToken, err := foreignBox.SignBuildSourceGrant(security.BuildSourceGrantClaims{BuildID: dispatch.BuildID, AttemptID: dispatch.AttemptID, SnapshotID: snapshot.ID, NodeID: worker.ClusterID, ExpiresAt: dispatch.DeadlineAt})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,12 +142,12 @@ func TestBuildGrantBoundToAttemptAndRevocable(t *testing.T) {
 		t.Fatalf("跨密钥令牌: %v", err)
 	}
 	wrong := worker
-	wrong.NodeID = "999999"
+	wrong.ClusterID = "999999"
 	if err = e.db.Transaction(func(tx *gorm.DB) error {
 		_, err := e.service.GrantForBuild(tx, box, wrong, dispatch.AttemptID)
 		return err
 	}); !errors.Is(err, authorization.ErrDenied) {
-		t.Fatalf("跨节点发放: %v", err)
+		t.Fatalf("跨集群发放: %v", err)
 	}
 	// deadline CHECK (deadline_at > created_at) 要求同时回溯 created_at。
 	if err = e.db.Exec("UPDATE builds SET created_at=NOW()-INTERVAL '2 seconds', deadline_at=NOW()-INTERVAL '1 second' WHERE id=?", created.ID).Error; err != nil {
@@ -187,7 +187,7 @@ func TestBuildGrantSurvivesCertificateRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := inventory.NewService(e.db, e.access, box)
-	node, err := inv.CreateNode(ctx, e.admin, inventory.NodeInput{Name: "轮换节点", WorkerID: "worker-rotate", Capacity: 1})
+	node, err := inv.CreateCluster(ctx, e.admin, inventory.ClusterInput{Name: "轮换集群", WorkerID: "worker-rotate", Capacity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,13 +195,13 @@ func TestBuildGrantSurvivesCertificateRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = inv.SavePolicy(ctx, e.admin, inventory.PolicyInput{BuildNodeID: node.ID, RuntimeNodeID: node.ID, RegistryID: registry.ID, ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
+	_, err = inv.SavePolicy(ctx, e.admin, inventory.PolicyInput{BuildClusterID: node.ID, RuntimeClusterID: node.ID, RegistryID: registry.ID, ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	insertCert := func(serial, sha1, sha2 string) {
 		t.Helper()
-		if err := e.db.Exec("INSERT INTO worker_certificates(serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (?, ?, ?, ?, ?, NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", serial, node.ID, node.WorkerID, sha1, sha2).Error; err != nil {
+		if err := e.db.Exec("INSERT INTO worker_certificates(serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (?, ?, ?, ?, ?, NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", serial, node.ID, node.WorkerID, sha1, sha2).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -209,7 +209,7 @@ func TestBuildGrantSurvivesCertificateRotation(t *testing.T) {
 		query string
 		args  []any
 	}{
-		{"UPDATE execution_nodes SET cluster_node_uid='node-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", []any{node.ID}},
+		{"UPDATE clusters SET cluster_uid='cluster-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", []any{node.ID}},
 		{"UPDATE registries SET verified_at=NOW(),verified_revision=revision WHERE id=?", []any{registry.ID}},
 	} {
 		if err := e.db.Exec(item.query, item.args...).Error; err != nil {
@@ -221,7 +221,7 @@ func TestBuildGrantSurvivesCertificateRotation(t *testing.T) {
 	if _, err := service.CreateBuild(ctx, e.admin, sourceSpaceID, sourceAppID, build.CreateInput{SourceSnapshotID: snapshot.ID, ExpectedPolicyRevision: 1, IdempotencyKey: "rotate-build"}); err != nil {
 		t.Fatal(err)
 	}
-	worker1 := build.WorkerIdentity{NodeID: node.ID, WorkerID: node.WorkerID, CertificateSerial: "a1"}
+	worker1 := build.WorkerIdentity{ClusterID: node.ID, WorkerID: node.WorkerID, CertificateSerial: "a1"}
 	var dispatch build.Dispatch
 	grantInTx := func(identity build.WorkerIdentity) (BuildGrant, error) {
 		var grant BuildGrant

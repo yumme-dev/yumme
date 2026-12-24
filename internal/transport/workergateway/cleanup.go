@@ -14,11 +14,11 @@ import (
 )
 
 func (g *Gateway) cleanupWorker(ctx context.Context, identity enrollment.Identity, epoch int64) (application.CleanupWorker, error) {
-	var node struct{ ClusterNodeUID string }
-	err := g.config.DB.WithContext(ctx).Table("execution_nodes").
-		Select("cluster_node_uid").Where("id = ? AND worker_id = ? AND connection_epoch = ? AND connection_owner <> '' AND status IN ('ACTIVE','DRAINING') AND cluster_node_uid <> ''", identity.NodeID, identity.WorkerID, epoch).
-		Take(&node).Error
-	return application.CleanupWorker{NodeID: identity.NodeID, ClusterUID: node.ClusterNodeUID, ConnectionEpoch: epoch}, err
+	var cluster struct{ ClusterUID string }
+	err := g.config.DB.WithContext(ctx).Table("clusters").
+		Select("cluster_uid").Where("id = ? AND worker_id = ? AND connection_epoch = ? AND connection_owner <> '' AND status IN ('ACTIVE','DRAINING') AND cluster_uid <> ''", identity.ClusterID, identity.WorkerID, epoch).
+		Take(&cluster).Error
+	return application.CleanupWorker{ClusterID: identity.ClusterID, ClusterUID: cluster.ClusterUID, ConnectionEpoch: epoch}, err
 }
 
 func (g *Gateway) scheduleCleanup(ctx context.Context, s *session) error {

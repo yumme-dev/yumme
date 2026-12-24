@@ -201,10 +201,11 @@ func (s *Service) CreateGitBuild(ctx context.Context, p authorization.Principal,
 			return err
 		}
 		now := time.Now().UTC()
-		// NodeID stays NULL while QUEUED: late binding assigns the node when a
-		// ready worker claims the shared queue. The frozen platform is the one
-		// resolved from the execution snapshot's node, never the amd64 default.
-		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeGit, SourceSnapshotID: nil, SourceSHA256: "", GitRepoURL: in.RepoURL, GitBranch: in.Branch, GitCommitSHA: in.CommitSHA, ConfigRevision: 0, ConfigSnapshot: config, PolicyRevision: policyRevision, NodeID: nil, RegistryID: registry.ID, Repository: execution.ImageRepository, Tag: id, Platform: execution.Platform, ExecutionSnapshot: execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: runtimeRevision, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
+		// ClusterID stays NULL while QUEUED: late binding assigns the cluster
+		// when a ready worker claims the shared queue. The frozen platform is
+		// the one resolved from the execution snapshot's cluster, never the
+		// amd64 default.
+		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeGit, SourceSnapshotID: nil, SourceSHA256: "", GitRepoURL: in.RepoURL, GitBranch: in.Branch, GitCommitSHA: in.CommitSHA, ConfigRevision: 0, ConfigSnapshot: config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registry.ID, Repository: execution.ImageRepository, Tag: id, Platform: execution.Platform, ExecutionSnapshot: execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: runtimeRevision, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
 		if current.TokenID != "" {
 			token := current.TokenID
 			record.TokenID = &token

@@ -27,7 +27,7 @@ const (
 )
 
 // runtimeGuardStub 以 30 表基线语义实现应用域声明的 RuntimeGuard：放置字段
-// （node_id/worker_id/cluster_node_uid）冻结在 application_runtime_states 行内，
+// （cluster_id/worker_id/cluster_uid）冻结在 application_runtime_states 行内，
 // 归档检查与清理定位只读运行状态行。部署域尚未迁移到新基线，测试改用消费方桩，
 // 应用域本身只依赖该接口，控制面装配仍接真实实现。
 type runtimeGuardStub struct{}
@@ -48,19 +48,19 @@ func (runtimeGuardStub) StoppedForArchive(tx *gorm.DB, workspaceID, applicationI
 	return runtime.DesiredState == "STOP" && runtime.ObservedState == "STOPPED" && runtime.ActiveOperationID == nil, nil
 }
 
-func (runtimeGuardStub) CleanupPlacement(tx *gorm.DB, workspaceID, applicationID string) (nodeID, clusterUID string, err error) {
+func (runtimeGuardStub) CleanupPlacement(tx *gorm.DB, workspaceID, applicationID string) (clusterID, clusterUID string, err error) {
 	var row struct {
-		NodeID         *string
-		ClusterNodeUID string
+		ClusterID  *string
+		ClusterUID string
 	}
-	err = tx.Table("application_runtime_states").Select("node_id, cluster_node_uid").Where("workspace_id = ? AND application_id = ?", workspaceID, applicationID).Take(&row).Error
+	err = tx.Table("application_runtime_states").Select("cluster_id, cluster_uid").Where("workspace_id = ? AND application_id = ?", workspaceID, applicationID).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", "", nil
 	}
-	if err != nil || row.NodeID == nil {
+	if err != nil || row.ClusterID == nil {
 		return "", "", err
 	}
-	return *row.NodeID, row.ClusterNodeUID, nil
+	return *row.ClusterID, row.ClusterUID, nil
 }
 
 func fixture(t *testing.T) (*gorm.DB, *application.Service, authorization.Principal, authorization.Principal) {

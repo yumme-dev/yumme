@@ -346,7 +346,7 @@ type Build struct {
 	ConfigRevision        int64                  `protobuf:"varint,6,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`
 	Config                *BuildConfig           `protobuf:"bytes,7,opt,name=config,proto3" json:"config,omitempty"`
 	PolicyRevision        int64                  `protobuf:"varint,8,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
-	NodeId                string                 `protobuf:"bytes,9,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ClusterId             string                 `protobuf:"bytes,9,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
 	Repository            string                 `protobuf:"bytes,10,opt,name=repository,proto3" json:"repository,omitempty"`
 	Platform              string                 `protobuf:"bytes,11,opt,name=platform,proto3" json:"platform,omitempty"`
 	State                 string                 `protobuf:"bytes,12,opt,name=state,proto3" json:"state,omitempty"`
@@ -459,9 +459,9 @@ func (x *Build) GetPolicyRevision() int64 {
 	return 0
 }
 
-func (x *Build) GetNodeId() string {
+func (x *Build) GetClusterId() string {
 	if x != nil {
-		return x.NodeId
+		return x.ClusterId
 	}
 	return ""
 }
@@ -1932,7 +1932,7 @@ const file_platform_v1_build_proto_rawDesc = "" +
 	"\bplatform\x18\x06 \x01(\tR\bplatform\x12\x14\n" +
 	"\x05state\x18\a \x01(\tR\x05state\x12\x1f\n" +
 	"\vverified_at\x18\b \x01(\tR\n" +
-	"verifiedAt\"\xe1\a\n" +
+	"verifiedAt\"\xe7\a\n" +
 	"\x05Build\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -1941,8 +1941,9 @@ const file_platform_v1_build_proto_rawDesc = "" +
 	"\x12source_snapshot_id\x18\x05 \x01(\tR\x10sourceSnapshotId\x12'\n" +
 	"\x0fconfig_revision\x18\x06 \x01(\x03R\x0econfigRevision\x120\n" +
 	"\x06config\x18\a \x01(\v2\x18.platform.v1.BuildConfigR\x06config\x12'\n" +
-	"\x0fpolicy_revision\x18\b \x01(\x03R\x0epolicyRevision\x12\x17\n" +
-	"\anode_id\x18\t \x01(\tR\x06nodeId\x12\x1e\n" +
+	"\x0fpolicy_revision\x18\b \x01(\x03R\x0epolicyRevision\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\t \x01(\tR\tclusterId\x12\x1e\n" +
 	"\n" +
 	"repository\x18\n" +
 	" \x01(\tR\n" +

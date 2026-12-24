@@ -56,42 +56,42 @@ func (s *Service) ClientCAPool() *x509.CertPool {
 	return pool
 }
 
-func (s *Service) CreateRegistration(ctx context.Context, principal authorization.Principal, nodeID string) (result Registration, err error) {
+func (s *Service) CreateClusterRegistration(ctx context.Context, principal authorization.Principal, clusterID string) (result RegistrationView, err error) {
 	err = s.access.Do(ctx, principal, true, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}
-		node, err := lockedNode(tx, nodeID)
+		cluster, err := lockedCluster(tx, clusterID)
 		if err != nil {
 			return err
 		}
-		if node.Status != "ACTIVE" {
+		if cluster.Status != "ACTIVE" {
 			return ErrRegistration
 		}
 		var count int64
-		if err := tx.Model(&certificateRecord{}).Where("node_id = ? AND revoked_at IS NULL", nodeID).Count(&count).Error; err != nil {
+		if err := tx.Model(&certificateRecord{}).Where("cluster_id = ? AND revoked_at IS NULL", clusterID).Count(&count).Error; err != nil {
 			return err
 		}
 		if count != 0 {
 			return authorization.ErrConflict
 		}
 		now := s.now()
-		// Replacing a token revokes every outstanding one for the node first.
-		if err := tx.Model(&model.OneTimeToken{}).Where("purpose = ? AND target_id = ? AND consumed_at IS NULL AND revoked_at IS NULL", model.TokenPurposeWorkerRegister, nodeID).Update("revoked_at", now).Error; err != nil {
+		// Replacing a token revokes every outstanding one for the cluster first.
+		if err := tx.Model(&model.OneTimeToken{}).Where("purpose = ? AND target_id = ? AND consumed_at IS NULL AND revoked_at IS NULL", model.TokenPurposeWorkerRegister, clusterID).Update("revoked_at", now).Error; err != nil {
 			return err
 		}
 		token, err := security.NewToken("wrk_")
 		if err != nil {
 			return err
 		}
-		value := model.OneTimeToken{Purpose: model.TokenPurposeWorkerRegister, TargetID: nodeID, TokenHash: security.Digest(token), ExpiresAt: now.Add(RegistrationLifetime), CreatedBy: current.UserID}
+		value := model.OneTimeToken{Purpose: model.TokenPurposeWorkerRegister, TargetID: clusterID, TokenHash: security.Digest(token), ExpiresAt: now.Add(RegistrationLifetime), CreatedBy: current.UserID}
 		if err := tx.Create(&value).Error; err != nil {
 			return err
 		}
-		if err := audit.Record(tx, current.UserID, "instance.node.registration.create", "node", nodeID, nil, nil); err != nil {
+		if err := audit.Record(tx, current.UserID, "instance.cluster.registration.create", "cluster", clusterID, nil, nil); err != nil {
 			return err
 		}
-		result = Registration{ID: value.ID, NodeID: nodeID, Token: token, ExpiresAt: value.ExpiresAt}
+		result = RegistrationView{ID: value.ID, ClusterID: clusterID, Token: token, ExpiresAt: value.ExpiresAt}
 		return nil
 	})
 	return result, err
@@ -115,7 +115,7 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (result Iss
 		if err := tx.First(&token, "purpose = ? AND token_hash = ?", model.TokenPurposeWorkerRegister, security.Digest(input.Token)).Error; err != nil {
 			return registrationError(err)
 		}
-		node, err := lockedNode(tx, token.TargetID)
+		cluster, err := lockedCluster(tx, token.TargetID)
 		if err != nil {
 			return err
 		}
@@ -123,17 +123,17 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (result Iss
 			return registrationError(err)
 		}
 		now := s.now()
-		if node.Status != "ACTIVE" || token.ConsumedAt != nil || token.RevokedAt != nil || !token.ExpiresAt.After(now) {
+		if cluster.Status != "ACTIVE" || token.ConsumedAt != nil || token.RevokedAt != nil || !token.ExpiresAt.After(now) {
 			return ErrRegistration
 		}
 		var count int64
-		if err := tx.Model(&certificateRecord{}).Where("node_id = ? AND revoked_at IS NULL", node.ID).Count(&count).Error; err != nil {
+		if err := tx.Model(&certificateRecord{}).Where("cluster_id = ? AND revoked_at IS NULL", cluster.ID).Count(&count).Error; err != nil {
 			return err
 		}
 		if count != 0 {
 			return ErrRegistration
 		}
-		value, issued, err := s.issue(node, request, now, nil)
+		value, issued, err := s.issue(cluster, request, now, nil)
 		if err != nil {
 			return err
 		}
@@ -172,13 +172,13 @@ func (s *Service) verify(tx *gorm.DB, certificate *x509.Certificate) (certificat
 	if err := tx.First(&value, "serial = ?", certificate.SerialNumber.Text(16)).Error; err != nil {
 		return value, peerError(err)
 	}
-	var node nodeRecord
-	if err := tx.First(&node, "id = ?", value.NodeID).Error; err != nil {
+	var cluster clusterRecord
+	if err := tx.First(&cluster, "id = ?", value.ClusterID).Error; err != nil {
 		return value, peerError(err)
 	}
 	now := s.now()
 	digest := sha256.Sum256(certificate.Raw)
-	if value.RevokedAt != nil || (node.Status != "ACTIVE" && node.Status != "DRAINING") || node.WorkerID != value.WorkerID || certificate.Subject.CommonName != value.WorkerID || value.CertificateSHA256 != hex.EncodeToString(digest[:]) || now.Before(value.NotBefore) || !value.NotAfter.After(now) || now.Before(certificate.NotBefore) || !certificate.NotAfter.After(now) || !value.NotBefore.Equal(certificate.NotBefore) || !value.NotAfter.Equal(certificate.NotAfter) {
+	if value.RevokedAt != nil || (cluster.Status != "ACTIVE" && cluster.Status != "DRAINING") || cluster.WorkerID != value.WorkerID || certificate.Subject.CommonName != value.WorkerID || value.CertificateSHA256 != hex.EncodeToString(digest[:]) || now.Before(value.NotBefore) || !value.NotAfter.After(now) || now.Before(certificate.NotBefore) || !certificate.NotAfter.After(now) || !value.NotBefore.Equal(certificate.NotBefore) || !value.NotAfter.Equal(certificate.NotAfter) {
 		return value, ErrPeer
 	}
 	if certificate.KeyUsage&x509.KeyUsageDigitalSignature == 0 || !hasClientAuth(certificate) {
@@ -196,20 +196,20 @@ func hasClientAuth(certificate *x509.Certificate) bool {
 	return false
 }
 
-func lockedNode(tx *gorm.DB, id string) (nodeRecord, error) {
-	var node nodeRecord
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&node, "id = ?", id).Error
+func lockedCluster(tx *gorm.DB, id string) (clusterRecord, error) {
+	var cluster clusterRecord
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&cluster, "id = ?", id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return node, authorization.ErrNotFound
+		return cluster, authorization.ErrNotFound
 	}
-	return node, err
+	return cluster, err
 }
 
 // recordCertificateAudit writes the worker credential fact (register/rotate)
 // into audit_events with the actor left NULL (autonomous worker action); the
 // dedicated worker_credential_events table is gone.
 func (s *Service) recordCertificateAudit(tx *gorm.DB, certificate certificateRecord, action string) error {
-	return audit.RecordWithMetadata(tx, "", action, "execution_node", certificate.NodeID, nil, nil, map[string]any{"worker_id": certificate.WorkerID, "serial": certificate.Serial})
+	return audit.RecordWithMetadata(tx, "", action, "cluster", certificate.ClusterID, nil, nil, map[string]any{"worker_id": certificate.WorkerID, "serial": certificate.Serial})
 }
 
 func registrationError(err error) error {

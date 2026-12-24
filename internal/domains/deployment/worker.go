@@ -29,7 +29,7 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 		if err := authenticateWorker(tx, worker); err != nil {
 			return err
 		}
-		err := tx.Table("deployment_operations AS o").Select("o.*").Joins("JOIN application_runtime_states st ON st.workspace_id = o.workspace_id AND st.application_id = o.application_id AND st.environment_id = o.environment_id").Where("o.active = TRUE AND o.next_dispatch_at <= NOW() AND st.node_id = ? AND st.worker_id = ?", worker.NodeID, worker.WorkerID).Order("CASE WHEN o.action = 'STOP' THEN 0 ELSE 1 END, o.next_dispatch_at, o.id").Take(&candidate).Error
+		err := tx.Table("deployment_operations AS o").Select("o.*").Joins("JOIN application_runtime_states st ON st.workspace_id = o.workspace_id AND st.application_id = o.application_id AND st.environment_id = o.environment_id").Where("o.active = TRUE AND o.next_dispatch_at <= NOW() AND st.cluster_id = ? AND st.worker_id = ?", worker.ClusterID, worker.WorkerID).Order("CASE WHEN o.action = 'STOP' THEN 0 ELSE 1 END, o.next_dispatch_at, o.id").Take(&candidate).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// 无可领取操作时尝试合成观察恢复：worker 重启丢失内存中的运行采集器，
 			// 已完成的部署操作不会重投，恢复只能由控制面按停更事实主动下发。
@@ -109,11 +109,11 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 		if err != nil {
 			return err
 		}
-		var node nodeRecord
-		if err = tx.First(&node, "id = ?", worker.NodeID).Error; err != nil {
+		var cluster clusterRecord
+		if err = tx.First(&cluster, "id = ?", worker.ClusterID).Error; err != nil {
 			return err
 		}
-		if node.ClusterNodeUID != release.PlacementSnapshot.ClusterNodeUID {
+		if cluster.ClusterUID != release.PlacementSnapshot.ClusterUID {
 			return authorization.ErrDenied
 		}
 		var material runtimeconfig.Materialized
@@ -181,8 +181,8 @@ const (
 // resumeBackoffKey is the shared Redis key claiming one stale application's
 // observation resume: the SETNX claim is the cross-replica race, so exactly
 // one control-plane replica dispatches the resume command per backoff window.
-func resumeBackoffKey(nodeID, releaseID string) string {
-	return "yumme:deploy:resume-backoff:" + nodeID + ":" + releaseID
+func resumeBackoffKey(clusterID, releaseID string) string {
+	return "yumme:deploy:resume-backoff:" + clusterID + ":" + releaseID
 }
 
 // claimResume 在无可领取操作时为观察停更的 serving release 合成观察恢复命令
@@ -200,7 +200,7 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 	}
 	err := tx.Table("application_runtime_states AS st").
 		Select("st.workspace_id, st.application_id, st.environment_id, st.serving_release_id").
-		Where("st.node_id = ? AND st.worker_id = ?", worker.NodeID, worker.WorkerID).
+		Where("st.cluster_id = ? AND st.worker_id = ?", worker.ClusterID, worker.WorkerID).
 		Where("st.serving_release_id IS NOT NULL").
 		Where("st.desired_state = ?", Run).
 		Where("st.active_operation_id IS NULL").
@@ -222,7 +222,7 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 	if redisDecided {
 		for i := range candidates {
 			redisCtx, cancel := context.WithTimeout(ctx, redisBackoffTimeout)
-			claimed, err := s.redis.SetNX(redisCtx, resumeBackoffKey(worker.NodeID, candidates[i].ServingReleaseID), 1, resumeBackoffWindow).Result()
+			claimed, err := s.redis.SetNX(redisCtx, resumeBackoffKey(worker.ClusterID, candidates[i].ServingReleaseID), 1, resumeBackoffWindow).Result()
 			cancel()
 			if err != nil {
 				// Transient Redis error: nothing was claimed on this path, so
@@ -246,7 +246,7 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 			}
 		}
 		for i := range candidates {
-			key := worker.NodeID + "|" + candidates[i].ServingReleaseID
+			key := worker.ClusterID + "|" + candidates[i].ServingReleaseID
 			if next, ok := s.resumeBackoff[key]; ok && now.Before(next) {
 				continue
 			}
@@ -269,14 +269,14 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 		return result, err
 	}
 	placement := release.PlacementSnapshot
-	if placement.NodeID != worker.NodeID || placement.WorkerID != worker.WorkerID {
+	if placement.ClusterID != worker.ClusterID || placement.WorkerID != worker.WorkerID {
 		return result, ErrNoPending
 	}
-	var node nodeRecord
-	if err := tx.First(&node, "id = ?", worker.NodeID).Error; err != nil {
+	var cluster clusterRecord
+	if err := tx.First(&cluster, "id = ?", worker.ClusterID).Error; err != nil {
 		return result, err
 	}
-	if node.ClusterNodeUID != placement.ClusterNodeUID {
+	if cluster.ClusterUID != placement.ClusterUID {
 		return result, ErrNoPending
 	}
 	// serving 操作即恢复后观察续传的目标操作；绝不为停止意图（STOP serving）
@@ -312,7 +312,7 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 }
 
 func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, event Observation) (Ack, error) {
-	if event.Generation < 1 || event.Seq < 1 || event.CollectedAt.IsZero() || event.CollectedAt.After(time.Now().Add(30*time.Second)) || time.Since(event.CollectedAt) > 5*time.Minute || len(event.DeploymentUID) > 256 || len(event.PodUID) > 256 || len(event.ClusterNodeUID) > 256 || event.Replicas < 0 || event.ReadyReplicas < 0 || event.Replicas > 1000 || event.ReadyReplicas > 1000 {
+	if event.Generation < 1 || event.Seq < 1 || event.CollectedAt.IsZero() || event.CollectedAt.After(time.Now().Add(30*time.Second)) || time.Since(event.CollectedAt) > 5*time.Minute || len(event.DeploymentUID) > 256 || len(event.PodUID) > 256 || len(event.ClusterUID) > 256 || event.Replicas < 0 || event.ReadyReplicas < 0 || event.Replicas > 1000 || event.ReadyReplicas > 1000 {
 		return Ack{}, authorization.ErrInvalid
 	}
 	switch event.Kind {
@@ -354,14 +354,14 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			return err
 		}
 		placement := release.PlacementSnapshot
-		if placement.NodeID != worker.NodeID || placement.WorkerID != worker.WorkerID || placement.ClusterNodeUID != event.ClusterNodeUID || op.ReleaseID != event.ReleaseID {
+		if placement.ClusterID != worker.ClusterID || placement.WorkerID != worker.WorkerID || placement.ClusterUID != event.ClusterUID || op.ReleaseID != event.ReleaseID {
 			return authorization.ErrDenied
 		}
-		var node nodeRecord
-		if err = tx.First(&node, "id = ?", worker.NodeID).Error; err != nil {
+		var cluster clusterRecord
+		if err = tx.First(&cluster, "id = ?", worker.ClusterID).Error; err != nil {
 			return err
 		}
-		if node.ClusterNodeUID != placement.ClusterNodeUID {
+		if cluster.ClusterUID != placement.ClusterUID {
 			return authorization.ErrDenied
 		}
 		// 先拒绝旧代际，再处理重复；停止之后旧成功重放也不能被当作有效观察。

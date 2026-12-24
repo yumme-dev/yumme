@@ -33,26 +33,26 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// EnrollmentServiceCreateNodeRegistrationProcedure is the fully-qualified name of the
-	// EnrollmentService's CreateNodeRegistration RPC.
-	EnrollmentServiceCreateNodeRegistrationProcedure = "/platform.v1.EnrollmentService/CreateNodeRegistration"
+	// EnrollmentServiceCreateClusterRegistrationProcedure is the fully-qualified name of the
+	// EnrollmentService's CreateClusterRegistration RPC.
+	EnrollmentServiceCreateClusterRegistrationProcedure = "/platform.v1.EnrollmentService/CreateClusterRegistration"
 	// EnrollmentServiceRevokeWorkerCertificateProcedure is the fully-qualified name of the
 	// EnrollmentService's RevokeWorkerCertificate RPC.
 	EnrollmentServiceRevokeWorkerCertificateProcedure = "/platform.v1.EnrollmentService/RevokeWorkerCertificate"
-	// EnrollmentServiceDisableExecutionNodeProcedure is the fully-qualified name of the
-	// EnrollmentService's DisableExecutionNode RPC.
-	EnrollmentServiceDisableExecutionNodeProcedure = "/platform.v1.EnrollmentService/DisableExecutionNode"
-	// EnrollmentServiceEnableExecutionNodeProcedure is the fully-qualified name of the
-	// EnrollmentService's EnableExecutionNode RPC.
-	EnrollmentServiceEnableExecutionNodeProcedure = "/platform.v1.EnrollmentService/EnableExecutionNode"
+	// EnrollmentServiceDisableClusterProcedure is the fully-qualified name of the EnrollmentService's
+	// DisableCluster RPC.
+	EnrollmentServiceDisableClusterProcedure = "/platform.v1.EnrollmentService/DisableCluster"
+	// EnrollmentServiceEnableClusterProcedure is the fully-qualified name of the EnrollmentService's
+	// EnableCluster RPC.
+	EnrollmentServiceEnableClusterProcedure = "/platform.v1.EnrollmentService/EnableCluster"
 )
 
 // EnrollmentServiceClient is a client for the platform.v1.EnrollmentService service.
 type EnrollmentServiceClient interface {
-	CreateNodeRegistration(context.Context, *connect.Request[v1.CreateNodeRegistrationRequest]) (*connect.Response[v1.CreateNodeRegistrationResponse], error)
+	CreateClusterRegistration(context.Context, *connect.Request[v1.CreateClusterRegistrationRequest]) (*connect.Response[v1.CreateClusterRegistrationResponse], error)
 	RevokeWorkerCertificate(context.Context, *connect.Request[v1.RevokeWorkerCertificateRequest]) (*connect.Response[v1.RevokeWorkerCertificateResponse], error)
-	DisableExecutionNode(context.Context, *connect.Request[v1.DisableExecutionNodeRequest]) (*connect.Response[v1.DisableExecutionNodeResponse], error)
-	EnableExecutionNode(context.Context, *connect.Request[v1.EnableExecutionNodeRequest]) (*connect.Response[v1.EnableExecutionNodeResponse], error)
+	DisableCluster(context.Context, *connect.Request[v1.DisableClusterRequest]) (*connect.Response[v1.DisableClusterResponse], error)
+	EnableCluster(context.Context, *connect.Request[v1.EnableClusterRequest]) (*connect.Response[v1.EnableClusterResponse], error)
 }
 
 // NewEnrollmentServiceClient constructs a client for the platform.v1.EnrollmentService service. By
@@ -66,10 +66,10 @@ func NewEnrollmentServiceClient(httpClient connect.HTTPClient, baseURL string, o
 	baseURL = strings.TrimRight(baseURL, "/")
 	enrollmentServiceMethods := v1.File_platform_v1_enrollment_proto.Services().ByName("EnrollmentService").Methods()
 	return &enrollmentServiceClient{
-		createNodeRegistration: connect.NewClient[v1.CreateNodeRegistrationRequest, v1.CreateNodeRegistrationResponse](
+		createClusterRegistration: connect.NewClient[v1.CreateClusterRegistrationRequest, v1.CreateClusterRegistrationResponse](
 			httpClient,
-			baseURL+EnrollmentServiceCreateNodeRegistrationProcedure,
-			connect.WithSchema(enrollmentServiceMethods.ByName("CreateNodeRegistration")),
+			baseURL+EnrollmentServiceCreateClusterRegistrationProcedure,
+			connect.WithSchema(enrollmentServiceMethods.ByName("CreateClusterRegistration")),
 			connect.WithClientOptions(opts...),
 		),
 		revokeWorkerCertificate: connect.NewClient[v1.RevokeWorkerCertificateRequest, v1.RevokeWorkerCertificateResponse](
@@ -78,16 +78,16 @@ func NewEnrollmentServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(enrollmentServiceMethods.ByName("RevokeWorkerCertificate")),
 			connect.WithClientOptions(opts...),
 		),
-		disableExecutionNode: connect.NewClient[v1.DisableExecutionNodeRequest, v1.DisableExecutionNodeResponse](
+		disableCluster: connect.NewClient[v1.DisableClusterRequest, v1.DisableClusterResponse](
 			httpClient,
-			baseURL+EnrollmentServiceDisableExecutionNodeProcedure,
-			connect.WithSchema(enrollmentServiceMethods.ByName("DisableExecutionNode")),
+			baseURL+EnrollmentServiceDisableClusterProcedure,
+			connect.WithSchema(enrollmentServiceMethods.ByName("DisableCluster")),
 			connect.WithClientOptions(opts...),
 		),
-		enableExecutionNode: connect.NewClient[v1.EnableExecutionNodeRequest, v1.EnableExecutionNodeResponse](
+		enableCluster: connect.NewClient[v1.EnableClusterRequest, v1.EnableClusterResponse](
 			httpClient,
-			baseURL+EnrollmentServiceEnableExecutionNodeProcedure,
-			connect.WithSchema(enrollmentServiceMethods.ByName("EnableExecutionNode")),
+			baseURL+EnrollmentServiceEnableClusterProcedure,
+			connect.WithSchema(enrollmentServiceMethods.ByName("EnableCluster")),
 			connect.WithClientOptions(opts...),
 		),
 	}
@@ -95,15 +95,15 @@ func NewEnrollmentServiceClient(httpClient connect.HTTPClient, baseURL string, o
 
 // enrollmentServiceClient implements EnrollmentServiceClient.
 type enrollmentServiceClient struct {
-	createNodeRegistration  *connect.Client[v1.CreateNodeRegistrationRequest, v1.CreateNodeRegistrationResponse]
-	revokeWorkerCertificate *connect.Client[v1.RevokeWorkerCertificateRequest, v1.RevokeWorkerCertificateResponse]
-	disableExecutionNode    *connect.Client[v1.DisableExecutionNodeRequest, v1.DisableExecutionNodeResponse]
-	enableExecutionNode     *connect.Client[v1.EnableExecutionNodeRequest, v1.EnableExecutionNodeResponse]
+	createClusterRegistration *connect.Client[v1.CreateClusterRegistrationRequest, v1.CreateClusterRegistrationResponse]
+	revokeWorkerCertificate   *connect.Client[v1.RevokeWorkerCertificateRequest, v1.RevokeWorkerCertificateResponse]
+	disableCluster            *connect.Client[v1.DisableClusterRequest, v1.DisableClusterResponse]
+	enableCluster             *connect.Client[v1.EnableClusterRequest, v1.EnableClusterResponse]
 }
 
-// CreateNodeRegistration calls platform.v1.EnrollmentService.CreateNodeRegistration.
-func (c *enrollmentServiceClient) CreateNodeRegistration(ctx context.Context, req *connect.Request[v1.CreateNodeRegistrationRequest]) (*connect.Response[v1.CreateNodeRegistrationResponse], error) {
-	return c.createNodeRegistration.CallUnary(ctx, req)
+// CreateClusterRegistration calls platform.v1.EnrollmentService.CreateClusterRegistration.
+func (c *enrollmentServiceClient) CreateClusterRegistration(ctx context.Context, req *connect.Request[v1.CreateClusterRegistrationRequest]) (*connect.Response[v1.CreateClusterRegistrationResponse], error) {
+	return c.createClusterRegistration.CallUnary(ctx, req)
 }
 
 // RevokeWorkerCertificate calls platform.v1.EnrollmentService.RevokeWorkerCertificate.
@@ -111,22 +111,22 @@ func (c *enrollmentServiceClient) RevokeWorkerCertificate(ctx context.Context, r
 	return c.revokeWorkerCertificate.CallUnary(ctx, req)
 }
 
-// DisableExecutionNode calls platform.v1.EnrollmentService.DisableExecutionNode.
-func (c *enrollmentServiceClient) DisableExecutionNode(ctx context.Context, req *connect.Request[v1.DisableExecutionNodeRequest]) (*connect.Response[v1.DisableExecutionNodeResponse], error) {
-	return c.disableExecutionNode.CallUnary(ctx, req)
+// DisableCluster calls platform.v1.EnrollmentService.DisableCluster.
+func (c *enrollmentServiceClient) DisableCluster(ctx context.Context, req *connect.Request[v1.DisableClusterRequest]) (*connect.Response[v1.DisableClusterResponse], error) {
+	return c.disableCluster.CallUnary(ctx, req)
 }
 
-// EnableExecutionNode calls platform.v1.EnrollmentService.EnableExecutionNode.
-func (c *enrollmentServiceClient) EnableExecutionNode(ctx context.Context, req *connect.Request[v1.EnableExecutionNodeRequest]) (*connect.Response[v1.EnableExecutionNodeResponse], error) {
-	return c.enableExecutionNode.CallUnary(ctx, req)
+// EnableCluster calls platform.v1.EnrollmentService.EnableCluster.
+func (c *enrollmentServiceClient) EnableCluster(ctx context.Context, req *connect.Request[v1.EnableClusterRequest]) (*connect.Response[v1.EnableClusterResponse], error) {
+	return c.enableCluster.CallUnary(ctx, req)
 }
 
 // EnrollmentServiceHandler is an implementation of the platform.v1.EnrollmentService service.
 type EnrollmentServiceHandler interface {
-	CreateNodeRegistration(context.Context, *connect.Request[v1.CreateNodeRegistrationRequest]) (*connect.Response[v1.CreateNodeRegistrationResponse], error)
+	CreateClusterRegistration(context.Context, *connect.Request[v1.CreateClusterRegistrationRequest]) (*connect.Response[v1.CreateClusterRegistrationResponse], error)
 	RevokeWorkerCertificate(context.Context, *connect.Request[v1.RevokeWorkerCertificateRequest]) (*connect.Response[v1.RevokeWorkerCertificateResponse], error)
-	DisableExecutionNode(context.Context, *connect.Request[v1.DisableExecutionNodeRequest]) (*connect.Response[v1.DisableExecutionNodeResponse], error)
-	EnableExecutionNode(context.Context, *connect.Request[v1.EnableExecutionNodeRequest]) (*connect.Response[v1.EnableExecutionNodeResponse], error)
+	DisableCluster(context.Context, *connect.Request[v1.DisableClusterRequest]) (*connect.Response[v1.DisableClusterResponse], error)
+	EnableCluster(context.Context, *connect.Request[v1.EnableClusterRequest]) (*connect.Response[v1.EnableClusterResponse], error)
 }
 
 // NewEnrollmentServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -136,10 +136,10 @@ type EnrollmentServiceHandler interface {
 // and JSON codecs. They also support gzip compression.
 func NewEnrollmentServiceHandler(svc EnrollmentServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
 	enrollmentServiceMethods := v1.File_platform_v1_enrollment_proto.Services().ByName("EnrollmentService").Methods()
-	enrollmentServiceCreateNodeRegistrationHandler := connect.NewUnaryHandler(
-		EnrollmentServiceCreateNodeRegistrationProcedure,
-		svc.CreateNodeRegistration,
-		connect.WithSchema(enrollmentServiceMethods.ByName("CreateNodeRegistration")),
+	enrollmentServiceCreateClusterRegistrationHandler := connect.NewUnaryHandler(
+		EnrollmentServiceCreateClusterRegistrationProcedure,
+		svc.CreateClusterRegistration,
+		connect.WithSchema(enrollmentServiceMethods.ByName("CreateClusterRegistration")),
 		connect.WithHandlerOptions(opts...),
 	)
 	enrollmentServiceRevokeWorkerCertificateHandler := connect.NewUnaryHandler(
@@ -148,28 +148,28 @@ func NewEnrollmentServiceHandler(svc EnrollmentServiceHandler, opts ...connect.H
 		connect.WithSchema(enrollmentServiceMethods.ByName("RevokeWorkerCertificate")),
 		connect.WithHandlerOptions(opts...),
 	)
-	enrollmentServiceDisableExecutionNodeHandler := connect.NewUnaryHandler(
-		EnrollmentServiceDisableExecutionNodeProcedure,
-		svc.DisableExecutionNode,
-		connect.WithSchema(enrollmentServiceMethods.ByName("DisableExecutionNode")),
+	enrollmentServiceDisableClusterHandler := connect.NewUnaryHandler(
+		EnrollmentServiceDisableClusterProcedure,
+		svc.DisableCluster,
+		connect.WithSchema(enrollmentServiceMethods.ByName("DisableCluster")),
 		connect.WithHandlerOptions(opts...),
 	)
-	enrollmentServiceEnableExecutionNodeHandler := connect.NewUnaryHandler(
-		EnrollmentServiceEnableExecutionNodeProcedure,
-		svc.EnableExecutionNode,
-		connect.WithSchema(enrollmentServiceMethods.ByName("EnableExecutionNode")),
+	enrollmentServiceEnableClusterHandler := connect.NewUnaryHandler(
+		EnrollmentServiceEnableClusterProcedure,
+		svc.EnableCluster,
+		connect.WithSchema(enrollmentServiceMethods.ByName("EnableCluster")),
 		connect.WithHandlerOptions(opts...),
 	)
 	return "/platform.v1.EnrollmentService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case EnrollmentServiceCreateNodeRegistrationProcedure:
-			enrollmentServiceCreateNodeRegistrationHandler.ServeHTTP(w, r)
+		case EnrollmentServiceCreateClusterRegistrationProcedure:
+			enrollmentServiceCreateClusterRegistrationHandler.ServeHTTP(w, r)
 		case EnrollmentServiceRevokeWorkerCertificateProcedure:
 			enrollmentServiceRevokeWorkerCertificateHandler.ServeHTTP(w, r)
-		case EnrollmentServiceDisableExecutionNodeProcedure:
-			enrollmentServiceDisableExecutionNodeHandler.ServeHTTP(w, r)
-		case EnrollmentServiceEnableExecutionNodeProcedure:
-			enrollmentServiceEnableExecutionNodeHandler.ServeHTTP(w, r)
+		case EnrollmentServiceDisableClusterProcedure:
+			enrollmentServiceDisableClusterHandler.ServeHTTP(w, r)
+		case EnrollmentServiceEnableClusterProcedure:
+			enrollmentServiceEnableClusterHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -179,18 +179,18 @@ func NewEnrollmentServiceHandler(svc EnrollmentServiceHandler, opts ...connect.H
 // UnimplementedEnrollmentServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedEnrollmentServiceHandler struct{}
 
-func (UnimplementedEnrollmentServiceHandler) CreateNodeRegistration(context.Context, *connect.Request[v1.CreateNodeRegistrationRequest]) (*connect.Response[v1.CreateNodeRegistrationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.EnrollmentService.CreateNodeRegistration is not implemented"))
+func (UnimplementedEnrollmentServiceHandler) CreateClusterRegistration(context.Context, *connect.Request[v1.CreateClusterRegistrationRequest]) (*connect.Response[v1.CreateClusterRegistrationResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.EnrollmentService.CreateClusterRegistration is not implemented"))
 }
 
 func (UnimplementedEnrollmentServiceHandler) RevokeWorkerCertificate(context.Context, *connect.Request[v1.RevokeWorkerCertificateRequest]) (*connect.Response[v1.RevokeWorkerCertificateResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.EnrollmentService.RevokeWorkerCertificate is not implemented"))
 }
 
-func (UnimplementedEnrollmentServiceHandler) DisableExecutionNode(context.Context, *connect.Request[v1.DisableExecutionNodeRequest]) (*connect.Response[v1.DisableExecutionNodeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.EnrollmentService.DisableExecutionNode is not implemented"))
+func (UnimplementedEnrollmentServiceHandler) DisableCluster(context.Context, *connect.Request[v1.DisableClusterRequest]) (*connect.Response[v1.DisableClusterResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.EnrollmentService.DisableCluster is not implemented"))
 }
 
-func (UnimplementedEnrollmentServiceHandler) EnableExecutionNode(context.Context, *connect.Request[v1.EnableExecutionNodeRequest]) (*connect.Response[v1.EnableExecutionNodeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.EnrollmentService.EnableExecutionNode is not implemented"))
+func (UnimplementedEnrollmentServiceHandler) EnableCluster(context.Context, *connect.Request[v1.EnableClusterRequest]) (*connect.Response[v1.EnableClusterResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.EnrollmentService.EnableCluster is not implemented"))
 }

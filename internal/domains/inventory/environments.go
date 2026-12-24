@@ -28,19 +28,6 @@ const (
 	defaultEnvironmentSentinel = "0"
 )
 
-// environmentBackfillTables lists the 8 runtime/backup tables whose
-// environment_id defaults to 0 before the default environment row exists.
-var environmentBackfillTables = []string{
-	"runtime_config_revisions",
-	"application_releases",
-	"application_domain_claims",
-	"deployment_operations",
-	"application_runtime_states",
-	"database_backup_policies",
-	"database_backups",
-	"database_restores",
-}
-
 func validateEnvironmentName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if !utf8.ValidString(name) || utf8.RuneCountInString(name) < 1 || utf8.RuneCountInString(name) > environmentNameMaxRunes {
@@ -57,19 +44,57 @@ func validateEnvironmentDescription(description string) (string, error) {
 	return description, nil
 }
 
-func environmentView(row environmentRecord, clusterNodeName string) EnvironmentView {
-	buildNodeID := ""
-	if row.BuildNodeID != nil {
-		buildNodeID = *row.BuildNodeID
+// normalizeClusterIDs deduplicates non-empty cluster IDs preserving first-seen
+// order and falls back to the default cluster alone when the list is empty.
+// The default cluster must be non-empty and stay inside the normalized list.
+func normalizeClusterIDs(clusterIDs []string, defaultClusterID string) ([]string, error) {
+	defaultClusterID = strings.TrimSpace(defaultClusterID)
+	normalized := make([]string, 0, len(clusterIDs)+1)
+	seen := make(map[string]bool, len(clusterIDs)+1)
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		normalized = append(normalized, id)
+	}
+	for _, id := range clusterIDs {
+		add(id)
+	}
+	if len(normalized) == 0 && defaultClusterID != "" {
+		add(defaultClusterID)
+	}
+	if len(normalized) == 0 || defaultClusterID == "" || !seen[defaultClusterID] {
+		return nil, invalid("至少关联一个集群且默认集群必须在关联列表中")
+	}
+	return normalized, nil
+}
+
+func environmentView(row environmentRecord, clusters []EnvironmentClusterView) EnvironmentView {
+	buildClusterID := ""
+	if row.BuildClusterID != nil {
+		buildClusterID = *row.BuildClusterID
+	}
+	if clusters == nil {
+		clusters = []EnvironmentClusterView{}
+	}
+	defaultClusterID, defaultClusterName := "", ""
+	for _, item := range clusters {
+		if item.IsDefault {
+			defaultClusterID, defaultClusterName = item.ClusterID, item.ClusterName
+			break
+		}
 	}
 	return EnvironmentView{
 		ID:                  row.ID,
 		Slug:                row.Slug,
 		Name:                row.Name,
 		Description:         row.Description,
-		ClusterNodeID:       row.ClusterNodeID,
-		ClusterNodeName:     clusterNodeName,
-		BuildNodeID:         buildNodeID,
+		DefaultClusterID:    defaultClusterID,
+		DefaultClusterName:  defaultClusterName,
+		BuildClusterID:      buildClusterID,
+		Clusters:            clusters,
 		RegistryID:          row.RegistryID,
 		RepositoryPrefix:    row.RepositoryPrefix,
 		BaseDomain:          row.BaseDomain,
@@ -84,29 +109,52 @@ func environmentView(row environmentRecord, clusterNodeName string) EnvironmentV
 	}
 }
 
-func loadClusterNodeName(tx *gorm.DB, nodeID string) (string, error) {
-	if !store.ValidID(nodeID) {
-		return "", nil
+func loadClusterNames(tx *gorm.DB, clusterIDs []string) (map[string]string, error) {
+	names := make(map[string]string, len(clusterIDs))
+	if len(clusterIDs) == 0 {
+		return names, nil
 	}
-	var node struct {
+	var rows []struct {
+		ID   string `gorm:"column:id"`
 		Name string `gorm:"column:name"`
 	}
-	err := tx.Table("execution_nodes").Select("name").Where("id = ?", nodeID).Take(&node).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", nil
+	if err := tx.Table("clusters").Select("id, name").Where("id IN ?", clusterIDs).Find(&rows).Error; err != nil {
+		return nil, err
 	}
+	for _, row := range rows {
+		names[row.ID] = row.Name
+	}
+	return names, nil
+}
+
+// loadEnvironmentClusterViews reads the environment_clusters association rows
+// (default cluster first) and resolves cluster names for the view.
+func loadEnvironmentClusterViews(tx *gorm.DB, environmentID string) ([]EnvironmentClusterView, error) {
+	var pairs []environmentClusterRecord
+	if err := tx.Where("environment_id = ?", environmentID).Order("is_default DESC, id ASC").Find(&pairs).Error; err != nil {
+		return nil, err
+	}
+	clusterIDs := make([]string, 0, len(pairs))
+	for _, pair := range pairs {
+		clusterIDs = append(clusterIDs, pair.ClusterID)
+	}
+	names, err := loadClusterNames(tx, clusterIDs)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return node.Name, nil
+	clusters := make([]EnvironmentClusterView, 0, len(pairs))
+	for _, pair := range pairs {
+		clusters = append(clusters, EnvironmentClusterView{ClusterID: pair.ClusterID, ClusterName: names[pair.ClusterID], IsDefault: pair.IsDefault})
+	}
+	return clusters, nil
 }
 
 func loadEnvironmentView(tx *gorm.DB, row environmentRecord) (EnvironmentView, error) {
-	clusterName, err := loadClusterNodeName(tx, row.ClusterNodeID)
+	clusters, err := loadEnvironmentClusterViews(tx, row.ID)
 	if err != nil {
 		return EnvironmentView{}, err
 	}
-	return environmentView(row, clusterName), nil
+	return environmentView(row, clusters), nil
 }
 
 func lookupEnvironmentByIDOrSlug(tx *gorm.DB, idOrSlug string, forUpdate bool) (environmentRecord, error) {
@@ -154,6 +202,7 @@ func ResolveEnvironment(tx *gorm.DB, envIDOrSlug string) (EnvironmentView, bool,
 			Slug:      naming.DefaultEnvironmentSlug,
 			Name:      defaultEnvName,
 			IsDefault: true,
+			Clusters:  []EnvironmentClusterView{},
 		}, false, nil
 	}
 	if err != nil {
@@ -180,25 +229,48 @@ func DefaultDomainForEnv(appName, addressSuffix string, env EnvironmentView) str
 	return appName + "-" + env.Slug + "-" + addressSuffix + "." + env.BaseDomain
 }
 
-// backfillDefaultEnvironment attaches any pre-policy rows carrying the
-// environment_id = 0 sentinel to the newly created default environment row.
-func backfillDefaultEnvironment(tx *gorm.DB, envID string) error {
-	for _, tbl := range environmentBackfillTables {
-		if err := tx.Exec("UPDATE "+tbl+" SET environment_id = ? WHERE environment_id = 0", envID).Error; err != nil {
-			return err
-		}
+// EnvironmentHasCluster reports whether environmentID is associated with
+// clusterID through the environment_clusters join inside the caller's
+// transaction; deployment acceptance uses it to validate placement targets.
+func EnvironmentHasCluster(tx *gorm.DB, environmentID, clusterID string) (bool, error) {
+	var count int64
+	if err := tx.Model(&environmentClusterRecord{}).Where("environment_id = ? AND cluster_id = ?", environmentID, clusterID).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// bindDefaultEnvironmentCluster marks (environmentID, clusterID) as the
+// environment's default association: the previous default flag on the
+// environment is cleared first so the partial unique index
+// uk_environment_clusters_default never conflicts, then the pair is upserted
+// with is_default = TRUE. The caller must have verified the cluster exists.
+func bindDefaultEnvironmentCluster(tx *gorm.DB, environmentID, clusterID string) error {
+	if err := tx.Model(&environmentClusterRecord{}).Where("environment_id = ? AND is_default = ?", environmentID, true).Update("is_default", false).Error; err != nil {
+		return err
+	}
+	updated := tx.Model(&environmentClusterRecord{}).Where("environment_id = ? AND cluster_id = ?", environmentID, clusterID).Update("is_default", true)
+	if updated.Error != nil {
+		return conflicting(updated.Error)
+	}
+	if updated.RowsAffected == 1 {
+		return nil
+	}
+	pair := environmentClusterRecord{EnvironmentID: environmentID, ClusterID: clusterID, IsDefault: true}
+	if err := tx.Create(&pair).Error; err != nil {
+		return conflicting(err)
 	}
 	return nil
 }
 
-// syncDefaultEnvironmentFromPolicy idempotently upserts the default environment
-// inside SavePolicy's transaction. On initial creation of that row, it also
-// backfills environment_id = 0 rows across all 8 environment-scoped tables.
+// syncDefaultEnvironmentFromPolicy idempotently upserts the default 'prod'
+// environment inside SavePolicy's transaction and binds the policy's runtime
+// cluster as its default cluster row in environment_clusters.
 func syncDefaultEnvironmentFromPolicy(tx *gorm.DB, spec ExecutionPolicySpec) error {
-	var buildNodeID *string
-	if spec.BuildNodeID != "" {
-		v := spec.BuildNodeID
-		buildNodeID = &v
+	var buildClusterID *string
+	if spec.BuildClusterID != "" {
+		v := spec.BuildClusterID
+		buildClusterID = &v
 	}
 	var existing environmentRecord
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "is_default = ?", true).Error
@@ -208,14 +280,14 @@ func syncDefaultEnvironmentFromPolicy(tx *gorm.DB, spec ExecutionPolicySpec) err
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
+	envID := existing.ID
 	if err == nil {
 		buildCol := any(nil)
-		if buildNodeID != nil {
-			buildCol = *buildNodeID
+		if buildClusterID != nil {
+			buildCol = *buildClusterID
 		}
 		updated := tx.Model(&environmentRecord{}).Where("id = ?", existing.ID).Updates(map[string]any{
-			"cluster_node_id":             spec.RuntimeNodeID,
-			"build_node_id":               buildCol,
+			"build_cluster_id":            buildCol,
 			"registry_id":                 spec.RegistryID,
 			"repository_prefix":           spec.RepositoryPrefix,
 			"base_domain":                 spec.BaseDomain,
@@ -230,40 +302,45 @@ func syncDefaultEnvironmentFromPolicy(tx *gorm.DB, spec ExecutionPolicySpec) err
 		if updated.Error != nil {
 			return conflicting(updated.Error)
 		}
-		return nil
+	} else {
+		row := environmentRecord{
+			Slug:                     naming.DefaultEnvironmentSlug,
+			Name:                     defaultEnvName,
+			Description:              "",
+			BuildClusterID:           buildClusterID,
+			RegistryID:               spec.RegistryID,
+			RepositoryPrefix:         spec.RepositoryPrefix,
+			BaseDomain:               spec.BaseDomain,
+			ResourceDefaultCPUMillis: spec.ResourceDefault.CPUMillis,
+			ResourceDefaultMemoryMiB: spec.ResourceDefault.MemoryMiB,
+			ResourceLimitCPUMillis:   spec.ResourceLimits.CPUMillis,
+			ResourceLimitMemoryMiB:   spec.ResourceLimits.MemoryMiB,
+			AutoRecoveryEnabled:      spec.AutoRecoveryEnabled,
+			SortOrder:                defaultEnvSortOrder,
+			IsDefault:                true,
+			Revision:                 1,
+		}
+		if err := tx.Create(&row).Error; err != nil {
+			return conflicting(err)
+		}
+		envID = row.ID
 	}
-	row := environmentRecord{
-		Slug:                     naming.DefaultEnvironmentSlug,
-		Name:                     defaultEnvName,
-		Description:              "",
-		ClusterNodeID:            spec.RuntimeNodeID,
-		BuildNodeID:              buildNodeID,
-		RegistryID:               spec.RegistryID,
-		RepositoryPrefix:         spec.RepositoryPrefix,
-		BaseDomain:               spec.BaseDomain,
-		ResourceDefaultCPUMillis: spec.ResourceDefault.CPUMillis,
-		ResourceDefaultMemoryMiB: spec.ResourceDefault.MemoryMiB,
-		ResourceLimitCPUMillis:   spec.ResourceLimits.CPUMillis,
-		ResourceLimitMemoryMiB:   spec.ResourceLimits.MemoryMiB,
-		AutoRecoveryEnabled:      spec.AutoRecoveryEnabled,
-		SortOrder:                defaultEnvSortOrder,
-		IsDefault:                true,
-		Revision:                 1,
-	}
-	if err := tx.Create(&row).Error; err != nil {
-		return conflicting(err)
-	}
-	return backfillDefaultEnvironment(tx, row.ID)
+	return bindDefaultEnvironmentCluster(tx, envID, spec.RuntimeClusterID)
 }
 
-func checkEnvironmentAssociations(tx *gorm.DB, clusterNodeID, buildNodeID, registryID string) error {
-	var clusterNode nodeRecord
-	if err := tx.First(&clusterNode, "id = ?", clusterNodeID).Error; err != nil {
-		return missing(err)
+// checkEnvironmentAssociations verifies that every bound cluster, the
+// optional dedicated build cluster, and the registry exist before any write
+// (no database foreign keys; association integrity is application-enforced).
+func checkEnvironmentAssociations(tx *gorm.DB, clusterIDs []string, buildClusterID, registryID string) error {
+	for _, clusterID := range clusterIDs {
+		var cluster clusterRecord
+		if err := tx.First(&cluster, "id = ?", clusterID).Error; err != nil {
+			return missing(err)
+		}
 	}
-	if buildNodeID != "" && buildNodeID != clusterNodeID {
-		var buildNode nodeRecord
-		if err := tx.First(&buildNode, "id = ?", buildNodeID).Error; err != nil {
+	if buildClusterID != "" {
+		var buildCluster clusterRecord
+		if err := tx.First(&buildCluster, "id = ?", buildClusterID).Error; err != nil {
 			return missing(err)
 		}
 	}
@@ -287,29 +364,35 @@ func (s *Service) ListEnvironments(ctx context.Context, p authorization.Principa
 		if len(rows) == 0 {
 			return nil
 		}
-		nodeIDs := make([]string, 0, len(rows))
-		seen := make(map[string]bool, len(rows))
+		environmentIDs := make([]string, 0, len(rows))
 		for _, row := range rows {
-			if row.ClusterNodeID != "" && !seen[row.ClusterNodeID] {
-				seen[row.ClusterNodeID] = true
-				nodeIDs = append(nodeIDs, row.ClusterNodeID)
+			environmentIDs = append(environmentIDs, row.ID)
+		}
+		var pairs []environmentClusterRecord
+		if err := tx.Where("environment_id IN ?", environmentIDs).Order("is_default DESC, id ASC").Find(&pairs).Error; err != nil {
+			return err
+		}
+		clusterIDs := make([]string, 0, len(pairs))
+		seen := make(map[string]bool, len(pairs))
+		for _, pair := range pairs {
+			if !seen[pair.ClusterID] {
+				seen[pair.ClusterID] = true
+				clusterIDs = append(clusterIDs, pair.ClusterID)
 			}
 		}
-		nodeNames := make(map[string]string, len(nodeIDs))
-		if len(nodeIDs) > 0 {
-			var nodes []struct {
-				ID   string `gorm:"column:id"`
-				Name string `gorm:"column:name"`
-			}
-			if err := tx.Table("execution_nodes").Select("id, name").Where("id IN ?", nodeIDs).Find(&nodes).Error; err != nil {
-				return err
-			}
-			for _, node := range nodes {
-				nodeNames[node.ID] = node.Name
-			}
+		names, err := loadClusterNames(tx, clusterIDs)
+		if err != nil {
+			return err
 		}
 		for _, row := range rows {
-			result = append(result, environmentView(row, nodeNames[row.ClusterNodeID]))
+			clusters := make([]EnvironmentClusterView, 0)
+			for _, pair := range pairs {
+				if pair.EnvironmentID != row.ID {
+					continue
+				}
+				clusters = append(clusters, EnvironmentClusterView{ClusterID: pair.ClusterID, ClusterName: names[pair.ClusterID], IsDefault: pair.IsDefault})
+			}
+			result = append(result, environmentView(row, clusters))
 		}
 		return nil
 	})
@@ -335,8 +418,9 @@ func (s *Service) GetEnvironment(ctx context.Context, p authorization.Principal,
 	return result, err
 }
 
-// CreateEnvironment registers one named deployment environment. Global
-// administrators only; writes an instance.environment.create audit event.
+// CreateEnvironment registers one named deployment environment with its
+// environment_clusters associations. Global administrators only; writes an
+// instance.environment.create audit event.
 func (s *Service) CreateEnvironment(ctx context.Context, p authorization.Principal, input CreateEnvironmentInput) (EnvironmentView, error) {
 	slug := strings.TrimSpace(input.Slug)
 	if !naming.ValidEnvironmentSlug(slug) {
@@ -350,11 +434,19 @@ func (s *Service) CreateEnvironment(ctx context.Context, p authorization.Princip
 	if err != nil {
 		return EnvironmentView{}, err
 	}
-	clusterNodeID := strings.TrimSpace(input.ClusterNodeID)
-	buildNodeID := strings.TrimSpace(input.BuildNodeID)
+	clusterIDs, err := normalizeClusterIDs(input.ClusterIDs, input.DefaultClusterID)
+	if err != nil {
+		return EnvironmentView{}, err
+	}
+	buildClusterID := strings.TrimSpace(input.BuildClusterID)
 	registryID := strings.TrimSpace(input.RegistryID)
-	if !store.ValidID(clusterNodeID) || !store.ValidID(registryID) || (buildNodeID != "" && !store.ValidID(buildNodeID)) {
-		return EnvironmentView{}, invalid("集群节点、构建节点或仓库标识无效")
+	for _, id := range clusterIDs {
+		if !store.ValidID(id) {
+			return EnvironmentView{}, invalid("集群或仓库标识无效")
+		}
+	}
+	if !store.ValidID(registryID) || (buildClusterID != "" && !store.ValidID(buildClusterID)) {
+		return EnvironmentView{}, invalid("集群、构建集群或仓库标识无效")
 	}
 	if err := validatePrefix(input.RepositoryPrefix); err != nil {
 		return EnvironmentView{}, err
@@ -385,7 +477,7 @@ func (s *Service) CreateEnvironment(ctx context.Context, p authorization.Princip
 		if err := lockSettings(tx); err != nil {
 			return err
 		}
-		if err := checkEnvironmentAssociations(tx, clusterNodeID, buildNodeID, registryID); err != nil {
+		if err := checkEnvironmentAssociations(tx, clusterIDs, buildClusterID, registryID); err != nil {
 			return err
 		}
 		var hadDefault bool
@@ -404,17 +496,16 @@ func (s *Service) CreateEnvironment(ctx context.Context, p authorization.Princip
 				}
 			}
 		}
-		var buildNodePtr *string
-		if buildNodeID != "" {
-			v := buildNodeID
-			buildNodePtr = &v
+		var buildClusterPtr *string
+		if buildClusterID != "" {
+			v := buildClusterID
+			buildClusterPtr = &v
 		}
 		row := environmentRecord{
 			Slug:                     slug,
 			Name:                     name,
 			Description:              description,
-			ClusterNodeID:            clusterNodeID,
-			BuildNodeID:              buildNodePtr,
+			BuildClusterID:           buildClusterPtr,
 			RegistryID:               registryID,
 			RepositoryPrefix:         input.RepositoryPrefix,
 			BaseDomain:               domain,
@@ -430,9 +521,10 @@ func (s *Service) CreateEnvironment(ctx context.Context, p authorization.Princip
 		if err := tx.Create(&row).Error; err != nil {
 			return conflicting(err)
 		}
-		if input.IsDefault && !hadDefault {
-			if err := backfillDefaultEnvironment(tx, row.ID); err != nil {
-				return err
+		for _, clusterID := range clusterIDs {
+			pair := environmentClusterRecord{EnvironmentID: row.ID, ClusterID: clusterID, IsDefault: clusterID == input.DefaultClusterID}
+			if err := tx.Create(&pair).Error; err != nil {
+				return conflicting(err)
 			}
 		}
 		if err := audit.RecordWithMetadata(tx, current.UserID, "instance.environment.create", "environment", row.ID, nil, nil, map[string]any{
@@ -451,8 +543,49 @@ func (s *Service) CreateEnvironment(ctx context.Context, p authorization.Princip
 	return result, err
 }
 
+// guardEnvironmentClusterUnbind rejects unbinding a cluster that any active
+// application runtime state still targets: a state row counts as active when
+// it serves a release or its desired state is not STOP (STOPPED is the
+// observed-state vocabulary; desired_state only knows RUN/STOP).
+func guardEnvironmentClusterUnbind(tx *gorm.DB, environmentID string, previous []environmentClusterRecord, keptClusterIDs map[string]bool) error {
+	for _, pair := range previous {
+		if keptClusterIDs[pair.ClusterID] {
+			continue
+		}
+		var active int64
+		if err := tx.Table("application_runtime_states").
+			Where("environment_id = ? AND cluster_id = ? AND (serving_release_id IS NOT NULL OR desired_state <> 'STOP')", environmentID, pair.ClusterID).
+			Count(&active).Error; err != nil {
+			return err
+		}
+		if active > 0 {
+			return fmt.Errorf("%w: 该环境下仍有应用运行在此集群，不能解绑", authorization.ErrConflict)
+		}
+	}
+	return nil
+}
+
+// replaceEnvironmentClusters persists the full bound cluster set for one
+// environment: existing pairs are removed and the new pairs are written with
+// is_default = (clusterID == defaultClusterID). The unbind guard must have
+// passed before this runs.
+func replaceEnvironmentClusters(tx *gorm.DB, environmentID string, clusterIDs []string, defaultClusterID string) error {
+	if err := tx.Where("environment_id = ?", environmentID).Delete(&environmentClusterRecord{}).Error; err != nil {
+		return err
+	}
+	for _, clusterID := range clusterIDs {
+		pair := environmentClusterRecord{EnvironmentID: environmentID, ClusterID: clusterID, IsDefault: clusterID == defaultClusterID}
+		if err := tx.Create(&pair).Error; err != nil {
+			return conflicting(err)
+		}
+	}
+	return nil
+}
+
 // UpdateEnvironment modifies an existing deployment environment under
-// ExpectedRevision optimistic locking. Global administrators only; writes an
+// ExpectedRevision optimistic locking, including its environment_clusters
+// associations. Unbinding a cluster is rejected while an active application
+// runtime state still targets it. Global administrators only; writes an
 // instance.environment.update audit event.
 func (s *Service) UpdateEnvironment(ctx context.Context, p authorization.Principal, id string, input UpdateEnvironmentInput) (EnvironmentView, error) {
 	id = strings.TrimSpace(id)
@@ -467,11 +600,20 @@ func (s *Service) UpdateEnvironment(ctx context.Context, p authorization.Princip
 	if err != nil {
 		return EnvironmentView{}, err
 	}
-	clusterNodeID := strings.TrimSpace(input.ClusterNodeID)
-	buildNodeID := strings.TrimSpace(input.BuildNodeID)
+	clusterIDs, err := normalizeClusterIDs(input.ClusterIDs, input.DefaultClusterID)
+	if err != nil {
+		return EnvironmentView{}, err
+	}
+	defaultClusterID := strings.TrimSpace(input.DefaultClusterID)
+	buildClusterID := strings.TrimSpace(input.BuildClusterID)
 	registryID := strings.TrimSpace(input.RegistryID)
-	if !store.ValidID(clusterNodeID) || !store.ValidID(registryID) || (buildNodeID != "" && !store.ValidID(buildNodeID)) {
-		return EnvironmentView{}, invalid("集群节点、构建节点或仓库标识无效")
+	for _, clusterID := range clusterIDs {
+		if !store.ValidID(clusterID) {
+			return EnvironmentView{}, invalid("集群或仓库标识无效")
+		}
+	}
+	if !store.ValidID(registryID) || (buildClusterID != "" && !store.ValidID(buildClusterID)) {
+		return EnvironmentView{}, invalid("集群、构建集群或仓库标识无效")
 	}
 	if err := validatePrefix(input.RepositoryPrefix); err != nil {
 		return EnvironmentView{}, err
@@ -500,7 +642,18 @@ func (s *Service) UpdateEnvironment(ctx context.Context, p authorization.Princip
 		if row.Revision != input.ExpectedRevision {
 			return authorization.ErrConflict
 		}
-		if err := checkEnvironmentAssociations(tx, clusterNodeID, buildNodeID, registryID); err != nil {
+		if err := checkEnvironmentAssociations(tx, clusterIDs, buildClusterID, registryID); err != nil {
+			return err
+		}
+		var previous []environmentClusterRecord
+		if err := tx.Where("environment_id = ?", row.ID).Find(&previous).Error; err != nil {
+			return err
+		}
+		kept := make(map[string]bool, len(clusterIDs))
+		for _, clusterID := range clusterIDs {
+			kept[clusterID] = true
+		}
+		if err := guardEnvironmentClusterUnbind(tx, row.ID, previous, kept); err != nil {
 			return err
 		}
 		resDefault := Resources{CPUMillis: row.ResourceDefaultCPUMillis, MemoryMiB: row.ResourceDefaultMemoryMiB}
@@ -514,14 +667,13 @@ func (s *Service) UpdateEnvironment(ctx context.Context, p authorization.Princip
 			sortOrder = input.SortOrder
 		}
 		buildCol := any(nil)
-		if buildNodeID != "" {
-			buildCol = buildNodeID
+		if buildClusterID != "" {
+			buildCol = buildClusterID
 		}
 		updated := tx.Model(&environmentRecord{}).Where("id = ? AND revision = ?", row.ID, input.ExpectedRevision).Updates(map[string]any{
 			"name":                        name,
 			"description":                 description,
-			"cluster_node_id":             clusterNodeID,
-			"build_node_id":               buildCol,
+			"build_cluster_id":            buildCol,
 			"registry_id":                 registryID,
 			"repository_prefix":           input.RepositoryPrefix,
 			"base_domain":                 domain,
@@ -538,6 +690,9 @@ func (s *Service) UpdateEnvironment(ctx context.Context, p authorization.Princip
 		}
 		if updated.RowsAffected != 1 {
 			return authorization.ErrConflict
+		}
+		if err := replaceEnvironmentClusters(tx, row.ID, clusterIDs, defaultClusterID); err != nil {
+			return err
 		}
 		if err := tx.First(&row, "id = ?", row.ID).Error; err != nil {
 			return err
@@ -559,7 +714,8 @@ func (s *Service) UpdateEnvironment(ctx context.Context, p authorization.Princip
 }
 
 // DeleteEnvironment deletes a non-default environment once no application
-// runtime instances or application_environments rows still reference it.
+// runtime instances or application_environments rows still reference it,
+// clearing its environment_clusters associations in the same transaction.
 // Global administrators only; writes an instance.environment.delete audit event.
 func (s *Service) DeleteEnvironment(ctx context.Context, p authorization.Principal, id string) error {
 	id = strings.TrimSpace(id)
@@ -597,6 +753,9 @@ func (s *Service) DeleteEnvironment(ctx context.Context, p authorization.Princip
 		}
 		if bindingCount > 0 {
 			return fmt.Errorf("%w: 该环境仍被应用关联，请先在相关应用中解除关联后再删除", authorization.ErrConflict)
+		}
+		if err := tx.Where("environment_id = ?", row.ID).Delete(&environmentClusterRecord{}).Error; err != nil {
+			return err
 		}
 		if err := tx.Delete(&environmentRecord{}, "id = ?", row.ID).Error; err != nil {
 			return err

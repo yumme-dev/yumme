@@ -2,25 +2,25 @@ package enrollment
 
 import "time"
 
-// nodeRecord is a read-only identity projection of inventory's execution
-// nodes; this module's only writes are the explicit disable/enable actions.
-type nodeRecord struct {
+// clusterRecord is a read-only identity projection of inventory's clusters;
+// this module's only writes are the explicit disable/enable actions.
+type clusterRecord struct {
 	ID       string `gorm:"column:id"`
 	WorkerID string
 	Status   string
 	Revision int64
 }
 
-func (nodeRecord) TableName() string { return "execution_nodes" }
+func (clusterRecord) TableName() string { return "clusters" }
 
 // Worker registration tokens live in the unified one_time_tokens store
-// (purpose WORKER_REGISTER, target = node id); consumed/revoked/expired rows
-// are cleaned up by the shared background TTL loop and history stays in
+// (purpose WORKER_REGISTER, target = cluster id); consumed/revoked/expired
+// rows are cleaned up by the shared background TTL loop and history stays in
 // audit_events.
 type certificateRecord struct {
 	ID                string `gorm:"column:id;primaryKey;autoIncrement"`
 	Serial            string `gorm:"column:serial"`
-	NodeID            string
+	ClusterID         string `gorm:"column:cluster_id"`
 	WorkerID          string
 	CertificateSHA256 string
 	PublicKeySHA256   string
@@ -37,5 +37,5 @@ type certificateRecord struct {
 func (certificateRecord) TableName() string { return "worker_certificates" }
 
 func identity(value certificateRecord) Identity {
-	return Identity{NodeID: value.NodeID, WorkerID: value.WorkerID, Serial: value.Serial, NotAfter: value.NotAfter}
+	return Identity{ClusterID: value.ClusterID, WorkerID: value.WorkerID, Serial: value.Serial, NotAfter: value.NotAfter}
 }

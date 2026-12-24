@@ -17,8 +17,8 @@ import (
 
 // buildConfigEnvironment assembles an InventoryHandler with a scriptable
 // gateway observer for the ConfigureClusterMachineBuild RPC: two users (101
-// global admin, 102 regular), an execution node, and an execution policy
-// pointing the runtime node at it.
+// global admin, 102 regular), a cluster, and an execution policy pointing the
+// runtime cluster at it.
 type buildConfigEnvironment struct {
 	handler  *InventoryHandler
 	observer func(resp *platformv1.WorkerMachineBuildConfigResponse, err error) (*platformv1.WorkerMachineBuildConfigResponse, error)
@@ -36,7 +36,7 @@ func setupBuildConfig(t *testing.T) (*buildConfigEnvironment, context.Context, c
 			t.Fatal(err)
 		}
 	}
-	if err := db.Exec(`INSERT INTO execution_nodes(id,name,worker_id) VALUES(301,'运行节点','worker-1')`).Error; err != nil {
+	if err := db.Exec(`INSERT INTO clusters(id,name,worker_id) VALUES(301,'默认集群','worker-1')`).Error; err != nil {
 		t.Fatal(err)
 	}
 	access, err := authorization.NewAccess(db)
@@ -72,7 +72,7 @@ func TestConfigureClusterMachineBuildAdminOnlyAndValidation(t *testing.T) {
 	if _, err := env.handler.ConfigureClusterMachineBuild(admin, connect.NewRequest(valid())); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("未配置执行策略=%v", err)
 	}
-	if err := env.db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeNodeId": "301"}}).Error; err != nil {
+	if err := env.db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeClusterId": "301"}}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -107,7 +107,7 @@ func TestConfigureClusterMachineBuildAdminOnlyAndValidation(t *testing.T) {
 // their Connect counterparts, and success audits the change.
 func TestConfigureClusterMachineBuildRelayErrorMapping(t *testing.T) {
 	env, admin, _ := setupBuildConfig(t)
-	if err := env.db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeNodeId": "301"}}).Error; err != nil {
+	if err := env.db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeClusterId": "301"}}).Error; err != nil {
 		t.Fatal(err)
 	}
 	request := connect.NewRequest(&platformv1.ConfigureClusterMachineBuildRequest{MachineName: "node-1", BuildRole: "DEDICATED", ConcurrencyMode: "MANUAL", ManualConcurrency: 4})
@@ -166,12 +166,12 @@ func TestConfigureClusterMachineBuildRelayErrorMapping(t *testing.T) {
 	}
 }
 
-// TestNodeMessageCarriesConcurrencyFacts pins the ExecutionNode projection of
-// the new AUTO/MANUAL capacity fields end to end through the domain view.
-func TestNodeMessageCarriesConcurrencyFacts(t *testing.T) {
-	view := inventory.NodeView{ID: "301", Name: "运行节点", WorkerID: "worker-1", Status: "ACTIVE", Capacity: 2, ConcurrencyMode: "MANUAL", AutoCapacity: 4, EffectiveCapacity: 2}
-	message := nodeMessage(view)
+// TestClusterMessageCarriesConcurrencyFacts pins the Cluster projection of
+// the AUTO/MANUAL capacity fields end to end through the domain view.
+func TestClusterMessageCarriesConcurrencyFacts(t *testing.T) {
+	view := inventory.ClusterView{ID: "301", Name: "默认集群", WorkerID: "worker-1", Status: "ACTIVE", Capacity: 2, ConcurrencyMode: "MANUAL", AutoCapacity: 4, EffectiveCapacity: 2}
+	message := clusterMessage(view)
 	if message.GetConcurrencyMode() != "MANUAL" || message.GetAutoCapacity() != 4 || message.GetEffectiveCapacity() != 2 {
-		t.Fatalf("ExecutionNode并发字段未映射=%+v", message)
+		t.Fatalf("Cluster并发字段未映射=%+v", message)
 	}
 }

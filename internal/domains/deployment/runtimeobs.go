@@ -99,14 +99,14 @@ func alignRuntimeObservation(tx *gorm.DB, worker WorkerIdentity, ws, app, envID,
 		return "", authorization.ErrDenied
 	}
 	placement := release.PlacementSnapshot
-	if placement.NodeID != worker.NodeID || placement.WorkerID != worker.WorkerID {
+	if placement.ClusterID != worker.ClusterID || placement.WorkerID != worker.WorkerID {
 		return "", authorization.ErrDenied
 	}
-	var node nodeRecord
-	if err = tx.First(&node, "id = ?", worker.NodeID).Error; err != nil {
+	var cluster clusterRecord
+	if err = tx.First(&cluster, "id = ?", worker.ClusterID).Error; err != nil {
 		return "", err
 	}
-	if node.ClusterNodeUID != placement.ClusterNodeUID {
+	if cluster.ClusterUID != placement.ClusterUID {
 		return "", authorization.ErrDenied
 	}
 	if operationID == "" {

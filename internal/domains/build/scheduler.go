@@ -16,11 +16,11 @@ import (
 )
 
 func verifyWorker(tx *gorm.DB, w WorkerIdentity) error {
-	if w.NodeID == "" || w.WorkerID == "" || w.CertificateSerial == "" {
+	if w.ClusterID == "" || w.WorkerID == "" || w.CertificateSerial == "" {
 		return authorization.ErrUnauthenticated
 	}
 	var count int64
-	err := tx.Table("worker_certificates c").Joins("JOIN execution_nodes n ON n.id = c.node_id AND n.worker_id = c.worker_id").Where("c.serial = ? AND c.node_id = ? AND c.worker_id = ? AND c.revoked_at IS NULL AND c.not_before <= NOW() AND c.not_after > NOW() AND n.status IN ('ACTIVE','DRAINING')", w.CertificateSerial, w.NodeID, w.WorkerID).Count(&count).Error
+	err := tx.Table("worker_certificates c").Joins("JOIN clusters n ON n.id = c.cluster_id AND n.worker_id = c.worker_id").Where("c.serial = ? AND c.cluster_id = ? AND c.worker_id = ? AND c.revoked_at IS NULL AND c.not_before <= NOW() AND c.not_after > NOW() AND n.status IN ('ACTIVE','DRAINING')", w.CertificateSerial, w.ClusterID, w.WorkerID).Count(&count).Error
 	if err != nil {
 		return err
 	}
@@ -102,15 +102,15 @@ func (s *Service) eligible(tx *gorm.DB, b buildRecord) (bool, error) {
 	return true, nil
 }
 
-// effectiveNodeCapacity resolves the node's concurrent build slot count from
-// its concurrency mode: MANUAL pins to capacity, AUTO (the default) follows
-// the worker-reported auto_capacity.
-func effectiveNodeCapacity(n nodeRecord) int {
-	return buildconcurrency.EffectiveNodeCapacity(n.ConcurrencyMode, n.AutoCapacity, n.Capacity)
+// effectiveClusterCapacity resolves the cluster's concurrent build slot count
+// from its concurrency mode: MANUAL pins to capacity, AUTO (the default)
+// follows the worker-reported auto_capacity.
+func effectiveClusterCapacity(c clusterRecord) int {
+	return buildconcurrency.EffectiveNodeCapacity(c.ConcurrencyMode, c.AutoCapacity, c.Capacity)
 }
 
-// Claim 只持数据库锁，不投递网络。node 与 workspace 的容量均计算仍 occupied 的
-// attempt；同一应用同时至多一个 occupied attempt（其他应用不受阻塞，最多扫描
+// Claim 只持数据库锁，不投递网络。cluster 与 workspace 的容量均计算仍 occupied
+// 的 attempt；同一应用同时至多一个 occupied attempt（其他应用不受阻塞，最多扫描
 // 32 个排队构建做无队头阻塞的匹配）。
 func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error) {
 	var out Dispatch
@@ -119,34 +119,35 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 		if err := verifyWorker(tx, w); err != nil {
 			return err
 		}
-		// Lock and verify the claiming worker's node row first: the row lock
-		// also serializes capacity accounting for concurrent claimers of the
-		// same node.
-		var node nodeRecord
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&node, "id = ?", w.NodeID).Error; err != nil {
+		// Lock and verify the claiming worker's cluster row first: the row
+		// lock also serializes capacity accounting for concurrent claimers of
+		// the same cluster.
+		var cluster clusterRecord
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&cluster, "id = ?", w.ClusterID).Error; err != nil {
 			return missing(err)
 		}
 		now := time.Now()
-		// The claiming node must expose a supported platform (linux/amd64 or
-		// linux/arm64); nodeReady covers the remaining eligibility facts. The
-		// platform also scopes every claim below so an arm64 worker only claims
-		// linux/arm64 builds and an amd64 worker only claims linux/amd64 ones.
-		nodePlatform, platformOK := platform.FromOSArch(node.OS, node.Arch)
-		if !platformOK || !nodeReady(node, now) || node.WorkerID != w.WorkerID {
-			// This node cannot host builds right now; nothing is claimed and
-			// queued builds keep waiting for a capable worker.
+		// The claiming cluster must expose a supported platform (linux/amd64
+		// or linux/arm64); clusterReady covers the remaining eligibility facts.
+		// The platform also scopes every claim below so an arm64 worker only
+		// claims linux/arm64 builds and an amd64 worker only claims
+		// linux/amd64 ones.
+		clusterPlatform, platformOK := platform.FromOSArch(cluster.OS, cluster.Arch)
+		if !platformOK || !clusterReady(cluster, now) || cluster.WorkerID != w.WorkerID {
+			// This cluster cannot host builds right now; nothing is claimed
+			// and queued builds keep waiting for a capable worker.
 			return nil
 		}
 		// Capacity fast path: when every effective slot is occupied there is
 		// nothing to claim; reflect the busy state on one waiting build and
 		// return. A later successful claim clears queue_reason again.
-		var nodeCount int64
-		if err := tx.Model(&attemptRecord{}).Where("node_id = ? AND occupied", w.NodeID).Count(&nodeCount).Error; err != nil {
+		var clusterCount int64
+		if err := tx.Model(&attemptRecord{}).Where("cluster_id = ? AND occupied", w.ClusterID).Count(&clusterCount).Error; err != nil {
 			return err
 		}
-		if nodeCount >= int64(effectiveNodeCapacity(node)) {
+		if clusterCount >= int64(effectiveClusterCapacity(cluster)) {
 			var waiting buildRecord
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("(node_id IS NULL OR node_id = ?) AND state = ? AND queue_reason = '' AND platform = ?", w.NodeID, Queued, nodePlatform).Order("created_at, id").First(&waiting).Error
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("(cluster_id IS NULL OR cluster_id = ?) AND state = ? AND queue_reason = '' AND platform = ?", w.ClusterID, Queued, clusterPlatform).Order("created_at, id").First(&waiting).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}
@@ -157,12 +158,13 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 			return saveBuild(tx, &waiting)
 		}
 		// SKIP LOCKED 在 PostgreSQL 与 MySQL 8.0+ 均支持，无需方言特判。
-		// Unbound builds (node_id IS NULL) form the shared queue any matching
-		// ready worker claims from; explicitly bound builds keep their node.
-		// The platform predicate prevents wrong-arch cross-claiming: the
-		// build's frozen platform must equal the claiming node's platform.
+		// Unbound builds (cluster_id IS NULL) form the shared queue any
+		// matching ready worker claims from; explicitly bound builds keep
+		// their cluster. The platform predicate prevents wrong-arch
+		// cross-claiming: the build's frozen platform must equal the claiming
+		// cluster's platform.
 		var candidates []buildRecord
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("(node_id IS NULL OR node_id = ?) AND state = ? AND platform = ?", w.NodeID, Queued, nodePlatform).Order("created_at, id").Limit(32).Find(&candidates).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("(cluster_id IS NULL OR cluster_id = ?) AND state = ? AND platform = ?", w.ClusterID, Queued, clusterPlatform).Order("created_at, id").Limit(32).Find(&candidates).Error; err != nil {
 			return err
 		}
 		for i := range candidates {
@@ -231,21 +233,21 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 				}
 				continue
 			}
-			// Late binding: the claimed build binds to this worker's node from
-			// the shared queue; the frozen execution snapshot is refreshed so
-			// dispatch reports the node (and its platform) that actually runs
-			// the build.
-			nodeID := w.NodeID
-			b.NodeID = &nodeID
-			b.ExecutionSnapshot.NodeID = node.ID
-			b.ExecutionSnapshot.NodeName = node.Name
-			b.ExecutionSnapshot.Platform = nodePlatform
+			// Late binding: the claimed build binds to this worker's cluster
+			// from the shared queue; the frozen execution snapshot is
+			// refreshed so dispatch reports the cluster (and its platform)
+			// that actually runs the build.
+			clusterID := w.ClusterID
+			b.ClusterID = &clusterID
+			b.ExecutionSnapshot.ClusterID = cluster.ID
+			b.ExecutionSnapshot.ClusterName = cluster.Name
+			b.ExecutionSnapshot.Platform = clusterPlatform
 			id, err := store.NextID(tx, "build_attempts")
 			if err != nil {
 				return err
 			}
 			claimedAt := time.Now().UTC()
-			a := attemptRecord{ID: id, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, BuildID: b.ID, NodeID: w.NodeID, WorkerID: w.WorkerID, JobName: "build-" + hash([]byte(id))[:40], Occupied: true, NextDispatchAt: claimedAt.Add(5 * time.Second), DispatchCount: 1, CreatedAt: claimedAt}
+			a := attemptRecord{ID: id, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, BuildID: b.ID, ClusterID: w.ClusterID, WorkerID: w.WorkerID, JobName: "build-" + hash([]byte(id))[:40], Occupied: true, NextDispatchAt: claimedAt.Add(5 * time.Second), DispatchCount: 1, CreatedAt: claimedAt}
 			if err := tx.Create(&a).Error; err != nil {
 				return err
 			}
@@ -298,7 +300,7 @@ func dispatch(b buildRecord, a attemptRecord, spaceSlug string) Dispatch {
 	} else if a.JobUID == "" && b.State == Starting {
 		command = "RUN"
 	}
-	return Dispatch{BuildID: b.ID, AttemptID: a.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, SpaceSlug: spaceSlug, NodeID: a.NodeID, WorkerID: a.WorkerID, JobName: a.JobName, JobUID: a.JobUID, Command: command, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, Config: b.ConfigSnapshot, RegistryID: b.RegistryID, Repository: b.Repository, Tag: b.Tag, Platform: b.Platform, Execution: b.ExecutionSnapshot, DeadlineAt: b.DeadlineAt, SourceSHA256: b.SourceSHA256, SourceSnapshotID: snapshotID(b)}
+	return Dispatch{BuildID: b.ID, AttemptID: a.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, SpaceSlug: spaceSlug, ClusterID: a.ClusterID, WorkerID: a.WorkerID, JobName: a.JobName, JobUID: a.JobUID, Command: command, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, Config: b.ConfigSnapshot, RegistryID: b.RegistryID, Repository: b.Repository, Tag: b.Tag, Platform: b.Platform, Execution: b.ExecutionSnapshot, DeadlineAt: b.DeadlineAt, SourceSHA256: b.SourceSHA256, SourceSnapshotID: snapshotID(b)}
 }
 
 // snapshotID dereferences the nullable source_snapshot_id; GIT builds yield "".
@@ -320,7 +322,7 @@ func (s *Service) PendingDispatch(ctx context.Context, w WorkerIdentity, limit i
 		if err := verifyWorker(tx, w); err != nil {
 			return err
 		}
-		records, err := lockDispatchableBuildsForNode(tx, w.NodeID, limit)
+		records, err := lockDispatchableBuildsForCluster(tx, w.ClusterID, limit)
 		if err != nil {
 			return err
 		}
@@ -350,7 +352,7 @@ func lockAttempt(tx *gorm.DB, w WorkerIdentity, id string) (buildRecord, attempt
 	if err := verifyWorker(tx, w); err != nil {
 		return b, a, err
 	}
-	if err := tx.Where("id = ? AND node_id = ? AND worker_id = ?", id, w.NodeID, w.WorkerID).Take(&a).Error; err != nil {
+	if err := tx.Where("id = ? AND cluster_id = ? AND worker_id = ?", id, w.ClusterID, w.WorkerID).Take(&a).Error; err != nil {
 		return b, a, missing(err)
 	}
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&b, "id = ?", a.BuildID).Error; err != nil {
@@ -394,10 +396,10 @@ func (s *Service) Reconcile(ctx context.Context, now time.Time) error {
 			if terminal(b.State) || b.State == Queued {
 				continue
 			}
-			// A non-terminal, non-queued build always carries a bound node once
-			// claimed; a NULL node_id means the build never reached a worker, so
-			// there is no attempt lifecycle to reconcile yet.
-			if b.NodeID == nil {
+			// A non-terminal, non-queued build always carries a bound cluster
+			// once claimed; a NULL cluster_id means the build never reached a
+			// worker, so there is no attempt lifecycle to reconcile yet.
+			if b.ClusterID == nil {
 				continue
 			}
 			var a attemptRecord
@@ -407,8 +409,8 @@ func (s *Service) Reconcile(ctx context.Context, now time.Time) error {
 			if !a.Occupied {
 				continue
 			}
-			var n nodeRecord
-			if err := tx.First(&n, "id = ?", b.NodeID).Error; err != nil {
+			var n clusterRecord
+			if err := tx.First(&n, "id = ?", b.ClusterID).Error; err != nil {
 				return err
 			}
 			seen := a.CreatedAt

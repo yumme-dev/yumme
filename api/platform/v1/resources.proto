@@ -133,8 +133,8 @@ message ApplicationEnvironment {
   string environment_id = 1;
   string environment_slug = 2;
   string environment_name = 3;
-  string cluster_node_id = 4;
-  string cluster_node_name = 5;
+  string cluster_id = 4;
+  string cluster_name = 5;
   string address_suffix = 6;
   string default_domain = 7;
   string internal_host = 8;

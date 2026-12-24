@@ -4,12 +4,12 @@ import "time"
 
 // Persistent structs stay module-private so credentials never leak into
 // shared DTOs or cross-module writable objects.
-type nodeRecord struct {
+type clusterRecord struct {
 	ID              string     `gorm:"column:id;primaryKey;autoIncrement"`
 	Name            string     `gorm:"column:name"`
 	WorkerID        string     `gorm:"column:worker_id"`
 	Status          string     `gorm:"column:status"`
-	ClusterNodeUID  string     `gorm:"column:cluster_node_uid"`
+	ClusterUID      string     `gorm:"column:cluster_uid"`
 	OS              string     `gorm:"column:os"`
 	Arch            string     `gorm:"column:arch"`
 	ConnectedAt     *time.Time `gorm:"column:connected_at"`
@@ -31,7 +31,7 @@ type nodeRecord struct {
 	UpdatedBy       string    `gorm:"column:updated_by;default:null"`
 }
 
-func (nodeRecord) TableName() string { return "execution_nodes" }
+func (clusterRecord) TableName() string { return "clusters" }
 
 type registryRecord struct {
 	ID               string `gorm:"column:id;primaryKey;autoIncrement"`
@@ -60,8 +60,7 @@ type environmentRecord struct {
 	Slug                     string    `gorm:"column:slug"`
 	Name                     string    `gorm:"column:name"`
 	Description              string    `gorm:"column:description"`
-	ClusterNodeID            string    `gorm:"column:cluster_node_id"`
-	BuildNodeID              *string   `gorm:"column:build_node_id"`
+	BuildClusterID           *string   `gorm:"column:build_cluster_id"`
 	RegistryID               string    `gorm:"column:registry_id"`
 	RepositoryPrefix         string    `gorm:"column:repository_prefix"`
 	BaseDomain               string    `gorm:"column:base_domain"`
@@ -80,3 +79,19 @@ type environmentRecord struct {
 }
 
 func (environmentRecord) TableName() string { return "environments" }
+
+// environmentClusterRecord is the M:N association row between one deployment
+// environment and one runtime cluster; is_default marks the environment's
+// single default cluster (partial unique index enforces at most one).
+type environmentClusterRecord struct {
+	ID            string    `gorm:"column:id;primaryKey;autoIncrement"`
+	EnvironmentID string    `gorm:"column:environment_id"`
+	ClusterID     string    `gorm:"column:cluster_id"`
+	IsDefault     bool      `gorm:"column:is_default"`
+	CreatedAt     time.Time `gorm:"column:created_at"`
+	UpdatedAt     time.Time `gorm:"column:updated_at"`
+	CreatedBy     string    `gorm:"column:created_by;default:null"`
+	UpdatedBy     string    `gorm:"column:updated_by;default:null"`
+}
+
+func (environmentClusterRecord) TableName() string { return "environment_clusters" }

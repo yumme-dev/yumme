@@ -134,18 +134,18 @@ describe("正式页面权限与作用域", () => {
   it("未配置的平台策略由NotFound进入首次配置而不是伪造现有策略", async () => {
     vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
       if (method.name === "GetExecutionPolicy") throw new ConnectError("尚未配置", Code.NotFound);
-      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, { nodes: [], registries: [] }) };
+      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, { clusters: [], registries: [] }) };
     });
     mount("/platform/policy", true);
-    expect(await screen.findByText("实例尚未配置执行策略，请选择执行节点、输出仓库并设置资源默认值。")).toBeTruthy();
+    expect(await screen.findByText("实例尚未配置执行策略，请选择执行集群、输出仓库并设置资源默认值。")).toBeTruthy();
     expect(screen.getByRole("button", { name: "保存平台策略" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "切换工作空间" })).toBeNull();
   });
-  it("全局接入检查读取策略选定的节点和仓库，并区分入口配置与验证", async () => {
+  it("全局接入检查读取策略选定的集群和仓库，并区分入口配置与验证", async () => {
     const calls = vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
       const values: Record<string, Record<string, unknown>> = {
-        GetExecutionPolicy: { policy: { revision: 1n, buildNodeId: "b1", runtimeNodeId: "r1", registryId: "reg1", baseDomain: "apps.example.test" } },
-        GetNode: { node: { status: "ACTIVE", os: "linux", arch: "amd64", clusterNodeUid: "k8s-node", lastSeen: new Date().toISOString(), buildReady: true, runtimeReady: true, ingressReady: true, metricsReady: true } },
+        GetExecutionPolicy: { policy: { revision: 1n, buildClusterId: "b1", runtimeClusterId: "r1", registryId: "reg1", baseDomain: "apps.example.test" } },
+        GetCluster: { cluster: { status: "ACTIVE", os: "linux", arch: "amd64", clusterUid: "k8s-node", lastSeen: new Date().toISOString(), buildReady: true, runtimeReady: true, ingressReady: true, metricsReady: true } },
         GetRegistry: { registry: { id: "reg1", name: "输出", status: "ACTIVE" } },
         ListWorkspaces: { workspaces: [{ id: "w1", name: "验收空间", slug: "demo" }] },
         ListApplications: { applications: [{ id: "app1", name: "gateway" }] },
@@ -160,8 +160,8 @@ describe("正式页面权限与作用域", () => {
     expect(await screen.findByText("apps.example.test 已配置，等待 HTTP 应用的实际入口探测。")).toBeTruthy();
     expect(await screen.findByText("「验收空间」已创建，可继续抽查其应用与运行状态。")).toBeTruthy();
     expect((await screen.findByRole("link", { name: "前往运行观测" })).getAttribute("href")).toBe("/w/demo/apps/gateway/deployments");
-    expect(calls.mock.calls.filter(([method]) => method.name === "GetNode").map((entry) => entry[4])).toEqual(expect.arrayContaining([
-      expect.objectContaining({ nodeId: "b1" }), expect.objectContaining({ nodeId: "r1" }),
+    expect(calls.mock.calls.filter(([method]) => method.name === "GetCluster").map((entry) => entry[4])).toEqual(expect.arrayContaining([
+      expect.objectContaining({ clusterId: "b1" }), expect.objectContaining({ clusterId: "r1" }),
     ]));
   });
 
@@ -215,7 +215,7 @@ describe("正式页面权限与作用域", () => {
       return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
     });
     const save = vi.spyOn(platform.runtime, "saveRuntimeConfig").mockResolvedValue(create(SaveRuntimeConfigResponseSchema, { config: { revision: 3n } }));
-    mount("/w/w1/apps/a1/settings/runtime");
+    mount("/w/w1/apps/a1/deployments/runtime-config");
     const user = userEvent.setup();
     const variable = await screen.findByLabelText("第 1 项值") as HTMLInputElement;
     expect(variable.disabled).toBe(true);
@@ -256,7 +256,7 @@ describe("正式页面权限与作用域", () => {
       const values = method.name === "GetWorkspace" ? { workspace: { id: "w1", slug: "w1", name: "空间", capabilities: ["workspace:read"] } } : method.name === "ListWorkspaces" ? { workspaces: [] } : method.name === "GetApplication" ? { application: { id: "a1", workspaceId: "w1", name: "app", capabilities: ["config:read", "config:write"] } } : method.name === "ResolveExecution" ? { summary: { policyRevision: 1n, ready: true, platform: "linux/amd64" } } : { config: { workspaceId: "w1", applicationId: "a1", revision: 0n, type: "HTTP", port: 8080 } };
       return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
     });
-    mount("/w/w1/apps/a1/settings/runtime");
+    mount("/w/w1/apps/a1/deployments/runtime-config");
     const user = userEvent.setup();
     // 首次进入（尚未保存配置）展示按语言/形态分组的常驻预设卡片
     expect(await screen.findByText("快速套用预设")).toBeTruthy();

@@ -183,7 +183,7 @@ func parseCSR(input []byte) (*x509.CertificateRequest, error) {
 	return request, nil
 }
 
-func (s *Service) issue(node nodeRecord, request *x509.CertificateRequest, now time.Time, rotated *string) (certificateRecord, IssuedCertificate, error) {
+func (s *Service) issue(cluster clusterRecord, request *x509.CertificateRequest, now time.Time, rotated *string) (certificateRecord, IssuedCertificate, error) {
 	if now.Before(s.ca.NotBefore) || now.Add(CertificateLifetime).After(s.ca.NotAfter) {
 		return certificateRecord{}, IssuedCertificate{}, ErrCA
 	}
@@ -196,7 +196,7 @@ func (s *Service) issue(node nodeRecord, request *x509.CertificateRequest, now t
 	if serial.Sign() == 0 {
 		serial.SetInt64(1)
 	}
-	template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: node.WorkerID}, NotBefore: now.Add(-time.Minute).Truncate(time.Second), NotAfter: now.Add(CertificateLifetime).Truncate(time.Second), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, BasicConstraintsValid: true}
+	template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: cluster.WorkerID}, NotBefore: now.Add(-time.Minute).Truncate(time.Second), NotAfter: now.Add(CertificateLifetime).Truncate(time.Second), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, BasicConstraintsValid: true}
 	der, err := x509.CreateCertificate(rand.Reader, template, s.ca, request.PublicKey, s.signer)
 	if err != nil {
 		return certificateRecord{}, IssuedCertificate{}, err
@@ -207,7 +207,7 @@ func (s *Service) issue(node nodeRecord, request *x509.CertificateRequest, now t
 		return certificateRecord{}, IssuedCertificate{}, err
 	}
 	publicHash := sha256.Sum256(publicDER)
-	record := certificateRecord{Serial: serial.Text(16), NodeID: node.ID, WorkerID: node.WorkerID, CertificateSHA256: hex.EncodeToString(certificateHash[:]), PublicKeySHA256: hex.EncodeToString(publicHash[:]), NotBefore: template.NotBefore, NotAfter: template.NotAfter, RotatedFrom: rotated}
+	record := certificateRecord{Serial: serial.Text(16), ClusterID: cluster.ID, WorkerID: cluster.WorkerID, CertificateSHA256: hex.EncodeToString(certificateHash[:]), PublicKeySHA256: hex.EncodeToString(publicHash[:]), NotBefore: template.NotBefore, NotAfter: template.NotAfter, RotatedFrom: rotated}
 	issued := IssuedCertificate{Identity: identity(record), CertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), CACertificatePEM: bytes.Clone(s.caPEM), NotBefore: record.NotBefore, RotateAfter: record.NotAfter.Add(-RotationWindow)}
 	return record, issued, nil
 }

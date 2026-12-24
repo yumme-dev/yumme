@@ -5,7 +5,7 @@ import { Container, KeyRound, Plus, Server } from "lucide-react";
 import { z } from "zod";
 import {
   InventoryService,
-  type ExecutionNode,
+  type Cluster,
   type RegistryConnection,
   type ExecutionPolicy,
   type VerifyRegistryResponse,
@@ -81,10 +81,10 @@ const registryFields = (registry?: RegistryConnection): FieldDefinition[] => [
   },
 ];
 
-export function NodesPage() {
+export function ClustersPage() {
   const { cursor, onPage } = useCursor();
-  const query = useRPC(InventoryService.method.listNodes, { limit: 24, cursor });
-  const [editing, setEditing] = useState<ExecutionNode | "new">();
+  const query = useRPC(InventoryService.method.listClusters, { limit: 24, cursor });
+  const [editing, setEditing] = useState<Cluster | "new">();
   const client = useQueryClient();
   const [registration, setRegistration] = useState("");
 
@@ -92,29 +92,29 @@ export function NodesPage() {
     <div className="stack">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="text-lg font-semibold">执行节点</h2>
+          <h2 className="text-lg font-semibold">集群管理</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             登记资产与通过资格检查是分开的步骤；构建、运行、入口与采集能力按 worker 实测分别呈现。
           </p>
         </div>
         <Button size="sm" onClick={() => setEditing("new")}>
           <Plus />
-          登记节点
+          登记集群
         </Button>
       </div>
 
       {registration && (
-        <SecretOnce title="节点注册令牌（仅一次展示）" value={registration} onDismiss={() => setRegistration("")} />
+        <SecretOnce title="集群注册令牌（仅一次展示）" value={registration} onDismiss={() => setRegistration("")} />
       )}
 
       <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(undefined)}>
         <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{editing === "new" ? "登记执行节点" : `编辑节点 · ${editing?.name}`}</DialogTitle>
+            <DialogTitle>{editing === "new" ? "登记集群" : `编辑集群 · ${editing?.name}`}</DialogTitle>
             <DialogDescription>
               {editing === "new"
                 ? "使用与实际 worker 一致的稳定身份标识；登记本身不自动安装 worker。"
-                : "停用与重新启用需通过节点注册管理操作执行。"}
+                : "停用与重新启用需通过集群注册管理操作执行。"}
             </DialogDescription>
           </DialogHeader>
           {editing && (
@@ -122,9 +122,9 @@ export function NodesPage() {
               <DataForm
                 key={editing === "new" ? "new" : `${editing.id}:${editing.revision}`}
                 disabled={editing !== "new" && editing.status === "DISABLED"}
-                toastSuccess={editing === "new" ? "已登记执行节点" : "已保存节点设置"}
+                toastSuccess={editing === "new" ? "已登记集群" : "已保存集群设置"}
                 fields={[
-                  { name: "name", label: "节点名称", value: editing === "new" ? "" : editing.name, required: true, schema: required.max(100) },
+                  { name: "name", label: "集群名称", value: editing === "new" ? "" : editing.name, required: true, schema: required.max(100) },
                   ...(editing === "new"
                     ? [{ name: "workerId", label: "Worker 身份标识", required: true, schema: required }]
                     : [
@@ -146,7 +146,7 @@ export function NodesPage() {
                     value: editing === "new" ? "AUTO" : editing.concurrencyMode || "AUTO",
                     required: true,
                     options: [
-                      { value: "AUTO", label: "自动（按节点与构建池规格推算）" },
+                      { value: "AUTO", label: "自动（按集群与构建池规格推算）" },
                       { value: "MANUAL", label: "手动（按下方容量上限固定）" },
                     ],
                     schema: required,
@@ -160,18 +160,18 @@ export function NodesPage() {
                     schema: integer(1, 1000),
                   },
                 ]}
-                submitLabel={editing === "new" ? "登记节点" : "保存节点设置"}
+                submitLabel={editing === "new" ? "登记集群" : "保存集群设置"}
                 onSubmit={async (value) => {
                   if (editing === "new") {
-                    await platform.inventory.createNode({
+                    await platform.inventory.createCluster({
                       name: value.name,
                       workerId: value.workerId,
                       concurrencyMode: value.concurrencyMode,
                       capacity: Number(value.capacity),
                     });
                   } else {
-                    await platform.inventory.updateNode({
-                      nodeId: editing.id,
+                    await platform.inventory.updateCluster({
+                      clusterId: editing.id,
                       name: value.name,
                       status: value.status,
                       concurrencyMode: value.concurrencyMode,
@@ -180,7 +180,7 @@ export function NodesPage() {
                     });
                   }
                   setEditing(undefined);
-                  await invalidateMethods(client, ["ListNodes", "ListRegistries", "GetNode", "GetRegistry", "ResolveExecution"]);
+                  await invalidateMethods(client, ["ListClusters", "ListRegistries", "GetCluster", "GetRegistry", "ResolveExecution"]);
                 }}
               />
               {editing !== "new" && (
@@ -194,23 +194,23 @@ export function NodesPage() {
       </Dialog>
 
       <QueryState query={query} fallback={<TableSkeleton rows={3} cols={4} />}>
-        {query.data?.nodes.length ? (
+        {query.data?.clusters.length ? (
           <>
             <DataTable
-              label="实例执行节点"
-              rows={query.data.nodes}
+              label="实例集群列表"
+              rows={query.data.clusters}
               columns={[
                 {
-                  id: "node",
-                  title: "节点 / 架构",
-                  cell: (node) => (
+                  id: "cluster",
+                  title: "集群 / 架构",
+                  cell: (cluster) => (
                     <div className="space-y-1">
-                      <p className="font-medium">{node.name}</p>
-                      <CopyableValue value={node.workerId} label="Worker ID" head={12} tail={4} />
+                      <p className="font-medium">{cluster.name}</p>
+                      <CopyableValue value={cluster.workerId} label="Worker ID" head={12} tail={4} />
                       <p className="text-xs text-muted-foreground">
-                        {node.os && node.arch ? `${node.os}/${node.arch}` : "尚未上报系统信息"} · 并发{" "}
-                        {node.effectiveCapacity || node.capacity}
-                        （{node.concurrencyMode === "MANUAL" ? "手动" : `自动 · 上报 ${node.autoCapacity || 1}`}）
+                        {cluster.os && cluster.arch ? `${cluster.os}/${cluster.arch}` : "尚未上报系统信息"} · 并发{" "}
+                        {cluster.effectiveCapacity || cluster.capacity}
+                        （{cluster.concurrencyMode === "MANUAL" ? "手动" : `自动 · 上报 ${cluster.autoCapacity || 1}`}）
                       </p>
                     </div>
                   ),
@@ -218,11 +218,11 @@ export function NodesPage() {
                 {
                   id: "status",
                   title: "状态 / 心跳",
-                  cell: (node) => (
+                  cell: (cluster) => (
                     <div className="space-y-1.5">
-                      <StatusFromMeta meta={nodeStatusMeta(node.status)} />
+                      <StatusFromMeta meta={nodeStatusMeta(cluster.status)} />
                       <p className="text-xs text-muted-foreground">
-                        最近心跳：<RelativeTime value={node.lastSeen} fallback="尚未连接" />
+                        最近心跳：<RelativeTime value={cluster.lastSeen} fallback="尚未连接" />
                       </p>
                     </div>
                   ),
@@ -230,22 +230,22 @@ export function NodesPage() {
                 {
                   id: "ready",
                   title: "实测资格",
-                  cell: (node) => (
+                  cell: (cluster) => (
                     <div className="max-w-sm space-y-1.5">
                       <div className="flex flex-wrap gap-1.5">
                         {(
                           [
-                            ["构建", node.buildReady],
-                            ["运行", node.runtimeReady],
-                            ["入口", node.ingressReady],
-                            ["采集", node.metricsReady],
+                            ["构建", cluster.buildReady],
+                            ["运行", cluster.runtimeReady],
+                            ["入口", cluster.ingressReady],
+                            ["采集", cluster.metricsReady],
                           ] as const
                         ).map(([label, ready]) => (
                           <StatusBadge key={label} label={label} tone={ready ? "success" : "neutral"} />
                         ))}
                       </div>
-                      {node.readinessReason && (
-                        <p className="text-xs text-muted-foreground">{node.readinessReason}</p>
+                      {cluster.readinessReason && (
+                        <p className="text-xs text-muted-foreground">{cluster.readinessReason}</p>
                       )}
                     </div>
                   ),
@@ -253,38 +253,38 @@ export function NodesPage() {
                 {
                   id: "edit",
                   title: "管理",
-                  cell: (node) => (
+                  cell: (cluster) => (
                     <div className="flex flex-wrap gap-2">
-                      <Button variant="outline" size="sm" onClick={() => setEditing(node)}>
+                      <Button variant="outline" size="sm" onClick={() => setEditing(cluster)}>
                         编辑
                       </Button>
                       <ConfirmAction
                         label="注册令牌"
-                        disabled={node.status === "DISABLED"}
-                        title={`为 ${node.name} 创建注册令牌`}
-                        description={`为 ${node.name} 创建短期一次性注册令牌。令牌仅用于注册该节点，不代表节点已通过资格检查。`}
+                        disabled={cluster.status === "DISABLED"}
+                        title={`为 ${cluster.name} 创建注册令牌`}
+                        description={`为 ${cluster.name} 创建短期一次性注册令牌。令牌仅用于注册该集群，不代表集群已通过资格检查。`}
                         onConfirm={async () => {
-                          const result = await platform.enrollment.createNodeRegistration({ nodeId: node.id });
+                          const result = await platform.enrollment.createClusterRegistration({ clusterId: cluster.id });
                           if (!result.token) throw new Error("服务端未返回注册令牌");
                           setRegistration(result.token);
                         }}
                       />
                       <ConfirmAction
-                        label={node.status === "DISABLED" ? "启用" : "停用"}
-                        destructive={node.status !== "DISABLED"}
-                        successToast={node.status === "DISABLED" ? `已重新启用节点「${node.name}」` : `已停用节点「${node.name}」`}
+                        label={cluster.status === "DISABLED" ? "启用" : "停用"}
+                        destructive={cluster.status !== "DISABLED"}
+                        successToast={cluster.status === "DISABLED" ? `已重新启用集群「${cluster.name}」` : `已停用集群「${cluster.name}」`}
                         description={
-                          node.status === "DISABLED"
+                          cluster.status === "DISABLED"
                             ? "重新启用后必须重新注册并通过资格检查，旧证书不会自动恢复。"
-                            : "停用会收回此节点连接和执行能力，不冒称现有工作负载已停止。请确认业务影响。"
+                            : "停用会收回此集群连接和执行能力，不冒称现有工作负载已停止。请确认业务影响。"
                         }
                         onConfirm={async () => {
-                          if (node.status === "DISABLED") {
-                            await platform.enrollment.enableExecutionNode({ nodeId: node.id });
+                          if (cluster.status === "DISABLED") {
+                            await platform.enrollment.enableCluster({ clusterId: cluster.id });
                           } else {
-                            await platform.enrollment.disableExecutionNode({ nodeId: node.id });
+                            await platform.enrollment.disableCluster({ clusterId: cluster.id });
                           }
-                          await invalidateMethods(client, ["ListNodes", "GetNode", "ResolveExecution"]);
+                          await invalidateMethods(client, ["ListClusters", "GetCluster", "ResolveExecution"]);
                         }}
                       />
                     </div>
@@ -297,12 +297,12 @@ export function NodesPage() {
         ) : (
           <Empty
             icon={<Server className="size-5" />}
-            title="尚未登记节点"
+            title="尚未登记集群"
             description="登记实际 worker 的稳定身份，随后通过注册令牌连接并完成资格检查。"
           >
             <Button size="sm" onClick={() => setEditing("new")}>
               <Plus />
-              登记节点
+              登记集群
             </Button>
           </Empty>
         )}
@@ -312,7 +312,7 @@ export function NodesPage() {
 
       <DangerSection
         title="撤销 Worker 证书"
-        description="仅撤销指定证书序列号，不删除节点资产；此操作不可恢复，请核对序列号后提交。"
+        description="仅撤销指定证书序列号，不删除集群资产；此操作不可恢复，请核对序列号后提交。"
       >
         <div className="max-w-lg">
           <DataForm
@@ -326,7 +326,7 @@ export function NodesPage() {
             onSubmit={async (value) => {
               if (value.serial !== value.confirmation) throw new Error("两次输入的证书序列号不一致。");
               await platform.enrollment.revokeWorkerCertificate({ serial: value.serial });
-              await invalidateMethods(client, ["ListNodes", "GetNode", "ResolveExecution"]);
+              await invalidateMethods(client, ["ListClusters", "GetCluster", "ResolveExecution"]);
             }}
           />
         </div>
@@ -435,7 +435,7 @@ export function RegistriesPage() {
                     });
                   }
                   setEditing(undefined);
-                  await invalidateMethods(client, ["ListNodes", "ListRegistries", "GetNode", "GetRegistry", "ResolveExecution"]);
+                  await invalidateMethods(client, ["ListClusters", "ListRegistries", "GetCluster", "GetRegistry", "ResolveExecution"]);
                 }}
               />
             </div>
@@ -600,13 +600,13 @@ export function PolicyPage() {
 function PolicyEditor({ policy }: { policy?: ExecutionPolicy }) {
   const client = useQueryClient();
   const [autoRecovery, setAutoRecovery] = useState(policy?.autoRecoveryEnabled ?? false);
-  const nodes = useRPC(InventoryService.method.listNodes, { limit: 100, cursor: "" });
+  const clusters = useRPC(InventoryService.method.listClusters, { limit: 100, cursor: "" });
   const registries = useRPC(InventoryService.method.listRegistries, { limit: 100, cursor: "" });
-  const [selectedBuild, setSelectedBuild] = useState(policy?.buildNodeId ?? "");
-  const [selectedRuntime, setSelectedRuntime] = useState(policy?.runtimeNodeId ?? "");
+  const [selectedBuild, setSelectedBuild] = useState(policy?.buildClusterId ?? "");
+  const [selectedRuntime, setSelectedRuntime] = useState(policy?.runtimeClusterId ?? "");
   const [selectedRegistry, setSelectedRegistry] = useState(policy?.registryId ?? "");
 
-  const nodeList = nodes.data?.nodes ?? [];
+  const clusterList = clusters.data?.clusters ?? [];
   const registryList = registries.data?.registries ?? [];
 
   return (
@@ -615,38 +615,38 @@ function PolicyEditor({ policy }: { policy?: ExecutionPolicy }) {
         <h2 className="text-lg font-semibold">平台执行策略</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           {policy
-            ? `当前策略 v${policy.revision}。统一控制构建节点、首次运行节点、输出仓库与资源默认配额；保存产生新版本，不迁移已部署应用。`
-            : "实例尚未配置执行策略，请选择执行节点、输出仓库并设置资源默认值。"}
+            ? `当前策略 v${policy.revision}。统一控制构建集群、首次运行集群、输出仓库与资源默认配额；保存产生新版本，不迁移已部署应用。`
+            : "实例尚未配置执行策略，请选择执行集群、输出仓库并设置资源默认值。"}
         </p>
       </div>
 
       <section className="section space-y-6">
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
-            <Label htmlFor="policy-build-node">构建节点</Label>
+            <Label htmlFor="policy-build-cluster">构建集群</Label>
             <Select value={selectedBuild} onValueChange={setSelectedBuild}>
-              <SelectTrigger id="policy-build-node">
-                <SelectValue placeholder="选择构建节点" />
+              <SelectTrigger id="policy-build-cluster">
+                <SelectValue placeholder="选择构建集群" />
               </SelectTrigger>
               <SelectContent>
-                {nodeList.map((node) => (
-                  <SelectItem key={node.id} value={node.id}>
-                    {node.name}（{nodeStatusMeta(node.status).label}）
+                {clusterList.map((cluster) => (
+                  <SelectItem key={cluster.id} value={cluster.id}>
+                    {cluster.name}（{nodeStatusMeta(cluster.status).label}）
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="policy-runtime-node">首次运行节点</Label>
+            <Label htmlFor="policy-runtime-cluster">首次运行集群</Label>
             <Select value={selectedRuntime} onValueChange={setSelectedRuntime}>
-              <SelectTrigger id="policy-runtime-node">
-                <SelectValue placeholder="选择运行节点" />
+              <SelectTrigger id="policy-runtime-cluster">
+                <SelectValue placeholder="选择运行集群" />
               </SelectTrigger>
               <SelectContent>
-                {nodeList.map((node) => (
-                  <SelectItem key={node.id} value={node.id}>
-                    {node.name}（{nodeStatusMeta(node.status).label}）
+                {clusterList.map((cluster) => (
+                  <SelectItem key={cluster.id} value={cluster.id}>
+                    {cluster.name}（{nodeStatusMeta(cluster.status).label}）
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -694,14 +694,14 @@ function PolicyEditor({ policy }: { policy?: ExecutionPolicy }) {
           submitLabel="保存平台策略"
           onSubmit={async (value) => {
             if (!selectedBuild || !selectedRuntime || !selectedRegistry) {
-              throw new Error("请选择构建节点、首次运行节点和输出仓库。");
+              throw new Error("请选择构建集群、首次运行集群和输出仓库。");
             }
             if (Number(value.defaultCPU) > Number(value.limitCPU) || Number(value.defaultMemory) > Number(value.limitMemory)) {
               throw new Error("默认资源不能超过资源上限。");
             }
             await platform.inventory.saveExecutionPolicy({
-              buildNodeId: selectedBuild,
-              runtimeNodeId: selectedRuntime,
+              buildClusterId: selectedBuild,
+              runtimeClusterId: selectedRuntime,
               registryId: selectedRegistry,
               repositoryPrefix: value.repositoryPrefix,
               baseDomain: value.baseDomain,

@@ -67,15 +67,15 @@ func (s *Service) ListArchived(ctx context.Context, p authorization.Principal, w
 }
 
 func (s *Service) cleanupTarget(tx *gorm.DB, ws, id string) (string, string, error) {
-	buildNode, err := s.Builds.CleanupBuildNode(tx, ws, id)
+	buildCluster, err := s.Builds.CleanupBuildCluster(tx, ws, id)
 	if err != nil {
 		return "", "", err
 	}
-	node, uid, err := s.Runtimes.CleanupPlacement(tx, ws, id)
-	if node != "" || err != nil {
-		return node, uid, err
+	cluster, uid, err := s.Runtimes.CleanupPlacement(tx, ws, id)
+	if cluster != "" || err != nil {
+		return cluster, uid, err
 	}
-	return buildNode, "", nil
+	return buildCluster, "", nil
 }
 
 // Delete 直接删除无需资源清理的应用，或受理保留持久卷的清理任务。
@@ -147,15 +147,15 @@ func (s *Service) requestDeletion(ctx context.Context, p authorization.Principal
 		if volumes {
 			return authorization.ErrConflict
 		}
-		node, uid, err := s.cleanupTarget(tx, ws, id)
+		cluster, uid, err := s.cleanupTarget(tx, ws, id)
 		if err != nil {
 			return err
 		}
-		if node == "" {
+		if cluster == "" {
 			state = CleanupDeleted
 			return markDeleted(tx, row, current.UserID)
 		}
-		job = cleanupJob{WorkspaceID: ws, ApplicationID: id, NodeID: node, ClusterNodeUID: uid, CreatedBy: current.UserID, State: CleanupPending}
+		job = cleanupJob{WorkspaceID: ws, ApplicationID: id, ClusterID: cluster, ClusterUID: uid, CreatedBy: current.UserID, State: CleanupPending}
 		if err := tx.Create(&job).Error; err != nil {
 			return err
 		}

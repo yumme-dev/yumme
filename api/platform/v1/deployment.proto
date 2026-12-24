@@ -16,7 +16,7 @@ service DeploymentService {
   rpc PromoteDeployment(PromoteDeploymentRequest) returns (PromoteDeploymentResponse);
 }
 message ExpectedRuntime { int64 generation = 1; string serving_release_id = 2; int64 config_revision = 3; }
-message Placement { string node_id = 1; int64 policy_revision = 2; string runtime_type = 3; string default_domain = 4; string created_at = 5; }
+message Placement { string cluster_id = 1; int64 policy_revision = 2; string runtime_type = 3; string default_domain = 4; string created_at = 5; }
 message ReleaseArtifact { string id = 1; string registry_id = 2; string repository = 3; string digest = 4; string platform = 5; string image_ref = 6; }
 message Release {
   string id = 1; string workspace_id = 2; string application_id = 3; ReleaseArtifact artifact = 4;

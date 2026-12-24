@@ -628,9 +628,9 @@ export function NewBuildPage() {
                   </dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-muted-foreground">执行节点 / 架构</dt>
+                  <dt className="text-muted-foreground">执行集群 / 架构</dt>
                   <dd className="font-mono">
-                    {preview.execution?.nodeName} · {preview.execution?.platform}
+                    {preview.execution?.clusterName} · {preview.execution?.platform}
                   </dd>
                 </div>
                 <div>

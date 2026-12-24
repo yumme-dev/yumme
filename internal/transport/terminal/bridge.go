@@ -110,8 +110,8 @@ var ErrClosed = errors.New("terminal broker closed")
 
 // Target identifies the exec destination resolved for one browser session.
 type Target struct {
-	// NodeID is the enrolled worker node running the application pod.
-	NodeID          string
+	// ClusterID is the enrolled cluster whose worker runs the application pod.
+	ClusterID       string
 	WorkspaceID     string
 	ApplicationID   string
 	SpaceSlug       string
@@ -120,7 +120,7 @@ type Target struct {
 }
 
 // TargetResolver performs workspace/application lookup plus RBAC
-// (authorization.RuntimeWrite) and returns the worker node hosting the pod for
+// (authorization.RuntimeWrite) and returns the cluster hosting the pod for
 // the requested environment (empty selects the default environment).
 // It maps authorization errors onto ErrUnauthenticated/ErrDenied/ErrNotFound.
 type TargetResolver interface {
@@ -129,7 +129,7 @@ type TargetResolver interface {
 
 // ExecTransport sends a WorkerExecCommand onto the worker mTLS stream.
 type ExecTransport interface {
-	SendExecCommand(ctx context.Context, nodeID string, cmd *platformv1.WorkerExecCommand) error
+	SendExecCommand(ctx context.Context, clusterID string, cmd *platformv1.WorkerExecCommand) error
 }
 
 // Auditor records terminal session outcomes (start attempts and completions).
@@ -345,15 +345,15 @@ func (b *Broker) CloseAll() {
 	}
 }
 
-// CloseNodeSessions terminates every live terminal session bound to nodeID.
+// CloseNodeSessions terminates every live terminal session bound to clusterID.
 // Wired to workergateway.Config.OnDisconnect: when a worker's mTLS stream
 // drops, its browser sessions end immediately with WORKER_OFFLINE instead of
 // idling until the idle watchdog fires.
-func (b *Broker) CloseNodeSessions(nodeID string) {
+func (b *Broker) CloseNodeSessions(clusterID string) {
 	b.mu.Lock()
 	var targets []*bridgeSession
 	for _, session := range b.sessions {
-		if session.target.NodeID == nodeID {
+		if session.target.ClusterID == clusterID {
 			session.setReason(ReasonWorkerOffline)
 			targets = append(targets, session)
 		}
@@ -386,7 +386,7 @@ func (b *Broker) Run(session *bridgeSession, conn *websocket.Conn) {
 		session.writeLoop()
 	}()
 
-	if err := b.transport.SendExecCommand(session.ctx, session.target.NodeID, session.openCommand()); err != nil {
+	if err := b.transport.SendExecCommand(session.ctx, session.target.ClusterID, session.openCommand()); err != nil {
 		session.setReason(ReasonOpenFailed)
 		_ = session.writeJSON(&serverFrame{Type: ServerFrameError, SessionId: session.id, Message: "WORKER_OFFLINE"})
 	} else {
@@ -429,7 +429,7 @@ func (b *Broker) end(session *bridgeSession) {
 		if opened {
 			// Always tell the worker, even on idle timeout or client drop;
 			// use a detached context so teardown survives the request.
-			_ = b.transport.SendExecCommand(context.Background(), session.target.NodeID,
+			_ = b.transport.SendExecCommand(context.Background(), session.target.ClusterID,
 				&platformv1.WorkerExecCommand{SessionId: session.id, Kind: KindClose})
 		}
 		auditCtx, cancel := context.WithTimeout(context.Background(), auditTimeout)
@@ -532,7 +532,7 @@ func (s *bridgeSession) sendStdin(data []byte) {
 	}
 	// Transport errors mean the worker stream is gone; EXIT/CLOSE semantics
 	// are handled by the gateway, so the frame is fire-and-forget here.
-	_ = s.broker.transport.SendExecCommand(s.ctx, s.target.NodeID,
+	_ = s.broker.transport.SendExecCommand(s.ctx, s.target.ClusterID,
 		&platformv1.WorkerExecCommand{SessionId: s.id, Kind: KindStdin, Stdin: data})
 }
 
@@ -540,7 +540,7 @@ func (s *bridgeSession) sendResize(cols, rows int64) {
 	if cols <= 0 && rows <= 0 {
 		return
 	}
-	_ = s.broker.transport.SendExecCommand(s.ctx, s.target.NodeID, &platformv1.WorkerExecCommand{
+	_ = s.broker.transport.SendExecCommand(s.ctx, s.target.ClusterID, &platformv1.WorkerExecCommand{
 		SessionId: s.id, Kind: KindResize,
 		Cols: uint32(clampDimension(cols, 80, TerminalMaxCols)),
 		Rows: uint32(clampDimension(rows, 24, TerminalMaxRows)),

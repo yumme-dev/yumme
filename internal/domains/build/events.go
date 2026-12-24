@@ -166,7 +166,7 @@ func (s *Service) ApplyEvent(ctx context.Context, w WorkerIdentity, e Event) (Ac
 		a.LastEventHash = payloadHash
 		a.LastEventAt = &now
 		if terminal(b.State) {
-			// LOST 的迟到停止证明可释放原节点占用，但不能把历史终态改写为成功。
+			// LOST 的迟到停止证明可释放原集群占用，但不能把历史终态改写为成功。
 			if e.Kind == "STOPPED" || e.Kind == "FAILED" || e.Kind == "SUCCEEDED" {
 				releaseAttempt(&a, now)
 			}
@@ -295,7 +295,7 @@ func (s *Service) ApplyLog(ctx context.Context, w WorkerIdentity, input LogInput
 		}
 		// Read-only ownership check: log delivery mutates no rows, so the
 		// transaction only proves identity and captures the stream scope.
-		if err := tx.Where("id = ? AND node_id = ? AND worker_id = ?", input.AttemptID, w.NodeID, w.WorkerID).Take(&a).Error; err != nil {
+		if err := tx.Where("id = ? AND cluster_id = ? AND worker_id = ?", input.AttemptID, w.ClusterID, w.WorkerID).Take(&a).Error; err != nil {
 			return missing(err)
 		}
 		if err := tx.First(&b, "id = ?", a.BuildID).Error; err != nil {

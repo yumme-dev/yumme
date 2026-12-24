@@ -36,7 +36,7 @@ type workerMaterials struct {
 }
 
 func (m *workerMaterials) MaterializeBuild(ctx context.Context, identity enrollment.Identity, dispatch build.Dispatch) (result workergateway.BuildMaterial, err error) {
-	if dispatch.Command != "RUN" || identity.NodeID != dispatch.NodeID || identity.WorkerID != dispatch.WorkerID {
+	if dispatch.Command != "RUN" || identity.ClusterID != dispatch.ClusterID || identity.WorkerID != dispatch.WorkerID {
 		return result, authorization.ErrDenied
 	}
 	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -71,7 +71,7 @@ func (m *workerMaterials) MaterializeBuild(ctx context.Context, identity enrollm
 			}
 			result.GitSource = &platformv1.WorkerGitSource{RepoUrl: credentials.RepoURL, Branch: branch, CommitSha: dispatch.GitCommitSHA, Username: credentials.Username, Token: []byte(credentials.Token)}
 		} else {
-			grant, err := m.source.GrantForBuild(tx, m.box, build.WorkerIdentity{NodeID: identity.NodeID, WorkerID: identity.WorkerID, CertificateSerial: identity.Serial}, dispatch.AttemptID)
+			grant, err := m.source.GrantForBuild(tx, m.box, build.WorkerIdentity{ClusterID: identity.ClusterID, WorkerID: identity.WorkerID, CertificateSerial: identity.Serial}, dispatch.AttemptID)
 			if err != nil {
 				return err
 			}
@@ -120,7 +120,7 @@ func (m *workerMaterials) MaterializeDeployment(ctx context.Context, identity en
 	certHash := sha256.Sum256(certificate.Raw)
 	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 顺序与 ClaimPending、撤销证书及停止操作一致，提交前不可放开身份锁。
-		worker := deployment.WorkerIdentity{NodeID: identity.NodeID, WorkerID: identity.WorkerID, CertificateSerial: identity.Serial, CertificateSHA256: hex.EncodeToString(certHash[:])}
+		worker := deployment.WorkerIdentity{ClusterID: identity.ClusterID, WorkerID: identity.WorkerID, CertificateSerial: identity.Serial, CertificateSHA256: hex.EncodeToString(certHash[:])}
 		if err := deployment.AuthenticateWorkerTx(tx, worker); err != nil {
 			return err
 		}
@@ -137,7 +137,7 @@ func (m *workerMaterials) MaterializeDeployment(ctx context.Context, identity en
 		if err != nil {
 			return err
 		}
-		if dispatch.Action != frozen.Action || dispatch.Placement.NodeID != identity.NodeID || dispatch.Placement.WorkerID != identity.WorkerID || dispatch.Artifact.RegistryID != frozen.RegistryID || dispatch.Artifact.Repository != frozen.Repository || dispatch.Artifact.Digest != frozen.Digest || dispatch.Artifact.Platform != frozen.Platform {
+		if dispatch.Action != frozen.Action || dispatch.Placement.ClusterID != identity.ClusterID || dispatch.Placement.WorkerID != identity.WorkerID || dispatch.Artifact.RegistryID != frozen.RegistryID || dispatch.Artifact.Repository != frozen.Repository || dispatch.Artifact.Digest != frozen.Digest || dispatch.Artifact.Platform != frozen.Platform {
 			return authorization.ErrDenied
 		}
 		if frozen.RegistryID == "" {

@@ -50,7 +50,7 @@ func setupTLS(t *testing.T, mutate func(*Config)) tlsEnvironment {
 	if err := db.Create(&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO execution_nodes(id,name,worker_id) VALUES(301,'节点','worker-1')`).Error; err != nil {
+	if err := db.Exec(`INSERT INTO clusters(id,name,worker_id) VALUES(301,'默认集群','worker-1')`).Error; err != nil {
 		t.Fatal(err)
 	}
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -87,14 +87,14 @@ func setupTLS(t *testing.T, mutate func(*Config)) tlsEnvironment {
 	var gateway *Gateway
 	enroll, err := enrollment.NewService(db, access, enrollment.Config{CACertificatePath: caPath, CAPrivateKeyPath: keyPath, OnRevoke: func(identity enrollment.Identity) {
 		if gateway != nil {
-			gateway.Revoke(identity.NodeID, identity.Serial)
+			gateway.Revoke(identity.ClusterID, identity.Serial)
 		}
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	principal := authorization.Principal{UserID: "101", AuthVersion: 1}
-	registration, err := enroll.CreateRegistration(context.Background(), principal, "301")
+	registration, err := enroll.CreateClusterRegistration(context.Background(), principal, "301")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestGatewayCloseWaitsForStreamsAndClearsPresence(t *testing.T) {
 		t.Fatal("关闭网关未等待流清理完成")
 	}
 	var state struct{ ConnectedAt *time.Time }
-	if err := env.db.Table("execution_nodes").Where("id='301'").Take(&state).Error; err != nil || state.ConnectedAt != nil {
+	if err := env.db.Table("clusters").Where("id='301'").Take(&state).Error; err != nil || state.ConnectedAt != nil {
 		t.Fatalf("关闭后仍残留在线事实: %+v %v", state, err)
 	}
 	if _, err := stream.Receive(); err == nil {
@@ -313,7 +313,7 @@ func TestDuplicateConnectionEpochPreventsOldDisconnectOverwritingNewPresence(t *
 			ConnectionOwner string
 			ConnectedAt     *time.Time
 		}
-		if err := env.db.Table("execution_nodes").Where("id='301'").Take(&state).Error; err != nil {
+		if err := env.db.Table("clusters").Where("id='301'").Take(&state).Error; err != nil {
 			return false
 		}
 		return state.ConnectionEpoch == welcome2.GetWelcome().ConnectionEpoch && state.ConnectionOwner != "" && state.ConnectedAt != nil
@@ -323,20 +323,20 @@ func TestDuplicateConnectionEpochPreventsOldDisconnectOverwritingNewPresence(t *
 	}
 	waitUntil(t, func() bool {
 		var state struct{ LastSeen *time.Time }
-		if err := env.db.Table("execution_nodes").Where("id='301'").Take(&state).Error; err != nil {
+		if err := env.db.Table("clusters").Where("id='301'").Take(&state).Error; err != nil {
 			return false
 		}
 		return state.LastSeen != nil
 	})
 	var state struct {
-		BuildReady     bool
-		ClusterNodeUID string
-		LastSeen       *time.Time
+		BuildReady bool
+		ClusterUID string
+		LastSeen   *time.Time
 	}
-	if err := env.db.Table("execution_nodes").Where("id='301'").Take(&state).Error; err != nil {
+	if err := env.db.Table("clusters").Where("id='301'").Take(&state).Error; err != nil {
 		t.Fatal(err)
 	}
-	if state.BuildReady || state.ClusterNodeUID != "" || state.LastSeen == nil {
+	if state.BuildReady || state.ClusterUID != "" || state.LastSeen == nil {
 		t.Fatalf("心跳不得把自报UID/能力写成资产与就绪事实=%#v", state)
 	}
 }
@@ -366,13 +366,13 @@ func TestQualificationVerifiesNonceBeforePersistingSelfReport(t *testing.T) {
 		t.Fatalf("错误nonce必须被拒绝=%#v,%v", rejection, err)
 	}
 	var state struct {
-		BuildReady     bool
-		ClusterNodeUID string
+		BuildReady bool
+		ClusterUID string
 	}
-	if err := env.db.Table("execution_nodes").Where("id='301'").Take(&state).Error; err != nil {
+	if err := env.db.Table("clusters").Where("id='301'").Take(&state).Error; err != nil {
 		t.Fatal(err)
 	}
-	if state.BuildReady || state.ClusterNodeUID != "" {
+	if state.BuildReady || state.ClusterUID != "" {
 		t.Fatalf("被拒绝的自报不得写库=%#v", state)
 	}
 	// Missing identity facts: rejected as well.
@@ -390,10 +390,10 @@ func TestQualificationVerifiesNonceBeforePersistingSelfReport(t *testing.T) {
 	if err != nil || ack.GetAck() == nil || ack.GetAck().Channel != "qualification" || ack.GetAck().State != "VERIFIED" {
 		t.Fatalf("正确nonce应确认资格=%#v,%v", ack, err)
 	}
-	if err := env.db.Table("execution_nodes").Where("id='301'").Take(&state).Error; err != nil {
+	if err := env.db.Table("clusters").Where("id='301'").Take(&state).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !state.BuildReady || state.ClusterNodeUID != "node-uid-301" {
+	if !state.BuildReady || state.ClusterUID != "node-uid-301" {
 		t.Fatalf("自报能力未按nonce校验后入库=%#v", state)
 	}
 	var readiness struct {
@@ -402,7 +402,7 @@ func TestQualificationVerifiesNonceBeforePersistingSelfReport(t *testing.T) {
 		MetricsReady    bool
 		ReadinessReason string
 	}
-	if err := env.db.Table("execution_nodes").Where("id='301'").Take(&readiness).Error; err != nil {
+	if err := env.db.Table("clusters").Where("id='301'").Take(&readiness).Error; err != nil {
 		t.Fatal(err)
 	}
 	if !readiness.RuntimeReady || readiness.IngressReady || !readiness.MetricsReady || readiness.ReadinessReason == "" {
@@ -533,7 +533,7 @@ func TestCheckCachesPeerVerificationWithinTTL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.db.Exec("UPDATE execution_nodes SET connection_epoch = 7, connection_owner = 'conn_cache' WHERE id = 301").Error; err != nil {
+	if err := env.db.Exec("UPDATE clusters SET connection_epoch = 7, connection_owner = 'conn_cache' WHERE id = 301").Error; err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -564,7 +564,7 @@ func TestCheckCachesPeerVerificationWithinTTL(t *testing.T) {
 func TestSendExecCommandFullQueueDropsWithoutCancelingStream(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s := &session{ctx: ctx, identity: enrollment.Identity{NodeID: "301"}, queue: make(chan *platformv1.ControlEnvelope, 1)}
+	s := &session{ctx: ctx, identity: enrollment.Identity{ClusterID: "301"}, queue: make(chan *platformv1.ControlEnvelope, 1)}
 	s.queue <- &platformv1.ControlEnvelope{}
 	gateway := &Gateway{config: Config{QueueSize: 1}, sessions: map[string]*session{"301": s}}
 	command := &platformv1.WorkerExecCommand{SessionId: "term_1", Kind: "STDIN"}
@@ -600,7 +600,7 @@ func TestSendExecCommandFullQueueDropsWithoutCancelingStream(t *testing.T) {
 func TestOnDisconnectFiresWhenWorkerStreamDrops(t *testing.T) {
 	fired := make(chan string, 4)
 	env := setupTLS(t, func(config *Config) {
-		config.OnDisconnect = func(nodeID string) { fired <- nodeID }
+		config.OnDisconnect = func(clusterID string) { fired <- clusterID }
 	})
 	stream, cancel := openStream(t, env, "301", "worker-1")
 	defer cancel()
@@ -609,9 +609,9 @@ func TestOnDisconnectFiresWhenWorkerStreamDrops(t *testing.T) {
 	}
 	cancel()
 	select {
-	case nodeID := <-fired:
-		if nodeID != "301" {
-			t.Fatalf("OnDisconnect 节点=%s", nodeID)
+	case clusterID := <-fired:
+		if clusterID != "301" {
+			t.Fatalf("OnDisconnect 集群=%s", clusterID)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("worker 断开后 OnDisconnect 未触发")
@@ -622,7 +622,7 @@ func TestOnDisconnectFiresWhenWorkerStreamDrops(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		var state struct{ ConnectedAt *time.Time }
-		err := env.db.Table("execution_nodes").Where("id='301'").Take(&state).Error
+		err := env.db.Table("clusters").Where("id='301'").Take(&state).Error
 		if err == nil && state.ConnectedAt == nil {
 			break
 		}
@@ -636,7 +636,7 @@ func TestOnDisconnectFiresWhenWorkerStreamDrops(t *testing.T) {
 func TestClusterMachinesFollowHeartbeatSession(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s := &session{ctx: ctx, identity: enrollment.Identity{NodeID: "worker-node"}}
+	s := &session{ctx: ctx, identity: enrollment.Identity{ClusterID: "worker-node"}}
 	gateway := &Gateway{sessions: map[string]*session{"worker-node": s}}
 	if report, _ := gateway.ClusterMachines("worker-node"); report != nil {
 		t.Fatal("尚无上报时返回了集群清单")
@@ -660,7 +660,7 @@ func TestClusterMachinesFollowHeartbeatSession(t *testing.T) {
 func TestClusterMachinesAcceptsClusterScopedWorkerAndRejectsEmpty(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s := &session{ctx: ctx, identity: enrollment.Identity{NodeID: "cluster-node", WorkerID: "custom-cluster-worker"}}
+	s := &session{ctx: ctx, identity: enrollment.Identity{ClusterID: "cluster-node", WorkerID: "custom-cluster-worker"}}
 	gateway := &Gateway{sessions: map[string]*session{"cluster-node": s}}
 
 	// 集群级单 worker 使用 kube-system UID 作为节点身份，与任何具体物理机 UID 均不同，仍应正常存储。
@@ -692,7 +692,7 @@ func TestSystemComponentsAndLogsOverSession(t *testing.T) {
 	defer cancel()
 	s := &session{
 		ctx:      ctx,
-		identity: enrollment.Identity{NodeID: "cluster-node", WorkerID: "cluster-default"},
+		identity: enrollment.Identity{ClusterID: "cluster-node", WorkerID: "cluster-default"},
 		queue:    make(chan *platformv1.ControlEnvelope, 4),
 	}
 	gateway := &Gateway{sessions: map[string]*session{"cluster-node": s}}

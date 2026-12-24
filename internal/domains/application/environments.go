@@ -129,8 +129,8 @@ func enrichAppEnvironments(tx *gorm.DB, workspaceID, applicationID, appName, spa
 			EnvironmentID:   env.ID,
 			EnvironmentSlug: env.Slug,
 			EnvironmentName: env.Name,
-			ClusterNodeID:   env.ClusterNodeID,
-			ClusterNodeName: env.ClusterNodeName,
+			ClusterID:       env.DefaultClusterID,
+			ClusterName:     env.DefaultClusterName,
 			AddressSuffix:   seed.AddressSuffix,
 			DefaultDomain:   inventory.DefaultDomainForEnv(appName, seed.AddressSuffix, env),
 			InternalHost:    catalog.InternalHostForEnv(appName, env.Slug, spaceSlug),
@@ -200,8 +200,8 @@ func (s *Service) ListEnvironments(ctx context.Context, p authorization.Principa
 			EnvironmentID   string `gorm:"column:environment_id"`
 			EnvironmentSlug string `gorm:"column:environment_slug"`
 			EnvironmentName string `gorm:"column:environment_name"`
-			ClusterNodeID   string `gorm:"column:cluster_node_id"`
-			ClusterNodeName string `gorm:"column:cluster_node_name"`
+			ClusterID       string `gorm:"column:cluster_id"`
+			ClusterName     string `gorm:"column:cluster_name"`
 			BaseDomain      string `gorm:"column:base_domain"`
 			IsDefault       bool   `gorm:"column:is_default"`
 			AddressSuffix   string `gorm:"column:address_suffix"`
@@ -213,15 +213,18 @@ func (s *Service) ListEnvironments(ctx context.Context, p authorization.Principa
 				ae.environment_id AS environment_id,
 				e.slug AS environment_slug,
 				e.name AS environment_name,
-				e.cluster_node_id AS cluster_node_id,
-				COALESCE(n.name, '') AS cluster_node_name,
+				ec.cluster_id AS cluster_id,
+				COALESCE(n.name, '') AS cluster_name,
 				e.base_domain AS base_domain,
 				e.is_default AS is_default,
 				ae.address_suffix AS address_suffix,
 				ae.status AS status
 			`).
 			Joins("INNER JOIN environments e ON e.id = ae.environment_id").
-			Joins("LEFT JOIN execution_nodes n ON n.id = e.cluster_node_id").
+			// The environment's default runtime cluster lives in the M:N
+			// environment_clusters join table (is_default = TRUE exactly once).
+			Joins("LEFT JOIN environment_clusters ec ON ec.environment_id = e.id AND ec.is_default = TRUE").
+			Joins("LEFT JOIN clusters n ON n.id = ec.cluster_id").
 			Where("ae.workspace_id = ? AND ae.application_id = ?", workspaceID, applicationID).
 			Order("e.sort_order ASC, e.id ASC").
 			Find(&rows).Error; err != nil {
@@ -232,13 +235,13 @@ func (s *Service) ListEnvironments(ctx context.Context, p authorization.Principa
 		for _, row := range rows {
 			seeds = append(seeds, appEnvSeed{
 				Env: inventory.EnvironmentView{
-					ID:              row.EnvironmentID,
-					Slug:            row.EnvironmentSlug,
-					Name:            row.EnvironmentName,
-					ClusterNodeID:   row.ClusterNodeID,
-					ClusterNodeName: row.ClusterNodeName,
-					BaseDomain:      row.BaseDomain,
-					IsDefault:       row.IsDefault,
+					ID:                 row.EnvironmentID,
+					Slug:               row.EnvironmentSlug,
+					Name:               row.EnvironmentName,
+					DefaultClusterID:   row.ClusterID,
+					DefaultClusterName: row.ClusterName,
+					BaseDomain:         row.BaseDomain,
+					IsDefault:          row.IsDefault,
 				},
 				AddressSuffix: row.AddressSuffix,
 				Status:        row.Status,

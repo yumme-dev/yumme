@@ -199,27 +199,6 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	if err != nil || len(list.Msg.Builds) != 0 {
 		t.Fatalf("创建应用触发构建: %v", err)
 	}
-	suggested, err := configs.GetRuntimeConfig(context.Background(), connect.NewRequest(&platformv1.GetRuntimeConfigRequest{WorkspaceId: ws, ApplicationId: app}))
-	if err != nil || suggested.Msg.Config.Revision != 0 {
-		t.Fatalf("建议配置: %v", err)
-	}
-	cfg := suggested.Msg.Config
-	save := &platformv1.SaveRuntimeConfigRequest{WorkspaceId: ws, ApplicationId: app, Type: cfg.Type, Port: cfg.Port, Probe: cfg.Probe, Resources: cfg.Resources, Confirmed: true, IdempotencyKey: "config-first", Variables: []*platformv1.RuntimeVariableInput{{Name: "TOKEN", Value: "integration-private-value", Sensitive: true}}}
-	saved, err := configs.SaveRuntimeConfig(context.Background(), connect.NewRequest(save))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(saved.Msg.Config.Variables) != 1 || saved.Msg.Config.Variables[0].Value != "" || !saved.Msg.Config.Variables[0].Configured {
-		t.Fatal("敏感变量泄露或配置状态丢失")
-	}
-	repeat, err := configs.SaveRuntimeConfig(context.Background(), connect.NewRequest(save))
-	if err != nil || repeat.Msg.Config.Revision != 1 {
-		t.Fatalf("配置幂等重试失败: %v", err)
-	}
-	save.Port = 9000
-	if _, err = configs.SaveRuntimeConfig(context.Background(), connect.NewRequest(save)); connect.CodeOf(err) != connect.CodeAborted {
-		t.Fatalf("同key不同配置未冲突: %v", err)
-	}
 	savedSecret, err := secrets.CreateBuildSecret(context.Background(), connect.NewRequest(&platformv1.CreateBuildSecretRequest{WorkspaceId: ws, ApplicationId: app, Name: "npm_token", Value: "sensitive-build-token"}))
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +250,7 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	if _, err = builds.CreateBuild(context.Background(), connect.NewRequest(&platformv1.CreateBuildRequest{WorkspaceId: ws, ApplicationId: app, Input: in})); err == nil {
 		t.Fatal("无节点资格仍受理构建")
 	}
-	node, err := inventory.CreateNode(context.Background(), connect.NewRequest(&platformv1.CreateNodeRequest{Name: "测试节点", WorkerId: "integration-worker", Capacity: 1}))
+	cluster, err := inventory.CreateCluster(context.Background(), connect.NewRequest(&platformv1.CreateClusterRequest{Name: "测试集群", WorkerId: "integration-worker", Capacity: 1}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,12 +268,37 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if node.Msg.Node.BuildReady || registry.Msg.Registry.VerifiedAt != "" {
-		t.Fatal("新建节点/仓库伪造资格")
+	if cluster.Msg.Cluster.BuildReady || registry.Msg.Registry.VerifiedAt != "" {
+		t.Fatal("新建集群/仓库伪造资格")
 	}
-	_, err = inventory.SaveExecutionPolicy(context.Background(), connect.NewRequest(&platformv1.SaveExecutionPolicyRequest{BuildNodeId: node.Msg.Node.Id, RuntimeNodeId: node.Msg.Node.Id, RegistryId: registry.Msg.Registry.Id, RepositoryPrefix: "apps", BaseDomain: "apps.example.com", ResourceDefault: &platformv1.ExecutionResources{CpuMillis: 100, MemoryMib: 128}, ResourceLimits: &platformv1.ExecutionResources{CpuMillis: 1000, MemoryMib: 1024}}))
+	_, err = inventory.SaveExecutionPolicy(context.Background(), connect.NewRequest(&platformv1.SaveExecutionPolicyRequest{BuildClusterId: cluster.Msg.Cluster.Id, RuntimeClusterId: cluster.Msg.Cluster.Id, RegistryId: registry.Msg.Registry.Id, RepositoryPrefix: "apps", BaseDomain: "apps.example.com", ResourceDefault: &platformv1.ExecutionResources{CpuMillis: 100, MemoryMib: 128}, ResourceLimits: &platformv1.ExecutionResources{CpuMillis: 1000, MemoryMib: 1024}}))
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Save the confirmed runtime config only after the policy exists: the
+	// default prod environment row is created by SaveExecutionPolicy, and the
+	// config must bind to that environment (not the no-row sentinel) for
+	// builds and deployments to resolve it.
+	suggested, err := configs.GetRuntimeConfig(context.Background(), connect.NewRequest(&platformv1.GetRuntimeConfigRequest{WorkspaceId: ws, ApplicationId: app}))
+	if err != nil || suggested.Msg.Config.Revision != 0 {
+		t.Fatalf("建议配置: %v", err)
+	}
+	cfg := suggested.Msg.Config
+	save := &platformv1.SaveRuntimeConfigRequest{WorkspaceId: ws, ApplicationId: app, Type: cfg.Type, Port: cfg.Port, Probe: cfg.Probe, Resources: cfg.Resources, Confirmed: true, IdempotencyKey: "config-first", Variables: []*platformv1.RuntimeVariableInput{{Name: "TOKEN", Value: "integration-private-value", Sensitive: true}}}
+	saved, err := configs.SaveRuntimeConfig(context.Background(), connect.NewRequest(save))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Msg.Config.Variables) != 1 || saved.Msg.Config.Variables[0].Value != "" || !saved.Msg.Config.Variables[0].Configured {
+		t.Fatal("敏感变量泄露或配置状态丢失")
+	}
+	repeat, err := configs.SaveRuntimeConfig(context.Background(), connect.NewRequest(save))
+	if err != nil || repeat.Msg.Config.Revision != 1 {
+		t.Fatalf("配置幂等重试失败: %v", err)
+	}
+	save.Port = 9000
+	if _, err = configs.SaveRuntimeConfig(context.Background(), connect.NewRequest(save)); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatalf("同key不同配置未冲突: %v", err)
 	}
 	summary, err := inventory.ResolveExecution(context.Background(), connect.NewRequest(&platformv1.ResolveExecutionRequest{WorkspaceId: ws, ApplicationId: app}))
 	if err != nil || summary.Msg.Summary.PolicyRevision != 1 || summary.Msg.Summary.Ready || summary.Msg.Summary.Reason == "" {
@@ -303,9 +307,9 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	if _, err = builds.CreateBuild(context.Background(), connect.NewRequest(&platformv1.CreateBuildRequest{WorkspaceId: ws, ApplicationId: app, Input: in})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("未就绪应拒绝: %v", err)
 	}
-	// 下两行只给队列/取消API测试设置节点就绪事实（按 30 表基线无审批记录，
-	// 就绪列即事实）；绝不代表真实推拉或Linux原生认证。
-	if err = db.Exec("UPDATE execution_nodes SET cluster_node_uid='test-node-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", node.Msg.Node.Id).Error; err != nil {
+	// 下两行只给队列/取消API测试设置集群就绪事实（无审批记录，就绪列即事实）；
+	// 绝不代表真实推拉或Linux原生认证。
+	if err = db.Exec("UPDATE clusters SET cluster_uid='test-cluster-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", cluster.Msg.Cluster.Id).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Exec("UPDATE registries SET verified_at=NOW(),verified_revision=revision WHERE id=?", registry.Msg.Registry.Id).Error; err != nil {
@@ -319,10 +323,10 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	if err != nil || queued.Msg.Build.State != "QUEUED" {
 		t.Fatalf("排队: %v", err)
 	}
-	if err := db.Exec("INSERT INTO worker_certificates(serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES ('a1',?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", node.Msg.Node.Id, node.Msg.Node.WorkerId, strings.Repeat("1", 64), strings.Repeat("2", 64)).Error; err != nil {
+	if err := db.Exec("INSERT INTO worker_certificates(serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES ('a1',?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", cluster.Msg.Cluster.Id, cluster.Msg.Cluster.WorkerId, strings.Repeat("1", 64), strings.Repeat("2", 64)).Error; err != nil {
 		t.Fatal(err)
 	}
-	worker := build.WorkerIdentity{NodeID: node.Msg.Node.Id, WorkerID: node.Msg.Node.WorkerId, CertificateSerial: "a1"}
+	worker := build.WorkerIdentity{ClusterID: cluster.Msg.Cluster.Id, WorkerID: cluster.Msg.Cluster.WorkerId, CertificateSerial: "a1"}
 	dispatch, err := product.Builds.Claim(context.Background(), worker)
 	if err != nil || dispatch.BuildID != queued.Msg.Build.Id {
 		t.Fatalf("领取构建: %+v %v", dispatch, err)
@@ -332,7 +336,7 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 		t.Fatal(err)
 	}
 	materials := workerMaterials{db: db, box: box, source: product.Sources, secrets: product.BuildSecrets, inventory: product.Inventory, baseURL: base}
-	identityWorker := enrollment.Identity{NodeID: worker.NodeID, WorkerID: worker.WorkerID, Serial: worker.CertificateSerial}
+	identityWorker := enrollment.Identity{ClusterID: worker.ClusterID, WorkerID: worker.WorkerID, Serial: worker.CertificateSerial}
 	material, err := materials.MaterializeBuild(context.Background(), identityWorker, dispatch)
 	if err != nil || material.Source == nil || material.Registry == nil || len(material.Secrets) != 1 {
 		t.Fatalf("冻结材料不完整: %v", err)
@@ -432,7 +436,7 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	if err != nil || createdRelease.Msg.Deployment.Operation.Id == "" {
 		t.Fatalf("受理部署: %v", err)
 	}
-	claimWorker := deployment.WorkerIdentity{NodeID: node.Msg.Node.Id, WorkerID: node.Msg.Node.WorkerId, CertificateSerial: "a1", CertificateSHA256: hex.EncodeToString(certificateHash[:])}
+	claimWorker := deployment.WorkerIdentity{ClusterID: cluster.Msg.Cluster.Id, WorkerID: cluster.Msg.Cluster.WorkerId, CertificateSerial: "a1", CertificateSHA256: hex.EncodeToString(certificateHash[:])}
 	delivery, err := product.Deployments.ClaimPending(ctx, claimWorker)
 	if err != nil {
 		t.Fatalf("领取部署: %v", err)
@@ -603,11 +607,27 @@ func openWiringFixture(t *testing.T, withWorkerCA, withOAuth bool) wiringFixture
 	return wiringFixture{product: product, base: base, client: client, csrf: csrf, csrfToken: bootstrap.CSRFToken, masterKey: key(43), ws: createdSpace.Msg.Workspace.Id, app: createdApp.Msg.Application.Id}
 }
 
-// seedExecutionFixture 保存已确认运行配置，并搭建节点/仓库/执行策略/空间配额 fixture，
-// 再按测试事实直接 UPDATE 节点资格与仓库验证（绝不代表真实推拉或认证）。
+// seedExecutionFixture 搭建集群/仓库/执行策略 fixture 并保存已确认运行配置，
+// 再按测试事实直接 UPDATE 集群资格与仓库验证（绝不代表真实推拉或认证）。
 func seedExecutionFixture(t *testing.T, f wiringFixture, runtimeReady bool) string {
 	t.Helper()
 	ctx := context.Background()
+	inventory := platformv1connect.NewInventoryServiceClient(f.client, f.base+"/api", f.csrf)
+	cluster, err := inventory.CreateCluster(ctx, connect.NewRequest(&platformv1.CreateClusterRequest{Name: "接线集群", WorkerId: "wiring-worker", Capacity: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := inventory.CreateRegistry(ctx, connect.NewRequest(&platformv1.CreateRegistryRequest{Name: "接线仓库", Url: "https://registry.example.com", Username: "robot", Password: "registry-password"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = inventory.SaveExecutionPolicy(ctx, connect.NewRequest(&platformv1.SaveExecutionPolicyRequest{BuildClusterId: cluster.Msg.Cluster.Id, RuntimeClusterId: cluster.Msg.Cluster.Id, RegistryId: registry.Msg.Registry.Id, BaseDomain: "apps.example.com", ResourceDefault: &platformv1.ExecutionResources{CpuMillis: 100, MemoryMib: 128}, ResourceLimits: &platformv1.ExecutionResources{CpuMillis: 1000, MemoryMib: 1024}})); err != nil {
+		t.Fatal(err)
+	}
+	// Save the confirmed runtime config only after the policy exists: the
+	// default prod environment row is created by SaveExecutionPolicy, and the
+	// config must bind to that environment (not the no-row sentinel) for
+	// builds and deployments to resolve it.
 	configs := platformv1connect.NewRuntimeConfigServiceClient(f.client, f.base+"/api", f.csrf)
 	suggested, err := configs.GetRuntimeConfig(ctx, connect.NewRequest(&platformv1.GetRuntimeConfigRequest{WorkspaceId: f.ws, ApplicationId: f.app}))
 	if err != nil {
@@ -617,46 +637,37 @@ func seedExecutionFixture(t *testing.T, f wiringFixture, runtimeReady bool) stri
 	if _, err = configs.SaveRuntimeConfig(ctx, connect.NewRequest(&platformv1.SaveRuntimeConfigRequest{WorkspaceId: f.ws, ApplicationId: f.app, Type: cfg.Type, Port: cfg.Port, Probe: cfg.Probe, Resources: cfg.Resources, Confirmed: true, IdempotencyKey: "config-wiring"})); err != nil {
 		t.Fatal(err)
 	}
-	inventory := platformv1connect.NewInventoryServiceClient(f.client, f.base+"/api", f.csrf)
-	node, err := inventory.CreateNode(ctx, connect.NewRequest(&platformv1.CreateNodeRequest{Name: "接线节点", WorkerId: "wiring-worker", Capacity: 1}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := inventory.CreateRegistry(ctx, connect.NewRequest(&platformv1.CreateRegistryRequest{Name: "接线仓库", Url: "https://registry.example.com", Username: "robot", Password: "registry-password"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = inventory.SaveExecutionPolicy(ctx, connect.NewRequest(&platformv1.SaveExecutionPolicyRequest{BuildNodeId: node.Msg.Node.Id, RuntimeNodeId: node.Msg.Node.Id, RegistryId: registry.Msg.Registry.Id, BaseDomain: "apps.example.com", ResourceDefault: &platformv1.ExecutionResources{CpuMillis: 100, MemoryMib: 128}, ResourceLimits: &platformv1.ExecutionResources{CpuMillis: 1000, MemoryMib: 1024}})); err != nil {
-		t.Fatal(err)
-	}
 	runtimeReadySQL := "FALSE"
 	if runtimeReady {
 		runtimeReadySQL = "TRUE"
 	}
-	if err = f.product.DB.Exec("UPDATE execution_nodes SET cluster_node_uid='test-node-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE,runtime_ready="+runtimeReadySQL+",ingress_ready="+runtimeReadySQL+",metrics_ready="+runtimeReadySQL+" WHERE id=?", node.Msg.Node.Id).Error; err != nil {
+	if err = f.product.DB.Exec("UPDATE clusters SET cluster_uid='test-cluster-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE,runtime_ready="+runtimeReadySQL+",ingress_ready="+runtimeReadySQL+",metrics_ready="+runtimeReadySQL+" WHERE id=?", cluster.Msg.Cluster.Id).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err = f.product.DB.Exec("UPDATE registries SET verified_at=NOW(),verified_revision=revision WHERE id=?", registry.Msg.Registry.Id).Error; err != nil {
 		t.Fatal(err)
 	}
-	return node.Msg.Node.Id
+	return cluster.Msg.Cluster.Id
 }
 
-// insertRuntimeStatePlacement 冻结测试运行位置到 application_runtime_states，
-// 供终端目标解析使用；放置列满足基线 placement_check（node_id 非空且策略修订≥1）。
-func insertRuntimeStatePlacement(t *testing.T, f wiringFixture, nodeID string) {
+// insertRuntimeStatePlacement freezes the test runtime placement into
+// application_runtime_states for the terminal target resolver; the placement
+// columns satisfy the baseline placement_check (cluster_id NOT NULL and
+// policy revision >= 1). The row targets the default prod environment that
+// SaveExecutionPolicy seeded in seedExecutionFixture.
+func insertRuntimeStatePlacement(t *testing.T, f wiringFixture, clusterID string) {
 	t.Helper()
-	if err := f.product.DB.Exec("INSERT INTO application_runtime_states(workspace_id, application_id, environment_id, node_id, worker_id, cluster_node_uid, policy_revision, runtime_type, default_domain) VALUES (?, ?, 0, ?, ?, 'test-node-uid', 1, 'HTTP', 'test.apps.example.com') ON CONFLICT (application_id, environment_id) DO UPDATE SET node_id=EXCLUDED.node_id, worker_id=EXCLUDED.worker_id, cluster_node_uid=EXCLUDED.cluster_node_uid, policy_revision=EXCLUDED.policy_revision, runtime_type=EXCLUDED.runtime_type, default_domain=EXCLUDED.default_domain", f.ws, f.app, nodeID, "wiring-worker").Error; err != nil {
+	if err := f.product.DB.Exec("INSERT INTO application_runtime_states(workspace_id, application_id, environment_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain) VALUES (?, ?, (SELECT id FROM environments WHERE slug = 'prod'), ?, ?, 'test-cluster-uid', 1, 'HTTP', 'test.apps.example.com') ON CONFLICT (application_id, environment_id) DO UPDATE SET cluster_id=EXCLUDED.cluster_id, worker_id=EXCLUDED.worker_id, cluster_uid=EXCLUDED.cluster_uid, policy_revision=EXCLUDED.policy_revision, runtime_type=EXCLUDED.runtime_type, default_domain=EXCLUDED.default_domain", f.ws, f.app, clusterID, "wiring-worker").Error; err != nil {
 		t.Fatal(err)
 	}
 }
 
 // insertWorkerCertificateFixture 插入登记证书测试事实并返回其哈希与伪造证书。
-func insertWorkerCertificateFixture(t *testing.T, f wiringFixture, nodeID string) (string, *x509.Certificate) {
+func insertWorkerCertificateFixture(t *testing.T, f wiringFixture, clusterID string) (string, *x509.Certificate) {
 	t.Helper()
 	fakeCertificate := &x509.Certificate{SerialNumber: big.NewInt(0xa1), Raw: []byte("test-certificate")}
 	certificateHash := sha256.Sum256(fakeCertificate.Raw)
-	if err := f.product.DB.Exec("INSERT INTO worker_certificates(serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES ('a1',?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", nodeID, "wiring-worker", hex.EncodeToString(certificateHash[:]), strings.Repeat("2", 64)).Error; err != nil {
+	if err := f.product.DB.Exec("INSERT INTO worker_certificates(serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES ('a1',?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", clusterID, "wiring-worker", hex.EncodeToString(certificateHash[:]), strings.Repeat("2", 64)).Error; err != nil {
 		t.Fatal(err)
 	}
 	return hex.EncodeToString(certificateHash[:]), fakeCertificate
@@ -666,7 +677,7 @@ func insertWorkerCertificateFixture(t *testing.T, f wiringFixture, nodeID string
 // 对公共镜像（无仓库凭据）返回 nil 而不失败。
 func TestProductDirectImageDeploymentWiring(t *testing.T) {
 	f := openWiringFixture(t, false, false)
-	nodeID := seedExecutionFixture(t, f, true)
+	clusterID := seedExecutionFixture(t, f, true)
 	ctx := context.Background()
 	deployments := platformv1connect.NewDeploymentServiceClient(f.client, f.base+"/api", f.csrf)
 	const ref = "registry.example.com/team/app:v1.2.3"
@@ -685,9 +696,9 @@ func TestProductDirectImageDeploymentWiring(t *testing.T) {
 	if err != nil || created.Msg.Deployment.Operation.Id == "" {
 		t.Fatalf("direct image create failed: %v", err)
 	}
-	// CreateDeployment already froze application_placements on the ready node.
-	certificateHash, fakeCertificate := insertWorkerCertificateFixture(t, f, nodeID)
-	worker := deployment.WorkerIdentity{NodeID: nodeID, WorkerID: "wiring-worker", CertificateSerial: "a1", CertificateSHA256: certificateHash}
+	// CreateDeployment already froze application_placements on the ready cluster.
+	certificateHash, fakeCertificate := insertWorkerCertificateFixture(t, f, clusterID)
+	worker := deployment.WorkerIdentity{ClusterID: clusterID, WorkerID: "wiring-worker", CertificateSerial: "a1", CertificateSHA256: certificateHash}
 	dispatch, err := f.product.Deployments.ClaimPending(ctx, worker)
 	if err != nil {
 		t.Fatalf("领取部署: %v", err)
@@ -700,7 +711,7 @@ func TestProductDirectImageDeploymentWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	materials := workerMaterials{db: f.product.DB, box: box, source: f.product.Sources, secrets: f.product.BuildSecrets, inventory: f.product.Inventory, gitsource: f.product.GitSources, baseURL: f.base}
-	identityWorker := enrollment.Identity{NodeID: worker.NodeID, WorkerID: worker.WorkerID, Serial: worker.CertificateSerial}
+	identityWorker := enrollment.Identity{ClusterID: worker.ClusterID, WorkerID: worker.WorkerID, Serial: worker.CertificateSerial}
 	credential, err := materials.MaterializeDeployment(ctx, identityWorker, fakeCertificate, dispatch)
 	if err != nil || credential != nil {
 		t.Fatalf("公共直发镜像不应物化仓库凭据: %v %v", credential, err)
@@ -1035,8 +1046,8 @@ func TestProductTerminalWiring(t *testing.T) {
 	if f.product.WorkerGateway == nil {
 		t.Fatal("配置 worker CA 后网关必须装配")
 	}
-	nodeID := seedExecutionFixture(t, f, true)
-	insertRuntimeStatePlacement(t, f, nodeID)
+	clusterID := seedExecutionFixture(t, f, true)
+	insertRuntimeStatePlacement(t, f, clusterID)
 	terminalPath := f.base + "/ws/workspaces/" + f.ws + "/apps/" + f.app + "/terminal"
 	// 未登录：无 Cookie 无 Origin → 401。
 	anonymous, err := http.Get(terminalPath)
@@ -1523,10 +1534,10 @@ func TestPlatformOpsRoutesWiredAndAdminGated(t *testing.T) {
 
 	// Configure a minimal execution policy so the upgrade target validation
 	// (which runs after the admin+policy gate) is exercised end to end.
-	if err = db.Exec(`INSERT INTO execution_nodes(id,name,worker_id) VALUES(301,'运行节点','platops-worker')`).Error; err != nil {
+	if err = db.Exec(`INSERT INTO clusters(id,name,worker_id) VALUES(301,'默认集群','platops-worker')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeNodeId": "301"}}).Error; err != nil {
+	if err = db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeClusterId": "301"}}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err = admin.TriggerPlatformUpgrade(context.Background(), connect.NewRequest(&platformv1.TriggerPlatformUpgradeRequest{TargetVersion: "latest"})); connect.CodeOf(err) != connect.CodeInvalidArgument {

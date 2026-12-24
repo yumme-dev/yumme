@@ -54,7 +54,7 @@ import { sessionOptions } from "../session";
 import { CreateWorkspaceDialog, useCursor } from "./workspaces";
 import { AuditEvents } from "./audit";
 import { PlatformSetup } from "./platform-setup";
-import { NodesPage, OIDCProvidersPage, PolicyPage, RegistriesPage, RuntimeSettingsPage } from "./inventory";
+import { ClustersPage, OIDCProvidersPage, PolicyPage, RegistriesPage, RuntimeSettingsPage } from "./inventory";
 import { EnvironmentsPage } from "./environments";
 import { SystemStatusPage } from "./system-status";
 import { TemplatesPage } from "./templates";
@@ -64,7 +64,7 @@ export function PlatformPage({
   tab,
 }: {
   users?: boolean;
-  tab?: "nodes" | "registries" | "environments" | "templates" | "system" | "policy" | "settings" | "oidc" | "oauth-clients" | "audit";
+  tab?: "clusters" | "registries" | "environments" | "templates" | "system" | "policy" | "settings" | "oidc" | "oauth-clients" | "audit";
 }) {
   const user = useUser();
   const session = useQuery(sessionOptions);
@@ -79,7 +79,7 @@ export function PlatformPage({
   const activeKey = users ? "users" : tab ?? "workspaces";
 
   const infraItems = [
-    { to: "/platform/nodes", label: "执行节点", icon: Server, active: activeKey === "nodes" },
+    { to: "/platform/clusters", label: "集群管理", icon: Server, active: activeKey === "clusters" },
     { to: "/platform/registries", label: "输出仓库", icon: Container, active: activeKey === "registries" },
     { to: "/platform/environments", label: "环境与集群", icon: Layers, active: activeKey === "environments" },
     { to: "/platform/templates", label: "应用模板", icon: Blocks, active: activeKey === "templates" },
@@ -123,8 +123,8 @@ export function PlatformPage({
     >
       {users ? (
         <Users />
-      ) : tab === "nodes" ? (
-        <NodesPage />
+      ) : tab === "clusters" ? (
+        <ClustersPage />
       ) : tab === "registries" ? (
         <RegistriesPage />
       ) : tab === "environments" ? (
@@ -152,7 +152,7 @@ export function PlatformPage({
 
 export const PlatformWorkspacesRoute = () => <PlatformPage />;
 export const PlatformUsersRoute = () => <PlatformPage users />;
-export const PlatformNodesRoute = () => <PlatformPage tab="nodes" />;
+export const PlatformClustersRoute = () => <PlatformPage tab="clusters" />;
 export const PlatformRegistriesRoute = () => <PlatformPage tab="registries" />;
 export const PlatformEnvironmentsRoute = () => <PlatformPage tab="environments" />;
 export const PlatformTemplatesRoute = () => <PlatformPage tab="templates" />;

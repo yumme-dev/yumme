@@ -45,18 +45,18 @@ type RegisterInput struct {
 	Transport Transport `json:"-"`
 }
 
-type Registration struct {
+type RegistrationView struct {
 	ID        string
-	NodeID    string
+	ClusterID string
 	Token     string
 	ExpiresAt time.Time
 }
 
 type Identity struct {
-	NodeID   string
-	WorkerID string
-	Serial   string
-	NotAfter time.Time
+	ClusterID string
+	WorkerID  string
+	Serial    string
+	NotAfter  time.Time
 }
 
 type IssuedCertificate struct {

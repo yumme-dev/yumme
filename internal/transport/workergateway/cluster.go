@@ -21,7 +21,7 @@ const (
 func (g *Gateway) storeClusterMachines(s *session, uid string, report *platformv1.ClusterMachinesReport) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.sessions[s.identity.NodeID] != s {
+	if g.sessions[s.identity.ClusterID] != s {
 		return
 	}
 	s.clusterMachines = nil
@@ -59,7 +59,7 @@ func (g *Gateway) storeClusterMachines(s *session, uid string, report *platformv
 			}
 			seen[node.Uid] = true
 		}
-		// 集群级 worker 的 cluster_node_uid 为 kube-system 命名空间 UID（不等于任何单机节点 UID），
+		// 集群级 worker 的 cluster_uid 为 kube-system 命名空间 UID（不等于任何单机节点 UID），
 		// 节点级 worker 则是单机节点 UID；只要已认证会话上报了非空合法机器清单即予采信，不硬编码 worker_id。
 		s.clusterMachines = proto.CloneOf(report)
 	}
@@ -67,7 +67,7 @@ func (g *Gateway) storeClusterMachines(s *session, uid string, report *platformv
 	if g.relay != nil {
 		// Share the snapshot with sibling replicas; a private clone is
 		// marshaled outside the gateway lock while session state mutates on.
-		g.relay.storeSnapshot(machinesSnapshotKey(s.identity.NodeID), proto.CloneOf(s.clusterMachines), s.machinesObservedAt)
+		g.relay.storeSnapshot(machinesSnapshotKey(s.identity.ClusterID), proto.CloneOf(s.clusterMachines), s.machinesObservedAt)
 	}
 }
 
@@ -75,9 +75,9 @@ func (g *Gateway) storeClusterMachines(s *session, uid string, report *platformv
 // A live local session is answered from memory with zero Redis calls; when
 // the worker stream lives on another replica and Redis is configured, the
 // shared 90s TTL snapshot serves the request instead.
-func (g *Gateway) ClusterMachines(nodeID string) (*platformv1.ClusterMachinesReport, time.Time) {
+func (g *Gateway) ClusterMachines(clusterID string) (*platformv1.ClusterMachinesReport, time.Time) {
 	g.mu.Lock()
-	s := g.sessions[nodeID]
+	s := g.sessions[clusterID]
 	if s != nil && s.ctx.Err() == nil {
 		var report *platformv1.ClusterMachinesReport
 		var observedAt time.Time
@@ -91,7 +91,7 @@ func (g *Gateway) ClusterMachines(nodeID string) (*platformv1.ClusterMachinesRep
 	if g.relay == nil {
 		return nil, time.Time{}
 	}
-	return g.relay.fetchMachinesSnapshot(nodeID)
+	return g.relay.fetchMachinesSnapshot(clusterID)
 }
 
 func (g *Gateway) receiveMachineBuildConfigResponse(s *session, resp *platformv1.WorkerMachineBuildConfigResponse) error {
@@ -120,12 +120,12 @@ func (g *Gateway) receiveMachineBuildConfigResponse(s *session, resp *platformv1
 }
 
 // ConfigureClusterMachineBuild relays one global-admin build role/concurrency
-// configuration for a single cluster machine onto the node's live worker mTLS
+// configuration for a single cluster machine onto the cluster's live worker mTLS
 // stream, mirrors ReadSystemComponentLogs, and awaits the worker's applied
 // snapshot with a timeout. On success the cached cluster machine report is
 // patched in place so the console reads the fresh effective concurrency
 // without waiting for the next heartbeat.
-func (g *Gateway) ConfigureClusterMachineBuild(ctx context.Context, nodeID string, req *platformv1.WorkerMachineBuildConfigRequest) (*platformv1.WorkerMachineBuildConfigResponse, error) {
+func (g *Gateway) ConfigureClusterMachineBuild(ctx context.Context, clusterID string, req *platformv1.WorkerMachineBuildConfigRequest) (*platformv1.WorkerMachineBuildConfigResponse, error) {
 	if req == nil || strings.TrimSpace(req.MachineName) == "" || len(req.MachineName) > 253 {
 		return &platformv1.WorkerMachineBuildConfigResponse{ErrorCode: "INVALID_ARGUMENT"}, nil
 	}
@@ -134,14 +134,14 @@ func (g *Gateway) ConfigureClusterMachineBuild(ctx context.Context, nodeID strin
 		return nil, err
 	}
 	g.mu.Lock()
-	s := g.sessions[nodeID]
+	s := g.sessions[clusterID]
 	if s == nil || s.ctx.Err() != nil {
 		g.mu.Unlock()
 		if g.relay != nil {
 			// The worker stream lives on another replica; relay the RPC and
 			// surface the in-process wait timeout as UNAVAILABLE like the
 			// local path does.
-			response, err := g.relay.configureClusterMachineBuildRemote(ctx, nodeID, req)
+			response, err := g.relay.configureClusterMachineBuildRemote(ctx, clusterID, req)
 			if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				return &platformv1.WorkerMachineBuildConfigResponse{ErrorCode: "UNAVAILABLE"}, nil
 			}
@@ -198,7 +198,7 @@ func (g *Gateway) applyMachineBuildConfig(s *session, machine *platformv1.Cluste
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.sessions[s.identity.NodeID] != s || s.clusterMachines == nil {
+	if g.sessions[s.identity.ClusterID] != s || s.clusterMachines == nil {
 		return
 	}
 	for index, cached := range s.clusterMachines.Machines {
@@ -207,7 +207,7 @@ func (g *Gateway) applyMachineBuildConfig(s *session, machine *platformv1.Cluste
 			if g.relay != nil {
 				// Share the patched snapshot so sibling replicas read the
 				// post-config state without waiting for the next heartbeat.
-				g.relay.storeSnapshot(machinesSnapshotKey(s.identity.NodeID), proto.CloneOf(s.clusterMachines), s.machinesObservedAt)
+				g.relay.storeSnapshot(machinesSnapshotKey(s.identity.ClusterID), proto.CloneOf(s.clusterMachines), s.machinesObservedAt)
 			}
 			return
 		}

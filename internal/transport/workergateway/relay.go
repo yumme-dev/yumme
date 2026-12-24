@@ -3,7 +3,7 @@
 // container web-terminal streams, and instant revocation with its sibling
 // replicas through Redis keys and Pub/Sub channels. A worker mTLS stream is
 // still owned by exactly one replica; every relay path only activates when
-// the requested node's session lives on a different replica.
+// the requested cluster's session lives on a different replica.
 package workergateway
 
 import (
@@ -23,7 +23,7 @@ import (
 const (
 	// relayKeyPrefix namespaces every relay key and channel; request and
 	// session IDs inside keys are gateway-generated randoms, so parallel
-	// test gateways never collide as long as node IDs differ per test.
+	// test gateways never collide as long as cluster IDs differ per test.
 	relayKeyPrefix = "yumme:gw:v1:"
 	// snapshotTTL matches the in-memory snapshot freshness window in
 	// ClusterMachines/SystemComponents: past 90 seconds a report is stale
@@ -34,7 +34,7 @@ const (
 	snapshotStoreTimeout = 2 * time.Second
 	// snapshotFetchTimeout bounds the cross-replica read fallback.
 	snapshotFetchTimeout = 2 * time.Second
-	// relayPublishTimeout bounds every broadcast and node-channel publish.
+	// relayPublishTimeout bounds every broadcast and cluster-channel publish.
 	relayPublishTimeout = 2 * time.Second
 	// execPublishTimeout bounds per-frame terminal output publishes. It is
 	// synchronous so frames of one session keep their order.
@@ -69,20 +69,20 @@ const (
 	remoteExecIdleCap = 20 * time.Minute
 )
 
-func machinesSnapshotKey(nodeID string) string {
-	return relayKeyPrefix + "machines:" + nodeID
+func machinesSnapshotKey(clusterID string) string {
+	return relayKeyPrefix + "machines:" + clusterID
 }
 
-func syscompSnapshotKey(nodeID string) string {
-	return relayKeyPrefix + "syscomp:" + nodeID
+func syscompSnapshotKey(clusterID string) string {
+	return relayKeyPrefix + "syscomp:" + clusterID
 }
 
-func nodeRPCChannel(nodeID string) string {
-	return relayKeyPrefix + "node:" + nodeID + ":rpc"
+func clusterRPCChannel(clusterID string) string {
+	return relayKeyPrefix + "cluster:" + clusterID + ":rpc"
 }
 
-func nodeExecChannel(nodeID string) string {
-	return relayKeyPrefix + "node:" + nodeID + ":exec"
+func clusterExecChannel(clusterID string) string {
+	return relayKeyPrefix + "cluster:" + clusterID + ":exec"
 }
 
 func rpcReplyChannel(requestID string) string {
@@ -98,7 +98,7 @@ const (
 	relayDisconnectChannel = relayKeyPrefix + "disconnect"
 )
 
-// RPC request kinds carried on yumme:gw:v1:node:<nodeID>:rpc.
+// RPC request kinds carried on yumme:gw:v1:cluster:<clusterID>:rpc.
 const (
 	rpcKindMachineBuildConfig = "machine_build_config"
 	rpcKindSystemLog          = "system_log"
@@ -114,7 +114,7 @@ type snapshotEnvelope struct {
 }
 
 // rpcRequestEnvelope carries one synchronous worker RPC request to the
-// replica that owns the node's live worker stream.
+// replica that owns the cluster's live worker stream.
 type rpcRequestEnvelope struct {
 	Kind      string `json:"kind"`
 	RequestID string `json:"request_id"`
@@ -131,22 +131,22 @@ type rpcReplyEnvelope struct {
 
 // revokeEnvelope broadcasts one certificate revocation cluster-wide.
 type revokeEnvelope struct {
-	NodeID         string `json:"node_id"`
+	ClusterID      string `json:"cluster_id"`
 	Serial         string `json:"serial"`
 	OriginServerID string `json:"origin_server_id"`
 }
 
 // disconnectEnvelope broadcasts a worker stream removal cluster-wide so
-// sibling replicas end browser sessions bound to that node immediately.
+// sibling replicas end browser sessions bound to that cluster immediately.
 type disconnectEnvelope struct {
-	NodeID         string `json:"node_id"`
+	ClusterID      string `json:"cluster_id"`
 	OriginServerID string `json:"origin_server_id"`
 }
 
 // remoteExecListener is the browser-side replica's subscription to one
 // remote terminal session's output channel.
 type remoteExecListener struct {
-	nodeID    string
+	clusterID string
 	sessionID string
 	pubsub    *goredis.PubSub
 	cancel    context.CancelFunc
@@ -159,7 +159,7 @@ func (l *remoteExecListener) teardown() {
 }
 
 // gatewayRelay owns every background resource of one cross-replica gateway:
-// the cluster-wide Pub/Sub subscription, per-session node relays, and remote
+// the cluster-wide Pub/Sub subscription, per-session cluster relays, and remote
 // terminal listeners. All goroutines are tracked in wg so Gateway.Wait can
 // guarantee a fully drained shutdown; track() refuses new work after close
 // so Wait never races a late registration.
@@ -291,8 +291,8 @@ func (r *gatewayRelay) fetchSnapshot(key string) ([]byte, time.Time, bool) {
 	return envelope.Payload, observedAt, true
 }
 
-func (r *gatewayRelay) fetchMachinesSnapshot(nodeID string) (*platformv1.ClusterMachinesReport, time.Time) {
-	payload, observedAt, ok := r.fetchSnapshot(machinesSnapshotKey(nodeID))
+func (r *gatewayRelay) fetchMachinesSnapshot(clusterID string) (*platformv1.ClusterMachinesReport, time.Time) {
+	payload, observedAt, ok := r.fetchSnapshot(machinesSnapshotKey(clusterID))
 	if !ok {
 		return nil, time.Time{}
 	}
@@ -303,8 +303,8 @@ func (r *gatewayRelay) fetchMachinesSnapshot(nodeID string) (*platformv1.Cluster
 	return &report, observedAt
 }
 
-func (r *gatewayRelay) fetchSystemComponentsSnapshot(nodeID string) (*platformv1.SystemComponentsReport, time.Time) {
-	payload, observedAt, ok := r.fetchSnapshot(syscompSnapshotKey(nodeID))
+func (r *gatewayRelay) fetchSystemComponentsSnapshot(clusterID string) (*platformv1.SystemComponentsReport, time.Time) {
+	payload, observedAt, ok := r.fetchSnapshot(syscompSnapshotKey(clusterID))
 	if !ok {
 		return nil, time.Time{}
 	}
@@ -315,32 +315,32 @@ func (r *gatewayRelay) fetchSystemComponentsSnapshot(nodeID string) (*platformv1
 	return &report, observedAt
 }
 
-// clearNodeSnapshots removes both heartbeat snapshot keys so a disconnected
+// clearClusterSnapshots removes both heartbeat snapshot keys so a disconnected
 // worker's stale reports disappear cluster-wide immediately instead of
 // idling until the 90 second TTL expires.
-func (r *gatewayRelay) clearNodeSnapshots(nodeID string) {
+func (r *gatewayRelay) clearClusterSnapshots(clusterID string) {
 	r.track(func() {
 		ctx, cancel := context.WithTimeout(r.ctx, snapshotStoreTimeout)
 		defer cancel()
-		r.reportIfLive(r.client.Del(ctx, machinesSnapshotKey(nodeID), syscompSnapshotKey(nodeID)).Err())
+		r.reportIfLive(r.client.Del(ctx, machinesSnapshotKey(clusterID), syscompSnapshotKey(clusterID)).Err())
 	})
 }
 
-func (r *gatewayRelay) publishRevoke(nodeID, serial string) {
+func (r *gatewayRelay) publishRevoke(clusterID, serial string) {
 	r.track(func() {
 		ctx, cancel := context.WithTimeout(r.ctx, relayPublishTimeout)
 		defer cancel()
-		if _, err := r.publishJSON(ctx, relayRevokeChannel, revokeEnvelope{NodeID: nodeID, Serial: serial, OriginServerID: r.gateway.config.ServerID}, relayPublishTimeout); err != nil {
+		if _, err := r.publishJSON(ctx, relayRevokeChannel, revokeEnvelope{ClusterID: clusterID, Serial: serial, OriginServerID: r.gateway.config.ServerID}, relayPublishTimeout); err != nil {
 			r.reportIfLive(err)
 		}
 	})
 }
 
-func (r *gatewayRelay) publishDisconnect(nodeID string) {
+func (r *gatewayRelay) publishDisconnect(clusterID string) {
 	r.track(func() {
 		ctx, cancel := context.WithTimeout(r.ctx, relayPublishTimeout)
 		defer cancel()
-		if _, err := r.publishJSON(ctx, relayDisconnectChannel, disconnectEnvelope{NodeID: nodeID, OriginServerID: r.gateway.config.ServerID}, relayPublishTimeout); err != nil {
+		if _, err := r.publishJSON(ctx, relayDisconnectChannel, disconnectEnvelope{ClusterID: clusterID, OriginServerID: r.gateway.config.ServerID}, relayPublishTimeout); err != nil {
 			r.reportIfLive(err)
 		}
 	})
@@ -386,35 +386,35 @@ func (g *Gateway) consumeBroadcastMessages(relay *gatewayRelay, messages <-chan 
 			switch message.Channel {
 			case relayRevokeChannel:
 				var envelope revokeEnvelope
-				if json.Unmarshal([]byte(message.Payload), &envelope) != nil || envelope.NodeID == "" || envelope.OriginServerID == g.config.ServerID {
+				if json.Unmarshal([]byte(message.Payload), &envelope) != nil || envelope.ClusterID == "" || envelope.OriginServerID == g.config.ServerID {
 					continue
 				}
-				g.revokeLocal(envelope.NodeID, envelope.Serial)
+				g.revokeLocal(envelope.ClusterID, envelope.Serial)
 			case relayDisconnectChannel:
 				var envelope disconnectEnvelope
-				if json.Unmarshal([]byte(message.Payload), &envelope) != nil || envelope.NodeID == "" || envelope.OriginServerID == g.config.ServerID {
+				if json.Unmarshal([]byte(message.Payload), &envelope) != nil || envelope.ClusterID == "" || envelope.OriginServerID == g.config.ServerID {
 					continue
 				}
-				relay.teardownRemoteExecListenersForNode(envelope.NodeID)
+				relay.teardownRemoteExecListenersForCluster(envelope.ClusterID)
 				// Skip stale disconnect broadcasts if the worker has already
 				// reconnected to this replica.
-				if g.hasLiveLocalSession(envelope.NodeID) {
+				if g.hasLiveLocalSession(envelope.ClusterID) {
 					continue
 				}
 				if g.config.OnDisconnect != nil {
 					// Fired outside the gateway lock, mirroring the local
 					// OnDisconnect contract.
-					g.config.OnDisconnect(envelope.NodeID)
+					g.config.OnDisconnect(envelope.ClusterID)
 				}
 			}
 		}
 	}
 }
 
-func (g *Gateway) hasLiveLocalSession(nodeID string) bool {
+func (g *Gateway) hasLiveLocalSession(clusterID string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	s := g.sessions[nodeID]
+	s := g.sessions[clusterID]
 	return s != nil && s.ctx.Err() == nil
 }
 
@@ -429,11 +429,11 @@ func waitRelayBackoff(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// runNodeRelay serves the Redis relay channels of one locally owned worker
+// runClusterRelay serves the Redis relay channels of one locally owned worker
 // session: cross-replica worker RPCs and remote web-terminal exec commands.
 // It exits when the session's stream context or the gateway relay context is
 // canceled, and automatically resubscribes after transient Redis disconnects.
-func (g *Gateway) runNodeRelay(s *session) {
+func (g *Gateway) runClusterRelay(s *session) {
 	relay := g.relay
 	if relay == nil {
 		return
@@ -445,12 +445,12 @@ func (g *Gateway) runNodeRelay(s *session) {
 	// this consumer promptly.
 	stopWithSession := context.AfterFunc(s.ctx, cancel)
 	defer stopWithSession()
-	nodeID := s.identity.NodeID
+	clusterID := s.identity.ClusterID
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		pubsub, messages, err := relay.subscribe(ctx, nodeRPCChannel(nodeID), nodeExecChannel(nodeID))
+		pubsub, messages, err := relay.subscribe(ctx, clusterRPCChannel(clusterID), clusterExecChannel(clusterID))
 		if err != nil {
 			relay.reportIfLive(err)
 			if !waitRelayBackoff(ctx, time.Second) {
@@ -458,7 +458,7 @@ func (g *Gateway) runNodeRelay(s *session) {
 			}
 			continue
 		}
-		alive := g.consumeNodeRelayMessages(ctx, s, nodeID, messages)
+		alive := g.consumeClusterRelayMessages(ctx, s, clusterID, messages)
 		_ = pubsub.Close()
 		if !alive {
 			return
@@ -469,7 +469,7 @@ func (g *Gateway) runNodeRelay(s *session) {
 	}
 }
 
-func (g *Gateway) consumeNodeRelayMessages(ctx context.Context, s *session, nodeID string, messages <-chan *goredis.Message) bool {
+func (g *Gateway) consumeClusterRelayMessages(ctx context.Context, s *session, clusterID string, messages <-chan *goredis.Message) bool {
 	for {
 		select {
 		case <-ctx.Done():
@@ -479,24 +479,24 @@ func (g *Gateway) consumeNodeRelayMessages(ctx context.Context, s *session, node
 				return true
 			}
 			switch message.Channel {
-			case nodeRPCChannel(nodeID):
-				g.handleNodeRPCRelay(ctx, s, []byte(message.Payload))
-			case nodeExecChannel(nodeID):
-				g.handleNodeExecRelay(s, []byte(message.Payload))
+			case clusterRPCChannel(clusterID):
+				g.handleClusterRPCRelay(ctx, s, []byte(message.Payload))
+			case clusterExecChannel(clusterID):
+				g.handleClusterExecRelay(s, []byte(message.Payload))
 			}
 		}
 	}
 }
 
-// handleNodeRPCRelay executes one relayed worker RPC against the local
+// handleClusterRPCRelay executes one relayed worker RPC against the local
 // session and publishes the result on the per-request reply channel.
-func (g *Gateway) handleNodeRPCRelay(parent context.Context, s *session, payload []byte) {
+func (g *Gateway) handleClusterRPCRelay(parent context.Context, s *session, payload []byte) {
 	relay := g.relay
 	var envelope rpcRequestEnvelope
 	if relay == nil || json.Unmarshal(payload, &envelope) != nil || envelope.RequestID == "" {
 		return
 	}
-	// Counted while runNodeRelay is still counted itself, so Gateway.Wait
+	// Counted while runClusterRelay is still counted itself, so Gateway.Wait
 	// cannot observe a zero counter while this handler registers.
 	relay.wg.Add(1)
 	go func() {
@@ -522,7 +522,7 @@ func (g *Gateway) handleNodeRPCRelay(parent context.Context, s *session, payload
 				reply.Error = err.Error()
 				break
 			}
-			response, err := g.ConfigureClusterMachineBuild(ctx, s.identity.NodeID, &request)
+			response, err := g.ConfigureClusterMachineBuild(ctx, s.identity.ClusterID, &request)
 			if err != nil {
 				reply.Error = err.Error()
 				break
@@ -539,7 +539,7 @@ func (g *Gateway) handleNodeRPCRelay(parent context.Context, s *session, payload
 				reply.Error = err.Error()
 				break
 			}
-			response, err := g.ReadSystemComponentLogs(ctx, s.identity.NodeID, &request)
+			response, err := g.ReadSystemComponentLogs(ctx, s.identity.ClusterID, &request)
 			if err != nil {
 				reply.Error = err.Error()
 				break
@@ -556,7 +556,7 @@ func (g *Gateway) handleNodeRPCRelay(parent context.Context, s *session, payload
 				reply.Error = err.Error()
 				break
 			}
-			response, err := g.PruneBuildCache(ctx, s.identity.NodeID, &request)
+			response, err := g.PruneBuildCache(ctx, s.identity.ClusterID, &request)
 			if err != nil {
 				reply.Error = err.Error()
 				break
@@ -573,7 +573,7 @@ func (g *Gateway) handleNodeRPCRelay(parent context.Context, s *session, payload
 				reply.Error = err.Error()
 				break
 			}
-			response, err := g.TriggerPlatformUpgrade(ctx, s.identity.NodeID, &request)
+			response, err := g.TriggerPlatformUpgrade(ctx, s.identity.ClusterID, &request)
 			if err != nil {
 				reply.Error = err.Error()
 				break
@@ -595,10 +595,10 @@ func (g *Gateway) handleNodeRPCRelay(parent context.Context, s *session, payload
 	}()
 }
 
-// handleNodeExecRelay forwards one remote web-terminal command onto the
+// handleClusterExecRelay forwards one remote web-terminal command onto the
 // local worker session's control queue and tracks the session so the
 // worker's output frames route back onto Redis instead of a local broker.
-func (g *Gateway) handleNodeExecRelay(s *session, payload []byte) {
+func (g *Gateway) handleClusterExecRelay(s *session, payload []byte) {
 	relay := g.relay
 	var command platformv1.WorkerExecCommand
 	if relay == nil || proto.Unmarshal(payload, &command) != nil {
@@ -671,18 +671,18 @@ func (r *gatewayRelay) publishExecOutput(out *platformv1.WorkerExecOutput) {
 	}
 }
 
-// callNodeRPC publishes one synchronous worker RPC to the owning replica and
+// callClusterRPC publishes one synchronous worker RPC to the owning replica and
 // awaits the reply on the per-request channel. The reply subscription is
 // confirmed before the request is published so the reply can never outrun
 // the subscriber.
-func (r *gatewayRelay) callNodeRPC(ctx context.Context, nodeID, kind string, payload []byte) ([]byte, error) {
-	return r.callNodeRPCWithTimeout(ctx, nodeID, kind, payload, relayRPCWaitTimeout)
+func (r *gatewayRelay) callClusterRPC(ctx context.Context, clusterID, kind string, payload []byte) ([]byte, error) {
+	return r.callClusterRPCWithTimeout(ctx, clusterID, kind, payload, relayRPCWaitTimeout)
 }
 
-// callNodeRPCWithTimeout is callNodeRPC with a per-kind wait timeout: short
+// callClusterRPCWithTimeout is callClusterRPC with a per-kind wait timeout: short
 // management RPCs keep the 10s budget while long-running platform ops
 // (cache pruning, platform upgrade) use their own mirrored budgets.
-func (r *gatewayRelay) callNodeRPCWithTimeout(ctx context.Context, nodeID, kind string, payload []byte, waitTimeout time.Duration) ([]byte, error) {
+func (r *gatewayRelay) callClusterRPCWithTimeout(ctx context.Context, clusterID, kind string, payload []byte, waitTimeout time.Duration) ([]byte, error) {
 	requestID, err := security.NewID("gwrelay")
 	if err != nil {
 		return nil, err
@@ -695,7 +695,7 @@ func (r *gatewayRelay) callNodeRPCWithTimeout(ctx context.Context, nodeID, kind 
 		return nil, err
 	}
 	messages := pubsub.Channel()
-	receivers, err := r.publishJSON(callCtx, nodeRPCChannel(nodeID), rpcRequestEnvelope{Kind: kind, RequestID: requestID, Payload: payload}, relayPublishTimeout)
+	receivers, err := r.publishJSON(callCtx, clusterRPCChannel(clusterID), rpcRequestEnvelope{Kind: kind, RequestID: requestID, Payload: payload}, relayPublishTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -724,12 +724,12 @@ func (r *gatewayRelay) callNodeRPCWithTimeout(ctx context.Context, nodeID, kind 
 
 // configureClusterMachineBuildRemote relays one machine build configuration
 // RPC to the replica that owns the worker stream.
-func (r *gatewayRelay) configureClusterMachineBuildRemote(ctx context.Context, nodeID string, request *platformv1.WorkerMachineBuildConfigRequest) (*platformv1.WorkerMachineBuildConfigResponse, error) {
+func (r *gatewayRelay) configureClusterMachineBuildRemote(ctx context.Context, clusterID string, request *platformv1.WorkerMachineBuildConfigRequest) (*platformv1.WorkerMachineBuildConfigResponse, error) {
 	payload, err := proto.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	response, err := r.callNodeRPC(ctx, nodeID, rpcKindMachineBuildConfig, payload)
+	response, err := r.callClusterRPC(ctx, clusterID, rpcKindMachineBuildConfig, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -742,12 +742,12 @@ func (r *gatewayRelay) configureClusterMachineBuildRemote(ctx context.Context, n
 
 // readSystemComponentLogsRemote relays one system component log fetch to the
 // replica that owns the worker stream.
-func (r *gatewayRelay) readSystemComponentLogsRemote(ctx context.Context, nodeID string, request *platformv1.WorkerSystemLogRequest) (*platformv1.WorkerSystemLogResponse, error) {
+func (r *gatewayRelay) readSystemComponentLogsRemote(ctx context.Context, clusterID string, request *platformv1.WorkerSystemLogRequest) (*platformv1.WorkerSystemLogResponse, error) {
 	payload, err := proto.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	response, err := r.callNodeRPC(ctx, nodeID, rpcKindSystemLog, payload)
+	response, err := r.callClusterRPC(ctx, clusterID, rpcKindSystemLog, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -760,12 +760,12 @@ func (r *gatewayRelay) readSystemComponentLogsRemote(ctx context.Context, nodeID
 
 // pruneBuildCacheRemote relays one BuildKit build cache prune RPC to the
 // replica that owns the worker stream using the prune wait budget.
-func (r *gatewayRelay) pruneBuildCacheRemote(ctx context.Context, nodeID string, request *platformv1.WorkerBuildCachePruneRequest) (*platformv1.WorkerBuildCachePruneResponse, error) {
+func (r *gatewayRelay) pruneBuildCacheRemote(ctx context.Context, clusterID string, request *platformv1.WorkerBuildCachePruneRequest) (*platformv1.WorkerBuildCachePruneResponse, error) {
 	payload, err := proto.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	response, err := r.callNodeRPCWithTimeout(ctx, nodeID, rpcKindBuildCachePrune, payload, buildCachePruneRelayWaitTimeout)
+	response, err := r.callClusterRPCWithTimeout(ctx, clusterID, rpcKindBuildCachePrune, payload, buildCachePruneRelayWaitTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -778,12 +778,12 @@ func (r *gatewayRelay) pruneBuildCacheRemote(ctx context.Context, nodeID string,
 
 // triggerPlatformUpgradeRemote relays one platform self-upgrade RPC to the
 // replica that owns the worker stream using the upgrade wait budget.
-func (r *gatewayRelay) triggerPlatformUpgradeRemote(ctx context.Context, nodeID string, request *platformv1.WorkerPlatformUpgradeRequest) (*platformv1.WorkerPlatformUpgradeResponse, error) {
+func (r *gatewayRelay) triggerPlatformUpgradeRemote(ctx context.Context, clusterID string, request *platformv1.WorkerPlatformUpgradeRequest) (*platformv1.WorkerPlatformUpgradeResponse, error) {
 	payload, err := proto.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	response, err := r.callNodeRPCWithTimeout(ctx, nodeID, rpcKindPlatformUpgrade, payload, platformUpgradeRelayWaitTimeout)
+	response, err := r.callClusterRPCWithTimeout(ctx, clusterID, rpcKindPlatformUpgrade, payload, platformUpgradeRelayWaitTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -799,7 +799,7 @@ func (r *gatewayRelay) triggerPlatformUpgradeRemote(ctx context.Context, nodeID 
 // output listener before the command is published so no worker frame can
 // arrive before the subscriber exists; a channel without receivers means
 // the worker is unreachable and fails closed.
-func (r *gatewayRelay) sendRemoteExecCommand(ctx context.Context, nodeID string, command *platformv1.WorkerExecCommand) error {
+func (r *gatewayRelay) sendRemoteExecCommand(ctx context.Context, clusterID string, command *platformv1.WorkerExecCommand) error {
 	if command.GetKind() == "OPEN" && r.gateway.config.OnExecOutput == nil {
 		return workerprotocol.ErrIdentity
 	}
@@ -809,12 +809,12 @@ func (r *gatewayRelay) sendRemoteExecCommand(ctx context.Context, nodeID string,
 	}
 	var listener *remoteExecListener
 	if command.GetKind() == "OPEN" {
-		if listener, err = r.registerRemoteExecListener(nodeID, command.GetSessionId()); err != nil {
+		if listener, err = r.registerRemoteExecListener(clusterID, command.GetSessionId()); err != nil {
 			return err
 		}
 	}
 	publishCtx, cancel := context.WithTimeout(ctx, relayPublishTimeout)
-	receivers, publishErr := r.client.Publish(publishCtx, nodeExecChannel(nodeID), payload).Result()
+	receivers, publishErr := r.client.Publish(publishCtx, clusterExecChannel(clusterID), payload).Result()
 	cancel()
 	if publishErr != nil || receivers == 0 {
 		if listener != nil {
@@ -830,7 +830,7 @@ func (r *gatewayRelay) sendRemoteExecCommand(ctx context.Context, nodeID string,
 
 // registerRemoteExecListener subscribes to one remote terminal session's
 // output channel and confirms the subscription before returning.
-func (r *gatewayRelay) registerRemoteExecListener(nodeID, sessionID string) (*remoteExecListener, error) {
+func (r *gatewayRelay) registerRemoteExecListener(clusterID, sessionID string) (*remoteExecListener, error) {
 	r.mu.Lock()
 	if r.closed || r.remoteExec[sessionID] != nil {
 		r.mu.Unlock()
@@ -856,7 +856,7 @@ func (r *gatewayRelay) registerRemoteExecListener(nodeID, sessionID string) (*re
 		cancel()
 		return nil, receiveErr
 	}
-	listener := &remoteExecListener{nodeID: nodeID, sessionID: sessionID, pubsub: pubsub, cancel: cancel, messages: pubsub.Channel()}
+	listener := &remoteExecListener{clusterID: clusterID, sessionID: sessionID, pubsub: pubsub, cancel: cancel, messages: pubsub.Channel()}
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -927,11 +927,11 @@ func (r *gatewayRelay) teardownRemoteExecListener(sessionID string) {
 	}
 }
 
-func (r *gatewayRelay) teardownRemoteExecListenersForNode(nodeID string) {
+func (r *gatewayRelay) teardownRemoteExecListenersForCluster(clusterID string) {
 	r.mu.Lock()
 	listeners := make([]*remoteExecListener, 0, 4)
 	for _, listener := range r.remoteExec {
-		if listener.nodeID == nodeID {
+		if listener.clusterID == clusterID {
 			listeners = append(listeners, listener)
 		}
 	}

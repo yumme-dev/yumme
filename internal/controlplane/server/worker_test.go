@@ -69,11 +69,11 @@ func TestWorkerRegistrationAndGatewayOnProductServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	principal := authorization.Principal{UserID: admin.ID, AuthVersion: admin.AuthVersion}
-	node, err := product.Inventory.CreateNode(context.Background(), principal, inventory.NodeInput{Name: "登记测试", WorkerID: "worker-test", Capacity: 1})
+	cluster, err := product.Inventory.CreateCluster(context.Background(), principal, inventory.ClusterInput{Name: "登记测试集群", WorkerID: "worker-test", Capacity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	registration, err := product.Enrollment.CreateRegistration(context.Background(), principal, node.ID)
+	registration, err := product.Enrollment.CreateClusterRegistration(context.Background(), principal, cluster.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestWorkerRegistrationAndGatewayOnProductServer(t *testing.T) {
 	var issued workerCertificateResponse
 	err = json.NewDecoder(response.Body).Decode(&issued)
 	_ = response.Body.Close()
-	if err != nil || response.StatusCode != http.StatusOK || issued.NodeID != node.ID || issued.WorkerID != node.WorkerID {
+	if err != nil || response.StatusCode != http.StatusOK || issued.ClusterID != cluster.ID || issued.WorkerID != cluster.WorkerID {
 		t.Fatalf("登记返回=%d %+v %v", response.StatusCode, issued, err)
 	}
 	response, err = client.Post(https.URL+"/worker/register", "application/json", bytes.NewReader(payload))
@@ -147,7 +147,7 @@ func TestWorkerRegistrationAndGatewayOnProductServer(t *testing.T) {
 	stream := rpc.Connect(ctx)
 	defer stream.CloseRequest()
 	defer stream.CloseResponse()
-	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Hello{Hello: &platformv1.WorkerHello{NodeId: node.ID, WorkerId: node.WorkerID, Version: "test"}}}); err != nil {
+	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Hello{Hello: &platformv1.WorkerHello{NodeId: cluster.ID, WorkerId: cluster.WorkerID, Version: "test"}}}); err != nil {
 		t.Fatal(err)
 	}
 	welcome, err := stream.Receive()
@@ -175,12 +175,12 @@ func TestWorkerRegistrationAndGatewayOnProductServer(t *testing.T) {
 	}
 	var state struct {
 		BuildReady, RuntimeReady bool
-		ClusterNodeUID           string
+		ClusterUID               string
 	}
-	if err := db.Table("execution_nodes").Where("id = ?", node.ID).Take(&state).Error; err != nil {
+	if err := db.Table("clusters").Where("id = ?", cluster.ID).Take(&state).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !state.BuildReady || !state.RuntimeReady || state.ClusterNodeUID != "self-declared-uid" {
+	if !state.BuildReady || !state.RuntimeReady || state.ClusterUID != "self-declared-uid" {
 		t.Fatalf("自报资格未按原样入库: %+v", state)
 	}
 	if err := product.Enrollment.RevokeCertificate(context.Background(), principal, issued.Serial); err != nil {

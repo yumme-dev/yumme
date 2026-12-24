@@ -120,31 +120,37 @@ func engineExtension(engine string) string {
 }
 
 // resolveEnv resolves an environment identifier (numeric ID or slug) against
-// the environments table, returning (id, slug, clusterNodeID). An empty string
-// or "0" resolves the built-in default environment, falling back to ("0",
-// naming.DefaultEnvironmentSlug, "") when no environment row exists yet.
-func resolveEnv(tx *gorm.DB, envIDOrSlug string) (id, slug, clusterNodeID string, err error) {
+// the environments table, returning (id, slug, defaultClusterID) where the
+// default cluster comes from the M:N environment_clusters join table. An empty
+// string or "0" resolves the built-in default environment, falling back to
+// ("0", naming.DefaultEnvironmentSlug, "") when no environment row exists yet.
+func resolveEnv(tx *gorm.DB, envIDOrSlug string) (id, slug, defaultClusterID string, err error) {
 	envIDOrSlug = strings.TrimSpace(envIDOrSlug)
 	var row struct {
-		ID            string `gorm:"column:id"`
-		Slug          string `gorm:"column:slug"`
-		ClusterNodeID string `gorm:"column:cluster_node_id"`
+		ID               string `gorm:"column:id"`
+		Slug             string `gorm:"column:slug"`
+		DefaultClusterID string `gorm:"column:default_cluster_id"`
 	}
 	if envIDOrSlug == "" || envIDOrSlug == "0" {
-		err = tx.Table("environments").Select("id, slug, cluster_node_id").Where("is_default = ?", true).Limit(1).Take(&row).Error
+		err = tx.Table("environments e").
+			Select("e.id, e.slug, ec.cluster_id AS default_cluster_id").
+			Joins("LEFT JOIN environment_clusters ec ON ec.environment_id = e.id AND ec.is_default = TRUE").
+			Where("e.is_default = ?", true).Limit(1).Take(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "0", naming.DefaultEnvironmentSlug, "", nil
 		}
 		if err != nil {
 			return "", "", "", err
 		}
-		return row.ID, row.Slug, row.ClusterNodeID, nil
+		return row.ID, row.Slug, row.DefaultClusterID, nil
 	}
-	query := tx.Table("environments").Select("id, slug, cluster_node_id")
+	query := tx.Table("environments e").
+		Select("e.id, e.slug, ec.cluster_id AS default_cluster_id").
+		Joins("LEFT JOIN environment_clusters ec ON ec.environment_id = e.id AND ec.is_default = TRUE")
 	if store.ValidID(envIDOrSlug) {
-		query = query.Where("id = ?", envIDOrSlug)
+		query = query.Where("e.id = ?", envIDOrSlug)
 	} else {
-		query = query.Where("slug = ?", envIDOrSlug)
+		query = query.Where("e.slug = ?", envIDOrSlug)
 	}
 	err = query.Limit(1).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -153,7 +159,7 @@ func resolveEnv(tx *gorm.DB, envIDOrSlug string) (id, slug, clusterNodeID string
 	if err != nil {
 		return "", "", "", err
 	}
-	return row.ID, row.Slug, row.ClusterNodeID, nil
+	return row.ID, row.Slug, row.DefaultClusterID, nil
 }
 
 // objectKeyFor builds the object-store key of one backup payload. Non-default
@@ -183,7 +189,7 @@ func backupView(row backupRecord) BackupView {
 	}
 	return BackupView{
 		ID: row.ID, WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID,
-		EnvironmentID: row.EnvironmentID, PolicyID: policyID, NodeID: row.NodeID,
+		EnvironmentID: row.EnvironmentID, PolicyID: policyID, ClusterID: row.ClusterID,
 		TriggerType: row.TriggerType, Engine: row.Engine, State: row.State,
 		ObjectKey: row.ObjectKey, SHA256: row.SHA256, ErrorMessage: row.ErrorMessage,
 		SizeBytes: row.SizeBytes, CreatedAt: row.CreatedAt, StartedAt: row.StartedAt,
@@ -195,7 +201,7 @@ func backupView(row backupRecord) BackupView {
 func restoreView(row restoreRecord) RestoreView {
 	return RestoreView{
 		ID: row.ID, WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID,
-		EnvironmentID: row.EnvironmentID, BackupID: row.BackupID, NodeID: row.NodeID,
+		EnvironmentID: row.EnvironmentID, BackupID: row.BackupID, ClusterID: row.ClusterID,
 		Engine: row.Engine, State: row.State, ErrorMessage: row.ErrorMessage,
 		CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt,
 	}
@@ -232,9 +238,10 @@ func rejectIfBusy(tx *gorm.DB, applicationID, envID string) error {
 }
 
 // placementSnapshot is the minimal placement_snapshot projection used to
-// recover the frozen node of the latest release.
+// recover the frozen cluster of the latest release. The JSON key matches the
+// deployment domain's Placement.ClusterID serialization.
 type placementSnapshot struct {
-	NodeID string `json:"nodeId"`
+	ClusterID string `json:"clusterId"`
 }
 
 type releasePlacementRow struct {
@@ -254,20 +261,20 @@ func lockApplication(tx *gorm.DB, workspaceID, applicationID string) (model.Appl
 	return application, err
 }
 
-// resolveNodeID finds where the application runs in the target environment:
-// the frozen runtime-state node for (application_id, environment_id) first,
+// resolveClusterID finds where the application runs in the target environment:
+// the frozen runtime-state cluster for (application_id, environment_id) first,
 // then the latest release's placement snapshot in that environment, then the
-// environment's configured cluster_node_id, and finally the legacy execution
-// policy's runtime node when no environment row exists yet.
-// authorization.ErrInvalid means no runtime node has ever been configured.
-func resolveNodeID(tx *gorm.DB, workspaceID, applicationID, envID, envClusterNodeID string) (string, error) {
+// environment's default cluster from environment_clusters, and finally the
+// legacy execution policy's runtime cluster when no environment row exists yet.
+// authorization.ErrInvalid means no runtime cluster has ever been configured.
+func resolveClusterID(tx *gorm.DB, workspaceID, applicationID, envID, envDefaultClusterID string) (string, error) {
 	var state struct {
-		NodeID *string `gorm:"column:node_id"`
+		ClusterID *string `gorm:"column:cluster_id"`
 	}
-	err := tx.Table("application_runtime_states").Select("node_id").
+	err := tx.Table("application_runtime_states").Select("cluster_id").
 		Where("workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, envID).Take(&state).Error
-	if err == nil && state.NodeID != nil && *state.NodeID != "" {
-		return *state.NodeID, nil
+	if err == nil && state.ClusterID != nil && *state.ClusterID != "" {
+		return *state.ClusterID, nil
 	}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", err
@@ -276,23 +283,23 @@ func resolveNodeID(tx *gorm.DB, workspaceID, applicationID, envID, envClusterNod
 	err = tx.Table("application_releases").Select("placement_snapshot").
 		Where("workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, envID).
 		Order("id DESC").Limit(1).Take(&release).Error
-	if err == nil && release.Placement.NodeID != "" {
-		return release.Placement.NodeID, nil
+	if err == nil && release.Placement.ClusterID != "" {
+		return release.Placement.ClusterID, nil
 	}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", err
 	}
-	if envClusterNodeID != "" && envClusterNodeID != "0" {
-		return envClusterNodeID, nil
+	if envDefaultClusterID != "" && envDefaultClusterID != "0" {
+		return envDefaultClusterID, nil
 	}
 	spec, _, err := inventory.LoadExecutionPolicy(tx)
-	if errors.Is(err, authorization.ErrNotFound) || (err == nil && spec.RuntimeNodeID == "") {
-		return "", fmt.Errorf("%w: 尚未配置运行节点，无法执行数据库备份任务", authorization.ErrInvalid)
+	if errors.Is(err, authorization.ErrNotFound) || (err == nil && spec.RuntimeClusterID == "") {
+		return "", fmt.Errorf("%w: 尚未配置运行集群，无法执行数据库备份任务", authorization.ErrInvalid)
 	}
 	if err != nil {
 		return "", err
 	}
-	return spec.RuntimeNodeID, nil
+	return spec.RuntimeClusterID, nil
 }
 
 // GetPolicy reports backup support for the application's template and the
@@ -454,7 +461,7 @@ func (s *Service) CreateBackupForEnv(ctx context.Context, p authorization.Princi
 		if err != nil {
 			return err
 		}
-		envID, _, envClusterNodeID, err := resolveEnv(tx, envIDOrSlug)
+		envID, _, envDefaultClusterID, err := resolveEnv(tx, envIDOrSlug)
 		if err != nil {
 			return err
 		}
@@ -472,7 +479,7 @@ func (s *Service) CreateBackupForEnv(ctx context.Context, p authorization.Princi
 		if _, err := lockApplication(tx, workspaceID, applicationID); err != nil {
 			return err
 		}
-		nodeID, err := resolveNodeID(tx, workspaceID, applicationID, envID, envClusterNodeID)
+		clusterID, err := resolveClusterID(tx, workspaceID, applicationID, envID, envDefaultClusterID)
 		if err != nil {
 			return err
 		}
@@ -487,7 +494,7 @@ func (s *Service) CreateBackupForEnv(ctx context.Context, p authorization.Princi
 		}
 		row := backupRecord{
 			ID: id, WorkspaceID: workspaceID, ApplicationID: applicationID,
-			EnvironmentID: envID, NodeID: nodeID, TriggerType: TriggerManual, Engine: spec.Engine,
+			EnvironmentID: envID, ClusterID: clusterID, TriggerType: TriggerManual, Engine: spec.Engine,
 			State: StateQueued, ObjectKey: objectKeyFor(workspaceID, applicationID, envID, id, spec.Engine),
 		}
 		if err := tx.Create(&row).Error; err != nil {
@@ -633,7 +640,7 @@ func (s *Service) CreateRestoreForEnv(ctx context.Context, p authorization.Princ
 		if err != nil {
 			return err
 		}
-		envID, _, envClusterNodeID, err := resolveEnv(tx, envIDOrSlug)
+		envID, _, envDefaultClusterID, err := resolveEnv(tx, envIDOrSlug)
 		if err != nil {
 			return err
 		}
@@ -654,9 +661,9 @@ func (s *Service) CreateRestoreForEnv(ctx context.Context, p authorization.Princ
 		if err := rejectIfBusy(tx, applicationID, envID); err != nil {
 			return err
 		}
-		nodeID := backup.NodeID
-		if nodeID == "" {
-			if nodeID, err = resolveNodeID(tx, workspaceID, applicationID, envID, envClusterNodeID); err != nil {
+		clusterID := backup.ClusterID
+		if clusterID == "" {
+			if clusterID, err = resolveClusterID(tx, workspaceID, applicationID, envID, envDefaultClusterID); err != nil {
 				return err
 			}
 		}
@@ -666,7 +673,7 @@ func (s *Service) CreateRestoreForEnv(ctx context.Context, p authorization.Princ
 		}
 		row := restoreRecord{
 			ID: id, WorkspaceID: workspaceID, ApplicationID: applicationID,
-			EnvironmentID: envID, BackupID: backup.ID, NodeID: nodeID,
+			EnvironmentID: envID, BackupID: backup.ID, ClusterID: clusterID,
 			Engine: backup.Engine, State: StateQueued,
 		}
 		if err := tx.Create(&row).Error; err != nil {
@@ -787,7 +794,7 @@ func (s *Service) scheduleOne(ctx context.Context, policyID string, now time.Tim
 			}
 			return err
 		}
-		envID, _, envClusterNodeID, err := resolveEnv(tx, row.EnvironmentID)
+		envID, _, envDefaultClusterID, err := resolveEnv(tx, row.EnvironmentID)
 		if err != nil {
 			if errors.Is(err, authorization.ErrNotFound) {
 				return nil // environment deleted; the schedule still advanced
@@ -800,9 +807,9 @@ func (s *Service) scheduleOne(ctx context.Context, policyID string, now time.Tim
 			}
 			return err
 		}
-		nodeID, err := resolveNodeID(tx, row.WorkspaceID, row.ApplicationID, envID, envClusterNodeID)
+		clusterID, err := resolveClusterID(tx, row.WorkspaceID, row.ApplicationID, envID, envDefaultClusterID)
 		if err != nil {
-			// No runtime node configured: skip creation instead of failing
+			// No runtime cluster configured: skip creation instead of failing
 			// the whole sweep; the next due run retries.
 			if errors.Is(err, authorization.ErrInvalid) {
 				return nil
@@ -816,7 +823,7 @@ func (s *Service) scheduleOne(ctx context.Context, policyID string, now time.Tim
 		policyID := row.ID
 		backup := backupRecord{
 			ID: id, WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID,
-			EnvironmentID: envID, PolicyID: &policyID, NodeID: nodeID, TriggerType: TriggerScheduled,
+			EnvironmentID: envID, PolicyID: &policyID, ClusterID: clusterID, TriggerType: TriggerScheduled,
 			Engine: row.Engine, State: StateQueued,
 			ObjectKey: objectKeyFor(row.WorkspaceID, row.ApplicationID, envID, id, row.Engine),
 		}
@@ -836,12 +843,12 @@ type claimedTask struct {
 	restore *restoreRecord
 }
 
-// ClaimPending claims up to limit QUEUED backups and restores owned by nodeID
-// (FOR UPDATE SKIP LOCKED), marks them RUNNING and materializes one dispatch
-// per task. Tasks whose configuration can no longer be materialized (deleted
+// ClaimPending claims up to limit QUEUED backups and restores owned by
+// clusterID (FOR UPDATE SKIP LOCKED), marks them RUNNING and materializes one
+// dispatch per task. Tasks whose configuration can no longer be materialized (deleted
 // application, unconfirmed runtime config, missing template) are marked
 // FAILED so they never loop; the remaining dispatches are returned.
-func (s *Service) ClaimPending(ctx context.Context, nodeID string, limit int) ([]WorkerDispatch, error) {
+func (s *Service) ClaimPending(ctx context.Context, clusterID string, limit int) ([]WorkerDispatch, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
@@ -850,7 +857,7 @@ func (s *Service) ClaimPending(ctx context.Context, nodeID string, limit int) ([
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var backups []backupRecord
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("node_id = ? AND state = ?", nodeID, StateQueued).
+			Where("cluster_id = ? AND state = ?", clusterID, StateQueued).
 			Order("id").Limit(limit).Find(&backups).Error; err != nil {
 			return err
 		}
@@ -870,7 +877,7 @@ func (s *Service) ClaimPending(ctx context.Context, nodeID string, limit int) ([
 		}
 		var restores []restoreRecord
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("node_id = ? AND state = ?", nodeID, StateQueued).
+			Where("cluster_id = ? AND state = ?", clusterID, StateQueued).
 			Order("id").Limit(remaining).Find(&restores).Error; err != nil {
 			return err
 		}
@@ -902,13 +909,13 @@ func (s *Service) ClaimPending(ctx context.Context, nodeID string, limit int) ([
 }
 
 // taskIdentity returns the common coordinates of a claimed task.
-func (t claimedTask) taskIdentity() (recordID, workspaceID, applicationID, environmentID, engine, nodeID string) {
+func (t claimedTask) taskIdentity() (recordID, workspaceID, applicationID, environmentID, engine, clusterID string) {
 	if t.action == ActionBackup {
 		row := *t.backup
-		return row.ID, row.WorkspaceID, row.ApplicationID, row.EnvironmentID, row.Engine, row.NodeID
+		return row.ID, row.WorkspaceID, row.ApplicationID, row.EnvironmentID, row.Engine, row.ClusterID
 	}
 	row := *t.restore
-	return row.ID, row.WorkspaceID, row.ApplicationID, row.EnvironmentID, row.Engine, row.NodeID
+	return row.ID, row.WorkspaceID, row.ApplicationID, row.EnvironmentID, row.Engine, row.ClusterID
 }
 
 // engineDefaults are the fallback image references when neither the latest
@@ -1087,10 +1094,10 @@ func backupTerminal(state string) bool {
 }
 
 // CompleteTask applies a worker's terminal report. Completions for unknown
-// records, foreign nodes or non-running tasks are rejected; repeated
+// records, foreign clusters or non-running tasks are rejected; repeated
 // completions are accepted and ignored. Successful backups additionally
 // trigger best-effort retention pruning outside the completion transaction.
-func (s *Service) CompleteTask(ctx context.Context, nodeID string, completion TaskCompletion) error {
+func (s *Service) CompleteTask(ctx context.Context, clusterID string, completion TaskCompletion) error {
 	if completion.Action != ActionBackup && completion.Action != ActionRestore {
 		return authorization.ErrInvalid
 	}
@@ -1110,7 +1117,7 @@ func (s *Service) CompleteTask(ctx context.Context, nodeID string, completion Ta
 			if err != nil {
 				return err
 			}
-			if row.NodeID != nodeID {
+			if row.ClusterID != clusterID {
 				return authorization.ErrNotFound
 			}
 			if backupTerminal(row.State) {
@@ -1157,7 +1164,7 @@ func (s *Service) CompleteTask(ctx context.Context, nodeID string, completion Ta
 			if err != nil {
 				return err
 			}
-			if row.NodeID != nodeID {
+			if row.ClusterID != clusterID {
 				return authorization.ErrNotFound
 			}
 			if row.State == StateSucceeded || row.State == StateFailed {

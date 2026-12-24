@@ -48,7 +48,7 @@ func (r *fakeResolver) ResolveTerminalTarget(_ context.Context, principal author
 		if slug == "" {
 			slug = "prod"
 		}
-		target = Target{NodeID: "node_1", WorkspaceID: workspaceID, ApplicationID: appID, SpaceSlug: "alpha", AppName: "demo", EnvironmentSlug: slug}
+		target = Target{ClusterID: "node_1", WorkspaceID: workspaceID, ApplicationID: appID, SpaceSlug: "alpha", AppName: "demo", EnvironmentSlug: slug}
 	}
 	_ = principal
 	return target, nil

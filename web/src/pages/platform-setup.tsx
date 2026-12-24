@@ -4,7 +4,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { Link } from "@tanstack/react-router";
 import { CheckCircle2, ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { DeploymentService } from "../gen/platform/v1/deployment_pb";
-import { InventoryService, type ExecutionNode } from "../gen/platform/v1/inventory_pb";
+import { InventoryService, type Cluster } from "../gen/platform/v1/inventory_pb";
 import { ApplicationService, type Workspace } from "../gen/platform/v1/resources_pb";
 import { RuntimeConfigService } from "../gen/platform/v1/runtime_config_pb";
 import { Button } from "../components/ui/button";
@@ -17,7 +17,7 @@ import type { StatusTone } from "../lib/status";
 
 const refreshMethods = [
   "GetExecutionPolicy",
-  "GetNode",
+  "GetCluster",
   "GetRegistry",
   "ListWorkspaces",
   "ListApplications",
@@ -45,16 +45,16 @@ function checkTone(state: Check["state"]): StatusTone {
   return "warning";
 }
 
-function nodeProblem(node: ExecutionNode | undefined, build: boolean) {
-  if (!node) return "没有找到策略指定的执行节点。";
-  if (node.status !== "ACTIVE") return `「${node.name}」未启用或正在排空。`;
-  const age = Date.now() - Date.parse(node.lastSeen);
-  if (!Number.isFinite(age) || age > 90_000 || age < -30_000) return `「${node.name}」的 worker 心跳缺失或已过期。`;
-  if (node.os !== "linux" || node.arch !== "amd64" || !node.clusterNodeUid) {
-    return `「${node.name}」尚未通过 Linux/AMD64 节点身份检查。`;
+function clusterProblem(cluster: Cluster | undefined, build: boolean) {
+  if (!cluster) return "没有找到策略指定的执行集群。";
+  if (cluster.status !== "ACTIVE") return `「${cluster.name}」未启用或正在排空。`;
+  const age = Date.now() - Date.parse(cluster.lastSeen);
+  if (!Number.isFinite(age) || age > 90_000 || age < -30_000) return `「${cluster.name}」的 worker 心跳缺失或已过期。`;
+  if (cluster.os !== "linux" || cluster.arch !== "amd64" || !cluster.clusterUid) {
+    return `「${cluster.name}」尚未通过 Linux/AMD64 集群身份检查。`;
   }
-  if (build ? !node.buildReady : !node.runtimeReady || !node.metricsReady) {
-    return node.readinessReason || `「${node.name}」尚未通过${build ? "构建" : "运行与监控"}资格检查。`;
+  if (build ? !cluster.buildReady : !cluster.runtimeReady || !cluster.metricsReady) {
+    return cluster.readinessReason || `「${cluster.name}」尚未通过${build ? "构建" : "运行与监控"}资格检查。`;
   }
   return "";
 }
@@ -144,8 +144,8 @@ function SetupChecks({
   const policyQuery = useRPC(InventoryService.method.getExecutionPolicy, {});
   const policy = policyQuery.data?.policy;
   const policyStatus = { isPending: policyQuery.isPending, error: notFound(policyQuery.error) ? null : policyQuery.error };
-  const buildNode = useRPC(InventoryService.method.getNode, { nodeId: policy?.buildNodeId ?? "" }, { enabled: policy?.buildNodeId !== undefined });
-  const runtimeNode = useRPC(InventoryService.method.getNode, { nodeId: policy?.runtimeNodeId ?? "" }, { enabled: policy?.runtimeNodeId !== undefined });
+  const buildCluster = useRPC(InventoryService.method.getCluster, { clusterId: policy?.buildClusterId ?? "" }, { enabled: policy?.buildClusterId !== undefined });
+  const runtimeCluster = useRPC(InventoryService.method.getCluster, { clusterId: policy?.runtimeClusterId ?? "" }, { enabled: policy?.runtimeClusterId !== undefined });
   const registry = useRPC(InventoryService.method.getRegistry, { registryId: policy?.registryId ?? "" }, { enabled: policy?.registryId !== undefined });
   const apps = useRPC(ApplicationService.method.listApplications, { workspaceId: selectedWorkspaceID, limit: 24 }, { enabled: workspace !== undefined });
   const [applicationID, setApplicationID] = useState("");
@@ -163,12 +163,12 @@ function SetupChecks({
     { enabled: running && servingRevision > 0n },
   );
 
-  const nodeCheck = checkQuery([policyStatus, ...(policy?.buildNodeId && policy?.runtimeNodeId ? [buildNode, runtimeNode] : [])], () => {
-    if (!policy?.buildNodeId || !policy.runtimeNodeId) {
-      return { state: "待处理", detail: "在平台策略中选择构建和运行节点。请先登记并启动 worker。" };
+  const clusterCheck = checkQuery([policyStatus, ...(policy?.buildClusterId && policy?.runtimeClusterId ? [buildCluster, runtimeCluster] : [])], () => {
+    if (!policy?.buildClusterId || !policy.runtimeClusterId) {
+      return { state: "待处理", detail: "在平台策略中选择构建和运行集群。请先登记并启动 worker。" };
     }
-    const problem = nodeProblem(buildNode.data?.node, true) || nodeProblem(runtimeNode.data?.node, false);
-    return problem ? { state: "待处理", detail: problem } : { state: "通过", detail: "策略中的构建和运行节点均已有在线资格。" };
+    const problem = clusterProblem(buildCluster.data?.cluster, true) || clusterProblem(runtimeCluster.data?.cluster, false);
+    return problem ? { state: "待处理", detail: problem } : { state: "通过", detail: "策略中的构建和运行集群均已有在线资格。" };
   });
   const registryCheck = checkQuery([policyStatus, ...(policy?.registryId ? [registry] : [])], () => {
     if (!policy?.registryId) return { state: "待处理", detail: "请添加输出仓库并在平台策略中选用。" };
@@ -179,14 +179,14 @@ function SetupChecks({
   const ingressCheck = checkQuery(
     [
       policyStatus,
-      ...(policy?.runtimeNodeId ? [runtimeNode] : []),
+      ...(policy?.runtimeClusterId ? [runtimeCluster] : []),
       ...(app ? [runtime] : []),
       ...(running && servingRevision > 0n ? [servingConfig] : []),
     ],
     () => {
       if (!policy?.baseDomain) return { state: "待处理", detail: "请设置应用根域名并配置 DNS 与 HTTPS 入口。" };
-      if (!runtimeNode.data?.node?.ingressReady || nodeProblem(runtimeNode.data.node, false)) {
-        return { state: "待处理", detail: `${policy.baseDomain} 已配置，运行节点尚未通过入口资格检查。` };
+      if (!runtimeCluster.data?.cluster?.ingressReady || clusterProblem(runtimeCluster.data.cluster, false)) {
+        return { state: "待处理", detail: `${policy.baseDomain} 已配置，运行集群尚未通过入口资格检查。` };
       }
       return running && servingConfig.data?.config?.type === "HTTP"
         ? { state: "通过", detail: `「${app?.name}」的当前发布已通过入口探测。` }
@@ -204,7 +204,7 @@ function SetupChecks({
       : { state: "待处理", detail: `「${app.name}」当前没有可验证的运行版本，请查看部署状态。` };
   });
 
-  const checks = [nodeCheck, registryCheck, ingressCheck, workspaceCheck, appCheck];
+  const checks = [clusterCheck, registryCheck, ingressCheck, workspaceCheck, appCheck];
   const passed = checks.filter((c) => c.state === "通过").length;
 
   return (
@@ -240,13 +240,13 @@ function SetupChecks({
       </div>
 
       <ol className="divide-y">
-        <Step index={1} title="执行集群" check={nodeCheck}>
+        <Step index={1} title="执行集群" check={clusterCheck}>
           <div className="flex flex-wrap gap-3 text-xs">
-            <Link className="text-link" to="/platform/nodes">
-              管理执行节点
+            <Link className="text-link" to="/platform/clusters">
+              管理集群
             </Link>
             <Link className="text-link" to="/platform/policy">
-              选择策略节点
+              选择策略集群
             </Link>
           </div>
         </Step>

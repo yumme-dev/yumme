@@ -27,8 +27,8 @@ type Resources struct {
 // through LoadExecutionPolicy instead of duplicating the JSON parsing, and
 // freeze the returned revision into their own execution records.
 type ExecutionPolicySpec struct {
-	BuildNodeID         string    `json:"buildNodeId"`
-	RuntimeNodeID       string    `json:"runtimeNodeId"`
+	BuildClusterID      string    `json:"build_cluster_id"`
+	RuntimeClusterID    string    `json:"runtime_cluster_id"`
 	RegistryID          string    `json:"registryId"`
 	RepositoryPrefix    string    `json:"repositoryPrefix"`
 	BaseDomain          string    `json:"baseDomain"`
@@ -37,27 +37,27 @@ type ExecutionPolicySpec struct {
 	AutoRecoveryEnabled bool      `json:"autoRecoveryEnabled"`
 }
 
-type NodeInput struct {
+type ClusterInput struct {
 	Name, WorkerID string
 	Capacity       int
 	// ConcurrencyMode is AUTO (default when empty) or MANUAL; invalid values
 	// are rejected with authorization.ErrInvalid.
 	ConcurrencyMode string
 }
-type UpdateNodeInput struct {
+type UpdateClusterInput struct {
 	Name, Status string
 	Capacity     int
-	// ConcurrencyMode empty preserves the node's current mode; otherwise it
+	// ConcurrencyMode empty preserves the cluster's current mode; otherwise it
 	// must be a valid AUTO/MANUAL value.
 	ConcurrencyMode  string
 	ExpectedRevision int64
 }
-type NodeView struct {
+type ClusterView struct {
 	ID              string     `json:"id"`
 	Name            string     `json:"name"`
 	WorkerID        string     `json:"workerId"`
 	Status          string     `json:"status"`
-	ClusterNodeUID  string     `json:"clusterNodeUid"`
+	ClusterUID      string     `json:"clusterUid"`
 	OS              string     `json:"os"`
 	Arch            string     `json:"arch"`
 	ConnectedAt     *time.Time `json:"connectedAt,omitempty"`
@@ -75,9 +75,9 @@ type NodeView struct {
 	EffectiveCapacity int    `json:"effectiveCapacity"`
 	Revision          int64  `json:"revision"`
 }
-type NodePage struct {
-	Items      []NodeView `json:"items"`
-	NextCursor string     `json:"nextCursor,omitempty"`
+type ClusterPage struct {
+	Clusters   []ClusterView `json:"clusters"`
+	NextCursor string        `json:"nextCursor,omitempty"`
 }
 
 type RegistryInput struct{ Name, URL, RepositoryPrefix, Username, Password string }
@@ -103,15 +103,15 @@ type RegistryPage struct {
 }
 
 type PolicyInput struct {
-	BuildNodeID, RuntimeNodeID, RegistryID, RepositoryPrefix, BaseDomain string
-	ResourceDefault, ResourceLimits                                      Resources
-	AutoRecoveryEnabled                                                  bool
-	ExpectedRevision                                                     int64
+	BuildClusterID, RuntimeClusterID, RegistryID, RepositoryPrefix, BaseDomain string
+	ResourceDefault, ResourceLimits                                            Resources
+	AutoRecoveryEnabled                                                        bool
+	ExpectedRevision                                                           int64
 }
 type PolicyView struct {
 	Revision            int64     `json:"revision"`
-	BuildNodeID         string    `json:"buildNodeId"`
-	RuntimeNodeID       string    `json:"runtimeNodeId"`
+	BuildClusterID      string    `json:"buildClusterId"`
+	RuntimeClusterID    string    `json:"runtimeClusterId"`
 	RegistryID          string    `json:"registryId"`
 	RepositoryPrefix    string    `json:"repositoryPrefix"`
 	BaseDomain          string    `json:"baseDomain"`
@@ -149,8 +149,8 @@ func (c *RegistryCredential) Clear() { clear(c.Password); c.Password = nil }
 type ExecutionSummary struct {
 	PolicyRevision      int64     `json:"policyRevision"`
 	Platform            string    `json:"platform"`
-	NodeID              string    `json:"nodeId"`
-	NodeName            string    `json:"nodeName"`
+	ClusterID           string    `json:"clusterId"`
+	ClusterName         string    `json:"clusterName"`
 	ImageRepository     string    `json:"imageRepository"`
 	DefaultDomain       string    `json:"defaultDomain,omitempty"`
 	ResourceDefault     Resources `json:"resourceDefault"`
@@ -162,37 +162,49 @@ type ExecutionSummary struct {
 	EnvironmentSlug     string    `json:"environmentSlug,omitempty"`
 }
 
+// EnvironmentClusterView is one runtime cluster bound to an environment via
+// environment_clusters; IsDefault marks the environment's default cluster.
+type EnvironmentClusterView struct {
+	ClusterID   string `json:"clusterId"`
+	ClusterName string `json:"clusterName"`
+	IsDefault   bool   `json:"isDefault"`
+}
+
 // EnvironmentView is the read model for one named deployment environment
-// (cluster node, optional build node, image registry, base domain, and defaults).
+// (bound runtime clusters with a default, optional build cluster, image
+// registry, base domain, and resource defaults).
 type EnvironmentView struct {
-	ID                  string    `json:"id"`
-	Slug                string    `json:"slug"`
-	Name                string    `json:"name"`
-	Description         string    `json:"description"`
-	ClusterNodeID       string    `json:"clusterNodeId"`
-	ClusterNodeName     string    `json:"clusterNodeName"`
-	BuildNodeID         string    `json:"buildNodeId,omitempty"`
-	RegistryID          string    `json:"registryId"`
-	RepositoryPrefix    string    `json:"repositoryPrefix"`
-	BaseDomain          string    `json:"baseDomain"`
-	ResourceDefault     Resources `json:"resourceDefault"`
-	ResourceLimits      Resources `json:"resourceLimits"`
-	AutoRecoveryEnabled bool      `json:"autoRecoveryEnabled"`
-	SortOrder           int32     `json:"sortOrder"`
-	IsDefault           bool      `json:"isDefault"`
-	Revision            int64     `json:"revision"`
-	CreatedAt           time.Time `json:"createdAt"`
-	UpdatedAt           time.Time `json:"updatedAt"`
+	ID                  string                   `json:"id"`
+	Slug                string                   `json:"slug"`
+	Name                string                   `json:"name"`
+	Description         string                   `json:"description"`
+	DefaultClusterID    string                   `json:"defaultClusterId"`
+	DefaultClusterName  string                   `json:"defaultClusterName"`
+	BuildClusterID      string                   `json:"buildClusterId,omitempty"`
+	Clusters            []EnvironmentClusterView `json:"clusters"`
+	RegistryID          string                   `json:"registryId"`
+	RepositoryPrefix    string                   `json:"repositoryPrefix"`
+	BaseDomain          string                   `json:"baseDomain"`
+	ResourceDefault     Resources                `json:"resourceDefault"`
+	ResourceLimits      Resources                `json:"resourceLimits"`
+	AutoRecoveryEnabled bool                     `json:"autoRecoveryEnabled"`
+	SortOrder           int32                    `json:"sortOrder"`
+	IsDefault           bool                     `json:"isDefault"`
+	Revision            int64                    `json:"revision"`
+	CreatedAt           time.Time                `json:"createdAt"`
+	UpdatedAt           time.Time                `json:"updatedAt"`
 }
 
 // CreateEnvironmentInput carries global-admin parameters for creating one
-// named deployment environment.
+// named deployment environment. ClusterIDs lists the bound runtime clusters
+// (deduplicated, at least one) and DefaultClusterID must be one of them.
 type CreateEnvironmentInput struct {
 	Slug                string
 	Name                string
 	Description         string
-	ClusterNodeID       string
-	BuildNodeID         string
+	ClusterIDs          []string
+	DefaultClusterID    string
+	BuildClusterID      string
 	RegistryID          string
 	RepositoryPrefix    string
 	BaseDomain          string
@@ -204,12 +216,15 @@ type CreateEnvironmentInput struct {
 }
 
 // UpdateEnvironmentInput carries global-admin updates to an existing
-// deployment environment guarded by ExpectedRevision.
+// deployment environment guarded by ExpectedRevision. ClusterIDs replaces the
+// full bound cluster set; unbinding a cluster is rejected while any active
+// runtime state still targets it.
 type UpdateEnvironmentInput struct {
 	Name                string
 	Description         string
-	ClusterNodeID       string
-	BuildNodeID         string
+	ClusterIDs          []string
+	DefaultClusterID    string
+	BuildClusterID      string
 	RegistryID          string
 	RepositoryPrefix    string
 	BaseDomain          string

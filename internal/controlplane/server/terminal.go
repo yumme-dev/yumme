@@ -12,11 +12,11 @@ import (
 	"gorm.io/gorm"
 )
 
-// terminalTargets resolves the browser terminal route onto the worker node
-// that currently hosts the application in the target environment: it enforces
+// terminalTargets resolves the browser terminal route onto the cluster that
+// currently hosts the application in the target environment: it enforces
 // authorization.RuntimeWrite inside the access layer, resolves the environment
 // (default when envIDOrSlug is empty), and reads the frozen placement from
-// application_runtime_states (node identity columns), plus the workspace slug
+// application_runtime_states (cluster identity columns), plus the workspace slug
 // and application name. authorization errors are passed through unchanged so
 // the terminal handler maps them onto 401/403/404/503.
 type terminalTargets struct {
@@ -30,38 +30,33 @@ func (t terminalTargets) ResolveTerminalTarget(ctx context.Context, principal au
 		if _, _, err := t.access.Application(tx, current, workspaceID, appID, authorization.RuntimeWrite); err != nil {
 			return err
 		}
-		env, envFound, err := inventory.ResolveEnvironment(tx, envIDOrSlug)
+		env, _, err := inventory.ResolveEnvironment(tx, envIDOrSlug)
 		if err != nil {
 			return err
 		}
 		var row struct {
-			NodeID string
-			Slug   string
-			Name   string
+			ClusterID string
+			Slug      string
+			Name      string
 		}
 		// application_runtime_states carries one row per (application, environment):
-		// the frozen node_id is the owning cluster node; undeployed environments
+		// the frozen cluster_id is the owning cluster; undeployed environments
 		// return not_found to avoid leaking resource existence.
 		query := tx.Table("application_runtime_states").
-			Select("application_runtime_states.node_id AS node_id, workspaces.slug AS slug, applications.name AS name").
+			Select("application_runtime_states.cluster_id AS cluster_id, workspaces.slug AS slug, applications.name AS name").
 			Joins("JOIN workspaces ON workspaces.id = application_runtime_states.workspace_id").
 			Joins("JOIN applications ON applications.id = application_runtime_states.application_id").
-			Where("application_runtime_states.workspace_id = ? AND application_runtime_states.application_id = ? AND application_runtime_states.node_id IS NOT NULL", workspaceID, appID)
-		if envFound && env.IsDefault {
-			query = query.Where("application_runtime_states.environment_id IN (?, 0)", env.ID).
-				Order("CASE WHEN application_runtime_states.environment_id = 0 THEN 1 ELSE 0 END")
-		} else {
-			query = query.Where("application_runtime_states.environment_id = ?", env.ID)
-		}
+			Where("application_runtime_states.workspace_id = ? AND application_runtime_states.application_id = ? AND application_runtime_states.cluster_id IS NOT NULL", workspaceID, appID).
+			Where("application_runtime_states.environment_id = ?", env.ID)
 		err = query.Take(&row).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && row.NodeID == "") {
+		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && row.ClusterID == "") {
 			return authorization.ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
 		target = terminal.Target{
-			NodeID:          row.NodeID,
+			ClusterID:       row.ClusterID,
 			WorkspaceID:     workspaceID,
 			ApplicationID:   appID,
 			SpaceSlug:       row.Slug,

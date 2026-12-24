@@ -30,8 +30,8 @@ func insertStarvationBuilds(t *testing.T, e environment, count int) []string {
 	for i := 1; i <= count; i++ {
 		id := fmt.Sprintf("9%03d", i)
 		ids = append(ids, id)
-		mustExec(t, e.db, `INSERT INTO builds(id,workspace_id,application_id,actor_id,actor_auth_version,source_snapshot_id,source_sha256,config_revision,config_snapshot,policy_revision,node_id,registry_id,repository,tag,platform,execution_snapshot,auto_deploy,runtime_config_revision,expected_serving_release,state,artifact_state,artifact_verified_at,artifact_digest,desired_state,deadline_at) VALUES (?,'201','302','101',1,?,?,0,'{}'::jsonb,1,?,?,?,?,'linux/amd64','{}'::jsonb,TRUE,1,NULL,'SUCCEEDED','VERIFIED',NOW(),?,'RUN',NOW()+INTERVAL '1 hour')`,
-			id, "302", strings.Repeat("c", 64), e.node.ID, e.registry.ID, "registry.example.com/tenant/302-starve-"+id, id, "sha256:"+strings.Repeat("e", 64))
+		mustExec(t, e.db, `INSERT INTO builds(id,workspace_id,application_id,actor_id,actor_auth_version,source_snapshot_id,source_sha256,config_revision,config_snapshot,policy_revision,cluster_id,registry_id,repository,tag,platform,execution_snapshot,auto_deploy,runtime_config_revision,expected_serving_release,state,artifact_state,artifact_verified_at,artifact_digest,desired_state,deadline_at) VALUES (?,'201','302','101',1,?,?,0,'{}'::jsonb,1,?,?,?,?,'linux/amd64','{}'::jsonb,TRUE,1,NULL,'SUCCEEDED','VERIFIED',NOW(),?,'RUN',NOW()+INTERVAL '1 hour')`,
+			id, "302", strings.Repeat("c", 64), e.cluster.ID, e.registry.ID, "registry.example.com/tenant/302-starve-"+id, id, "sha256:"+strings.Repeat("e", 64))
 	}
 	return ids
 }
@@ -215,7 +215,7 @@ func TestResumeBackoffSharedAcrossReplicas(t *testing.T) {
 	if dispatch.Action != Reconcile || dispatch.ReleaseID != r.Release.ID {
 		t.Fatalf("replica A must synthesize the resume dispatch: %+v", dispatch)
 	}
-	key := resumeBackoffKey(e.worker.NodeID, r.Release.ID)
+	key := resumeBackoffKey(e.worker.ClusterID, r.Release.ID)
 	pttl, err := client.PTTL(ctx, key).Result()
 	if err != nil || pttl <= 0 || pttl > resumeBackoffWindow {
 		t.Fatalf("resume claim must carry the window TTL: %v %v", pttl, err)

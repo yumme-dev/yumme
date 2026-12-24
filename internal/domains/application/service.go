@@ -1,4 +1,4 @@
-// Package application 实现应用业务边界；应用不能覆盖平台节点、仓库与架构。
+// Package application 实现应用业务边界；应用不能覆盖平台集群、仓库与架构。
 package application
 
 import (
@@ -31,11 +31,11 @@ var namePattern = regexp.MustCompile(`^[a-z](-?[a-z0-9])*$`)
 // 应用已停止且无在途部署，应用域不直查运行状态表。
 type RuntimeGuard interface {
 	StoppedForArchive(tx *gorm.DB, workspaceID, applicationID string) (bool, error)
-	CleanupPlacement(tx *gorm.DB, workspaceID, applicationID string) (nodeID, clusterUID string, err error)
+	CleanupPlacement(tx *gorm.DB, workspaceID, applicationID string) (clusterID, clusterUID string, err error)
 }
 
 type BuildHistory interface {
-	CleanupBuildNode(tx *gorm.DB, workspaceID, applicationID string) (string, error)
+	CleanupBuildCluster(tx *gorm.DB, workspaceID, applicationID string) (string, error)
 }
 
 type Service struct {

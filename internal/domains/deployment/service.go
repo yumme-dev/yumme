@@ -372,23 +372,15 @@ func (s *Service) latestConfigRevision(tx *gorm.DB, ws, app, envID string) (int6
 	if s.configs == nil {
 		return 0, false, ErrNotReady
 	}
-	if envID != "" && envID != "0" {
-		if ec, ok := s.configs.(envRuntimeConfigs); ok {
-			return ec.LatestRevisionForEnv(tx, ws, app, envID)
-		}
-	}
-	return s.configs.LatestRevision(tx, ws, app)
+	// The env-scoped runtime config contract is required on the interface;
+	// ""/"0" resolve to the default environment inside the runtime config domain.
+	return s.configs.LatestRevisionForEnv(tx, ws, app, envID)
 }
 func (s *Service) materializeForEnv(tx *gorm.DB, ws, app, envID string, revision int64) (runtimeconfig.Materialized, error) {
 	if s.configs == nil {
 		return runtimeconfig.Materialized{}, ErrNotReady
 	}
-	if envID != "" && envID != "0" {
-		if ec, ok := s.configs.(envRuntimeConfigs); ok {
-			return ec.MaterializeForDeploymentEnv(tx, ws, app, envID, revision)
-		}
-	}
-	return s.configs.MaterializeForDeployment(tx, ws, app, revision)
+	return s.configs.MaterializeForDeploymentEnv(tx, ws, app, envID, revision)
 }
 
 // CreateDeployment 先读取已授权快照、事务外独立验证镜像（直接镜像发布跳过核实，
@@ -508,9 +500,9 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if fresh {
 			// 首次发布：六个冻结位置列原子写入运行状态行（连同下面的 Save
 			// 一起落库），满足 application_runtime_states_placement_check。
-			state.NodeID = optional(placement.NodeID)
+			state.ClusterID = optional(placement.ClusterID)
 			state.WorkerID = placement.WorkerID
-			state.ClusterNodeUID = placement.ClusterNodeUID
+			state.ClusterUID = placement.ClusterUID
 			state.PolicyRevision = &placement.PolicyRevision
 			state.RuntimeType = placement.RuntimeType
 			state.DefaultDomain = placement.DefaultDomain
@@ -549,14 +541,14 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, state stat
 	}
 	var (
 		revision       int64
-		clusterNodeID  string
+		clusterID      string
 		baseDomain     string
 		resourceLimits inventory.Resources
 		autoRecovery   bool
 	)
 	if env.HasRow {
 		revision = env.Revision
-		clusterNodeID = env.ClusterNodeID
+		clusterID = env.DefaultClusterID
 		baseDomain = env.BaseDomain
 		resourceLimits = env.ResourceLimits
 		autoRecovery = env.AutoRecoveryEnabled
@@ -576,7 +568,7 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, state stat
 			return fail(err)
 		}
 		revision = policyRev
-		clusterNodeID = spec.RuntimeNodeID
+		clusterID = spec.RuntimeClusterID
 		baseDomain = spec.BaseDomain
 		resourceLimits = spec.ResourceLimits
 		autoRecovery = spec.AutoRecoveryEnabled
@@ -585,32 +577,31 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, state stat
 		return fail(authorization.ErrConflict)
 	}
 	frozen := placementFrozen(state)
-	nodeID := clusterNodeID
 	if frozen {
-		// 位置已冻结：资格校验针对冻结节点，策略换节点不迁移既有应用。
-		nodeID = text(state.NodeID)
+		// 位置已冻结：资格校验针对冻结集群，策略换集群不迁移既有应用。
+		clusterID = text(state.ClusterID)
 	}
-	var node nodeRecord
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&node, "id = ?", nodeID).Error; err != nil {
+	var cluster clusterRecord
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&cluster, "id = ?", clusterID).Error; err != nil {
 		return fail(err)
 	}
-	if !runtimeNodeReady(node, config.Type == runtimeconfig.TypeHTTP) {
+	if !runtimeClusterReady(cluster, config.Type == runtimeconfig.TypeHTTP) {
 		return fail(ErrNotReady)
 	}
-	// The node's OS/arch decides the execution platform (linux/amd64 or
+	// The cluster's OS/arch decides the execution platform (linux/amd64 or
 	// linux/arm64); callers freeze it into the release snapshot.
-	nodePlatform, _ := platform.FromOSArch(node.OS, node.Arch)
+	nodePlatform, _ := platform.FromOSArch(cluster.OS, cluster.Arch)
 	if config.Resources.CPULimitMilli > resourceLimits.CPUMillis || config.Resources.MemoryLimitMiB > resourceLimits.MemoryMiB {
 		return fail(invalid("运行资源超过实例配额"))
 	}
 	if frozen {
-		if state.WorkerID != node.WorkerID || state.ClusterNodeUID != node.ClusterNodeUID || state.RuntimeType != config.Type {
+		if state.WorkerID != cluster.WorkerID || state.ClusterUID != cluster.ClusterUID || state.RuntimeType != config.Type {
 			return fail(invalid("运行位置和类型已固定，不能隐式迁移"))
 		}
-		out = Placement{WorkspaceID: ws, ApplicationID: app, NodeID: node.ID, WorkerID: state.WorkerID, ClusterNodeUID: state.ClusterNodeUID, PolicyRevision: *state.PolicyRevision, RuntimeType: state.RuntimeType, DefaultDomain: state.DefaultDomain}
+		out = Placement{WorkspaceID: ws, ApplicationID: app, ClusterID: cluster.ID, WorkerID: state.WorkerID, ClusterUID: state.ClusterUID, PolicyRevision: *state.PolicyRevision, RuntimeType: state.RuntimeType, DefaultDomain: state.DefaultDomain}
 		return out, autoRecovery, false, nodePlatform, nil
 	}
-	out = Placement{WorkspaceID: ws, ApplicationID: app, NodeID: node.ID, WorkerID: node.WorkerID, ClusterNodeUID: node.ClusterNodeUID, PolicyRevision: revision, RuntimeType: config.Type}
+	out = Placement{WorkspaceID: ws, ApplicationID: app, ClusterID: cluster.ID, WorkerID: cluster.WorkerID, ClusterUID: cluster.ClusterUID, PolicyRevision: revision, RuntimeType: config.Type}
 	if config.Type == runtimeconfig.TypeHTTP {
 		// 默认地址：默认环境为 <应用名>-<地址后缀>.<根域名>；非默认环境为
 		// <应用名>-<环境标识>-<地址后缀>.<根域名>（优先使用 application_environments
@@ -635,10 +626,10 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, state stat
 	}
 	return out, autoRecovery, true, nodePlatform, nil
 }
-func runtimeNodeReady(v nodeRecord, http bool) bool {
+func runtimeClusterReady(v clusterRecord, http bool) bool {
 	now := time.Now()
 	_, platformOK := platform.FromOSArch(v.OS, v.Arch)
-	return v.Status == "ACTIVE" && platformOK && v.ClusterNodeUID != "" && v.RuntimeReady && v.MetricsReady && (!http || v.IngressReady) && v.LastSeen != nil && now.Sub(*v.LastSeen) <= 90*time.Second && !v.LastSeen.After(now.Add(30*time.Second))
+	return v.Status == "ACTIVE" && platformOK && v.ClusterUID != "" && v.RuntimeReady && v.MetricsReady && (!http || v.IngressReady) && v.LastSeen != nil && now.Sub(*v.LastSeen) <= 90*time.Second && !v.LastSeen.After(now.Add(30*time.Second))
 }
 func releaseDomains(config runtimeconfig.View, placement Placement) []string {
 	// 空域名必须序列化为 JSON 数组，后台进程无域名。

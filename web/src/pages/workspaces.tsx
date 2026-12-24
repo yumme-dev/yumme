@@ -1533,10 +1533,10 @@ function AppIdentityHeader({
               </Select>
             )}
             {activeEnvironment?.isDefault && <Badge variant="secondary">默认</Badge>}
-            {activeEnvironment?.clusterNodeName && (
+            {activeEnvironment?.clusterName && (
               <Badge variant="outline" className="gap-1 font-mono text-xs">
                 <Server className="size-3" aria-hidden="true" />
-                {activeEnvironment.clusterNodeName}
+                {activeEnvironment.clusterName}
               </Badge>
             )}
             {(activeEnvironment?.defaultDomain || activeEnvironment?.internalHost) && (
@@ -1655,7 +1655,7 @@ function EnableEnvironmentDialog({
                     {candidates.map((env) => (
                       <SelectItem key={env.id} value={env.id}>
                         {env.name} ({env.slug})
-                        {env.clusterNodeName ? ` · ${env.clusterNodeName}` : ""}
+                        {env.defaultClusterName ? ` · ${env.defaultClusterName}` : ""}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -1667,10 +1667,10 @@ function EnableEnvironmentDialog({
                     <dt>环境标识</dt>
                     <dd className="font-mono text-foreground">{chosen.slug}</dd>
                   </div>
-                  {chosen.clusterNodeName && (
+                  {chosen.defaultClusterName && (
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <dt>目标集群节点</dt>
-                      <dd className="font-mono text-foreground">{chosen.clusterNodeName}</dd>
+                      <dt>默认集群</dt>
+                      <dd className="font-mono text-foreground">{chosen.defaultClusterName}</dd>
                     </div>
                   )}
                   {chosen.baseDomain && (

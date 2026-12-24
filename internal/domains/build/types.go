@@ -35,7 +35,7 @@ var (
 	ErrSourceExpired = errors.New("源码快照已过期")
 	ErrSourceInvalid = errors.New("源码快照不可构建")
 	ErrSequence      = errors.New("事件或日志序号不连续")
-	ErrNoCapacity    = errors.New("没有可领取的构建或节点容量不足")
+	ErrNoCapacity    = errors.New("没有可领取的构建或集群容量不足")
 	ErrVerification  = errors.New("产物独立验证失败")
 )
 
@@ -155,7 +155,7 @@ type View struct {
 	ConfigRevision         int64      `json:"configRevision"`
 	Config                 Config     `json:"config"`
 	PolicyRevision         int64      `json:"policyRevision"`
-	NodeID                 string     `json:"nodeId"`
+	ClusterID              string     `json:"clusterId"`
 	Repository             string     `json:"repository"`
 	Platform               string     `json:"platform"`
 	State                  string     `json:"state"`
@@ -180,14 +180,14 @@ type Page struct {
 
 // WorkerIdentity 只能由已验证 mTLS 的内部网关构造，不能从业务请求正文获得。
 // 每次调用仍复核登记证书和数据库分配；不保存长连接内存授权缓存。
-type WorkerIdentity struct{ NodeID, WorkerID, CertificateSerial string }
+type WorkerIdentity struct{ ClusterID, WorkerID, CertificateSerial string }
 type Dispatch struct {
 	BuildID, AttemptID, WorkspaceID, ApplicationID string
 	// SpaceSlug 空间标识：worker 据此派生按空间的构建/运行命名空间（2026-10-26 设计）。
-	SpaceSlug                         string
-	NodeID, WorkerID, JobName, JobUID string
-	Command                           string
-	SourceSnapshotID, SourceSHA256    string
+	SpaceSlug                            string
+	ClusterID, WorkerID, JobName, JobUID string
+	Command                              string
+	SourceSnapshotID, SourceSHA256       string
 	// Git provenance: populated for SourceTypeGit builds only; for snapshot
 	// builds all four stay empty and the worker pulls the source snapshot.
 	SourceType                string

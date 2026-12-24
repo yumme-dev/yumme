@@ -7,10 +7,10 @@ service InventoryService {
   // Configure the build role and build concurrency of one reported cluster machine;
   // the change is pushed to the owning worker and takes effect on its next heartbeat.
   rpc ConfigureClusterMachineBuild(ConfigureClusterMachineBuildRequest) returns (ConfigureClusterMachineBuildResponse);
-  rpc ListNodes(ListNodesRequest) returns (ListNodesResponse);
-  rpc GetNode(GetNodeRequest) returns (GetNodeResponse);
-  rpc CreateNode(CreateNodeRequest) returns (CreateNodeResponse);
-  rpc UpdateNode(UpdateNodeRequest) returns (UpdateNodeResponse);
+  rpc ListClusters(ListClustersRequest) returns (ListClustersResponse);
+  rpc GetCluster(GetClusterRequest) returns (GetClusterResponse);
+  rpc CreateCluster(CreateClusterRequest) returns (CreateClusterResponse);
+  rpc UpdateCluster(UpdateClusterRequest) returns (UpdateClusterResponse);
   rpc ListRegistries(ListRegistriesRequest) returns (ListRegistriesResponse);
   rpc GetRegistry(GetRegistryRequest) returns (GetRegistryResponse);
   rpc CreateRegistry(CreateRegistryRequest) returns (CreateRegistryResponse);
@@ -46,8 +46,8 @@ service InventoryService {
   rpc DeleteEnvironment(DeleteEnvironmentRequest) returns (DeleteEnvironmentResponse);
   rpc SetDefaultEnvironment(SetDefaultEnvironmentRequest) returns (SetDefaultEnvironmentResponse);
 }
-message ExecutionNode {
-  string id = 1; string name = 2; string worker_id = 3; string status = 4; string cluster_node_uid = 5;
+message Cluster {
+  string id = 1; string name = 2; string worker_id = 3; string status = 4; string cluster_uid = 5;
   string os = 6; string arch = 7; string connected_at = 8; string last_seen = 9;
   bool build_ready = 10; bool runtime_ready = 11; bool ingress_ready = 12; bool metrics_ready = 13;
   string readiness_reason = 14; int32 capacity = 15; int64 revision = 16;
@@ -59,26 +59,26 @@ message RegistryConnection {
 }
 message ExecutionResources { int64 cpu_millis = 1; int64 memory_mib = 2; }
 message ExecutionPolicy {
-  int64 revision = 1; string build_node_id = 2; string runtime_node_id = 3;
+  int64 revision = 1; string build_cluster_id = 2; string runtime_cluster_id = 3;
   string registry_id = 4; string repository_prefix = 5; string base_domain = 6;
   ExecutionResources resource_default = 7; ExecutionResources resource_limits = 8;
   bool auto_recovery_enabled = 9; string created_at = 10;
 }
 message ExecutionSummary {
-  int64 policy_revision = 1; string platform = 2; string node_id = 3; string node_name = 4;
+  int64 policy_revision = 1; string platform = 2; string cluster_id = 3; string cluster_name = 4;
   string image_repository = 5; string default_domain = 6; ExecutionResources resource_default = 7;
   ExecutionResources resource_limits = 8; bool auto_recovery_enabled = 9; bool ready = 10; string reason = 11;
   // Resolved deployment environment; "" resolves to the built-in default.
   string environment_id = 12; string environment_slug = 13;
 }
-message ListNodesRequest { int32 limit = 1; string cursor = 2; }
-message ListNodesResponse { repeated ExecutionNode nodes = 1; string next_cursor = 2; }
-message GetNodeRequest { string node_id = 1; }
-message GetNodeResponse { ExecutionNode node = 1; }
-message CreateNodeRequest { string name = 1; string worker_id = 2; int32 capacity = 3; string concurrency_mode = 4; }
-message CreateNodeResponse { ExecutionNode node = 1; }
-message UpdateNodeRequest { string node_id = 1; string name = 2; string status = 3; int32 capacity = 4; int64 expected_revision = 5; string concurrency_mode = 6; }
-message UpdateNodeResponse { ExecutionNode node = 1; }
+message ListClustersRequest { int32 limit = 1; string cursor = 2; }
+message ListClustersResponse { repeated Cluster clusters = 1; string next_cursor = 2; }
+message GetClusterRequest { string cluster_id = 1; }
+message GetClusterResponse { Cluster cluster = 1; }
+message CreateClusterRequest { string name = 1; string worker_id = 2; int32 capacity = 3; string concurrency_mode = 4; }
+message CreateClusterResponse { Cluster cluster = 1; }
+message UpdateClusterRequest { string cluster_id = 1; string name = 2; string status = 3; int32 capacity = 4; int64 expected_revision = 5; string concurrency_mode = 6; }
+message UpdateClusterResponse { Cluster cluster = 1; }
 message ListRegistriesRequest { int32 limit = 1; string cursor = 2; }
 message ListRegistriesResponse { repeated RegistryConnection registries = 1; string next_cursor = 2; }
 message GetRegistryRequest { string registry_id = 1; }
@@ -90,7 +90,7 @@ message UpdateRegistryResponse { RegistryConnection registry = 1; }
 message GetExecutionPolicyRequest { int64 revision = 1; }
 message GetExecutionPolicyResponse { ExecutionPolicy policy = 1; }
 message SaveExecutionPolicyRequest {
-  string build_node_id = 1; string runtime_node_id = 2; string registry_id = 3; string repository_prefix = 4; string base_domain = 5;
+  string build_cluster_id = 1; string runtime_cluster_id = 2; string registry_id = 3; string repository_prefix = 4; string base_domain = 5;
   ExecutionResources resource_default = 6; ExecutionResources resource_limits = 7; bool auto_recovery_enabled = 8; int64 expected_revision = 9;
 }
 message SaveExecutionPolicyResponse { ExecutionPolicy policy = 1; }
@@ -222,17 +222,23 @@ message TriggerPlatformUpgradeResponse {
   string migrate_job_name = 4;
   string message = 5;
 }
-// Deployment environment: one cluster node + build node + registry + base
-// domain combination applications are deployed into. The built-in default
-// environment carries the former instance-wide execution policy.
+// One runtime cluster bound to a deployment environment.
+message EnvironmentCluster {
+  string cluster_id = 1;
+  string cluster_name = 2;
+  bool is_default = 3;
+}
+// Deployment environment: one or more runtime clusters + optional build cluster
+// + registry + base domain combination applications are deployed into. The
+// built-in default environment carries the former instance-wide execution policy.
 message Environment {
   string id = 1;
   string slug = 2;
   string name = 3;
   string description = 4;
-  string cluster_node_id = 5;
-  string cluster_node_name = 6;
-  string build_node_id = 7;
+  string default_cluster_id = 5;
+  string default_cluster_name = 6;
+  string build_cluster_id = 7;
   string registry_id = 8;
   string repository_prefix = 9;
   string base_domain = 10;
@@ -244,25 +250,28 @@ message Environment {
   int64 revision = 16;
   string created_at = 17;
   string updated_at = 18;
+  repeated EnvironmentCluster clusters = 19;
 }
 message ListEnvironmentsRequest {}
 message ListEnvironmentsResponse { repeated Environment environments = 1; }
 message CreateEnvironmentRequest {
   string slug = 1; string name = 2; string description = 3;
-  string cluster_node_id = 4; string build_node_id = 5; string registry_id = 6;
+  string default_cluster_id = 4; string build_cluster_id = 5; string registry_id = 6;
   string repository_prefix = 7; string base_domain = 8;
   ExecutionResources resource_default = 9; ExecutionResources resource_limits = 10;
   bool auto_recovery_enabled = 11; int32 sort_order = 12; bool is_default = 13;
+  repeated string cluster_ids = 14;
 }
 message CreateEnvironmentResponse { Environment environment = 1; }
 // Update mutates an existing environment in place; expected_revision guards
 // concurrent edits. The slug is immutable after creation.
 message UpdateEnvironmentRequest {
   string environment_id = 1; string name = 2; string description = 3;
-  string cluster_node_id = 4; string build_node_id = 5; string registry_id = 6;
+  string default_cluster_id = 4; string build_cluster_id = 5; string registry_id = 6;
   string repository_prefix = 7; string base_domain = 8;
   ExecutionResources resource_default = 9; ExecutionResources resource_limits = 10;
   bool auto_recovery_enabled = 11; int32 sort_order = 12; int64 expected_revision = 13;
+  repeated string cluster_ids = 14;
 }
 message UpdateEnvironmentResponse { Environment environment = 1; }
 message DeleteEnvironmentRequest { string environment_id = 1; }

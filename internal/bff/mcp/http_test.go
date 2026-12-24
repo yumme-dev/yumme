@@ -299,8 +299,8 @@ func (f *fakeInventory) ResolveRuntimeForEnv(_ context.Context, _ authorization.
 }
 func (*fakeInventory) ListEnvironments(context.Context, authorization.Principal) ([]inventory.EnvironmentView, error) {
 	return []inventory.EnvironmentView{
-		{ID: "env_prod", Slug: "prod", Name: "Production", ClusterNodeID: "node_1", IsDefault: true, SortOrder: 10, Revision: 1},
-		{ID: "env_staging", Slug: "staging", Name: "Staging", ClusterNodeID: "node_2", IsDefault: false, SortOrder: 20, Revision: 1},
+		{ID: "env_prod", Slug: "prod", Name: "Production", DefaultClusterID: "cluster_1", DefaultClusterName: "cluster-1", Clusters: []inventory.EnvironmentClusterView{{ClusterID: "cluster_1", ClusterName: "cluster-1", IsDefault: true}}, IsDefault: true, SortOrder: 10, Revision: 1},
+		{ID: "env_staging", Slug: "staging", Name: "Staging", DefaultClusterID: "cluster_2", DefaultClusterName: "cluster-2", Clusters: []inventory.EnvironmentClusterView{{ClusterID: "cluster_2", ClusterName: "cluster-2", IsDefault: true}}, IsDefault: false, SortOrder: 20, Revision: 1},
 	}, nil
 }
 
@@ -443,20 +443,20 @@ func (f *fakeDeployments) Restart(_ context.Context, _ authorization.Principal, 
 func (*fakeInventory) CurrentBaseDomain(context.Context) (string, error) {
 	return "apps.example.com", nil
 }
-func (*fakeInventory) ListNodes(_ context.Context, p authorization.Principal, _ int, _ string) (inventory.NodePage, error) {
+func (*fakeInventory) ListClusters(_ context.Context, p authorization.Principal, _ int, _ string) (inventory.ClusterPage, error) {
 	if !p.InstanceAdmin {
-		return inventory.NodePage{}, authorization.ErrDenied
+		return inventory.ClusterPage{}, authorization.ErrDenied
 	}
-	return inventory.NodePage{}, nil
+	return inventory.ClusterPage{}, nil
 }
-func (*fakeInventory) GetNode(context.Context, authorization.Principal, string) (inventory.NodeView, error) {
-	return inventory.NodeView{}, nil
+func (*fakeInventory) GetCluster(context.Context, authorization.Principal, string) (inventory.ClusterView, error) {
+	return inventory.ClusterView{}, nil
 }
-func (*fakeInventory) CreateNode(context.Context, authorization.Principal, inventory.NodeInput) (inventory.NodeView, error) {
-	return inventory.NodeView{}, nil
+func (*fakeInventory) CreateCluster(context.Context, authorization.Principal, inventory.ClusterInput) (inventory.ClusterView, error) {
+	return inventory.ClusterView{}, nil
 }
-func (*fakeInventory) UpdateNode(context.Context, authorization.Principal, string, inventory.UpdateNodeInput) (inventory.NodeView, error) {
-	return inventory.NodeView{}, nil
+func (*fakeInventory) UpdateCluster(context.Context, authorization.Principal, string, inventory.UpdateClusterInput) (inventory.ClusterView, error) {
+	return inventory.ClusterView{}, nil
 }
 func (*fakeInventory) ListRegistries(context.Context, authorization.Principal, int, string) (inventory.RegistryPage, error) {
 	return inventory.RegistryPage{}, nil
@@ -842,12 +842,12 @@ func TestSDKModularToolsSecurityAndParity(t *testing.T) {
 		for _, tool := range list.Tools {
 			seen[tool.Name] = tool
 		}
-		for _, name := range []string{"me_get", "workspace_list", "workspace_create", "workspace_member_add", "user_create", "app_get", "app_create", "app_environments_list", "app_environment_enable", "environment_list", "deployment_promote", "runtime_config_get", "runtime_config_save", "runtime_config_compare", "runtime_config_restore", "source_snapshot_get", "source_upload_create", "source_upload_complete", "source_upload_files", "build_config_save", "build_create", "build_cancel", "build_retry", "build_logs", "execution_resolve", "audit_list", "platform_node_list", "runtime_setting_get", "runtime_setting_update", "oidc_provider_list", "oidc_provider_create", "oidc_provider_update", "oidc_provider_delete"} {
+		for _, name := range []string{"me_get", "workspace_list", "workspace_create", "workspace_member_add", "user_create", "app_get", "app_create", "app_environments_list", "app_environment_enable", "environment_list", "deployment_promote", "runtime_config_get", "runtime_config_save", "runtime_config_compare", "runtime_config_restore", "source_snapshot_get", "source_upload_create", "source_upload_complete", "source_upload_files", "build_config_save", "build_create", "build_cancel", "build_retry", "build_logs", "execution_resolve", "audit_list", "platform_cluster_list", "runtime_setting_get", "runtime_setting_update", "oidc_provider_list", "oidc_provider_create", "oidc_provider_update", "oidc_provider_delete"} {
 			if seen[name] == nil {
 				t.Errorf("缺少工具 %s", name)
 			}
 		}
-		for _, name := range []string{"workspace_invitation_list", "workspace_invitation_create", "workspace_invitation_revoke", "platform_allocation_get", "platform_allocation_set", "platform_node_qualification_list", "platform_node_qualification_register", "platform_node_qualification_revoke", "platform_settings_get", "platform_workspace_self_create_set", "source_preview"} {
+		for _, name := range []string{"workspace_invitation_list", "workspace_invitation_create", "workspace_invitation_revoke", "platform_allocation_get", "platform_allocation_set", "platform_node_list", "platform_node_get", "platform_node_create", "platform_node_update", "platform_node_registration_create", "platform_node_disable", "platform_node_enable", "platform_node_qualification_list", "platform_node_qualification_register", "platform_node_qualification_revoke", "platform_settings_get", "platform_workspace_self_create_set", "source_preview"} {
 			if seen[name] != nil {
 				t.Errorf("已删除概念的工具不应再注册: %s", name)
 			}
@@ -887,9 +887,9 @@ func TestSDKModularToolsSecurityAndParity(t *testing.T) {
 	}
 	// 普通成员 PAT 在平台管理接口应收到 PERMISSION_DENIED（与页面一致，不提权）。
 	memberSession := connectClient(t, ts.URL+ResourcePath, "ym_pat_member")
-	denied := call(t, memberSession, "platform_node_list", map[string]any{})
+	denied := call(t, memberSession, "platform_cluster_list", map[string]any{})
 	if !denied.IsError || !strings.Contains(contentJSON(t, denied), "PERMISSION_DENIED") {
-		t.Fatalf("普通成员越权访问平台节点未拒绝: %s", contentJSON(t, denied))
+		t.Fatalf("普通成员越权访问平台集群未拒绝: %s", contentJSON(t, denied))
 	}
 	for _, tc := range []struct {
 		name string

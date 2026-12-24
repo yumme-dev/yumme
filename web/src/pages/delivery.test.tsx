@@ -117,7 +117,7 @@ describe("构建与发布冻结交互", () => {
   it("无secret:write时不显示构建密钥管理或请求密钥列表", async () => {
     vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => ({ stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, method.name === "GetApplication" ? { application: { id: "a1", workspaceId: "w1", name: "app", capabilities: ["config:read"] } } : method.name === "GetWorkspace" ? { workspace: { id: "w1", slug: "w1" } } : { config: { dockerfile: "Dockerfile", context: "." } }) }));
     const secrets = vi.spyOn(platform.buildSecrets, "listBuildSecrets");
-    mount("/w/w1/apps/a1/settings/build");
+    mount("/w/w1/apps/a1/builds/settings");
     await screen.findByRole("heading", { name: "应用构建配置" });
     expect(screen.queryByRole("button", { name: "创建构建密钥" })).toBeNull();
     expect(secrets).not.toHaveBeenCalled();
@@ -151,7 +151,7 @@ describe("构建与发布冻结交互", () => {
   it("构建配置的 Dockerfile 路径可以留空并原样保存，由受理时自动选择", async () => {
     transport({ GetBuildConfig: { config: { dockerfile: "", context: "." }, revision: 2n } });
     const save = vi.spyOn(platform.builds, "saveBuildConfig").mockResolvedValue(create(SaveBuildConfigResponseSchema, { revision: 3n }));
-    mount("/w/w1/apps/a1/settings/build"); const user = userEvent.setup();
+    mount("/w/w1/apps/a1/builds/settings"); const user = userEvent.setup();
     const dockerfile = (await screen.findByLabelText("Dockerfile 路径（可选）")) as HTMLInputElement;
     expect(dockerfile.value).toBe("");
     expect(screen.getByText(/没有则由 Railpack 识别源码构建/)).toBeTruthy();

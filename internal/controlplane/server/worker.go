@@ -23,7 +23,7 @@ import (
 type workerGenerationGuard struct{ service *deployment.Service }
 
 func (g workerGenerationGuard) Check(ctx context.Context, identity deployment.WorkerIdentity, value workergateway.GenerationCheck) error {
-	return g.service.CheckGeneration(ctx, identity, value.WorkspaceID, value.ApplicationID, value.OperationID, value.ReleaseID, value.Generation, value.ClusterNodeUID)
+	return g.service.CheckGeneration(ctx, identity, value.WorkspaceID, value.ApplicationID, value.OperationID, value.ReleaseID, value.Generation, value.ClusterUID)
 }
 
 type workerCertificateRequest struct {
@@ -32,7 +32,10 @@ type workerCertificateRequest struct {
 }
 
 type workerCertificateResponse struct {
-	NodeID      string `json:"nodeId"`
+	// ClusterID serializes under the worker registration protocol's nodeId
+	// wire key; worker.proto is untouched in Stage 1, so the enrolled cluster
+	// ID keeps riding the legacy key (internal/infra/workerexec state).
+	ClusterID   string `json:"nodeId"`
 	WorkerID    string `json:"workerId"`
 	Serial      string `json:"serial"`
 	Certificate string `json:"certificate"`
@@ -91,7 +94,7 @@ func workerHandler(service *enrollment.Service, gateway *workergateway.Gateway) 
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(workerCertificateResponse{NodeID: issued.Identity.NodeID, WorkerID: issued.Identity.WorkerID, Serial: issued.Identity.Serial, Certificate: string(issued.CertificatePEM), CA: string(issued.CACertificatePEM), NotAfter: issued.Identity.NotAfter.Format("2006-01-02T15:04:05Z07:00"), RotateAfter: issued.RotateAfter.Format("2006-01-02T15:04:05Z07:00")})
+		_ = json.NewEncoder(w).Encode(workerCertificateResponse{ClusterID: issued.Identity.ClusterID, WorkerID: issued.Identity.WorkerID, Serial: issued.Identity.Serial, Certificate: string(issued.CertificatePEM), CA: string(issued.CACertificatePEM), NotAfter: issued.Identity.NotAfter.Format("2006-01-02T15:04:05Z07:00"), RotateAfter: issued.RotateAfter.Format("2006-01-02T15:04:05Z07:00")})
 	})
 }
 

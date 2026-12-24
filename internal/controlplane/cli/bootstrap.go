@@ -23,7 +23,7 @@ import (
 
 // BootstrapClusterInput describes the idempotent parameters of the single-host
 // / cluster all-in-one bootstrap. Qualifications, workspace allocations and
-// instance IDs are gone in the 30-table baseline: node readiness is self-probed
+// instance IDs are gone in the baseline schema: cluster readiness is self-probed
 // by the worker, and the execution policy is instance-global.
 type BootstrapClusterInput struct {
 	DatabaseURL      string
@@ -33,7 +33,7 @@ type BootstrapClusterInput struct {
 	AdminUsername    string
 	ClusterUID       string
 	WorkerID         string
-	NodeName         string
+	ClusterName      string
 	AppDomain        string
 	RegistryName     string
 	RegistryURL      string
@@ -47,7 +47,7 @@ type BootstrapClusterInput struct {
 
 // BootstrapClusterResult is the structured result printed for install scripts.
 type BootstrapClusterResult struct {
-	NodeID            string `json:"nodeId"`
+	ClusterID         string `json:"clusterId"`
 	WorkerID          string `json:"workerId"`
 	RegistrationToken string `json:"registrationToken,omitempty"`
 	RegistryID        string `json:"registryId,omitempty"`
@@ -57,7 +57,7 @@ type BootstrapClusterResult struct {
 	WorkspaceSlug     string `json:"workspaceSlug,omitempty"`
 }
 
-// RunBootstrapCluster idempotently bootstraps the cluster-level execution node,
+// RunBootstrapCluster idempotently bootstraps the default cluster,
 // registration token, output registry, platform policy and default workspace.
 // Every action runs through the real domain services with the real global
 // admin principal, preserving encryption and audit invariants.
@@ -83,8 +83,8 @@ func runBootstrapClusterWithDB(ctx context.Context, db *gorm.DB, in BootstrapClu
 	if in.WorkerID == "" {
 		in.WorkerID = "cluster-default"
 	}
-	if in.NodeName == "" {
-		in.NodeName = "默认集群"
+	if in.ClusterName == "" {
+		in.ClusterName = "默认集群"
 	}
 	if in.RegistryName == "" {
 		in.RegistryName = "内置私有仓库"
@@ -125,10 +125,10 @@ func runBootstrapClusterWithDB(ctx context.Context, db *gorm.DB, in BootstrapClu
 		WorkerID: in.WorkerID,
 	}
 
-	// 1. Idempotently ensure the cluster execution node exists. Node readiness
-	//    facts (build/runtime/ingress/metrics) are self-probed by the worker
-	//    after it connects; bootstrap never fabricates them.
-	node, found, err := findNodeByWorkerID(ctx, invSvc, principal, in.WorkerID)
+	// 1. Idempotently ensure the cluster row exists. Cluster readiness facts
+	//    (build/runtime/ingress/metrics) are self-probed by the worker after
+	//    it connects; bootstrap never fabricates them.
+	cluster, found, err := findClusterByWorkerID(ctx, invSvc, principal, in.WorkerID)
 	if err != nil {
 		return BootstrapClusterResult{}, err
 	}
@@ -137,22 +137,22 @@ func runBootstrapClusterWithDB(ctx context.Context, db *gorm.DB, in BootstrapClu
 		// first worker heartbeat (reported_build_capacity syncs auto_capacity),
 		// so a small machine never over-commits before the worker reports its
 		// real resources.
-		node, err = invSvc.CreateNode(ctx, principal, inventory.NodeInput{
-			Name:            in.NodeName,
+		cluster, err = invSvc.CreateCluster(ctx, principal, inventory.ClusterInput{
+			Name:            in.ClusterName,
 			WorkerID:        in.WorkerID,
 			Capacity:        1,
 			ConcurrencyMode: buildconcurrency.ModeAuto,
 		})
 		if err != nil {
-			return BootstrapClusterResult{}, fmt.Errorf("创建集群执行节点失败: %w", err)
+			return BootstrapClusterResult{}, fmt.Errorf("创建集群失败: %w", err)
 		}
 	}
-	result.NodeID = node.ID
+	result.ClusterID = cluster.ID
 
-	// 2. Issue a one-time registration token only while the node has no active
-	//    certificate; an existing active certificate fails with ErrConflict and
-	//    is skipped idempotently.
-	reg, err := enrollSvc.CreateRegistration(ctx, principal, node.ID)
+	// 2. Issue a one-time registration token only while the cluster has no
+	//    active certificate; an existing active certificate fails with
+	//    ErrConflict and is skipped idempotently.
+	reg, err := enrollSvc.CreateClusterRegistration(ctx, principal, cluster.ID)
 	if err == nil {
 		result.RegistrationToken = reg.Token
 	} else if !errors.Is(err, authorization.ErrConflict) {
@@ -192,15 +192,15 @@ func runBootstrapClusterWithDB(ctx context.Context, db *gorm.DB, in BootstrapClu
 	}
 
 	// 4. Idempotently ensure the default platform policy is saved. The policy
-	//    is instance-global: one build node, one runtime node, one registry.
+	//    is instance-global: one build cluster, one runtime cluster, one registry.
 	policy, err := invSvc.GetPolicy(ctx, principal, 0)
 	if err == nil {
 		result.PolicyRevision = policy.Revision
 	} else if errors.Is(err, authorization.ErrNotFound) {
 		if result.RegistryID != "" && strings.TrimSpace(in.AppDomain) != "" {
 			saved, err := invSvc.SavePolicy(ctx, principal, inventory.PolicyInput{
-				BuildNodeID:         node.ID,
-				RuntimeNodeID:       node.ID,
+				BuildClusterID:      cluster.ID,
+				RuntimeClusterID:    cluster.ID,
 				RegistryID:          result.RegistryID,
 				RepositoryPrefix:    in.RegistryPrefix,
 				BaseDomain:          in.AppDomain,
@@ -243,20 +243,20 @@ func runBootstrapClusterWithDB(ctx context.Context, db *gorm.DB, in BootstrapClu
 	return result, nil
 }
 
-func findNodeByWorkerID(ctx context.Context, svc *inventory.Service, p authorization.Principal, workerID string) (inventory.NodeView, bool, error) {
+func findClusterByWorkerID(ctx context.Context, svc *inventory.Service, p authorization.Principal, workerID string) (inventory.ClusterView, bool, error) {
 	cursor := ""
 	for {
-		page, err := svc.ListNodes(ctx, p, 100, cursor)
+		page, err := svc.ListClusters(ctx, p, 100, cursor)
 		if err != nil {
-			return inventory.NodeView{}, false, err
+			return inventory.ClusterView{}, false, err
 		}
-		for _, item := range page.Items {
+		for _, item := range page.Clusters {
 			if item.WorkerID == workerID {
 				return item, true, nil
 			}
 		}
 		if page.NextCursor == "" {
-			return inventory.NodeView{}, false, nil
+			return inventory.ClusterView{}, false, nil
 		}
 		cursor = page.NextCursor
 	}
@@ -322,12 +322,12 @@ func newBootstrapClusterCommand(config *viper.Viper) *cobra.Command {
 	cmd.Flags().StringVar(&in.WorkerCACert, "worker-ca-cert", "", "worker CA 证书路径（缺省读取配置文件或环境变量）")
 	cmd.Flags().StringVar(&in.WorkerCAKey, "worker-ca-key", "", "worker CA 私钥路径（缺省读取配置文件或环境变量）")
 	cmd.Flags().StringVar(&in.AdminUsername, "admin-username", "admin", "已初始化的全局管理员用户名")
-	// Kept as an accepted no-op for existing install scripts; the cluster node
+	// Kept as an accepted no-op for existing install scripts; the cluster
 	// UID is now self-reported by the worker after its first mTLS connect and
 	// never recorded by bootstrap.
 	cmd.Flags().StringVar(&in.ClusterUID, "cluster-uid", "", "兼容保留：k3s 集群命名空间 UID，引导不再使用（worker 连接后自报）")
 	cmd.Flags().StringVar(&in.WorkerID, "worker-id", "cluster-default", "集群级 worker 标识")
-	cmd.Flags().StringVar(&in.NodeName, "node-name", "默认集群", "集群执行节点显示名称")
+	cmd.Flags().StringVar(&in.ClusterName, "cluster-name", "默认集群", "集群显示名称")
 	cmd.Flags().StringVar(&in.AppDomain, "app-domain", "", "默认应用根域名（用于自动保存初始平台策略）")
 	cmd.Flags().StringVar(&in.RegistryName, "registry-name", "内置私有仓库", "输出镜像仓库显示名称")
 	cmd.Flags().StringVar(&in.RegistryURL, "registry-url", "", "可选输出镜像仓库 HTTPS 地址")

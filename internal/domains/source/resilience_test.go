@@ -121,7 +121,7 @@ func TestTxStoreTimeoutAndConcurrencyIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := inventory.NewService(e.db, e.access, box)
-	node, err := inv.CreateNode(ctx, e.admin, inventory.NodeInput{Name: "韧性测试节点", WorkerID: "worker-resilience", Capacity: 2})
+	node, err := inv.CreateCluster(ctx, e.admin, inventory.ClusterInput{Name: "韧性测试集群", WorkerID: "worker-resilience", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestTxStoreTimeoutAndConcurrencyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = inv.SavePolicy(ctx, e.admin, inventory.PolicyInput{BuildNodeID: node.ID, RuntimeNodeID: node.ID, RegistryID: registry.ID, ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
+	_, err = inv.SavePolicy(ctx, e.admin, inventory.PolicyInput{BuildClusterID: node.ID, RuntimeClusterID: node.ID, RegistryID: registry.ID, ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,9 +137,9 @@ func TestTxStoreTimeoutAndConcurrencyIsolation(t *testing.T) {
 		query string
 		args  []any
 	}{
-		{"UPDATE execution_nodes SET cluster_node_uid='node-res-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", []any{node.ID}},
+		{"UPDATE clusters SET cluster_uid='cluster-res-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", []any{node.ID}},
 		{"UPDATE registries SET verified_at=NOW(),verified_revision=revision WHERE id=?", []any{registry.ID}},
-		{"INSERT INTO worker_certificates(serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES ('a1',?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", []any{node.ID, node.WorkerID, strings.Repeat("1", 64), strings.Repeat("2", 64)}},
+		{"INSERT INTO worker_certificates(serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES ('a1',?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", []any{node.ID, node.WorkerID, strings.Repeat("1", 64), strings.Repeat("2", 64)}},
 	} {
 		if err := e.db.Exec(item.query, item.args...).Error; err != nil {
 			t.Fatal(err)
@@ -150,7 +150,7 @@ func TestTxStoreTimeoutAndConcurrencyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker := build.WorkerIdentity{NodeID: node.ID, WorkerID: node.WorkerID, CertificateSerial: "a1"}
+	worker := build.WorkerIdentity{ClusterID: node.ID, WorkerID: node.WorkerID, CertificateSerial: "a1"}
 	dispatch, err := buildSvc.Claim(ctx, worker)
 	if err != nil {
 		t.Fatal(err)

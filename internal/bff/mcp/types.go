@@ -164,10 +164,10 @@ type Inventory interface {
 	// CurrentBaseDomain exposes the platform default domain so template
 	// deploys can derive public HTTP addresses without direct policy reads.
 	CurrentBaseDomain(context.Context) (string, error)
-	ListNodes(context.Context, authorization.Principal, int, string) (inventory.NodePage, error)
-	GetNode(context.Context, authorization.Principal, string) (inventory.NodeView, error)
-	CreateNode(context.Context, authorization.Principal, inventory.NodeInput) (inventory.NodeView, error)
-	UpdateNode(context.Context, authorization.Principal, string, inventory.UpdateNodeInput) (inventory.NodeView, error)
+	ListClusters(context.Context, authorization.Principal, int, string) (inventory.ClusterPage, error)
+	GetCluster(context.Context, authorization.Principal, string) (inventory.ClusterView, error)
+	CreateCluster(context.Context, authorization.Principal, inventory.ClusterInput) (inventory.ClusterView, error)
+	UpdateCluster(context.Context, authorization.Principal, string, inventory.UpdateClusterInput) (inventory.ClusterView, error)
 	ListRegistries(context.Context, authorization.Principal, int, string) (inventory.RegistryPage, error)
 	GetRegistry(context.Context, authorization.Principal, string) (inventory.RegistryView, error)
 	CreateRegistry(context.Context, authorization.Principal, inventory.RegistryInput) (inventory.RegistryView, error)
@@ -188,10 +188,10 @@ type Inventory interface {
 }
 
 type Enrollment interface {
-	CreateRegistration(context.Context, authorization.Principal, string) (enrollment.Registration, error)
+	CreateClusterRegistration(context.Context, authorization.Principal, string) (enrollment.RegistrationView, error)
 	RevokeCertificate(context.Context, authorization.Principal, string) error
-	DisableNode(context.Context, authorization.Principal, string) error
-	EnableNode(context.Context, authorization.Principal, string) error
+	DisableCluster(context.Context, authorization.Principal, string) error
+	EnableCluster(context.Context, authorization.Principal, string) error
 }
 
 type Audit interface {

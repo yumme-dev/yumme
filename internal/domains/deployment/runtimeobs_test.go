@@ -147,7 +147,7 @@ func TestApplyRuntimeLogIdempotencySequenceAndAccess(t *testing.T) {
 	if _, err := e.service.ApplyRuntimeLog(ctx, e.worker, runtimeLogInput(r, "302", "pod-9", 1, "no-placement")); !errors.Is(err, ErrStaleObservation) {
 		t.Fatalf("无发布应用应拒绝: %v", err)
 	}
-	if _, err := e.service.ApplyRuntimeLog(ctx, WorkerIdentity{NodeID: e.node.ID, WorkerID: e.node.WorkerID, CertificateSerial: "ghost", CertificateSHA256: strings.Repeat("1", 64)}, runtimeLogInput(r, "301", "pod-1", 3, "ghost")); !errors.Is(err, authorization.ErrUnauthenticated) {
+	if _, err := e.service.ApplyRuntimeLog(ctx, WorkerIdentity{ClusterID: e.cluster.ID, WorkerID: e.cluster.WorkerID, CertificateSerial: "ghost", CertificateSHA256: strings.Repeat("1", 64)}, runtimeLogInput(r, "301", "pod-1", 3, "ghost")); !errors.Is(err, authorization.ErrUnauthenticated) {
 		t.Fatalf("未知证书应拒绝: %v", err)
 	}
 }

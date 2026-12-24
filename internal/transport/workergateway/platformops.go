@@ -1,4 +1,4 @@
-// Platform operations relayed onto the node's live worker mTLS stream:
+// Platform operations relayed onto the cluster's live worker mTLS stream:
 // BuildKit build cache pruning and platform self-upgrade. Both mirror the
 // ConfigureClusterMachineBuild pattern — a bounded per-session waiter map
 // matches worker responses by request ID, and a node whose stream lives on
@@ -71,7 +71,7 @@ func (g *Gateway) receivePlatformUpgradeResponse(s *session, resp *platformv1.Wo
 // for one machine (or all of them with All) and awaits the reclaimed-bytes
 // report with a timeout; the worker's per-target results are relayed
 // verbatim so the console can render them as-is.
-func (g *Gateway) PruneBuildCache(ctx context.Context, nodeID string, req *platformv1.WorkerBuildCachePruneRequest) (*platformv1.WorkerBuildCachePruneResponse, error) {
+func (g *Gateway) PruneBuildCache(ctx context.Context, clusterID string, req *platformv1.WorkerBuildCachePruneRequest) (*platformv1.WorkerBuildCachePruneResponse, error) {
 	if req == nil || len(req.MachineName) > 253 {
 		return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "INVALID_ARGUMENT"}, nil
 	}
@@ -80,14 +80,14 @@ func (g *Gateway) PruneBuildCache(ctx context.Context, nodeID string, req *platf
 		return nil, err
 	}
 	g.mu.Lock()
-	s := g.sessions[nodeID]
+	s := g.sessions[clusterID]
 	if s == nil || s.ctx.Err() != nil {
 		g.mu.Unlock()
 		if g.relay != nil {
 			// The worker stream lives on another replica; relay the RPC and
 			// surface the in-process wait timeout as UNAVAILABLE like the
 			// local path does.
-			response, err := g.relay.pruneBuildCacheRemote(ctx, nodeID, req)
+			response, err := g.relay.pruneBuildCacheRemote(ctx, clusterID, req)
 			if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "UNAVAILABLE"}, nil
 			}
@@ -136,7 +136,7 @@ func (g *Gateway) PruneBuildCache(ctx context.Context, nodeID string, req *platf
 // to the requested target version and awaits the worker's applied report
 // with a timeout. Upgrades are serialized per node: one pending upgrade per
 // session, further callers receive UNAVAILABLE until it settles.
-func (g *Gateway) TriggerPlatformUpgrade(ctx context.Context, nodeID string, req *platformv1.WorkerPlatformUpgradeRequest) (*platformv1.WorkerPlatformUpgradeResponse, error) {
+func (g *Gateway) TriggerPlatformUpgrade(ctx context.Context, clusterID string, req *platformv1.WorkerPlatformUpgradeRequest) (*platformv1.WorkerPlatformUpgradeResponse, error) {
 	if req == nil || strings.TrimSpace(req.TargetVersion) == "" {
 		return &platformv1.WorkerPlatformUpgradeResponse{ErrorCode: "INVALID_ARGUMENT"}, nil
 	}
@@ -145,14 +145,14 @@ func (g *Gateway) TriggerPlatformUpgrade(ctx context.Context, nodeID string, req
 		return nil, err
 	}
 	g.mu.Lock()
-	s := g.sessions[nodeID]
+	s := g.sessions[clusterID]
 	if s == nil || s.ctx.Err() != nil {
 		g.mu.Unlock()
 		if g.relay != nil {
 			// The worker stream lives on another replica; relay the RPC and
 			// surface the in-process wait timeout as UNAVAILABLE like the
 			// local path does.
-			response, err := g.relay.triggerPlatformUpgradeRemote(ctx, nodeID, req)
+			response, err := g.relay.triggerPlatformUpgradeRemote(ctx, clusterID, req)
 			if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				return &platformv1.WorkerPlatformUpgradeResponse{ErrorCode: "UNAVAILABLE"}, nil
 			}

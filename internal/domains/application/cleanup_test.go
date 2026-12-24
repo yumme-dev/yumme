@@ -12,21 +12,21 @@ import (
 	"gorm.io/gorm"
 )
 
-type buildNode string
+type buildCluster string
 
-func (n buildNode) CleanupBuildNode(*gorm.DB, string, string) (string, error) {
-	return string(n), nil
+func (c buildCluster) CleanupBuildCluster(*gorm.DB, string, string) (string, error) {
+	return string(c), nil
 }
 
 func TestApplicationCleanupRequiresSeparateVolumeConfirmationAndCurrentLease(t *testing.T) {
 	db, svc, root, member := fixture(t)
 	ctx := context.Background()
 	const space = spaceAID
-	const nodeID = "101"
-	if err := db.Exec("INSERT INTO execution_nodes(id, name, worker_id, cluster_node_uid) VALUES (?, 'node', 'worker-a', 'uid-a')", nodeID).Error; err != nil {
+	const clusterID = "101"
+	if err := db.Exec("INSERT INTO clusters(id, name, worker_id, cluster_uid) VALUES (?, 'cluster', 'worker-a', 'uid-a')", clusterID).Error; err != nil {
 		t.Fatal(err)
 	}
-	svc.Builds = buildNode(nodeID)
+	svc.Builds = buildCluster(clusterID)
 	app, err := svc.Create(ctx, root, space, application.CreateInput{Name: "gateway", IdempotencyKey: "first"})
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func TestApplicationCleanupRequiresSeparateVolumeConfirmationAndCurrentLease(t *
 	if err := spaces.Archive(ctx, root, space, 1); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("有待清理应用时允许归档空间：%v", err)
 	}
-	worker := application.CleanupWorker{NodeID: nodeID, ClusterUID: "uid-a", ConnectionEpoch: 1}
+	worker := application.CleanupWorker{ClusterID: clusterID, ClusterUID: "uid-a", ConnectionEpoch: 1}
 	claim, err := svc.ClaimCleanup(ctx, worker)
 	if err != nil || claim.ApplicationID != app.ID || claim.SpaceSlug != "space-a" || claim.AppName != app.Name || claim.DeleteVolumes {
 		t.Fatalf("首次领取清理：%+v %v", claim, err)

@@ -29,19 +29,19 @@ type noopDeployVerifier struct{}
 
 func (noopDeployVerifier) Verify(context.Context, deployment.ArtifactSnapshot) error { return nil }
 
-func markNodeAndRegistryReady(t *testing.T, db *gorm.DB, nodeID, clusterUID, registryID string) {
+func markClusterAndRegistryReady(t *testing.T, db *gorm.DB, clusterID, clusterUID, registryID string) {
 	t.Helper()
 	now := time.Now().UTC()
-	if err := db.Table("execution_nodes").Where("id = ?", nodeID).Updates(map[string]any{
-		"status":           "ACTIVE",
-		"cluster_node_uid": clusterUID,
-		"os":               "linux",
-		"arch":             "amd64",
-		"last_seen":        now,
-		"build_ready":      true,
-		"runtime_ready":    true,
-		"ingress_ready":    true,
-		"metrics_ready":    true,
+	if err := db.Table("clusters").Where("id = ?", clusterID).Updates(map[string]any{
+		"status":        "ACTIVE",
+		"cluster_uid":   clusterUID,
+		"os":            "linux",
+		"arch":          "amd64",
+		"last_seen":     now,
+		"build_ready":   true,
+		"runtime_ready": true,
+		"ingress_ready": true,
+		"metrics_ready": true,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -103,11 +103,11 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 	rootCtx := authorization.WithPrincipal(context.Background(), root)
 	memberCtx := authorization.WithPrincipal(context.Background(), member)
 
-	nodeProd, err := invSvc.CreateNode(rootCtx, root, inventory.NodeInput{Name: "Prod Cluster", WorkerID: "worker-prod", Capacity: 2})
+	clusterProd, err := invSvc.CreateCluster(rootCtx, root, inventory.ClusterInput{Name: "Prod Cluster", WorkerID: "worker-prod", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodeStaging, err := invSvc.CreateNode(rootCtx, root, inventory.NodeInput{Name: "Staging Cluster", WorkerID: "worker-staging", Capacity: 2})
+	clusterStaging, err := invSvc.CreateCluster(rootCtx, root, inventory.ClusterInput{Name: "Staging Cluster", WorkerID: "worker-staging", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,19 +117,19 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	markNodeAndRegistryReady(t, db, nodeProd.ID, "cluster-prod", reg.ID)
-	markNodeAndRegistryReady(t, db, nodeStaging.ID, "cluster-staging", reg.ID)
+	markClusterAndRegistryReady(t, db, clusterProd.ID, "cluster-prod", reg.ID)
+	markClusterAndRegistryReady(t, db, clusterStaging.ID, "cluster-staging", reg.ID)
 
 	// 1. InventoryService Environment CRUD RPCs and error mappings.
 	if _, err := invH.CreateEnvironment(memberCtx, connect.NewRequest(&platformv1.CreateEnvironmentRequest{
-		Slug: "prod", Name: "Production", ClusterNodeId: nodeProd.ID, RegistryId: reg.ID, BaseDomain: "prod.example.com",
+		Slug: "prod", Name: "Production", ClusterIds: []string{clusterProd.ID}, DefaultClusterId: clusterProd.ID, RegistryId: reg.ID, BaseDomain: "prod.example.com",
 	})); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("non-admin CreateEnvironment expected PermissionDenied, got %v", err)
 	}
 
 	prodResp, err := invH.CreateEnvironment(rootCtx, connect.NewRequest(&platformv1.CreateEnvironmentRequest{
 		Slug: "prod", Name: "Production", Description: "Prod env",
-		ClusterNodeId: nodeProd.ID, RegistryId: reg.ID, BaseDomain: "prod.example.com",
+		ClusterIds: []string{clusterProd.ID}, DefaultClusterId: clusterProd.ID, RegistryId: reg.ID, BaseDomain: "prod.example.com",
 		ResourceDefault: &platformv1.ExecutionResources{CpuMillis: 250, MemoryMib: 256},
 		ResourceLimits:  &platformv1.ExecutionResources{CpuMillis: 2000, MemoryMib: 2048},
 		SortOrder:       10, IsDefault: true, AutoRecoveryEnabled: true,
@@ -138,23 +138,23 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 		t.Fatalf("CreateEnvironment(prod): %v", err)
 	}
 	prodEnv := prodResp.Msg.GetEnvironment()
-	if prodEnv.GetSlug() != "prod" || !prodEnv.GetIsDefault() || prodEnv.GetClusterNodeName() != "Prod Cluster" || prodEnv.GetRevision() != 1 {
+	if prodEnv.GetSlug() != "prod" || !prodEnv.GetIsDefault() || prodEnv.GetDefaultClusterName() != "Prod Cluster" || prodEnv.GetRevision() != 1 {
 		t.Fatalf("unexpected prod environment: %+v", prodEnv)
 	}
 
 	if _, err := invH.CreateEnvironment(rootCtx, connect.NewRequest(&platformv1.CreateEnvironmentRequest{
-		Slug: "prod", Name: "Dup", ClusterNodeId: nodeProd.ID, RegistryId: reg.ID, BaseDomain: "dup.example.com",
+		Slug: "prod", Name: "Dup", ClusterIds: []string{clusterProd.ID}, DefaultClusterId: clusterProd.ID, RegistryId: reg.ID, BaseDomain: "dup.example.com",
 	})); connect.CodeOf(err) != connect.CodeAlreadyExists {
 		t.Fatalf("duplicate slug expected AlreadyExists, got %v", err)
 	}
 	if _, err := invH.CreateEnvironment(rootCtx, connect.NewRequest(&platformv1.CreateEnvironmentRequest{
-		Slug: "kube", Name: "Reserved", ClusterNodeId: nodeProd.ID, RegistryId: reg.ID, BaseDomain: "bad.example.com",
+		Slug: "kube", Name: "Reserved", ClusterIds: []string{clusterProd.ID}, DefaultClusterId: clusterProd.ID, RegistryId: reg.ID, BaseDomain: "bad.example.com",
 	})); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("reserved slug expected InvalidArgument, got %v", err)
 	}
 
 	stagingResp, err := invH.CreateEnvironment(rootCtx, connect.NewRequest(&platformv1.CreateEnvironmentRequest{
-		Slug: "staging", Name: "Staging", ClusterNodeId: nodeStaging.ID, RegistryId: reg.ID, BaseDomain: "staging.example.com",
+		Slug: "staging", Name: "Staging", ClusterIds: []string{clusterStaging.ID, clusterProd.ID}, DefaultClusterId: clusterStaging.ID, RegistryId: reg.ID, BaseDomain: "staging.example.com",
 		SortOrder: 20,
 	}))
 	if err != nil {
@@ -163,7 +163,7 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 	stagingEnv := stagingResp.Msg.GetEnvironment()
 
 	devResp, err := invH.CreateEnvironment(rootCtx, connect.NewRequest(&platformv1.CreateEnvironmentRequest{
-		Slug: "dev", Name: "Dev", ClusterNodeId: nodeStaging.ID, RegistryId: reg.ID, BaseDomain: "dev.example.com",
+		Slug: "dev", Name: "Dev", ClusterIds: []string{clusterStaging.ID}, DefaultClusterId: clusterStaging.ID, RegistryId: reg.ID, BaseDomain: "dev.example.com",
 		SortOrder: 30,
 	}))
 	if err != nil {
@@ -173,18 +173,18 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 
 	updResp, err := invH.UpdateEnvironment(rootCtx, connect.NewRequest(&platformv1.UpdateEnvironmentRequest{
 		EnvironmentId: stagingEnv.Id, Name: "Staging QA", Description: "Updated",
-		ClusterNodeId: nodeStaging.ID, RegistryId: reg.ID, BaseDomain: "staging.example.com",
+		ClusterIds: []string{clusterStaging.ID, clusterProd.ID}, DefaultClusterId: clusterStaging.ID, RegistryId: reg.ID, BaseDomain: "staging.example.com",
 		SortOrder: 15, ExpectedRevision: stagingEnv.Revision,
 	}))
 	if err != nil {
 		t.Fatalf("UpdateEnvironment: %v", err)
 	}
 	stagingEnv = updResp.Msg.GetEnvironment()
-	if stagingEnv.Name != "Staging QA" || stagingEnv.Revision != 2 {
+	if stagingEnv.Name != "Staging QA" || stagingEnv.Revision != 2 || len(stagingEnv.GetClusters()) != 2 {
 		t.Fatalf("unexpected updated staging env: %+v", stagingEnv)
 	}
 	if _, err := invH.UpdateEnvironment(rootCtx, connect.NewRequest(&platformv1.UpdateEnvironmentRequest{
-		EnvironmentId: stagingEnv.Id, Name: "Stale", ClusterNodeId: nodeStaging.ID, RegistryId: reg.ID,
+		EnvironmentId: stagingEnv.Id, Name: "Stale", ClusterIds: []string{clusterStaging.ID, clusterProd.ID}, DefaultClusterId: clusterStaging.ID, RegistryId: reg.ID,
 		BaseDomain: "staging.example.com", ExpectedRevision: 1,
 	})); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("stale UpdateEnvironment expected Aborted, got %v", err)
@@ -224,7 +224,7 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveExecution(staging): %v", err)
 	}
-	if s := resolvedStaging.Msg.GetSummary(); s.GetEnvironmentId() != stagingEnv.Id || s.GetEnvironmentSlug() != "staging" || s.GetNodeId() != nodeStaging.ID {
+	if s := resolvedStaging.Msg.GetSummary(); s.GetEnvironmentId() != stagingEnv.Id || s.GetEnvironmentSlug() != "staging" || s.GetClusterId() != clusterStaging.ID {
 		t.Fatalf("unexpected staging summary: %+v", s)
 	}
 

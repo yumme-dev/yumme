@@ -42,10 +42,10 @@ func setup(t *testing.T) testEnvironment {
 	}
 	return testEnvironment{db: db, service: NewService(db, access, box), box: box, root: authorization.Principal{UserID: "101", AuthVersion: 1}, admin: authorization.Principal{UserID: "102", AuthVersion: 1}, viewer: authorization.Principal{UserID: "103", AuthVersion: 1}}
 }
-func configure(t *testing.T, env testEnvironment) (NodeView, RegistryView, PolicyView) {
+func configure(t *testing.T, env testEnvironment) (ClusterView, RegistryView, PolicyView) {
 	t.Helper()
 	ctx := context.Background()
-	node, err := env.service.CreateNode(ctx, env.root, NodeInput{Name: "执行节点", WorkerID: "worker-1", Capacity: 1})
+	cluster, err := env.service.CreateCluster(ctx, env.root, ClusterInput{Name: "执行集群", WorkerID: "worker-1", Capacity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,19 +53,19 @@ func configure(t *testing.T, env testEnvironment) (NodeView, RegistryView, Polic
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := env.service.SavePolicy(ctx, env.root, PolicyInput{BuildNodeID: node.ID, RuntimeNodeID: node.ID, RegistryID: registry.ID, RepositoryPrefix: "apps", BaseDomain: "Apps.Example.COM.", ResourceDefault: Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: Resources{CPUMillis: 2000, MemoryMiB: 2048}})
+	policy, err := env.service.SavePolicy(ctx, env.root, PolicyInput{BuildClusterID: cluster.ID, RuntimeClusterID: cluster.ID, RegistryID: registry.ID, RepositoryPrefix: "apps", BaseDomain: "Apps.Example.COM.", ResourceDefault: Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: Resources{CPUMillis: 2000, MemoryMiB: 2048}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return node, registry, policy
+	return cluster, registry, policy
 }
 
 // Only tests write the mTLS-authenticated worker's self-reported readiness
 // facts directly; the public management API has no entry for these fields.
-func qualify(t *testing.T, env testEnvironment, node NodeView, registry RegistryView) {
+func qualify(t *testing.T, env testEnvironment, cluster ClusterView, registry RegistryView) {
 	t.Helper()
 	now := time.Now().UTC()
-	if err := env.db.Model(&nodeRecord{}).Where("id = ?", node.ID).Updates(map[string]any{"cluster_node_uid": "kubernetes-node-uid", "os": "linux", "arch": "amd64", "connected_at": now, "last_seen": now, "build_ready": true, "runtime_ready": true, "ingress_ready": true, "metrics_ready": true, "readiness_reason": "worker已上报能力就绪"}).Error; err != nil {
+	if err := env.db.Model(&clusterRecord{}).Where("id = ?", cluster.ID).Updates(map[string]any{"cluster_uid": "kubernetes-cluster-uid", "os": "linux", "arch": "amd64", "connected_at": now, "last_seen": now, "build_ready": true, "runtime_ready": true, "ingress_ready": true, "metrics_ready": true, "readiness_reason": "worker已上报能力就绪"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := env.db.Model(&registryRecord{}).Where("id = ?", registry.ID).Updates(map[string]any{"verified_at": now, "verified_revision": registry.Revision}).Error; err != nil {
@@ -88,7 +88,7 @@ func auditActions(env testEnvironment, objectID string) map[string]bool {
 func TestInstanceManagementRejectsWorkspaceAdminAndAllowsPAT(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	if _, err := env.service.CreateNode(ctx, env.admin, NodeInput{Name: "节点", WorkerID: "node", Capacity: 1}); !errors.Is(err, authorization.ErrDenied) {
+	if _, err := env.service.CreateCluster(ctx, env.admin, ClusterInput{Name: "集群", WorkerID: "cluster", Capacity: 1}); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("空间管理员修改实例=%v", err)
 	}
 	if _, err := env.service.GetSetting(ctx, env.admin, model.SettingGroupGeneral); !errors.Is(err, authorization.ErrDenied) {
@@ -99,36 +99,36 @@ func TestInstanceManagementRejectsWorkspaceAdminAndAllowsPAT(t *testing.T) {
 		t.Fatal(err)
 	}
 	bearer := authorization.Principal{UserID: "101", AuthVersion: 1, TokenID: "501"}
-	if _, err := env.service.ListNodes(ctx, bearer, 20, ""); err != nil {
-		t.Fatalf("全局管理员 PAT 列出节点失败=%v", err)
+	if _, err := env.service.ListClusters(ctx, bearer, 20, ""); err != nil {
+		t.Fatalf("全局管理员 PAT 列出集群失败=%v", err)
 	}
-	if _, err := env.service.ListNodes(ctx, env.admin, 20, ""); !errors.Is(err, authorization.ErrDenied) {
-		t.Fatalf("空间管理员列出节点=%v", err)
+	if _, err := env.service.ListClusters(ctx, env.admin, 20, ""); !errors.Is(err, authorization.ErrDenied) {
+		t.Fatalf("空间管理员列出集群=%v", err)
 	}
 }
 
-func TestNodeConfigChangeClearsReportedReadiness(t *testing.T) {
+func TestClusterConfigChangeClearsReportedReadiness(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	node, registry, _ := configure(t, env)
-	if node.BuildReady || node.RuntimeReady || node.LastSeen != nil || node.ClusterNodeUID != "" {
-		t.Fatalf("登记不能伪造就绪=%#v", node)
+	cluster, registry, _ := configure(t, env)
+	if cluster.BuildReady || cluster.RuntimeReady || cluster.LastSeen != nil || cluster.ClusterUID != "" {
+		t.Fatalf("登记不能伪造就绪=%#v", cluster)
 	}
-	if _, err := env.service.CreateNode(ctx, env.root, NodeInput{Name: "重复", WorkerID: node.WorkerID, Capacity: 1}); !errors.Is(err, authorization.ErrConflict) {
+	if _, err := env.service.CreateCluster(ctx, env.root, ClusterInput{Name: "重复", WorkerID: cluster.WorkerID, Capacity: 1}); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("重复worker=%v", err)
 	}
-	if _, err := env.service.CreateNode(ctx, env.root, NodeInput{Name: "错误", WorkerID: "invalid/worker", Capacity: 0}); !errors.Is(err, authorization.ErrInvalid) {
+	if _, err := env.service.CreateCluster(ctx, env.root, ClusterInput{Name: "错误", WorkerID: "invalid/worker", Capacity: 0}); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatal(err)
 	}
-	qualify(t, env, node, registry)
-	updated, err := env.service.UpdateNode(ctx, env.root, node.ID, UpdateNodeInput{Name: "更名", Status: "DRAINING", Capacity: 2, ExpectedRevision: 1})
+	qualify(t, env, cluster, registry)
+	updated, err := env.service.UpdateCluster(ctx, env.root, cluster.ID, UpdateClusterInput{Name: "更名", Status: "DRAINING", Capacity: 2, ExpectedRevision: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if updated.Revision != 2 || updated.BuildReady || updated.RuntimeReady || updated.Status != "DRAINING" {
 		t.Fatalf("变更未清空上报就绪事实=%#v", updated)
 	}
-	if _, err := env.service.UpdateNode(ctx, env.root, node.ID, UpdateNodeInput{Name: "过期", Status: "ACTIVE", Capacity: 1, ExpectedRevision: 1}); !errors.Is(err, authorization.ErrConflict) {
+	if _, err := env.service.UpdateCluster(ctx, env.root, cluster.ID, UpdateClusterInput{Name: "过期", Status: "ACTIVE", Capacity: 1, ExpectedRevision: 1}); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatal(err)
 	}
 }
@@ -204,7 +204,7 @@ func TestExecutionPolicyLivesInInstanceSettingsWithOptimisticRevision(t *testing
 	if _, _, err := LoadExecutionPolicy(env.db); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("未配置策略应返回ErrNotFound=%v", err)
 	}
-	node, registry, first := configure(t, env)
+	cluster, registry, first := configure(t, env)
 	if first.Revision != 1 || first.BaseDomain != "apps.example.com" || first.AutoRecoveryEnabled {
 		t.Fatal(first)
 	}
@@ -216,15 +216,15 @@ func TestExecutionPolicyLivesInInstanceSettingsWithOptimisticRevision(t *testing
 		t.Fatalf("策略行版本=%d", row.Revision)
 	}
 	spec, revision, err := LoadExecutionPolicy(env.db)
-	if err != nil || revision != 1 || spec.BuildNodeID != node.ID || spec.RegistryID != registry.ID || spec.BaseDomain != "apps.example.com" || spec.ResourceDefault.CPUMillis != 500 {
+	if err != nil || revision != 1 || spec.BuildClusterID != cluster.ID || spec.RegistryID != registry.ID || spec.BaseDomain != "apps.example.com" || spec.ResourceDefault.CPUMillis != 500 {
 		t.Fatalf("LoadExecutionPolicy=%#v,%d,%v", spec, revision, err)
 	}
-	input := PolicyInput{BuildNodeID: node.ID, RuntimeNodeID: node.ID, RegistryID: registry.ID, RepositoryPrefix: "new", BaseDomain: "apps.example.com", ResourceDefault: Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: Resources{CPUMillis: 1000, MemoryMiB: 1024}, AutoRecoveryEnabled: true, ExpectedRevision: 1}
+	input := PolicyInput{BuildClusterID: cluster.ID, RuntimeClusterID: cluster.ID, RegistryID: registry.ID, RepositoryPrefix: "new", BaseDomain: "apps.example.com", ResourceDefault: Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: Resources{CPUMillis: 1000, MemoryMiB: 1024}, AutoRecoveryEnabled: true, ExpectedRevision: 1}
 	if _, err := env.service.SavePolicy(ctx, env.admin, input); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("空间修改策略=%v", err)
 	}
-	if _, err := env.service.SavePolicy(ctx, env.root, PolicyInput{BuildNodeID: "999", RuntimeNodeID: node.ID, RegistryID: registry.ID, ExpectedRevision: 1, ResourceDefault: Resources{CPUMillis: 1, MemoryMiB: 1}, ResourceLimits: Resources{CPUMillis: 2, MemoryMiB: 2}}); !errors.Is(err, authorization.ErrNotFound) {
-		t.Fatalf("不存在节点=%v", err)
+	if _, err := env.service.SavePolicy(ctx, env.root, PolicyInput{BuildClusterID: "999", RuntimeClusterID: cluster.ID, RegistryID: registry.ID, ExpectedRevision: 1, ResourceDefault: Resources{CPUMillis: 1, MemoryMiB: 1}, ResourceLimits: Resources{CPUMillis: 2, MemoryMiB: 2}}); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("不存在集群=%v", err)
 	}
 	second, err := env.service.SavePolicy(ctx, env.root, input)
 	if err != nil || second.Revision != 2 || !second.AutoRecoveryEnabled {
@@ -250,12 +250,12 @@ func TestExecutionPolicyLivesInInstanceSettingsWithOptimisticRevision(t *testing
 func TestResolveRequiresRealReadinessAndPreservesImmutableApplicationIdentity(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	node, registry, policy := configure(t, env)
+	cluster, registry, policy := configure(t, env)
 	summary, err := env.service.ResolveBuild(ctx, env.viewer, "201", "301", policy.Revision)
 	if !errors.Is(err, ErrNotReady) || summary.Ready {
-		t.Fatalf("未就绪节点不能构建=%#v,%v", summary, err)
+		t.Fatalf("未就绪集群不能构建=%#v,%v", summary, err)
 	}
-	qualify(t, env, node, registry)
+	qualify(t, env, cluster, registry)
 	summary, err = env.service.ResolveBuild(ctx, env.viewer, "201", "301", policy.Revision)
 	if err != nil || !summary.Ready || summary.Platform != "linux/amd64" {
 		t.Fatalf("构建摘要=%#v,%v", summary, err)
@@ -287,7 +287,7 @@ func TestResolveRequiresRealReadinessAndPreservesImmutableApplicationIdentity(t 
 	if _, err := env.service.ResolveBuild(ctx, env.viewer, "201", "301", policy.Revision+1); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("预览策略过期=%v", err)
 	}
-	if err := env.db.Model(&nodeRecord{}).Where("id = ?", node.ID).Update("last_seen", time.Now().Add(-5*time.Minute)).Error; err != nil {
+	if err := env.db.Model(&clusterRecord{}).Where("id = ?", cluster.ID).Update("last_seen", time.Now().Add(-5*time.Minute)).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.service.ResolveRuntime(ctx, env.viewer, "201", "301", policy.Revision); !errors.Is(err, ErrNotReady) {
@@ -298,8 +298,8 @@ func TestResolveRequiresRealReadinessAndPreservesImmutableApplicationIdentity(t 
 func TestCredentialUpdateRevokesVerificationAndAuditFailureRollsBack(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	node, registry, policy := configure(t, env)
-	qualify(t, env, node, registry)
+	cluster, registry, policy := configure(t, env)
+	qualify(t, env, cluster, registry)
 	if err := env.db.Exec(`ALTER TABLE audit_events ADD CONSTRAINT test_reject_registry_update CHECK (action <> 'instance.registry.update')`).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestCredentialUpdateRevokesVerificationAndAuditFailureRollsBack(t *testing.
 func TestUnconfiguredPolicyResolvesAsNotReady(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	if _, err := env.service.CreateNode(ctx, env.root, NodeInput{Name: "节点", WorkerID: "worker-1", Capacity: 1}); err != nil {
+	if _, err := env.service.CreateCluster(ctx, env.root, ClusterInput{Name: "集群", WorkerID: "worker-1", Capacity: 1}); err != nil {
 		t.Fatal(err)
 	}
 	summary, err := env.service.ResolveBuild(ctx, env.root, "201", "301", 0)
@@ -339,28 +339,28 @@ func TestUnconfiguredPolicyResolvesAsNotReady(t *testing.T) {
 	}
 }
 
-// TestResolvePlatformFollowsNodeArch proves multi-arch resolution: an arm64
-// cluster node resolves Ready with Platform linux/arm64 (no hardcoded amd64),
+// TestResolvePlatformFollowsClusterArch proves multi-arch resolution: an arm64
+// cluster resolves Ready with Platform linux/arm64 (no hardcoded amd64),
 // while an unsupported architecture is rejected as ErrNotReady.
-func TestResolvePlatformFollowsNodeArch(t *testing.T) {
+func TestResolvePlatformFollowsClusterArch(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	node, registry, policy := configure(t, env)
-	qualify(t, env, node, registry)
-	// Re-report the node identity as arm64 and keep every readiness fact.
-	if err := env.db.Model(&nodeRecord{}).Where("id = ?", node.ID).Update("arch", "arm64").Error; err != nil {
+	cluster, registry, policy := configure(t, env)
+	qualify(t, env, cluster, registry)
+	// Re-report the cluster identity as arm64 and keep every readiness fact.
+	if err := env.db.Model(&clusterRecord{}).Where("id = ?", cluster.ID).Update("arch", "arm64").Error; err != nil {
 		t.Fatal(err)
 	}
 	summary, err := env.service.ResolveRuntime(ctx, env.viewer, "201", "301", policy.Revision)
 	if err != nil || !summary.Ready || summary.Platform != "linux/arm64" {
-		t.Fatalf("arm64节点应就绪且解析为linux/arm64=%#v,%v", summary, err)
+		t.Fatalf("arm64集群应就绪且解析为linux/arm64=%#v,%v", summary, err)
 	}
 	buildSummary, err := env.service.ResolveBuild(ctx, env.viewer, "201", "301", policy.Revision)
 	if err != nil || !buildSummary.Ready || buildSummary.Platform != "linux/arm64" {
 		t.Fatalf("arm64构建解析=%#v,%v", buildSummary, err)
 	}
 	// An architecture outside the supported set fails the identity check.
-	if err := env.db.Model(&nodeRecord{}).Where("id = ?", node.ID).Update("arch", "386").Error; err != nil {
+	if err := env.db.Model(&clusterRecord{}).Where("id = ?", cluster.ID).Update("arch", "386").Error; err != nil {
 		t.Fatal(err)
 	}
 	summary, err = env.service.ResolveBuild(ctx, env.viewer, "201", "301", policy.Revision)

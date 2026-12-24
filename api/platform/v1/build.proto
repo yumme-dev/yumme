@@ -23,7 +23,7 @@ message Artifact { string id = 1; string registry_id = 2; string repository = 3;
 message Build {
   string id = 1; string workspace_id = 2; string application_id = 3; string actor_id = 4;
   string source_snapshot_id = 5; int64 config_revision = 6; BuildConfig config = 7; int64 policy_revision = 8;
-  string node_id = 9; string repository = 10; string platform = 11; string state = 12; string stage = 13;
+  string cluster_id = 9; string repository = 10; string platform = 11; string state = 12; string stage = 13;
   string desired_state = 14; string error_code = 15; string queue_reason = 16; int64 version = 17;
   bool auto_deploy = 18; optional int64 runtime_config_revision = 19; string retry_of = 20;
   string created_at = 21; string finished_at = 22; Artifact artifact = 23;

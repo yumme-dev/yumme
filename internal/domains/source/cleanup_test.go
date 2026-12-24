@@ -32,7 +32,7 @@ func cleanupSetup(t *testing.T) *cleanupEnv {
 		t.Fatal(err)
 	}
 	inv := inventory.NewService(base.db, base.access, box)
-	node, err := inv.CreateNode(ctx, base.admin, inventory.NodeInput{Name: "构建节点", WorkerID: "worker-cleanup", Capacity: 2})
+	node, err := inv.CreateCluster(ctx, base.admin, inventory.ClusterInput{Name: "构建集群", WorkerID: "worker-cleanup", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func cleanupSetup(t *testing.T) *cleanupEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := inv.SavePolicy(ctx, base.admin, inventory.PolicyInput{BuildNodeID: node.ID, RuntimeNodeID: node.ID, RegistryID: registry.ID, RepositoryPrefix: "apps", ResourceDefault: inventory.Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}}); err != nil {
+	if _, err := inv.SavePolicy(ctx, base.admin, inventory.PolicyInput{BuildClusterID: node.ID, RuntimeClusterID: node.ID, RegistryID: registry.ID, RepositoryPrefix: "apps", ResourceDefault: inventory.Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}}); err != nil {
 		t.Fatal(err)
 	}
 	// 只有测试显式写入节点与仓库就绪事实；不声称本机执行过真实构建。
@@ -48,7 +48,7 @@ func cleanupSetup(t *testing.T) *cleanupEnv {
 		query string
 		args  []any
 	}{
-		{"UPDATE execution_nodes SET cluster_node_uid='node-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", []any{node.ID}},
+		{"UPDATE clusters SET cluster_uid='cluster-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", []any{node.ID}},
 		{"UPDATE registries SET verified_at=NOW(),verified_revision=revision WHERE id=?", []any{registry.ID}},
 	} {
 		if err := base.db.Exec(item.query, item.args...).Error; err != nil {

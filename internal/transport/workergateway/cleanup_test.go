@@ -23,7 +23,7 @@ type cleanupBackend struct {
 func (b *cleanupBackend) ClaimCleanup(_ context.Context, worker application.CleanupWorker) (application.CleanupDispatch, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.worker.NodeID != "" {
+	if b.worker.ClusterID != "" {
 		return application.CleanupDispatch{}, nil
 	}
 	b.worker = worker
@@ -53,7 +53,7 @@ func (b *cleanupBackend) CompleteCleanup(ctx context.Context, worker application
 func TestCleanupGatewayBindsDestructiveActionToCurrentLease(t *testing.T) {
 	backend := &cleanupBackend{result: make(chan application.CleanupResult, 1)}
 	env := setupTLS(t, func(config *Config) { config.ApplicationCleanup = backend })
-	if err := env.db.Exec("UPDATE execution_nodes SET cluster_node_uid = 'kube-node' WHERE id = ?", env.identity.NodeID).Error; err != nil {
+	if err := env.db.Exec("UPDATE clusters SET cluster_uid = 'kube-node' WHERE id = ?", env.identity.ClusterID).Error; err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -61,7 +61,7 @@ func TestCleanupGatewayBindsDestructiveActionToCurrentLease(t *testing.T) {
 	client := platformv1connect.NewWorkerGatewayClient(env.client, env.url, connect.WithGRPC())
 	stream := client.Connect(ctx)
 	defer stream.CloseResponse()
-	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Hello{Hello: &platformv1.WorkerHello{NodeId: env.identity.NodeID, WorkerId: env.identity.WorkerID, Version: "test", ApplicationCleanup: true}}}); err != nil {
+	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Hello{Hello: &platformv1.WorkerHello{NodeId: env.identity.ClusterID, WorkerId: env.identity.WorkerID, Version: "test", ApplicationCleanup: true}}}); err != nil {
 		t.Fatal(err)
 	}
 	welcome, err := stream.Receive()

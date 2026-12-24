@@ -31,8 +31,8 @@ const prodEnv = {
   environmentId: "env-prod",
   environmentSlug: "prod",
   environmentName: "生产环境",
-  clusterNodeId: "node-prod",
-  clusterNodeName: "prod-k3s",
+  clusterId: "node-prod",
+  clusterName: "prod-k3s",
   addressSuffix: "abc123",
   defaultDomain: "api-abc123.apps.example.com",
   internalHost: "api-default.prod-w1.svc.cluster.local",
@@ -51,8 +51,8 @@ const stagingEnv = {
   environmentId: "env-staging",
   environmentSlug: "staging",
   environmentName: "预发环境",
-  clusterNodeId: "node-staging",
-  clusterNodeName: "staging-k3s",
+  clusterId: "node-staging",
+  clusterName: "staging-k3s",
   addressSuffix: "def456",
   defaultDomain: "api-staging-def456.staging.example.com",
   internalHost: "api-default.staging-w1.svc.cluster.local",
@@ -250,8 +250,8 @@ describe("多环境切换、环境作用域与一键晋级", () => {
       if (method === "ListEnvironments") {
         return {
           environments: [
-            { id: "env-prod", slug: "prod", name: "生产环境", clusterNodeName: "prod-k3s", baseDomain: "apps.example.com" },
-            { id: "env-dev", slug: "dev", name: "开发环境", clusterNodeName: "dev-k3s", baseDomain: "dev.example.com" },
+            { id: "env-prod", slug: "prod", name: "生产环境", defaultClusterName: "prod-k3s", baseDomain: "apps.example.com" },
+            { id: "env-dev", slug: "dev", name: "开发环境", defaultClusterName: "dev-k3s", baseDomain: "dev.example.com" },
           ],
         };
       }

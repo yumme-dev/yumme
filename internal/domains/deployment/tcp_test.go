@@ -11,7 +11,7 @@ import (
 // tcpObservation builds an Observation for an arbitrary application (the
 // shared readyEvent helper is pinned to app "301").
 func tcpObservation(app string, r Result, seq int64, endpoints bool) Observation {
-	return Observation{WorkspaceID: "201", ApplicationID: app, OperationID: r.Operation.ID, ReleaseID: r.Release.ID, Generation: r.Operation.Generation, Seq: seq, ClusterNodeUID: "node-uid", DeploymentUID: "deployment-uid", PodUID: "pod-" + r.Release.ID, Digest: r.Release.Artifact.Digest, CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true, ServiceEndpoints: endpoints, Kind: "OBSERVED", CollectedAt: time.Now().UTC()}
+	return Observation{WorkspaceID: "201", ApplicationID: app, OperationID: r.Operation.ID, ReleaseID: r.Release.ID, Generation: r.Operation.Generation, Seq: seq, ClusterUID: "node-uid", DeploymentUID: "deployment-uid", PodUID: "pod-" + r.Release.ID, Digest: r.Release.Artifact.Digest, CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true, ServiceEndpoints: endpoints, Kind: "OBSERVED", CollectedAt: time.Now().UTC()}
 }
 
 // TestTCPDirectImageLifecycleConvergesWithoutIngress 验证 TCP 类型应用的全链路：
@@ -22,7 +22,7 @@ func TestTCPDirectImageLifecycleConvergesWithoutIngress(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	// TCP is ClusterIP-only: the node must not need the ingress capability.
-	mustExec(t, e.db, "UPDATE execution_nodes SET ingress_ready=FALSE WHERE id=?", e.node.ID)
+	mustExec(t, e.db, "UPDATE clusters SET ingress_ready=FALSE WHERE id=?", e.cluster.ID)
 	cfg := runtimeconfig.DefaultInput()
 	cfg.Type = runtimeconfig.TypeTCP
 	cfg.Port = 6379

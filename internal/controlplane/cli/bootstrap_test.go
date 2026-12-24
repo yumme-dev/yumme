@@ -98,7 +98,7 @@ func TestRunBootstrapClusterIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("首次 bootstrap-cluster 失败: %v", err)
 	}
-	if first.NodeID == "" || first.RegistrationToken == "" || first.RegistryID == "" || first.PolicyRevision != 1 || first.WorkspaceID == "" || first.WorkspaceSlug != "default" {
+	if first.ClusterID == "" || first.RegistrationToken == "" || first.RegistryID == "" || first.PolicyRevision != 1 || first.WorkspaceID == "" || first.WorkspaceSlug != "default" {
 		t.Fatalf("首次 bootstrap-cluster 返回不完整: %+v", first)
 	}
 
@@ -107,7 +107,7 @@ func TestRunBootstrapClusterIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("二次幂等 bootstrap-cluster 失败: %v", err)
 	}
-	if second.NodeID != first.NodeID || second.RegistryID != first.RegistryID || second.PolicyRevision != 1 || second.WorkspaceID != first.WorkspaceID {
+	if second.ClusterID != first.ClusterID || second.RegistryID != first.RegistryID || second.PolicyRevision != 1 || second.WorkspaceID != first.WorkspaceID {
 		t.Fatalf("二次执行未保持幂等: first=%+v second=%+v", first, second)
 	}
 }

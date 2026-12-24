@@ -33,11 +33,11 @@ func setupEnvironments(t *testing.T, db *gorm.DB, root authorization.Principal) 
 	t.Helper()
 	ctx := context.Background()
 	inv := newInventoryService(t, db)
-	nodeProd, err := inv.CreateNode(ctx, root, inventory.NodeInput{Name: "生产集群", WorkerID: "w-prod", Capacity: 2})
+	clusterProd, err := inv.CreateCluster(ctx, root, inventory.ClusterInput{Name: "生产集群", WorkerID: "w-prod", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodeDev, err := inv.CreateNode(ctx, root, inventory.NodeInput{Name: "测试集群", WorkerID: "w-dev", Capacity: 2})
+	clusterDev, err := inv.CreateCluster(ctx, root, inventory.ClusterInput{Name: "测试集群", WorkerID: "w-dev", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,12 +46,12 @@ func setupEnvironments(t *testing.T, db *gorm.DB, root authorization.Principal) 
 		t.Fatal(err)
 	}
 	if _, err := inv.SavePolicy(ctx, root, inventory.PolicyInput{
-		BuildNodeID:     nodeProd.ID,
-		RuntimeNodeID:   nodeProd.ID,
-		RegistryID:      reg.ID,
-		BaseDomain:      "apps.example.com",
-		ResourceDefault: inventory.Resources{CPUMillis: 250, MemoryMiB: 256},
-		ResourceLimits:  inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048},
+		BuildClusterID:   clusterProd.ID,
+		RuntimeClusterID: clusterProd.ID,
+		RegistryID:       reg.ID,
+		BaseDomain:       "apps.example.com",
+		ResourceDefault:  inventory.Resources{CPUMillis: 250, MemoryMiB: 256},
+		ResourceLimits:   inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -60,23 +60,25 @@ func setupEnvironments(t *testing.T, db *gorm.DB, root authorization.Principal) 
 		t.Fatal(err)
 	}
 	dev, err = inv.CreateEnvironment(ctx, root, inventory.CreateEnvironmentInput{
-		Slug:          "dev",
-		Name:          "开发环境",
-		ClusterNodeID: nodeDev.ID,
-		RegistryID:    reg.ID,
-		BaseDomain:    "dev.example.com",
-		SortOrder:     5,
+		Slug:             "dev",
+		Name:             "开发环境",
+		ClusterIDs:       []string{clusterDev.ID},
+		DefaultClusterID: clusterDev.ID,
+		RegistryID:       reg.ID,
+		BaseDomain:       "dev.example.com",
+		SortOrder:        5,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	staging, err = inv.CreateEnvironment(ctx, root, inventory.CreateEnvironmentInput{
-		Slug:          "staging",
-		Name:          "预发环境",
-		ClusterNodeID: nodeDev.ID,
-		RegistryID:    reg.ID,
-		BaseDomain:    "staging.example.com",
-		SortOrder:     20,
+		Slug:             "staging",
+		Name:             "预发环境",
+		ClusterIDs:       []string{clusterDev.ID},
+		DefaultClusterID: clusterDev.ID,
+		RegistryID:       reg.ID,
+		BaseDomain:       "staging.example.com",
+		SortOrder:        20,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +123,7 @@ func TestCreateAutoBindsDefaultEnvironmentAndListSynthesis(t *testing.T) {
 		t.Fatalf("auto-inserted application_environments count = %d, err = %v", count, err)
 	}
 	envs, err = service.ListEnvironments(ctx, root, spaceAID, newApp.ID)
-	if err != nil || len(envs) != 1 || envs[0].ClusterNodeName != "生产集群" || envs[0].AddressSuffix != newApp.AddressSuffix {
+	if err != nil || len(envs) != 1 || envs[0].ClusterName != "生产集群" || envs[0].AddressSuffix != newApp.AddressSuffix {
 		t.Fatalf("ListEnvironments for auto-bound app = %#v, %v", envs, err)
 	}
 }
@@ -166,7 +168,7 @@ func TestEnableDisableAndEnrichedListEnvironments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if devView.EnvironmentID != dev.ID || devView.EnvironmentSlug != "dev" || devView.ClusterNodeName != "测试集群" || devView.Status != application.AppEnvironmentActive || !suffixPattern.MatchString(devView.AddressSuffix) || devView.DefaultDomain != "api-svc-dev-"+devView.AddressSuffix+".dev.example.com" || devView.InternalHost != "api-svc-default.dev-space-a.svc.cluster.local" || devView.ObservedState != "NOT_DEPLOYED" {
+	if devView.EnvironmentID != dev.ID || devView.EnvironmentSlug != "dev" || devView.ClusterName != "测试集群" || devView.Status != application.AppEnvironmentActive || !suffixPattern.MatchString(devView.AddressSuffix) || devView.DefaultDomain != "api-svc-dev-"+devView.AddressSuffix+".dev.example.com" || devView.InternalHost != "api-svc-default.dev-space-a.svc.cluster.local" || devView.ObservedState != "NOT_DEPLOYED" {
 		t.Fatalf("unexpected dev AppEnvironmentView = %#v", devView)
 	}
 	stagingView, err := service.EnableEnvironment(ctx, bob, spaceAID, app.ID, staging.ID)

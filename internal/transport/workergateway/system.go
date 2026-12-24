@@ -19,7 +19,7 @@ const (
 func (g *Gateway) storeSystemComponents(s *session, uid string, report *platformv1.SystemComponentsReport) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.sessions[s.identity.NodeID] != s {
+	if g.sessions[s.identity.ClusterID] != s {
 		return
 	}
 	s.systemComponents = nil
@@ -58,7 +58,7 @@ func (g *Gateway) storeSystemComponents(s *session, uid string, report *platform
 	if g.relay != nil {
 		// Share the snapshot with sibling replicas; a private clone is
 		// marshaled outside the gateway lock while session state mutates on.
-		g.relay.storeSnapshot(syscompSnapshotKey(s.identity.NodeID), proto.CloneOf(s.systemComponents), s.systemObservedAt)
+		g.relay.storeSnapshot(syscompSnapshotKey(s.identity.ClusterID), proto.CloneOf(s.systemComponents), s.systemObservedAt)
 	}
 }
 
@@ -66,9 +66,9 @@ func (g *Gateway) storeSystemComponents(s *session, uid string, report *platform
 // A live local session is answered from memory with zero Redis calls; when
 // the worker stream lives on another replica and Redis is configured, the
 // shared 90s TTL snapshot serves the request instead.
-func (g *Gateway) SystemComponents(nodeID string) (*platformv1.SystemComponentsReport, time.Time) {
+func (g *Gateway) SystemComponents(clusterID string) (*platformv1.SystemComponentsReport, time.Time) {
 	g.mu.Lock()
-	s := g.sessions[nodeID]
+	s := g.sessions[clusterID]
 	if s != nil && s.ctx.Err() == nil {
 		var report *platformv1.SystemComponentsReport
 		var observedAt time.Time
@@ -82,7 +82,7 @@ func (g *Gateway) SystemComponents(nodeID string) (*platformv1.SystemComponentsR
 	if g.relay == nil {
 		return nil, time.Time{}
 	}
-	return g.relay.fetchSystemComponentsSnapshot(nodeID)
+	return g.relay.fetchSystemComponentsSnapshot(clusterID)
 }
 
 func (g *Gateway) receiveSystemLogResponse(s *session, resp *platformv1.WorkerSystemLogResponse) error {
@@ -105,7 +105,7 @@ func (g *Gateway) receiveSystemLogResponse(s *session, resp *platformv1.WorkerSy
 }
 
 // ReadSystemComponentLogs 经当前活跃 worker mTLS 双向流按需拉取单个系统组件容器的尾部日志。
-func (g *Gateway) ReadSystemComponentLogs(ctx context.Context, nodeID string, req *platformv1.WorkerSystemLogRequest) (*platformv1.WorkerSystemLogResponse, error) {
+func (g *Gateway) ReadSystemComponentLogs(ctx context.Context, clusterID string, req *platformv1.WorkerSystemLogRequest) (*platformv1.WorkerSystemLogResponse, error) {
 	if req == nil || !workerprotocol.AllowedSystemNamespace(req.Namespace) || !workerprotocol.ValidKubeObjectName(req.PodName) {
 		return &platformv1.WorkerSystemLogResponse{ErrorCode: "FORBIDDEN"}, nil
 	}
@@ -118,14 +118,14 @@ func (g *Gateway) ReadSystemComponentLogs(ctx context.Context, nodeID string, re
 	}
 
 	g.mu.Lock()
-	s := g.sessions[nodeID]
+	s := g.sessions[clusterID]
 	if s == nil || s.ctx.Err() != nil {
 		g.mu.Unlock()
 		if g.relay != nil {
 			// The worker stream lives on another replica; relay the RPC and
 			// surface the in-process wait timeout as UNAVAILABLE like the
 			// local path does.
-			response, err := g.relay.readSystemComponentLogsRemote(ctx, nodeID, req)
+			response, err := g.relay.readSystemComponentLogsRemote(ctx, clusterID, req)
 			if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				return &platformv1.WorkerSystemLogResponse{ErrorCode: "UNAVAILABLE"}, nil
 			}

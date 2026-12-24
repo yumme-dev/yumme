@@ -21,13 +21,13 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type ExecutionNode struct {
+type Cluster struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Id                string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Name              string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	WorkerId          string                 `protobuf:"bytes,3,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
 	Status            string                 `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
-	ClusterNodeUid    string                 `protobuf:"bytes,5,opt,name=cluster_node_uid,json=clusterNodeUid,proto3" json:"cluster_node_uid,omitempty"`
+	ClusterUid        string                 `protobuf:"bytes,5,opt,name=cluster_uid,json=clusterUid,proto3" json:"cluster_uid,omitempty"`
 	Os                string                 `protobuf:"bytes,6,opt,name=os,proto3" json:"os,omitempty"`
 	Arch              string                 `protobuf:"bytes,7,opt,name=arch,proto3" json:"arch,omitempty"`
 	ConnectedAt       string                 `protobuf:"bytes,8,opt,name=connected_at,json=connectedAt,proto3" json:"connected_at,omitempty"`
@@ -46,20 +46,20 @@ type ExecutionNode struct {
 	sizeCache         protoimpl.SizeCache
 }
 
-func (x *ExecutionNode) Reset() {
-	*x = ExecutionNode{}
+func (x *Cluster) Reset() {
+	*x = Cluster{}
 	mi := &file_platform_v1_inventory_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ExecutionNode) String() string {
+func (x *Cluster) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ExecutionNode) ProtoMessage() {}
+func (*Cluster) ProtoMessage() {}
 
-func (x *ExecutionNode) ProtoReflect() protoreflect.Message {
+func (x *Cluster) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_inventory_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -71,138 +71,138 @@ func (x *ExecutionNode) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ExecutionNode.ProtoReflect.Descriptor instead.
-func (*ExecutionNode) Descriptor() ([]byte, []int) {
+// Deprecated: Use Cluster.ProtoReflect.Descriptor instead.
+func (*Cluster) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *ExecutionNode) GetId() string {
+func (x *Cluster) GetId() string {
 	if x != nil {
 		return x.Id
 	}
 	return ""
 }
 
-func (x *ExecutionNode) GetName() string {
+func (x *Cluster) GetName() string {
 	if x != nil {
 		return x.Name
 	}
 	return ""
 }
 
-func (x *ExecutionNode) GetWorkerId() string {
+func (x *Cluster) GetWorkerId() string {
 	if x != nil {
 		return x.WorkerId
 	}
 	return ""
 }
 
-func (x *ExecutionNode) GetStatus() string {
+func (x *Cluster) GetStatus() string {
 	if x != nil {
 		return x.Status
 	}
 	return ""
 }
 
-func (x *ExecutionNode) GetClusterNodeUid() string {
+func (x *Cluster) GetClusterUid() string {
 	if x != nil {
-		return x.ClusterNodeUid
+		return x.ClusterUid
 	}
 	return ""
 }
 
-func (x *ExecutionNode) GetOs() string {
+func (x *Cluster) GetOs() string {
 	if x != nil {
 		return x.Os
 	}
 	return ""
 }
 
-func (x *ExecutionNode) GetArch() string {
+func (x *Cluster) GetArch() string {
 	if x != nil {
 		return x.Arch
 	}
 	return ""
 }
 
-func (x *ExecutionNode) GetConnectedAt() string {
+func (x *Cluster) GetConnectedAt() string {
 	if x != nil {
 		return x.ConnectedAt
 	}
 	return ""
 }
 
-func (x *ExecutionNode) GetLastSeen() string {
+func (x *Cluster) GetLastSeen() string {
 	if x != nil {
 		return x.LastSeen
 	}
 	return ""
 }
 
-func (x *ExecutionNode) GetBuildReady() bool {
+func (x *Cluster) GetBuildReady() bool {
 	if x != nil {
 		return x.BuildReady
 	}
 	return false
 }
 
-func (x *ExecutionNode) GetRuntimeReady() bool {
+func (x *Cluster) GetRuntimeReady() bool {
 	if x != nil {
 		return x.RuntimeReady
 	}
 	return false
 }
 
-func (x *ExecutionNode) GetIngressReady() bool {
+func (x *Cluster) GetIngressReady() bool {
 	if x != nil {
 		return x.IngressReady
 	}
 	return false
 }
 
-func (x *ExecutionNode) GetMetricsReady() bool {
+func (x *Cluster) GetMetricsReady() bool {
 	if x != nil {
 		return x.MetricsReady
 	}
 	return false
 }
 
-func (x *ExecutionNode) GetReadinessReason() string {
+func (x *Cluster) GetReadinessReason() string {
 	if x != nil {
 		return x.ReadinessReason
 	}
 	return ""
 }
 
-func (x *ExecutionNode) GetCapacity() int32 {
+func (x *Cluster) GetCapacity() int32 {
 	if x != nil {
 		return x.Capacity
 	}
 	return 0
 }
 
-func (x *ExecutionNode) GetRevision() int64 {
+func (x *Cluster) GetRevision() int64 {
 	if x != nil {
 		return x.Revision
 	}
 	return 0
 }
 
-func (x *ExecutionNode) GetConcurrencyMode() string {
+func (x *Cluster) GetConcurrencyMode() string {
 	if x != nil {
 		return x.ConcurrencyMode
 	}
 	return ""
 }
 
-func (x *ExecutionNode) GetAutoCapacity() int32 {
+func (x *Cluster) GetAutoCapacity() int32 {
 	if x != nil {
 		return x.AutoCapacity
 	}
 	return 0
 }
 
-func (x *ExecutionNode) GetEffectiveCapacity() int32 {
+func (x *Cluster) GetEffectiveCapacity() int32 {
 	if x != nil {
 		return x.EffectiveCapacity
 	}
@@ -364,8 +364,8 @@ func (x *ExecutionResources) GetMemoryMib() int64 {
 type ExecutionPolicy struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	Revision            int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
-	BuildNodeId         string                 `protobuf:"bytes,2,opt,name=build_node_id,json=buildNodeId,proto3" json:"build_node_id,omitempty"`
-	RuntimeNodeId       string                 `protobuf:"bytes,3,opt,name=runtime_node_id,json=runtimeNodeId,proto3" json:"runtime_node_id,omitempty"`
+	BuildClusterId      string                 `protobuf:"bytes,2,opt,name=build_cluster_id,json=buildClusterId,proto3" json:"build_cluster_id,omitempty"`
+	RuntimeClusterId    string                 `protobuf:"bytes,3,opt,name=runtime_cluster_id,json=runtimeClusterId,proto3" json:"runtime_cluster_id,omitempty"`
 	RegistryId          string                 `protobuf:"bytes,4,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
 	RepositoryPrefix    string                 `protobuf:"bytes,5,opt,name=repository_prefix,json=repositoryPrefix,proto3" json:"repository_prefix,omitempty"`
 	BaseDomain          string                 `protobuf:"bytes,6,opt,name=base_domain,json=baseDomain,proto3" json:"base_domain,omitempty"`
@@ -414,16 +414,16 @@ func (x *ExecutionPolicy) GetRevision() int64 {
 	return 0
 }
 
-func (x *ExecutionPolicy) GetBuildNodeId() string {
+func (x *ExecutionPolicy) GetBuildClusterId() string {
 	if x != nil {
-		return x.BuildNodeId
+		return x.BuildClusterId
 	}
 	return ""
 }
 
-func (x *ExecutionPolicy) GetRuntimeNodeId() string {
+func (x *ExecutionPolicy) GetRuntimeClusterId() string {
 	if x != nil {
-		return x.RuntimeNodeId
+		return x.RuntimeClusterId
 	}
 	return ""
 }
@@ -481,8 +481,8 @@ type ExecutionSummary struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	PolicyRevision      int64                  `protobuf:"varint,1,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
 	Platform            string                 `protobuf:"bytes,2,opt,name=platform,proto3" json:"platform,omitempty"`
-	NodeId              string                 `protobuf:"bytes,3,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	NodeName            string                 `protobuf:"bytes,4,opt,name=node_name,json=nodeName,proto3" json:"node_name,omitempty"`
+	ClusterId           string                 `protobuf:"bytes,3,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	ClusterName         string                 `protobuf:"bytes,4,opt,name=cluster_name,json=clusterName,proto3" json:"cluster_name,omitempty"`
 	ImageRepository     string                 `protobuf:"bytes,5,opt,name=image_repository,json=imageRepository,proto3" json:"image_repository,omitempty"`
 	DefaultDomain       string                 `protobuf:"bytes,6,opt,name=default_domain,json=defaultDomain,proto3" json:"default_domain,omitempty"`
 	ResourceDefault     *ExecutionResources    `protobuf:"bytes,7,opt,name=resource_default,json=resourceDefault,proto3" json:"resource_default,omitempty"`
@@ -541,16 +541,16 @@ func (x *ExecutionSummary) GetPlatform() string {
 	return ""
 }
 
-func (x *ExecutionSummary) GetNodeId() string {
+func (x *ExecutionSummary) GetClusterId() string {
 	if x != nil {
-		return x.NodeId
+		return x.ClusterId
 	}
 	return ""
 }
 
-func (x *ExecutionSummary) GetNodeName() string {
+func (x *ExecutionSummary) GetClusterName() string {
 	if x != nil {
-		return x.NodeName
+		return x.ClusterName
 	}
 	return ""
 }
@@ -618,7 +618,7 @@ func (x *ExecutionSummary) GetEnvironmentSlug() string {
 	return ""
 }
 
-type ListNodesRequest struct {
+type ListClustersRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Limit         int32                  `protobuf:"varint,1,opt,name=limit,proto3" json:"limit,omitempty"`
 	Cursor        string                 `protobuf:"bytes,2,opt,name=cursor,proto3" json:"cursor,omitempty"`
@@ -626,20 +626,20 @@ type ListNodesRequest struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ListNodesRequest) Reset() {
-	*x = ListNodesRequest{}
+func (x *ListClustersRequest) Reset() {
+	*x = ListClustersRequest{}
 	mi := &file_platform_v1_inventory_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ListNodesRequest) String() string {
+func (x *ListClustersRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ListNodesRequest) ProtoMessage() {}
+func (*ListClustersRequest) ProtoMessage() {}
 
-func (x *ListNodesRequest) ProtoReflect() protoreflect.Message {
+func (x *ListClustersRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_inventory_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -651,47 +651,47 @@ func (x *ListNodesRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ListNodesRequest.ProtoReflect.Descriptor instead.
-func (*ListNodesRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use ListClustersRequest.ProtoReflect.Descriptor instead.
+func (*ListClustersRequest) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{5}
 }
 
-func (x *ListNodesRequest) GetLimit() int32 {
+func (x *ListClustersRequest) GetLimit() int32 {
 	if x != nil {
 		return x.Limit
 	}
 	return 0
 }
 
-func (x *ListNodesRequest) GetCursor() string {
+func (x *ListClustersRequest) GetCursor() string {
 	if x != nil {
 		return x.Cursor
 	}
 	return ""
 }
 
-type ListNodesResponse struct {
+type ListClustersResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Nodes         []*ExecutionNode       `protobuf:"bytes,1,rep,name=nodes,proto3" json:"nodes,omitempty"`
+	Clusters      []*Cluster             `protobuf:"bytes,1,rep,name=clusters,proto3" json:"clusters,omitempty"`
 	NextCursor    string                 `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ListNodesResponse) Reset() {
-	*x = ListNodesResponse{}
+func (x *ListClustersResponse) Reset() {
+	*x = ListClustersResponse{}
 	mi := &file_platform_v1_inventory_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ListNodesResponse) String() string {
+func (x *ListClustersResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ListNodesResponse) ProtoMessage() {}
+func (*ListClustersResponse) ProtoMessage() {}
 
-func (x *ListNodesResponse) ProtoReflect() protoreflect.Message {
+func (x *ListClustersResponse) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_inventory_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -703,46 +703,46 @@ func (x *ListNodesResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ListNodesResponse.ProtoReflect.Descriptor instead.
-func (*ListNodesResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use ListClustersResponse.ProtoReflect.Descriptor instead.
+func (*ListClustersResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *ListNodesResponse) GetNodes() []*ExecutionNode {
+func (x *ListClustersResponse) GetClusters() []*Cluster {
 	if x != nil {
-		return x.Nodes
+		return x.Clusters
 	}
 	return nil
 }
 
-func (x *ListNodesResponse) GetNextCursor() string {
+func (x *ListClustersResponse) GetNextCursor() string {
 	if x != nil {
 		return x.NextCursor
 	}
 	return ""
 }
 
-type GetNodeRequest struct {
+type GetClusterRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ClusterId     string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *GetNodeRequest) Reset() {
-	*x = GetNodeRequest{}
+func (x *GetClusterRequest) Reset() {
+	*x = GetClusterRequest{}
 	mi := &file_platform_v1_inventory_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *GetNodeRequest) String() string {
+func (x *GetClusterRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*GetNodeRequest) ProtoMessage() {}
+func (*GetClusterRequest) ProtoMessage() {}
 
-func (x *GetNodeRequest) ProtoReflect() protoreflect.Message {
+func (x *GetClusterRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_inventory_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -754,39 +754,39 @@ func (x *GetNodeRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use GetNodeRequest.ProtoReflect.Descriptor instead.
-func (*GetNodeRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use GetClusterRequest.ProtoReflect.Descriptor instead.
+func (*GetClusterRequest) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{7}
 }
 
-func (x *GetNodeRequest) GetNodeId() string {
+func (x *GetClusterRequest) GetClusterId() string {
 	if x != nil {
-		return x.NodeId
+		return x.ClusterId
 	}
 	return ""
 }
 
-type GetNodeResponse struct {
+type GetClusterResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Node          *ExecutionNode         `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`
+	Cluster       *Cluster               `protobuf:"bytes,1,opt,name=cluster,proto3" json:"cluster,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *GetNodeResponse) Reset() {
-	*x = GetNodeResponse{}
+func (x *GetClusterResponse) Reset() {
+	*x = GetClusterResponse{}
 	mi := &file_platform_v1_inventory_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *GetNodeResponse) String() string {
+func (x *GetClusterResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*GetNodeResponse) ProtoMessage() {}
+func (*GetClusterResponse) ProtoMessage() {}
 
-func (x *GetNodeResponse) ProtoReflect() protoreflect.Message {
+func (x *GetClusterResponse) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_inventory_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -798,19 +798,19 @@ func (x *GetNodeResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use GetNodeResponse.ProtoReflect.Descriptor instead.
-func (*GetNodeResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use GetClusterResponse.ProtoReflect.Descriptor instead.
+func (*GetClusterResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{8}
 }
 
-func (x *GetNodeResponse) GetNode() *ExecutionNode {
+func (x *GetClusterResponse) GetCluster() *Cluster {
 	if x != nil {
-		return x.Node
+		return x.Cluster
 	}
 	return nil
 }
 
-type CreateNodeRequest struct {
+type CreateClusterRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Name            string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	WorkerId        string                 `protobuf:"bytes,2,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
@@ -820,20 +820,20 @@ type CreateNodeRequest struct {
 	sizeCache       protoimpl.SizeCache
 }
 
-func (x *CreateNodeRequest) Reset() {
-	*x = CreateNodeRequest{}
+func (x *CreateClusterRequest) Reset() {
+	*x = CreateClusterRequest{}
 	mi := &file_platform_v1_inventory_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *CreateNodeRequest) String() string {
+func (x *CreateClusterRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*CreateNodeRequest) ProtoMessage() {}
+func (*CreateClusterRequest) ProtoMessage() {}
 
-func (x *CreateNodeRequest) ProtoReflect() protoreflect.Message {
+func (x *CreateClusterRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_inventory_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -845,60 +845,60 @@ func (x *CreateNodeRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use CreateNodeRequest.ProtoReflect.Descriptor instead.
-func (*CreateNodeRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use CreateClusterRequest.ProtoReflect.Descriptor instead.
+func (*CreateClusterRequest) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{9}
 }
 
-func (x *CreateNodeRequest) GetName() string {
+func (x *CreateClusterRequest) GetName() string {
 	if x != nil {
 		return x.Name
 	}
 	return ""
 }
 
-func (x *CreateNodeRequest) GetWorkerId() string {
+func (x *CreateClusterRequest) GetWorkerId() string {
 	if x != nil {
 		return x.WorkerId
 	}
 	return ""
 }
 
-func (x *CreateNodeRequest) GetCapacity() int32 {
+func (x *CreateClusterRequest) GetCapacity() int32 {
 	if x != nil {
 		return x.Capacity
 	}
 	return 0
 }
 
-func (x *CreateNodeRequest) GetConcurrencyMode() string {
+func (x *CreateClusterRequest) GetConcurrencyMode() string {
 	if x != nil {
 		return x.ConcurrencyMode
 	}
 	return ""
 }
 
-type CreateNodeResponse struct {
+type CreateClusterResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Node          *ExecutionNode         `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`
+	Cluster       *Cluster               `protobuf:"bytes,1,opt,name=cluster,proto3" json:"cluster,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *CreateNodeResponse) Reset() {
-	*x = CreateNodeResponse{}
+func (x *CreateClusterResponse) Reset() {
+	*x = CreateClusterResponse{}
 	mi := &file_platform_v1_inventory_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *CreateNodeResponse) String() string {
+func (x *CreateClusterResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*CreateNodeResponse) ProtoMessage() {}
+func (*CreateClusterResponse) ProtoMessage() {}
 
-func (x *CreateNodeResponse) ProtoReflect() protoreflect.Message {
+func (x *CreateClusterResponse) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_inventory_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -910,21 +910,21 @@ func (x *CreateNodeResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use CreateNodeResponse.ProtoReflect.Descriptor instead.
-func (*CreateNodeResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use CreateClusterResponse.ProtoReflect.Descriptor instead.
+func (*CreateClusterResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{10}
 }
 
-func (x *CreateNodeResponse) GetNode() *ExecutionNode {
+func (x *CreateClusterResponse) GetCluster() *Cluster {
 	if x != nil {
-		return x.Node
+		return x.Cluster
 	}
 	return nil
 }
 
-type UpdateNodeRequest struct {
+type UpdateClusterRequest struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
-	NodeId           string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ClusterId        string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
 	Name             string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	Status           string                 `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
 	Capacity         int32                  `protobuf:"varint,4,opt,name=capacity,proto3" json:"capacity,omitempty"`
@@ -934,20 +934,20 @@ type UpdateNodeRequest struct {
 	sizeCache        protoimpl.SizeCache
 }
 
-func (x *UpdateNodeRequest) Reset() {
-	*x = UpdateNodeRequest{}
+func (x *UpdateClusterRequest) Reset() {
+	*x = UpdateClusterRequest{}
 	mi := &file_platform_v1_inventory_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *UpdateNodeRequest) String() string {
+func (x *UpdateClusterRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*UpdateNodeRequest) ProtoMessage() {}
+func (*UpdateClusterRequest) ProtoMessage() {}
 
-func (x *UpdateNodeRequest) ProtoReflect() protoreflect.Message {
+func (x *UpdateClusterRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_inventory_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -959,74 +959,74 @@ func (x *UpdateNodeRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use UpdateNodeRequest.ProtoReflect.Descriptor instead.
-func (*UpdateNodeRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use UpdateClusterRequest.ProtoReflect.Descriptor instead.
+func (*UpdateClusterRequest) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{11}
 }
 
-func (x *UpdateNodeRequest) GetNodeId() string {
+func (x *UpdateClusterRequest) GetClusterId() string {
 	if x != nil {
-		return x.NodeId
+		return x.ClusterId
 	}
 	return ""
 }
 
-func (x *UpdateNodeRequest) GetName() string {
+func (x *UpdateClusterRequest) GetName() string {
 	if x != nil {
 		return x.Name
 	}
 	return ""
 }
 
-func (x *UpdateNodeRequest) GetStatus() string {
+func (x *UpdateClusterRequest) GetStatus() string {
 	if x != nil {
 		return x.Status
 	}
 	return ""
 }
 
-func (x *UpdateNodeRequest) GetCapacity() int32 {
+func (x *UpdateClusterRequest) GetCapacity() int32 {
 	if x != nil {
 		return x.Capacity
 	}
 	return 0
 }
 
-func (x *UpdateNodeRequest) GetExpectedRevision() int64 {
+func (x *UpdateClusterRequest) GetExpectedRevision() int64 {
 	if x != nil {
 		return x.ExpectedRevision
 	}
 	return 0
 }
 
-func (x *UpdateNodeRequest) GetConcurrencyMode() string {
+func (x *UpdateClusterRequest) GetConcurrencyMode() string {
 	if x != nil {
 		return x.ConcurrencyMode
 	}
 	return ""
 }
 
-type UpdateNodeResponse struct {
+type UpdateClusterResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Node          *ExecutionNode         `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`
+	Cluster       *Cluster               `protobuf:"bytes,1,opt,name=cluster,proto3" json:"cluster,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *UpdateNodeResponse) Reset() {
-	*x = UpdateNodeResponse{}
+func (x *UpdateClusterResponse) Reset() {
+	*x = UpdateClusterResponse{}
 	mi := &file_platform_v1_inventory_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *UpdateNodeResponse) String() string {
+func (x *UpdateClusterResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*UpdateNodeResponse) ProtoMessage() {}
+func (*UpdateClusterResponse) ProtoMessage() {}
 
-func (x *UpdateNodeResponse) ProtoReflect() protoreflect.Message {
+func (x *UpdateClusterResponse) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_inventory_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -1038,14 +1038,14 @@ func (x *UpdateNodeResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use UpdateNodeResponse.ProtoReflect.Descriptor instead.
-func (*UpdateNodeResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use UpdateClusterResponse.ProtoReflect.Descriptor instead.
+func (*UpdateClusterResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{12}
 }
 
-func (x *UpdateNodeResponse) GetNode() *ExecutionNode {
+func (x *UpdateClusterResponse) GetCluster() *Cluster {
 	if x != nil {
-		return x.Node
+		return x.Cluster
 	}
 	return nil
 }
@@ -1596,8 +1596,8 @@ func (x *GetExecutionPolicyResponse) GetPolicy() *ExecutionPolicy {
 
 type SaveExecutionPolicyRequest struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
-	BuildNodeId         string                 `protobuf:"bytes,1,opt,name=build_node_id,json=buildNodeId,proto3" json:"build_node_id,omitempty"`
-	RuntimeNodeId       string                 `protobuf:"bytes,2,opt,name=runtime_node_id,json=runtimeNodeId,proto3" json:"runtime_node_id,omitempty"`
+	BuildClusterId      string                 `protobuf:"bytes,1,opt,name=build_cluster_id,json=buildClusterId,proto3" json:"build_cluster_id,omitempty"`
+	RuntimeClusterId    string                 `protobuf:"bytes,2,opt,name=runtime_cluster_id,json=runtimeClusterId,proto3" json:"runtime_cluster_id,omitempty"`
 	RegistryId          string                 `protobuf:"bytes,3,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
 	RepositoryPrefix    string                 `protobuf:"bytes,4,opt,name=repository_prefix,json=repositoryPrefix,proto3" json:"repository_prefix,omitempty"`
 	BaseDomain          string                 `protobuf:"bytes,5,opt,name=base_domain,json=baseDomain,proto3" json:"base_domain,omitempty"`
@@ -1639,16 +1639,16 @@ func (*SaveExecutionPolicyRequest) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{23}
 }
 
-func (x *SaveExecutionPolicyRequest) GetBuildNodeId() string {
+func (x *SaveExecutionPolicyRequest) GetBuildClusterId() string {
 	if x != nil {
-		return x.BuildNodeId
+		return x.BuildClusterId
 	}
 	return ""
 }
 
-func (x *SaveExecutionPolicyRequest) GetRuntimeNodeId() string {
+func (x *SaveExecutionPolicyRequest) GetRuntimeClusterId() string {
 	if x != nil {
-		return x.RuntimeNodeId
+		return x.RuntimeClusterId
 	}
 	return ""
 }
@@ -3769,18 +3769,79 @@ func (x *TriggerPlatformUpgradeResponse) GetMessage() string {
 	return ""
 }
 
-// Deployment environment: one cluster node + build node + registry + base
-// domain combination applications are deployed into. The built-in default
-// environment carries the former instance-wide execution policy.
+// One runtime cluster bound to a deployment environment.
+type EnvironmentCluster struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ClusterId     string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	ClusterName   string                 `protobuf:"bytes,2,opt,name=cluster_name,json=clusterName,proto3" json:"cluster_name,omitempty"`
+	IsDefault     bool                   `protobuf:"varint,3,opt,name=is_default,json=isDefault,proto3" json:"is_default,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EnvironmentCluster) Reset() {
+	*x = EnvironmentCluster{}
+	mi := &file_platform_v1_inventory_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnvironmentCluster) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnvironmentCluster) ProtoMessage() {}
+
+func (x *EnvironmentCluster) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_inventory_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnvironmentCluster.ProtoReflect.Descriptor instead.
+func (*EnvironmentCluster) Descriptor() ([]byte, []int) {
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *EnvironmentCluster) GetClusterId() string {
+	if x != nil {
+		return x.ClusterId
+	}
+	return ""
+}
+
+func (x *EnvironmentCluster) GetClusterName() string {
+	if x != nil {
+		return x.ClusterName
+	}
+	return ""
+}
+
+func (x *EnvironmentCluster) GetIsDefault() bool {
+	if x != nil {
+		return x.IsDefault
+	}
+	return false
+}
+
+// Deployment environment: one or more runtime clusters + optional build cluster
+// + registry + base domain combination applications are deployed into. The
+// built-in default environment carries the former instance-wide execution policy.
 type Environment struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	Id                  string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Slug                string                 `protobuf:"bytes,2,opt,name=slug,proto3" json:"slug,omitempty"`
 	Name                string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
 	Description         string                 `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
-	ClusterNodeId       string                 `protobuf:"bytes,5,opt,name=cluster_node_id,json=clusterNodeId,proto3" json:"cluster_node_id,omitempty"`
-	ClusterNodeName     string                 `protobuf:"bytes,6,opt,name=cluster_node_name,json=clusterNodeName,proto3" json:"cluster_node_name,omitempty"`
-	BuildNodeId         string                 `protobuf:"bytes,7,opt,name=build_node_id,json=buildNodeId,proto3" json:"build_node_id,omitempty"`
+	DefaultClusterId    string                 `protobuf:"bytes,5,opt,name=default_cluster_id,json=defaultClusterId,proto3" json:"default_cluster_id,omitempty"`
+	DefaultClusterName  string                 `protobuf:"bytes,6,opt,name=default_cluster_name,json=defaultClusterName,proto3" json:"default_cluster_name,omitempty"`
+	BuildClusterId      string                 `protobuf:"bytes,7,opt,name=build_cluster_id,json=buildClusterId,proto3" json:"build_cluster_id,omitempty"`
 	RegistryId          string                 `protobuf:"bytes,8,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
 	RepositoryPrefix    string                 `protobuf:"bytes,9,opt,name=repository_prefix,json=repositoryPrefix,proto3" json:"repository_prefix,omitempty"`
 	BaseDomain          string                 `protobuf:"bytes,10,opt,name=base_domain,json=baseDomain,proto3" json:"base_domain,omitempty"`
@@ -3792,13 +3853,14 @@ type Environment struct {
 	Revision            int64                  `protobuf:"varint,16,opt,name=revision,proto3" json:"revision,omitempty"`
 	CreatedAt           string                 `protobuf:"bytes,17,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt           string                 `protobuf:"bytes,18,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	Clusters            []*EnvironmentCluster  `protobuf:"bytes,19,rep,name=clusters,proto3" json:"clusters,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Environment) Reset() {
 	*x = Environment{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[56]
+	mi := &file_platform_v1_inventory_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3810,7 +3872,7 @@ func (x *Environment) String() string {
 func (*Environment) ProtoMessage() {}
 
 func (x *Environment) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[56]
+	mi := &file_platform_v1_inventory_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3823,7 +3885,7 @@ func (x *Environment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Environment.ProtoReflect.Descriptor instead.
 func (*Environment) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{56}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *Environment) GetId() string {
@@ -3854,23 +3916,23 @@ func (x *Environment) GetDescription() string {
 	return ""
 }
 
-func (x *Environment) GetClusterNodeId() string {
+func (x *Environment) GetDefaultClusterId() string {
 	if x != nil {
-		return x.ClusterNodeId
+		return x.DefaultClusterId
 	}
 	return ""
 }
 
-func (x *Environment) GetClusterNodeName() string {
+func (x *Environment) GetDefaultClusterName() string {
 	if x != nil {
-		return x.ClusterNodeName
+		return x.DefaultClusterName
 	}
 	return ""
 }
 
-func (x *Environment) GetBuildNodeId() string {
+func (x *Environment) GetBuildClusterId() string {
 	if x != nil {
-		return x.BuildNodeId
+		return x.BuildClusterId
 	}
 	return ""
 }
@@ -3952,6 +4014,13 @@ func (x *Environment) GetUpdatedAt() string {
 	return ""
 }
 
+func (x *Environment) GetClusters() []*EnvironmentCluster {
+	if x != nil {
+		return x.Clusters
+	}
+	return nil
+}
+
 type ListEnvironmentsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -3960,7 +4029,7 @@ type ListEnvironmentsRequest struct {
 
 func (x *ListEnvironmentsRequest) Reset() {
 	*x = ListEnvironmentsRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[57]
+	mi := &file_platform_v1_inventory_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3972,7 +4041,7 @@ func (x *ListEnvironmentsRequest) String() string {
 func (*ListEnvironmentsRequest) ProtoMessage() {}
 
 func (x *ListEnvironmentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[57]
+	mi := &file_platform_v1_inventory_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3985,7 +4054,7 @@ func (x *ListEnvironmentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEnvironmentsRequest.ProtoReflect.Descriptor instead.
 func (*ListEnvironmentsRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{57}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{58}
 }
 
 type ListEnvironmentsResponse struct {
@@ -3997,7 +4066,7 @@ type ListEnvironmentsResponse struct {
 
 func (x *ListEnvironmentsResponse) Reset() {
 	*x = ListEnvironmentsResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[58]
+	mi := &file_platform_v1_inventory_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4009,7 +4078,7 @@ func (x *ListEnvironmentsResponse) String() string {
 func (*ListEnvironmentsResponse) ProtoMessage() {}
 
 func (x *ListEnvironmentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[58]
+	mi := &file_platform_v1_inventory_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4022,7 +4091,7 @@ func (x *ListEnvironmentsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEnvironmentsResponse.ProtoReflect.Descriptor instead.
 func (*ListEnvironmentsResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{58}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *ListEnvironmentsResponse) GetEnvironments() []*Environment {
@@ -4037,8 +4106,8 @@ type CreateEnvironmentRequest struct {
 	Slug                string                 `protobuf:"bytes,1,opt,name=slug,proto3" json:"slug,omitempty"`
 	Name                string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	Description         string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	ClusterNodeId       string                 `protobuf:"bytes,4,opt,name=cluster_node_id,json=clusterNodeId,proto3" json:"cluster_node_id,omitempty"`
-	BuildNodeId         string                 `protobuf:"bytes,5,opt,name=build_node_id,json=buildNodeId,proto3" json:"build_node_id,omitempty"`
+	DefaultClusterId    string                 `protobuf:"bytes,4,opt,name=default_cluster_id,json=defaultClusterId,proto3" json:"default_cluster_id,omitempty"`
+	BuildClusterId      string                 `protobuf:"bytes,5,opt,name=build_cluster_id,json=buildClusterId,proto3" json:"build_cluster_id,omitempty"`
 	RegistryId          string                 `protobuf:"bytes,6,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
 	RepositoryPrefix    string                 `protobuf:"bytes,7,opt,name=repository_prefix,json=repositoryPrefix,proto3" json:"repository_prefix,omitempty"`
 	BaseDomain          string                 `protobuf:"bytes,8,opt,name=base_domain,json=baseDomain,proto3" json:"base_domain,omitempty"`
@@ -4047,13 +4116,14 @@ type CreateEnvironmentRequest struct {
 	AutoRecoveryEnabled bool                   `protobuf:"varint,11,opt,name=auto_recovery_enabled,json=autoRecoveryEnabled,proto3" json:"auto_recovery_enabled,omitempty"`
 	SortOrder           int32                  `protobuf:"varint,12,opt,name=sort_order,json=sortOrder,proto3" json:"sort_order,omitempty"`
 	IsDefault           bool                   `protobuf:"varint,13,opt,name=is_default,json=isDefault,proto3" json:"is_default,omitempty"`
+	ClusterIds          []string               `protobuf:"bytes,14,rep,name=cluster_ids,json=clusterIds,proto3" json:"cluster_ids,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
 
 func (x *CreateEnvironmentRequest) Reset() {
 	*x = CreateEnvironmentRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[59]
+	mi := &file_platform_v1_inventory_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4065,7 +4135,7 @@ func (x *CreateEnvironmentRequest) String() string {
 func (*CreateEnvironmentRequest) ProtoMessage() {}
 
 func (x *CreateEnvironmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[59]
+	mi := &file_platform_v1_inventory_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4078,7 +4148,7 @@ func (x *CreateEnvironmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateEnvironmentRequest.ProtoReflect.Descriptor instead.
 func (*CreateEnvironmentRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{59}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *CreateEnvironmentRequest) GetSlug() string {
@@ -4102,16 +4172,16 @@ func (x *CreateEnvironmentRequest) GetDescription() string {
 	return ""
 }
 
-func (x *CreateEnvironmentRequest) GetClusterNodeId() string {
+func (x *CreateEnvironmentRequest) GetDefaultClusterId() string {
 	if x != nil {
-		return x.ClusterNodeId
+		return x.DefaultClusterId
 	}
 	return ""
 }
 
-func (x *CreateEnvironmentRequest) GetBuildNodeId() string {
+func (x *CreateEnvironmentRequest) GetBuildClusterId() string {
 	if x != nil {
-		return x.BuildNodeId
+		return x.BuildClusterId
 	}
 	return ""
 }
@@ -4172,6 +4242,13 @@ func (x *CreateEnvironmentRequest) GetIsDefault() bool {
 	return false
 }
 
+func (x *CreateEnvironmentRequest) GetClusterIds() []string {
+	if x != nil {
+		return x.ClusterIds
+	}
+	return nil
+}
+
 type CreateEnvironmentResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Environment   *Environment           `protobuf:"bytes,1,opt,name=environment,proto3" json:"environment,omitempty"`
@@ -4181,7 +4258,7 @@ type CreateEnvironmentResponse struct {
 
 func (x *CreateEnvironmentResponse) Reset() {
 	*x = CreateEnvironmentResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[60]
+	mi := &file_platform_v1_inventory_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4193,7 +4270,7 @@ func (x *CreateEnvironmentResponse) String() string {
 func (*CreateEnvironmentResponse) ProtoMessage() {}
 
 func (x *CreateEnvironmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[60]
+	mi := &file_platform_v1_inventory_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4206,7 +4283,7 @@ func (x *CreateEnvironmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateEnvironmentResponse.ProtoReflect.Descriptor instead.
 func (*CreateEnvironmentResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{60}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *CreateEnvironmentResponse) GetEnvironment() *Environment {
@@ -4223,8 +4300,8 @@ type UpdateEnvironmentRequest struct {
 	EnvironmentId       string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	Name                string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	Description         string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	ClusterNodeId       string                 `protobuf:"bytes,4,opt,name=cluster_node_id,json=clusterNodeId,proto3" json:"cluster_node_id,omitempty"`
-	BuildNodeId         string                 `protobuf:"bytes,5,opt,name=build_node_id,json=buildNodeId,proto3" json:"build_node_id,omitempty"`
+	DefaultClusterId    string                 `protobuf:"bytes,4,opt,name=default_cluster_id,json=defaultClusterId,proto3" json:"default_cluster_id,omitempty"`
+	BuildClusterId      string                 `protobuf:"bytes,5,opt,name=build_cluster_id,json=buildClusterId,proto3" json:"build_cluster_id,omitempty"`
 	RegistryId          string                 `protobuf:"bytes,6,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
 	RepositoryPrefix    string                 `protobuf:"bytes,7,opt,name=repository_prefix,json=repositoryPrefix,proto3" json:"repository_prefix,omitempty"`
 	BaseDomain          string                 `protobuf:"bytes,8,opt,name=base_domain,json=baseDomain,proto3" json:"base_domain,omitempty"`
@@ -4233,13 +4310,14 @@ type UpdateEnvironmentRequest struct {
 	AutoRecoveryEnabled bool                   `protobuf:"varint,11,opt,name=auto_recovery_enabled,json=autoRecoveryEnabled,proto3" json:"auto_recovery_enabled,omitempty"`
 	SortOrder           int32                  `protobuf:"varint,12,opt,name=sort_order,json=sortOrder,proto3" json:"sort_order,omitempty"`
 	ExpectedRevision    int64                  `protobuf:"varint,13,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	ClusterIds          []string               `protobuf:"bytes,14,rep,name=cluster_ids,json=clusterIds,proto3" json:"cluster_ids,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
 
 func (x *UpdateEnvironmentRequest) Reset() {
 	*x = UpdateEnvironmentRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[61]
+	mi := &file_platform_v1_inventory_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4251,7 +4329,7 @@ func (x *UpdateEnvironmentRequest) String() string {
 func (*UpdateEnvironmentRequest) ProtoMessage() {}
 
 func (x *UpdateEnvironmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[61]
+	mi := &file_platform_v1_inventory_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4264,7 +4342,7 @@ func (x *UpdateEnvironmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateEnvironmentRequest.ProtoReflect.Descriptor instead.
 func (*UpdateEnvironmentRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{61}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *UpdateEnvironmentRequest) GetEnvironmentId() string {
@@ -4288,16 +4366,16 @@ func (x *UpdateEnvironmentRequest) GetDescription() string {
 	return ""
 }
 
-func (x *UpdateEnvironmentRequest) GetClusterNodeId() string {
+func (x *UpdateEnvironmentRequest) GetDefaultClusterId() string {
 	if x != nil {
-		return x.ClusterNodeId
+		return x.DefaultClusterId
 	}
 	return ""
 }
 
-func (x *UpdateEnvironmentRequest) GetBuildNodeId() string {
+func (x *UpdateEnvironmentRequest) GetBuildClusterId() string {
 	if x != nil {
-		return x.BuildNodeId
+		return x.BuildClusterId
 	}
 	return ""
 }
@@ -4358,6 +4436,13 @@ func (x *UpdateEnvironmentRequest) GetExpectedRevision() int64 {
 	return 0
 }
 
+func (x *UpdateEnvironmentRequest) GetClusterIds() []string {
+	if x != nil {
+		return x.ClusterIds
+	}
+	return nil
+}
+
 type UpdateEnvironmentResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Environment   *Environment           `protobuf:"bytes,1,opt,name=environment,proto3" json:"environment,omitempty"`
@@ -4367,7 +4452,7 @@ type UpdateEnvironmentResponse struct {
 
 func (x *UpdateEnvironmentResponse) Reset() {
 	*x = UpdateEnvironmentResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[62]
+	mi := &file_platform_v1_inventory_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4379,7 +4464,7 @@ func (x *UpdateEnvironmentResponse) String() string {
 func (*UpdateEnvironmentResponse) ProtoMessage() {}
 
 func (x *UpdateEnvironmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[62]
+	mi := &file_platform_v1_inventory_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4392,7 +4477,7 @@ func (x *UpdateEnvironmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateEnvironmentResponse.ProtoReflect.Descriptor instead.
 func (*UpdateEnvironmentResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{62}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *UpdateEnvironmentResponse) GetEnvironment() *Environment {
@@ -4411,7 +4496,7 @@ type DeleteEnvironmentRequest struct {
 
 func (x *DeleteEnvironmentRequest) Reset() {
 	*x = DeleteEnvironmentRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[63]
+	mi := &file_platform_v1_inventory_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4423,7 +4508,7 @@ func (x *DeleteEnvironmentRequest) String() string {
 func (*DeleteEnvironmentRequest) ProtoMessage() {}
 
 func (x *DeleteEnvironmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[63]
+	mi := &file_platform_v1_inventory_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4436,7 +4521,7 @@ func (x *DeleteEnvironmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEnvironmentRequest.ProtoReflect.Descriptor instead.
 func (*DeleteEnvironmentRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{63}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *DeleteEnvironmentRequest) GetEnvironmentId() string {
@@ -4454,7 +4539,7 @@ type DeleteEnvironmentResponse struct {
 
 func (x *DeleteEnvironmentResponse) Reset() {
 	*x = DeleteEnvironmentResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[64]
+	mi := &file_platform_v1_inventory_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4466,7 +4551,7 @@ func (x *DeleteEnvironmentResponse) String() string {
 func (*DeleteEnvironmentResponse) ProtoMessage() {}
 
 func (x *DeleteEnvironmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[64]
+	mi := &file_platform_v1_inventory_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4479,7 +4564,7 @@ func (x *DeleteEnvironmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEnvironmentResponse.ProtoReflect.Descriptor instead.
 func (*DeleteEnvironmentResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{64}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{65}
 }
 
 // Move the built-in default marker to another environment atomically; the
@@ -4493,7 +4578,7 @@ type SetDefaultEnvironmentRequest struct {
 
 func (x *SetDefaultEnvironmentRequest) Reset() {
 	*x = SetDefaultEnvironmentRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[65]
+	mi := &file_platform_v1_inventory_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4505,7 +4590,7 @@ func (x *SetDefaultEnvironmentRequest) String() string {
 func (*SetDefaultEnvironmentRequest) ProtoMessage() {}
 
 func (x *SetDefaultEnvironmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[65]
+	mi := &file_platform_v1_inventory_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4518,7 +4603,7 @@ func (x *SetDefaultEnvironmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDefaultEnvironmentRequest.ProtoReflect.Descriptor instead.
 func (*SetDefaultEnvironmentRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{65}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *SetDefaultEnvironmentRequest) GetEnvironmentId() string {
@@ -4537,7 +4622,7 @@ type SetDefaultEnvironmentResponse struct {
 
 func (x *SetDefaultEnvironmentResponse) Reset() {
 	*x = SetDefaultEnvironmentResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[66]
+	mi := &file_platform_v1_inventory_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4549,7 +4634,7 @@ func (x *SetDefaultEnvironmentResponse) String() string {
 func (*SetDefaultEnvironmentResponse) ProtoMessage() {}
 
 func (x *SetDefaultEnvironmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[66]
+	mi := &file_platform_v1_inventory_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4562,7 +4647,7 @@ func (x *SetDefaultEnvironmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDefaultEnvironmentResponse.ProtoReflect.Descriptor instead.
 func (*SetDefaultEnvironmentResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{66}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *SetDefaultEnvironmentResponse) GetEnvironment() *Environment {
@@ -4576,13 +4661,14 @@ var File_platform_v1_inventory_proto protoreflect.FileDescriptor
 
 const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\n" +
-	"\x1bplatform/v1/inventory.proto\x12\vplatform.v1\"\xe8\x04\n" +
-	"\rExecutionNode\x12\x0e\n" +
+	"\x1bplatform/v1/inventory.proto\x12\vplatform.v1\"\xd9\x04\n" +
+	"\aCluster\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1b\n" +
 	"\tworker_id\x18\x03 \x01(\tR\bworkerId\x12\x16\n" +
-	"\x06status\x18\x04 \x01(\tR\x06status\x12(\n" +
-	"\x10cluster_node_uid\x18\x05 \x01(\tR\x0eclusterNodeUid\x12\x0e\n" +
+	"\x06status\x18\x04 \x01(\tR\x06status\x12\x1f\n" +
+	"\vcluster_uid\x18\x05 \x01(\tR\n" +
+	"clusterUid\x12\x0e\n" +
 	"\x02os\x18\x06 \x01(\tR\x02os\x12\x12\n" +
 	"\x04arch\x18\a \x01(\tR\x04arch\x12!\n" +
 	"\fconnected_at\x18\b \x01(\tR\vconnectedAt\x12\x1b\n" +
@@ -4613,11 +4699,11 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\n" +
 	"cpu_millis\x18\x01 \x01(\x03R\tcpuMillis\x12\x1d\n" +
 	"\n" +
-	"memory_mib\x18\x02 \x01(\x03R\tmemoryMib\"\xd1\x03\n" +
+	"memory_mib\x18\x02 \x01(\x03R\tmemoryMib\"\xdd\x03\n" +
 	"\x0fExecutionPolicy\x12\x1a\n" +
-	"\brevision\x18\x01 \x01(\x03R\brevision\x12\"\n" +
-	"\rbuild_node_id\x18\x02 \x01(\tR\vbuildNodeId\x12&\n" +
-	"\x0fruntime_node_id\x18\x03 \x01(\tR\rruntimeNodeId\x12\x1f\n" +
+	"\brevision\x18\x01 \x01(\x03R\brevision\x12(\n" +
+	"\x10build_cluster_id\x18\x02 \x01(\tR\x0ebuildClusterId\x12,\n" +
+	"\x12runtime_cluster_id\x18\x03 \x01(\tR\x10runtimeClusterId\x12\x1f\n" +
 	"\vregistry_id\x18\x04 \x01(\tR\n" +
 	"registryId\x12+\n" +
 	"\x11repository_prefix\x18\x05 \x01(\tR\x10repositoryPrefix\x12\x1f\n" +
@@ -4628,12 +4714,13 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x15auto_recovery_enabled\x18\t \x01(\bR\x13autoRecoveryEnabled\x12\x1d\n" +
 	"\n" +
 	"created_at\x18\n" +
-	" \x01(\tR\tcreatedAt\"\xa9\x04\n" +
+	" \x01(\tR\tcreatedAt\"\xb5\x04\n" +
 	"\x10ExecutionSummary\x12'\n" +
 	"\x0fpolicy_revision\x18\x01 \x01(\x03R\x0epolicyRevision\x12\x1a\n" +
-	"\bplatform\x18\x02 \x01(\tR\bplatform\x12\x17\n" +
-	"\anode_id\x18\x03 \x01(\tR\x06nodeId\x12\x1b\n" +
-	"\tnode_name\x18\x04 \x01(\tR\bnodeName\x12)\n" +
+	"\bplatform\x18\x02 \x01(\tR\bplatform\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x03 \x01(\tR\tclusterId\x12!\n" +
+	"\fcluster_name\x18\x04 \x01(\tR\vclusterName\x12)\n" +
 	"\x10image_repository\x18\x05 \x01(\tR\x0fimageRepository\x12%\n" +
 	"\x0edefault_domain\x18\x06 \x01(\tR\rdefaultDomain\x12J\n" +
 	"\x10resource_default\x18\a \x01(\v2\x1f.platform.v1.ExecutionResourcesR\x0fresourceDefault\x12H\n" +
@@ -4643,34 +4730,36 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	" \x01(\bR\x05ready\x12\x16\n" +
 	"\x06reason\x18\v \x01(\tR\x06reason\x12%\n" +
 	"\x0eenvironment_id\x18\f \x01(\tR\renvironmentId\x12)\n" +
-	"\x10environment_slug\x18\r \x01(\tR\x0fenvironmentSlug\"@\n" +
-	"\x10ListNodesRequest\x12\x14\n" +
+	"\x10environment_slug\x18\r \x01(\tR\x0fenvironmentSlug\"C\n" +
+	"\x13ListClustersRequest\x12\x14\n" +
 	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x16\n" +
-	"\x06cursor\x18\x02 \x01(\tR\x06cursor\"f\n" +
-	"\x11ListNodesResponse\x120\n" +
-	"\x05nodes\x18\x01 \x03(\v2\x1a.platform.v1.ExecutionNodeR\x05nodes\x12\x1f\n" +
+	"\x06cursor\x18\x02 \x01(\tR\x06cursor\"i\n" +
+	"\x14ListClustersResponse\x120\n" +
+	"\bclusters\x18\x01 \x03(\v2\x14.platform.v1.ClusterR\bclusters\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +
-	"nextCursor\")\n" +
-	"\x0eGetNodeRequest\x12\x17\n" +
-	"\anode_id\x18\x01 \x01(\tR\x06nodeId\"A\n" +
-	"\x0fGetNodeResponse\x12.\n" +
-	"\x04node\x18\x01 \x01(\v2\x1a.platform.v1.ExecutionNodeR\x04node\"\x8b\x01\n" +
-	"\x11CreateNodeRequest\x12\x12\n" +
+	"nextCursor\"2\n" +
+	"\x11GetClusterRequest\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x01 \x01(\tR\tclusterId\"D\n" +
+	"\x12GetClusterResponse\x12.\n" +
+	"\acluster\x18\x01 \x01(\v2\x14.platform.v1.ClusterR\acluster\"\x8e\x01\n" +
+	"\x14CreateClusterRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x12\x1a\n" +
 	"\bcapacity\x18\x03 \x01(\x05R\bcapacity\x12)\n" +
-	"\x10concurrency_mode\x18\x04 \x01(\tR\x0fconcurrencyMode\"D\n" +
-	"\x12CreateNodeResponse\x12.\n" +
-	"\x04node\x18\x01 \x01(\v2\x1a.platform.v1.ExecutionNodeR\x04node\"\xcc\x01\n" +
-	"\x11UpdateNodeRequest\x12\x17\n" +
-	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x12\n" +
+	"\x10concurrency_mode\x18\x04 \x01(\tR\x0fconcurrencyMode\"G\n" +
+	"\x15CreateClusterResponse\x12.\n" +
+	"\acluster\x18\x01 \x01(\v2\x14.platform.v1.ClusterR\acluster\"\xd5\x01\n" +
+	"\x14UpdateClusterRequest\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x16\n" +
 	"\x06status\x18\x03 \x01(\tR\x06status\x12\x1a\n" +
 	"\bcapacity\x18\x04 \x01(\x05R\bcapacity\x12+\n" +
 	"\x11expected_revision\x18\x05 \x01(\x03R\x10expectedRevision\x12)\n" +
-	"\x10concurrency_mode\x18\x06 \x01(\tR\x0fconcurrencyMode\"D\n" +
-	"\x12UpdateNodeResponse\x12.\n" +
-	"\x04node\x18\x01 \x01(\v2\x1a.platform.v1.ExecutionNodeR\x04node\"E\n" +
+	"\x10concurrency_mode\x18\x06 \x01(\tR\x0fconcurrencyMode\"G\n" +
+	"\x15UpdateClusterResponse\x12.\n" +
+	"\acluster\x18\x01 \x01(\v2\x14.platform.v1.ClusterR\acluster\"E\n" +
 	"\x15ListRegistriesRequest\x12\x14\n" +
 	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x16\n" +
 	"\x06cursor\x18\x02 \x01(\tR\x06cursor\"z\n" +
@@ -4710,10 +4799,10 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x19GetExecutionPolicyRequest\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\"R\n" +
 	"\x1aGetExecutionPolicyResponse\x124\n" +
-	"\x06policy\x18\x01 \x01(\v2\x1c.platform.v1.ExecutionPolicyR\x06policy\"\xce\x03\n" +
-	"\x1aSaveExecutionPolicyRequest\x12\"\n" +
-	"\rbuild_node_id\x18\x01 \x01(\tR\vbuildNodeId\x12&\n" +
-	"\x0fruntime_node_id\x18\x02 \x01(\tR\rruntimeNodeId\x12\x1f\n" +
+	"\x06policy\x18\x01 \x01(\v2\x1c.platform.v1.ExecutionPolicyR\x06policy\"\xda\x03\n" +
+	"\x1aSaveExecutionPolicyRequest\x12(\n" +
+	"\x10build_cluster_id\x18\x01 \x01(\tR\x0ebuildClusterId\x12,\n" +
+	"\x12runtime_cluster_id\x18\x02 \x01(\tR\x10runtimeClusterId\x12\x1f\n" +
 	"\vregistry_id\x18\x03 \x01(\tR\n" +
 	"registryId\x12+\n" +
 	"\x11repository_prefix\x18\x04 \x01(\tR\x10repositoryPrefix\x12\x1f\n" +
@@ -4893,15 +4982,21 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\fserver_image\x18\x02 \x01(\tR\vserverImage\x12!\n" +
 	"\fworker_image\x18\x03 \x01(\tR\vworkerImage\x12(\n" +
 	"\x10migrate_job_name\x18\x04 \x01(\tR\x0emigrateJobName\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage\"\xb0\x05\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\"u\n" +
+	"\x12EnvironmentCluster\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12!\n" +
+	"\fcluster_name\x18\x02 \x01(\tR\vclusterName\x12\x1d\n" +
+	"\n" +
+	"is_default\x18\x03 \x01(\bR\tisDefault\"\xff\x05\n" +
 	"\vEnvironment\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04slug\x18\x02 \x01(\tR\x04slug\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12 \n" +
-	"\vdescription\x18\x04 \x01(\tR\vdescription\x12&\n" +
-	"\x0fcluster_node_id\x18\x05 \x01(\tR\rclusterNodeId\x12*\n" +
-	"\x11cluster_node_name\x18\x06 \x01(\tR\x0fclusterNodeName\x12\"\n" +
-	"\rbuild_node_id\x18\a \x01(\tR\vbuildNodeId\x12\x1f\n" +
+	"\vdescription\x18\x04 \x01(\tR\vdescription\x12,\n" +
+	"\x12default_cluster_id\x18\x05 \x01(\tR\x10defaultClusterId\x120\n" +
+	"\x14default_cluster_name\x18\x06 \x01(\tR\x12defaultClusterName\x12(\n" +
+	"\x10build_cluster_id\x18\a \x01(\tR\x0ebuildClusterId\x12\x1f\n" +
 	"\vregistry_id\x18\b \x01(\tR\n" +
 	"registryId\x12+\n" +
 	"\x11repository_prefix\x18\t \x01(\tR\x10repositoryPrefix\x12\x1f\n" +
@@ -4919,16 +5014,17 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18\x11 \x01(\tR\tcreatedAt\x12\x1d\n" +
 	"\n" +
-	"updated_at\x18\x12 \x01(\tR\tupdatedAt\"\x19\n" +
+	"updated_at\x18\x12 \x01(\tR\tupdatedAt\x12;\n" +
+	"\bclusters\x18\x13 \x03(\v2\x1f.platform.v1.EnvironmentClusterR\bclusters\"\x19\n" +
 	"\x17ListEnvironmentsRequest\"X\n" +
 	"\x18ListEnvironmentsResponse\x12<\n" +
-	"\fenvironments\x18\x01 \x03(\v2\x18.platform.v1.EnvironmentR\fenvironments\"\xa7\x04\n" +
+	"\fenvironments\x18\x01 \x03(\v2\x18.platform.v1.EnvironmentR\fenvironments\"\xd4\x04\n" +
 	"\x18CreateEnvironmentRequest\x12\x12\n" +
 	"\x04slug\x18\x01 \x01(\tR\x04slug\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
-	"\vdescription\x18\x03 \x01(\tR\vdescription\x12&\n" +
-	"\x0fcluster_node_id\x18\x04 \x01(\tR\rclusterNodeId\x12\"\n" +
-	"\rbuild_node_id\x18\x05 \x01(\tR\vbuildNodeId\x12\x1f\n" +
+	"\vdescription\x18\x03 \x01(\tR\vdescription\x12,\n" +
+	"\x12default_cluster_id\x18\x04 \x01(\tR\x10defaultClusterId\x12(\n" +
+	"\x10build_cluster_id\x18\x05 \x01(\tR\x0ebuildClusterId\x12\x1f\n" +
 	"\vregistry_id\x18\x06 \x01(\tR\n" +
 	"registryId\x12+\n" +
 	"\x11repository_prefix\x18\a \x01(\tR\x10repositoryPrefix\x12\x1f\n" +
@@ -4941,15 +5037,17 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\n" +
 	"sort_order\x18\f \x01(\x05R\tsortOrder\x12\x1d\n" +
 	"\n" +
-	"is_default\x18\r \x01(\bR\tisDefault\"W\n" +
+	"is_default\x18\r \x01(\bR\tisDefault\x12\x1f\n" +
+	"\vcluster_ids\x18\x0e \x03(\tR\n" +
+	"clusterIds\"W\n" +
 	"\x19CreateEnvironmentResponse\x12:\n" +
-	"\venvironment\x18\x01 \x01(\v2\x18.platform.v1.EnvironmentR\venvironment\"\xc8\x04\n" +
+	"\venvironment\x18\x01 \x01(\v2\x18.platform.v1.EnvironmentR\venvironment\"\xf5\x04\n" +
 	"\x18UpdateEnvironmentRequest\x12%\n" +
 	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
-	"\vdescription\x18\x03 \x01(\tR\vdescription\x12&\n" +
-	"\x0fcluster_node_id\x18\x04 \x01(\tR\rclusterNodeId\x12\"\n" +
-	"\rbuild_node_id\x18\x05 \x01(\tR\vbuildNodeId\x12\x1f\n" +
+	"\vdescription\x18\x03 \x01(\tR\vdescription\x12,\n" +
+	"\x12default_cluster_id\x18\x04 \x01(\tR\x10defaultClusterId\x12(\n" +
+	"\x10build_cluster_id\x18\x05 \x01(\tR\x0ebuildClusterId\x12\x1f\n" +
 	"\vregistry_id\x18\x06 \x01(\tR\n" +
 	"registryId\x12+\n" +
 	"\x11repository_prefix\x18\a \x01(\tR\x10repositoryPrefix\x12\x1f\n" +
@@ -4961,7 +5059,9 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x15auto_recovery_enabled\x18\v \x01(\bR\x13autoRecoveryEnabled\x12\x1d\n" +
 	"\n" +
 	"sort_order\x18\f \x01(\x05R\tsortOrder\x12+\n" +
-	"\x11expected_revision\x18\r \x01(\x03R\x10expectedRevision\"W\n" +
+	"\x11expected_revision\x18\r \x01(\x03R\x10expectedRevision\x12\x1f\n" +
+	"\vcluster_ids\x18\x0e \x03(\tR\n" +
+	"clusterIds\"W\n" +
 	"\x19UpdateEnvironmentResponse\x12:\n" +
 	"\venvironment\x18\x01 \x01(\v2\x18.platform.v1.EnvironmentR\venvironment\"A\n" +
 	"\x18DeleteEnvironmentRequest\x12%\n" +
@@ -4970,16 +5070,15 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x1cSetDefaultEnvironmentRequest\x12%\n" +
 	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\"[\n" +
 	"\x1dSetDefaultEnvironmentResponse\x12:\n" +
-	"\venvironment\x18\x01 \x01(\v2\x18.platform.v1.EnvironmentR\venvironment2\xdf\x15\n" +
+	"\venvironment\x18\x01 \x01(\v2\x18.platform.v1.EnvironmentR\venvironment2\x83\x16\n" +
 	"\x10InventoryService\x12h\n" +
 	"\x13ListClusterMachines\x12'.platform.v1.ListClusterMachinesRequest\x1a(.platform.v1.ListClusterMachinesResponse\x12\x83\x01\n" +
-	"\x1cConfigureClusterMachineBuild\x120.platform.v1.ConfigureClusterMachineBuildRequest\x1a1.platform.v1.ConfigureClusterMachineBuildResponse\x12J\n" +
-	"\tListNodes\x12\x1d.platform.v1.ListNodesRequest\x1a\x1e.platform.v1.ListNodesResponse\x12D\n" +
-	"\aGetNode\x12\x1b.platform.v1.GetNodeRequest\x1a\x1c.platform.v1.GetNodeResponse\x12M\n" +
+	"\x1cConfigureClusterMachineBuild\x120.platform.v1.ConfigureClusterMachineBuildRequest\x1a1.platform.v1.ConfigureClusterMachineBuildResponse\x12S\n" +
+	"\fListClusters\x12 .platform.v1.ListClustersRequest\x1a!.platform.v1.ListClustersResponse\x12M\n" +
 	"\n" +
-	"CreateNode\x12\x1e.platform.v1.CreateNodeRequest\x1a\x1f.platform.v1.CreateNodeResponse\x12M\n" +
-	"\n" +
-	"UpdateNode\x12\x1e.platform.v1.UpdateNodeRequest\x1a\x1f.platform.v1.UpdateNodeResponse\x12Y\n" +
+	"GetCluster\x12\x1e.platform.v1.GetClusterRequest\x1a\x1f.platform.v1.GetClusterResponse\x12V\n" +
+	"\rCreateCluster\x12!.platform.v1.CreateClusterRequest\x1a\".platform.v1.CreateClusterResponse\x12V\n" +
+	"\rUpdateCluster\x12!.platform.v1.UpdateClusterRequest\x1a\".platform.v1.UpdateClusterResponse\x12Y\n" +
 	"\x0eListRegistries\x12\".platform.v1.ListRegistriesRequest\x1a#.platform.v1.ListRegistriesResponse\x12P\n" +
 	"\vGetRegistry\x12\x1f.platform.v1.GetRegistryRequest\x1a .platform.v1.GetRegistryResponse\x12Y\n" +
 	"\x0eCreateRegistry\x12\".platform.v1.CreateRegistryRequest\x1a#.platform.v1.CreateRegistryResponse\x12Y\n" +
@@ -5015,21 +5114,21 @@ func file_platform_v1_inventory_proto_rawDescGZIP() []byte {
 	return file_platform_v1_inventory_proto_rawDescData
 }
 
-var file_platform_v1_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 68)
+var file_platform_v1_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 69)
 var file_platform_v1_inventory_proto_goTypes = []any{
-	(*ExecutionNode)(nil),                        // 0: platform.v1.ExecutionNode
+	(*Cluster)(nil),                              // 0: platform.v1.Cluster
 	(*RegistryConnection)(nil),                   // 1: platform.v1.RegistryConnection
 	(*ExecutionResources)(nil),                   // 2: platform.v1.ExecutionResources
 	(*ExecutionPolicy)(nil),                      // 3: platform.v1.ExecutionPolicy
 	(*ExecutionSummary)(nil),                     // 4: platform.v1.ExecutionSummary
-	(*ListNodesRequest)(nil),                     // 5: platform.v1.ListNodesRequest
-	(*ListNodesResponse)(nil),                    // 6: platform.v1.ListNodesResponse
-	(*GetNodeRequest)(nil),                       // 7: platform.v1.GetNodeRequest
-	(*GetNodeResponse)(nil),                      // 8: platform.v1.GetNodeResponse
-	(*CreateNodeRequest)(nil),                    // 9: platform.v1.CreateNodeRequest
-	(*CreateNodeResponse)(nil),                   // 10: platform.v1.CreateNodeResponse
-	(*UpdateNodeRequest)(nil),                    // 11: platform.v1.UpdateNodeRequest
-	(*UpdateNodeResponse)(nil),                   // 12: platform.v1.UpdateNodeResponse
+	(*ListClustersRequest)(nil),                  // 5: platform.v1.ListClustersRequest
+	(*ListClustersResponse)(nil),                 // 6: platform.v1.ListClustersResponse
+	(*GetClusterRequest)(nil),                    // 7: platform.v1.GetClusterRequest
+	(*GetClusterResponse)(nil),                   // 8: platform.v1.GetClusterResponse
+	(*CreateClusterRequest)(nil),                 // 9: platform.v1.CreateClusterRequest
+	(*CreateClusterResponse)(nil),                // 10: platform.v1.CreateClusterResponse
+	(*UpdateClusterRequest)(nil),                 // 11: platform.v1.UpdateClusterRequest
+	(*UpdateClusterResponse)(nil),                // 12: platform.v1.UpdateClusterResponse
 	(*ListRegistriesRequest)(nil),                // 13: platform.v1.ListRegistriesRequest
 	(*ListRegistriesResponse)(nil),               // 14: platform.v1.ListRegistriesResponse
 	(*GetRegistryRequest)(nil),                   // 15: platform.v1.GetRegistryRequest
@@ -5073,28 +5172,29 @@ var file_platform_v1_inventory_proto_goTypes = []any{
 	(*CheckPlatformUpgradeResponse)(nil),         // 53: platform.v1.CheckPlatformUpgradeResponse
 	(*TriggerPlatformUpgradeRequest)(nil),        // 54: platform.v1.TriggerPlatformUpgradeRequest
 	(*TriggerPlatformUpgradeResponse)(nil),       // 55: platform.v1.TriggerPlatformUpgradeResponse
-	(*Environment)(nil),                          // 56: platform.v1.Environment
-	(*ListEnvironmentsRequest)(nil),              // 57: platform.v1.ListEnvironmentsRequest
-	(*ListEnvironmentsResponse)(nil),             // 58: platform.v1.ListEnvironmentsResponse
-	(*CreateEnvironmentRequest)(nil),             // 59: platform.v1.CreateEnvironmentRequest
-	(*CreateEnvironmentResponse)(nil),            // 60: platform.v1.CreateEnvironmentResponse
-	(*UpdateEnvironmentRequest)(nil),             // 61: platform.v1.UpdateEnvironmentRequest
-	(*UpdateEnvironmentResponse)(nil),            // 62: platform.v1.UpdateEnvironmentResponse
-	(*DeleteEnvironmentRequest)(nil),             // 63: platform.v1.DeleteEnvironmentRequest
-	(*DeleteEnvironmentResponse)(nil),            // 64: platform.v1.DeleteEnvironmentResponse
-	(*SetDefaultEnvironmentRequest)(nil),         // 65: platform.v1.SetDefaultEnvironmentRequest
-	(*SetDefaultEnvironmentResponse)(nil),        // 66: platform.v1.SetDefaultEnvironmentResponse
-	nil,                                          // 67: platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
+	(*EnvironmentCluster)(nil),                   // 56: platform.v1.EnvironmentCluster
+	(*Environment)(nil),                          // 57: platform.v1.Environment
+	(*ListEnvironmentsRequest)(nil),              // 58: platform.v1.ListEnvironmentsRequest
+	(*ListEnvironmentsResponse)(nil),             // 59: platform.v1.ListEnvironmentsResponse
+	(*CreateEnvironmentRequest)(nil),             // 60: platform.v1.CreateEnvironmentRequest
+	(*CreateEnvironmentResponse)(nil),            // 61: platform.v1.CreateEnvironmentResponse
+	(*UpdateEnvironmentRequest)(nil),             // 62: platform.v1.UpdateEnvironmentRequest
+	(*UpdateEnvironmentResponse)(nil),            // 63: platform.v1.UpdateEnvironmentResponse
+	(*DeleteEnvironmentRequest)(nil),             // 64: platform.v1.DeleteEnvironmentRequest
+	(*DeleteEnvironmentResponse)(nil),            // 65: platform.v1.DeleteEnvironmentResponse
+	(*SetDefaultEnvironmentRequest)(nil),         // 66: platform.v1.SetDefaultEnvironmentRequest
+	(*SetDefaultEnvironmentResponse)(nil),        // 67: platform.v1.SetDefaultEnvironmentResponse
+	nil,                                          // 68: platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
 }
 var file_platform_v1_inventory_proto_depIdxs = []int32{
 	2,  // 0: platform.v1.ExecutionPolicy.resource_default:type_name -> platform.v1.ExecutionResources
 	2,  // 1: platform.v1.ExecutionPolicy.resource_limits:type_name -> platform.v1.ExecutionResources
 	2,  // 2: platform.v1.ExecutionSummary.resource_default:type_name -> platform.v1.ExecutionResources
 	2,  // 3: platform.v1.ExecutionSummary.resource_limits:type_name -> platform.v1.ExecutionResources
-	0,  // 4: platform.v1.ListNodesResponse.nodes:type_name -> platform.v1.ExecutionNode
-	0,  // 5: platform.v1.GetNodeResponse.node:type_name -> platform.v1.ExecutionNode
-	0,  // 6: platform.v1.CreateNodeResponse.node:type_name -> platform.v1.ExecutionNode
-	0,  // 7: platform.v1.UpdateNodeResponse.node:type_name -> platform.v1.ExecutionNode
+	0,  // 4: platform.v1.ListClustersResponse.clusters:type_name -> platform.v1.Cluster
+	0,  // 5: platform.v1.GetClusterResponse.cluster:type_name -> platform.v1.Cluster
+	0,  // 6: platform.v1.CreateClusterResponse.cluster:type_name -> platform.v1.Cluster
+	0,  // 7: platform.v1.UpdateClusterResponse.cluster:type_name -> platform.v1.Cluster
 	1,  // 8: platform.v1.ListRegistriesResponse.registries:type_name -> platform.v1.RegistryConnection
 	1,  // 9: platform.v1.GetRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
 	1,  // 10: platform.v1.CreateRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
@@ -5108,7 +5208,7 @@ var file_platform_v1_inventory_proto_depIdxs = []int32{
 	27, // 18: platform.v1.GetDomainTLSSecretResponse.binding:type_name -> platform.v1.DomainTLSSecret
 	1,  // 19: platform.v1.VerifyRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
 	34, // 20: platform.v1.GetRuntimeSettingResponse.setting:type_name -> platform.v1.RuntimeSetting
-	67, // 21: platform.v1.UpdateRuntimeSettingRequest.secrets:type_name -> platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
+	68, // 21: platform.v1.UpdateRuntimeSettingRequest.secrets:type_name -> platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
 	34, // 22: platform.v1.UpdateRuntimeSettingResponse.setting:type_name -> platform.v1.RuntimeSetting
 	39, // 23: platform.v1.ConfigureClusterMachineBuildResponse.machine:type_name -> platform.v1.ClusterMachine
 	39, // 24: platform.v1.ListClusterMachinesResponse.machines:type_name -> platform.v1.ClusterMachine
@@ -5116,75 +5216,76 @@ var file_platform_v1_inventory_proto_depIdxs = []int32{
 	50, // 26: platform.v1.PruneBuildCacheResponse.results:type_name -> platform.v1.BuildCachePruneTarget
 	2,  // 27: platform.v1.Environment.resource_default:type_name -> platform.v1.ExecutionResources
 	2,  // 28: platform.v1.Environment.resource_limits:type_name -> platform.v1.ExecutionResources
-	56, // 29: platform.v1.ListEnvironmentsResponse.environments:type_name -> platform.v1.Environment
-	2,  // 30: platform.v1.CreateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
-	2,  // 31: platform.v1.CreateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
-	56, // 32: platform.v1.CreateEnvironmentResponse.environment:type_name -> platform.v1.Environment
-	2,  // 33: platform.v1.UpdateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
-	2,  // 34: platform.v1.UpdateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
-	56, // 35: platform.v1.UpdateEnvironmentResponse.environment:type_name -> platform.v1.Environment
-	56, // 36: platform.v1.SetDefaultEnvironmentResponse.environment:type_name -> platform.v1.Environment
-	42, // 37: platform.v1.InventoryService.ListClusterMachines:input_type -> platform.v1.ListClusterMachinesRequest
-	40, // 38: platform.v1.InventoryService.ConfigureClusterMachineBuild:input_type -> platform.v1.ConfigureClusterMachineBuildRequest
-	5,  // 39: platform.v1.InventoryService.ListNodes:input_type -> platform.v1.ListNodesRequest
-	7,  // 40: platform.v1.InventoryService.GetNode:input_type -> platform.v1.GetNodeRequest
-	9,  // 41: platform.v1.InventoryService.CreateNode:input_type -> platform.v1.CreateNodeRequest
-	11, // 42: platform.v1.InventoryService.UpdateNode:input_type -> platform.v1.UpdateNodeRequest
-	13, // 43: platform.v1.InventoryService.ListRegistries:input_type -> platform.v1.ListRegistriesRequest
-	15, // 44: platform.v1.InventoryService.GetRegistry:input_type -> platform.v1.GetRegistryRequest
-	17, // 45: platform.v1.InventoryService.CreateRegistry:input_type -> platform.v1.CreateRegistryRequest
-	19, // 46: platform.v1.InventoryService.UpdateRegistry:input_type -> platform.v1.UpdateRegistryRequest
-	21, // 47: platform.v1.InventoryService.GetExecutionPolicy:input_type -> platform.v1.GetExecutionPolicyRequest
-	23, // 48: platform.v1.InventoryService.SaveExecutionPolicy:input_type -> platform.v1.SaveExecutionPolicyRequest
-	25, // 49: platform.v1.InventoryService.ResolveExecution:input_type -> platform.v1.ResolveExecutionRequest
-	28, // 50: platform.v1.InventoryService.SetDomainTLSSecret:input_type -> platform.v1.SetDomainTLSSecretRequest
-	30, // 51: platform.v1.InventoryService.GetDomainTLSSecret:input_type -> platform.v1.GetDomainTLSSecretRequest
-	32, // 52: platform.v1.InventoryService.VerifyRegistry:input_type -> platform.v1.VerifyRegistryRequest
-	35, // 53: platform.v1.InventoryService.GetRuntimeSetting:input_type -> platform.v1.GetRuntimeSettingRequest
-	37, // 54: platform.v1.InventoryService.UpdateRuntimeSetting:input_type -> platform.v1.UpdateRuntimeSettingRequest
-	45, // 55: platform.v1.InventoryService.ListSystemComponents:input_type -> platform.v1.ListSystemComponentsRequest
-	47, // 56: platform.v1.InventoryService.ReadSystemComponentLogs:input_type -> platform.v1.ReadSystemComponentLogsRequest
-	49, // 57: platform.v1.InventoryService.PruneBuildCache:input_type -> platform.v1.PruneBuildCacheRequest
-	52, // 58: platform.v1.InventoryService.CheckPlatformUpgrade:input_type -> platform.v1.CheckPlatformUpgradeRequest
-	54, // 59: platform.v1.InventoryService.TriggerPlatformUpgrade:input_type -> platform.v1.TriggerPlatformUpgradeRequest
-	57, // 60: platform.v1.InventoryService.ListEnvironments:input_type -> platform.v1.ListEnvironmentsRequest
-	59, // 61: platform.v1.InventoryService.CreateEnvironment:input_type -> platform.v1.CreateEnvironmentRequest
-	61, // 62: platform.v1.InventoryService.UpdateEnvironment:input_type -> platform.v1.UpdateEnvironmentRequest
-	63, // 63: platform.v1.InventoryService.DeleteEnvironment:input_type -> platform.v1.DeleteEnvironmentRequest
-	65, // 64: platform.v1.InventoryService.SetDefaultEnvironment:input_type -> platform.v1.SetDefaultEnvironmentRequest
-	43, // 65: platform.v1.InventoryService.ListClusterMachines:output_type -> platform.v1.ListClusterMachinesResponse
-	41, // 66: platform.v1.InventoryService.ConfigureClusterMachineBuild:output_type -> platform.v1.ConfigureClusterMachineBuildResponse
-	6,  // 67: platform.v1.InventoryService.ListNodes:output_type -> platform.v1.ListNodesResponse
-	8,  // 68: platform.v1.InventoryService.GetNode:output_type -> platform.v1.GetNodeResponse
-	10, // 69: platform.v1.InventoryService.CreateNode:output_type -> platform.v1.CreateNodeResponse
-	12, // 70: platform.v1.InventoryService.UpdateNode:output_type -> platform.v1.UpdateNodeResponse
-	14, // 71: platform.v1.InventoryService.ListRegistries:output_type -> platform.v1.ListRegistriesResponse
-	16, // 72: platform.v1.InventoryService.GetRegistry:output_type -> platform.v1.GetRegistryResponse
-	18, // 73: platform.v1.InventoryService.CreateRegistry:output_type -> platform.v1.CreateRegistryResponse
-	20, // 74: platform.v1.InventoryService.UpdateRegistry:output_type -> platform.v1.UpdateRegistryResponse
-	22, // 75: platform.v1.InventoryService.GetExecutionPolicy:output_type -> platform.v1.GetExecutionPolicyResponse
-	24, // 76: platform.v1.InventoryService.SaveExecutionPolicy:output_type -> platform.v1.SaveExecutionPolicyResponse
-	26, // 77: platform.v1.InventoryService.ResolveExecution:output_type -> platform.v1.ResolveExecutionResponse
-	29, // 78: platform.v1.InventoryService.SetDomainTLSSecret:output_type -> platform.v1.SetDomainTLSSecretResponse
-	31, // 79: platform.v1.InventoryService.GetDomainTLSSecret:output_type -> platform.v1.GetDomainTLSSecretResponse
-	33, // 80: platform.v1.InventoryService.VerifyRegistry:output_type -> platform.v1.VerifyRegistryResponse
-	36, // 81: platform.v1.InventoryService.GetRuntimeSetting:output_type -> platform.v1.GetRuntimeSettingResponse
-	38, // 82: platform.v1.InventoryService.UpdateRuntimeSetting:output_type -> platform.v1.UpdateRuntimeSettingResponse
-	46, // 83: platform.v1.InventoryService.ListSystemComponents:output_type -> platform.v1.ListSystemComponentsResponse
-	48, // 84: platform.v1.InventoryService.ReadSystemComponentLogs:output_type -> platform.v1.ReadSystemComponentLogsResponse
-	51, // 85: platform.v1.InventoryService.PruneBuildCache:output_type -> platform.v1.PruneBuildCacheResponse
-	53, // 86: platform.v1.InventoryService.CheckPlatformUpgrade:output_type -> platform.v1.CheckPlatformUpgradeResponse
-	55, // 87: platform.v1.InventoryService.TriggerPlatformUpgrade:output_type -> platform.v1.TriggerPlatformUpgradeResponse
-	58, // 88: platform.v1.InventoryService.ListEnvironments:output_type -> platform.v1.ListEnvironmentsResponse
-	60, // 89: platform.v1.InventoryService.CreateEnvironment:output_type -> platform.v1.CreateEnvironmentResponse
-	62, // 90: platform.v1.InventoryService.UpdateEnvironment:output_type -> platform.v1.UpdateEnvironmentResponse
-	64, // 91: platform.v1.InventoryService.DeleteEnvironment:output_type -> platform.v1.DeleteEnvironmentResponse
-	66, // 92: platform.v1.InventoryService.SetDefaultEnvironment:output_type -> platform.v1.SetDefaultEnvironmentResponse
-	65, // [65:93] is the sub-list for method output_type
-	37, // [37:65] is the sub-list for method input_type
-	37, // [37:37] is the sub-list for extension type_name
-	37, // [37:37] is the sub-list for extension extendee
-	0,  // [0:37] is the sub-list for field type_name
+	56, // 29: platform.v1.Environment.clusters:type_name -> platform.v1.EnvironmentCluster
+	57, // 30: platform.v1.ListEnvironmentsResponse.environments:type_name -> platform.v1.Environment
+	2,  // 31: platform.v1.CreateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 32: platform.v1.CreateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
+	57, // 33: platform.v1.CreateEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	2,  // 34: platform.v1.UpdateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 35: platform.v1.UpdateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
+	57, // 36: platform.v1.UpdateEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	57, // 37: platform.v1.SetDefaultEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	42, // 38: platform.v1.InventoryService.ListClusterMachines:input_type -> platform.v1.ListClusterMachinesRequest
+	40, // 39: platform.v1.InventoryService.ConfigureClusterMachineBuild:input_type -> platform.v1.ConfigureClusterMachineBuildRequest
+	5,  // 40: platform.v1.InventoryService.ListClusters:input_type -> platform.v1.ListClustersRequest
+	7,  // 41: platform.v1.InventoryService.GetCluster:input_type -> platform.v1.GetClusterRequest
+	9,  // 42: platform.v1.InventoryService.CreateCluster:input_type -> platform.v1.CreateClusterRequest
+	11, // 43: platform.v1.InventoryService.UpdateCluster:input_type -> platform.v1.UpdateClusterRequest
+	13, // 44: platform.v1.InventoryService.ListRegistries:input_type -> platform.v1.ListRegistriesRequest
+	15, // 45: platform.v1.InventoryService.GetRegistry:input_type -> platform.v1.GetRegistryRequest
+	17, // 46: platform.v1.InventoryService.CreateRegistry:input_type -> platform.v1.CreateRegistryRequest
+	19, // 47: platform.v1.InventoryService.UpdateRegistry:input_type -> platform.v1.UpdateRegistryRequest
+	21, // 48: platform.v1.InventoryService.GetExecutionPolicy:input_type -> platform.v1.GetExecutionPolicyRequest
+	23, // 49: platform.v1.InventoryService.SaveExecutionPolicy:input_type -> platform.v1.SaveExecutionPolicyRequest
+	25, // 50: platform.v1.InventoryService.ResolveExecution:input_type -> platform.v1.ResolveExecutionRequest
+	28, // 51: platform.v1.InventoryService.SetDomainTLSSecret:input_type -> platform.v1.SetDomainTLSSecretRequest
+	30, // 52: platform.v1.InventoryService.GetDomainTLSSecret:input_type -> platform.v1.GetDomainTLSSecretRequest
+	32, // 53: platform.v1.InventoryService.VerifyRegistry:input_type -> platform.v1.VerifyRegistryRequest
+	35, // 54: platform.v1.InventoryService.GetRuntimeSetting:input_type -> platform.v1.GetRuntimeSettingRequest
+	37, // 55: platform.v1.InventoryService.UpdateRuntimeSetting:input_type -> platform.v1.UpdateRuntimeSettingRequest
+	45, // 56: platform.v1.InventoryService.ListSystemComponents:input_type -> platform.v1.ListSystemComponentsRequest
+	47, // 57: platform.v1.InventoryService.ReadSystemComponentLogs:input_type -> platform.v1.ReadSystemComponentLogsRequest
+	49, // 58: platform.v1.InventoryService.PruneBuildCache:input_type -> platform.v1.PruneBuildCacheRequest
+	52, // 59: platform.v1.InventoryService.CheckPlatformUpgrade:input_type -> platform.v1.CheckPlatformUpgradeRequest
+	54, // 60: platform.v1.InventoryService.TriggerPlatformUpgrade:input_type -> platform.v1.TriggerPlatformUpgradeRequest
+	58, // 61: platform.v1.InventoryService.ListEnvironments:input_type -> platform.v1.ListEnvironmentsRequest
+	60, // 62: platform.v1.InventoryService.CreateEnvironment:input_type -> platform.v1.CreateEnvironmentRequest
+	62, // 63: platform.v1.InventoryService.UpdateEnvironment:input_type -> platform.v1.UpdateEnvironmentRequest
+	64, // 64: platform.v1.InventoryService.DeleteEnvironment:input_type -> platform.v1.DeleteEnvironmentRequest
+	66, // 65: platform.v1.InventoryService.SetDefaultEnvironment:input_type -> platform.v1.SetDefaultEnvironmentRequest
+	43, // 66: platform.v1.InventoryService.ListClusterMachines:output_type -> platform.v1.ListClusterMachinesResponse
+	41, // 67: platform.v1.InventoryService.ConfigureClusterMachineBuild:output_type -> platform.v1.ConfigureClusterMachineBuildResponse
+	6,  // 68: platform.v1.InventoryService.ListClusters:output_type -> platform.v1.ListClustersResponse
+	8,  // 69: platform.v1.InventoryService.GetCluster:output_type -> platform.v1.GetClusterResponse
+	10, // 70: platform.v1.InventoryService.CreateCluster:output_type -> platform.v1.CreateClusterResponse
+	12, // 71: platform.v1.InventoryService.UpdateCluster:output_type -> platform.v1.UpdateClusterResponse
+	14, // 72: platform.v1.InventoryService.ListRegistries:output_type -> platform.v1.ListRegistriesResponse
+	16, // 73: platform.v1.InventoryService.GetRegistry:output_type -> platform.v1.GetRegistryResponse
+	18, // 74: platform.v1.InventoryService.CreateRegistry:output_type -> platform.v1.CreateRegistryResponse
+	20, // 75: platform.v1.InventoryService.UpdateRegistry:output_type -> platform.v1.UpdateRegistryResponse
+	22, // 76: platform.v1.InventoryService.GetExecutionPolicy:output_type -> platform.v1.GetExecutionPolicyResponse
+	24, // 77: platform.v1.InventoryService.SaveExecutionPolicy:output_type -> platform.v1.SaveExecutionPolicyResponse
+	26, // 78: platform.v1.InventoryService.ResolveExecution:output_type -> platform.v1.ResolveExecutionResponse
+	29, // 79: platform.v1.InventoryService.SetDomainTLSSecret:output_type -> platform.v1.SetDomainTLSSecretResponse
+	31, // 80: platform.v1.InventoryService.GetDomainTLSSecret:output_type -> platform.v1.GetDomainTLSSecretResponse
+	33, // 81: platform.v1.InventoryService.VerifyRegistry:output_type -> platform.v1.VerifyRegistryResponse
+	36, // 82: platform.v1.InventoryService.GetRuntimeSetting:output_type -> platform.v1.GetRuntimeSettingResponse
+	38, // 83: platform.v1.InventoryService.UpdateRuntimeSetting:output_type -> platform.v1.UpdateRuntimeSettingResponse
+	46, // 84: platform.v1.InventoryService.ListSystemComponents:output_type -> platform.v1.ListSystemComponentsResponse
+	48, // 85: platform.v1.InventoryService.ReadSystemComponentLogs:output_type -> platform.v1.ReadSystemComponentLogsResponse
+	51, // 86: platform.v1.InventoryService.PruneBuildCache:output_type -> platform.v1.PruneBuildCacheResponse
+	53, // 87: platform.v1.InventoryService.CheckPlatformUpgrade:output_type -> platform.v1.CheckPlatformUpgradeResponse
+	55, // 88: platform.v1.InventoryService.TriggerPlatformUpgrade:output_type -> platform.v1.TriggerPlatformUpgradeResponse
+	59, // 89: platform.v1.InventoryService.ListEnvironments:output_type -> platform.v1.ListEnvironmentsResponse
+	61, // 90: platform.v1.InventoryService.CreateEnvironment:output_type -> platform.v1.CreateEnvironmentResponse
+	63, // 91: platform.v1.InventoryService.UpdateEnvironment:output_type -> platform.v1.UpdateEnvironmentResponse
+	65, // 92: platform.v1.InventoryService.DeleteEnvironment:output_type -> platform.v1.DeleteEnvironmentResponse
+	67, // 93: platform.v1.InventoryService.SetDefaultEnvironment:output_type -> platform.v1.SetDefaultEnvironmentResponse
+	66, // [66:94] is the sub-list for method output_type
+	38, // [38:66] is the sub-list for method input_type
+	38, // [38:38] is the sub-list for extension type_name
+	38, // [38:38] is the sub-list for extension extendee
+	0,  // [0:38] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_inventory_proto_init() }
@@ -5199,7 +5300,7 @@ func file_platform_v1_inventory_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_inventory_proto_rawDesc), len(file_platform_v1_inventory_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   68,
+			NumMessages:   69,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

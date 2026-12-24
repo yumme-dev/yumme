@@ -123,7 +123,7 @@ const machines = [
   },
 ];
 
-function mountNodesPage(handlers: Record<string, Handler> = {}) {
+function mountClustersPage(handlers: Record<string, Handler> = {}) {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   const calls: Record<string, Message[]> = {};
   vi.spyOn(platform.transport, "unary").mockImplementation(async (method, _signal, _timeout, _header, message) => {
@@ -149,7 +149,7 @@ function mountNodesPage(handlers: Record<string, Handler> = {}) {
   );
   const instance = createRouter({
     routeTree: router.options.routeTree,
-    history: createMemoryHistory({ initialEntries: ["/platform/nodes"] }),
+    history: createMemoryHistory({ initialEntries: ["/platform/clusters"] }),
   });
   render(
     <QueryClientProvider client={client}>
@@ -169,10 +169,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("全局管理 · 集群机器构建角色与并发", () => {
+describe("全局管理 · 集群节点构建角色与并发", () => {
   it("按构建角色展示徽章、BuildKit 就绪与自动/手动并发计数", async () => {
-    mountNodesPage({
-      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+    mountClustersPage({
+      ListClusters: () => ({ clusters: [], nextCursor: "" }),
       ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
     });
 
@@ -201,8 +201,8 @@ describe("全局管理 · 集群机器构建角色与并发", () => {
 
   it("配置构建弹窗支持切换专用角色与手动并发，提交精确载荷并刷新清单", async () => {
     const user = userEvent.setup();
-    const calls = mountNodesPage({
-      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+    const calls = mountClustersPage({
+      ListClusters: () => ({ clusters: [], nextCursor: "" }),
       ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
       ConfigureClusterMachineBuild: () => ({ machine: machines[0] }),
     });
@@ -243,8 +243,8 @@ describe("全局管理 · 集群机器构建角色与并发", () => {
 
   it("超出 1～32 范围的手动并发被禁止提交", async () => {
     const user = userEvent.setup();
-    const calls = mountNodesPage({
-      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+    const calls = mountClustersPage({
+      ListClusters: () => ({ clusters: [], nextCursor: "" }),
       ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
     });
 
@@ -277,8 +277,8 @@ describe("全局管理 · 集群机器构建角色与并发", () => {
 
   it("切换回仅运行应用时不展示并发设置且提交 AUTO 模式", async () => {
     const user = userEvent.setup();
-    const calls = mountNodesPage({
-      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+    const calls = mountClustersPage({
+      ListClusters: () => ({ clusters: [], nextCursor: "" }),
       ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
       ConfigureClusterMachineBuild: () => ({ machine: machines[1] }),
     });
@@ -309,8 +309,8 @@ describe("全局管理 · BuildKit 构建缓存清理", () => {
   it("单机「清理缓存」发送精确载荷并反馈释放空间", async () => {
     const successSpy = vi.spyOn(toast, "success");
     const user = userEvent.setup();
-    const calls = mountNodesPage({
-      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+    const calls = mountClustersPage({
+      ListClusters: () => ({ clusters: [], nextCursor: "" }),
       ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
       PruneBuildCache: () => ({
         results: [
@@ -343,8 +343,8 @@ describe("全局管理 · BuildKit 构建缓存清理", () => {
 
   it("「清理全部构建缓存」支持 --all 开关并广播到全部就绪构建节点", async () => {
     const user = userEvent.setup();
-    const calls = mountNodesPage({
-      ListNodes: () => ({ nodes: [], nextCursor: "" }),
+    const calls = mountClustersPage({
+      ListClusters: () => ({ clusters: [], nextCursor: "" }),
       ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
       PruneBuildCache: () => ({
         results: [

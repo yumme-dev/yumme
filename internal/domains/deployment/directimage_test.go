@@ -339,7 +339,7 @@ func TestArm64RuntimeNodeArtifactAndDirectImage(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	// Re-report the runtime node as arm64; fixture artifacts stay frozen amd64.
-	mustExec(t, e.db, "UPDATE execution_nodes SET arch='arm64' WHERE id=?", e.node.ID)
+	mustExec(t, e.db, "UPDATE clusters SET arch='arm64' WHERE id=?", e.cluster.ID)
 	// App 302's verified fixture artifact is re-frozen for linux/arm64.
 	mustExec(t, e.db, "UPDATE builds SET platform='linux/arm64' WHERE id='302'")
 
@@ -361,7 +361,7 @@ func TestArm64RuntimeNodeArtifactAndDirectImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	observe := func(r Result, seq int64) Observation {
-		return Observation{WorkspaceID: "201", ApplicationID: "302", OperationID: r.Operation.ID, ReleaseID: r.Release.ID, Generation: r.Operation.Generation, Seq: seq, ClusterNodeUID: "node-uid", DeploymentUID: "deployment-uid", PodUID: "pod-" + r.Release.ID, Digest: "sha256:" + strings.Repeat("b", 64), CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true, ServiceEndpoints: true, Kind: "OBSERVED", CollectedAt: time.Now().UTC()}
+		return Observation{WorkspaceID: "201", ApplicationID: "302", OperationID: r.Operation.ID, ReleaseID: r.Release.ID, Generation: r.Operation.Generation, Seq: seq, ClusterUID: "node-uid", DeploymentUID: "deployment-uid", PodUID: "pod-" + r.Release.ID, Digest: "sha256:" + strings.Repeat("b", 64), CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true, ServiceEndpoints: true, Kind: "OBSERVED", CollectedAt: time.Now().UTC()}
 	}
 	if _, err = e.service.ApplyObservation(ctx, e.worker, observe(artifact, 1)); err != nil {
 		t.Fatal(err)
@@ -388,7 +388,7 @@ func TestArm64RuntimeNodeArtifactAndDirectImage(t *testing.T) {
 	if _, err = e.service.ClaimPending(ctx, e.worker); err != nil {
 		t.Fatal(err)
 	}
-	directEvent := Observation{WorkspaceID: "201", ApplicationID: "301", OperationID: direct.Operation.ID, ReleaseID: direct.Release.ID, Generation: direct.Operation.Generation, Seq: 1, ClusterNodeUID: "node-uid", DeploymentUID: "deployment-uid", PodUID: "pod-" + direct.Release.ID, CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true, ServiceEndpoints: true, Kind: "OBSERVED", CollectedAt: time.Now().UTC()}
+	directEvent := Observation{WorkspaceID: "201", ApplicationID: "301", OperationID: direct.Operation.ID, ReleaseID: direct.Release.ID, Generation: direct.Operation.Generation, Seq: 1, ClusterUID: "node-uid", DeploymentUID: "deployment-uid", PodUID: "pod-" + direct.Release.ID, CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true, ServiceEndpoints: true, Kind: "OBSERVED", CollectedAt: time.Now().UTC()}
 	if _, err = e.service.ApplyObservation(ctx, e.worker, directEvent); err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,7 @@ func TestFrozenDeploymentForDirectImageRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	dispatch := Dispatch{WorkspaceID: "201", ApplicationID: "301", OperationID: r.Operation.ID, ReleaseID: r.Release.ID, Generation: r.Operation.Generation, Placement: row.PlacementSnapshot}
-	worker := WorkerIdentity{NodeID: row.PlacementSnapshot.NodeID, WorkerID: row.PlacementSnapshot.WorkerID, CertificateSerial: "a1", CertificateSHA256: strings.Repeat("1", 64)}
+	worker := WorkerIdentity{ClusterID: row.PlacementSnapshot.ClusterID, WorkerID: row.PlacementSnapshot.WorkerID, CertificateSerial: "a1", CertificateSHA256: strings.Repeat("1", 64)}
 	frozen, err := FrozenDeploymentForDispatch(e.db, dispatch, worker, strings.Repeat("1", 64))
 	if err != nil {
 		t.Fatal(err)

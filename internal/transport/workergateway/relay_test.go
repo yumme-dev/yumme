@@ -45,8 +45,8 @@ type relayGatewayEnv struct {
 type relayPair struct {
 	db          *gorm.DB
 	redisClient *goredis.Client
-	nodeID      string
-	nodeUID     string
+	clusterID   string
+	clusterUID  string
 	a, b        relayGatewayEnv
 }
 
@@ -73,11 +73,11 @@ func setupRelayPair(t *testing.T) *relayPair {
 	redisClient := newRelayRedis(t)
 	db := testkit.OpenDatabase(t)
 	tag := strconv.FormatInt(time.Now().UnixNano(), 10)
-	pair := &relayPair{db: db, redisClient: redisClient, nodeID: tag, nodeUID: "relay-uid-" + tag}
+	pair := &relayPair{db: db, redisClient: redisClient, clusterID: tag, clusterUID: "relay-uid-" + tag}
 	if err := db.Create(&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO execution_nodes(id,name,worker_id) VALUES(?, '中继节点', 'worker-1')`, pair.nodeID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO clusters(id,name,worker_id) VALUES(?, '中继集群', 'worker-1')`, pair.clusterID).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -136,14 +136,14 @@ func setupRelayPair(t *testing.T) *relayPair {
 	var gatewayA, gatewayB *Gateway
 	enroll, err := enrollment.NewService(db, access, enrollment.Config{CACertificatePath: caPath, CAPrivateKeyPath: keyPath, OnRevoke: func(identity enrollment.Identity) {
 		if gatewayA != nil {
-			gatewayA.Revoke(identity.NodeID, identity.Serial)
+			gatewayA.Revoke(identity.ClusterID, identity.Serial)
 		}
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	principal := authorization.Principal{UserID: "101", AuthVersion: 1}
-	registration, err := enroll.CreateRegistration(context.Background(), principal, pair.nodeID)
+	registration, err := enroll.CreateClusterRegistration(context.Background(), principal, pair.clusterID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func setupRelayPair(t *testing.T) *relayPair {
 			Redis:            redisClient,
 			ScheduleInterval: 50 * time.Millisecond,
 			OnExecOutput:     func(out *platformv1.WorkerExecOutput) error { outputs <- out; return nil },
-			OnDisconnect:     func(nodeID string) { disconnect <- nodeID },
+			OnDisconnect:     func(clusterID string) { disconnect <- clusterID },
 		}
 		value, err := New(config)
 		if err != nil {
@@ -279,12 +279,12 @@ func waitRelayExecOutput(t *testing.T, ch <-chan *platformv1.WorkerExecOutput, k
 	}
 }
 
-func waitRelayDisconnect(t *testing.T, ch <-chan string, nodeID string) {
+func waitRelayDisconnect(t *testing.T, ch <-chan string, clusterID string) {
 	t.Helper()
 	select {
 	case value := <-ch:
-		if value != nodeID {
-			t.Fatalf("OnDisconnect 节点=%s 期望=%s", value, nodeID)
+		if value != clusterID {
+			t.Fatalf("OnDisconnect 集群=%s 期望=%s", value, clusterID)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("OnDisconnect 未触发")
@@ -295,37 +295,37 @@ func waitRelayDisconnect(t *testing.T, ch <-chan string, nodeID string) {
 // against a second replica while the worker stream lives on the first.
 func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 	pair := setupRelayPair(t)
-	stream, cancelStream := openStream(t, pair.a.tlsEnvironment, pair.nodeID, "worker-1")
+	stream, cancelStream := openStream(t, pair.a.tlsEnvironment, pair.clusterID, "worker-1")
 	defer cancelStream()
 	welcome, err := stream.Receive()
 	if err != nil {
 		t.Fatal(err)
 	}
 	nonce := welcome.GetWelcome().QualificationNonce
-	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Qualification{Qualification: &platformv1.WorkerQualification{Nonce: nonce, ClusterNodeUid: pair.nodeUID, Os: "linux", Arch: "amd64", Build: true}}}); err != nil {
+	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Qualification{Qualification: &platformv1.WorkerQualification{Nonce: nonce, ClusterNodeUid: pair.clusterUID, Os: "linux", Arch: "amd64", Build: true}}}); err != nil {
 		t.Fatal(err)
 	}
 	if ack, err := stream.Receive(); err != nil || ack.GetAck().GetState() != "VERIFIED" {
 		t.Fatalf("资格确认=%#v %v", ack, err)
 	}
-	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Heartbeat{Heartbeat: &platformv1.WorkerHeartbeat{ClusterNodeUid: pair.nodeUID, Os: "linux", Arch: "amd64",
+	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Heartbeat{Heartbeat: &platformv1.WorkerHeartbeat{ClusterNodeUid: pair.clusterUID, Os: "linux", Arch: "amd64",
 		ClusterMachines:  &platformv1.ClusterMachinesReport{Machines: []*platformv1.ClusterMachine{{Uid: "uid-node-1", Name: "node-1", Ready: true, CpuMillis: 4000, MemoryMib: 8000}}},
 		SystemComponents: &platformv1.SystemComponentsReport{Components: []*platformv1.SystemComponent{{Uid: "u1", Namespace: "kube-system", Name: "traefik", PodName: "traefik-1", Container: "traefik", Image: "traefik:v3", Phase: "Running", NodeName: "node-1", StartedAt: "2024-01-01T00:00:00Z"}}},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, func() bool {
-		value, _ := pair.a.gateway.ClusterMachines(pair.nodeID)
+		value, _ := pair.a.gateway.ClusterMachines(pair.clusterID)
 		return value != nil
 	})
 
 	// 1. Heartbeat snapshots reach replica B through Redis.
 	waitUntil(t, func() bool {
-		value, observed := pair.b.gateway.ClusterMachines(pair.nodeID)
+		value, observed := pair.b.gateway.ClusterMachines(pair.clusterID)
 		return value != nil && len(value.GetMachines()) == 1 && value.GetMachines()[0].GetName() == "node-1" && !observed.IsZero()
 	})
 	waitUntil(t, func() bool {
-		value, observed := pair.b.gateway.SystemComponents(pair.nodeID)
+		value, observed := pair.b.gateway.SystemComponents(pair.clusterID)
 		return value != nil && len(value.GetComponents()) == 1 && value.GetComponents()[0].GetPodName() == "traefik-1" && !observed.IsZero()
 	})
 
@@ -335,7 +335,7 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 	// 2. Machine build configuration relays through Redis and patches the
 	// shared snapshot so replica B reads the post-config state.
 	callCtx, cancelCall := context.WithTimeout(context.Background(), 15*time.Second)
-	configResponse, err := pair.b.gateway.ConfigureClusterMachineBuild(callCtx, pair.nodeID, &platformv1.WorkerMachineBuildConfigRequest{MachineName: "node-1", BuildRole: "DEDICATED", ConcurrencyMode: "MANUAL", ManualConcurrency: 4})
+	configResponse, err := pair.b.gateway.ConfigureClusterMachineBuild(callCtx, pair.clusterID, &platformv1.WorkerMachineBuildConfigRequest{MachineName: "node-1", BuildRole: "DEDICATED", ConcurrencyMode: "MANUAL", ManualConcurrency: 4})
 	cancelCall()
 	if err != nil {
 		t.Fatal(err)
@@ -344,13 +344,13 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 		t.Fatalf("跨副本构建配置响应异常=%#v", configResponse)
 	}
 	waitUntil(t, func() bool {
-		value, _ := pair.b.gateway.ClusterMachines(pair.nodeID)
+		value, _ := pair.b.gateway.ClusterMachines(pair.clusterID)
 		return value.GetMachines()[0].GetEffectiveBuildConcurrency() == 4
 	})
 
 	// 3. System component logs relay through Redis to the worker on A.
 	logCtx, cancelLog := context.WithTimeout(context.Background(), 15*time.Second)
-	logResponse, err := pair.b.gateway.ReadSystemComponentLogs(logCtx, pair.nodeID, &platformv1.WorkerSystemLogRequest{Namespace: "kube-system", PodName: "traefik-1", Container: "traefik", TailLines: 50})
+	logResponse, err := pair.b.gateway.ReadSystemComponentLogs(logCtx, pair.clusterID, &platformv1.WorkerSystemLogRequest{Namespace: "kube-system", PodName: "traefik-1", Container: "traefik", TailLines: 50})
 	cancelLog()
 	if err != nil || logResponse.GetErrorCode() != "" || string(logResponse.GetContent()) != "relay-log-line\n" {
 		t.Fatalf("跨副本系统日志响应异常=%#v %v", logResponse, err)
@@ -358,12 +358,12 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 
 	// 4. The container web terminal round-trips through Redis: OPEN, STDIN
 	// echo, and worker EXIT all surface on replica B's OnExecOutput.
-	sessionID := "term-" + pair.nodeID
+	sessionID := "term-" + pair.clusterID
 	sendExec := func(command *platformv1.WorkerExecCommand) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := pair.b.gateway.SendExecCommand(ctx, pair.nodeID, command); err != nil {
+		if err := pair.b.gateway.SendExecCommand(ctx, pair.clusterID, command); err != nil {
 			t.Fatalf("终端命令 %s 被拒绝: %v", command.GetKind(), err)
 		}
 	}
@@ -384,9 +384,9 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 	// 5. Revoking on replica B disconnects the worker stream on replica A
 	// and fires OnDisconnect on both replicas; the shared snapshots
 	// disappear immediately instead of idling until the TTL expires.
-	pair.b.gateway.Revoke(pair.nodeID, "")
-	waitRelayDisconnect(t, pair.a.disconnect, pair.nodeID)
-	waitRelayDisconnect(t, pair.b.disconnect, pair.nodeID)
+	pair.b.gateway.Revoke(pair.clusterID, "")
+	waitRelayDisconnect(t, pair.a.disconnect, pair.clusterID)
+	waitRelayDisconnect(t, pair.b.disconnect, pair.clusterID)
 	// The revoked stream must be dead on the worker side; any transport
 	// failure is acceptable, only a healthy receive would be wrong.
 	revoked := make(chan error, 1)
@@ -403,15 +403,15 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 		t.Fatal("撤销后 worker 流未关闭")
 	}
 	waitUntil(t, func() bool {
-		value, _ := pair.a.gateway.ClusterMachines(pair.nodeID)
+		value, _ := pair.a.gateway.ClusterMachines(pair.clusterID)
 		return value == nil
 	})
 	waitUntil(t, func() bool {
-		value, _ := pair.b.gateway.ClusterMachines(pair.nodeID)
+		value, _ := pair.b.gateway.ClusterMachines(pair.clusterID)
 		return value == nil
 	})
 	waitUntil(t, func() bool {
-		value, _ := pair.b.gateway.SystemComponents(pair.nodeID)
+		value, _ := pair.b.gateway.SystemComponents(pair.clusterID)
 		return value == nil
 	})
 }
@@ -426,16 +426,16 @@ func TestRelayRemoteOfflineNodeFailsClosed(t *testing.T) {
 		gateway.Close()
 		gateway.Wait()
 	})
-	nodeID := strconv.FormatInt(time.Now().UnixNano(), 10)
+	clusterID := strconv.FormatInt(time.Now().UnixNano(), 10)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := gateway.ConfigureClusterMachineBuild(ctx, nodeID, &platformv1.WorkerMachineBuildConfigRequest{MachineName: "node-1"}); err == nil || err.Error() != "worker 尚未在线连接" {
+	if _, err := gateway.ConfigureClusterMachineBuild(ctx, clusterID, &platformv1.WorkerMachineBuildConfigRequest{MachineName: "node-1"}); err == nil || err.Error() != "worker 尚未在线连接" {
 		t.Fatalf("离线节点构建配置应立即失败=%v", err)
 	}
-	if _, err := gateway.ReadSystemComponentLogs(ctx, nodeID, &platformv1.WorkerSystemLogRequest{Namespace: "kube-system", PodName: "traefik-1"}); err == nil || err.Error() != "worker 尚未在线连接" {
+	if _, err := gateway.ReadSystemComponentLogs(ctx, clusterID, &platformv1.WorkerSystemLogRequest{Namespace: "kube-system", PodName: "traefik-1"}); err == nil || err.Error() != "worker 尚未在线连接" {
 		t.Fatalf("离线节点日志拉取应立即失败=%v", err)
 	}
-	if err := gateway.SendExecCommand(ctx, nodeID, &platformv1.WorkerExecCommand{SessionId: "term-offline", Kind: "OPEN"}); !errors.Is(err, workerprotocol.ErrIdentity) {
+	if err := gateway.SendExecCommand(ctx, clusterID, &platformv1.WorkerExecCommand{SessionId: "term-offline", Kind: "OPEN"}); !errors.Is(err, workerprotocol.ErrIdentity) {
 		t.Fatalf("离线节点终端命令应失败关闭=%v", err)
 	}
 }

@@ -141,8 +141,8 @@ func TestAutoPublishConcurrentRunsProduceSingleRelease(t *testing.T) {
 func insertAutoDeployBuild(t *testing.T, e environment, app, expectedServing string) string {
 	t.Helper()
 	buildID := "1" + app
-	mustExec(t, e.db, `INSERT INTO builds(id,workspace_id,application_id,actor_id,actor_auth_version,source_snapshot_id,source_sha256,config_revision,config_snapshot,policy_revision,node_id,registry_id,repository,tag,platform,execution_snapshot,auto_deploy,runtime_config_revision,expected_serving_release,state,artifact_state,artifact_verified_at,artifact_digest,desired_state,deadline_at) VALUES (?,'201',?,'101',1,?,?,0,'{}'::jsonb,1,?,?,?,?,'linux/amd64','{}'::jsonb,TRUE,1,NULLIF(?::text, '')::bigint,'SUCCEEDED','VERIFIED',NOW(),?,'RUN',NOW()+INTERVAL '1 hour')`,
-		buildID, app, app, strings.Repeat("c", 64), e.node.ID, e.registry.ID, "registry.example.com/tenant/"+app+"-extra", buildID, expectedServing, "sha256:"+strings.Repeat("e", 64))
+	mustExec(t, e.db, `INSERT INTO builds(id,workspace_id,application_id,actor_id,actor_auth_version,source_snapshot_id,source_sha256,config_revision,config_snapshot,policy_revision,cluster_id,registry_id,repository,tag,platform,execution_snapshot,auto_deploy,runtime_config_revision,expected_serving_release,state,artifact_state,artifact_verified_at,artifact_digest,desired_state,deadline_at) VALUES (?,'201',?,'101',1,?,?,0,'{}'::jsonb,1,?,?,?,?,'linux/amd64','{}'::jsonb,TRUE,1,NULLIF(?::text, '')::bigint,'SUCCEEDED','VERIFIED',NOW(),?,'RUN',NOW()+INTERVAL '1 hour')`,
+		buildID, app, app, strings.Repeat("c", 64), e.cluster.ID, e.registry.ID, "registry.example.com/tenant/"+app+"-extra", buildID, expectedServing, "sha256:"+strings.Repeat("e", 64))
 	return buildID
 }
 

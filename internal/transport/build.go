@@ -62,7 +62,7 @@ func buildInput(v *platformv1.BuildInput) (build.CreateInput, error) {
 	return result, nil
 }
 func buildMessage(v build.View) *platformv1.Build {
-	result := &platformv1.Build{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, ActorId: v.ActorID, SourceSnapshotId: v.SourceSnapshotID, SourceType: v.SourceType, GitRepoUrl: v.GitRepoURL, GitBranch: v.GitBranch, GitCommitSha: v.GitCommitSHA, ConfigRevision: v.ConfigRevision, Config: buildConfigMessage(v.Config), PolicyRevision: v.PolicyRevision, NodeId: v.NodeID, Repository: v.Repository, Platform: v.Platform, State: v.State, Stage: v.Stage, DesiredState: v.DesiredState, ErrorCode: v.ErrorCode, StopReason: v.StopReason, QueueReason: v.QueueReason, Version: v.Version, AutoDeploy: v.AutoDeploy, RuntimeConfigRevision: v.RuntimeConfigRevision, CreatedAt: timestamp(v.CreatedAt), FinishedAt: optionalTimestamp(v.FinishedAt)}
+	result := &platformv1.Build{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, ActorId: v.ActorID, SourceSnapshotId: v.SourceSnapshotID, SourceType: v.SourceType, GitRepoUrl: v.GitRepoURL, GitBranch: v.GitBranch, GitCommitSha: v.GitCommitSHA, ConfigRevision: v.ConfigRevision, Config: buildConfigMessage(v.Config), PolicyRevision: v.PolicyRevision, ClusterId: v.ClusterID, Repository: v.Repository, Platform: v.Platform, State: v.State, Stage: v.Stage, DesiredState: v.DesiredState, ErrorCode: v.ErrorCode, StopReason: v.StopReason, QueueReason: v.QueueReason, Version: v.Version, AutoDeploy: v.AutoDeploy, RuntimeConfigRevision: v.RuntimeConfigRevision, CreatedAt: timestamp(v.CreatedAt), FinishedAt: optionalTimestamp(v.FinishedAt)}
 	if v.RetryOf != nil {
 		result.RetryOf = *v.RetryOf
 	}

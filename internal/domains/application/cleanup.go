@@ -26,8 +26,8 @@ type cleanupJob struct {
 	ID              string    `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID     string    `gorm:"column:workspace_id"`
 	ApplicationID   string    `gorm:"column:application_id"`
-	NodeID          string    `gorm:"column:node_id"`
-	ClusterNodeUID  string    `gorm:"column:cluster_node_uid"`
+	ClusterID       string    `gorm:"column:cluster_id"`
+	ClusterUID      string    `gorm:"column:cluster_uid"`
 	DeleteVolumes   bool      `gorm:"column:delete_volumes"`
 	State           string    `gorm:"column:state"`
 	ErrorCode       string    `gorm:"column:error_code"`
@@ -43,8 +43,8 @@ type cleanupJob struct {
 func (cleanupJob) TableName() string { return "application_cleanup_jobs" }
 
 type CleanupWorker struct {
-	NodeID, ClusterUID string
-	ConnectionEpoch    int64
+	ClusterID, ClusterUID string
+	ConnectionEpoch       int64
 }
 
 type CleanupLease struct {
@@ -70,16 +70,16 @@ func (s *Service) HasPendingCleanup(tx *gorm.DB, workspaceID string) (bool, erro
 	return count > 0, err
 }
 
-// ClaimCleanup 只向历史运行位置或构建节点派发，节点重登记后仍须匹配首次核验的集群身份。
+// ClaimCleanup 只向历史运行位置或构建集群派发，集群重登记后仍须匹配首次核验的集群身份。
 func (s *Service) ClaimCleanup(ctx context.Context, w CleanupWorker) (CleanupDispatch, error) {
 	var result CleanupDispatch
-	if w.NodeID == "" || w.ClusterUID == "" || w.ConnectionEpoch < 1 {
+	if w.ClusterID == "" || w.ClusterUID == "" || w.ConnectionEpoch < 1 {
 		return result, authorization.ErrInvalid
 	}
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var job cleanupJob
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("node_id = ? AND state = ? AND lease_until <= CURRENT_TIMESTAMP AND (cluster_node_uid = '' OR cluster_node_uid = ?)", w.NodeID, CleanupPending, w.ClusterUID).
+			Where("cluster_id = ? AND state = ? AND lease_until <= CURRENT_TIMESTAMP AND (cluster_uid = '' OR cluster_uid = ?)", w.ClusterID, CleanupPending, w.ClusterUID).
 			Order("lease_until, id").Take(&job).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
@@ -96,7 +96,7 @@ func (s *Service) ClaimCleanup(ctx context.Context, w CleanupWorker) (CleanupDis
 			return err
 		}
 		revision := job.LeaseRevision + 1
-		if err := tx.Model(&job).Updates(map[string]any{"cluster_node_uid": w.ClusterUID, "lease_revision": revision, "connection_epoch": w.ConnectionEpoch, "lease_until": store.NowPlusSeconds(tx, cleanupLeaseSeconds)}).Error; err != nil {
+		if err := tx.Model(&job).Updates(map[string]any{"cluster_uid": w.ClusterUID, "lease_revision": revision, "connection_epoch": w.ConnectionEpoch, "lease_until": store.NowPlusSeconds(tx, cleanupLeaseSeconds)}).Error; err != nil {
 			return err
 		}
 		result = CleanupDispatch{Lease: CleanupLease{ID: job.ID, Revision: revision}, WorkspaceID: row.WorkspaceID, ApplicationID: row.ID, SpaceSlug: ws.Slug, AppName: row.Name, DeleteVolumes: job.DeleteVolumes}
@@ -106,7 +106,7 @@ func (s *Service) ClaimCleanup(ctx context.Context, w CleanupWorker) (CleanupDis
 }
 
 func cleanupLeaseQuery(tx *gorm.DB, w CleanupWorker, lease CleanupLease) *gorm.DB {
-	return tx.Where("id = ? AND lease_revision = ? AND node_id = ? AND cluster_node_uid = ? AND connection_epoch = ? AND state = ? AND lease_until > CURRENT_TIMESTAMP", lease.ID, lease.Revision, w.NodeID, w.ClusterUID, w.ConnectionEpoch, CleanupPending)
+	return tx.Where("id = ? AND lease_revision = ? AND cluster_id = ? AND cluster_uid = ? AND connection_epoch = ? AND state = ? AND lease_until > CURRENT_TIMESTAMP", lease.ID, lease.Revision, w.ClusterID, w.ClusterUID, w.ConnectionEpoch, CleanupPending)
 }
 
 func cleanupLeaseError(err error) error {

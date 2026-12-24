@@ -251,9 +251,9 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			return fmt.Errorf("%w: 源发布平台 %s 与目标环境运行节点平台 %s 不一致", ErrArtifactInvalid, sourceRelease.Platform, nodePlatform)
 		}
 		if fresh {
-			targetState.NodeID = optional(placement.NodeID)
+			targetState.ClusterID = optional(placement.ClusterID)
 			targetState.WorkerID = placement.WorkerID
-			targetState.ClusterNodeUID = placement.ClusterNodeUID
+			targetState.ClusterUID = placement.ClusterUID
 			targetState.PolicyRevision = &placement.PolicyRevision
 			targetState.RuntimeType = placement.RuntimeType
 			targetState.DefaultDomain = placement.DefaultDomain

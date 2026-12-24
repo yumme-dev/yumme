@@ -35,7 +35,7 @@ type environment struct {
 	inventory *inventory.Service
 	root      authorization.Principal
 	worker    WorkerIdentity
-	node      inventory.NodeView
+	cluster   inventory.ClusterView
 	registry  inventory.RegistryView
 	artifact  string
 }
@@ -66,7 +66,7 @@ func setup(t *testing.T) environment {
 	e.builds = build.NewService(db, access, e.inventory, e.configs)
 	e.service = NewService(db, access, e.configs, e.builds, verifierFunc(func(context.Context, ArtifactSnapshot) error { return nil }))
 	ctx := context.Background()
-	e.node, err = e.inventory.CreateNode(ctx, e.root, inventory.NodeInput{Name: "节点", WorkerID: "worker-one", Capacity: 2})
+	e.cluster, err = e.inventory.CreateCluster(ctx, e.root, inventory.ClusterInput{Name: "节点", WorkerID: "worker-one", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,15 +74,15 @@ func setup(t *testing.T) environment {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.inventory.SavePolicy(ctx, e.root, inventory.PolicyInput{BuildNodeID: e.node.ID, RuntimeNodeID: e.node.ID, RegistryID: e.registry.ID, BaseDomain: "apps.example.com", ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048}})
+	_, err = e.inventory.SavePolicy(ctx, e.root, inventory.PolicyInput{BuildClusterID: e.cluster.ID, RuntimeClusterID: e.cluster.ID, RegistryID: e.registry.ID, BaseDomain: "apps.example.com", ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 资格与产物均由测试显式注入，fake verifier 不构成任何真实 AMD64/k3s/仓库验收。
-	mustExec(t, db, "UPDATE execution_nodes SET cluster_node_uid='node-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", e.node.ID)
+	mustExec(t, db, "UPDATE clusters SET cluster_uid='node-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", e.cluster.ID)
 	mustExec(t, db, "UPDATE registries SET verified_at=NOW(),verified_revision=revision WHERE id=?", e.registry.ID)
-	mustExec(t, db, "INSERT INTO worker_certificates(id,serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (601,'a1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", e.node.ID, e.node.WorkerID, strings.Repeat("1", 64), strings.Repeat("2", 64))
-	e.worker = WorkerIdentity{NodeID: e.node.ID, WorkerID: e.node.WorkerID, CertificateSerial: "a1", CertificateSHA256: strings.Repeat("1", 64)}
+	mustExec(t, db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (601,'a1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", e.cluster.ID, e.cluster.WorkerID, strings.Repeat("1", 64), strings.Repeat("2", 64))
+	e.worker = WorkerIdentity{ClusterID: e.cluster.ID, WorkerID: e.cluster.WorkerID, CertificateSerial: "a1", CertificateSHA256: strings.Repeat("1", 64)}
 	for _, app := range []string{"301", "302"} {
 		input := runtimeconfig.DefaultInput()
 		input.Confirmed = true
@@ -99,8 +99,8 @@ func setup(t *testing.T) environment {
 		// so deployment inputs can reference it directly; the registry
 		// verification sweep is not exercised here (the fake verifier proves
 		// nothing about a real registry).
-		mustExec(t, db, `INSERT INTO builds(id,workspace_id,application_id,actor_id,actor_auth_version,source_snapshot_id,source_sha256,config_revision,config_snapshot,policy_revision,node_id,registry_id,repository,tag,platform,execution_snapshot,auto_deploy,state,artifact_state,artifact_verified_at,artifact_digest,desired_state,deadline_at) VALUES (?,'201',?,'101',1,?,?,0,'{}'::jsonb,1,?,?,?,?,'linux/amd64','{}'::jsonb,FALSE,'SUCCEEDED','VERIFIED',NOW(),?,'RUN',NOW()+INTERVAL '1 hour')`,
-			app, app, app, digest, e.node.ID, e.registry.ID, "registry.example.com/tenant/"+app, app, "sha256:"+strings.Repeat("b", 64))
+		mustExec(t, db, `INSERT INTO builds(id,workspace_id,application_id,actor_id,actor_auth_version,source_snapshot_id,source_sha256,config_revision,config_snapshot,policy_revision,cluster_id,registry_id,repository,tag,platform,execution_snapshot,auto_deploy,state,artifact_state,artifact_verified_at,artifact_digest,desired_state,deadline_at) VALUES (?,'201',?,'101',1,?,?,0,'{}'::jsonb,1,?,?,?,?,'linux/amd64','{}'::jsonb,FALSE,'SUCCEEDED','VERIFIED',NOW(),?,'RUN',NOW()+INTERVAL '1 hour')`,
+			app, app, app, digest, e.cluster.ID, e.registry.ID, "registry.example.com/tenant/"+app, app, "sha256:"+strings.Repeat("b", 64))
 	}
 	e.artifact = "301"
 	return e
@@ -128,7 +128,7 @@ func expected(v Status, config int64) Expected {
 	return Expected{Generation: v.Generation, ServingReleaseID: v.ServingReleaseID, ConfigRevision: config}
 }
 func readyEvent(r Result, seq int64) Observation {
-	return Observation{WorkspaceID: "201", ApplicationID: "301", OperationID: r.Operation.ID, ReleaseID: r.Release.ID, Generation: r.Operation.Generation, Seq: seq, ClusterNodeUID: "node-uid", DeploymentUID: "deployment-uid", PodUID: "pod-" + r.Release.ID, Digest: r.Release.Artifact.Digest, CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true, ServiceEndpoints: true, Kind: "OBSERVED", CollectedAt: time.Now().UTC()}
+	return Observation{WorkspaceID: "201", ApplicationID: "301", OperationID: r.Operation.ID, ReleaseID: r.Release.ID, Generation: r.Operation.Generation, Seq: seq, ClusterUID: "node-uid", DeploymentUID: "deployment-uid", PodUID: "pod-" + r.Release.ID, Digest: r.Release.Artifact.Digest, CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true, ServiceEndpoints: true, Kind: "OBSERVED", CollectedAt: time.Now().UTC()}
 }
 func finishHTTP(t *testing.T, e environment, r Result) {
 	t.Helper()
@@ -270,11 +270,11 @@ func TestFailedFirstPlacementAndDefaultDomainNeverMigrate(t *testing.T) {
 	if _, err := e.service.ApplyObservation(ctx, e.worker, failure); err != nil {
 		t.Fatal(err)
 	}
-	other, err := e.inventory.CreateNode(ctx, e.root, inventory.NodeInput{Name: "新节点", WorkerID: "worker-new", Capacity: 1})
+	other, err := e.inventory.CreateCluster(ctx, e.root, inventory.ClusterInput{Name: "新节点", WorkerID: "worker-new", Capacity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.inventory.SavePolicy(ctx, e.root, inventory.PolicyInput{BuildNodeID: e.node.ID, RuntimeNodeID: other.ID, RegistryID: e.registry.ID, BaseDomain: "changed.example.com", ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048}, ExpectedRevision: 1})
+	_, err = e.inventory.SavePolicy(ctx, e.root, inventory.PolicyInput{BuildClusterID: e.cluster.ID, RuntimeClusterID: other.ID, RegistryID: e.registry.ID, BaseDomain: "changed.example.com", ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048}, ExpectedRevision: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestFailedFirstPlacementAndDefaultDomainNeverMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if retry.Release.Placement.NodeID != r.Release.Placement.NodeID || retry.Release.Placement.DefaultDomain != r.Release.Placement.DefaultDomain {
+	if retry.Release.Placement.ClusterID != r.Release.Placement.ClusterID || retry.Release.Placement.DefaultDomain != r.Release.Placement.DefaultDomain {
 		t.Fatal("首发失败或全局策略变更使Placement隐式迁移")
 	}
 	// 默认地址统一为 <应用名>-<地址后缀>.<根域名>（与 ResolveExecution 同规则），
@@ -342,7 +342,7 @@ func TestRollbackFrozenConfigAndDraftPreserved(t *testing.T) {
 func TestSamePlacementIgnoresTimestampPrecisionAndTimezone(t *testing.T) {
 	base := Placement{
 		WorkspaceID: "1", ApplicationID: "2",
-		NodeID: "1", WorkerID: "worker-1", ClusterNodeUID: "node-uid-1",
+		ClusterID: "1", WorkerID: "worker-1", ClusterUID: "node-uid-1",
 		PolicyRevision: 1, RuntimeType: runtimeconfig.TypeHTTP, DefaultDomain: "app-abc123.example.com",
 	}
 	fromPG := base
@@ -350,7 +350,7 @@ func TestSamePlacementIgnoresTimestampPrecisionAndTimezone(t *testing.T) {
 		t.Fatal("相同的冻结事实必须判定为运行位置一致")
 	}
 	moved := fromPG
-	moved.NodeID = "2"
+	moved.ClusterID = "2"
 	if samePlacement(base, moved) {
 		t.Fatal("节点变化必须判定为运行位置不一致")
 	}

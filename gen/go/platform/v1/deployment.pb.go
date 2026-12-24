@@ -83,7 +83,7 @@ func (x *ExpectedRuntime) GetConfigRevision() int64 {
 
 type Placement struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
-	NodeId         string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ClusterId      string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
 	PolicyRevision int64                  `protobuf:"varint,2,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
 	RuntimeType    string                 `protobuf:"bytes,3,opt,name=runtime_type,json=runtimeType,proto3" json:"runtime_type,omitempty"`
 	DefaultDomain  string                 `protobuf:"bytes,4,opt,name=default_domain,json=defaultDomain,proto3" json:"default_domain,omitempty"`
@@ -122,9 +122,9 @@ func (*Placement) Descriptor() ([]byte, []int) {
 	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{1}
 }
 
-func (x *Placement) GetNodeId() string {
+func (x *Placement) GetClusterId() string {
 	if x != nil {
-		return x.NodeId
+		return x.ClusterId
 	}
 	return ""
 }
@@ -2457,9 +2457,10 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"generation\x18\x01 \x01(\x03R\n" +
 	"generation\x12,\n" +
 	"\x12serving_release_id\x18\x02 \x01(\tR\x10servingReleaseId\x12'\n" +
-	"\x0fconfig_revision\x18\x03 \x01(\x03R\x0econfigRevision\"\xb6\x01\n" +
-	"\tPlacement\x12\x17\n" +
-	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12'\n" +
+	"\x0fconfig_revision\x18\x03 \x01(\x03R\x0econfigRevision\"\xbc\x01\n" +
+	"\tPlacement\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12'\n" +
 	"\x0fpolicy_revision\x18\x02 \x01(\x03R\x0epolicyRevision\x12!\n" +
 	"\fruntime_type\x18\x03 \x01(\tR\vruntimeType\x12%\n" +
 	"\x0edefault_domain\x18\x04 \x01(\tR\rdefaultDomain\x12\x1d\n" +

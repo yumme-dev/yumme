@@ -72,9 +72,9 @@ func TestConcurrentRequestsWithDifferentPrincipalsAreIsolated(t *testing.T) {
 
 	for i := 0; i < rounds; i++ {
 		wg.Add(6)
-		go expectAllowed(admin, "admin", "platform_node_list", map[string]any{})
-		go expectDenied(member, "member", "platform_node_list", map[string]any{})
-		go expectAllowed(oauth, "oauth", "platform_node_list", map[string]any{})
+		go expectAllowed(admin, "admin", "platform_cluster_list", map[string]any{})
+		go expectDenied(member, "member", "platform_cluster_list", map[string]any{})
+		go expectAllowed(oauth, "oauth", "platform_cluster_list", map[string]any{})
 		memberArgs := map[string]any{"workspaceId": "ws_a", "username": "alice", "role": "member"}
 		go expectAllowed(admin, "admin", "workspace_member_add", memberArgs)
 		go expectDenied(member, "member", "workspace_member_add", memberArgs)

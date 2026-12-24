@@ -123,7 +123,7 @@ type BackupView struct {
 	ApplicationID string
 	EnvironmentID string
 	PolicyID      string
-	NodeID        string
+	ClusterID     string
 	TriggerType   string
 	Engine        string
 	State         string
@@ -143,7 +143,7 @@ type RestoreView struct {
 	ApplicationID string
 	EnvironmentID string
 	BackupID      string
-	NodeID        string
+	ClusterID     string
 	Engine        string
 	State         string
 	ErrorMessage  string
@@ -242,7 +242,7 @@ type backupRecord struct {
 	ApplicationID string     `gorm:"column:application_id"`
 	EnvironmentID string     `gorm:"column:environment_id;default:0"`
 	PolicyID      *string    `gorm:"column:policy_id;default:null"`
-	NodeID        string     `gorm:"column:node_id"`
+	ClusterID     string     `gorm:"column:cluster_id"`
 	TriggerType   string     `gorm:"column:trigger_type"`
 	Engine        string     `gorm:"column:engine"`
 	State         string     `gorm:"column:state"`
@@ -267,7 +267,7 @@ type restoreRecord struct {
 	ApplicationID string     `gorm:"column:application_id"`
 	EnvironmentID string     `gorm:"column:environment_id;default:0"`
 	BackupID      string     `gorm:"column:backup_id"`
-	NodeID        string     `gorm:"column:node_id"`
+	ClusterID     string     `gorm:"column:cluster_id"`
 	Engine        string     `gorm:"column:engine"`
 	State         string     `gorm:"column:state"`
 	ErrorMessage  string     `gorm:"column:error_message"`

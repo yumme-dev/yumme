@@ -2706,8 +2706,8 @@ type ApplicationEnvironment struct {
 	EnvironmentId         string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	EnvironmentSlug       string                 `protobuf:"bytes,2,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
 	EnvironmentName       string                 `protobuf:"bytes,3,opt,name=environment_name,json=environmentName,proto3" json:"environment_name,omitempty"`
-	ClusterNodeId         string                 `protobuf:"bytes,4,opt,name=cluster_node_id,json=clusterNodeId,proto3" json:"cluster_node_id,omitempty"`
-	ClusterNodeName       string                 `protobuf:"bytes,5,opt,name=cluster_node_name,json=clusterNodeName,proto3" json:"cluster_node_name,omitempty"`
+	ClusterId             string                 `protobuf:"bytes,4,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	ClusterName           string                 `protobuf:"bytes,5,opt,name=cluster_name,json=clusterName,proto3" json:"cluster_name,omitempty"`
 	AddressSuffix         string                 `protobuf:"bytes,6,opt,name=address_suffix,json=addressSuffix,proto3" json:"address_suffix,omitempty"`
 	DefaultDomain         string                 `protobuf:"bytes,7,opt,name=default_domain,json=defaultDomain,proto3" json:"default_domain,omitempty"`
 	InternalHost          string                 `protobuf:"bytes,8,opt,name=internal_host,json=internalHost,proto3" json:"internal_host,omitempty"`
@@ -2775,16 +2775,16 @@ func (x *ApplicationEnvironment) GetEnvironmentName() string {
 	return ""
 }
 
-func (x *ApplicationEnvironment) GetClusterNodeId() string {
+func (x *ApplicationEnvironment) GetClusterId() string {
 	if x != nil {
-		return x.ClusterNodeId
+		return x.ClusterId
 	}
 	return ""
 }
 
-func (x *ApplicationEnvironment) GetClusterNodeName() string {
+func (x *ApplicationEnvironment) GetClusterName() string {
 	if x != nil {
-		return x.ClusterNodeName
+		return x.ClusterName
 	}
 	return ""
 }
@@ -3375,13 +3375,14 @@ const file_platform_v1_resources_proto_rawDesc = "" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x17\n" +
 	"\auser_id\x18\x03 \x01(\tR\x06userId\"!\n" +
-	"\x1fRemoveApplicationMemberResponse\"\xde\x05\n" +
+	"\x1fRemoveApplicationMemberResponse\"\xcc\x05\n" +
 	"\x16ApplicationEnvironment\x12%\n" +
 	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\x12)\n" +
 	"\x10environment_slug\x18\x02 \x01(\tR\x0fenvironmentSlug\x12)\n" +
-	"\x10environment_name\x18\x03 \x01(\tR\x0fenvironmentName\x12&\n" +
-	"\x0fcluster_node_id\x18\x04 \x01(\tR\rclusterNodeId\x12*\n" +
-	"\x11cluster_node_name\x18\x05 \x01(\tR\x0fclusterNodeName\x12%\n" +
+	"\x10environment_name\x18\x03 \x01(\tR\x0fenvironmentName\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x04 \x01(\tR\tclusterId\x12!\n" +
+	"\fcluster_name\x18\x05 \x01(\tR\vclusterName\x12%\n" +
 	"\x0eaddress_suffix\x18\x06 \x01(\tR\raddressSuffix\x12%\n" +
 	"\x0edefault_domain\x18\a \x01(\tR\rdefaultDomain\x12#\n" +
 	"\rinternal_host\x18\b \x01(\tR\finternalHost\x12\x1d\n" +

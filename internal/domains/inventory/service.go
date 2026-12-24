@@ -49,7 +49,7 @@ func validateName(name string) (string, error) {
 	}
 	return name, nil
 }
-func validateNode(input NodeInput) (NodeInput, error) {
+func validateCluster(input ClusterInput) (ClusterInput, error) {
 	name, err := validateName(input.Name)
 	input.Name = name
 	if err != nil {

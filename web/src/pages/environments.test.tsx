@@ -58,12 +58,12 @@ vi.mock("../components/ui/select", async () => {
 type Message = Record<string, unknown>;
 type Handler = (message: Message) => unknown;
 
-const nodeProd = {
+const clusterProd = {
   id: "node-1",
   name: "prod-cluster",
   workerId: "worker-prod-1",
   status: "ACTIVE",
-  clusterNodeUid: "uid-1",
+  clusterUid: "uid-1",
   os: "linux",
   arch: "amd64",
   connectedAt: "2026-11-01T08:00:00Z",
@@ -80,8 +80,8 @@ const nodeProd = {
   effectiveCapacity: 4,
 };
 
-const nodeDev = {
-  ...nodeProd,
+const clusterDev = {
+  ...clusterProd,
   id: "node-2",
   name: "dev-cluster",
   workerId: "worker-dev-1",
@@ -104,9 +104,9 @@ function makeEnvironment(overrides: Partial<Message> = {}): Message {
     slug: "prod",
     name: "生产环境",
     description: "默认生产集群",
-    clusterNodeId: "node-1",
-    clusterNodeName: "prod-cluster",
-    buildNodeId: "",
+    defaultClusterId: "node-1",
+    defaultClusterName: "prod-cluster",
+    buildClusterId: "",
     registryId: "reg-1",
     repositoryPrefix: "yumme-prod",
     baseDomain: "apps.example.com",
@@ -118,6 +118,7 @@ function makeEnvironment(overrides: Partial<Message> = {}): Message {
     revision: 2n,
     createdAt: "2026-11-01T08:00:00Z",
     updatedAt: "2026-11-01T08:00:00Z",
+    clusters: [{ clusterId: "node-1", clusterName: "prod-cluster", isDefault: true }],
     ...overrides,
   };
 }
@@ -128,9 +129,9 @@ const stagingEnv = makeEnvironment({
   slug: "staging",
   name: "预发环境",
   description: "发布前验证环境",
-  clusterNodeId: "node-2",
-  clusterNodeName: "dev-cluster",
-  buildNodeId: "node-1",
+  defaultClusterId: "node-2",
+  defaultClusterName: "dev-cluster",
+  buildClusterId: "node-1",
   registryId: "reg-1",
   repositoryPrefix: "yumme-staging",
   baseDomain: "staging.apps.example.com",
@@ -140,6 +141,10 @@ const stagingEnv = makeEnvironment({
   sortOrder: 20,
   isDefault: false,
   revision: 4n,
+  clusters: [
+    { clusterId: "node-2", clusterName: "dev-cluster", isDefault: true },
+    { clusterId: "node-1", clusterName: "prod-cluster", isDefault: false },
+  ],
 });
 
 function mountEnvironmentsPage(handlers: Record<string, Handler> = {}) {
@@ -147,7 +152,7 @@ function mountEnvironmentsPage(handlers: Record<string, Handler> = {}) {
   const calls: Record<string, Message[]> = {};
   const defaults: Record<string, Handler> = {
     ListEnvironments: () => ({ environments: [prodEnv, stagingEnv] }),
-    ListNodes: () => ({ nodes: [nodeProd, nodeDev], nextCursor: "" }),
+    ListClusters: () => ({ clusters: [clusterProd, clusterDev], nextCursor: "" }),
     ListRegistries: () => ({ registries: [registryMain], nextCursor: "" }),
   };
   const merged = { ...defaults, ...handlers };
@@ -194,19 +199,21 @@ afterEach(() => {
 });
 
 describe("全局管理 · 环境与集群", () => {
-  it("展示环境列表的默认标记、绑定集群节点、域名、仓库前缀与资源信息", async () => {
+  it("展示环境列表的默认标记、多集群关联徽章、域名、仓库前缀与资源信息", async () => {
     const calls = mountEnvironmentsPage();
 
     expect(await screen.findByRole("heading", { name: "环境与集群" })).toBeTruthy();
     await screen.findByText("生产环境");
     expect(calls.ListEnvironments).toHaveLength(1);
-    expect(calls.ListNodes).toHaveLength(1);
+    expect(calls.ListClusters).toHaveLength(1);
     expect(calls.ListRegistries).toHaveLength(1);
 
     const prodRow = envRow("生产环境");
-    expect(within(prodRow).getByText("默认")).toBeTruthy();
+    // 环境默认徽章 + 默认集群徽章各出现一次。
+    expect(within(prodRow).getAllByText("默认")).toHaveLength(2);
     expect(within(prodRow).getByText("prod")).toBeTruthy();
     expect(within(prodRow).getByText("prod-cluster")).toBeTruthy();
+    expect(within(prodRow).getByText("构建集群：自动选择")).toBeTruthy();
     expect(within(prodRow).getByText("apps.example.com")).toBeTruthy();
     expect(within(prodRow).getByText("yumme-prod")).toBeTruthy();
     expect(within(prodRow).getByText("默认：250m / 256 MiB")).toBeTruthy();
@@ -216,16 +223,19 @@ describe("全局管理 · 环境与集群", () => {
     expect((within(prodRow).getByRole("button", { name: "删除" }) as HTMLButtonElement).disabled).toBe(true);
 
     const stagingRow = envRow("预发环境");
-    expect(within(stagingRow).queryByText("默认")).toBeNull();
+    // M:N：预发环境同时关联 dev-cluster（默认）与 prod-cluster，且有构建集群提示。
+    expect(within(stagingRow).getAllByText("默认")).toHaveLength(1);
     expect(within(stagingRow).getByText("staging")).toBeTruthy();
     expect(within(stagingRow).getByText("dev-cluster")).toBeTruthy();
+    expect(within(stagingRow).getByText("prod-cluster")).toBeTruthy();
+    expect(within(stagingRow).getByText("构建集群：prod-cluster")).toBeTruthy();
     expect(within(stagingRow).getByText("staging.apps.example.com")).toBeTruthy();
     expect(within(stagingRow).getByText("自动恢复未启用")).toBeTruthy();
     expect(within(stagingRow).getByRole("button", { name: "设为默认" })).toBeTruthy();
     expect((within(stagingRow).getByRole("button", { name: "删除" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("新建环境弹窗提交 CreateEnvironment 完整载荷并刷新列表", async () => {
+  it("新建环境弹窗支持多选集群、默认集群与构建集群，提交 CreateEnvironment 完整载荷并刷新列表", async () => {
     const user = userEvent.setup();
     const calls = mountEnvironmentsPage({
       CreateEnvironment: () => ({
@@ -241,9 +251,15 @@ describe("全局管理 · 环境与集群", () => {
     await user.type(within(dialog).getByLabelText("环境名称"), "开发环境");
     await user.type(within(dialog).getByLabelText("环境说明"), "日常开发联调集群");
 
+    // 通过 shadcn Checkbox 多选两个集群；勾选首个集群后自动成为默认集群。
+    await user.click(within(dialog).getByLabelText(/dev-cluster/));
+    await user.click(within(dialog).getByLabelText(/prod-cluster/));
+    expect(within(dialog).getByRole("checkbox", { name: /dev-cluster/ })).toHaveProperty("checked", true);
+    expect(within(dialog).getByRole("checkbox", { name: /prod-cluster/ })).toHaveProperty("checked", true);
+
+    // listboxes: 0 默认集群（仅含已关联集群）, 1 构建集群, 2 输出仓库
     const listboxes = within(dialog).getAllByRole("listbox");
-    // 0: clusterNodeId, 1: buildNodeId (defaults to __auto__), 2: registryId
-    await user.click(within(listboxes[0]!).getByRole("option", { name: /dev-cluster/ }));
+    await user.click(within(listboxes[0]!).getByRole("option", { name: /prod-cluster/ }));
     await user.click(within(listboxes[2]!).getByRole("option", { name: /主镜像仓库/ }));
 
     await user.type(within(dialog).getByLabelText("镜像仓库前缀"), "yumme-dev");
@@ -261,8 +277,9 @@ describe("全局管理 · 环境与集群", () => {
       slug: "dev",
       name: "开发环境",
       description: "日常开发联调集群",
-      clusterNodeId: "node-2",
-      buildNodeId: "",
+      clusterIds: ["node-2", "node-1"],
+      defaultClusterId: "node-1",
+      buildClusterId: "",
       registryId: "reg-1",
       repositoryPrefix: "yumme-dev",
       baseDomain: "dev.apps.example.com",
@@ -276,7 +293,47 @@ describe("全局管理 · 环境与集群", () => {
     await waitFor(() => expect(calls.ListEnvironments!.length).toBeGreaterThan(1));
   });
 
-  it("编辑环境弹窗携带 environmentId 与 expectedRevision 提交 UpdateEnvironment", async () => {
+  it("取消勾选默认集群时自动改选剩余集群中的第一个为默认", async () => {
+    const user = userEvent.setup();
+    const calls = mountEnvironmentsPage({
+      CreateEnvironment: () => ({
+        environment: makeEnvironment({ id: "env-dev", slug: "dev", name: "开发环境", isDefault: false }),
+      }),
+    });
+
+    await screen.findByText("生产环境");
+    await user.click(screen.getByRole("button", { name: "新建环境" }));
+    const dialog = await screen.findByRole("dialog");
+
+    await user.type(within(dialog).getByLabelText("环境标识（slug）"), "dev");
+    await user.type(within(dialog).getByLabelText("环境名称"), "开发环境");
+
+    await user.click(within(dialog).getByLabelText(/prod-cluster/));
+    await user.click(within(dialog).getByLabelText(/dev-cluster/));
+    // 默认集群随首选项自动落为 prod-cluster；默认集群下拉仅包含已关联集群。
+    const listboxes = within(dialog).getAllByRole("listbox");
+    expect(within(listboxes[0]!).getByRole("option", { name: /prod-cluster/ })).toBeTruthy();
+    expect(within(listboxes[0]!).getByRole("option", { name: /dev-cluster/ })).toBeTruthy();
+
+    // 取消勾选当前默认集群 prod-cluster 后，默认自动改选为剩余的 dev-cluster。
+    await user.click(within(dialog).getByLabelText(/prod-cluster/));
+    expect(within(dialog).getByRole("checkbox", { name: /prod-cluster/ })).toHaveProperty("checked", false);
+    expect(within(listboxes[0]!).queryByRole("option", { name: /prod-cluster/ })).toBeNull();
+
+    // 选择输出仓库后提交。
+    await user.click(within(listboxes[2]!).getByRole("option", { name: /主镜像仓库/ }));
+    await user.click(within(dialog).getByRole("button", { name: "创建环境" }));
+
+    await waitFor(() => expect(calls.CreateEnvironment).toHaveLength(1));
+    expect(calls.CreateEnvironment![0]).toMatchObject({
+      slug: "dev",
+      clusterIds: ["node-2"],
+      defaultClusterId: "node-2",
+      buildClusterId: "",
+    });
+  });
+
+  it("编辑环境弹窗回填多集群关联并携带 environmentId 与 expectedRevision 提交 UpdateEnvironment", async () => {
     const user = userEvent.setup();
     const calls = mountEnvironmentsPage({
       UpdateEnvironment: () => ({ environment: stagingEnv }),
@@ -291,13 +348,18 @@ describe("全局管理 · 环境与集群", () => {
     await user.clear(nameInput);
     await user.type(nameInput, "预发验证环境");
 
+    // 回填：预发环境同时关联 dev-cluster（默认）与 prod-cluster。
+    expect(within(dialog).getByRole("checkbox", { name: /dev-cluster/ })).toHaveProperty("checked", true);
+    expect(within(dialog).getByRole("checkbox", { name: /prod-cluster/ })).toHaveProperty("checked", true);
+    // 追加勾选不会改动已有选择；直接保存。
     await user.click(within(dialog).getByRole("button", { name: "保存更改" }));
     await waitFor(() => expect(calls.UpdateEnvironment).toHaveLength(1));
     expect(calls.UpdateEnvironment![0]).toMatchObject({
       environmentId: "env-staging",
       name: "预发验证环境",
-      clusterNodeId: "node-2",
-      buildNodeId: "node-1",
+      clusterIds: ["node-2", "node-1"],
+      defaultClusterId: "node-2",
+      buildClusterId: "node-1",
       registryId: "reg-1",
       repositoryPrefix: "yumme-staging",
       baseDomain: "staging.apps.example.com",

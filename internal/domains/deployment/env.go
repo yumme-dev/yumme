@@ -7,36 +7,13 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
-	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
-	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
 )
 
-// environmentRecord is the minimal local projection of the environments table
-// needed by deployment placement, dispatch, and promote without creating a
-// compile-time dependency on concurrent inventory changes.
-type environmentRecord struct {
-	ID                       string  `gorm:"column:id;primaryKey"`
-	Slug                     string  `gorm:"column:slug"`
-	Name                     string  `gorm:"column:name"`
-	ClusterNodeID            string  `gorm:"column:cluster_node_id"`
-	BuildNodeID              *string `gorm:"column:build_node_id"`
-	RegistryID               string  `gorm:"column:registry_id"`
-	RepositoryPrefix         string  `gorm:"column:repository_prefix"`
-	BaseDomain               string  `gorm:"column:base_domain"`
-	ResourceDefaultCPUMillis int64   `gorm:"column:resource_default_cpu_millis"`
-	ResourceDefaultMemoryMiB int64   `gorm:"column:resource_default_memory_mib"`
-	ResourceLimitCPUMillis   int64   `gorm:"column:resource_limit_cpu_millis"`
-	ResourceLimitMemoryMiB   int64   `gorm:"column:resource_limit_memory_mib"`
-	AutoRecoveryEnabled      bool    `gorm:"column:auto_recovery_enabled"`
-	IsDefault                bool    `gorm:"column:is_default"`
-	Revision                 int64   `gorm:"column:revision"`
-}
-
-func (environmentRecord) TableName() string { return "environments" }
-
+// appEnvironmentRecord is the minimal local projection of the
+// application_environments row needed by deployment address-suffix resolution.
 type appEnvironmentRecord struct {
 	ApplicationID string `gorm:"column:application_id"`
 	EnvironmentID string `gorm:"column:environment_id"`
@@ -55,8 +32,8 @@ type envSpec struct {
 	Slug                string
 	IsDefault           bool
 	HasRow              bool
-	ClusterNodeID       string
-	BuildNodeID         string
+	DefaultClusterID    string
+	BuildClusterID      string
 	RegistryID          string
 	RepositoryPrefix    string
 	BaseDomain          string
@@ -64,14 +41,6 @@ type envSpec struct {
 	ResourceLimits      inventory.Resources
 	AutoRecoveryEnabled bool
 	Revision            int64
-}
-
-// envRuntimeConfigs is an optional extension of RuntimeConfigs implemented by
-// environment-aware runtimeconfig.Service. Checked via type assertion so
-// legacy mocks implementing only RuntimeConfigs continue to compile and work.
-type envRuntimeConfigs interface {
-	LatestRevisionForEnv(tx *gorm.DB, workspaceID, applicationID, envID string) (revision int64, confirmed bool, err error)
-	MaterializeForDeploymentEnv(tx *gorm.DB, workspaceID, applicationID, envID string, revision int64) (runtimeconfig.Materialized, error)
 }
 
 // envLatestRuntimeLogStore is an optional extension of victoria.LogStore
@@ -87,77 +56,45 @@ func normalizeEnvID(envID string) string {
 	return envID
 }
 
-func envSpecFromRow(row environmentRecord) envSpec {
+// envSpecFromView maps the inventory EnvironmentView read model onto the
+// deployment placement facts; DefaultClusterID is resolved by inventory from
+// the environment_clusters M:N association.
+func envSpecFromView(view inventory.EnvironmentView) envSpec {
 	return envSpec{
-		ID:                  row.ID,
-		Slug:                row.Slug,
-		IsDefault:           row.IsDefault,
+		ID:                  view.ID,
+		Slug:                view.Slug,
+		IsDefault:           view.IsDefault,
 		HasRow:              true,
-		ClusterNodeID:       row.ClusterNodeID,
-		BuildNodeID:         text(row.BuildNodeID),
-		RegistryID:          row.RegistryID,
-		RepositoryPrefix:    row.RepositoryPrefix,
-		BaseDomain:          row.BaseDomain,
-		ResourceDefault:     inventory.Resources{CPUMillis: row.ResourceDefaultCPUMillis, MemoryMiB: row.ResourceDefaultMemoryMiB},
-		ResourceLimits:      inventory.Resources{CPUMillis: row.ResourceLimitCPUMillis, MemoryMiB: row.ResourceLimitMemoryMiB},
-		AutoRecoveryEnabled: row.AutoRecoveryEnabled,
-		Revision:            row.Revision,
+		DefaultClusterID:    view.DefaultClusterID,
+		BuildClusterID:      view.BuildClusterID,
+		RegistryID:          view.RegistryID,
+		RepositoryPrefix:    view.RepositoryPrefix,
+		BaseDomain:          view.BaseDomain,
+		ResourceDefault:     view.ResourceDefault,
+		ResourceLimits:      view.ResourceLimits,
+		AutoRecoveryEnabled: view.AutoRecoveryEnabled,
+		Revision:            view.Revision,
 	}
 }
 
 // resolveEnvironment resolves an environment by numeric id or slug. Empty (or
 // "0") resolves the default environment (is_default = TRUE), falling back to
 // sentinel id "0" / slug "prod" plus inventory.LoadExecutionPolicy when no
-// environment row exists yet.
+// environment row exists yet (inventory.ResolveEnvironment reports the
+// sentinel with found = false; placement re-reads the policy in that case).
 func resolveEnvironment(tx *gorm.DB, envIDOrSlug string) (envSpec, error) {
 	trimmed := strings.TrimSpace(envIDOrSlug)
 	if trimmed != envIDOrSlug {
 		return envSpec{}, authorization.ErrNotFound
 	}
-	var row environmentRecord
-	if envIDOrSlug == "" || envIDOrSlug == "0" {
-		err := tx.Where("is_default = TRUE").First(&row).Error
-		if err == nil {
-			return envSpecFromRow(row), nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return envSpec{}, err
-		}
-		spec := envSpec{
-			ID:        "0",
-			Slug:      naming.DefaultEnvironmentSlug,
-			IsDefault: true,
-			HasRow:    false,
-		}
-		policy, rev, policyErr := inventory.LoadExecutionPolicy(tx)
-		if policyErr == nil {
-			spec.ClusterNodeID = policy.RuntimeNodeID
-			spec.BuildNodeID = policy.BuildNodeID
-			spec.RegistryID = policy.RegistryID
-			spec.RepositoryPrefix = policy.RepositoryPrefix
-			spec.BaseDomain = policy.BaseDomain
-			spec.ResourceDefault = policy.ResourceDefault
-			spec.ResourceLimits = policy.ResourceLimits
-			spec.AutoRecoveryEnabled = policy.AutoRecoveryEnabled
-			spec.Revision = rev
-		} else if !errors.Is(policyErr, authorization.ErrNotFound) && !errors.Is(policyErr, gorm.ErrRecordNotFound) {
-			return envSpec{}, policyErr
-		}
-		return spec, nil
-	}
-	var err error
-	if store.ValidID(envIDOrSlug) {
-		err = tx.Where("id = ?", envIDOrSlug).First(&row).Error
-	} else {
-		err = tx.Where("slug = ?", envIDOrSlug).First(&row).Error
-	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return envSpec{}, authorization.ErrNotFound
-	}
+	view, found, err := inventory.ResolveEnvironment(tx, envIDOrSlug)
 	if err != nil {
 		return envSpec{}, err
 	}
-	return envSpecFromRow(row), nil
+	if !found {
+		return envSpec{ID: view.ID, Slug: view.Slug, IsDefault: true, HasRow: false}, nil
+	}
+	return envSpecFromView(view), nil
 }
 
 // envSlugByID returns the slug for a stored environment_id, defaulting to

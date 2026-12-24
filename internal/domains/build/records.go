@@ -23,10 +23,10 @@ type buildRecord struct {
 	ConfigRevision   int64
 	ConfigSnapshot   Config `gorm:"serializer:json;type:jsonb"`
 	PolicyRevision   int64
-	// NodeID stays NULL while QUEUED: the execution node is bound when a
-	// worker claims the shared queue, so any matching ready node in the pool
+	// ClusterID stays NULL while QUEUED: the execution cluster is bound when a
+	// worker claims the shared queue, so any matching ready cluster in the pool
 	// can pick the build up (late binding).
-	NodeID                    *string `gorm:"column:node_id"`
+	ClusterID                 *string `gorm:"column:cluster_id"`
 	RegistryID                string
 	Repository, Tag, Platform string
 	ExecutionSnapshot         inventory.ExecutionSummary `gorm:"serializer:json;type:jsonb"`
@@ -60,7 +60,7 @@ func (buildRecord) TableName() string { return "builds" }
 type attemptRecord struct {
 	ID                                    string `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID, ApplicationID, BuildID   string
-	NodeID, WorkerID, JobName, JobUID     string
+	ClusterID, WorkerID, JobName, JobUID  string
 	Occupied                              bool
 	EventSeq                              int64
 	LastEventHash                         string
@@ -94,18 +94,18 @@ type sourceRecord struct {
 
 func (sourceRecord) TableName() string { return "source_snapshots" }
 
-type nodeRecord struct {
-	ID, WorkerID, Name, Status, OS, Arch, ClusterNodeUID string
-	Capacity                                             int
-	// Mirrors execution_nodes.concurrency_mode / auto_capacity so Claim can
-	// derive the node's effective build slot count.
+type clusterRecord struct {
+	ID, WorkerID, Name, Status, OS, Arch, ClusterUID string
+	Capacity                                         int
+	// Mirrors clusters.concurrency_mode / auto_capacity so Claim can derive
+	// the cluster's effective build slot count.
 	ConcurrencyMode string `gorm:"column:concurrency_mode"`
 	AutoCapacity    int    `gorm:"column:auto_capacity"`
 	BuildReady      bool
 	LastSeen        *time.Time
 }
 
-func (nodeRecord) TableName() string { return "execution_nodes" }
+func (clusterRecord) TableName() string { return "clusters" }
 
 type registryRecord struct {
 	ID, URL, RepositoryPrefix, Status string

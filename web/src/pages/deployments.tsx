@@ -1104,9 +1104,9 @@ export function DeploymentDetailPage() {
                   </div>
                 )}
                 <div>
-                  <dt>运行节点 / 目标架构</dt>
+                  <dt>运行集群 / 目标架构</dt>
                   <dd>
-                    <code className="inline-code">{deployment.release?.placement?.nodeId || "—"}</code> ·{" "}
+                    <code className="inline-code">{deployment.release?.placement?.clusterId || "—"}</code> ·{" "}
                     {deployment.release?.artifact?.platform || "—"}
                   </dd>
                 </div>
@@ -1270,7 +1270,7 @@ function PromoteDialog({ release, onClose }: { release: Release; onClose: () => 
                 {targets.map((env) => (
                   <SelectItem key={env.environmentId} value={env.environmentId}>
                     {env.environmentName} ({env.environmentSlug})
-                    {env.clusterNodeName ? ` · ${env.clusterNodeName}` : ""}
+                    {env.clusterName ? ` · ${env.clusterName}` : ""}
                   </SelectItem>
                 ))}
               </SelectContent>

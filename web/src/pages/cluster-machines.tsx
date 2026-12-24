@@ -114,7 +114,7 @@ export function ClusterMachines() {
       });
       toast.success(`已保存「${draft.machine.name}」的构建配置`);
       setDraft(undefined);
-      await invalidateMethods(client, ["ListClusterMachines", "ListNodes"]);
+      await invalidateMethods(client, ["ListClusterMachines", "ListClusters"]);
     } catch (reason) {
       const message = errorMessage(reason);
       setDraft((current) => (current ? { ...current, error: message } : current));
@@ -159,7 +159,7 @@ export function ClusterMachines() {
     <section className="section space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="section-title">集群机器</h3>
+          <h3 className="section-title">集群节点</h3>
           {query.data?.observedAt && (
             <p className="mt-0.5 text-xs text-muted-foreground">
               worker 最近上报于 <RelativeTime value={query.data.observedAt} />
@@ -181,10 +181,10 @@ export function ClusterMachines() {
           <Notice>{query.data.reason}</Notice>
         ) : (
           <>
-            {query.data?.truncated && <Notice tone="warning">集群机器超过单次上报上限，当前显示前 256 台。</Notice>}
+            {query.data?.truncated && <Notice tone="warning">集群节点超过单次上报上限，当前显示前 256 台。</Notice>}
             <DataTable
               rows={query.data?.machines ?? []}
-              label="集群机器清单"
+              label="集群节点清单"
               columns={[
                 { id: "name", title: "机器", cell: (node) => <span className="break-all font-medium">{node.name}</span> },
                 { id: "platform", title: "系统与架构", cell: (node) => <code className="inline-code">{node.os}/{node.arch}</code> },

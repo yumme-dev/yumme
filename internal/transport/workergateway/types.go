@@ -32,18 +32,18 @@ type DeploymentBackend interface {
 	ApplyRuntimeMetric(context.Context, deployment.WorkerIdentity, deployment.RuntimeMetricInput) (deployment.Ack, error)
 }
 type GenerationCheck struct {
-	WorkspaceID, ApplicationID, OperationID, ReleaseID, ClusterNodeUID string
-	Generation                                                         int64
+	WorkspaceID, ApplicationID, OperationID, ReleaseID, ClusterUID string
+	Generation                                                     int64
 }
 type GenerationChecker interface {
 	Check(context.Context, deployment.WorkerIdentity, GenerationCheck) error
 }
 
-// BackupBackend claims queued database backup/restore tasks for one node and
-// accepts the worker's terminal completions; *backup.Service implements it.
+// BackupBackend claims queued database backup/restore tasks for one cluster
+// and accepts the worker's terminal completions; *backup.Service implements it.
 type BackupBackend interface {
-	ClaimPending(ctx context.Context, nodeID string, limit int) ([]backup.WorkerDispatch, error)
-	CompleteTask(ctx context.Context, nodeID string, completion backup.TaskCompletion) error
+	ClaimPending(ctx context.Context, clusterID string, limit int) ([]backup.WorkerDispatch, error)
+	CompleteTask(ctx context.Context, clusterID string, completion backup.TaskCompletion) error
 }
 type ApplicationCleanupBackend interface {
 	ClaimCleanup(context.Context, application.CleanupWorker) (application.CleanupDispatch, error)
@@ -82,11 +82,11 @@ type Config struct {
 	// OnExecOutput routes container web terminal output frames from the
 	// worker stream to the terminal broker; nil disables the terminal.
 	OnExecOutput func(*platformv1.WorkerExecOutput) error
-	// OnDisconnect fires (outside the gateway lock) when a node's only live
+	// OnDisconnect fires (outside the gateway lock) when a cluster's only live
 	// stream is removed from the session table; the terminal broker uses it
-	// to end browser sessions bound to that node instead of idling until the
+	// to end browser sessions bound to that cluster instead of idling until the
 	// idle watchdog fires. Nil disables the callback.
-	OnDisconnect func(nodeID string)
+	OnDisconnect func(clusterID string)
 	// Redis enables cross-replica worker gateway coordination (shared heartbeat
 	// snapshots, RPC/terminal relay, and revocation broadcast). Nil keeps the
 	// gateway purely in-process (single-replica / unit-test mode).

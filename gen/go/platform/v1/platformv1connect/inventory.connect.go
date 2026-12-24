@@ -39,18 +39,18 @@ const (
 	// InventoryServiceConfigureClusterMachineBuildProcedure is the fully-qualified name of the
 	// InventoryService's ConfigureClusterMachineBuild RPC.
 	InventoryServiceConfigureClusterMachineBuildProcedure = "/platform.v1.InventoryService/ConfigureClusterMachineBuild"
-	// InventoryServiceListNodesProcedure is the fully-qualified name of the InventoryService's
-	// ListNodes RPC.
-	InventoryServiceListNodesProcedure = "/platform.v1.InventoryService/ListNodes"
-	// InventoryServiceGetNodeProcedure is the fully-qualified name of the InventoryService's GetNode
-	// RPC.
-	InventoryServiceGetNodeProcedure = "/platform.v1.InventoryService/GetNode"
-	// InventoryServiceCreateNodeProcedure is the fully-qualified name of the InventoryService's
-	// CreateNode RPC.
-	InventoryServiceCreateNodeProcedure = "/platform.v1.InventoryService/CreateNode"
-	// InventoryServiceUpdateNodeProcedure is the fully-qualified name of the InventoryService's
-	// UpdateNode RPC.
-	InventoryServiceUpdateNodeProcedure = "/platform.v1.InventoryService/UpdateNode"
+	// InventoryServiceListClustersProcedure is the fully-qualified name of the InventoryService's
+	// ListClusters RPC.
+	InventoryServiceListClustersProcedure = "/platform.v1.InventoryService/ListClusters"
+	// InventoryServiceGetClusterProcedure is the fully-qualified name of the InventoryService's
+	// GetCluster RPC.
+	InventoryServiceGetClusterProcedure = "/platform.v1.InventoryService/GetCluster"
+	// InventoryServiceCreateClusterProcedure is the fully-qualified name of the InventoryService's
+	// CreateCluster RPC.
+	InventoryServiceCreateClusterProcedure = "/platform.v1.InventoryService/CreateCluster"
+	// InventoryServiceUpdateClusterProcedure is the fully-qualified name of the InventoryService's
+	// UpdateCluster RPC.
+	InventoryServiceUpdateClusterProcedure = "/platform.v1.InventoryService/UpdateCluster"
 	// InventoryServiceListRegistriesProcedure is the fully-qualified name of the InventoryService's
 	// ListRegistries RPC.
 	InventoryServiceListRegistriesProcedure = "/platform.v1.InventoryService/ListRegistries"
@@ -126,10 +126,10 @@ type InventoryServiceClient interface {
 	// Configure the build role and build concurrency of one reported cluster machine;
 	// the change is pushed to the owning worker and takes effect on its next heartbeat.
 	ConfigureClusterMachineBuild(context.Context, *connect.Request[v1.ConfigureClusterMachineBuildRequest]) (*connect.Response[v1.ConfigureClusterMachineBuildResponse], error)
-	ListNodes(context.Context, *connect.Request[v1.ListNodesRequest]) (*connect.Response[v1.ListNodesResponse], error)
-	GetNode(context.Context, *connect.Request[v1.GetNodeRequest]) (*connect.Response[v1.GetNodeResponse], error)
-	CreateNode(context.Context, *connect.Request[v1.CreateNodeRequest]) (*connect.Response[v1.CreateNodeResponse], error)
-	UpdateNode(context.Context, *connect.Request[v1.UpdateNodeRequest]) (*connect.Response[v1.UpdateNodeResponse], error)
+	ListClusters(context.Context, *connect.Request[v1.ListClustersRequest]) (*connect.Response[v1.ListClustersResponse], error)
+	GetCluster(context.Context, *connect.Request[v1.GetClusterRequest]) (*connect.Response[v1.GetClusterResponse], error)
+	CreateCluster(context.Context, *connect.Request[v1.CreateClusterRequest]) (*connect.Response[v1.CreateClusterResponse], error)
+	UpdateCluster(context.Context, *connect.Request[v1.UpdateClusterRequest]) (*connect.Response[v1.UpdateClusterResponse], error)
 	ListRegistries(context.Context, *connect.Request[v1.ListRegistriesRequest]) (*connect.Response[v1.ListRegistriesResponse], error)
 	GetRegistry(context.Context, *connect.Request[v1.GetRegistryRequest]) (*connect.Response[v1.GetRegistryResponse], error)
 	CreateRegistry(context.Context, *connect.Request[v1.CreateRegistryRequest]) (*connect.Response[v1.CreateRegistryResponse], error)
@@ -189,28 +189,28 @@ func NewInventoryServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(inventoryServiceMethods.ByName("ConfigureClusterMachineBuild")),
 			connect.WithClientOptions(opts...),
 		),
-		listNodes: connect.NewClient[v1.ListNodesRequest, v1.ListNodesResponse](
+		listClusters: connect.NewClient[v1.ListClustersRequest, v1.ListClustersResponse](
 			httpClient,
-			baseURL+InventoryServiceListNodesProcedure,
-			connect.WithSchema(inventoryServiceMethods.ByName("ListNodes")),
+			baseURL+InventoryServiceListClustersProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("ListClusters")),
 			connect.WithClientOptions(opts...),
 		),
-		getNode: connect.NewClient[v1.GetNodeRequest, v1.GetNodeResponse](
+		getCluster: connect.NewClient[v1.GetClusterRequest, v1.GetClusterResponse](
 			httpClient,
-			baseURL+InventoryServiceGetNodeProcedure,
-			connect.WithSchema(inventoryServiceMethods.ByName("GetNode")),
+			baseURL+InventoryServiceGetClusterProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("GetCluster")),
 			connect.WithClientOptions(opts...),
 		),
-		createNode: connect.NewClient[v1.CreateNodeRequest, v1.CreateNodeResponse](
+		createCluster: connect.NewClient[v1.CreateClusterRequest, v1.CreateClusterResponse](
 			httpClient,
-			baseURL+InventoryServiceCreateNodeProcedure,
-			connect.WithSchema(inventoryServiceMethods.ByName("CreateNode")),
+			baseURL+InventoryServiceCreateClusterProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("CreateCluster")),
 			connect.WithClientOptions(opts...),
 		),
-		updateNode: connect.NewClient[v1.UpdateNodeRequest, v1.UpdateNodeResponse](
+		updateCluster: connect.NewClient[v1.UpdateClusterRequest, v1.UpdateClusterResponse](
 			httpClient,
-			baseURL+InventoryServiceUpdateNodeProcedure,
-			connect.WithSchema(inventoryServiceMethods.ByName("UpdateNode")),
+			baseURL+InventoryServiceUpdateClusterProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("UpdateCluster")),
 			connect.WithClientOptions(opts...),
 		),
 		listRegistries: connect.NewClient[v1.ListRegistriesRequest, v1.ListRegistriesResponse](
@@ -352,10 +352,10 @@ func NewInventoryServiceClient(httpClient connect.HTTPClient, baseURL string, op
 type inventoryServiceClient struct {
 	listClusterMachines          *connect.Client[v1.ListClusterMachinesRequest, v1.ListClusterMachinesResponse]
 	configureClusterMachineBuild *connect.Client[v1.ConfigureClusterMachineBuildRequest, v1.ConfigureClusterMachineBuildResponse]
-	listNodes                    *connect.Client[v1.ListNodesRequest, v1.ListNodesResponse]
-	getNode                      *connect.Client[v1.GetNodeRequest, v1.GetNodeResponse]
-	createNode                   *connect.Client[v1.CreateNodeRequest, v1.CreateNodeResponse]
-	updateNode                   *connect.Client[v1.UpdateNodeRequest, v1.UpdateNodeResponse]
+	listClusters                 *connect.Client[v1.ListClustersRequest, v1.ListClustersResponse]
+	getCluster                   *connect.Client[v1.GetClusterRequest, v1.GetClusterResponse]
+	createCluster                *connect.Client[v1.CreateClusterRequest, v1.CreateClusterResponse]
+	updateCluster                *connect.Client[v1.UpdateClusterRequest, v1.UpdateClusterResponse]
 	listRegistries               *connect.Client[v1.ListRegistriesRequest, v1.ListRegistriesResponse]
 	getRegistry                  *connect.Client[v1.GetRegistryRequest, v1.GetRegistryResponse]
 	createRegistry               *connect.Client[v1.CreateRegistryRequest, v1.CreateRegistryResponse]
@@ -390,24 +390,24 @@ func (c *inventoryServiceClient) ConfigureClusterMachineBuild(ctx context.Contex
 	return c.configureClusterMachineBuild.CallUnary(ctx, req)
 }
 
-// ListNodes calls platform.v1.InventoryService.ListNodes.
-func (c *inventoryServiceClient) ListNodes(ctx context.Context, req *connect.Request[v1.ListNodesRequest]) (*connect.Response[v1.ListNodesResponse], error) {
-	return c.listNodes.CallUnary(ctx, req)
+// ListClusters calls platform.v1.InventoryService.ListClusters.
+func (c *inventoryServiceClient) ListClusters(ctx context.Context, req *connect.Request[v1.ListClustersRequest]) (*connect.Response[v1.ListClustersResponse], error) {
+	return c.listClusters.CallUnary(ctx, req)
 }
 
-// GetNode calls platform.v1.InventoryService.GetNode.
-func (c *inventoryServiceClient) GetNode(ctx context.Context, req *connect.Request[v1.GetNodeRequest]) (*connect.Response[v1.GetNodeResponse], error) {
-	return c.getNode.CallUnary(ctx, req)
+// GetCluster calls platform.v1.InventoryService.GetCluster.
+func (c *inventoryServiceClient) GetCluster(ctx context.Context, req *connect.Request[v1.GetClusterRequest]) (*connect.Response[v1.GetClusterResponse], error) {
+	return c.getCluster.CallUnary(ctx, req)
 }
 
-// CreateNode calls platform.v1.InventoryService.CreateNode.
-func (c *inventoryServiceClient) CreateNode(ctx context.Context, req *connect.Request[v1.CreateNodeRequest]) (*connect.Response[v1.CreateNodeResponse], error) {
-	return c.createNode.CallUnary(ctx, req)
+// CreateCluster calls platform.v1.InventoryService.CreateCluster.
+func (c *inventoryServiceClient) CreateCluster(ctx context.Context, req *connect.Request[v1.CreateClusterRequest]) (*connect.Response[v1.CreateClusterResponse], error) {
+	return c.createCluster.CallUnary(ctx, req)
 }
 
-// UpdateNode calls platform.v1.InventoryService.UpdateNode.
-func (c *inventoryServiceClient) UpdateNode(ctx context.Context, req *connect.Request[v1.UpdateNodeRequest]) (*connect.Response[v1.UpdateNodeResponse], error) {
-	return c.updateNode.CallUnary(ctx, req)
+// UpdateCluster calls platform.v1.InventoryService.UpdateCluster.
+func (c *inventoryServiceClient) UpdateCluster(ctx context.Context, req *connect.Request[v1.UpdateClusterRequest]) (*connect.Response[v1.UpdateClusterResponse], error) {
+	return c.updateCluster.CallUnary(ctx, req)
 }
 
 // ListRegistries calls platform.v1.InventoryService.ListRegistries.
@@ -527,10 +527,10 @@ type InventoryServiceHandler interface {
 	// Configure the build role and build concurrency of one reported cluster machine;
 	// the change is pushed to the owning worker and takes effect on its next heartbeat.
 	ConfigureClusterMachineBuild(context.Context, *connect.Request[v1.ConfigureClusterMachineBuildRequest]) (*connect.Response[v1.ConfigureClusterMachineBuildResponse], error)
-	ListNodes(context.Context, *connect.Request[v1.ListNodesRequest]) (*connect.Response[v1.ListNodesResponse], error)
-	GetNode(context.Context, *connect.Request[v1.GetNodeRequest]) (*connect.Response[v1.GetNodeResponse], error)
-	CreateNode(context.Context, *connect.Request[v1.CreateNodeRequest]) (*connect.Response[v1.CreateNodeResponse], error)
-	UpdateNode(context.Context, *connect.Request[v1.UpdateNodeRequest]) (*connect.Response[v1.UpdateNodeResponse], error)
+	ListClusters(context.Context, *connect.Request[v1.ListClustersRequest]) (*connect.Response[v1.ListClustersResponse], error)
+	GetCluster(context.Context, *connect.Request[v1.GetClusterRequest]) (*connect.Response[v1.GetClusterResponse], error)
+	CreateCluster(context.Context, *connect.Request[v1.CreateClusterRequest]) (*connect.Response[v1.CreateClusterResponse], error)
+	UpdateCluster(context.Context, *connect.Request[v1.UpdateClusterRequest]) (*connect.Response[v1.UpdateClusterResponse], error)
 	ListRegistries(context.Context, *connect.Request[v1.ListRegistriesRequest]) (*connect.Response[v1.ListRegistriesResponse], error)
 	GetRegistry(context.Context, *connect.Request[v1.GetRegistryRequest]) (*connect.Response[v1.GetRegistryResponse], error)
 	CreateRegistry(context.Context, *connect.Request[v1.CreateRegistryRequest]) (*connect.Response[v1.CreateRegistryResponse], error)
@@ -586,28 +586,28 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 		connect.WithSchema(inventoryServiceMethods.ByName("ConfigureClusterMachineBuild")),
 		connect.WithHandlerOptions(opts...),
 	)
-	inventoryServiceListNodesHandler := connect.NewUnaryHandler(
-		InventoryServiceListNodesProcedure,
-		svc.ListNodes,
-		connect.WithSchema(inventoryServiceMethods.ByName("ListNodes")),
+	inventoryServiceListClustersHandler := connect.NewUnaryHandler(
+		InventoryServiceListClustersProcedure,
+		svc.ListClusters,
+		connect.WithSchema(inventoryServiceMethods.ByName("ListClusters")),
 		connect.WithHandlerOptions(opts...),
 	)
-	inventoryServiceGetNodeHandler := connect.NewUnaryHandler(
-		InventoryServiceGetNodeProcedure,
-		svc.GetNode,
-		connect.WithSchema(inventoryServiceMethods.ByName("GetNode")),
+	inventoryServiceGetClusterHandler := connect.NewUnaryHandler(
+		InventoryServiceGetClusterProcedure,
+		svc.GetCluster,
+		connect.WithSchema(inventoryServiceMethods.ByName("GetCluster")),
 		connect.WithHandlerOptions(opts...),
 	)
-	inventoryServiceCreateNodeHandler := connect.NewUnaryHandler(
-		InventoryServiceCreateNodeProcedure,
-		svc.CreateNode,
-		connect.WithSchema(inventoryServiceMethods.ByName("CreateNode")),
+	inventoryServiceCreateClusterHandler := connect.NewUnaryHandler(
+		InventoryServiceCreateClusterProcedure,
+		svc.CreateCluster,
+		connect.WithSchema(inventoryServiceMethods.ByName("CreateCluster")),
 		connect.WithHandlerOptions(opts...),
 	)
-	inventoryServiceUpdateNodeHandler := connect.NewUnaryHandler(
-		InventoryServiceUpdateNodeProcedure,
-		svc.UpdateNode,
-		connect.WithSchema(inventoryServiceMethods.ByName("UpdateNode")),
+	inventoryServiceUpdateClusterHandler := connect.NewUnaryHandler(
+		InventoryServiceUpdateClusterProcedure,
+		svc.UpdateCluster,
+		connect.WithSchema(inventoryServiceMethods.ByName("UpdateCluster")),
 		connect.WithHandlerOptions(opts...),
 	)
 	inventoryServiceListRegistriesHandler := connect.NewUnaryHandler(
@@ -748,14 +748,14 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 			inventoryServiceListClusterMachinesHandler.ServeHTTP(w, r)
 		case InventoryServiceConfigureClusterMachineBuildProcedure:
 			inventoryServiceConfigureClusterMachineBuildHandler.ServeHTTP(w, r)
-		case InventoryServiceListNodesProcedure:
-			inventoryServiceListNodesHandler.ServeHTTP(w, r)
-		case InventoryServiceGetNodeProcedure:
-			inventoryServiceGetNodeHandler.ServeHTTP(w, r)
-		case InventoryServiceCreateNodeProcedure:
-			inventoryServiceCreateNodeHandler.ServeHTTP(w, r)
-		case InventoryServiceUpdateNodeProcedure:
-			inventoryServiceUpdateNodeHandler.ServeHTTP(w, r)
+		case InventoryServiceListClustersProcedure:
+			inventoryServiceListClustersHandler.ServeHTTP(w, r)
+		case InventoryServiceGetClusterProcedure:
+			inventoryServiceGetClusterHandler.ServeHTTP(w, r)
+		case InventoryServiceCreateClusterProcedure:
+			inventoryServiceCreateClusterHandler.ServeHTTP(w, r)
+		case InventoryServiceUpdateClusterProcedure:
+			inventoryServiceUpdateClusterHandler.ServeHTTP(w, r)
 		case InventoryServiceListRegistriesProcedure:
 			inventoryServiceListRegistriesHandler.ServeHTTP(w, r)
 		case InventoryServiceGetRegistryProcedure:
@@ -817,20 +817,20 @@ func (UnimplementedInventoryServiceHandler) ConfigureClusterMachineBuild(context
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.ConfigureClusterMachineBuild is not implemented"))
 }
 
-func (UnimplementedInventoryServiceHandler) ListNodes(context.Context, *connect.Request[v1.ListNodesRequest]) (*connect.Response[v1.ListNodesResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.ListNodes is not implemented"))
+func (UnimplementedInventoryServiceHandler) ListClusters(context.Context, *connect.Request[v1.ListClustersRequest]) (*connect.Response[v1.ListClustersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.ListClusters is not implemented"))
 }
 
-func (UnimplementedInventoryServiceHandler) GetNode(context.Context, *connect.Request[v1.GetNodeRequest]) (*connect.Response[v1.GetNodeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.GetNode is not implemented"))
+func (UnimplementedInventoryServiceHandler) GetCluster(context.Context, *connect.Request[v1.GetClusterRequest]) (*connect.Response[v1.GetClusterResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.GetCluster is not implemented"))
 }
 
-func (UnimplementedInventoryServiceHandler) CreateNode(context.Context, *connect.Request[v1.CreateNodeRequest]) (*connect.Response[v1.CreateNodeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.CreateNode is not implemented"))
+func (UnimplementedInventoryServiceHandler) CreateCluster(context.Context, *connect.Request[v1.CreateClusterRequest]) (*connect.Response[v1.CreateClusterResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.CreateCluster is not implemented"))
 }
 
-func (UnimplementedInventoryServiceHandler) UpdateNode(context.Context, *connect.Request[v1.UpdateNodeRequest]) (*connect.Response[v1.UpdateNodeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.UpdateNode is not implemented"))
+func (UnimplementedInventoryServiceHandler) UpdateCluster(context.Context, *connect.Request[v1.UpdateClusterRequest]) (*connect.Response[v1.UpdateClusterResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.UpdateCluster is not implemented"))
 }
 
 func (UnimplementedInventoryServiceHandler) ListRegistries(context.Context, *connect.Request[v1.ListRegistriesRequest]) (*connect.Response[v1.ListRegistriesResponse], error) {

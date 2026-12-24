@@ -25,7 +25,7 @@ type FrozenDeployment struct {
 }
 
 // FrozenDeploymentForDispatch 在 worker 凭据材料化时冻结部署事实：运行状态
-// （含冻结运行位置列）、活跃操作、release、节点与已登记证书必须全部与上报
+// （含冻结运行位置列）、活跃操作、release、集群与已登记证书必须全部与上报
 // 身份一致，即使派发命令过期或被伪造也只能读到关联 release 的冻结凭据。
 // 【方言兼容】标准 JOIN 与 IN 谓词，PostgreSQL 与 MySQL 通用。关联按约定
 // 收口在本文件，装配层只做授权与凭据校验编排。
@@ -35,11 +35,11 @@ func FrozenDeploymentForDispatch(tx *gorm.DB, dispatch Dispatch, worker WorkerId
 		Select("COALESCE(CAST(r.registry_id AS TEXT), '') AS registry_id, r.repository, r.digest, r.platform, o.action").
 		Joins("JOIN deployment_operations o ON o.id = s.active_operation_id AND o.workspace_id = s.workspace_id AND o.application_id = s.application_id AND o.environment_id = s.environment_id").
 		Joins("JOIN application_releases r ON r.id = o.release_id AND r.workspace_id = s.workspace_id AND r.application_id = s.application_id AND r.environment_id = s.environment_id").
-		Joins("JOIN execution_nodes n ON n.id = s.node_id AND n.worker_id = s.worker_id").
-		Joins("JOIN worker_certificates c ON c.node_id = n.id AND c.worker_id = n.worker_id").
-		Where("s.workspace_id = ? AND s.application_id = ? AND s.generation = ? AND s.desired_release_id = ? AND o.id = ? AND o.active = TRUE AND o.generation = s.generation AND o.action <> 'STOP' AND s.node_id = ? AND s.worker_id = ? AND s.cluster_node_uid = ? AND n.cluster_node_uid = s.cluster_node_uid AND n.status IN ('ACTIVE','DRAINING') AND c.serial = ? AND c.certificate_sha256 = ? AND c.revoked_at IS NULL AND c.not_before <= NOW() AND c.not_after > NOW()",
+		Joins("JOIN clusters n ON n.id = s.cluster_id AND n.worker_id = s.worker_id").
+		Joins("JOIN worker_certificates c ON c.cluster_id = n.id AND c.worker_id = n.worker_id").
+		Where("s.workspace_id = ? AND s.application_id = ? AND s.generation = ? AND s.desired_release_id = ? AND o.id = ? AND o.active = TRUE AND o.generation = s.generation AND o.action <> 'STOP' AND s.cluster_id = ? AND s.worker_id = ? AND s.cluster_uid = ? AND n.cluster_uid = s.cluster_uid AND n.status IN ('ACTIVE','DRAINING') AND c.serial = ? AND c.certificate_sha256 = ? AND c.revoked_at IS NULL AND c.not_before <= NOW() AND c.not_after > NOW()",
 			dispatch.WorkspaceID, dispatch.ApplicationID, dispatch.Generation, dispatch.ReleaseID, dispatch.OperationID,
-			worker.NodeID, worker.WorkerID, dispatch.Placement.ClusterNodeUID,
+			worker.ClusterID, worker.WorkerID, dispatch.Placement.ClusterUID,
 			worker.CertificateSerial, certificateSHA256)
 	if dispatch.EnvironmentID != "" {
 		query = query.Where("s.environment_id = ?", dispatch.EnvironmentID)

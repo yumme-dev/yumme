@@ -84,11 +84,11 @@ const globalUsers = createRoute({
   path: "/platform/users",
   component: lazyRouteComponent(() => import("./pages/platform"), "PlatformUsersRoute"),
 });
-const globalNodes = createRoute({
+const globalClusters = createRoute({
   getParentRoute: () => authenticated,
-  path: "/platform/nodes",
+  path: "/platform/clusters",
   validateSearch: search,
-  component: lazyRouteComponent(() => import("./pages/platform"), "PlatformNodesRoute"),
+  component: lazyRouteComponent(() => import("./pages/platform"), "PlatformClustersRoute"),
 });
 const globalRegistries = createRoute({
   getParentRoute: () => authenticated,
@@ -175,13 +175,6 @@ const buildSettings = createRoute({
   validateSearch: search,
   component: lazyRouteComponent(() => import("./pages/builds"), "BuildSettingsPage"),
 });
-const legacyBuildSettings = createRoute({
-  getParentRoute: () => app,
-  path: "settings/build",
-  beforeLoad: ({ params }) => {
-    throw redirect({ to: "/w/$workspaceSlug/apps/$applicationSlug/builds/settings", params });
-  },
-});
 const deployments = createRoute({
   getParentRoute: () => app,
   path: "deployments",
@@ -210,24 +203,10 @@ const source = createRoute({
   validateSearch: search,
   component: lazyRouteComponent(() => import("./pages/source"), "SourcePage"),
 });
-const legacySource = createRoute({
-  getParentRoute: () => app,
-  path: "source",
-  beforeLoad: ({ params }) => {
-    throw redirect({ to: "/w/$workspaceSlug/apps/$applicationSlug/builds/source", params });
-  },
-});
 const runtime = createRoute({
   getParentRoute: () => app,
   path: "deployments/runtime-config",
   component: lazyRouteComponent(() => import("./pages/runtime"), "RuntimePage"),
-});
-const legacyRuntime = createRoute({
-  getParentRoute: () => app,
-  path: "settings/runtime",
-  beforeLoad: ({ params }) => {
-    throw redirect({ to: "/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config", params });
-  },
 });
 const manage = createRoute({ getParentRoute: () => workspace, path: "manage", component: Outlet });
 const manageIndex = createRoute({
@@ -253,7 +232,7 @@ const routeTree = root.addChildren([
     global,
     globalWorkspaces,
     globalUsers,
-    globalNodes,
+    globalClusters,
     globalRegistries,
     globalEnvironments,
     globalTemplates,
@@ -270,14 +249,11 @@ const routeTree = root.addChildren([
         basic,
         access,
         runtime,
-        legacyRuntime,
         source,
-        legacySource,
         builds,
         newBuild,
         buildDetail,
         buildSettings,
-        legacyBuildSettings,
         deployments,
         deploymentReleases,
         deploymentDetail,

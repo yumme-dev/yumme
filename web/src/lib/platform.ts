@@ -21,29 +21,19 @@ const CSRF_MAX_AGE_MS = 30 * 60 * 1000;
 const TAB_IDLE_REFRESH_MS = 5 * 60 * 1000;
 const CSRF_INVALID_HEADER = "x-yumme-error";
 const CSRF_INVALID_MARKER = "csrf_invalid";
-const CSRF_REJECTED_MESSAGE = "安全校验失败";
 
 // Explicit CSRF rejection signature from the session middleware: HTTP 403 with
-// the X-Yumme-Error marker header (Connect surfaces response headers on
-// ConnectError.metadata as lowercase keys), or for backends deployed before
-// that header existed, the legacy "安全校验失败" message. Business RBAC denials
-// carry neither signal, so they are never mistaken for CSRF failures.
+// the X-Yumme-Error: csrf_invalid marker header (Connect surfaces response
+// headers on ConnectError.metadata as lowercase keys). Business RBAC denials
+// carry no such header, so they are never mistaken for CSRF failures.
 function isCsrfConnectError(error: unknown): boolean {
-  if (!(error instanceof ConnectError)) return false;
-  if (error.metadata.get(CSRF_INVALID_HEADER) === CSRF_INVALID_MARKER) return true;
-  return error.code === Code.PermissionDenied && error.rawMessage.includes(CSRF_REJECTED_MESSAGE);
+  return error instanceof ConnectError && error.metadata.get(CSRF_INVALID_HEADER) === CSRF_INVALID_MARKER;
 }
 
-// Same detection for raw fetch responses; only 403 responses are inspected (via
-// clone) so success bodies are never consumed a second time.
+// Same detection for raw fetch responses; only 403 responses are inspected so
+// success bodies are never consumed a second time.
 async function isCsrfResponse(response: Response): Promise<boolean> {
-  if (response.status !== 403) return false;
-  if (response.headers.get("X-Yumme-Error") === CSRF_INVALID_MARKER) return true;
-  try {
-    return (await response.clone().text()).includes(CSRF_REJECTED_MESSAGE);
-  } catch {
-    return false;
-  }
+  return response.status === 403 && response.headers.get("X-Yumme-Error") === CSRF_INVALID_MARKER;
 }
 
 export function createPlatformConnection(fetcher?: typeof fetch) {

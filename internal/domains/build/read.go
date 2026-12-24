@@ -15,8 +15,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// CleanupBuildNode 确认构建均已收尾，返回曾执行该应用的节点。没有执行尝试则无构建资源。
-func (s *Service) CleanupBuildNode(tx *gorm.DB, ws, app string) (string, error) {
+// CleanupBuildCluster 确认构建均已收尾，返回曾执行该应用的集群。没有执行尝试则无构建资源。
+func (s *Service) CleanupBuildCluster(tx *gorm.DB, ws, app string) (string, error) {
 	var pending int64
 	if err := tx.Model(&buildRecord{}).Where("workspace_id = ? AND application_id = ? AND state NOT IN ?", ws, app, []string{Succeeded, Failed, Canceled, TimedOut, Lost}).Count(&pending).Error; err != nil {
 		return "", err
@@ -31,11 +31,11 @@ func (s *Service) CleanupBuildNode(tx *gorm.DB, ws, app string) (string, error) 
 		return "", fmt.Errorf("%w: 等待 worker 确认构建退出", authorization.ErrConflict)
 	}
 	var attempt attemptRecord
-	err := tx.Select("node_id").Where("workspace_id = ? AND application_id = ?", ws, app).Order("created_at DESC, id DESC").Take(&attempt).Error
+	err := tx.Select("cluster_id").Where("workspace_id = ? AND application_id = ?", ws, app).Order("created_at DESC, id DESC").Take(&attempt).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", nil
 	}
-	return attempt.NodeID, err
+	return attempt.ClusterID, err
 }
 
 func (s *Service) Get(ctx context.Context, p authorization.Principal, ws, app, id string) (View, error) {

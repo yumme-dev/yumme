@@ -83,7 +83,7 @@ func New(config Config) (*Gateway, error) {
 		return nil, workerprotocol.ErrProtocol
 	}
 	// 256 absorbs container web terminal bursts: exec commands are relayed
-	// onto the same per-node queue as build/deployment traffic, and the
+	// onto the same per-cluster queue as build/deployment traffic, and the
 	// non-fatal drop path keeps a full queue from killing the stream.
 	if config.QueueSize == 0 {
 		config.QueueSize = 256
@@ -167,11 +167,11 @@ func (g *Gateway) check(ctx context.Context, s *session) error {
 	if err != nil {
 		return workerprotocol.ErrIdentity
 	}
-	if identity.NodeID != s.identity.NodeID || identity.WorkerID != s.identity.WorkerID || identity.Serial != s.identity.Serial {
+	if identity.ClusterID != s.identity.ClusterID || identity.WorkerID != s.identity.WorkerID || identity.Serial != s.identity.Serial {
 		return workerprotocol.ErrIdentity
 	}
 	var count int64
-	if err := g.config.DB.WithContext(ctx).Table("execution_nodes").Where("id = ? AND worker_id = ? AND connection_epoch = ? AND connection_owner = ? AND status IN ('ACTIVE','DRAINING')", identity.NodeID, identity.WorkerID, s.epoch, s.owner).Count(&count).Error; err != nil {
+	if err := g.config.DB.WithContext(ctx).Table("clusters").Where("id = ? AND worker_id = ? AND connection_epoch = ? AND connection_owner = ? AND status IN ('ACTIVE','DRAINING')", identity.ClusterID, identity.WorkerID, s.epoch, s.owner).Count(&count).Error; err != nil {
 		return err
 	}
 	if count != 1 {
@@ -197,7 +197,7 @@ func (g *Gateway) enqueue(s *session, message *platformv1.ControlEnvelope) error
 // enqueueNonFatal places message on the session queue but never cancels the
 // stream when the queue is full: it is used for commands a caller already
 // treats as best-effort (container web terminal input), where one dropped
-// frame must not disconnect the whole node's worker mTLS stream. Protocol
+// frame must not disconnect the whole cluster's worker mTLS stream. Protocol
 // traffic such as acks and welcome frames keeps using enqueue.
 func (g *Gateway) enqueueNonFatal(s *session, message *platformv1.ControlEnvelope) error {
 	select {
@@ -218,19 +218,19 @@ func (g *Gateway) report(err error) {
 // Revoke可直接桥接enrollment.OnRevoke；只关闭匹配证书的流，不会误关已轮换的新证书。
 // With Redis configured the revocation is also broadcast cluster-wide so the
 // replica holding the worker stream tears it down immediately.
-func (g *Gateway) Revoke(nodeID, serial string) {
-	g.revokeLocal(nodeID, serial)
+func (g *Gateway) Revoke(clusterID, serial string) {
+	g.revokeLocal(clusterID, serial)
 	if g.relay != nil {
-		g.relay.publishRevoke(nodeID, serial)
+		g.relay.publishRevoke(clusterID, serial)
 	}
 }
 
 // revokeLocal cancels the matching local session without publishing; it is
 // the shared body of the direct API and of the Redis broadcast receiver.
-func (g *Gateway) revokeLocal(nodeID, serial string) {
+func (g *Gateway) revokeLocal(clusterID, serial string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if current := g.sessions[nodeID]; current != nil && (serial == "" || current.identity.Serial == serial) {
+	if current := g.sessions[clusterID]; current != nil && (serial == "" || current.identity.Serial == serial) {
 		current.cancel()
 	}
 }
@@ -241,14 +241,14 @@ func (g *Gateway) revokeLocal(nodeID, serial string) {
 func (g *Gateway) DisconnectCallback() func(string) { return g.config.OnDisconnect }
 
 // SendExecCommand relays one container web terminal exec command onto the
-// node's live control stream, implementing terminal.ExecTransport. A node
-// with a local session uses the in-process queue; with Redis configured an
-// offline-locally node is relayed to the replica that owns the worker
-// stream. Offline or unknown nodes fail closed; the broker surfaces the
-// failure to the browser.
-func (g *Gateway) SendExecCommand(ctx context.Context, nodeID string, command *platformv1.WorkerExecCommand) error {
+// cluster's live control stream, implementing terminal.ExecTransport. A
+// cluster with a local session uses the in-process queue; with Redis
+// configured an offline-locally cluster is relayed to the replica that owns
+// the worker stream. Offline or unknown clusters fail closed; the broker
+// surfaces the failure to the browser.
+func (g *Gateway) SendExecCommand(ctx context.Context, clusterID string, command *platformv1.WorkerExecCommand) error {
 	g.mu.Lock()
-	s := g.sessions[nodeID]
+	s := g.sessions[clusterID]
 	closed := g.closed
 	g.mu.Unlock()
 	if closed || command == nil {
@@ -262,7 +262,7 @@ func (g *Gateway) SendExecCommand(ctx context.Context, nodeID string, command *p
 	if g.relay == nil {
 		return workerprotocol.ErrIdentity
 	}
-	return g.relay.sendRemoteExecCommand(ctx, nodeID, command)
+	return g.relay.sendRemoteExecCommand(ctx, clusterID, command)
 }
 
 // Close 阻止后续认证流并取消现有流；调用 Wait 等待异步数据库清理完成。
@@ -338,7 +338,7 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 		return err
 	}
 	hello := first.GetHello()
-	if hello == nil || hello.WorkerId != identity.WorkerID || hello.NodeId != identity.NodeID || len(hello.Version) > 128 {
+	if hello == nil || hello.WorkerId != identity.WorkerID || hello.NodeId != identity.ClusterID || len(hello.Version) > 128 {
 		return connect.NewError(connect.CodeUnauthenticated, workerprotocol.ErrIdentity)
 	}
 	owner, err := security.NewID("conn")
@@ -350,8 +350,8 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 		return err
 	}
 	s := &session{identity: identity, certificate: certificate, owner: owner, nonce: nonce, ctx: connectionCtx, cancel: cancel, queue: make(chan *platformv1.ControlEnvelope, g.config.QueueSize), remoteExecSessions: make(map[string]bool), applicationCleanup: hello.GetApplicationCleanup()}
-	// Reserve the node slot first so concurrent connections for the same node
-	// serialize deterministically, then run the openPresence UPDATE without
+	// Reserve the cluster slot first so concurrent connections for the same
+	// cluster serialize deterministically, then run the openPresence UPDATE without
 	// holding g.mu: the DB round-trip must not stall Close, Revoke, or
 	// SendExecCommand, which all take the same lock.
 	g.mu.Lock()
@@ -359,22 +359,22 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 		g.mu.Unlock()
 		return connect.NewError(connect.CodeUnavailable, workerprotocol.ErrIdentity)
 	}
-	old := g.sessions[identity.NodeID]
+	old := g.sessions[identity.ClusterID]
 	if old == nil && len(g.sessions) >= g.config.MaxSessions {
 		g.mu.Unlock()
 		return connect.NewError(connect.CodeResourceExhausted, workerprotocol.ErrSpoolFull)
 	}
-	g.sessions[identity.NodeID] = s
+	g.sessions[identity.ClusterID] = s
 	g.mu.Unlock()
 	if err := g.openPresence(connectionCtx, s); err != nil {
 		// Roll the reservation back only if a newer session has not already
 		// replaced us; that replacement owns the slot from here on.
 		g.mu.Lock()
-		if g.sessions[identity.NodeID] == s {
+		if g.sessions[identity.ClusterID] == s {
 			if old != nil {
-				g.sessions[identity.NodeID] = old
+				g.sessions[identity.ClusterID] = old
 			} else {
-				delete(g.sessions, identity.NodeID)
+				delete(g.sessions, identity.ClusterID)
 			}
 		}
 		g.mu.Unlock()
@@ -384,22 +384,22 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 		// The presence epoch/owner now belong to this stream; stop the
 		// replaced connection unless an even newer session took the slot.
 		g.mu.Lock()
-		replacedAgain := g.sessions[identity.NodeID] != s
+		replacedAgain := g.sessions[identity.ClusterID] != s
 		g.mu.Unlock()
 		if !replacedAgain {
 			old.cancel()
 		}
 	}
 	if g.relay != nil {
-		// Serve this node's cross-replica relay channels while this replica
+		// Serve this cluster's cross-replica relay channels while this replica
 		// owns the session; it exits with the stream context.
-		g.relay.track(func() { g.runNodeRelay(s) })
+		g.relay.track(func() { g.runClusterRelay(s) })
 	}
 	defer func() {
 		replaced := false
 		g.mu.Lock()
-		if g.sessions[identity.NodeID] == s {
-			delete(g.sessions, identity.NodeID)
+		if g.sessions[identity.ClusterID] == s {
+			delete(g.sessions, identity.ClusterID)
 		} else {
 			replaced = true
 		}
@@ -407,7 +407,7 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 		// Fire outside g.mu: the callback tears down terminal sessions and
 		// must not run while the gateway lock is held.
 		if !replaced && g.config.OnDisconnect != nil {
-			g.config.OnDisconnect(identity.NodeID)
+			g.config.OnDisconnect(identity.ClusterID)
 		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -418,8 +418,8 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 			// session actually cleared the active presence row; if another
 			// replica already accepted a reconnect (higher connection_epoch),
 			// leaving its fresh snapshots and sessions intact avoids failover races.
-			g.relay.clearNodeSnapshots(identity.NodeID)
-			g.relay.publishDisconnect(identity.NodeID)
+			g.relay.clearClusterSnapshots(identity.ClusterID)
+			g.relay.publishDisconnect(identity.ClusterID)
 		}
 	}()
 	writerErr := make(chan error, 1)
@@ -452,7 +452,7 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 			}
 		}
 	}()
-	if err := g.enqueue(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_Welcome{Welcome: &platformv1.WorkerWelcome{WorkerId: identity.WorkerID, NodeId: identity.NodeID, ServerId: g.config.ServerID, ConnectionEpoch: s.epoch, QualificationNonce: s.nonce}}}); err != nil {
+	if err := g.enqueue(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_Welcome{Welcome: &platformv1.WorkerWelcome{WorkerId: identity.WorkerID, NodeId: identity.ClusterID, ServerId: g.config.ServerID, ConnectionEpoch: s.epoch, QualificationNonce: s.nonce}}}); err != nil {
 		return err
 	}
 	receiveErr := make(chan error, 1)
@@ -559,7 +559,7 @@ func (g *Gateway) CheckGeneration(ctx context.Context, request *connect.Request[
 	if value.Generation < 1 || value.WorkspaceId == "" || value.ApplicationId == "" || value.OperationId == "" || value.ReleaseId == "" || value.ClusterNodeUid == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, workerprotocol.ErrProtocol)
 	}
-	err = g.config.Guard.Check(ctx, deploymentIdentity(identity, certificate), GenerationCheck{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, OperationID: value.OperationId, ReleaseID: value.ReleaseId, ClusterNodeUID: value.ClusterNodeUid, Generation: value.Generation})
+	err = g.config.Guard.Check(ctx, deploymentIdentity(identity, certificate), GenerationCheck{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, OperationID: value.OperationId, ReleaseID: value.ReleaseId, ClusterUID: value.ClusterNodeUid, Generation: value.Generation})
 	if err != nil {
 		return nil, connect.NewError(connect.CodeAborted, workerprotocol.ErrIdentity)
 	}

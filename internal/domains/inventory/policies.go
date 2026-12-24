@@ -34,7 +34,7 @@ func validResources(defaults, limits Resources) bool {
 }
 
 func policyView(spec ExecutionPolicySpec, row model.InstanceSetting) PolicyView {
-	return PolicyView{Revision: row.Revision, BuildNodeID: spec.BuildNodeID, RuntimeNodeID: spec.RuntimeNodeID, RegistryID: spec.RegistryID, RepositoryPrefix: spec.RepositoryPrefix, BaseDomain: spec.BaseDomain, ResourceDefault: spec.ResourceDefault, ResourceLimits: spec.ResourceLimits, AutoRecoveryEnabled: spec.AutoRecoveryEnabled, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+	return PolicyView{Revision: row.Revision, BuildClusterID: spec.BuildClusterID, RuntimeClusterID: spec.RuntimeClusterID, RegistryID: spec.RegistryID, RepositoryPrefix: spec.RepositoryPrefix, BaseDomain: spec.BaseDomain, ResourceDefault: spec.ResourceDefault, ResourceLimits: spec.ResourceLimits, AutoRecoveryEnabled: spec.AutoRecoveryEnabled, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
 }
 
 // SavePolicy replaces the execution policy group in instance_settings under
@@ -42,7 +42,7 @@ func policyView(spec ExecutionPolicySpec, row model.InstanceSetting) PolicyView 
 // platform has never been configured), any other value must match the current
 // revision; historical revisions are no longer retained.
 func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, input PolicyInput) (PolicyView, error) {
-	if input.ExpectedRevision < 0 || input.BuildNodeID == "" || input.RuntimeNodeID == "" || input.RegistryID == "" || !validResources(input.ResourceDefault, input.ResourceLimits) {
+	if input.ExpectedRevision < 0 || input.BuildClusterID == "" || input.RuntimeClusterID == "" || input.RegistryID == "" || !validResources(input.ResourceDefault, input.ResourceLimits) {
 		return PolicyView{}, authorization.ErrInvalid
 	}
 	if err := validatePrefix(input.RepositoryPrefix); err != nil {
@@ -58,10 +58,10 @@ func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, inp
 			return err
 		}
 		// Association checks happen before any write: the policy may only
-		// reference existing nodes and registries (no database foreign keys).
-		for _, id := range []string{input.BuildNodeID, input.RuntimeNodeID} {
-			var node nodeRecord
-			if err := tx.First(&node, "id = ?", id).Error; err != nil {
+		// reference existing clusters and registries (no database foreign keys).
+		for _, id := range []string{input.BuildClusterID, input.RuntimeClusterID} {
+			var cluster clusterRecord
+			if err := tx.First(&cluster, "id = ?", id).Error; err != nil {
 				return missing(err)
 			}
 		}
@@ -69,7 +69,7 @@ func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, inp
 		if err := tx.First(&registry, "id = ?", input.RegistryID).Error; err != nil {
 			return missing(err)
 		}
-		spec := ExecutionPolicySpec{BuildNodeID: input.BuildNodeID, RuntimeNodeID: input.RuntimeNodeID, RegistryID: input.RegistryID, RepositoryPrefix: input.RepositoryPrefix, BaseDomain: domain, ResourceDefault: input.ResourceDefault, ResourceLimits: input.ResourceLimits, AutoRecoveryEnabled: input.AutoRecoveryEnabled}
+		spec := ExecutionPolicySpec{BuildClusterID: input.BuildClusterID, RuntimeClusterID: input.RuntimeClusterID, RegistryID: input.RegistryID, RepositoryPrefix: input.RepositoryPrefix, BaseDomain: domain, ResourceDefault: input.ResourceDefault, ResourceLimits: input.ResourceLimits, AutoRecoveryEnabled: input.AutoRecoveryEnabled}
 		value, err := policyValue(spec)
 		if err != nil {
 			return err

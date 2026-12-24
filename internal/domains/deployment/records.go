@@ -72,9 +72,9 @@ type stateRecord struct {
 	ApplicationID string `gorm:"column:application_id"`
 	EnvironmentID string `gorm:"column:environment_id;default:0"`
 	// Placement fields frozen upon first deployment; NULL/empty before it.
-	NodeID                                                *string `gorm:"column:node_id"`
+	ClusterID                                             *string `gorm:"column:cluster_id"`
 	WorkerID                                              string  `gorm:"column:worker_id"`
-	ClusterNodeUID                                        string  `gorm:"column:cluster_node_uid"`
+	ClusterUID                                            string  `gorm:"column:cluster_uid"`
 	PolicyRevision                                        *int64  `gorm:"column:policy_revision"`
 	RuntimeType                                           string  `gorm:"column:runtime_type"`
 	DefaultDomain                                         string  `gorm:"column:default_domain"`
@@ -96,10 +96,10 @@ func (stateRecord) TableName() string { return "application_runtime_states" }
 
 // placementFrozen reports whether the frozen placement columns are populated
 // on the runtime state row. application_runtime_states_placement_check
-// guarantees the columns are either all empty or all populated; the node
+// guarantees the columns are either all empty or all populated; the cluster
 // pointer is the discriminator on the Go side.
 func placementFrozen(state stateRecord) bool {
-	return state.NodeID != nil
+	return state.ClusterID != nil
 }
 
 // domainRecord maps application_domain_claims: the global domain reservation
@@ -130,23 +130,23 @@ type domainRecord struct {
 
 func (domainRecord) TableName() string { return "application_domain_claims" }
 
-type nodeRecord struct {
-	ID, WorkerID, Status, ClusterNodeUID, OS, Arch string
-	RuntimeReady, IngressReady, MetricsReady       bool
-	LastSeen                                       *time.Time
+type clusterRecord struct {
+	ID, WorkerID, Status, ClusterUID, OS, Arch string
+	RuntimeReady, IngressReady, MetricsReady   bool
+	LastSeen                                   *time.Time
 }
 
-func (nodeRecord) TableName() string { return "execution_nodes" }
+func (clusterRecord) TableName() string { return "clusters" }
 
 type certificateRecord struct {
-	ID                                          string `gorm:"column:id;primaryKey;autoIncrement"`
-	Serial, NodeID, WorkerID, CertificateSHA256 string
-	NotBefore, NotAfter                         time.Time
-	RevokedAt                                   *time.Time
-	CreatedAt                                   time.Time `gorm:"column:created_at"`
-	UpdatedAt                                   time.Time `gorm:"column:updated_at"`
-	CreatedBy                                   string    `gorm:"column:created_by;default:null"`
-	UpdatedBy                                   string    `gorm:"column:updated_by;default:null"`
+	ID                                             string `gorm:"column:id;primaryKey;autoIncrement"`
+	Serial, ClusterID, WorkerID, CertificateSHA256 string
+	NotBefore, NotAfter                            time.Time
+	RevokedAt                                      *time.Time
+	CreatedAt                                      time.Time `gorm:"column:created_at"`
+	UpdatedAt                                      time.Time `gorm:"column:updated_at"`
+	CreatedBy                                      string    `gorm:"column:created_by;default:null"`
+	UpdatedBy                                      string    `gorm:"column:updated_by;default:null"`
 }
 
 func (certificateRecord) TableName() string { return "worker_certificates" }
@@ -175,9 +175,9 @@ func releaseView(v releaseRecord) ReleaseView {
 
 func releaseViewWithSlug(v releaseRecord, envSlug string) ReleaseView {
 	// The persisted snapshot and the internal Dispatch keep worker/cluster
-	// identity; the public DTO only exposes the business-visible node summary.
+	// identity; the public DTO only exposes the business-visible cluster summary.
 	placement := v.PlacementSnapshot
-	placement.WorkerID, placement.ClusterNodeUID = "", ""
+	placement.WorkerID, placement.ClusterUID = "", ""
 	return ReleaseView{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, Artifact: ArtifactSnapshot{ID: text(v.BuildID), WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: text(v.RegistryID), Repository: v.Repository, Digest: v.Digest, Platform: v.Platform, ImageRef: v.ImageRef}, RuntimeConfigRevision: v.RuntimeConfigRevision, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Placement: placement, Domains: v.Domains, PreviousServingID: text(v.PreviousServingID), RollbackOf: text(v.RollbackOf), Source: v.Source, ActorID: v.CreatedBy, CreatedAt: v.CreatedAt}
 }
 

@@ -80,7 +80,7 @@ func TestMigrationVersionIsOne(t *testing.T) {
 }
 
 // TestNewBaselineTableSet asserts that the migrated schema contains exactly the
-// 36 business tables of the new baseline (excluding goose_db_version) and none
+// 37 business tables of the new baseline (excluding goose_db_version) and none
 // of the legacy or removed tables.
 func TestNewBaselineTableSet(t *testing.T) {
 	db := testkit.OpenDatabase(t)
@@ -93,16 +93,16 @@ func TestNewBaselineTableSet(t *testing.T) {
 		"audit_events", "instance_settings",
 		// Workspaces & Applications (5).
 		"workspaces", "workspace_members", "applications", "application_members", "application_cleanup_jobs",
-		// Nodes & Registries (3).
-		"execution_nodes", "registries", "worker_certificates",
+		// Clusters & Registries (3).
+		"clusters", "registries", "worker_certificates",
 		// Source, Git & Builds (6).
 		"source_snapshots", "application_git_sources", "build_config_revisions",
 		"application_build_secrets", "builds", "build_attempts",
 		// Runtime Config, Releases & Operations (5).
 		"runtime_config_revisions", "application_releases", "application_domain_claims",
 		"deployment_operations", "application_runtime_states",
-		// Deployment Environments (2).
-		"environments", "application_environments",
+		// Deployment Environments (3).
+		"environments", "environment_clusters", "application_environments",
 		// Template Catalog (1).
 		"catalog_templates",
 		// Database Backup & Restore (3).
@@ -121,6 +121,7 @@ func TestNewBaselineTableSet(t *testing.T) {
 	}
 
 	removed := []string{
+		"execution_nodes",
 		"invitations", "managed_databases", "workers", "commands", "instance_data_keys",
 		"workspace_allocations", "node_qualifications", "registry_credential_versions",
 		"instance_execution_policies", "worker_credential_events", "source_uploads",
@@ -207,16 +208,21 @@ func TestIndexAndUniqueNamingConventions(t *testing.T) {
 	contractNames := []string{
 		// Unique constraints and partial unique indexes (uk_).
 		"uk_users_username", "uk_users_email", "uk_applications_reserved_name",
-		"uk_worker_certificates_one_live_per_node", "uk_deployment_operations_one_active",
+		"uk_clusters_worker_id", "uk_worker_certificates_one_live_per_cluster",
+		"uk_environment_clusters_pair", "uk_environment_clusters_default",
+		"uk_deployment_operations_one_active",
 		"uk_deployment_operations_one_recovery", "uk_application_domain_claims_default",
 		"uk_one_time_tokens_token_hash", "uk_idempotency_keys_business_key",
 		"uk_instance_settings_group_key", "uk_build_attempts_application_occupied",
 		// Non-unique indexes (idx_).
 		"idx_access_tokens_user_created", "idx_one_time_tokens_target",
-		"idx_one_time_tokens_expiry", "idx_builds_queue",
-		"idx_builds_active", "idx_builds_node_active", "idx_builds_verifying",
+		"idx_one_time_tokens_expiry", "idx_worker_certificates_cluster",
+		"idx_environment_clusters_cluster", "idx_builds_queue",
+		"idx_builds_active", "idx_builds_cluster_active", "idx_builds_verifying",
 		"idx_builds_autodeploy", "idx_builds_source_snapshot",
-		"idx_application_releases_build", "idx_runtime_states_stale",
+		"idx_build_attempts_cluster_occupancy",
+		"idx_application_releases_build", "idx_application_runtime_states_cluster",
+		"idx_runtime_states_stale",
 	}
 	for _, name := range contractNames {
 		var exists bool
@@ -536,14 +542,14 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 	snapshotBuild := func(id int, extra string) string {
 		return fmt.Sprintf(`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at%s)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at%s)
 			VALUES (%d, 1, 1, 1, 1, 5, '%s', 0, '{}', 1, 1, 1, 'registry.example/app', '%d', 'linux/amd64', '{}', now() + interval '1 hour'%s)`,
 			extra, id, hexOf(id, 64), id, extra)
 	}
 	gitBuild := func(id int, extra string) string {
 		return fmt.Sprintf(`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_type, source_snapshot_id, git_repo_url, git_branch, git_commit_sha, config_revision, config_snapshot,
-			policy_revision, node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at%s)
+			policy_revision, cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at%s)
 			VALUES (%d, 1, 1, 1, 1, 'GIT', NULL, 'https://example.com/org/repo.git', 'main', '1a2b3c4', 0, '{}', 1, 1, 1,
 			'registry.example/app', '%d', 'linux/amd64', '{}', now() + interval '1 hour'%s)`,
 			extra, id, id, extra)
@@ -557,39 +563,39 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 	expectRejected(t, db, codeCheckViolation, "snapshot build without a snapshot id",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
 		 VALUES (103, 1, 1, 1, 1, NULL, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '103', 'linux/amd64', '{}', now() + interval '1 hour')`,
 		hexOf(103, 64))
 	expectRejected(t, db, codeCheckViolation, "git build without a repo url",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_type, source_snapshot_id, git_repo_url, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
 		 VALUES (104, 1, 1, 1, 1, 'GIT', NULL, '', 0, '{}', 1, 1, 1, 'registry.example/app', '104', 'linux/amd64', '{}', now() + interval '1 hour')`)
 
 	// tag must equal the database-assigned id; platform must be non-empty and bounded.
 	expectRejected(t, db, codeCheckViolation, "tag not matching the id",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
 		 VALUES (105, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '999', 'linux/amd64', '{}', now() + interval '1 hour')`,
 		hexOf(105, 64))
 	expectRejected(t, db, codeCheckViolation, "empty platform",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
 		 VALUES (106, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '106', '', '{}', now() + interval '1 hour')`,
 		hexOf(106, 64))
 	expectRejected(t, db, codeCheckViolation, "overlong platform",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
 		 VALUES (107, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '107', ?, '{}', now() + interval '1 hour')`,
 		hexOf(107, 64), strings.Repeat("a", 65))
 	// The widened platform rule accepts multi-segment forms.
 	expectAccepted(t, db, "multi-segment platform",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
 		 VALUES (108, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '108', 'linux/arm64/v8', '{}', now() + interval '1 hour')`,
 		hexOf(108, 64))
 
@@ -597,7 +603,7 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 	expectAccepted(t, db, "verified build artifact",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at,
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at,
 			artifact_digest, artifact_state, artifact_verified_at)
 		 VALUES (109, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '109', 'linux/amd64', '{}', now() + interval '1 hour',
 			?, 'VERIFIED', now())`,
@@ -607,7 +613,7 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 	expectAccepted(t, db, "pruned build artifact",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at,
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at,
 			artifact_digest, artifact_state)
 		 VALUES (116, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '116', 'linux/amd64', '{}', now() + interval '1 hour',
 			?, 'PRUNED')`,
@@ -615,13 +621,13 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 	expectRejected(t, db, codeCheckViolation, "malformed artifact digest",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, artifact_digest)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, artifact_digest)
 		 VALUES (110, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '110', 'linux/amd64', '{}', now() + interval '1 hour', 'deadbeef')`,
 		hexOf(110, 64))
 	expectRejected(t, db, codeCheckViolation, "unknown artifact state",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, artifact_state)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, artifact_state)
 		 VALUES (111, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '111', 'linux/amd64', '{}', now() + interval '1 hour', 'GOLDEN')`,
 		hexOf(111, 64))
 
@@ -629,7 +635,7 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 	expectRejected(t, db, codeCheckViolation, "auto deploy without a runtime config revision",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, auto_deploy)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, auto_deploy)
 		 VALUES (112, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '112', 'linux/amd64', '{}', now() + interval '1 hour', true)`,
 		hexOf(112, 64))
 
@@ -637,7 +643,7 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 	expectRejected(t, db, codeCheckViolation, "unknown build state",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, state)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, state)
 		 VALUES (113, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '113', 'linux/amd64', '{}', now() + interval '1 hour', 'BROKEN')`,
 		hexOf(113, 64))
 
@@ -653,7 +659,7 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 	expectAccepted(t, db, "handled flag on a non-auto build",
 		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
 			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			node_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, auto_deploy_handled)
+			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, auto_deploy_handled)
 		 VALUES (115, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '115', 'linux/amd64', '{}', now() + interval '1 hour', true)`,
 		hexOf(115, 64))
 }
@@ -719,33 +725,33 @@ func TestCheckConstraintsReleasesAndRuntimeStates(t *testing.T) {
 		`INSERT INTO application_runtime_states (workspace_id, application_id) VALUES (1, 1)`)
 	// Desired/ready replica counts persist on the runtime state row.
 	expectAccepted(t, db, "runtime state with replica counts",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, node_id, worker_id, cluster_node_uid,
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
 			policy_revision, runtime_type, default_domain, desired_replicas, ready_replicas)
-		 VALUES (1, 9, 7, 'worker-f', 'node-uid-f', 1, 'HTTP', 'f.example.com', 4, 2)`)
+		 VALUES (1, 9, 7, 'worker-f', 'cluster-uid-f', 1, 'HTTP', 'f.example.com', 4, 2)`)
 	// HTTP placement freezes the default domain.
 	expectAccepted(t, db, "http placement with a default domain",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, node_id, worker_id, cluster_node_uid,
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
 			policy_revision, runtime_type, default_domain, generation, serving_generation, observed_generation, observed_state)
-		 VALUES (1, 2, 7, 'worker-a', 'node-uid-a', 1, 'HTTP', 'app.example.com', 3, 3, 2, 'RUNNING')`)
+		 VALUES (1, 2, 7, 'worker-a', 'cluster-uid-a', 1, 'HTTP', 'app.example.com', 3, 3, 2, 'RUNNING')`)
 	// TCP placement must not carry a default domain.
 	expectAccepted(t, db, "tcp placement without a default domain",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, node_id, worker_id, cluster_node_uid,
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
 			policy_revision, runtime_type, default_domain)
-		 VALUES (1, 3, 7, 'worker-b', 'node-uid-b', 1, 'TCP', '')`)
+		 VALUES (1, 3, 7, 'worker-b', 'cluster-uid-b', 1, 'TCP', '')`)
 	expectRejected(t, db, codeCheckViolation, "tcp placement with a default domain",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, node_id, worker_id, cluster_node_uid,
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
 			policy_revision, runtime_type, default_domain)
-		 VALUES (1, 4, 7, 'worker-c', 'node-uid-c', 1, 'TCP', 'tcp.example.com')`)
+		 VALUES (1, 4, 7, 'worker-c', 'cluster-uid-c', 1, 'TCP', 'tcp.example.com')`)
 	// Partial placement is rejected.
 	expectRejected(t, db, codeCheckViolation, "placement missing the worker id",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, node_id, worker_id, cluster_node_uid,
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
 			policy_revision, runtime_type, default_domain)
-		 VALUES (1, 5, 7, '', 'node-uid-d', 1, 'HTTP', 'd.example.com')`)
+		 VALUES (1, 5, 7, '', 'cluster-uid-d', 1, 'HTTP', 'd.example.com')`)
 	// Generation monotonicity.
 	expectRejected(t, db, codeCheckViolation, "serving generation ahead of the desired generation",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, node_id, worker_id, cluster_node_uid,
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
 			policy_revision, runtime_type, default_domain, generation, serving_generation)
-		 VALUES (1, 6, 7, 'worker-e', 'node-uid-e', 1, 'HTTP', 'e.example.com', 2, 3)`)
+		 VALUES (1, 6, 7, 'worker-e', 'cluster-uid-e', 1, 'HTTP', 'e.example.com', 2, 3)`)
 	expectRejected(t, db, codeCheckViolation, "unknown desired state",
 		`INSERT INTO application_runtime_states (workspace_id, application_id, desired_state) VALUES (1, 7, 'PAUSE')`)
 	expectRejected(t, db, codeCheckViolation, "unknown observed state",
@@ -872,7 +878,7 @@ func TestCheckConstraintsDatabaseBackups(t *testing.T) {
 	// A queued backup is accepted and gets the documented payload defaults.
 	var objectKey, sha256, errorMessage string
 	var sizeBytes int64
-	if err := db.Raw(`INSERT INTO database_backups (workspace_id, application_id, policy_id, node_id, trigger_type, engine, state)
+	if err := db.Raw(`INSERT INTO database_backups (workspace_id, application_id, policy_id, cluster_id, trigger_type, engine, state)
 		VALUES (1, 1, 1, 1, 'SCHEDULED', 'POSTGRES', 'QUEUED')
 		RETURNING object_key, size_bytes, sha256, error_message`).Row().Scan(&objectKey, &sizeBytes, &sha256, &errorMessage); err != nil {
 		t.Fatalf("queued backup must be accepted: %v", err)
@@ -883,26 +889,26 @@ func TestCheckConstraintsDatabaseBackups(t *testing.T) {
 	}
 	// A succeeded manual backup carries the full result payload.
 	expectAccepted(t, db, "succeeded manual backup",
-		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state,
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state,
 			object_key, size_bytes, sha256, started_at, finished_at)
 		 VALUES (1, 1, 2, 'MANUAL', 'MYSQL', 'SUCCEEDED', 'backups/2026/01/demo.tar.zst', 4096, ?, now(), now())`,
 		hexOf(2, 64))
 	// DELETED is the retention tombstone: the history row stays without content.
 	expectAccepted(t, db, "deleted backup tombstone",
-		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state, finished_at)
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state, finished_at)
 		 VALUES (1, 1, 2, 'SCHEDULED', 'REDIS', 'DELETED', now())`)
 
 	expectRejected(t, db, codeCheckViolation, "unknown trigger type",
-		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state)
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state)
 		 VALUES (1, 1, 3, 'RETRY', 'POSTGRES', 'QUEUED')`)
 	expectRejected(t, db, codeCheckViolation, "unknown engine",
-		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state)
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state)
 		 VALUES (1, 1, 3, 'SCHEDULED', 'MONGODB', 'QUEUED')`)
 	expectRejected(t, db, codeCheckViolation, "unknown state",
-		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state)
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state)
 		 VALUES (1, 1, 3, 'SCHEDULED', 'POSTGRES', 'ARCHIVED')`)
 	expectRejected(t, db, codeCheckViolation, "negative size",
-		`INSERT INTO database_backups (workspace_id, application_id, node_id, trigger_type, engine, state, size_bytes)
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state, size_bytes)
 		 VALUES (1, 1, 3, 'SCHEDULED', 'POSTGRES', 'SUCCEEDED', -1)`)
 }
 
@@ -910,18 +916,40 @@ func TestCheckConstraintsDatabaseRestores(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 
 	expectAccepted(t, db, "queued restore",
-		`INSERT INTO database_restores (workspace_id, application_id, backup_id, node_id, engine, state)
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state)
 		 VALUES (1, 1, 1, 1, 'POSTGRES', 'QUEUED')`)
 	expectAccepted(t, db, "succeeded restore",
-		`INSERT INTO database_restores (workspace_id, application_id, backup_id, node_id, engine, state, started_at, finished_at)
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state, started_at, finished_at)
 		 VALUES (1, 1, 1, 2, 'MYSQL', 'SUCCEEDED', now(), now())`)
 
 	expectRejected(t, db, codeCheckViolation, "unknown engine",
-		`INSERT INTO database_restores (workspace_id, application_id, backup_id, node_id, engine, state)
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state)
 		 VALUES (1, 1, 1, 3, 'MONGODB', 'QUEUED')`)
 	expectRejected(t, db, codeCheckViolation, "unknown state",
-		`INSERT INTO database_restores (workspace_id, application_id, backup_id, node_id, engine, state)
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state)
 		 VALUES (1, 1, 1, 3, 'POSTGRES', 'CANCELLED')`)
+}
+
+func TestCheckConstraintsClusters(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// Unready cluster with defaults is accepted.
+	expectAccepted(t, db, "unready cluster",
+		`INSERT INTO clusters (name, worker_id) VALUES ('Primary Cluster', 'worker-primary')`)
+	// Ready cluster with full readiness facts (cluster_uid, os, arch, last_seen).
+	expectAccepted(t, db, "ready cluster with facts",
+		`INSERT INTO clusters (name, worker_id, cluster_uid, os, arch, last_seen, runtime_ready)
+		 VALUES ('Ready Cluster', 'worker-ready', 'kube-uid-1', 'linux', 'amd64', now(), TRUE)`)
+
+	// Duplicate worker_id is rejected by uk_clusters_worker_id.
+	expectRejected(t, db, codeUniqueViolation, "duplicate worker_id",
+		`INSERT INTO clusters (name, worker_id) VALUES ('Duplicate Worker', 'worker-primary')`)
+	// Readiness flags require cluster_uid, os, arch, and last_seen.
+	expectRejected(t, db, codeCheckViolation, "ready cluster missing cluster_uid",
+		`INSERT INTO clusters (name, worker_id, cluster_uid, os, arch, last_seen, runtime_ready)
+		 VALUES ('Missing UID', 'worker-no-uid', '', 'linux', 'amd64', now(), TRUE)`)
+	expectRejected(t, db, codeCheckViolation, "invalid cluster status",
+		`INSERT INTO clusters (name, worker_id, status) VALUES ('Bad Status', 'worker-bad', 'OFFLINE')`)
 }
 
 func TestCheckConstraintsEnvironments(t *testing.T) {
@@ -933,8 +961,8 @@ func TestCheckConstraintsEnvironments(t *testing.T) {
 	var autoRecovery, isDefault bool
 	var sortOrder int32
 	var revision int64
-	if err := db.Raw(`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
-		VALUES ('staging', 'Staging', 1, 1)
+	if err := db.Raw(`INSERT INTO environments (slug, name, registry_id)
+		VALUES ('staging', 'Staging', 1)
 		RETURNING description, repository_prefix, base_domain,
 			resource_default_cpu_millis, resource_default_memory_mib,
 			resource_limit_cpu_millis, resource_limit_memory_mib,
@@ -951,61 +979,90 @@ func TestCheckConstraintsEnvironments(t *testing.T) {
 			description, repositoryPrefix, baseDomain, defaultCPU, defaultMemory, limitCPU, limitMemory,
 			autoRecovery, sortOrder, isDefault, revision)
 	}
+	// Optional dedicated build_cluster_id is accepted.
+	expectAccepted(t, db, "environment with dedicated build cluster",
+		`INSERT INTO environments (slug, name, build_cluster_id, registry_id)
+		 VALUES ('qa', 'QA', 2, 1)`)
 	// The maximum-length slug is accepted.
 	expectAccepted(t, db, "20-character slug",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
-		 VALUES (?, 'Long Slug', 1, 1)`, strings.Repeat("a", 20))
+		`INSERT INTO environments (slug, name, registry_id)
+		 VALUES (?, 'Long Slug', 1)`, strings.Repeat("a", 20))
 
 	// Slug uniqueness.
 	expectRejected(t, db, codeUniqueViolation, "duplicate slug",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
-		 VALUES ('staging', 'Another Staging', 1, 1)`)
+		`INSERT INTO environments (slug, name, registry_id)
+		 VALUES ('staging', 'Another Staging', 1)`)
 
 	// Slug format mirrors the shared naming rule.
 	expectRejected(t, db, codeCheckViolation, "uppercase slug",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
-		 VALUES ('Prod', 'Bad Slug', 1, 1)`)
+		`INSERT INTO environments (slug, name, registry_id)
+		 VALUES ('Prod', 'Bad Slug', 1)`)
 	expectRejected(t, db, codeCheckViolation, "slug with consecutive hyphens",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
-		 VALUES ('a--b', 'Bad Slug', 1, 1)`)
+		`INSERT INTO environments (slug, name, registry_id)
+		 VALUES ('a--b', 'Bad Slug', 1)`)
 	expectRejected(t, db, codeCheckViolation, "slug with leading hyphen",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
-		 VALUES ('-dev', 'Bad Slug', 1, 1)`)
+		`INSERT INTO environments (slug, name, registry_id)
+		 VALUES ('-dev', 'Bad Slug', 1)`)
 	expectRejected(t, db, codeCheckViolation, "overlong slug",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
-		 VALUES (?, 'Bad Slug', 1, 1)`, strings.Repeat("a", 21))
+		`INSERT INTO environments (slug, name, registry_id)
+		 VALUES (?, 'Bad Slug', 1)`, strings.Repeat("a", 21))
 
 	// Display name bounds.
 	expectRejected(t, db, codeCheckViolation, "blank name",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
-		 VALUES ('blank-name', '   ', 1, 1)`)
+		`INSERT INTO environments (slug, name, registry_id)
+		 VALUES ('blank-name', '   ', 1)`)
 	expectRejected(t, db, codeCheckViolation, "overlong name",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id)
-		 VALUES ('long-name', ?, 1, 1)`, strings.Repeat("n", 65))
+		`INSERT INTO environments (slug, name, registry_id)
+		 VALUES ('long-name', ?, 1)`, strings.Repeat("n", 65))
 
 	// Resource defaults stay positive and limits bound the defaults.
 	expectRejected(t, db, codeCheckViolation, "zero default cpu",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, resource_default_cpu_millis)
-		 VALUES ('zero-cpu', 'Zero CPU', 1, 1, 0)`)
+		`INSERT INTO environments (slug, name, registry_id, resource_default_cpu_millis)
+		 VALUES ('zero-cpu', 'Zero CPU', 1, 0)`)
 	expectRejected(t, db, codeCheckViolation, "cpu limit below the default",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, resource_limit_cpu_millis)
-		 VALUES ('low-limit', 'Low Limit', 1, 1, 100)`)
+		`INSERT INTO environments (slug, name, registry_id, resource_limit_cpu_millis)
+		 VALUES ('low-limit', 'Low Limit', 1, 100)`)
 	expectRejected(t, db, codeCheckViolation, "memory limit below the default",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, resource_default_memory_mib, resource_limit_memory_mib)
-		 VALUES ('low-mem', 'Low Memory', 1, 1, 2048, 512)`)
+		`INSERT INTO environments (slug, name, registry_id, resource_default_memory_mib, resource_limit_memory_mib)
+		 VALUES ('low-mem', 'Low Memory', 1, 2048, 512)`)
 
 	// Optimistic-lock revision stays positive.
 	expectRejected(t, db, codeCheckViolation, "revision below one",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, revision)
-		 VALUES ('bad-rev', 'Bad Revision', 1, 1, 0)`)
+		`INSERT INTO environments (slug, name, registry_id, revision)
+		 VALUES ('bad-rev', 'Bad Revision', 1, 0)`)
 
 	// Exactly one default environment across the whole instance.
 	expectAccepted(t, db, "first default environment",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, is_default)
-		 VALUES ('prod', 'Production', 1, 1, TRUE)`)
+		`INSERT INTO environments (slug, name, registry_id, is_default)
+		 VALUES ('prod', 'Production', 1, TRUE)`)
 	expectRejected(t, db, codeUniqueViolation, "second default environment",
-		`INSERT INTO environments (slug, name, cluster_node_id, registry_id, is_default)
-		 VALUES ('prodtwo', 'Second Default', 1, 1, TRUE)`)
+		`INSERT INTO environments (slug, name, registry_id, is_default)
+		 VALUES ('prodtwo', 'Second Default', 1, TRUE)`)
+}
+
+func TestCheckConstraintsEnvironmentClusters(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// Default cluster for environment 1 is accepted.
+	expectAccepted(t, db, "default cluster for env 1",
+		`INSERT INTO environment_clusters (environment_id, cluster_id, is_default) VALUES (1, 10, TRUE)`)
+	// Multiple non-default clusters for the same environment are accepted.
+	expectAccepted(t, db, "first non-default cluster for env 1",
+		`INSERT INTO environment_clusters (environment_id, cluster_id, is_default) VALUES (1, 11, FALSE)`)
+	expectAccepted(t, db, "second non-default cluster for env 1 (defaults to false)",
+		`INSERT INTO environment_clusters (environment_id, cluster_id) VALUES (1, 12)`)
+
+	// Duplicate (environment_id, cluster_id) pair is rejected by uk_environment_clusters_pair.
+	expectRejected(t, db, codeUniqueViolation, "duplicate environment-cluster pair",
+		`INSERT INTO environment_clusters (environment_id, cluster_id, is_default) VALUES (1, 11, FALSE)`)
+
+	// A second default cluster for the same environment is rejected by uk_environment_clusters_default.
+	expectRejected(t, db, codeUniqueViolation, "second default cluster for env 1",
+		`INSERT INTO environment_clusters (environment_id, cluster_id, is_default) VALUES (1, 13, TRUE)`)
+
+	// M:N: the same cluster can be bound (even as default) to another environment.
+	expectAccepted(t, db, "same cluster as default in env 2",
+		`INSERT INTO environment_clusters (environment_id, cluster_id, is_default) VALUES (2, 10, TRUE)`)
 }
 
 func TestCheckConstraintsApplicationEnvironments(t *testing.T) {

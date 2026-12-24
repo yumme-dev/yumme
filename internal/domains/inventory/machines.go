@@ -11,12 +11,12 @@ import (
 )
 
 // RequireAdminForMachineBuildConfig verifies the caller is an active global
-// admin and returns the runtime node ID hosting the cluster worker, so the
+// admin and returns the runtime cluster ID hosting the cluster worker, so the
 // transport layer can relay cluster machine build configuration over the live
 // worker mTLS stream. authorization.ErrNotFound means the execution policy is
 // not configured yet.
 func (s *Service) RequireAdminForMachineBuildConfig(ctx context.Context, p authorization.Principal) (string, error) {
-	var nodeID string
+	var clusterID string
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.access.RequireInstance(current); err != nil {
 			return err
@@ -25,10 +25,10 @@ func (s *Service) RequireAdminForMachineBuildConfig(ctx context.Context, p autho
 		if err != nil {
 			return err
 		}
-		nodeID = spec.RuntimeNodeID
+		clusterID = spec.RuntimeClusterID
 		return nil
 	})
-	return nodeID, err
+	return clusterID, err
 }
 
 // RequireAdmin verifies the caller is an active global admin without

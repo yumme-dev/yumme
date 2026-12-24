@@ -12,19 +12,19 @@ import (
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 )
 
-// secondReadyNode registers and qualifies an additional build worker so tests
-// can exercise the shared late-binding queue across a multi-node pool.
-func secondReadyNode(t *testing.T, e environment, workerID, serial string) (inventory.NodeView, WorkerIdentity) {
+// secondReadyCluster registers and qualifies an additional build worker so
+// tests can exercise the shared late-binding queue across a multi-cluster pool.
+func secondReadyCluster(t *testing.T, e environment, workerID, serial string) (inventory.ClusterView, WorkerIdentity) {
 	t.Helper()
 	ctx := context.Background()
-	node, err := e.inv.CreateNode(ctx, e.root, inventory.NodeInput{Name: "节点-" + workerID, WorkerID: workerID, Capacity: 2})
+	cluster, err := e.inv.CreateCluster(ctx, e.root, inventory.ClusterInput{Name: "集群-" + workerID, WorkerID: workerID, Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	mustExec(t, e.db, "UPDATE execution_nodes SET cluster_node_uid='node-uid', os='linux', arch='amd64', last_seen=?, build_ready=TRUE WHERE id=?", now, node.ID)
-	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,node_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (602,?,?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", serial, node.ID, workerID, strings.Repeat("c", 64), strings.Repeat("d", 64))
-	return node, WorkerIdentity{NodeID: node.ID, WorkerID: workerID, CertificateSerial: serial}
+	mustExec(t, e.db, "UPDATE clusters SET cluster_uid='cluster-uid', os='linux', arch='amd64', last_seen=?, build_ready=TRUE WHERE id=?", now, cluster.ID)
+	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (602,?,?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", serial, cluster.ID, workerID, strings.Repeat("c", 64), strings.Repeat("d", 64))
+	return cluster, WorkerIdentity{ClusterID: cluster.ID, WorkerID: workerID, CertificateSerial: serial}
 }
 
 // getForApp reads a build scoped to its owning application (get is hardcoded
@@ -49,25 +49,25 @@ func createForApp(t *testing.T, e environment, app, snapshot, key string) View {
 	return b
 }
 
-func TestCreateBuildLeavesNodeUnboundUntilClaim(t *testing.T) {
+func TestCreateBuildLeavesClusterUnboundUntilClaim(t *testing.T) {
 	e := setup(t)
 	b := create(t, e, "unbound")
-	if b.NodeID != "" {
-		t.Fatalf("QUEUED 构建不得预绑定节点=%q", b.NodeID)
+	if b.ClusterID != "" {
+		t.Fatalf("QUEUED 构建不得预绑定集群=%q", b.ClusterID)
 	}
 	var row buildRecord
 	if err := e.db.First(&row, "id=?", b.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if row.NodeID != nil {
-		t.Fatalf("node_id 应保持 NULL=%v", *row.NodeID)
+	if row.ClusterID != nil {
+		t.Fatalf("cluster_id 应保持 NULL=%v", *row.ClusterID)
 	}
 	d := claim(t, e)
-	if d.BuildID != b.ID || d.NodeID != e.node.ID || d.Execution.NodeID != e.node.ID || d.Execution.NodeName != e.node.Name {
-		t.Fatalf("领取后应绑定节点并刷新执行快照=%#v", d)
+	if d.BuildID != b.ID || d.ClusterID != e.cluster.ID || d.Execution.ClusterID != e.cluster.ID || d.Execution.ClusterName != e.cluster.Name {
+		t.Fatalf("领取后应绑定集群并刷新执行快照=%#v", d)
 	}
-	if v := get(t, e, b.ID); v.NodeID != e.node.ID || v.State != Starting {
-		t.Fatalf("构建视图节点绑定=%#v", v)
+	if v := get(t, e, b.ID); v.ClusterID != e.cluster.ID || v.State != Starting {
+		t.Fatalf("构建视图集群绑定=%#v", v)
 	}
 }
 
@@ -99,7 +99,7 @@ func TestQueueCollapseSupersedesOlderQueuedBuilds(t *testing.T) {
 	claim(t, e)
 	queued := create(t, e, "collapse-queued")
 	newest := create(t, e, "collapse-newest")
-	if v := get(t, e, queued.ID); v.State != Canceled || v.StopReason != "SUPERSEDED" || v.DesiredState != "CANCEL" || v.FinishedAt == nil || v.NodeID != "" {
+	if v := get(t, e, queued.ID); v.State != Canceled || v.StopReason != "SUPERSEDED" || v.DesiredState != "CANCEL" || v.FinishedAt == nil || v.ClusterID != "" {
 		t.Fatalf("旧排队构建未废弃=%#v", v)
 	}
 	if v := get(t, e, running.ID); v.State != Starting || v.StopReason != "" || v.FinishedAt != nil {
@@ -123,7 +123,7 @@ func TestGitBuildJoinsSharedQueueAndSupersedesQueued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if git.State != Queued || git.NodeID != "" {
+	if git.State != Queued || git.ClusterID != "" {
 		t.Fatalf("GIT构建未进入共享队列=%#v", git)
 	}
 	if v := get(t, e, old.ID); v.State != Canceled || v.StopReason != "SUPERSEDED" {
@@ -157,18 +157,18 @@ func TestClaimSkipsBusyApplicationWithoutHeadOfLineBlocking(t *testing.T) {
 
 func TestMultiWorkerLateBindingSharesQueueAcrossNodes(t *testing.T) {
 	e := setup(t)
-	node2, worker2 := secondReadyNode(t, e, "worker-two", "b2")
+	cluster2, worker2 := secondReadyCluster(t, e, "worker-two", "b2")
 	first := create(t, e, "pool-first")
 	second := createForApp(t, e, "302", "402", "pool-second")
-	if first.NodeID != "" || second.NodeID != "" {
-		t.Fatalf("共享队列构建不得预绑定节点=%q/%q", first.NodeID, second.NodeID)
+	if first.ClusterID != "" || second.ClusterID != "" {
+		t.Fatalf("共享队列构建不得预绑定集群=%q/%q", first.ClusterID, second.ClusterID)
 	}
 	d1, err := e.service.Claim(context.Background(), e.worker)
 	if err != nil || d1.BuildID != first.ID {
 		t.Fatalf("worker1领取=%#v,%v", d1, err)
 	}
-	if d1.NodeID != e.node.ID {
-		t.Fatalf("worker1节点绑定=%#v", d1)
+	if d1.ClusterID != e.cluster.ID {
+		t.Fatalf("worker1集群绑定=%#v", d1)
 	}
 	// Worker 2 claims the unbound build from the shared queue even though it
 	// was never addressed to its node: late binding, not pre-assignment.
@@ -176,18 +176,18 @@ func TestMultiWorkerLateBindingSharesQueueAcrossNodes(t *testing.T) {
 	if err != nil || d2.BuildID != second.ID {
 		t.Fatalf("worker2领取=%#v,%v", d2, err)
 	}
-	if d2.NodeID != node2.ID || d2.WorkerID != worker2.WorkerID {
-		t.Fatalf("worker2节点绑定=%#v", d2)
+	if d2.ClusterID != cluster2.ID || d2.WorkerID != worker2.WorkerID {
+		t.Fatalf("worker2集群绑定=%#v", d2)
 	}
 }
 
 func TestManualCapacityLimitsAndSpillsToOtherNode(t *testing.T) {
 	e := setup(t)
-	node2, worker2 := secondReadyNode(t, e, "worker-two", "b2")
+	cluster2, worker2 := secondReadyCluster(t, e, "worker-two", "b2")
 	// Pin node 1 to a single MANUAL slot and re-qualify it (management
 	// changes clear the self-reported readiness facts).
-	mustExec(t, e.db, "UPDATE execution_nodes SET capacity=1, concurrency_mode=? WHERE id=?", buildconcurrency.ModeManual, e.node.ID)
-	mustExec(t, e.db, "UPDATE execution_nodes SET last_seen=NOW(), build_ready=TRUE WHERE id=?", e.node.ID)
+	mustExec(t, e.db, "UPDATE clusters SET capacity=1, concurrency_mode=? WHERE id=?", buildconcurrency.ModeManual, e.cluster.ID)
+	mustExec(t, e.db, "UPDATE clusters SET last_seen=NOW(), build_ready=TRUE WHERE id=?", e.cluster.ID)
 	first := create(t, e, "spill-first")
 	second := createForApp(t, e, "302", "402", "spill-second")
 	d1 := claim(t, e)
@@ -200,8 +200,8 @@ func TestManualCapacityLimitsAndSpillsToOtherNode(t *testing.T) {
 	}
 	// The waiting build is still unbound, so the ready second node claims it.
 	d2, err := e.service.Claim(context.Background(), worker2)
-	if err != nil || d2.BuildID != second.ID || d2.NodeID != node2.ID {
-		t.Fatalf("溢出到第二节点=%#v,%v", d2, err)
+	if err != nil || d2.BuildID != second.ID || d2.ClusterID != cluster2.ID {
+		t.Fatalf("溢出到第二集群=%#v,%v", d2, err)
 	}
 }
 
@@ -224,7 +224,7 @@ func TestAutoCapacityFollowsHeartbeatReportedValue(t *testing.T) {
 	}
 	// A heartbeat raising reported capacity widens the pool dynamically even
 	// though the manual Capacity field stays 2.
-	mustExec(t, e.db, "UPDATE execution_nodes SET auto_capacity=4 WHERE id=?", e.node.ID)
+	mustExec(t, e.db, "UPDATE clusters SET auto_capacity=4 WHERE id=?", e.cluster.ID)
 	d, err := e.service.Claim(ctx, e.worker)
 	if err != nil || d.BuildID != third.ID {
 		t.Fatalf("扩容后领取=%#v,%v", d, err)
@@ -234,15 +234,15 @@ func TestAutoCapacityFollowsHeartbeatReportedValue(t *testing.T) {
 	}
 }
 
-// TestArm64BuildNodeEndToEndAndNoCrossArchClaim proves multi-arch builds:
+// TestArm64BuildClusterEndToEndAndNoCrossArchClaim proves multi-arch builds:
 // an arm64 build node previews, creates, claims and verifies a linux/arm64
 // build, while an amd64 worker can never claim a linux/arm64 build.
-func TestArm64BuildNodeEndToEndAndNoCrossArchClaim(t *testing.T) {
+func TestArm64BuildClusterEndToEndAndNoCrossArchClaim(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
-	node2, worker2 := secondReadyNode(t, e, "worker-two", "b2")
+	cluster2, worker2 := secondReadyCluster(t, e, "worker-two", "b2")
 	// Re-report the policy build node as arm64; the amd64 pool node stays ready.
-	mustExec(t, e.db, "UPDATE execution_nodes SET arch='arm64' WHERE id=?", e.node.ID)
+	mustExec(t, e.db, "UPDATE clusters SET arch='arm64' WHERE id=?", e.cluster.ID)
 	preview, err := e.service.CreatePreview(ctx, e.admin, "201", "301", input("arm64-preview"))
 	if err != nil {
 		t.Fatal(err)
@@ -255,7 +255,7 @@ func TestArm64BuildNodeEndToEndAndNoCrossArchClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	if b.Platform != "linux/arm64" {
-		t.Fatalf("构建平台未随节点解析=%#v", b)
+		t.Fatalf("构建平台未随集群解析=%#v", b)
 	}
 	// The amd64 pool worker must never cross-claim a linux/arm64 build.
 	if _, err := e.service.Claim(ctx, worker2); !errors.Is(err, ErrNoCapacity) {
@@ -263,10 +263,10 @@ func TestArm64BuildNodeEndToEndAndNoCrossArchClaim(t *testing.T) {
 	}
 	// The arm64 worker claims it; late binding refreshes the frozen snapshot.
 	d, err := e.service.Claim(ctx, e.worker)
-	if err != nil || d.BuildID != b.ID || d.Platform != "linux/arm64" || d.Execution.Platform != "linux/arm64" || d.NodeID != e.node.ID {
+	if err != nil || d.BuildID != b.ID || d.Platform != "linux/arm64" || d.Execution.Platform != "linux/arm64" || d.ClusterID != e.cluster.ID {
 		t.Fatalf("arm64 worker领取=%#v,%v", d, err)
 	}
-	_ = node2
+	_ = cluster2
 	success(t, e, d)
 	if err := e.service.VerifyArtifact(ctx, b.ID, verifier(goodVerifier)); err != nil {
 		t.Fatal(err)
@@ -280,35 +280,35 @@ func TestArm64BuildNodeEndToEndAndNoCrossArchClaim(t *testing.T) {
 func TestPrepareExecutionFallsBackToReadyPoolNode(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
-	node2, worker2 := secondReadyNode(t, e, "worker-two", "b2")
+	cluster2, worker2 := secondReadyCluster(t, e, "worker-two", "b2")
 	// The policy's build node goes unhealthy: acceptance must still succeed
 	// because another ready build node exists in the pool.
-	mustExec(t, e.db, "UPDATE execution_nodes SET build_ready=FALSE WHERE id=?", e.node.ID)
+	mustExec(t, e.db, "UPDATE clusters SET build_ready=FALSE WHERE id=?", e.cluster.ID)
 	b, err := e.service.CreateBuild(ctx, e.admin, "201", "301", input("pool-fallback"))
 	if err != nil {
-		t.Fatalf("存在可用节点时不得拒绝受理=%v", err)
+		t.Fatalf("存在可用集群时不得拒绝受理=%v", err)
 	}
-	if b.NodeID != "" || b.State != Queued {
-		t.Fatalf("受理预览不得预绑定节点=%#v", b)
+	if b.ClusterID != "" || b.State != Queued {
+		t.Fatalf("受理预览不得预绑定集群=%#v", b)
 	}
 	var row buildRecord
 	if err := e.db.First(&row, "id=?", b.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if row.ExecutionSnapshot.NodeID != node2.ID || row.ExecutionSnapshot.NodeName != node2.Name {
-		t.Fatalf("冻结执行快照未落到可用节点=%#v", row.ExecutionSnapshot)
+	if row.ExecutionSnapshot.ClusterID != cluster2.ID || row.ExecutionSnapshot.ClusterName != cluster2.Name {
+		t.Fatalf("冻结执行快照未落到可用集群=%#v", row.ExecutionSnapshot)
 	}
 	// The policy node stays unusable, so only worker 2 can claim the build.
 	if _, err := e.service.Claim(ctx, e.worker); !errors.Is(err, ErrNoCapacity) {
-		t.Fatalf("不可用节点不得领取=%v", err)
+		t.Fatalf("不可用集群不得领取=%v", err)
 	}
 	d, err := e.service.Claim(context.Background(), worker2)
-	if err != nil || d.BuildID != b.ID || d.NodeID != node2.ID {
-		t.Fatalf("池内节点领取=%#v,%v", d, err)
+	if err != nil || d.BuildID != b.ID || d.ClusterID != cluster2.ID {
+		t.Fatalf("池内集群领取=%#v,%v", d, err)
 	}
 	// No ready build node anywhere: acceptance fails closed.
-	mustExec(t, e.db, "UPDATE execution_nodes SET build_ready=FALSE WHERE id=?", node2.ID)
+	mustExec(t, e.db, "UPDATE clusters SET build_ready=FALSE WHERE id=?", cluster2.ID)
 	if _, err := e.service.CreateBuild(ctx, e.admin, "201", "301", input("pool-empty")); !errors.Is(err, inventory.ErrNotReady) {
-		t.Fatalf("无可用构建节点=%v", err)
+		t.Fatalf("无可用构建集群=%v", err)
 	}
 }

@@ -92,20 +92,20 @@ func TestMaterializeRegistryCredentialReadsLiveRow(t *testing.T) {
 		t.Fatalf("匿名仓库凭据=%#v,%v", anonymous, err)
 	}
 }
-func TestDisabledNodeCannotBeReactivatedViaConfiguration(t *testing.T) {
+func TestDisabledClusterCannotBeReactivatedViaConfiguration(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	node, err := env.service.CreateNode(ctx, env.root, NodeInput{Name: "节点", WorkerID: "node", Capacity: 1})
+	cluster, err := env.service.CreateCluster(ctx, env.root, ClusterInput{Name: "集群", WorkerID: "cluster", Capacity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.service.UpdateNode(ctx, env.root, node.ID, UpdateNodeInput{Name: node.Name, Capacity: 1, Status: "DISABLED", ExpectedRevision: 1}); !errors.Is(err, authorization.ErrInvalid) {
+	if _, err := env.service.UpdateCluster(ctx, env.root, cluster.ID, UpdateClusterInput{Name: cluster.Name, Capacity: 1, Status: "DISABLED", ExpectedRevision: 1}); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("应由enrollment统一停用=%v", err)
 	}
-	if err := env.db.Model(&nodeRecord{}).Where("id = ?", node.ID).Update("status", "DISABLED").Error; err != nil {
+	if err := env.db.Model(&clusterRecord{}).Where("id = ?", cluster.ID).Update("status", "DISABLED").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.service.UpdateNode(ctx, env.root, node.ID, UpdateNodeInput{Name: node.Name, Capacity: 1, Status: "ACTIVE", ExpectedRevision: 1}); !errors.Is(err, authorization.ErrInvalid) {
+	if _, err := env.service.UpdateCluster(ctx, env.root, cluster.ID, UpdateClusterInput{Name: cluster.Name, Capacity: 1, Status: "ACTIVE", ExpectedRevision: 1}); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("普通配置复活旧证书=%v", err)
 	}
 }
