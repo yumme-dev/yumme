@@ -1,6 +1,6 @@
 package runtimeconfig
 
-func (s *Service) validateFinalSize(workspaceID, applicationID string, revision int64, spec storedSpec) error {
+func (s *Service) validateFinalSize(workspaceID, applicationID, deploymentName string, revision int64, spec storedSpec) error {
 	total := 0
 	for _, group := range []struct {
 		kind   string
@@ -13,7 +13,7 @@ func (s *Service) validateFinalSize(workspaceID, applicationID string, revision 
 			plain := []byte(value.Value)
 			if value.Sensitive {
 				var err error
-				plain, err = s.box.Decrypt(value.Ciphertext, secretIdentity(workspaceID, applicationID, group.kind, value.Name, revision))
+				plain, err = s.box.Decrypt(value.Ciphertext, secretIdentity(workspaceID, applicationID, deploymentName, group.kind, value.Name, revision))
 				if err != nil {
 					return err
 				}

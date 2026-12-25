@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -301,7 +302,7 @@ func TestRuntimeApplyResourcesAndSecrets(t *testing.T) {
 	if _, err := r.Apply(ctx, c, m, Route{}); err != nil {
 		t.Fatal(err)
 	}
-	d, err := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	d, err := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +342,7 @@ func TestRuntimePVCAndIdempotentRestartStop(t *testing.T) {
 	if _, err := r.Apply(ctx, c, m, Route{}); err != nil {
 		t.Fatal(err)
 	}
-	d, _ := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	d, _ := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if d.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
 		t.Fatal("卷必须Recreate")
 	}
@@ -410,7 +411,7 @@ func TestStopDoesNotRequireRegistryCredentials(t *testing.T) {
 	if err != nil || !observed.Stopped || !observed.CorrectGeneration || observed.KubernetesReady {
 		t.Fatalf("停止确认错误: %+v %v", observed, err)
 	}
-	deployment, err := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	deployment, err := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil || deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 {
 		t.Fatalf("停止未缩容: %+v %v", deployment, err)
 	}
@@ -479,7 +480,7 @@ func TestObserveRequiresGenerationDigestOldPodAndEndpoints(t *testing.T) {
 	if _, err := r.Apply(ctx, c, m, route); err != nil {
 		t.Fatal(err)
 	}
-	d, _ := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	d, _ := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	d.Generation = 2
 	d.Status = appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
 	_, _ = client.AppsV1().Deployments("runtime").UpdateStatus(ctx, d, metav1.UpdateOptions{})
@@ -600,7 +601,7 @@ func TestDirectImageReleaseValidateAndObserve(t *testing.T) {
 		if _, err := r.Apply(ctx, c, m, route); err != nil {
 			t.Fatal(err)
 		}
-		d, _ := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+		d, _ := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 		if d.Spec.Template.Spec.Containers[0].Image != "nginx:alpine" {
 			t.Fatalf("Deployment 必须使用直接镜像引用: %s", d.Spec.Template.Spec.Containers[0].Image)
 		}
@@ -641,7 +642,7 @@ func TestDirectImageReleaseValidateAndObserve(t *testing.T) {
 		if _, err := r.Apply(ctx, c, m, Route{}); err != nil {
 			t.Fatal(err)
 		}
-		d, _ := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+		d, _ := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 		d.Status = appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
 		_, _ = client.AppsV1().Deployments("runtime").UpdateStatus(ctx, d, metav1.UpdateOptions{})
 		rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "rs", Namespace: "runtime", UID: "rs-uid", Labels: runtimeLabels(c), OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: d.Name, UID: d.UID, Controller: ptr(true)}}}}
@@ -682,7 +683,7 @@ func TestRuntimeTCPExtraPortsApplyObserveAndRouteRejection(t *testing.T) {
 	if _, err := r.Apply(ctx, c, m, Route{}); err != nil {
 		t.Fatal(err)
 	}
-	d, err := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	d, err := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -699,7 +700,7 @@ func TestRuntimeTCPExtraPortsApplyObserveAndRouteRejection(t *testing.T) {
 	if container.LivenessProbe == nil || container.LivenessProbe.TCPSocket == nil || container.StartupProbe == nil || container.StartupProbe.TCPSocket == nil || container.StartupProbe.FailureThreshold != 30 {
 		t.Fatalf("TCP存活/启动探针缺失或启动阈值不正确: %+v %+v", container.LivenessProbe, container.StartupProbe)
 	}
-	service, err := client.CoreV1().Services("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	service, err := client.CoreV1().Services("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil || len(service.Spec.Ports) != 2 {
 		t.Fatalf("TCP部署必须创建含附加端口的ClusterIP Service: %+v %v", service, err)
 	}
@@ -709,7 +710,7 @@ func TestRuntimeTCPExtraPortsApplyObserveAndRouteRejection(t *testing.T) {
 	if service.Spec.Ports[1].Name != "metrics" || service.Spec.Ports[1].Port != 9090 || service.Spec.Ports[1].TargetPort.StrVal != "metrics" {
 		t.Fatalf("TCP附加Service端口映射不正确: %+v", service.Spec.Ports[1])
 	}
-	if _, err := client.NetworkingV1().Ingresses("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+	if _, err := client.NetworkingV1().Ingresses("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("TCP服务不得创建Ingress: %v", err)
 	}
 	// TCP 绝不占用路由：hosts/HTTPS/TLS 任一存在即拒绝。
@@ -755,7 +756,7 @@ func TestRuntimeHTTPExtraPortsStayInternal(t *testing.T) {
 	if _, err := r.Apply(ctx, c, m, Route{Hosts: []string{"app.example.com"}}); err != nil {
 		t.Fatal(err)
 	}
-	d, err := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	d, err := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,11 +764,11 @@ func TestRuntimeHTTPExtraPortsStayInternal(t *testing.T) {
 	if len(ports) != 2 || ports[0].Name != "http" || ports[1].Name != "metrics" || ports[1].ContainerPort != 9090 {
 		t.Fatalf("HTTP容器应保留http主端口并追加附加端口: %+v", ports)
 	}
-	service, err := client.CoreV1().Services("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	service, err := client.CoreV1().Services("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil || len(service.Spec.Ports) != 2 || service.Spec.Ports[0].Port != 80 || service.Spec.Ports[1].Port != 9090 || service.Spec.Ports[1].TargetPort.StrVal != "metrics" {
 		t.Fatalf("HTTP Service应保留80主端口并追加附加ClusterIP端口: %+v %v", service, err)
 	}
-	ingress, err := client.NetworkingV1().Ingresses("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	ingress, err := client.NetworkingV1().Ingresses("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -898,7 +899,7 @@ func TestRuntimeMultiReplicaApplyObserveStartRestart(t *testing.T) {
 	if _, err := r.Apply(ctx, c, m, Route{}); err != nil {
 		t.Fatal(err)
 	}
-	deployment, err := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	deployment, err := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -936,7 +937,7 @@ func TestRuntimeMultiReplicaApplyObserveStartRestart(t *testing.T) {
 	if err := r.Stop(ctx, stop); err != nil {
 		t.Fatal(err)
 	}
-	deployment, _ = client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	deployment, _ = client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 {
 		t.Fatalf("Stop应缩容为0: %v", deployment.Spec.Replicas)
 	}
@@ -946,7 +947,7 @@ func TestRuntimeMultiReplicaApplyObserveStartRestart(t *testing.T) {
 	if err := r.Start(ctx, start); err != nil {
 		t.Fatal(err)
 	}
-	deployment, _ = client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	deployment, _ = client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 3 {
 		t.Fatalf("Start必须恢复到3副本: %v", deployment.Spec.Replicas)
 	}
@@ -956,7 +957,7 @@ func TestRuntimeMultiReplicaApplyObserveStartRestart(t *testing.T) {
 	if err := r.Restart(ctx, restart); err != nil {
 		t.Fatal(err)
 	}
-	deployment, _ = client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	deployment, _ = client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 3 {
 		t.Fatalf("Restart必须保持3副本: %v", deployment.Spec.Replicas)
 	}
@@ -1054,7 +1055,9 @@ func TestBuildRunSetsJobTTLAndRecreatesSecretWithJobOwnerReference(t *testing.T)
 // releaseObjectMeta builds metadata for a release-scoped runtime object with
 // explicit UID/RV so delete preconditions are deterministic under the fake.
 func releaseObjectMeta(namespace, name, workspace, application string, nodeUID types.UID, release string, generation int64) metav1.ObjectMeta {
-	labels := labelsFor(workspace, application, nodeUID)
+	// Runtime objects are strictly deployment-scoped: pruning lists and owns
+	// with the full label set including yumme.dev/deployment.
+	labels := labelsForDeployment(workspace, application, nodeUID, naming.DefaultDeploymentSlug)
 	labels[LabelRelease] = release
 	labels[LabelGeneration] = strconv.FormatInt(generation, 10)
 	return metav1.ObjectMeta{Name: name, Namespace: namespace, ResourceVersion: "42", Labels: labels}

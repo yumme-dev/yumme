@@ -33,8 +33,8 @@ func FrozenDeploymentForDispatch(tx *gorm.DB, dispatch Dispatch, worker WorkerId
 	var frozen FrozenDeployment
 	query := tx.Table("application_runtime_states AS s").
 		Select("COALESCE(CAST(r.registry_id AS TEXT), '') AS registry_id, r.repository, r.digest, r.platform, o.action").
-		Joins("JOIN deployment_operations o ON o.id = s.active_operation_id AND o.workspace_id = s.workspace_id AND o.application_id = s.application_id AND o.environment_id = s.environment_id").
-		Joins("JOIN application_releases r ON r.id = o.release_id AND r.workspace_id = s.workspace_id AND r.application_id = s.application_id AND r.environment_id = s.environment_id").
+		Joins("JOIN deployment_operations o ON o.id = s.active_operation_id AND o.workspace_id = s.workspace_id AND o.application_id = s.application_id AND o.environment_id = s.environment_id AND o.deployment_name = s.deployment_name").
+		Joins("JOIN application_releases r ON r.id = o.release_id AND r.workspace_id = s.workspace_id AND r.application_id = s.application_id AND r.environment_id = s.environment_id AND r.deployment_name = s.deployment_name").
 		Joins("JOIN clusters n ON n.id = s.cluster_id AND n.worker_id = s.worker_id").
 		Joins("JOIN worker_certificates c ON c.cluster_id = n.id AND c.worker_id = n.worker_id").
 		Where("s.workspace_id = ? AND s.application_id = ? AND s.generation = ? AND s.desired_release_id = ? AND o.id = ? AND o.active = TRUE AND o.generation = s.generation AND o.action <> 'STOP' AND s.cluster_id = ? AND s.worker_id = ? AND s.cluster_uid = ? AND n.cluster_uid = s.cluster_uid AND n.status IN ('ACTIVE','DRAINING') AND c.serial = ? AND c.certificate_sha256 = ? AND c.revoked_at IS NULL AND c.not_before <= NOW() AND c.not_after > NOW()",
@@ -43,6 +43,9 @@ func FrozenDeploymentForDispatch(tx *gorm.DB, dispatch Dispatch, worker WorkerId
 			worker.CertificateSerial, certificateSHA256)
 	if dispatch.EnvironmentID != "" {
 		query = query.Where("s.environment_id = ?", dispatch.EnvironmentID)
+	}
+	if dispatch.DeploymentName != "" {
+		query = query.Where("s.deployment_name = ?", dispatch.DeploymentName)
 	}
 	err := query.Take(&frozen).Error
 	return frozen, err

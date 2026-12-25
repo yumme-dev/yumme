@@ -18,7 +18,10 @@ import (
 type CleanupTask struct {
 	WorkspaceID, ApplicationID, SpaceSlug, AppName string
 	EnvironmentSlug                                string
-	DeleteVolumes                                  bool
+	// DeploymentName scopes cleanup to one deployment slot of the application;
+	// empty means the whole application (build namespace plus every slot).
+	DeploymentName string
+	DeleteVolumes  bool
 }
 
 // cleanupDeleteConcurrency bounds how many Kubernetes delete calls a single
@@ -70,7 +73,11 @@ func (a *Adapter) cleanupNamespace(ctx context.Context, name, workspace, role st
 }
 
 func collectCleanup(ctx context.Context, owner map[string]string, kinds ...cleanupList) ([]cleanupTarget, error) {
-	options := metav1.ListOptions{LabelSelector: labels.Set{LabelApplication: owner[LabelApplication]}.String()}
+	// The server-side selector carries the full ownership set (workspace,
+	// application, node UID, and — for single-deployment cleanup — the
+	// deployment slot) so objects of other deployments or other applications
+	// are never even listed, then every listed object is re-checked client-side.
+	options := metav1.ListOptions{LabelSelector: labels.Set(owner).String()}
 	var targets []cleanupTarget
 	for _, kind := range kinds {
 		items, err := kind(ctx, options)
@@ -101,8 +108,11 @@ func checkCleanupName[T metav1.Object](ctx context.Context, name string, owner m
 	return owns(object, owner, "")
 }
 
-// CleanupApplication 先核对两个命名空间中的所有目标，再清理应用专属工作负载。
-// 持久卷需要单独授权；删除请求成功后仍需下一轮确认对象已消失。
+// CleanupApplication 先核对目标命名空间中的所有对象，再清理应用专属工作负载。
+// DeploymentName 非空时只清理该部署槽位的运行时资源（绝不触碰 build-<space>，
+// 构建属于应用而不属于单个部署），同应用其他部署完全不受影响；DeploymentName
+// 为空时清理整个应用（build-<space> 加全部部署槽位）。持久卷需要单独授权；
+// 删除请求成功后仍需下一轮确认对象已消失。
 func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before func(context.Context) error) (done, hasVolumes bool, err error) {
 	if !validIdentity(t.WorkspaceID) || !validIdentity(t.ApplicationID) ||
 		!naming.ValidWorkspaceSlug(t.SpaceSlug) || !naming.ValidName(t.AppName) || before == nil {
@@ -111,15 +121,22 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 	if t.EnvironmentSlug != "" && !naming.ValidEnvironmentSlug(t.EnvironmentSlug) {
 		return false, false, ErrInvalid
 	}
+	if t.DeploymentName != "" && !naming.ValidDeploymentSlug(t.DeploymentName) {
+		return false, false, ErrInvalid
+	}
 	if err := a.checkNodeIdentity(ctx, a.config.Node); err != nil {
 		return false, false, err
 	}
 	build, runtimeNS := BuildNamespaceFor(t.SpaceSlug), RuntimeNamespaceForEnv(t.EnvironmentSlug, t.SpaceSlug)
-	buildExists, err := a.cleanupNamespace(ctx, build, t.WorkspaceID, "build")
-	if err != nil {
-		return false, false, err
+	wholeApplication := t.DeploymentName == ""
+	var buildExists, runtimeExists bool
+	if wholeApplication {
+		buildExists, err = a.cleanupNamespace(ctx, build, t.WorkspaceID, "build")
+		if err != nil {
+			return false, false, err
+		}
 	}
-	runtimeExists, err := a.cleanupNamespace(ctx, runtimeNS, t.WorkspaceID, "runtime")
+	runtimeExists, err = a.cleanupNamespace(ctx, runtimeNS, t.WorkspaceID, "runtime")
 	if err != nil {
 		return false, false, err
 	}
@@ -140,8 +157,39 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 		deployments, replicas, pods := apps.Deployments(runtimeNS), apps.ReplicaSets(runtimeNS), core.Pods(runtimeNS)
 		ingresses, services := a.client.NetworkingV1().Ingresses(runtimeNS), core.Services(runtimeNS)
 		configs, secrets := core.ConfigMaps(runtimeNS), core.Secrets(runtimeNS)
-		owner := labelsFor(t.WorkspaceID, t.ApplicationID, a.config.Node.UID)
-		for _, name := range []string{DeployedName(t.AppName), AppName(t.ApplicationID)} {
+		var owner map[string]string
+		if wholeApplication {
+			// Whole-application cleanup sweeps every deployment slot of the app:
+			// the ownership set carries no deployment label, so each slot's
+			// Deployments/Services/Ingresses/ConfigMaps/Secrets/ReplicaSets/Pods
+			// and PVCs all match.
+			owner = labelsFor(t.WorkspaceID, t.ApplicationID, a.config.Node.UID)
+		} else {
+			// Single-deployment cleanup: strict yumme.dev/deployment ownership;
+			// objects of any other slot of the same application are never listed
+			// and never deleted.
+			owner = labelsForDeployment(t.WorkspaceID, t.ApplicationID, a.config.Node.UID, t.DeploymentName)
+		}
+		if wholeApplication {
+			for _, name := range []string{DeployedName(t.AppName), AppName(t.ApplicationID)} {
+				if err := checkCleanupName(ctx, name, owner, deployments.Get); err != nil {
+					return false, false, err
+				}
+				if err := checkCleanupName(ctx, name, owner, services.Get); err != nil {
+					return false, false, err
+				}
+				if err := checkCleanupName(ctx, name, owner, ingresses.Get); err != nil {
+					return false, false, err
+				}
+				// EndpointSlice 由 Kubernetes 回收。旧入口未消失时继续保留应用名。
+				slices, err := a.client.DiscoveryV1().EndpointSlices(runtimeNS).List(ctx, metav1.ListOptions{LabelSelector: labels.Set{discoveryv1.LabelServiceName: name}.String()})
+				if err != nil {
+					return false, false, err
+				}
+				pendingEndpoints = pendingEndpoints || len(slices.Items) != 0
+			}
+		} else {
+			name := DeployedNameFor(t.AppName, t.DeploymentName)
 			if err := checkCleanupName(ctx, name, owner, deployments.Get); err != nil {
 				return false, false, err
 			}
@@ -151,12 +199,12 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 			if err := checkCleanupName(ctx, name, owner, ingresses.Get); err != nil {
 				return false, false, err
 			}
-			// EndpointSlice 由 Kubernetes 回收。旧入口未消失时继续保留应用名。
+			// EndpointSlice 由 Kubernetes 回收。旧入口未消失时继续保留本部署。
 			slices, err := a.client.DiscoveryV1().EndpointSlices(runtimeNS).List(ctx, metav1.ListOptions{LabelSelector: labels.Set{discoveryv1.LabelServiceName: name}.String()})
 			if err != nil {
 				return false, false, err
 			}
-			pendingEndpoints = pendingEndpoints || len(slices.Items) != 0
+			pendingEndpoints = len(slices.Items) != 0
 		}
 		runtime, err := collectCleanup(ctx, owner,
 			cleanupKind(deployments.List, deployments.Delete), cleanupKind(replicas.List, replicas.Delete),

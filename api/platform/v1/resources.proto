@@ -34,6 +34,14 @@ service ApplicationService {
   rpc ListApplicationEnvironments(ListApplicationEnvironmentsRequest) returns (ListApplicationEnvironmentsResponse);
   rpc EnableApplicationEnvironment(EnableApplicationEnvironmentRequest) returns (EnableApplicationEnvironmentResponse);
   rpc DisableApplicationEnvironment(DisableApplicationEnvironmentRequest) returns (DisableApplicationEnvironmentResponse);
+  // Application × deployment slot management (single-app multi-deployment):
+  // list the deployment slots of one environment, or create, update or delete
+  // one. The (environment_id, cluster_id) binding and the slug are immutable
+  // after creation; the built-in "default" deployment cannot be deleted.
+  rpc ListApplicationDeployments(ListApplicationDeploymentsRequest) returns (ListApplicationDeploymentsResponse);
+  rpc CreateApplicationDeployment(CreateApplicationDeploymentRequest) returns (CreateApplicationDeploymentResponse);
+  rpc UpdateApplicationDeployment(UpdateApplicationDeploymentRequest) returns (UpdateApplicationDeploymentResponse);
+  rpc DeleteApplicationDeployment(DeleteApplicationDeploymentRequest) returns (DeleteApplicationDeploymentResponse);
 }
 message Workspace {
   string id = 1; string name = 2; string slug = 3; string description = 4;
@@ -154,3 +162,54 @@ message EnableApplicationEnvironmentRequest { string workspace_id = 1; string ap
 message EnableApplicationEnvironmentResponse { ApplicationEnvironment environment = 1; }
 message DisableApplicationEnvironmentRequest { string workspace_id = 1; string application_id = 2; string environment_id = 3; }
 message DisableApplicationEnvironmentResponse {}
+
+// One deployment slot of an application in one environment: an immutable
+// (environment_id, cluster_id) binding with its own runtime summary. The
+// built-in default deployment (slug "default") always exists and cannot be
+// deleted; non-default slots carry an independent 6-char address suffix and
+// their own runtime config, releases, operations, runtime state and domain
+// claims, scoped by deployment_name.
+message ApplicationDeployment {
+  string id = 1;
+  string workspace_id = 2;
+  string application_id = 3;
+  string environment_id = 4;
+  string environment_slug = 5;
+  string cluster_id = 6;
+  string cluster_name = 7;
+  string slug = 8;
+  string name = 9;
+  string description = 10;
+  string address_suffix = 11;
+  string default_domain = 12;
+  string internal_host = 13;
+  string status = 14;
+  string observed_state = 15;
+  string serving_release_id = 16;
+  int32 desired_replicas = 17;
+  int32 ready_replicas = 18;
+  int64 latest_config_revision = 19;
+  bool latest_config_confirmed = 20;
+  string active_operation_state = 21;
+  int64 revision = 22;
+  string created_at = 23;
+  string updated_at = 24;
+}
+message ListApplicationDeploymentsRequest { string workspace_id = 1; string application_id = 2; string environment_id = 3; }
+message ListApplicationDeploymentsResponse { repeated ApplicationDeployment deployments = 1; }
+// cluster_id pins the immutable target cluster (must belong to the
+// environment's clusters); an empty cluster_id resolves to the environment's
+// default cluster. clone_from_deployment optionally seeds the new slot with a
+// draft copy of an existing deployment's latest confirmed config (custom
+// domains stripped, sensitive values re-encrypted).
+message CreateApplicationDeploymentRequest { string workspace_id = 1; string application_id = 2; string environment_id = 3; string cluster_id = 4; string slug = 5; string name = 6; string description = 7; string clone_from_deployment = 8; }
+message CreateApplicationDeploymentResponse { ApplicationDeployment deployment = 1; }
+// Only name and description are mutable, guarded by expected_revision;
+// environment_id, cluster_id and slug are strictly immutable.
+message UpdateApplicationDeploymentRequest { string workspace_id = 1; string application_id = 2; string environment_id = 3; string deployment_name = 4; string name = 5; string description = 6; int64 expected_revision = 7; }
+message UpdateApplicationDeploymentResponse { ApplicationDeployment deployment = 1; }
+// Deleting the built-in "default" deployment is rejected; non-default slots
+// must be stopped and free of in-flight operations. delete_volumes also
+// deletes the slot's persistent volumes.
+message DeleteApplicationDeploymentRequest { string workspace_id = 1; string application_id = 2; string environment_id = 3; string deployment_name = 4; bool delete_volumes = 5; }
+message DeleteApplicationDeploymentResponse { string state = 1; }

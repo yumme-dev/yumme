@@ -81,6 +81,12 @@ type Applications interface {
 	RemoveMember(context.Context, authorization.Principal, string, string, string) error
 	ListEnvironments(context.Context, authorization.Principal, string, string) ([]application.AppEnvironmentView, error)
 	EnableEnvironment(context.Context, authorization.Principal, string, string, string) (application.AppEnvironmentView, error)
+	// Deployment slot management on the immutable (environment, deployment)
+	// binding; blank env resolves to the default environment.
+	ListDeployments(context.Context, authorization.Principal, string, string, string) ([]application.AppDeploymentView, error)
+	CreateDeployment(context.Context, authorization.Principal, string, string, application.CreateDeploymentInput) (application.AppDeploymentView, error)
+	UpdateDeployment(context.Context, authorization.Principal, string, string, application.UpdateDeploymentInput) (application.AppDeploymentView, error)
+	DeleteDeployment(context.Context, authorization.Principal, string, string, string, string, bool) (string, error)
 }
 
 type BuildSecrets interface {
@@ -94,15 +100,17 @@ type BuildSecrets interface {
 
 type RuntimeConfigs interface {
 	Get(context.Context, authorization.Principal, string, string) (runtimeconfig.View, error)
-	GetForEnv(context.Context, authorization.Principal, string, string, string) (runtimeconfig.View, string, error)
 	GetRevision(context.Context, authorization.Principal, string, string, int64) (runtimeconfig.View, error)
-	GetRevisionForEnv(context.Context, authorization.Principal, string, string, string, int64) (runtimeconfig.View, string, error)
 	Save(context.Context, authorization.Principal, string, string, runtimeconfig.Input) (runtimeconfig.View, error)
-	SaveForEnv(context.Context, authorization.Principal, string, string, string, runtimeconfig.Input) (runtimeconfig.View, string, error)
 	Compare(context.Context, authorization.Principal, string, string, int64, int64) ([]runtimeconfigdomain.Change, error)
-	CompareForEnv(context.Context, authorization.Principal, string, string, string, int64, int64) ([]runtimeconfigdomain.Change, error)
 	RestoreRevision(context.Context, authorization.Principal, string, string, int64, int64, string) (runtimeconfig.View, error)
-	RestoreRevisionForEnv(context.Context, authorization.Principal, string, string, string, int64, int64, string) (runtimeconfig.View, string, error)
+	// Slot-scoped variants; blank env resolves to the default environment and
+	// blank deployment slug resolves to the built-in "default" slot.
+	GetForSlot(context.Context, authorization.Principal, string, string, string, string) (runtimeconfig.View, string, error)
+	GetRevisionForSlot(context.Context, authorization.Principal, string, string, string, string, int64) (runtimeconfig.View, string, error)
+	SaveForSlot(context.Context, authorization.Principal, string, string, string, string, runtimeconfig.Input) (runtimeconfig.View, string, error)
+	RestoreRevisionForSlot(context.Context, authorization.Principal, string, string, string, string, int64, int64, string) (runtimeconfig.View, string, error)
+	CompareForSlot(context.Context, authorization.Principal, string, string, string, string, int64, int64) ([]runtimeconfigdomain.Change, error)
 }
 
 type Sources interface {
@@ -129,16 +137,18 @@ type Builds interface {
 type Deployments interface {
 	Preview(context.Context, authorization.Principal, string, string, deployment.CreateInput, string) (deployment.PreviewResult, error)
 	GetStatus(context.Context, authorization.Principal, string, string) (deployment.Status, error)
-	GetStatusForEnv(context.Context, authorization.Principal, string, string, string) (deployment.Status, error)
+	// Slot-scoped observation; blank env resolves to the default environment
+	// and blank deployment slug resolves to the built-in "default" slot.
+	GetStatusForSlot(context.Context, authorization.Principal, string, string, string, string) (deployment.Status, error)
 	ListRuntimeLogs(context.Context, authorization.Principal, string, string, deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error)
-	ListRuntimeLogsForEnv(context.Context, authorization.Principal, string, string, string, deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error)
+	ListRuntimeLogsForSlot(context.Context, authorization.Principal, string, string, string, string, deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error)
 	ListRuntimeMetrics(context.Context, authorization.Principal, string, string, time.Time, time.Time) ([]deployment.RuntimeMetricSample, error)
-	ListRuntimeMetricsForEnv(context.Context, authorization.Principal, string, string, string, time.Time, time.Time) ([]deployment.RuntimeMetricSample, error)
+	ListRuntimeMetricsForSlot(context.Context, authorization.Principal, string, string, string, string, time.Time, time.Time) ([]deployment.RuntimeMetricSample, error)
 	CreateDeployment(context.Context, authorization.Principal, string, string, deployment.CreateInput) (deployment.Result, error)
 	PromoteDeployment(context.Context, authorization.Principal, string, string, deployment.PromoteInput) (deployment.DeployResult, error)
 	Get(context.Context, authorization.Principal, string, string, string) (deployment.Result, error)
 	List(context.Context, authorization.Principal, string, string, int, string) (deployment.Page, error)
-	ListForEnv(context.Context, authorization.Principal, string, string, string, int, string) (deployment.Page, error)
+	ListForSlot(context.Context, authorization.Principal, string, string, string, string, int, string) (deployment.Page, error)
 	Rollback(context.Context, authorization.Principal, string, string, deployment.RollbackInput) (deployment.Result, error)
 	Start(context.Context, authorization.Principal, string, string, deployment.ChangeInput) (deployment.Result, error)
 	Stop(context.Context, authorization.Principal, string, string, deployment.ChangeInput) (deployment.Result, error)

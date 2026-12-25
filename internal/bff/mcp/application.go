@@ -68,6 +68,38 @@ type appEnvironmentEnableInput struct {
 	EnvironmentID string `json:"environmentId" jsonschema:"目标部署环境 ID 或标识（slug）"`
 }
 
+type appDeploymentListInput struct {
+	appTarget
+	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+}
+
+type appDeploymentCreateInput struct {
+	appTarget
+	EnvironmentID       string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	ClusterID           string `json:"clusterId,omitempty" jsonschema:"可选集群 ID；留空使用环境默认集群"`
+	Slug                string `json:"slug" jsonschema:"部署标识（slug），同一环境内唯一；默认部署为 default"`
+	Name                string `json:"name" jsonschema:"部署显示名称"`
+	Description         string `json:"description,omitempty" jsonschema:"可选部署说明"`
+	CloneFromDeployment string `json:"cloneFromDeployment,omitempty" jsonschema:"可选来源部署标识；新部署将克隆其运行配置"`
+}
+
+type appDeploymentUpdateInput struct {
+	appTarget
+	EnvironmentID    string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName   string `json:"deploymentName" jsonschema:"目标部署标识（slug）"`
+	Name             string `json:"name" jsonschema:"新的部署显示名称"`
+	Description      string `json:"description,omitempty" jsonschema:"可选部署说明"`
+	ExpectedRevision int64  `json:"expectedRevision" jsonschema:"预期版本号"`
+}
+
+type appDeploymentDeleteInput struct {
+	appTarget
+	EnvironmentID  string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName string `json:"deploymentName" jsonschema:"目标部署标识（slug）；默认部署不可删除"`
+	DeleteVolumes  bool   `json:"deleteVolumes,omitempty" jsonschema:"进入等待删卷清理时是否同时删除持久卷"`
+	Confirmation   string `json:"confirmation" jsonschema:"须与 deploymentName 完全一致以确认删除部署"`
+}
+
 type buildSecretListInput struct {
 	appTarget
 	pageInput
@@ -259,6 +291,77 @@ func registerApplicationTools(server *sdk.Server, s scope) {
 				return nil, failure(err)
 			}
 			return out, nil
+		})
+		typedTool(server, "app_deployments_list", "列出应用在指定部署环境下的全部部署槽位及其运行状态、最新配置版本与在途发布。", annotations(true, false, true, false), func(ctx context.Context, in appDeploymentListInput) (any, *sdk.CallToolResult) {
+			if err := s.checkAuth(ctx); err != nil {
+				return nil, err
+			}
+			if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) {
+				return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")
+			}
+			deployments, err := s.services.Applications.ListDeployments(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID)
+			if err != nil {
+				return nil, failure(err)
+			}
+			if deployments == nil {
+				deployments = []application.AppDeploymentView{}
+			}
+			return map[string]any{"deployments": deployments}, nil
+		})
+		typedTool(server, "app_deployment_create", "在指定部署环境下创建新的部署槽位（可选克隆既有部署的运行配置），绑定固定集群与域名后缀。", annotations(false, false, true, false), func(ctx context.Context, in appDeploymentCreateInput) (any, *sdk.CallToolResult) {
+			if err := s.checkAuth(ctx); err != nil {
+				return nil, err
+			}
+			if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validOptionalEnv(in.ClusterID) || in.Slug == "" || in.Name == "" {
+				return nil, toolError("INVALID_ARGUMENT", "应用定位、部署标识或名称无效")
+			}
+			out, err := s.services.Applications.CreateDeployment(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, application.CreateDeploymentInput{
+				EnvironmentID:       in.EnvironmentID,
+				ClusterID:           in.ClusterID,
+				Slug:                in.Slug,
+				Name:                in.Name,
+				Description:         in.Description,
+				CloneFromDeployment: in.CloneFromDeployment,
+			})
+			if err != nil {
+				return nil, failure(err)
+			}
+			return map[string]any{"deployment": out}, nil
+		})
+		typedTool(server, "app_deployment_update", "修改指定部署槽位的显示名称与说明（需提供预期版本号）。", annotations(false, true, true, false), func(ctx context.Context, in appDeploymentUpdateInput) (any, *sdk.CallToolResult) {
+			if err := s.checkAuth(ctx); err != nil {
+				return nil, err
+			}
+			if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.DeploymentName == "" || in.Name == "" || in.ExpectedRevision < 1 {
+				return nil, toolError("INVALID_ARGUMENT", "应用定位、部署标识、名称或版本号无效")
+			}
+			out, err := s.services.Applications.UpdateDeployment(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, application.UpdateDeploymentInput{
+				EnvironmentID:    in.EnvironmentID,
+				DeploymentName:   in.DeploymentName,
+				Name:             in.Name,
+				Description:      in.Description,
+				ExpectedRevision: in.ExpectedRevision,
+			})
+			if err != nil {
+				return nil, failure(err)
+			}
+			return map[string]any{"deployment": out}, nil
+		})
+		typedTool(server, "app_deployment_delete", "删除指定部署槽位（默认部署不可删除）；确认名必须与部署标识完全一致，已部署过的槽位将进入清理流程。", annotations(false, true, true, true), func(ctx context.Context, in appDeploymentDeleteInput) (any, *sdk.CallToolResult) {
+			if err := s.checkAuth(ctx); err != nil {
+				return nil, err
+			}
+			if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.DeploymentName == "" || in.Confirmation == "" {
+				return nil, toolError("INVALID_ARGUMENT", "应用定位、部署标识或确认名无效")
+			}
+			if in.Confirmation != in.DeploymentName {
+				return nil, toolError("INVALID_ARGUMENT", "确认名必须与 deploymentName 完全一致")
+			}
+			state, err := s.services.Applications.DeleteDeployment(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName, in.DeleteVolumes)
+			if err != nil {
+				return nil, failure(err)
+			}
+			return map[string]any{"deploymentName": in.DeploymentName, "state": state}, nil
 		})
 	}
 	if s.services.BuildSecrets != nil {

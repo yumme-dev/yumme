@@ -5,8 +5,8 @@
 //   - It only executes against the application runtime namespace derived from
 //     the space slug ("prod-<space_slug>"); system namespaces are denied.
 //   - It only attaches to pods carrying the full Yumme ownership label set
-//     (managed-by + workspace + application); a pod missing any label or with
-//     mismatched identity is rejected.
+//     (managed-by + workspace + application + deployment); a pod missing any
+//     label or with mismatched identity is rejected.
 //   - The shell invocation is a strict allowlist; arbitrary commands never
 //     reach pods/exec.
 //
@@ -524,8 +524,10 @@ func (m *Manager) lookup(sessionID string) *execSession {
 //  1. namespace is always derived as "<env>-<space>" (defaulting to "prod");
 //     system namespaces and slugs the control plane could never have created
 //     are denied.
-//  2. The pod must carry all three ownership labels with exact values
-//     (managed-by, workspace, application).
+//  2. The pod must carry the full ownership label set with exact values
+//     (managed-by, workspace, application, deployment). An empty deployment
+//     name normalizes to the built-in "default" slot, so pods missing the
+//     yumme.dev/deployment label are always denied.
 //  3. An explicitly requested pod must additionally be Running; automatic
 //     selection prefers Running+Ready pods and falls back to Running.
 func (m *Manager) resolveTargetPod(ctx context.Context, cmd *platformv1.WorkerExecCommand) (namespace, podName, container string, err error) {
@@ -541,6 +543,10 @@ func (m *Manager) resolveTargetPod(ctx context.Context, cmd *platformv1.WorkerEx
 	if cmd.EnvironmentSlug != "" && !naming.ValidEnvironmentSlug(cmd.EnvironmentSlug) {
 		return "", "", "", fmt.Errorf("%w: environment slug does not map to a provisioned environment", ErrForbidden)
 	}
+	if cmd.DeploymentName != "" && !naming.ValidDeploymentSlug(cmd.DeploymentName) {
+		return "", "", "", fmt.Errorf("%w: deployment name is invalid", ErrForbidden)
+	}
+	deployName := naming.NormalizeDeploymentSlug(cmd.DeploymentName)
 	if len(validation.IsValidLabelValue(cmd.WorkspaceId)) != 0 || len(validation.IsValidLabelValue(cmd.ApplicationId)) != 0 {
 		return "", "", "", fmt.Errorf("%w: workspace/application ids are not valid ownership labels", ErrInvalid)
 	}
@@ -555,6 +561,7 @@ func (m *Manager) resolveTargetPod(ctx context.Context, cmd *platformv1.WorkerEx
 		kube.LabelManaged:     managedBy,
 		kube.LabelWorkspace:   cmd.WorkspaceId,
 		kube.LabelApplication: cmd.ApplicationId,
+		kube.LabelDeployment:  deployName,
 	}
 	var pod *corev1.Pod
 	if cmd.PodName != "" {

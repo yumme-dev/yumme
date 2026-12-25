@@ -102,23 +102,26 @@ type Input struct {
 }
 
 type View struct {
-	WorkspaceID   string       `json:"workspaceId"`
-	ApplicationID string       `json:"applicationId"`
-	Revision      int64        `json:"revision"`
-	Confirmed     bool         `json:"confirmed"`
-	Type          string       `json:"type"`
-	Port          int32        `json:"port"`
-	Probe         Probe        `json:"probe"`
-	Command       []string     `json:"command"`
-	Args          []string     `json:"args"`
-	Variables     []Variable   `json:"variables"`
-	Files         []ConfigFile `json:"files"`
-	Volumes       []Volume     `json:"volumes"`
-	Domains       []string     `json:"domains"`
-	ExtraPorts    []ExtraPort  `json:"extraPorts,omitempty"`
-	Resources     Resources    `json:"resources"`
-	Replicas      int32        `json:"replicas,omitempty"`
-	CreatedAt     time.Time    `json:"createdAt"`
+	WorkspaceID   string `json:"workspaceId"`
+	ApplicationID string `json:"applicationId"`
+	// DeploymentName is the deployment slot this revision belongs to (the
+	// built-in "default" slot for legacy single-slot applications).
+	DeploymentName string       `json:"deploymentName,omitempty"`
+	Revision       int64        `json:"revision"`
+	Confirmed      bool         `json:"confirmed"`
+	Type           string       `json:"type"`
+	Port           int32        `json:"port"`
+	Probe          Probe        `json:"probe"`
+	Command        []string     `json:"command"`
+	Args           []string     `json:"args"`
+	Variables      []Variable   `json:"variables"`
+	Files          []ConfigFile `json:"files"`
+	Volumes        []Volume     `json:"volumes"`
+	Domains        []string     `json:"domains"`
+	ExtraPorts     []ExtraPort  `json:"extraPorts,omitempty"`
+	Resources      Resources    `json:"resources"`
+	Replicas       int32        `json:"replicas,omitempty"`
+	CreatedAt      time.Time    `json:"createdAt"`
 }
 
 // Materialized 仅供已授权 worker 调度服务使用，不可作为浏览器/CLI/MCP DTO 返回。

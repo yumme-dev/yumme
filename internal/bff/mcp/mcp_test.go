@@ -16,6 +16,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
@@ -23,7 +24,7 @@ import (
 // 在同一个共享单例 handler 上交错调用，管理员可用的工具对成员必须始终
 // PERMISSION_DENIED；任何一次串号（成员拿到管理员结果或反之）都判定失败。
 func TestConcurrentRequestsWithDifferentPrincipalsAreIsolated(t *testing.T) {
-	ts, _, _, _ := fixture(t, true)
+	ts, _, _, _, _ := fixture(t, true)
 	defer ts.Close()
 	admin := connectClient(t, ts.URL+ResourcePath, "ym_pat_admin")
 	member := connectClient(t, ts.URL+ResourcePath, "ym_pat_member")
@@ -244,7 +245,7 @@ func builtinYAMLSpec(t *testing.T, id string) string {
 // MCP tools, env-scoped queries/mutations, and strict per-request principal
 // isolation across concurrent callers on the shared singleton server.
 func TestMCPMultiEnvironmentToolsAndIsolation(t *testing.T) {
-	ts, _, configs, _ := fixture(t, true)
+	ts, _, configs, _, _ := fixture(t, true)
 	defer ts.Close()
 
 	admin := connectClient(t, ts.URL+ResourcePath, "ym_pat_admin")
@@ -386,5 +387,261 @@ func TestMCPMultiEnvironmentToolsAndIsolation(t *testing.T) {
 	close(problems)
 	for problem := range problems {
 		t.Error(problem)
+	}
+}
+
+// TestMCPDeploymentSlotToolsAndForwarding verifies the 4 new application
+// deployment-slot management tools (including the delete confirmation gate)
+// and that the optional deploymentName / sourceDeploymentName /
+// targetDeploymentName arguments reach the slot-scoped domain methods.
+func TestMCPDeploymentSlotToolsAndForwarding(t *testing.T) {
+	ts, apps, configs, _, deploys := fixture(t, true)
+	defer ts.Close()
+
+	admin := connectClient(t, ts.URL+ResourcePath, "ym_pat_admin")
+	member := connectClient(t, ts.URL+ResourcePath, "ym_pat_member")
+
+	// 1. app_deployments_list lists both slots and forwards the optional environment.
+	listed := call(t, admin, "app_deployments_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"})
+	body := contentJSON(t, listed)
+	if listed.IsError || !strings.Contains(body, `"slug":"default"`) || !strings.Contains(body, `"slug":"worker"`) || !strings.Contains(body, `"clusterName":"worker-pool"`) {
+		t.Fatalf("app_deployments_list failed: %s", body)
+	}
+	if apps.lastDeploymentsEnv != "" {
+		t.Fatalf("expected blank env forwarded, got %q", apps.lastDeploymentsEnv)
+	}
+	listedStaging := call(t, admin, "app_deployments_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging"})
+	if listedStaging.IsError || apps.lastDeploymentsEnv != "staging" {
+		t.Fatalf("app_deployments_list env forwarding failed: %q %s", apps.lastDeploymentsEnv, contentJSON(t, listedStaging))
+	}
+	// 2. app_deployment_create forwards all inputs; self-clone is rejected below.
+	created := call(t, admin, "app_deployment_create", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging",
+		"clusterId": "cluster_9", "slug": "canary", "name": "Canary", "description": "金丝雀", "cloneFromDeployment": "worker",
+	})
+	createdJSON := contentJSON(t, created)
+	if created.IsError || !strings.Contains(createdJSON, `"slug":"canary"`) || !strings.Contains(createdJSON, `"name":"Canary"`) {
+		t.Fatalf("app_deployment_create failed: %s", createdJSON)
+	}
+	apps.mu.Lock()
+	capturedCreate := apps.lastCreateDeployment
+	apps.mu.Unlock()
+	if capturedCreate.Slug != "canary" || capturedCreate.Name != "Canary" || capturedCreate.Description != "金丝雀" || capturedCreate.ClusterID != "cluster_9" || capturedCreate.CloneFromDeployment != "worker" || capturedCreate.EnvironmentID != "staging" {
+		t.Fatalf("create inputs not forwarded: %+v", capturedCreate)
+	}
+	deniedCreate := call(t, member, "app_deployment_create", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "slug": "x", "name": "x"})
+	if !deniedCreate.IsError || !strings.Contains(contentJSON(t, deniedCreate), "PERMISSION_DENIED") {
+		t.Fatalf("member app_deployment_create must be denied: %s", contentJSON(t, deniedCreate))
+	}
+	selfClone := call(t, admin, "app_deployment_create", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "slug": "same", "name": "Same", "cloneFromDeployment": "same"})
+	if !selfClone.IsError || !strings.Contains(contentJSON(t, selfClone), "INVALID_ARGUMENT") {
+		t.Fatalf("self clone must be rejected: %s", contentJSON(t, selfClone))
+	}
+
+	// 3. app_deployment_update forwards name/description/expectedRevision.
+	updated := call(t, admin, "app_deployment_update", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging",
+		"deploymentName": "canary", "name": "Canary v2", "description": "更新说明", "expectedRevision": 3,
+	})
+	updatedJSON := contentJSON(t, updated)
+	if updated.IsError || !strings.Contains(updatedJSON, `"name":"Canary v2"`) || !strings.Contains(updatedJSON, `"revision":4`) {
+		t.Fatalf("app_deployment_update failed: %s", updatedJSON)
+	}
+	apps.mu.Lock()
+	capturedUpdate := apps.lastUpdateDeployment
+	apps.mu.Unlock()
+	if capturedUpdate.DeploymentName != "canary" || capturedUpdate.Name != "Canary v2" || capturedUpdate.Description != "更新说明" || capturedUpdate.ExpectedRevision != 3 || capturedUpdate.EnvironmentID != "staging" {
+		t.Fatalf("update inputs not forwarded: %+v", capturedUpdate)
+	}
+	stale := call(t, admin, "app_deployment_update", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "canary", "name": "x", "expectedRevision": 0})
+	if !stale.IsError || !strings.Contains(contentJSON(t, stale), "INVALID_ARGUMENT") {
+		t.Fatalf("expectedRevision<1 must be rejected: %s", contentJSON(t, stale))
+	}
+
+	// 4. app_deployment_delete requires confirmation == deploymentName before calling the domain.
+	badConfirm := call(t, admin, "app_deployment_delete", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "canary", "confirmation": "canary-other"})
+	if !badConfirm.IsError || !strings.Contains(contentJSON(t, badConfirm), "INVALID_ARGUMENT") {
+		t.Fatalf("mismatched confirmation must be rejected: %s", contentJSON(t, badConfirm))
+	}
+	apps.mu.Lock()
+	leaked := apps.lastDeleteSlug
+	apps.mu.Unlock()
+	if leaked != "" {
+		t.Fatalf("delete must not reach the domain on mismatched confirmation, got %q", leaked)
+	}
+	deleted := call(t, admin, "app_deployment_delete", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging", "deploymentName": "canary", "confirmation": "canary"})
+	deletedJSON := contentJSON(t, deleted)
+	if deleted.IsError || !strings.Contains(deletedJSON, `"state":"DELETED"`) || !strings.Contains(deletedJSON, `"deploymentName":"canary"`) {
+		t.Fatalf("app_deployment_delete failed: %s", deletedJSON)
+	}
+	pending := call(t, admin, "app_deployment_delete", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging", "deploymentName": "canary", "deleteVolumes": true, "confirmation": "canary"})
+	if pending.IsError || !strings.Contains(contentJSON(t, pending), `"state":"PENDING"`) {
+		t.Fatalf("deleteVolumes forwarding failed: %s", contentJSON(t, pending))
+	}
+	apps.mu.Lock()
+	deleteEnv, deleteVolumes := apps.lastDeleteEnv, apps.lastDeleteVolumes
+	apps.mu.Unlock()
+	if deleteEnv != "staging" || !deleteVolumes {
+		t.Fatalf("delete env/volumes not forwarded: env=%q volumes=%v", deleteEnv, deleteVolumes)
+	}
+	deniedDelete := call(t, member, "app_deployment_delete", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "canary", "confirmation": "canary"})
+	if !deniedDelete.IsError || !strings.Contains(contentJSON(t, deniedDelete), "PERMISSION_DENIED") {
+		t.Fatalf("member app_deployment_delete must be denied: %s", contentJSON(t, deniedDelete))
+	}
+
+	// 5. deploymentName forwarding on runtime_config tools.
+	cfg := call(t, admin, "runtime_config_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging", "deploymentName": "worker"})
+	if cfg.IsError || !strings.Contains(contentJSON(t, cfg), `"revision":7`) {
+		t.Fatalf("runtime_config_get with deploymentName failed: %s", contentJSON(t, cfg))
+	}
+	configs.mu.Lock()
+	if configs.lastEnv != "staging" || configs.lastDeploy != "worker" {
+		t.Fatalf("runtime_config_get slot not forwarded: env=%q deploy=%q", configs.lastEnv, configs.lastDeploy)
+	}
+	configs.mu.Unlock()
+	cfgRev := call(t, admin, "runtime_config_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "worker", "revision": 4})
+	if cfgRev.IsError || !strings.Contains(contentJSON(t, cfgRev), `"revision":4`) {
+		t.Fatalf("runtime_config_get revision+deploymentName failed: %s", contentJSON(t, cfgRev))
+	}
+	saved := call(t, admin, "runtime_config_save", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "worker",
+		"config": runtimeconfig.Input{Type: "HTTP", Port: 8080, ExpectedRevision: 1, IdempotencyKey: "rc-worker-1"},
+	})
+	if saved.IsError || !strings.Contains(contentJSON(t, saved), `"revision":1`) {
+		t.Fatalf("runtime_config_save with deploymentName failed: %s", contentJSON(t, saved))
+	}
+	compared := call(t, admin, "runtime_config_compare", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "worker", "baseRevision": 1, "targetRevision": 2})
+	if compared.IsError || !strings.Contains(contentJSON(t, compared), `"Field":"port"`) {
+		t.Fatalf("runtime_config_compare with deploymentName failed: %s", contentJSON(t, compared))
+	}
+	restored := call(t, admin, "runtime_config_restore", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "worker", "sourceRevision": 1, "expectedRevision": 5, "idempotencyKey": "rc-worker-restore"})
+	if restored.IsError || !strings.Contains(contentJSON(t, restored), `"revision":3`) {
+		t.Fatalf("runtime_config_restore with deploymentName failed: %s", contentJSON(t, restored))
+	}
+	configs.mu.Lock()
+	if configs.lastDeploy != "worker" {
+		t.Fatalf("runtime_config slot not forwarded: %q", configs.lastDeploy)
+	}
+	configs.mu.Unlock()
+	// Blank deploymentName keeps resolving the default slot.
+	call(t, admin, "runtime_config_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"})
+	configs.mu.Lock()
+	if configs.lastDeploy != "" {
+		t.Fatalf("blank deploymentName must stay blank on the wire, got %q", configs.lastDeploy)
+	}
+	configs.mu.Unlock()
+
+	// 6. deploymentName forwarding on observation and release tools.
+	status := call(t, admin, "runtime_status", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "worker"})
+	if status.IsError || !strings.Contains(contentJSON(t, status), `"environmentSlug":"prod"`) {
+		t.Fatalf("runtime_status with deploymentName failed: %s", contentJSON(t, status))
+	}
+	logs := call(t, admin, "runtime_logs", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "worker"})
+	if logs.IsError {
+		t.Fatalf("runtime_logs with deploymentName failed: %s", contentJSON(t, logs))
+	}
+	metrics := call(t, admin, "runtime_metrics", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "worker"})
+	if metrics.IsError || !strings.Contains(contentJSON(t, metrics), `"CPUNanoCores":123`) {
+		t.Fatalf("runtime_metrics with deploymentName failed: %s", contentJSON(t, metrics))
+	}
+	opList := call(t, admin, "deployment_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "worker"})
+	if opList.IsError || !strings.Contains(contentJSON(t, opList), `"id":"rel_prod"`) {
+		t.Fatalf("deployment_list with deploymentName failed: %s", contentJSON(t, opList))
+	}
+	deploys.mu.Lock()
+	if deploys.lastDeploy != "worker" {
+		deploys.mu.Unlock()
+		t.Fatalf("observation slot not forwarded: %q", deploys.lastDeploy)
+	}
+	deploys.mu.Unlock()
+
+	expected := map[string]any{"generation": 3, "servingReleaseId": "", "configRevision": 2}
+	preview := call(t, admin, "deployment_preview", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging", "deploymentName": "worker",
+		"imageRef": "ghcr.io/acme/demo:v1", "runtimeConfigRevision": 2, "expectedPolicyRevision": 5, "expected": expected,
+	})
+	if preview.IsError || !strings.Contains(contentJSON(t, preview), "sha256:abc") {
+		t.Fatalf("deployment_preview with deploymentName failed: %s", contentJSON(t, preview))
+	}
+	release := call(t, admin, "deployment_create", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging", "deploymentName": "worker",
+		"artifactId": "", "imageRef": "ghcr.io/acme/demo:v1", "runtimeConfigRevision": 2, "expectedPolicyRevision": 5, "expected": expected, "idempotencyKey": "deploy-worker-1",
+	})
+	if release.IsError || !strings.Contains(contentJSON(t, release), `"id":"rel_staging"`) {
+		t.Fatalf("deployment_create with deploymentName failed: %s", contentJSON(t, release))
+	}
+	deploys.mu.Lock()
+	capturedDeployCreate := deploys.lastCreate
+	deploys.mu.Unlock()
+	if capturedDeployCreate.DeploymentName != "worker" || capturedDeployCreate.EnvironmentID != "staging" {
+		t.Fatalf("deploy slot not forwarded: %+v", capturedDeployCreate)
+	}
+	rolledBack := call(t, admin, "deployment_rollback", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "worker", "targetReleaseId": "rel_9",
+		"expectedPolicyRevision": 5, "expected": expected, "idempotencyKey": "rb-worker-1",
+	})
+	if rolledBack.IsError || !strings.Contains(contentJSON(t, rolledBack), `"id":"rel_rb_prod"`) {
+		t.Fatalf("deployment_rollback with deploymentName failed: %s", contentJSON(t, rolledBack))
+	}
+	deploys.mu.Lock()
+	capturedRollback := deploys.lastRollback
+	deploys.mu.Unlock()
+	if capturedRollback.DeploymentName != "worker" || capturedRollback.TargetReleaseID != "rel_9" {
+		t.Fatalf("rollback slot not forwarded: %+v", capturedRollback)
+	}
+	started := call(t, admin, "runtime_start", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a", "deploymentName": "worker",
+		"expected": expected, "idempotencyKey": "start-worker-1",
+	})
+	if started.IsError || !strings.Contains(contentJSON(t, started), `"action":"START"`) {
+		t.Fatalf("runtime_start with deploymentName failed: %s", contentJSON(t, started))
+	}
+	deploys.mu.Lock()
+	capturedChange := deploys.lastChange
+	deploys.mu.Unlock()
+	if capturedChange.DeploymentName != "worker" {
+		t.Fatalf("change slot not forwarded: %+v", capturedChange)
+	}
+
+	// 7. deployment_promote forwards sourceDeploymentName / targetDeploymentName.
+	promoted := call(t, admin, "deployment_promote", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a",
+		"sourceEnvironmentId": "staging", "targetEnvironmentId": "prod",
+		"sourceDeploymentName": "default", "targetDeploymentName": "worker",
+		"runtimeConfigRevision": 2, "expectedPolicyRevision": 5, "idempotencyKey": "promote-slot-1",
+	})
+	promotedJSON := contentJSON(t, promoted)
+	if promoted.IsError || !strings.Contains(promotedJSON, `"id":"rel_promoted"`) {
+		t.Fatalf("deployment_promote with deployment slots failed: %s", promotedJSON)
+	}
+	deploys.mu.Lock()
+	capturedPromote := deploys.lastPromote
+	deploys.mu.Unlock()
+	if capturedPromote.SourceDeploymentName != "default" || capturedPromote.TargetDeploymentName != "worker" {
+		t.Fatalf("promote slots not forwarded: %+v", capturedPromote)
+	}
+	// Same env + same slot stays rejected; same env cross-slot is allowed by the fake.
+	sameSlot := call(t, admin, "deployment_promote", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a",
+		"sourceEnvironmentId": "prod", "targetEnvironmentId": "prod",
+		"sourceDeploymentName": "worker", "targetDeploymentName": "worker", "idempotencyKey": "promote-same-slot",
+	})
+	if !sameSlot.IsError || !strings.Contains(contentJSON(t, sameSlot), "INVALID_ARGUMENT") {
+		t.Fatalf("same-slot promote must fail: %s", contentJSON(t, sameSlot))
+	}
+	crossSlot := call(t, admin, "deployment_promote", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a",
+		"sourceEnvironmentId": "prod", "targetEnvironmentId": "prod",
+		"sourceDeploymentName": "default", "targetDeploymentName": "worker", "idempotencyKey": "promote-cross-slot",
+	})
+	if crossSlot.IsError || !strings.Contains(contentJSON(t, crossSlot), `"id":"rel_promoted"`) {
+		t.Fatalf("same-env cross-slot promote must be allowed: %s", contentJSON(t, crossSlot))
+	}
+	deniedPromote := call(t, member, "deployment_promote", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a",
+		"sourceEnvironmentId": "staging", "targetEnvironmentId": "prod", "idempotencyKey": "promote-member",
+	})
+	if !deniedPromote.IsError || !strings.Contains(contentJSON(t, deniedPromote), "PERMISSION_DENIED") {
+		t.Fatalf("member deployment_promote must be denied: %s", contentJSON(t, deniedPromote))
 	}
 }

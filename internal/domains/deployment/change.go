@@ -9,6 +9,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -18,9 +19,11 @@ func (s *Service) Stop(ctx context.Context, p authorization.Principal, ws, app s
 }
 
 // StoppedForArchive 判断应用能否安全归档：从未部署（无运行状态行）或期望状态
-// 和实际观察都已停止且无在途操作。停止失败也会清除在途标记，只有副本归零证据才能支持归档。
-// 调用方须持有应用的写授权，
-// 方法自身只读运行事实，供应用域归档边界经显式接口依赖。
+// 和实际观察都已停止且无在途操作。查询按 (workspace_id, application_id) 全量
+// 扫描，天然覆盖该应用在全部环境、全部部署槽位（default/worker/…）的运行状态
+// 行：任何一个槽位仍在运行或有在途操作都会阻止归档。停止失败也会清除在途标记，
+// 只有副本归零证据才能支持归档。调用方须持有应用的写授权，方法自身只读运行事实，
+// 供应用域归档边界经显式接口依赖。
 func (s *Service) StoppedForArchive(tx *gorm.DB, ws, app string) (bool, error) {
 	var rows []struct {
 		DesiredState      string
@@ -93,6 +96,7 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 	var selected releaseRecord
 	var duplicate bool
 	var resolvedEnv envSpec
+	var resolvedDeploy string
 	prepare := func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, ws, app, auth); err != nil {
 			return err
@@ -101,17 +105,22 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 		if err != nil {
 			return err
 		}
+		deploy, err := normalizeDeployment(in.DeploymentName)
+		if err != nil {
+			return err
+		}
 		resolvedEnv = env
-		idempAction := idempotencyActionForEnv(action, app, env)
+		resolvedDeploy = deploy
+		idempAction := idempotencyAction(action, app, env, deploy)
 		result, duplicate, err = existing(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash)
 		if err != nil || duplicate {
 			return err
 		}
-		state, err := readState(tx, ws, app, env.ID)
+		state, err := readState(tx, ws, app, env.ID, deploy)
 		if err != nil {
 			return err
 		}
-		if err = s.checkExpected(tx, ws, app, env.ID, state, in.Expected); err != nil {
+		if err = s.checkExpected(tx, ws, app, env.ID, deploy, state, in.Expected); err != nil {
 			result, duplicate, err = resolveIdempotentConflict(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash, err)
 			return err
 		}
@@ -129,7 +138,7 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 		if id == "" {
 			return invalid("应用尚无可运行的发布")
 		}
-		selected, err = readReleaseInEnv(tx, ws, app, env.ID, id)
+		selected, err = readReleaseInSlot(tx, ws, app, env.ID, deploy, id)
 		if err != nil {
 			return err
 		}
@@ -141,7 +150,7 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 					return err
 				}
 			}
-			_, err = s.materializeForEnv(tx, ws, app, env.ID, selected.RuntimeConfigRevision)
+			_, err = s.materializeForSlot(tx, ws, app, env.ID, deploy, selected.RuntimeConfigRevision)
 		}
 		return err
 	}
@@ -171,7 +180,7 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 		if selected.ID != verified {
 			return authorization.ErrConflict
 		}
-		state, err := readState(tx, ws, app, resolvedEnv.ID)
+		state, err := readState(tx, ws, app, resolvedEnv.ID, resolvedDeploy)
 		if err != nil {
 			return err
 		}
@@ -184,7 +193,7 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 				return err
 			}
 		}
-		idempAction := idempotencyActionForEnv(action, app, resolvedEnv)
+		idempAction := idempotencyAction(action, app, resolvedEnv, resolvedDeploy)
 		op, err := newOperation(tx, &state, selected, current.UserID, action, idempAction, in.IdempotencyKey, hash, nil)
 		if err != nil {
 			return err
@@ -219,14 +228,26 @@ func (s *Service) Get(ctx context.Context, p authorization.Principal, ws, app, o
 	return result, err
 }
 func (s *Service) List(ctx context.Context, p authorization.Principal, ws, app string, limit int, cursor string) (Page, error) {
-	return s.ListForEnv(ctx, p, ws, app, "", limit, cursor)
+	return s.ListForSlot(ctx, p, ws, app, "", naming.DefaultDeploymentSlug, limit, cursor)
 }
 
 // ListForEnv lists deployment operations (paired with their release snapshots)
-// scoped to the resolved environment (empty = default environment).
+// scoped to the resolved environment's built-in default deployment slot (empty
+// = default environment).
 func (s *Service) ListForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, limit int, cursor string) (Page, error) {
+	return s.ListForSlot(ctx, p, ws, app, envIDOrSlug, naming.DefaultDeploymentSlug, limit, cursor)
+}
+
+// ListForSlot lists deployment operations (paired with their release
+// snapshots) scoped to one deployment slot of the resolved environment (empty
+// env = default environment, empty slug = built-in default slot).
+func (s *Service) ListForSlot(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string, limit int, cursor string) (Page, error) {
+	deploy, err := normalizeDeployment(deploymentSlug)
+	if err != nil {
+		return Page{Items: []Result{}}, err
+	}
 	result := Page{Items: []Result{}}
-	scope := "deployments:" + ws + ":" + app + ":" + p.UserID + ":" + p.TokenID
+	scope := "deployments:" + ws + ":" + app + ":" + p.UserID + ":" + p.TokenID + ":" + deploy
 	if envIDOrSlug != "" {
 		scope += ":" + envIDOrSlug
 	}
@@ -242,7 +263,7 @@ func (s *Service) ListForEnv(ctx context.Context, p authorization.Principal, ws,
 		if err != nil {
 			return err
 		}
-		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, env.ID)
+		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, env.ID, deploy)
 		if after != "" {
 			query = query.Where("id > ?", after)
 		}
@@ -267,10 +288,21 @@ func (s *Service) ListForEnv(ctx context.Context, p authorization.Principal, ws,
 }
 
 // ListReleases lists immutable release snapshots scoped to the resolved
-// environment (empty = default environment).
+// environment's built-in default deployment slot (empty = default environment).
 func (s *Service) ListReleases(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, limit int, cursor string) (ReleasePage, error) {
+	return s.ListReleasesForSlot(ctx, p, ws, app, envIDOrSlug, naming.DefaultDeploymentSlug, limit, cursor)
+}
+
+// ListReleasesForSlot lists immutable release snapshots scoped to one
+// deployment slot of the resolved environment (empty env = default
+// environment, empty slug = built-in default slot).
+func (s *Service) ListReleasesForSlot(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string, limit int, cursor string) (ReleasePage, error) {
+	deploy, err := normalizeDeployment(deploymentSlug)
+	if err != nil {
+		return ReleasePage{Items: []ReleaseView{}}, err
+	}
 	result := ReleasePage{Items: []ReleaseView{}}
-	scope := "releases:" + ws + ":" + app + ":" + p.UserID + ":" + p.TokenID
+	scope := "releases:" + ws + ":" + app + ":" + p.UserID + ":" + p.TokenID + ":" + deploy
 	if envIDOrSlug != "" {
 		scope += ":" + envIDOrSlug
 	}
@@ -286,7 +318,7 @@ func (s *Service) ListReleases(ctx context.Context, p authorization.Principal, w
 		if err != nil {
 			return err
 		}
-		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, env.ID)
+		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, env.ID, deploy)
 		if after != "" {
 			query = query.Where("id > ?", after)
 		}
@@ -307,10 +339,21 @@ func (s *Service) ListReleases(ctx context.Context, p authorization.Principal, w
 }
 
 // ListOperations lists deployment operations scoped to the resolved
-// environment (empty = default environment).
+// environment's built-in default deployment slot (empty = default environment).
 func (s *Service) ListOperations(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, limit int, cursor string) (OperationPage, error) {
+	return s.ListOperationsForSlot(ctx, p, ws, app, envIDOrSlug, naming.DefaultDeploymentSlug, limit, cursor)
+}
+
+// ListOperationsForSlot lists deployment operations scoped to one deployment
+// slot of the resolved environment (empty env = default environment, empty
+// slug = built-in default slot).
+func (s *Service) ListOperationsForSlot(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string, limit int, cursor string) (OperationPage, error) {
+	deploy, err := normalizeDeployment(deploymentSlug)
+	if err != nil {
+		return OperationPage{Items: []Operation{}}, err
+	}
 	result := OperationPage{Items: []Operation{}}
-	scope := "operations:" + ws + ":" + app + ":" + p.UserID + ":" + p.TokenID
+	scope := "operations:" + ws + ":" + app + ":" + p.UserID + ":" + p.TokenID + ":" + deploy
 	if envIDOrSlug != "" {
 		scope += ":" + envIDOrSlug
 	}
@@ -326,7 +369,7 @@ func (s *Service) ListOperations(ctx context.Context, p authorization.Principal,
 		if err != nil {
 			return err
 		}
-		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, env.ID)
+		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, env.ID, deploy)
 		if after != "" {
 			query = query.Where("id > ?", after)
 		}
@@ -347,14 +390,25 @@ func (s *Service) ListOperations(ctx context.Context, p authorization.Principal,
 }
 
 func (s *Service) GetStatus(ctx context.Context, p authorization.Principal, ws, app string) (Status, error) {
-	return s.GetStatusForEnv(ctx, p, ws, app, "")
+	return s.GetStatusForSlot(ctx, p, ws, app, "", naming.DefaultDeploymentSlug)
 }
 
 // GetStatusForEnv returns the runtime status of an application in the resolved
-// environment (empty = default environment).
+// environment's built-in default deployment slot (empty = default environment).
 func (s *Service) GetStatusForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string) (Status, error) {
+	return s.GetStatusForSlot(ctx, p, ws, app, envIDOrSlug, naming.DefaultDeploymentSlug)
+}
+
+// GetStatusForSlot returns the runtime status of one deployment slot of the
+// resolved environment (empty env = default environment, empty slug =
+// built-in default slot).
+func (s *Service) GetStatusForSlot(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string) (Status, error) {
+	deploy, err := normalizeDeployment(deploymentSlug)
+	if err != nil {
+		return Status{}, err
+	}
 	var result Status
-	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, ws, app, authorization.RuntimeRead); err != nil {
 			return err
 		}
@@ -362,7 +416,7 @@ func (s *Service) GetStatusForEnv(ctx context.Context, p authorization.Principal
 		if err != nil {
 			return err
 		}
-		v, err := readState(tx, ws, app, env.ID)
+		v, err := readState(tx, ws, app, env.ID, deploy)
 		if err != nil {
 			return err
 		}
@@ -378,7 +432,7 @@ func (s *Service) GetStatusForEnv(ctx context.Context, p authorization.Principal
 		if v.LastObservedAt != nil && time.Since(*v.LastObservedAt) > 90*time.Second && observed != Stopped {
 			observed = Unknown
 		}
-		result = Status{WorkspaceID: ws, ApplicationID: app, EnvironmentID: env.ID, EnvironmentSlug: env.Slug, Generation: v.Generation, DesiredState: v.DesiredState, DesiredReleaseID: text(v.DesiredReleaseID), ServingReleaseID: text(v.ServingReleaseID), ServingGeneration: v.ServingGeneration, ServingConfigRevision: servingConfigRevision, ObservedGeneration: v.ObservedGeneration, ObservedState: observed, DesiredReplicas: v.DesiredReplicas, ReadyReplicas: v.ReadyReplicas, ActiveOperationID: text(v.ActiveOperationID), LastObservedAt: v.LastObservedAt}
+		result = Status{WorkspaceID: ws, ApplicationID: app, EnvironmentID: env.ID, EnvironmentSlug: env.Slug, DeploymentName: deploy, Generation: v.Generation, DesiredState: v.DesiredState, DesiredReleaseID: text(v.DesiredReleaseID), ServingReleaseID: text(v.ServingReleaseID), ServingGeneration: v.ServingGeneration, ServingConfigRevision: servingConfigRevision, ObservedGeneration: v.ObservedGeneration, ObservedState: observed, DesiredReplicas: v.DesiredReplicas, ReadyReplicas: v.ReadyReplicas, ActiveOperationID: text(v.ActiveOperationID), LastObservedAt: v.LastObservedAt}
 		return nil
 	})
 	return result, err
@@ -394,7 +448,8 @@ func (s *Service) CheckGeneration(ctx context.Context, worker WorkerIdentity, ws
 		if err := tx.First(&op, "id = ? AND workspace_id = ? AND application_id = ?", operationID, ws, app).Error; err != nil {
 			return missing(err)
 		}
-		state, err := readState(tx, ws, app, op.EnvironmentID)
+		// 归一化的操作槽位参与状态行定位：default 与 worker 并行部署各查各的状态行。
+		state, err := readState(tx, ws, app, op.EnvironmentID, op.DeploymentName)
 		if err != nil {
 			return err
 		}

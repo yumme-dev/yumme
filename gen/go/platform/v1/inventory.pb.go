@@ -493,8 +493,11 @@ type ExecutionSummary struct {
 	// Resolved deployment environment; "" resolves to the built-in default.
 	EnvironmentId   string `protobuf:"bytes,12,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	EnvironmentSlug string `protobuf:"bytes,13,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Resolved deployment slot within the environment; "" resolves to the
+	// built-in default deployment.
+	DeploymentName string `protobuf:"bytes,14,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ExecutionSummary) Reset() {
@@ -614,6 +617,13 @@ func (x *ExecutionSummary) GetEnvironmentId() string {
 func (x *ExecutionSummary) GetEnvironmentSlug() string {
 	if x != nil {
 		return x.EnvironmentSlug
+	}
+	return ""
+}
+
+func (x *ExecutionSummary) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
 	}
 	return ""
 }
@@ -1753,6 +1763,7 @@ type ResolveExecutionRequest struct {
 	ExpectedPolicyRevision int64                  `protobuf:"varint,3,opt,name=expected_policy_revision,json=expectedPolicyRevision,proto3" json:"expected_policy_revision,omitempty"`
 	Runtime                bool                   `protobuf:"varint,4,opt,name=runtime,proto3" json:"runtime,omitempty"`
 	EnvironmentId          string                 `protobuf:"bytes,5,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName         string                 `protobuf:"bytes,6,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -1818,6 +1829,13 @@ func (x *ResolveExecutionRequest) GetRuntime() bool {
 func (x *ResolveExecutionRequest) GetEnvironmentId() string {
 	if x != nil {
 		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *ResolveExecutionRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
 	}
 	return ""
 }
@@ -4714,7 +4732,7 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x15auto_recovery_enabled\x18\t \x01(\bR\x13autoRecoveryEnabled\x12\x1d\n" +
 	"\n" +
 	"created_at\x18\n" +
-	" \x01(\tR\tcreatedAt\"\xb5\x04\n" +
+	" \x01(\tR\tcreatedAt\"\xde\x04\n" +
 	"\x10ExecutionSummary\x12'\n" +
 	"\x0fpolicy_revision\x18\x01 \x01(\x03R\x0epolicyRevision\x12\x1a\n" +
 	"\bplatform\x18\x02 \x01(\tR\bplatform\x12\x1d\n" +
@@ -4730,7 +4748,8 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	" \x01(\bR\x05ready\x12\x16\n" +
 	"\x06reason\x18\v \x01(\tR\x06reason\x12%\n" +
 	"\x0eenvironment_id\x18\f \x01(\tR\renvironmentId\x12)\n" +
-	"\x10environment_slug\x18\r \x01(\tR\x0fenvironmentSlug\"C\n" +
+	"\x10environment_slug\x18\r \x01(\tR\x0fenvironmentSlug\x12'\n" +
+	"\x0fdeployment_name\x18\x0e \x01(\tR\x0edeploymentName\"C\n" +
 	"\x13ListClustersRequest\x12\x14\n" +
 	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x16\n" +
 	"\x06cursor\x18\x02 \x01(\tR\x06cursor\"i\n" +
@@ -4813,13 +4832,14 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x15auto_recovery_enabled\x18\b \x01(\bR\x13autoRecoveryEnabled\x12+\n" +
 	"\x11expected_revision\x18\t \x01(\x03R\x10expectedRevision\"S\n" +
 	"\x1bSaveExecutionPolicyResponse\x124\n" +
-	"\x06policy\x18\x01 \x01(\v2\x1c.platform.v1.ExecutionPolicyR\x06policy\"\xde\x01\n" +
+	"\x06policy\x18\x01 \x01(\v2\x1c.platform.v1.ExecutionPolicyR\x06policy\"\x87\x02\n" +
 	"\x17ResolveExecutionRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x128\n" +
 	"\x18expected_policy_revision\x18\x03 \x01(\x03R\x16expectedPolicyRevision\x12\x18\n" +
 	"\aruntime\x18\x04 \x01(\bR\aruntime\x12%\n" +
-	"\x0eenvironment_id\x18\x05 \x01(\tR\renvironmentId\"S\n" +
+	"\x0eenvironment_id\x18\x05 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x06 \x01(\tR\x0edeploymentName\"S\n" +
 	"\x18ResolveExecutionResponse\x127\n" +
 	"\asummary\x18\x01 \x01(\v2\x1d.platform.v1.ExecutionSummaryR\asummary\"J\n" +
 	"\x0fDomainTLSSecret\x12\x16\n" +

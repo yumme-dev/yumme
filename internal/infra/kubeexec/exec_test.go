@@ -125,6 +125,9 @@ func terminalPod(name, namespace, workspace, app string, phase corev1.PodPhase, 
 	}
 	if workspace != "" || app != "" {
 		labels["yumme.dev/managed-by"] = managedBy
+		// Runtime pods are always stamped with their deployment slot; commands
+		// without an explicit deployment target the built-in "default" slot.
+		labels["yumme.dev/deployment"] = "default"
 	}
 	conditions := []corev1.PodCondition(nil)
 	if ready {

@@ -70,6 +70,9 @@ message ExecutionSummary {
   ExecutionResources resource_limits = 8; bool auto_recovery_enabled = 9; bool ready = 10; string reason = 11;
   // Resolved deployment environment; "" resolves to the built-in default.
   string environment_id = 12; string environment_slug = 13;
+  // Resolved deployment slot within the environment; "" resolves to the
+  // built-in default deployment.
+  string deployment_name = 14;
 }
 message ListClustersRequest { int32 limit = 1; string cursor = 2; }
 message ListClustersResponse { repeated Cluster clusters = 1; string next_cursor = 2; }
@@ -94,7 +97,7 @@ message SaveExecutionPolicyRequest {
   ExecutionResources resource_default = 6; ExecutionResources resource_limits = 7; bool auto_recovery_enabled = 8; int64 expected_revision = 9;
 }
 message SaveExecutionPolicyResponse { ExecutionPolicy policy = 1; }
-message ResolveExecutionRequest { string workspace_id = 1; string application_id = 2; int64 expected_policy_revision = 3; bool runtime = 4; string environment_id = 5; }
+message ResolveExecutionRequest { string workspace_id = 1; string application_id = 2; int64 expected_policy_revision = 3; bool runtime = 4; string environment_id = 5; string deployment_name = 6; }
 message ResolveExecutionResponse { ExecutionSummary summary = 1; }
 message DomainTLSSecret { string domain = 1; string secret_name = 2; }
 // 域必须已由发布声明占用；secret_name 合法 DNS1123 子域，空串解除绑定。

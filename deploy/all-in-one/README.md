@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | **1 台主机**（最低 **2C4G**，推荐 4C8G+） | 运行 [scripts/install.sh](../../scripts/install.sh) | 先安装 k3s，再在 `yumme-system` 中容器化部署 PostgreSQL、Redis、RustFS、内置私有仓库（可关闭，含每日镜像层回收 CronJob）、无状态 rootless BuildKit（shared / dedicated 分层双 DaemonSet，首个构建节点由安装脚本自动标记）、`yumme-server` 与 1 个集群级 `yumme-worker`；不额外安装 Docker |
 | **2 台及以上（同集群扩容）** | 新机器运行 [scripts/join.sh](../../scripts/join.sh)（或原生 `k3s agent`） | **一个 k3s 集群只需要一个 `yumme-worker`**；新节点加入后自动进入 `kube-scheduler` 调度池并纳入全集群 Kubelet 指标采集，不需要在新节点重复安装 `yumme-worker` 或 BuildKit；加入命令可用 `--build-role shared`（普通构建节点）或 `--build-role dedicated`（专用构建机，自动写标签与污点）声明构建角色，也可事后打 `yumme.dev/build-node=true` 标签自动运行共享层 BuildKit |
-| **多台分离（高负载生产 / 多集群多环境）** | 数据面（PG/Redis/S3/仓库）外迁至独立主机或云托管，或向同一控制面登记多个独立 k3s 集群（每集群 1 个 `yumme-worker` + 多台 `k3s agent`） | 控制面严格无状态，可随时迁移重建；在「全局管理 → 基础设施 → 环境与集群」为 `dev` / `staging` / `prod` 等环境绑定各自集群节点、仓库与默认根域名，即可实现单应用多环境/多集群部署与零重构建一键晋级（Promote）；构建负载通过节点标签 `yumme.dev/build-node=true` 圈定构建节点，专用构建节点可加污点 `yumme.dev/build-only=true:NoSchedule` 隔离应用负载，同一应用的构建按缓存亲和优先回到上次使用的构建节点 |
+| **多台分离（高负载生产 / 多集群多环境）** | 数据面（PG/Redis/S3/仓库）外迁至独立主机或云托管，或向同一控制面登记多个独立 k3s 集群（每集群 1 个 `yumme-worker` + 多台 `k3s agent`） | 控制面严格无状态，可随时迁移重建；在「全局管理 → 基础设施 → 集群管理」登记各集群，并在「环境与集群」为 `dev` / `staging` / `prod` 等环境勾选关联集群（环境-集群多对多，每环境恰一个默认集群）、仓库与默认根域名，即可实现单应用多环境/多集群部署与零重构建一键晋级（Promote）；同一应用的每个环境还可按需创建多个部署实例（附加部署可绑定环境已关联的其他集群）；构建负载通过节点标签 `yumme.dev/build-node=true` 圈定构建节点，专用构建节点可加污点 `yumme.dev/build-only=true:NoSchedule` 隔离应用负载，同一应用的构建按缓存亲和优先回到上次使用的构建节点 |
 
 ### 有状态 vs 无状态边界（极简 2 个 PVC）
 
@@ -47,7 +47,7 @@ BuildKit 拆分为共用同名 Service 与 NetworkPolicy 的两个无状态 root
 - **dedicated 层（`yumme-buildkit-dedicated`）**：仅调度到 `yumme.dev/build-node=true` + `yumme.dev/build-only=true` 的专用构建节点并容忍 `yumme.dev/build-only=true:NoSchedule` 污点；不设 CPU/内存 limits、吃满整机做并行构建，缓存预算由 `BUILDKIT_DEDICATED_CACHE_SIZE_LIMIT`（默认 `40Gi`）控制。
 - **按宿主机规格自适应配置**：两层共用同一段 `render-config` initContainer 脚本，按宿主机 CPU/内存自适应改写 `max-parallelism` 与 `gckeepstorage`（专用层全自适应，并发钳位 `[1, 16]`、GC 缓存钳位 `[4, 32] GiB`；共享层以档位基线起步、仅 ≥4 CPU 且 >5 GiB 内存的大规格宿主机只增不减），镜像加速源与内部 CA 条目原样保留。
 - **缓存亲和粘性调度**：`yumme-worker` 通过 `pods:list` 发现各就绪 BuildKit Pod（不分层统一发现），同一应用的构建优先调度到上次使用的节点（复用层缓存），其次按应用一致性哈希选主，均无空闲槽位时溢出到最空闲的就绪节点；同一应用同时至多一个运行中构建，排队中的旧构建在新构建提交时自动取消（`SUPERSEDED`）。
-- **并发槽位**：每节点构建槽位默认自动推导（每槽位按 2 vCPU + 2 GiB 估算：共享节点预留 2 GiB、上限 8，专用构建节点预留 1 GiB、上限 16；2C4G 自动 = 1、4C8G = 2、8C16G = 4）。可用 `yumme-worker run --build-concurrency=<N>`（`0` = 自动，手动上限 32）覆盖，或在控制台「全局管理 → 执行节点 → 集群机器」按机器设置构建角色（`NONE` / `SHARED` / `DEDICATED`）与并发模式（`AUTO` / `MANUAL` 1–32）；控制台配置经活跃 worker 的 mTLS 流转发为最小的 `nodes:patch`（`DEDICATED` 在同一 patch 中写入 `yumme.dev/build-only` 标签与污点，`SHARED` / `NONE` 同步清除）并记入审计。
+- **并发槽位**：每节点构建槽位默认自动推导（每槽位按 2 vCPU + 2 GiB 估算：共享节点预留 2 GiB、上限 8，专用构建节点预留 1 GiB、上限 16；2C4G 自动 = 1、4C8G = 2、8C16G = 4）。可用 `yumme-worker run --build-concurrency=<N>`（`0` = 自动，手动上限 32）覆盖，或在控制台「全局管理 → 集群管理 → 集群机器」按机器设置构建角色（`NONE` / `SHARED` / `DEDICATED`）与并发模式（`AUTO` / `MANUAL` 1–32）；控制台配置经活跃 worker 的 mTLS 流转发为最小的 `nodes:patch`（`DEDICATED` 在同一 patch 中写入 `yumme.dev/build-only` 标签与污点，`SHARED` / `NONE` 同步清除）并记入审计。
 - **专职构建 worker（可选）**：需要更高构建吞吐时，可追加 `yumme-worker run --build-only`，该 worker 只承担构建能力；构建在排队时不绑定节点，开始时才分配给有空闲槽位的 worker。
 
 ## 内置私有仓库每日镜像层回收（`yumme-registry-gc`）
@@ -71,7 +71,7 @@ kubectl -n yumme-system logs -f job/yumme-registry-gc-manual
 ## 平台一键自升级与构建缓存清理
 
 - **控制台一键自升级**：全局管理员可在「全局管理 → 系统状态」的「平台版本与升级」横幅在线检查新版本（GitHub Releases 查询结果缓存 10 分钟，可强制刷新；离线时降级提示且不影响手动升级）并一键自升级 `yumme-server` 与 `yumme-worker`：worker 先运行一次性数据库迁移 Job（失败自动中止，现网服务不受影响），再滚动更新两个 Deployment（`/readyz` 探针保障零停机），全程复用既有 RBAC、零新增权限；目标版本仅接受 `vX.Y.Z` 与 `vX.Y.Z-rc.N`，镜像仅从控制面启动参数 `--upgrade-image-prefix`（默认 `ghcr.io/yumme-dev`，与 GHCR 发布渠道一致）拼接，杜绝任意镜像注入。离线环境可给控制面追加 `--disable-upgrade-check` 关闭在线版本检查（手动输入目标版本的升级不受影响）。k3s 本体与其余清单组件（PostgreSQL、Redis、RustFS、内置仓库、BuildKit、Traefik）不在自升级范围，仍按重跑安装脚本 / 清单包的路径升级；多副本（HA）实例升级时逐副本滚动替换，无需会话粘滞。
-- **BuildKit 构建缓存清理**：反复构建累积的层缓存可由全局管理员在「全局管理 → 执行节点 → 集群机器」一键回收——可对单台 BuildKit 就绪机器或全部就绪构建节点执行 `buildctl prune`（确认弹窗可选「彻底清理全部未使用缓存（--all）」），完成后逐节点反馈释放的磁盘空间；清理不影响运行中的应用与在途构建，可作为 `yumme-registry-gc` 镜像层回收之外的日常磁盘维护手段。
+- **BuildKit 构建缓存清理**：反复构建累积的层缓存可由全局管理员在「全局管理 → 集群管理 → 集群机器」一键回收——可对单台 BuildKit 就绪机器或全部就绪构建节点执行 `buildctl prune`（确认弹窗可选「彻底清理全部未使用缓存（--all）」），完成后逐节点反馈释放的磁盘空间；清理不影响运行中的应用与在途构建，可作为 `yumme-registry-gc` 镜像层回收之外的日常磁盘维护手段。
 
 ## 快速执行（人类与 AI Agent 通用）
 
@@ -95,7 +95,7 @@ AI Agent 替用户执行 `scripts/install.sh`（尤其 `--non-interactive`）前
 
 ### 1. 第一台主机免 `git clone` 单行一键安装（含自动 HTTPS 与零手工闭环初始化）
 
-无需克隆仓库：`scripts/install.sh` 检测到本机无 `deploy/all-in-one/` 时会自动按版本拉取对应部署清单包（Release 优先下载 `yumme-deploy-<version>.tar.gz` 并校对 `SHA256SUMS.txt`，`latest`/`main` 回退拉取轻量清单文件，国内自动走多源加速代理）。传入 `--acme-email` 时自动为 k3s 内置 Traefik 启用 Let's Encrypt（HTTP-01）自动签发公网可信 HTTPS 证书，同时覆盖控制台域名与全部应用域名（未传时交互终端经 `/dev/tty` 询问确认，或支持 `--tls-cert-file`/`--tls-key-file` 与自动自签证书）。安装脚本会自动完成集群节点创建、worker 首次 mTLS 注册与能力自报、内置私有仓库校验、平台策略保存与默认工作空间 `default` 初始化，安装结束打开浏览器即可直接新建应用部署。主机挂载了独立数据盘时，可追加可选 `--data-dir /data/yumme`（默认 `/var/lib/rancher/k3s`，见上方「AI Agent 执行安装前确认清单」）：
+无需克隆仓库：`scripts/install.sh` 检测到本机无 `deploy/all-in-one/` 时会自动按版本拉取对应部署清单包（Release 优先下载 `yumme-deploy-<version>.tar.gz` 并校对 `SHA256SUMS.txt`，`latest`/`main` 回退拉取轻量清单文件，国内自动走多源加速代理）。传入 `--acme-email` 时自动为 k3s 内置 Traefik 启用 Let's Encrypt（HTTP-01）自动签发公网可信 HTTPS 证书，同时覆盖控制台域名与全部应用域名（未传时交互终端经 `/dev/tty` 询问确认，或支持 `--tls-cert-file`/`--tls-key-file` 与自动自签证书）。安装脚本会自动完成默认集群登记（`yumme-server admin bootstrap-cluster --cluster-name`，默认「默认集群」）、worker 首次 mTLS 注册与能力自报、内置私有仓库校验、平台策略保存与默认工作空间 `default` 初始化，安装结束打开浏览器即可直接新建应用部署。主机挂载了独立数据盘时，可追加可选 `--data-dir /data/yumme`（默认 `/var/lib/rancher/k3s`，见上方「AI Agent 执行安装前确认清单」）：
 
 ```bash
 # 国内主机单行一键安装（自动走国内镜像源与 GitHub 代理）

@@ -84,7 +84,7 @@ func TestClusterModeSchedulesViaKubeSchedulerAndObservesAnyNode(t *testing.T) {
 		t.Fatalf("集群级 Apply 失败: %v", err)
 	}
 
-	dep, err := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	dep, err := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestIngressCertResolverAutoACMEAndExplicitSecretPrecedence(t *testing.T) {
 	if _, err := r.Apply(ctx, c, m, Route{Hosts: []string{"demo-abcdef.apps.example.com"}}); err != nil {
 		t.Fatalf("自动 ACME Apply 失败: %v", err)
 	}
-	ing, err := client.NetworkingV1().Ingresses("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	ing, err := client.NetworkingV1().Ingresses("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestIngressCertResolverAutoACMEAndExplicitSecretPrecedence(t *testing.T) {
 	if _, err := r.Apply(ctx, c, m, Route{Hosts: []string{"demo-abcdef.apps.example.com"}, HTTPS: true, TLSSecretName: "custom-tls"}); err != nil {
 		t.Fatalf("显式 TLS Secret Apply 失败: %v", err)
 	}
-	ing, err = client.NetworkingV1().Ingresses("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	ing, err = client.NetworkingV1().Ingresses("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestClusterModeMultiArchSchedulingAndBuildTask(t *testing.T) {
 	if _, err := r.Apply(ctx, c, m, Route{}); err != nil {
 		t.Fatalf("arm64 集群级 Apply 失败: %v", err)
 	}
-	dep, err := client.AppsV1().Deployments("runtime").Get(ctx, AppName(c.Release.ApplicationID), metav1.GetOptions{})
+	dep, err := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

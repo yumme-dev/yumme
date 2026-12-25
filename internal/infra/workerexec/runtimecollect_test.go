@@ -68,11 +68,11 @@ func waitCollectorsDone(t *testing.T, executor *Executor, timeout time.Duration)
 func startRuntimePod(t *testing.T, client *fake.Clientset, name string, ready bool, restarts int32) *corev1.Pod {
 	t.Helper()
 	ctx := context.Background()
-	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, kube.AppName(testApplication), metav1.GetOptions{})
+	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, expectedDeploymentName(), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	replicaSet, err := client.AppsV1().ReplicaSets(testRuntimeNamespace).Create(ctx, &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: name + "-rs", Namespace: testRuntimeNamespace, Labels: copyLabelsForTest(deployment.Spec.Template.Labels), OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: kube.AppName(testApplication), UID: deployment.UID, Controller: boolPtr(true)}}}}, metav1.CreateOptions{})
+	replicaSet, err := client.AppsV1().ReplicaSets(testRuntimeNamespace).Create(ctx, &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: name + "-rs", Namespace: testRuntimeNamespace, Labels: copyLabelsForTest(deployment.Spec.Template.Labels), OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: expectedDeploymentName(), UID: deployment.UID, Controller: boolPtr(true)}}}}, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func setPodReady(t *testing.T, client *fake.Clientset, name string) {
 // completeWorkerGate 补齐WORKER部署的Deployment状态证据，让观察收敛为OBSERVED。
 func completeWorkerGate(t *testing.T, client *fake.Clientset) {
 	t.Helper()
-	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func completeWorkerGate(t *testing.T, client *fake.Clientset) {
 func completeHTTPGate(t *testing.T, client *fake.Clientset, pod *corev1.Pod) {
 	t.Helper()
 	ctx := context.Background()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	service, err := client.CoreV1().Services(testRuntimeNamespace).Get(ctx, deploymentName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -257,7 +257,7 @@ func TestRuntimeSidecarFollowsAndEmitsMetricsForMultiplePods(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
 	waitFor(t, 2*time.Second, func() bool {
-		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 		return err == nil
 	})
 	startRuntimePod(t, client, "pod-1", true, 0)
@@ -338,7 +338,7 @@ func TestRuntimeLogFollowsChunksAndRestarts(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
 	waitFor(t, 2*time.Second, func() bool {
-		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 		return err == nil
 	})
 	// 初始：存活但未就绪、restart=0；旁路应开始跟随该容器实例并按块发射。
@@ -406,7 +406,7 @@ func TestRuntimeLogFailureDoesNotBlockObservation(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
 	waitFor(t, 2*time.Second, func() bool {
-		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 		return err == nil
 	})
 	// 存活但未就绪：旁路每轮尝试跟随都会失败，观察循环必须照常轮询。
@@ -432,7 +432,7 @@ func TestMetricsDisabledByDefaultNoEmission(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
 	waitFor(t, 2*time.Second, func() bool {
-		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 		return err == nil
 	})
 	startRuntimePod(t, client, "pod-1", true, 0)
@@ -465,7 +465,7 @@ func TestMetricsSkipsFirstSampleAndEmitsDelta(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
 	waitFor(t, 2*time.Second, func() bool {
-		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 		return err == nil
 	})
 	// Pod就绪但HTTP端点未补齐：观察停在WAITING_READY，指标按观察间隔采样。
@@ -509,7 +509,7 @@ func TestDeployCancelStopsSidecarGoroutines(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(ctx, command, false, emitter) }()
 	waitFor(t, 2*time.Second, func() bool {
-		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 		return err == nil
 	})
 	startRuntimePod(t, client, "pod-1", false, 0)

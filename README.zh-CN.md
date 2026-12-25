@@ -28,7 +28,7 @@
   - **源码部署** — 支持本地归档上传或接入 Git 仓库 Webhook（`GitHub` / `Gitea` / `Forgejo` / `GitLab` 验签），按源码自动选择 `Dockerfile` 或免配置 **Railpack**，由无根（rootless）BuildKit 构建推送镜像。
   - **镜像直部署** — 跳过构建直接部署公网或私有 OCI 镜像（`yumme deploy --image ghcr.io/org/app:v1.0.0`），完整支持发布、回滚与启停，控制面零镜像仓库网络依赖。
   - **声明式模板一键部署** — 全部模板持久化于控制面数据库（`catalog_templates`），内置 4 类 9 个常用中间件与开源应用模板（**PostgreSQL 18**、**Redis 8**、**MySQL 8.4**、**Apache Kafka 3.9（KRaft）**、**Apache Pulsar 4.0**、**RustFS**、**Grafana**、**VictoriaMetrics**、**VictoriaLogs**），并支持全局管理员通过控制台或 MCP 以 JSON/YAML 自定义与维护模板，支持 `TCP` 内网服务与多端口 `extra_ports`。
-- **单应用多环境、多集群与零重构建一键晋级（Promote）** — 可定义多个部署环境（如 `dev` / `staging` / `prod`）并分别绑定独立已登记的 k3s 集群、仓库与默认根域名；构建保持应用级并产出不可变摘要镜像，运行配置、`<env>-<space>` 命名空间、域名、日志/指标/终端与备份按环境隔离，支持跨环境/跨集群零重构建一键晋级。
+- **单应用多环境、多集群（多对多）与单应用多部署** — 可定义多个部署环境（如 `dev` / `staging` / `prod`）并登记多个 k3s 集群；每个环境通过多对多关联绑定**多个集群（其中恰好一个为默认集群）**，一个集群也可同时服务多个环境。同一应用的每个已启用环境可拥有多个独立**部署实例**——内置不可删除的 `default` 默认部署加上按需新建的槽位（`worker`、`scheduler`、`canary`、`us-west` 等），每条部署创建时即固定不可变的 `(环境, 集群)` 绑定与独立 6 位地址后缀，运行配置、密文加密与日志/指标/终端严格按部署隔离。构建保持应用级并产出不可变摘要镜像；`<env>-<space>` 命名空间按环境隔离；公网域名从不携带部署名；零重构建一键晋级既可跨环境，也可在同一环境内跨部署实例（如 `default` → `canary`）。
 - **数据库定时备份与一键恢复** — PostgreSQL / MySQL / Redis 模板应用原生支持 UTC Cron 定时备份、手动备份、保留份数自动修剪与一键覆盖恢复：集群内非 root 一次性 Job 执行，经控制面 AEAD 短期令牌流式直传对象存储（零 SSH、零 S3 凭据泄露），恢复先 fail-closed 校验 SHA-256 摘要，支持浏览器会话认证下载。
 - **无状态控制面与多副本高可用（HA）** — `yumme-server` 不依赖任何本地持久磁盘，支持 `replicas >= 2` 无会话粘滞部署：PostgreSQL 事务级咨询锁串行授权、Redis 租约选主调度单例后台循环、跨副本 Redis Pub/Sub 中继（网关 RPC 与容器 Web 终端）、`/readyz` 排空停机，以及 30 秒证书热重载与多 CA 滚动轮换。
 - **零 SSH 集群级 Worker 与控制台一键自升级** — 每个 k3s 集群仅需运行 1 个无状态 `yumme-worker`，主动经 mTLS 双向长连接接入控制面（无需 SSH 密钥、无需开放节点入站端口），承担构建、部署、实时日志/指标采集、容器 Web 终端与控制台平台一键自升级（迁移 Job 失败自动中止 → 滚动更新 `yumme-server` → 更新 `yumme-worker`），并由本地 journal 保证事件幂等不丢。
@@ -135,9 +135,12 @@ yumme deploy
 # 或直接部署已构建好的 OCI 镜像到指定环境（推荐配合 GitHub Actions）
 yumme deploy --image ghcr.io/your-org/my-app:v1.0.0 --env staging
 
-# 查看部署环境，并将已验证发布零重构建一键晋级到生产环境
+# 查看部署环境、管理应用的多个部署实例，并零重构建一键晋级
 yumme env list
+yumme deployment list --env prod
+yumme deployment create --env prod --slug canary --name "灰度" --clone-from default
 yumme promote --from staging --to prod
+yumme promote --from prod --to prod --from-deployment default --to-deployment canary
 ```
 
 - **远程 MCP**：AI Agent 可直接连接控制面 `https://console.example.com/mcp`（Streamable HTTP），通过 OAuth 或 PAT 鉴权，实时遵循同一套工作空间与应用级 RBAC 权限。

@@ -24,12 +24,16 @@ message Release {
   string previous_serving_id = 8; string rollback_of = 9; string source = 10; string actor_id = 11; string created_at = 12;
   int32 replicas = 13;
   string environment_id = 14; string environment_slug = 15;
+  // Deployment slot this release serves; "" resolves to the built-in default deployment.
+  string deployment_name = 16;
 }
 message DeploymentOperation {
   string id = 1; string workspace_id = 2; string application_id = 3; string release_id = 4; int64 generation = 5;
   string action = 6; string state = 7; bool active = 8; string actor_id = 9; string error_code = 10;
   string recovery_of = 11; string created_at = 12; string finished_at = 13;
   string environment_id = 14; string environment_slug = 15;
+  // Deployment slot this operation targets; "" resolves to the built-in default deployment.
+  string deployment_name = 16;
 }
 message Deployment { Release release = 1; DeploymentOperation operation = 2; }
 message RuntimeStatus {
@@ -39,6 +43,8 @@ message RuntimeStatus {
   int64 serving_config_revision = 12;
   int32 desired_replicas = 13; int32 ready_replicas = 14;
   string environment_id = 15; string environment_slug = 16;
+  // Deployment slot this status describes; "" resolves to the built-in default deployment.
+  string deployment_name = 17;
 }
 message PreviewDeploymentRequest {
   string workspace_id = 1; string application_id = 2; string artifact_id = 3; int64 runtime_config_revision = 4;
@@ -47,6 +53,8 @@ message PreviewDeploymentRequest {
   // instead of a build artifact; registry_id selects the registry credential to verify it.
   string image_ref = 8; string registry_id = 9;
   string environment_id = 10;
+  // Deployment slot to preview against; "" resolves to the built-in default deployment.
+  string deployment_name = 11;
 }
 message PreviewDeploymentResponse {
   string artifact_digest = 1; string platform = 2; int64 runtime_config_revision = 3;
@@ -61,17 +69,19 @@ message CreateDeploymentRequest {
   // instead of a build artifact; registry_id selects the registry credential to pull it.
   string image_ref = 8; string registry_id = 9;
   string environment_id = 10;
+  // Deployment slot to deploy into; "" resolves to the built-in default deployment.
+  string deployment_name = 11;
 }
 message CreateDeploymentResponse { Deployment deployment = 1; }
 message GetDeploymentRequest { string workspace_id = 1; string application_id = 2; string operation_id = 3; }
 message GetDeploymentResponse { Deployment deployment = 1; }
-message ListDeploymentsRequest { string workspace_id = 1; string application_id = 2; int32 limit = 3; string cursor = 4; string environment_id = 5; }
+message ListDeploymentsRequest { string workspace_id = 1; string application_id = 2; int32 limit = 3; string cursor = 4; string environment_id = 5; string deployment_name = 6; }
 message ListDeploymentsResponse { repeated Deployment deployments = 1; string next_cursor = 2; }
-message GetRuntimeStatusRequest { string workspace_id = 1; string application_id = 2; string environment_id = 3; }
+message GetRuntimeStatusRequest { string workspace_id = 1; string application_id = 2; string environment_id = 3; string deployment_name = 4; }
 message GetRuntimeStatusResponse { RuntimeStatus status = 1; }
-message RollbackDeploymentRequest { string workspace_id = 1; string application_id = 2; string target_release_id = 3; int64 expected_policy_revision = 4; ExpectedRuntime expected = 5; string idempotency_key = 6; string environment_id = 7; }
+message RollbackDeploymentRequest { string workspace_id = 1; string application_id = 2; string target_release_id = 3; int64 expected_policy_revision = 4; ExpectedRuntime expected = 5; string idempotency_key = 6; string environment_id = 7; string deployment_name = 8; }
 message RollbackDeploymentResponse { Deployment deployment = 1; }
-message ChangeRuntimeRequest { string workspace_id = 1; string application_id = 2; string action = 3; ExpectedRuntime expected = 4; string idempotency_key = 5; string environment_id = 6; }
+message ChangeRuntimeRequest { string workspace_id = 1; string application_id = 2; string action = 3; ExpectedRuntime expected = 4; string idempotency_key = 5; string environment_id = 6; string deployment_name = 7; }
 message ChangeRuntimeResponse { Deployment deployment = 1; }
 // 运行日志块：内容是 worker 上报的字节分块，时间为控制面数据库落库时间。
 message RuntimeLogChunk {
@@ -84,6 +94,8 @@ message GetRuntimeLogsRequest {
   string since = 7; string until = 8;
   string release_id = 9;
   string environment_id = 10;
+  // Deployment slot whose logs to read; "" resolves to the built-in default deployment.
+  string deployment_name = 11;
 }
 message GetRuntimeLogsResponse {
   repeated RuntimeLogChunk chunks = 1; string next_cursor = 2;
@@ -96,7 +108,7 @@ message RuntimeMetricSample {
   int64 generation = 5; string pod_uid = 6; int64 cpu_nano_cores = 7; int64 cpu_window_millis = 8;
   int64 memory_working_set_bytes = 9; string collected_at = 10;
 }
-message GetRuntimeMetricsRequest { string workspace_id = 1; string application_id = 2; string since = 3; string until = 4; string environment_id = 5; }
+message GetRuntimeMetricsRequest { string workspace_id = 1; string application_id = 2; string since = 3; string until = 4; string environment_id = 5; string deployment_name = 6; }
 message GetRuntimeMetricsResponse { repeated RuntimeMetricSample samples = 1; }
 
 // Promote an existing release from one environment into another: the target
@@ -114,6 +126,12 @@ message PromoteDeploymentRequest {
   int64 expected_policy_revision = 7;
   ExpectedRuntime expected = 8;
   string idempotency_key = 9;
+  // Source and target deployment slots: a promotion publishes the source
+  // release into the target slot, which may live in another environment, in
+  // another slot of the same environment, or on another cluster bound to the
+  // same environment. "" resolves to the built-in default deployment.
+  string source_deployment_name = 10;
+  string target_deployment_name = 11;
 }
 message PromoteDeploymentResponse {
   Release release = 1;

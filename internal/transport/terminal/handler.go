@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 
 	"github.com/gorilla/websocket"
 )
@@ -124,7 +125,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if envIDOrSlug == "" {
 		envIDOrSlug = trimQuery(r.URL.Query().Get("env"))
 	}
-	target, resolveErr := h.resolver.ResolveTerminalTarget(r.Context(), principal, workspaceID, appID, envIDOrSlug)
+	// 部署槽位：空串由 resolver 归一化为内置 default 槽位；非空必须是合法部署 slug。
+	deploymentSlug := strings.TrimSpace(r.URL.Query().Get("deployment"))
+	if deploymentSlug != "" && !naming.ValidDeploymentSlug(deploymentSlug) {
+		h.reject(w, workspaceID, appID, principal, http.StatusBadRequest, "invalid_argument", "deployment 参数必须是合法的部署标识", "DENIED_400")
+		return
+	}
+	target, resolveErr := h.resolver.ResolveTerminalTarget(r.Context(), principal, workspaceID, appID, envIDOrSlug, deploymentSlug)
 	if resolveErr != nil {
 		status, code, message := resolveStatus(resolveErr)
 		h.reject(w, workspaceID, appID, principal, status, code, message, "DENIED_"+strconv.Itoa(status))

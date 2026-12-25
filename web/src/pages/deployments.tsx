@@ -9,12 +9,16 @@ import {
   Hammer,
   History,
   LoaderCircle,
+  Pencil,
   Play,
+  Plus,
   Rocket,
   RotateCcw,
+  Server,
   SlidersHorizontal,
   Square,
   SquareTerminal,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { BuildService } from "../gen/platform/v1/build_pb";
@@ -28,6 +32,7 @@ import {
 } from "../gen/platform/v1/deployment_pb";
 import { InventoryService } from "../gen/platform/v1/inventory_pb";
 import { RuntimeConfigService, type RuntimeConfigChange } from "../gen/platform/v1/runtime_config_pb";
+import { ApplicationService, type ApplicationDeployment } from "../gen/platform/v1/resources_pb";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import { can, errorMessage, platform } from "../lib/platform";
 import { formatRelativeTime, shortValue } from "../lib/format";
@@ -37,14 +42,25 @@ import {
   desiredStateLabel,
   runtimeStateMeta,
 } from "../lib/status";
-import { useApplication, useApplicationEnvironment, useCursor } from "./workspaces";
+import {
+  useApplication,
+  useApplicationDeployment,
+  useApplicationEnvironment,
+  useCursor,
+  useWorkspace,
+  CreateDeploymentDialog,
+  contextSearchParams,
+} from "./workspaces";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
+import { Textarea } from "../components/ui/textarea";
+import { Checkbox } from "../components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { DataTable, Empty, Notice, Pager, QueryState } from "../components/console-kit";
 import { CopyableValue } from "../components/copyable-value";
 import { RelativeTime } from "../components/relative-time";
@@ -65,8 +81,10 @@ export function deploySubNav(
   app: ReturnType<typeof useApplication>,
   workspaceSlug: string,
   active: "observation" | "releases" | "config",
+  context?: { env?: string; deployment?: string },
 ) {
   const params = { workspaceSlug, applicationSlug: app.name };
+  const search = context as never;
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <nav className="segmented-nav" aria-label="部署与运行导航">
@@ -74,6 +92,7 @@ export function deploySubNav(
           <Link
             to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
             params={params}
+            search={search}
             activeOptions={{ exact: true }}
             aria-current={active === "observation" ? "page" : undefined}
           >
@@ -85,6 +104,7 @@ export function deploySubNav(
           <Link
             to="/w/$workspaceSlug/apps/$applicationSlug/deployments/releases"
             params={params}
+            search={search}
             aria-current={active === "releases" ? "page" : undefined}
           >
             <History className="size-3.5" aria-hidden="true" />
@@ -95,6 +115,7 @@ export function deploySubNav(
           <Link
             to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
             params={params}
+            search={search}
             aria-current={active === "config" ? "page" : undefined}
           >
             <SlidersHorizontal className="size-3.5" aria-hidden="true" />
@@ -109,21 +130,37 @@ export function deploySubNav(
 // 默认进入「运行观测」视图：紧凑运行控制条 + 运行日志 + 基础监控；部署新版本通过聚焦 Modal 承接。
 export function DeploymentsPage() {
   const app = useApplication();
-  const { activeEnvironmentId, activeEnvironmentSlug } = useApplicationEnvironment();
+  const { activeEnvironment, activeEnvironmentId, activeEnvironmentSlug } = useApplicationEnvironment();
+  const { activeDeployment, activeDeploymentName, deployments, setDeploymentName } = useApplicationDeployment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const search = useSearch({ strict: false }) as { artifactId?: string; deploy?: string };
   const navigate = useNavigate();
   const [deployOpen, setDeployOpen] = useState(Boolean(search.artifactId || search.deploy));
   const status = useRPC(
     DeploymentService.method.getRuntimeStatus,
-    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+    },
     { enabled: can(app, "runtime:read"), refetchInterval: 5000 },
   );
   const statusData = status.data?.status;
   // Discover pod instances from the same react-query cache entry the observation log
   // card uses (identical default filters), so terminal pod selection adds no extra RPC.
   const runtimeLogs = useRuntimeLogs(
-    { workspaceId: app.workspaceId, applicationId: app.id, podUid: "", container: "", releaseId: "", since: "", until: "" },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+      podUid: "",
+      container: "",
+      releaseId: "",
+      since: "",
+      until: "",
+    },
     { enabled: can(app, "logs:read") && statusData !== undefined && statusData.observedState !== "NOT_DEPLOYED" },
   );
   const discoveredPods = useMemo(
@@ -138,10 +175,11 @@ export function DeploymentsPage() {
   function handleDeployOpenChange(next: boolean) {
     setDeployOpen(next);
     if (!next && (search.artifactId || search.deploy)) {
+      // Functional update keeps env & deployment context while clearing the deploy-modal params.
       void navigate({
         to: "/w/$workspaceSlug/apps/$applicationSlug/deployments",
         params: { workspaceSlug, applicationSlug: app.name },
-        search: {},
+        search: ((prev: Record<string, unknown>) => ({ ...prev, deploy: undefined, artifactId: undefined })) as never,
         replace: true,
       });
     }
@@ -153,7 +191,7 @@ export function DeploymentsPage() {
 
   return (
     <div className="stack">
-      {deploySubNav(app, workspaceSlug, "observation")}
+      {deploySubNav(app, workspaceSlug, "observation", contextSearchParams(activeEnvironment, activeDeploymentName))}
 
       {can(app, "runtime:read") ? (
         <>
@@ -172,16 +210,21 @@ export function DeploymentsPage() {
               </TabsTrigger>
             </TabsList>
             <TabsContent value="telemetry" className="mt-0">
-              <RuntimeObservation key={activeEnvironmentId} status={statusData} statusPending={status.isPending} />
+              <RuntimeObservation
+                key={`${activeEnvironmentId}:${activeDeploymentName}`}
+                status={statusData}
+                statusPending={status.isPending}
+              />
             </TabsContent>
             <TabsContent value="terminal" className="mt-0">
               <Suspense fallback={<Notice tone="info">正在加载容器终端…</Notice>}>
                 <LazyRuntimeTerminal
-                  key={activeEnvironmentId}
+                  key={`${activeEnvironmentId}:${activeDeploymentName}`}
                   workspaceId={app.workspaceId}
                   applicationId={app.id}
                   environmentId={activeEnvironmentId}
                   environmentSlug={activeEnvironmentSlug}
+                  deploymentName={activeDeploymentName}
                   canExec={can(app, "runtime:write")}
                   running={isRuntimeActive(statusData)}
                   desiredReplicas={statusData?.desiredReplicas}
@@ -195,6 +238,8 @@ export function DeploymentsPage() {
         <Notice>当前账户无运行观察权限，可切换上方「发布记录」查看历史发布。</Notice>
       )}
 
+      {deployments.length > 0 && <DeploymentsManagementSection />}
+
       {can(app, "deployment:write") && (
         <DeployModal
           open={deployOpen}
@@ -207,18 +252,381 @@ export function DeploymentsPage() {
   );
 }
 
+// 本环境部署实例列表：切换、编辑与删除部署实例；数据来自部署上下文，不额外请求。
+function DeploymentsManagementSection() {
+  const app = useApplication();
+  const workspace = useWorkspace();
+  const { activeEnvironment } = useApplicationEnvironment();
+  const { deployments, activeDeploymentName, setDeploymentName } = useApplicationDeployment();
+  const canManage =
+    can(app, "deployment:write") || can(app, "application:write") || can(app, "app:write") || can(app, "deploy:write");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editing, setEditing] = useState<ApplicationDeployment>();
+  const [deleting, setDeleting] = useState<ApplicationDeployment>();
+
+  return (
+    <section className="section space-y-3" aria-label="本环境部署列表">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="section-title">本环境部署列表</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            「{activeEnvironment?.environmentName || "当前环境"}」内共 {deployments.length} 个部署实例，切换后日志、监控与配置均作用域到该实例。
+          </p>
+        </div>
+        {canManage && (
+          <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
+            <Plus className="size-3.5" />
+            新建部署
+          </Button>
+        )}
+      </div>
+      <DataTable
+        label="本环境部署列表"
+        rows={deployments}
+        columns={[
+          {
+            id: "slot",
+            title: "部署实例",
+            cell: (deployment) => (
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span className="font-medium">{deployment.name}</span>
+                <Badge variant="outline" className="font-mono text-[11px]">
+                  {deployment.slug}
+                </Badge>
+                {deployment.slug === "default" && <Badge variant="secondary">默认</Badge>}
+                {deployment.slug === activeDeploymentName && <Badge variant="success">当前</Badge>}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={deployment.slug === activeDeploymentName}
+                  onClick={() => setDeploymentName(deployment.slug)}
+                >
+                  切换
+                </Button>
+              </div>
+            ),
+          },
+          {
+            id: "cluster",
+            title: "绑定集群",
+            cell: (deployment) => (
+              <Badge variant="outline" className="gap-1 font-mono text-xs">
+                <Server className="size-3" aria-hidden="true" />
+                {deployment.clusterName || deployment.clusterId}
+              </Badge>
+            ),
+          },
+          {
+            id: "state",
+            title: "运行状态与副本",
+            cell: (deployment) => (
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusFromMeta meta={runtimeStateMeta(deployment.observedState)} />
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {deployment.readyReplicas}/{deployment.desiredReplicas}
+                </span>
+              </div>
+            ),
+          },
+          {
+            id: "address",
+            title: "访问地址",
+            cell: (deployment) => (
+              <span className="break-all font-mono text-xs text-muted-foreground">
+                {deployment.defaultDomain || deployment.internalHost || "—"}
+              </span>
+            ),
+          },
+          ...(canManage
+            ? [
+                {
+                  id: "actions",
+                  title: "操作",
+                  cell: (deployment: ApplicationDeployment) => (
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setEditing(deployment)}
+                      >
+                        <Pencil className="size-3.5" aria-hidden="true" />
+                        编辑
+                      </Button>
+                      {deployment.slug === "default" ? (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span tabIndex={0}>
+                              <Button type="button" variant="outline" size="sm" disabled>
+                                <Trash2 className="size-3.5" aria-hidden="true" />
+                                删除
+                              </Button>
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent>默认部署不可删除</TooltipContent>
+                        </Tooltip>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="text-destructive hover:text-destructive"
+                          onClick={() => setDeleting(deployment)}
+                        >
+                          <Trash2 className="size-3.5" aria-hidden="true" />
+                          删除
+                        </Button>
+                      )}
+                    </div>
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
+      {canManage && (
+        <CreateDeploymentDialog
+          open={createOpen}
+          onOpenChange={setCreateOpen}
+          workspace={workspace}
+          application={app}
+          onCreated={setDeploymentName}
+        />
+      )}
+      {editing && <EditDeploymentDialog deployment={editing} onClose={() => setEditing(undefined)} />}
+      {deleting && <DeleteDeploymentDialog deployment={deleting} onClose={() => setDeleting(undefined)} />}
+    </section>
+  );
+}
+
+// 编辑部署实例：仅名称与说明可改；环境、集群与标识不可变。
+function EditDeploymentDialog({ deployment, onClose }: { deployment: ApplicationDeployment; onClose: () => void }) {
+  const app = useApplication();
+  const client = useQueryClient();
+  const [name, setName] = useState(deployment.name);
+  const [description, setDescription] = useState(deployment.description);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (submitting) return;
+    const trimmed = name.trim();
+    if (!trimmed || trimmed.length > 64) {
+      setError("请填写 1～64 字符的显示名称。");
+      return;
+    }
+    if (description.length > 2000) {
+      setError("说明最多 2000 字符。");
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    try {
+      await platform.applications.updateApplicationDeployment({
+        workspaceId: app.workspaceId,
+        applicationId: app.id,
+        environmentId: deployment.environmentId,
+        deploymentName: deployment.slug,
+        name: trimmed,
+        description,
+        expectedRevision: deployment.revision,
+      });
+      await invalidateMethods(client, ["ListApplicationDeployments"]);
+      toast.success(`已更新部署实例「${trimmed}」`);
+      onClose();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !submitting && onClose()}>
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>编辑部署实例「{deployment.name}」</DialogTitle>
+          <DialogDescription>仅显示名称与说明可修改；环境、绑定集群与部署标识创建后不可更改。</DialogDescription>
+        </DialogHeader>
+        <form className="space-y-4" noValidate onSubmit={(event) => void submit(event)}>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1">
+              <Label htmlFor="edit-deploy-name">显示名称</Label>
+              <span aria-hidden="true" className="text-sm leading-none text-destructive">
+                *
+              </span>
+            </div>
+            <Input
+              id="edit-deploy-name"
+              aria-required="true"
+              value={name}
+              disabled={submitting}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="edit-deploy-desc">说明</Label>
+            <Textarea
+              id="edit-deploy-desc"
+              rows={3}
+              value={description}
+              disabled={submitting}
+              className="min-h-[72px]"
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </div>
+          <dl className="space-y-1.5 rounded-lg border bg-surface-subtle/50 p-3 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt>部署标识</dt>
+              <dd className="font-mono text-foreground">{deployment.slug}</dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt>所属环境</dt>
+              <dd className="font-mono text-foreground">{deployment.environmentSlug}</dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt>绑定集群</dt>
+              <dd className="font-mono text-foreground">{deployment.clusterName || deployment.clusterId}</dd>
+            </div>
+          </dl>
+          {error && <Notice tone="error">{error}</Notice>}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
+              取消
+            </Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <LoaderCircle className="animate-spin" />
+                  正在保存…
+                </>
+              ) : (
+                "保存更改"
+              )}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// 删除部署实例：输入部署标识确认，可选同时删除持久卷；默认实例不可删除。
+function DeleteDeploymentDialog({ deployment, onClose }: { deployment: ApplicationDeployment; onClose: () => void }) {
+  const app = useApplication();
+  const client = useQueryClient();
+  const { activeDeploymentName, setDeploymentName } = useApplicationDeployment();
+  const [confirmation, setConfirmation] = useState("");
+  const [deleteVolumes, setDeleteVolumes] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit() {
+    if (submitting || confirmation !== deployment.slug) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      await platform.applications.deleteApplicationDeployment({
+        workspaceId: app.workspaceId,
+        applicationId: app.id,
+        environmentId: deployment.environmentId,
+        deploymentName: deployment.slug,
+        deleteVolumes,
+      });
+      await invalidateMethods(client, ["ListApplicationDeployments", "ListAuditEvents"]);
+      toast.success(`已受理删除部署实例「${deployment.name}」，集群资源将异步清理`);
+      if (activeDeploymentName === deployment.slug) setDeploymentName("default");
+      onClose();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !submitting && onClose()}>
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>删除部署实例「{deployment.name}」</DialogTitle>
+          <DialogDescription>
+            删除该部署实例及其工作负载，独立访问地址与发布记录随之停用。实例须处于停止状态且无在途操作；此操作不可撤销。
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="delete-deploy-confirm">输入部署标识 {deployment.slug} 以确认删除</Label>
+            <Input
+              id="delete-deploy-confirm"
+              value={confirmation}
+              disabled={submitting}
+              autoComplete="off"
+              className="font-mono text-sm"
+              onChange={(event) => setConfirmation(event.target.value)}
+            />
+          </div>
+          <label
+            className="flex cursor-pointer items-center gap-2 text-sm"
+            htmlFor="delete-deploy-volumes"
+          >
+            <Checkbox
+              id="delete-deploy-volumes"
+              checked={deleteVolumes}
+              disabled={submitting}
+              onChange={(event) => setDeleteVolumes(event.target.checked)}
+            />
+            同时删除实例绑定的持久卷（数据不可恢复）
+          </label>
+          {error && <Notice tone="error">{error}</Notice>}
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
+            取消
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={submitting || confirmation !== deployment.slug}
+            onClick={() => void submit()}
+          >
+            {submitting ? (
+              <>
+                <LoaderCircle className="animate-spin" />
+                正在删除…
+              </>
+            ) : (
+              "确认删除"
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function DeploymentReleasesPage() {
   const app = useApplication();
-  const { environments, activeEnvironmentId } = useApplicationEnvironment();
+  const { activeEnvironment, environments, activeEnvironmentId } = useApplicationEnvironment();
+  const { activeDeploymentName, deployments } = useApplicationDeployment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const { cursor, onPage } = useCursor();
   const search = useSearch({ strict: false }) as { artifactId?: string; deploy?: string };
   const [deployOpen, setDeployOpen] = useState(Boolean(search.artifactId || search.deploy));
   const [promoteTarget, setPromoteTarget] = useState<Release | null>(null);
-  const canPromote = environments.length > 1 && can(app, "deployment:write");
+  // Promote across environments or across deployment slots within the same environment.
+  const canPromote = (environments.length > 1 || deployments.length > 1) && can(app, "deployment:write");
   const query = useRPC(
     DeploymentService.method.listDeployments,
-    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId, limit: 24, cursor },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+      limit: 24,
+      cursor,
+    },
     { enabled: can(app, "deployment:read"), refetchInterval: 5000 },
   );
 
@@ -226,7 +634,7 @@ export function DeploymentReleasesPage() {
 
   return (
     <div className="stack">
-      {deploySubNav(app, workspaceSlug, "releases")}
+      {deploySubNav(app, workspaceSlug, "releases", contextSearchParams(activeEnvironment, activeDeploymentName))}
 
       <div>
         <h2 className="text-lg font-semibold">发布记录</h2>
@@ -488,6 +896,7 @@ function RuntimeControlBar({ status }: { status: RuntimeStatus }) {
 function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "RESTART"; onClose: () => void }) {
   const app = useApplication();
   const { activeEnvironmentId } = useApplicationEnvironment();
+  const { activeDeploymentName } = useApplicationDeployment();
   const client = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -505,11 +914,13 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
         workspaceId: app.workspaceId,
         applicationId: app.id,
         environmentId: activeEnvironmentId,
+        deploymentName: activeDeploymentName,
       }),
       platform.runtime.getRuntimeConfig({
         workspaceId: app.workspaceId,
         applicationId: app.id,
         environmentId: activeEnvironmentId,
+        deploymentName: activeDeploymentName,
       }),
     ])
       .then(([fresh, config]) => {
@@ -530,7 +941,7 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
     return () => {
       active = false;
     };
-  }, [app.workspaceId, app.id, activeEnvironmentId, action]);
+  }, [app.workspaceId, app.id, activeEnvironmentId, activeDeploymentName, action]);
 
   async function confirm() {
     if (!expected || submitting) return;
@@ -541,6 +952,7 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
         workspaceId: app.workspaceId,
         applicationId: app.id,
         environmentId: activeEnvironmentId,
+        deploymentName: activeDeploymentName,
         action,
         expected,
         idempotencyKey: `${key.current}-${action}`,
@@ -617,7 +1029,8 @@ function DeployModal({
   workspaceSlug: string;
 }) {
   const app = useApplication();
-  const { activeEnvironmentId } = useApplicationEnvironment();
+  const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
+  const { activeDeploymentName } = useApplicationDeployment();
   const client = useQueryClient();
   const navigate = useNavigate();
   const builds = useRPC(
@@ -627,7 +1040,12 @@ function DeployModal({
   );
   const runtime = useRPC(
     RuntimeConfigService.method.getRuntimeConfig,
-    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+    },
     { enabled: open },
   );
   const policy = useRPC(
@@ -636,6 +1054,7 @@ function DeployModal({
       workspaceId: app.workspaceId,
       applicationId: app.id,
       environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
       expectedPolicyRevision: 0n,
       runtime: true,
     },
@@ -698,16 +1117,19 @@ function DeployModal({
           workspaceId: app.workspaceId,
           applicationId: app.id,
           environmentId: activeEnvironmentId,
+          deploymentName: activeDeploymentName,
         }),
         platform.runtime.getRuntimeConfig({
           workspaceId: app.workspaceId,
           applicationId: app.id,
           environmentId: activeEnvironmentId,
+          deploymentName: activeDeploymentName,
         }),
         platform.inventory.resolveExecution({
           workspaceId: app.workspaceId,
           applicationId: app.id,
           environmentId: activeEnvironmentId,
+          deploymentName: activeDeploymentName,
           expectedPolicyRevision: 0n,
           runtime: true,
         }),
@@ -732,6 +1154,7 @@ function DeployModal({
         workspaceId: app.workspaceId,
         applicationId: app.id,
         environmentId: activeEnvironmentId,
+        deploymentName: activeDeploymentName,
         // Direct image mode sends an empty artifactId plus the image/registry pair;
         // artifact mode keeps image fields empty so the server treats it as a build artifact.
         artifactId: sourceMode === "artifact" ? trimmedArtifact : "",
@@ -757,6 +1180,7 @@ function DeployModal({
               workspaceId: app.workspaceId,
               applicationId: app.id,
               environmentId: activeEnvironmentId,
+              deploymentName: activeDeploymentName,
               baseRevision,
               targetRevision: config.config.revision,
             })
@@ -1015,7 +1439,8 @@ function DeployModal({
 
 export function DeploymentDetailPage() {
   const app = useApplication();
-  const { environments } = useApplicationEnvironment();
+  const { activeEnvironment, environments } = useApplicationEnvironment();
+  const { activeDeploymentName, deployments } = useApplicationDeployment();
   const { workspaceSlug, operationId } = useParams({ strict: false }) as { workspaceSlug: string; operationId: string };
   const query = useRPC(
     DeploymentService.method.getDeployment,
@@ -1034,6 +1459,7 @@ export function DeploymentDetailPage() {
         <Link
           to="/w/$workspaceSlug/apps/$applicationSlug/deployments/releases"
           params={{ workspaceSlug, applicationSlug: app.name }}
+          search={contextSearchParams(activeEnvironment, activeDeploymentName) as never}
           className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
         >
           <ArrowLeft className="size-4" />
@@ -1041,7 +1467,7 @@ export function DeploymentDetailPage() {
         </Link>
         {deployment?.release && can(app, "deployment:write") && (
           <div className="flex flex-wrap items-center gap-2">
-            {environments.length > 1 && (
+            {(environments.length > 1 || deployments.length > 1) && (
               <Button variant="outline" size="sm" onClick={() => setPromoteOpen(true)}>
                 <ArrowUpRight className="size-3.5" aria-hidden="true" />
                 晋级
@@ -1162,27 +1588,63 @@ function PromoteDialog({ release, onClose }: { release: Release; onClose: () => 
   const app = useApplication();
   const { activeEnvironment, environments, activeEnvironmentId, activeEnvironmentSlug, setEnvironmentSlug } =
     useApplicationEnvironment();
+  const { activeDeploymentName, setDeploymentName } = useApplicationDeployment();
   const client = useQueryClient();
-  const targets = useMemo(
-    () => environments.filter((env) => env.environmentId !== activeEnvironmentId),
-    [environments, activeEnvironmentId],
+  // Default to the first other environment when multiple environments exist;
+  // fall back to the active environment for single-environment cross-slot promotion.
+  const [targetEnvironmentId, setTargetEnvironmentId] = useState(
+    () => environments.find((env) => env.environmentId !== activeEnvironmentId)?.environmentId ?? activeEnvironmentId,
   );
-  const [targetEnvironmentId, setTargetEnvironmentId] = useState(() => targets[0]?.environmentId ?? "");
+  const [targetDeploymentName, setTargetDeploymentName] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const idempotency = useRef({ fingerprint: "", key: "" });
 
   useEffect(() => {
-    if (targets.length > 0 && !targets.some((env) => env.environmentId === targetEnvironmentId)) {
-      setTargetEnvironmentId(targets[0].environmentId);
+    if (!environments.some((env) => env.environmentId === targetEnvironmentId)) {
+      setTargetEnvironmentId(activeEnvironmentId || environments[0]?.environmentId || "");
     }
-  }, [targets, targetEnvironmentId]);
+  }, [environments, targetEnvironmentId, activeEnvironmentId]);
 
-  const targetEnv = targets.find((env) => env.environmentId === targetEnvironmentId);
+  const targetEnv = environments.find((env) => env.environmentId === targetEnvironmentId);
+  const targetDeploymentsQuery = useRPC(
+    ApplicationService.method.listApplicationDeployments,
+    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: targetEnvironmentId },
+    { enabled: Boolean(targetEnvironmentId) },
+  );
+  const targetDeployments = targetDeploymentsQuery.data?.deployments ?? [];
+  // Cannot promote a slot onto itself: filter out the exact (environment, deployment) pair.
+  const promotableTargets = useMemo(
+    () =>
+      targetDeployments.filter(
+        (deployment) => !(deployment.environmentId === activeEnvironmentId && deployment.slug === activeDeploymentName),
+      ),
+    [targetDeployments, activeEnvironmentId, activeDeploymentName],
+  );
+
+  // Re-pick the default target slot only when the environment or slot list changes,
+  // so a manual selection survives background refetches.
+  const autoSelectKey = `${targetEnvironmentId}:${promotableTargets.map((deployment) => deployment.slug).join(",")}`;
+  const autoSelectedRef = useRef("");
+  useEffect(() => {
+    if (autoSelectedRef.current === autoSelectKey) return;
+    autoSelectedRef.current = autoSelectKey;
+    const sameEnv = targetEnvironmentId === activeEnvironmentId;
+    const preferred = sameEnv
+      ? (promotableTargets[0]?.slug ?? "")
+      : (promotableTargets.find((deployment) => deployment.slug === activeDeploymentName)?.slug ?? promotableTargets[0]?.slug ?? "");
+    setTargetDeploymentName(preferred);
+  }, [autoSelectKey, targetEnvironmentId, activeEnvironmentId, activeDeploymentName, promotableTargets]);
+
   const targetStatusQuery = useRPC(
     DeploymentService.method.getRuntimeStatus,
-    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: targetEnvironmentId },
-    { enabled: Boolean(targetEnvironmentId) && can(app, "runtime:read") },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: targetEnvironmentId,
+      deploymentName: targetDeploymentName,
+    },
+    { enabled: Boolean(targetEnvironmentId) && Boolean(targetDeploymentName) && can(app, "runtime:read") },
   );
 
   const imageSummary = release.artifact?.digest || release.artifact?.imageRef || "—";
@@ -1192,7 +1654,7 @@ function PromoteDialog({ release, onClose }: { release: Release; onClose: () => 
     setSubmitting(true);
     setError("");
     try {
-      const fingerprint = `${activeEnvironmentId}:${targetEnvironmentId}:${release.id}`;
+      const fingerprint = `${activeEnvironmentId}:${activeDeploymentName}:${targetEnvironmentId}:${targetDeploymentName}:${release.id}`;
       if (idempotency.current.fingerprint !== fingerprint) {
         idempotency.current = { fingerprint, key: crypto.randomUUID() };
       }
@@ -1203,6 +1665,8 @@ function PromoteDialog({ release, onClose }: { release: Release; onClose: () => 
         sourceEnvironmentId: activeEnvironmentId,
         targetEnvironmentId,
         sourceReleaseId: release.id,
+        sourceDeploymentName: activeDeploymentName,
+        targetDeploymentName,
         ...(targetStatus
           ? {
               expected: {
@@ -1214,11 +1678,18 @@ function PromoteDialog({ release, onClose }: { release: Release; onClose: () => 
           : {}),
         idempotencyKey: idempotency.current.key,
       });
-      await invalidateMethods(client, ["ListDeployments", "GetRuntimeStatus", "ListApplicationEnvironments"]);
-      toast.success(`已将发布版本晋级至「${targetEnv?.environmentName ?? targetEnvironmentId}」`);
-      if (targetEnv?.environmentSlug) {
+      await invalidateMethods(client, ["ListDeployments", "GetRuntimeStatus", "ListApplicationEnvironments", "ListApplicationDeployments"]);
+      const targetLabel = targetEnv?.environmentName ?? targetEnvironmentId;
+      const targetSlot = targetDeploymentName || "default";
+      toast.success(
+        targetEnvironmentId === activeEnvironmentId
+          ? `已将发布版本晋级至本环境的部署实例「${targetSlot}」`
+          : `已将发布版本晋级至「${targetLabel}」的部署实例「${targetSlot}」`,
+      );
+      if (targetEnv?.environmentSlug && targetEnvironmentId !== activeEnvironmentId) {
         setEnvironmentSlug(targetEnv.environmentSlug);
       }
+      setDeploymentName(targetSlot);
       onClose();
     } catch (reason) {
       setError(errorMessage(reason));
@@ -1256,25 +1727,47 @@ function PromoteDialog({ release, onClose }: { release: Release; onClose: () => 
             </div>
           </dl>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="promote-target-env">目标环境</Label>
-            <Select
-              value={targetEnvironmentId}
-              disabled={submitting || targets.length === 0}
-              onValueChange={setTargetEnvironmentId}
-            >
-              <SelectTrigger id="promote-target-env" aria-label="目标环境">
-                <SelectValue placeholder="请选择目标环境" />
-              </SelectTrigger>
-              <SelectContent>
-                {targets.map((env) => (
-                  <SelectItem key={env.environmentId} value={env.environmentId}>
-                    {env.environmentName} ({env.environmentSlug})
-                    {env.clusterName ? ` · ${env.clusterName}` : ""}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="promote-target-env">目标环境</Label>
+              <Select
+                value={targetEnvironmentId}
+                disabled={submitting || environments.length === 0}
+                onValueChange={setTargetEnvironmentId}
+              >
+                <SelectTrigger id="promote-target-env" aria-label="目标环境">
+                  <SelectValue placeholder="请选择目标环境" />
+                </SelectTrigger>
+                <SelectContent>
+                  {environments.map((env) => (
+                    <SelectItem key={env.environmentId} value={env.environmentId}>
+                      {env.environmentName} ({env.environmentSlug})
+                      {env.environmentId === activeEnvironmentId ? " · 当前" : env.clusterName ? ` · ${env.clusterName}` : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="promote-target-deployment">目标部署</Label>
+              <Select
+                value={targetDeploymentName}
+                disabled={submitting || promotableTargets.length === 0}
+                onValueChange={setTargetDeploymentName}
+              >
+                <SelectTrigger id="promote-target-deployment" aria-label="目标部署">
+                  <SelectValue placeholder="请选择目标部署" />
+                </SelectTrigger>
+                <SelectContent>
+                  {promotableTargets.map((deployment) => (
+                    <SelectItem key={deployment.id} value={deployment.slug}>
+                      {deployment.name} ({deployment.slug})
+                      {deployment.clusterName ? ` · ${deployment.clusterName}` : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
 
           <Notice tone="info">
@@ -1296,7 +1789,7 @@ function PromoteDialog({ release, onClose }: { release: Release; onClose: () => 
           </Button>
           <Button
             type="button"
-            disabled={!targetEnvironmentId || submitting}
+            disabled={!targetEnvironmentId || (targetEnvironmentId === activeEnvironmentId && !targetDeploymentName) || submitting}
             onClick={() => void confirmPromote()}
           >
             {submitting ? (
@@ -1325,6 +1818,7 @@ function RollbackModal({
 }) {
   const app = useApplication();
   const { activeEnvironmentId } = useApplicationEnvironment();
+  const { activeDeploymentName } = useApplicationDeployment();
   const client = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -1349,16 +1843,19 @@ function RollbackModal({
             workspaceId: app.workspaceId,
             applicationId: app.id,
             environmentId: activeEnvironmentId,
+            deploymentName: activeDeploymentName,
           }),
           platform.runtime.getRuntimeConfig({
             workspaceId: app.workspaceId,
             applicationId: app.id,
             environmentId: activeEnvironmentId,
+            deploymentName: activeDeploymentName,
           }),
           platform.inventory.resolveExecution({
             workspaceId: app.workspaceId,
             applicationId: app.id,
             environmentId: activeEnvironmentId,
+            deploymentName: activeDeploymentName,
             expectedPolicyRevision: 0n,
             runtime: true,
           }),
@@ -1377,6 +1874,7 @@ function RollbackModal({
             workspaceId: app.workspaceId,
             applicationId: app.id,
             environmentId: activeEnvironmentId,
+            deploymentName: activeDeploymentName,
             targetReleaseId: releaseId,
             expectedPolicyRevision: policy.summary.policyRevision,
             expected,
@@ -1386,6 +1884,7 @@ function RollbackModal({
                 workspaceId: app.workspaceId,
                 applicationId: app.id,
                 environmentId: activeEnvironmentId,
+                deploymentName: activeDeploymentName,
                 baseRevision,
                 targetRevision,
               })
@@ -1410,7 +1909,7 @@ function RollbackModal({
     return () => {
       active = false;
     };
-  }, [app.workspaceId, app.id, activeEnvironmentId, releaseId, targetRevision]);
+  }, [app.workspaceId, app.id, activeEnvironmentId, activeDeploymentName, releaseId, targetRevision]);
 
   async function confirmRollback() {
     if (!data || submitting) return;
@@ -1421,6 +1920,7 @@ function RollbackModal({
         workspaceId: app.workspaceId,
         applicationId: app.id,
         environmentId: activeEnvironmentId,
+        deploymentName: activeDeploymentName,
         targetReleaseId: releaseId,
         expectedPolicyRevision: data.policyRevision,
         expected: data.expected,

@@ -192,27 +192,48 @@ func Get(id string) (Template, bool) {
 	return BuiltinByID(id)
 }
 
-// InternalHostForEnv renders the fully qualified in-cluster DNS name of the
-// application's default ClusterIP service inside the environment's runtime
-// namespace (<env>-<space>). An empty environment slug resolves to the
-// default environment.
-func InternalHostForEnv(appName, envSlug, spaceSlug string) string {
+// InternalHostFor renders the fully qualified in-cluster DNS name of the
+// application's deployment-scoped ClusterIP service inside the environment's
+// runtime namespace (<env>-<space>):
+// <app>-<deployment>.<env>-<space>.svc.cluster.local.
+// An empty deployment slug resolves to the built-in default deployment; an
+// empty environment slug resolves to the default environment.
+func InternalHostFor(appName, deploymentSlug, envSlug, spaceSlug string) string {
+	if deploymentSlug == "" {
+		deploymentSlug = naming.DefaultDeploymentSlug
+	}
 	if envSlug == "" {
 		envSlug = naming.DefaultEnvironmentSlug
 	}
-	return appName + "-default." + envSlug + "-" + spaceSlug + ".svc.cluster.local"
+	return appName + "-" + deploymentSlug + "." + envSlug + "-" + spaceSlug + ".svc.cluster.local"
+}
+
+// ShortHostFor renders the short intra-namespace DNS name of the
+// application's deployment-scoped ClusterIP service. An empty deployment slug
+// resolves to the built-in default deployment.
+func ShortHostFor(appName, deploymentSlug string) string {
+	return appName + "-" + naming.NormalizeDeploymentSlug(deploymentSlug)
+}
+
+// InternalHostForEnv renders the fully qualified in-cluster DNS name of the
+// application's default-deployment ClusterIP service inside the environment's
+// runtime namespace (<env>-<space>). An empty environment slug resolves to
+// the default environment.
+func InternalHostForEnv(appName, envSlug, spaceSlug string) string {
+	return InternalHostFor(appName, naming.DefaultDeploymentSlug, envSlug, spaceSlug)
 }
 
 // InternalHost renders the fully qualified in-cluster DNS name of the
-// application's default ClusterIP service in the default environment.
+// application's default-deployment ClusterIP service in the default
+// environment.
 func InternalHost(appName, spaceSlug string) string {
 	return InternalHostForEnv(appName, naming.DefaultEnvironmentSlug, spaceSlug)
 }
 
 // ShortHost renders the short intra-namespace DNS name of the application's
-// default ClusterIP service.
+// default-deployment ClusterIP service.
 func ShortHost(appName string) string {
-	return appName + "-default"
+	return ShortHostFor(appName, naming.DefaultDeploymentSlug)
 }
 
 // GenerateSecret returns a cryptographically random URL-safe alphanumeric

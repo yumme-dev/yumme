@@ -8,12 +8,15 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
 )
 
 type PreviewResult struct {
-	Artifact              ArtifactSnapshot
+	Artifact ArtifactSnapshot
+	// DeploymentName 是预检目标的部署槽位（归一化 slug，内置槽位为 "default"）。
+	DeploymentName        string
 	RuntimeConfigRevision int64
 	Domains               []string
 	TLSStatus             string
@@ -24,27 +27,28 @@ type PreviewResult struct {
 // a user-supplied image reference plus optional managed registry credential
 // (no control-plane network verification; the cluster pulls the image itself).
 // The returned snapshot is frozen between acceptance checks and reused verbatim
-// when creating the release.
-func (s *Service) prepareRelease(tx *gorm.DB, ws, app string, env envSpec, in *CreateInput, target string) (releaseRecord, ArtifactSnapshot, runtimeconfig.View, error) {
+// when creating the release. All state/config/release lookups are scoped to
+// the given deployment slot (deploySlug already normalized).
+func (s *Service) prepareRelease(tx *gorm.DB, ws, app string, env envSpec, deploySlug string, in *CreateInput, target string) (releaseRecord, ArtifactSnapshot, runtimeconfig.View, error) {
 	var selected releaseRecord
 	var snapshot ArtifactSnapshot
-	state, err := readState(tx, ws, app, env.ID)
+	state, err := readState(tx, ws, app, env.ID, deploySlug)
 	if err != nil {
 		return selected, snapshot, runtimeconfig.View{}, err
 	}
-	if err := s.checkExpected(tx, ws, app, env.ID, state, in.Expected); err != nil {
+	if err := s.checkExpected(tx, ws, app, env.ID, deploySlug, state, in.Expected); err != nil {
 		return selected, snapshot, runtimeconfig.View{}, err
 	}
 	if state.ActiveOperationID != nil {
 		return selected, snapshot, runtimeconfig.View{}, authorization.ErrConflict
 	}
 	if target != "" {
-		selected, err = readReleaseInEnv(tx, ws, app, env.ID, target)
+		selected, err = readReleaseInSlot(tx, ws, app, env.ID, deploySlug, target)
 		if err != nil {
 			return selected, snapshot, runtimeconfig.View{}, err
 		}
 		var successful int64
-		if err := tx.Model(&operationRecord{}).Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND release_id = ? AND state = ?", ws, app, env.ID, target, Succeeded).Count(&successful).Error; err != nil {
+		if err := tx.Model(&operationRecord{}).Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ? AND release_id = ? AND state = ?", ws, app, env.ID, deploySlug, target, Succeeded).Count(&successful).Error; err != nil {
 			return selected, snapshot, runtimeconfig.View{}, err
 		}
 		if successful == 0 {
@@ -71,7 +75,7 @@ func (s *Service) prepareRelease(tx *gorm.DB, ws, app string, env envSpec, in *C
 			}
 			snapshot.RegistryID = registry.ID
 		}
-		material, err := s.materializeForEnv(tx, ws, app, env.ID, in.RuntimeConfigRevision)
+		material, err := s.materializeForSlot(tx, ws, app, env.ID, deploySlug, in.RuntimeConfigRevision)
 		return selected, snapshot, material.View, err
 	}
 	artifact, err := s.builds.VerifiedArtifact(tx, ws, app, in.ArtifactID)
@@ -79,7 +83,7 @@ func (s *Service) prepareRelease(tx *gorm.DB, ws, app string, env envSpec, in *C
 		return selected, snapshot, runtimeconfig.View{}, err
 	}
 	snapshot = verifiedArtifactSnapshot(artifact)
-	material, err := s.materializeForEnv(tx, ws, app, env.ID, in.RuntimeConfigRevision)
+	material, err := s.materializeForSlot(tx, ws, app, env.ID, deploySlug, in.RuntimeConfigRevision)
 	return selected, snapshot, material.View, err
 }
 
@@ -123,15 +127,22 @@ func (s *Service) Preview(ctx context.Context, p authorization.Principal, ws, ap
 		if err != nil {
 			return err
 		}
-		selected, prepared, config, err := s.prepareRelease(tx, ws, app, env, &in, target)
+		deploy, err := normalizeDeployment(in.DeploymentName)
 		if err != nil {
 			return err
 		}
-		state, err := readState(tx, ws, app, env.ID)
+		if err := requireDeploymentSlot(tx, app, env, deploy); err != nil {
+			return err
+		}
+		selected, prepared, config, err := s.prepareRelease(tx, ws, app, env, deploy, &in, target)
 		if err != nil {
 			return err
 		}
-		placement, _, _, nodePlatform, err := s.placement(tx, ws, app, env, state, in.ExpectedPolicyRevision, config)
+		state, err := readState(tx, ws, app, env.ID, deploy)
+		if err != nil {
+			return err
+		}
+		placement, _, _, nodePlatform, err := s.placement(tx, ws, app, env, deploy, state, in.ExpectedPolicyRevision, config)
 		if err != nil {
 			return err
 		}
@@ -148,8 +159,8 @@ func (s *Service) Preview(ctx context.Context, p authorization.Principal, ws, ap
 			prepared.Platform = nodePlatform
 		}
 		snapshot = prepared
-		result = PreviewResult{Artifact: prepared, RuntimeConfigRevision: in.RuntimeConfigRevision, Domains: releaseDomains(config, placement)}
-		result.TLSStatus, err = previewDomainClaims(tx, ws, app, env.ID, result.Domains)
+		result = PreviewResult{Artifact: prepared, DeploymentName: deploy, RuntimeConfigRevision: in.RuntimeConfigRevision, Domains: releaseDomains(config, placement)}
+		result.TLSStatus, err = previewDomainClaims(tx, ws, app, env.ID, deploy, result.Domains)
 		return err
 	})
 	if err != nil {
@@ -161,11 +172,12 @@ func (s *Service) Preview(ctx context.Context, p authorization.Principal, ws, ap
 	return result, nil
 }
 
-func previewDomainClaims(tx *gorm.DB, ws, app, envID string, domains []string) (string, error) {
+func previewDomainClaims(tx *gorm.DB, ws, app, envID, deployName string, domains []string) (string, error) {
 	if len(domains) == 0 {
 		return "NOT_APPLICABLE", nil
 	}
 	envID = normalizeEnvID(envID)
+	deployName = naming.NormalizeDeploymentSlug(deployName)
 	var claims []domainRecord
 	if err := tx.Where("domain IN ?", domains).Find(&claims).Error; err != nil {
 		return "", err
@@ -176,7 +188,7 @@ func previewDomainClaims(tx *gorm.DB, ws, app, envID string, domains []string) (
 	}
 	secret := ""
 	for _, claim := range claims {
-		if claim.WorkspaceID != ws || claim.ApplicationID != app || claim.EnvironmentID != envID {
+		if claim.WorkspaceID != ws || claim.ApplicationID != app || claim.EnvironmentID != envID || claim.DeploymentName != deployName {
 			return "", fmt.Errorf("%w: 域名 %s 已被其他应用占用", authorization.ErrConflict, claim.Domain)
 		}
 		if claim.TLSSecretName == "" || (secret != "" && secret != claim.TLSSecretName) {

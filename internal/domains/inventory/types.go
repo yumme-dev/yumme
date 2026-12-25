@@ -160,6 +160,10 @@ type ExecutionSummary struct {
 	Reason              string    `json:"reason,omitempty"`
 	EnvironmentID       string    `json:"environmentId,omitempty"`
 	EnvironmentSlug     string    `json:"environmentSlug,omitempty"`
+	// DeploymentName is the deployment slot this digest resolves (the
+	// built-in "default" slot when no explicit slot was requested); build
+	// resolution leaves it empty.
+	DeploymentName string `json:"deploymentName,omitempty"`
 }
 
 // EnvironmentClusterView is one runtime cluster bound to an environment via

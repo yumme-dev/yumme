@@ -102,14 +102,18 @@ type BuildLogQuery struct {
 
 // RuntimeLogEntry is one runtime container log chunk as reported by an
 // authenticated worker. The log stream identity is the tuple (WorkspaceID,
-// ApplicationID, EnvironmentID, PodUID, Container, RestartCount); Seq is
-// contiguous inside that stream and starts at 1.
+// ApplicationID, EnvironmentID, DeploymentName, PodUID, Container,
+// RestartCount); Seq is contiguous inside that stream and starts at 1.
 type RuntimeLogEntry struct {
 	WorkspaceID   string
 	ApplicationID string
 	// EnvironmentID optionally scopes the entry to one deployment environment.
 	// Empty means legacy/unscoped for backward compatibility.
 	EnvironmentID string
+	// DeploymentName optionally scopes the entry to one deployment slot
+	// (normalized slug, "default" for the built-in slot) of the environment.
+	// Empty means legacy/unscoped for backward compatibility.
+	DeploymentName string
 	// ReleaseID is the release the entry is attributed to.
 	ReleaseID    string
 	PodUID       string
@@ -130,13 +134,16 @@ type RuntimeLogQuery struct {
 	// EnvironmentID optionally filters entries to one deployment environment;
 	// empty matches all entries (including legacy entries without environment_id).
 	EnvironmentID string
-	ReleaseID     string
-	PodUID        string
-	Container     string
-	Search        string
-	Since         time.Time
-	Until         time.Time
-	Limit         int
+	// DeploymentName optionally filters entries to one deployment slot; empty
+	// matches all entries (including legacy entries without deployment_name).
+	DeploymentName string
+	ReleaseID      string
+	PodUID         string
+	Container      string
+	Search         string
+	Since          time.Time
+	Until          time.Time
+	Limit          int
 }
 
 // EventEntry is one domain event, either from the build kernel
@@ -151,35 +158,42 @@ type EventEntry struct {
 	// EnvironmentID optionally scopes runtime observation events to one
 	// deployment environment; empty means legacy/unscoped.
 	EnvironmentID string
-	RefID         string
-	Seq           int64
-	Kind          string
-	Payload       map[string]any
-	Timestamp     time.Time
+	// DeploymentName optionally scopes runtime observation events to one
+	// deployment slot; empty means legacy/unscoped.
+	DeploymentName string
+	RefID          string
+	Seq            int64
+	Kind           string
+	Payload        map[string]any
+	Timestamp      time.Time
 }
 
 // EventQuery selects events. Stream must be empty (both event streams are
 // returned) or one of StreamBuildEvent / StreamRuntimeObservation; RefID is an
 // optional additional filter.
 type EventQuery struct {
-	Stream        string
-	WorkspaceID   string
-	ApplicationID string
-	EnvironmentID string
-	RefID         string
-	Limit         int
+	Stream         string
+	WorkspaceID    string
+	ApplicationID  string
+	EnvironmentID  string
+	DeploymentName string
+	RefID          string
+	Limit          int
 }
 
 // RuntimeMetricSample is one runtime CPU/memory observation collected on a pod
-// and reported by a worker. The idempotency key is (EnvironmentID, PodUID,
-// CollectedAt): the same key always denotes the same sample, matching the
-// worker journal reconciliation contract.
+// and reported by a worker. The idempotency key is (EnvironmentID,
+// DeploymentName, PodUID, CollectedAt): the same key always denotes the same
+// sample, matching the worker journal reconciliation contract.
 type RuntimeMetricSample struct {
 	WorkspaceID   string
 	ApplicationID string
 	// EnvironmentID optionally scopes the sample to one deployment environment;
 	// empty means legacy/unscoped.
-	EnvironmentID         string
+	EnvironmentID string
+	// DeploymentName optionally scopes the sample to one deployment slot;
+	// empty means legacy/unscoped.
+	DeploymentName        string
 	ReleaseID             string
 	Generation            int64
 	PodUID                string
@@ -202,12 +216,15 @@ type RuntimeMetricQuery struct {
 	// EnvironmentID optionally filters samples to one deployment environment;
 	// empty matches all samples (including legacy samples without environment_id).
 	EnvironmentID string
-	ReleaseID     string
-	PodUID        string
-	Since         time.Time
-	Until         time.Time
-	Step          time.Duration
-	Limit         int
+	// DeploymentName optionally filters samples to one deployment slot;
+	// empty matches all samples (including legacy samples without deployment_name).
+	DeploymentName string
+	ReleaseID      string
+	PodUID         string
+	Since          time.Time
+	Until          time.Time
+	Step           time.Duration
+	Limit          int
 }
 
 // LogStore persists and queries build logs, runtime container logs and domain

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
@@ -121,6 +122,41 @@ func TestHostHelpers(t *testing.T) {
 	}
 }
 
+func TestInternalHostFor(t *testing.T) {
+	tests := []struct {
+		appName, deploymentSlug, envSlug, spaceSlug string
+		want                                        string
+	}{
+		{"kafka-app", "", "", "team-a", "kafka-app-default.prod-team-a.svc.cluster.local"},
+		{"kafka-app", "default", "prod", "team-a", "kafka-app-default.prod-team-a.svc.cluster.local"},
+		{"myapp", "canary", "prod", "team-a", "myapp-canary.prod-team-a.svc.cluster.local"},
+		{"myapp", "us-west", "staging", "team-a", "myapp-us-west.staging-team-a.svc.cluster.local"},
+		{"myapp", "canary-1", "", "default", "myapp-canary-1.prod-default.svc.cluster.local"},
+	}
+	for _, tt := range tests {
+		if got := InternalHostFor(tt.appName, tt.deploymentSlug, tt.envSlug, tt.spaceSlug); got != tt.want {
+			t.Errorf("InternalHostFor(%q, %q, %q, %q) = %q, want %q", tt.appName, tt.deploymentSlug, tt.envSlug, tt.spaceSlug, got, tt.want)
+		}
+	}
+}
+
+func TestShortHostFor(t *testing.T) {
+	tests := []struct {
+		appName, deploymentSlug string
+		want                    string
+	}{
+		{"kafka-app", "", "kafka-app-default"},
+		{"kafka-app", "default", "kafka-app-default"},
+		{"myapp", "canary", "myapp-canary"},
+		{"myapp", " us-west ", "myapp-us-west"},
+	}
+	for _, tt := range tests {
+		if got := ShortHostFor(tt.appName, tt.deploymentSlug); got != tt.want {
+			t.Errorf("ShortHostFor(%q, %q) = %q, want %q", tt.appName, tt.deploymentSlug, got, tt.want)
+		}
+	}
+}
+
 func TestInternalHostForEnv(t *testing.T) {
 	tests := []struct {
 		appName, envSlug, spaceSlug string
@@ -135,6 +171,10 @@ func TestInternalHostForEnv(t *testing.T) {
 		if got := InternalHostForEnv(tt.appName, tt.envSlug, tt.spaceSlug); got != tt.want {
 			t.Errorf("InternalHostForEnv(%q, %q, %q) = %q, want %q", tt.appName, tt.envSlug, tt.spaceSlug, got, tt.want)
 		}
+	}
+	// The env-scoped helper must stay pinned to the built-in default deployment.
+	if got := InternalHostForEnv("myapp", "staging", "s1"); got != InternalHostFor("myapp", naming.DefaultDeploymentSlug, "staging", "s1") {
+		t.Errorf("InternalHostForEnv = %q, want delegation to InternalHostFor with the default deployment slug", got)
 	}
 }
 

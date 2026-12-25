@@ -44,7 +44,7 @@ func deployCommand(action, operationID string, generation int64, http bool) *pla
 func completeHTTPReadiness(t *testing.T, client *fake.Clientset) {
 	t.Helper()
 	ctx := context.Background()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, deploymentName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ func TestDeployHTTPCreatesDeploymentServiceAndObservation(t *testing.T) {
 	command := deployCommand("DEPLOY", "operation-1", 1, true)
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	waitFor(t, 2*time.Second, func() bool {
 		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
 		return err == nil
@@ -206,7 +206,7 @@ func TestDeployStopOnlyScalesToZero(t *testing.T) {
 	if err := executor.Deploy(ctx, stop, false, emitter); err != nil {
 		t.Fatalf("STOP返回错误: %v", err)
 	}
-	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, kube.AppName(testApplication), metav1.GetOptions{})
+	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, expectedDeploymentName(), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestDeployRejectsSupersededGeneration(t *testing.T) {
 	if err := executor.Deploy(context.Background(), deployCommand("DEPLOY", "operation-1", 1, false), false, emitter); err == nil {
 		t.Fatal("守卫失败必须中止写入")
 	}
-	if _, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{}); err == nil {
+	if _, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{}); err == nil {
 		t.Fatal("守卫失败后不得创建Deployment")
 	}
 	if len(emitter.observationsList()) != 0 {
@@ -253,7 +253,7 @@ func TestDeployRejectsForeignNode(t *testing.T) {
 	if generation.callCount() != 0 {
 		t.Fatal("拒绝路径不得触发守卫写入")
 	}
-	if _, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{}); err == nil {
+	if _, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{}); err == nil {
 		t.Fatal("拒绝路径不得创建资源")
 	}
 }
@@ -263,7 +263,7 @@ func TestDeployRedeliveryDoesNotDuplicateTemplates(t *testing.T) {
 	command := deployCommand("DEPLOY", "operation-1", 1, true)
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, true, emitter) }()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	waitFor(t, 2*time.Second, func() bool {
 		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
 		return err == nil
@@ -328,7 +328,7 @@ func TestDeployTLSCommandWritesIngressTLS(t *testing.T) {
 	command.TlsSecretName = "wildcard-example"
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	// Apply 按 Service→Ingress→Deployment 顺序落资源，先等 Deployment 避免窗口期。
 	waitFor(t, 2*time.Second, func() bool {
 		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
@@ -351,7 +351,7 @@ func TestDeployPlainCommandLeavesIngressWithoutTLS(t *testing.T) {
 	command := deployCommand("DEPLOY", "operation-1", 1, true)
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	// Apply 按 Service→Ingress→Deployment 顺序落资源，先等 Deployment 避免窗口期。
 	waitFor(t, 2*time.Second, func() bool {
 		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
@@ -376,7 +376,7 @@ func TestDeployReconcileActionResumesObservationWithoutRegistryOrApply(t *testin
 	deployCmd.Registry = &platformv1.WorkerRegistryCredential{Origin: "https://registry.example", Username: "u", Password: []byte("p")}
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), deployCmd, false, emitter) }()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	waitFor(t, 2*time.Second, func() bool {
 		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
 		return err == nil
@@ -414,7 +414,7 @@ func TestDeployDirectImageCommandTranslatesAndConverges(t *testing.T) {
 	command.Repository, command.Digest = "", ""
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	waitFor(t, 2*time.Second, func() bool {
 		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
 		return err == nil
@@ -448,7 +448,7 @@ func TestDeployDirectImageCommandTranslatesAndConverges(t *testing.T) {
 	done2 := make(chan error, 1)
 	go func() { done2 <- executor2.Deploy(context.Background(), pinned, false, emitter2) }()
 	waitFor(t, 2*time.Second, func() bool {
-		_, err := client2.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+		_, err := client2.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 		return err == nil
 	})
 	completeHTTPReadiness(t, client2)
@@ -490,7 +490,7 @@ func TestDeployTCPCreatesServiceWithoutIngress(t *testing.T) {
 	command := tcpDeployCommand("DEPLOY", "operation-1", 1)
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	waitFor(t, 2*time.Second, func() bool {
 		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
 		return err == nil
@@ -525,7 +525,7 @@ func TestDeployTCPCreatesServiceWithoutIngress(t *testing.T) {
 func completeWorkerReadiness(t *testing.T, client *fake.Clientset) {
 	t.Helper()
 	ctx := context.Background()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, deploymentName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -560,7 +560,7 @@ func TestRuntimeCollectorEmitsPeriodicHeartbeats(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
 	waitFor(t, 2*time.Second, func() bool {
-		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 		return err == nil
 	})
 	completeWorkerReadiness(t, client)
@@ -588,7 +588,7 @@ func TestRuntimeCollectorEmitsLostWhenDeploymentDisappears(t *testing.T) {
 	command := deployCommand("DEPLOY", "operation-1", 1, false)
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	waitFor(t, 2*time.Second, func() bool {
 		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
 		return err == nil
@@ -641,13 +641,13 @@ func TestProgressDeadlineExceededDetectsSpaceNamespaceDeployment(t *testing.T) {
 	legacyChange := change
 	legacyChange.Release.SpaceSlug, legacyChange.Release.AppName = "", ""
 	legacy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-		Name: kube.AppName(testApplication), Namespace: testRuntimeNamespace, UID: types.UID("legacy-uid"),
+		Name: expectedDeploymentName(), Namespace: testRuntimeNamespace, UID: types.UID("legacy-uid"),
 		Labels: map[string]string{kube.LabelManaged: "worker", kube.LabelGeneration: "1", kube.LabelOperation: "operation-1", kube.LabelRelease: "release-1"},
 	}, Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}}}
 	if _, err := client.AppsV1().Deployments(testRuntimeNamespace).Create(context.Background(), legacy, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	legacyStored, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+	legacyStored, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func TestProgressDeadlineExceededDetectsSpaceNamespaceDeployment(t *testing.T) {
 func completeWorkerReadinessReplicas(t *testing.T, client *fake.Clientset, n int32) {
 	t.Helper()
 	ctx := context.Background()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, deploymentName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -692,7 +692,7 @@ func completeWorkerReadinessReplicas(t *testing.T, client *fake.Clientset, n int
 // create pods through startRuntimePod).
 func completeWorkerGateReplicas(t *testing.T, client *fake.Clientset, n int32) {
 	t.Helper()
-	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -710,7 +710,7 @@ func TestDeployMultiReplicaCreatesThreeReplicaDeploymentAndObserves(t *testing.T
 	command := deployCommandWithReplicas("DEPLOY", "operation-1", 1, false, 3)
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
-	deploymentName := kube.AppName(testApplication)
+	deploymentName := expectedDeploymentName()
 	waitFor(t, 2*time.Second, func() bool {
 		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
 		return err == nil
@@ -755,7 +755,7 @@ func TestDeployStopThenStartScalesBackToThreeReplicas(t *testing.T) {
 	if err := executor.Deploy(ctx, stop, false, emitter); err != nil {
 		t.Fatalf("STOP返回错误: %v", err)
 	}
-	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, kube.AppName(testApplication), metav1.GetOptions{})
+	deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, expectedDeploymentName(), metav1.GetOptions{})
 	if err != nil || deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 {
 		t.Fatalf("STOP只应缩容为0: %+v %v", deployment.Spec.Replicas, err)
 	}
@@ -765,7 +765,7 @@ func TestDeployStopThenStartScalesBackToThreeReplicas(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(startCtx, start, false, emitter) }()
 	waitFor(t, 2*time.Second, func() bool {
-		deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), kube.AppName(testApplication), metav1.GetOptions{})
+		deployment, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
 		return err == nil && deployment.Spec.Replicas != nil && *deployment.Spec.Replicas == 3
 	})
 	cancel()
@@ -779,7 +779,7 @@ func TestDeployStopThenStartScalesBackToThreeReplicas(t *testing.T) {
 // in the runtime namespace with the worker-managed owner labels.
 func seedHistoricalReleaseObject(t *testing.T, client *fake.Clientset, kind, name, release string, generation int64) {
 	t.Helper()
-	labels := map[string]string{kube.LabelManaged: "worker", kube.LabelWorkspace: testWorkspace, kube.LabelApplication: testApplication, kube.LabelNodeUID: testNodeUID, kube.LabelRelease: release, kube.LabelGeneration: strconv.FormatInt(generation, 10)}
+	labels := map[string]string{kube.LabelManaged: "worker", kube.LabelWorkspace: testWorkspace, kube.LabelApplication: testApplication, kube.LabelDeployment: "default", kube.LabelNodeUID: testNodeUID, kube.LabelRelease: release, kube.LabelGeneration: strconv.FormatInt(generation, 10)}
 	metadata := metav1.ObjectMeta{Name: name, Namespace: testRuntimeNamespace, ResourceVersion: "42", Labels: labels}
 	var err error
 	if kind == "configmap" {
@@ -827,7 +827,7 @@ func TestDeployPrunesHistoricalReleasesAfterObserved(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- executor.Deploy(ctx, command, false, emitter) }()
 			waitFor(t, 2*time.Second, func() bool {
-				_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, kube.AppName(testApplication), metav1.GetOptions{})
+				_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, expectedDeploymentName(), metav1.GetOptions{})
 				return err == nil
 			})
 			completeHTTPReadiness(t, client)
@@ -868,7 +868,7 @@ func TestDeployObservedSurvivesPruneFailure(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- executor.Deploy(ctx, command, false, emitter) }()
 	waitFor(t, 2*time.Second, func() bool {
-		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, kube.AppName(testApplication), metav1.GetOptions{})
+		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(ctx, expectedDeploymentName(), metav1.GetOptions{})
 		return err == nil
 	})
 	completeHTTPReadiness(t, client)
@@ -904,4 +904,11 @@ func TestDeployStopDoesNotPruneHistoricalReleases(t *testing.T) {
 	}
 	expectHistoricalObject(t, client, "configmap", "cm-hist-1", true)
 	expectHistoricalObject(t, client, "secret", "sec-hist-1", true)
+}
+
+// expectedDeploymentName mirrors kube.DeployedNameForRelease for the fixture
+// commands: they carry no AppName, so the base name is ID-derived and the
+// deployment slot normalizes to the built-in "default".
+func expectedDeploymentName() string {
+	return kube.DeployedNameFor(kube.AppName(testApplication), "default")
 }

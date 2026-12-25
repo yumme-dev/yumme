@@ -571,8 +571,10 @@ type RuntimeConfig struct {
 	Replicas      int32                  `protobuf:"varint,17,opt,name=replicas,proto3" json:"replicas,omitempty"`
 	// Deployment environment the config belongs to; "" means the built-in default.
 	EnvironmentId string `protobuf:"bytes,18,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Deployment slot the config belongs to; "" means the built-in default deployment.
+	DeploymentName string `protobuf:"bytes,19,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RuntimeConfig) Reset() {
@@ -731,14 +733,22 @@ func (x *RuntimeConfig) GetEnvironmentId() string {
 	return ""
 }
 
+func (x *RuntimeConfig) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
 type GetRuntimeConfigRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	Revision      int64                  `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
-	EnvironmentId string                 `protobuf:"bytes,4,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId  string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	Revision       int64                  `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	EnvironmentId  string                 `protobuf:"bytes,4,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName string                 `protobuf:"bytes,5,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GetRuntimeConfigRequest) Reset() {
@@ -795,6 +805,13 @@ func (x *GetRuntimeConfigRequest) GetRevision() int64 {
 func (x *GetRuntimeConfigRequest) GetEnvironmentId() string {
 	if x != nil {
 		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *GetRuntimeConfigRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
 	}
 	return ""
 }
@@ -864,8 +881,10 @@ type SaveRuntimeConfigRequest struct {
 	ExtraPorts       []*RuntimePort          `protobuf:"bytes,16,rep,name=extra_ports,json=extraPorts,proto3" json:"extra_ports,omitempty"`
 	Replicas         int32                   `protobuf:"varint,17,opt,name=replicas,proto3" json:"replicas,omitempty"`
 	EnvironmentId    string                  `protobuf:"bytes,18,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Deployment slot the config belongs to; "" means the built-in default deployment.
+	DeploymentName string `protobuf:"bytes,19,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SaveRuntimeConfigRequest) Reset() {
@@ -1024,6 +1043,13 @@ func (x *SaveRuntimeConfigRequest) GetEnvironmentId() string {
 	return ""
 }
 
+func (x *SaveRuntimeConfigRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
 type SaveRuntimeConfigResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Config        *RuntimeConfig         `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
@@ -1077,8 +1103,10 @@ type RestoreRuntimeConfigRequest struct {
 	ExpectedRevision int64                  `protobuf:"varint,4,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
 	IdempotencyKey   string                 `protobuf:"bytes,5,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	EnvironmentId    string                 `protobuf:"bytes,6,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Deployment slot to restore into; "" means the built-in default deployment.
+	DeploymentName string `protobuf:"bytes,7,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RestoreRuntimeConfigRequest) Reset() {
@@ -1153,6 +1181,13 @@ func (x *RestoreRuntimeConfigRequest) GetEnvironmentId() string {
 	return ""
 }
 
+func (x *RestoreRuntimeConfigRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
 type RestoreRuntimeConfigResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Config        *RuntimeConfig         `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
@@ -1204,6 +1239,8 @@ type CompareRuntimeConfigsRequest struct {
 	BaseRevision   int64                  `protobuf:"varint,3,opt,name=base_revision,json=baseRevision,proto3" json:"base_revision,omitempty"`
 	TargetRevision int64                  `protobuf:"varint,4,opt,name=target_revision,json=targetRevision,proto3" json:"target_revision,omitempty"`
 	EnvironmentId  string                 `protobuf:"bytes,5,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	// Deployment slot to compare in; "" means the built-in default deployment.
+	DeploymentName string `protobuf:"bytes,6,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -1269,6 +1306,13 @@ func (x *CompareRuntimeConfigsRequest) GetTargetRevision() int64 {
 func (x *CompareRuntimeConfigsRequest) GetEnvironmentId() string {
 	if x != nil {
 		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *CompareRuntimeConfigsRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
 	}
 	return ""
 }
@@ -1425,7 +1469,7 @@ const file_platform_v1_runtime_config_proto_rawDesc = "" +
 	"\bsize_gib\x18\x03 \x01(\x03R\asizeGib\"5\n" +
 	"\vRuntimePort\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
-	"\x04port\x18\x02 \x01(\x05R\x04port\"\xb0\x05\n" +
+	"\x04port\x18\x02 \x01(\x05R\x04port\"\xd9\x05\n" +
 	"\rRuntimeConfig\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1a\n" +
@@ -1447,14 +1491,16 @@ const file_platform_v1_runtime_config_proto_rawDesc = "" +
 	"\vextra_ports\x18\x10 \x03(\v2\x18.platform.v1.RuntimePortR\n" +
 	"extraPorts\x12\x1a\n" +
 	"\breplicas\x18\x11 \x01(\x05R\breplicas\x12%\n" +
-	"\x0eenvironment_id\x18\x12 \x01(\tR\renvironmentId\"\xa6\x01\n" +
+	"\x0eenvironment_id\x18\x12 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x13 \x01(\tR\x0edeploymentName\"\xcf\x01\n" +
 	"\x17GetRuntimeConfigRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1a\n" +
 	"\brevision\x18\x03 \x01(\x03R\brevision\x12%\n" +
-	"\x0eenvironment_id\x18\x04 \x01(\tR\renvironmentId\"N\n" +
+	"\x0eenvironment_id\x18\x04 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x05 \x01(\tR\x0edeploymentName\"N\n" +
 	"\x18GetRuntimeConfigResponse\x122\n" +
-	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\xe0\x05\n" +
+	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\x89\x06\n" +
 	"\x18SaveRuntimeConfigRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12+\n" +
@@ -1475,24 +1521,27 @@ const file_platform_v1_runtime_config_proto_rawDesc = "" +
 	"\vextra_ports\x18\x10 \x03(\v2\x18.platform.v1.RuntimePortR\n" +
 	"extraPorts\x12\x1a\n" +
 	"\breplicas\x18\x11 \x01(\x05R\breplicas\x12%\n" +
-	"\x0eenvironment_id\x18\x12 \x01(\tR\renvironmentId\"O\n" +
+	"\x0eenvironment_id\x18\x12 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x13 \x01(\tR\x0edeploymentName\"O\n" +
 	"\x19SaveRuntimeConfigResponse\x122\n" +
-	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\x8d\x02\n" +
+	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\xb6\x02\n" +
 	"\x1bRestoreRuntimeConfigRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12'\n" +
 	"\x0fsource_revision\x18\x03 \x01(\x03R\x0esourceRevision\x12+\n" +
 	"\x11expected_revision\x18\x04 \x01(\x03R\x10expectedRevision\x12'\n" +
 	"\x0fidempotency_key\x18\x05 \x01(\tR\x0eidempotencyKey\x12%\n" +
-	"\x0eenvironment_id\x18\x06 \x01(\tR\renvironmentId\"R\n" +
+	"\x0eenvironment_id\x18\x06 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\a \x01(\tR\x0edeploymentName\"R\n" +
 	"\x1cRestoreRuntimeConfigResponse\x122\n" +
-	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\xdd\x01\n" +
+	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\x86\x02\n" +
 	"\x1cCompareRuntimeConfigsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12#\n" +
 	"\rbase_revision\x18\x03 \x01(\x03R\fbaseRevision\x12'\n" +
 	"\x0ftarget_revision\x18\x04 \x01(\x03R\x0etargetRevision\x12%\n" +
-	"\x0eenvironment_id\x18\x05 \x01(\tR\renvironmentId\"]\n" +
+	"\x0eenvironment_id\x18\x05 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x06 \x01(\tR\x0edeploymentName\"]\n" +
 	"\x13RuntimeConfigChange\x12\x14\n" +
 	"\x05field\x18\x01 \x01(\tR\x05field\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1c\n" +

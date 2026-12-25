@@ -16,6 +16,7 @@ import (
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
@@ -51,6 +52,14 @@ func collectorKeyForEnv(workspaceID, applicationID, environmentID, environmentSl
 	return workspaceID + "|" + applicationID
 }
 
+// collectorKeyForSlot extends the environment-scoped collector key with the
+// deployment slot so "default" and "worker" deployments of one application in
+// the same (app, environment) run completely independent persistent collectors
+// and heartbeats. An empty deployment name normalizes to the built-in default.
+func collectorKeyForSlot(workspaceID, applicationID, environmentID, environmentSlug, deploymentName string) string {
+	return collectorKeyForEnv(workspaceID, applicationID, environmentID, environmentSlug) + "|dep:" + naming.NormalizeDeploymentSlug(deploymentName)
+}
+
 // collectorKey identifies the default-environment collector for an application.
 func collectorKey(workspaceID, applicationID string) string {
 	return collectorKeyForEnv(workspaceID, applicationID, "", "")
@@ -68,7 +77,7 @@ func (e *Executor) startRuntimeCollector(command *platformv1.WorkerDeploymentCom
 	if command == nil || emitter == nil {
 		return errors.New("workerexec: 持久采集器缺少命令或发射器")
 	}
-	key := collectorKeyForEnv(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug)
+	key := collectorKeyForSlot(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug, command.DeploymentName)
 	e.collectorsMu.Lock()
 	if e.collectors == nil {
 		e.collectors = map[string]*collectorHandle{}
@@ -147,9 +156,17 @@ func (e *Executor) stopRuntimeCollector(workspaceID, applicationID string) {
 }
 
 // stopRuntimeCollectorForEnv stops and removes the collector scoped to one
-// (workspace, application, environment); missing entries are a no-op.
+// (workspace, application, environment) and the default deployment slot;
+// missing entries are a no-op.
 func (e *Executor) stopRuntimeCollectorForEnv(workspaceID, applicationID, environmentID, environmentSlug string) {
-	e.stopCollectorByKey(collectorKeyForEnv(workspaceID, applicationID, environmentID, environmentSlug))
+	e.stopRuntimeCollectorForSlot(workspaceID, applicationID, environmentID, environmentSlug, naming.DefaultDeploymentSlug)
+}
+
+// stopRuntimeCollectorForSlot stops and removes the collector scoped to one
+// (workspace, application, environment, deployment slot); missing entries are
+// a no-op. Stopping one slot never touches another slot's collector.
+func (e *Executor) stopRuntimeCollectorForSlot(workspaceID, applicationID, environmentID, environmentSlug, deploymentName string) {
+	e.stopCollectorByKey(collectorKeyForSlot(workspaceID, applicationID, environmentID, environmentSlug, deploymentName))
 }
 
 // StopAllCollectors 停止当前全部运行采集器并等待其后台协程退出，供节点停机或测试清理使用。
@@ -172,9 +189,13 @@ func (e *Executor) collectorHandle(workspaceID, applicationID string) *collector
 }
 
 func (e *Executor) collectorHandleForEnv(workspaceID, applicationID, environmentID, environmentSlug string) *collectorHandle {
+	return e.collectorHandleForSlot(workspaceID, applicationID, environmentID, environmentSlug, naming.DefaultDeploymentSlug)
+}
+
+func (e *Executor) collectorHandleForSlot(workspaceID, applicationID, environmentID, environmentSlug, deploymentName string) *collectorHandle {
 	e.collectorsMu.Lock()
 	defer e.collectorsMu.Unlock()
-	return e.collectors[collectorKeyForEnv(workspaceID, applicationID, environmentID, environmentSlug)]
+	return e.collectors[collectorKeyForSlot(workspaceID, applicationID, environmentID, environmentSlug, deploymentName)]
 }
 
 func (e *Executor) stopCollectorByKey(key string) {

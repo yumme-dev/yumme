@@ -12,6 +12,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 )
 
@@ -128,7 +129,7 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	if err != nil {
 		return false, err
 	}
-	state, err := readState(db, candidate.WorkspaceID, candidate.ApplicationID, defaultEnv.ID)
+	state, err := readState(db, candidate.WorkspaceID, candidate.ApplicationID, defaultEnv.ID, naming.DefaultDeploymentSlug)
 	if err != nil {
 		return false, err
 	}
@@ -139,7 +140,7 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	if text(state.ServingReleaseID) != candidate.ExpectedServingRelease {
 		return false, s.auditAutoDeploySkip(ctx, candidate, "serving_mismatch")
 	}
-	revision, _, err := s.latestConfigRevision(db, candidate.WorkspaceID, candidate.ApplicationID, defaultEnv.ID)
+	revision, _, err := s.latestConfigRevision(db, candidate.WorkspaceID, candidate.ApplicationID, defaultEnv.ID, naming.DefaultDeploymentSlug)
 	if err != nil {
 		return false, err
 	}
@@ -161,7 +162,7 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	}
 	// actor 使用构建提交者身份（含构建时冻结的 AuthVersion）；权限、状态机与凭据校验全部复用 create 路径。
 	principal := authorization.Principal{UserID: candidate.ActorID, AuthVersion: candidate.ActorAuthVersion}
-	input := CreateInput{ArtifactID: candidate.Artifact.ID, RuntimeConfigRevision: candidate.RuntimeConfigRevision, ExpectedPolicyRevision: policyRevision, Expected: Expected{Generation: state.Generation, ServingReleaseID: text(state.ServingReleaseID), ConfigRevision: candidate.RuntimeConfigRevision}, IdempotencyKey: key}
+	input := CreateInput{ArtifactID: candidate.Artifact.ID, DeploymentName: naming.DefaultDeploymentSlug, RuntimeConfigRevision: candidate.RuntimeConfigRevision, ExpectedPolicyRevision: policyRevision, Expected: Expected{Generation: state.Generation, ServingReleaseID: text(state.ServingReleaseID), ConfigRevision: candidate.RuntimeConfigRevision}, IdempotencyKey: key}
 	// Idempotency pre-check through the shared idempotency_keys store with the
 	// exact acceptance-time fingerprint: an existing key (same-fingerprint
 	// replay or fingerprint-drift conflict) means this build already recorded
@@ -169,7 +170,7 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	// the build is flagged consumed (best-effort) so it leaves the scan for
 	// good instead of starving newer candidates under the fetch limit.
 	hash := deploymentFingerprint(Deploy, input, "")
-	if _, found, err := store.LookupIdempotencyKey(db, candidate.WorkspaceID, candidate.ActorID, idempotencyActionForEnv(Deploy, candidate.ApplicationID, defaultEnv), key, hash); err != nil {
+	if _, found, err := store.LookupIdempotencyKey(db, candidate.WorkspaceID, candidate.ActorID, idempotencyAction(Deploy, candidate.ApplicationID, defaultEnv, naming.DefaultDeploymentSlug), key, hash); err != nil {
 		if errors.Is(err, store.ErrIdempotencyConflict) {
 			_ = s.builds.MarkAutoDeployHandled(ctx, candidate.BuildID)
 			return false, nil

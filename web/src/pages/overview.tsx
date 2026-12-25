@@ -16,7 +16,7 @@ import {
   runtimeStateMeta,
   runtimeTypeLabel,
 } from "../lib/status";
-import { useApplication, useApplicationEnvironment } from "./workspaces";
+import { useApplication, useApplicationDeployment, useApplicationEnvironment } from "./workspaces";
 import { buildMethodName, buildMethodOf, buildStage } from "./builds";
 import { Notice, QueryState } from "../components/console-kit";
 import { CopyButton, CopyableValue } from "../components/copyable-value";
@@ -29,6 +29,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 export function ApplicationOverview() {
   const app = useApplication();
   const { activeEnvironment, activeEnvironmentId, activeEnvironmentSlug } = useApplicationEnvironment();
+  const { activeDeployment, activeDeploymentName, deployments } = useApplicationDeployment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const params = { workspaceSlug, applicationSlug: app.name };
   const showBuildCard = app.deployMode !== "IMAGE" && app.deployMode !== "TEMPLATE";
@@ -41,12 +42,23 @@ export function ApplicationOverview() {
   );
   const releases = useRPC(
     DeploymentService.method.listDeployments,
-    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId, limit: 1 },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+      limit: 1,
+    },
     { enabled: can(app, "deployment:read"), refetchInterval: 5000 },
   );
   const runtime = useRPC(
     DeploymentService.method.getRuntimeStatus,
-    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+    },
     { enabled: can(app, "runtime:read"), refetchInterval: 5000 },
   );
 
@@ -200,6 +212,21 @@ export function ApplicationOverview() {
                   <Badge variant="outline" className="font-mono text-xs">
                     {envBadgeLabel}
                   </Badge>
+                )}
+                {(activeDeployment || deployments.length > 0) && (
+                  <Badge variant="outline" className="font-mono text-xs">
+                    {activeDeployment?.name || activeDeploymentName}
+                  </Badge>
+                )}
+                {deployments.length > 1 && (
+                  <Link
+                    to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                    params={params}
+                    className="inline-flex"
+                    aria-label={`查看全部 ${deployments.length} 个部署实例`}
+                  >
+                    <Badge variant="secondary">共 {deployments.length} 个部署</Badge>
+                  </Link>
                 )}
               </div>
               <HelpTip content="来自 worker 上报的实时运行事实；状态未知或失联不等于停止或健康。" />

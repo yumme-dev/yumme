@@ -3169,6 +3169,754 @@ func (*DisableApplicationEnvironmentResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_resources_proto_rawDescGZIP(), []int{50}
 }
 
+// One deployment slot of an application in one environment: an immutable
+// (environment_id, cluster_id) binding with its own runtime summary. The
+// built-in default deployment (slug "default") always exists and cannot be
+// deleted; non-default slots carry an independent 6-char address suffix and
+// their own runtime config, releases, operations, runtime state and domain
+// claims, scoped by deployment_name.
+type ApplicationDeployment struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	Id                    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	WorkspaceId           string                 `protobuf:"bytes,2,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId         string                 `protobuf:"bytes,3,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId         string                 `protobuf:"bytes,4,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	EnvironmentSlug       string                 `protobuf:"bytes,5,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
+	ClusterId             string                 `protobuf:"bytes,6,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	ClusterName           string                 `protobuf:"bytes,7,opt,name=cluster_name,json=clusterName,proto3" json:"cluster_name,omitempty"`
+	Slug                  string                 `protobuf:"bytes,8,opt,name=slug,proto3" json:"slug,omitempty"`
+	Name                  string                 `protobuf:"bytes,9,opt,name=name,proto3" json:"name,omitempty"`
+	Description           string                 `protobuf:"bytes,10,opt,name=description,proto3" json:"description,omitempty"`
+	AddressSuffix         string                 `protobuf:"bytes,11,opt,name=address_suffix,json=addressSuffix,proto3" json:"address_suffix,omitempty"`
+	DefaultDomain         string                 `protobuf:"bytes,12,opt,name=default_domain,json=defaultDomain,proto3" json:"default_domain,omitempty"`
+	InternalHost          string                 `protobuf:"bytes,13,opt,name=internal_host,json=internalHost,proto3" json:"internal_host,omitempty"`
+	Status                string                 `protobuf:"bytes,14,opt,name=status,proto3" json:"status,omitempty"`
+	ObservedState         string                 `protobuf:"bytes,15,opt,name=observed_state,json=observedState,proto3" json:"observed_state,omitempty"`
+	ServingReleaseId      string                 `protobuf:"bytes,16,opt,name=serving_release_id,json=servingReleaseId,proto3" json:"serving_release_id,omitempty"`
+	DesiredReplicas       int32                  `protobuf:"varint,17,opt,name=desired_replicas,json=desiredReplicas,proto3" json:"desired_replicas,omitempty"`
+	ReadyReplicas         int32                  `protobuf:"varint,18,opt,name=ready_replicas,json=readyReplicas,proto3" json:"ready_replicas,omitempty"`
+	LatestConfigRevision  int64                  `protobuf:"varint,19,opt,name=latest_config_revision,json=latestConfigRevision,proto3" json:"latest_config_revision,omitempty"`
+	LatestConfigConfirmed bool                   `protobuf:"varint,20,opt,name=latest_config_confirmed,json=latestConfigConfirmed,proto3" json:"latest_config_confirmed,omitempty"`
+	ActiveOperationState  string                 `protobuf:"bytes,21,opt,name=active_operation_state,json=activeOperationState,proto3" json:"active_operation_state,omitempty"`
+	Revision              int64                  `protobuf:"varint,22,opt,name=revision,proto3" json:"revision,omitempty"`
+	CreatedAt             string                 `protobuf:"bytes,23,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt             string                 `protobuf:"bytes,24,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *ApplicationDeployment) Reset() {
+	*x = ApplicationDeployment{}
+	mi := &file_platform_v1_resources_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApplicationDeployment) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApplicationDeployment) ProtoMessage() {}
+
+func (x *ApplicationDeployment) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApplicationDeployment.ProtoReflect.Descriptor instead.
+func (*ApplicationDeployment) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *ApplicationDeployment) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetEnvironmentSlug() string {
+	if x != nil {
+		return x.EnvironmentSlug
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetClusterId() string {
+	if x != nil {
+		return x.ClusterId
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetClusterName() string {
+	if x != nil {
+		return x.ClusterName
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetSlug() string {
+	if x != nil {
+		return x.Slug
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetAddressSuffix() string {
+	if x != nil {
+		return x.AddressSuffix
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetDefaultDomain() string {
+	if x != nil {
+		return x.DefaultDomain
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetInternalHost() string {
+	if x != nil {
+		return x.InternalHost
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetObservedState() string {
+	if x != nil {
+		return x.ObservedState
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetServingReleaseId() string {
+	if x != nil {
+		return x.ServingReleaseId
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetDesiredReplicas() int32 {
+	if x != nil {
+		return x.DesiredReplicas
+	}
+	return 0
+}
+
+func (x *ApplicationDeployment) GetReadyReplicas() int32 {
+	if x != nil {
+		return x.ReadyReplicas
+	}
+	return 0
+}
+
+func (x *ApplicationDeployment) GetLatestConfigRevision() int64 {
+	if x != nil {
+		return x.LatestConfigRevision
+	}
+	return 0
+}
+
+func (x *ApplicationDeployment) GetLatestConfigConfirmed() bool {
+	if x != nil {
+		return x.LatestConfigConfirmed
+	}
+	return false
+}
+
+func (x *ApplicationDeployment) GetActiveOperationState() string {
+	if x != nil {
+		return x.ActiveOperationState
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *ApplicationDeployment) GetCreatedAt() string {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return ""
+}
+
+func (x *ApplicationDeployment) GetUpdatedAt() string {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return ""
+}
+
+type ListApplicationDeploymentsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListApplicationDeploymentsRequest) Reset() {
+	*x = ListApplicationDeploymentsRequest{}
+	mi := &file_platform_v1_resources_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListApplicationDeploymentsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListApplicationDeploymentsRequest) ProtoMessage() {}
+
+func (x *ListApplicationDeploymentsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListApplicationDeploymentsRequest.ProtoReflect.Descriptor instead.
+func (*ListApplicationDeploymentsRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *ListApplicationDeploymentsRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ListApplicationDeploymentsRequest) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *ListApplicationDeploymentsRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+type ListApplicationDeploymentsResponse struct {
+	state         protoimpl.MessageState   `protogen:"open.v1"`
+	Deployments   []*ApplicationDeployment `protobuf:"bytes,1,rep,name=deployments,proto3" json:"deployments,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListApplicationDeploymentsResponse) Reset() {
+	*x = ListApplicationDeploymentsResponse{}
+	mi := &file_platform_v1_resources_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListApplicationDeploymentsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListApplicationDeploymentsResponse) ProtoMessage() {}
+
+func (x *ListApplicationDeploymentsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListApplicationDeploymentsResponse.ProtoReflect.Descriptor instead.
+func (*ListApplicationDeploymentsResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *ListApplicationDeploymentsResponse) GetDeployments() []*ApplicationDeployment {
+	if x != nil {
+		return x.Deployments
+	}
+	return nil
+}
+
+// cluster_id pins the immutable target cluster (must belong to the
+// environment's clusters); an empty cluster_id resolves to the environment's
+// default cluster. clone_from_deployment optionally seeds the new slot with a
+// draft copy of an existing deployment's latest confirmed config (custom
+// domains stripped, sensitive values re-encrypted).
+type CreateApplicationDeploymentRequest struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId         string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId       string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId       string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	ClusterId           string                 `protobuf:"bytes,4,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	Slug                string                 `protobuf:"bytes,5,opt,name=slug,proto3" json:"slug,omitempty"`
+	Name                string                 `protobuf:"bytes,6,opt,name=name,proto3" json:"name,omitempty"`
+	Description         string                 `protobuf:"bytes,7,opt,name=description,proto3" json:"description,omitempty"`
+	CloneFromDeployment string                 `protobuf:"bytes,8,opt,name=clone_from_deployment,json=cloneFromDeployment,proto3" json:"clone_from_deployment,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *CreateApplicationDeploymentRequest) Reset() {
+	*x = CreateApplicationDeploymentRequest{}
+	mi := &file_platform_v1_resources_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateApplicationDeploymentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateApplicationDeploymentRequest) ProtoMessage() {}
+
+func (x *CreateApplicationDeploymentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateApplicationDeploymentRequest.ProtoReflect.Descriptor instead.
+func (*CreateApplicationDeploymentRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *CreateApplicationDeploymentRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *CreateApplicationDeploymentRequest) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *CreateApplicationDeploymentRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *CreateApplicationDeploymentRequest) GetClusterId() string {
+	if x != nil {
+		return x.ClusterId
+	}
+	return ""
+}
+
+func (x *CreateApplicationDeploymentRequest) GetSlug() string {
+	if x != nil {
+		return x.Slug
+	}
+	return ""
+}
+
+func (x *CreateApplicationDeploymentRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CreateApplicationDeploymentRequest) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *CreateApplicationDeploymentRequest) GetCloneFromDeployment() string {
+	if x != nil {
+		return x.CloneFromDeployment
+	}
+	return ""
+}
+
+type CreateApplicationDeploymentResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Deployment    *ApplicationDeployment `protobuf:"bytes,1,opt,name=deployment,proto3" json:"deployment,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateApplicationDeploymentResponse) Reset() {
+	*x = CreateApplicationDeploymentResponse{}
+	mi := &file_platform_v1_resources_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateApplicationDeploymentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateApplicationDeploymentResponse) ProtoMessage() {}
+
+func (x *CreateApplicationDeploymentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateApplicationDeploymentResponse.ProtoReflect.Descriptor instead.
+func (*CreateApplicationDeploymentResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *CreateApplicationDeploymentResponse) GetDeployment() *ApplicationDeployment {
+	if x != nil {
+		return x.Deployment
+	}
+	return nil
+}
+
+// Only name and description are mutable, guarded by expected_revision;
+// environment_id, cluster_id and slug are strictly immutable.
+type UpdateApplicationDeploymentRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId      string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId    string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId    string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName   string                 `protobuf:"bytes,4,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	Name             string                 `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
+	Description      string                 `protobuf:"bytes,6,opt,name=description,proto3" json:"description,omitempty"`
+	ExpectedRevision int64                  `protobuf:"varint,7,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *UpdateApplicationDeploymentRequest) Reset() {
+	*x = UpdateApplicationDeploymentRequest{}
+	mi := &file_platform_v1_resources_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateApplicationDeploymentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateApplicationDeploymentRequest) ProtoMessage() {}
+
+func (x *UpdateApplicationDeploymentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateApplicationDeploymentRequest.ProtoReflect.Descriptor instead.
+func (*UpdateApplicationDeploymentRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *UpdateApplicationDeploymentRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *UpdateApplicationDeploymentRequest) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *UpdateApplicationDeploymentRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *UpdateApplicationDeploymentRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
+func (x *UpdateApplicationDeploymentRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *UpdateApplicationDeploymentRequest) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *UpdateApplicationDeploymentRequest) GetExpectedRevision() int64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
+type UpdateApplicationDeploymentResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Deployment    *ApplicationDeployment `protobuf:"bytes,1,opt,name=deployment,proto3" json:"deployment,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateApplicationDeploymentResponse) Reset() {
+	*x = UpdateApplicationDeploymentResponse{}
+	mi := &file_platform_v1_resources_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateApplicationDeploymentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateApplicationDeploymentResponse) ProtoMessage() {}
+
+func (x *UpdateApplicationDeploymentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateApplicationDeploymentResponse.ProtoReflect.Descriptor instead.
+func (*UpdateApplicationDeploymentResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *UpdateApplicationDeploymentResponse) GetDeployment() *ApplicationDeployment {
+	if x != nil {
+		return x.Deployment
+	}
+	return nil
+}
+
+// Deleting the built-in "default" deployment is rejected; non-default slots
+// must be stopped and free of in-flight operations. delete_volumes also
+// deletes the slot's persistent volumes.
+type DeleteApplicationDeploymentRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId  string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId  string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName string                 `protobuf:"bytes,4,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	DeleteVolumes  bool                   `protobuf:"varint,5,opt,name=delete_volumes,json=deleteVolumes,proto3" json:"delete_volumes,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *DeleteApplicationDeploymentRequest) Reset() {
+	*x = DeleteApplicationDeploymentRequest{}
+	mi := &file_platform_v1_resources_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteApplicationDeploymentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteApplicationDeploymentRequest) ProtoMessage() {}
+
+func (x *DeleteApplicationDeploymentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteApplicationDeploymentRequest.ProtoReflect.Descriptor instead.
+func (*DeleteApplicationDeploymentRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *DeleteApplicationDeploymentRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *DeleteApplicationDeploymentRequest) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *DeleteApplicationDeploymentRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *DeleteApplicationDeploymentRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
+func (x *DeleteApplicationDeploymentRequest) GetDeleteVolumes() bool {
+	if x != nil {
+		return x.DeleteVolumes
+	}
+	return false
+}
+
+type DeleteApplicationDeploymentResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	State         string                 `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteApplicationDeploymentResponse) Reset() {
+	*x = DeleteApplicationDeploymentResponse{}
+	mi := &file_platform_v1_resources_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteApplicationDeploymentResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteApplicationDeploymentResponse) ProtoMessage() {}
+
+func (x *DeleteApplicationDeploymentResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_resources_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteApplicationDeploymentResponse.ProtoReflect.Descriptor instead.
+func (*DeleteApplicationDeploymentResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_resources_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *DeleteApplicationDeploymentResponse) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
 var File_platform_v1_resources_proto protoreflect.FileDescriptor
 
 const file_platform_v1_resources_proto_rawDesc = "" +
@@ -3412,7 +4160,76 @@ const file_platform_v1_resources_proto_rawDesc = "" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
 	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\"'\n" +
-	"%DisableApplicationEnvironmentResponse2\x9f\a\n" +
+	"%DisableApplicationEnvironmentResponse\"\xff\x06\n" +
+	"\x15ApplicationDeployment\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
+	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x03 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x04 \x01(\tR\renvironmentId\x12)\n" +
+	"\x10environment_slug\x18\x05 \x01(\tR\x0fenvironmentSlug\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x06 \x01(\tR\tclusterId\x12!\n" +
+	"\fcluster_name\x18\a \x01(\tR\vclusterName\x12\x12\n" +
+	"\x04slug\x18\b \x01(\tR\x04slug\x12\x12\n" +
+	"\x04name\x18\t \x01(\tR\x04name\x12 \n" +
+	"\vdescription\x18\n" +
+	" \x01(\tR\vdescription\x12%\n" +
+	"\x0eaddress_suffix\x18\v \x01(\tR\raddressSuffix\x12%\n" +
+	"\x0edefault_domain\x18\f \x01(\tR\rdefaultDomain\x12#\n" +
+	"\rinternal_host\x18\r \x01(\tR\finternalHost\x12\x16\n" +
+	"\x06status\x18\x0e \x01(\tR\x06status\x12%\n" +
+	"\x0eobserved_state\x18\x0f \x01(\tR\robservedState\x12,\n" +
+	"\x12serving_release_id\x18\x10 \x01(\tR\x10servingReleaseId\x12)\n" +
+	"\x10desired_replicas\x18\x11 \x01(\x05R\x0fdesiredReplicas\x12%\n" +
+	"\x0eready_replicas\x18\x12 \x01(\x05R\rreadyReplicas\x124\n" +
+	"\x16latest_config_revision\x18\x13 \x01(\x03R\x14latestConfigRevision\x126\n" +
+	"\x17latest_config_confirmed\x18\x14 \x01(\bR\x15latestConfigConfirmed\x124\n" +
+	"\x16active_operation_state\x18\x15 \x01(\tR\x14activeOperationState\x12\x1a\n" +
+	"\brevision\x18\x16 \x01(\x03R\brevision\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x17 \x01(\tR\tcreatedAt\x12\x1d\n" +
+	"\n" +
+	"updated_at\x18\x18 \x01(\tR\tupdatedAt\"\x94\x01\n" +
+	"!ListApplicationDeploymentsRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\"j\n" +
+	"\"ListApplicationDeploymentsResponse\x12D\n" +
+	"\vdeployments\x18\x01 \x03(\v2\".platform.v1.ApplicationDeploymentR\vdeployments\"\xb2\x02\n" +
+	"\"CreateApplicationDeploymentRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x04 \x01(\tR\tclusterId\x12\x12\n" +
+	"\x04slug\x18\x05 \x01(\tR\x04slug\x12\x12\n" +
+	"\x04name\x18\x06 \x01(\tR\x04name\x12 \n" +
+	"\vdescription\x18\a \x01(\tR\vdescription\x122\n" +
+	"\x15clone_from_deployment\x18\b \x01(\tR\x13cloneFromDeployment\"i\n" +
+	"#CreateApplicationDeploymentResponse\x12B\n" +
+	"\n" +
+	"deployment\x18\x01 \x01(\v2\".platform.v1.ApplicationDeploymentR\n" +
+	"deployment\"\xa1\x02\n" +
+	"\"UpdateApplicationDeploymentRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x04 \x01(\tR\x0edeploymentName\x12\x12\n" +
+	"\x04name\x18\x05 \x01(\tR\x04name\x12 \n" +
+	"\vdescription\x18\x06 \x01(\tR\vdescription\x12+\n" +
+	"\x11expected_revision\x18\a \x01(\x03R\x10expectedRevision\"i\n" +
+	"#UpdateApplicationDeploymentResponse\x12B\n" +
+	"\n" +
+	"deployment\x18\x01 \x01(\v2\".platform.v1.ApplicationDeploymentR\n" +
+	"deployment\"\xe5\x01\n" +
+	"\"DeleteApplicationDeploymentRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x04 \x01(\tR\x0edeploymentName\x12%\n" +
+	"\x0edelete_volumes\x18\x05 \x01(\bR\rdeleteVolumes\";\n" +
+	"#DeleteApplicationDeploymentResponse\x12\x14\n" +
+	"\x05state\x18\x01 \x01(\tR\x05state2\x9f\a\n" +
 	"\x10WorkspaceService\x12Y\n" +
 	"\x0eListWorkspaces\x12\".platform.v1.ListWorkspacesRequest\x1a#.platform.v1.ListWorkspacesResponse\x12S\n" +
 	"\fGetWorkspace\x12 .platform.v1.GetWorkspaceRequest\x1a!.platform.v1.GetWorkspaceResponse\x12\\\n" +
@@ -3422,7 +4239,7 @@ const file_platform_v1_resources_proto_rawDesc = "" +
 	"\x14ListWorkspaceMembers\x12(.platform.v1.ListWorkspaceMembersRequest\x1a).platform.v1.ListWorkspaceMembersResponse\x12e\n" +
 	"\x12AddWorkspaceMember\x12&.platform.v1.AddWorkspaceMemberRequest\x1a'.platform.v1.AddWorkspaceMemberResponse\x12z\n" +
 	"\x19ChangeWorkspaceMemberRole\x12-.platform.v1.ChangeWorkspaceMemberRoleRequest\x1a..platform.v1.ChangeWorkspaceMemberRoleResponse\x12n\n" +
-	"\x15RemoveWorkspaceMember\x12).platform.v1.RemoveWorkspaceMemberRequest\x1a*.platform.v1.RemoveWorkspaceMemberResponse2\xc4\v\n" +
+	"\x15RemoveWorkspaceMember\x12).platform.v1.RemoveWorkspaceMemberRequest\x1a*.platform.v1.RemoveWorkspaceMemberResponse2\xcc\x0f\n" +
 	"\x12ApplicationService\x12_\n" +
 	"\x10ListApplications\x12$.platform.v1.ListApplicationsRequest\x1a%.platform.v1.ListApplicationsResponse\x12Y\n" +
 	"\x0eGetApplication\x12\".platform.v1.GetApplicationRequest\x1a#.platform.v1.GetApplicationResponse\x12b\n" +
@@ -3436,7 +4253,11 @@ const file_platform_v1_resources_proto_rawDesc = "" +
 	"\x17RemoveApplicationMember\x12+.platform.v1.RemoveApplicationMemberRequest\x1a,.platform.v1.RemoveApplicationMemberResponse\x12\x80\x01\n" +
 	"\x1bListApplicationEnvironments\x12/.platform.v1.ListApplicationEnvironmentsRequest\x1a0.platform.v1.ListApplicationEnvironmentsResponse\x12\x83\x01\n" +
 	"\x1cEnableApplicationEnvironment\x120.platform.v1.EnableApplicationEnvironmentRequest\x1a1.platform.v1.EnableApplicationEnvironmentResponse\x12\x86\x01\n" +
-	"\x1dDisableApplicationEnvironment\x121.platform.v1.DisableApplicationEnvironmentRequest\x1a2.platform.v1.DisableApplicationEnvironmentResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
+	"\x1dDisableApplicationEnvironment\x121.platform.v1.DisableApplicationEnvironmentRequest\x1a2.platform.v1.DisableApplicationEnvironmentResponse\x12}\n" +
+	"\x1aListApplicationDeployments\x12..platform.v1.ListApplicationDeploymentsRequest\x1a/.platform.v1.ListApplicationDeploymentsResponse\x12\x80\x01\n" +
+	"\x1bCreateApplicationDeployment\x12/.platform.v1.CreateApplicationDeploymentRequest\x1a0.platform.v1.CreateApplicationDeploymentResponse\x12\x80\x01\n" +
+	"\x1bUpdateApplicationDeployment\x12/.platform.v1.UpdateApplicationDeploymentRequest\x1a0.platform.v1.UpdateApplicationDeploymentResponse\x12\x80\x01\n" +
+	"\x1bDeleteApplicationDeployment\x12/.platform.v1.DeleteApplicationDeploymentRequest\x1a0.platform.v1.DeleteApplicationDeploymentResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
 
 var (
 	file_platform_v1_resources_proto_rawDescOnce sync.Once
@@ -3450,7 +4271,7 @@ func file_platform_v1_resources_proto_rawDescGZIP() []byte {
 	return file_platform_v1_resources_proto_rawDescData
 }
 
-var file_platform_v1_resources_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
+var file_platform_v1_resources_proto_msgTypes = make([]protoimpl.MessageInfo, 60)
 var file_platform_v1_resources_proto_goTypes = []any{
 	(*Workspace)(nil),                             // 0: platform.v1.Workspace
 	(*ApplicationRuntimeSummary)(nil),             // 1: platform.v1.ApplicationRuntimeSummary
@@ -3503,10 +4324,19 @@ var file_platform_v1_resources_proto_goTypes = []any{
 	(*EnableApplicationEnvironmentResponse)(nil),  // 48: platform.v1.EnableApplicationEnvironmentResponse
 	(*DisableApplicationEnvironmentRequest)(nil),  // 49: platform.v1.DisableApplicationEnvironmentRequest
 	(*DisableApplicationEnvironmentResponse)(nil), // 50: platform.v1.DisableApplicationEnvironmentResponse
-	(*RuntimePort)(nil),                           // 51: platform.v1.RuntimePort
+	(*ApplicationDeployment)(nil),                 // 51: platform.v1.ApplicationDeployment
+	(*ListApplicationDeploymentsRequest)(nil),     // 52: platform.v1.ListApplicationDeploymentsRequest
+	(*ListApplicationDeploymentsResponse)(nil),    // 53: platform.v1.ListApplicationDeploymentsResponse
+	(*CreateApplicationDeploymentRequest)(nil),    // 54: platform.v1.CreateApplicationDeploymentRequest
+	(*CreateApplicationDeploymentResponse)(nil),   // 55: platform.v1.CreateApplicationDeploymentResponse
+	(*UpdateApplicationDeploymentRequest)(nil),    // 56: platform.v1.UpdateApplicationDeploymentRequest
+	(*UpdateApplicationDeploymentResponse)(nil),   // 57: platform.v1.UpdateApplicationDeploymentResponse
+	(*DeleteApplicationDeploymentRequest)(nil),    // 58: platform.v1.DeleteApplicationDeploymentRequest
+	(*DeleteApplicationDeploymentResponse)(nil),   // 59: platform.v1.DeleteApplicationDeploymentResponse
+	(*RuntimePort)(nil),                           // 60: platform.v1.RuntimePort
 }
 var file_platform_v1_resources_proto_depIdxs = []int32{
-	51, // 0: platform.v1.ApplicationRuntimeSummary.extra_ports:type_name -> platform.v1.RuntimePort
+	60, // 0: platform.v1.ApplicationRuntimeSummary.extra_ports:type_name -> platform.v1.RuntimePort
 	1,  // 1: platform.v1.Application.summary:type_name -> platform.v1.ApplicationRuntimeSummary
 	3,  // 2: platform.v1.WorkspaceMember.applications:type_name -> platform.v1.ApplicationGrant
 	0,  // 3: platform.v1.ListWorkspacesResponse.workspaces:type_name -> platform.v1.Workspace
@@ -3522,55 +4352,66 @@ var file_platform_v1_resources_proto_depIdxs = []int32{
 	5,  // 13: platform.v1.ListApplicationMembersResponse.members:type_name -> platform.v1.ApplicationMember
 	44, // 14: platform.v1.ListApplicationEnvironmentsResponse.environments:type_name -> platform.v1.ApplicationEnvironment
 	44, // 15: platform.v1.EnableApplicationEnvironmentResponse.environment:type_name -> platform.v1.ApplicationEnvironment
-	6,  // 16: platform.v1.WorkspaceService.ListWorkspaces:input_type -> platform.v1.ListWorkspacesRequest
-	8,  // 17: platform.v1.WorkspaceService.GetWorkspace:input_type -> platform.v1.GetWorkspaceRequest
-	10, // 18: platform.v1.WorkspaceService.CreateWorkspace:input_type -> platform.v1.CreateWorkspaceRequest
-	12, // 19: platform.v1.WorkspaceService.UpdateWorkspace:input_type -> platform.v1.UpdateWorkspaceRequest
-	14, // 20: platform.v1.WorkspaceService.ArchiveWorkspace:input_type -> platform.v1.ArchiveWorkspaceRequest
-	16, // 21: platform.v1.WorkspaceService.ListWorkspaceMembers:input_type -> platform.v1.ListWorkspaceMembersRequest
-	18, // 22: platform.v1.WorkspaceService.AddWorkspaceMember:input_type -> platform.v1.AddWorkspaceMemberRequest
-	20, // 23: platform.v1.WorkspaceService.ChangeWorkspaceMemberRole:input_type -> platform.v1.ChangeWorkspaceMemberRoleRequest
-	22, // 24: platform.v1.WorkspaceService.RemoveWorkspaceMember:input_type -> platform.v1.RemoveWorkspaceMemberRequest
-	24, // 25: platform.v1.ApplicationService.ListApplications:input_type -> platform.v1.ListApplicationsRequest
-	26, // 26: platform.v1.ApplicationService.GetApplication:input_type -> platform.v1.GetApplicationRequest
-	28, // 27: platform.v1.ApplicationService.CreateApplication:input_type -> platform.v1.CreateApplicationRequest
-	30, // 28: platform.v1.ApplicationService.UpdateApplication:input_type -> platform.v1.UpdateApplicationRequest
-	32, // 29: platform.v1.ApplicationService.ArchiveApplication:input_type -> platform.v1.ArchiveApplicationRequest
-	34, // 30: platform.v1.ApplicationService.DeleteApplication:input_type -> platform.v1.DeleteApplicationRequest
-	36, // 31: platform.v1.ApplicationService.DeleteApplicationVolumes:input_type -> platform.v1.DeleteApplicationVolumesRequest
-	38, // 32: platform.v1.ApplicationService.ListApplicationMembers:input_type -> platform.v1.ListApplicationMembersRequest
-	40, // 33: platform.v1.ApplicationService.SetApplicationMember:input_type -> platform.v1.SetApplicationMemberRequest
-	42, // 34: platform.v1.ApplicationService.RemoveApplicationMember:input_type -> platform.v1.RemoveApplicationMemberRequest
-	45, // 35: platform.v1.ApplicationService.ListApplicationEnvironments:input_type -> platform.v1.ListApplicationEnvironmentsRequest
-	47, // 36: platform.v1.ApplicationService.EnableApplicationEnvironment:input_type -> platform.v1.EnableApplicationEnvironmentRequest
-	49, // 37: platform.v1.ApplicationService.DisableApplicationEnvironment:input_type -> platform.v1.DisableApplicationEnvironmentRequest
-	7,  // 38: platform.v1.WorkspaceService.ListWorkspaces:output_type -> platform.v1.ListWorkspacesResponse
-	9,  // 39: platform.v1.WorkspaceService.GetWorkspace:output_type -> platform.v1.GetWorkspaceResponse
-	11, // 40: platform.v1.WorkspaceService.CreateWorkspace:output_type -> platform.v1.CreateWorkspaceResponse
-	13, // 41: platform.v1.WorkspaceService.UpdateWorkspace:output_type -> platform.v1.UpdateWorkspaceResponse
-	15, // 42: platform.v1.WorkspaceService.ArchiveWorkspace:output_type -> platform.v1.ArchiveWorkspaceResponse
-	17, // 43: platform.v1.WorkspaceService.ListWorkspaceMembers:output_type -> platform.v1.ListWorkspaceMembersResponse
-	19, // 44: platform.v1.WorkspaceService.AddWorkspaceMember:output_type -> platform.v1.AddWorkspaceMemberResponse
-	21, // 45: platform.v1.WorkspaceService.ChangeWorkspaceMemberRole:output_type -> platform.v1.ChangeWorkspaceMemberRoleResponse
-	23, // 46: platform.v1.WorkspaceService.RemoveWorkspaceMember:output_type -> platform.v1.RemoveWorkspaceMemberResponse
-	25, // 47: platform.v1.ApplicationService.ListApplications:output_type -> platform.v1.ListApplicationsResponse
-	27, // 48: platform.v1.ApplicationService.GetApplication:output_type -> platform.v1.GetApplicationResponse
-	29, // 49: platform.v1.ApplicationService.CreateApplication:output_type -> platform.v1.CreateApplicationResponse
-	31, // 50: platform.v1.ApplicationService.UpdateApplication:output_type -> platform.v1.UpdateApplicationResponse
-	33, // 51: platform.v1.ApplicationService.ArchiveApplication:output_type -> platform.v1.ArchiveApplicationResponse
-	35, // 52: platform.v1.ApplicationService.DeleteApplication:output_type -> platform.v1.DeleteApplicationResponse
-	37, // 53: platform.v1.ApplicationService.DeleteApplicationVolumes:output_type -> platform.v1.DeleteApplicationVolumesResponse
-	39, // 54: platform.v1.ApplicationService.ListApplicationMembers:output_type -> platform.v1.ListApplicationMembersResponse
-	41, // 55: platform.v1.ApplicationService.SetApplicationMember:output_type -> platform.v1.SetApplicationMemberResponse
-	43, // 56: platform.v1.ApplicationService.RemoveApplicationMember:output_type -> platform.v1.RemoveApplicationMemberResponse
-	46, // 57: platform.v1.ApplicationService.ListApplicationEnvironments:output_type -> platform.v1.ListApplicationEnvironmentsResponse
-	48, // 58: platform.v1.ApplicationService.EnableApplicationEnvironment:output_type -> platform.v1.EnableApplicationEnvironmentResponse
-	50, // 59: platform.v1.ApplicationService.DisableApplicationEnvironment:output_type -> platform.v1.DisableApplicationEnvironmentResponse
-	38, // [38:60] is the sub-list for method output_type
-	16, // [16:38] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	51, // 16: platform.v1.ListApplicationDeploymentsResponse.deployments:type_name -> platform.v1.ApplicationDeployment
+	51, // 17: platform.v1.CreateApplicationDeploymentResponse.deployment:type_name -> platform.v1.ApplicationDeployment
+	51, // 18: platform.v1.UpdateApplicationDeploymentResponse.deployment:type_name -> platform.v1.ApplicationDeployment
+	6,  // 19: platform.v1.WorkspaceService.ListWorkspaces:input_type -> platform.v1.ListWorkspacesRequest
+	8,  // 20: platform.v1.WorkspaceService.GetWorkspace:input_type -> platform.v1.GetWorkspaceRequest
+	10, // 21: platform.v1.WorkspaceService.CreateWorkspace:input_type -> platform.v1.CreateWorkspaceRequest
+	12, // 22: platform.v1.WorkspaceService.UpdateWorkspace:input_type -> platform.v1.UpdateWorkspaceRequest
+	14, // 23: platform.v1.WorkspaceService.ArchiveWorkspace:input_type -> platform.v1.ArchiveWorkspaceRequest
+	16, // 24: platform.v1.WorkspaceService.ListWorkspaceMembers:input_type -> platform.v1.ListWorkspaceMembersRequest
+	18, // 25: platform.v1.WorkspaceService.AddWorkspaceMember:input_type -> platform.v1.AddWorkspaceMemberRequest
+	20, // 26: platform.v1.WorkspaceService.ChangeWorkspaceMemberRole:input_type -> platform.v1.ChangeWorkspaceMemberRoleRequest
+	22, // 27: platform.v1.WorkspaceService.RemoveWorkspaceMember:input_type -> platform.v1.RemoveWorkspaceMemberRequest
+	24, // 28: platform.v1.ApplicationService.ListApplications:input_type -> platform.v1.ListApplicationsRequest
+	26, // 29: platform.v1.ApplicationService.GetApplication:input_type -> platform.v1.GetApplicationRequest
+	28, // 30: platform.v1.ApplicationService.CreateApplication:input_type -> platform.v1.CreateApplicationRequest
+	30, // 31: platform.v1.ApplicationService.UpdateApplication:input_type -> platform.v1.UpdateApplicationRequest
+	32, // 32: platform.v1.ApplicationService.ArchiveApplication:input_type -> platform.v1.ArchiveApplicationRequest
+	34, // 33: platform.v1.ApplicationService.DeleteApplication:input_type -> platform.v1.DeleteApplicationRequest
+	36, // 34: platform.v1.ApplicationService.DeleteApplicationVolumes:input_type -> platform.v1.DeleteApplicationVolumesRequest
+	38, // 35: platform.v1.ApplicationService.ListApplicationMembers:input_type -> platform.v1.ListApplicationMembersRequest
+	40, // 36: platform.v1.ApplicationService.SetApplicationMember:input_type -> platform.v1.SetApplicationMemberRequest
+	42, // 37: platform.v1.ApplicationService.RemoveApplicationMember:input_type -> platform.v1.RemoveApplicationMemberRequest
+	45, // 38: platform.v1.ApplicationService.ListApplicationEnvironments:input_type -> platform.v1.ListApplicationEnvironmentsRequest
+	47, // 39: platform.v1.ApplicationService.EnableApplicationEnvironment:input_type -> platform.v1.EnableApplicationEnvironmentRequest
+	49, // 40: platform.v1.ApplicationService.DisableApplicationEnvironment:input_type -> platform.v1.DisableApplicationEnvironmentRequest
+	52, // 41: platform.v1.ApplicationService.ListApplicationDeployments:input_type -> platform.v1.ListApplicationDeploymentsRequest
+	54, // 42: platform.v1.ApplicationService.CreateApplicationDeployment:input_type -> platform.v1.CreateApplicationDeploymentRequest
+	56, // 43: platform.v1.ApplicationService.UpdateApplicationDeployment:input_type -> platform.v1.UpdateApplicationDeploymentRequest
+	58, // 44: platform.v1.ApplicationService.DeleteApplicationDeployment:input_type -> platform.v1.DeleteApplicationDeploymentRequest
+	7,  // 45: platform.v1.WorkspaceService.ListWorkspaces:output_type -> platform.v1.ListWorkspacesResponse
+	9,  // 46: platform.v1.WorkspaceService.GetWorkspace:output_type -> platform.v1.GetWorkspaceResponse
+	11, // 47: platform.v1.WorkspaceService.CreateWorkspace:output_type -> platform.v1.CreateWorkspaceResponse
+	13, // 48: platform.v1.WorkspaceService.UpdateWorkspace:output_type -> platform.v1.UpdateWorkspaceResponse
+	15, // 49: platform.v1.WorkspaceService.ArchiveWorkspace:output_type -> platform.v1.ArchiveWorkspaceResponse
+	17, // 50: platform.v1.WorkspaceService.ListWorkspaceMembers:output_type -> platform.v1.ListWorkspaceMembersResponse
+	19, // 51: platform.v1.WorkspaceService.AddWorkspaceMember:output_type -> platform.v1.AddWorkspaceMemberResponse
+	21, // 52: platform.v1.WorkspaceService.ChangeWorkspaceMemberRole:output_type -> platform.v1.ChangeWorkspaceMemberRoleResponse
+	23, // 53: platform.v1.WorkspaceService.RemoveWorkspaceMember:output_type -> platform.v1.RemoveWorkspaceMemberResponse
+	25, // 54: platform.v1.ApplicationService.ListApplications:output_type -> platform.v1.ListApplicationsResponse
+	27, // 55: platform.v1.ApplicationService.GetApplication:output_type -> platform.v1.GetApplicationResponse
+	29, // 56: platform.v1.ApplicationService.CreateApplication:output_type -> platform.v1.CreateApplicationResponse
+	31, // 57: platform.v1.ApplicationService.UpdateApplication:output_type -> platform.v1.UpdateApplicationResponse
+	33, // 58: platform.v1.ApplicationService.ArchiveApplication:output_type -> platform.v1.ArchiveApplicationResponse
+	35, // 59: platform.v1.ApplicationService.DeleteApplication:output_type -> platform.v1.DeleteApplicationResponse
+	37, // 60: platform.v1.ApplicationService.DeleteApplicationVolumes:output_type -> platform.v1.DeleteApplicationVolumesResponse
+	39, // 61: platform.v1.ApplicationService.ListApplicationMembers:output_type -> platform.v1.ListApplicationMembersResponse
+	41, // 62: platform.v1.ApplicationService.SetApplicationMember:output_type -> platform.v1.SetApplicationMemberResponse
+	43, // 63: platform.v1.ApplicationService.RemoveApplicationMember:output_type -> platform.v1.RemoveApplicationMemberResponse
+	46, // 64: platform.v1.ApplicationService.ListApplicationEnvironments:output_type -> platform.v1.ListApplicationEnvironmentsResponse
+	48, // 65: platform.v1.ApplicationService.EnableApplicationEnvironment:output_type -> platform.v1.EnableApplicationEnvironmentResponse
+	50, // 66: platform.v1.ApplicationService.DisableApplicationEnvironment:output_type -> platform.v1.DisableApplicationEnvironmentResponse
+	53, // 67: platform.v1.ApplicationService.ListApplicationDeployments:output_type -> platform.v1.ListApplicationDeploymentsResponse
+	55, // 68: platform.v1.ApplicationService.CreateApplicationDeployment:output_type -> platform.v1.CreateApplicationDeploymentResponse
+	57, // 69: platform.v1.ApplicationService.UpdateApplicationDeployment:output_type -> platform.v1.UpdateApplicationDeploymentResponse
+	59, // 70: platform.v1.ApplicationService.DeleteApplicationDeployment:output_type -> platform.v1.DeleteApplicationDeploymentResponse
+	45, // [45:71] is the sub-list for method output_type
+	19, // [19:45] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_resources_proto_init() }
@@ -3585,7 +4426,7 @@ func file_platform_v1_resources_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_resources_proto_rawDesc), len(file_platform_v1_resources_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   51,
+			NumMessages:   60,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

@@ -276,6 +276,82 @@ func (h *ApplicationHandler) DeleteApplicationVolumes(ctx context.Context, req *
 	}
 	return connect.NewResponse(&platformv1.DeleteApplicationVolumesResponse{State: state}), nil
 }
+func appDeploymentMessage(v application.AppDeploymentView) *platformv1.ApplicationDeployment {
+	return &platformv1.ApplicationDeployment{
+		Id:                    v.ID,
+		WorkspaceId:           v.WorkspaceID,
+		ApplicationId:         v.ApplicationID,
+		EnvironmentId:         v.EnvironmentID,
+		EnvironmentSlug:       v.EnvironmentSlug,
+		ClusterId:             v.ClusterID,
+		ClusterName:           v.ClusterName,
+		Slug:                  v.Slug,
+		Name:                  v.Name,
+		Description:           v.Description,
+		AddressSuffix:         v.AddressSuffix,
+		DefaultDomain:         v.DefaultDomain,
+		InternalHost:          v.InternalHost,
+		Status:                v.Status,
+		ObservedState:         v.ObservedState,
+		ServingReleaseId:      v.ServingReleaseID,
+		DesiredReplicas:       v.DesiredReplicas,
+		ReadyReplicas:         v.ReadyReplicas,
+		LatestConfigRevision:  v.LatestConfigRevision,
+		LatestConfigConfirmed: v.LatestConfigConfirmed,
+		ActiveOperationState:  v.ActiveOperationState,
+		Revision:              v.Revision,
+		CreatedAt:             timestamp(v.CreatedAt),
+		UpdatedAt:             timestamp(v.UpdatedAt),
+	}
+}
+func (h *ApplicationHandler) ListApplicationDeployments(ctx context.Context, req *connect.Request[platformv1.ListApplicationDeploymentsRequest]) (*connect.Response[platformv1.ListApplicationDeploymentsResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	items, err := h.Service.ListDeployments(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	response := &platformv1.ListApplicationDeploymentsResponse{Deployments: make([]*platformv1.ApplicationDeployment, 0, len(items))}
+	for _, item := range items {
+		response.Deployments = append(response.Deployments, appDeploymentMessage(item))
+	}
+	return connect.NewResponse(response), nil
+}
+func (h *ApplicationHandler) CreateApplicationDeployment(ctx context.Context, req *connect.Request[platformv1.CreateApplicationDeploymentRequest]) (*connect.Response[platformv1.CreateApplicationDeploymentResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	v, err := h.Service.CreateDeployment(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, application.CreateDeploymentInput{EnvironmentID: req.Msg.EnvironmentId, ClusterID: req.Msg.ClusterId, Slug: req.Msg.Slug, Name: req.Msg.Name, Description: req.Msg.Description, CloneFromDeployment: req.Msg.CloneFromDeployment})
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.CreateApplicationDeploymentResponse{Deployment: appDeploymentMessage(v)}), nil
+}
+func (h *ApplicationHandler) UpdateApplicationDeployment(ctx context.Context, req *connect.Request[platformv1.UpdateApplicationDeploymentRequest]) (*connect.Response[platformv1.UpdateApplicationDeploymentResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	v, err := h.Service.UpdateDeployment(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, application.UpdateDeploymentInput{EnvironmentID: req.Msg.EnvironmentId, DeploymentName: req.Msg.DeploymentName, Name: req.Msg.Name, Description: req.Msg.Description, ExpectedRevision: req.Msg.ExpectedRevision})
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.UpdateApplicationDeploymentResponse{Deployment: appDeploymentMessage(v)}), nil
+}
+func (h *ApplicationHandler) DeleteApplicationDeployment(ctx context.Context, req *connect.Request[platformv1.DeleteApplicationDeploymentRequest]) (*connect.Response[platformv1.DeleteApplicationDeploymentResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	state, err := h.Service.DeleteDeployment(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId, req.Msg.DeploymentName, req.Msg.DeleteVolumes)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.DeleteApplicationDeploymentResponse{State: state}), nil
+}
 func (h *ApplicationHandler) ListApplicationMembers(ctx context.Context, req *connect.Request[platformv1.ListApplicationMembersRequest]) (*connect.Response[platformv1.ListApplicationMembersResponse], error) {
 	p, err := authorization.FromContext(ctx)
 	if err != nil {

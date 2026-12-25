@@ -258,8 +258,10 @@ type Release struct {
 	Replicas              int32                  `protobuf:"varint,13,opt,name=replicas,proto3" json:"replicas,omitempty"`
 	EnvironmentId         string                 `protobuf:"bytes,14,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	EnvironmentSlug       string                 `protobuf:"bytes,15,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// Deployment slot this release serves; "" resolves to the built-in default deployment.
+	DeploymentName string `protobuf:"bytes,16,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Release) Reset() {
@@ -397,6 +399,13 @@ func (x *Release) GetEnvironmentSlug() string {
 	return ""
 }
 
+func (x *Release) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
 type DeploymentOperation struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -414,8 +423,10 @@ type DeploymentOperation struct {
 	FinishedAt      string                 `protobuf:"bytes,13,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
 	EnvironmentId   string                 `protobuf:"bytes,14,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	EnvironmentSlug string                 `protobuf:"bytes,15,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Deployment slot this operation targets; "" resolves to the built-in default deployment.
+	DeploymentName string `protobuf:"bytes,16,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *DeploymentOperation) Reset() {
@@ -553,6 +564,13 @@ func (x *DeploymentOperation) GetEnvironmentSlug() string {
 	return ""
 }
 
+func (x *DeploymentOperation) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
 type Deployment struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Release       *Release               `protobuf:"bytes,1,opt,name=release,proto3" json:"release,omitempty"`
@@ -623,8 +641,10 @@ type RuntimeStatus struct {
 	ReadyReplicas         int32                  `protobuf:"varint,14,opt,name=ready_replicas,json=readyReplicas,proto3" json:"ready_replicas,omitempty"`
 	EnvironmentId         string                 `protobuf:"bytes,15,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	EnvironmentSlug       string                 `protobuf:"bytes,16,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// Deployment slot this status describes; "" resolves to the built-in default deployment.
+	DeploymentName string `protobuf:"bytes,17,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RuntimeStatus) Reset() {
@@ -769,6 +789,13 @@ func (x *RuntimeStatus) GetEnvironmentSlug() string {
 	return ""
 }
 
+func (x *RuntimeStatus) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
 type PreviewDeploymentRequest struct {
 	state                  protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceId            string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
@@ -783,8 +810,10 @@ type PreviewDeploymentRequest struct {
 	ImageRef      string `protobuf:"bytes,8,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
 	RegistryId    string `protobuf:"bytes,9,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
 	EnvironmentId string `protobuf:"bytes,10,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Deployment slot to preview against; "" resolves to the built-in default deployment.
+	DeploymentName string `protobuf:"bytes,11,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *PreviewDeploymentRequest) Reset() {
@@ -883,6 +912,13 @@ func (x *PreviewDeploymentRequest) GetRegistryId() string {
 func (x *PreviewDeploymentRequest) GetEnvironmentId() string {
 	if x != nil {
 		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *PreviewDeploymentRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
 	}
 	return ""
 }
@@ -986,8 +1022,10 @@ type CreateDeploymentRequest struct {
 	ImageRef      string `protobuf:"bytes,8,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
 	RegistryId    string `protobuf:"bytes,9,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
 	EnvironmentId string `protobuf:"bytes,10,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Deployment slot to deploy into; "" resolves to the built-in default deployment.
+	DeploymentName string `protobuf:"bytes,11,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CreateDeploymentRequest) Reset() {
@@ -1086,6 +1124,13 @@ func (x *CreateDeploymentRequest) GetRegistryId() string {
 func (x *CreateDeploymentRequest) GetEnvironmentId() string {
 	if x != nil {
 		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *CreateDeploymentRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
 	}
 	return ""
 }
@@ -1239,14 +1284,15 @@ func (x *GetDeploymentResponse) GetDeployment() *Deployment {
 }
 
 type ListDeploymentsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	Limit         int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
-	Cursor        string                 `protobuf:"bytes,4,opt,name=cursor,proto3" json:"cursor,omitempty"`
-	EnvironmentId string                 `protobuf:"bytes,5,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId  string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	Limit          int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	Cursor         string                 `protobuf:"bytes,4,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	EnvironmentId  string                 `protobuf:"bytes,5,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName string                 `protobuf:"bytes,6,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ListDeploymentsRequest) Reset() {
@@ -1314,6 +1360,13 @@ func (x *ListDeploymentsRequest) GetEnvironmentId() string {
 	return ""
 }
 
+func (x *ListDeploymentsRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
 type ListDeploymentsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Deployments   []*Deployment          `protobuf:"bytes,1,rep,name=deployments,proto3" json:"deployments,omitempty"`
@@ -1367,12 +1420,13 @@ func (x *ListDeploymentsResponse) GetNextCursor() string {
 }
 
 type GetRuntimeStatusRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	EnvironmentId string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId  string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId  string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName string                 `protobuf:"bytes,4,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GetRuntimeStatusRequest) Reset() {
@@ -1422,6 +1476,13 @@ func (x *GetRuntimeStatusRequest) GetApplicationId() string {
 func (x *GetRuntimeStatusRequest) GetEnvironmentId() string {
 	if x != nil {
 		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *GetRuntimeStatusRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
 	}
 	return ""
 }
@@ -1479,6 +1540,7 @@ type RollbackDeploymentRequest struct {
 	Expected               *ExpectedRuntime       `protobuf:"bytes,5,opt,name=expected,proto3" json:"expected,omitempty"`
 	IdempotencyKey         string                 `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	EnvironmentId          string                 `protobuf:"bytes,7,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName         string                 `protobuf:"bytes,8,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -1562,6 +1624,13 @@ func (x *RollbackDeploymentRequest) GetEnvironmentId() string {
 	return ""
 }
 
+func (x *RollbackDeploymentRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
 type RollbackDeploymentResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Deployment    *Deployment            `protobuf:"bytes,1,opt,name=deployment,proto3" json:"deployment,omitempty"`
@@ -1614,6 +1683,7 @@ type ChangeRuntimeRequest struct {
 	Expected       *ExpectedRuntime       `protobuf:"bytes,4,opt,name=expected,proto3" json:"expected,omitempty"`
 	IdempotencyKey string                 `protobuf:"bytes,5,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	EnvironmentId  string                 `protobuf:"bytes,6,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName string                 `protobuf:"bytes,7,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -1686,6 +1756,13 @@ func (x *ChangeRuntimeRequest) GetIdempotencyKey() string {
 func (x *ChangeRuntimeRequest) GetEnvironmentId() string {
 	if x != nil {
 		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *ChangeRuntimeRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
 	}
 	return ""
 }
@@ -1872,8 +1949,10 @@ type GetRuntimeLogsRequest struct {
 	Until         string `protobuf:"bytes,8,opt,name=until,proto3" json:"until,omitempty"`
 	ReleaseId     string `protobuf:"bytes,9,opt,name=release_id,json=releaseId,proto3" json:"release_id,omitempty"`
 	EnvironmentId string `protobuf:"bytes,10,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Deployment slot whose logs to read; "" resolves to the built-in default deployment.
+	DeploymentName string `protobuf:"bytes,11,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GetRuntimeLogsRequest) Reset() {
@@ -1972,6 +2051,13 @@ func (x *GetRuntimeLogsRequest) GetReleaseId() string {
 func (x *GetRuntimeLogsRequest) GetEnvironmentId() string {
 	if x != nil {
 		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *GetRuntimeLogsRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
 	}
 	return ""
 }
@@ -2155,14 +2241,15 @@ func (x *RuntimeMetricSample) GetCollectedAt() string {
 }
 
 type GetRuntimeMetricsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	Since         string                 `protobuf:"bytes,3,opt,name=since,proto3" json:"since,omitempty"`
-	Until         string                 `protobuf:"bytes,4,opt,name=until,proto3" json:"until,omitempty"`
-	EnvironmentId string                 `protobuf:"bytes,5,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId  string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	Since          string                 `protobuf:"bytes,3,opt,name=since,proto3" json:"since,omitempty"`
+	Until          string                 `protobuf:"bytes,4,opt,name=until,proto3" json:"until,omitempty"`
+	EnvironmentId  string                 `protobuf:"bytes,5,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName string                 `protobuf:"bytes,6,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GetRuntimeMetricsRequest) Reset() {
@@ -2230,6 +2317,13 @@ func (x *GetRuntimeMetricsRequest) GetEnvironmentId() string {
 	return ""
 }
 
+func (x *GetRuntimeMetricsRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
 type GetRuntimeMetricsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Samples       []*RuntimeMetricSample `protobuf:"bytes,1,rep,name=samples,proto3" json:"samples,omitempty"`
@@ -2290,8 +2384,14 @@ type PromoteDeploymentRequest struct {
 	ExpectedPolicyRevision int64                  `protobuf:"varint,7,opt,name=expected_policy_revision,json=expectedPolicyRevision,proto3" json:"expected_policy_revision,omitempty"`
 	Expected               *ExpectedRuntime       `protobuf:"bytes,8,opt,name=expected,proto3" json:"expected,omitempty"`
 	IdempotencyKey         string                 `protobuf:"bytes,9,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// Source and target deployment slots: a promotion publishes the source
+	// release into the target slot, which may live in another environment, in
+	// another slot of the same environment, or on another cluster bound to the
+	// same environment. "" resolves to the built-in default deployment.
+	SourceDeploymentName string `protobuf:"bytes,10,opt,name=source_deployment_name,json=sourceDeploymentName,proto3" json:"source_deployment_name,omitempty"`
+	TargetDeploymentName string `protobuf:"bytes,11,opt,name=target_deployment_name,json=targetDeploymentName,proto3" json:"target_deployment_name,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *PromoteDeploymentRequest) Reset() {
@@ -2387,6 +2487,20 @@ func (x *PromoteDeploymentRequest) GetIdempotencyKey() string {
 	return ""
 }
 
+func (x *PromoteDeploymentRequest) GetSourceDeploymentName() string {
+	if x != nil {
+		return x.SourceDeploymentName
+	}
+	return ""
+}
+
+func (x *PromoteDeploymentRequest) GetTargetDeploymentName() string {
+	if x != nil {
+		return x.TargetDeploymentName
+	}
+	return ""
+}
+
 type PromoteDeploymentResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Release       *Release               `protobuf:"bytes,1,opt,name=release,proto3" json:"release,omitempty"`
@@ -2475,7 +2589,7 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"repository\x12\x16\n" +
 	"\x06digest\x18\x04 \x01(\tR\x06digest\x12\x1a\n" +
 	"\bplatform\x18\x05 \x01(\tR\bplatform\x12\x1b\n" +
-	"\timage_ref\x18\x06 \x01(\tR\bimageRef\"\xb6\x04\n" +
+	"\timage_ref\x18\x06 \x01(\tR\bimageRef\"\xdf\x04\n" +
 	"\aRelease\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -2494,7 +2608,8 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"created_at\x18\f \x01(\tR\tcreatedAt\x12\x1a\n" +
 	"\breplicas\x18\r \x01(\x05R\breplicas\x12%\n" +
 	"\x0eenvironment_id\x18\x0e \x01(\tR\renvironmentId\x12)\n" +
-	"\x10environment_slug\x18\x0f \x01(\tR\x0fenvironmentSlug\"\xe1\x03\n" +
+	"\x10environment_slug\x18\x0f \x01(\tR\x0fenvironmentSlug\x12'\n" +
+	"\x0fdeployment_name\x18\x10 \x01(\tR\x0edeploymentName\"\x8a\x04\n" +
 	"\x13DeploymentOperation\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -2518,11 +2633,12 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\vfinished_at\x18\r \x01(\tR\n" +
 	"finishedAt\x12%\n" +
 	"\x0eenvironment_id\x18\x0e \x01(\tR\renvironmentId\x12)\n" +
-	"\x10environment_slug\x18\x0f \x01(\tR\x0fenvironmentSlug\"|\n" +
+	"\x10environment_slug\x18\x0f \x01(\tR\x0fenvironmentSlug\x12'\n" +
+	"\x0fdeployment_name\x18\x10 \x01(\tR\x0edeploymentName\"|\n" +
 	"\n" +
 	"Deployment\x12.\n" +
 	"\arelease\x18\x01 \x01(\v2\x14.platform.v1.ReleaseR\arelease\x12>\n" +
-	"\toperation\x18\x02 \x01(\v2 .platform.v1.DeploymentOperationR\toperation\"\xb7\x05\n" +
+	"\toperation\x18\x02 \x01(\v2 .platform.v1.DeploymentOperationR\toperation\"\xe0\x05\n" +
 	"\rRuntimeStatus\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1e\n" +
@@ -2542,7 +2658,8 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x10desired_replicas\x18\r \x01(\x05R\x0fdesiredReplicas\x12%\n" +
 	"\x0eready_replicas\x18\x0e \x01(\x05R\rreadyReplicas\x12%\n" +
 	"\x0eenvironment_id\x18\x0f \x01(\tR\renvironmentId\x12)\n" +
-	"\x10environment_slug\x18\x10 \x01(\tR\x0fenvironmentSlug\"\xc2\x03\n" +
+	"\x10environment_slug\x18\x10 \x01(\tR\x0fenvironmentSlug\x12'\n" +
+	"\x0fdeployment_name\x18\x11 \x01(\tR\x0edeploymentName\"\xeb\x03\n" +
 	"\x18PreviewDeploymentRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1f\n" +
@@ -2556,7 +2673,8 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\vregistry_id\x18\t \x01(\tR\n" +
 	"registryId\x12%\n" +
 	"\x0eenvironment_id\x18\n" +
-	" \x01(\tR\renvironmentId\"\xee\x01\n" +
+	" \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\v \x01(\tR\x0edeploymentName\"\xee\x01\n" +
 	"\x19PreviewDeploymentResponse\x12'\n" +
 	"\x0fartifact_digest\x18\x01 \x01(\tR\x0eartifactDigest\x12\x1a\n" +
 	"\bplatform\x18\x02 \x01(\tR\bplatform\x126\n" +
@@ -2564,7 +2682,7 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\adomains\x18\x04 \x03(\tR\adomains\x12\x1d\n" +
 	"\n" +
 	"tls_status\x18\x05 \x01(\tR\ttlsStatus\x12\x1b\n" +
-	"\timage_ref\x18\x06 \x01(\tR\bimageRef\"\xbe\x03\n" +
+	"\timage_ref\x18\x06 \x01(\tR\bimageRef\"\xe7\x03\n" +
 	"\x17CreateDeploymentRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1f\n" +
@@ -2578,7 +2696,8 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\vregistry_id\x18\t \x01(\tR\n" +
 	"registryId\x12%\n" +
 	"\x0eenvironment_id\x18\n" +
-	" \x01(\tR\renvironmentId\"S\n" +
+	" \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\v \x01(\tR\x0edeploymentName\"S\n" +
 	"\x18CreateDeploymentResponse\x127\n" +
 	"\n" +
 	"deployment\x18\x01 \x01(\v2\x17.platform.v1.DeploymentR\n" +
@@ -2590,23 +2709,25 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x15GetDeploymentResponse\x127\n" +
 	"\n" +
 	"deployment\x18\x01 \x01(\v2\x17.platform.v1.DeploymentR\n" +
-	"deployment\"\xb7\x01\n" +
+	"deployment\"\xe0\x01\n" +
 	"\x16ListDeploymentsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x14\n" +
 	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x16\n" +
 	"\x06cursor\x18\x04 \x01(\tR\x06cursor\x12%\n" +
-	"\x0eenvironment_id\x18\x05 \x01(\tR\renvironmentId\"u\n" +
+	"\x0eenvironment_id\x18\x05 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x06 \x01(\tR\x0edeploymentName\"u\n" +
 	"\x17ListDeploymentsResponse\x129\n" +
 	"\vdeployments\x18\x01 \x03(\v2\x17.platform.v1.DeploymentR\vdeployments\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +
-	"nextCursor\"\x8a\x01\n" +
+	"nextCursor\"\xb3\x01\n" +
 	"\x17GetRuntimeStatusRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
-	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\"N\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x04 \x01(\tR\x0edeploymentName\"N\n" +
 	"\x18GetRuntimeStatusResponse\x122\n" +
-	"\x06status\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeStatusR\x06status\"\xd5\x02\n" +
+	"\x06status\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeStatusR\x06status\"\xfe\x02\n" +
 	"\x19RollbackDeploymentRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12*\n" +
@@ -2614,18 +2735,20 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x18expected_policy_revision\x18\x04 \x01(\x03R\x16expectedPolicyRevision\x128\n" +
 	"\bexpected\x18\x05 \x01(\v2\x1c.platform.v1.ExpectedRuntimeR\bexpected\x12'\n" +
 	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\x12%\n" +
-	"\x0eenvironment_id\x18\a \x01(\tR\renvironmentId\"U\n" +
+	"\x0eenvironment_id\x18\a \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\b \x01(\tR\x0edeploymentName\"U\n" +
 	"\x1aRollbackDeploymentResponse\x127\n" +
 	"\n" +
 	"deployment\x18\x01 \x01(\v2\x17.platform.v1.DeploymentR\n" +
-	"deployment\"\x82\x02\n" +
+	"deployment\"\xab\x02\n" +
 	"\x14ChangeRuntimeRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x16\n" +
 	"\x06action\x18\x03 \x01(\tR\x06action\x128\n" +
 	"\bexpected\x18\x04 \x01(\v2\x1c.platform.v1.ExpectedRuntimeR\bexpected\x12'\n" +
 	"\x0fidempotency_key\x18\x05 \x01(\tR\x0eidempotencyKey\x12%\n" +
-	"\x0eenvironment_id\x18\x06 \x01(\tR\renvironmentId\"P\n" +
+	"\x0eenvironment_id\x18\x06 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\a \x01(\tR\x0edeploymentName\"P\n" +
 	"\x15ChangeRuntimeResponse\x127\n" +
 	"\n" +
 	"deployment\x18\x01 \x01(\v2\x17.platform.v1.DeploymentR\n" +
@@ -2644,7 +2767,7 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"created_at\x18\n" +
 	" \x01(\tR\tcreatedAt\x12\x1d\n" +
 	"\n" +
-	"release_id\x18\v \x01(\tR\treleaseId\"\xb8\x02\n" +
+	"release_id\x18\v \x01(\tR\treleaseId\"\xe1\x02\n" +
 	"\x15GetRuntimeLogsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x14\n" +
@@ -2657,7 +2780,8 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\n" +
 	"release_id\x18\t \x01(\tR\treleaseId\x12%\n" +
 	"\x0eenvironment_id\x18\n" +
-	" \x01(\tR\renvironmentId\"\x94\x01\n" +
+	" \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\v \x01(\tR\x0edeploymentName\"\x94\x01\n" +
 	"\x16GetRuntimeLogsResponse\x124\n" +
 	"\x06chunks\x18\x01 \x03(\v2\x1c.platform.v1.RuntimeLogChunkR\x06chunks\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +
@@ -2677,15 +2801,16 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x11cpu_window_millis\x18\b \x01(\x03R\x0fcpuWindowMillis\x127\n" +
 	"\x18memory_working_set_bytes\x18\t \x01(\x03R\x15memoryWorkingSetBytes\x12!\n" +
 	"\fcollected_at\x18\n" +
-	" \x01(\tR\vcollectedAt\"\xb7\x01\n" +
+	" \x01(\tR\vcollectedAt\"\xe0\x01\n" +
 	"\x18GetRuntimeMetricsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x14\n" +
 	"\x05since\x18\x03 \x01(\tR\x05since\x12\x14\n" +
 	"\x05until\x18\x04 \x01(\tR\x05until\x12%\n" +
-	"\x0eenvironment_id\x18\x05 \x01(\tR\renvironmentId\"W\n" +
+	"\x0eenvironment_id\x18\x05 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x06 \x01(\tR\x0edeploymentName\"W\n" +
 	"\x19GetRuntimeMetricsResponse\x12:\n" +
-	"\asamples\x18\x01 \x03(\v2 .platform.v1.RuntimeMetricSampleR\asamples\"\xcd\x03\n" +
+	"\asamples\x18\x01 \x03(\v2 .platform.v1.RuntimeMetricSampleR\asamples\"\xb9\x04\n" +
 	"\x18PromoteDeploymentRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x122\n" +
@@ -2695,7 +2820,10 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x17runtime_config_revision\x18\x06 \x01(\x03R\x15runtimeConfigRevision\x128\n" +
 	"\x18expected_policy_revision\x18\a \x01(\x03R\x16expectedPolicyRevision\x128\n" +
 	"\bexpected\x18\b \x01(\v2\x1c.platform.v1.ExpectedRuntimeR\bexpected\x12'\n" +
-	"\x0fidempotency_key\x18\t \x01(\tR\x0eidempotencyKey\"\xa7\x01\n" +
+	"\x0fidempotency_key\x18\t \x01(\tR\x0eidempotencyKey\x124\n" +
+	"\x16source_deployment_name\x18\n" +
+	" \x01(\tR\x14sourceDeploymentName\x124\n" +
+	"\x16target_deployment_name\x18\v \x01(\tR\x14targetDeploymentName\"\xa7\x01\n" +
 	"\x19PromoteDeploymentResponse\x12.\n" +
 	"\arelease\x18\x01 \x01(\v2\x14.platform.v1.ReleaseR\arelease\x12>\n" +
 	"\toperation\x18\x02 \x01(\v2 .platform.v1.DeploymentOperationR\toperation\x12\x1a\n" +

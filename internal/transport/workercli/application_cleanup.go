@@ -17,6 +17,7 @@ func cleanupApplication(ctx context.Context, adapter *kube.Adapter, node kube.No
 	done, volumes, err := adapter.CleanupApplication(ctx, kube.CleanupTask{
 		WorkspaceID: command.WorkspaceId, ApplicationID: command.ApplicationId,
 		EnvironmentSlug: command.EnvironmentSlug,
+		DeploymentName:  command.DeploymentName,
 		SpaceSlug:       command.SpaceSlug, AppName: command.AppName, DeleteVolumes: command.DeleteVolumes,
 	}, func(ctx context.Context) error {
 		leaseErr = check(ctx)

@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   ArrowRight,
+  Boxes,
   Box,
   Database,
   ExternalLink,
@@ -33,6 +34,7 @@ import {
   type Workspace,
   type Application,
   type ApplicationEnvironment,
+  type ApplicationDeployment,
 } from "../gen/platform/v1/resources_pb";
 import { IdentityService } from "../gen/platform/v1/identity_pb";
 import { InventoryService } from "../gen/platform/v1/inventory_pb";
@@ -103,6 +105,25 @@ const ApplicationEnvironmentContext = createContext<ApplicationEnvironmentContex
   defaultApplicationEnvironment,
 );
 
+export type ApplicationDeploymentContextValue = {
+  activeDeployment?: ApplicationDeployment;
+  deployments: ApplicationDeployment[];
+  activeDeploymentName: string; // always non-empty, defaults to "default"
+  setDeploymentName: (slug: string) => void;
+  loading: boolean;
+};
+
+const defaultApplicationDeployment: ApplicationDeploymentContextValue = {
+  deployments: [],
+  activeDeploymentName: "default",
+  setDeploymentName: () => {},
+  loading: false,
+};
+
+const ApplicationDeploymentContext = createContext<ApplicationDeploymentContextValue>(
+  defaultApplicationDeployment,
+);
+
 export function useWorkspace() {
   const value = useContext(WorkspaceContext);
   if (!value) throw new Error("未加载工作空间");
@@ -115,6 +136,9 @@ export function useApplication() {
 }
 export function useApplicationEnvironment() {
   return useContext(ApplicationEnvironmentContext);
+}
+export function useApplicationDeployment() {
+  return useContext(ApplicationDeploymentContext);
 }
 
 function readEnvFromLocation(search: unknown, searchStr?: string): string {
@@ -132,6 +156,35 @@ function readEnvFromLocation(search: unknown, searchStr?: string): string {
   }
   return "";
 }
+
+function readDeploymentFromLocation(search: unknown, searchStr?: string): string {
+  if (search && typeof search === "object" && "deployment" in search && typeof (search as { deployment?: unknown }).deployment === "string") {
+    const val = (search as { deployment: string }).deployment.trim();
+    if (val) return val;
+  }
+  if (searchStr) {
+    const val = new URLSearchParams(searchStr).get("deployment")?.trim();
+    if (val) return val;
+  }
+  if (typeof window !== "undefined") {
+    const val = new URLSearchParams(window.location.search).get("deployment")?.trim();
+    if (val) return val;
+  }
+  return "";
+}
+
+// Builds the shared `{ env, deployment }` search params for app navigation links;
+// default environment and "default" deployment slots are omitted to keep URLs clean.
+export function contextSearchParams(
+  activeEnvironment?: ApplicationEnvironment,
+  deploymentName?: string,
+): { env?: string; deployment?: string } {
+  return {
+    env: activeEnvironment && !activeEnvironment.isDefault ? activeEnvironment.environmentSlug : undefined,
+    deployment: deploymentName && deploymentName !== "default" ? deploymentName : undefined,
+  };
+}
+
 export function useCursor() {
   const search = useSearch({ strict: false }) as { cursor?: string };
   const navigate = useNavigate();
@@ -1287,9 +1340,11 @@ export function ApplicationLayout() {
     (slug: string) => {
       if (!application?.id) return;
       setSelectedByApp({ appId: application.id, slug });
+      // Deployment slots are scoped per environment: switching environments resets the active slot to "default".
+      setSelectedDeploymentByApp({ appId: application.id, slug: "default" });
       void navigate({
         to: pathname as never,
-        search: ((prev: Record<string, unknown>) => ({ ...prev, env: slug })) as never,
+        search: ((prev: Record<string, unknown>) => ({ ...prev, env: slug, deployment: undefined })) as never,
         replace: true,
       });
     },
@@ -1308,8 +1363,67 @@ export function ApplicationLayout() {
     [activeEnvironment, environments, requestedSlug, setEnvironmentSlug, envQuery.isPending],
   );
 
-  const envSearch =
-    activeEnvironment && !activeEnvironment.isDefault ? { env: activeEnvironment.environmentSlug } : undefined;
+  // Deployment slot context: list slots of the active environment and resolve the requested `?deployment=` slug.
+  const deployQuery = useRPC(
+    ApplicationService.method.listApplicationDeployments,
+    {
+      workspaceId: workspace.id,
+      applicationId: application?.id ?? "",
+      environmentId: activeEnvironment?.environmentId ?? "",
+    },
+    { enabled: Boolean(application?.id) },
+  );
+
+  const [selectedDeploymentByApp, setSelectedDeploymentByApp] = useState<{ appId: string; slug: string }>({ appId: "", slug: "" });
+  const urlDeploySlug = readDeploymentFromLocation(location.search, location.searchStr);
+
+  useEffect(() => {
+    if (!application?.id || !urlDeploySlug) return;
+    setSelectedDeploymentByApp({ appId: application.id, slug: urlDeploySlug });
+  }, [application?.id, urlDeploySlug]);
+
+  const deployments = deployQuery.data?.deployments ?? [];
+  const requestedDeploy =
+    (selectedDeploymentByApp.appId === (application?.id ?? "") ? selectedDeploymentByApp.slug : "") || urlDeploySlug;
+
+  const activeDeployment = useMemo(() => {
+    if (!deployments.length) return undefined;
+    if (requestedDeploy) {
+      const matched = deployments.find((item) => item.slug === requestedDeploy);
+      if (matched) return matched;
+    }
+    return deployments.find((item) => item.slug === "default") ?? deployments[0];
+  }, [deployments, requestedDeploy]);
+
+  const setDeploymentName = useCallback(
+    (slug: string) => {
+      if (!application?.id) return;
+      setSelectedDeploymentByApp({ appId: application.id, slug });
+      void navigate({
+        to: pathname as never,
+        search: ((prev: Record<string, unknown>) => ({
+          ...prev,
+          deployment: slug === "default" ? undefined : slug,
+        })) as never,
+        replace: true,
+      });
+    },
+    [application?.id, navigate, pathname],
+  );
+
+  const deployContextValue = useMemo<ApplicationDeploymentContextValue>(
+    () => ({
+      activeDeployment,
+      deployments,
+      activeDeploymentName: activeDeployment?.slug || requestedDeploy || "default",
+      setDeploymentName,
+      loading: deployQuery.isPending,
+    }),
+    [activeDeployment, deployments, requestedDeploy, setDeploymentName, deployQuery.isPending],
+  );
+
+  const activeDeploymentName = deployContextValue.activeDeploymentName;
+  const contextSearch = contextSearchParams(activeEnvironment, activeDeploymentName);
   const basePath = `/w/${workspace.slug}/apps/${application?.name ?? applicationSlug}`;
   const inSettings = pathname.startsWith(`${basePath}/settings`);
   const inBuilds = pathname.startsWith(`${basePath}/builds`);
@@ -1322,13 +1436,14 @@ export function ApplicationLayout() {
       {application && (
         <ApplicationContext.Provider value={application}>
           <ApplicationEnvironmentContext.Provider value={envContextValue}>
+            <ApplicationDeploymentContext.Provider value={deployContextValue}>
             <div className="sticky top-13 z-20 border-b bg-card/95 backdrop-blur">
               <div className="console-container">
                 <nav className="context-nav" aria-label="应用导航">
                   <Link
                     to="/w/$workspaceSlug/apps/$applicationSlug"
                     params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-                    search={envSearch as never}
+                    search={contextSearch as never}
                     activeOptions={{ exact: true }}
                     aria-current={isOverview ? "page" : undefined}
                   >
@@ -1339,7 +1454,7 @@ export function ApplicationLayout() {
                     <Link
                       to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
                       params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-                      search={envSearch as never}
+                      search={contextSearch as never}
                       aria-current={inDeployments ? "page" : undefined}
                     >
                       <Activity className="size-3.5" aria-hidden="true" />
@@ -1351,7 +1466,7 @@ export function ApplicationLayout() {
                     <Link
                       to="/w/$workspaceSlug/apps/$applicationSlug/builds"
                       params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-                      search={envSearch as never}
+                      search={contextSearch as never}
                       aria-current={inBuilds ? "page" : undefined}
                     >
                       <Hammer className="size-3.5" aria-hidden="true" />
@@ -1363,7 +1478,7 @@ export function ApplicationLayout() {
                     <Link
                       to="/w/$workspaceSlug/apps/$applicationSlug/backups"
                       params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-                      search={envSearch as never}
+                      search={contextSearch as never}
                       aria-current={inBackups ? "page" : undefined}
                     >
                       <Database className="size-3.5" aria-hidden="true" />
@@ -1373,7 +1488,7 @@ export function ApplicationLayout() {
                   <Link
                     to="/w/$workspaceSlug/apps/$applicationSlug/settings/basic"
                     params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-                    search={envSearch as never}
+                    search={contextSearch as never}
                     aria-current={inSettings ? "page" : undefined}
                   >
                     <Settings2 className="size-3.5" aria-hidden="true" />
@@ -1389,6 +1504,7 @@ export function ApplicationLayout() {
                 <Outlet key={application.id} />
               </div>
             </div>
+            </ApplicationDeploymentContext.Provider>
           </ApplicationEnvironmentContext.Provider>
         </ApplicationContext.Provider>
       )}
@@ -1406,21 +1522,32 @@ function AppIdentityHeader({
   envLoaded: boolean;
 }) {
   const { activeEnvironment, environments, setEnvironmentSlug } = useApplicationEnvironment();
+  const { activeDeployment, deployments, activeDeploymentName, setDeploymentName } = useApplicationDeployment();
   const [enableOpen, setEnableOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
   const summary = application.summary;
-  const domain = activeEnvironment?.defaultDomain || summary?.defaultDomain;
-  const internalHost = activeEnvironment?.internalHost || summary?.internalHost || "";
+  // Deployment slot facts first: the active slot's domain/state/config win over the environment, then the app summary.
+  const domain = activeDeployment?.defaultDomain || activeEnvironment?.defaultDomain || summary?.defaultDomain;
+  const internalHost = activeDeployment?.internalHost || activeEnvironment?.internalHost || summary?.internalHost || "";
   const tcpEndpoint = internalHost && (summary?.servicePort ?? 0) > 0 ? `${internalHost}:${summary?.servicePort}` : "";
-  const observedState = activeEnvironment?.observedState || summary?.observedState;
-  const latestConfigRevision = activeEnvironment ? activeEnvironment.latestConfigRevision : (summary?.latestConfigRevision ?? 0n);
-  const latestConfigConfirmed = activeEnvironment ? activeEnvironment.latestConfigConfirmed : (summary?.latestConfigConfirmed ?? false);
+  const observedState = activeDeployment?.observedState || activeEnvironment?.observedState || summary?.observedState;
+  const latestConfigRevision = activeDeployment
+    ? activeDeployment.latestConfigRevision
+    : activeEnvironment
+      ? activeEnvironment.latestConfigRevision
+      : (summary?.latestConfigRevision ?? 0n);
+  const latestConfigConfirmed = activeDeployment
+    ? activeDeployment.latestConfigConfirmed
+    : activeEnvironment
+      ? activeEnvironment.latestConfigConfirmed
+      : (summary?.latestConfigConfirmed ?? false);
   const isRunning = observedState === "RUNNING";
   const canEnableEnv =
     can(application, "deployment:write") ||
     can(application, "application:write") ||
     can(application, "app:write") ||
     can(application, "deploy:write");
-  const showEnvBar = environments.length > 0 || (envLoaded && canEnableEnv);
+  const showEnvBar = environments.length > 0 || deployments.length > 0 || (envLoaded && canEnableEnv);
 
   return (
     <div className="space-y-4 border-b pb-5">
@@ -1494,7 +1621,7 @@ function AppIdentityHeader({
               <Link
                 to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
                 params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
-                search={{ deploy: "1" } as never}
+                search={{ deploy: "1", ...contextSearchParams(activeEnvironment, activeDeploymentName) } as never}
               >
                 <Rocket className="size-3.5" />
                 部署新版本
@@ -1508,7 +1635,7 @@ function AppIdentityHeader({
         <div
           className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border bg-surface-subtle/50 px-3.5 py-2.5"
           role="region"
-          aria-label="部署环境切换"
+          aria-label="部署环境与部署实例切换"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -1533,20 +1660,51 @@ function AppIdentityHeader({
               </Select>
             )}
             {activeEnvironment?.isDefault && <Badge variant="secondary">默认</Badge>}
-            {activeEnvironment?.clusterName && (
+            {deployments.length > 0 && (
+              <>
+                <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <Boxes className="size-3.5" aria-hidden="true" />
+                  部署实例
+                </span>
+                <Select value={activeDeploymentName} onValueChange={setDeploymentName}>
+                  <SelectTrigger aria-label="切换部署实例" className="h-8 w-auto min-w-[150px] max-w-full bg-card text-xs">
+                    <SelectValue placeholder="选择部署实例" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {deployments.map((deployment) => (
+                      <SelectItem key={deployment.id} value={deployment.slug}>
+                        {deployment.name} ({deployment.slug})
+                        {deployment.clusterName ? ` · ${deployment.clusterName}` : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </>
+            )}
+            {(activeDeployment?.clusterName || activeEnvironment?.clusterName) && (
               <Badge variant="outline" className="gap-1 font-mono text-xs">
                 <Server className="size-3" aria-hidden="true" />
-                {activeEnvironment.clusterName}
+                {activeDeployment?.clusterName || activeEnvironment?.clusterName}
               </Badge>
             )}
-            {(activeEnvironment?.defaultDomain || activeEnvironment?.internalHost) && (
+            {(activeDeployment?.defaultDomain ||
+              activeDeployment?.internalHost ||
+              activeEnvironment?.defaultDomain ||
+              activeEnvironment?.internalHost) && (
               <span className="min-w-0 break-all font-mono text-xs text-muted-foreground">
-                {activeEnvironment.defaultDomain || activeEnvironment.internalHost}
+                {activeDeployment?.defaultDomain ||
+                  activeDeployment?.internalHost ||
+                  activeEnvironment?.defaultDomain ||
+                  activeEnvironment?.internalHost}
               </span>
             )}
           </div>
           {canEnableEnv && (
             <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
+                <Plus className="size-3.5" />
+                新建部署
+              </Button>
               <Button type="button" variant="outline" size="sm" onClick={() => setEnableOpen(true)}>
                 <Plus className="size-3.5" />
                 启用环境
@@ -1558,6 +1716,13 @@ function AppIdentityHeader({
                 application={application}
                 enabledEnvironments={environments}
                 onEnabled={setEnvironmentSlug}
+              />
+              <CreateDeploymentDialog
+                open={createOpen}
+                onOpenChange={setCreateOpen}
+                workspace={workspace}
+                application={application}
+                onCreated={setDeploymentName}
               />
             </div>
           )}
@@ -1700,6 +1865,244 @@ function EnableEnvironmentDialog({
             )}
           </Button>
         </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );}
+
+// Sentinel for the Radix "clone nothing" option; SelectItem values must be non-empty.
+const CLONE_NONE_VALUE = "__none__";
+// Mirrors the server-side deployment slug pattern: lowercase DNS label, 1..20 bytes.
+const deploymentSlugPattern = /^[a-z](-?[a-z0-9])*$/;
+
+/** Creates a new deployment slot in the active environment with an immutable (environment, cluster) binding. */
+export function CreateDeploymentDialog({
+  open,
+  onOpenChange,
+  workspace,
+  application,
+  onCreated,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  workspace: Workspace;
+  application: Application;
+  onCreated?: (slug: string) => void;
+}) {
+  const client = useQueryClient();
+  const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
+  const { deployments } = useApplicationDeployment();
+  const instanceEnvironments = useRPC(InventoryService.method.listEnvironments, {}, { enabled: open });
+  const [slug, setSlug] = useState("");
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [clusterId, setClusterId] = useState("");
+  const [cloneFrom, setCloneFrom] = useState(CLONE_NONE_VALUE);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  const boundEnvironment = useMemo(
+    () => (instanceEnvironments.data?.environments ?? []).find((env) => env.id === activeEnvironmentId),
+    [instanceEnvironments.data, activeEnvironmentId],
+  );
+  const clusters = useMemo(() => boundEnvironment?.clusters ?? [], [boundEnvironment]);
+
+  useEffect(() => {
+    if (!open) {
+      setSlug("");
+      setName("");
+      setDescription("");
+      setCloneFrom(CLONE_NONE_VALUE);
+      setError("");
+    }
+  }, [open]);
+
+  // Default to the environment's default cluster once the bound cluster list loads; keep a stale pick honest.
+  useEffect(() => {
+    if (!open) return;
+    if (clusters.length === 0) {
+      setClusterId("");
+      return;
+    }
+    if (clusters.some((cluster) => cluster.clusterId === clusterId)) return;
+    const defaultId =
+      boundEnvironment?.defaultClusterId && clusters.some((cluster) => cluster.clusterId === boundEnvironment.defaultClusterId)
+        ? boundEnvironment.defaultClusterId
+        : (clusters.find((cluster) => cluster.isDefault)?.clusterId ?? clusters[0].clusterId);
+    setClusterId(defaultId);
+  }, [open, clusters, boundEnvironment, clusterId]);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (submitting) return;
+    const trimmedSlug = slug.trim();
+    if (!trimmedSlug || trimmedSlug.length > 20 || !deploymentSlugPattern.test(trimmedSlug)) {
+      setError("部署标识需以小写字母开头，仅含小写字母、数字与中划线，最长 20 位。");
+      return;
+    }
+    if (deployments.some((deployment) => deployment.slug === trimmedSlug)) {
+      setError("该部署标识已存在于当前环境，请更换。");
+      return;
+    }
+    const trimmedName = name.trim();
+    if (!trimmedName || trimmedName.length > 64) {
+      setError("请填写 1～64 字符的显示名称。");
+      return;
+    }
+    if (description.length > 2000) {
+      setError("说明最多 2000 字符。");
+      return;
+    }
+    if (clusters.length > 0 && !clusterId) {
+      setError("请选择目标集群。");
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    try {
+      const response = await platform.applications.createApplicationDeployment({
+        workspaceId: workspace.id,
+        applicationId: application.id,
+        environmentId: activeEnvironmentId,
+        clusterId,
+        slug: trimmedSlug,
+        name: trimmedName,
+        description,
+        cloneFromDeployment: cloneFrom === CLONE_NONE_VALUE ? "" : cloneFrom,
+      });
+      await invalidateMethods(client, ["ListApplicationDeployments", "ListApplicationEnvironments", "GetApplication"]);
+      toast.success(`已创建部署实例「${response.deployment?.name ?? trimmedName}」`);
+      onOpenChange(false);
+      onCreated?.(response.deployment?.slug || trimmedSlug);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>新建部署实例</DialogTitle>
+          <DialogDescription>
+            在「{activeEnvironment?.environmentName || "当前环境"}」中创建一个独立部署实例：独立的副本、发布记录与访问地址，与已有部署实例互不影响。
+          </DialogDescription>
+        </DialogHeader>
+        <form className="space-y-4" noValidate onSubmit={(event) => void submit(event)}>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1">
+              <Label htmlFor="create-deploy-slug">部署标识（slug）</Label>
+              <span aria-hidden="true" className="text-sm leading-none text-destructive">
+                *
+              </span>
+            </div>
+            <Input
+              id="create-deploy-slug"
+              aria-required="true"
+              value={slug}
+              placeholder="例如 worker、canary、us-west"
+              disabled={submitting}
+              className="font-mono text-sm"
+              onChange={(event) => setSlug(event.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">小写字母开头，最长 20 位。创建后不可修改。</p>
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1">
+              <Label htmlFor="create-deploy-name">显示名称</Label>
+              <span aria-hidden="true" className="text-sm leading-none text-destructive">
+                *
+              </span>
+            </div>
+            <Input
+              id="create-deploy-name"
+              aria-required="true"
+              value={name}
+              placeholder="例如 后台队列 Worker"
+              disabled={submitting}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="create-deploy-desc">说明</Label>
+            <Textarea
+              id="create-deploy-desc"
+              rows={3}
+              value={description}
+              disabled={submitting}
+              placeholder="选填；这个部署实例承担什么职责"
+              className="min-h-[72px]"
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1">
+              <Label htmlFor="create-deploy-cluster">目标集群</Label>
+              <span aria-hidden="true" className="text-sm leading-none text-destructive">
+                *
+              </span>
+            </div>
+            {clusters.length > 0 ? (
+              <Select value={clusterId} disabled={submitting} onValueChange={setClusterId}>
+                <SelectTrigger id="create-deploy-cluster" aria-label="目标集群">
+                  <SelectValue placeholder="选择目标集群" />
+                </SelectTrigger>
+                <SelectContent>
+                  {clusters.map((cluster) => (
+                    <SelectItem key={cluster.clusterId} value={cluster.clusterId}>
+                      {cluster.clusterName || cluster.clusterId}
+                      {cluster.isDefault ? " · 默认" : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <Input
+                id="create-deploy-cluster"
+                aria-label="目标集群"
+                readOnly
+                value={activeEnvironment?.clusterName ?? ""}
+                placeholder="跟随环境默认集群"
+                className="font-mono text-sm"
+              />
+            )}
+            <p className="text-xs text-muted-foreground">绑定后不可更改，将在该集群创建独立 Kubernetes Deployment。</p>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="create-deploy-clone">复制运行配置（可选）</Label>
+            <Select value={cloneFrom} disabled={submitting} onValueChange={setCloneFrom}>
+              <SelectTrigger id="create-deploy-clone" aria-label="复制运行配置">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={CLONE_NONE_VALUE}>不复制（使用空白草稿）</SelectItem>
+                {deployments.map((deployment) => (
+                  <SelectItem key={deployment.slug} value={deployment.slug}>
+                    {deployment.name} ({deployment.slug})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">复制后作为未确认草稿保存，自定义域名不复制以避免冲突。</p>
+          </div>
+          {error && <Notice tone="error">{error}</Notice>}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>
+              取消
+            </Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <LoaderCircle className="animate-spin" />
+                  正在创建…
+                </>
+              ) : (
+                "创建部署"
+              )}
+            </Button>
+          </div>
+        </form>
       </DialogContent>
     </Dialog>
   );

@@ -12,6 +12,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -74,7 +75,7 @@ func enrichAppEnvironments(tx *gorm.DB, workspaceID, applicationID, appName, spa
 	var stateRows []runtimeStateRow
 	if err := tx.Table("application_runtime_states").
 		Select("environment_id, observed_state, serving_release_id, desired_replicas, ready_replicas").
-		Where("workspace_id = ? AND application_id = ?", workspaceID, applicationID).
+		Where("workspace_id = ? AND application_id = ? AND deployment_name = ?", workspaceID, applicationID, naming.DefaultDeploymentSlug).
 		Find(&stateRows).Error; err != nil {
 		return nil, err
 	}
@@ -95,11 +96,11 @@ func enrichAppEnvironments(tx *gorm.DB, workspaceID, applicationID, appName, spa
 		INNER JOIN (
 			SELECT environment_id, MAX(revision) AS max_rev
 			FROM runtime_config_revisions
-			WHERE workspace_id = ? AND application_id = ?
+			WHERE workspace_id = ? AND application_id = ? AND deployment_name = ?
 			GROUP BY environment_id
 		) m ON r.environment_id = m.environment_id AND r.revision = m.max_rev
-		WHERE r.workspace_id = ? AND r.application_id = ?
-	`, workspaceID, applicationID, workspaceID, applicationID).Scan(&configRows).Error; err != nil {
+		WHERE r.workspace_id = ? AND r.application_id = ? AND r.deployment_name = ?
+	`, workspaceID, applicationID, naming.DefaultDeploymentSlug, workspaceID, applicationID, naming.DefaultDeploymentSlug).Scan(&configRows).Error; err != nil {
 		return nil, err
 	}
 	configsByEnv := make(map[string]latestConfigRow, len(configRows))
@@ -114,7 +115,7 @@ func enrichAppEnvironments(tx *gorm.DB, workspaceID, applicationID, appName, spa
 	var opRows []activeOpRow
 	if err := tx.Table("deployment_operations").
 		Select("environment_id, state").
-		Where("workspace_id = ? AND application_id = ? AND active = ?", workspaceID, applicationID, true).
+		Where("workspace_id = ? AND application_id = ? AND deployment_name = ? AND active = ?", workspaceID, applicationID, naming.DefaultDeploymentSlug, true).
 		Find(&opRows).Error; err != nil {
 		return nil, err
 	}
@@ -338,6 +339,12 @@ func (s *Service) EnableEnvironment(ctx context.Context, p authorization.Princip
 			return err
 		}
 
+		if env.DefaultClusterID != "" {
+			if _, err := ensureDefaultDeployment(tx, workspaceID, applicationID, env.ID, env.DefaultClusterID, binding.AddressSuffix, current.UserID); err != nil {
+				return err
+			}
+		}
+
 		if err := audit.RecordWithMetadata(tx, current.UserID, "application.environment.enable", "application_environment", env.ID, &workspaceID, &applicationID, map[string]any{
 			"environment_id":   env.ID,
 			"environment_slug": env.Slug,
@@ -394,6 +401,16 @@ func (s *Service) DisableEnvironment(ctx context.Context, p authorization.Princi
 				return authorization.ErrNotFound
 			}
 			return err
+		}
+
+		var extraDeployCount int64
+		if err := tx.Model(&appDeploymentRecord{}).
+			Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND slug <> ?", workspaceID, applicationID, env.ID, naming.DefaultDeploymentSlug).
+			Count(&extraDeployCount).Error; err != nil {
+			return err
+		}
+		if extraDeployCount > 0 {
+			return fmt.Errorf("%w: 请先删除该环境下的附加部署后再停用环境", authorization.ErrConflict)
 		}
 
 		var activeStateCount int64

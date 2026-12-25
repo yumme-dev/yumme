@@ -41,7 +41,7 @@ func (s *Service) ListArchived(ctx context.Context, p authorization.Principal, w
 		for _, row := range rows {
 			value := s.view(row, "", current)
 			var job cleanupJob
-			err := tx.Where("workspace_id = ? AND application_id = ?", ws, row.ID).Take(&job).Error
+			err := tx.Where("workspace_id = ? AND application_id = ? AND deployment_name = ''", ws, row.ID).Take(&job).Error
 			switch {
 			case err == nil:
 				value.DeletionState = job.State
@@ -122,7 +122,7 @@ func (s *Service) requestDeletion(ctx context.Context, p authorization.Principal
 			return authorization.ErrConflict
 		}
 		var job cleanupJob
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id = ? AND application_id = ?", ws, id).Take(&job).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id = ? AND application_id = ? AND deployment_name = ''", ws, id).Take(&job).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
@@ -155,7 +155,7 @@ func (s *Service) requestDeletion(ctx context.Context, p authorization.Principal
 			state = CleanupDeleted
 			return markDeleted(tx, row, current.UserID)
 		}
-		job = cleanupJob{WorkspaceID: ws, ApplicationID: id, ClusterID: cluster, ClusterUID: uid, CreatedBy: current.UserID, State: CleanupPending}
+		job = cleanupJob{WorkspaceID: ws, ApplicationID: id, DeploymentName: "", ClusterID: cluster, ClusterUID: uid, CreatedBy: current.UserID, State: CleanupPending}
 		if err := tx.Create(&job).Error; err != nil {
 			return err
 		}
@@ -184,6 +184,9 @@ func markDeleted(tx *gorm.DB, row model.Application, actor string) error {
 	// baseline; the delete runs by (workspace_id, application_id) ownership
 	// scope only, without touching claim columns this domain does not own.
 	if err := tx.Exec("DELETE FROM application_domain_claims WHERE workspace_id = ? AND application_id = ?", row.WorkspaceID, row.ID).Error; err != nil {
+		return err
+	}
+	if err := tx.Exec("DELETE FROM application_deployments WHERE workspace_id = ? AND application_id = ?", row.WorkspaceID, row.ID).Error; err != nil {
 		return err
 	}
 	return audit.Record(tx, actor, "application.delete", "application", row.ID, &row.WorkspaceID, &row.ID)

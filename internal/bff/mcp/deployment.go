@@ -35,12 +35,14 @@ func validateArtifactOrImage(artifactID, imageRef, registryID string) bool {
 
 type runtimeStatusInput struct {
 	appTarget
-	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	EnvironmentID  string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName string `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
 }
 
 type deployPreviewInput struct {
 	appTarget
 	EnvironmentID          string        `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName         string        `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
 	ArtifactID             string        `json:"artifactId,omitempty" jsonschema:"新发布时传入已验证产物 ID；回滚预检可省略"`
 	ImageRef               string        `json:"imageRef,omitempty" jsonschema:"直发镜像引用（如 nginx:1.27、ghcr.io/org/app:v1）；与 artifactId 互斥"`
 	RegistryID             string        `json:"registryId,omitempty" jsonschema:"可选托管仓库凭据 ID，仅 imageRef 有效"`
@@ -53,6 +55,7 @@ type deployPreviewInput struct {
 type deployInput struct {
 	appTarget
 	EnvironmentID          string        `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName         string        `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
 	ArtifactID             string        `json:"artifactId"`
 	ImageRef               string        `json:"imageRef,omitempty" jsonschema:"直发镜像引用；与 artifactId 互斥"`
 	RegistryID             string        `json:"registryId,omitempty" jsonschema:"可选托管仓库凭据 ID，仅 imageRef 有效"`
@@ -66,10 +69,12 @@ type promoteInput struct {
 	appTarget
 	SourceEnvironmentID    string         `json:"sourceEnvironmentId" jsonschema:"源部署环境 ID 或标识（slug）"`
 	TargetEnvironmentID    string         `json:"targetEnvironmentId" jsonschema:"目标部署环境 ID 或标识（slug）"`
-	SourceReleaseID        string         `json:"sourceReleaseId,omitempty" jsonschema:"可选源发布 ID；留空表示提升源环境当前运行中的 release"`
+	SourceDeploymentName   string         `json:"sourceDeploymentName,omitempty" jsonschema:"可选源部署标识（slug）；留空使用源环境的默认部署"`
+	TargetDeploymentName   string         `json:"targetDeploymentName,omitempty" jsonschema:"可选目标部署标识（slug）；留空与源部署一致"`
+	SourceReleaseID        string         `json:"sourceReleaseId,omitempty" jsonschema:"可选源发布 ID；留空表示提升源槽位当前运行中的 release"`
 	RuntimeConfigRevision  int64          `json:"runtimeConfigRevision,omitempty" jsonschema:"可选目标环境运行配置版本；0 或省略表示使用目标环境最新已确认配置"`
 	ExpectedPolicyRevision int64          `json:"expectedPolicyRevision,omitempty" jsonschema:"可选目标环境策略版本；0 或省略表示不校验版本"`
-	Expected               *expectedInput `json:"expected,omitempty" jsonschema:"可选目标环境预期运行状态；首次提升到空目标环境可省略"`
+	Expected               *expectedInput `json:"expected,omitempty" jsonschema:"可选目标环境预期运行状态；首次提升到空目标槽位可省略"`
 	IdempotencyKey         string         `json:"idempotencyKey" jsonschema:"幂等键，相同键只能重试相同请求"`
 }
 
@@ -81,12 +86,14 @@ type deploymentGetInput struct {
 type deploymentListInput struct {
 	appTarget
 	pageInput
-	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	EnvironmentID  string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName string `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
 }
 
 type rollbackInput struct {
 	appTarget
 	EnvironmentID          string        `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName         string        `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
 	TargetReleaseID        string        `json:"targetReleaseId"`
 	ExpectedPolicyRevision int64         `json:"expectedPolicyRevision"`
 	Expected               expectedInput `json:"expected"`
@@ -96,6 +103,7 @@ type rollbackInput struct {
 type changeInput struct {
 	appTarget
 	EnvironmentID  string        `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName string        `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
 	Expected       expectedInput `json:"expected"`
 	IdempotencyKey string        `json:"idempotencyKey"`
 }
@@ -103,19 +111,21 @@ type changeInput struct {
 type runtimeLogsInput struct {
 	appTarget
 	pageInput
-	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
-	ReleaseID     string `json:"releaseId,omitempty" jsonschema:"按来源发布 ID 筛选"`
-	PodUID        string `json:"podUid,omitempty" jsonschema:"按 Pod UID 筛选"`
-	Container     string `json:"container,omitempty" jsonschema:"按容器名筛选"`
-	Since         string `json:"since,omitempty" jsonschema:"RFC3339 起始时间"`
-	Until         string `json:"until,omitempty" jsonschema:"RFC3339 截止时间"`
+	EnvironmentID  string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName string `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
+	ReleaseID      string `json:"releaseId,omitempty" jsonschema:"按来源发布 ID 筛选"`
+	PodUID         string `json:"podUid,omitempty" jsonschema:"按 Pod UID 筛选"`
+	Container      string `json:"container,omitempty" jsonschema:"按容器名筛选"`
+	Since          string `json:"since,omitempty" jsonschema:"RFC3339 起始时间"`
+	Until          string `json:"until,omitempty" jsonschema:"RFC3339 截止时间"`
 }
 
 type runtimeMetricsInput struct {
 	appTarget
-	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
-	Since         string `json:"since,omitempty" jsonschema:"RFC3339 起始时间"`
-	Until         string `json:"until,omitempty" jsonschema:"RFC3339 截止时间"`
+	EnvironmentID  string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName string `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
+	Since          string `json:"since,omitempty" jsonschema:"RFC3339 起始时间"`
+	Until          string `json:"until,omitempty" jsonschema:"RFC3339 截止时间"`
 }
 
 type releaseView struct {
@@ -194,7 +204,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")
 		}
-		v, err := s.services.Deployments.GetStatusForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID)
+		v, err := s.services.Deployments.GetStatusForSlot(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -215,14 +225,15 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if !ok {
 			return nil, toolError("INVALID_ARGUMENT", "until 必须为 RFC3339 时间")
 		}
-		v, err := s.services.Deployments.ListRuntimeLogsForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, deployment.RuntimeLogQuery{
-			Limit:     in.Limit,
-			Cursor:    in.Cursor,
-			PodUID:    in.PodUID,
-			Container: in.Container,
-			ReleaseID: in.ReleaseID,
-			Since:     since,
-			Until:     until,
+		v, err := s.services.Deployments.ListRuntimeLogsForSlot(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName, deployment.RuntimeLogQuery{
+			DeploymentName: in.DeploymentName,
+			Limit:          in.Limit,
+			Cursor:         in.Cursor,
+			PodUID:         in.PodUID,
+			Container:      in.Container,
+			ReleaseID:      in.ReleaseID,
+			Since:          since,
+			Until:          until,
 		})
 		if err != nil {
 			return nil, failure(err)
@@ -244,7 +255,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if !ok {
 			return nil, toolError("INVALID_ARGUMENT", "until 必须为 RFC3339 时间")
 		}
-		v, err := s.services.Deployments.ListRuntimeMetricsForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, since, until)
+		v, err := s.services.Deployments.ListRuntimeMetricsForSlot(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName, since, until)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -267,6 +278,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		}
 		v, err := s.services.Deployments.Preview(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.CreateInput{
 			EnvironmentID:          in.EnvironmentID,
+			DeploymentName:         in.DeploymentName,
 			ArtifactID:             in.ArtifactID,
 			ImageRef:               in.ImageRef,
 			RegistryID:             in.RegistryID,
@@ -295,6 +307,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		}
 		v, err := s.services.Deployments.CreateDeployment(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.CreateInput{
 			EnvironmentID:          in.EnvironmentID,
+			DeploymentName:         in.DeploymentName,
 			ArtifactID:             in.ArtifactID,
 			ImageRef:               in.ImageRef,
 			RegistryID:             in.RegistryID,
@@ -325,6 +338,8 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		v, err := s.services.Deployments.PromoteDeployment(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.PromoteInput{
 			SourceEnvironmentID:    in.SourceEnvironmentID,
 			TargetEnvironmentID:    in.TargetEnvironmentID,
+			SourceDeploymentName:   in.SourceDeploymentName,
+			TargetDeploymentName:   in.TargetDeploymentName,
 			SourceReleaseID:        in.SourceReleaseID,
 			RuntimeConfigRevision:  in.RuntimeConfigRevision,
 			ExpectedPolicyRevision: in.ExpectedPolicyRevision,
@@ -356,7 +371,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validPage(in.pageInput) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或分页参数无效")
 		}
-		v, err := s.services.Deployments.ListForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.Limit, in.Cursor)
+		v, err := s.services.Deployments.ListForSlot(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName, in.Limit, in.Cursor)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -378,6 +393,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		}
 		v, err := s.services.Deployments.Rollback(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.RollbackInput{
 			EnvironmentID:          in.EnvironmentID,
+			DeploymentName:         in.DeploymentName,
 			TargetReleaseID:        in.TargetReleaseID,
 			ExpectedPolicyRevision: in.ExpectedPolicyRevision,
 			Expected:               in.Expected.domain(),
@@ -398,6 +414,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 			}
 			v, err := call(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, deployment.ChangeInput{
 				EnvironmentID:  in.EnvironmentID,
+				DeploymentName: in.DeploymentName,
 				Expected:       in.Expected.domain(),
 				IdempotencyKey: in.IdempotencyKey,
 			})

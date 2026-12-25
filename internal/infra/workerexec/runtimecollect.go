@@ -34,6 +34,7 @@ import (
 	"fmt"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	corev1 "k8s.io/api/core/v1"
 	"os"
 
@@ -282,18 +283,19 @@ func (s *runtimeSidecar) followRuntimeStream(ctx context.Context, stream *kube.L
 		// 取消/排空路径的同步尾块：管理循环可能已退出（不再消费 chunks 队列），
 		// 残余日志直接经 emitter 发射；失败按旁路语义丢弃。
 		value := &platformv1.WorkerRuntimeLog{
-			WorkspaceId:   s.command.WorkspaceId,
-			ApplicationId: s.command.ApplicationId,
-			OperationId:   s.command.OperationId,
-			ReleaseId:     s.command.ReleaseId,
-			Generation:    s.command.Generation,
-			PodUid:        string(identity.podUID),
-			PodReleaseId:  identity.podReleaseID,
-			Container:     "app",
-			RestartCount:  identity.restarts,
-			Seq:           0,
-			Content:       content,
-			EnvironmentId: s.command.EnvironmentId,
+			WorkspaceId:    s.command.WorkspaceId,
+			ApplicationId:  s.command.ApplicationId,
+			OperationId:    s.command.OperationId,
+			ReleaseId:      s.command.ReleaseId,
+			Generation:     s.command.Generation,
+			PodUid:         string(identity.podUID),
+			PodReleaseId:   identity.podReleaseID,
+			Container:      "app",
+			RestartCount:   identity.restarts,
+			Seq:            0,
+			Content:        content,
+			EnvironmentId:  s.command.EnvironmentId,
+			DeploymentName: naming.NormalizeDeploymentSlug(s.command.DeploymentName),
 		}
 		return emitter.RuntimeLog(value) == nil
 	}
@@ -413,18 +415,19 @@ func (s *runtimeSidecar) emitLogChunks() {
 			return
 		}
 		value := &platformv1.WorkerRuntimeLog{
-			WorkspaceId:   s.command.WorkspaceId,
-			ApplicationId: s.command.ApplicationId,
-			OperationId:   s.command.OperationId,
-			ReleaseId:     s.command.ReleaseId,
-			Generation:    s.command.Generation,
-			PodUid:        string(chunk.podUID),
-			PodReleaseId:  chunk.podReleaseID,
-			Container:     "app",
-			RestartCount:  chunk.restarts,
-			Seq:           0,
-			Content:       chunk.content,
-			EnvironmentId: s.command.EnvironmentId,
+			WorkspaceId:    s.command.WorkspaceId,
+			ApplicationId:  s.command.ApplicationId,
+			OperationId:    s.command.OperationId,
+			ReleaseId:      s.command.ReleaseId,
+			Generation:     s.command.Generation,
+			PodUid:         string(chunk.podUID),
+			PodReleaseId:   chunk.podReleaseID,
+			Container:      "app",
+			RestartCount:   chunk.restarts,
+			Seq:            0,
+			Content:        chunk.content,
+			EnvironmentId:  s.command.EnvironmentId,
+			DeploymentName: naming.NormalizeDeploymentSlug(s.command.DeploymentName),
 		}
 		if err := s.emitter.RuntimeLog(value); err != nil {
 			fmt.Fprintln(os.Stderr, "worker日志旁路: 发射失败:", err)
@@ -528,6 +531,7 @@ func (s *runtimeSidecar) emitMetric(sample kube.MetricSample, windowMillis int64
 		MemoryWorkingSetBytes: *sample.MemoryWorkingSetBytes,
 		CollectedUnixMilli:    collected,
 		EnvironmentId:         s.command.EnvironmentId,
+		DeploymentName:        naming.NormalizeDeploymentSlug(s.command.DeploymentName),
 	})
 }
 

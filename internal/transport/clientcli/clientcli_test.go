@@ -483,3 +483,259 @@ func TestEnvFlagPropagationAndPromoteAndEnvList(t *testing.T) {
 		t.Fatalf("conflicting --app and --application should fail with exit 2, got %v", err)
 	}
 }
+
+// TestDeploymentResourceCommands verifies the `yumme deployment` slot
+// management group: table/JSON list output and the create/update/delete
+// RPC payload wiring.
+func TestDeploymentResourceCommands(t *testing.T) {
+	t.Setenv("YUMME_TOKEN", "test-dep-res")
+	t.Setenv("YUMME_WORKSPACE", "w1")
+	t.Setenv("YUMME_APPLICATION", "a1")
+
+	var mu sync.Mutex
+	var payloads []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-dep-res" {
+			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			return
+		}
+		name, body, respond := rpcFixture(t, w, r)
+		if respond == nil {
+			return
+		}
+		mu.Lock()
+		payloads = append(payloads, map[string]any{"rpc": name, "body": body})
+		mu.Unlock()
+		switch name {
+		case "ListApplicationDeployments":
+			respond(`{"deployments":[` +
+				`{"id":"dep1","slug":"default","name":"默认部署","clusterId":"c1","clusterName":"cluster-1","status":"ACTIVE","desiredReplicas":"2","readyReplicas":"1","defaultDomain":"app-abc.apps.example.com"},` +
+				`{"id":"dep2","slug":"worker","name":"Worker","clusterId":"c2","clusterName":"worker-pool","status":"ACTIVE","internalHost":"worker.internal"}` +
+				`]}`)
+		case "CreateApplicationDeployment":
+			respond(`{"deployment":{"id":"dep3","slug":"canary","name":"Canary","status":"ACTIVE"}}`)
+		case "UpdateApplicationDeployment":
+			respond(`{"deployment":{"id":"dep1","slug":"default","name":"Canary2","revision":"4"}}`)
+		case "DeleteApplicationDeployment":
+			respond(`{"state":"PENDING"}`)
+		default:
+			t.Errorf("unexpected RPC %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	dir := configDir(t)
+	ctx := context.Background()
+
+	// 1. table output by default
+	out, _, err := runCLI(ctx, dir, server.URL, "deployment", "list")
+	if err != nil {
+		t.Fatalf("deployment list failed: %v", err)
+	}
+	for _, want := range []string{"SLUG", "default", "默认部署", "cluster-1", "ACTIVE", "1/2", "app-abc.apps.example.com", "worker", "worker-pool", "worker.internal"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("deployment list table missing %q in %q", want, out)
+		}
+	}
+
+	// 2. --env and --json (proto output uses proto field names)
+	out, _, err = runCLI(ctx, dir, server.URL, "deployment", "list", "--env", "staging", "--json")
+	if err != nil || !strings.Contains(out, `"slug":"worker"`) || !strings.Contains(out, `"default_domain":"app-abc.apps.example.com"`) {
+		t.Fatalf("deployment list --json failed: %s, %v", out, err)
+	}
+
+	// 3. create forwards slug/name/env/cluster/description/clone-from
+	out, _, err = runCLI(ctx, dir, server.URL, "deployment", "create",
+		"--slug", "canary", "--name", "Canary", "--env", "staging",
+		"--cluster", "cluster_9", "--description", "金丝雀槽位", "--clone-from", "worker")
+	if err != nil || !strings.Contains(out, `"slug":"canary"`) || !strings.Contains(out, `"name":"Canary"`) {
+		t.Fatalf("deployment create failed: %s, %v", out, err)
+	}
+
+	// 4. update forwards slug/name/description/revision
+	out, _, err = runCLI(ctx, dir, server.URL, "deployment", "update",
+		"--slug", "default", "--name", "Canary2", "--revision", "3", "--env", "staging", "--description", "更新说明")
+	if err != nil || !strings.Contains(out, `"name":"Canary2"`) {
+		t.Fatalf("deployment update failed: %s, %v", out, err)
+	}
+
+	// 5. delete forwards slug/deleteVolumes and prints the returned state
+	out, _, err = runCLI(ctx, dir, server.URL, "deployment", "delete", "--slug", "canary", "--env", "staging", "--delete-volumes")
+	if err != nil || !strings.Contains(out, `"state":"PENDING"`) {
+		t.Fatalf("deployment delete failed: %s, %v", out, err)
+	}
+
+	// 6. payload checks across all four calls
+	mu.Lock()
+	defer mu.Unlock()
+	if len(payloads) != 5 {
+		t.Fatalf("expected 5 RPC calls, got %d", len(payloads))
+	}
+	if p := payloads[0]; p["rpc"] != "ListApplicationDeployments" {
+		t.Fatalf("unexpected first rpc: %v", p)
+	} else {
+		b := p["body"].(map[string]any)
+		// protojson omits blank fields, so a no-env list carries no environmentId key.
+		if b["workspaceId"] != "w1" || b["applicationId"] != "a1" || b["environmentId"] != nil {
+			t.Fatalf("unexpected list payload: %v", b)
+		}
+	}
+	if p := payloads[2]; p["rpc"] != "CreateApplicationDeployment" {
+		t.Fatalf("unexpected rpc order: %v", p["rpc"])
+	} else {
+		b := p["body"].(map[string]any)
+		if b["slug"] != "canary" || b["name"] != "Canary" || b["environmentId"] != "staging" || b["clusterId"] != "cluster_9" || b["description"] != "金丝雀槽位" || b["cloneFromDeployment"] != "worker" {
+			t.Fatalf("unexpected create payload: %v", b)
+		}
+	}
+	if p := payloads[3]; p["rpc"] != "UpdateApplicationDeployment" {
+		t.Fatalf("unexpected rpc order: %v", p["rpc"])
+	} else {
+		b := p["body"].(map[string]any)
+		if b["deploymentName"] != "default" || b["name"] != "Canary2" || b["description"] != "更新说明" || b["environmentId"] != "staging" || b["expectedRevision"] != "3" {
+			t.Fatalf("unexpected update payload: %v", b)
+		}
+	}
+	if p := payloads[4]; p["rpc"] != "DeleteApplicationDeployment" {
+		t.Fatalf("unexpected rpc order: %v", p["rpc"])
+	} else {
+		b := p["body"].(map[string]any)
+		if b["deploymentName"] != "canary" || b["environmentId"] != "staging" || b["deleteVolumes"] != true {
+			t.Fatalf("unexpected delete payload: %v", b)
+		}
+	}
+}
+
+// TestDeploymentSlotFlagForwardingAndPromoteSlots verifies `--deployment`
+// propagation across observe/runtime-config/deploy subcommands and the
+// `promote --from-deployment/--to-deployment` slot flags.
+func TestDeploymentSlotFlagForwardingAndPromoteSlots(t *testing.T) {
+	t.Setenv("YUMME_TOKEN", "test-slot-token")
+	t.Setenv("YUMME_WORKSPACE", "w1")
+	t.Setenv("YUMME_APPLICATION", "a1")
+
+	var mu sync.Mutex
+	seenDeploy := map[string]string{}
+	var promoteReq map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-slot-token" {
+			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			return
+		}
+		name, body, respond := rpcFixture(t, w, r)
+		if respond == nil {
+			return
+		}
+		mu.Lock()
+		// protojson omits blank fields; record every call with the observed
+		// slot (empty string when no deploymentName was sent).
+		deploy, _ := body["deploymentName"].(string)
+		seenDeploy[name] = deploy
+		if name == "PromoteDeployment" {
+			promoteReq = body
+		}
+		mu.Unlock()
+		switch name {
+		case "GetRuntimeStatus":
+			respond(`{"status":{"environmentSlug":"prod","generation":"4","servingReleaseId":"rel_w"}}`)
+		case "GetRuntimeLogs":
+			respond(`{"chunks":[{"id":"log1"}],"resumeCursor":"c2"}`)
+		case "GetRuntimeMetrics":
+			respond(`{"samples":[{"id":"m1","cpuNanoCores":"250"}]}`)
+		case "GetRuntimeConfig":
+			respond(`{"config":{"revision":"5","confirmed":true}}`)
+		case "SaveRuntimeConfig":
+			respond(`{"config":{"revision":"6","confirmed":true}}`)
+		case "CompareRuntimeConfigs":
+			respond(`{"changes":[{"field":"port","operation":"UPDATED"}]}`)
+		case "RestoreRuntimeConfig":
+			respond(`{"config":{"revision":"7","confirmed":true}}`)
+		case "ListDeployments":
+			respond(`{"deployments":[{"release":{"id":"rel_w","environmentSlug":"prod"},"operation":{"id":"op1","state":"SUCCEEDED"}}]}`)
+		case "PreviewDeployment":
+			respond(`{"imageRef":"ghcr.io/acme/demo:v1","platform":"linux/amd64"}`)
+		case "CreateDeployment":
+			respond(`{"deployment":{"release":{"id":"rel_w"},"operation":{"id":"op_create","state":"QUEUED"}}}`)
+		case "RollbackDeployment":
+			respond(`{"deployment":{"release":{"id":"rel_rb"},"operation":{"id":"op_rb","state":"QUEUED"}}}`)
+		case "ChangeRuntime":
+			respond(`{"deployment":{"operation":{"id":"op_chg","state":"QUEUED"}}}`)
+		case "PromoteDeployment":
+			respond(`{"release":{"id":"rel_promoted","source":"PROMOTE"},"operation":{"id":"op_promote","state":"QUEUED"}}`)
+		default:
+			t.Errorf("unexpected RPC %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	dir := configDir(t)
+	ctx := context.Background()
+	cfgFile := filepath.Join(t.TempDir(), "rc.json")
+	if err := os.WriteFile(cfgFile, []byte(`{"type":"HTTP","port":8080,"expected_revision":5}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	expectedFlags := []string{"--expected-generation", "4", "--expected-config-revision", "5", "--expected-serving-release", "rel_w"}
+	policyFlags := append([]string{"--policy-revision", "8"}, expectedFlags...)
+	commands := [][]string{
+		{"status", "--deployment", "worker"},
+		{"logs", "--deployment", "worker"},
+		{"metrics", "--deployment", "worker"},
+		{"runtime-config", "get", "--deployment", "worker"},
+		{"runtime-config", "save", "--deployment", "worker", "--file", cfgFile, "--idempotency-key", "rc-slot-1"},
+		{"runtime-config", "compare", "--deployment", "worker", "--base", "1", "--target", "2"},
+		{"runtime-config", "restore", "--deployment", "worker", "--source-revision", "1", "--expected-revision", "5", "--idempotency-key", "rc-slot-2"},
+		{"deploy", "status", "--deployment", "worker"},
+		{"deploy", "list", "--deployment", "worker"},
+		append([]string{"deploy", "preview", "--deployment", "worker", "--image", "ghcr.io/acme/demo:v1"}, policyFlags...),
+		append([]string{"deploy", "create", "--deployment", "worker", "--image", "ghcr.io/acme/demo:v1", "--runtime-revision", "5", "--idempotency-key", "dep-slot-1"}, policyFlags...),
+		append([]string{"deploy", "rollback", "--deployment", "worker", "rel_prev", "--idempotency-key", "rb-slot-1"}, policyFlags...),
+		append([]string{"deploy", "start", "--deployment", "worker", "--idempotency-key", "st-slot-1"}, expectedFlags...),
+		append([]string{"deploy", "stop", "--deployment", "worker", "--idempotency-key", "sp-slot-1"}, expectedFlags...),
+		append([]string{"deploy", "restart", "--deployment", "worker", "--idempotency-key", "rs-slot-1"}, expectedFlags...),
+	}
+	for _, args := range commands {
+		if _, _, err := runCLI(ctx, dir, server.URL, args...); err != nil {
+			t.Fatalf("command %v failed: %v", args, err)
+		}
+	}
+	for _, rpcName := range []string{
+		"GetRuntimeStatus", "GetRuntimeLogs", "GetRuntimeMetrics",
+		"GetRuntimeConfig", "SaveRuntimeConfig", "CompareRuntimeConfigs", "RestoreRuntimeConfig",
+		"ListDeployments", "PreviewDeployment", "CreateDeployment", "RollbackDeployment",
+		"ChangeRuntime",
+	} {
+		if got := seenDeploy[rpcName]; got != "worker" {
+			t.Errorf("RPC %s expected deploymentName=worker, got %q", rpcName, got)
+		}
+	}
+
+	// Promote slot flags land in the RPC payload.
+	out, _, err := runCLI(ctx, dir, server.URL,
+		"promote", "--from", "staging", "--to", "prod",
+		"--from-deployment", "default", "--to-deployment", "canary",
+		"--idempotency-key", "promote-slot-cli-1",
+	)
+	if err != nil || !strings.Contains(out, `"id":"rel_promoted"`) {
+		t.Fatalf("promote with slots failed: %s, %v", out, err)
+	}
+	mu.Lock()
+	promote := promoteReq
+	mu.Unlock()
+	if promote == nil || promote["sourceDeploymentName"] != "default" || promote["targetDeploymentName"] != "canary" {
+		t.Fatalf("promote slot flags not forwarded: %v", promote)
+	}
+
+	// Blank slot flags stay blank on the wire (default slot).
+	if _, _, err := runCLI(ctx, dir, server.URL, "status"); err != nil {
+		t.Fatalf("plain status failed: %v", err)
+	}
+	mu.Lock()
+	got := seenDeploy["GetRuntimeStatus"]
+	mu.Unlock()
+	if got != "" {
+		t.Errorf("blank --deployment must stay blank on the wire, got %q", got)
+	}
+}

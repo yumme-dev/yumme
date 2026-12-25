@@ -21,7 +21,17 @@ export const metricWindows = [
 // 筛选项变化时查询键改变，游标自动归零。
 // 游标与服务端查询作用域绑定，跨过滤条件的游标会被服务端拒绝，因此过滤条件必须进查询键。
 export function useRuntimeLogs(
-  input: { workspaceId: string; applicationId: string; podUid: string; container: string; releaseId: string; since: string; until: string },
+  input: {
+    workspaceId: string;
+    applicationId: string;
+    environmentId?: string;
+    deploymentName?: string;
+    podUid: string;
+    container: string;
+    releaseId: string;
+    since: string;
+    until: string;
+  },
   options?: { enabled?: boolean; follow?: boolean },
 ) {
   const user = useUser();
@@ -72,24 +82,47 @@ export function useRuntimeLogs(
   return { ...pages, followError: following ? tail.error : null };
 }
 
-// GetRuntimeMetrics：since 在取数时按窗口计算 RFC3339，查询键只含窗口档位，
+// GetRuntimeMetrics：since 在取数时按窗口计算 RFC3339，查询键只含窗口档位与环境/部署作用域，
 // 避免毫秒级时间戳进入键导致每次渲染都视为新查询。
 export function useRuntimeMetrics(
-  input: { workspaceId: string; applicationId: string; windowMinutes: number },
+  input: {
+    workspaceId: string;
+    applicationId: string;
+    environmentId?: string;
+    deploymentName?: string;
+    windowMinutes: number;
+  },
   options?: { enabled?: boolean; refetchInterval?: number | false },
 ) {
   const user = useUser();
   const scope = useContext(ScopeContext);
   const descriptor = createQueryOptions(
     DeploymentService.method.getRuntimeMetrics,
-    { workspaceId: input.workspaceId, applicationId: input.applicationId, since: "", until: "" },
+    {
+      workspaceId: input.workspaceId,
+      applicationId: input.applicationId,
+      environmentId: input.environmentId ?? "",
+      deploymentName: input.deploymentName ?? "",
+      since: "",
+      until: "",
+    },
     { transport: platform.transport },
   );
   return useQuery({
     queryKey: ["scope", user.id, user.authVersion.toString(), scope, ...descriptor.queryKey, { window: input.windowMinutes }],
     queryFn: ({ signal }) => {
       const since = new Date(Date.now() - input.windowMinutes * 60_000).toISOString();
-      return platform.deployments.getRuntimeMetrics({ workspaceId: input.workspaceId, applicationId: input.applicationId, since, until: "" }, { signal });
+      return platform.deployments.getRuntimeMetrics(
+        {
+          workspaceId: input.workspaceId,
+          applicationId: input.applicationId,
+          environmentId: input.environmentId ?? "",
+          deploymentName: input.deploymentName ?? "",
+          since,
+          until: "",
+        },
+        { signal },
+      );
     },
     enabled: options?.enabled,
     refetchInterval: options?.refetchInterval,

@@ -546,7 +546,10 @@ func (s *Service) CreateEnvironment(ctx context.Context, p authorization.Princip
 // guardEnvironmentClusterUnbind rejects unbinding a cluster that any active
 // application runtime state still targets: a state row counts as active when
 // it serves a release or its desired state is not STOP (STOPPED is the
-// observed-state vocabulary; desired_state only knows RUN/STOP).
+// observed-state vocabulary; desired_state only knows RUN/STOP). It also
+// rejects unbinding while an application deployment still binds
+// (environment_id, cluster_id) — that binding is immutable and must be
+// removed by deleting the deployment first.
 func guardEnvironmentClusterUnbind(tx *gorm.DB, environmentID string, previous []environmentClusterRecord, keptClusterIDs map[string]bool) error {
 	for _, pair := range previous {
 		if keptClusterIDs[pair.ClusterID] {
@@ -560,6 +563,15 @@ func guardEnvironmentClusterUnbind(tx *gorm.DB, environmentID string, previous [
 		}
 		if active > 0 {
 			return fmt.Errorf("%w: 该环境下仍有应用运行在此集群，不能解绑", authorization.ErrConflict)
+		}
+		var deployments int64
+		if err := tx.Table("application_deployments").
+			Where("environment_id = ? AND cluster_id = ?", environmentID, pair.ClusterID).
+			Count(&deployments).Error; err != nil {
+			return err
+		}
+		if deployments > 0 {
+			return fmt.Errorf("%w: 该环境下仍有应用部署绑定在此集群，请先删除对应部署后再解绑", authorization.ErrConflict)
 		}
 	}
 	return nil
@@ -753,6 +765,15 @@ func (s *Service) DeleteEnvironment(ctx context.Context, p authorization.Princip
 		}
 		if bindingCount > 0 {
 			return fmt.Errorf("%w: 该环境仍被应用关联，请先在相关应用中解除关联后再删除", authorization.ErrConflict)
+		}
+		var deploymentCount int64
+		if err := tx.Table("application_deployments").
+			Where("environment_id = ?", row.ID).
+			Count(&deploymentCount).Error; err != nil {
+			return err
+		}
+		if deploymentCount > 0 {
+			return fmt.Errorf("%w: 该环境仍有应用部署绑定，请先删除对应部署后再删除环境", authorization.ErrConflict)
 		}
 		if err := tx.Where("environment_id = ?", row.ID).Delete(&environmentClusterRecord{}).Error; err != nil {
 			return err

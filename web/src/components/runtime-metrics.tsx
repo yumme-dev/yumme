@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ReferenceLine, XAxis, YAxis } from "recharts";
 import { RuntimeConfigService } from "../gen/platform/v1/runtime_config_pb";
-import { useApplication } from "../pages/workspaces";
+import { useApplication, useApplicationDeployment, useApplicationEnvironment } from "../pages/workspaces";
 import { can, errorMessage } from "../lib/platform";
 import { useRPC } from "../lib/queries";
 import {
@@ -28,16 +28,29 @@ const axisMib = (value: number) => (value >= 1024 ? `${(value / 1024).toFixed(1)
 // 应用基础监控：CPU 与内存真实采样时间序列，带当前值/峰值 KPI、渐变填充与运行配额上限参考线。
 export function RuntimeMetricsCard() {
   const app = useApplication();
+  const { activeEnvironmentId } = useApplicationEnvironment();
+  const { activeDeploymentName } = useApplicationDeployment();
   const [windowMinutes, setWindowMinutes] = useState(60);
   const reduced = usePrefersReducedMotion();
   const gradId = useId().replace(/:/g, "");
   const query = useRuntimeMetrics(
-    { workspaceId: app.workspaceId, applicationId: app.id, windowMinutes },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+      windowMinutes,
+    },
     { refetchInterval: 30_000 },
   );
   const configQuery = useRPC(
     RuntimeConfigService.method.getRuntimeConfig,
-    { workspaceId: app.workspaceId, applicationId: app.id },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+    },
     { enabled: can(app, "config:read") },
   );
   const limits = configQuery.data?.config?.resources;

@@ -3,6 +3,7 @@ package deployment
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
@@ -11,14 +12,28 @@ import (
 )
 
 // PromoteDeployment performs a zero-rebuild one-click promotion of an immutable
-// release from SourceEnvironmentID into TargetEnvironmentID. The source image
-// artifact (build_id/registry_id/repository/digest/image_ref/platform) is copied
-// verbatim onto a new release in the target environment (source = "PROMOTE")
-// combined with the target environment's confirmed runtime configuration,
-// cluster placement, domains, and replica count.
+// release from the (SourceEnvironmentID, SourceDeploymentName) slot into the
+// (TargetEnvironmentID, TargetDeploymentName) slot. The source image artifact
+// (build_id/registry_id/repository/digest/image_ref/platform) is copied
+// verbatim onto a new release in the target slot (source = "PROMOTE") combined
+// with the target slot's confirmed runtime configuration, the target slot's
+// immutable application_deployments cluster binding, domains, and replica
+// count. Empty slugs resolve to "default"; same-environment cross-slot
+// promotion is supported, and only the identical (environment, slot) pair is
+// rejected.
 func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, input PromoteInput) (DeployResult, error) {
 	if err := validateChange(input.Expected, input.IdempotencyKey); err != nil {
 		return DeployResult{}, err
+	}
+	srcDeploy, err := normalizeDeployment(input.SourceDeploymentName)
+	if err != nil {
+		return DeployResult{}, err
+	}
+	tgtDeploy := srcDeploy
+	if strings.TrimSpace(input.TargetDeploymentName) != "" {
+		if tgtDeploy, err = normalizeDeployment(input.TargetDeploymentName); err != nil {
+			return DeployResult{}, err
+		}
 	}
 	if input.ExpectedPolicyRevision < 0 || input.RuntimeConfigRevision < 0 {
 		return DeployResult{}, authorization.ErrInvalid
@@ -28,17 +43,19 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 	}
 
 	var (
-		result        DeployResult
-		duplicate     bool
-		snapshot      ArtifactSnapshot
-		sourceRelID   string
-		resolvedSrcID string
-		resolvedTgtID string
-		hash          string
+		result         DeployResult
+		duplicate      bool
+		snapshot       ArtifactSnapshot
+		sourceRelID    string
+		resolvedSrcID  string
+		resolvedTgtID  string
+		resolvedSrcSl  string
+		resolvedTgtSlg string
+		hash           string
 	)
 
-	resolveTargetConfigRevision := func(tx *gorm.DB, targetEnvID string) (int64, error) {
-		latestRev, confirmed, err := s.latestConfigRevision(tx, workspaceID, applicationID, targetEnvID)
+	resolveTargetConfigRevision := func(tx *gorm.DB, targetEnvID, targetDeploy string) (int64, error) {
+		latestRev, confirmed, err := s.latestConfigRevision(tx, workspaceID, applicationID, targetEnvID, targetDeploy)
 		if err != nil {
 			return 0, err
 		}
@@ -57,18 +74,18 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		return latestRev, nil
 	}
 
-	loadSourceRelease := func(tx *gorm.DB, sourceEnv envSpec) (releaseRecord, error) {
+	loadSourceRelease := func(tx *gorm.DB, sourceEnv envSpec, sourceDeploy string) (releaseRecord, error) {
 		if input.SourceReleaseID != "" {
-			return readReleaseInEnv(tx, workspaceID, applicationID, sourceEnv.ID, input.SourceReleaseID)
+			return readReleaseInSlot(tx, workspaceID, applicationID, sourceEnv.ID, sourceDeploy, input.SourceReleaseID)
 		}
-		srcState, err := readState(tx, workspaceID, applicationID, sourceEnv.ID)
+		srcState, err := readState(tx, workspaceID, applicationID, sourceEnv.ID, sourceDeploy)
 		if err != nil {
 			return releaseRecord{}, err
 		}
 		if srcState.ServingReleaseID == nil || *srcState.ServingReleaseID == "" {
 			return releaseRecord{}, invalid("源环境尚无运行中的发布版本")
 		}
-		return readReleaseInEnv(tx, workspaceID, applicationID, sourceEnv.ID, *srcState.ServingReleaseID)
+		return readReleaseInSlot(tx, workspaceID, applicationID, sourceEnv.ID, sourceDeploy, *srcState.ServingReleaseID)
 	}
 
 	// Phase 1: read-only authorization, idempotency check, source release
@@ -85,13 +102,20 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		if err != nil {
 			return err
 		}
-		if sourceEnv.ID == targetEnv.ID {
-			return invalid("源环境与目标环境不能相同")
+		if sourceEnv.ID == targetEnv.ID && srcDeploy == tgtDeploy {
+			return invalid("源部署与目标部署不能相同")
+		}
+		// 目标槽位必须存在且 ACTIVE：未知槽位报 ErrNotFound、删除中的槽位报
+		// 「正在删除」，提前于期望校验给出正确语义。
+		if err := requireDeploymentSlot(tx, applicationID, targetEnv, tgtDeploy); err != nil {
+			return err
 		}
 		resolvedSrcID = sourceEnv.ID
 		resolvedTgtID = targetEnv.ID
-		idempAction := idempotencyActionForEnv(Promote, applicationID, targetEnv)
-		hash = deploymentFingerprint(Promote, input, sourceEnv.ID+"->"+targetEnv.ID)
+		resolvedSrcSl = srcDeploy
+		resolvedTgtSlg = tgtDeploy
+		idempAction := idempotencyAction(Promote, applicationID, targetEnv, tgtDeploy)
+		hash = deploymentFingerprint(Promote, input, sourceEnv.ID+":"+srcDeploy+"->"+targetEnv.ID+":"+tgtDeploy)
 		result, duplicate, err = existing(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash)
 		if err != nil || duplicate {
 			if duplicate {
@@ -99,7 +123,7 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			}
 			return err
 		}
-		targetState, err := readState(tx, workspaceID, applicationID, targetEnv.ID)
+		targetState, err := readState(tx, workspaceID, applicationID, targetEnv.ID, tgtDeploy)
 		if err != nil {
 			return err
 		}
@@ -117,12 +141,12 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			}
 			return err
 		}
-		sourceRelease, err := loadSourceRelease(tx, sourceEnv)
+		sourceRelease, err := loadSourceRelease(tx, sourceEnv, srcDeploy)
 		if err != nil {
 			return err
 		}
 		sourceRelID = sourceRelease.ID
-		targetConfigRev, err := resolveTargetConfigRevision(tx, targetEnv.ID)
+		targetConfigRev, err := resolveTargetConfigRevision(tx, targetEnv.ID, tgtDeploy)
 		if err != nil {
 			result, duplicate, err = resolveIdempotentConflict(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash, err)
 			if duplicate {
@@ -130,11 +154,11 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			}
 			return err
 		}
-		material, err := s.materializeForEnv(tx, workspaceID, applicationID, targetEnv.ID, targetConfigRev)
+		material, err := s.materializeForSlot(tx, workspaceID, applicationID, targetEnv.ID, tgtDeploy, targetConfigRev)
 		if err != nil {
 			return err
 		}
-		_, _, _, nodePlatform, err := s.placement(tx, workspaceID, applicationID, targetEnv, targetState, input.ExpectedPolicyRevision, material.View)
+		_, _, _, nodePlatform, err := s.placement(tx, workspaceID, applicationID, targetEnv, tgtDeploy, targetState, input.ExpectedPolicyRevision, material.View)
 		if err != nil {
 			return err
 		}
@@ -175,8 +199,8 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 	}
 
 	// Phase 3: lock application, re-validate under lock, create immutable
-	// PROMOTE release and DEPLOY operation in target environment, and audit.
-	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+	// PROMOTE release and DEPLOY operation in the target slot, and audit.
+	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.DeploymentWrite); err != nil {
 			return err
 		}
@@ -191,13 +215,13 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		if err != nil {
 			return err
 		}
-		if sourceEnv.ID == targetEnv.ID {
-			return invalid("源环境与目标环境不能相同")
+		if sourceEnv.ID == targetEnv.ID && srcDeploy == tgtDeploy {
+			return invalid("源部署与目标部署不能相同")
 		}
-		if sourceEnv.ID != resolvedSrcID || targetEnv.ID != resolvedTgtID {
+		if sourceEnv.ID != resolvedSrcID || targetEnv.ID != resolvedTgtID || srcDeploy != resolvedSrcSl || tgtDeploy != resolvedTgtSlg {
 			return authorization.ErrConflict
 		}
-		idempAction := idempotencyActionForEnv(Promote, applicationID, targetEnv)
+		idempAction := idempotencyAction(Promote, applicationID, targetEnv, tgtDeploy)
 		result, duplicate, err = existing(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash)
 		if err != nil || duplicate {
 			if duplicate {
@@ -205,7 +229,7 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			}
 			return err
 		}
-		targetState, err := readState(tx, workspaceID, applicationID, targetEnv.ID)
+		targetState, err := readState(tx, workspaceID, applicationID, targetEnv.ID, tgtDeploy)
 		if err != nil {
 			return err
 		}
@@ -215,7 +239,7 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		if targetState.ActiveOperationID != nil {
 			return authorization.ErrConflict
 		}
-		sourceRelease, err := loadSourceRelease(tx, sourceEnv)
+		sourceRelease, err := loadSourceRelease(tx, sourceEnv, srcDeploy)
 		if err != nil {
 			return err
 		}
@@ -235,15 +259,15 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 				return err
 			}
 		}
-		targetConfigRev, err := resolveTargetConfigRevision(tx, targetEnv.ID)
+		targetConfigRev, err := resolveTargetConfigRevision(tx, targetEnv.ID, tgtDeploy)
 		if err != nil {
 			return err
 		}
-		material, err := s.materializeForEnv(tx, workspaceID, applicationID, targetEnv.ID, targetConfigRev)
+		material, err := s.materializeForSlot(tx, workspaceID, applicationID, targetEnv.ID, tgtDeploy, targetConfigRev)
 		if err != nil {
 			return err
 		}
-		placement, autoRecovery, fresh, nodePlatform, err := s.placement(tx, workspaceID, applicationID, targetEnv, targetState, input.ExpectedPolicyRevision, material.View)
+		placement, autoRecovery, fresh, nodePlatform, err := s.placement(tx, workspaceID, applicationID, targetEnv, tgtDeploy, targetState, input.ExpectedPolicyRevision, material.View)
 		if err != nil {
 			return err
 		}
@@ -259,13 +283,14 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			targetState.DefaultDomain = placement.DefaultDomain
 		}
 		domains := releaseDomains(material.View, placement)
-		if err = claimDomains(tx, workspaceID, applicationID, targetEnv.ID, placement.DefaultDomain, domains); err != nil {
+		if err = claimDomains(tx, workspaceID, applicationID, targetEnv.ID, tgtDeploy, placement.DefaultDomain, domains); err != nil {
 			return err
 		}
 		release := releaseRecord{
 			WorkspaceID:           workspaceID,
 			ApplicationID:         applicationID,
 			EnvironmentID:         targetEnv.ID,
+			DeploymentName:        tgtDeploy,
 			BuildID:               sourceRelease.BuildID,
 			RuntimeConfigRevision: targetConfigRev,
 			RegistryID:            sourceRelease.RegistryID,
@@ -289,10 +314,12 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			return err
 		}
 		if err = audit.RecordWithMetadata(tx, current.UserID, "deployment.promote", "deployment_operation", op.ID, &workspaceID, &applicationID, map[string]any{
-			"source_environment_id": sourceEnv.ID,
-			"target_environment_id": targetEnv.ID,
-			"source_release_id":     sourceRelease.ID,
-			"target_release_id":     release.ID,
+			"source_environment_id":  sourceEnv.ID,
+			"target_environment_id":  targetEnv.ID,
+			"source_deployment_name": srcDeploy,
+			"target_deployment_name": tgtDeploy,
+			"source_release_id":      sourceRelease.ID,
+			"target_release_id":      release.ID,
 		}); err != nil {
 			return err
 		}

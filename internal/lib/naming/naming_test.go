@@ -78,3 +78,50 @@ func TestRuntimeNamespace(t *testing.T) {
 		}
 	}
 }
+
+func TestValidDeploymentSlug(t *testing.T) {
+	tests := []struct {
+		slug string
+		want bool
+	}{
+		{"default", true},
+		{"worker", true},
+		{"canary", true},
+		{"us-west", true},
+		{"a", true},
+		{"canary-1", true},
+		{strings.Repeat("a", DeploymentSlugMaxLen), true},
+		// Format violations.
+		{"", false},
+		{"Prod", false},
+		{"a--b", false},
+		{"-dev", false},
+		{"dev-", false},
+		{"a_b", false},
+		{strings.Repeat("a", DeploymentSlugMaxLen+1), false},
+	}
+	for _, tt := range tests {
+		if got := ValidDeploymentSlug(tt.slug); got != tt.want {
+			t.Errorf("ValidDeploymentSlug(%q) = %v, want %v", tt.slug, got, tt.want)
+		}
+	}
+}
+
+func TestNormalizeDeploymentSlug(t *testing.T) {
+	tests := []struct {
+		slug string
+		want string
+	}{
+		{"", "default"},
+		{"   ", "default"},
+		{"\t\n", "default"},
+		{"default", "default"},
+		{"canary", "canary"},
+		{" us-west ", "us-west"},
+	}
+	for _, tt := range tests {
+		if got := NormalizeDeploymentSlug(tt.slug); got != tt.want {
+			t.Errorf("NormalizeDeploymentSlug(%q) = %q, want %q", tt.slug, got, tt.want)
+		}
+	}
+}

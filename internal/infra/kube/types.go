@@ -25,6 +25,7 @@ const (
 	LabelManaged       = "yumme.dev/managed-by"
 	LabelWorkspace     = "yumme.dev/workspace"
 	LabelApplication   = "yumme.dev/application"
+	LabelDeployment    = "yumme.dev/deployment"
 	LabelAttempt       = "yumme.dev/attempt"
 	LabelNodeUID       = "yumme.dev/node-uid"
 	LabelRelease       = "yumme.dev/release"
@@ -127,8 +128,9 @@ func AppName(applicationID string) string { return "ya-" + shortHash(application
 
 // Namespace and workload naming: runtime namespaces follow <env>-<space>
 // (defaulting empty env to prod), build namespaces follow build-<space>, and
-// Deployment/Service names follow <app>-default. The worker bootstraps missing
-// namespaces with platform ownership labels (see BootstrapBuild/RuntimeNamespace*).
+// Deployment/Service names follow <app>-<deployment> (default deployment slug
+// "default"). The worker bootstraps missing namespaces with platform ownership
+// labels (see BootstrapBuild/RuntimeNamespace*).
 const EnvProd = naming.DefaultEnvironmentSlug
 
 var forbiddenRuntimeNamespaces = map[string]bool{
@@ -150,7 +152,17 @@ func RuntimeNamespaceForEnv(envSlug, spaceSlug string) string {
 }
 
 func RuntimeNamespaceFor(spaceSlug string) string { return RuntimeNamespaceForEnv("", spaceSlug) }
-func DeployedName(appName string) string          { return appName + "-default" }
+
+// DeployedNameFor derives the canonical Deployment/Service/Ingress name
+// <app>-<deployment> for one deployment slot of an application. An empty
+// deploymentSlug normalizes to the built-in "default" slot, so
+// DeployedNameFor(app, "default") == DeployedName(app).
+func DeployedNameFor(appName, deploymentSlug string) string {
+	return appName + "-" + naming.NormalizeDeploymentSlug(deploymentSlug)
+}
+func DeployedName(appName string) string {
+	return DeployedNameFor(appName, naming.DefaultDeploymentSlug)
+}
 
 func isForbiddenRuntimeNamespace(namespace string) bool {
 	return forbiddenRuntimeNamespaces[namespace] || strings.HasPrefix(namespace, "build-")
@@ -182,6 +194,17 @@ func pinnedImage(image string) bool {
 }
 func labelsFor(workspace, app string, node types.UID) map[string]string {
 	return map[string]string{LabelManaged: "worker", LabelWorkspace: workspace, LabelApplication: app, LabelNodeUID: string(node)}
+}
+
+// labelsForDeployment extends the platform ownership labels with the
+// deployment slot label. Runtime resources of different deployments of the
+// same application in the same namespace never share ownership: every owned
+// runtime object (Deployment, Pod, ReplicaSet, Service, Ingress, ConfigMap,
+// Secret, PVC) must carry LabelDeployment matching its release exactly.
+func labelsForDeployment(workspace, app string, node types.UID, deploymentSlug string) map[string]string {
+	l := labelsFor(workspace, app, node)
+	l[LabelDeployment] = naming.NormalizeDeploymentSlug(deploymentSlug)
+	return l
 }
 func copyLabels(source map[string]string) map[string]string {
 	result := map[string]string{}

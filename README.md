@@ -28,7 +28,7 @@ Deploy from source code, OCI images, or one-click templates to HTTPS production 
   - **Source Deployment** — Upload source archives or connect Git repositories with signed webhooks (`GitHub`, `Gitea`, `Forgejo`, `GitLab`). Automatically builds via `Dockerfile` or zero-config **Railpack** using rootless BuildKit.
   - **Direct OCI Image** — Deploy public or private container images directly (`yumme deploy --image ghcr.io/org/app:v1.0.0`), with full rollback, start/stop, and zero control-plane registry dependency.
   - **One-Click Declarative App Templates** — DB-backed template catalog (`catalog_templates`) with 9 built-in templates across 4 categories (**PostgreSQL 18**, **Redis 8**, **MySQL 8.4**, **Apache Kafka 3.9 (KRaft)**, **Apache Pulsar 4.0**, **RustFS**, **Grafana**, **VictoriaMetrics**, and **VictoriaLogs**), plus custom JSON/YAML templates managed in Console/MCP, supporting `TCP` internal services and `extra_ports`.
-- **Multi-Environment, Multi-Cluster & Zero-Rebuild Promote** — Define multiple deployment environments (e.g., `dev`, `staging`, `prod`) bound to independent enrolled k3s clusters, registries, and base domains. Builds stay app-level producing immutable digest-pinned images; runtime configs, `<env>-<space>` namespaces, domains, logs/metrics/Web Terminals, and backups isolate per environment, with one-click zero-rebuild **Promote** across environments and clusters.
+- **Multi-Environment & Multi-Cluster (M:N) with Single-App Multi-Deployment** — Define multiple deployment environments (e.g., `dev`, `staging`, `prod`) and enroll multiple k3s clusters; each environment binds **many clusters through a many-to-many join with exactly one default cluster**, and one cluster can serve many environments. Every enabled environment hosts multiple independent **deployments per app** — the built-in non-deletable `default` plus on-demand slots (`worker`, `scheduler`, `canary`, `us-west`, …) — each frozen at creation to an immutable `(environment, cluster)` binding with its own 6-char address suffix, config revisions/secret encryption, and isolated logs/metrics/Web Terminal. Builds stay app-level producing immutable digest-pinned images; `<env>-<space>` namespaces isolate per environment; public domains never embed the deployment name; one-click zero-rebuild **Promote** works across environments *and* across deployments within the same environment (e.g., `default` → `canary`).
 - **Scheduled Database Backups & One-Click Restore** — Cron-scheduled and on-demand backups for PostgreSQL, MySQL, and Redis template apps via non-root in-cluster Jobs with AEAD short-lived streaming transfer tokens (zero SSH, zero S3 credential exposure), retention pruning, SHA-256 fail-closed restore verification, and browser-authenticated downloads.
 - **Stateless Multi-Replica Control Plane (HA)** — `yumme-server` holds zero local disk state and scales to `replicas >= 2` without sticky sessions, backed by PostgreSQL advisory locks, Redis lease election for background loops, cross-replica Pub/Sub relay (gateway RPCs & Web Terminals), `/readyz` drain-first shutdown, and 30s hot-reloading TLS certificates with multi-CA rolling rotation.
 - **Zero-SSH Cluster-Level Worker & One-Click Self-Upgrade** — One stateless `yumme-worker` per k3s cluster dials out to the control plane over mTLS (no SSH keys, no inbound node ports), managing builds, deployments, pod logs/metrics, container Web Terminals, and console one-click self-upgrades (pre-upgrade migration Job → rolling `yumme-server` → `yumme-worker` update) with durable event journaling.
@@ -135,9 +135,12 @@ yumme deploy
 # Or deploy a prebuilt OCI image directly (ideal for GitHub Actions)
 yumme deploy --image ghcr.io/your-org/my-app:v1.0.0 --env staging
 
-# List environments and promote a verified release across environments/clusters with zero rebuild
+# List environments, manage per-app deployment slots, and promote with zero rebuild
 yumme env list
+yumme deployment list --env prod
+yumme deployment create --env prod --slug canary --name "Canary" --clone-from default
 yumme promote --from staging --to prod
+yumme promote --from prod --to prod --from-deployment default --to-deployment canary
 ```
 
 - **Remote MCP**: Connect AI agents directly to `https://console.example.com/mcp` (Streamable HTTP) using OAuth or PAT — all tool calls respect the same per-workspace and per-application RBAC.

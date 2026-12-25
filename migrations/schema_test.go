@@ -80,7 +80,7 @@ func TestMigrationVersionIsOne(t *testing.T) {
 }
 
 // TestNewBaselineTableSet asserts that the migrated schema contains exactly the
-// 37 business tables of the new baseline (excluding goose_db_version) and none
+// 38 business tables of the new baseline (excluding goose_db_version) and none
 // of the legacy or removed tables.
 func TestNewBaselineTableSet(t *testing.T) {
 	db := testkit.OpenDatabase(t)
@@ -101,8 +101,8 @@ func TestNewBaselineTableSet(t *testing.T) {
 		// Runtime Config, Releases & Operations (5).
 		"runtime_config_revisions", "application_releases", "application_domain_claims",
 		"deployment_operations", "application_runtime_states",
-		// Deployment Environments (3).
-		"environments", "environment_clusters", "application_environments",
+		// Deployment Environments (4).
+		"environments", "environment_clusters", "application_environments", "application_deployments",
 		// Template Catalog (1).
 		"catalog_templates",
 		// Database Backup & Restore (3).
@@ -210,6 +210,8 @@ func TestIndexAndUniqueNamingConventions(t *testing.T) {
 		"uk_users_username", "uk_users_email", "uk_applications_reserved_name",
 		"uk_clusters_worker_id", "uk_worker_certificates_one_live_per_cluster",
 		"uk_environment_clusters_pair", "uk_environment_clusters_default",
+		"uk_application_deployments_key", "idx_application_deployments_ws_app_env",
+		"idx_application_deployments_env_cluster",
 		"uk_deployment_operations_one_active",
 		"uk_deployment_operations_one_recovery", "uk_application_domain_claims_default",
 		"uk_one_time_tokens_token_hash", "uk_idempotency_keys_business_key",
@@ -1105,6 +1107,145 @@ func TestCheckConstraintsApplicationEnvironments(t *testing.T) {
 	expectRejected(t, db, codeCheckViolation, "unknown status",
 		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix, status)
 		 VALUES (1, 4, 1, 'bbb222', 'PAUSED')`)
+}
+
+// TestCheckConstraintsApplicationDeployments verifies the deployment-slot
+// table: slug/name/suffix formats, the status and revision allowlists, the
+// (application, environment, slug) uniqueness, and the column defaults.
+func TestCheckConstraintsApplicationDeployments(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	insertBase := `INSERT INTO application_deployments
+		(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix)
+		VALUES (1, 1, 0, 1, '%s', '%s', 'a1b2c3')`
+	expectAccepted(t, db, "built-in default deployment",
+		fmt.Sprintf(insertBase, "default", "Default"))
+	expectAccepted(t, db, "second deployment slot on the same application and environment",
+		fmt.Sprintf(insertBase, "canary", "Canary"))
+	expectRejected(t, db, codeUniqueViolation, "duplicate (application, environment, slug)",
+		fmt.Sprintf(insertBase, "canary", "Another Canary"))
+	expectAccepted(t, db, "same slug on another environment",
+		`INSERT INTO application_deployments
+			(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix)
+			VALUES (1, 1, 1, 2, 'canary', 'Canary', 'd4e5f6')`)
+
+	// Slug format and length (ck_application_deployments_slug).
+	for _, slug := range []string{"", "Canary", "-dev", "dev-", "a--b", "a_b", strings.Repeat("a", 21)} {
+		expectRejected(t, db, codeCheckViolation, fmt.Sprintf("invalid deployment slug %q", slug),
+			`INSERT INTO application_deployments
+				(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix)
+				VALUES (1, 2, 0, 1, ?, 'Broken', 'a1b2c3')`, slug)
+	}
+	// Display name must be non-blank and at most 64 characters.
+	expectRejected(t, db, codeCheckViolation, "blank deployment name",
+		`INSERT INTO application_deployments
+			(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix)
+			VALUES (1, 2, 0, 1, 'worker', '   ', 'a1b2c3')`)
+	expectRejected(t, db, codeCheckViolation, "overlong deployment name",
+		`INSERT INTO application_deployments
+			(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix)
+			VALUES (1, 2, 0, 1, 'worker', ?, 'a1b2c3')`, strings.Repeat("n", 65))
+	// Address suffix stays six lowercase alphanumeric characters.
+	expectRejected(t, db, codeCheckViolation, "uppercase address suffix",
+		`INSERT INTO application_deployments
+			(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix)
+			VALUES (1, 2, 0, 1, 'worker', 'Worker', 'ABC123')`)
+	// Status allowlist and revision floor.
+	expectRejected(t, db, codeCheckViolation, "unknown deployment status",
+		`INSERT INTO application_deployments
+			(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix, status)
+			VALUES (1, 2, 0, 1, 'worker', 'Worker', 'a1b2c3', 'DISABLED')`)
+	expectRejected(t, db, codeCheckViolation, "revision below one",
+		`INSERT INTO application_deployments
+			(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix, revision)
+			VALUES (1, 2, 0, 1, 'worker', 'Worker', 'a1b2c3', 0)`)
+
+	// Column defaults: ACTIVE status, revision 1, empty description.
+	var status, description string
+	var revision int64
+	if err := db.Raw(`SELECT status, description, revision FROM application_deployments
+		WHERE application_id = 1 AND environment_id = 0 AND slug = 'default'`).Row().Scan(&status, &description, &revision); err != nil {
+		t.Fatal(err)
+	}
+	if status != "ACTIVE" || description != "" || revision != 1 {
+		t.Errorf("application_deployments defaults: status=%q description=%q revision=%d, want ACTIVE/''/1", status, description, revision)
+	}
+}
+
+// TestMultiDeploymentUniqueKeys verifies the deployment-scoped unique keys
+// added for single-app multi-deployment: revision numbering, the
+// single-active-operation rule, the one-runtime-state rule, the per-slot
+// default-domain claim, and the per-deployment cleanup job all key on
+// (application, environment, deployment_name) instead of the environment
+// slot alone, so operations on one deployment never collide with another.
+func TestMultiDeploymentUniqueKeys(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// runtime_config_revisions: revision numbering restarts per deployment slot.
+	expectAccepted(t, db, "revision 1 of the default deployment",
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec) VALUES (1, 1, 1, '{}')`)
+	expectRejected(t, db, codeUniqueViolation, "duplicate revision 1 of the default deployment",
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec) VALUES (1, 1, 1, '{}')`)
+	expectAccepted(t, db, "revision 1 of another deployment on the same environment",
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, deployment_name, revision, spec) VALUES (1, 1, 'canary', 1, '{}')`)
+
+	// deployment_operations: one active operation per (application, environment, deployment).
+	expectAccepted(t, db, "active operation of the default deployment",
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
+		 VALUES (1, 1, 1, 1, 'DEPLOY', 'QUEUED')`)
+	expectRejected(t, db, codeUniqueViolation, "second active operation of the default deployment",
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
+		 VALUES (1, 1, 2, 2, 'DEPLOY', 'QUEUED')`)
+	expectAccepted(t, db, "active operation of another deployment on the same environment",
+		`INSERT INTO deployment_operations (workspace_id, application_id, deployment_name, release_id, generation, action, state)
+		 VALUES (1, 1, 'canary', 3, 1, 'DEPLOY', 'QUEUED')`)
+	expectRejected(t, db, codeUniqueViolation, "second active operation of the canary deployment",
+		`INSERT INTO deployment_operations (workspace_id, application_id, deployment_name, release_id, generation, action, state)
+		 VALUES (1, 1, 'canary', 4, 2, 'DEPLOY', 'QUEUED')`)
+
+	// application_runtime_states: one runtime state per (application, environment, deployment).
+	expectAccepted(t, db, "runtime state of the default deployment",
+		`INSERT INTO application_runtime_states (workspace_id, application_id) VALUES (1, 1)`)
+	expectRejected(t, db, codeUniqueViolation, "duplicate runtime state of the default deployment",
+		`INSERT INTO application_runtime_states (workspace_id, application_id) VALUES (1, 1)`)
+	expectAccepted(t, db, "runtime state of another deployment on the same environment",
+		`INSERT INTO application_runtime_states (workspace_id, application_id, deployment_name) VALUES (1, 1, 'canary')`)
+
+	// application_domain_claims: one default-domain claim per (application, environment, deployment).
+	expectAccepted(t, db, "default-domain claim of the default deployment",
+		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, is_default)
+		 VALUES ('app.example.com', 1, 1, true)`)
+	expectAccepted(t, db, "default-domain claim of another deployment on the same environment",
+		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, deployment_name, is_default)
+		 VALUES ('canary.example.com', 1, 1, 'canary', true)`)
+	expectRejected(t, db, codeUniqueViolation, "second default-domain claim of the default deployment",
+		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, is_default)
+		 VALUES ('other.example.com', 1, 1, true)`)
+	expectRejected(t, db, codeCheckViolation, "invalid deployment name on a domain claim",
+		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, deployment_name)
+		 VALUES ('bad.example.com', 1, 1, 'Bad Name')`)
+
+	// application_cleanup_jobs: one open cleanup per (application, deployment_name);
+	// '' targets the whole application and must not block a per-deployment cleanup.
+	expectAccepted(t, db, "whole-application cleanup job",
+		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, cluster_id) VALUES (1, 1, 1)`)
+	expectAccepted(t, db, "deployment-scoped cleanup job",
+		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, deployment_name, cluster_id) VALUES (1, 1, 'canary', 1)`)
+	expectRejected(t, db, codeUniqueViolation, "second whole-application cleanup job",
+		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, cluster_id) VALUES (1, 1, 1)`)
+	expectRejected(t, db, codeCheckViolation, "invalid deployment name on a cleanup job",
+		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, deployment_name, cluster_id) VALUES (1, 2, 'Canary', 1)`)
+
+	// application_releases keeps history per deployment slot without a unique
+	// key on the slot; both deployments accept independent release rows.
+	expectAccepted(t, db, "release row of the default deployment",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
+			image_ref, platform, placement_snapshot, domains, source)
+			VALUES (1, 1, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY')`)
+	expectAccepted(t, db, "release row of another deployment on the same environment",
+		`INSERT INTO application_releases (workspace_id, application_id, deployment_name, runtime_config_revision,
+			image_ref, platform, placement_snapshot, domains, source)
+			VALUES (1, 1, 'canary', 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY')`)
 }
 
 // TestMultiEnvironmentUniqueKeys verifies the environment-scoped unique keys

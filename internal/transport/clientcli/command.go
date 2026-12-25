@@ -240,7 +240,7 @@ func Command() *cobra.Command {
 		}
 		return nil
 	}
-	root.AddCommand(a.versionCommand(), a.authCommand(), a.configCommand(), a.workspaceCommand(), a.applicationCommand(), a.environmentCommand(), a.useProjectCommand(), a.runtimeConfigCommand(), a.sourceCommand(), a.buildCommand(), a.deploymentCommand(), a.promoteCommand(), a.statusCommand(), a.logsCommand(), a.metricsCommand())
+	root.AddCommand(a.versionCommand(), a.authCommand(), a.configCommand(), a.workspaceCommand(), a.applicationCommand(), a.environmentCommand(), a.useProjectCommand(), a.runtimeConfigCommand(), a.sourceCommand(), a.buildCommand(), a.deploymentCommand(), a.deploymentResourceCommand(), a.promoteCommand(), a.statusCommand(), a.logsCommand(), a.metricsCommand())
 	return root
 }
 func (a *clientApp) versionCommand() *cobra.Command {

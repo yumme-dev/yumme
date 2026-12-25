@@ -181,6 +181,10 @@ message WorkerDeploymentCommand {
   // Deployment environment: worker derives the runtime namespace from
   // <environment_slug>-<space_slug> instead of the hardcoded prod prefix.
   string environment_slug = 24; string environment_id = 25;
+  // Deployment slot the command targets: the worker names the K8s workload
+  // <app_name>-<deployment_name> and labels it yumme.dev/deployment;
+  // "" resolves to the built-in default deployment.
+  string deployment_name = 26;
 }
 message WorkerBuildEvent { string attempt_id = 1; int64 seq = 2; string kind = 3; string job_uid = 4; string stage = 5; string digest = 6; string error_code = 7; }
 message WorkerBuildLog { string attempt_id = 1; int64 seq = 2; bytes content = 3; bool truncated = 4; }
@@ -190,6 +194,8 @@ message WorkerDeploymentObservation {
   string digest = 10; bool correct_generation = 11; int32 ready_replicas = 12; int32 replicas = 13;
   bool old_pods_gone = 14; bool service_endpoints = 15; string kind = 16; string error_code = 17; int64 collected_unix_milli = 18;
   string environment_id = 19;
+  // Deployment slot the observation belongs to; "" resolves to the built-in default deployment.
+  string deployment_name = 20;
 }
 // 单个容器实例（pod+container+restart）内连续的运行日志块；seq 在该流内连续。
 // 时间戳由控制面数据库时钟落库，worker 不自报日志时间。
@@ -200,6 +206,8 @@ message WorkerRuntimeLog {
   // 来源 Pod 的实际发布。release_id 仍表示授权操作对应的期望发布。
   string pod_release_id = 12;
   string environment_id = 13;
+  // Deployment slot the log stream belongs to; "" resolves to the built-in default deployment.
+  string deployment_name = 14;
 }
 // 一次 CPU/内存采样；cpu_nano_cores 为自上次采样窗口的 CPU 纳秒消耗。
 // 幂等键是 (pod_uid, collected_unix_milli)，ack.Seq 复用 collected_unix_milli。
@@ -209,6 +217,8 @@ message WorkerRuntimeMetric {
   int64 cpu_nano_cores = 6; int64 cpu_window_millis = 7; int64 memory_working_set_bytes = 8;
   int64 collected_unix_milli = 9;
   string environment_id = 10;
+  // Deployment slot the sample belongs to; "" resolves to the built-in default deployment.
+  string deployment_name = 11;
 }
 message WorkerAck { string channel = 1; string execution_id = 2; int64 seq = 3; bool duplicate = 4; string state = 5; }
 message WorkerRejection {
@@ -227,6 +237,9 @@ message WorkerCleanupCommand {
   string space_slug = 4; string app_name = 5;
   bool delete_volumes = 6;
   string environment_slug = 7;
+  // Deployment slot to clean up; "" cleans the whole application. The workload
+  // name is <app_name>-<deployment_name>.
+  string deployment_name = 8;
 }
 message WorkerCleanupResult { WorkerCleanupLease lease = 1; bool done = 2; bool has_volumes = 3; string error_code = 4; }
 
@@ -238,6 +251,8 @@ message WorkerExecCommand {
   string space_slug = 5; string app_name = 6; string pod_name = 7; string container = 8;
   repeated string command = 9; bytes stdin = 10; uint32 cols = 11; uint32 rows = 12;
   string environment_slug = 13;
+  // Deployment slot the session's pod belongs to; "" resolves to the built-in default deployment.
+  string deployment_name = 14;
 }
 // Web terminal exec stream output; kind is one of OPENED, STDOUT, EXIT.
 // data carries STDOUT bytes; exit_code and error_code are filled on EXIT.

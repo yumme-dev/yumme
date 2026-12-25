@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file platform/v1/resources.proto.
  */
 export const file_platform_v1_resources: GenFile = /*@__PURE__*/
-  fileDesc("ChtwbGF0Zm9ybS92MS9yZXNvdXJjZXMucHJvdG8SC3BsYXRmb3JtLnYxIrYBCglXb3Jrc3BhY2USCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRIMCgRzbHVnGAMgASgJEhMKC2Rlc2NyaXB0aW9uGAQgASgJEg4KBnN0YXR1cxgFIAEoCRIQCghyZXZpc2lvbhgGIAEoAxIMCgRyb2xlGAcgASgJEhQKDGNhcGFiaWxpdGllcxgIIAMoCRISCgpjcmVhdGVkX2F0GAkgASgJEhIKCnVwZGF0ZWRfYXQYCiABKAkinQMKGUFwcGxpY2F0aW9uUnVudGltZVN1bW1hcnkSFAoMcnVudGltZV90eXBlGAEgASgJEhYKDmRlZmF1bHRfZG9tYWluGAIgASgJEhYKDm9ic2VydmVkX3N0YXRlGAMgASgJEhUKDWRlc2lyZWRfc3RhdGUYBCABKAkSGgoSc2VydmluZ19yZWxlYXNlX2lkGAUgASgJEh8KF3NlcnZpbmdfY29uZmlnX3JldmlzaW9uGAYgASgDEh4KFmxhdGVzdF9jb25maWdfcmV2aXNpb24YByABKAMSHwoXbGF0ZXN0X2NvbmZpZ19jb25maXJtZWQYCCABKAgSEgoKZ2VuZXJhdGlvbhgJIAEoAxIbChNvYnNlcnZlZF9nZW5lcmF0aW9uGAogASgDEhgKEGxhc3Rfb2JzZXJ2ZWRfYXQYCyABKAkSFQoNaW50ZXJuYWxfaG9zdBgMIAEoCRIUCgxzZXJ2aWNlX3BvcnQYDSABKAUSLQoLZXh0cmFfcG9ydHMYDiADKAsyGC5wbGF0Zm9ybS52MS5SdW50aW1lUG9ydCL3AgoLQXBwbGljYXRpb24SCgoCaWQYASABKAkSFAoMd29ya3NwYWNlX2lkGAIgASgJEgwKBG5hbWUYAyABKAkSEwoLZGVzY3JpcHRpb24YBCABKAkSDgoGc3RhdHVzGAUgASgJEhAKCHJldmlzaW9uGAYgASgDEhQKDGNhcGFiaWxpdGllcxgHIAMoCRISCgpjcmVhdGVkX2F0GAggASgJEhIKCnVwZGF0ZWRfYXQYCSABKAkSFgoOZGVsZXRpb25fcmVhZHkYCiABKAgSFgoOZGVsZXRpb25fc3RhdGUYCyABKAkSFgoOZGVsZXRpb25fZXJyb3IYDCABKAkSGAoQZGVsZXRpbmdfdm9sdW1lcxgNIAEoCBI3CgdzdW1tYXJ5GA4gASgLMiYucGxhdGZvcm0udjEuQXBwbGljYXRpb25SdW50aW1lU3VtbWFyeRITCgtkZXBsb3lfbW9kZRgPIAEoCRITCgt0ZW1wbGF0ZV9pZBgQIAEoCSJSChBBcHBsaWNhdGlvbkdyYW50EhYKDmFwcGxpY2F0aW9uX2lkGAEgASgJEhgKEGFwcGxpY2F0aW9uX25hbWUYAiABKAkSDAoEcm9sZRgDIAEoCSLPAQoPV29ya3NwYWNlTWVtYmVyEg8KB3VzZXJfaWQYASABKAkSEAoIdXNlcm5hbWUYAiABKAkSEwoLdXNlcl9zdGF0dXMYAyABKAkSDAoEcm9sZRgEIAEoCRIzCgxhcHBsaWNhdGlvbnMYBSADKAsyHS5wbGF0Zm9ybS52MS5BcHBsaWNhdGlvbkdyYW50EiEKGWluaGVyaXRzX2FsbF9hcHBsaWNhdGlvbnMYBiABKAgSHgoWYXBwbGljYXRpb25zX3RydW5jYXRlZBgHIAEoCCJsChFBcHBsaWNhdGlvbk1lbWJlchIPCgd1c2VyX2lkGAEgASgJEhAKCHVzZXJuYW1lGAIgASgJEhMKC3VzZXJfc3RhdHVzGAMgASgJEgwKBHJvbGUYBCABKAkSEQoJaW5oZXJpdGVkGAUgASgIIjYKFUxpc3RXb3Jrc3BhY2VzUmVxdWVzdBINCgVsaW1pdBgBIAEoBRIOCgZjdXJzb3IYAiABKAkiWQoWTGlzdFdvcmtzcGFjZXNSZXNwb25zZRIqCgp3b3Jrc3BhY2VzGAEgAygLMhYucGxhdGZvcm0udjEuV29ya3NwYWNlEhMKC25leHRfY3Vyc29yGAIgASgJIjkKE0dldFdvcmtzcGFjZVJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEgwKBHNsdWcYAiABKAkiQQoUR2V0V29ya3NwYWNlUmVzcG9uc2USKQoJd29ya3NwYWNlGAEgASgLMhYucGxhdGZvcm0udjEuV29ya3NwYWNlIkkKFkNyZWF0ZVdvcmtzcGFjZVJlcXVlc3QSDAoEbmFtZRgBIAEoCRIMCgRzbHVnGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJIkQKF0NyZWF0ZVdvcmtzcGFjZVJlc3BvbnNlEikKCXdvcmtzcGFjZRgBIAEoCzIWLnBsYXRmb3JtLnYxLldvcmtzcGFjZSJ6ChZVcGRhdGVXb3Jrc3BhY2VSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIMCgRuYW1lGAIgASgJEgwKBHNsdWcYAyABKAkSEwoLZGVzY3JpcHRpb24YBCABKAkSGQoRZXhwZWN0ZWRfcmV2aXNpb24YBSABKAMiRAoXVXBkYXRlV29ya3NwYWNlUmVzcG9uc2USKQoJd29ya3NwYWNlGAEgASgLMhYucGxhdGZvcm0udjEuV29ya3NwYWNlIkoKF0FyY2hpdmVXb3Jrc3BhY2VSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgCIAEoAyIaChhBcmNoaXZlV29ya3NwYWNlUmVzcG9uc2UiUgobTGlzdFdvcmtzcGFjZU1lbWJlcnNSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRINCgVsaW1pdBgCIAEoBRIOCgZjdXJzb3IYAyABKAkiYgocTGlzdFdvcmtzcGFjZU1lbWJlcnNSZXNwb25zZRItCgdtZW1iZXJzGAEgAygLMhwucGxhdGZvcm0udjEuV29ya3NwYWNlTWVtYmVyEhMKC25leHRfY3Vyc29yGAIgASgJIlEKGUFkZFdvcmtzcGFjZU1lbWJlclJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhAKCHVzZXJuYW1lGAIgASgJEgwKBHJvbGUYAyABKAkiSgoaQWRkV29ya3NwYWNlTWVtYmVyUmVzcG9uc2USLAoGbWVtYmVyGAEgASgLMhwucGxhdGZvcm0udjEuV29ya3NwYWNlTWVtYmVyIlcKIENoYW5nZVdvcmtzcGFjZU1lbWJlclJvbGVSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIPCgd1c2VyX2lkGAIgASgJEgwKBHJvbGUYAyABKAkiIwohQ2hhbmdlV29ya3NwYWNlTWVtYmVyUm9sZVJlc3BvbnNlIkUKHFJlbW92ZVdvcmtzcGFjZU1lbWJlclJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEg8KB3VzZXJfaWQYAiABKAkiHwodUmVtb3ZlV29ya3NwYWNlTWVtYmVyUmVzcG9uc2UiZQoXTGlzdEFwcGxpY2F0aW9uc1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEg0KBWxpbWl0GAIgASgFEg4KBmN1cnNvchgDIAEoCRIVCg1hcmNoaXZlZF9vbmx5GAQgASgIIl8KGExpc3RBcHBsaWNhdGlvbnNSZXNwb25zZRIuCgxhcHBsaWNhdGlvbnMYASADKAsyGC5wbGF0Zm9ybS52MS5BcHBsaWNhdGlvbhITCgtuZXh0X2N1cnNvchgCIAEoCSJfChVHZXRBcHBsaWNhdGlvblJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhgKEGFwcGxpY2F0aW9uX25hbWUYAyABKAkiRwoWR2V0QXBwbGljYXRpb25SZXNwb25zZRItCgthcHBsaWNhdGlvbhgBIAEoCzIYLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uIoEBChhDcmVhdGVBcHBsaWNhdGlvblJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEgwKBG5hbWUYAiABKAkSFwoPaWRlbXBvdGVuY3lfa2V5GAMgASgJEhMKC2RlcGxveV9tb2RlGAQgASgJEhMKC3RlbXBsYXRlX2lkGAUgASgJImYKGUNyZWF0ZUFwcGxpY2F0aW9uUmVzcG9uc2USLQoLYXBwbGljYXRpb24YASABKAsyGC5wbGF0Zm9ybS52MS5BcHBsaWNhdGlvbhIaChJjb25maWd1cmF0aW9uX3BhdGgYAiABKAkihgEKGFVwZGF0ZUFwcGxpY2F0aW9uUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSDAoEbmFtZRgDIAEoCRITCgtkZXNjcmlwdGlvbhgEIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgFIAEoAyJKChlVcGRhdGVBcHBsaWNhdGlvblJlc3BvbnNlEi0KC2FwcGxpY2F0aW9uGAEgASgLMhgucGxhdGZvcm0udjEuQXBwbGljYXRpb24iZAoZQXJjaGl2ZUFwcGxpY2F0aW9uUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSGQoRZXhwZWN0ZWRfcmV2aXNpb24YAyABKAMiHAoaQXJjaGl2ZUFwcGxpY2F0aW9uUmVzcG9uc2UiYwoYRGVsZXRlQXBwbGljYXRpb25SZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgDIAEoAyIqChlEZWxldGVBcHBsaWNhdGlvblJlc3BvbnNlEg0KBXN0YXRlGAEgASgJIoABCh9EZWxldGVBcHBsaWNhdGlvblZvbHVtZXNSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgDIAEoAxIUCgxjb25maXJtYXRpb24YBCABKAkiMQogRGVsZXRlQXBwbGljYXRpb25Wb2x1bWVzUmVzcG9uc2USDQoFc3RhdGUYASABKAkibAodTGlzdEFwcGxpY2F0aW9uTWVtYmVyc1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEg0KBWxpbWl0GAMgASgFEg4KBmN1cnNvchgEIAEoCSJmCh5MaXN0QXBwbGljYXRpb25NZW1iZXJzUmVzcG9uc2USLwoHbWVtYmVycxgBIAMoCzIeLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uTWVtYmVyEhMKC25leHRfY3Vyc29yGAIgASgJImoKG1NldEFwcGxpY2F0aW9uTWVtYmVyUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSDwoHdXNlcl9pZBgDIAEoCRIMCgRyb2xlGAQgASgJIh4KHFNldEFwcGxpY2F0aW9uTWVtYmVyUmVzcG9uc2UiXwoeUmVtb3ZlQXBwbGljYXRpb25NZW1iZXJSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIPCgd1c2VyX2lkGAMgASgJIiEKH1JlbW92ZUFwcGxpY2F0aW9uTWVtYmVyUmVzcG9uc2UiwAMKFkFwcGxpY2F0aW9uRW52aXJvbm1lbnQSFgoOZW52aXJvbm1lbnRfaWQYASABKAkSGAoQZW52aXJvbm1lbnRfc2x1ZxgCIAEoCRIYChBlbnZpcm9ubWVudF9uYW1lGAMgASgJEhIKCmNsdXN0ZXJfaWQYBCABKAkSFAoMY2x1c3Rlcl9uYW1lGAUgASgJEhYKDmFkZHJlc3Nfc3VmZml4GAYgASgJEhYKDmRlZmF1bHRfZG9tYWluGAcgASgJEhUKDWludGVybmFsX2hvc3QYCCABKAkSEgoKaXNfZGVmYXVsdBgJIAEoCBIOCgZzdGF0dXMYCiABKAkSFgoOb2JzZXJ2ZWRfc3RhdGUYCyABKAkSGgoSc2VydmluZ19yZWxlYXNlX2lkGAwgASgJEhgKEGRlc2lyZWRfcmVwbGljYXMYDSABKAUSFgoOcmVhZHlfcmVwbGljYXMYDiABKAUSHgoWbGF0ZXN0X2NvbmZpZ19yZXZpc2lvbhgPIAEoAxIfChdsYXRlc3RfY29uZmlnX2NvbmZpcm1lZBgQIAEoCBIeChZhY3RpdmVfb3BlcmF0aW9uX3N0YXRlGBEgASgJIlIKIkxpc3RBcHBsaWNhdGlvbkVudmlyb25tZW50c1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJImAKI0xpc3RBcHBsaWNhdGlvbkVudmlyb25tZW50c1Jlc3BvbnNlEjkKDGVudmlyb25tZW50cxgBIAMoCzIjLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uRW52aXJvbm1lbnQiawojRW5hYmxlQXBwbGljYXRpb25FbnZpcm9ubWVudFJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhYKDmVudmlyb25tZW50X2lkGAMgASgJImAKJEVuYWJsZUFwcGxpY2F0aW9uRW52aXJvbm1lbnRSZXNwb25zZRI4CgtlbnZpcm9ubWVudBgBIAEoCzIjLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uRW52aXJvbm1lbnQibAokRGlzYWJsZUFwcGxpY2F0aW9uRW52aXJvbm1lbnRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgDIAEoCSInCiVEaXNhYmxlQXBwbGljYXRpb25FbnZpcm9ubWVudFJlc3BvbnNlMp8HChBXb3Jrc3BhY2VTZXJ2aWNlElkKDkxpc3RXb3Jrc3BhY2VzEiIucGxhdGZvcm0udjEuTGlzdFdvcmtzcGFjZXNSZXF1ZXN0GiMucGxhdGZvcm0udjEuTGlzdFdvcmtzcGFjZXNSZXNwb25zZRJTCgxHZXRXb3Jrc3BhY2USIC5wbGF0Zm9ybS52MS5HZXRXb3Jrc3BhY2VSZXF1ZXN0GiEucGxhdGZvcm0udjEuR2V0V29ya3NwYWNlUmVzcG9uc2USXAoPQ3JlYXRlV29ya3NwYWNlEiMucGxhdGZvcm0udjEuQ3JlYXRlV29ya3NwYWNlUmVxdWVzdBokLnBsYXRmb3JtLnYxLkNyZWF0ZVdvcmtzcGFjZVJlc3BvbnNlElwKD1VwZGF0ZVdvcmtzcGFjZRIjLnBsYXRmb3JtLnYxLlVwZGF0ZVdvcmtzcGFjZVJlcXVlc3QaJC5wbGF0Zm9ybS52MS5VcGRhdGVXb3Jrc3BhY2VSZXNwb25zZRJfChBBcmNoaXZlV29ya3NwYWNlEiQucGxhdGZvcm0udjEuQXJjaGl2ZVdvcmtzcGFjZVJlcXVlc3QaJS5wbGF0Zm9ybS52MS5BcmNoaXZlV29ya3NwYWNlUmVzcG9uc2USawoUTGlzdFdvcmtzcGFjZU1lbWJlcnMSKC5wbGF0Zm9ybS52MS5MaXN0V29ya3NwYWNlTWVtYmVyc1JlcXVlc3QaKS5wbGF0Zm9ybS52MS5MaXN0V29ya3NwYWNlTWVtYmVyc1Jlc3BvbnNlEmUKEkFkZFdvcmtzcGFjZU1lbWJlchImLnBsYXRmb3JtLnYxLkFkZFdvcmtzcGFjZU1lbWJlclJlcXVlc3QaJy5wbGF0Zm9ybS52MS5BZGRXb3Jrc3BhY2VNZW1iZXJSZXNwb25zZRJ6ChlDaGFuZ2VXb3Jrc3BhY2VNZW1iZXJSb2xlEi0ucGxhdGZvcm0udjEuQ2hhbmdlV29ya3NwYWNlTWVtYmVyUm9sZVJlcXVlc3QaLi5wbGF0Zm9ybS52MS5DaGFuZ2VXb3Jrc3BhY2VNZW1iZXJSb2xlUmVzcG9uc2USbgoVUmVtb3ZlV29ya3NwYWNlTWVtYmVyEikucGxhdGZvcm0udjEuUmVtb3ZlV29ya3NwYWNlTWVtYmVyUmVxdWVzdBoqLnBsYXRmb3JtLnYxLlJlbW92ZVdvcmtzcGFjZU1lbWJlclJlc3BvbnNlMsQLChJBcHBsaWNhdGlvblNlcnZpY2USXwoQTGlzdEFwcGxpY2F0aW9ucxIkLnBsYXRmb3JtLnYxLkxpc3RBcHBsaWNhdGlvbnNSZXF1ZXN0GiUucGxhdGZvcm0udjEuTGlzdEFwcGxpY2F0aW9uc1Jlc3BvbnNlElkKDkdldEFwcGxpY2F0aW9uEiIucGxhdGZvcm0udjEuR2V0QXBwbGljYXRpb25SZXF1ZXN0GiMucGxhdGZvcm0udjEuR2V0QXBwbGljYXRpb25SZXNwb25zZRJiChFDcmVhdGVBcHBsaWNhdGlvbhIlLnBsYXRmb3JtLnYxLkNyZWF0ZUFwcGxpY2F0aW9uUmVxdWVzdBomLnBsYXRmb3JtLnYxLkNyZWF0ZUFwcGxpY2F0aW9uUmVzcG9uc2USYgoRVXBkYXRlQXBwbGljYXRpb24SJS5wbGF0Zm9ybS52MS5VcGRhdGVBcHBsaWNhdGlvblJlcXVlc3QaJi5wbGF0Zm9ybS52MS5VcGRhdGVBcHBsaWNhdGlvblJlc3BvbnNlEmUKEkFyY2hpdmVBcHBsaWNhdGlvbhImLnBsYXRmb3JtLnYxLkFyY2hpdmVBcHBsaWNhdGlvblJlcXVlc3QaJy5wbGF0Zm9ybS52MS5BcmNoaXZlQXBwbGljYXRpb25SZXNwb25zZRJiChFEZWxldGVBcHBsaWNhdGlvbhIlLnBsYXRmb3JtLnYxLkRlbGV0ZUFwcGxpY2F0aW9uUmVxdWVzdBomLnBsYXRmb3JtLnYxLkRlbGV0ZUFwcGxpY2F0aW9uUmVzcG9uc2USdwoYRGVsZXRlQXBwbGljYXRpb25Wb2x1bWVzEiwucGxhdGZvcm0udjEuRGVsZXRlQXBwbGljYXRpb25Wb2x1bWVzUmVxdWVzdBotLnBsYXRmb3JtLnYxLkRlbGV0ZUFwcGxpY2F0aW9uVm9sdW1lc1Jlc3BvbnNlEnEKFkxpc3RBcHBsaWNhdGlvbk1lbWJlcnMSKi5wbGF0Zm9ybS52MS5MaXN0QXBwbGljYXRpb25NZW1iZXJzUmVxdWVzdBorLnBsYXRmb3JtLnYxLkxpc3RBcHBsaWNhdGlvbk1lbWJlcnNSZXNwb25zZRJrChRTZXRBcHBsaWNhdGlvbk1lbWJlchIoLnBsYXRmb3JtLnYxLlNldEFwcGxpY2F0aW9uTWVtYmVyUmVxdWVzdBopLnBsYXRmb3JtLnYxLlNldEFwcGxpY2F0aW9uTWVtYmVyUmVzcG9uc2USdAoXUmVtb3ZlQXBwbGljYXRpb25NZW1iZXISKy5wbGF0Zm9ybS52MS5SZW1vdmVBcHBsaWNhdGlvbk1lbWJlclJlcXVlc3QaLC5wbGF0Zm9ybS52MS5SZW1vdmVBcHBsaWNhdGlvbk1lbWJlclJlc3BvbnNlEoABChtMaXN0QXBwbGljYXRpb25FbnZpcm9ubWVudHMSLy5wbGF0Zm9ybS52MS5MaXN0QXBwbGljYXRpb25FbnZpcm9ubWVudHNSZXF1ZXN0GjAucGxhdGZvcm0udjEuTGlzdEFwcGxpY2F0aW9uRW52aXJvbm1lbnRzUmVzcG9uc2USgwEKHEVuYWJsZUFwcGxpY2F0aW9uRW52aXJvbm1lbnQSMC5wbGF0Zm9ybS52MS5FbmFibGVBcHBsaWNhdGlvbkVudmlyb25tZW50UmVxdWVzdBoxLnBsYXRmb3JtLnYxLkVuYWJsZUFwcGxpY2F0aW9uRW52aXJvbm1lbnRSZXNwb25zZRKGAQodRGlzYWJsZUFwcGxpY2F0aW9uRW52aXJvbm1lbnQSMS5wbGF0Zm9ybS52MS5EaXNhYmxlQXBwbGljYXRpb25FbnZpcm9ubWVudFJlcXVlc3QaMi5wbGF0Zm9ybS52MS5EaXNhYmxlQXBwbGljYXRpb25FbnZpcm9ubWVudFJlc3BvbnNlQjpaOGdpdGh1Yi5jb20veXVtbWUtZGV2L3l1bW1lL2dlbi9nby9wbGF0Zm9ybS92MTtwbGF0Zm9ybXYxYgZwcm90bzM", [file_platform_v1_runtime_config]);
+  fileDesc("ChtwbGF0Zm9ybS92MS9yZXNvdXJjZXMucHJvdG8SC3BsYXRmb3JtLnYxIrYBCglXb3Jrc3BhY2USCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRIMCgRzbHVnGAMgASgJEhMKC2Rlc2NyaXB0aW9uGAQgASgJEg4KBnN0YXR1cxgFIAEoCRIQCghyZXZpc2lvbhgGIAEoAxIMCgRyb2xlGAcgASgJEhQKDGNhcGFiaWxpdGllcxgIIAMoCRISCgpjcmVhdGVkX2F0GAkgASgJEhIKCnVwZGF0ZWRfYXQYCiABKAkinQMKGUFwcGxpY2F0aW9uUnVudGltZVN1bW1hcnkSFAoMcnVudGltZV90eXBlGAEgASgJEhYKDmRlZmF1bHRfZG9tYWluGAIgASgJEhYKDm9ic2VydmVkX3N0YXRlGAMgASgJEhUKDWRlc2lyZWRfc3RhdGUYBCABKAkSGgoSc2VydmluZ19yZWxlYXNlX2lkGAUgASgJEh8KF3NlcnZpbmdfY29uZmlnX3JldmlzaW9uGAYgASgDEh4KFmxhdGVzdF9jb25maWdfcmV2aXNpb24YByABKAMSHwoXbGF0ZXN0X2NvbmZpZ19jb25maXJtZWQYCCABKAgSEgoKZ2VuZXJhdGlvbhgJIAEoAxIbChNvYnNlcnZlZF9nZW5lcmF0aW9uGAogASgDEhgKEGxhc3Rfb2JzZXJ2ZWRfYXQYCyABKAkSFQoNaW50ZXJuYWxfaG9zdBgMIAEoCRIUCgxzZXJ2aWNlX3BvcnQYDSABKAUSLQoLZXh0cmFfcG9ydHMYDiADKAsyGC5wbGF0Zm9ybS52MS5SdW50aW1lUG9ydCL3AgoLQXBwbGljYXRpb24SCgoCaWQYASABKAkSFAoMd29ya3NwYWNlX2lkGAIgASgJEgwKBG5hbWUYAyABKAkSEwoLZGVzY3JpcHRpb24YBCABKAkSDgoGc3RhdHVzGAUgASgJEhAKCHJldmlzaW9uGAYgASgDEhQKDGNhcGFiaWxpdGllcxgHIAMoCRISCgpjcmVhdGVkX2F0GAggASgJEhIKCnVwZGF0ZWRfYXQYCSABKAkSFgoOZGVsZXRpb25fcmVhZHkYCiABKAgSFgoOZGVsZXRpb25fc3RhdGUYCyABKAkSFgoOZGVsZXRpb25fZXJyb3IYDCABKAkSGAoQZGVsZXRpbmdfdm9sdW1lcxgNIAEoCBI3CgdzdW1tYXJ5GA4gASgLMiYucGxhdGZvcm0udjEuQXBwbGljYXRpb25SdW50aW1lU3VtbWFyeRITCgtkZXBsb3lfbW9kZRgPIAEoCRITCgt0ZW1wbGF0ZV9pZBgQIAEoCSJSChBBcHBsaWNhdGlvbkdyYW50EhYKDmFwcGxpY2F0aW9uX2lkGAEgASgJEhgKEGFwcGxpY2F0aW9uX25hbWUYAiABKAkSDAoEcm9sZRgDIAEoCSLPAQoPV29ya3NwYWNlTWVtYmVyEg8KB3VzZXJfaWQYASABKAkSEAoIdXNlcm5hbWUYAiABKAkSEwoLdXNlcl9zdGF0dXMYAyABKAkSDAoEcm9sZRgEIAEoCRIzCgxhcHBsaWNhdGlvbnMYBSADKAsyHS5wbGF0Zm9ybS52MS5BcHBsaWNhdGlvbkdyYW50EiEKGWluaGVyaXRzX2FsbF9hcHBsaWNhdGlvbnMYBiABKAgSHgoWYXBwbGljYXRpb25zX3RydW5jYXRlZBgHIAEoCCJsChFBcHBsaWNhdGlvbk1lbWJlchIPCgd1c2VyX2lkGAEgASgJEhAKCHVzZXJuYW1lGAIgASgJEhMKC3VzZXJfc3RhdHVzGAMgASgJEgwKBHJvbGUYBCABKAkSEQoJaW5oZXJpdGVkGAUgASgIIjYKFUxpc3RXb3Jrc3BhY2VzUmVxdWVzdBINCgVsaW1pdBgBIAEoBRIOCgZjdXJzb3IYAiABKAkiWQoWTGlzdFdvcmtzcGFjZXNSZXNwb25zZRIqCgp3b3Jrc3BhY2VzGAEgAygLMhYucGxhdGZvcm0udjEuV29ya3NwYWNlEhMKC25leHRfY3Vyc29yGAIgASgJIjkKE0dldFdvcmtzcGFjZVJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEgwKBHNsdWcYAiABKAkiQQoUR2V0V29ya3NwYWNlUmVzcG9uc2USKQoJd29ya3NwYWNlGAEgASgLMhYucGxhdGZvcm0udjEuV29ya3NwYWNlIkkKFkNyZWF0ZVdvcmtzcGFjZVJlcXVlc3QSDAoEbmFtZRgBIAEoCRIMCgRzbHVnGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJIkQKF0NyZWF0ZVdvcmtzcGFjZVJlc3BvbnNlEikKCXdvcmtzcGFjZRgBIAEoCzIWLnBsYXRmb3JtLnYxLldvcmtzcGFjZSJ6ChZVcGRhdGVXb3Jrc3BhY2VSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIMCgRuYW1lGAIgASgJEgwKBHNsdWcYAyABKAkSEwoLZGVzY3JpcHRpb24YBCABKAkSGQoRZXhwZWN0ZWRfcmV2aXNpb24YBSABKAMiRAoXVXBkYXRlV29ya3NwYWNlUmVzcG9uc2USKQoJd29ya3NwYWNlGAEgASgLMhYucGxhdGZvcm0udjEuV29ya3NwYWNlIkoKF0FyY2hpdmVXb3Jrc3BhY2VSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgCIAEoAyIaChhBcmNoaXZlV29ya3NwYWNlUmVzcG9uc2UiUgobTGlzdFdvcmtzcGFjZU1lbWJlcnNSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRINCgVsaW1pdBgCIAEoBRIOCgZjdXJzb3IYAyABKAkiYgocTGlzdFdvcmtzcGFjZU1lbWJlcnNSZXNwb25zZRItCgdtZW1iZXJzGAEgAygLMhwucGxhdGZvcm0udjEuV29ya3NwYWNlTWVtYmVyEhMKC25leHRfY3Vyc29yGAIgASgJIlEKGUFkZFdvcmtzcGFjZU1lbWJlclJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhAKCHVzZXJuYW1lGAIgASgJEgwKBHJvbGUYAyABKAkiSgoaQWRkV29ya3NwYWNlTWVtYmVyUmVzcG9uc2USLAoGbWVtYmVyGAEgASgLMhwucGxhdGZvcm0udjEuV29ya3NwYWNlTWVtYmVyIlcKIENoYW5nZVdvcmtzcGFjZU1lbWJlclJvbGVSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIPCgd1c2VyX2lkGAIgASgJEgwKBHJvbGUYAyABKAkiIwohQ2hhbmdlV29ya3NwYWNlTWVtYmVyUm9sZVJlc3BvbnNlIkUKHFJlbW92ZVdvcmtzcGFjZU1lbWJlclJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEg8KB3VzZXJfaWQYAiABKAkiHwodUmVtb3ZlV29ya3NwYWNlTWVtYmVyUmVzcG9uc2UiZQoXTGlzdEFwcGxpY2F0aW9uc1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEg0KBWxpbWl0GAIgASgFEg4KBmN1cnNvchgDIAEoCRIVCg1hcmNoaXZlZF9vbmx5GAQgASgIIl8KGExpc3RBcHBsaWNhdGlvbnNSZXNwb25zZRIuCgxhcHBsaWNhdGlvbnMYASADKAsyGC5wbGF0Zm9ybS52MS5BcHBsaWNhdGlvbhITCgtuZXh0X2N1cnNvchgCIAEoCSJfChVHZXRBcHBsaWNhdGlvblJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhgKEGFwcGxpY2F0aW9uX25hbWUYAyABKAkiRwoWR2V0QXBwbGljYXRpb25SZXNwb25zZRItCgthcHBsaWNhdGlvbhgBIAEoCzIYLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uIoEBChhDcmVhdGVBcHBsaWNhdGlvblJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEgwKBG5hbWUYAiABKAkSFwoPaWRlbXBvdGVuY3lfa2V5GAMgASgJEhMKC2RlcGxveV9tb2RlGAQgASgJEhMKC3RlbXBsYXRlX2lkGAUgASgJImYKGUNyZWF0ZUFwcGxpY2F0aW9uUmVzcG9uc2USLQoLYXBwbGljYXRpb24YASABKAsyGC5wbGF0Zm9ybS52MS5BcHBsaWNhdGlvbhIaChJjb25maWd1cmF0aW9uX3BhdGgYAiABKAkihgEKGFVwZGF0ZUFwcGxpY2F0aW9uUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSDAoEbmFtZRgDIAEoCRITCgtkZXNjcmlwdGlvbhgEIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgFIAEoAyJKChlVcGRhdGVBcHBsaWNhdGlvblJlc3BvbnNlEi0KC2FwcGxpY2F0aW9uGAEgASgLMhgucGxhdGZvcm0udjEuQXBwbGljYXRpb24iZAoZQXJjaGl2ZUFwcGxpY2F0aW9uUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSGQoRZXhwZWN0ZWRfcmV2aXNpb24YAyABKAMiHAoaQXJjaGl2ZUFwcGxpY2F0aW9uUmVzcG9uc2UiYwoYRGVsZXRlQXBwbGljYXRpb25SZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgDIAEoAyIqChlEZWxldGVBcHBsaWNhdGlvblJlc3BvbnNlEg0KBXN0YXRlGAEgASgJIoABCh9EZWxldGVBcHBsaWNhdGlvblZvbHVtZXNSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgDIAEoAxIUCgxjb25maXJtYXRpb24YBCABKAkiMQogRGVsZXRlQXBwbGljYXRpb25Wb2x1bWVzUmVzcG9uc2USDQoFc3RhdGUYASABKAkibAodTGlzdEFwcGxpY2F0aW9uTWVtYmVyc1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEg0KBWxpbWl0GAMgASgFEg4KBmN1cnNvchgEIAEoCSJmCh5MaXN0QXBwbGljYXRpb25NZW1iZXJzUmVzcG9uc2USLwoHbWVtYmVycxgBIAMoCzIeLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uTWVtYmVyEhMKC25leHRfY3Vyc29yGAIgASgJImoKG1NldEFwcGxpY2F0aW9uTWVtYmVyUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSDwoHdXNlcl9pZBgDIAEoCRIMCgRyb2xlGAQgASgJIh4KHFNldEFwcGxpY2F0aW9uTWVtYmVyUmVzcG9uc2UiXwoeUmVtb3ZlQXBwbGljYXRpb25NZW1iZXJSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIPCgd1c2VyX2lkGAMgASgJIiEKH1JlbW92ZUFwcGxpY2F0aW9uTWVtYmVyUmVzcG9uc2UiwAMKFkFwcGxpY2F0aW9uRW52aXJvbm1lbnQSFgoOZW52aXJvbm1lbnRfaWQYASABKAkSGAoQZW52aXJvbm1lbnRfc2x1ZxgCIAEoCRIYChBlbnZpcm9ubWVudF9uYW1lGAMgASgJEhIKCmNsdXN0ZXJfaWQYBCABKAkSFAoMY2x1c3Rlcl9uYW1lGAUgASgJEhYKDmFkZHJlc3Nfc3VmZml4GAYgASgJEhYKDmRlZmF1bHRfZG9tYWluGAcgASgJEhUKDWludGVybmFsX2hvc3QYCCABKAkSEgoKaXNfZGVmYXVsdBgJIAEoCBIOCgZzdGF0dXMYCiABKAkSFgoOb2JzZXJ2ZWRfc3RhdGUYCyABKAkSGgoSc2VydmluZ19yZWxlYXNlX2lkGAwgASgJEhgKEGRlc2lyZWRfcmVwbGljYXMYDSABKAUSFgoOcmVhZHlfcmVwbGljYXMYDiABKAUSHgoWbGF0ZXN0X2NvbmZpZ19yZXZpc2lvbhgPIAEoAxIfChdsYXRlc3RfY29uZmlnX2NvbmZpcm1lZBgQIAEoCBIeChZhY3RpdmVfb3BlcmF0aW9uX3N0YXRlGBEgASgJIlIKIkxpc3RBcHBsaWNhdGlvbkVudmlyb25tZW50c1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJImAKI0xpc3RBcHBsaWNhdGlvbkVudmlyb25tZW50c1Jlc3BvbnNlEjkKDGVudmlyb25tZW50cxgBIAMoCzIjLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uRW52aXJvbm1lbnQiawojRW5hYmxlQXBwbGljYXRpb25FbnZpcm9ubWVudFJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhYKDmVudmlyb25tZW50X2lkGAMgASgJImAKJEVuYWJsZUFwcGxpY2F0aW9uRW52aXJvbm1lbnRSZXNwb25zZRI4CgtlbnZpcm9ubWVudBgBIAEoCzIjLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uRW52aXJvbm1lbnQibAokRGlzYWJsZUFwcGxpY2F0aW9uRW52aXJvbm1lbnRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgDIAEoCSInCiVEaXNhYmxlQXBwbGljYXRpb25FbnZpcm9ubWVudFJlc3BvbnNlIrYEChVBcHBsaWNhdGlvbkRlcGxveW1lbnQSCgoCaWQYASABKAkSFAoMd29ya3NwYWNlX2lkGAIgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAMgASgJEhYKDmVudmlyb25tZW50X2lkGAQgASgJEhgKEGVudmlyb25tZW50X3NsdWcYBSABKAkSEgoKY2x1c3Rlcl9pZBgGIAEoCRIUCgxjbHVzdGVyX25hbWUYByABKAkSDAoEc2x1ZxgIIAEoCRIMCgRuYW1lGAkgASgJEhMKC2Rlc2NyaXB0aW9uGAogASgJEhYKDmFkZHJlc3Nfc3VmZml4GAsgASgJEhYKDmRlZmF1bHRfZG9tYWluGAwgASgJEhUKDWludGVybmFsX2hvc3QYDSABKAkSDgoGc3RhdHVzGA4gASgJEhYKDm9ic2VydmVkX3N0YXRlGA8gASgJEhoKEnNlcnZpbmdfcmVsZWFzZV9pZBgQIAEoCRIYChBkZXNpcmVkX3JlcGxpY2FzGBEgASgFEhYKDnJlYWR5X3JlcGxpY2FzGBIgASgFEh4KFmxhdGVzdF9jb25maWdfcmV2aXNpb24YEyABKAMSHwoXbGF0ZXN0X2NvbmZpZ19jb25maXJtZWQYFCABKAgSHgoWYWN0aXZlX29wZXJhdGlvbl9zdGF0ZRgVIAEoCRIQCghyZXZpc2lvbhgWIAEoAxISCgpjcmVhdGVkX2F0GBcgASgJEhIKCnVwZGF0ZWRfYXQYGCABKAkiaQohTGlzdEFwcGxpY2F0aW9uRGVwbG95bWVudHNSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgDIAEoCSJdCiJMaXN0QXBwbGljYXRpb25EZXBsb3ltZW50c1Jlc3BvbnNlEjcKC2RlcGxveW1lbnRzGAEgAygLMiIucGxhdGZvcm0udjEuQXBwbGljYXRpb25EZXBsb3ltZW50Is4BCiJDcmVhdGVBcHBsaWNhdGlvbkRlcGxveW1lbnRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgDIAEoCRISCgpjbHVzdGVyX2lkGAQgASgJEgwKBHNsdWcYBSABKAkSDAoEbmFtZRgGIAEoCRITCgtkZXNjcmlwdGlvbhgHIAEoCRIdChVjbG9uZV9mcm9tX2RlcGxveW1lbnQYCCABKAkiXQojQ3JlYXRlQXBwbGljYXRpb25EZXBsb3ltZW50UmVzcG9uc2USNgoKZGVwbG95bWVudBgBIAEoCzIiLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uRGVwbG95bWVudCLBAQoiVXBkYXRlQXBwbGljYXRpb25EZXBsb3ltZW50UmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSFgoOZW52aXJvbm1lbnRfaWQYAyABKAkSFwoPZGVwbG95bWVudF9uYW1lGAQgASgJEgwKBG5hbWUYBSABKAkSEwoLZGVzY3JpcHRpb24YBiABKAkSGQoRZXhwZWN0ZWRfcmV2aXNpb24YByABKAMiXQojVXBkYXRlQXBwbGljYXRpb25EZXBsb3ltZW50UmVzcG9uc2USNgoKZGVwbG95bWVudBgBIAEoCzIiLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uRGVwbG95bWVudCKbAQoiRGVsZXRlQXBwbGljYXRpb25EZXBsb3ltZW50UmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSFgoOZW52aXJvbm1lbnRfaWQYAyABKAkSFwoPZGVwbG95bWVudF9uYW1lGAQgASgJEhYKDmRlbGV0ZV92b2x1bWVzGAUgASgIIjQKI0RlbGV0ZUFwcGxpY2F0aW9uRGVwbG95bWVudFJlc3BvbnNlEg0KBXN0YXRlGAEgASgJMp8HChBXb3Jrc3BhY2VTZXJ2aWNlElkKDkxpc3RXb3Jrc3BhY2VzEiIucGxhdGZvcm0udjEuTGlzdFdvcmtzcGFjZXNSZXF1ZXN0GiMucGxhdGZvcm0udjEuTGlzdFdvcmtzcGFjZXNSZXNwb25zZRJTCgxHZXRXb3Jrc3BhY2USIC5wbGF0Zm9ybS52MS5HZXRXb3Jrc3BhY2VSZXF1ZXN0GiEucGxhdGZvcm0udjEuR2V0V29ya3NwYWNlUmVzcG9uc2USXAoPQ3JlYXRlV29ya3NwYWNlEiMucGxhdGZvcm0udjEuQ3JlYXRlV29ya3NwYWNlUmVxdWVzdBokLnBsYXRmb3JtLnYxLkNyZWF0ZVdvcmtzcGFjZVJlc3BvbnNlElwKD1VwZGF0ZVdvcmtzcGFjZRIjLnBsYXRmb3JtLnYxLlVwZGF0ZVdvcmtzcGFjZVJlcXVlc3QaJC5wbGF0Zm9ybS52MS5VcGRhdGVXb3Jrc3BhY2VSZXNwb25zZRJfChBBcmNoaXZlV29ya3NwYWNlEiQucGxhdGZvcm0udjEuQXJjaGl2ZVdvcmtzcGFjZVJlcXVlc3QaJS5wbGF0Zm9ybS52MS5BcmNoaXZlV29ya3NwYWNlUmVzcG9uc2USawoUTGlzdFdvcmtzcGFjZU1lbWJlcnMSKC5wbGF0Zm9ybS52MS5MaXN0V29ya3NwYWNlTWVtYmVyc1JlcXVlc3QaKS5wbGF0Zm9ybS52MS5MaXN0V29ya3NwYWNlTWVtYmVyc1Jlc3BvbnNlEmUKEkFkZFdvcmtzcGFjZU1lbWJlchImLnBsYXRmb3JtLnYxLkFkZFdvcmtzcGFjZU1lbWJlclJlcXVlc3QaJy5wbGF0Zm9ybS52MS5BZGRXb3Jrc3BhY2VNZW1iZXJSZXNwb25zZRJ6ChlDaGFuZ2VXb3Jrc3BhY2VNZW1iZXJSb2xlEi0ucGxhdGZvcm0udjEuQ2hhbmdlV29ya3NwYWNlTWVtYmVyUm9sZVJlcXVlc3QaLi5wbGF0Zm9ybS52MS5DaGFuZ2VXb3Jrc3BhY2VNZW1iZXJSb2xlUmVzcG9uc2USbgoVUmVtb3ZlV29ya3NwYWNlTWVtYmVyEikucGxhdGZvcm0udjEuUmVtb3ZlV29ya3NwYWNlTWVtYmVyUmVxdWVzdBoqLnBsYXRmb3JtLnYxLlJlbW92ZVdvcmtzcGFjZU1lbWJlclJlc3BvbnNlMswPChJBcHBsaWNhdGlvblNlcnZpY2USXwoQTGlzdEFwcGxpY2F0aW9ucxIkLnBsYXRmb3JtLnYxLkxpc3RBcHBsaWNhdGlvbnNSZXF1ZXN0GiUucGxhdGZvcm0udjEuTGlzdEFwcGxpY2F0aW9uc1Jlc3BvbnNlElkKDkdldEFwcGxpY2F0aW9uEiIucGxhdGZvcm0udjEuR2V0QXBwbGljYXRpb25SZXF1ZXN0GiMucGxhdGZvcm0udjEuR2V0QXBwbGljYXRpb25SZXNwb25zZRJiChFDcmVhdGVBcHBsaWNhdGlvbhIlLnBsYXRmb3JtLnYxLkNyZWF0ZUFwcGxpY2F0aW9uUmVxdWVzdBomLnBsYXRmb3JtLnYxLkNyZWF0ZUFwcGxpY2F0aW9uUmVzcG9uc2USYgoRVXBkYXRlQXBwbGljYXRpb24SJS5wbGF0Zm9ybS52MS5VcGRhdGVBcHBsaWNhdGlvblJlcXVlc3QaJi5wbGF0Zm9ybS52MS5VcGRhdGVBcHBsaWNhdGlvblJlc3BvbnNlEmUKEkFyY2hpdmVBcHBsaWNhdGlvbhImLnBsYXRmb3JtLnYxLkFyY2hpdmVBcHBsaWNhdGlvblJlcXVlc3QaJy5wbGF0Zm9ybS52MS5BcmNoaXZlQXBwbGljYXRpb25SZXNwb25zZRJiChFEZWxldGVBcHBsaWNhdGlvbhIlLnBsYXRmb3JtLnYxLkRlbGV0ZUFwcGxpY2F0aW9uUmVxdWVzdBomLnBsYXRmb3JtLnYxLkRlbGV0ZUFwcGxpY2F0aW9uUmVzcG9uc2USdwoYRGVsZXRlQXBwbGljYXRpb25Wb2x1bWVzEiwucGxhdGZvcm0udjEuRGVsZXRlQXBwbGljYXRpb25Wb2x1bWVzUmVxdWVzdBotLnBsYXRmb3JtLnYxLkRlbGV0ZUFwcGxpY2F0aW9uVm9sdW1lc1Jlc3BvbnNlEnEKFkxpc3RBcHBsaWNhdGlvbk1lbWJlcnMSKi5wbGF0Zm9ybS52MS5MaXN0QXBwbGljYXRpb25NZW1iZXJzUmVxdWVzdBorLnBsYXRmb3JtLnYxLkxpc3RBcHBsaWNhdGlvbk1lbWJlcnNSZXNwb25zZRJrChRTZXRBcHBsaWNhdGlvbk1lbWJlchIoLnBsYXRmb3JtLnYxLlNldEFwcGxpY2F0aW9uTWVtYmVyUmVxdWVzdBopLnBsYXRmb3JtLnYxLlNldEFwcGxpY2F0aW9uTWVtYmVyUmVzcG9uc2USdAoXUmVtb3ZlQXBwbGljYXRpb25NZW1iZXISKy5wbGF0Zm9ybS52MS5SZW1vdmVBcHBsaWNhdGlvbk1lbWJlclJlcXVlc3QaLC5wbGF0Zm9ybS52MS5SZW1vdmVBcHBsaWNhdGlvbk1lbWJlclJlc3BvbnNlEoABChtMaXN0QXBwbGljYXRpb25FbnZpcm9ubWVudHMSLy5wbGF0Zm9ybS52MS5MaXN0QXBwbGljYXRpb25FbnZpcm9ubWVudHNSZXF1ZXN0GjAucGxhdGZvcm0udjEuTGlzdEFwcGxpY2F0aW9uRW52aXJvbm1lbnRzUmVzcG9uc2USgwEKHEVuYWJsZUFwcGxpY2F0aW9uRW52aXJvbm1lbnQSMC5wbGF0Zm9ybS52MS5FbmFibGVBcHBsaWNhdGlvbkVudmlyb25tZW50UmVxdWVzdBoxLnBsYXRmb3JtLnYxLkVuYWJsZUFwcGxpY2F0aW9uRW52aXJvbm1lbnRSZXNwb25zZRKGAQodRGlzYWJsZUFwcGxpY2F0aW9uRW52aXJvbm1lbnQSMS5wbGF0Zm9ybS52MS5EaXNhYmxlQXBwbGljYXRpb25FbnZpcm9ubWVudFJlcXVlc3QaMi5wbGF0Zm9ybS52MS5EaXNhYmxlQXBwbGljYXRpb25FbnZpcm9ubWVudFJlc3BvbnNlEn0KGkxpc3RBcHBsaWNhdGlvbkRlcGxveW1lbnRzEi4ucGxhdGZvcm0udjEuTGlzdEFwcGxpY2F0aW9uRGVwbG95bWVudHNSZXF1ZXN0Gi8ucGxhdGZvcm0udjEuTGlzdEFwcGxpY2F0aW9uRGVwbG95bWVudHNSZXNwb25zZRKAAQobQ3JlYXRlQXBwbGljYXRpb25EZXBsb3ltZW50Ei8ucGxhdGZvcm0udjEuQ3JlYXRlQXBwbGljYXRpb25EZXBsb3ltZW50UmVxdWVzdBowLnBsYXRmb3JtLnYxLkNyZWF0ZUFwcGxpY2F0aW9uRGVwbG95bWVudFJlc3BvbnNlEoABChtVcGRhdGVBcHBsaWNhdGlvbkRlcGxveW1lbnQSLy5wbGF0Zm9ybS52MS5VcGRhdGVBcHBsaWNhdGlvbkRlcGxveW1lbnRSZXF1ZXN0GjAucGxhdGZvcm0udjEuVXBkYXRlQXBwbGljYXRpb25EZXBsb3ltZW50UmVzcG9uc2USgAEKG0RlbGV0ZUFwcGxpY2F0aW9uRGVwbG95bWVudBIvLnBsYXRmb3JtLnYxLkRlbGV0ZUFwcGxpY2F0aW9uRGVwbG95bWVudFJlcXVlc3QaMC5wbGF0Zm9ybS52MS5EZWxldGVBcHBsaWNhdGlvbkRlcGxveW1lbnRSZXNwb25zZUI6WjhnaXRodWIuY29tL3l1bW1lLWRldi95dW1tZS9nZW4vZ28vcGxhdGZvcm0vdjE7cGxhdGZvcm12MWIGcHJvdG8z", [file_platform_v1_runtime_config]);
 
 /**
  * @generated from message platform.v1.Workspace
@@ -1462,6 +1462,389 @@ export const DisableApplicationEnvironmentResponseSchema: GenMessage<DisableAppl
   messageDesc(file_platform_v1_resources, 50);
 
 /**
+ * One deployment slot of an application in one environment: an immutable
+ * (environment_id, cluster_id) binding with its own runtime summary. The
+ * built-in default deployment (slug "default") always exists and cannot be
+ * deleted; non-default slots carry an independent 6-char address suffix and
+ * their own runtime config, releases, operations, runtime state and domain
+ * claims, scoped by deployment_name.
+ *
+ * @generated from message platform.v1.ApplicationDeployment
+ */
+export type ApplicationDeployment = Message<"platform.v1.ApplicationDeployment"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string workspace_id = 2;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string application_id = 3;
+   */
+  applicationId: string;
+
+  /**
+   * @generated from field: string environment_id = 4;
+   */
+  environmentId: string;
+
+  /**
+   * @generated from field: string environment_slug = 5;
+   */
+  environmentSlug: string;
+
+  /**
+   * @generated from field: string cluster_id = 6;
+   */
+  clusterId: string;
+
+  /**
+   * @generated from field: string cluster_name = 7;
+   */
+  clusterName: string;
+
+  /**
+   * @generated from field: string slug = 8;
+   */
+  slug: string;
+
+  /**
+   * @generated from field: string name = 9;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string description = 10;
+   */
+  description: string;
+
+  /**
+   * @generated from field: string address_suffix = 11;
+   */
+  addressSuffix: string;
+
+  /**
+   * @generated from field: string default_domain = 12;
+   */
+  defaultDomain: string;
+
+  /**
+   * @generated from field: string internal_host = 13;
+   */
+  internalHost: string;
+
+  /**
+   * @generated from field: string status = 14;
+   */
+  status: string;
+
+  /**
+   * @generated from field: string observed_state = 15;
+   */
+  observedState: string;
+
+  /**
+   * @generated from field: string serving_release_id = 16;
+   */
+  servingReleaseId: string;
+
+  /**
+   * @generated from field: int32 desired_replicas = 17;
+   */
+  desiredReplicas: number;
+
+  /**
+   * @generated from field: int32 ready_replicas = 18;
+   */
+  readyReplicas: number;
+
+  /**
+   * @generated from field: int64 latest_config_revision = 19;
+   */
+  latestConfigRevision: bigint;
+
+  /**
+   * @generated from field: bool latest_config_confirmed = 20;
+   */
+  latestConfigConfirmed: boolean;
+
+  /**
+   * @generated from field: string active_operation_state = 21;
+   */
+  activeOperationState: string;
+
+  /**
+   * @generated from field: int64 revision = 22;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: string created_at = 23;
+   */
+  createdAt: string;
+
+  /**
+   * @generated from field: string updated_at = 24;
+   */
+  updatedAt: string;
+};
+
+/**
+ * Describes the message platform.v1.ApplicationDeployment.
+ * Use `create(ApplicationDeploymentSchema)` to create a new message.
+ */
+export const ApplicationDeploymentSchema: GenMessage<ApplicationDeployment> = /*@__PURE__*/
+  messageDesc(file_platform_v1_resources, 51);
+
+/**
+ * @generated from message platform.v1.ListApplicationDeploymentsRequest
+ */
+export type ListApplicationDeploymentsRequest = Message<"platform.v1.ListApplicationDeploymentsRequest"> & {
+  /**
+   * @generated from field: string workspace_id = 1;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string application_id = 2;
+   */
+  applicationId: string;
+
+  /**
+   * @generated from field: string environment_id = 3;
+   */
+  environmentId: string;
+};
+
+/**
+ * Describes the message platform.v1.ListApplicationDeploymentsRequest.
+ * Use `create(ListApplicationDeploymentsRequestSchema)` to create a new message.
+ */
+export const ListApplicationDeploymentsRequestSchema: GenMessage<ListApplicationDeploymentsRequest> = /*@__PURE__*/
+  messageDesc(file_platform_v1_resources, 52);
+
+/**
+ * @generated from message platform.v1.ListApplicationDeploymentsResponse
+ */
+export type ListApplicationDeploymentsResponse = Message<"platform.v1.ListApplicationDeploymentsResponse"> & {
+  /**
+   * @generated from field: repeated platform.v1.ApplicationDeployment deployments = 1;
+   */
+  deployments: ApplicationDeployment[];
+};
+
+/**
+ * Describes the message platform.v1.ListApplicationDeploymentsResponse.
+ * Use `create(ListApplicationDeploymentsResponseSchema)` to create a new message.
+ */
+export const ListApplicationDeploymentsResponseSchema: GenMessage<ListApplicationDeploymentsResponse> = /*@__PURE__*/
+  messageDesc(file_platform_v1_resources, 53);
+
+/**
+ * cluster_id pins the immutable target cluster (must belong to the
+ * environment's clusters); an empty cluster_id resolves to the environment's
+ * default cluster. clone_from_deployment optionally seeds the new slot with a
+ * draft copy of an existing deployment's latest confirmed config (custom
+ * domains stripped, sensitive values re-encrypted).
+ *
+ * @generated from message platform.v1.CreateApplicationDeploymentRequest
+ */
+export type CreateApplicationDeploymentRequest = Message<"platform.v1.CreateApplicationDeploymentRequest"> & {
+  /**
+   * @generated from field: string workspace_id = 1;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string application_id = 2;
+   */
+  applicationId: string;
+
+  /**
+   * @generated from field: string environment_id = 3;
+   */
+  environmentId: string;
+
+  /**
+   * @generated from field: string cluster_id = 4;
+   */
+  clusterId: string;
+
+  /**
+   * @generated from field: string slug = 5;
+   */
+  slug: string;
+
+  /**
+   * @generated from field: string name = 6;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string description = 7;
+   */
+  description: string;
+
+  /**
+   * @generated from field: string clone_from_deployment = 8;
+   */
+  cloneFromDeployment: string;
+};
+
+/**
+ * Describes the message platform.v1.CreateApplicationDeploymentRequest.
+ * Use `create(CreateApplicationDeploymentRequestSchema)` to create a new message.
+ */
+export const CreateApplicationDeploymentRequestSchema: GenMessage<CreateApplicationDeploymentRequest> = /*@__PURE__*/
+  messageDesc(file_platform_v1_resources, 54);
+
+/**
+ * @generated from message platform.v1.CreateApplicationDeploymentResponse
+ */
+export type CreateApplicationDeploymentResponse = Message<"platform.v1.CreateApplicationDeploymentResponse"> & {
+  /**
+   * @generated from field: platform.v1.ApplicationDeployment deployment = 1;
+   */
+  deployment?: ApplicationDeployment | undefined;
+};
+
+/**
+ * Describes the message platform.v1.CreateApplicationDeploymentResponse.
+ * Use `create(CreateApplicationDeploymentResponseSchema)` to create a new message.
+ */
+export const CreateApplicationDeploymentResponseSchema: GenMessage<CreateApplicationDeploymentResponse> = /*@__PURE__*/
+  messageDesc(file_platform_v1_resources, 55);
+
+/**
+ * Only name and description are mutable, guarded by expected_revision;
+ * environment_id, cluster_id and slug are strictly immutable.
+ *
+ * @generated from message platform.v1.UpdateApplicationDeploymentRequest
+ */
+export type UpdateApplicationDeploymentRequest = Message<"platform.v1.UpdateApplicationDeploymentRequest"> & {
+  /**
+   * @generated from field: string workspace_id = 1;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string application_id = 2;
+   */
+  applicationId: string;
+
+  /**
+   * @generated from field: string environment_id = 3;
+   */
+  environmentId: string;
+
+  /**
+   * @generated from field: string deployment_name = 4;
+   */
+  deploymentName: string;
+
+  /**
+   * @generated from field: string name = 5;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string description = 6;
+   */
+  description: string;
+
+  /**
+   * @generated from field: int64 expected_revision = 7;
+   */
+  expectedRevision: bigint;
+};
+
+/**
+ * Describes the message platform.v1.UpdateApplicationDeploymentRequest.
+ * Use `create(UpdateApplicationDeploymentRequestSchema)` to create a new message.
+ */
+export const UpdateApplicationDeploymentRequestSchema: GenMessage<UpdateApplicationDeploymentRequest> = /*@__PURE__*/
+  messageDesc(file_platform_v1_resources, 56);
+
+/**
+ * @generated from message platform.v1.UpdateApplicationDeploymentResponse
+ */
+export type UpdateApplicationDeploymentResponse = Message<"platform.v1.UpdateApplicationDeploymentResponse"> & {
+  /**
+   * @generated from field: platform.v1.ApplicationDeployment deployment = 1;
+   */
+  deployment?: ApplicationDeployment | undefined;
+};
+
+/**
+ * Describes the message platform.v1.UpdateApplicationDeploymentResponse.
+ * Use `create(UpdateApplicationDeploymentResponseSchema)` to create a new message.
+ */
+export const UpdateApplicationDeploymentResponseSchema: GenMessage<UpdateApplicationDeploymentResponse> = /*@__PURE__*/
+  messageDesc(file_platform_v1_resources, 57);
+
+/**
+ * Deleting the built-in "default" deployment is rejected; non-default slots
+ * must be stopped and free of in-flight operations. delete_volumes also
+ * deletes the slot's persistent volumes.
+ *
+ * @generated from message platform.v1.DeleteApplicationDeploymentRequest
+ */
+export type DeleteApplicationDeploymentRequest = Message<"platform.v1.DeleteApplicationDeploymentRequest"> & {
+  /**
+   * @generated from field: string workspace_id = 1;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string application_id = 2;
+   */
+  applicationId: string;
+
+  /**
+   * @generated from field: string environment_id = 3;
+   */
+  environmentId: string;
+
+  /**
+   * @generated from field: string deployment_name = 4;
+   */
+  deploymentName: string;
+
+  /**
+   * @generated from field: bool delete_volumes = 5;
+   */
+  deleteVolumes: boolean;
+};
+
+/**
+ * Describes the message platform.v1.DeleteApplicationDeploymentRequest.
+ * Use `create(DeleteApplicationDeploymentRequestSchema)` to create a new message.
+ */
+export const DeleteApplicationDeploymentRequestSchema: GenMessage<DeleteApplicationDeploymentRequest> = /*@__PURE__*/
+  messageDesc(file_platform_v1_resources, 58);
+
+/**
+ * @generated from message platform.v1.DeleteApplicationDeploymentResponse
+ */
+export type DeleteApplicationDeploymentResponse = Message<"platform.v1.DeleteApplicationDeploymentResponse"> & {
+  /**
+   * @generated from field: string state = 1;
+   */
+  state: string;
+};
+
+/**
+ * Describes the message platform.v1.DeleteApplicationDeploymentResponse.
+ * Use `create(DeleteApplicationDeploymentResponseSchema)` to create a new message.
+ */
+export const DeleteApplicationDeploymentResponseSchema: GenMessage<DeleteApplicationDeploymentResponse> = /*@__PURE__*/
+  messageDesc(file_platform_v1_resources, 59);
+
+/**
  * @generated from service platform.v1.WorkspaceService
  */
 export const WorkspaceService: GenService<{
@@ -1654,6 +2037,43 @@ export const ApplicationService: GenService<{
     methodKind: "unary";
     input: typeof DisableApplicationEnvironmentRequestSchema;
     output: typeof DisableApplicationEnvironmentResponseSchema;
+  },
+  /**
+   * Application × deployment slot management (single-app multi-deployment):
+   * list the deployment slots of one environment, or create, update or delete
+   * one. The (environment_id, cluster_id) binding and the slug are immutable
+   * after creation; the built-in "default" deployment cannot be deleted.
+   *
+   * @generated from rpc platform.v1.ApplicationService.ListApplicationDeployments
+   */
+  listApplicationDeployments: {
+    methodKind: "unary";
+    input: typeof ListApplicationDeploymentsRequestSchema;
+    output: typeof ListApplicationDeploymentsResponseSchema;
+  },
+  /**
+   * @generated from rpc platform.v1.ApplicationService.CreateApplicationDeployment
+   */
+  createApplicationDeployment: {
+    methodKind: "unary";
+    input: typeof CreateApplicationDeploymentRequestSchema;
+    output: typeof CreateApplicationDeploymentResponseSchema;
+  },
+  /**
+   * @generated from rpc platform.v1.ApplicationService.UpdateApplicationDeployment
+   */
+  updateApplicationDeployment: {
+    methodKind: "unary";
+    input: typeof UpdateApplicationDeploymentRequestSchema;
+    output: typeof UpdateApplicationDeploymentResponseSchema;
+  },
+  /**
+   * @generated from rpc platform.v1.ApplicationService.DeleteApplicationDeployment
+   */
+  deleteApplicationDeployment: {
+    methodKind: "unary";
+    input: typeof DeleteApplicationDeploymentRequestSchema;
+    output: typeof DeleteApplicationDeploymentResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_resources, 1);

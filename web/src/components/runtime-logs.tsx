@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useApplication } from "../pages/workspaces";
+import { useApplication, useApplicationDeployment, useApplicationEnvironment } from "../pages/workspaces";
 import { errorMessage, formatTime } from "../lib/platform";
 import { decodeLogChunks, formatLogClock, usePrefersReducedMotion, useRuntimeLogs } from "../lib/runtime";
 import { Button } from "./ui/button";
@@ -43,6 +43,8 @@ function highlightText(text: string, term: string) {
 // 应用运行日志：紧凑单行工具栏 + 关键词高亮 + 高级筛选 Popover + 实时跟随。
 export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
   const app = useApplication();
+  const { activeEnvironmentId } = useApplicationEnvironment();
+  const { activeDeploymentName } = useApplicationDeployment();
   const [podUid, setPodUid] = useState("");
   const [container, setContainer] = useState("");
   const [showTime, setShowTime] = useState(true);
@@ -58,7 +60,15 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
   const releaseOptionsId = useId();
   const following = allowFollow && !range.until && follow;
   const query = useRuntimeLogs(
-    { workspaceId: app.workspaceId, applicationId: app.id, podUid, container, ...range },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+      podUid,
+      container,
+      ...range,
+    },
     { follow: following },
   );
   const chunks = useMemo(() => query.data?.pages.flatMap((page) => page.chunks) ?? [], [query.data]);

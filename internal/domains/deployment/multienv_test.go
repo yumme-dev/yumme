@@ -11,6 +11,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
 )
@@ -21,14 +22,15 @@ import (
 // runtimeconfig domain changes.
 type envTestConfigs struct{}
 
-func (c envTestConfigs) LatestRevisionForEnv(tx *gorm.DB, ws, app, envID string) (int64, bool, error) {
+func (c envTestConfigs) LatestRevisionForSlot(tx *gorm.DB, ws, app, envID, deploymentSlug string) (int64, bool, error) {
+	deploy := naming.NormalizeDeploymentSlug(deploymentSlug)
 	var row struct {
 		Revision  int64 `gorm:"column:revision"`
 		Confirmed bool  `gorm:"column:confirmed"`
 	}
 	err := tx.Table("runtime_config_revisions").
 		Select("revision, confirmed").
-		Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, envID).
+		Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, envID, deploy).
 		Order("revision DESC").
 		First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -37,7 +39,8 @@ func (c envTestConfigs) LatestRevisionForEnv(tx *gorm.DB, ws, app, envID string)
 	return row.Revision, row.Confirmed, err
 }
 
-func (c envTestConfigs) MaterializeForDeploymentEnv(tx *gorm.DB, ws, app, envID string, rev int64) (runtimeconfig.Materialized, error) {
+func (c envTestConfigs) MaterializeForDeploymentSlot(tx *gorm.DB, ws, app, envID, deploymentSlug string, rev int64) (runtimeconfig.Materialized, error) {
+	deploy := naming.NormalizeDeploymentSlug(deploymentSlug)
 	var row struct {
 		Revision  int64  `gorm:"column:revision"`
 		Confirmed bool   `gorm:"column:confirmed"`
@@ -45,7 +48,7 @@ func (c envTestConfigs) MaterializeForDeploymentEnv(tx *gorm.DB, ws, app, envID 
 	}
 	err := tx.Table("runtime_config_revisions").
 		Select("revision, confirmed, spec").
-		Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND revision = ?", ws, app, envID, rev).
+		Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ? AND revision = ?", ws, app, envID, deploy, rev).
 		First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return runtimeconfig.Materialized{}, authorization.ErrNotFound

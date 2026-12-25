@@ -100,7 +100,7 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		if value == nil {
 			return workerprotocol.ErrProtocol
 		}
-		ack, err := g.config.Deployments.ApplyObservation(ctx, deploymentIdentity(s.identity, s.certificate), deployment.Observation{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, EnvironmentID: value.EnvironmentId, OperationID: value.OperationId, ReleaseID: value.ReleaseId, Generation: value.Generation, Seq: value.Seq, ClusterUID: value.ClusterNodeUid, DeploymentUID: value.DeploymentUid, PodUID: value.PodUid, Digest: value.Digest, CorrectGeneration: value.CorrectGeneration, ReadyReplicas: value.ReadyReplicas, Replicas: value.Replicas, OldPodsGone: value.OldPodsGone, ServiceEndpoints: value.ServiceEndpoints, Kind: value.Kind, ErrorCode: value.ErrorCode, CollectedAt: time.UnixMilli(value.CollectedUnixMilli).UTC()})
+		ack, err := g.config.Deployments.ApplyObservation(ctx, deploymentIdentity(s.identity, s.certificate), deployment.Observation{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, EnvironmentID: value.EnvironmentId, DeploymentName: value.DeploymentName, OperationID: value.OperationId, ReleaseID: value.ReleaseId, Generation: value.Generation, Seq: value.Seq, ClusterUID: value.ClusterNodeUid, DeploymentUID: value.DeploymentUid, PodUID: value.PodUid, Digest: value.Digest, CorrectGeneration: value.CorrectGeneration, ReadyReplicas: value.ReadyReplicas, Replicas: value.Replicas, OldPodsGone: value.OldPodsGone, ServiceEndpoints: value.ServiceEndpoints, Kind: value.Kind, ErrorCode: value.ErrorCode, CollectedAt: time.UnixMilli(value.CollectedUnixMilli).UTC()})
 		if err != nil {
 			return g.reject(s, "deployment", value.OperationId, value.Seq, err)
 		}
@@ -117,7 +117,7 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		if err != nil {
 			return err
 		}
-		ack, err := g.config.Deployments.ApplyRuntimeLog(ctx, deploymentIdentity(s.identity, s.certificate), deployment.RuntimeLogInput{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, EnvironmentID: value.EnvironmentId, OperationID: value.OperationId, ReleaseID: value.ReleaseId, PodReleaseID: value.PodReleaseId, Generation: value.Generation, PodUID: value.PodUid, Container: value.Container, RestartCount: value.RestartCount, Seq: value.Seq, Content: value.Content, Truncated: value.Truncated})
+		ack, err := g.config.Deployments.ApplyRuntimeLog(ctx, deploymentIdentity(s.identity, s.certificate), deployment.RuntimeLogInput{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, EnvironmentID: value.EnvironmentId, DeploymentName: value.DeploymentName, OperationID: value.OperationId, ReleaseID: value.ReleaseId, PodReleaseID: value.PodReleaseId, Generation: value.Generation, PodUID: value.PodUid, Container: value.Container, RestartCount: value.RestartCount, Seq: value.Seq, Content: value.Content, Truncated: value.Truncated})
 		if err != nil {
 			return g.reject(s, "runtime-log", id, value.Seq, err)
 		}
@@ -130,7 +130,7 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		if value == nil {
 			return workerprotocol.ErrProtocol
 		}
-		ack, err := g.config.Deployments.ApplyRuntimeMetric(ctx, deploymentIdentity(s.identity, s.certificate), deployment.RuntimeMetricInput{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, EnvironmentID: value.EnvironmentId, ReleaseID: value.ReleaseId, Generation: value.Generation, PodUID: value.PodUid, CPUNanoCores: value.CpuNanoCores, CPUWindowMillis: value.CpuWindowMillis, MemoryWorkingSetBytes: value.MemoryWorkingSetBytes, CollectedAt: time.UnixMilli(value.CollectedUnixMilli).UTC()})
+		ack, err := g.config.Deployments.ApplyRuntimeMetric(ctx, deploymentIdentity(s.identity, s.certificate), deployment.RuntimeMetricInput{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, EnvironmentID: value.EnvironmentId, DeploymentName: value.DeploymentName, ReleaseID: value.ReleaseId, Generation: value.Generation, PodUID: value.PodUid, CPUNanoCores: value.CpuNanoCores, CPUWindowMillis: value.CpuWindowMillis, MemoryWorkingSetBytes: value.MemoryWorkingSetBytes, CollectedAt: time.UnixMilli(value.CollectedUnixMilli).UTC()})
 		if err != nil {
 			return g.reject(s, "runtime-metric", value.PodUid, value.CollectedUnixMilli, err)
 		}
@@ -300,7 +300,7 @@ func (g *Gateway) sendDeployment(ctx context.Context, s *session, value deployme
 }
 func deploymentCommand(value deployment.Dispatch) *platformv1.WorkerDeploymentCommand {
 	view := value.Config.View
-	config := &platformv1.RuntimeConfig{WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, EnvironmentId: value.EnvironmentID, Revision: view.Revision, Confirmed: view.Confirmed, Type: view.Type, Port: view.Port, Replicas: runtimeconfig.EffectiveReplicas(view.Replicas), Command: view.Command, Args: view.Args, Domains: view.Domains, Probe: &platformv1.RuntimeProbe{Path: view.Probe.Path, InitialDelaySeconds: view.Probe.InitialDelaySeconds, PeriodSeconds: view.Probe.PeriodSeconds, TimeoutSeconds: view.Probe.TimeoutSeconds, FailureThreshold: view.Probe.FailureThreshold}, Resources: &platformv1.RuntimeResources{CpuRequestMilli: view.Resources.CPURequestMilli, CpuLimitMilli: view.Resources.CPULimitMilli, MemoryRequestMib: view.Resources.MemoryRequestMiB, MemoryLimitMib: view.Resources.MemoryLimitMiB}}
+	config := &platformv1.RuntimeConfig{WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, EnvironmentId: value.EnvironmentID, DeploymentName: view.DeploymentName, Revision: view.Revision, Confirmed: view.Confirmed, Type: view.Type, Port: view.Port, Replicas: runtimeconfig.EffectiveReplicas(view.Replicas), Command: view.Command, Args: view.Args, Domains: view.Domains, Probe: &platformv1.RuntimeProbe{Path: view.Probe.Path, InitialDelaySeconds: view.Probe.InitialDelaySeconds, PeriodSeconds: view.Probe.PeriodSeconds, TimeoutSeconds: view.Probe.TimeoutSeconds, FailureThreshold: view.Probe.FailureThreshold}, Resources: &platformv1.RuntimeResources{CpuRequestMilli: view.Resources.CPURequestMilli, CpuLimitMilli: view.Resources.CPULimitMilli, MemoryRequestMib: view.Resources.MemoryRequestMiB, MemoryLimitMib: view.Resources.MemoryLimitMiB}}
 	for _, volume := range view.Volumes {
 		config.Volumes = append(config.Volumes, &platformv1.RuntimeVolume{Name: volume.Name, MountPath: volume.MountPath, SizeGib: volume.SizeGiB})
 	}
@@ -316,7 +316,7 @@ func deploymentCommand(value deployment.Dispatch) *platformv1.WorkerDeploymentCo
 	for _, extra := range view.ExtraPorts {
 		config.ExtraPorts = append(config.ExtraPorts, &platformv1.RuntimePort{Name: extra.Name, Port: extra.Port})
 	}
-	message := &platformv1.WorkerDeploymentCommand{WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, OperationId: value.OperationID, ReleaseId: value.ReleaseID, Action: value.Action, Generation: value.Generation, NodeId: value.Placement.ClusterID, WorkerId: value.Placement.WorkerID, ClusterNodeUid: value.Placement.ClusterUID, Repository: value.Artifact.Repository, Digest: value.Artifact.Digest, Platform: value.Artifact.Platform, ImageRef: value.Artifact.ImageRef, RestartMarker: value.RestartMarker, Config: config, MaterializedVariables: value.Config.Variables, MaterializedFiles: value.Config.Files, SpaceSlug: value.SpaceSlug, AppName: value.AppName, NextEventSeq: value.NextEventSeq, EnvironmentSlug: value.EnvironmentSlug, EnvironmentId: value.EnvironmentID}
+	message := &platformv1.WorkerDeploymentCommand{WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, OperationId: value.OperationID, ReleaseId: value.ReleaseID, Action: value.Action, Generation: value.Generation, NodeId: value.Placement.ClusterID, WorkerId: value.Placement.WorkerID, ClusterNodeUid: value.Placement.ClusterUID, Repository: value.Artifact.Repository, Digest: value.Artifact.Digest, Platform: value.Artifact.Platform, ImageRef: value.Artifact.ImageRef, RestartMarker: value.RestartMarker, Config: config, MaterializedVariables: value.Config.Variables, MaterializedFiles: value.Config.Files, SpaceSlug: value.SpaceSlug, AppName: value.AppName, NextEventSeq: value.NextEventSeq, EnvironmentSlug: value.EnvironmentSlug, EnvironmentId: value.EnvironmentID, DeploymentName: value.DeploymentName}
 	// 入口 TLS 是控制面领取时汇聚的当下绑定；未一致绑定时如实下发 https=false，worker 不猜证书。
 	if value.TLS != nil {
 		message.Https = value.TLS.HTTPS

@@ -60,6 +60,7 @@ func sameRuntimeLogKey(a, b RuntimeLogEntry) bool {
 	return a.WorkspaceID == b.WorkspaceID &&
 		a.ApplicationID == b.ApplicationID &&
 		a.EnvironmentID == b.EnvironmentID &&
+		a.DeploymentName == b.DeploymentName &&
 		a.PodUID == b.PodUID &&
 		a.Container == b.Container &&
 		a.RestartCount == b.RestartCount &&
@@ -73,7 +74,7 @@ func sameEventKey(a, b EventEntry) bool {
 func sameMetricKey(a, b RuntimeMetricSample) bool {
 	// Samples are stored with millisecond precision (see Client), so the
 	// idempotency key uses the same granularity.
-	return a.EnvironmentID == b.EnvironmentID && a.PodUID == b.PodUID && a.CollectedAt.UnixMilli() == b.CollectedAt.UnixMilli()
+	return a.EnvironmentID == b.EnvironmentID && a.DeploymentName == b.DeploymentName && a.PodUID == b.PodUID && a.CollectedAt.UnixMilli() == b.CollectedAt.UnixMilli()
 }
 
 // ---------- LogStore ----------
@@ -174,6 +175,9 @@ func (s *MemoryStore) QueryRuntimeLogs(_ context.Context, q RuntimeLogQuery) ([]
 		if q.EnvironmentID != "" && e.EnvironmentID != q.EnvironmentID {
 			continue
 		}
+		if q.DeploymentName != "" && e.DeploymentName != q.DeploymentName {
+			continue
+		}
 		if q.ReleaseID != "" && e.ReleaseID != q.ReleaseID {
 			continue
 		}
@@ -204,15 +208,24 @@ func (s *MemoryStore) QueryRuntimeLogs(_ context.Context, q RuntimeLogQuery) ([]
 // LatestRuntimeLog implements LogStore. It returns the entry with the highest
 // Seq for the exact (workspace, application, pod, container, restart_count)
 // stream, or (nil, nil) when the stream has no stored entries. The returned
-// pointer references a copy, never the stored entry.
+// pointer references a copy, never the stored entry. It delegates to the
+// unscoped variant of LatestRuntimeLogForSlot.
 func (s *MemoryStore) LatestRuntimeLog(ctx context.Context, workspaceID, applicationID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
 	return s.LatestRuntimeLogForEnv(ctx, workspaceID, applicationID, "", podUID, container, restartCount)
 }
 
 // LatestRuntimeLogForEnv narrows LatestRuntimeLog to a single deployment
 // environment when environmentID is non-empty; empty environmentID preserves
-// legacy unscoped matching.
-func (s *MemoryStore) LatestRuntimeLogForEnv(_ context.Context, workspaceID, applicationID, environmentID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
+// legacy unscoped matching. It delegates to LatestRuntimeLogForSlot without a
+// deployment filter.
+func (s *MemoryStore) LatestRuntimeLogForEnv(ctx context.Context, workspaceID, applicationID, environmentID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
+	return s.LatestRuntimeLogForSlot(ctx, workspaceID, applicationID, environmentID, "", podUID, container, restartCount)
+}
+
+// LatestRuntimeLogForSlot narrows LatestRuntimeLog to one deployment slot:
+// non-empty environmentID and deploymentName each add an exact filter, empty
+// values preserve legacy unscoped matching.
+func (s *MemoryStore) LatestRuntimeLogForSlot(_ context.Context, workspaceID, applicationID, environmentID, deploymentName, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
 	if workspaceID == "" || applicationID == "" || podUID == "" || container == "" {
 		return nil, ErrMissingScope
 	}
@@ -226,6 +239,9 @@ func (s *MemoryStore) LatestRuntimeLogForEnv(_ context.Context, workspaceID, app
 			continue
 		}
 		if environmentID != "" && e.EnvironmentID != environmentID {
+			continue
+		}
+		if deploymentName != "" && e.DeploymentName != deploymentName {
 			continue
 		}
 		if best == nil || e.Seq > best.Seq {
@@ -288,6 +304,9 @@ func (s *MemoryStore) QueryEvents(_ context.Context, q EventQuery) ([]EventEntry
 		if q.EnvironmentID != "" && e.EnvironmentID != q.EnvironmentID {
 			continue
 		}
+		if q.DeploymentName != "" && e.DeploymentName != q.DeploymentName {
+			continue
+		}
 		if q.Stream != "" && e.Stream != q.Stream {
 			continue
 		}
@@ -348,6 +367,9 @@ func (s *MemoryStore) QueryRuntimeMetrics(_ context.Context, q RuntimeMetricQuer
 			continue
 		}
 		if q.EnvironmentID != "" && sample.EnvironmentID != q.EnvironmentID {
+			continue
+		}
+		if q.DeploymentName != "" && sample.DeploymentName != q.DeploymentName {
 			continue
 		}
 		if q.ReleaseID != "" && sample.ReleaseID != q.ReleaseID {

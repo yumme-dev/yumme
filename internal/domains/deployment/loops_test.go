@@ -14,6 +14,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
@@ -95,8 +96,8 @@ func TestAutoPublishCreatesReleaseAndOperationThenIdempotent(t *testing.T) {
 	if op.Action != Deploy || op.State != Queued || !op.Active || op.CreatedBy != "101" {
 		t.Fatalf("operation 受理错误:%#v", op)
 	}
-	// 请求幂等键已迁到共享 idempotency_keys 表（动作作用域限定本应用）。
-	if count := countRows(t, e, &model.IdempotencyKey{}, "action = ? AND key = ?", idempotencyAction(Deploy, "302"), "autodeploy:"+build.ID); count != 1 {
+	// 请求幂等键已迁到共享 idempotency_keys 表（动作作用域限定本应用与默认槽位）。
+	if count := countRows(t, e, &model.IdempotencyKey{}, "action = ? AND key = ?", idempotencyAction(Deploy, "302", envSpec{IsDefault: true}, naming.DefaultDeploymentSlug), "autodeploy:"+build.ID); count != 1 {
 		t.Fatalf("幂等键未落库:%d", count)
 	}
 	// 重复扫描幂等：不再产生第二个 release/operation，也不再计数。

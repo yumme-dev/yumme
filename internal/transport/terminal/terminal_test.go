@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -27,18 +28,20 @@ const (
 // ---------------------------------------------------------------------------
 
 type fakeResolver struct {
-	mu      sync.Mutex
-	target  Target
-	err     error
-	calls   int
-	lastEnv string
+	mu             sync.Mutex
+	target         Target
+	err            error
+	calls          int
+	lastEnv        string
+	lastDeployment string
 }
 
-func (r *fakeResolver) ResolveTerminalTarget(_ context.Context, principal authorization.Principal, workspaceID, appID, envIDOrSlug string) (Target, error) {
+func (r *fakeResolver) ResolveTerminalTarget(_ context.Context, principal authorization.Principal, workspaceID, appID, envIDOrSlug, deploymentSlug string) (Target, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls++
 	r.lastEnv = envIDOrSlug
+	r.lastDeployment = deploymentSlug
 	if r.err != nil {
 		return Target{}, r.err
 	}
@@ -48,7 +51,11 @@ func (r *fakeResolver) ResolveTerminalTarget(_ context.Context, principal author
 		if slug == "" {
 			slug = "prod"
 		}
-		target = Target{ClusterID: "node_1", WorkspaceID: workspaceID, ApplicationID: appID, SpaceSlug: "alpha", AppName: "demo", EnvironmentSlug: slug}
+		deploy := deploymentSlug
+		if deploy == "" {
+			deploy = "default"
+		}
+		target = Target{ClusterID: "node_1", WorkspaceID: workspaceID, ApplicationID: appID, SpaceSlug: "alpha", AppName: "demo", EnvironmentSlug: slug, DeploymentName: deploy}
 	}
 	_ = principal
 	return target, nil
@@ -58,6 +65,12 @@ func (r *fakeResolver) lastEnvParam() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.lastEnv
+}
+
+func (r *fakeResolver) lastDeploymentParam() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastDeployment
 }
 
 func (r *fakeResolver) callCount() int {
@@ -588,6 +601,82 @@ func TestEnvironmentQuerySetsWorkerExecEnvironmentSlug(t *testing.T) {
 			if opens[0].EnvironmentSlug != tc.wantSlug {
 				t.Fatalf("WorkerExecCommand.EnvironmentSlug = %q, want %q", opens[0].EnvironmentSlug, tc.wantSlug)
 			}
+		})
+	}
+}
+
+// The deployment query parameter selects the deployment slot: it must reach
+// the resolver verbatim (empty handled by the resolver), flow onto the OPEN
+// WorkerExecCommand, and invalid slugs are rejected with 400 before any
+// resolver call.
+func TestDeploymentQuerySetsWorkerExecDeploymentName(t *testing.T) {
+	t.Run("deployment param flows to resolver and OPEN command", func(t *testing.T) {
+		f := newFixture(t, true, BrokerConfig{}, func(_ *fakeResolver, transport *fakeTransport) {
+			transport.onCommand = func(cmd *platformv1.WorkerExecCommand) {
+				if cmd.Kind == KindOpen {
+					transport.emit(&platformv1.WorkerExecOutput{SessionId: cmd.SessionId, Kind: KindOpened})
+				}
+			}
+		})
+		header := http.Header{}
+		header.Set("Origin", testPublicBaseURL)
+		conn, _, err := websocket.DefaultDialer.Dial(f.terminalURL()+"?deployment=worker", header)
+		if err != nil {
+			t.Fatalf("dial with deployment=worker: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+		if ready := readJSONFrame(t, conn); ready["type"] != ServerFrameReady {
+			t.Fatalf("expected ready frame, got %v", ready)
+		}
+		if got := f.resolver.lastDeploymentParam(); got != "worker" {
+			t.Fatalf("resolver deployment param = %q, want %q", got, "worker")
+		}
+		opens := f.transport.waitForKind(t, KindOpen, 1)
+		if opens[0].DeploymentName != "worker" {
+			t.Fatalf("WorkerExecCommand.DeploymentName = %q, want %q", opens[0].DeploymentName, "worker")
+		}
+	})
+	t.Run("empty deployment resolves to the default slot", func(t *testing.T) {
+		f := newFixture(t, true, BrokerConfig{}, func(_ *fakeResolver, transport *fakeTransport) {
+			transport.onCommand = func(cmd *platformv1.WorkerExecCommand) {
+				if cmd.Kind == KindOpen {
+					transport.emit(&platformv1.WorkerExecOutput{SessionId: cmd.SessionId, Kind: KindOpened})
+				}
+			}
+		})
+		header := http.Header{}
+		header.Set("Origin", testPublicBaseURL)
+		conn, _, err := websocket.DefaultDialer.Dial(f.terminalURL(), header)
+		if err != nil {
+			t.Fatalf("dial without deployment: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+		if ready := readJSONFrame(t, conn); ready["type"] != ServerFrameReady {
+			t.Fatalf("expected ready frame, got %v", ready)
+		}
+		if got := f.resolver.lastDeploymentParam(); got != "" {
+			t.Fatalf("resolver deployment param = %q, want empty for default slot", got)
+		}
+		opens := f.transport.waitForKind(t, KindOpen, 1)
+		if opens[0].DeploymentName != "default" {
+			t.Fatalf("WorkerExecCommand.DeploymentName = %q, want %q", opens[0].DeploymentName, "default")
+		}
+	})
+	for _, bad := range []string{"../bad", "UPPER", "has_underscore", "this-slug-is-way-too-long-for-the-budget"} {
+		t.Run("invalid deployment "+bad, func(t *testing.T) {
+			f := newFixture(t, true, BrokerConfig{}, nil)
+			conn, response, err := dialWithQuery(t, f, testPublicBaseURL, "deployment="+url.QueryEscape(bad))
+			if err == nil {
+				_ = conn.Close()
+				t.Fatalf("deployment=%q must be rejected", bad)
+			}
+			if response == nil || response.StatusCode != http.StatusBadRequest {
+				t.Fatalf("expected 400 for invalid deployment slug, got %+v", response)
+			}
+			if f.resolver.callCount() != 0 {
+				t.Fatalf("resolver must not be reached for invalid deployment slug")
+			}
+			f.auditor.waitForResult(t, "DENIED_400")
 		})
 	}
 }

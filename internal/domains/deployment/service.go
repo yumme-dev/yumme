@@ -21,6 +21,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
@@ -77,10 +78,11 @@ const (
 )
 
 // logStreamKey identifies one runtime log chunk stream: the exact tuple the
-// victoria store uses for stream identity.
+// victoria store uses for stream identity. DeploymentName keeps parallel
+// "default"/"worker" pods of one environment from sharing cache state.
 type logStreamKey struct {
-	WorkspaceID, ApplicationID, EnvironmentID, PodUID, Container string
-	RestartCount                                                 int32
+	WorkspaceID, ApplicationID, EnvironmentID, DeploymentName, PodUID, Container string
+	RestartCount                                                                 int32
 }
 
 // logChunkFacts are the cached per-chunk contiguity facts of one stored
@@ -108,10 +110,10 @@ type logStreamStripe struct {
 }
 
 // runtimeMetricKey is the metric idempotency key: one pod's sample at one
-// millisecond collection instant within an environment.
+// millisecond collection instant within one environment deployment slot.
 type runtimeMetricKey struct {
-	WorkspaceID, ApplicationID, EnvironmentID, PodUID string
-	CollectedAtMillis                                 int64
+	WorkspaceID, ApplicationID, EnvironmentID, DeploymentName, PodUID string
+	CollectedAtMillis                                                 int64
 }
 
 // runtimeMetricFacts are the comparable sample facts of one stored metric
@@ -159,16 +161,17 @@ func (s *Service) logStreamStateFor(ctx context.Context, stripe *logStreamStripe
 	if state, ok := stripe.streams[key]; ok {
 		return state, nil
 	}
+	// Cold cache re-seeds from LatestRuntimeLogForSlot — a single slot-scoped
+	// tail query, never a full-stream scan. Both victoria implementations
+	// provide the slot lookup; any custom LogStore without it falls back to
+	// the unscoped LatestRuntimeLog (identity already includes env+deployment
+	// for pod streams, so unscoped matching stays exact).
 	var (
 		tail *victoria.RuntimeLogEntry
 		err  error
 	)
-	if key.EnvironmentID != "" {
-		if envLogs, ok := s.logs.(envLatestRuntimeLogStore); ok {
-			tail, err = envLogs.LatestRuntimeLogForEnv(ctx, key.WorkspaceID, key.ApplicationID, key.EnvironmentID, key.PodUID, key.Container, key.RestartCount)
-		} else {
-			tail, err = s.logs.LatestRuntimeLog(ctx, key.WorkspaceID, key.ApplicationID, key.PodUID, key.Container, key.RestartCount)
-		}
+	if slotLogs, ok := s.logs.(slotLatestRuntimeLogStore); ok {
+		tail, err = slotLogs.LatestRuntimeLogForSlot(ctx, key.WorkspaceID, key.ApplicationID, key.EnvironmentID, key.DeploymentName, key.PodUID, key.Container, key.RestartCount)
 	} else {
 		tail, err = s.logs.LatestRuntimeLog(ctx, key.WorkspaceID, key.ApplicationID, key.PodUID, key.Container, key.RestartCount)
 	}
@@ -266,10 +269,11 @@ func lockApplication(tx *gorm.DB, ws, app string) error {
 	var value model.Application
 	return missing(tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&value, "workspace_id = ? AND id = ? AND status = ?", ws, app, model.ResourceActive).Error)
 }
-func readState(tx *gorm.DB, ws, app, envID string) (stateRecord, error) {
+func readState(tx *gorm.DB, ws, app, envID, deployName string) (stateRecord, error) {
 	envID = normalizeEnvID(envID)
-	v := stateRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: envID, DesiredState: Run, ObservedState: "NOT_DEPLOYED"}
-	err := tx.First(&v, "workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, envID).Error
+	deployName = naming.NormalizeDeploymentSlug(deployName)
+	v := stateRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: envID, DeploymentName: deployName, DesiredState: Run, ObservedState: "NOT_DEPLOYED"}
+	err := tx.First(&v, "workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, envID, deployName).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return v, nil
 	}
@@ -278,8 +282,8 @@ func readState(tx *gorm.DB, ws, app, envID string) (stateRecord, error) {
 
 // checkExpected 经运行配置域接口核对最新版本（含未确认草稿，语义与原直查一致），
 // 与运行意图、当前服务版本共同构成受理的乐观并发守卫。
-func (s *Service) checkExpected(tx *gorm.DB, ws, app, envID string, state stateRecord, e Expected) error {
-	revision, _, err := s.latestConfigRevision(tx, ws, app, envID)
+func (s *Service) checkExpected(tx *gorm.DB, ws, app, envID, deploySlug string, state stateRecord, e Expected) error {
+	revision, _, err := s.latestConfigRevision(tx, ws, app, envID, deploySlug)
 	if err != nil {
 		return err
 	}
@@ -293,28 +297,23 @@ func readRelease(tx *gorm.DB, ws, app, id string) (releaseRecord, error) {
 	err := tx.First(&v, "workspace_id = ? AND application_id = ? AND id = ?", ws, app, id).Error
 	return v, missing(err)
 }
-func readReleaseInEnv(tx *gorm.DB, ws, app, envID, id string) (releaseRecord, error) {
+func readReleaseInSlot(tx *gorm.DB, ws, app, envID, deployName, id string) (releaseRecord, error) {
 	var v releaseRecord
-	err := tx.First(&v, "workspace_id = ? AND application_id = ? AND environment_id = ? AND id = ?", ws, app, normalizeEnvID(envID), id).Error
+	err := tx.First(&v, "workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ? AND id = ?", ws, app, normalizeEnvID(envID), naming.NormalizeDeploymentSlug(deployName), id).Error
 	return v, missing(err)
 }
 
 // idempotencyAction scopes the shared idempotency_keys business key
-// (workspace, actor, action, key) to one application and deployment action,
-// mirroring the per-application key columns this domain used before the
-// unified table.
-func idempotencyAction(action, applicationID string) string {
-	return "deployment." + strings.ToLower(action) + ":" + applicationID
-}
-
-// idempotencyActionForEnv preserves the legacy action key for the default
-// environment and appends ":<envID>" for non-default environments so identical
-// idempotency keys across different environments never collide.
-func idempotencyActionForEnv(action, applicationID string, env envSpec) string {
-	if env.IsDefault || env.ID == "" || env.ID == "0" {
-		return idempotencyAction(action, applicationID)
+// (workspace, actor, action, key) to one application, deployment action,
+// environment and deployment slot, mirroring the per-application key columns
+// this domain used before the unified table: concurrent operations on the
+// "default" and "worker" slots of one environment never collide.
+func idempotencyAction(action, applicationID string, env envSpec, deployName string) string {
+	key := "deployment." + strings.ToLower(action) + ":" + applicationID
+	if !(env.IsDefault || env.ID == "" || env.ID == "0") {
+		key += ":" + env.ID
 	}
-	return idempotencyAction(action, applicationID) + ":" + env.ID
+	return key + ":" + naming.NormalizeDeploymentSlug(deployName)
 }
 
 // deploymentFingerprint freezes the request payload (action, input, rollback
@@ -368,19 +367,20 @@ func resolveIdempotentConflict(tx *gorm.DB, ws, app, actor, idempAction, key, ha
 	}
 	return Result{}, false, conflictErr
 }
-func (s *Service) latestConfigRevision(tx *gorm.DB, ws, app, envID string) (int64, bool, error) {
+func (s *Service) latestConfigRevision(tx *gorm.DB, ws, app, envID, deploySlug string) (int64, bool, error) {
 	if s.configs == nil {
 		return 0, false, ErrNotReady
 	}
-	// The env-scoped runtime config contract is required on the interface;
-	// ""/"0" resolve to the default environment inside the runtime config domain.
-	return s.configs.LatestRevisionForEnv(tx, ws, app, envID)
+	// The slot-aware runtime config contract is required on the interface;
+	// ""/"0" resolve to the default environment and a blank slug resolves to
+	// the built-in "default" deployment inside the runtime config domain.
+	return s.configs.LatestRevisionForSlot(tx, ws, app, envID, deploySlug)
 }
-func (s *Service) materializeForEnv(tx *gorm.DB, ws, app, envID string, revision int64) (runtimeconfig.Materialized, error) {
+func (s *Service) materializeForSlot(tx *gorm.DB, ws, app, envID, deploySlug string, revision int64) (runtimeconfig.Materialized, error) {
 	if s.configs == nil {
 		return runtimeconfig.Materialized{}, ErrNotReady
 	}
-	return s.configs.MaterializeForDeploymentEnv(tx, ws, app, envID, revision)
+	return s.configs.MaterializeForDeploymentSlot(tx, ws, app, envID, deploySlug, revision)
 }
 
 // CreateDeployment 先读取已授权快照、事务外独立验证镜像（直接镜像发布跳过核实，
@@ -392,7 +392,7 @@ func (s *Service) Rollback(ctx context.Context, p authorization.Principal, ws, a
 	if in.TargetReleaseID == "" {
 		return Result{}, authorization.ErrInvalid
 	}
-	return s.create(ctx, p, ws, app, CreateInput{EnvironmentID: in.EnvironmentID, ExpectedPolicyRevision: in.ExpectedPolicyRevision, Expected: in.Expected, IdempotencyKey: in.IdempotencyKey}, in.TargetReleaseID, Rollback)
+	return s.create(ctx, p, ws, app, CreateInput{EnvironmentID: in.EnvironmentID, DeploymentName: in.DeploymentName, ExpectedPolicyRevision: in.ExpectedPolicyRevision, Expected: in.Expected, IdempotencyKey: in.IdempotencyKey}, in.TargetReleaseID, Rollback)
 }
 func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app string, in CreateInput, target, action string) (Result, error) {
 	if err := validateChange(in.Expected, in.IdempotencyKey); err != nil {
@@ -415,12 +415,21 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if err != nil {
 			return err
 		}
-		idempAction := idempotencyActionForEnv(action, app, env)
+		deploy, err := normalizeDeployment(in.DeploymentName)
+		if err != nil {
+			return err
+		}
+		// 提前校验部署槽位存在且 ACTIVE：未知槽位报 ErrNotFound、删除中的槽位
+		// 报「正在删除」，而不是深层期望校验的泛化冲突。
+		if err := requireDeploymentSlot(tx, app, env, deploy); err != nil {
+			return err
+		}
+		idempAction := idempotencyAction(action, app, env, deploy)
 		result, duplicate, err = existing(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash)
 		if err != nil || duplicate {
 			return err
 		}
-		selected, snapshot, _, err = s.prepareRelease(tx, ws, app, env, &in, target)
+		selected, snapshot, _, err = s.prepareRelease(tx, ws, app, env, deploy, &in, target)
 		if err != nil {
 			result, duplicate, err = resolveIdempotentConflict(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash, err)
 		}
@@ -446,16 +455,20 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if err != nil {
 			return err
 		}
-		idempAction := idempotencyActionForEnv(action, app, env)
+		deploy, err := normalizeDeployment(in.DeploymentName)
+		if err != nil {
+			return err
+		}
+		idempAction := idempotencyAction(action, app, env, deploy)
 		result, duplicate, err = existing(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash)
 		if err != nil || duplicate {
 			return err
 		}
-		state, err := readState(tx, ws, app, env.ID)
+		state, err := readState(tx, ws, app, env.ID, deploy)
 		if err != nil {
 			return err
 		}
-		if err = s.checkExpected(tx, ws, app, env.ID, state, in.Expected); err != nil {
+		if err = s.checkExpected(tx, ws, app, env.ID, deploy, state, in.Expected); err != nil {
 			return err
 		}
 		if state.ActiveOperationID != nil {
@@ -476,11 +489,11 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 				return err
 			}
 		}
-		material, err := s.materializeForEnv(tx, ws, app, env.ID, in.RuntimeConfigRevision)
+		material, err := s.materializeForSlot(tx, ws, app, env.ID, deploy, in.RuntimeConfigRevision)
 		if err != nil {
 			return err
 		}
-		placement, autoRecovery, fresh, nodePlatform, err := s.placement(tx, ws, app, env, state, in.ExpectedPolicyRevision, material.View)
+		placement, autoRecovery, fresh, nodePlatform, err := s.placement(tx, ws, app, env, deploy, state, in.ExpectedPolicyRevision, material.View)
 		if err != nil {
 			return err
 		}
@@ -508,7 +521,7 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 			state.DefaultDomain = placement.DefaultDomain
 		}
 		domains := releaseDomains(material.View, placement)
-		if err = claimDomains(tx, ws, app, env.ID, placement.DefaultDomain, domains); err != nil {
+		if err = claimDomains(tx, ws, app, env.ID, deploy, placement.DefaultDomain, domains); err != nil {
 			return err
 		}
 		// Rollback copies the target release's frozen replica count; deploy
@@ -517,7 +530,7 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if action == Rollback {
 			releaseReplicas = runtimeconfig.EffectiveReplicas(selected.Replicas)
 		}
-		release := releaseRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: env.ID, BuildID: optional(snapshot.ID), RuntimeConfigRevision: in.RuntimeConfigRevision, RegistryID: optional(snapshot.RegistryID), Repository: snapshot.Repository, Digest: snapshot.Digest, Platform: snapshot.Platform, ImageRef: snapshot.ImageRef, Replicas: releaseReplicas, PlacementSnapshot: placement, Domains: domains, PreviousServingID: state.ServingReleaseID, RollbackOf: optional(target), Source: action, AutoRecoveryEnabled: autoRecovery, CreatedBy: current.UserID}
+		release := releaseRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: env.ID, DeploymentName: deploy, BuildID: optional(snapshot.ID), RuntimeConfigRevision: in.RuntimeConfigRevision, RegistryID: optional(snapshot.RegistryID), Repository: snapshot.Repository, Digest: snapshot.Digest, Platform: snapshot.Platform, ImageRef: snapshot.ImageRef, Replicas: releaseReplicas, PlacementSnapshot: placement, Domains: domains, PreviousServingID: state.ServingReleaseID, RollbackOf: optional(target), Source: action, AutoRecoveryEnabled: autoRecovery, CreatedBy: current.UserID}
 		if err = tx.Create(&release).Error; err != nil {
 			return err
 		}
@@ -534,21 +547,21 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 	return result, err
 }
 
-func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, state stateRecord, expectedPolicy int64, config runtimeconfig.View) (Placement, bool, bool, string, error) {
+func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, deploySlug string, state stateRecord, expectedPolicy int64, config runtimeconfig.View) (Placement, bool, bool, string, error) {
 	var out Placement
 	fail := func(err error) (Placement, bool, bool, string, error) {
 		return out, false, false, "", err
 	}
 	var (
 		revision       int64
-		clusterID      string
+		policyCluster  string
 		baseDomain     string
 		resourceLimits inventory.Resources
 		autoRecovery   bool
 	)
 	if env.HasRow {
 		revision = env.Revision
-		clusterID = env.DefaultClusterID
+		policyCluster = env.DefaultClusterID
 		baseDomain = env.BaseDomain
 		resourceLimits = env.ResourceLimits
 		autoRecovery = env.AutoRecoveryEnabled
@@ -568,7 +581,7 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, state stat
 			return fail(err)
 		}
 		revision = policyRev
-		clusterID = spec.RuntimeClusterID
+		policyCluster = spec.RuntimeClusterID
 		baseDomain = spec.BaseDomain
 		resourceLimits = spec.ResourceLimits
 		autoRecovery = spec.AutoRecoveryEnabled
@@ -576,7 +589,36 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, state stat
 	if expectedPolicy > 0 && revision != expectedPolicy {
 		return fail(authorization.ErrConflict)
 	}
+	// 应用级后缀与名称先读一次：部署槽位回退链与默认域名计算共用。
+	var appRow struct {
+		Name, AddressSuffix string
+	}
+	if err := tx.Model(&model.Application{}).Select("name", "address_suffix").Where("id = ?", app).Take(&appRow).Error; err != nil {
+		return fail(err)
+	}
+	// 部署槽位决定不可变运行位置：application_deployments 的 (environment_id,
+	// cluster_id) 绑定是权威事实，每个部署槽使用自己绑定的集群与独立地址后缀。
+	slotClusterID, slotSuffix, err := resolveDeploymentSlot(tx, app, env, deploySlug, appRow.AddressSuffix)
+	if err != nil {
+		return fail(err)
+	}
+	if env.HasRow && slotClusterID != "" {
+		// 失败关闭：显式绑定的槽位集群必须仍挂在环境的 environment_clusters
+		// 关联上，未绑定的集群不能承接发布。
+		bound, err := inventory.EnvironmentHasCluster(tx, env.ID, slotClusterID)
+		if err != nil {
+			return fail(err)
+		}
+		if !bound {
+			return fail(invalid("目标部署绑定的集群不属于目标环境"))
+		}
+	}
 	frozen := placementFrozen(state)
+	clusterID := slotClusterID
+	if clusterID == "" {
+		// 无环境行的旧单策略路径：集群由执行策略决定。
+		clusterID = policyCluster
+	}
 	if frozen {
 		// 位置已冻结：资格校验针对冻结集群，策略换集群不迁移既有应用。
 		clusterID = text(state.ClusterID)
@@ -604,21 +646,10 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, state stat
 	out = Placement{WorkspaceID: ws, ApplicationID: app, ClusterID: cluster.ID, WorkerID: cluster.WorkerID, ClusterUID: cluster.ClusterUID, PolicyRevision: revision, RuntimeType: config.Type}
 	if config.Type == runtimeconfig.TypeHTTP {
 		// 默认地址：默认环境为 <应用名>-<地址后缀>.<根域名>；非默认环境为
-		// <应用名>-<环境标识>-<地址后缀>.<根域名>（优先使用 application_environments
-		// 的 address_suffix，否则回退应用级后缀）。
-		var appRow struct{ Name, AddressSuffix string }
-		if err := tx.Model(&model.Application{}).Select("name", "address_suffix").Where("id = ?", app).Take(&appRow).Error; err != nil {
-			return fail(err)
-		}
-		suffix, err := resolveAppEnvSuffix(tx, app, env.ID, appRow.AddressSuffix)
-		if err != nil {
-			return fail(err)
-		}
-		host := appRow.Name + "-" + suffix
-		if !env.IsDefault {
-			host = appRow.Name + "-" + env.Slug + "-" + suffix
-		}
-		domain, err := runtimeconfig.CanonicalDomain(host + "." + baseDomain)
+		// <应用名>-<环境标识>-<地址后缀>.<根域名>。地址后缀属于部署槽位
+		// （application_deployments 独立后缀，默认槽位回退应用/环境链），
+		// 公共域名不含部署标识。
+		domain, err := runtimeconfig.CanonicalDomain(inventory.DefaultDomainForEnv(appRow.Name, slotSuffix, inventory.EnvironmentView{Slug: env.Slug, IsDefault: env.IsDefault, BaseDomain: baseDomain}))
 		if err != nil {
 			return fail(ErrNotReady)
 		}
@@ -641,14 +672,15 @@ func releaseDomains(config runtimeconfig.View, placement Placement) []string {
 	return slices.Compact(domains)
 }
 
-func claimDomains(tx *gorm.DB, ws, app, envID, defaultDomain string, domains []string) error {
+func claimDomains(tx *gorm.DB, ws, app, envID, deployName, defaultDomain string, domains []string) error {
 	envID = normalizeEnvID(envID)
+	deployName = naming.NormalizeDeploymentSlug(deployName)
 	for _, domain := range domains {
 		canonical, err := runtimeconfig.CanonicalDomain(domain)
 		if err != nil || canonical != domain {
 			return invalid("发布域名不是规范DNS名称")
 		}
-		v := domainRecord{Domain: domain, WorkspaceID: ws, ApplicationID: app, EnvironmentID: envID, IsDefault: domain == defaultDomain}
+		v := domainRecord{Domain: domain, WorkspaceID: ws, ApplicationID: app, EnvironmentID: envID, DeploymentName: deployName, IsDefault: domain == defaultDomain}
 		if err = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&v).Error; err != nil {
 			return err
 		}
@@ -658,7 +690,7 @@ func claimDomains(tx *gorm.DB, ws, app, envID, defaultDomain string, domains []s
 		if err = tx.First(&occupied, "domain = ?", domain).Error; err != nil {
 			return err
 		}
-		if occupied.WorkspaceID != ws || occupied.ApplicationID != app || occupied.EnvironmentID != envID {
+		if occupied.WorkspaceID != ws || occupied.ApplicationID != app || occupied.EnvironmentID != envID || occupied.DeploymentName != deployName {
 			return fmt.Errorf("%w: 域名已被其他应用占用", authorization.ErrConflict)
 		}
 	}
@@ -668,7 +700,8 @@ func newOperation(tx *gorm.DB, state *stateRecord, release releaseRecord, actor,
 	// next_dispatch_at 用数据库时钟写入：领取侧以 NOW() 比较，混合宿主机时钟会在
 	// 时钟偏差（如 Docker Desktop 虚拟机漂移）下让到期任务永远不可领取。
 	envID := normalizeEnvID(release.EnvironmentID)
-	op := operationRecord{WorkspaceID: release.WorkspaceID, ApplicationID: release.ApplicationID, EnvironmentID: envID, ReleaseID: release.ID, Generation: state.Generation + 1, Action: action, State: Queued, Active: true, RecoveryOf: recoveryOf, CreatedBy: actor}
+	deployName := naming.NormalizeDeploymentSlug(release.DeploymentName)
+	op := operationRecord{WorkspaceID: release.WorkspaceID, ApplicationID: release.ApplicationID, EnvironmentID: envID, DeploymentName: deployName, ReleaseID: release.ID, Generation: state.Generation + 1, Action: action, State: Queued, Active: true, RecoveryOf: recoveryOf, CreatedBy: actor}
 	if err := tx.Create(&op).Error; err != nil {
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && pg.Code == "23505" {
@@ -684,6 +717,7 @@ func newOperation(tx *gorm.DB, state *stateRecord, release releaseRecord, actor,
 		return op, err
 	}
 	state.EnvironmentID = envID
+	state.DeploymentName = deployName
 	state.Generation = op.Generation
 	state.DesiredReleaseID = &release.ID
 	state.ActiveOperationID = &op.ID

@@ -84,7 +84,7 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 	}
 	a := r.adapter
 	ns := a.runtimeNamespace(c)
-	name := a.deployedName(c.Release)
+	name := DeployedNameForRelease(c.Release)
 	d, err := a.client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return e, err
@@ -122,7 +122,7 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 			e.Reasons = append(e.Reasons, "deployment快照指纹与命令不一致: 部署注解="+d.Spec.Template.Annotations[annotationSnapshot]+" 计算="+fingerprint(c.Release))
 		}
 	}
-	selector := metav1.ListOptions{LabelSelector: labels.SelectorFromSet(labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID)).String()}
+	selector := metav1.ListOptions{LabelSelector: labels.SelectorFromSet(labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName)).String()}
 	replicasets, err := a.client.AppsV1().ReplicaSets(ns).List(ctx, selector)
 	if err != nil {
 		return e, err
@@ -130,7 +130,7 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 	rs := map[types.UID]bool{}
 	for i := range replicasets.Items {
 		item := &replicasets.Items[i]
-		if err := owns(item, labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID), ""); err != nil {
+		if err := owns(item, labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName), ""); err != nil {
 			return e, fmt.Errorf("%w: replicaset %s", err, item.Name)
 		}
 		if !deploymentOwnsRS(d, item.OwnerReferences) {
@@ -148,7 +148,7 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 	activeCount := 0
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		if err := owns(p, labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID), ""); err != nil {
+		if err := owns(p, labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName), ""); err != nil {
 			return e, fmt.Errorf("%w: pod %s", err, p.Name)
 		}
 		// Deployment控制器先建ReplicaSet再建Pod；两次List之间出现新Pod是正常
@@ -222,7 +222,7 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 		if err != nil {
 			return e, err
 		}
-		if err := owns(service, labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID), ""); err != nil {
+		if err := owns(service, labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName), ""); err != nil {
 			return e, fmt.Errorf("%w: service %s", err, name)
 		}
 		endpointSlices, err := a.client.DiscoveryV1().EndpointSlices(ns).List(ctx, metav1.ListOptions{LabelSelector: labels.SelectorFromSet(map[string]string{"kubernetes.io/service-name": name}).String()})
@@ -260,7 +260,7 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 		if err != nil {
 			return e, err
 		}
-		if err := owns(ingress, labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID), ""); err != nil {
+		if err := owns(ingress, labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName), ""); err != nil {
 			return e, fmt.Errorf("%w: ingress %s", err, name)
 		}
 	}
@@ -397,7 +397,7 @@ func (r *Runtime) FollowLogs(ctx context.Context, c RuntimeChange, request LogRe
 	if err != nil {
 		return nil, err
 	}
-	if err := owns(p, labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID), request.PodUID); err != nil {
+	if err := owns(p, labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName), request.PodUID); err != nil {
 		return nil, err
 	}
 	expectedRelease := request.PodReleaseID
@@ -429,14 +429,8 @@ func (a *Adapter) runtimeNamespace(c RuntimeChange) string {
 	return a.config.RuntimeNamespace
 }
 
-// deployedName 返回 Deployment/Service/Ingress 的规范名称：<应用名>-default；
-// 命令未携带应用名（旧控制面）时回退到 ID 派生的历史名称。
-func (a *Adapter) deployedName(r Release) string {
-	if r.AppName != "" {
-		return DeployedName(r.AppName)
-	}
-	return AppName(r.ApplicationID)
-}
+// deployedName 已被 DeployedNameForRelease 取代（runtime.go）：规范名称
+// <应用名>-<deployment>，default 部署与历史名称经 DeployedNameFor 对齐。
 
 // BootstrapBuildNamespace 确保 build-<space_slug> 存在并打平台归属标签
 // （2026-10-26 设计 §5：构建命名空间归属 workspace_id，不加网络策略）。

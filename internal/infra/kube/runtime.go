@@ -32,13 +32,18 @@ type Release struct {
 	ID, WorkspaceID, ApplicationID, Image string
 	// SpaceSlug, AppName, and EnvironmentSlug derive runtime resource naming:
 	// runtime namespace <environment_slug>-<space_slug> (defaulting empty
-	// environment to prod) and Deployment/Service <app_name>-default.
+	// environment to prod) and Deployment/Service <app_name>-<deployment_name>.
 	SpaceSlug, AppName string
 	// EnvironmentSlug is tagged with omitempty so legacy prod releases without
 	// an explicit slug keep the exact same JSON snapshot fingerprint.
 	EnvironmentSlug string `json:"environmentSlug,omitempty"`
-	ConfigRevision  int64
-	Placement       NodeTarget
+	// DeploymentName selects the deployment slot ("default" when empty, via
+	// EffectiveDeploymentName). Runtime ownership requires the exact
+	// yumme.dev/deployment label on every owned object, so two deployments of
+	// one application in the same namespace stay fully isolated.
+	DeploymentName string `json:"deploymentName,omitempty"`
+	ConfigRevision int64
+	Placement      NodeTarget
 	// DirectImage marks externally supplied OCI image references (e.g. nginx:alpine).
 	// Tagged with omitempty so existing v0.1.0 build-artifact releases keep the
 	// exact same JSON snapshot fingerprint across upgrades.
@@ -91,6 +96,9 @@ func (c RuntimeChange) validate() error {
 	if c.Release.SpaceSlug != "" && !naming.ValidWorkspaceSlug(c.Release.SpaceSlug) {
 		return fmt.Errorf("%w: space_slug", ErrInvalid)
 	}
+	if c.Release.DeploymentName != "" && !naming.ValidDeploymentSlug(c.Release.DeploymentName) {
+		return fmt.Errorf("%w: deployment_name", ErrInvalid)
+	}
 	if c.ExpectedGeneration < 1 || c.Release.ConfigRevision < 1 {
 		return fmt.Errorf("%w: generation/revision", ErrInvalid)
 	}
@@ -111,8 +119,27 @@ func (c RuntimeChange) validate() error {
 // EffectiveReplicas normalizes an omitted replica count to the default (1),
 // matching the runtimeconfig contract enforced by the control plane.
 func (r Release) EffectiveReplicas() int32 { return runtimeconfig.EffectiveReplicas(r.Replicas) }
+
+// EffectiveDeploymentName normalizes an omitted deployment slot to the
+// built-in "default" deployment; it is the single source of truth for the
+// yumme.dev/deployment ownership label on every runtime object.
+func (r Release) EffectiveDeploymentName() string {
+	return naming.NormalizeDeploymentSlug(r.DeploymentName)
+}
+
+// DeployedNameForRelease derives the canonical Deployment/Service/Ingress
+// name for a release: <app_name>-<deployment>, falling back to the ID-derived
+// historical base name when the command carries no application name.
+func DeployedNameForRelease(r Release) string {
+	base := r.AppName
+	if base == "" {
+		base = AppName(r.ApplicationID)
+	}
+	return DeployedNameFor(base, r.DeploymentName)
+}
+
 func runtimeLabels(c RuntimeChange) map[string]string {
-	l := labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID)
+	l := labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName)
 	l[LabelRelease] = c.Release.ID
 	l[LabelOperation] = c.OperationID
 	l[LabelGeneration] = strconv.FormatInt(c.ExpectedGeneration, 10)
@@ -128,7 +155,7 @@ func (r *Runtime) before(ctx context.Context, c RuntimeChange) error {
 	return r.adapter.checkNodeIdentity(ctx, c.Release.Placement)
 }
 func runtimeOwned(meta metav1.Object, c RuntimeChange) error {
-	if err := owns(meta, labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID), ""); err != nil {
+	if err := owns(meta, labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName), ""); err != nil {
 		return err
 	}
 	gen, err := strconv.ParseInt(meta.GetLabels()[LabelGeneration], 10, 64)
@@ -149,7 +176,7 @@ func runtimeMeta(name, namespace string, c RuntimeChange) metav1.ObjectMeta {
 func putObject[T metav1.Object](ctx context.Context, r *Runtime, c RuntimeChange, want T, get func(context.Context, string, metav1.GetOptions) (T, error), create func(context.Context, T, metav1.CreateOptions) (T, error), update func(context.Context, T, metav1.UpdateOptions) (T, error), same func(T, T) bool) (T, error) {
 	var zero T
 	if _, ok := any(want).(*corev1.PersistentVolumeClaim); ok {
-		want.SetLabels(labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID))
+		want.SetLabels(labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName))
 	}
 	got, err := get(ctx, want.GetName(), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -167,9 +194,9 @@ func putObject[T metav1.Object](ctx context.Context, r *Runtime, c RuntimeChange
 	}
 	switch any(want).(type) {
 	case *corev1.PersistentVolumeClaim:
-		err = owns(got, labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID), "")
+		err = owns(got, labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName), "")
 	case *corev1.Secret, *corev1.ConfigMap:
-		err = owns(got, labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID), "")
+		err = owns(got, labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName), "")
 		if err == nil && got.GetLabels()[LabelRelease] != c.Release.ID {
 			err = ErrOwnership
 		}
@@ -287,7 +314,7 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 	a := r.adapter
 	v := m.View
 	ns := a.runtimeNamespace(c)
-	name := a.deployedName(c.Release)
+	name := DeployedNameForRelease(c.Release)
 	configName := name + "-" + shortHash(c.Release.ID)[:12]
 	objects := runtimeObjects{}
 	replicas := runtimeconfig.EffectiveReplicas(v.Replicas)
@@ -389,7 +416,9 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 		pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "pvc-" + volume.Name, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claimName}}})
 		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: "pvc-" + volume.Name, MountPath: volume.MountPath})
 	}
-	selector := labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID)
+	// Deployment and Service selectors include the deployment slot label so
+	// traffic and ReplicaSets of one deployment never match another slot's pods.
+	selector := labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName)
 	strategy := appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: ptr(intstr.FromInt32(1)), MaxUnavailable: ptr(intstr.FromInt32(0))}}
 	if len(v.Volumes) > 0 {
 		strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
@@ -584,7 +613,7 @@ func (r *Runtime) removeRoute(ctx context.Context, c RuntimeChange) error {
 		return err
 	}
 	ns := r.adapter.runtimeNamespace(c)
-	name := r.adapter.deployedName(c.Release)
+	name := DeployedNameForRelease(c.Release)
 	apiS := r.adapter.client.CoreV1().Services(ns)
 	s, err := apiS.Get(ctx, name, metav1.GetOptions{})
 	if err == nil {
@@ -606,7 +635,7 @@ func (r *Runtime) removeRoute(ctx context.Context, c RuntimeChange) error {
 // 归属与 generation 核对与 removeRoute 相同，绝不触碰其他应用的入口。
 func (r *Runtime) removeIngress(ctx context.Context, c RuntimeChange) error {
 	ns := r.adapter.runtimeNamespace(c)
-	name := r.adapter.deployedName(c.Release)
+	name := DeployedNameForRelease(c.Release)
 	apiI := r.adapter.client.NetworkingV1().Ingresses(ns)
 	i, err := apiI.Get(ctx, name, metav1.GetOptions{})
 	if err == nil {
@@ -636,7 +665,7 @@ func (r *Runtime) scale(ctx context.Context, c RuntimeChange, replicas int32, re
 		}
 	}
 	api := r.adapter.client.AppsV1().Deployments(r.adapter.runtimeNamespace(c))
-	d, err := api.Get(ctx, r.adapter.deployedName(c.Release), metav1.GetOptions{})
+	d, err := api.Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
@@ -733,9 +762,15 @@ func (r *Runtime) PruneOldReleases(ctx context.Context, c RuntimeChange, keepLas
 	if c.Release.SpaceSlug != "" && !naming.ValidWorkspaceSlug(c.Release.SpaceSlug) {
 		return 0, fmt.Errorf("%w: space_slug", ErrInvalid)
 	}
+	if c.Release.DeploymentName != "" && !naming.ValidDeploymentSlug(c.Release.DeploymentName) {
+		return 0, fmt.Errorf("%w: deployment_name", ErrInvalid)
+	}
 	a := r.adapter
 	namespace := a.runtimeNamespace(c)
-	owner := labelsFor(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID)
+	// Historical GC is scoped to exactly one deployment slot: the selector and
+	// ownership check require yumme.dev/deployment, so pruning the "worker"
+	// slot never touches the "default" slot's ConfigMaps or Secrets (or vice versa).
+	owner := labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName)
 	options := metav1.ListOptions{LabelSelector: labels.SelectorFromSet(owner).String()}
 
 	// Retention facts per distinct historical release ID: highest generation,

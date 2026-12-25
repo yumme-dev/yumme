@@ -117,14 +117,18 @@ type Target struct {
 	SpaceSlug       string
 	AppName         string
 	EnvironmentSlug string
+	// DeploymentName 是目标部署槽位（归一化 slug，内置槽位为 "default"）：
+	// worker 据此定位 <应用名>-<deployment_name> 工作负载。
+	DeploymentName string
 }
 
 // TargetResolver performs workspace/application lookup plus RBAC
 // (authorization.RuntimeWrite) and returns the cluster hosting the pod for
-// the requested environment (empty selects the default environment).
+// the requested environment (empty selects the default environment) and
+// deployment slot (empty selects the built-in default deployment).
 // It maps authorization errors onto ErrUnauthenticated/ErrDenied/ErrNotFound.
 type TargetResolver interface {
-	ResolveTerminalTarget(ctx context.Context, principal authorization.Principal, workspaceID, appID, envIDOrSlug string) (Target, error)
+	ResolveTerminalTarget(ctx context.Context, principal authorization.Principal, workspaceID, appID, envIDOrSlug, deploymentSlug string) (Target, error)
 }
 
 // ExecTransport sends a WorkerExecCommand onto the worker mTLS stream.
@@ -452,6 +456,7 @@ func (s *bridgeSession) openCommand() *platformv1.WorkerExecCommand {
 		Cols:            s.cols,
 		Rows:            s.rows,
 		EnvironmentSlug: s.target.EnvironmentSlug,
+		DeploymentName:  s.target.DeploymentName,
 	}
 }
 

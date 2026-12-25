@@ -79,7 +79,7 @@ func policyMessage(v inventory.PolicyView) *platformv1.ExecutionPolicy {
 	return &platformv1.ExecutionPolicy{Revision: v.Revision, BuildClusterId: v.BuildClusterID, RuntimeClusterId: v.RuntimeClusterID, RegistryId: v.RegistryID, RepositoryPrefix: v.RepositoryPrefix, BaseDomain: v.BaseDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, CreatedAt: timestamp(v.CreatedAt)}
 }
 func summaryMessage(v inventory.ExecutionSummary) *platformv1.ExecutionSummary {
-	return &platformv1.ExecutionSummary{PolicyRevision: v.PolicyRevision, Platform: v.Platform, ClusterId: v.ClusterID, ClusterName: v.ClusterName, ImageRepository: v.ImageRepository, DefaultDomain: v.DefaultDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, Ready: v.Ready, Reason: v.Reason, EnvironmentId: v.EnvironmentID, EnvironmentSlug: v.EnvironmentSlug}
+	return &platformv1.ExecutionSummary{PolicyRevision: v.PolicyRevision, Platform: v.Platform, ClusterId: v.ClusterID, ClusterName: v.ClusterName, ImageRepository: v.ImageRepository, DefaultDomain: v.DefaultDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, Ready: v.Ready, Reason: v.Reason, EnvironmentId: v.EnvironmentID, EnvironmentSlug: v.EnvironmentSlug, DeploymentName: v.DeploymentName}
 }
 func environmentMessage(v inventory.EnvironmentView) *platformv1.Environment {
 	e := &platformv1.Environment{
@@ -276,7 +276,7 @@ func (h *InventoryHandler) ResolveExecution(ctx context.Context, r *connect.Requ
 	}
 	var v inventory.ExecutionSummary
 	if r.Msg.Runtime {
-		v, e = h.Service.ResolveRuntimeForEnv(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.ExpectedPolicyRevision)
+		v, e = h.Service.ResolveRuntimeForSlot(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.DeploymentName, r.Msg.ExpectedPolicyRevision)
 	} else {
 		v, e = h.Service.ResolveBuildForEnv(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.ExpectedPolicyRevision)
 	}

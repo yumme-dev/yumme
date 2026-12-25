@@ -1,7 +1,9 @@
 package clientcli
 
 import (
+	"fmt"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
@@ -29,7 +31,7 @@ func (f expectedFlags) expected() *platformv1.ExpectedRuntime {
 	return &platformv1.ExpectedRuntime{Generation: f.generation, ServingReleaseId: f.serving, ConfigRevision: f.config}
 }
 func (a *clientApp) deploymentCommand() *cobra.Command {
-	root, envID := a.deploySourceCommand()
+	root, envID, deployName := a.deploySourceCommand()
 	status := &cobra.Command{Use: "status", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		c, p, e := a.client()
 		if e != nil {
@@ -39,7 +41,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 		if e != nil {
 			return e
 		}
-		return c.runtimeStatus(cmd, w, id, *envID)
+		return c.runtimeStatus(cmd, w, id, *envID, *deployName)
 	}}
 	get := &cobra.Command{Use: "get OPERATION_ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		c, p, e := a.client()
@@ -67,7 +69,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 		if e != nil {
 			return e
 		}
-		r, e := c.deployment.ListDeployments(cmd.Context(), auth(c.token, &platformv1.ListDeploymentsRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, Limit: limit, Cursor: cursor}))
+		r, e := c.deployment.ListDeployments(cmd.Context(), auth(c.token, &platformv1.ListDeploymentsRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, DeploymentName: *deployName, Limit: limit, Cursor: cursor}))
 		if e != nil {
 			return rpcError(e)
 		}
@@ -104,7 +106,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 		if len(args) > 0 {
 			artifactID = args[0]
 		}
-		r, e := c.deployment.CreateDeployment(cmd.Context(), auth(c.token, &platformv1.CreateDeploymentRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, ArtifactId: artifactID, ImageRef: createImage, RegistryId: createRegistry, RuntimeConfigRevision: runtimeRevision, ExpectedPolicyRevision: f.policy, Expected: f.expected(), IdempotencyKey: key}))
+		r, e := c.deployment.CreateDeployment(cmd.Context(), auth(c.token, &platformv1.CreateDeploymentRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, DeploymentName: *deployName, ArtifactId: artifactID, ImageRef: createImage, RegistryId: createRegistry, RuntimeConfigRevision: runtimeRevision, ExpectedPolicyRevision: f.policy, Expected: f.expected(), IdempotencyKey: key}))
 		if e != nil {
 			return rpcError(e)
 		}
@@ -129,7 +131,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 		if e != nil {
 			return e
 		}
-		r, e := c.deployment.RollbackDeployment(cmd.Context(), auth(c.token, &platformv1.RollbackDeploymentRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, TargetReleaseId: args[0], ExpectedPolicyRevision: rb.policy, Expected: rb.expected(), IdempotencyKey: key}))
+		r, e := c.deployment.RollbackDeployment(cmd.Context(), auth(c.token, &platformv1.RollbackDeploymentRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, DeploymentName: *deployName, TargetReleaseId: args[0], ExpectedPolicyRevision: rb.policy, Expected: rb.expected(), IdempotencyKey: key}))
 		if e != nil {
 			return rpcError(e)
 		}
@@ -150,7 +152,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 			return e
 		}
 		r, e := c.deployment.PreviewDeployment(cmd.Context(), auth(c.token, &platformv1.PreviewDeploymentRequest{
-			WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, ArtifactId: previewArtifact, RuntimeConfigRevision: previewRuntimeRev,
+			WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, DeploymentName: *deployName, ArtifactId: previewArtifact, RuntimeConfigRevision: previewRuntimeRev,
 			TargetReleaseId: previewTargetRelease, ImageRef: previewImage, RegistryId: previewRegistry,
 			ExpectedPolicyRevision: pv.policy, Expected: pv.expected(),
 		}))
@@ -183,7 +185,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 				return e
 			}
 			actions := map[string]string{"start": "START", "stop": "STOP", "restart": "RESTART"}
-			r, e := c.deployment.ChangeRuntime(cmd.Context(), auth(c.token, &platformv1.ChangeRuntimeRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, Action: actions[action], Expected: eflags.expected(), IdempotencyKey: key}))
+			r, e := c.deployment.ChangeRuntime(cmd.Context(), auth(c.token, &platformv1.ChangeRuntimeRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: *envID, DeploymentName: *deployName, Action: actions[action], Expected: eflags.expected(), IdempotencyKey: key}))
 			if e != nil {
 				return rpcError(e)
 			}
@@ -198,7 +200,7 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 // promoteCommand wires `yumme promote` to DeploymentService.PromoteDeployment,
 // promoting an immutable release from --from to --to without rebuilding.
 func (a *clientApp) promoteCommand() *cobra.Command {
-	var appFlag, fromEnv, toEnv, releaseID, idempotencyKey, expectedServing string
+	var appFlag, fromEnv, toEnv, fromDeployment, toDeployment, releaseID, idempotencyKey, expectedServing string
 	var runtimeRevision, policyRevision, expectedGeneration, expectedConfig int64
 	cmd := &cobra.Command{
 		Use:   "promote",
@@ -253,6 +255,8 @@ func (a *clientApp) promoteCommand() *cobra.Command {
 				ApplicationId:          app,
 				SourceEnvironmentId:    from,
 				TargetEnvironmentId:    to,
+				SourceDeploymentName:   strings.TrimSpace(fromDeployment),
+				TargetDeploymentName:   strings.TrimSpace(toDeployment),
 				SourceReleaseId:        strings.TrimSpace(releaseID),
 				RuntimeConfigRevision:  runtimeRevision,
 				ExpectedPolicyRevision: policyRevision,
@@ -272,6 +276,8 @@ func (a *clientApp) promoteCommand() *cobra.Command {
 	cmd.Flags().StringVar(&appFlag, "app", "", "应用 ID（与 --application 等效）")
 	cmd.Flags().StringVar(&fromEnv, "from", "", "源部署环境 ID 或标识（slug）")
 	cmd.Flags().StringVar(&toEnv, "to", "", "目标部署环境 ID 或标识（slug）")
+	cmd.Flags().StringVar(&fromDeployment, "from-deployment", "", "可选源部署标识（slug）；留空使用源环境的默认部署")
+	cmd.Flags().StringVar(&toDeployment, "to-deployment", "", "可选目标部署标识（slug）；留空与源部署一致")
 	cmd.Flags().StringVar(&releaseID, "release", "", "可选源发布 ID；留空表示提升源环境当前运行中的 release")
 	cmd.Flags().Int64Var(&runtimeRevision, "runtime-revision", 0, "可选目标环境运行配置版本；0 表示使用最新已确认配置")
 	cmd.Flags().Int64Var(&policyRevision, "policy-revision", 0, "可选目标环境策略版本；0 表示不校验")
@@ -282,4 +288,146 @@ func (a *clientApp) promoteCommand() *cobra.Command {
 	_ = cmd.MarkFlagRequired("from")
 	_ = cmd.MarkFlagRequired("to")
 	return cmd
+}
+
+// deploymentResourceCommand exposes `yumme deployment` for managing the
+// application deployment slots (immutable environment/cluster bindings):
+// list, create, update, and delete. Table output by default, --json for raw.
+func (a *clientApp) deploymentResourceCommand() *cobra.Command {
+	root := &cobra.Command{
+		Use:     "deployment",
+		Aliases: []string{"deployments"},
+		Short:   "管理应用的部署槽位（列表、创建、修改、删除）",
+	}
+	var envID string
+	root.PersistentFlags().StringVar(&envID, "env", "", "目标部署环境 ID 或标识（slug）；留空使用默认环境")
+	var asJSON bool
+	list := &cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		c, p, err := a.client()
+		if err != nil {
+			return err
+		}
+		w, id, err := requireTarget(p)
+		if err != nil {
+			return err
+		}
+		r, err := c.application.ListApplicationDeployments(cmd.Context(), auth(c.token, &platformv1.ListApplicationDeploymentsRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: envID}))
+		if err != nil {
+			return rpcError(err)
+		}
+		if asJSON {
+			return output(cmd, r.Msg)
+		}
+		return printDeploymentTable(cmd, r.Msg.GetDeployments())
+	}}
+	list.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出原始结果")
+	var slug, name, description, clusterID, cloneFrom string
+	create := &cobra.Command{Use: "create", Short: "在指定环境下创建新的部署槽位", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if strings.TrimSpace(slug) == "" || strings.TrimSpace(name) == "" {
+			return fail("INVALID_ARGUMENT", 2, false, "必须提供 --slug 和 --name")
+		}
+		c, p, err := a.client()
+		if err != nil {
+			return err
+		}
+		w, id, err := requireTarget(p)
+		if err != nil {
+			return err
+		}
+		r, err := c.application.CreateApplicationDeployment(cmd.Context(), auth(c.token, &platformv1.CreateApplicationDeploymentRequest{
+			WorkspaceId: w, ApplicationId: id, EnvironmentId: envID, ClusterId: clusterID,
+			Slug: strings.TrimSpace(slug), Name: strings.TrimSpace(name), Description: description, CloneFromDeployment: strings.TrimSpace(cloneFrom),
+		}))
+		if err != nil {
+			return rpcError(err)
+		}
+		return output(cmd, r.Msg)
+	}}
+	create.Flags().StringVar(&slug, "slug", "", "部署标识（slug），同一环境内唯一；默认部署为 default")
+	create.Flags().StringVar(&name, "name", "", "部署显示名称")
+	create.Flags().StringVar(&description, "description", "", "可选部署说明")
+	create.Flags().StringVar(&clusterID, "cluster", "", "可选集群 ID；留空使用环境默认集群")
+	create.Flags().StringVar(&cloneFrom, "clone-from", "", "可选来源部署标识；新部署将克隆其运行配置")
+	_ = create.MarkFlagRequired("slug")
+	_ = create.MarkFlagRequired("name")
+	var updateName, updateDescription string
+	var revision int64
+	update := &cobra.Command{Use: "update", Short: "修改部署槽位的显示名称与说明", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if strings.TrimSpace(slug) == "" || strings.TrimSpace(updateName) == "" {
+			return fail("INVALID_ARGUMENT", 2, false, "必须提供 --slug 和 --name")
+		}
+		c, p, err := a.client()
+		if err != nil {
+			return err
+		}
+		w, id, err := requireTarget(p)
+		if err != nil {
+			return err
+		}
+		r, err := c.application.UpdateApplicationDeployment(cmd.Context(), auth(c.token, &platformv1.UpdateApplicationDeploymentRequest{
+			WorkspaceId: w, ApplicationId: id, EnvironmentId: envID, DeploymentName: strings.TrimSpace(slug),
+			Name: strings.TrimSpace(updateName), Description: updateDescription, ExpectedRevision: revision,
+		}))
+		if err != nil {
+			return rpcError(err)
+		}
+		return output(cmd, r.Msg)
+	}}
+	update.Flags().StringVar(&slug, "slug", "", "目标部署标识（slug）")
+	update.Flags().StringVar(&updateName, "name", "", "新的部署显示名称")
+	update.Flags().StringVar(&updateDescription, "description", "", "可选部署说明")
+	update.Flags().Int64Var(&revision, "revision", 0, "预期版本号")
+	_ = update.MarkFlagRequired("slug")
+	_ = update.MarkFlagRequired("name")
+	_ = update.MarkFlagRequired("revision")
+	var deleteVolumes bool
+	deleteCmd := &cobra.Command{Use: "delete", Short: "删除指定部署槽位（默认部署不可删除）", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if strings.TrimSpace(slug) == "" {
+			return fail("INVALID_ARGUMENT", 2, false, "必须提供 --slug")
+		}
+		c, p, err := a.client()
+		if err != nil {
+			return err
+		}
+		w, id, err := requireTarget(p)
+		if err != nil {
+			return err
+		}
+		r, err := c.application.DeleteApplicationDeployment(cmd.Context(), auth(c.token, &platformv1.DeleteApplicationDeploymentRequest{
+			WorkspaceId: w, ApplicationId: id, EnvironmentId: envID, DeploymentName: strings.TrimSpace(slug), DeleteVolumes: deleteVolumes,
+		}))
+		if err != nil {
+			return rpcError(err)
+		}
+		return output(cmd, r.Msg)
+	}}
+	deleteCmd.Flags().StringVar(&slug, "slug", "", "目标部署标识（slug）")
+	deleteCmd.Flags().BoolVar(&deleteVolumes, "delete-volumes", false, "进入等待删卷清理时同时删除持久卷")
+	_ = deleteCmd.MarkFlagRequired("slug")
+	root.AddCommand(list, create, update, deleteCmd)
+	return root
+}
+
+// printDeploymentTable renders the deployment slots as a fixed-column table:
+// slug, name, cluster, status, replicas, and the public domain (falling back
+// to the internal host when no default domain exists).
+func printDeploymentTable(cmd *cobra.Command, deployments []*platformv1.ApplicationDeployment) error {
+	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+	if _, err := fmt.Fprintln(tw, "SLUG\tNAME\tCLUSTER\tSTATUS\tREPLICAS\tDOMAIN"); err != nil {
+		return err
+	}
+	for _, d := range deployments {
+		domain := d.GetDefaultDomain()
+		if domain == "" {
+			domain = d.GetInternalHost()
+		}
+		cluster := d.GetClusterName()
+		if cluster == "" {
+			cluster = d.GetClusterId()
+		}
+		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", d.GetSlug(), d.GetName(), cluster, d.GetStatus(), d.GetReadyReplicas(), d.GetDesiredReplicas(), domain); err != nil {
+			return err
+		}
+	}
+	return tw.Flush()
 }

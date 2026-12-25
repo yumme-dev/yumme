@@ -12,6 +12,7 @@ import (
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	appsv1 "k8s.io/api/apps/v1"
@@ -74,7 +75,7 @@ func (e *Executor) Deploy(ctx context.Context, command *platformv1.WorkerDeploym
 			return err
 		}
 	case "STOP":
-		e.stopRuntimeCollectorForEnv(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug)
+		e.stopRuntimeCollectorForSlot(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug, command.DeploymentName)
 		if err := e.runtime.Stop(ctx, change); err != nil {
 			return err
 		}
@@ -86,9 +87,14 @@ func (e *Executor) Deploy(ctx context.Context, command *platformv1.WorkerDeploym
 
 // runtimeChange 只做字段翻译；授权、钉住镜像与快照一致性校验由 kube 适配器和
 // 控制面守卫完成。STOP 不携带仓库凭据，scale 路径也不消费 materialized 配置。
+// deployment_name 归一化为部署槽位（空即 default），非法非空值拒绝翻译。
 func (e *Executor) runtimeChange(command *platformv1.WorkerDeploymentCommand) (kube.RuntimeChange, runtimeconfig.Materialized, error) {
 	if command.Config == nil {
 		return kube.RuntimeChange{}, runtimeconfig.Materialized{}, errors.New("workerexec: 部署命令缺少运行配置快照")
+	}
+	deployName := naming.NormalizeDeploymentSlug(command.DeploymentName)
+	if command.DeploymentName != "" && !naming.ValidDeploymentSlug(command.DeploymentName) {
+		return kube.RuntimeChange{}, runtimeconfig.Materialized{}, fmt.Errorf("workerexec: 部署命令携带无效的部署名 %q", command.DeploymentName)
 	}
 	clusterNodeUID := command.ClusterNodeUid
 	if clusterNodeUID == "" {
@@ -125,6 +131,7 @@ func (e *Executor) runtimeChange(command *platformv1.WorkerDeploymentCommand) (k
 			SpaceSlug:       command.SpaceSlug,
 			AppName:         command.AppName,
 			EnvironmentSlug: command.EnvironmentSlug,
+			DeploymentName:  deployName,
 			// Digest-pinned images keep the repository@digest form; direct image
 			// releases use the full reference sent by the control plane. The kube
 			// adapter relaxes validation for DirectImage and re-verifies the
@@ -200,7 +207,7 @@ func (e *Executor) observeLoop(ctx context.Context, command *platformv1.WorkerDe
 	// 运行日志/指标采集生命周期改挂部署本体（见 startRuntimeCollector）：Apply 成功
 	// 即启动持久采集器，部署消失（LOST）或 STOP 时停止；不再随操作跟踪窗口结束。
 	if stop {
-		e.stopRuntimeCollectorForEnv(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug)
+		e.stopRuntimeCollectorForSlot(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug, command.DeploymentName)
 	} else {
 		if err := e.startRuntimeCollector(command, change, runtimeType, emitter); err != nil {
 			return err
@@ -215,7 +222,7 @@ func (e *Executor) observeLoop(ctx context.Context, command *platformv1.WorkerDe
 		evidence, err := e.runtime.Observe(ctx, change, runtimeType)
 		if err != nil {
 			if apierrors.IsNotFound(err) {
-				e.stopRuntimeCollectorForEnv(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug)
+				e.stopRuntimeCollectorForSlot(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug, command.DeploymentName)
 				return emitter.Observation(e.deploymentObservation(command, kube.RuntimeEvidence{CollectedAt: time.Now().UTC()}, observationKindLost, ""))
 			}
 			return err
@@ -333,6 +340,7 @@ func (e *Executor) deploymentObservation(command *platformv1.WorkerDeploymentCom
 		ErrorCode:          code,
 		CollectedUnixMilli: evidence.CollectedAt.UnixMilli(),
 		EnvironmentId:      command.EnvironmentId,
+		DeploymentName:     naming.NormalizeDeploymentSlug(command.DeploymentName),
 	}
 }
 
@@ -344,17 +352,14 @@ func (e *Executor) progressDeadlineExceeded(ctx context.Context, change kube.Run
 	if evidence.DeploymentUID == "" {
 		return false
 	}
-	// Resolve the environment- and space-derived namespace and app name exactly
-	// like the adapter does: legacy commands (no SpaceSlug/AppName) fall back to
-	// the installed fixed namespace and the ID-derived historical name.
+	// Resolve the environment- and space-derived namespace and deployment name
+	// exactly like the adapter does: legacy commands (no SpaceSlug/AppName)
+	// fall back to the installed fixed namespace and the ID-derived base name.
 	namespace := e.options.RuntimeNamespace
 	if change.Release.SpaceSlug != "" {
 		namespace = kube.RuntimeNamespaceForEnv(change.Release.EnvironmentSlug, change.Release.SpaceSlug)
 	}
-	name := kube.AppName(change.Release.ApplicationID)
-	if change.Release.AppName != "" {
-		name = kube.DeployedName(change.Release.AppName)
-	}
+	name := kube.DeployedNameForRelease(change.Release)
 	deployment, err := e.options.Client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil || deployment.UID != evidence.DeploymentUID {
 		return false

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
@@ -17,6 +18,7 @@ type releaseRecord struct {
 	ID                            string `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID, ApplicationID    string
 	EnvironmentID                 string  `gorm:"column:environment_id;default:0"`
+	DeploymentName                string  `gorm:"column:deployment_name;default:default"`
 	BuildID                       *string `gorm:"column:build_id"`
 	RuntimeConfigRevision         int64
 	RegistryID                    *string
@@ -42,6 +44,7 @@ type operationRecord struct {
 	ID                                    string `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID, ApplicationID, ReleaseID string
 	EnvironmentID                         string `gorm:"column:environment_id;default:0"`
+	DeploymentName                        string `gorm:"column:deployment_name;default:default"`
 	Generation                            int64
 	Action, State                         string
 	Active                                bool
@@ -67,10 +70,11 @@ func (operationRecord) TableName() string { return "deployment_operations" }
 // it, exactly one of the two shapes allowed by
 // application_runtime_states_placement_check).
 type stateRecord struct {
-	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
-	WorkspaceID   string `gorm:"column:workspace_id"`
-	ApplicationID string `gorm:"column:application_id"`
-	EnvironmentID string `gorm:"column:environment_id;default:0"`
+	ID             string `gorm:"column:id;primaryKey;autoIncrement"`
+	WorkspaceID    string `gorm:"column:workspace_id"`
+	ApplicationID  string `gorm:"column:application_id"`
+	EnvironmentID  string `gorm:"column:environment_id;default:0"`
+	DeploymentName string `gorm:"column:deployment_name;default:default"`
 	// Placement fields frozen upon first deployment; NULL/empty before it.
 	ClusterID                                             *string `gorm:"column:cluster_id"`
 	WorkerID                                              string  `gorm:"column:worker_id"`
@@ -107,12 +111,13 @@ func placementFrozen(state stateRecord) bool {
 // evidence columns stay NULL/empty until the first probe lands and are
 // overwritten in place by every newer probe.
 type domainRecord struct {
-	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
-	Domain        string `gorm:"column:domain"`
-	WorkspaceID   string `gorm:"column:workspace_id"`
-	ApplicationID string `gorm:"column:application_id"`
-	EnvironmentID string `gorm:"column:environment_id;default:0"`
-	IsDefault     bool
+	ID             string `gorm:"column:id;primaryKey;autoIncrement"`
+	Domain         string `gorm:"column:domain"`
+	WorkspaceID    string `gorm:"column:workspace_id"`
+	ApplicationID  string `gorm:"column:application_id"`
+	EnvironmentID  string `gorm:"column:environment_id;default:0"`
+	DeploymentName string `gorm:"column:deployment_name;default:default"`
+	IsDefault      bool
 	// TLSSecretName is the instance-level ingress certificate secret preset by
 	// the platform administrator; empty means unbound. Every release claim reads
 	// the current value at acceptance time and never freezes it into the release.
@@ -178,7 +183,7 @@ func releaseViewWithSlug(v releaseRecord, envSlug string) ReleaseView {
 	// identity; the public DTO only exposes the business-visible cluster summary.
 	placement := v.PlacementSnapshot
 	placement.WorkerID, placement.ClusterUID = "", ""
-	return ReleaseView{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, Artifact: ArtifactSnapshot{ID: text(v.BuildID), WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: text(v.RegistryID), Repository: v.Repository, Digest: v.Digest, Platform: v.Platform, ImageRef: v.ImageRef}, RuntimeConfigRevision: v.RuntimeConfigRevision, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Placement: placement, Domains: v.Domains, PreviousServingID: text(v.PreviousServingID), RollbackOf: text(v.RollbackOf), Source: v.Source, ActorID: v.CreatedBy, CreatedAt: v.CreatedAt}
+	return ReleaseView{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: naming.NormalizeDeploymentSlug(v.DeploymentName), Artifact: ArtifactSnapshot{ID: text(v.BuildID), WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: text(v.RegistryID), Repository: v.Repository, Digest: v.Digest, Platform: v.Platform, ImageRef: v.ImageRef}, RuntimeConfigRevision: v.RuntimeConfigRevision, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Placement: placement, Domains: v.Domains, PreviousServingID: text(v.PreviousServingID), RollbackOf: text(v.RollbackOf), Source: v.Source, ActorID: v.CreatedBy, CreatedAt: v.CreatedAt}
 }
 
 func operationView(v operationRecord) Operation {
@@ -186,5 +191,5 @@ func operationView(v operationRecord) Operation {
 }
 
 func operationViewWithSlug(v operationRecord, envSlug string) Operation {
-	return Operation{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, ReleaseID: v.ReleaseID, Generation: v.Generation, Action: v.Action, State: v.State, Active: v.Active, ActorID: v.CreatedBy, ErrorCode: v.ErrorCode, RecoveryOf: text(v.RecoveryOf), CreatedAt: v.CreatedAt, FinishedAt: v.FinishedAt}
+	return Operation{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: naming.NormalizeDeploymentSlug(v.DeploymentName), ReleaseID: v.ReleaseID, Generation: v.Generation, Action: v.Action, State: v.State, Active: v.Active, ActorID: v.CreatedBy, ErrorCode: v.ErrorCode, RecoveryOf: text(v.RecoveryOf), CreatedAt: v.CreatedAt, FinishedAt: v.FinishedAt}
 }

@@ -4,7 +4,10 @@
 // 本包是领域无关的公共库，不依赖任何业务域与基础设施。
 package naming
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 var NamePattern = regexp.MustCompile(`^[a-z](-?[a-z0-9])*$`)
 
@@ -81,4 +84,32 @@ func RuntimeNamespace(envSlug, spaceSlug string) string {
 		envSlug = DefaultEnvironmentSlug
 	}
 	return envSlug + "-" + spaceSlug
+}
+
+// DefaultDeploymentSlug is the slug of the built-in default deployment of an
+// application; an empty deployment slug always resolves to it.
+const DefaultDeploymentSlug = "default"
+
+// DeploymentSlugMaxLen bounds deployment slugs. A deployment slug becomes the
+// second segment of the K8s workload name <app>-<deployment>, so a 30-char
+// app name plus separator plus a 20-char slug stays within the 63-char DNS
+// label limit.
+const DeploymentSlugMaxLen = 20
+
+// ValidDeploymentSlug reports whether slug is a valid deployment slug: the
+// shared name pattern with 1..DeploymentSlugMaxLen bytes. Unlike environment
+// slugs, "default" is a regular valid value because it names the built-in
+// default deployment.
+func ValidDeploymentSlug(slug string) bool {
+	return len(slug) >= 1 && len(slug) <= DeploymentSlugMaxLen && NamePattern.MatchString(slug)
+}
+
+// NormalizeDeploymentSlug resolves a blank deployment slug to the built-in
+// default deployment; otherwise it returns the trimmed input unchanged.
+func NormalizeDeploymentSlug(slug string) string {
+	trimmed := strings.TrimSpace(slug)
+	if trimmed == "" {
+		return DefaultDeploymentSlug
+	}
+	return trimmed
 }

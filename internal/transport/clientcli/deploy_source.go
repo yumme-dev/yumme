@@ -14,7 +14,7 @@ type deploySourceOptions struct {
 	dryRun, buildOnly, noWait bool
 	timeout                   time.Duration
 	imageRef, registryID      string
-	envID                     string
+	envID, deploymentName     string
 }
 
 type deploySourcePreview struct {
@@ -24,7 +24,7 @@ type deploySourcePreview struct {
 	sourcePreview
 }
 
-func (a *clientApp) deploySourceCommand() (*cobra.Command, *string) {
+func (a *clientApp) deploySourceCommand() (*cobra.Command, *string, *string) {
 	var options deploySourceOptions
 	cmd := &cobra.Command{Use: "deploy [目录]", Short: "从本地目录构建发布，或管理已有发布", Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -63,13 +63,14 @@ func (a *clientApp) deploySourceCommand() (*cobra.Command, *string) {
 		},
 	}
 	cmd.PersistentFlags().StringVar(&options.envID, "env", "", "目标部署环境 ID 或标识（slug）；留空使用默认环境")
+	cmd.PersistentFlags().StringVar(&options.deploymentName, "deployment", "", "目标部署标识（slug）；留空使用默认部署")
 	cmd.Flags().StringVar(&options.imageRef, "image", "", "直接部署的 OCI 镜像引用（如 ghcr.io/owner/app:sha-abc1234），跳过源码上传与构建")
 	cmd.Flags().StringVar(&options.registryID, "registry", "", "托管镜像仓库 ID，为私有镜像提供拉取凭据；仅与 --image 搭配")
 	cmd.Flags().BoolVar(&options.dryRun, "dry-run", false, "预览上传文件、构建方式和目标，不上传")
 	cmd.Flags().BoolVar(&options.buildOnly, "build-only", false, "构建并验证镜像，不发布")
 	cmd.Flags().BoolVar(&options.noWait, "no-wait", false, "构建受理后返回，由控制面继续处理")
 	cmd.Flags().DurationVar(&options.timeout, "timeout", 75*time.Minute, "客户端等待时限；到期不取消服务端任务")
-	return cmd, &options.envID
+	return cmd, &options.envID, &options.deploymentName
 }
 
 // deployImage directly deploys an external OCI image without uploading or
@@ -93,7 +94,7 @@ func (a *clientApp) deployImage(cmd *cobra.Command, options deploySourceOptions)
 	if err != nil {
 		return err
 	}
-	resolved, err := c.inventory.ResolveExecution(ctx, auth(c.token, &platformv1.ResolveExecutionRequest{WorkspaceId: ws, ApplicationId: app, Runtime: true, EnvironmentId: options.envID}))
+	resolved, err := c.inventory.ResolveExecution(ctx, auth(c.token, &platformv1.ResolveExecutionRequest{WorkspaceId: ws, ApplicationId: app, Runtime: true, EnvironmentId: options.envID, DeploymentName: options.deploymentName}))
 	if err != nil {
 		return rpcError(err)
 	}
@@ -104,12 +105,12 @@ func (a *clientApp) deployImage(cmd *cobra.Command, options deploySourceOptions)
 	if !execution.GetReady() || execution.GetPolicyRevision() < 1 {
 		return fail("DEPLOYMENT_NOT_READY", 6, false, "运行条件未就绪。"+execution.GetReason())
 	}
-	expected, err := c.deploymentExpected(ctx, ws, app, options.envID)
+	expected, err := c.deploymentExpected(ctx, ws, app, options.envID, options.deploymentName)
 	if err != nil {
 		return err
 	}
 	preview, err := c.deployment.PreviewDeployment(ctx, auth(c.token, &platformv1.PreviewDeploymentRequest{
-		WorkspaceId: ws, ApplicationId: app, EnvironmentId: options.envID, ImageRef: options.imageRef, RegistryId: options.registryID,
+		WorkspaceId: ws, ApplicationId: app, EnvironmentId: options.envID, DeploymentName: options.deploymentName, ImageRef: options.imageRef, RegistryId: options.registryID,
 		RuntimeConfigRevision: expected.GetConfigRevision(), ExpectedPolicyRevision: execution.GetPolicyRevision(), Expected: expected,
 	}))
 	if err != nil {
@@ -123,7 +124,7 @@ func (a *clientApp) deployImage(cmd *cobra.Command, options deploySourceOptions)
 		return err
 	}
 	created, err := c.deployment.CreateDeployment(ctx, auth(c.token, &platformv1.CreateDeploymentRequest{
-		WorkspaceId: ws, ApplicationId: app, EnvironmentId: options.envID, ImageRef: options.imageRef, RegistryId: options.registryID,
+		WorkspaceId: ws, ApplicationId: app, EnvironmentId: options.envID, DeploymentName: options.deploymentName, ImageRef: options.imageRef, RegistryId: options.registryID,
 		RuntimeConfigRevision: expected.GetConfigRevision(), ExpectedPolicyRevision: execution.GetPolicyRevision(),
 		Expected: expected, IdempotencyKey: key,
 	}))
@@ -163,7 +164,7 @@ func (a *clientApp) deploySource(cmd *cobra.Command, root string, options deploy
 	if config == nil {
 		return fail("INVALID_RESPONSE", 1, false, "未返回应用构建配置")
 	}
-	resolved, err := c.inventory.ResolveExecution(ctx, auth(c.token, &platformv1.ResolveExecutionRequest{WorkspaceId: ws, ApplicationId: app, EnvironmentId: options.envID}))
+	resolved, err := c.inventory.ResolveExecution(ctx, auth(c.token, &platformv1.ResolveExecutionRequest{WorkspaceId: ws, ApplicationId: app, EnvironmentId: options.envID, DeploymentName: options.deploymentName}))
 	if err != nil {
 		return rpcError(err)
 	}
@@ -188,7 +189,7 @@ func (a *clientApp) deploySource(cmd *cobra.Command, root string, options deploy
 	}
 	var expected *platformv1.ExpectedRuntime
 	if !options.buildOnly {
-		expected, err = c.deploymentExpected(ctx, ws, app, options.envID)
+		expected, err = c.deploymentExpected(ctx, ws, app, options.envID, options.deploymentName)
 		if err != nil {
 			return err
 		}
@@ -239,18 +240,18 @@ func (a *clientApp) deploySource(cmd *cobra.Command, root string, options deploy
 		return output(cmd, &platformv1.GetBuildResponse{Build: currentBuild})
 	}
 	// Freeze the pre-build runtime and config revisions so concurrent changes are rejected.
-	return a.releaseSource(cmd, c.base, ws, app, options.envID, currentBuild, execution.GetPolicyRevision(), expected)
+	return a.releaseSource(cmd, c.base, ws, app, options.envID, options.deploymentName, currentBuild, execution.GetPolicyRevision(), expected)
 }
 
-func (c *apiClient) deploymentExpected(ctx context.Context, ws, app, envID string) (*platformv1.ExpectedRuntime, error) {
-	config, err := c.runtime.GetRuntimeConfig(ctx, auth(c.token, &platformv1.GetRuntimeConfigRequest{WorkspaceId: ws, ApplicationId: app, EnvironmentId: envID}))
+func (c *apiClient) deploymentExpected(ctx context.Context, ws, app, envID, deploymentName string) (*platformv1.ExpectedRuntime, error) {
+	config, err := c.runtime.GetRuntimeConfig(ctx, auth(c.token, &platformv1.GetRuntimeConfigRequest{WorkspaceId: ws, ApplicationId: app, EnvironmentId: envID, DeploymentName: deploymentName}))
 	if err != nil {
 		return nil, rpcError(err)
 	}
 	if config.Msg.GetConfig().GetRevision() < 1 || !config.Msg.GetConfig().GetConfirmed() {
 		return nil, fail("RUNTIME_CONFIG_UNCONFIRMED", 6, false, "请先保存并确认应用运行配置")
 	}
-	state, err := c.deployment.GetRuntimeStatus(ctx, auth(c.token, &platformv1.GetRuntimeStatusRequest{WorkspaceId: ws, ApplicationId: app, EnvironmentId: envID}))
+	state, err := c.deployment.GetRuntimeStatus(ctx, auth(c.token, &platformv1.GetRuntimeStatusRequest{WorkspaceId: ws, ApplicationId: app, EnvironmentId: envID, DeploymentName: deploymentName}))
 	if err != nil {
 		return nil, rpcError(err)
 	}
@@ -291,7 +292,7 @@ func (a *clientApp) waitSourceBuild(cmd *cobra.Command, base, ws, app string, bu
 	}
 }
 
-func (a *clientApp) releaseSource(cmd *cobra.Command, base, ws, app, envID string, build *platformv1.Build, policy int64, expected *platformv1.ExpectedRuntime) error {
+func (a *clientApp) releaseSource(cmd *cobra.Command, base, ws, app, envID, deploymentName string, build *platformv1.Build, policy int64, expected *platformv1.ExpectedRuntime) error {
 	c, err := a.clientForServer(base)
 	if err != nil {
 		return err
@@ -302,7 +303,7 @@ func (a *clientApp) releaseSource(cmd *cobra.Command, base, ws, app, envID strin
 	}
 	ctx := cmd.Context()
 	created, err := c.deployment.CreateDeployment(ctx, auth(c.token, &platformv1.CreateDeploymentRequest{
-		WorkspaceId: ws, ApplicationId: app, EnvironmentId: envID, ArtifactId: build.GetArtifact().GetId(), RuntimeConfigRevision: expected.GetConfigRevision(),
+		WorkspaceId: ws, ApplicationId: app, EnvironmentId: envID, DeploymentName: deploymentName, ArtifactId: build.GetArtifact().GetId(), RuntimeConfigRevision: expected.GetConfigRevision(),
 		ExpectedPolicyRevision: policy, Expected: expected, IdempotencyKey: key,
 	}))
 	if err != nil {

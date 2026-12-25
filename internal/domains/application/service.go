@@ -38,15 +38,29 @@ type BuildHistory interface {
 	CleanupBuildCluster(tx *gorm.DB, workspaceID, applicationID string) (string, error)
 }
 
+// ConfigCloner copies a source deployment's latest runtime config revision
+// into a newly created deployment inside the caller's transaction.
+type ConfigCloner interface {
+	CloneLatestToDeployment(tx *gorm.DB, workspaceID, applicationID, envID, fromDeployment, toDeployment, actorID string) (int64, error)
+}
+
 type Service struct {
 	DB       *gorm.DB
 	Access   *authorization.Access
 	Runtimes RuntimeGuard
 	Builds   BuildHistory
+	Configs  ConfigCloner
 }
 
 func NewService(db *gorm.DB, access *authorization.Access, runtimes RuntimeGuard, builds BuildHistory) *Service {
 	return &Service{DB: db, Access: access, Runtimes: runtimes, Builds: builds}
+}
+
+// WithConfigCloner attaches the runtimeconfig service used to clone config
+// revisions when creating new deployment slots.
+func (s *Service) WithConfigCloner(c ConfigCloner) *Service {
+	s.Configs = c
+	return s
 }
 
 func normalizeName(name string) (string, error) {
@@ -239,6 +253,11 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, workspa
 			}
 			if err := tx.Create(&binding).Error; err != nil {
 				return err
+			}
+			if defaultEnv.DefaultClusterID != "" {
+				if _, err := ensureDefaultDeployment(tx, workspaceID, value.ID, defaultEnv.ID, defaultEnv.DefaultClusterID, value.AddressSuffix, current.UserID); err != nil {
+					return err
+				}
 			}
 		}
 		if err := store.RecordIdempotencyKey(tx, workspaceID, current.UserID, action, input.IdempotencyKey, fingerprint, value.ID, store.DefaultIdempotencyTTL); err != nil {

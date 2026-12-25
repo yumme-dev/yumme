@@ -654,10 +654,11 @@ func seedExecutionFixture(t *testing.T, f wiringFixture, runtimeReady bool) stri
 // application_runtime_states for the terminal target resolver; the placement
 // columns satisfy the baseline placement_check (cluster_id NOT NULL and
 // policy revision >= 1). The row targets the default prod environment that
-// SaveExecutionPolicy seeded in seedExecutionFixture.
+// SaveExecutionPolicy seeded in seedExecutionFixture, on the built-in
+// default deployment slot.
 func insertRuntimeStatePlacement(t *testing.T, f wiringFixture, clusterID string) {
 	t.Helper()
-	if err := f.product.DB.Exec("INSERT INTO application_runtime_states(workspace_id, application_id, environment_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain) VALUES (?, ?, (SELECT id FROM environments WHERE slug = 'prod'), ?, ?, 'test-cluster-uid', 1, 'HTTP', 'test.apps.example.com') ON CONFLICT (application_id, environment_id) DO UPDATE SET cluster_id=EXCLUDED.cluster_id, worker_id=EXCLUDED.worker_id, cluster_uid=EXCLUDED.cluster_uid, policy_revision=EXCLUDED.policy_revision, runtime_type=EXCLUDED.runtime_type, default_domain=EXCLUDED.default_domain", f.ws, f.app, clusterID, "wiring-worker").Error; err != nil {
+	if err := f.product.DB.Exec("INSERT INTO application_runtime_states(workspace_id, application_id, environment_id, deployment_name, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain) VALUES (?, ?, (SELECT id FROM environments WHERE slug = 'prod'), 'default', ?, ?, 'test-cluster-uid', 1, 'HTTP', 'test.apps.example.com') ON CONFLICT (application_id, environment_id, deployment_name) DO UPDATE SET cluster_id=EXCLUDED.cluster_id, worker_id=EXCLUDED.worker_id, cluster_uid=EXCLUDED.cluster_uid, policy_revision=EXCLUDED.policy_revision, runtime_type=EXCLUDED.runtime_type, default_domain=EXCLUDED.default_domain", f.ws, f.app, clusterID, "wiring-worker").Error; err != nil {
 		t.Fatal(err)
 	}
 }

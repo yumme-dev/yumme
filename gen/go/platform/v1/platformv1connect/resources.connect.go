@@ -101,6 +101,18 @@ const (
 	// ApplicationServiceDisableApplicationEnvironmentProcedure is the fully-qualified name of the
 	// ApplicationService's DisableApplicationEnvironment RPC.
 	ApplicationServiceDisableApplicationEnvironmentProcedure = "/platform.v1.ApplicationService/DisableApplicationEnvironment"
+	// ApplicationServiceListApplicationDeploymentsProcedure is the fully-qualified name of the
+	// ApplicationService's ListApplicationDeployments RPC.
+	ApplicationServiceListApplicationDeploymentsProcedure = "/platform.v1.ApplicationService/ListApplicationDeployments"
+	// ApplicationServiceCreateApplicationDeploymentProcedure is the fully-qualified name of the
+	// ApplicationService's CreateApplicationDeployment RPC.
+	ApplicationServiceCreateApplicationDeploymentProcedure = "/platform.v1.ApplicationService/CreateApplicationDeployment"
+	// ApplicationServiceUpdateApplicationDeploymentProcedure is the fully-qualified name of the
+	// ApplicationService's UpdateApplicationDeployment RPC.
+	ApplicationServiceUpdateApplicationDeploymentProcedure = "/platform.v1.ApplicationService/UpdateApplicationDeployment"
+	// ApplicationServiceDeleteApplicationDeploymentProcedure is the fully-qualified name of the
+	// ApplicationService's DeleteApplicationDeployment RPC.
+	ApplicationServiceDeleteApplicationDeploymentProcedure = "/platform.v1.ApplicationService/DeleteApplicationDeployment"
 )
 
 // WorkspaceServiceClient is a client for the platform.v1.WorkspaceService service.
@@ -403,6 +415,14 @@ type ApplicationServiceClient interface {
 	ListApplicationEnvironments(context.Context, *connect.Request[v1.ListApplicationEnvironmentsRequest]) (*connect.Response[v1.ListApplicationEnvironmentsResponse], error)
 	EnableApplicationEnvironment(context.Context, *connect.Request[v1.EnableApplicationEnvironmentRequest]) (*connect.Response[v1.EnableApplicationEnvironmentResponse], error)
 	DisableApplicationEnvironment(context.Context, *connect.Request[v1.DisableApplicationEnvironmentRequest]) (*connect.Response[v1.DisableApplicationEnvironmentResponse], error)
+	// Application × deployment slot management (single-app multi-deployment):
+	// list the deployment slots of one environment, or create, update or delete
+	// one. The (environment_id, cluster_id) binding and the slug are immutable
+	// after creation; the built-in "default" deployment cannot be deleted.
+	ListApplicationDeployments(context.Context, *connect.Request[v1.ListApplicationDeploymentsRequest]) (*connect.Response[v1.ListApplicationDeploymentsResponse], error)
+	CreateApplicationDeployment(context.Context, *connect.Request[v1.CreateApplicationDeploymentRequest]) (*connect.Response[v1.CreateApplicationDeploymentResponse], error)
+	UpdateApplicationDeployment(context.Context, *connect.Request[v1.UpdateApplicationDeploymentRequest]) (*connect.Response[v1.UpdateApplicationDeploymentResponse], error)
+	DeleteApplicationDeployment(context.Context, *connect.Request[v1.DeleteApplicationDeploymentRequest]) (*connect.Response[v1.DeleteApplicationDeploymentResponse], error)
 }
 
 // NewApplicationServiceClient constructs a client for the platform.v1.ApplicationService service.
@@ -494,6 +514,30 @@ func NewApplicationServiceClient(httpClient connect.HTTPClient, baseURL string, 
 			connect.WithSchema(applicationServiceMethods.ByName("DisableApplicationEnvironment")),
 			connect.WithClientOptions(opts...),
 		),
+		listApplicationDeployments: connect.NewClient[v1.ListApplicationDeploymentsRequest, v1.ListApplicationDeploymentsResponse](
+			httpClient,
+			baseURL+ApplicationServiceListApplicationDeploymentsProcedure,
+			connect.WithSchema(applicationServiceMethods.ByName("ListApplicationDeployments")),
+			connect.WithClientOptions(opts...),
+		),
+		createApplicationDeployment: connect.NewClient[v1.CreateApplicationDeploymentRequest, v1.CreateApplicationDeploymentResponse](
+			httpClient,
+			baseURL+ApplicationServiceCreateApplicationDeploymentProcedure,
+			connect.WithSchema(applicationServiceMethods.ByName("CreateApplicationDeployment")),
+			connect.WithClientOptions(opts...),
+		),
+		updateApplicationDeployment: connect.NewClient[v1.UpdateApplicationDeploymentRequest, v1.UpdateApplicationDeploymentResponse](
+			httpClient,
+			baseURL+ApplicationServiceUpdateApplicationDeploymentProcedure,
+			connect.WithSchema(applicationServiceMethods.ByName("UpdateApplicationDeployment")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteApplicationDeployment: connect.NewClient[v1.DeleteApplicationDeploymentRequest, v1.DeleteApplicationDeploymentResponse](
+			httpClient,
+			baseURL+ApplicationServiceDeleteApplicationDeploymentProcedure,
+			connect.WithSchema(applicationServiceMethods.ByName("DeleteApplicationDeployment")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -512,6 +556,10 @@ type applicationServiceClient struct {
 	listApplicationEnvironments   *connect.Client[v1.ListApplicationEnvironmentsRequest, v1.ListApplicationEnvironmentsResponse]
 	enableApplicationEnvironment  *connect.Client[v1.EnableApplicationEnvironmentRequest, v1.EnableApplicationEnvironmentResponse]
 	disableApplicationEnvironment *connect.Client[v1.DisableApplicationEnvironmentRequest, v1.DisableApplicationEnvironmentResponse]
+	listApplicationDeployments    *connect.Client[v1.ListApplicationDeploymentsRequest, v1.ListApplicationDeploymentsResponse]
+	createApplicationDeployment   *connect.Client[v1.CreateApplicationDeploymentRequest, v1.CreateApplicationDeploymentResponse]
+	updateApplicationDeployment   *connect.Client[v1.UpdateApplicationDeploymentRequest, v1.UpdateApplicationDeploymentResponse]
+	deleteApplicationDeployment   *connect.Client[v1.DeleteApplicationDeploymentRequest, v1.DeleteApplicationDeploymentResponse]
 }
 
 // ListApplications calls platform.v1.ApplicationService.ListApplications.
@@ -579,6 +627,26 @@ func (c *applicationServiceClient) DisableApplicationEnvironment(ctx context.Con
 	return c.disableApplicationEnvironment.CallUnary(ctx, req)
 }
 
+// ListApplicationDeployments calls platform.v1.ApplicationService.ListApplicationDeployments.
+func (c *applicationServiceClient) ListApplicationDeployments(ctx context.Context, req *connect.Request[v1.ListApplicationDeploymentsRequest]) (*connect.Response[v1.ListApplicationDeploymentsResponse], error) {
+	return c.listApplicationDeployments.CallUnary(ctx, req)
+}
+
+// CreateApplicationDeployment calls platform.v1.ApplicationService.CreateApplicationDeployment.
+func (c *applicationServiceClient) CreateApplicationDeployment(ctx context.Context, req *connect.Request[v1.CreateApplicationDeploymentRequest]) (*connect.Response[v1.CreateApplicationDeploymentResponse], error) {
+	return c.createApplicationDeployment.CallUnary(ctx, req)
+}
+
+// UpdateApplicationDeployment calls platform.v1.ApplicationService.UpdateApplicationDeployment.
+func (c *applicationServiceClient) UpdateApplicationDeployment(ctx context.Context, req *connect.Request[v1.UpdateApplicationDeploymentRequest]) (*connect.Response[v1.UpdateApplicationDeploymentResponse], error) {
+	return c.updateApplicationDeployment.CallUnary(ctx, req)
+}
+
+// DeleteApplicationDeployment calls platform.v1.ApplicationService.DeleteApplicationDeployment.
+func (c *applicationServiceClient) DeleteApplicationDeployment(ctx context.Context, req *connect.Request[v1.DeleteApplicationDeploymentRequest]) (*connect.Response[v1.DeleteApplicationDeploymentResponse], error) {
+	return c.deleteApplicationDeployment.CallUnary(ctx, req)
+}
+
 // ApplicationServiceHandler is an implementation of the platform.v1.ApplicationService service.
 type ApplicationServiceHandler interface {
 	ListApplications(context.Context, *connect.Request[v1.ListApplicationsRequest]) (*connect.Response[v1.ListApplicationsResponse], error)
@@ -597,6 +665,14 @@ type ApplicationServiceHandler interface {
 	ListApplicationEnvironments(context.Context, *connect.Request[v1.ListApplicationEnvironmentsRequest]) (*connect.Response[v1.ListApplicationEnvironmentsResponse], error)
 	EnableApplicationEnvironment(context.Context, *connect.Request[v1.EnableApplicationEnvironmentRequest]) (*connect.Response[v1.EnableApplicationEnvironmentResponse], error)
 	DisableApplicationEnvironment(context.Context, *connect.Request[v1.DisableApplicationEnvironmentRequest]) (*connect.Response[v1.DisableApplicationEnvironmentResponse], error)
+	// Application × deployment slot management (single-app multi-deployment):
+	// list the deployment slots of one environment, or create, update or delete
+	// one. The (environment_id, cluster_id) binding and the slug are immutable
+	// after creation; the built-in "default" deployment cannot be deleted.
+	ListApplicationDeployments(context.Context, *connect.Request[v1.ListApplicationDeploymentsRequest]) (*connect.Response[v1.ListApplicationDeploymentsResponse], error)
+	CreateApplicationDeployment(context.Context, *connect.Request[v1.CreateApplicationDeploymentRequest]) (*connect.Response[v1.CreateApplicationDeploymentResponse], error)
+	UpdateApplicationDeployment(context.Context, *connect.Request[v1.UpdateApplicationDeploymentRequest]) (*connect.Response[v1.UpdateApplicationDeploymentResponse], error)
+	DeleteApplicationDeployment(context.Context, *connect.Request[v1.DeleteApplicationDeploymentRequest]) (*connect.Response[v1.DeleteApplicationDeploymentResponse], error)
 }
 
 // NewApplicationServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -684,6 +760,30 @@ func NewApplicationServiceHandler(svc ApplicationServiceHandler, opts ...connect
 		connect.WithSchema(applicationServiceMethods.ByName("DisableApplicationEnvironment")),
 		connect.WithHandlerOptions(opts...),
 	)
+	applicationServiceListApplicationDeploymentsHandler := connect.NewUnaryHandler(
+		ApplicationServiceListApplicationDeploymentsProcedure,
+		svc.ListApplicationDeployments,
+		connect.WithSchema(applicationServiceMethods.ByName("ListApplicationDeployments")),
+		connect.WithHandlerOptions(opts...),
+	)
+	applicationServiceCreateApplicationDeploymentHandler := connect.NewUnaryHandler(
+		ApplicationServiceCreateApplicationDeploymentProcedure,
+		svc.CreateApplicationDeployment,
+		connect.WithSchema(applicationServiceMethods.ByName("CreateApplicationDeployment")),
+		connect.WithHandlerOptions(opts...),
+	)
+	applicationServiceUpdateApplicationDeploymentHandler := connect.NewUnaryHandler(
+		ApplicationServiceUpdateApplicationDeploymentProcedure,
+		svc.UpdateApplicationDeployment,
+		connect.WithSchema(applicationServiceMethods.ByName("UpdateApplicationDeployment")),
+		connect.WithHandlerOptions(opts...),
+	)
+	applicationServiceDeleteApplicationDeploymentHandler := connect.NewUnaryHandler(
+		ApplicationServiceDeleteApplicationDeploymentProcedure,
+		svc.DeleteApplicationDeployment,
+		connect.WithSchema(applicationServiceMethods.ByName("DeleteApplicationDeployment")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/platform.v1.ApplicationService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ApplicationServiceListApplicationsProcedure:
@@ -712,6 +812,14 @@ func NewApplicationServiceHandler(svc ApplicationServiceHandler, opts ...connect
 			applicationServiceEnableApplicationEnvironmentHandler.ServeHTTP(w, r)
 		case ApplicationServiceDisableApplicationEnvironmentProcedure:
 			applicationServiceDisableApplicationEnvironmentHandler.ServeHTTP(w, r)
+		case ApplicationServiceListApplicationDeploymentsProcedure:
+			applicationServiceListApplicationDeploymentsHandler.ServeHTTP(w, r)
+		case ApplicationServiceCreateApplicationDeploymentProcedure:
+			applicationServiceCreateApplicationDeploymentHandler.ServeHTTP(w, r)
+		case ApplicationServiceUpdateApplicationDeploymentProcedure:
+			applicationServiceUpdateApplicationDeploymentHandler.ServeHTTP(w, r)
+		case ApplicationServiceDeleteApplicationDeploymentProcedure:
+			applicationServiceDeleteApplicationDeploymentHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -771,4 +879,20 @@ func (UnimplementedApplicationServiceHandler) EnableApplicationEnvironment(conte
 
 func (UnimplementedApplicationServiceHandler) DisableApplicationEnvironment(context.Context, *connect.Request[v1.DisableApplicationEnvironmentRequest]) (*connect.Response[v1.DisableApplicationEnvironmentResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.ApplicationService.DisableApplicationEnvironment is not implemented"))
+}
+
+func (UnimplementedApplicationServiceHandler) ListApplicationDeployments(context.Context, *connect.Request[v1.ListApplicationDeploymentsRequest]) (*connect.Response[v1.ListApplicationDeploymentsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.ApplicationService.ListApplicationDeployments is not implemented"))
+}
+
+func (UnimplementedApplicationServiceHandler) CreateApplicationDeployment(context.Context, *connect.Request[v1.CreateApplicationDeploymentRequest]) (*connect.Response[v1.CreateApplicationDeploymentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.ApplicationService.CreateApplicationDeployment is not implemented"))
+}
+
+func (UnimplementedApplicationServiceHandler) UpdateApplicationDeployment(context.Context, *connect.Request[v1.UpdateApplicationDeploymentRequest]) (*connect.Response[v1.UpdateApplicationDeploymentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.ApplicationService.UpdateApplicationDeployment is not implemented"))
+}
+
+func (UnimplementedApplicationServiceHandler) DeleteApplicationDeployment(context.Context, *connect.Request[v1.DeleteApplicationDeploymentRequest]) (*connect.Response[v1.DeleteApplicationDeploymentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.ApplicationService.DeleteApplicationDeployment is not implemented"))
 }

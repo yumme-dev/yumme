@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
 )
@@ -22,13 +23,25 @@ func (s *Service) Compare(ctx context.Context, p authorization.Principal, ws, ap
 }
 
 // CompareForEnv computes the field-level diff between two revisions within the
-// specified environment (or the default environment when envIDOrSlug is empty).
+// specified environment's default deployment slot (or the default environment
+// when envIDOrSlug is empty).
 func (s *Service) CompareForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, baseRevision, targetRevision int64) ([]Change, error) {
+	return s.CompareForSlot(ctx, p, workspaceID, applicationID, envIDOrSlug, naming.DefaultDeploymentSlug, baseRevision, targetRevision)
+}
+
+// CompareForSlot computes the field-level diff between two revisions of one
+// deployment slot (environment by ID or slug, deployment slug; blanks resolve
+// to the built-in defaults).
+func (s *Service) CompareForSlot(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug, deploymentSlug string, baseRevision, targetRevision int64) ([]Change, error) {
 	if baseRevision < 1 || targetRevision < 1 {
 		return nil, authorization.ErrInvalid
 	}
+	deploymentSlug, err := normalizeDeployment(deploymentSlug)
+	if err != nil {
+		return nil, err
+	}
 	var changes []Change
-	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.ConfigRead); err != nil {
 			return err
 		}
@@ -36,11 +49,11 @@ func (s *Service) CompareForEnv(ctx context.Context, p authorization.Principal, 
 		if err != nil {
 			return err
 		}
-		base, a, err := readRevision(tx, workspaceID, applicationID, envID, baseRevision)
+		base, a, err := readRevision(tx, workspaceID, applicationID, envID, deploymentSlug, baseRevision)
 		if err != nil {
 			return err
 		}
-		target, b, err := readRevision(tx, workspaceID, applicationID, envID, targetRevision)
+		target, b, err := readRevision(tx, workspaceID, applicationID, envID, deploymentSlug, targetRevision)
 		if err != nil {
 			return err
 		}
@@ -95,7 +108,7 @@ func (s *Service) CompareForEnv(ctx context.Context, p authorization.Principal, 
 				delete(left, value.Name)
 				same := old.Sensitive == value.Sensitive && old.Value == value.Value
 				if same && value.Sensitive {
-					same, err = s.compareSecret(workspaceID, applicationID, fields.kind, baseRevision, targetRevision, old, value)
+					same, err = s.compareSecret(workspaceID, applicationID, deploymentSlug, fields.kind, baseRevision, targetRevision, old, value)
 					if err != nil {
 						return err
 					}
@@ -122,13 +135,13 @@ func (s *Service) CompareForEnv(ctx context.Context, p authorization.Principal, 
 	return changes, nil
 }
 
-func (s *Service) compareSecret(ws, app, kind string, base, target int64, a, b secretValue) (bool, error) {
-	left, err := s.box.Decrypt(a.Ciphertext, secretIdentity(ws, app, kind, a.Name, base))
+func (s *Service) compareSecret(ws, app, deploymentName, kind string, base, target int64, a, b secretValue) (bool, error) {
+	left, err := s.box.Decrypt(a.Ciphertext, secretIdentity(ws, app, deploymentName, kind, a.Name, base))
 	if err != nil {
 		return false, err
 	}
 	defer clear(left)
-	right, err := s.box.Decrypt(b.Ciphertext, secretIdentity(ws, app, kind, b.Name, target))
+	right, err := s.box.Decrypt(b.Ciphertext, secretIdentity(ws, app, deploymentName, kind, b.Name, target))
 	if err != nil {
 		return false, err
 	}

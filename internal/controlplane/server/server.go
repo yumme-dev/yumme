@@ -266,7 +266,9 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	buildVerifier := buildArtifactVerifier{reader: reader}
 	buildDeleter := buildArtifactDeleter{reader: reader}
 	deploymentService := deployment.NewService(db, access, configService, buildService, deploymentArtifactVerifier{reader: reader}).WithObservability(logStore, metricStore).WithRedis(sharedRedis)
-	applicationService := application.NewService(db, access, deploymentService, buildService)
+	// WithConfigCloner 让 CreateApplicationDeployment(clone_from_deployment)
+	// 从源槽位复制最新配置草稿到新槽位（runtimeconfig.Service 实现克隆接口）。
+	applicationService := application.NewService(db, access, deploymentService, buildService).WithConfigCloner(configService)
 	// Git 源域：db+access+box 纯构造，webhook URL 以 PUBLIC_BASE_URL 渲染。
 	gitSourceService := gitsource.NewService(db, access, box, strings.TrimRight(config.PublicBaseURL, "/"))
 	var oauthService *oauth.Service

@@ -72,6 +72,12 @@ type fakeApplications struct {
 	revoked                bool
 	lastApp, lastWorkspace string
 	enabledEnvs            map[string]application.AppEnvironmentView
+	lastDeploymentsEnv     string
+	lastCreateDeployment   application.CreateDeploymentInput
+	lastUpdateDeployment   application.UpdateDeploymentInput
+	lastDeleteEnv          string
+	lastDeleteSlug         string
+	lastDeleteVolumes      bool
 }
 
 func (*fakeApplications) List(context.Context, authorization.Principal, string, int, string) (application.Page, error) {
@@ -158,27 +164,108 @@ func (f *fakeApplications) EnableEnvironment(_ context.Context, p authorization.
 	return view, nil
 }
 
-type fakeConfig struct {
-	mu      sync.Mutex
-	saved   map[string]runtimeconfig.Input
-	lastEnv string
+func (f *fakeApplications) ListDeployments(_ context.Context, _ authorization.Principal, ws, app, envIDOrSlug string) ([]application.AppDeploymentView, error) {
+	if ws != "ws_a" || app != "app_a" {
+		return nil, authorization.ErrNotFound
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastDeploymentsEnv = envIDOrSlug
+	slug := envIDOrSlug
+	if slug == "" {
+		slug = "prod"
+	}
+	return []application.AppDeploymentView{
+		{ID: "dep_default", WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, EnvironmentSlug: slug, ClusterID: "cluster_1", ClusterName: "cluster-1", Slug: "default", Name: "默认部署", Status: "ACTIVE", ReadyReplicas: 1, DesiredReplicas: 1, DefaultDomain: "app-abc123.apps.example.com", Revision: 1},
+		{ID: "dep_worker", WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, EnvironmentSlug: slug, ClusterID: "cluster_2", ClusterName: "worker-pool", Slug: "worker", Name: "Worker", Status: "ACTIVE", DefaultDomain: "app-def456.apps.example.com", Revision: 1},
+	}, nil
+}
+func (f *fakeApplications) CreateDeployment(_ context.Context, p authorization.Principal, ws, app string, in application.CreateDeploymentInput) (application.AppDeploymentView, error) {
+	if !p.InstanceAdmin {
+		return application.AppDeploymentView{}, authorization.ErrDenied
+	}
+	if ws != "ws_a" || app != "app_a" {
+		return application.AppDeploymentView{}, authorization.ErrNotFound
+	}
+	if in.Slug == "" || in.Name == "" || (in.CloneFromDeployment != "" && in.CloneFromDeployment == in.Slug) {
+		return application.AppDeploymentView{}, authorization.ErrInvalid
+	}
+	envID := in.EnvironmentID
+	if envID == "" {
+		envID = "env_prod"
+	}
+	f.mu.Lock()
+	f.lastCreateDeployment = in
+	f.mu.Unlock()
+	return application.AppDeploymentView{ID: "dep_" + in.Slug, WorkspaceID: ws, ApplicationID: app, EnvironmentID: envID, EnvironmentSlug: "prod", ClusterID: in.ClusterID, ClusterName: "cluster-1", Slug: in.Slug, Name: in.Name, Description: in.Description, Status: "ACTIVE", Revision: 1}, nil
+}
+func (f *fakeApplications) UpdateDeployment(_ context.Context, p authorization.Principal, ws, app string, in application.UpdateDeploymentInput) (application.AppDeploymentView, error) {
+	if !p.InstanceAdmin {
+		return application.AppDeploymentView{}, authorization.ErrDenied
+	}
+	if ws != "ws_a" || app != "app_a" {
+		return application.AppDeploymentView{}, authorization.ErrNotFound
+	}
+	if in.ExpectedRevision < 1 {
+		return application.AppDeploymentView{}, authorization.ErrConflict
+	}
+	envID := in.EnvironmentID
+	if envID == "" {
+		envID = "env_prod"
+	}
+	f.mu.Lock()
+	f.lastUpdateDeployment = in
+	f.mu.Unlock()
+	deploy := in.DeploymentName
+	if deploy == "" {
+		deploy = "default"
+	}
+	return application.AppDeploymentView{ID: "dep_" + deploy, WorkspaceID: ws, ApplicationID: app, EnvironmentID: envID, EnvironmentSlug: "prod", Slug: deploy, Name: in.Name, Description: in.Description, Status: "ACTIVE", Revision: in.ExpectedRevision + 1}, nil
+}
+func (f *fakeApplications) DeleteDeployment(_ context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string, deleteVolumes bool) (string, error) {
+	if !p.InstanceAdmin {
+		return "", authorization.ErrDenied
+	}
+	if ws != "ws_a" || app != "app_a" {
+		return "", authorization.ErrNotFound
+	}
+	if deploymentSlug == "default" {
+		return "", authorization.ErrInvalid
+	}
+	f.mu.Lock()
+	f.lastDeleteEnv = envIDOrSlug
+	f.lastDeleteSlug = deploymentSlug
+	f.lastDeleteVolumes = deleteVolumes
+	f.mu.Unlock()
+	if deleteVolumes {
+		return "PENDING", nil
+	}
+	return "DELETED", nil
 }
 
-func (f *fakeConfig) recordEnv(env string) string {
+type fakeConfig struct {
+	mu         sync.Mutex
+	saved      map[string]runtimeconfig.Input
+	lastEnv    string
+	lastDeploy string
+}
+
+func (f *fakeConfig) recordSlot(env, deploy string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lastEnv = env
+	f.lastDeploy = deploy
 	if env == "" {
 		return "env_prod"
 	}
 	return env
 }
 func (f *fakeConfig) Get(ctx context.Context, p authorization.Principal, ws, app string) (runtimeconfig.View, error) {
-	v, _, err := f.GetForEnv(ctx, p, ws, app, "")
+	v, _, err := f.GetForSlot(ctx, p, ws, app, "", "")
 	return v, err
 }
-func (f *fakeConfig) GetForEnv(_ context.Context, _ authorization.Principal, _, _, env string) (runtimeconfig.View, string, error) {
-	resolved := f.recordEnv(env)
+func (f *fakeConfig) GetForSlot(_ context.Context, _ authorization.Principal, _, _, env, deploy string) (runtimeconfig.View, string, error) {
+	resolved := f.recordSlot(env, deploy)
 	rev := int64(2)
 	if env == "staging" {
 		rev = 7
@@ -186,24 +273,24 @@ func (f *fakeConfig) GetForEnv(_ context.Context, _ authorization.Principal, _, 
 	return runtimeconfig.View{Revision: rev, Variables: []runtimeconfig.Variable{{Name: "SECRET", Value: "do-not-return", Sensitive: true, Configured: true}}, Files: []runtimeconfig.ConfigFile{{Path: "/app/secret", Content: "do-not-return", Sensitive: true, Configured: true}}}, resolved, nil
 }
 func (f *fakeConfig) GetRevision(ctx context.Context, p authorization.Principal, ws, app string, rev int64) (runtimeconfig.View, error) {
-	v, _, err := f.GetRevisionForEnv(ctx, p, ws, app, "", rev)
+	v, _, err := f.GetRevisionForSlot(ctx, p, ws, app, "", "", rev)
 	return v, err
 }
-func (f *fakeConfig) GetRevisionForEnv(_ context.Context, _ authorization.Principal, _, _, env string, rev int64) (runtimeconfig.View, string, error) {
-	return runtimeconfig.View{Revision: rev}, f.recordEnv(env), nil
+func (f *fakeConfig) GetRevisionForSlot(_ context.Context, _ authorization.Principal, _, _, env, deploy string, rev int64) (runtimeconfig.View, string, error) {
+	return runtimeconfig.View{Revision: rev}, f.recordSlot(env, deploy), nil
 }
 func (f *fakeConfig) Save(ctx context.Context, p authorization.Principal, ws, app string, in runtimeconfig.Input) (runtimeconfig.View, error) {
-	v, _, err := f.SaveForEnv(ctx, p, ws, app, "", in)
+	v, _, err := f.SaveForSlot(ctx, p, ws, app, "", "", in)
 	return v, err
 }
-func (f *fakeConfig) SaveForEnv(_ context.Context, _ authorization.Principal, _, _, env string, in runtimeconfig.Input) (runtimeconfig.View, string, error) {
-	resolved := f.recordEnv(env)
+func (f *fakeConfig) SaveForSlot(_ context.Context, _ authorization.Principal, _, _, env, deploy string, in runtimeconfig.Input) (runtimeconfig.View, string, error) {
+	resolved := f.recordSlot(env, deploy)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.saved == nil {
 		f.saved = map[string]runtimeconfig.Input{}
 	}
-	key := resolved + ":" + in.IdempotencyKey
+	key := resolved + ":" + deploy + ":" + in.IdempotencyKey
 	if prev, ok := f.saved[key]; ok && prev.Type != in.Type {
 		return runtimeconfig.View{}, "", authorization.ErrConflict
 	}
@@ -211,18 +298,18 @@ func (f *fakeConfig) SaveForEnv(_ context.Context, _ authorization.Principal, _,
 	return runtimeconfig.View{Revision: 1}, resolved, nil
 }
 func (f *fakeConfig) Compare(ctx context.Context, p authorization.Principal, ws, app string, base, target int64) ([]runtimeconfigdomain.Change, error) {
-	return f.CompareForEnv(ctx, p, ws, app, "", base, target)
+	return f.CompareForSlot(ctx, p, ws, app, "", "", base, target)
 }
-func (f *fakeConfig) CompareForEnv(_ context.Context, _ authorization.Principal, _, _, env string, _, _ int64) ([]runtimeconfigdomain.Change, error) {
-	f.recordEnv(env)
+func (f *fakeConfig) CompareForSlot(_ context.Context, _ authorization.Principal, _, _, env, deploy string, _, _ int64) ([]runtimeconfigdomain.Change, error) {
+	f.recordSlot(env, deploy)
 	return []runtimeconfigdomain.Change{{Field: "port", Operation: "UPDATED"}}, nil
 }
 func (f *fakeConfig) RestoreRevision(ctx context.Context, p authorization.Principal, ws, app string, src, exp int64, key string) (runtimeconfig.View, error) {
-	v, _, err := f.RestoreRevisionForEnv(ctx, p, ws, app, "", src, exp, key)
+	v, _, err := f.RestoreRevisionForSlot(ctx, p, ws, app, "", "", src, exp, key)
 	return v, err
 }
-func (f *fakeConfig) RestoreRevisionForEnv(_ context.Context, _ authorization.Principal, _, _, env string, _, _ int64, _ string) (runtimeconfig.View, string, error) {
-	return runtimeconfig.View{Revision: 3}, f.recordEnv(env), nil
+func (f *fakeConfig) RestoreRevisionForSlot(_ context.Context, _ authorization.Principal, _, _, env, deploy string, _, _ int64, _ string) (runtimeconfig.View, string, error) {
+	return runtimeconfig.View{Revision: 3}, f.recordSlot(env, deploy), nil
 }
 
 type fakeBuild struct{ last build.CreateInput }
@@ -304,26 +391,29 @@ func (*fakeInventory) ListEnvironments(context.Context, authorization.Principal)
 	}, nil
 }
 
-// fakeDeployments records environment-scoped calls and promotes releases for MCP unit tests.
+// fakeDeployments records deployment-slot scoped calls and promotes releases for MCP unit tests.
 type fakeDeployments struct {
-	mu          sync.Mutex
-	lastEnv     string
-	lastPromote deployment.PromoteInput
-	lastCreate  deployment.CreateInput
-	lastChange  deployment.ChangeInput
+	mu           sync.Mutex
+	lastEnv      string
+	lastDeploy   string
+	lastPromote  deployment.PromoteInput
+	lastCreate   deployment.CreateInput
+	lastChange   deployment.ChangeInput
+	lastRollback deployment.RollbackInput
 }
 
-func (f *fakeDeployments) recordEnv(env string) string {
+func (f *fakeDeployments) recordSlot(env, deploy string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lastEnv = env
+	f.lastDeploy = deploy
 	if env == "" {
 		return "prod"
 	}
 	return env
 }
 func (f *fakeDeployments) Preview(_ context.Context, _ authorization.Principal, _, _ string, in deployment.CreateInput, _ string) (deployment.PreviewResult, error) {
-	slug := f.recordEnv(in.EnvironmentID)
+	slug := f.recordSlot(in.EnvironmentID, in.DeploymentName)
 	return deployment.PreviewResult{
 		Artifact:              deployment.ArtifactSnapshot{Digest: "sha256:abc", ImageRef: in.ImageRef, Platform: "linux/amd64"},
 		RuntimeConfigRevision: in.RuntimeConfigRevision,
@@ -332,34 +422,34 @@ func (f *fakeDeployments) Preview(_ context.Context, _ authorization.Principal, 
 	}, nil
 }
 func (f *fakeDeployments) GetStatus(ctx context.Context, p authorization.Principal, ws, app string) (deployment.Status, error) {
-	return f.GetStatusForEnv(ctx, p, ws, app, "")
+	return f.GetStatusForSlot(ctx, p, ws, app, "", "")
 }
-func (f *fakeDeployments) GetStatusForEnv(_ context.Context, _ authorization.Principal, ws, app, env string) (deployment.Status, error) {
-	slug := f.recordEnv(env)
+func (f *fakeDeployments) GetStatusForSlot(_ context.Context, _ authorization.Principal, ws, app, env, deploy string) (deployment.Status, error) {
+	slug := f.recordSlot(env, deploy)
 	return deployment.Status{
 		WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, EnvironmentSlug: slug,
 		Generation: 4, DesiredState: "RUN", ObservedState: "RUNNING", ServingReleaseID: "rel_" + slug,
 	}, nil
 }
 func (f *fakeDeployments) ListRuntimeLogs(ctx context.Context, p authorization.Principal, ws, app string, q deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error) {
-	return f.ListRuntimeLogsForEnv(ctx, p, ws, app, "", q)
+	return f.ListRuntimeLogsForSlot(ctx, p, ws, app, "", "", q)
 }
-func (f *fakeDeployments) ListRuntimeLogsForEnv(_ context.Context, _ authorization.Principal, ws, app, env string, _ deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error) {
-	slug := f.recordEnv(env)
+func (f *fakeDeployments) ListRuntimeLogsForSlot(_ context.Context, _ authorization.Principal, ws, app, env, deploy string, _ deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error) {
+	slug := f.recordSlot(env, deploy)
 	return deployment.RuntimeLogPage{Items: []deployment.RuntimeLog{{WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, ReleaseID: "rel_" + slug, Content: []byte("hello " + slug)}}}, nil
 }
 func (f *fakeDeployments) ListRuntimeMetrics(ctx context.Context, p authorization.Principal, ws, app string, since, until time.Time) ([]deployment.RuntimeMetricSample, error) {
-	return f.ListRuntimeMetricsForEnv(ctx, p, ws, app, "", since, until)
+	return f.ListRuntimeMetricsForSlot(ctx, p, ws, app, "", "", since, until)
 }
-func (f *fakeDeployments) ListRuntimeMetricsForEnv(_ context.Context, _ authorization.Principal, ws, app, env string, _, _ time.Time) ([]deployment.RuntimeMetricSample, error) {
-	slug := f.recordEnv(env)
+func (f *fakeDeployments) ListRuntimeMetricsForSlot(_ context.Context, _ authorization.Principal, ws, app, env, deploy string, _, _ time.Time) ([]deployment.RuntimeMetricSample, error) {
+	slug := f.recordSlot(env, deploy)
 	return []deployment.RuntimeMetricSample{{WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, ReleaseID: "rel_" + slug, CPUNanoCores: 123}}, nil
 }
 func (f *fakeDeployments) CreateDeployment(_ context.Context, p authorization.Principal, ws, app string, in deployment.CreateInput) (deployment.Result, error) {
 	if !p.InstanceAdmin {
 		return deployment.Result{}, authorization.ErrDenied
 	}
-	slug := f.recordEnv(in.EnvironmentID)
+	slug := f.recordSlot(in.EnvironmentID, in.DeploymentName)
 	f.mu.Lock()
 	f.lastCreate = in
 	f.mu.Unlock()
@@ -372,7 +462,7 @@ func (f *fakeDeployments) PromoteDeployment(_ context.Context, p authorization.P
 	if !p.InstanceAdmin {
 		return deployment.DeployResult{}, authorization.ErrDenied
 	}
-	if in.SourceEnvironmentID == in.TargetEnvironmentID {
+	if in.SourceEnvironmentID == in.TargetEnvironmentID && in.SourceDeploymentName == in.TargetDeploymentName {
 		return deployment.DeployResult{}, authorization.ErrInvalid
 	}
 	f.mu.Lock()
@@ -403,38 +493,41 @@ func (*fakeDeployments) Get(_ context.Context, _ authorization.Principal, ws, ap
 	return deployment.Result{Release: deployment.ReleaseView{ID: "rel_1", WorkspaceID: ws, ApplicationID: app}, Operation: deployment.Operation{ID: opID, State: "SUCCEEDED"}}, nil
 }
 func (f *fakeDeployments) List(ctx context.Context, p authorization.Principal, ws, app string, limit int, cursor string) (deployment.Page, error) {
-	return f.ListForEnv(ctx, p, ws, app, "", limit, cursor)
+	return f.ListForSlot(ctx, p, ws, app, "", "", limit, cursor)
 }
-func (f *fakeDeployments) ListForEnv(_ context.Context, _ authorization.Principal, ws, app, env string, _ int, _ string) (deployment.Page, error) {
-	slug := f.recordEnv(env)
+func (f *fakeDeployments) ListForSlot(_ context.Context, _ authorization.Principal, ws, app, env, deploy string, _ int, _ string) (deployment.Page, error) {
+	slug := f.recordSlot(env, deploy)
 	return deployment.Page{Items: []deployment.Result{{
 		Release:   deployment.ReleaseView{ID: "rel_" + slug, WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, EnvironmentSlug: slug},
 		Operation: deployment.Operation{ID: "op_" + slug, EnvironmentID: "env_" + slug, EnvironmentSlug: slug, State: "SUCCEEDED"},
 	}}}, nil
 }
 func (f *fakeDeployments) Rollback(_ context.Context, _ authorization.Principal, ws, app string, in deployment.RollbackInput) (deployment.Result, error) {
-	slug := f.recordEnv(in.EnvironmentID)
+	slug := f.recordSlot(in.EnvironmentID, in.DeploymentName)
+	f.mu.Lock()
+	f.lastRollback = in
+	f.mu.Unlock()
 	return deployment.Result{
 		Release:   deployment.ReleaseView{ID: "rel_rb_" + slug, WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, EnvironmentSlug: slug, RollbackOf: in.TargetReleaseID},
 		Operation: deployment.Operation{ID: "op_rb_" + slug, EnvironmentID: "env_" + slug, EnvironmentSlug: slug, Action: "ROLLBACK", State: "QUEUED"},
 	}, nil
 }
 func (f *fakeDeployments) Start(_ context.Context, _ authorization.Principal, ws, app string, in deployment.ChangeInput) (deployment.Result, error) {
-	slug := f.recordEnv(in.EnvironmentID)
+	slug := f.recordSlot(in.EnvironmentID, in.DeploymentName)
 	f.mu.Lock()
 	f.lastChange = in
 	f.mu.Unlock()
 	return deployment.Result{Release: deployment.ReleaseView{ID: "rel_" + slug, WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, EnvironmentSlug: slug}, Operation: deployment.Operation{ID: "op_start_" + slug, Action: "START", State: "QUEUED"}}, nil
 }
 func (f *fakeDeployments) Stop(_ context.Context, _ authorization.Principal, ws, app string, in deployment.ChangeInput) (deployment.Result, error) {
-	slug := f.recordEnv(in.EnvironmentID)
+	slug := f.recordSlot(in.EnvironmentID, in.DeploymentName)
 	f.mu.Lock()
 	f.lastChange = in
 	f.mu.Unlock()
 	return deployment.Result{Release: deployment.ReleaseView{ID: "rel_" + slug, WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, EnvironmentSlug: slug}, Operation: deployment.Operation{ID: "op_stop_" + slug, Action: "STOP", State: "QUEUED"}}, nil
 }
 func (f *fakeDeployments) Restart(_ context.Context, _ authorization.Principal, ws, app string, in deployment.ChangeInput) (deployment.Result, error) {
-	slug := f.recordEnv(in.EnvironmentID)
+	slug := f.recordSlot(in.EnvironmentID, in.DeploymentName)
 	f.mu.Lock()
 	f.lastChange = in
 	f.mu.Unlock()
@@ -695,11 +788,12 @@ func (t authRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(r)
 }
 
-func fixture(t *testing.T, enableOAuth bool) (*httptest.Server, *fakeApplications, *fakeConfig, *fakeBuild) {
+func fixture(t *testing.T, enableOAuth bool) (*httptest.Server, *fakeApplications, *fakeConfig, *fakeBuild, *fakeDeployments) {
 	t.Helper()
 	apps := &fakeApplications{}
 	configs := &fakeConfig{}
 	builds := &fakeBuild{}
+	deploys := &fakeDeployments{}
 	patAuth := func(_ context.Context, token, resource string) (authorization.Principal, error) {
 		if resource != "https://public.example/mcp" {
 			return authorization.Principal{}, authorization.ErrUnauthenticated
@@ -729,7 +823,7 @@ func fixture(t *testing.T, enableOAuth bool) (*httptest.Server, *fakeApplication
 		RuntimeConfigs: configs,
 		Sources:        &fakeSources{},
 		Builds:         builds,
-		Deployments:    &fakeDeployments{},
+		Deployments:    deploys,
 		Inventory:      &fakeInventory{},
 		Audit:          &fakeAudit{},
 		OIDCProviders:  &fakeOIDCProviders{},
@@ -737,7 +831,7 @@ func fixture(t *testing.T, enableOAuth bool) (*httptest.Server, *fakeApplication
 	if err != nil {
 		t.Fatal(err)
 	}
-	return httptest.NewServer(h), apps, configs, builds
+	return httptest.NewServer(h), apps, configs, builds, deploys
 }
 
 func connectClient(t *testing.T, url, token string) *sdk.ClientSession {
@@ -770,7 +864,7 @@ func contentJSON(t *testing.T, v *sdk.CallToolResult) string {
 }
 
 func TestHTTPAuthenticatePATAndOAuthAndMetadata(t *testing.T) {
-	ts, _, _, _ := fixture(t, true)
+	ts, _, _, _, _ := fixture(t, true)
 	defer ts.Close()
 	resp, err := http.Get(ts.URL + MetadataPath)
 	if err != nil {
@@ -813,7 +907,7 @@ func TestHTTPAuthenticatePATAndOAuthAndMetadata(t *testing.T) {
 		}
 	}
 	// 未启用 OAuth 时，PAT 仍可接入 /mcp，OAuth 元数据返回 404。
-	patOnly, _, _, _ := fixture(t, false)
+	patOnly, _, _, _, _ := fixture(t, false)
 	defer patOnly.Close()
 	resp, err = http.Get(patOnly.URL + MetadataPath)
 	if err != nil {
@@ -830,7 +924,7 @@ func TestHTTPAuthenticatePATAndOAuthAndMetadata(t *testing.T) {
 }
 
 func TestSDKModularToolsSecurityAndParity(t *testing.T) {
-	ts, apps, _, builds := fixture(t, true)
+	ts, apps, _, builds, _ := fixture(t, true)
 	defer ts.Close()
 	for _, token := range []string{"ym_pat_admin", "oauth_good"} {
 		s := connectClient(t, ts.URL+ResourcePath, token)
@@ -909,7 +1003,7 @@ func TestSDKModularToolsSecurityAndParity(t *testing.T) {
 }
 
 func TestMCPNewDomainCapabilities(t *testing.T) {
-	ts, _, _, _ := fixture(t, true)
+	ts, _, _, _, _ := fixture(t, true)
 	defer ts.Close()
 	s := connectClient(t, ts.URL+ResourcePath, "ym_pat_admin")
 
@@ -966,7 +1060,7 @@ func TestMCPNewDomainCapabilities(t *testing.T) {
 }
 
 func TestMCPSourceUploadFilesAndSessionFlow(t *testing.T) {
-	ts, _, _, _ := fixture(t, true)
+	ts, _, _, _, _ := fixture(t, true)
 	defer ts.Close()
 	s := connectClient(t, ts.URL+ResourcePath, "ym_pat_admin")
 

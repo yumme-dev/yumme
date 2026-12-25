@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"gorm.io/gorm"
 
@@ -23,7 +24,7 @@ func (s *Service) ResolveBuild(ctx context.Context, p authorization.Principal, w
 // ResolveBuildForEnv previews the frozen execution digest for a build targeting
 // a specific environment (by ID or slug; empty selects the default environment).
 func (s *Service) ResolveBuildForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, expectedPolicyRevision int64) (ExecutionSummary, error) {
-	return s.resolve(ctx, p, workspaceID, applicationID, envIDOrSlug, expectedPolicyRevision, false)
+	return s.resolve(ctx, p, workspaceID, applicationID, envIDOrSlug, "", expectedPolicyRevision, false)
 }
 
 // ResolveRuntime only previews the digest in the default environment;
@@ -33,12 +34,26 @@ func (s *Service) ResolveRuntime(ctx context.Context, p authorization.Principal,
 }
 
 // ResolveRuntimeForEnv previews the frozen runtime execution digest targeting a
-// specific environment (by ID or slug; empty selects the default environment).
+// specific environment (by ID or slug; empty selects the default environment)
+// and the built-in default deployment slot.
 func (s *Service) ResolveRuntimeForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, expectedPolicyRevision int64) (ExecutionSummary, error) {
-	return s.resolve(ctx, p, workspaceID, applicationID, envIDOrSlug, expectedPolicyRevision, true)
+	return s.ResolveRuntimeForSlot(ctx, p, workspaceID, applicationID, envIDOrSlug, naming.DefaultDeploymentSlug, expectedPolicyRevision)
 }
 
-func (s *Service) resolve(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, expected int64, runtime bool) (ExecutionSummary, error) {
+// ResolveRuntimeForSlot previews the frozen runtime execution digest for one
+// deployment slot (environment by ID or slug; empty selects the default
+// environment). The slot's immutable application_deployments binding decides
+// the target cluster and its own address suffix; an unknown non-default slot
+// returns authorization.ErrNotFound.
+func (s *Service) ResolveRuntimeForSlot(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug, deploymentSlug string, expectedPolicyRevision int64) (ExecutionSummary, error) {
+	deploymentSlug = naming.NormalizeDeploymentSlug(deploymentSlug)
+	if !naming.ValidDeploymentSlug(deploymentSlug) {
+		return ExecutionSummary{}, authorization.ErrInvalid
+	}
+	return s.resolve(ctx, p, workspaceID, applicationID, envIDOrSlug, deploymentSlug, expectedPolicyRevision, true)
+}
+
+func (s *Service) resolve(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug, deploymentSlug string, expected int64, runtime bool) (ExecutionSummary, error) {
 	var result ExecutionSummary
 	if expected < 0 {
 		return result, authorization.ErrInvalid
@@ -63,6 +78,11 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		}
 		result.EnvironmentID = env.ID
 		result.EnvironmentSlug = env.Slug
+		deploymentName := ""
+		if runtime {
+			deploymentName = deploymentSlug
+			result.DeploymentName = deploymentName
+		}
 
 		var (
 			revision            int64
@@ -102,6 +122,30 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 				addressSuffix = appEnv.AddressSuffix
 			} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
+			}
+			if runtime {
+				// The deployment slot's immutable binding decides cluster and
+				// address suffix; a missing built-in default slot falls back to
+				// the environment defaults so apps without seeded deployments
+				// still resolve cleanly.
+				var slot struct {
+					ClusterID     string `gorm:"column:cluster_id"`
+					AddressSuffix string `gorm:"column:address_suffix"`
+				}
+				err := tx.Table("application_deployments").
+					Select("cluster_id, address_suffix").
+					Where("application_id = ? AND environment_id = ? AND slug = ?", applicationID, env.ID, deploymentSlug).
+					Take(&slot).Error
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					if deploymentSlug != naming.DefaultDeploymentSlug {
+						return authorization.ErrNotFound
+					}
+				} else if err != nil {
+					return err
+				} else {
+					clusterID = slot.ClusterID
+					addressSuffix = slot.AddressSuffix
+				}
 			}
 		} else {
 			spec, policyRev, err := LoadExecutionPolicy(tx)
@@ -168,6 +212,7 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 			AutoRecoveryEnabled: autoRecoveryEnabled,
 			EnvironmentID:       env.ID,
 			EnvironmentSlug:     env.Slug,
+			DeploymentName:      deploymentName,
 		}
 		if cluster.Status != "ACTIVE" {
 			return notReady(&result, "目标集群已停用或正在排空")

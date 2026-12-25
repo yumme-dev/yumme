@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -427,5 +428,108 @@ func TestDeploySubcommandsImageFlags(t *testing.T) {
 	_, _, err = runCLI(ctx, dir, server.URL, append([]string{"deploy", "create", "--registry", "reg-1", "--runtime-revision", "9"}, expectedFlags...)...)
 	if err == nil || ExitCode(err) != 2 {
 		t.Fatalf("--registry 必须与 --image 搭配：%v", err)
+	}
+}
+
+// TestDeployImageDeploymentSlotFlag verifies `deploy --deployment` names the
+// target slot across ResolveExecution, the frozen config/status reads,
+// preview, and create in the direct-image flow, and that the source flow
+// forwards the slot to ResolveExecution and CreateDeployment.
+func TestDeployImageDeploymentSlotFlag(t *testing.T) {
+	t.Setenv("YUMME_TOKEN", "test-deploy-slot")
+	t.Setenv("YUMME_WORKSPACE", "w1")
+	t.Setenv("YUMME_APPLICATION", "a1")
+
+	var mu sync.Mutex
+	slotByRPC := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-deploy-slot" {
+			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/transfer/") {
+			n, _ := io.Copy(io.Discard, r.Body)
+			if r.Method != "PUT" || n == 0 {
+				t.Error("缺少归档")
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		name, body, respond := rpcFixture(t, w, r)
+		if respond == nil {
+			return
+		}
+		mu.Lock()
+		deploy, _ := body["deploymentName"].(string)
+		slotByRPC[name] = deploy
+		mu.Unlock()
+		switch name {
+		case "ResolveExecution":
+			respond(`{"summary":{"policyRevision":"8","platform":"linux/amd64","ready":true}}`)
+		case "GetBuildConfig":
+			respond(`{"revision":"2","config":{"context":".","dockerfile":"Dockerfile"}}`)
+		case "CreateSourceUpload":
+			respond(`{"upload":{"id":"up1"},"transferPath":"/transfer/up1"}`)
+		case "CompleteSourceUpload":
+			respond(`{"snapshot":{"id":"src1","dockerfile":"Dockerfile"}}`)
+		case "GetRuntimeConfig":
+			respond(`{"config":{"revision":"9","confirmed":true}}`)
+		case "GetRuntimeStatus":
+			respond(`{"status":{"generation":"6","servingReleaseId":"previous-release"}}`)
+		case "PreviewBuild":
+			respond(`{"preview":{"execution":{"policyRevision":"8","ready":true}}}`)
+		case "CreateBuild":
+			respond(`{"build":{"id":"b1","state":"SUCCEEDED","artifact":{"id":"img1","state":"VERIFIED"}}}`)
+		case "PreviewDeployment":
+			respond(`{"imageRef":"ghcr.io/acme/demo:v1","platform":"linux/amd64"}`)
+		case "CreateDeployment":
+			respond(`{"deployment":{"release":{"id":"rel_w"},"operation":{"id":"op1","state":"QUEUED"}}}`)
+		default:
+			t.Errorf("请求了不相关接口 %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	dir := configDir(t)
+	ctx := context.Background()
+
+	// 1. Direct-image dry-run: slot reaches resolve, config/status, and preview.
+	if _, _, err := runCLI(ctx, dir, server.URL, "deploy", "--image", "ghcr.io/acme/demo:v1", "--deployment", "worker", "--dry-run"); err != nil {
+		t.Fatalf("image dry-run failed: %v", err)
+	}
+	for _, name := range []string{"ResolveExecution", "GetRuntimeConfig", "GetRuntimeStatus", "PreviewDeployment"} {
+		if got := slotByRPC[name]; got != "worker" {
+			t.Errorf("image dry-run RPC %s expected deploymentName=worker, got %q", name, got)
+		}
+	}
+
+	// 2. Direct-image no-wait create: slot reaches CreateDeployment.
+	if _, _, err := runCLI(ctx, dir, server.URL, "deploy", "--image", "ghcr.io/acme/demo:v1", "--deployment", "worker", "--no-wait"); err != nil {
+		t.Fatalf("image no-wait failed: %v", err)
+	}
+	if got := slotByRPC["CreateDeployment"]; got != "worker" {
+		t.Errorf("image create expected deploymentName=worker, got %q", got)
+	}
+
+	// 3. Source flow with --no-wait: slot reaches build resolve and release create.
+	project := t.TempDir()
+	t.Chdir(project)
+	if err := os.WriteFile("Dockerfile", []byte("FROM scratch\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("data.txt", []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runCLI(ctx, dir, server.URL, "deploy", ".", "--deployment", "worker", "--no-wait"); err != nil {
+		t.Fatalf("source no-wait deploy failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := slotByRPC["CreateDeployment"]; got != "worker" {
+		t.Errorf("source create expected deploymentName=worker, got %q", got)
+	}
+	if got := slotByRPC["ResolveExecution"]; got != "worker" {
+		t.Errorf("source resolve expected deploymentName=worker, got %q", got)
 	}
 }

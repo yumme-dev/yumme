@@ -35,8 +35,9 @@ type TerminalControlFrame =
 /**
  * Builds the terminal WebSocket URL following the gateway contract:
  * `${protocol}//${host}/ws/workspaces/:workspaceId/apps/:appId/terminal?shell=..&cols=..&rows=..`.
- * `pod` and `environmentId` are optional: when non-empty they are appended as
- * `&pod=..` and `&environment_id=..`; omitting them preserves the exact original URL.
+ * `pod`, `environmentId` and `deploymentName` are optional: whenever non-empty they are
+ * appended as `&pod=..`, `&environment_id=..` and `&deployment=..`; omitting them preserves
+ * the exact original URL.
  */
 export function buildTerminalUrl(
   workspaceId: string,
@@ -46,11 +47,13 @@ export function buildTerminalUrl(
   rows: number,
   pod?: string,
   environmentId?: string,
+  deploymentName?: string,
 ): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const podQuery = pod ? `&pod=${encodeURIComponent(pod)}` : "";
   const envQuery = environmentId ? `&environment_id=${encodeURIComponent(environmentId)}` : "";
-  return `${protocol}//${window.location.host}/ws/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(applicationId)}/terminal?shell=${shell}&cols=${cols}&rows=${rows}${podQuery}${envQuery}`;
+  const deploymentQuery = deploymentName ? `&deployment=${encodeURIComponent(deploymentName)}` : "";
+  return `${protocol}//${window.location.host}/ws/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(applicationId)}/terminal?shell=${shell}&cols=${cols}&rows=${rows}${podQuery}${envQuery}${deploymentQuery}`;
 }
 
 // Resolve semantic palette entries at call time so the terminal follows the
@@ -84,6 +87,7 @@ export function RuntimeTerminal({
   desiredReplicas,
   environmentId,
   environmentSlug,
+  deploymentName,
 }: {
   workspaceId: string;
   applicationId: string;
@@ -96,6 +100,8 @@ export function RuntimeTerminal({
   environmentId?: string;
   /** Human-readable environment slug shown in the terminal header. */
   environmentSlug?: string;
+  /** Target deployment slot name forwarded as `deployment` on the WebSocket URL. */
+  deploymentName?: string;
 }) {
   const [shell, setShell] = useState<TerminalShell>("sh");
   const [pod, setPod] = useState("");
@@ -192,7 +198,16 @@ export function RuntimeTerminal({
     const rows = dimensions?.rows ?? 24;
 
     const socket = new WebSocket(
-      buildTerminalUrl(workspaceId, applicationId, shell, cols, rows, effectivePod || undefined, environmentId || undefined),
+      buildTerminalUrl(
+        workspaceId,
+        applicationId,
+        shell,
+        cols,
+        rows,
+        effectivePod || undefined,
+        environmentId || undefined,
+        deploymentName || undefined,
+      ),
     );
     socket.binaryType = "arraybuffer";
     socketRef.current = socket;
@@ -231,7 +246,7 @@ export function RuntimeTerminal({
       // A clean manual disconnect (already "idle") keeps its state; everything else reads as exited.
       setStatus((current) => (current === "idle" ? current : "exited"));
     };
-  }, [applicationId, effectivePod, environmentId, shell, workspaceId]);
+  }, [applicationId, effectivePod, environmentId, deploymentName, shell, workspaceId]);
 
   if (!canExec) {
     return (
@@ -265,6 +280,11 @@ export function RuntimeTerminal({
             {environmentSlug && (
               <Badge variant="outline" className="font-mono">
                 {environmentSlug}
+              </Badge>
+            )}
+            {deploymentName && deploymentName !== "default" && (
+              <Badge variant="outline" className="font-mono">
+                {deploymentName}
               </Badge>
             )}
           </div>
