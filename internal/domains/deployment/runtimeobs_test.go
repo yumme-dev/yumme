@@ -3,13 +3,11 @@ package deployment
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
-	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 )
 
 func createOn(t *testing.T, e environment, app, key string) Result {
@@ -21,10 +19,6 @@ func createOn(t *testing.T, e environment, app, key string) Result {
 		t.Fatal(err)
 	}
 	return r
-}
-
-func runtimeLogInput(r Result, app, pod string, seq int64, content string) RuntimeLogInput {
-	return RuntimeLogInput{WorkspaceID: "201", ApplicationID: app, OperationID: r.Operation.ID, ReleaseID: r.Release.ID, Generation: r.Operation.Generation, PodUID: pod, Container: "app", RestartCount: 0, Seq: seq, Content: []byte(content)}
 }
 
 func runtimeMetricInput(r Result, app, pod string, collected time.Time) RuntimeMetricInput {
@@ -40,18 +34,6 @@ func dbNow(t *testing.T, e environment) time.Time {
 	return now
 }
 
-// memoryLogStore asserts the service currently uses the in-process victoria
-// store: tests inject the facts they need explicitly and never prove a real
-// VictoriaLogs/VictoriaMetrics network deployment.
-func memoryLogStore(t *testing.T, e environment) *victoria.MemoryStore {
-	t.Helper()
-	store, ok := e.service.logs.(*victoria.MemoryStore)
-	if !ok {
-		t.Fatal("expected the in-process victoria memory log store")
-	}
-	return store
-}
-
 func memoryMetricStore(t *testing.T, e environment) *victoria.MemoryStore {
 	t.Helper()
 	store, ok := e.service.metrics.(*victoria.MemoryStore)
@@ -59,31 +41,6 @@ func memoryMetricStore(t *testing.T, e environment) *victoria.MemoryStore {
 		t.Fatal("expected the in-process victoria memory metric store")
 	}
 	return store
-}
-
-// storedRuntimeLogCount counts the application's runtime log chunks currently
-// held in the victoria store.
-func storedRuntimeLogCount(t *testing.T, e environment, app string) int {
-	t.Helper()
-	entries, err := e.service.logs.QueryRuntimeLogs(context.Background(), victoria.RuntimeLogQuery{WorkspaceID: "201", ApplicationID: app, Limit: victoria.MaxQueryLimit})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(entries)
-}
-
-// seedRuntimeLogs writes directly into the victoria store with explicitly
-// spaced timestamps so the list pagination order is deterministic.
-func seedRuntimeLogs(t *testing.T, e environment, app, pod string, count, size, ageBaseSeconds int) {
-	t.Helper()
-	base := time.Now().UTC().Add(-time.Duration(ageBaseSeconds) * time.Second)
-	entries := make([]victoria.RuntimeLogEntry, 0, count)
-	for g := 1; g <= count; g++ {
-		entries = append(entries, victoria.RuntimeLogEntry{WorkspaceID: "201", ApplicationID: app, PodUID: pod, Container: "app", RestartCount: 0, Seq: int64(g), Content: strings.Repeat("x", size), Timestamp: base.Add(time.Duration(g) * time.Second)})
-	}
-	if err := memoryLogStore(t, e).WriteRuntimeLog(context.Background(), entries...); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // seedRuntimeMetric writes one sample at the requested collection time
@@ -97,92 +54,59 @@ func seedRuntimeMetric(t *testing.T, e environment, app, release, pod string, ag
 	return collected
 }
 
-func TestApplyRuntimeLogIdempotencySequenceAndAccess(t *testing.T) {
+func TestResolveRuntimeLogTarget(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
-	r := create(t, e, "runtime-log")
-	first := runtimeLogInput(r, "301", "pod-1", 1, "first")
-	first.PodReleaseID = r.Release.ID
-	if ack, err := e.service.ApplyRuntimeLog(ctx, e.worker, first); err != nil || ack.Seq != first.Seq {
-		t.Fatalf("首次落库的确认应携带当前块序号：%+v %v", ack, err)
-	}
-	filtered, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{ReleaseID: r.Release.ID})
-	if err != nil || len(filtered.Items) != 1 || filtered.Items[0].ReleaseID != r.Release.ID {
-		t.Fatalf("按发布筛选日志：%+v %v", filtered, err)
-	}
-	if _, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{Cursor: filtered.ResumeCursor}); !errors.Is(err, authorization.ErrInvalid) {
-		t.Fatalf("跨版本筛选使用游标：%v", err)
-	}
-	ack, err := e.service.ApplyRuntimeLog(ctx, e.worker, runtimeLogInput(r, "301", "pod-1", 1, "first"))
-	if err != nil || !ack.Duplicate || ack.Seq != 1 {
-		t.Fatalf("相同内容重放应幂等: %+v %v", ack, err)
-	}
-	if _, err := e.service.ApplyRuntimeLog(ctx, e.worker, runtimeLogInput(r, "301", "pod-1", 1, "changed")); !errors.Is(err, ErrSequence) {
-		t.Fatalf("同键不同内容应冲突: %v", err)
-	}
-	if _, err := e.service.ApplyRuntimeLog(ctx, e.worker, runtimeLogInput(r, "301", "pod-1", 3, "gap")); !errors.Is(err, ErrSequence) {
-		t.Fatalf("断号应拒绝: %v", err)
-	}
-	if _, err := e.service.ApplyRuntimeLog(ctx, e.worker, runtimeLogInput(r, "301", "pod-1", 2, "second")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.service.ApplyRuntimeLog(ctx, e.worker, runtimeLogInput(r, "301", "pod-2", 1, "other-pod")); err != nil {
-		t.Fatal(err)
-	}
-	if count := storedRuntimeLogCount(t, e, "301"); count != 3 {
-		t.Fatalf("块数=%d", count)
-	}
-	// 大小上限与代际标签校验。
-	tooBig := runtimeLogInput(r, "301", "pod-1", 3, "")
-	tooBig.Content = make([]byte, workerprotocol.RuntimeLogMaxChunkBytes+1)
-	if _, err := e.service.ApplyRuntimeLog(ctx, e.worker, tooBig); !errors.Is(err, authorization.ErrInvalid) {
-		t.Fatalf("超大块应无效: %v", err)
-	}
-	stale := runtimeLogInput(r, "301", "pod-1", 3, "stale")
-	stale.Generation++
-	if _, err := e.service.ApplyRuntimeLog(ctx, e.worker, stale); !errors.Is(err, ErrStaleObservation) {
-		t.Fatalf("旧代际应拒绝: %v", err)
-	}
-	// 未部署的 app_two 没有运行位置：worker 标签对不上 placement 应拒绝。
-	if _, err := e.service.ApplyRuntimeLog(ctx, e.worker, runtimeLogInput(r, "302", "pod-9", 1, "no-placement")); !errors.Is(err, ErrStaleObservation) {
-		t.Fatalf("无发布应用应拒绝: %v", err)
-	}
-	if _, err := e.service.ApplyRuntimeLog(ctx, WorkerIdentity{ClusterID: e.cluster.ID, WorkerID: e.cluster.WorkerID, CertificateSerial: "ghost", CertificateSHA256: strings.Repeat("1", 64)}, runtimeLogInput(r, "301", "pod-1", 3, "ghost")); !errors.Is(err, authorization.ErrUnauthenticated) {
-		t.Fatalf("未知证书应拒绝: %v", err)
-	}
-}
+	viewer := authorization.Principal{UserID: "103", AuthVersion: 1}
 
-func TestRuntimeLogsKeepSourceReleaseDuringRollout(t *testing.T) {
-	e := setup(t)
-	ctx := context.Background()
-	old := create(t, e, "old-release")
-	finishHTTP(t, e, old)
-	input := createInput("new-release")
-	input.Expected = expected(status(t, e), 1)
-	current, err := e.service.CreateDeployment(ctx, e.root, "201", "301", input)
+	// Undeployed app returns NotDeployed cleanly.
+	fresh, err := e.service.ResolveRuntimeLogTarget(ctx, e.root, "201", "301", "", "")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ResolveRuntimeLogTarget(undeployed): %v", err)
 	}
-	oldPod := runtimeLogInput(current, "301", "old-pod", 1, "旧版本仍在运行")
-	oldPod.PodReleaseID = old.Release.ID
-	if _, err := e.service.ApplyRuntimeLog(ctx, e.worker, oldPod); err != nil {
-		t.Fatalf("接受当前操作代次中的旧 Pod 日志：%v", err)
+	if !fresh.NotDeployed || fresh.ClusterID != "" || fresh.DeploymentName != "default" || fresh.Namespace != "prod-space" || fresh.WorkloadName != "one-default" {
+		t.Fatalf("undeployed target mismatch: %+v", fresh)
 	}
-	newPod := runtimeLogInput(current, "301", "new-pod", 1, "新版本正在启动")
-	newPod.PodReleaseID = current.Release.ID
-	if _, err := e.service.ApplyRuntimeLog(ctx, e.worker, newPod); err != nil {
-		t.Fatal(err)
+
+	// Invalid deployment slug is rejected.
+	if _, err := e.service.ResolveRuntimeLogTarget(ctx, e.root, "201", "301", "", "INVALID_SLUG"); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("invalid slug = %v, want ErrInvalid", err)
 	}
-	for _, log := range []RuntimeLogInput{oldPod, newPod} {
-		page, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{ReleaseID: log.PodReleaseID})
-		if err != nil || len(page.Items) != 1 || page.Items[0].PodUID != log.PodUID {
-			t.Fatalf("按来源发布筛选 %s：%+v %v", log.PodReleaseID, page, err)
-		}
+
+	// Explicit missing environment returns ErrNotFound.
+	if _, err := e.service.ResolveRuntimeLogTarget(ctx, e.root, "201", "301", "missing", ""); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("explicit missing env = %v, want ErrNotFound", err)
 	}
-	oldPod.Seq++
-	oldPod.PodReleaseID = current.Release.ID
-	if _, err := e.service.ApplyRuntimeLog(ctx, e.worker, oldPod); !errors.Is(err, ErrSequence) {
-		t.Fatalf("拒绝改变同一日志流的发布归属：%v", err)
+
+	// Deploy app 301 and confirm exact cluster, namespace, and workload resolution.
+	create(t, e, "target-deployed")
+	deployed, err := e.service.ResolveRuntimeLogTarget(ctx, e.root, "201", "301", "", "")
+	if err != nil {
+		t.Fatalf("ResolveRuntimeLogTarget(deployed): %v", err)
+	}
+	if deployed.NotDeployed || deployed.ClusterID != e.cluster.ID || deployed.EnvironmentSlug != "prod" || deployed.DeploymentName != "default" || deployed.Namespace != "prod-space" || deployed.WorkloadName != "one-default" {
+		t.Fatalf("deployed target mismatch: %+v", deployed)
+	}
+
+	// Authorization checks: member viewer can read app 301 logs, cannot read app 302.
+	if got, err := e.service.ResolveRuntimeLogTarget(ctx, viewer, "201", "301", "", ""); err != nil || got.ClusterID != e.cluster.ID {
+		t.Fatalf("viewer on app 301 = %+v %v", got, err)
+	}
+	if _, err := e.service.ResolveRuntimeLogTarget(ctx, viewer, "201", "302", "", ""); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("viewer on app 302 = %v, want ErrNotFound", err)
+	}
+	if _, err := e.service.ResolveRuntimeLogTarget(ctx, authorization.Principal{UserID: "ghost", AuthVersion: 1}, "201", "301", "", ""); !errors.Is(err, authorization.ErrUnauthenticated) {
+		t.Fatalf("unknown principal = %v, want ErrUnauthenticated", err)
+	}
+
+	// No default environment configured + empty envIDOrSlug returns NotDeployed cleanly.
+	mustExec(t, e.db, "UPDATE environments SET is_default = FALSE")
+	noDefault, err := e.service.ResolveRuntimeLogTarget(ctx, e.root, "201", "301", "", "")
+	if err != nil {
+		t.Fatalf("no default env error = %v", err)
+	}
+	if !noDefault.NotDeployed || noDefault.ClusterID != "" || noDefault.DeploymentName != "default" {
+		t.Fatalf("no default env target mismatch: %+v", noDefault)
 	}
 }
 
@@ -238,62 +162,6 @@ func TestApplyRuntimeMetricIdempotencyAndFreshness(t *testing.T) {
 	}
 	if len(samples) != 2 {
 		t.Fatalf("窗口内采样应全部保留: %d", len(samples))
-	}
-}
-
-func TestListRuntimeLogsPaginationFilterAndAccess(t *testing.T) {
-	e := setup(t)
-	seedRuntimeLogs(t, e, "301", "pod-list", 5, 64, 100000)
-	ctx := context.Background()
-	viewer := authorization.Principal{UserID: "103", AuthVersion: 1}
-	page, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{Limit: 2})
-	if err != nil || len(page.Items) != 2 || page.Items[0].Seq != 1 || page.Items[1].Seq != 2 || page.NextCursor == "" {
-		t.Fatalf("第一页错误: %+v %v", page, err)
-	}
-	second, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{Limit: 2, Cursor: page.NextCursor})
-	if err != nil || len(second.Items) != 2 || second.Items[0].Seq != 3 || second.Items[1].Seq != 4 || second.NextCursor == "" {
-		t.Fatalf("第二页错误: %+v %v", second, err)
-	}
-	third, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{Limit: 2, Cursor: second.NextCursor})
-	if err != nil || len(third.Items) != 1 || third.Items[0].Seq != 5 || third.NextCursor != "" || third.ResumeCursor == "" {
-		t.Fatalf("尾页错误: %+v %v", third, err)
-	}
-	bounded, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{Since: second.Items[0].Timestamp, Until: third.Items[0].Timestamp, Limit: 1})
-	if err != nil || len(bounded.Items) != 1 || bounded.Items[0].Seq != 3 || bounded.NextCursor == "" {
-		t.Fatalf("时间范围不准确: %+v %v", bounded, err)
-	}
-	if _, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{Cursor: bounded.NextCursor}); !errors.Is(err, authorization.ErrInvalid) {
-		t.Fatalf("时间过滤游标可跨范围复用: %v", err)
-	}
-	resumed, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{Limit: 2, Cursor: third.ResumeCursor})
-	if err != nil || len(resumed.Items) != 0 || resumed.ResumeCursor != third.ResumeCursor {
-		t.Fatalf("追踪游标重复读取尾页: %+v %v", resumed, err)
-	}
-	filtered, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{Limit: 10, PodUID: "pod-list", Container: "app"})
-	if err != nil || len(filtered.Items) != 5 {
-		t.Fatalf("pod/container 过滤错误: %+v %v", filtered, err)
-	}
-	searched, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{Limit: 10, Search: strings.Repeat("x", 64)})
-	if err != nil || len(searched.Items) != 5 {
-		t.Fatalf("内容子串过滤错误: %+v %v", searched, err)
-	}
-	empty, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{Limit: 10, PodUID: "pod-none"})
-	if err != nil || len(empty.Items) != 0 {
-		t.Fatalf("空过滤应返回空: %+v %v", empty, err)
-	}
-	// 游标绑定过滤作用域：换过滤条件的游标无效。
-	if _, err := e.service.ListRuntimeLogs(ctx, e.root, "201", "301", RuntimeLogQuery{Limit: 2, Cursor: page.NextCursor, PodUID: "pod-list"}); !errors.Is(err, authorization.ErrInvalid) {
-		t.Fatalf("跨作用域游标应无效: %v", err)
-	}
-	// viewer 是 app_one 成员（viewer 角色，含 application:read）可读；非成员应用拒绝。
-	if _, err := e.service.ListRuntimeLogs(ctx, viewer, "201", "301", RuntimeLogQuery{Limit: 10}); err != nil {
-		t.Fatalf("应用成员应可读: %v", err)
-	}
-	if _, err := e.service.ListRuntimeLogs(ctx, viewer, "201", "302", RuntimeLogQuery{Limit: 10}); !errors.Is(err, authorization.ErrNotFound) {
-		t.Fatalf("跨应用应拒绝: %v", err)
-	}
-	if _, err := e.service.ListRuntimeLogs(ctx, authorization.Principal{UserID: "ghost", AuthVersion: 1}, "201", "301", RuntimeLogQuery{Limit: 10}); !errors.Is(err, authorization.ErrUnauthenticated) {
-		t.Fatalf("未知身份应拒绝: %v", err)
 	}
 }
 

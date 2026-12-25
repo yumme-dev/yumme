@@ -1,14 +1,12 @@
 package deployment
 
 import (
-	"context"
 	"errors"
 	"strings"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
-	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 )
@@ -54,13 +52,6 @@ type envSpec struct {
 	ResourceLimits      inventory.Resources
 	AutoRecoveryEnabled bool
 	Revision            int64
-}
-
-// envLatestRuntimeLogStore is an optional extension of victoria.LogStore
-// allowing deployment-slot-scoped cold tail lookup for runtime log contiguity.
-// Both victoria.Client and victoria.MemoryStore implement it.
-type slotLatestRuntimeLogStore interface {
-	LatestRuntimeLogForSlot(ctx context.Context, workspaceID, applicationID, environmentID, deploymentName, podUID, container string, restartCount int32) (*victoria.RuntimeLogEntry, error)
 }
 
 // normalizeDeployment resolves a blank deployment slug to the built-in

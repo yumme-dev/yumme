@@ -144,13 +144,12 @@ func readyEvent(r Result, seq int64) Observation {
 func finishHTTP(t *testing.T, e environment, r Result) {
 	t.Helper()
 	event := readyEvent(r, 1)
-	if _, err := e.service.ApplyObservation(context.Background(), e.worker, event); err != nil {
+	ack, err := e.service.ApplyObservation(context.Background(), e.worker, event)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, domain := range r.Release.Domains {
-		if err := e.service.ApplyProbe(context.Background(), ProbeEvidence{WorkspaceID: "201", ApplicationID: "301", OperationID: r.Operation.ID, Generation: r.Operation.Generation, Domain: domain, Path: "/health", PodUID: event.PodUID, TLSVerified: true, Healthy: true, ObservedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
-		}
+	if ack.State != Succeeded {
+		t.Fatalf("expected HTTP observation to converge directly to SUCCEEDED, got %s", ack.State)
 	}
 }
 
@@ -199,7 +198,7 @@ func TestCreateConcurrentCASAndIdempotency(t *testing.T) {
 		t.Fatalf("受理冒充成功:%#v", v)
 	}
 }
-func TestHTTPSuccessRequiresAllKubernetesAndRegisteredProbeEvidence(t *testing.T) {
+func TestHTTPSuccessConvergesOnKubernetesEvidence(t *testing.T) {
 	e := setup(t)
 	r := create(t, e, "one")
 	ctx := context.Background()
@@ -211,29 +210,18 @@ func TestHTTPSuccessRequiresAllKubernetesAndRegisteredProbeEvidence(t *testing.T
 	if v := status(t, e); v.ServingReleaseID != "" {
 		t.Fatal("旧副本未退出仍标成功")
 	}
-	good := readyEvent(r, 2)
-	if _, err := e.service.ApplyObservation(ctx, e.worker, good); err != nil {
-		t.Fatal(err)
+	noEndpoints := readyEvent(r, 2)
+	noEndpoints.ServiceEndpoints = false
+	if ack, err := e.service.ApplyObservation(ctx, e.worker, noEndpoints); err != nil || ack.State != WaitingReady {
+		t.Fatalf("缺端点证据应停留 WAITING_READY: %#v %v", ack, err)
 	}
 	if v := status(t, e); v.ServingReleaseID != "" {
-		t.Fatal("仅Kubernetes就绪冒充HTTPS成功")
+		t.Fatal("缺端点证据仍标成功")
 	}
-	proof := ProbeEvidence{WorkspaceID: "201", ApplicationID: "301", OperationID: r.Operation.ID, Generation: 1, Domain: "evil.example.com", Path: "/health", PodUID: good.PodUID, Healthy: true, TLSVerified: true, ObservedAt: time.Now().UTC()}
-	if err := e.service.ApplyProbe(ctx, proof); !errors.Is(err, authorization.ErrDenied) {
-		t.Fatalf("接受任意探测目标:%v", err)
-	}
-	proof.Domain = r.Release.Domains[0]
-	proof.TLSVerified = false
-	if err := e.service.ApplyProbe(ctx, proof); err != nil {
-		t.Fatal(err)
-	}
-	if v := status(t, e); v.ServingReleaseID != "" {
-		t.Fatal("TLS未验证冒充成功")
-	}
-	proof.TLSVerified = true
-	proof.ObservedAt = time.Now().UTC()
-	if err := e.service.ApplyProbe(ctx, proof); err != nil {
-		t.Fatal(err)
+	good := readyEvent(r, 3)
+	ack, err := e.service.ApplyObservation(ctx, e.worker, good)
+	if err != nil || ack.State != Succeeded {
+		t.Fatalf("完整 Kubernetes 证据未直接收敛 SUCCEEDED: %#v %v", ack, err)
 	}
 	if v := status(t, e); v.ServingReleaseID != r.Release.ID || v.ObservedState != "RUNNING" {
 		t.Fatalf("完整证据未成功:%#v", v)
@@ -457,14 +445,8 @@ func TestSuccessfulOperationKeepsHistoryWhileRuntimeObservationContinues(t *test
 	if _, err = e.service.ApplyObservation(ctx, e.worker, healthy); err != nil {
 		t.Fatal(err)
 	}
-	if v := status(t, e); v.ObservedState != Unknown {
-		t.Fatal("新Pod借用旧HTTP成功")
-	}
-	if err = e.service.ApplyProbe(ctx, ProbeEvidence{WorkspaceID: "201", ApplicationID: "301", OperationID: r.Operation.ID, Generation: 1, Domain: r.Release.Domains[0], Path: "/health", PodUID: healthy.PodUID, Healthy: true, TLSVerified: true, ObservedAt: time.Now().UTC()}); err != nil {
-		t.Fatal(err)
-	}
 	if v := status(t, e); v.ObservedState != "RUNNING" {
-		t.Fatal("新Pod完整证据未恢复健康")
+		t.Fatalf("新Pod完整Kubernetes证据未恢复健康: %#v", v)
 	}
 	healthy.Seq = 4
 	healthy.ReadyReplicas = 0
@@ -649,17 +631,12 @@ func TestMultiReplicaDeploymentLifecycle(t *testing.T) {
 	if v := status(t, e); v.ObservedState != "PENDING" || v.DesiredReplicas != 3 {
 		t.Fatalf("等待期状态=%#v", v)
 	}
-	// 3/3 evidence advances HTTP convergence to ingress verification.
+	// 3/3 evidence converges HTTP deployment directly to Succeeded/RUNNING.
 	full := readyEvent(r, 2)
 	full.Replicas = 3
 	full.ReadyReplicas = 3
-	if ack, err := e.service.ApplyObservation(ctx, e.worker, full); err != nil || ack.State != VerifyingIngress {
+	if ack, err := e.service.ApplyObservation(ctx, e.worker, full); err != nil || ack.State != Succeeded {
 		t.Fatalf("3/3 观察未推进: %#v %v", ack, err)
-	}
-	for _, domain := range r.Release.Domains {
-		if err := e.service.ApplyProbe(ctx, ProbeEvidence{WorkspaceID: "201", ApplicationID: "301", OperationID: r.Operation.ID, Generation: r.Operation.Generation, Domain: domain, Path: "/health", PodUID: full.PodUID, TLSVerified: true, Healthy: true, ObservedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
-		}
 	}
 	if v := status(t, e); v.ObservedState != "RUNNING" || v.DesiredReplicas != 3 || v.ReadyReplicas != 3 {
 		t.Fatalf("3副本未收敛为运行: %#v", v)

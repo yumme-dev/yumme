@@ -37,6 +37,9 @@ type session struct {
 	systemComponents   *platformv1.SystemComponentsReport
 	systemObservedAt   time.Time
 	systemLogWaiters   map[string]chan *platformv1.WorkerSystemLogResponse
+	// runtimeLogWaiters relays pending on-demand pod log calls to the matching
+	// worker response by request ID; bounded per session and removed on exit.
+	runtimeLogWaiters map[string]chan *platformv1.WorkerRuntimeLogResponse
 	// machineBuildConfigWaiters relays pending InventoryService
 	// ConfigureClusterMachineBuild calls to the matching worker response by
 	// request ID; entries are bounded per session and removed on completion.

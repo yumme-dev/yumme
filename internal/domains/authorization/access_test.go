@@ -2,7 +2,8 @@ package authorization
 
 import (
 	"context"
-	"sync"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,8 +13,7 @@ import (
 )
 
 // newReplica builds an independent Access instance over the shared schema,
-// simulating one yumme-server replica; a process-local mutex could never
-// order transactions across two of these.
+// simulating one yumme-server replica.
 func newReplica(t *testing.T, db *gorm.DB) *Access {
 	t.Helper()
 	access, err := NewAccess(db)
@@ -23,34 +23,33 @@ func newReplica(t *testing.T, db *gorm.DB) *Access {
 	return access
 }
 
-// waitForEntered fails instead of hanging when a transaction never makes it
-// into its callback (for example on an unexpected database error).
-func waitForEntered(t *testing.T, entered chan struct{}, what string) {
+func waitForSignal(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
 	select {
-	case <-entered:
+	case <-ch:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("%s never entered its transaction", what)
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 
-// assertStillBlocked proves no lock handoff happened while the holder keeps
-// its transaction open.
-func assertStillBlocked(t *testing.T, started chan struct{}, what string) {
+func waitForErr(t *testing.T, ch <-chan error, what string) {
 	t.Helper()
 	select {
-	case <-started:
-		t.Fatalf("%s acquired the advisory lock while another replica still held it", what)
-	case <-time.After(200 * time.Millisecond):
+	case err := <-ch:
+		if err != nil {
+			t.Fatalf("%s failed: %v", what, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s to finish", what)
 	}
 }
 
-// TestAdvisoryLockSerializesAcrossReplicas proves the transaction-scoped
-// advisory lock orders authorization transactions across two independent
-// Access instances, i.e. across yumme-server replicas.
-func TestAdvisoryLockSerializesAcrossReplicas(t *testing.T) {
+// TestConcurrentAccessDoesNotBlockAcrossReplicas proves that Do (with
+// exclusive=false or exclusive=true) and PublicMutation execute concurrently
+// across independent Access instances without blocking each other.
+func TestConcurrentAccessDoesNotBlockAcrossReplicas(t *testing.T) {
 	db := testkit.OpenDatabase(t)
-	user := &model.User{ID: "901", Username: "replica-lock", PasswordHash: "hash", AuthVersion: 1}
+	user := &model.User{Username: "concurrent-access", PasswordHash: "hash", AuthVersion: 1}
 	if err := db.Create(user).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -58,120 +57,202 @@ func TestAdvisoryLockSerializesAcrossReplicas(t *testing.T) {
 	principal := Principal{UserID: user.ID, AuthVersion: user.AuthVersion}
 	ctx := context.Background()
 
-	// Phase 1: an exclusive mutation on replica A waits for a shared read
-	// transaction opened first on replica B.
-	sharedEntered, releaseShared, sharedDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	go func() {
-		sharedDone <- replicaB.Do(ctx, principal, false, func(tx *gorm.DB, _ Principal) error {
-			close(sharedEntered)
-			<-releaseShared
-			return nil
-		})
-	}()
-	waitForEntered(t, sharedEntered, "replica B shared read")
-
-	exclusiveStarted, exclusiveDone := make(chan struct{}), make(chan error, 1)
-	go func() {
-		exclusiveDone <- replicaA.Do(ctx, principal, true, func(tx *gorm.DB, _ Principal) error {
-			close(exclusiveStarted)
-			return nil
-		})
-	}()
-	assertStillBlocked(t, exclusiveStarted, "replica A exclusive mutation")
-	close(releaseShared)
-	if err := <-sharedDone; err != nil {
-		t.Fatal(err)
-	}
-	if err := <-exclusiveDone; err != nil {
-		t.Fatal(err)
-	}
-
-	// Phase 2: a shared read on replica B waits for an exclusive mutation
-	// held open on replica A.
-	exclusiveEntered, releaseExclusive, exclusiveDone2 := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	go func() {
-		exclusiveDone2 <- replicaA.Do(ctx, principal, true, func(tx *gorm.DB, _ Principal) error {
-			close(exclusiveEntered)
-			<-releaseExclusive
-			return nil
-		})
-	}()
-	waitForEntered(t, exclusiveEntered, "replica A exclusive mutation")
-
-	sharedStarted, sharedDone2 := make(chan struct{}), make(chan error, 1)
-	go func() {
-		sharedDone2 <- replicaB.Do(ctx, principal, false, func(tx *gorm.DB, _ Principal) error {
-			close(sharedStarted)
-			return nil
-		})
-	}()
-	assertStillBlocked(t, sharedStarted, "replica B shared read")
-	close(releaseExclusive)
-	if err := <-exclusiveDone2; err != nil {
-		t.Fatal(err)
-	}
-	if err := <-sharedDone2; err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name   string
+		hold   func(entered chan struct{}, release <-chan struct{}) error
+		second func() error
+	}{
+		{
+			name: "shared_held_exclusive_completes",
+			hold: func(entered chan struct{}, release <-chan struct{}) error {
+				return replicaB.Do(ctx, principal, false, func(_ *gorm.DB, _ Principal) error {
+					close(entered)
+					<-release
+					return nil
+				})
+			},
+			second: func() error {
+				return replicaA.Do(ctx, principal, true, func(_ *gorm.DB, _ Principal) error {
+					return nil
+				})
+			},
+		},
+		{
+			name: "exclusive_held_shared_completes",
+			hold: func(entered chan struct{}, release <-chan struct{}) error {
+				return replicaA.Do(ctx, principal, true, func(_ *gorm.DB, _ Principal) error {
+					close(entered)
+					<-release
+					return nil
+				})
+			},
+			second: func() error {
+				return replicaB.Do(ctx, principal, false, func(_ *gorm.DB, _ Principal) error {
+					return nil
+				})
+			},
+		},
+		{
+			name: "public_mutation_held_shared_completes",
+			hold: func(entered chan struct{}, release <-chan struct{}) error {
+				return replicaA.PublicMutation(ctx, func(_ *gorm.DB) error {
+					close(entered)
+					<-release
+					return nil
+				})
+			},
+			second: func() error {
+				return replicaB.Do(ctx, principal, false, func(_ *gorm.DB, _ Principal) error {
+					return nil
+				})
+			},
+		},
 	}
 
-	// Phase 3: PublicMutation holds the exclusive lock across replicas too.
-	publicEntered, releasePublic, publicDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	go func() {
-		publicDone <- replicaA.PublicMutation(ctx, func(tx *gorm.DB) error {
-			close(publicEntered)
-			<-releasePublic
-			return nil
-		})
-	}()
-	waitForEntered(t, publicEntered, "replica A PublicMutation")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			holderDone := make(chan error, 1)
+			go func() {
+				holderDone <- tc.hold(entered, release)
+			}()
+			waitForSignal(t, entered, "first transaction to enter")
 
-	sharedStarted2, sharedDone3 := make(chan struct{}), make(chan error, 1)
-	go func() {
-		sharedDone3 <- replicaB.Do(ctx, principal, false, func(tx *gorm.DB, _ Principal) error {
-			close(sharedStarted2)
-			return nil
-		})
-	}()
-	assertStillBlocked(t, sharedStarted2, "replica B shared read against PublicMutation")
-	close(releasePublic)
-	if err := <-publicDone; err != nil {
-		t.Fatal(err)
-	}
-	if err := <-sharedDone3; err != nil {
-		t.Fatal(err)
-	}
+			secondDone := make(chan error, 1)
+			go func() {
+				secondDone <- tc.second()
+			}()
+			waitForErr(t, secondDone, "second transaction while first is still open")
 
-	// Phase 4: shared reads from both replicas coexist instead of
-	// serializing against each other.
-	var mu sync.Mutex
-	held, overlap := 0, false
-	inTransaction := func(tx *gorm.DB, _ Principal) error {
-		mu.Lock()
-		if held == 1 {
-			overlap = true
-		}
-		held++
-		mu.Unlock()
-		time.Sleep(150 * time.Millisecond)
-		mu.Lock()
-		held--
-		mu.Unlock()
+			close(release)
+			waitForErr(t, holderDone, "first transaction")
+		})
+	}
+}
+
+func assertPrincipalRejected(t *testing.T, ctx context.Context, db *gorm.DB, replica *Access, stale Principal) {
+	t.Helper()
+
+	if err := replica.Do(ctx, stale, false, func(_ *gorm.DB, _ Principal) error {
+		t.Fatal("Do accepted stale principal after committed revocation")
 		return nil
+	}); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("Do error = %v, want %v", err, ErrUnauthenticated)
 	}
-	var wait sync.WaitGroup
-	for _, replica := range []*Access{replicaA, replicaB} {
-		wait.Add(1)
-		go func(replica *Access) {
-			defer wait.Done()
-			if err := replica.Do(ctx, principal, false, inTransaction); err != nil {
-				t.Errorf("concurrent shared read failed: %v", err)
+
+	if err := replica.Authorize(ctx, stale, func(_ *gorm.DB, _ Principal) error {
+		t.Fatal("Authorize accepted stale principal after committed revocation")
+		return nil
+	}); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("Authorize error = %v, want %v", err, ErrUnauthenticated)
+	}
+
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return replica.DoInTx(ctx, stale, tx, func(_ *gorm.DB, _ Principal) error {
+			t.Fatal("DoInTx accepted stale principal after committed revocation")
+			return nil
+		})
+	}); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("DoInTx error = %v, want %v", err, ErrUnauthenticated)
+	}
+}
+
+// TestCommittedRevocationImmediatelyRejectsStalePrincipal verifies that once a
+// revocation (auth_version bump, user disable, or token revoke) commits via one
+// Access instance, subsequent Do, Authorize, and DoInTx calls on another Access
+// instance immediately reject the stale principal.
+func TestCommittedRevocationImmediatelyRejectsStalePrincipal(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("auth_version_bump", func(t *testing.T) {
+		db := testkit.OpenDatabase(t)
+		replicaA, replicaB := newReplica(t, db), newReplica(t, db)
+		user := &model.User{Username: "revoked-version", PasswordHash: "hash", AuthVersion: 1}
+		if err := db.Create(user).Error; err != nil {
+			t.Fatal(err)
+		}
+		stale := Principal{UserID: user.ID, AuthVersion: 1}
+
+		if err := replicaA.Do(ctx, stale, true, func(tx *gorm.DB, current Principal) error {
+			return tx.Model(&model.User{}).Where("id = ?", current.UserID).Update("auth_version", 2).Error
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		assertPrincipalRejected(t, ctx, db, replicaB, stale)
+
+		fresh := Principal{UserID: user.ID, AuthVersion: 2}
+		if err := replicaB.Do(ctx, fresh, false, func(_ *gorm.DB, current Principal) error {
+			if current.AuthVersion != 2 {
+				t.Fatalf("current.AuthVersion = %d, want 2", current.AuthVersion)
 			}
-		}(replica)
-	}
-	wait.Wait()
-	mu.Lock()
-	defer mu.Unlock()
-	if !overlap {
-		t.Fatal("shared reads from two replicas serialized instead of coexisting")
-	}
+			return nil
+		}); err != nil {
+			t.Fatalf("fresh principal rejected: %v", err)
+		}
+	})
+
+	t.Run("user_disabled", func(t *testing.T) {
+		db := testkit.OpenDatabase(t)
+		replicaA, replicaB := newReplica(t, db), newReplica(t, db)
+		user := &model.User{Username: "revoked-disabled", PasswordHash: "hash", AuthVersion: 1}
+		if err := db.Create(user).Error; err != nil {
+			t.Fatal(err)
+		}
+		principal := Principal{UserID: user.ID, AuthVersion: 1}
+
+		if err := replicaA.Do(ctx, principal, true, func(tx *gorm.DB, current Principal) error {
+			return tx.Model(&model.User{}).Where("id = ?", current.UserID).Update("status", model.UserDisabled).Error
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		assertPrincipalRejected(t, ctx, db, replicaB, principal)
+	})
+
+	t.Run("token_revoked", func(t *testing.T) {
+		db := testkit.OpenDatabase(t)
+		replicaA, replicaB := newReplica(t, db), newReplica(t, db)
+		user := &model.User{Username: "revoked-token", PasswordHash: "hash", AuthVersion: 1}
+		if err := db.Create(user).Error; err != nil {
+			t.Fatal(err)
+		}
+		token := &model.AccessToken{
+			UserID:      user.ID,
+			Name:        "ci-token",
+			TokenHash:   strings.Repeat("a", 64),
+			AuthVersion: 1,
+			ExpiresAt:   time.Now().Add(time.Hour),
+		}
+		if err := db.Create(token).Error; err != nil {
+			t.Fatal(err)
+		}
+		session := Principal{UserID: user.ID, AuthVersion: 1}
+		pat := Principal{UserID: user.ID, AuthVersion: 1, TokenID: token.ID, AuthKind: "pat"}
+
+		if err := replicaB.Do(ctx, pat, false, func(_ *gorm.DB, current Principal) error {
+			if current.TokenID != token.ID {
+				t.Fatalf("current.TokenID = %q, want %q", current.TokenID, token.ID)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("valid PAT rejected before revocation: %v", err)
+		}
+
+		if err := replicaA.Do(ctx, session, true, func(tx *gorm.DB, _ Principal) error {
+			now := time.Now()
+			return tx.Model(&model.AccessToken{}).Where("id = ?", token.ID).Update("revoked_at", now).Error
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		assertPrincipalRejected(t, ctx, db, replicaB, pat)
+
+		if err := replicaB.Do(ctx, session, false, func(_ *gorm.DB, _ Principal) error {
+			return nil
+		}); err != nil {
+			t.Fatalf("unrelated session rejected after PAT revocation: %v", err)
+		}
+	})
 }

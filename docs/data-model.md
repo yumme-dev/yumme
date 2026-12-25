@@ -2,7 +2,7 @@
 
 本页记录 PostgreSQL `public` schema 执行 [Goose 空库基线](../migrations/01_init.sql)（版本 `1`，开发期唯一迁移文件）后的结构，共 **30 张业务表、439 个字段**；另有 Goose 自身的迁移记录表 `goose_db_version`（其 `id` 列已被基线调整为 `BIGINT`）。数据库外键数为 0，表间关系由应用层校验，见 [ER 图](data-model-er.md)。
 
-构建/运行日志与事件明细、运行时指标不落库，分别写入 VictoriaLogs / VictoriaMetrics（未配置时回退进程内内存存储）；浏览器 OAuth/OIDC 跳转与同意等短时效状态存放在 Redis；源码归档字节保存在 S3 兼容对象存储。详见[技术文档](technical.md)。
+构建日志与部署事件明细、运行时指标不落库，分别写入 VictoriaLogs / VictoriaMetrics（未配置时回退进程内内存存储）；应用运行容器日志改为由 worker 按需直连集群 Kubernetes `pods/log` 实时读取，不落库且不写入 VictoriaLogs。浏览器 OAuth/OIDC 跳转与同意等短时效状态存放在 Redis；源码归档字节保存在 S3 兼容对象存储。详见[技术文档](technical.md)。
 
 ## 表索引
 
@@ -1026,7 +1026,7 @@ worker mTLS 客户端证书登记：序列号与证书指纹唯一，每个节�
 
 ### application_domain_claims
 
-全局唯一的域名预留与 TLS 绑定，并原地保存最新一次入口探测状态。
+全局唯一的域名预留与 TLS 绑定。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -1036,13 +1036,6 @@ worker mTLS 客户端证书登记：序列号与证书指纹唯一，每个节�
 | `application_id` | `bigint` | 否 | — | 所属应用 ID。 |
 | `is_default` | `boolean` | 否 | `false` | 是否应用默认域名；一应用至多一条默认（部分唯一索引）。 |
 | `tls_secret_name` | `text` | 否 | `''::text` | 预置 TLS Secret 名称。 |
-| `last_probe_operation_id` | `bigint` | 是 | — | 最近探测所属部署操作 ID。 |
-| `last_probe_generation` | `bigint` | 是 | — | 最近探测的运行代次，非空时须 ≥ 1。 |
-| `last_probe_pod_uid` | `text` | 否 | `''::text` | 最近探测目标 Pod UID。 |
-| `last_probe_path` | `text` | 否 | `''::text` | 最近探测路径。 |
-| `last_probe_tls_verified` | `boolean` | 是 | — | 最近探测的 HTTPS 校验结果；未探测为 `NULL`。 |
-| `last_probe_healthy` | `boolean` | 是 | — | 最近探测健康结果；未探测为 `NULL`。 |
-| `last_probed_at` | `timestamptz` | 是 | — | 最近探测时间。 |
 | 五件套 | — | — | — | 按阅读约定。 |
 
 **约束**
@@ -1052,7 +1045,6 @@ worker mTLS 客户端证书登记：序列号与证书指纹唯一，每个节�
 | `application_domain_claims_pkey` | `PRIMARY KEY (id)` |
 | `uk_application_domain_claims_domain` | `UNIQUE (domain)` |
 | `application_domain_claims_domain_check` | `CHECK (domain <> '' AND domain = lower(domain))` |
-| `application_domain_claims_probe_generation_check` | `CHECK (last_probe_generation IS NULL OR last_probe_generation >= 1)` |
 
 **索引**
 
@@ -1061,7 +1053,7 @@ worker mTLS 客户端证书登记：序列号与证书指纹唯一，每个节�
 | `idx_application_domain_claims_application` | `(application_id)` |
 | `uk_application_domain_claims_default` | `UNIQUE (application_id) WHERE is_default` |
 
-**应用层关联**：`workspace_id` → `workspaces.id`；`application_id` → `applications.id`；`last_probe_operation_id` → `deployment_operations.id`（可空）。
+**应用层关联**：`workspace_id` → `workspaces.id`；`application_id` → `applications.id`。
 
 ### deployment_operations
 
@@ -1075,8 +1067,8 @@ worker mTLS 客户端证书登记：序列号与证书指纹唯一，每个节�
 | `release_id` | `bigint` | 否 | — | 目标发布 ID。 |
 | `generation` | `bigint` | 否 | — | 应用内递增运行代次，须 ≥ 1；与 `application_id` 组成业务键。 |
 | `action` | `text` | 否 | — | 操作类型：`DEPLOY` / `ROLLBACK` / `RECOVERY` / `RESTART` / `STOP` / `START`。 |
-| `state` | `text` | 否 | — | 操作状态：`QUEUED` / `APPLYING` / `WAITING_READY` / `VERIFYING_INGRESS` / `RECONCILING` / `SUCCEEDED` / `FAILED` / `SUPERSEDED`。 |
-| `active` | `boolean` | 否 | `true` | 是否在途；等于状态属于前五个值（CHECK）。 |
+| `state` | `text` | 否 | — | 操作状态：`QUEUED` / `APPLYING` / `WAITING_READY` / `RECONCILING` / `SUCCEEDED` / `FAILED` / `SUPERSEDED`。 |
+| `active` | `boolean` | 否 | `true` | 是否在途；等于状态属于前四个值（CHECK）。 |
 | `error_code` | `text` | 否 | `''::text` | 失败错误码。 |
 | `recovery_of` | `bigint` | 是 | — | 恢复来源操作 ID；一个来源至多一条恢复操作。 |
 | `event_seq` | `bigint` | 否 | `0` | 已确认事件序号，须 ≥ 0。 |
@@ -1099,8 +1091,8 @@ worker mTLS 客户端证书登记：序列号与证书指纹唯一，每个节�
 | `uk_deployment_operations_generation` | `UNIQUE (application_id, generation)` |
 | `deployment_operations_generation_check` | `CHECK (generation >= 1)` |
 | `deployment_operations_action_check` | `CHECK (action IN ('DEPLOY', 'ROLLBACK', 'RECOVERY', 'RESTART', 'STOP', 'START'))` |
-| `deployment_operations_state_check` | `CHECK (state IN ('QUEUED', 'APPLYING', 'WAITING_READY', 'VERIFYING_INGRESS', 'RECONCILING', 'SUCCEEDED', 'FAILED', 'SUPERSEDED'))` |
-| `deployment_operations_active_check` | `CHECK (active = (state IN ('QUEUED', 'APPLYING', 'WAITING_READY', 'VERIFYING_INGRESS', 'RECONCILING')))` |
+| `deployment_operations_state_check` | `CHECK (state IN ('QUEUED', 'APPLYING', 'WAITING_READY', 'RECONCILING', 'SUCCEEDED', 'FAILED', 'SUPERSEDED'))` |
+| `deployment_operations_active_check` | `CHECK (active = (state IN ('QUEUED', 'APPLYING', 'WAITING_READY', 'RECONCILING')))` |
 | `deployment_operations_event_seq_check` | `CHECK (event_seq >= 0)` |
 | `deployment_operations_last_event_hash_check` | `CHECK (last_event_hash = '' OR last_event_hash ~ '^[0-9a-f]{64}$')` |
 | `deployment_operations_dispatch_count_check` | `CHECK (dispatch_count >= 0)` |
@@ -1114,7 +1106,7 @@ worker mTLS 客户端证书登记：序列号与证书指纹唯一，每个节�
 | `uk_deployment_operations_one_recovery` | `UNIQUE (recovery_of) WHERE recovery_of IS NOT NULL` |
 | `idx_deployment_operations_pending` | `(next_dispatch_at, id) WHERE active` |
 
-**应用层关联**：`workspace_id` → `workspaces.id`；`application_id` → `applications.id`；`release_id` → `application_releases.id`；`recovery_of` → `deployment_operations.id`（可空）；被 `application_runtime_states.active_operation_id`、`application_domain_claims.last_probe_operation_id` 引用。
+**应用层关联**：`workspace_id` → `workspaces.id`；`application_id` → `applications.id`；`release_id` → `application_releases.id`；`recovery_of` → `deployment_operations.id`（可空）；被 `application_runtime_states.active_operation_id` 引用。
 
 ### application_runtime_states
 
@@ -1172,8 +1164,8 @@ worker mTLS 客户端证书登记：序列号与证书指纹唯一，每个节�
 - 删除 `invitations`（管理员建号 + `one_time_tokens(USER_ACTIVATE)` 或 OIDC 自动建号替代）、`password_resets` 与 `worker_registration_tokens`（并入 `one_time_tokens`）、`oauth_requests` 与 `oidc_login_requests`（迁 Redis 短时效状态）、`oauth_client_assertions`（删除）、`instance_data_keys`（实例级可搜索加密改由主密钥 HKDF 直接派生，密钥不落库）。
 - 删除 `workspace_allocations` / `workspace_allocation_nodes` / `node_qualifications`（独立托管单实例直接信任 mTLS worker 自报能力）、`registry_credential_versions`（读 `registries` 当前凭据）、`instance_execution_policies`（并入 `instance_settings` 的 `execution_policy` 分组）、`worker_credential_events`（并入 `audit_events.metadata`）。
 - 合并 `source_uploads` 入 `source_snapshots`、删除 `source_build_grants`（改用基于主密钥的无状态 HMAC 签名短期令牌）、合并 `application_build_secret_versions` 入 `application_build_secrets`、删除 `build_secret_references`（读 `builds.config_snapshot`）、合并 `build_artifacts` 入 `builds` 三列。
-- `build_log_chunks` / `build_events` / `runtime_observations` / `runtime_log_chunks` / `runtime_metric_samples` 外迁：日志与事件入 VictoriaLogs，指标入 VictoriaMetrics；数据库只保留 `build_attempts` / `deployment_operations` 的 `event_seq` + `last_event_hash` 去重锚点。
-- 合并 `application_placements` 入 `application_runtime_states`、`deployment_probe_evidence` 入 `application_domain_claims`（探测状态原地更新）；删除旧 demo 表 `workers` / `commands`，`managed_databases` 并入统一 `applications` 模型（`deploy_mode = 'TEMPLATE'`）。
+- `build_log_chunks` / `build_events` / `runtime_observations` / `runtime_metric_samples` 外迁：构建日志与部署事件入 VictoriaLogs，指标入 VictoriaMetrics；`runtime_log_chunks` 已移除，应用运行容器日志改为 worker 按需直连 K8s `pods/log` 实时读取；数据库只保留 `build_attempts` / `deployment_operations` 的 `event_seq` + `last_event_hash` 去重锚点。
+- 合并 `application_placements` 入 `application_runtime_states`；移除阻塞式控制面公网 HTTPS 拨测后，同步删除 `deployment_probe_evidence` 与 `application_domain_claims` 上的 7 个探测状态列及探测代次检查约束；删除旧 demo 表 `workers` / `commands`，`managed_databases` 并入统一 `applications` 模型（`deploy_mode = 'TEMPLATE'`）。
 
 ## 维护方式
 

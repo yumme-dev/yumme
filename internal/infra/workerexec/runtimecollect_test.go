@@ -1,16 +1,16 @@
 package workerexec
 
-// E 期运行日志跟随与指标采集的旁路测试：全部使用 fake clientset 与本地 TLS 回环，
-// 不访问真实 k3s/Kubelet/控制面。验证目标：分块与流内序号连续、restart 变化开新流、
-// 日志流失败不影响 OBSERVED 收敛、MetricsEnabled=false 零发射、首样本跳过且第二次
-// 采样发射差值字段、Deploy 返回后无 goroutine 泄漏。
+// Metrics sidecar tests: fake clientset and local TLS loopback only (no real
+// k3s/kubelet/control plane). Verifies MetricsEnabled=false emits nothing,
+// first sample is skipped and subsequent samples carry delta fields,
+// multi-pod releases share a single hub scrape per interval with per-pod dedup,
+// and stopping a collector terminates all sidecar goroutines cleanly.
 
 import (
 	"context"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -154,80 +154,28 @@ container_memory_working_set_bytes{namespace=%q,pod=%q,container="app"} %g
 `, namespace, pod, cpu, namespace, pod, start, namespace, pod, memory))
 }
 
-// runtimeLogCounts 把已发射日志块按 restart 流分组，便于断言两个流的内容与序号。
-func runtimeLogCounts(logs []*platformv1.WorkerRuntimeLog) map[int32]int {
-	counts := map[int32]int{}
-	for _, value := range logs {
-		counts[value.RestartCount]++
-	}
-	return counts
-}
-
-func TestRuntimeLogFallsBackToPreviousPodWithoutMixingMetrics(t *testing.T) {
+func TestRuntimeMetricTargetsSelectsOnlyReadyCurrentReleasePods(t *testing.T) {
 	command := &platformv1.WorkerDeploymentCommand{ReleaseId: "new-release"}
-	previous := kube.PodEvidence{Name: "old-pod", ReleaseID: "old-release", Ready: true}
-	evidence := kube.RuntimeEvidence{Pods: []kube.PodEvidence{previous}}
-	logPods, metricPods := runtimeTargets(command, evidence)
-	if len(logPods) != 1 || logPods[0].ReleaseID != previous.ReleaseID || len(metricPods) != 0 {
-		t.Fatalf("旧 Pod 只用于读取其日志：%+v %+v", logPods, metricPods)
+	previous := kube.PodEvidence{UID: "uid-old", Name: "old-pod", ReleaseID: "old-release", Ready: true}
+	notReady := kube.PodEvidence{UID: "uid-pending", Name: "pending-pod", ReleaseID: "new-release", Ready: false}
+	deleting := kube.PodEvidence{UID: "uid-del", Name: "deleting-pod", ReleaseID: "new-release", Ready: true, Deleting: true}
+	succeeded := kube.PodEvidence{UID: "uid-done", Name: "done-pod", ReleaseID: "new-release", Ready: true, Phase: string(corev1.PodSucceeded)}
+	ready1 := kube.PodEvidence{UID: "uid-cur-1", Name: "cur-pod-1", ReleaseID: "new-release", Ready: true}
+	ready2 := kube.PodEvidence{UID: "uid-cur-2", Name: "cur-pod-2", ReleaseID: "new-release", Ready: true}
+
+	metricPods := runtimeMetricTargets(command, kube.RuntimeEvidence{Pods: []kube.PodEvidence{previous, notReady, deleting, succeeded, ready1, ready2}})
+	if len(metricPods) != 2 {
+		t.Fatalf("expected exactly 2 ready current-release metric targets, got %+v", metricPods)
 	}
-	evidence.Pods = append(evidence.Pods, kube.PodEvidence{Name: "new-pod", ReleaseID: "new-release"})
-	logPods, metricPods = runtimeTargets(command, evidence)
-	if len(logPods) != 1 || logPods[0].ReleaseID != command.ReleaseId || len(metricPods) != 0 {
-		t.Fatalf("新 Pod 出现后优先跟随其日志：%+v %+v", logPods, metricPods)
-	}
-	// Rolling updates keep logs dark-free: previous-release pods fill in only
-	// while the current release has no live pod at all.
-	current := kube.PodEvidence{Name: "cur-pod", ReleaseID: "new-release", Ready: true}
-	old := kube.PodEvidence{Name: "old-pod-2", ReleaseID: "old-release", Ready: true}
-	logPods, metricPods = runtimeTargets(command, kube.RuntimeEvidence{Pods: []kube.PodEvidence{old, current}})
-	if len(logPods) != 1 || logPods[0].ReleaseID != command.ReleaseId || len(metricPods) != 1 || metricPods[0].UID != current.UID {
-		t.Fatalf("当前发布就绪 Pod 应同时成为日志与指标目标：%+v %+v", logPods, metricPods)
-	}
-	logPods, metricPods = runtimeTargets(command, kube.RuntimeEvidence{Pods: []kube.PodEvidence{old}})
-	if len(logPods) != 1 || logPods[0].ReleaseID != old.ReleaseID || len(metricPods) != 0 {
-		t.Fatalf("当前发布无存活 Pod 时日志应回退到上一发布：%+v %+v", logPods, metricPods)
+	if metricPods[0].UID != ready1.UID || metricPods[1].UID != ready2.UID {
+		t.Fatalf("unexpected metric targets: %+v", metricPods)
 	}
 }
 
-// TestRuntimeTargetsSelectsAllMultiReplicaPods proves multi-replica releases
-// get one log target per live pod and one metric target per ready pod.
-func TestRuntimeTargetsSelectsAllMultiReplicaPods(t *testing.T) {
-	command := &platformv1.WorkerDeploymentCommand{ReleaseId: "release-1"}
-	pod1 := kube.PodEvidence{UID: "uid-pod-1", Name: "pod-1", ReleaseID: "release-1", Ready: true}
-	pod2 := kube.PodEvidence{UID: "uid-pod-2", Name: "pod-2", ReleaseID: "release-1", Ready: true}
-	logPods, metricPods := runtimeTargets(command, kube.RuntimeEvidence{Pods: []kube.PodEvidence{pod1, pod2}})
-	if len(logPods) != 2 || len(metricPods) != 2 {
-		t.Fatalf("双副本应各选出一个日志与指标目标: log=%+v metric=%+v", logPods, metricPods)
-	}
-	uids := map[types.UID]bool{logPods[0].UID: true, logPods[1].UID: true}
-	if !uids["uid-pod-1"] || !uids["uid-pod-2"] {
-		t.Fatalf("两个 Pod 都应进入日志目标: %+v", logPods)
-	}
-	// A mix of ready and non-ready current pods: all live pods serve logs, but
-	// only ready pods serve metrics.
-	pod3 := kube.PodEvidence{UID: "uid-pod-3", Name: "pod-3", ReleaseID: "release-1"}
-	logPods, metricPods = runtimeTargets(command, kube.RuntimeEvidence{Pods: []kube.PodEvidence{pod1, pod2, pod3}})
-	if len(logPods) != 3 || len(metricPods) != 2 {
-		t.Fatalf("存活Pod全进日志目标，就绪Pod才进指标目标: log=%+v metric=%+v", logPods, metricPods)
-	}
-}
-
-// runtimeLogPodCounts groups emitted log chunks by pod UID so multi-pod
-// assertions can check each pod's stream independently.
-func runtimeLogPodCounts(logs []*platformv1.WorkerRuntimeLog) map[string]int {
-	counts := map[string]int{}
-	for _, value := range logs {
-		counts[value.PodUid]++
-	}
-	return counts
-}
-
-// TestRuntimeSidecarFollowsAndEmitsMetricsForMultiplePods proves the sidecar
-// follows BOTH ready pods of one multi-replica release concurrently: logs
-// stream from every pod and one metric sample per pod is emitted per hub
-// snapshot (a single shared scrape, per-pod dedup keyed by pod UID).
-func TestRuntimeSidecarFollowsAndEmitsMetricsForMultiplePods(t *testing.T) {
+// TestRuntimeSidecarEmitsMetricsForMultiplePods proves the metrics sidecar
+// samples BOTH ready pods of one multi-replica release from the SAME shared
+// hub snapshot (a single shared scrape, per-pod dedup keyed by pod UID).
+func TestRuntimeSidecarEmitsMetricsForMultiplePods(t *testing.T) {
 	var scrapes int32
 	testStart := time.Now()
 	// Prometheus text format allows each TYPE line exactly once, so the
@@ -263,12 +211,6 @@ func TestRuntimeSidecarFollowsAndEmitsMetricsForMultiplePods(t *testing.T) {
 	startRuntimePod(t, client, "pod-1", true, 0)
 	startRuntimePod(t, client, "pod-2", true, 0)
 	completeWorkerGateReplicas(t, client, 2)
-	// Both pods followed logs (14 bytes each, chunked at 4 bytes) and both got
-	// at least two metric samples while the collector is still running.
-	waitFor(t, 3*time.Second, func() bool {
-		counts := runtimeLogPodCounts(emitter.runtimeLogsList())
-		return counts["uid-pod-1"] >= 4 && counts["uid-pod-2"] >= 4
-	})
 	waitFor(t, 3*time.Second, func() bool {
 		metrics := emitter.runtimeMetricsList()
 		perPod := map[string]int{}
@@ -282,28 +224,6 @@ func TestRuntimeSidecarFollowsAndEmitsMetricsForMultiplePods(t *testing.T) {
 	}
 	executor.stopRuntimeCollector(testWorkspace, testApplication)
 	waitCollectorsDone(t, executor, 2*time.Second)
-	logs := emitter.runtimeLogsList()
-	counts := runtimeLogPodCounts(logs)
-	for _, podUID := range []string{"uid-pod-1", "uid-pod-2"} {
-		if counts[podUID] < 4 {
-			t.Fatalf("两个 Pod 的日志都应完整分块发射: %s=%d all=%v", podUID, counts[podUID], counts)
-		}
-	}
-	sequences := map[string]int64{}
-	for _, value := range logs {
-		if value.PodUid != "uid-pod-1" && value.PodUid != "uid-pod-2" {
-			t.Fatalf("日志流身份必须来自运行证据: %+v", value)
-		}
-		if expected := sequences[value.PodUid] + 1; value.Seq != expected {
-			t.Fatalf("每个Pod的流内序号必须连续: pod=%s seq=%d expected=%d", value.PodUid, value.Seq, expected)
-		}
-		sequences[value.PodUid] = value.Seq
-		if len(value.Content) == 0 || len(value.Content) > 4 {
-			t.Fatalf("块大小不得超过LogChunkBytes: %d", len(value.Content))
-		}
-	}
-	// ... and both pods got metrics from the SAME shared hub snapshot with
-	// per-pod strict increase of the journal idempotency key.
 	metrics := emitter.runtimeMetricsList()
 	perPod := map[string]int{}
 	lastCollected := map[string]int64{}
@@ -329,100 +249,6 @@ func TestRuntimeSidecarFollowsAndEmitsMetricsForMultiplePods(t *testing.T) {
 	intervals := int(time.Since(testStart)/(100*time.Millisecond)) + 4
 	if got := int(atomic.LoadInt32(&scrapes)); got > intervals {
 		t.Fatalf("多副本采样必须每观察间隔只抓取一次: scrapes=%d intervals=%d", got, intervals)
-	}
-}
-
-func TestRuntimeLogFollowsChunksAndRestarts(t *testing.T) {
-	executor, client, _, emitter := sidecarExecutor(t, nil)
-	command := deployCommand("DEPLOY", "operation-1", 1, false)
-	done := make(chan error, 1)
-	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
-	waitFor(t, 2*time.Second, func() bool {
-		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
-		return err == nil
-	})
-	// 初始：存活但未就绪、restart=0；旁路应开始跟随该容器实例并按块发射。
-	startRuntimePod(t, client, "pod-1", false, 0)
-	waitFor(t, 2*time.Second, func() bool { return len(emitter.runtimeLogsList()) > 0 })
-	// Pod 重启（restart_count 0→1）后必须开新流。14字节内容按4字节分块：
-	// 每流3个满块+1个尾块；等待两个流都完整发射，避免 OBSERVED 收敛丢弃
-	// 仍在通道中的尾块（切换流后旧流残块仍按旧身份顺序发射）。
-	setPodRestarts(t, client, "pod-1", 1)
-	waitFor(t, 3*time.Second, func() bool {
-		counts := runtimeLogCounts(emitter.runtimeLogsList())
-		return counts[0] >= 4 && counts[1] >= 4
-	})
-	setPodReady(t, client, "pod-1")
-	completeWorkerGate(t, client)
-	if err := <-done; err != nil {
-		t.Fatalf("Deploy返回错误: %v", err)
-	}
-	logs := emitter.runtimeLogsList()
-	if len(logs) == 0 {
-		t.Fatal("旁路必须发射运行日志块")
-	}
-	contents := map[int32][]byte{}
-	sequences := map[int32]int64{}
-	for _, value := range logs {
-		if value.WorkspaceId != testWorkspace || value.ApplicationId != testApplication || value.OperationId != "operation-1" || value.ReleaseId != "release-1" || value.Generation != 1 {
-			t.Fatalf("身份字段必须取当前命令: %+v", value)
-		}
-		if value.PodUid != "uid-pod-1" || value.PodReleaseId != "release-1" || value.Container != "app" || value.Truncated {
-			t.Fatalf("流身份必须来自运行证据且未自造截断: %+v", value)
-		}
-		if len(value.Content) == 0 || len(value.Content) > 4 {
-			t.Fatalf("块大小不得超过LogChunkBytes: %d", len(value.Content))
-		}
-		if expected := sequences[value.RestartCount] + 1; value.Seq != expected {
-			t.Fatalf("流内序号必须连续: restart=%d seq=%d expected=%d", value.RestartCount, value.Seq, expected)
-		}
-		sequences[value.RestartCount] = value.Seq
-		contents[value.RestartCount] = append(contents[value.RestartCount], value.Content...)
-	}
-	if string(contents[0]) != "build log line" || string(contents[1]) != "build log line" {
-		t.Fatalf("两个流都应完整排空固定内容: %q %q", contents[0], contents[1])
-	}
-	if sequences[0] < 4 || sequences[1] < 4 {
-		t.Fatalf("重启前后必须各成一条流且均有分块: %d %d", sequences[0], sequences[1])
-	}
-	observations := emitter.observationsList()
-	if last := observations[len(observations)-1]; last.Kind != "OBSERVED" {
-		t.Fatalf("日志跟随不得影响状态机收敛: %+v", last)
-	}
-}
-
-func TestRuntimeLogFailureDoesNotBlockObservation(t *testing.T) {
-	executor, client, _, emitter := sidecarExecutor(t, func(options *Options) {
-		// 闭包先于返回值构造，从已冻结的 Options 里取回 fake clientset 注入故障。
-		fakeClient := options.Client.(*fake.Clientset)
-		fakeClient.PrependReactor("get", "pods", func(action ktesting.Action) (bool, kruntime.Object, error) {
-			if action.GetSubresource() == "log" {
-				return true, nil, errors.New("日志流故障")
-			}
-			return false, nil, nil
-		})
-	})
-	command := deployCommand("DEPLOY", "operation-1", 1, false)
-	done := make(chan error, 1)
-	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
-	waitFor(t, 2*time.Second, func() bool {
-		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
-		return err == nil
-	})
-	// 存活但未就绪：旁路每轮尝试跟随都会失败，观察循环必须照常轮询。
-	startRuntimePod(t, client, "pod-1", false, 0)
-	waitFor(t, 2*time.Second, func() bool { return len(emitter.observationsList()) >= 2 })
-	setPodReady(t, client, "pod-1")
-	completeWorkerGate(t, client)
-	if err := <-done; err != nil {
-		t.Fatalf("日志流失败不得影响Deploy收敛: %v", err)
-	}
-	observations := emitter.observationsList()
-	if last := observations[len(observations)-1]; last.Kind != "OBSERVED" {
-		t.Fatalf("终态观察应为OBSERVED: %+v", last)
-	}
-	if logs := emitter.runtimeLogsList(); len(logs) != 0 {
-		t.Fatalf("打开失败的日志流不得发射日志块: %+v", logs)
 	}
 }
 
@@ -581,45 +407,4 @@ func TestRuntimeCollectorReplacedOnGenerationChange(t *testing.T) {
 		t.Fatalf("显式停止后采集器应注销且取消: remaining=%+v ctxErr=%v", remaining, h2.ctx.Err())
 	}
 	waitCollectorsDone(t, executor, 2*time.Second)
-}
-
-func TestFollowRuntimeStreamFlushesQuietShortLogOnInterval(t *testing.T) {
-	executor, _, _, emitter := sidecarExecutor(t, func(o *Options) {
-		o.ObserveInterval = 100 * time.Millisecond
-		o.LogChunkBytes = 4096
-	})
-	sidecar := &runtimeSidecar{
-		exec:    executor,
-		command: deployCommand("DEPLOY", "op-quiet", 1, false),
-		emitter: emitter,
-		chunks:  make(chan runtimeLogChunk, 8),
-	}
-	pr, pw := io.Pipe()
-	defer pw.Close()
-	stream := &kube.LogStream{ReadCloser: pr, PodUID: "pod-quiet", PodReleaseID: "rel-1", Container: "app"}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		sidecar.followRuntimeStream(ctx, stream, "pod-quiet", 0, emitter)
-	}()
-	// 只写入一行远小于 LogChunkBytes 的启动日志后保持流静默，不关闭写端。
-	if _, err := pw.Write([]byte("started quiet app\n")); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case chunk := <-sidecar.chunks:
-		if string(chunk.content) != "started quiet app\n" {
-			t.Fatalf("刷出内容不符: %q", chunk.content)
-		}
-	case <-time.After(2 * time.Second):
-		cancel()
-		t.Fatal("低频短日志未在观察周期内刷出")
-	}
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("关闭跟随流协程退出超时")
-	}
 }

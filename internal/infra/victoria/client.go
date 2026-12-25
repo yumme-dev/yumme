@@ -202,29 +202,6 @@ func buildLogFields(e BuildLogEntry) map[string]any {
 	}
 }
 
-func runtimeLogFields(e RuntimeLogEntry) map[string]any {
-	fields := map[string]any{
-		"_time":          e.Timestamp.UTC().Format(time.RFC3339Nano),
-		"_msg":           e.Content,
-		"stream":         StreamRuntimeLog,
-		"workspace_id":   e.WorkspaceID,
-		"application_id": e.ApplicationID,
-		"release_id":     e.ReleaseID,
-		"pod_uid":        e.PodUID,
-		"container":      e.Container,
-		"restart_count":  e.RestartCount,
-		"seq":            e.Seq,
-		"truncated":      e.Truncated,
-	}
-	if e.EnvironmentID != "" {
-		fields["environment_id"] = e.EnvironmentID
-	}
-	if e.DeploymentName != "" {
-		fields["deployment_name"] = e.DeploymentName
-	}
-	return fields
-}
-
 func eventFields(e EventEntry) (map[string]any, error) {
 	if e.Stream != StreamBuildEvent && e.Stream != StreamRuntimeObservation {
 		return nil, ErrInvalidStream
@@ -271,22 +248,6 @@ func (c *Client) WriteBuildLog(ctx context.Context, entries ...BuildLogEntry) er
 		line, err := json.Marshal(buildLogFields(e))
 		if err != nil {
 			return fmt.Errorf("victoria: encode build log line: %w", err)
-		}
-		lines = append(lines, line)
-	}
-	return c.insertLines(ctx, lines)
-}
-
-// WriteRuntimeLog implements LogStore.
-func (c *Client) WriteRuntimeLog(ctx context.Context, entries ...RuntimeLogEntry) error {
-	lines := make([][]byte, 0, len(entries))
-	for _, e := range entries {
-		if err := validateEntry(e.WorkspaceID, e.ApplicationID, e.Timestamp); err != nil {
-			return err
-		}
-		line, err := json.Marshal(runtimeLogFields(e))
-		if err != nil {
-			return fmt.Errorf("victoria: encode runtime log line: %w", err)
 		}
 		lines = append(lines, line)
 	}
@@ -384,12 +345,6 @@ func exactField(field, value string) string {
 	return field + ":=" + quoteLogsQL(value)
 }
 
-// substringFilter renders a case-sensitive substring filter over the message
-// field (*"value"*), matching MemoryStore's strings.Contains semantics.
-func substringFilter(search string) string {
-	return "*" + quoteLogsQL(search) + "*"
-}
-
 func buildBuildLogsQuery(q BuildLogQuery) string {
 	filters := []string{
 		exactField("stream", StreamBuildLog),
@@ -401,33 +356,6 @@ func buildBuildLogsQuery(q BuildLogQuery) string {
 	}
 	if q.AfterSeq > 0 {
 		filters = append(filters, "seq:>"+strconv.FormatInt(q.AfterSeq, 10))
-	}
-	return strings.Join(filters, " AND ")
-}
-
-func buildRuntimeLogsQuery(q RuntimeLogQuery) string {
-	filters := []string{
-		exactField("stream", StreamRuntimeLog),
-		exactField("workspace_id", q.WorkspaceID),
-		exactField("application_id", q.ApplicationID),
-	}
-	if q.EnvironmentID != "" {
-		filters = append(filters, exactField("environment_id", q.EnvironmentID))
-	}
-	if q.DeploymentName != "" {
-		filters = append(filters, exactField("deployment_name", q.DeploymentName))
-	}
-	if q.ReleaseID != "" {
-		filters = append(filters, exactField("release_id", q.ReleaseID))
-	}
-	if q.PodUID != "" {
-		filters = append(filters, exactField("pod_uid", q.PodUID))
-	}
-	if q.Container != "" {
-		filters = append(filters, exactField("container", q.Container))
-	}
-	if q.Search != "" {
-		filters = append(filters, substringFilter(q.Search))
 	}
 	return strings.Join(filters, " AND ")
 }
@@ -505,136 +433,6 @@ func (c *Client) QueryBuildLogs(ctx context.Context, q BuildLogQuery) ([]BuildLo
 		entries = entries[:limit]
 	}
 	return entries, nil
-}
-
-// QueryRuntimeLogs implements LogStore.
-func (c *Client) QueryRuntimeLogs(ctx context.Context, q RuntimeLogQuery) ([]RuntimeLogEntry, error) {
-	if q.WorkspaceID == "" || q.ApplicationID == "" {
-		return nil, ErrMissingScope
-	}
-	limit := clampLimit(q.Limit)
-	records, err := c.queryLogs(ctx, buildRuntimeLogsQuery(q), limit, q.Since, q.Until)
-	if err != nil {
-		return nil, err
-	}
-	entries := make([]RuntimeLogEntry, 0, len(records))
-	for _, rec := range records {
-		if fieldString(rec, "stream") != StreamRuntimeLog {
-			continue
-		}
-		ts, err := recordTime(rec)
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, RuntimeLogEntry{
-			WorkspaceID:    fieldString(rec, "workspace_id"),
-			ApplicationID:  fieldString(rec, "application_id"),
-			EnvironmentID:  fieldString(rec, "environment_id"),
-			DeploymentName: fieldString(rec, "deployment_name"),
-			ReleaseID:      fieldString(rec, "release_id"),
-			PodUID:         fieldString(rec, "pod_uid"),
-			Container:      fieldString(rec, "container"),
-			RestartCount:   int32(fieldInt64(rec, "restart_count")),
-			Seq:            fieldInt64(rec, "seq"),
-			Content:        fieldString(rec, "_msg"),
-			Truncated:      fieldBool(rec, "truncated"),
-			Timestamp:      ts,
-		})
-	}
-	sortRuntimeLogs(entries)
-	if len(entries) > limit {
-		entries = entries[:limit]
-	}
-	return entries, nil
-}
-
-// latestRuntimeLogTailLimit bounds the newest entries LatestRuntimeLog
-// inspects. A small newest-first tail tolerates _time ties (chunks ingested
-// within the same millisecond) while the lookup stays O(1) regardless of how
-// long the stream is.
-const latestRuntimeLogTailLimit = 16
-
-// LatestRuntimeLog implements LogStore. It delegates to the unscoped variant
-// of LatestRuntimeLogForSlot (no environment and no deployment filter).
-func (c *Client) LatestRuntimeLog(ctx context.Context, workspaceID, applicationID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
-	return c.LatestRuntimeLogForEnv(ctx, workspaceID, applicationID, "", podUID, container, restartCount)
-}
-
-// LatestRuntimeLogForEnv narrows LatestRuntimeLog to one deployment
-// environment when environmentID is non-empty; empty environmentID preserves
-// legacy unscoped matching. It delegates to LatestRuntimeLogForSlot without a
-// deployment filter.
-func (c *Client) LatestRuntimeLogForEnv(ctx context.Context, workspaceID, applicationID, environmentID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
-	return c.LatestRuntimeLogForSlot(ctx, workspaceID, applicationID, environmentID, "", podUID, container, restartCount)
-}
-
-// LatestRuntimeLogForSlot narrows LatestRuntimeLog to one deployment slot:
-// non-empty environmentID and deploymentName each add an exact field filter,
-// empty values preserve legacy unscoped matching. It returns the entry with
-// the highest Seq for the exact (workspace, application, environment,
-// deployment, pod, container, restart_count) runtime log stream, or (nil,
-// nil) when the stream has no stored entries.
-func (c *Client) LatestRuntimeLogForSlot(ctx context.Context, workspaceID, applicationID, environmentID, deploymentName, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
-	if workspaceID == "" || applicationID == "" || podUID == "" || container == "" {
-		return nil, ErrMissingScope
-	}
-	if c.logsURL == nil {
-		return nil, fmt.Errorf("%w: LogsURL (VictoriaLogs query)", ErrNotConfigured)
-	}
-	filters := []string{
-		exactField("stream", StreamRuntimeLog),
-		exactField("workspace_id", workspaceID),
-		exactField("application_id", applicationID),
-	}
-	if environmentID != "" {
-		filters = append(filters, exactField("environment_id", environmentID))
-	}
-	if deploymentName != "" {
-		filters = append(filters, exactField("deployment_name", deploymentName))
-	}
-	filters = append(filters,
-		exactField("pod_uid", podUID),
-		exactField("container", container),
-		// restart_count is stored as a number; use an unquoted numeric
-		// literal so the equality filter matches the stored value.
-		"restart_count:="+strconv.FormatInt(int64(restartCount), 10),
-	)
-	logSQL := strings.Join(filters, " AND ") +
-		fmt.Sprintf(" | sort by (_time desc) | limit %d", latestRuntimeLogTailLimit)
-	records, err := c.queryLogs(ctx, logSQL, latestRuntimeLogTailLimit)
-	if err != nil {
-		return nil, err
-	}
-	var best *RuntimeLogEntry
-	for _, rec := range records {
-		if fieldString(rec, "stream") != StreamRuntimeLog {
-			continue
-		}
-		ts, err := recordTime(rec)
-		if err != nil {
-			return nil, err
-		}
-		entry := RuntimeLogEntry{
-			WorkspaceID:    fieldString(rec, "workspace_id"),
-			ApplicationID:  fieldString(rec, "application_id"),
-			EnvironmentID:  fieldString(rec, "environment_id"),
-			DeploymentName: fieldString(rec, "deployment_name"),
-			ReleaseID:      fieldString(rec, "release_id"),
-			PodUID:         fieldString(rec, "pod_uid"),
-			Container:      fieldString(rec, "container"),
-			RestartCount:   int32(fieldInt64(rec, "restart_count")),
-			Seq:            fieldInt64(rec, "seq"),
-			Content:        fieldString(rec, "_msg"),
-			Truncated:      fieldBool(rec, "truncated"),
-			Timestamp:      ts,
-		}
-		// Pick the highest Seq so _time ties between chunks ingested in the
-		// same millisecond still resolve to the newest chunk.
-		if best == nil || entry.Seq > best.Seq {
-			best = &entry
-		}
-	}
-	return best, nil
 }
 
 // QueryEvents implements LogStore.
@@ -867,17 +665,6 @@ func sortBuildLogs(entries []BuildLogEntry) {
 			a.Timestamp.Compare(b.Timestamp),
 			cmp.Compare(a.Seq, b.Seq),
 			strings.Compare(a.AttemptID, b.AttemptID),
-		)
-	})
-}
-
-func sortRuntimeLogs(entries []RuntimeLogEntry) {
-	slices.SortStableFunc(entries, func(a, b RuntimeLogEntry) int {
-		return cmp.Or(
-			a.Timestamp.Compare(b.Timestamp),
-			cmp.Compare(a.Seq, b.Seq),
-			strings.Compare(a.PodUID+"|"+a.Container+"|"+strconv.Itoa(int(a.RestartCount)),
-				b.PodUID+"|"+b.Container+"|"+strconv.Itoa(int(b.RestartCount))),
 		)
 	})
 }

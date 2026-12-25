@@ -309,68 +309,20 @@ func TestRuntimeObservationSlotIsolation(t *testing.T) {
 	wkrRes := deploySlot(t, f, "worker", "deploy-wkr")
 	now := dbNow(t, f.environment)
 
-	// Identical PodUID across slots: isolation must come from the slot tag,
-	// not the pod identity. Each slot's own worker reports its own stream.
-	if _, err := f.service.ApplyRuntimeLog(ctx, f.workerA, RuntimeLogInput{
-		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: "10", DeploymentName: "default",
-		OperationID: defRes.Operation.ID, ReleaseID: defRes.Release.ID,
-		Generation: 1, PodUID: "pod-shared", Container: "app", Seq: 1, Content: []byte("default-log-1"),
-	}); err != nil {
-		t.Fatalf("ApplyRuntimeLog(default): %v", err)
+	// On-demand runtime log targets stay strictly isolated per deployment slot.
+	defTarget, err := f.service.ResolveRuntimeLogTarget(ctx, f.root, "201", "301", "10", "default")
+	if err != nil {
+		t.Fatalf("ResolveRuntimeLogTarget(default): %v", err)
 	}
-	if _, err := f.service.ApplyRuntimeLog(ctx, f.workerA, RuntimeLogInput{
-		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: "10", DeploymentName: "default",
-		OperationID: defRes.Operation.ID, ReleaseID: defRes.Release.ID,
-		Generation: 1, PodUID: "pod-shared", Container: "app", Seq: 2, Content: []byte("default-log-2"),
-	}); err != nil {
-		t.Fatalf("ApplyRuntimeLog(default seq 2): %v", err)
+	if defTarget.NotDeployed || defTarget.ClusterID != f.workerA.ClusterID || defTarget.DeploymentName != "default" || defTarget.Namespace != "prod-space" || defTarget.WorkloadName != "one-default" {
+		t.Fatalf("default runtime log target mismatch: %+v", defTarget)
 	}
-	if _, err := f.service.ApplyRuntimeLog(ctx, f.workerB, RuntimeLogInput{
-		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: "10", DeploymentName: "worker",
-		OperationID: wkrRes.Operation.ID, ReleaseID: wkrRes.Release.ID,
-		Generation: 1, PodUID: "pod-shared", Container: "app", Seq: 1, Content: []byte("worker-log-1"),
-	}); err != nil {
-		t.Fatalf("ApplyRuntimeLog(worker): %v", err)
+	wkrTarget, err := f.service.ResolveRuntimeLogTarget(ctx, f.root, "201", "301", "10", "worker")
+	if err != nil {
+		t.Fatalf("ResolveRuntimeLogTarget(worker): %v", err)
 	}
-	// The worker slot's own tail is seq 1: its seq 2 does not collide with the
-	// default slot's seq 2 (cache keys are slot-scoped).
-	if _, err := f.service.ApplyRuntimeLog(ctx, f.workerB, RuntimeLogInput{
-		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: "10", DeploymentName: "worker",
-		OperationID: wkrRes.Operation.ID, ReleaseID: wkrRes.Release.ID,
-		Generation: 1, PodUID: "pod-shared", Container: "app", Seq: 2, Content: []byte("worker-log-2"),
-	}); err != nil {
-		t.Fatalf("ApplyRuntimeLog(worker seq 2): %v", err)
-	}
-	// A forged slot label is rejected: workerB cannot tag the worker slot's
-	// chunk as "default".
-	if _, err := f.service.ApplyRuntimeLog(ctx, f.workerB, RuntimeLogInput{
-		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: "10", DeploymentName: "default",
-		OperationID: wkrRes.Operation.ID, ReleaseID: wkrRes.Release.ID,
-		Generation: 1, PodUID: "pod-shared", Container: "app", Seq: 3, Content: []byte("forged"),
-	}); !errors.Is(err, authorization.ErrDenied) {
-		t.Fatalf("forged slot label = %v, want ErrDenied", err)
-	}
-	// Drifted same-seq replay conflicts inside one slot.
-	if _, err := f.service.ApplyRuntimeLog(ctx, f.workerA, RuntimeLogInput{
-		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: "10", DeploymentName: "default",
-		OperationID: defRes.Operation.ID, ReleaseID: defRes.Release.ID,
-		Generation: 1, PodUID: "pod-shared", Container: "app", Seq: 2, Content: []byte("drifted"),
-	}); !errors.Is(err, ErrSequence) {
-		t.Fatalf("drifted replay = %v, want ErrSequence", err)
-	}
-
-	defLogs, err := f.service.ListRuntimeLogsForSlot(ctx, f.root, "201", "301", "10", "default", RuntimeLogQuery{Limit: 10})
-	if err != nil || len(defLogs.Items) != 2 || string(defLogs.Items[0].Content) != "default-log-1" || string(defLogs.Items[1].Content) != "default-log-2" {
-		t.Fatalf("ListRuntimeLogsForSlot(default) mismatch: %+v err=%v", defLogs, err)
-	}
-	wkrLogs, err := f.service.ListRuntimeLogsForSlot(ctx, f.root, "201", "301", "10", "worker", RuntimeLogQuery{Limit: 10})
-	if err != nil || len(wkrLogs.Items) != 2 || string(wkrLogs.Items[0].Content) != "worker-log-1" || wkrLogs.Items[0].DeploymentName != "worker" {
-		t.Fatalf("ListRuntimeLogsForSlot(worker) mismatch: %+v err=%v", wkrLogs, err)
-	}
-	// Query-struct filter without an explicit env still isolates the slot.
-	filtered, err := f.service.ListRuntimeLogs(ctx, f.root, "201", "301", RuntimeLogQuery{DeploymentName: "worker", Limit: 10})
-	if err != nil || len(filtered.Items) != 2 || string(filtered.Items[0].Content) != "worker-log-1" {
-		t.Fatalf("ListRuntimeLogs(worker filter) mismatch: %+v err=%v", filtered, err)
+	if wkrTarget.NotDeployed || wkrTarget.ClusterID != f.workerB.ClusterID || wkrTarget.DeploymentName != "worker" || wkrTarget.Namespace != "prod-space" || wkrTarget.WorkloadName != "one-worker" {
+		t.Fatalf("worker runtime log target mismatch: %+v", wkrTarget)
 	}
 
 	// Metrics: identical pod + collection instant across slots stay distinct

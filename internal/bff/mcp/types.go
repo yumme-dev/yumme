@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/domains/application"
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
@@ -140,8 +141,7 @@ type Deployments interface {
 	// Slot-scoped observation; blank env resolves to the default environment
 	// and blank deployment slug resolves to the built-in "default" slot.
 	GetStatusForSlot(context.Context, authorization.Principal, string, string, string, string) (deployment.Status, error)
-	ListRuntimeLogs(context.Context, authorization.Principal, string, string, deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error)
-	ListRuntimeLogsForSlot(context.Context, authorization.Principal, string, string, string, string, deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error)
+	ResolveRuntimeLogTarget(context.Context, authorization.Principal, string, string, string, string) (deployment.RuntimeLogTarget, error)
 	ListRuntimeMetrics(context.Context, authorization.Principal, string, string, time.Time, time.Time) ([]deployment.RuntimeMetricSample, error)
 	ListRuntimeMetricsForSlot(context.Context, authorization.Principal, string, string, string, string, time.Time, time.Time) ([]deployment.RuntimeMetricSample, error)
 	CreateDeployment(context.Context, authorization.Principal, string, string, deployment.CreateInput) (deployment.Result, error)
@@ -219,6 +219,11 @@ type OIDCProviders interface {
 	Delete(context.Context, authorization.Principal, string) error
 }
 
+// RuntimeLogReader fetches on-demand pod logs over a cluster's active worker stream.
+type RuntimeLogReader interface {
+	ReadRuntimeLogs(context.Context, string, *platformv1.WorkerRuntimeLogRequest) (*platformv1.WorkerRuntimeLogResponse, error)
+}
+
 // Services 为已装配的业务服务；业务服务必须在每次操作内重查实时权限。
 // 未配置的服务不会暴露为可成功调用的假能力。Catalog 与 Backups 是具体域
 // 服务指针：目录工具在 nil 时回退内置模板注册表，备份工具在 nil 时整体不注册。
@@ -231,6 +236,7 @@ type Services struct {
 	Sources        Sources
 	Builds         Builds
 	Deployments    Deployments
+	RuntimeLogs    RuntimeLogReader
 	GitSources     GitSources
 	Inventory      Inventory
 	Enrollment     Enrollment

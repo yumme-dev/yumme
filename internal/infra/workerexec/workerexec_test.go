@@ -3,7 +3,6 @@ package workerexec
 import (
 	"context"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -65,7 +64,6 @@ type recordingEmitter struct {
 	events         []*platformv1.WorkerBuildEvent
 	logs           []*platformv1.WorkerBuildLog
 	observations   []*platformv1.WorkerDeploymentObservation
-	runtimeLogs    []*platformv1.WorkerRuntimeLog
 	runtimeMetrics []*platformv1.WorkerRuntimeMetric
 	sequences      map[string]int64
 }
@@ -103,17 +101,6 @@ func (e *recordingEmitter) Observation(value *platformv1.WorkerDeploymentObserva
 	return nil
 }
 
-// RuntimeLog/RuntimeMetric 为 D 期新增 Emitter 方法：运行日志按 (pod, container,
-// restart) 流键模拟 journal 的 Seq 自增，指标按原样记录，供 E 期旁路断言。
-func (e *recordingEmitter) RuntimeLog(value *platformv1.WorkerRuntimeLog) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	key := value.PodUid + "/" + value.Container + "/" + strconv.Itoa(int(value.RestartCount))
-	value.Seq = e.next("runtime-log", key)
-	e.runtimeLogs = append(e.runtimeLogs, value)
-	return nil
-}
-
 func (e *recordingEmitter) RuntimeMetric(value *platformv1.WorkerRuntimeMetric) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -137,12 +124,6 @@ func (e *recordingEmitter) observationsList() []*platformv1.WorkerDeploymentObse
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]*platformv1.WorkerDeploymentObservation(nil), e.observations...)
-}
-
-func (e *recordingEmitter) runtimeLogsList() []*platformv1.WorkerRuntimeLog {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return append([]*platformv1.WorkerRuntimeLog(nil), e.runtimeLogs...)
 }
 
 func (e *recordingEmitter) runtimeMetricsList() []*platformv1.WorkerRuntimeMetric {

@@ -224,25 +224,12 @@ func finishMultiEnvHTTP(t *testing.T, svc *Service, worker WorkerIdentity, clust
 		Kind:              "OBSERVED",
 		CollectedAt:       time.Now().UTC(),
 	}
-	if _, err := svc.ApplyObservation(ctx, worker, ev); err != nil {
+	ack, err := svc.ApplyObservation(ctx, worker, ev)
+	if err != nil {
 		t.Fatalf("ApplyObservation(%s): %v", r.Release.EnvironmentSlug, err)
 	}
-	for _, domain := range r.Release.Domains {
-		if err := svc.ApplyProbe(ctx, ProbeEvidence{
-			WorkspaceID:   r.Release.WorkspaceID,
-			ApplicationID: r.Release.ApplicationID,
-			EnvironmentID: r.Release.EnvironmentID,
-			OperationID:   r.Operation.ID,
-			Generation:    r.Operation.Generation,
-			Domain:        domain,
-			Path:          "/health",
-			PodUID:        podUID,
-			TLSVerified:   true,
-			Healthy:       true,
-			ObservedAt:    time.Now().UTC(),
-		}); err != nil {
-			t.Fatalf("ApplyProbe(%s, %s): %v", r.Release.EnvironmentSlug, domain, err)
-		}
+	if ack.State != Succeeded {
+		t.Fatalf("ApplyObservation(%s) state = %s, want SUCCEEDED", r.Release.EnvironmentSlug, ack.State)
 	}
 }
 
@@ -356,27 +343,24 @@ func TestMultiEnvSimultaneousDeploymentAndClusterIsolation(t *testing.T) {
 		t.Fatalf("ListOperations(dev) mismatch: %+v err=%v", devOps, err)
 	}
 
-	// Runtime logs, metrics, and events stay strictly isolated per environment in Victoria.
+	// On-demand runtime log targets, metrics, and events stay strictly isolated per environment.
 	now := dbNow(t, f.environment)
-	if _, err := f.service.ApplyRuntimeLog(ctx, f.workerB, RuntimeLogInput{
-		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: f.devEnvID, OperationID: devRes.Operation.ID, ReleaseID: devRes.Release.ID,
-		Generation: 1, PodUID: "pod-dev-1", Container: "app", Seq: 1, Content: []byte("dev-only-log"),
-	}); err != nil {
-		t.Fatalf("ApplyRuntimeLog(dev): %v", err)
+	devTarget, err := f.service.ResolveRuntimeLogTarget(ctx, f.root, "201", "301", "dev", "")
+	if err != nil {
+		t.Fatalf("ResolveRuntimeLogTarget(dev): %v", err)
 	}
-	if _, err := f.service.ApplyRuntimeLog(ctx, f.workerA, RuntimeLogInput{
-		WorkspaceID: "201", ApplicationID: "301", EnvironmentID: f.prodEnvID, OperationID: prodRes.Operation.ID, ReleaseID: prodRes.Release.ID,
-		Generation: 1, PodUID: "pod-prod-1", Container: "app", Seq: 1, Content: []byte("prod-only-log"),
-	}); err != nil {
-		t.Fatalf("ApplyRuntimeLog(prod): %v", err)
+	if devTarget.NotDeployed || devTarget.ClusterID != f.workerB.ClusterID || devTarget.EnvironmentID != f.devEnvID || devTarget.EnvironmentSlug != "dev" || devTarget.Namespace != "dev-space" || devTarget.WorkloadName != "one-default" {
+		t.Fatalf("dev runtime log target mismatch: %+v", devTarget)
 	}
-	devLogs, err := f.service.ListRuntimeLogsForSlot(ctx, f.root, "201", "301", "dev", "", RuntimeLogQuery{Limit: 10})
-	if err != nil || len(devLogs.Items) != 1 || string(devLogs.Items[0].Content) != "dev-only-log" {
-		t.Fatalf("ListRuntimeLogsForSlot(dev) mismatch: %+v err=%v", devLogs, err)
+	prodTarget, err := f.service.ResolveRuntimeLogTarget(ctx, f.root, "201", "301", "prod", "")
+	if err != nil {
+		t.Fatalf("ResolveRuntimeLogTarget(prod): %v", err)
 	}
-	prodLogs, err := f.service.ListRuntimeLogsForSlot(ctx, f.root, "201", "301", "prod", "", RuntimeLogQuery{Limit: 10})
-	if err != nil || len(prodLogs.Items) != 1 || string(prodLogs.Items[0].Content) != "prod-only-log" {
-		t.Fatalf("ListRuntimeLogsForSlot(prod) mismatch: %+v err=%v", prodLogs, err)
+	if prodTarget.NotDeployed || prodTarget.ClusterID != f.workerA.ClusterID || prodTarget.EnvironmentID != f.prodEnvID || prodTarget.EnvironmentSlug != "prod" || prodTarget.Namespace != "prod-space" || prodTarget.WorkloadName != "one-default" {
+		t.Fatalf("prod runtime log target mismatch: %+v", prodTarget)
+	}
+	if _, err := f.service.ResolveRuntimeLogTarget(ctx, f.root, "201", "301", "missing-env", ""); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("unknown env runtime log target = %v, want ErrNotFound", err)
 	}
 
 	if _, err := f.service.ApplyRuntimeMetric(ctx, f.workerB, RuntimeMetricInput{

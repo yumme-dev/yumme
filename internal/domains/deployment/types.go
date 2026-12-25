@@ -22,16 +22,15 @@ const (
 	// Reconcile 是控制面合成的观察恢复命令：worker 重启丢失内存中的运行采集器
 	// （运行日志/指标）后，按观察停更的 serving release 下发；worker 不动集群
 	// 资源，只重建观察循环与采集器（见 workerexec.Deploy 与 Service.claimResume）。
-	Reconcile        = "RECONCILE"
-	Queued           = "QUEUED"
-	Applying         = "APPLYING"
-	WaitingReady     = "WAITING_READY"
-	VerifyingIngress = "VERIFYING_INGRESS"
-	Reconciling      = "RECONCILING"
-	Succeeded        = "SUCCEEDED"
-	Failed           = "FAILED"
-	Superseded       = "SUPERSEDED"
-	Run              = "RUN"
+	Reconcile    = "RECONCILE"
+	Queued       = "QUEUED"
+	Applying     = "APPLYING"
+	WaitingReady = "WAITING_READY"
+	Reconciling  = "RECONCILING"
+	Succeeded    = "SUCCEEDED"
+	Failed       = "FAILED"
+	Superseded   = "SUPERSEDED"
+	Run          = "RUN"
 	// DesiredStop 是运行状态行的期望停止意图（与动作 Stop 的取值同名同义）：
 	// 操作受理时写入，停止操作成功收尾需要副本归零证据，是“应用已停止”
 	// 的充分条件；归档前置校验据此判断（见 StoppedForArchive）。
@@ -354,40 +353,6 @@ type Ack struct {
 	State     string
 }
 
-// ProbeEvidence 仅供控制面探测器调用：目标必须先从 ProbeTargets 取得，外部请求无此入口。
-type ProbeEvidence struct {
-	WorkspaceID, ApplicationID, EnvironmentID, DeploymentName, OperationID string
-	Generation                                                             int64
-	Domain, Path, PodUID                                                   string
-	TLSVerified, Healthy                                                   bool
-	ObservedAt                                                             time.Time
-}
-
-type ProbeTarget struct {
-	WorkspaceID, ApplicationID, EnvironmentID, DeploymentName, OperationID, ReleaseID, Domain, Path, PodUID string
-	Generation                                                                                              int64
-	// ConnectDomain 是探测连接实际使用的域名：平台管理的默认域名。请求 Host
-	// 头仍用 Domain，由平台入口按域名路由；分离二者防止自定义域名公网解析
-	// 仍指向旧站点时，把旧站点响应误记为本次发布的证据。
-	ConnectDomain string
-}
-
-// RuntimeLogInput 是一个容器运行日志块；Content 为 worker 上报的原始字节分片。
-// 时间不由 worker 自报，落库时间取控制面数据库时钟。
-type RuntimeLogInput struct {
-	PodReleaseID                                                      string
-	WorkspaceID, ApplicationID, EnvironmentID, OperationID, ReleaseID string
-	// DeploymentName 是日志来源 Pod 所属的部署槽位标签；受理时与目标 release
-	// 的冻结槽位核对，归一化后写入 victoria 存储标签。
-	DeploymentName    string
-	Generation        int64
-	PodUID, Container string
-	RestartCount      int32
-	Seq               int64
-	Content           []byte
-	Truncated         bool
-}
-
 // RuntimeMetricInput 是一次 CPU/内存采样；CollectedAt 由 worker 上报，
 // 窗口校验只与数据库时钟比较，幂等键为 (environment_id, pod_uid, collected_at)。
 type RuntimeMetricInput struct {
@@ -403,15 +368,18 @@ type RuntimeMetricInput struct {
 	CollectedAt                   time.Time
 }
 
-// RuntimeLog 是运行日志块的对外只读投影；存储与查询经 victoria.LogStore 完成。
-type RuntimeLog struct {
-	WorkspaceID, ApplicationID, EnvironmentID, DeploymentName, ReleaseID, PodUID, Container string
-	RestartCount                                                                            int32
-	Seq                                                                                     int64
-	Content                                                                                 []byte
-	Truncated                                                                               bool
-	// Timestamp is the control-plane ingestion clock for the chunk.
-	Timestamp time.Time
+// RuntimeLogTarget identifies the cluster, namespace, and workload name used
+// to fetch runtime container logs on demand from a connected worker.
+type RuntimeLogTarget struct {
+	WorkspaceID     string
+	ApplicationID   string
+	EnvironmentID   string
+	EnvironmentSlug string
+	DeploymentName  string
+	ClusterID       string
+	Namespace       string
+	WorkloadName    string
+	NotDeployed     bool
 }
 
 // RuntimeMetricSample 是基础监控采样点的对外只读投影；存储与查询经
@@ -421,23 +389,4 @@ type RuntimeMetricSample struct {
 	Generation                                                                   int64
 	CPUNanoCores, CPUWindowMillis, MemoryWorkingSetBytes                         int64
 	CollectedAt                                                                  time.Time
-}
-
-// RuntimeLogPage 按 (created_at, id) 时间正序分页返回运行日志块。
-type RuntimeLogPage struct {
-	Items        []RuntimeLog `json:"items"`
-	NextCursor   string       `json:"nextCursor"`
-	ResumeCursor string       `json:"resumeCursor"`
-}
-
-// RuntimeLogQuery 是运行日志读取过滤器；Cursor 为上一页最后一条的时间戳
-// （UnixNano 十进制），时间边界均含端点。
-type RuntimeLogQuery struct {
-	EnvironmentID                        string
-	DeploymentName                       string
-	Limit                                int
-	Cursor, PodUID, Container, ReleaseID string
-	// Search 是日志内容的区分大小写子串过滤；空串表示不过滤。
-	Search       string
-	Since, Until time.Time
 }

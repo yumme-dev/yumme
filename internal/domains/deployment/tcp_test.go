@@ -88,21 +88,6 @@ func TestTCPDirectImageLifecycleConvergesWithoutIngress(t *testing.T) {
 		t.Fatalf("TCP 操作未成功收尾: %#v %v", history, err)
 	}
 
-	// 探测循环绝不把 TCP 当目标，也不在任何域名声明上留下探测证据。
-	targets, err := e.service.ProbeTargets(ctx, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, target := range targets {
-		if target.ApplicationID == "302" {
-			t.Fatalf("TCP 应用被当作探测目标: %#v", targets)
-		}
-	}
-	var probed int64
-	if err := e.db.Model(&domainRecord{}).Where("application_id = '302' AND last_probed_at IS NOT NULL").Count(&probed).Error; err != nil || probed != 0 {
-		t.Fatalf("TCP 不应产生探测证据: %d %v", probed, err)
-	}
-
 	// 监控路径：同 Pod 心跳保持 RUNNING（与 WORKER 同一 default 分支）。
 	heartbeat := tcpObservation("302", r, 3, true)
 	heartbeat.CollectedAt = time.Now().UTC()

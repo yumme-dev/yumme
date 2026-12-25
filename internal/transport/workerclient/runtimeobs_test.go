@@ -8,45 +8,6 @@ import (
 	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 )
 
-func TestJournalRuntimeLogTruncationDrainsAfterAck(t *testing.T) {
-	journal, err := OpenJournal(journalDirectory(t), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer journal.Close()
-	stream := &platformv1.WorkerRuntimeLog{PodUid: "pod-1", Container: "app", RestartCount: 2}
-	id, err := workerprotocol.RuntimeLogStreamID(stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	journal.state.LogBytes[id] = maxRuntimeLogStreamBytes - 1
-	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLog{RuntimeLog: &platformv1.WorkerRuntimeLog{PodUid: "pod-1", Container: "app", RestartCount: 2, Content: []byte("overflow")}}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLog{RuntimeLog: &platformv1.WorkerRuntimeLog{PodUid: "pod-1", Container: "app", RestartCount: 2, Content: []byte("discarded")}}}); err != nil {
-		t.Fatal("截断后追加应被丢弃而不是报错:", err)
-	}
-	pending, err := journal.pending()
-	if err != nil || len(pending) != 1 || !pending[0].GetRuntimeLog().Truncated || pending[0].GetRuntimeLog().Seq != 1 {
-		t.Fatalf("截断语义与构建日志不一致: %#v %v", pending, err)
-	}
-	if err := journal.ack(&platformv1.WorkerAck{Channel: "runtime-log", ExecutionId: id, Seq: 1}); err != nil {
-		t.Fatal(err)
-	}
-	pending, _ = journal.pending()
-	if len(pending) != 0 {
-		t.Fatal("ACK未清理")
-	}
-	// 流预算记账已随 ACK 清零：截断不应当永久封锁长活的运行日志流。
-	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLog{RuntimeLog: &platformv1.WorkerRuntimeLog{PodUid: "pod-1", Container: "app", RestartCount: 2, Content: []byte("fresh")}}}); err != nil {
-		t.Fatal(err)
-	}
-	pending, _ = journal.pending()
-	if len(pending) != 1 || pending[0].GetRuntimeLog().Truncated || string(pending[0].GetRuntimeLog().Content) != "fresh" {
-		t.Fatalf("恢复后不应继续截断: %#v", pending)
-	}
-}
-
 func TestJournalRuntimeMetricMillisecondSequence(t *testing.T) {
 	journal, err := OpenJournal(journalDirectory(t), 0)
 	if err != nil {
@@ -91,9 +52,6 @@ func TestEmitterPersistsRuntimeObservability(t *testing.T) {
 	}
 	defer journal.Close()
 	emitter := &journalEmitter{journal: journal}
-	if err := emitter.RuntimeLog(&platformv1.WorkerRuntimeLog{PodUid: "pod-1", Container: "app", Content: []byte("line")}); err != nil {
-		t.Fatal(err)
-	}
 	if err := emitter.RuntimeMetric(&platformv1.WorkerRuntimeMetric{PodUid: "pod-1", CollectedUnixMilli: 42, CpuNanoCores: 1, CpuWindowMillis: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -101,13 +59,10 @@ func TestEmitterPersistsRuntimeObservability(t *testing.T) {
 		t.Fatalf("空信封应拒绝: %v", err)
 	}
 	pending, err := journal.pending()
-	if err != nil || len(pending) != 2 {
+	if err != nil || len(pending) != 1 {
 		t.Fatalf("持久化条目缺失: %d %v", len(pending), err)
 	}
-	if pending[0].GetRuntimeLog().Seq != 1 || string(pending[0].GetRuntimeLog().Content) != "line" {
-		t.Fatalf("运行日志自动序号错误: %#v", pending[0])
-	}
-	if pending[1].GetRuntimeMetric().CollectedUnixMilli != 42 {
-		t.Fatalf("采样条目错误: %#v", pending[1])
+	if pending[0].GetRuntimeMetric().CollectedUnixMilli != 42 {
+		t.Fatalf("采样条目错误: %#v", pending[0])
 	}
 }

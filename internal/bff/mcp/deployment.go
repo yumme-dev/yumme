@@ -5,6 +5,7 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 )
@@ -110,14 +111,35 @@ type changeInput struct {
 
 type runtimeLogsInput struct {
 	appTarget
-	pageInput
 	EnvironmentID  string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
 	DeploymentName string `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
-	ReleaseID      string `json:"releaseId,omitempty" jsonschema:"按来源发布 ID 筛选"`
-	PodUID         string `json:"podUid,omitempty" jsonschema:"按 Pod UID 筛选"`
-	Container      string `json:"container,omitempty" jsonschema:"按容器名筛选"`
-	Since          string `json:"since,omitempty" jsonschema:"RFC3339 起始时间"`
-	Until          string `json:"until,omitempty" jsonschema:"RFC3339 截止时间"`
+	PodName        string `json:"podName,omitempty" jsonschema:"可选 Pod 名称；留空自动选择首个可用 Pod"`
+	Container      string `json:"container,omitempty" jsonschema:"可选容器名称"`
+	TailLines      int32  `json:"tailLines,omitempty" jsonschema:"返回尾部行数（默认 200，最大 2000）"`
+	SinceSeconds   int64  `json:"sinceSeconds,omitempty" jsonschema:"可选相对起始秒数（与 sinceTime 互斥）"`
+	SinceTime      string `json:"sinceTime,omitempty" jsonschema:"可选 RFC3339 起始时间（与 sinceSeconds 互斥）"`
+	Previous       bool   `json:"previous,omitempty" jsonschema:"是否读取上次重启容器的日志"`
+}
+
+type runtimePodView struct {
+	Name         string `json:"name"`
+	UID          string `json:"uid,omitempty"`
+	Phase        string `json:"phase,omitempty"`
+	Ready        bool   `json:"ready"`
+	RestartCount int32  `json:"restartCount"`
+	Container    string `json:"container,omitempty"`
+	ReleaseID    string `json:"releaseId,omitempty"`
+	StartedAt    string `json:"startedAt,omitempty"`
+}
+
+type runtimeLogsView struct {
+	Content   string           `json:"content"`
+	Truncated bool             `json:"truncated"`
+	PodName   string           `json:"podName,omitempty"`
+	PodUID    string           `json:"podUid,omitempty"`
+	Container string           `json:"container,omitempty"`
+	ReleaseID string           `json:"releaseId,omitempty"`
+	Pods      []runtimePodView `json:"pods"`
 }
 
 type runtimeMetricsInput struct {
@@ -210,35 +232,84 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		}
 		return v, nil
 	})
-	typedTool(server, "runtime_logs", "按游标及可选筛选条件读取指定应用的运行日志，返回续读位置。", annotations(true, false, true, false), func(ctx context.Context, in runtimeLogsInput) (any, *sdk.CallToolResult) {
+	typedTool(server, "runtime_logs", "按需经集群 worker 读取运行中 Pod 的日志尾部，并同步返回当前 Pod 列表。", annotations(true, false, true, false), func(ctx context.Context, in runtimeLogsInput) (any, *sdk.CallToolResult) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validPage(in.pageInput) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或分页参数无效")
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")
 		}
-		since, ok := parseOptionalTime(in.Since)
-		if !ok {
-			return nil, toolError("INVALID_ARGUMENT", "since 必须为 RFC3339 时间")
+		if in.TailLines < 0 || in.SinceSeconds < 0 {
+			return nil, toolError("INVALID_ARGUMENT", "tailLines 与 sinceSeconds 不能为负数")
 		}
-		until, ok := parseOptionalTime(in.Until)
-		if !ok {
-			return nil, toolError("INVALID_ARGUMENT", "until 必须为 RFC3339 时间")
+		if in.SinceTime != "" {
+			if _, err := time.Parse(time.RFC3339Nano, in.SinceTime); err != nil {
+				return nil, toolError("INVALID_ARGUMENT", "sinceTime 必须为 RFC3339 时间")
+			}
 		}
-		v, err := s.services.Deployments.ListRuntimeLogsForSlot(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName, deployment.RuntimeLogQuery{
-			DeploymentName: in.DeploymentName,
-			Limit:          in.Limit,
-			Cursor:         in.Cursor,
-			PodUID:         in.PodUID,
-			Container:      in.Container,
-			ReleaseID:      in.ReleaseID,
-			Since:          since,
-			Until:          until,
-		})
+		target, err := s.services.Deployments.ResolveRuntimeLogTarget(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName)
 		if err != nil {
 			return nil, failure(err)
 		}
-		return v, nil
+		if target.NotDeployed || target.ClusterID == "" {
+			return runtimeLogsView{Content: "", Pods: []runtimePodView{}}, nil
+		}
+		if s.services.RuntimeLogs == nil {
+			return nil, toolError("UNAVAILABLE", "集群 worker 网关未启用")
+		}
+		resp, err := s.services.RuntimeLogs.ReadRuntimeLogs(ctx, target.ClusterID, &platformv1.WorkerRuntimeLogRequest{
+			Namespace:      target.Namespace,
+			DeploymentName: target.WorkloadName,
+			WorkspaceId:    target.WorkspaceID,
+			ApplicationId:  target.ApplicationID,
+			DeploymentSlot: target.DeploymentName,
+			PodName:        in.PodName,
+			Container:      in.Container,
+			TailLines:      in.TailLines,
+			SinceSeconds:   in.SinceSeconds,
+			SinceTime:      in.SinceTime,
+			Previous:       in.Previous,
+			Timestamps:     true,
+		})
+		if err != nil || resp == nil {
+			return nil, toolError("UNAVAILABLE", "集群 worker 暂不可用，无法读取运行日志")
+		}
+		switch resp.ErrorCode {
+		case "":
+			pods := make([]runtimePodView, 0, len(resp.Pods))
+			for _, pod := range resp.Pods {
+				if pod == nil {
+					continue
+				}
+				pods = append(pods, runtimePodView{
+					Name:         pod.Name,
+					UID:          pod.Uid,
+					Phase:        pod.Phase,
+					Ready:        pod.Ready,
+					RestartCount: pod.RestartCount,
+					Container:    pod.Container,
+					ReleaseID:    pod.ReleaseId,
+					StartedAt:    pod.StartedAt,
+				})
+			}
+			return runtimeLogsView{
+				Content:   string(resp.Content),
+				Truncated: resp.Truncated,
+				PodName:   resp.PodName,
+				PodUID:    resp.PodUid,
+				Container: resp.Container,
+				ReleaseID: resp.ReleaseId,
+				Pods:      pods,
+			}, nil
+		case "INVALID_ARGUMENT":
+			return nil, toolError("INVALID_ARGUMENT", "日志查询参数无效")
+		case "FORBIDDEN":
+			return nil, toolError("PERMISSION_DENIED", "worker 拒绝访问目标 Pod 日志")
+		case "NOT_FOUND":
+			return nil, toolError("NOT_FOUND", "未找到匹配的目标 Pod 或容器日志")
+		default:
+			return nil, toolError("UNAVAILABLE", "集群 worker 暂不可用，无法读取运行日志")
+		}
 	})
 	typedTool(server, "runtime_metrics", "读取指定应用保留窗口内的 CPU 与内存采样，支持 since/until 时间范围筛选。", annotations(true, false, true, false), func(ctx context.Context, in runtimeMetricsInput) (any, *sdk.CallToolResult) {
 		if err := s.checkAuth(ctx); err != nil {

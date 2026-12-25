@@ -2,6 +2,7 @@ package workergateway
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,9 +15,7 @@ import (
 type fakeRuntimeBackend struct {
 	mu           sync.Mutex
 	observations []deployment.Observation
-	logs         []deployment.RuntimeLogInput
 	metrics      []deployment.RuntimeMetricInput
-	failSeq      bool
 }
 
 func (f *fakeRuntimeBackend) ClaimPending(context.Context, deployment.WorkerIdentity) (deployment.Dispatch, error) {
@@ -28,15 +27,6 @@ func (f *fakeRuntimeBackend) ApplyObservation(_ context.Context, _ deployment.Wo
 	f.observations = append(f.observations, value)
 	return deployment.Ack{Seq: value.Seq}, nil
 }
-func (f *fakeRuntimeBackend) ApplyRuntimeLog(_ context.Context, _ deployment.WorkerIdentity, value deployment.RuntimeLogInput) (deployment.Ack, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.logs = append(f.logs, value)
-	if f.failSeq {
-		return deployment.Ack{}, deployment.ErrSequence
-	}
-	return deployment.Ack{Seq: value.Seq}, nil
-}
 func (f *fakeRuntimeBackend) ApplyRuntimeMetric(_ context.Context, _ deployment.WorkerIdentity, value deployment.RuntimeMetricInput) (deployment.Ack, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -44,15 +34,12 @@ func (f *fakeRuntimeBackend) ApplyRuntimeMetric(_ context.Context, _ deployment.
 	return deployment.Ack{Seq: value.CollectedAt.UnixMilli()}, nil
 }
 
-func TestGatewayRoutesRuntimeLogAndMetric(t *testing.T) {
+func TestGatewayRoutesRuntimeMetricAndObservation(t *testing.T) {
 	backend := &fakeRuntimeBackend{}
 	env := setupTLS(t, func(config *Config) { config.Deployments = backend })
 	stream, cancel := openStream(t, env, "301", "worker-1")
 	defer cancel()
 	if _, err := stream.Receive(); err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLog{RuntimeLog: &platformv1.WorkerRuntimeLog{WorkspaceId: "ws", ApplicationId: "app", EnvironmentId: "env-42", OperationId: "op", ReleaseId: "rel", Generation: 1, PodUid: "pod-1", Container: "app", RestartCount: 2, Seq: 3, Content: []byte("hello")}}}); err != nil {
 		t.Fatal(err)
 	}
 	collected := time.UnixMilli(1700000000000)
@@ -66,32 +53,18 @@ func TestGatewayRoutesRuntimeLogAndMetric(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := workerprotocol.RuntimeLogStreamID(&platformv1.WorkerRuntimeLog{PodUid: "pod-1", Container: "app", RestartCount: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ack := first.GetAck(); ack == nil || ack.Channel != "runtime-log" || ack.Seq != 3 || ack.ExecutionId != id {
-		t.Fatalf("运行日志ack错误: %+v 期望id=%s", first.GetAck(), id)
+	if ack := first.GetAck(); ack == nil || ack.Channel != "runtime-metric" || ack.Seq != 1700000000000 || ack.ExecutionId != "pod-1" {
+		t.Fatalf("采样ack错误: %+v", first.GetAck())
 	}
 	second, err := stream.Receive()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ack := second.GetAck(); ack == nil || ack.Channel != "runtime-metric" || ack.Seq != 1700000000000 || ack.ExecutionId != "pod-1" {
-		t.Fatalf("采样ack错误: %+v", second.GetAck())
-	}
-	third, err := stream.Receive()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ack := third.GetAck(); ack == nil || ack.Channel != "deployment" || ack.Seq != 1 || ack.ExecutionId != "op" {
-		t.Fatalf("观察ack错误: %+v", third.GetAck())
+	if ack := second.GetAck(); ack == nil || ack.Channel != "deployment" || ack.Seq != 1 || ack.ExecutionId != "op" {
+		t.Fatalf("观察ack错误: %+v", second.GetAck())
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
-	if len(backend.logs) != 1 || string(backend.logs[0].Content) != "hello" || backend.logs[0].RestartCount != 2 || backend.logs[0].Generation != 1 || backend.logs[0].EnvironmentID != "env-42" {
-		t.Fatalf("运行日志未正确路由: %+v", backend.logs)
-	}
 	if len(backend.metrics) != 1 || backend.metrics[0].CPUWindowMillis != 1000 || backend.metrics[0].CPUNanoCores != 5 || !backend.metrics[0].CollectedAt.Equal(collected.UTC()) || backend.metrics[0].EnvironmentID != "env-42" {
 		t.Fatalf("采样未正确路由: %+v", backend.metrics)
 	}
@@ -100,22 +73,109 @@ func TestGatewayRoutesRuntimeLogAndMetric(t *testing.T) {
 	}
 }
 
-func TestGatewayRejectsRuntimeLogSequenceConflict(t *testing.T) {
-	backend := &fakeRuntimeBackend{failSeq: true}
-	env := setupTLS(t, func(config *Config) { config.Deployments = backend })
+func TestGatewayReadRuntimeLogsRoundTripAndBounds(t *testing.T) {
+	env := setupTLS(t, nil)
+	ctx := context.Background()
+
+	// Offline cluster returns an error.
+	if _, err := env.gateway.ReadRuntimeLogs(ctx, "301", &platformv1.WorkerRuntimeLogRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+	}); err == nil {
+		t.Fatal("expected offline error")
+	}
+
+	// Missing required target fields fail locally as INVALID_ARGUMENT.
+	invalidResp, err := env.gateway.ReadRuntimeLogs(ctx, "301", &platformv1.WorkerRuntimeLogRequest{Namespace: "yumme-ws-prod"})
+	if err != nil || invalidResp.GetErrorCode() != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT, got %+v %v", invalidResp, err)
+	}
+
 	stream, cancel := openStream(t, env, "301", "worker-1")
 	defer cancel()
 	if _, err := stream.Receive(); err != nil {
 		t.Fatal(err)
 	}
-	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLog{RuntimeLog: &platformv1.WorkerRuntimeLog{WorkspaceId: "ws", ApplicationId: "app", PodUid: "pod-1", Container: "app", Seq: 3, Content: []byte("hello")}}}); err != nil {
-		t.Fatal(err)
-	}
-	message, err := stream.Receive()
+
+	// Worker echo goroutine.
+	go func() {
+		msg, err := stream.Receive()
+		if err != nil {
+			return
+		}
+		req := msg.GetRuntimeLogRequest()
+		if req == nil {
+			return
+		}
+		_ = stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLogResponse{
+			RuntimeLogResponse: &platformv1.WorkerRuntimeLogResponse{
+				RequestId: req.RequestId,
+				Content:   []byte("2026-12-25T12:00:00Z ready\n"),
+				PodName:   "api-default-abc",
+				PodUid:    "uid-1",
+				Container: "app",
+				ReleaseId: "rel-1",
+				Pods: []*platformv1.RuntimePodInfo{
+					{Name: "api-default-abc", Uid: "uid-1", Phase: "Running", Ready: true, Container: "app", ReleaseId: "rel-1"},
+				},
+			},
+		}})
+	}()
+
+	resp, err := env.gateway.ReadRuntimeLogs(ctx, "301", &platformv1.WorkerRuntimeLogRequest{
+		Namespace: "yumme-ws-prod", DeploymentName: "api-default",
+		WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+		TailLines: 200, Timestamps: true,
+	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ReadRuntimeLogs: %v", err)
 	}
-	if rejection := message.GetRejection(); rejection == nil || rejection.Channel != "runtime-log" || rejection.Code != "SEQUENCE_CONFLICT" {
-		t.Fatalf("序号冲突应拒绝: %+v", message)
+	if resp.GetErrorCode() != "" || string(resp.GetContent()) != "2026-12-25T12:00:00Z ready\n" || len(resp.GetPods()) != 1 {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+
+	// Oversized response violates wire bounds and returns ErrProtocol.
+	env.gateway.mu.Lock()
+	sess := env.gateway.sessions["301"]
+	env.gateway.mu.Unlock()
+	if sess == nil {
+		t.Fatal("expected live session")
+	}
+	if err := env.gateway.receiveRuntimeLogResponse(sess, &platformv1.WorkerRuntimeLogResponse{
+		RequestId: "rtlog-big",
+		Content:   []byte(strings.Repeat("x", workerprotocol.RuntimeLogMaxBytes+1)),
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for oversized content, got %v", err)
+	}
+	pods := make([]*platformv1.RuntimePodInfo, workerprotocol.RuntimePodLimit+1)
+	if err := env.gateway.receiveRuntimeLogResponse(sess, &platformv1.WorkerRuntimeLogResponse{
+		RequestId: "rtlog-pods",
+		Pods:      pods,
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for too many pods, got %v", err)
+	}
+	if err := env.gateway.receiveRuntimeLogResponse(sess, &platformv1.WorkerRuntimeLogResponse{
+		RequestId: strings.Repeat("a", 129),
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for oversized request_id, got %v", err)
+	}
+	if err := env.gateway.receiveRuntimeLogResponse(sess, &platformv1.WorkerRuntimeLogResponse{
+		RequestId: "rtlog-err",
+		ErrorCode: strings.Repeat("E", 65),
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for oversized error_code, got %v", err)
+	}
+
+	// Waiter cap surfaces UNAVAILABLE cleanly.
+	env.gateway.mu.Lock()
+	sess.runtimeLogWaiters = make(map[string]chan *platformv1.WorkerRuntimeLogResponse, maxRuntimeLogWaitersPerSession)
+	for i := 0; i < maxRuntimeLogWaitersPerSession; i++ {
+		sess.runtimeLogWaiters["busy-"+string(rune('a'+i))] = make(chan *platformv1.WorkerRuntimeLogResponse, 1)
+	}
+	env.gateway.mu.Unlock()
+	busyResp, err := env.gateway.ReadRuntimeLogs(ctx, "301", &platformv1.WorkerRuntimeLogRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+	})
+	if err != nil || busyResp.GetErrorCode() != "UNAVAILABLE" {
+		t.Fatalf("expected UNAVAILABLE when waiter cap hit, got %+v %v", busyResp, err)
 	}
 }

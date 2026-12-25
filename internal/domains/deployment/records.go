@@ -107,9 +107,7 @@ func placementFrozen(state stateRecord) bool {
 }
 
 // domainRecord maps application_domain_claims: the global domain reservation
-// with TLS binding and the latest in-place ingress probe evidence. Probe
-// evidence columns stay NULL/empty until the first probe lands and are
-// overwritten in place by every newer probe.
+// with its instance-level TLS binding.
 type domainRecord struct {
 	ID             string `gorm:"column:id;primaryKey;autoIncrement"`
 	Domain         string `gorm:"column:domain"`
@@ -122,15 +120,7 @@ type domainRecord struct {
 	// the platform administrator; empty means unbound. Every release claim reads
 	// the current value at acceptance time and never freezes it into the release.
 	TLSSecretName string `gorm:"column:tls_secret_name"`
-	// Latest probe evidence for this claim; zero/NULL before the first probe.
-	LastProbeOperationID *string    `gorm:"column:last_probe_operation_id"`
-	LastProbeGeneration  *int64     `gorm:"column:last_probe_generation"`
-	LastProbePodUID      string     `gorm:"column:last_probe_pod_uid"`
-	LastProbePath        string     `gorm:"column:last_probe_path"`
-	LastProbeTLSVerified *bool      `gorm:"column:last_probe_tls_verified"`
-	LastProbeHealthy     *bool      `gorm:"column:last_probe_healthy"`
-	LastProbedAt         *time.Time `gorm:"column:last_probed_at"`
-	CreatedAt            time.Time
+	CreatedAt     time.Time
 }
 
 func (domainRecord) TableName() string { return "application_domain_claims" }

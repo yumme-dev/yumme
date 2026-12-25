@@ -1,7 +1,6 @@
 // Package victoria provides the observability storage facade for Yumme: one
-// LogStore for build logs, runtime container logs and build/runtime events,
-// and one MetricStore for runtime CPU/memory samples. Two implementations
-// exist: Client, which talks to VictoriaLogs and VictoriaMetrics over plain
+// LogStore for build logs and build/runtime events, and one MetricStore for
+// runtime CPU/memory samples. Two implementations exist: Client, which talks to VictoriaLogs and VictoriaMetrics over plain
 // HTTP, and MemoryStore, a bounded in-process store for tests and dev/fallback
 // mode without external Victoria services.
 //
@@ -29,12 +28,10 @@ import (
 	"time"
 )
 
-// Stream names stored in the `stream` field of VictoriaLogs entries. Build and
-// runtime logs use the first two names; EventEntry.Stream must be one of the
-// event streams.
+// Stream names stored in the `stream` field of VictoriaLogs entries. Build logs
+// use StreamBuildLog; EventEntry.Stream must be one of the event streams.
 const (
 	StreamBuildLog           = "build_log"
-	StreamRuntimeLog         = "runtime_log"
 	StreamBuildEvent         = "build_event"
 	StreamRuntimeObservation = "runtime_observation"
 )
@@ -98,52 +95,6 @@ type BuildLogQuery struct {
 	BuildID       string
 	AfterSeq      int64
 	Limit         int
-}
-
-// RuntimeLogEntry is one runtime container log chunk as reported by an
-// authenticated worker. The log stream identity is the tuple (WorkspaceID,
-// ApplicationID, EnvironmentID, DeploymentName, PodUID, Container,
-// RestartCount); Seq is contiguous inside that stream and starts at 1.
-type RuntimeLogEntry struct {
-	WorkspaceID   string
-	ApplicationID string
-	// EnvironmentID optionally scopes the entry to one deployment environment.
-	// Empty means legacy/unscoped for backward compatibility.
-	EnvironmentID string
-	// DeploymentName optionally scopes the entry to one deployment slot
-	// (normalized slug, "default" for the built-in slot) of the environment.
-	// Empty means legacy/unscoped for backward compatibility.
-	DeploymentName string
-	// ReleaseID is the release the entry is attributed to.
-	ReleaseID    string
-	PodUID       string
-	Container    string
-	RestartCount int32
-	Seq          int64
-	Content      string
-	Truncated    bool
-	Timestamp    time.Time
-}
-
-// RuntimeLogQuery selects runtime log chunks. Every non-empty field is applied
-// as a filter; Search performs a case-sensitive substring match on the log
-// content. Since and Until are inclusive.
-type RuntimeLogQuery struct {
-	WorkspaceID   string
-	ApplicationID string
-	// EnvironmentID optionally filters entries to one deployment environment;
-	// empty matches all entries (including legacy entries without environment_id).
-	EnvironmentID string
-	// DeploymentName optionally filters entries to one deployment slot; empty
-	// matches all entries (including legacy entries without deployment_name).
-	DeploymentName string
-	ReleaseID      string
-	PodUID         string
-	Container      string
-	Search         string
-	Since          time.Time
-	Until          time.Time
-	Limit          int
 }
 
 // EventEntry is one domain event, either from the build kernel
@@ -227,17 +178,11 @@ type RuntimeMetricQuery struct {
 	Limit          int
 }
 
-// LogStore persists and queries build logs, runtime container logs and domain
-// events. All implementations must be safe for concurrent use.
+// LogStore persists and queries build logs and domain events. All
+// implementations must be safe for concurrent use.
 type LogStore interface {
 	WriteBuildLog(ctx context.Context, entries ...BuildLogEntry) error
 	QueryBuildLogs(ctx context.Context, q BuildLogQuery) ([]BuildLogEntry, error)
-	WriteRuntimeLog(ctx context.Context, entries ...RuntimeLogEntry) error
-	QueryRuntimeLogs(ctx context.Context, q RuntimeLogQuery) ([]RuntimeLogEntry, error)
-	// LatestRuntimeLog returns the highest-seq runtime log entry for the exact
-	// (workspace, app, pod, container, restartCount) stream, or (nil, nil) when
-	// the stream has no stored entries.
-	LatestRuntimeLog(ctx context.Context, workspaceID, applicationID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error)
 	WriteEvent(ctx context.Context, entries ...EventEntry) error
 	QueryEvents(ctx context.Context, q EventQuery) ([]EventEntry, error)
 }

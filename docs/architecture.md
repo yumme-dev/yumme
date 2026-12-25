@@ -24,7 +24,7 @@ flowchart TB
         pg[("PostgreSQL<br/>业务事实源")]
         redis[("Redis<br/>会话 + 在线 TTL")]
         objectstore[("RustFS（S3 兼容）<br/>源码归档")]
-        victoria[("VictoriaLogs / VictoriaMetrics<br/>日志与指标外迁（可选）")]
+        victoria[("VictoriaLogs / VictoriaMetrics<br/>构建日志、部署事件与指标外迁（可选）")]
     end
 
     subgraph worker_node["worker 集群（可多集群，可在客户网络）"]
@@ -47,12 +47,12 @@ flowchart TB
     services --> objectstore
     workerproc -->|"mTLS 注册（一次性注册码）+ 双向流"| worker_listener
     workerproc -->|"buildctl 直连构建"| buildkit
-    workerproc -->|"驱动与观察"| apprt
+    workerproc -->|"驱动、观察与按需 pods/log"| apprt
     buildkit -->|"push 镜像"| registry
     apprt -->|"pull 镜像"| registry
     visitors["终端用户"] -->|"应用名-后缀.应用根域名"| traefik
     traefik --> apprt
-    services -.->|"日志与指标查询（外迁可选，victoria-*-url）"| victoria
+    services -.->|"构建日志/事件与指标查询（外迁可选，victoria-*-url）"| victoria
     prometheus -->|"pull /metrics"| admin_listener
     services -.->|"OTLP push（--otel-endpoint）"| collector
     workerproc -.->|"OTLP push"| collector

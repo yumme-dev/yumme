@@ -14,13 +14,19 @@ import (
 	"go.uber.org/zap"
 )
 
-type DeploymentHandler struct {
-	Service *deployment.Service
-	Log     *zap.Logger
+// RuntimeLogReader fetches on-demand pod logs over a cluster's active worker stream.
+type RuntimeLogReader interface {
+	ReadRuntimeLogs(ctx context.Context, clusterID string, req *platformv1.WorkerRuntimeLogRequest) (*platformv1.WorkerRuntimeLogResponse, error)
 }
 
-func NewDeploymentHandler(service *deployment.Service, log *zap.Logger, opts ...connect.HandlerOption) (string, http.Handler) {
-	return platformv1connect.NewDeploymentServiceHandler(&DeploymentHandler{service, log}, append(opts, connect.WithCodec(StrictJSONCodec{}), connect.WithReadMaxBytes(128<<10), connect.WithInterceptors(ValidationInterceptor()))...)
+type DeploymentHandler struct {
+	Service     *deployment.Service
+	RuntimeLogs RuntimeLogReader
+	Log         *zap.Logger
+}
+
+func NewDeploymentHandler(service *deployment.Service, runtimeLogs RuntimeLogReader, log *zap.Logger, opts ...connect.HandlerOption) (string, http.Handler) {
+	return platformv1connect.NewDeploymentServiceHandler(&DeploymentHandler{Service: service, RuntimeLogs: runtimeLogs, Log: log}, append(opts, connect.WithCodec(StrictJSONCodec{}), connect.WithReadMaxBytes(128<<10), connect.WithInterceptors(ValidationInterceptor()))...)
 }
 
 func deploymentError(log *zap.Logger, err error) error {
@@ -223,26 +229,81 @@ func (h *DeploymentHandler) GetRuntimeLogs(ctx context.Context, r *connect.Reque
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
-	since, err := runtimeObservationTime(r.Msg.Since)
+	target, err := h.Service.ResolveRuntimeLogTarget(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.DeploymentName)
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
-	until, err := runtimeObservationTime(r.Msg.Until)
+	if r.Msg.TailLines < 0 || r.Msg.SinceSeconds < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("tail_lines 与 since_seconds 不能为负数"))
+	}
+	if r.Msg.SinceTime != "" {
+		if _, err := time.Parse(time.RFC3339Nano, r.Msg.SinceTime); err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("since_time 必须为 RFC3339 时间"))
+		}
+	}
+	if target.NotDeployed || target.ClusterID == "" {
+		return connect.NewResponse(&platformv1.GetRuntimeLogsResponse{}), nil
+	}
+	if h.RuntimeLogs == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 网关未启用"))
+	}
+	wireReq := &platformv1.WorkerRuntimeLogRequest{
+		Namespace:      target.Namespace,
+		DeploymentName: target.WorkloadName,
+		WorkspaceId:    target.WorkspaceID,
+		ApplicationId:  target.ApplicationID,
+		DeploymentSlot: target.DeploymentName,
+		PodName:        r.Msg.PodName,
+		Container:      r.Msg.Container,
+		TailLines:      r.Msg.TailLines,
+		SinceSeconds:   r.Msg.SinceSeconds,
+		SinceTime:      r.Msg.SinceTime,
+		Previous:       r.Msg.Previous,
+		Timestamps:     true,
+	}
+	resp, err := h.RuntimeLogs.ReadRuntimeLogs(ctx, target.ClusterID, wireReq)
 	if err != nil {
-		return nil, deploymentError(h.Log, err)
+		return nil, connect.NewError(connect.CodeUnavailable, err)
 	}
-	filter := deployment.RuntimeLogQuery{Limit: int(r.Msg.Limit), Cursor: r.Msg.Cursor, PodUID: r.Msg.PodUid, Container: r.Msg.Container, ReleaseID: r.Msg.ReleaseId, DeploymentName: r.Msg.DeploymentName, Since: since, Until: until}
-	v, err := h.Service.ListRuntimeLogsForSlot(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.DeploymentName, filter)
-	if err != nil {
-		return nil, deploymentError(h.Log, err)
+	if resp == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 返回空日志响应"))
 	}
-	response := &platformv1.GetRuntimeLogsResponse{NextCursor: v.NextCursor, ResumeCursor: v.ResumeCursor}
-	for _, item := range v.Items {
-		// Runtime logs page by ingestion timestamp; the row carries no stable
-		// id, so the chunk id stays empty and CreatedAt reflects Timestamp.
-		response.Chunks = append(response.Chunks, &platformv1.RuntimeLogChunk{WorkspaceId: item.WorkspaceID, ApplicationId: item.ApplicationID, ReleaseId: item.ReleaseID, PodUid: item.PodUID, Container: item.Container, RestartCount: item.RestartCount, Seq: item.Seq, Content: item.Content, Truncated: item.Truncated, CreatedAt: timestamp(item.Timestamp)})
+	switch resp.ErrorCode {
+	case "":
+		pods := make([]*platformv1.RuntimePod, 0, len(resp.Pods))
+		for _, pod := range resp.Pods {
+			if pod == nil {
+				continue
+			}
+			pods = append(pods, &platformv1.RuntimePod{
+				Name:         pod.Name,
+				Uid:          pod.Uid,
+				Phase:        pod.Phase,
+				Ready:        pod.Ready,
+				RestartCount: pod.RestartCount,
+				Container:    pod.Container,
+				ReleaseId:    pod.ReleaseId,
+				StartedAt:    pod.StartedAt,
+			})
+		}
+		return connect.NewResponse(&platformv1.GetRuntimeLogsResponse{
+			Content:   resp.Content,
+			Truncated: resp.Truncated,
+			PodName:   resp.PodName,
+			PodUid:    resp.PodUid,
+			Container: resp.Container,
+			ReleaseId: resp.ReleaseId,
+			Pods:      pods,
+		}), nil
+	case "INVALID_ARGUMENT":
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("日志查询参数无效"))
+	case "FORBIDDEN":
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("worker 拒绝访问目标 Pod 日志"))
+	case "NOT_FOUND":
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("未找到匹配的目标 Pod 或容器日志"))
+	default:
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 暂不可用，无法读取运行日志"))
 	}
-	return connect.NewResponse(response), nil
 }
 
 func (h *DeploymentHandler) GetRuntimeMetrics(ctx context.Context, r *connect.Request[platformv1.GetRuntimeMetricsRequest]) (*connect.Response[platformv1.GetRuntimeMetricsResponse], error) {

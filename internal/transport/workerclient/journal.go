@@ -21,10 +21,6 @@ import (
 
 const maxAttemptLogBytes = 20 << 20
 
-// maxRuntimeLogStreamBytes 是单个容器实例日志流在 journal 中的字节预算；
-// 超出即截断保护本地发送队列。
-const maxRuntimeLogStreamBytes = 4 << 20
-
 // maxTrackedExecutions bounds tracked executions; only active (non-done) or
 // unacked executions count against it because completed executions with no
 // pending entries are compacted away on the paths below.
@@ -293,14 +289,6 @@ func eventIdentity(message *platformv1.WorkerEnvelope) (string, string, int64, e
 		if value.DeploymentObservation != nil {
 			return "deployment", value.DeploymentObservation.OperationId, value.DeploymentObservation.Seq, nil
 		}
-	case *platformv1.WorkerEnvelope_RuntimeLog:
-		if value.RuntimeLog != nil {
-			id, err := workerprotocol.RuntimeLogStreamID(value.RuntimeLog)
-			if err != nil {
-				return "", "", 0, err
-			}
-			return "runtime-log", id, value.RuntimeLog.Seq, nil
-		}
 	case *platformv1.WorkerEnvelope_RuntimeMetric:
 		if value.RuntimeMetric != nil {
 			// 采样没有独立序号，采集毫秒时间同时充当 journal 序号与控制面幂等键；
@@ -318,8 +306,6 @@ func setEventSequence(message *platformv1.WorkerEnvelope, seq int64) {
 		value.BuildLog.Seq = seq
 	case *platformv1.WorkerEnvelope_DeploymentObservation:
 		value.DeploymentObservation.Seq = seq
-	case *platformv1.WorkerEnvelope_RuntimeLog:
-		value.RuntimeLog.Seq = seq
 	}
 }
 
@@ -342,22 +328,6 @@ func (j *Journal) append(message *platformv1.WorkerEnvelope) error {
 		}
 		if oldLog+int64(len(log.Content)) > maxAttemptLogBytes {
 			log.Content = []byte("\n[平台提示：构建日志已截断，关键状态继续上报]\n")
-			log.Truncated = true
-			j.state.Truncated[id] = true
-		} else {
-			j.state.LogBytes[id] += int64(len(log.Content))
-		}
-	}
-	// 运行日志与构建日志同构：单块上限一致，流预算耗尽后截断并继续上报，不阻塞关键状态。
-	if log := message.GetRuntimeLog(); log != nil {
-		if len(log.Content) > workerprotocol.RuntimeLogMaxChunkBytes {
-			return workerprotocol.ErrProtocol
-		}
-		if j.state.Truncated[id] {
-			return nil
-		}
-		if oldLog+int64(len(log.Content)) > maxRuntimeLogStreamBytes {
-			log.Content = []byte("\n[平台提示：运行日志已截断，恢复连接后按控制面配额续传]\n")
 			log.Truncated = true
 			j.state.Truncated[id] = true
 		} else {
@@ -398,7 +368,7 @@ func (j *Journal) append(message *platformv1.WorkerEnvelope) error {
 	// Marshal once: the same bytes feed both the capacity guards and the
 	// snapshot write, removing the previous per-chunk double marshal.
 	data, err := json.Marshal(j.state)
-	if err == nil && (channel == "build-log" || channel == "runtime-log") {
+	if err == nil && channel == "build-log" {
 		// 给关键状态保留1MiB空间，日志满时不能阻塞成功/停止事实的持久发送。
 		if int64(len(data)) > j.maxBytes-(1<<20) {
 			err = workerprotocol.ErrSpoolFull
@@ -450,19 +420,12 @@ func (j *Journal) ack(value *platformv1.WorkerAck) error {
 	}
 	old := j.state.Entries
 	j.state.Entries = append(append([]journalEntry(nil), old[:index]...), old[index+1:]...)
-	// 运行日志流长期存活：条目全部确认后清零流预算记账，避免一次溢出把该流永久截断。
-	// 记账与删除合并到同一次快照落盘，崩溃后重载不会残留过期的截断标记。
 	lastForStream := true
 	for _, entry := range j.state.Entries {
 		if entry.Channel == value.Channel && entry.ExecutionID == value.ExecutionId {
 			lastForStream = false
 			break
 		}
-	}
-	drained := value.Channel == "runtime-log" && lastForStream
-	if drained {
-		delete(j.state.LogBytes, value.ExecutionId)
-		delete(j.state.Truncated, value.ExecutionId)
 	}
 	// The ack may have fully drained a completed execution: compact now so
 	// its bookkeeping does not linger forever.
@@ -506,18 +469,15 @@ func (j *Journal) seedSequence(channel, executionID string, nextSeq int64) error
 }
 
 // resyncSequence applies a control-plane SEQUENCE_CONFLICT hint for the
-// deployment and runtime-log channels. It rewrites the stream's next
-// sequence to expectedNextSeq-1 and drops every queued entry for that
-// (channel, executionID) whose sequence mismatches expectedNextSeq: those
-// entries can never be accepted, and fresh observations or log chunks are
-// appended starting at expectedNextSeq immediately after, so keeping them
-// would only cause cascading conflicts. Other channels keep the plain
-// single-entry discard because the control plane cannot reseed their
-// sequences. When no runtime-log entry survives, truncation accounting is
-// cleared like ack does, so a stale truncated flag cannot silently discard
-// all future chunks of a long-lived stream.
+// deployment observation channel. It rewrites the stream's next sequence to
+// expectedNextSeq-1 and drops every queued entry for that (channel,
+// executionID) whose sequence mismatches expectedNextSeq: those entries can
+// never be accepted, and fresh observations are appended starting at
+// expectedNextSeq immediately after, so keeping them would only cause cascading
+// conflicts. Other channels keep the plain single-entry discard because the
+// control plane cannot reseed their sequences.
 func (j *Journal) resyncSequence(channel, executionID string, expectedNextSeq int64) error {
-	if channel != "deployment" && channel != "runtime-log" {
+	if channel != "deployment" {
 		return nil
 	}
 	if expectedNextSeq < 1 || executionID == "" {
@@ -528,7 +488,6 @@ func (j *Journal) resyncSequence(channel, executionID string, expectedNextSeq in
 	key := channel + ":" + executionID
 	oldSeq := j.state.Sequences[key]
 	oldEntries := j.state.Entries
-	oldBytes, oldTruncated := j.state.LogBytes[executionID], j.state.Truncated[executionID]
 	kept := make([]journalEntry, 0, len(oldEntries))
 	for _, entry := range oldEntries {
 		if entry.Channel == channel && entry.ExecutionID == executionID && entry.Seq != expectedNextSeq {
@@ -538,23 +497,9 @@ func (j *Journal) resyncSequence(channel, executionID string, expectedNextSeq in
 	}
 	j.state.Sequences[key] = expectedNextSeq - 1
 	j.state.Entries = kept
-	drained := channel == "runtime-log"
-	for _, entry := range kept {
-		if entry.Channel == channel && entry.ExecutionID == executionID {
-			drained = false
-			break
-		}
-	}
-	if drained {
-		delete(j.state.LogBytes, executionID)
-		delete(j.state.Truncated, executionID)
-	}
 	if err := j.save(); err != nil {
 		j.state.Sequences[key] = oldSeq
 		j.state.Entries = oldEntries
-		if drained {
-			j.state.LogBytes[executionID], j.state.Truncated[executionID] = oldBytes, oldTruncated
-		}
 		return err
 	}
 	return nil

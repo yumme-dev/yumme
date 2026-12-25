@@ -57,7 +57,7 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 | `--worker-ca-cert` / `--worker-ca-key` | worker 登记签发 CA；留空禁用登记与 worker 网关 |
 | `--worker-cert` / `--worker-key` / `--worker-addr` | worker mTLS 监听的服务端证书与地址（默认 127.0.0.1:8443）；证书文件更新后 30 秒内热加载，无需重启 |
 | `--allow-local-http` | 仅开发：允许回环 HTTP（控制台与对象存储端点都适用）；生产必须 HTTPS |
-| `--victoria-logs-url` | VictoriaLogs HTTP 根地址；构建/运行日志与 worker 事件写入外部存储，保留边界由其保留策略管理。留空时使用进程内内存存储（重启即失） |
+| `--victoria-logs-url` | VictoriaLogs HTTP 根地址；构建日志与 worker 部署事件写入外部存储（应用运行容器日志按需直连 K8s `pods/log` 实时读取，不写入 VictoriaLogs），保留边界由其保留策略管理。留空时构建日志与事件使用进程内内存存储（重启即失） |
 | `--victoria-metrics-url` | VictoriaMetrics HTTP 根地址；运行时指标写入外部存储。留空时使用进程内内存存储（重启即失） |
 | `--victoria-token` | VictoriaLogs/VictoriaMetrics 可选共享 Bearer 令牌（推荐用环境变量 `VICTORIA_TOKEN`） |
 | `--disable-system-status` | 可选关闭「全局管理 → 系统状态」预设只读观测、组件日志入口与平台一键自升级（适用于控制面与客户集群分离的托管控制面形态；开源自部署默认开启） |
@@ -70,7 +70,7 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 
 `yumme-server` 无状态，支持 `replicas >= 2` 多副本部署以消除控制面单点。所有副本共用同一 PostgreSQL、Redis 与对象存储，跨副本协调全部走 Redis，控制台会话不需要粘滞路由：任一副本都能服务 Web、API、CLI 与远程 MCP。
 
-- **副本间协调**：授权写与业务授权读经 PostgreSQL 事务级咨询锁跨副本串行化；11 个单例后台循环（构建对账、产物验证、自动发布、入口探测、观察收敛、源码清理、镜像产物回收、备份调度、备份对账、OAuth 清理、瞬态清理）经 Redis 租约（`yumme:lease:<scope>`）保证每轮至多一个副本执行，副本优雅停机立即释放租约交还存活副本；Redis 短暂不可用时循环整轮跳过（fail-closed），不会多副本重复执行外部探测或清理。
+- **副本间协调**：授权请求在普通数据库事务内经 `Refresh` 实时读取最新权限事实（无全局咨询锁，跨空间并发互不阻塞，撤销提交后对后续事务即时生效）；10 个单例后台循环（构建对账、产物验证、自动发布、观察收敛、源码清理、镜像产物回收、备份调度、备份对账、OAuth 清理、瞬态清理）经 Redis 租约（`yumme:lease:<scope>`）保证每轮至多一个副本执行，副本优雅停机立即释放租约交还存活副本；Redis 短暂不可用时循环整轮跳过（fail-closed），不会多副本重复执行外部清理或对账。
 - **探针与排空**：管理监听 `/healthz` 是轻量存活探针（恒 200，不探依赖），`/readyz` 是就绪探针（先查排空标记，再在 2 秒预算内 ping PostgreSQL 与 Redis，排空或依赖失败返回 503）。副本收到退出信号先置 `/readyz` 为 503 再排空，进行中的请求处理完后退出，k8s Service 与负载均衡按 `/readyz` 摘除流量；健康检查应指向管理监听，不进反向代理。
 - **扩缩容**：All-in-One 安装编辑 `profiles/2c4g.env` / `profiles/standard.env` 中的 `SERVER_REPLICAS`（默认 `1`，HA 设 `2+`）后执行安装，或对已装实例直接 `kubectl -n yumme-system scale deployment/yumme-server --replicas=<N>`；清单内置按主机名的软反亲和，多副本尽量分散到不同节点（单节点多副本仍可运行），生产 HA 建议至少 2 个节点。worker 网关跨副本中继、Git Webhook 频控（30 次/分钟/(IP, token)）与发布退避在多副本下自动经共享 Redis 键生效，无需额外配置。
 
@@ -113,7 +113,7 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 - 网页默认使用本地账号密码。OIDC 身份源在运行期由全局管理员在「全局管理」增删改（多身份源，免重启即时生效）：在身份提供方注册回调地址 `https://<控制台域名>/auth/oidc/callback`，按身份源开启首次登录自动建号（JIT）或为已有账号绑定返回的 `sub`。启动参数 `oidc-issuer` / `oidc-client-id` / `oidc-client-secret`（依赖 `oauth-key`）仅作为首组身份源的引导种子，完整的多 IdP 配置以数据库 `oidc_providers` 为准。绑定以 issuer 和 `sub` 为键，邮箱变化不影响绑定；账号创建与空间成员资格仍由 Yumme 管理。
 - CLI 可在个人「访问令牌」页创建个人访问令牌（PAT，只需名称与有效期，权限与当前账户角色实时一致），随后用 `yumme auth token --server <控制台地址> --token-stdin` 保存。启用 `oauth-key` 后也可执行 `yumme auth login --server <控制台地址>`，通过浏览器确认授权。个人「Agent 连接」可复制统一 MCP 地址并查询、撤销已有连接。
 - 在本地项目目录执行 `yumme use <空间名>/<应用名>`。可用 `yumme env list` 查看实例已配置的全部部署环境。确认运行配置后，`yumme deploy --dry-run` 预览文件与目标，`yumme deploy` 上传、构建、部署并等待结果；`deploy`、`runtime-config`、`status`、`logs`、`metrics` 均支持 `--env <环境ID或标识>` 指定目标环境（留空使用默认环境，涵盖 `deploy create/rollback/restart/stop/start/preview/list/status`）。`--build-only` 停在构建阶段，`--no-wait` 返回构建 ID。两者可组合，异步且只构建。未加 `--build-only` 的异步发布由控制面在构建成功后受理，配置或运行版本在此期间发生变化时会拒绝覆盖。用 `--timeout` 调整本地等待时限。若镜像已由外部 CI（如 GitHub Actions）构建并推送至 GHCR 等镜像仓库，可直接执行 `yumme deploy --image <镜像引用> [--registry <id>] [--env <环境>]`（通过 `YUMME_SERVER` / `YUMME_TOKEN` / `YUMME_WORKSPACE` / `YUMME_APPLICATION` 环境变量即可运行，无需本地目录绑定），完整模板与 AI Agent 清单见 [GitHub CI/CD 接入指南](github-ci-cd.md)。跨环境零重构建晋级可执行 `yumme promote --from <源环境> --to <目标环境> [--release <发布ID>]`，直接复用源发布已验证的不可变镜像摘要并应用目标环境的已确认运行配置。
-- 已关联的目录可用 `yumme status [--env <环境>]` 查看运行状态、`yumme logs [--env <环境>] --follow` 追踪运行日志、`yumme logs --release <发布 ID>` 筛选来源发布、`yumme logs --build <构建 ID>` 查询构建日志，`yumme metrics [--env <环境>]` 查询 CPU 与内存采样。远程 MCP 同样提供 `environment_list`、`app_environments_list`、`app_environment_enable`、`deployment_promote`，以及支持可选 `environmentId` 参数的 `runtime_status`、`runtime_logs`（支持 `releaseId`/`podUid`/`container`/`since`/`until`）、`runtime_metrics`（支持 `since`/`until`）、运行配置、部署与数据库备份工具。
+- 已关联的目录可用 `yumme status [--env <环境>]` 查看运行状态、`yumme logs [--env <环境>] [--pod <Pod名>] [--container <容器>] [--tail <行数>] [--since <时间>] [--previous] [--follow]` 按需直连集群读取运行中容器日志、`yumme logs --build <构建 ID>` 查询构建日志，`yumme metrics [--env <环境>]` 查询 CPU 与内存采样。远程 MCP 同样提供 `environment_list`、`app_environments_list`、`app_environment_enable`、`deployment_promote`，以及支持可选 `environmentId` 参数的 `runtime_status`、`runtime_logs`（支持 `podName`/`container`/`tailLines`/`sinceSeconds`/`sinceTime`/`previous`，同步返回实时 `pods` 列表）、`runtime_metrics`（支持 `since`/`until`）、运行配置、部署与数据库备份工具。
 - 远程 MCP 统一地址为 `https://<控制台域名>/mcp`，可从个人「Agent 连接」复制。同时支持 PAT Bearer 与 OAuth 登录（即使未启用 OAuth，仍可用 PAT 接入），权限实时等同于当前用户在控制台上的角色权限（不含改密码与个人凭证管理）。MCP 可通过 `source_upload_files` 直接提交小规模源码文件（最多 200 个文件、总计 2 MiB），或通过 `source_upload_create` + `HTTP PUT` + `source_upload_complete` 上传大归档，也可使用 CLI 上传的已有快照，并按模块操作工作空间、应用、配置、构建、发布观测及平台管理。
 - OAuth 端点包括 `/.well-known/oauth-authorization-server`、`/oauth/authorize`、`/oauth/token` 和 `/oauth/revoke`，支持的 scope 为 `access` 与 `offline_access`，规范资源为 `<base>/api` 与 `<base>/mcp`。远程 MCP 发布 `/.well-known/oauth-protected-resource/mcp`，支持受管客户端与 CIMD。依赖匿名动态注册的客户端需要预先确认兼容性。真实外部身份提供方与目标 MCP 客户端的兼容性仍需逐一验收。
 
@@ -148,14 +148,14 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 - OAuth 客户端收敛：CIMD 未验证发布者客户端追加资源前校验为实例规范资源（`/api` 或 `/mcp`），单客户端资源数组上限 100；从未建立授权的激活客户端保留 24 小时，由控制面后台清理循环随过期授权请求一并删除。被停用或有授权记录（含已撤销）的客户端保留——停用是管理员意志，删除会被 CIMD 再登记复活。
 - 源码保留：快照与上传各自有到期时间；控制面后台循环每 10 分钟清理过期上传与无引用快照；被构建引用的快照仅删除对象、保留墓碑行；在途构建引用的对象绝不删除。收包临时对象（`source/part/` 前缀）超过 1 小时仍在，视为进程崩溃遗留并回收。数据库是源码清单的事实源：对象丢失后，对应快照读取返回「源码存储不可用，请重新上传」。
 - 审计事件定期清理：保留窗口读取实例设置（保留分组的 `days` 键，默认 90 天，可配 1–36500）；控制面后台循环按 1,000 行有界批次删除过期事件，单批不满即停，不与业务写事务争撞长锁。
-- 运行日志与构建日志存储在 VictoriaLogs，指标采样存储在 VictoriaMetrics；保留边界由两者在客户集群侧的保留策略管理，控制面经 worker mTLS 隧道代理查询。未配置 `--victoria-logs-url` / `--victoria-metrics-url` 时使用进程内内存存储（重启即失），生产实例应配置外部观测后端。
+- 构建日志与部署事件存储在 VictoriaLogs，指标采样存储在 VictoriaMetrics；保留边界由两者在客户集群侧的保留策略管理，控制面经 worker mTLS 隧道代理查询。未配置 `--victoria-logs-url` / `--victoria-metrics-url` 时使用进程内内存存储（重启即失），生产实例应配置外部观测后端。应用运行容器日志改为由 worker 按需直连集群 Kubernetes `pods/log` 实时读取（单次上限 256 KiB、超时 15 秒），不写入 VictoriaLogs 或控制面内存；历史留存边界由节点 kubelet 日志轮转策略管理，已停止应用无运行中容器。
 - 空间管理员可在「应用 → 已归档应用」发起删除。平台等待正在执行的构建结束，再由 worker 清理集群资源。若仍有持久卷，需输入应用名单独确认。删除 PVC 前按存储回收策略核对备份和底层数据影响。清理需要更新后的 worker 和对应 RBAC，worker 离线或版本未更新时任务等待。完成后释放名称，原应用 ID 与审计、历史数据的关联继续保留。
 
 ## 6. 升级与备份
 
 - **控制台一键自升级（推荐用于 `yumme-server` / `yumme-worker` 的小版本升级）**：全局管理员可在「全局管理 → 系统状态」的「平台版本与升级」横幅在线检查新版本（结果缓存 10 分钟，可强制刷新）并一键自升级，安全顺序与实现边界见 [技术文档](technical.md#平台版本检查与一键自升级)：worker 先以新镜像运行一次性数据库迁移 Job（失败或超时自动中止，任何 Deployment 都不会被触碰，现网服务不受影响），再滚动更新 `yumme-server`（`/readyz` 探针保障零停机）与 `yumme-worker`；目标版本仅接受 `vX.Y.Z` 与 `vX.Y.Z-rc.N`，镜像仅从 `--upgrade-image-prefix`（默认 `ghcr.io/yumme-dev`）拼接，升级复用 worker 既有 `deployments: update` 与 `jobs: create/get` RBAC（零新增权限），动作记入 `instance.platform.upgrade` 审计。离线环境用 `--disable-upgrade-check` 关闭在线检查（手动升级不受影响）；托管控制面（`--disable-system-status`）不提供该入口。自升级只更新 `yumme-server` 与 `yumme-worker` 两个 Deployment；k3s 本体与其余清单组件（PostgreSQL、Redis、RustFS、内置仓库、BuildKit、Traefik）仍按重跑安装脚本 / 清单包的路径升级，两种方式可并存。
 - 切换到当前数据库基线时，按下文 [空库重建](#空库重建) 流程更新。开发期数据库结构变化直接合入空库基线 [01_init.sql](../migrations/01_init.sql)（版本 `1`），升级到含基线变更的版本需重建到全新实例；基线冻结后的增量迁移另行按发版版本提供。控制面和 worker 使用同一 Git 版本。
-- worker 为无状态进程：Pod 或宿主重启后事件序号与控制面不一致时，控制面在序号冲突回执中携带期望序号（`WorkerRejection.expected_next_seq`），worker journal 自动播种并重同步 `deployment` / `runtime-log` 通道（详见 [技术文档](technical.md#5-运行观测与平台可观测性)）；升级后 worker 重启不再产生 `SEQUENCE_CONFLICT` 日志噪音。
+- worker 为无状态进程：Pod 或宿主重启后事件序号与控制面不一致时，控制面在序号冲突回执中携带期望序号（`WorkerRejection.expected_next_seq`），worker journal 自动播种并重同步 `deployment` 通道（运行容器日志已改为按需直连 `pods/log`，详见 [技术文档](technical.md#5-运行观测与平台可观测性)）；升级后 worker 重启不再产生 `SEQUENCE_CONFLICT` 日志噪音。
 - **BuildKit 双 DaemonSet 升级说明**：从旧版本（单 `yumme-buildkit` DaemonSet）升级时，重跑安装脚本或重新 apply 新版清单包即可更新为 shared / dedicated 双 DaemonSet（同名 Service、NetworkPolicy 与 ConfigMap 不变，构建流量无感知）；不使用专用构建节点的集群无需其他操作，已打 `yumme.dev/build-only` 标签与污点的专用节点会在清单更新后自动运行 dedicated 层 Pod。
 - 控制面停机排空：`yumme-server` 收到退出信号后先把 `/readyz` 置为 503（负载均衡停止路由新流量），再终结全部容器终端会话（CLOSE 帧经存活的 worker mTLS 流送达），随后关闭 worker 网关并等待流收尾，最后并发 Shutdown 公共、worker 与管理三个 HTTP 监听；进行中的请求先处理完再退出，退出收尾停止后台循环并释放 Redis 租约，把单例循环立即交还存活副本。
 - 备份必须成套：PostgreSQL + master-key。缺任何一个，源码授权/仓库凭据恢复即不完整。对象存储里的源码归档只是上传到构建完成、快照到期之间的缓冲，用户本地仍有源码；建议随数据库同一恢复点备份该桶，但不备份也不阻碍恢复，丢失的快照需要重新上传，已发布的应用不受影响。
@@ -166,7 +166,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 
 | 位置 | 数据与恢复顺序 |
 | --- | --- |
-| 控制面 | 暂停写入后成套备份 PostgreSQL 与启动配置，建议同时备份对象存储的源码桶。先恢复数据库和源码桶，再恢复密钥并启动同版本控制面。保留 master-key 以解密历史配置、构建密钥、仓库凭据及各空间的数据密钥。构建日志、运行日志与指标存于 VictoriaLogs / VictoriaMetrics，随其自身存储的备份与保留策略管理（内存形态下随重建丢失）。 |
+| 控制面 | 暂停写入后成套备份 PostgreSQL 与启动配置，建议同时备份对象存储的源码桶。先恢复数据库和源码桶，再恢复密钥并启动同版本控制面。保留 master-key 以解密历史配置、构建密钥、仓库凭据及各空间的数据密钥。构建日志、部署事件与指标存于 VictoriaLogs / VictoriaMetrics，随其自身存储的备份与保留策略管理（内存形态下随重建丢失）；运行容器日志按需直连集群 `pods/log` 读取，不占用控制面存储。 |
 | worker | 保留 CA 私钥和证书、服务端 TLS 证书，以及 worker 的状态目录和 journal。恢复到同一受管集群时核对节点身份和证书状态。 |
 | 应用运行集群 | 单独备份 k3s 状态、入口证书、镜像仓库的必要历史镜像和应用卷数据。需要应用一致性的卷应先暂停写入，按对应 StorageClass 或存储提供方流程恢复。 |
 

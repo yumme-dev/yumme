@@ -9,6 +9,5 @@ type Emitter interface {
 	BuildEvent(*platformv1.WorkerBuildEvent) error
 	BuildLog(*platformv1.WorkerBuildLog) error
 	Observation(*platformv1.WorkerDeploymentObservation) error
-	RuntimeLog(*platformv1.WorkerRuntimeLog) error
 	RuntimeMetric(*platformv1.WorkerRuntimeMetric) error
 }

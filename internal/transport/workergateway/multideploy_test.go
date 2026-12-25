@@ -102,17 +102,14 @@ func TestCleanupCommandCarriesDeploymentSlotAndEnvironmentSlug(t *testing.T) {
 	}
 }
 
-// Observation, runtime log, and runtime metric frames must round-trip the
-// deployment slot label from the worker envelope onto the deployment inputs.
-func TestGatewayCarriesDeploymentSlotOnObservationLogMetric(t *testing.T) {
+// Observation and runtime metric frames must round-trip the deployment slot
+// label from the worker envelope onto the deployment inputs.
+func TestGatewayCarriesDeploymentSlotOnObservationMetric(t *testing.T) {
 	backend := &fakeRuntimeBackend{}
 	env := setupTLS(t, func(config *Config) { config.Deployments = backend })
 	stream, cancel := openStream(t, env, "301", "worker-1")
 	defer cancel()
 	if _, err := stream.Receive(); err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLog{RuntimeLog: &platformv1.WorkerRuntimeLog{WorkspaceId: "ws", ApplicationId: "app", EnvironmentId: "env-42", DeploymentName: "worker", OperationId: "op", ReleaseId: "rel", Generation: 1, PodUid: "pod-1", Container: "app", RestartCount: 2, Seq: 3, Content: []byte("hello")}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeMetric{RuntimeMetric: &platformv1.WorkerRuntimeMetric{WorkspaceId: "ws", ApplicationId: "app", EnvironmentId: "env-42", DeploymentName: "worker", ReleaseId: "rel", Generation: 1, PodUid: "pod-1", CpuNanoCores: 5, CpuWindowMillis: 1000, MemoryWorkingSetBytes: 4096, CollectedUnixMilli: 1700000000000}}}); err != nil {
@@ -121,7 +118,7 @@ func TestGatewayCarriesDeploymentSlotOnObservationLogMetric(t *testing.T) {
 	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{WorkspaceId: "ws", ApplicationId: "app", EnvironmentId: "env-42", DeploymentName: "worker", OperationId: "op", ReleaseId: "rel", Generation: 1, Seq: 1, Kind: "OBSERVE", CollectedUnixMilli: 1700000000000}}}); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 2; i++ {
 		if _, err := stream.Receive(); err != nil {
 			t.Fatalf("ack %d: %v", i, err)
 		}
@@ -129,7 +126,7 @@ func TestGatewayCarriesDeploymentSlotOnObservationLogMetric(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		backend.mu.Lock()
-		done := len(backend.logs) == 1 && len(backend.metrics) == 1 && len(backend.observations) == 1
+		done := len(backend.metrics) == 1 && len(backend.observations) == 1
 		backend.mu.Unlock()
 		if done {
 			break
@@ -138,9 +135,6 @@ func TestGatewayCarriesDeploymentSlotOnObservationLogMetric(t *testing.T) {
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
-	if len(backend.logs) != 1 || backend.logs[0].DeploymentName != "worker" {
-		t.Fatalf("runtime log deployment slot lost: %+v", backend.logs)
-	}
 	if len(backend.metrics) != 1 || backend.metrics[0].DeploymentName != "worker" {
 		t.Fatalf("runtime metric deployment slot lost: %+v", backend.metrics)
 	}

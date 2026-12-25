@@ -132,14 +132,9 @@ func TestDirectImagePreviewAndCreateNeverVerifyOverNetwork(t *testing.T) {
 		t.Fatalf("直接镜像领取不得访问仓库核实: %d", verifier.calls)
 	}
 
-	// 标签引用无法预先钉住摘要：观察接受空摘要（imageID 未解析）或任一非空摘要。
-	if ack, err := e.service.ApplyObservation(ctx, e.worker, readyEvent(r, 1)); err != nil || ack.State != VerifyingIngress {
-		t.Fatalf("空摘要观察未受理: %#v %v", ack, err)
-	}
-	for _, domain := range r.Release.Domains {
-		if err := e.service.ApplyProbe(ctx, ProbeEvidence{WorkspaceID: "201", ApplicationID: "301", OperationID: r.Operation.ID, Generation: r.Operation.Generation, Domain: domain, Path: "/health", PodUID: "pod-" + r.Release.ID, TLSVerified: true, Healthy: true, ObservedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
-		}
+	// Direct tag reference cannot pin a digest: ready observation converges immediately.
+	if ack, err := e.service.ApplyObservation(ctx, e.worker, readyEvent(r, 1)); err != nil || ack.State != Succeeded {
+		t.Fatalf("空摘要观察未收敛 SUCCEEDED: %#v %v", ack, err)
 	}
 	if v := status(t, e); v.ObservedState != "RUNNING" {
 		t.Fatalf("直接镜像发布未收敛为运行: %#v", v)
@@ -160,13 +155,8 @@ func TestDirectImageObservationAcceptsAnyResolvedDigest(t *testing.T) {
 	r := directImage(t, e, "301", "one", "nginx:alpine", "")
 	event := readyEvent(r, 1)
 	event.Digest = "sha256:" + strings.Repeat("c", 64)
-	if ack, err := e.service.ApplyObservation(ctx, e.worker, event); err != nil || ack.State != VerifyingIngress {
-		t.Fatalf("非空摘要观察未受理: %#v %v", ack, err)
-	}
-	for _, domain := range r.Release.Domains {
-		if err := e.service.ApplyProbe(ctx, ProbeEvidence{WorkspaceID: "201", ApplicationID: "301", OperationID: r.Operation.ID, Generation: r.Operation.Generation, Domain: domain, Path: "/health", PodUID: event.PodUID, TLSVerified: true, Healthy: true, ObservedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
-		}
+	if ack, err := e.service.ApplyObservation(ctx, e.worker, event); err != nil || ack.State != Succeeded {
+		t.Fatalf("非空摘要观察未收敛 SUCCEEDED: %#v %v", ack, err)
 	}
 	if v := status(t, e); v.ObservedState != "RUNNING" {
 		t.Fatalf("摘要钉住之外的直接镜像未收敛: %#v", v)
@@ -189,8 +179,8 @@ func TestDirectImageDigestPinnedRequiresExactDigest(t *testing.T) {
 		t.Fatalf("摘要不一致观察应受理但停留等待: %#v %v", ack, err)
 	}
 	right := readyEvent(r, 2)
-	if ack, err := e.service.ApplyObservation(ctx, e.worker, right); err != nil || ack.State != VerifyingIngress {
-		t.Fatalf("摘要一致观察未受理: %#v %v", ack, err)
+	if ack, err := e.service.ApplyObservation(ctx, e.worker, right); err != nil || ack.State != Succeeded {
+		t.Fatalf("摘要一致观察未收敛 SUCCEEDED: %#v %v", ack, err)
 	}
 }
 
@@ -279,11 +269,6 @@ func TestDirectImageRollbackPreservesReference(t *testing.T) {
 	if _, err := e.service.ApplyObservation(ctx, e.worker, directEvent); err != nil {
 		t.Fatal(err)
 	}
-	for _, domain := range direct.Release.Domains {
-		if err := e.service.ApplyProbe(ctx, ProbeEvidence{WorkspaceID: "201", ApplicationID: "301", OperationID: direct.Operation.ID, Generation: direct.Operation.Generation, Domain: domain, Path: "/health", PodUID: directEvent.PodUID, TLSVerified: true, Healthy: true, ObservedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	current := status(t, e)
 
 	// 回滚到构建产物发布：image_ref 保持为空，构建产物列恢复非 NULL。
@@ -366,11 +351,6 @@ func TestArm64RuntimeNodeArtifactAndDirectImage(t *testing.T) {
 	if _, err = e.service.ApplyObservation(ctx, e.worker, observe(artifact, 1)); err != nil {
 		t.Fatal(err)
 	}
-	for _, domain := range artifact.Release.Domains {
-		if err := e.service.ApplyProbe(ctx, ProbeEvidence{WorkspaceID: "201", ApplicationID: "302", OperationID: artifact.Operation.ID, Generation: artifact.Operation.Generation, Domain: domain, Path: "/health", PodUID: "pod-" + artifact.Release.ID, TLSVerified: true, Healthy: true, ObservedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if v, err := e.service.GetStatus(ctx, e.root, "201", "302"); err != nil || v.ObservedState != "RUNNING" {
 		t.Fatalf("arm64产物未收敛为运行: %#v %v", v, err)
 	}
@@ -391,11 +371,6 @@ func TestArm64RuntimeNodeArtifactAndDirectImage(t *testing.T) {
 	directEvent := Observation{WorkspaceID: "201", ApplicationID: "301", OperationID: direct.Operation.ID, ReleaseID: direct.Release.ID, Generation: direct.Operation.Generation, Seq: 1, ClusterUID: "node-uid", DeploymentUID: "deployment-uid", PodUID: "pod-" + direct.Release.ID, CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true, ServiceEndpoints: true, Kind: "OBSERVED", CollectedAt: time.Now().UTC()}
 	if _, err = e.service.ApplyObservation(ctx, e.worker, directEvent); err != nil {
 		t.Fatal(err)
-	}
-	for _, domain := range direct.Release.Domains {
-		if err := e.service.ApplyProbe(ctx, ProbeEvidence{WorkspaceID: "201", ApplicationID: "301", OperationID: direct.Operation.ID, Generation: direct.Operation.Generation, Domain: domain, Path: "/health", PodUID: directEvent.PodUID, TLSVerified: true, Healthy: true, ObservedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
-		}
 	}
 	if v, err := e.service.GetStatus(ctx, e.root, "201", "301"); err != nil || v.ObservedState != "RUNNING" {
 		t.Fatalf("arm64直接镜像未收敛为运行: %#v %v", v, err)

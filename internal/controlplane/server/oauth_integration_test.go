@@ -217,7 +217,7 @@ func TestOAuthHTTPAndMCPWiring(t *testing.T) {
 		if res.StatusCode != 200 || !bytes.Contains(data, []byte(`"yumme"`)) {
 			t.Fatalf("MCP initialize: %d %s", res.StatusCode, data)
 		}
-		for tool, field := range map[string]string{"runtime_logs": "resumeCursor", "runtime_metrics": "samples"} {
+		for tool, field := range map[string]string{"runtime_logs": "pods", "runtime_metrics": "samples"} {
 			body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": map[string]any{"workspaceId": workspaceID, "applicationId": appID}}})
 			req, _ := http.NewRequest(http.MethodPost, resource, bytes.NewReader(body))
 			req.Header.Set("Authorization", "Bearer "+cred)

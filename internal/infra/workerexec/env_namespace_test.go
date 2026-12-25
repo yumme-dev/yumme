@@ -106,9 +106,9 @@ func TestDeployDevEnvironmentNamespaceAndEchoesEnvironmentId(t *testing.T) {
 		t.Fatalf("Deploy in dev-team returned error: %v", err)
 	}
 
-	// Wait for sidecar logs and metrics from dev-team.
+	// Wait for sidecar metrics from dev-team.
 	waitFor(t, 3*time.Second, func() bool {
-		return len(emitter.runtimeLogsList()) > 0 && len(emitter.runtimeMetricsList()) > 0
+		return len(emitter.runtimeMetricsList()) > 0
 	})
 	executor.StopAllCollectors()
 
@@ -119,11 +119,6 @@ func TestDeployDevEnvironmentNamespaceAndEchoesEnvironmentId(t *testing.T) {
 	for _, obs := range observations {
 		if obs.EnvironmentId != "env-dev-1" {
 			t.Fatalf("observation must echo EnvironmentId=env-dev-1, got %+v", obs)
-		}
-	}
-	for _, logItem := range emitter.runtimeLogsList() {
-		if logItem.EnvironmentId != "env-dev-1" {
-			t.Fatalf("runtime log must echo EnvironmentId=env-dev-1, got %+v", logItem)
 		}
 	}
 	for _, metric := range emitter.runtimeMetricsList() {

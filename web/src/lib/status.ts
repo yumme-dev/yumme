@@ -165,8 +165,6 @@ export function deploymentStateMeta(state?: string): StatusMeta {
       return { label: "应用变更中", tone: "info", pulse: true };
     case "WAITING_READY":
       return { label: "等待实例就绪", tone: "info", pulse: true };
-    case "VERIFYING_INGRESS":
-      return { label: "验证访问入口", tone: "info", pulse: true };
     case "RECONCILING":
       return { label: "核对结果中", tone: "info", pulse: true };
     case "FAILED":

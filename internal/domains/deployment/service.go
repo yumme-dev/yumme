@@ -34,10 +34,9 @@ type Service struct {
 	configs  RuntimeConfigs
 	builds   BuildFacts
 	verifier Verifier
-	// logs/metrics 是 VictoriaLogs/VictoriaMetrics 门面：运行容器日志与运行
-	// 观察事件走 logs，CPU/内存采样走 metrics。运行观察、日志块、采样不再落
-	// 关系表，旧 runtime_observations/runtime_log_chunks/runtime_metric_samples
-	// 表已从 30 表基线移除。
+	// logs/metrics are the VictoriaLogs/VictoriaMetrics facades: runtime
+	// observation events go through logs, and CPU/memory samples go through
+	// metrics. Runtime logs are fetched on demand from the node worker.
 	logs    victoria.LogStore
 	metrics victoria.MetricStore
 	// resumeMu/resumeBackoff 保护观察恢复命令的合成退避（进程内状态）：同一
@@ -52,62 +51,23 @@ type Service struct {
 	publishMu      sync.Mutex
 	publishBackoff map[string]time.Time
 	redis          *goredis.Client
-	// logStripes/metricStripes are the bounded in-process ingestion caches for
-	// the out-of-transaction observability path: striped per-stream locks let
-	// chunks of the same stream serialize on the tail facts while unrelated
-	// applications keep ingesting in parallel. Entries are derived facts only
-	// (they re-seed from the victoria store), so the process stays stateless.
-	logStripes    [observabilityCacheStripes]logStreamStripe
+	// metricStripes is the bounded in-process deduplication cache for the
+	// out-of-transaction runtime metric ingestion path. Entries are derived
+	// facts only (they re-seed from the victoria store), so the process stays
+	// stateless.
 	metricStripes [observabilityCacheStripes]metricSampleStripe
 }
 
 const (
-	// observabilityCacheStripes is the stripe count for the ingestion caches:
-	// the stream key hashes onto one stripe whose mutex serializes that
-	// stripe's streams, so concurrent chunks of one pod/container stream never
-	// race on the cached tail seq while unrelated streams stay lock-free.
+	// observabilityCacheStripes is the stripe count for the metric ingestion
+	// cache so concurrent samples of one pod serialize while unrelated pods
+	// stay lock-free.
 	observabilityCacheStripes = 64
-	// observabilityCacheEntries bounds the total number of cached stream and
-	// metric facts across all stripes; memory can never grow unbounded no
-	// matter how many distinct pods report.
+	// observabilityCacheEntries bounds the total number of cached metric facts
+	// across all stripes; memory can never grow unbounded no matter how many
+	// distinct pods report.
 	observabilityCacheEntries = 4096
-	// runtimeLogReplayWindow bounds the recent-chunk ring cached per stream:
-	// replays of seqs inside this window are decided from memory, older
-	// replays fall back to a bounded victoria tail query on the rare path.
-	runtimeLogReplayWindow = 64
 )
-
-// logStreamKey identifies one runtime log chunk stream: the exact tuple the
-// victoria store uses for stream identity. DeploymentName keeps parallel
-// "default"/"worker" pods of one environment from sharing cache state.
-type logStreamKey struct {
-	WorkspaceID, ApplicationID, EnvironmentID, DeploymentName, PodUID, Container string
-	RestartCount                                                                 int32
-}
-
-// logChunkFacts are the cached per-chunk contiguity facts of one stored
-// runtime log chunk.
-type logChunkFacts struct {
-	seq             int64
-	hash, releaseID string
-	truncated       bool
-}
-
-// logStreamState caches one stream's tail facts (highest stored seq) plus a
-// bounded ring of recent chunks so idempotent replays are answered from
-// memory. Derived facts only: a cold cache re-seeds from LatestRuntimeLog.
-type logStreamState struct {
-	lastSeq             int64
-	lastHash, releaseID string
-	lastTruncated       bool
-	replay              []logChunkFacts
-}
-
-// logStreamStripe owns the map segment and mutex of one cache stripe.
-type logStreamStripe struct {
-	mu      sync.Mutex
-	streams map[logStreamKey]*logStreamState
-}
 
 // runtimeMetricKey is the metric idempotency key: one pod's sample at one
 // millisecond collection instant within one environment deployment slot.
@@ -141,56 +101,6 @@ func observabilityStripeIndex(seed string, index uint32) int {
 		h *= 16777619
 	}
 	return int((h ^ index) % observabilityCacheStripes)
-}
-
-// contentFingerprint hashes one log chunk body for cached duplicate
-// comparison; raw content never stays in the cache.
-func contentFingerprint(content []byte) string {
-	sum := sha256.Sum256(content)
-	return hex.EncodeToString(sum[:])
-}
-
-// logStreamStateFor returns the cached state for one stream, seeding the tail
-// facts from LatestRuntimeLog (a single-tail query) on a cold cache. Runs
-// under the stripe mutex: the seeding HTTP call serializes only streams of
-// the same stripe, and every later chunk of the stream reuses the cached
-// tail. When the stripe is full it resets wholesale (simple eviction): the
-// cache only accelerates the contiguity decision, so a cold re-seed is always
-// safe and memory stays bounded.
-func (s *Service) logStreamStateFor(ctx context.Context, stripe *logStreamStripe, key logStreamKey) (*logStreamState, error) {
-	if state, ok := stripe.streams[key]; ok {
-		return state, nil
-	}
-	// Cold cache re-seeds from LatestRuntimeLogForSlot — a single slot-scoped
-	// tail query, never a full-stream scan. Both victoria implementations
-	// provide the slot lookup; any custom LogStore without it falls back to
-	// the unscoped LatestRuntimeLog (identity already includes env+deployment
-	// for pod streams, so unscoped matching stays exact).
-	var (
-		tail *victoria.RuntimeLogEntry
-		err  error
-	)
-	if slotLogs, ok := s.logs.(slotLatestRuntimeLogStore); ok {
-		tail, err = slotLogs.LatestRuntimeLogForSlot(ctx, key.WorkspaceID, key.ApplicationID, key.EnvironmentID, key.DeploymentName, key.PodUID, key.Container, key.RestartCount)
-	} else {
-		tail, err = s.logs.LatestRuntimeLog(ctx, key.WorkspaceID, key.ApplicationID, key.PodUID, key.Container, key.RestartCount)
-	}
-	if err != nil {
-		return nil, err
-	}
-	state := &logStreamState{}
-	if tail != nil {
-		state.lastSeq = tail.Seq
-		state.lastHash = contentFingerprint([]byte(tail.Content))
-		state.lastTruncated = tail.Truncated
-		state.releaseID = tail.ReleaseID
-		state.replay = append(state.replay, logChunkFacts{seq: tail.Seq, hash: state.lastHash, releaseID: tail.ReleaseID, truncated: tail.Truncated})
-	}
-	if stripe.streams == nil || len(stripe.streams) >= observabilityCacheEntries/observabilityCacheStripes {
-		stripe.streams = make(map[logStreamKey]*logStreamState)
-	}
-	stripe.streams[key] = state
-	return state, nil
 }
 
 // metricSampleLoad returns the cached facts for one sample key under the

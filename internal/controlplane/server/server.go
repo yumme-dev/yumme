@@ -422,7 +422,11 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	mount(transport.NewInventoryHandler(inventoryService, log, observer, rpcOptions...))
 	mount(transport.NewBuildHandler(buildService, log, rpcOptions...))
 	mount(transport.NewBuildSecretHandler(secretService, log, rpcOptions...))
-	mount(transport.NewDeploymentHandler(deploymentService, log, rpcOptions...))
+	var runtimeLogs transport.RuntimeLogReader
+	if gateway != nil {
+		runtimeLogs = gateway
+	}
+	mount(transport.NewDeploymentHandler(deploymentService, runtimeLogs, log, rpcOptions...))
 	mount(transport.NewGitSourceHandler(gitSourceService, buildService, log, rpcOptions...))
 	mount(transport.NewBackupHandler(backupService, log, rpcOptions...))
 	mount(transport.NewCatalogHandler(transport.CatalogDeps{Workspaces: workspaceService, Applications: applicationService, RuntimeConfigs: configService, Deployments: deploymentService, Inventory: inventoryService, Catalog: catalogService}, log, rpcOptions...))
@@ -468,6 +472,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		Sources:        sources,
 		Builds:         buildService,
 		Deployments:    deploymentService,
+		RuntimeLogs:    runtimeLogs,
 		GitSources:     gitSourceService,
 		Inventory:      inventoryService,
 		Audit:          auditService,

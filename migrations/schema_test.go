@@ -1193,6 +1193,9 @@ func TestMultiDeploymentUniqueKeys(t *testing.T) {
 	expectAccepted(t, db, "active operation of the default deployment",
 		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
 		 VALUES (1, 1, 1, 1, 'DEPLOY', 'QUEUED')`)
+	expectRejected(t, db, codeCheckViolation, "removed VERIFYING_INGRESS operation state",
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
+		 VALUES (1, 99, 1, 1, 'DEPLOY', 'VERIFYING_INGRESS')`)
 	expectRejected(t, db, codeUniqueViolation, "second active operation of the default deployment",
 		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
 		 VALUES (1, 1, 2, 2, 'DEPLOY', 'QUEUED')`)

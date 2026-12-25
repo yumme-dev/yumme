@@ -55,6 +55,8 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		return g.receiveCleanup(ctx, s, payload.ApplicationCleanupResult)
 	case *platformv1.WorkerEnvelope_SystemLogResponse:
 		return g.receiveSystemLogResponse(s, payload.SystemLogResponse)
+	case *platformv1.WorkerEnvelope_RuntimeLogResponse:
+		return g.receiveRuntimeLogResponse(s, payload.RuntimeLogResponse)
 	case *platformv1.WorkerEnvelope_MachineBuildConfigResponse:
 		return g.receiveMachineBuildConfigResponse(s, payload.MachineBuildConfigResponse)
 	case *platformv1.WorkerEnvelope_Heartbeat:
@@ -105,23 +107,6 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 			return g.reject(s, "deployment", value.OperationId, value.Seq, err)
 		}
 		return g.ack(s, "deployment", value.OperationId, ack.Seq, ack.Duplicate, ack.State)
-	case *platformv1.WorkerEnvelope_RuntimeLog:
-		if g.config.Deployments == nil {
-			return workerprotocol.ErrProtocol
-		}
-		value := payload.RuntimeLog
-		if value == nil || len(value.Content) > workerprotocol.RuntimeLogMaxChunkBytes {
-			return workerprotocol.ErrProtocol
-		}
-		id, err := workerprotocol.RuntimeLogStreamID(value)
-		if err != nil {
-			return err
-		}
-		ack, err := g.config.Deployments.ApplyRuntimeLog(ctx, deploymentIdentity(s.identity, s.certificate), deployment.RuntimeLogInput{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, EnvironmentID: value.EnvironmentId, DeploymentName: value.DeploymentName, OperationID: value.OperationId, ReleaseID: value.ReleaseId, PodReleaseID: value.PodReleaseId, Generation: value.Generation, PodUID: value.PodUid, Container: value.Container, RestartCount: value.RestartCount, Seq: value.Seq, Content: value.Content, Truncated: value.Truncated})
-		if err != nil {
-			return g.reject(s, "runtime-log", id, value.Seq, err)
-		}
-		return g.ack(s, "runtime-log", id, ack.Seq, ack.Duplicate, ack.State)
 	case *platformv1.WorkerEnvelope_RuntimeMetric:
 		if g.config.Deployments == nil {
 			return workerprotocol.ErrProtocol

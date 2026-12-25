@@ -2,7 +2,6 @@ package victoria
 
 import (
 	"context"
-	"strings"
 	"sync"
 )
 
@@ -16,19 +15,17 @@ const defaultMemoryCap = 10000
 // not configured.
 //
 // Writes are deduplicated idempotently on the same keys the domain kernel
-// uses: (attempt_id, seq) for build logs, (workspace_id, application_id,
-// pod_uid, container, restart_count, seq) for runtime logs, (stream, ref_id,
-// seq) for events and (pod_uid, collected_at) for metric samples. Re-writing a
-// key replaces the stored entry in place (identical content stays
-// idempotent, conflicting content is last-writer-wins). When a kind grows
-// beyond its cap, the oldest entries are trimmed.
+// uses: (attempt_id, seq) for build logs, (stream, ref_id, seq) for events and
+// (pod_uid, collected_at) for metric samples. Re-writing a key replaces the
+// stored entry in place (identical content stays idempotent, conflicting
+// content is last-writer-wins). When a kind grows beyond its cap, the oldest
+// entries are trimmed.
 type MemoryStore struct {
-	mu          sync.RWMutex
-	maxPerKind  int
-	buildLogs   []BuildLogEntry
-	runtimeLogs []RuntimeLogEntry
-	events      []EventEntry
-	metrics     []RuntimeMetricSample
+	mu         sync.RWMutex
+	maxPerKind int
+	buildLogs  []BuildLogEntry
+	events     []EventEntry
+	metrics    []RuntimeMetricSample
 }
 
 // NewMemoryStore returns an empty MemoryStore. A non-positive
@@ -54,17 +51,6 @@ func trimEntries[T any](entries []T, max int) []T {
 
 func sameBuildLogKey(a, b BuildLogEntry) bool {
 	return a.AttemptID == b.AttemptID && a.Seq == b.Seq
-}
-
-func sameRuntimeLogKey(a, b RuntimeLogEntry) bool {
-	return a.WorkspaceID == b.WorkspaceID &&
-		a.ApplicationID == b.ApplicationID &&
-		a.EnvironmentID == b.EnvironmentID &&
-		a.DeploymentName == b.DeploymentName &&
-		a.PodUID == b.PodUID &&
-		a.Container == b.Container &&
-		a.RestartCount == b.RestartCount &&
-		a.Seq == b.Seq
 }
 
 func sameEventKey(a, b EventEntry) bool {
@@ -131,125 +117,6 @@ func (s *MemoryStore) QueryBuildLogs(_ context.Context, q BuildLogQuery) ([]Buil
 		out = out[:limit]
 	}
 	return out, nil
-}
-
-// WriteRuntimeLog implements LogStore.
-func (s *MemoryStore) WriteRuntimeLog(_ context.Context, entries ...RuntimeLogEntry) error {
-	if len(entries) == 0 {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, e := range entries {
-		replaced := false
-		for i := range s.runtimeLogs {
-			if sameRuntimeLogKey(s.runtimeLogs[i], e) {
-				s.runtimeLogs[i] = e
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			s.runtimeLogs = append(s.runtimeLogs, e)
-		}
-	}
-	s.runtimeLogs = trimEntries(s.runtimeLogs, s.maxPerKind)
-	return nil
-}
-
-// QueryRuntimeLogs implements LogStore. Every non-empty filter is applied;
-// Search matches entries whose content contains it as a substring; Since and
-// Until bound the timestamp inclusively.
-func (s *MemoryStore) QueryRuntimeLogs(_ context.Context, q RuntimeLogQuery) ([]RuntimeLogEntry, error) {
-	if q.WorkspaceID == "" || q.ApplicationID == "" {
-		return nil, ErrMissingScope
-	}
-	limit := clampLimit(q.Limit)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]RuntimeLogEntry, 0, len(s.runtimeLogs))
-	for _, e := range s.runtimeLogs {
-		if e.WorkspaceID != q.WorkspaceID || e.ApplicationID != q.ApplicationID {
-			continue
-		}
-		if q.EnvironmentID != "" && e.EnvironmentID != q.EnvironmentID {
-			continue
-		}
-		if q.DeploymentName != "" && e.DeploymentName != q.DeploymentName {
-			continue
-		}
-		if q.ReleaseID != "" && e.ReleaseID != q.ReleaseID {
-			continue
-		}
-		if q.PodUID != "" && e.PodUID != q.PodUID {
-			continue
-		}
-		if q.Container != "" && e.Container != q.Container {
-			continue
-		}
-		if !q.Since.IsZero() && e.Timestamp.Before(q.Since) {
-			continue
-		}
-		if !q.Until.IsZero() && e.Timestamp.After(q.Until) {
-			continue
-		}
-		if q.Search != "" && !strings.Contains(e.Content, q.Search) {
-			continue
-		}
-		out = append(out, e)
-	}
-	sortRuntimeLogs(out)
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
-}
-
-// LatestRuntimeLog implements LogStore. It returns the entry with the highest
-// Seq for the exact (workspace, application, pod, container, restart_count)
-// stream, or (nil, nil) when the stream has no stored entries. The returned
-// pointer references a copy, never the stored entry. It delegates to the
-// unscoped variant of LatestRuntimeLogForSlot.
-func (s *MemoryStore) LatestRuntimeLog(ctx context.Context, workspaceID, applicationID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
-	return s.LatestRuntimeLogForEnv(ctx, workspaceID, applicationID, "", podUID, container, restartCount)
-}
-
-// LatestRuntimeLogForEnv narrows LatestRuntimeLog to a single deployment
-// environment when environmentID is non-empty; empty environmentID preserves
-// legacy unscoped matching. It delegates to LatestRuntimeLogForSlot without a
-// deployment filter.
-func (s *MemoryStore) LatestRuntimeLogForEnv(ctx context.Context, workspaceID, applicationID, environmentID, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
-	return s.LatestRuntimeLogForSlot(ctx, workspaceID, applicationID, environmentID, "", podUID, container, restartCount)
-}
-
-// LatestRuntimeLogForSlot narrows LatestRuntimeLog to one deployment slot:
-// non-empty environmentID and deploymentName each add an exact filter, empty
-// values preserve legacy unscoped matching.
-func (s *MemoryStore) LatestRuntimeLogForSlot(_ context.Context, workspaceID, applicationID, environmentID, deploymentName, podUID, container string, restartCount int32) (*RuntimeLogEntry, error) {
-	if workspaceID == "" || applicationID == "" || podUID == "" || container == "" {
-		return nil, ErrMissingScope
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var best *RuntimeLogEntry
-	for i := range s.runtimeLogs {
-		e := &s.runtimeLogs[i]
-		if e.WorkspaceID != workspaceID || e.ApplicationID != applicationID ||
-			e.PodUID != podUID || e.Container != container || e.RestartCount != restartCount {
-			continue
-		}
-		if environmentID != "" && e.EnvironmentID != environmentID {
-			continue
-		}
-		if deploymentName != "" && e.DeploymentName != deploymentName {
-			continue
-		}
-		if best == nil || e.Seq > best.Seq {
-			copied := *e
-			best = &copied
-		}
-	}
-	return best, nil
 }
 
 // WriteEvent implements LogStore. Event streams are validated for parity with

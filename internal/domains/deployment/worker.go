@@ -462,19 +462,10 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				}
 			case !op.KubernetesReady:
 				state.ObservedState = "UNHEALTHY"
-			case placement.RuntimeType == runtimeconfig.TypeHTTP:
-				// A new Pod must never inherit the old Pod's ingress success:
-				// drop to UNKNOWN so the control-plane probe re-verifies the
-				// entry for the new Pod. A periodic heartbeat from the same
-				// healthy Pod keeps RUNNING and only refreshes the observation
-				// timestamp, so 90s staleness never flips a healthy app to
-				// UNKNOWN while heartbeats keep arriving.
-				if state.ObservedState == "RUNNING" && state.PodUID != "" && state.PodUID == event.PodUID {
-					serve(&state, &op)
-				} else {
-					state.ObservedState = Unknown
-				}
 			default:
+				// All runtime types (HTTP, TCP, WORKER) converge on ready
+				// Kubernetes observation evidence without waiting for a
+				// control-plane public HTTPS probe.
 				serve(&state, &op)
 			}
 			if err = tx.Save(&op).Error; err != nil {
@@ -527,13 +518,9 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			op.KubernetesReady = ready
 			op.PodUID = event.PodUID
 			if ready {
-				if placement.RuntimeType == runtimeconfig.TypeHTTP {
-					op.State = VerifyingIngress
-				} else {
-					serve(&state, &op)
-					if err = finish(tx, &state, &op, Succeeded); err != nil {
-						return err
-					}
+				serve(&state, &op)
+				if err = finish(tx, &state, &op, Succeeded); err != nil {
+					return err
 				}
 			} else {
 				op.State = WaitingReady
@@ -680,160 +667,6 @@ func (s *Service) scheduleRecovery(tx *gorm.DB, state *stateRecord, failed opera
 		return err
 	}
 	return audit.Record(tx, failed.CreatedBy, "application.deployment.recovery", "deployment_operation", op.ID, &op.WorkspaceID, &op.ApplicationID)
-}
-
-func (s *Service) ProbeTargets(ctx context.Context, limit int) ([]ProbeTarget, error) {
-	if limit < 1 || limit > 100 {
-		return nil, authorization.ErrInvalid
-	}
-	result := []ProbeTarget{}
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var ops []operationRecord
-		// 同代可有多个 SUCCEEDED 操作（同产物重部署）：按应用取最新一条作探测
-		// 目标——历史操作过期后 ApplyProbe 必被拒绝，混入目标会令探测循环卡在
-		// 最旧记录上，永远轮不到当前 serving 操作。
-		// 排序把待验证发布（active VERIFYING_INGRESS）排在运行巡检（SUCCEEDED
-		// 复探测）之前：已发布成功且频繁出证的应用不得长期占满批次，把停在
-		// VERIFYING_INGRESS 的发布饿死在窗口外；巡检按最近一次探测证据时间
-		// 升序轮转（未探测过的最先），每轮优先补最久未探测的目标。
-		// 【dialect note】ASC NULLS FIRST is PostgreSQL syntax; MySQL sorts NULL
-		// first ascending by default, so the clause can be dropped there. The
-		// monitoring rotation key is now the in-place probe evidence on
-		// application_domain_claims: MIN(last_probed_at) covers the domains this
-		// operation probed most recently (via the last_probe_operation_id
-		// back-reference), and unprobed operations sort first with a NULL key.
-		if err := tx.Table("deployment_operations AS o").Select("o.*").Joins("JOIN application_runtime_states s ON s.workspace_id = o.workspace_id AND s.application_id = o.application_id AND s.environment_id = o.environment_id AND s.deployment_name = o.deployment_name AND s.generation = o.generation AND s.desired_release_id = o.release_id").Where("o.kubernetes_ready = TRUE AND o.action <> 'STOP' AND ((o.active = TRUE AND o.state = ?) OR (o.state = ? AND s.active_operation_id IS NULL)) AND o.id = (SELECT MAX(o2.id) FROM deployment_operations o2 WHERE o2.workspace_id = o.workspace_id AND o2.application_id = o.application_id AND o2.environment_id = o.environment_id AND o2.deployment_name = o.deployment_name AND o2.generation = o.generation)", VerifyingIngress, Succeeded).Order(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN o.active = TRUE AND o.state = ? THEN 0 ELSE 1 END, (SELECT MIN(c.last_probed_at) FROM application_domain_claims c WHERE c.workspace_id = o.workspace_id AND c.application_id = o.application_id AND c.environment_id = o.environment_id AND c.deployment_name = o.deployment_name AND c.last_probe_operation_id = o.id) ASC NULLS FIRST, o.id ASC", Vars: []interface{}{VerifyingIngress}}}).Limit(limit).Find(&ops).Error; err != nil {
-			return err
-		}
-		for _, op := range ops {
-			release, err := readRelease(tx, op.WorkspaceID, op.ApplicationID, op.ReleaseID)
-			if err != nil {
-				return err
-			}
-			// Only HTTP deployments are ingress-probed: TCP/WORKER releases
-			// carry no entry domains and converge directly on Kubernetes
-			// evidence. The explicit skip guarantees TCP is never targeted even
-			// if domain data drifted.
-			if release.PlacementSnapshot.RuntimeType != runtimeconfig.TypeHTTP {
-				continue
-			}
-			material, err := s.materializeForSlot(tx, op.WorkspaceID, op.ApplicationID, op.EnvironmentID, op.DeploymentName, release.RuntimeConfigRevision)
-			if err != nil {
-				return err
-			}
-			for _, domain := range release.Domains {
-				// 连接固定走平台管理的默认域名：自定义域名公网解析可能仍指向
-				// 旧站点，直连会把旧站点的 2xx 响应误记为本次发布的证据；默认
-				// 域名的 DNS 由平台管理，连接必然终止在平台入口。快照缺省时
-				// 退回直连（历史数据兜底）。
-				connect := release.PlacementSnapshot.DefaultDomain
-				if connect == "" {
-					connect = domain
-				}
-				result = append(result, ProbeTarget{WorkspaceID: op.WorkspaceID, ApplicationID: op.ApplicationID, EnvironmentID: op.EnvironmentID, DeploymentName: naming.NormalizeDeploymentSlug(op.DeploymentName), OperationID: op.ID, ReleaseID: op.ReleaseID, Generation: op.Generation, Domain: domain, ConnectDomain: connect, Path: material.View.Probe.Path, PodUID: op.PodUID})
-			}
-		}
-		return nil
-	})
-	return result, err
-}
-func (s *Service) ApplyProbe(ctx context.Context, e ProbeEvidence) error {
-	if e.Generation < 1 || e.PodUID == "" || e.ObservedAt.IsZero() || e.ObservedAt.After(time.Now().Add(30*time.Second)) || time.Since(e.ObservedAt) > time.Minute {
-		return authorization.ErrInvalid
-	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockApplication(tx, e.WorkspaceID, e.ApplicationID); err != nil {
-			return err
-		}
-		var op operationRecord
-		if err := tx.First(&op, "id = ? AND workspace_id = ? AND application_id = ?", e.OperationID, e.WorkspaceID, e.ApplicationID).Error; err != nil {
-			return missing(err)
-		}
-		if e.EnvironmentID != "" && e.EnvironmentID != op.EnvironmentID {
-			return authorization.ErrDenied
-		}
-		// 探测证据必须来自操作冻结的部署槽位；空标签兼容旧版探测器。
-		if e.DeploymentName != "" && naming.NormalizeDeploymentSlug(e.DeploymentName) != op.DeploymentName {
-			return authorization.ErrDenied
-		}
-		state, err := readState(tx, e.WorkspaceID, e.ApplicationID, op.EnvironmentID, op.DeploymentName)
-		if err != nil {
-			return err
-		}
-		monitoring := op.State == Succeeded && state.ActiveOperationID == nil && state.DesiredState == Run
-		pending := op.Active && text(state.ActiveOperationID) == op.ID && op.State == VerifyingIngress
-		if state.Generation != e.Generation || text(state.DesiredReleaseID) != op.ReleaseID || (!monitoring && !pending) || !op.KubernetesReady || op.PodUID != e.PodUID || op.LastObservedAt == nil || e.ObservedAt.Before(*op.LastObservedAt) || time.Since(*op.LastObservedAt) > 90*time.Second {
-			return ErrStaleObservation
-		}
-		release, err := readRelease(tx, e.WorkspaceID, e.ApplicationID, op.ReleaseID)
-		if err != nil {
-			return err
-		}
-		if release.PlacementSnapshot.RuntimeType != runtimeconfig.TypeHTTP {
-			return authorization.ErrInvalid
-		}
-		material, err := s.materializeForSlot(tx, e.WorkspaceID, e.ApplicationID, op.EnvironmentID, op.DeploymentName, release.RuntimeConfigRevision)
-		if err != nil {
-			return err
-		}
-		if material.View.Probe.Path != e.Path {
-			return authorization.ErrDenied
-		}
-		found := false
-		for _, domain := range release.Domains {
-			if domain == e.Domain {
-				found = true
-			}
-		}
-		if !found {
-			return authorization.ErrDenied
-		}
-		var claim domainRecord
-		if err = tx.First(&claim, "domain = ? AND workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", e.Domain, e.WorkspaceID, e.ApplicationID, op.EnvironmentID, op.DeploymentName).Error; err != nil {
-			return authorization.ErrDenied
-		}
-		// Probe evidence is stored in place on application_domain_claims (the
-		// deployment_probe_evidence table is gone from the 30-table baseline):
-		// every newer probe overwrites the seven last_probe_* evidence columns.
-		updates := map[string]any{"last_probe_operation_id": e.OperationID, "last_probe_generation": e.Generation, "last_probe_pod_uid": e.PodUID, "last_probe_path": e.Path, "last_probe_tls_verified": e.TLSVerified, "last_probe_healthy": e.Healthy, "last_probed_at": e.ObservedAt}
-		if err = tx.Model(&domainRecord{}).Where("id = ?", claim.ID).Updates(updates).Error; err != nil {
-			return err
-		}
-		if !e.Healthy || !e.TLSVerified {
-			if monitoring {
-				state.ObservedState = "UNHEALTHY"
-				return tx.Save(&state).Error
-			}
-			return nil
-		}
-		// 每个登记入口都需要对应同一 Pod、此次 Kubernetes 观察之后的新鲜 TLS/健康证据。
-		for _, domain := range release.Domains {
-			var proof domainRecord
-			err = tx.Where("domain = ? AND workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", domain, e.WorkspaceID, e.ApplicationID, op.EnvironmentID, op.DeploymentName).Take(&proof).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			fresh := proof.LastProbeOperationID != nil && *proof.LastProbeOperationID == op.ID &&
-				proof.LastProbeGeneration != nil && *proof.LastProbeGeneration == op.Generation &&
-				proof.LastProbePodUID == e.PodUID && proof.LastProbePath == e.Path &&
-				proof.LastProbeTLSVerified != nil && *proof.LastProbeTLSVerified &&
-				proof.LastProbeHealthy != nil && *proof.LastProbeHealthy &&
-				proof.LastProbedAt != nil && !proof.LastProbedAt.Before(*op.LastObservedAt) && !proof.LastProbedAt.Before(time.Now().Add(-time.Minute))
-			if !fresh {
-				return nil
-			}
-		}
-		serve(&state, &op)
-		if !monitoring {
-			if err = finish(tx, &state, &op, Succeeded); err != nil {
-				return err
-			}
-		}
-		return tx.Save(&state).Error
-	})
 }
 
 // MarkStale 只把过期观察置为 UNKNOWN，不伪造停止或成功，不删除待收敛操作。

@@ -7,7 +7,7 @@ import { RuntimeLogsCard } from "./runtime-logs";
 import { RuntimeMetricsCard } from "./runtime-metrics";
 
 // 应用详情页「部署与运行 → 运行观测」内的日志查看 + 基础监控，全部来自真实 RPC；
-// 已停止的应用仍可查询保留期内的日志。
+// 日志改为按需直连集群读取（pods/log），已停止的应用无运行中容器。
 export function RuntimeObservation({ status, statusPending }: { status?: RuntimeStatus; statusPending?: boolean }) {
   const app = useApplication();
   if (!can(app, "runtime:read")) return null;
@@ -15,8 +15,7 @@ export function RuntimeObservation({ status, statusPending }: { status?: Runtime
   if (status?.observedState === "STOPPED" || status?.observedState === "STOPPING") {
     return (
       <div className="stack">
-        <Notice tone="info">应用当前{runtimeStateLabel(status)}，已暂停实时日志跟随与监控采样；仍可查阅保留期内的历史日志。</Notice>
-        {can(app, "logs:read") && <RuntimeLogsCard allowFollow={false} />}
+        <Notice tone="info">应用当前{runtimeStateLabel(status)}，无运行中的容器，启动后可实时查看容器日志与监控。</Notice>
       </div>
     );
   }

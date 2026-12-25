@@ -7,18 +7,16 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/build"
-	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"go.uber.org/zap"
 )
 
-// 后台循环节奏：产物验证与入口探测是网络型操作，不能沿用 1 秒级的数据库扫描节奏，
-// 否则仓库或入口暂不可用时会以每秒多次的频率重试外部依赖。
+// Background loop cadence: artifact verification hits external registries, so it
+// avoids tight 1s database polling loops that would amplify transient outages.
 const (
 	reconcileInterval = 5 * time.Second
 	verifyInterval    = 30 * time.Second
 	sweepInterval     = 30 * time.Second
 	publishInterval   = 10 * time.Second
-	probeInterval     = 15 * time.Second
 	cleanupInterval   = 10 * time.Minute
 	// 仓库清单回收是低频批处理：保留窗口内的产物本就长期驻留，按小时推进即可；
 	// 删除是网络操作且逐条守卫，租约窗口覆盖单轮批处理的上限。
@@ -41,7 +39,6 @@ const (
 	reconcileLeaseTTL = 15 * time.Second
 	verifyLeaseTTL    = 90 * time.Second
 	publishLeaseTTL   = 30 * time.Second
-	probeLeaseTTL     = 45 * time.Second
 	sweepLeaseTTL     = 90 * time.Second
 	cleanupLeaseTTL   = 120 * time.Second
 )
@@ -109,10 +106,6 @@ func (s *Server) startLifecycle() *lifecycle {
 	// 自动发布：构建成功且产物 VERIFIED 后按冻结配置受理发布；幂等且单个失败不中断整轮。
 	run("deployment.publish", publishInterval, publishLeaseTTL, func(ctx context.Context) {
 		report("deployment.publish")(func() error { _, err := s.Deployments.AutoPublish(ctx, 16); return err }())
-	})
-	// 入口探测：登记域名以默认根证书做 HTTPS 健康取证，证据齐备后才宣告发布成功。
-	run("deployment.probe", probeInterval, probeLeaseTTL, func(ctx context.Context) {
-		report("deployment.probe")(s.Deployments.ProbeOnce(ctx, deployment.HTTPSProber{}, 16))
 	})
 	// 观察收敛：过期运行观察置为 UNKNOWN，不伪造停止或成功。
 	run("deployment.sweep", sweepInterval, sweepLeaseTTL, func(ctx context.Context) {

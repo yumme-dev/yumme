@@ -104,10 +104,12 @@ func TestDirectoryDeployDryRunAndBuildOnly(t *testing.T) {
 			if body["workspaceId"] != "w1" || body["applicationId"] != "a1" {
 				t.Errorf("运行日志目标错误：%v", body)
 			}
-			if body["cursor"] == "page-a" {
-				respond(`{"chunks":[{"id":"log-2"}],"resumeCursor":"page-b"}`)
+			if body["sinceTime"] != nil && body["sinceTime"] != "" {
+				// 2026-12-25T12:00:01Z log-2\n
+				respond(`{"content":"MjAyNi0xMi0yNVQxMjowMDowMVogbG9nLTIK","podName":"app-default-0"}`)
 			} else {
-				respond(`{"chunks":[{"id":"log-1"}],"nextCursor":"page-a","resumeCursor":"page-a"}`)
+				// 2026-12-25T12:00:00Z log-1\n
+				respond(`{"content":"MjAyNi0xMi0yNVQxMjowMDowMFogbG9nLTEK","podName":"app-default-0"}`)
 			}
 		case "ReadBuildLogs":
 			if body["workspaceId"] != "w1" || body["applicationId"] != "a1" || body["buildId"] != "b1" {
@@ -207,11 +209,11 @@ func TestDirectoryDeployDryRunAndBuildOnly(t *testing.T) {
 	if err != nil || !strings.Contains(out, "sample-1") {
 		t.Fatalf("目录运行指标：%s, %v", out, err)
 	}
-	logCtx, stopLogs := context.WithTimeout(ctx, 500*time.Millisecond)
+	logCtx, stopLogs := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer stopLogs()
 	out, _, err = runCLI(logCtx, dir, server.URL, "logs", "--follow")
 	if err == nil || strings.Count(out, "log-1") != 1 || strings.Count(out, "log-2") != 1 {
-		t.Fatalf("运行日志没有按游标续读：%s, %v", out, err)
+		t.Fatalf("运行日志没有按 sinceTime 轮询续读：%s, %v", out, err)
 	}
 }
 

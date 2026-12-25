@@ -12,8 +12,9 @@ service WorkerGateway {
   rpc CheckApplicationCleanup(WorkerCleanupLease) returns (WorkerGenerationResponse);
 }
 message WorkerEnvelope {
+  // Field 7 was previously runtime_log (runtime logs are now fetched on demand).
   // Field 11 was previously database_observation (unified into applications).
-  reserved 11;
+  reserved 7, 11;
   oneof payload {
     WorkerHello hello = 1;
     WorkerHeartbeat heartbeat = 2;
@@ -21,8 +22,6 @@ message WorkerEnvelope {
     WorkerBuildEvent build_event = 4;
     WorkerBuildLog build_log = 5;
     WorkerDeploymentObservation deployment_observation = 6;
-    // 应用运行日志块与 CPU/内存采样：同一信封通道，复用现有持久化与重传机制。
-    WorkerRuntimeLog runtime_log = 7;
     WorkerRuntimeMetric runtime_metric = 8;
     WorkerCleanupResult application_cleanup_result = 9;
     WorkerSystemLogResponse system_log_response = 10;
@@ -36,6 +35,8 @@ message WorkerEnvelope {
     WorkerPlatformUpgradeResponse platform_upgrade_response = 15;
     // Completion report for a database backup or restore Job.
     WorkerBackupResult backup_result = 16;
+    // On-demand runtime log response for a WorkerRuntimeLogRequest.
+    WorkerRuntimeLogResponse runtime_log_response = 17;
   }
 }
 message ControlEnvelope {
@@ -59,6 +60,8 @@ message ControlEnvelope {
     WorkerPlatformUpgradeRequest platform_upgrade_request = 12;
     // Dispatch a database backup or restore Job to the cluster worker.
     WorkerBackupCommand backup_command = 13;
+    // Request the worker to fetch runtime logs and pod metadata on demand.
+    WorkerRuntimeLogRequest runtime_log_request = 14;
   }
 }
 message WorkerHello { string worker_id = 1; string node_id = 2; string version = 3; bool application_cleanup = 4; }
@@ -197,17 +200,44 @@ message WorkerDeploymentObservation {
   // Deployment slot the observation belongs to; "" resolves to the built-in default deployment.
   string deployment_name = 20;
 }
-// 单个容器实例（pod+container+restart）内连续的运行日志块；seq 在该流内连续。
-// 时间戳由控制面数据库时钟落库，worker 不自报日志时间。
-message WorkerRuntimeLog {
-  string workspace_id = 1; string application_id = 2; string operation_id = 3; string release_id = 4;
-  int64 generation = 5; string pod_uid = 6; string container = 7; int32 restart_count = 8;
-  int64 seq = 9; bytes content = 10; bool truncated = 11;
-  // 来源 Pod 的实际发布。release_id 仍表示授权操作对应的期望发布。
-  string pod_release_id = 12;
-  string environment_id = 13;
-  // Deployment slot the log stream belongs to; "" resolves to the built-in default deployment.
-  string deployment_name = 14;
+// Server-to-worker request to fetch runtime logs and pod metadata on demand.
+message WorkerRuntimeLogRequest {
+  string request_id = 1;
+  string namespace = 2;
+  string deployment_name = 3;
+  string workspace_id = 4;
+  string application_id = 5;
+  string deployment_slot = 6;
+  string pod_name = 7;
+  string container = 8;
+  int32 tail_lines = 9;
+  int64 since_seconds = 10;
+  string since_time = 11;
+  bool previous = 12;
+  bool timestamps = 13;
+}
+// Metadata for a runtime pod belonging to the target deployment slot.
+message RuntimePodInfo {
+  string name = 1;
+  string uid = 2;
+  string phase = 3;
+  bool ready = 4;
+  int32 restart_count = 5;
+  string container = 6;
+  string release_id = 7;
+  string started_at = 8;
+}
+// Worker response containing on-demand runtime log bytes and current pod list.
+message WorkerRuntimeLogResponse {
+  string request_id = 1;
+  bytes content = 2;
+  bool truncated = 3;
+  string pod_name = 4;
+  string pod_uid = 5;
+  string container = 6;
+  string release_id = 7;
+  repeated RuntimePodInfo pods = 8;
+  string error_code = 9;
 }
 // 一次 CPU/内存采样；cpu_nano_cores 为自上次采样窗口的 CPU 纳秒消耗。
 // 幂等键是 (pod_uid, collected_unix_milli)，ack.Seq 复用 collected_unix_milli。

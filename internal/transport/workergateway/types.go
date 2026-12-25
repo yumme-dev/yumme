@@ -28,7 +28,6 @@ type BuildBackend interface {
 type DeploymentBackend interface {
 	ClaimPending(context.Context, deployment.WorkerIdentity) (deployment.Dispatch, error)
 	ApplyObservation(context.Context, deployment.WorkerIdentity, deployment.Observation) (deployment.Ack, error)
-	ApplyRuntimeLog(context.Context, deployment.WorkerIdentity, deployment.RuntimeLogInput) (deployment.Ack, error)
 	ApplyRuntimeMetric(context.Context, deployment.WorkerIdentity, deployment.RuntimeMetricInput) (deployment.Ack, error)
 }
 type GenerationCheck struct {

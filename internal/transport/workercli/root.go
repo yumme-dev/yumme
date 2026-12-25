@@ -278,6 +278,9 @@ func newRoot(settings map[string]any) *cobra.Command {
 			SystemLogs: func(ctx context.Context, request *platformv1.WorkerSystemLogRequest) *platformv1.WorkerSystemLogResponse {
 				return workerexec.ReadSystemComponentLogs(ctx, client, request)
 			},
+			ReadRuntimeLogs: func(ctx context.Context, request *platformv1.WorkerRuntimeLogRequest) *platformv1.WorkerRuntimeLogResponse {
+				return executor.ReadRuntimeLogs(ctx, request)
+			},
 			ConfigureMachineBuild: func(ctx context.Context, request *platformv1.WorkerMachineBuildConfigRequest) *platformv1.WorkerMachineBuildConfigResponse {
 				return workerexec.ConfigureClusterMachineBuild(ctx, client, executor.BuildPool(), request)
 			},

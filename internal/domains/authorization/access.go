@@ -11,33 +11,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// authAdvisoryLockKey is the dedicated 64-bit PostgreSQL advisory-lock key
-// ("yumme\x01") shared by every yumme-server replica. Authorization mutations
-// and reads serialize process-independently through it, so a revocation
-// committed on one replica can no longer be followed by operations that use
-// the old role on any replica.
-const authAdvisoryLockKey int64 = 0x79756d6d6501
-
-// acquireAuthLock takes a transaction-scoped advisory lock on
-// authAdvisoryLockKey inside the caller's transaction; the lock releases
-// automatically on commit or rollback and never leaks across requests.
-// PG-specific: pg_advisory_xact_lock / pg_advisory_xact_lock_shared are
-// PostgreSQL-only capabilities. Every caller acquires at transaction start
-// in the same order, so cross-replica waits cannot deadlock.
-// MySQL alternative: GET_LOCK (session-scoped, needs an explicit release on
-// the same connection) or row-level FOR SHARE / FOR UPDATE locking on the
-// authorization fact rows.
-func acquireAuthLock(tx *gorm.DB, exclusive bool) error {
-	if exclusive {
-		return tx.Exec("SELECT pg_advisory_xact_lock(?)", authAdvisoryLockKey).Error
-	}
-	return tx.Exec("SELECT pg_advisory_xact_lock_shared(?)", authAdvisoryLockKey).Error
-}
-
-// Access serializes authorization mutations and business authorization
-// against them across all yumme-server replicas using a transaction-scoped
-// PostgreSQL advisory lock (see acquireAuthLock), so a revocation commit is
-// never followed by operations that still use the old role.
+// Access executes each authorized request in its own database transaction with
+// a fresh authorization-fact lookup (Refresh) and no global advisory lock, so
+// concurrent requests across workspaces never block each other and committed
+// revocations take effect immediately for all subsequent transactions.
 // verifierMu only guards process-local startup wiring of oauthVerifier.
 type Access struct {
 	DB            *gorm.DB
@@ -61,35 +38,29 @@ func (a *Access) SetOAuthVerifier(verifier func(*gorm.DB, Principal) (Principal,
 	a.oauthVerifier = verifier
 }
 
-// Do 将身份复核、授权、业务写入和审计放在同一事务中。
-// exclusive 用于成员、用户、凭证等权限事实的变更；互斥由事务内
-// 的 PostgreSQL advisory lock 跨副本保证。
+// Do runs identity refresh, authorization, business writes, and audit logging
+// inside a single database transaction without acquiring a global advisory lock.
+// The exclusive parameter is retained for signature stability and ignored;
+// committed authorization changes take effect immediately for all subsequent
+// transactions.
 func (a *Access) Do(ctx context.Context, supplied Principal, exclusive bool, fn func(*gorm.DB, Principal) error) error {
+	_ = exclusive
 	return a.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Serialize replica-wide before refreshing authorization facts:
-		// shared readers coexist, exclusive mutations wait for all of them.
-		if err := acquireAuthLock(tx, exclusive); err != nil {
-			return err
-		}
 		current, err := a.Refresh(tx, supplied)
 		if err != nil {
 			return err
 		}
-		// 操作者写入上下文：写路径回调据此填充 created_by/updated_by。
+		// Attach the verified actor to the transaction context so callbacks
+		// populate created_by/updated_by.
 		return fn(tx.WithContext(store.WithActor(tx.Statement.Context, current.UserID)), current)
 	})
 }
 
-// DoInTx 在已有业务事务内复核权限；调用方在回调中提交，不额外占用连接。
-// 适用于有界文件传输最终提交：共享 advisory lock 挂在调用方事务上，
-// 长传输阶段不持锁，提交时才与其他副本的授权变更互斥。
+// DoInTx refreshes authorization facts inside the caller's existing database
+// transaction without opening an extra connection or acquiring a global
+// advisory lock. It is suited for bounded upload finalization where the caller
+// owns the commit boundary.
 func (a *Access) DoInTx(ctx context.Context, supplied Principal, tx *gorm.DB, fn func(*gorm.DB, Principal) error) error {
-	// Shared lock in the caller's transaction keeps this commit ordered
-	// against replica-wide authorization mutations; it releases when the
-	// caller's transaction commits or rolls back.
-	if err := acquireAuthLock(tx, false); err != nil {
-		return err
-	}
 	current, err := a.Refresh(tx.WithContext(ctx), supplied)
 	if err != nil {
 		return err
@@ -99,22 +70,19 @@ func (a *Access) DoInTx(ctx context.Context, supplied Principal, tx *gorm.DB, fn
 }
 
 // Authorize validates the principal and runs an authorization-only callback
-// inside a short shared-advisory-lock transaction, releasing the lock and the
-// DB transaction before returning so callers can run external I/O (object-store
-// streams, observability writes) safely outside both.
+// inside a short database transaction without acquiring a global advisory lock,
+// releasing the transaction before returning so callers can run external I/O
+// (object-store streams, observability writes) safely outside it.
 func (a *Access) Authorize(ctx context.Context, supplied Principal, fn func(*gorm.DB, Principal) error) error {
 	return a.Do(ctx, supplied, false, fn)
 }
 
-// PublicMutation 仅供初始化、邀请消费、密码重设等持有专用凭证的入口使用。
-// 调用方仍须在事务内检查一次性凭证，不能用它绕开已登录操作的授权。
+// PublicMutation runs a database transaction for public-credential entrypoints
+// (initialization, invite acceptance, password reset) without acquiring a
+// global advisory lock. Callers must still verify one-time credentials inside
+// the transaction and must not use it to bypass authenticated authorization.
 func (a *Access) PublicMutation(ctx context.Context, fn func(*gorm.DB) error) error {
 	return a.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Exclusive lock: public-credential flows mutate authorization facts
-		// (users, tokens) just like authenticated exclusive mutations do.
-		if err := acquireAuthLock(tx, true); err != nil {
-			return err
-		}
 		return fn(tx)
 	})
 }

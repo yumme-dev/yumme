@@ -145,17 +145,9 @@ func TestMultiDeploymentSlotsStayIndependent(t *testing.T) {
 		t.Fatalf("observations must carry their deployment_name: default=%v worker=%v", sawDefault, sawWorker)
 	}
 
-	// Runtime logs and metrics carry the deployment slot of their pod.
+	// Runtime metrics carry the deployment slot of their pod.
 	waitFor(t, 3*time.Second, func() bool {
-		hasDefaultLog, hasWorkerLog, hasDefaultMetric, hasWorkerMetric := false, false, false, false
-		for _, logItem := range emitter.runtimeLogsList() {
-			switch logItem.DeploymentName {
-			case "default":
-				hasDefaultLog = true
-			case "worker":
-				hasWorkerLog = true
-			}
-		}
+		hasDefaultMetric, hasWorkerMetric := false, false
 		for _, metric := range emitter.runtimeMetricsList() {
 			switch metric.DeploymentName {
 			case "default":
@@ -164,7 +156,7 @@ func TestMultiDeploymentSlotsStayIndependent(t *testing.T) {
 				hasWorkerMetric = true
 			}
 		}
-		return hasDefaultLog && hasWorkerLog && hasDefaultMetric && hasWorkerMetric
+		return hasDefaultMetric && hasWorkerMetric
 	})
 
 	// Stopping the worker slot stops only the worker collector.

@@ -2,15 +2,13 @@ package deployment
 
 import (
 	"context"
-	"strconv"
+	"errors"
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
-	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
-	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	"gorm.io/gorm"
 )
 
@@ -24,35 +22,6 @@ const (
 	// runtimeMetricQueryLimit 单次监控查询的采样点安全上限；保留窗口本身有界，防止异常数据撑爆响应。
 	runtimeMetricQueryLimit = 10000
 )
-
-// runtimeLogCursor encodes the last returned entry's ingestion timestamp as a
-// bounded decimal UnixNano string; the query-scope binding lives in the store
-// cursor envelope produced by store.NextCursor.
-func runtimeLogCursor(entry victoria.RuntimeLogEntry) string {
-	return strconv.FormatInt(entry.Timestamp.UnixNano(), 10)
-}
-
-// splitRuntimeLogCursor decodes a bounded decimal UnixNano cursor value.
-func splitRuntimeLogCursor(value string) (time.Time, error) {
-	nanos, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		return time.Time{}, store.ErrInvalidPage
-	}
-	return time.Unix(0, nanos).UTC(), nil
-}
-
-// windowSince pushes the query window forward to the keyset cursor so the
-// store itself skips everything the previous page already returned; the
-// inclusive boundary entry is still dropped by the caller-side filter.
-func windowSince(filter time.Time, after time.Time) time.Time {
-	if after.IsZero() {
-		return filter
-	}
-	if filter.IsZero() || after.After(filter) {
-		return after
-	}
-	return filter
-}
 
 // alignRuntimeObservation 校验 worker 标签与当前期望代际、发布及冻结运行位置一致。
 // 运行日志/采样沿用的授权模型与 ApplyObservation 相同：只有被放置到该应用的已认证
@@ -138,163 +107,6 @@ func alignRuntimeObservation(tx *gorm.DB, worker WorkerIdentity, ws, app, envID,
 func readApplication(tx *gorm.DB, ws, app string) error {
 	var value model.Application
 	return missing(tx.First(&value, "workspace_id = ? AND id = ? AND status = ?", ws, app, model.ResourceActive).Error)
-}
-
-// ApplyRuntimeLog persists one container runtime log chunk into the
-// VictoriaLogs runtime_log stream via the injected victoria.LogStore.
-// Authorization (worker identity, active application, expected generation,
-// frozen placement) runs in a short read-only transaction without any
-// FOR UPDATE row lock; the contiguity decision and the log write itself run
-// completely outside the database transaction against the bounded per-service
-// stream cache, so observability HTTP latency never holds application locks.
-// Seq must be contiguous within the (pod, container, restart) stream: the
-// same seq with the same content is an idempotent ack, while drifted content,
-// gaps and replays return SequenceConflictError (wrapping ErrSequence)
-// carrying the next expected seq so stateless workers can resync.
-func (s *Service) ApplyRuntimeLog(ctx context.Context, worker WorkerIdentity, input RuntimeLogInput) (Ack, error) {
-	if input.WorkspaceID == "" || input.ApplicationID == "" || input.Generation < 1 || input.Seq < 1 || input.RestartCount < 0 || input.PodUID == "" || len(input.PodUID) > 64 || input.Container == "" || len(input.Container) > 128 || len(input.OperationID) > 128 || len(input.ReleaseID) > 128 || len(input.PodReleaseID) > 128 || len(input.Content) > workerprotocol.RuntimeLogMaxChunkBytes {
-		return Ack{}, authorization.ErrInvalid
-	}
-	// Phase 1: short read-only authorization transaction — the application row
-	// is verified to exist and be active without FOR UPDATE, so ingestion never
-	// serializes against deployments on the same row.
-	var resolvedEnvID, resolvedDeploy string
-	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := authenticateWorker(tx, worker); err != nil {
-			return err
-		}
-		if err := readApplication(tx, input.WorkspaceID, input.ApplicationID); err != nil {
-			return err
-		}
-		envID, deploy, err := alignRuntimeObservation(tx, worker, input.WorkspaceID, input.ApplicationID, input.EnvironmentID, input.DeploymentName, input.OperationID, input.ReleaseID, input.Generation)
-		if err != nil {
-			return err
-		}
-		resolvedEnvID = envID
-		resolvedDeploy = deploy
-		// Chunk attribution: a rolling worker journal reports PodReleaseID to
-		// override the default attribution; when it differs from the operation
-		// release the referenced release must really exist, so a forged label
-		// cannot hang logs on an arbitrary release.
-		if input.PodReleaseID != "" && input.PodReleaseID != input.ReleaseID {
-			if _, err := readReleaseInSlot(tx, input.WorkspaceID, input.ApplicationID, envID, deploy, input.PodReleaseID); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return Ack{}, err
-	}
-	input.EnvironmentID = resolvedEnvID
-	input.DeploymentName = resolvedDeploy
-	// Phase 2: contiguity decision and the observability write, completely
-	// outside any PG transaction.
-	return s.appendRuntimeLog(ctx, input)
-}
-
-// driftedChunk reports whether a replayed chunk conflicts with the stored
-// chunk at the same seq: different body, different truncation flag, or a
-// different release attribution when the worker labels one.
-func driftedChunk(stored logChunkFacts, input RuntimeLogInput, contentHash string) bool {
-	if stored.hash != contentHash || stored.truncated != input.Truncated {
-		return true
-	}
-	return input.PodReleaseID != "" && stored.releaseID != input.PodReleaseID
-}
-
-// appendRuntimeLog enforces stream contiguity against the bounded per-service
-// stream cache and appends the chunk. The stream identity is (pod, container,
-// restart count); the cached tail seq decides whether the chunk is a
-// duplicate, a conflict or the expected next one. A cold cache seeds the tail
-// from LatestRuntimeLog — a single-tail query, never a full-stream scan.
-// Everything here runs outside any PG transaction, under the stream's stripe
-// lock so concurrent chunks of one stream cannot race on the tail while
-// unrelated streams keep ingesting in parallel. The ingestion timestamp is
-// the control-plane clock: workers never self-report times.
-func (s *Service) appendRuntimeLog(ctx context.Context, input RuntimeLogInput) (Ack, error) {
-	key := logStreamKey{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, DeploymentName: input.DeploymentName, PodUID: input.PodUID, Container: input.Container, RestartCount: input.RestartCount}
-	contentHash := contentFingerprint(input.Content)
-	stripe := &s.logStripes[observabilityStripeIndex(key.WorkspaceID+"\x00"+key.ApplicationID+"\x00"+key.EnvironmentID+"\x00"+key.DeploymentName+"\x00"+key.PodUID+"\x00"+key.Container, uint32(key.RestartCount))]
-	stripe.mu.Lock()
-	defer stripe.mu.Unlock()
-	state, err := s.logStreamStateFor(ctx, stripe, key)
-	if err != nil {
-		return Ack{}, err
-	}
-	if input.Seq == state.lastSeq {
-		// Same-seq replay: identical content is an idempotent ack, drifted
-		// content reports the next seq so the worker can resync its journal.
-		if driftedChunk(logChunkFacts{seq: state.lastSeq, hash: state.lastHash, releaseID: state.releaseID, truncated: state.lastTruncated}, input, contentHash) {
-			return Ack{}, &SequenceConflictError{ExpectedNextSeq: state.lastSeq + 1}
-		}
-		return Ack{Seq: input.Seq, Duplicate: true}, nil
-	}
-	if input.Seq < state.lastSeq {
-		// Replay of an older seq: decide from the bounded recent-chunk ring;
-		// only a replay outside the cached ring falls back to a victoria tail
-		// scan on this rare path — the sequential happy path never queries.
-		for _, stored := range state.replay {
-			if stored.seq != input.Seq {
-				continue
-			}
-			if driftedChunk(stored, input, contentHash) {
-				return Ack{}, &SequenceConflictError{ExpectedNextSeq: state.lastSeq + 1}
-			}
-			return Ack{Seq: input.Seq, Duplicate: true}, nil
-		}
-		stored, err := s.historicalRuntimeChunk(ctx, input)
-		if err != nil {
-			return Ack{}, err
-		}
-		if stored == nil || driftedChunk(logChunkFacts{seq: stored.Seq, hash: contentFingerprint([]byte(stored.Content)), releaseID: stored.ReleaseID, truncated: stored.Truncated}, input, contentHash) {
-			return Ack{}, &SequenceConflictError{ExpectedNextSeq: state.lastSeq + 1}
-		}
-		return Ack{Seq: input.Seq, Duplicate: true}, nil
-	}
-	if input.Seq != state.lastSeq+1 {
-		// Gap or replay of an already-trimmed seq: tell the worker exactly
-		// which seq the stream currently expects.
-		return Ack{}, &SequenceConflictError{ExpectedNextSeq: state.lastSeq + 1}
-	}
-	// Stream-level release pinning: a stream never mixes release attribution;
-	// a chunk that would move an existing stream to another release conflicts.
-	releaseID := input.ReleaseID
-	if input.PodReleaseID != "" {
-		if state.releaseID != "" && state.releaseID != input.PodReleaseID {
-			return Ack{}, ErrSequence
-		}
-		releaseID = input.PodReleaseID
-	}
-	entry := victoria.RuntimeLogEntry{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, DeploymentName: input.DeploymentName, ReleaseID: releaseID, PodUID: input.PodUID, Container: input.Container, RestartCount: input.RestartCount, Seq: input.Seq, Content: string(input.Content), Truncated: input.Truncated, Timestamp: time.Now().UTC()}
-	if err := s.logs.WriteRuntimeLog(ctx, entry); err != nil {
-		return Ack{}, err
-	}
-	// Cached tail advances only after a successful write.
-	state.lastSeq = input.Seq
-	state.lastHash = contentHash
-	state.lastTruncated = input.Truncated
-	state.releaseID = releaseID
-	state.replay = append(state.replay, logChunkFacts{seq: input.Seq, hash: contentHash, releaseID: releaseID, truncated: input.Truncated})
-	if len(state.replay) > runtimeLogReplayWindow {
-		state.replay = state.replay[len(state.replay)-runtimeLogReplayWindow:]
-	}
-	return Ack{Seq: input.Seq}, nil
-}
-
-// historicalRuntimeChunk resolves one older seq from the victoria store on
-// the rare out-of-order replay path (a journal replay after a cache
-// eviction); the sequential happy path never reaches here.
-func (s *Service) historicalRuntimeChunk(ctx context.Context, input RuntimeLogInput) (*victoria.RuntimeLogEntry, error) {
-	entries, err := s.logs.QueryRuntimeLogs(ctx, victoria.RuntimeLogQuery{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, DeploymentName: input.DeploymentName, PodUID: input.PodUID, Container: input.Container, Limit: victoria.MaxQueryLimit})
-	if err != nil {
-		return nil, err
-	}
-	for i := range entries {
-		if entries[i].RestartCount == input.RestartCount && entries[i].Seq == input.Seq {
-			return &entries[i], nil
-		}
-	}
-	return nil, nil
 }
 
 // ApplyRuntimeMetric stores one CPU/memory sample in the VictoriaMetrics
@@ -397,111 +209,70 @@ func (s *Service) appendRuntimeMetric(ctx context.Context, input RuntimeMetricIn
 	return Ack{Seq: key.CollectedAtMillis}, nil
 }
 
-// ListRuntimeLogs returns runtime log chunks in ascending ingestion order,
-// filterable by environment, deployment slot, release, pod, container, time
-// window and case-sensitive content substring. Empty EnvironmentID and
-// DeploymentName preserve legacy unscoped matching for backward compatibility.
-func (s *Service) ListRuntimeLogs(ctx context.Context, p authorization.Principal, ws, app string, filter RuntimeLogQuery) (RuntimeLogPage, error) {
-	return s.listRuntimeLogs(ctx, p, ws, app, filter.EnvironmentID, filter.DeploymentName, filter)
-}
-
-// ListRuntimeLogsForSlot returns runtime log chunks scoped to one deployment
-// slot of envIDOrSlug (empty env = default environment, empty slug = built-in
-// default slot).
-func (s *Service) ListRuntimeLogsForSlot(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string, filter RuntimeLogQuery) (RuntimeLogPage, error) {
+// ResolveRuntimeLogTarget authorizes LogsRead on the application and resolves
+// the target cluster, Kubernetes namespace, and workload name required to fetch
+// runtime container logs on demand from a connected worker.
+func (s *Service) ResolveRuntimeLogTarget(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string) (RuntimeLogTarget, error) {
 	deploy, err := normalizeDeployment(deploymentSlug)
 	if err != nil {
-		return RuntimeLogPage{Items: []RuntimeLog{}}, err
+		return RuntimeLogTarget{}, err
 	}
-	if envIDOrSlug == "" && filter.EnvironmentID != "" {
-		envIDOrSlug = filter.EnvironmentID
+	target := RuntimeLogTarget{
+		WorkspaceID:    ws,
+		ApplicationID:  app,
+		DeploymentName: deploy,
 	}
-	return s.listRuntimeLogs(ctx, p, ws, app, envIDOrSlug, deploy, filter)
-}
-
-func (s *Service) listRuntimeLogs(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deployName string, filter RuntimeLogQuery) (RuntimeLogPage, error) {
-	result := RuntimeLogPage{Items: []RuntimeLog{}}
-	if len(filter.PodUID) > 64 || len(filter.Container) > 128 || (filter.ReleaseID != "" && !store.ValidID(filter.ReleaseID)) || !filter.Since.IsZero() && !filter.Until.IsZero() && filter.Until.Before(filter.Since) {
-		return result, authorization.ErrInvalid
-	}
-	// Phase 1: authorization (and environment resolution when env-scoped) —
-	// Access.mu and the PG transaction are released before any VictoriaLogs call.
-	var victoriaEnvID string
-	if err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
-		if _, _, err := s.access.Application(tx, current, ws, app, authorization.LogsRead); err != nil {
+	err = s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
+		appRow, _, err := s.access.Application(tx, current, ws, app, authorization.LogsRead)
+		if err != nil {
 			return err
 		}
-		if envIDOrSlug != "" {
-			env, err := resolveEnvironment(tx, envIDOrSlug)
-			if err != nil {
-				return err
-			}
-			victoriaEnvID = env.ID
+		var spaceSlug string
+		if err := tx.Table("workspaces").Select("slug").Where("id = ?", ws).Take(&spaceSlug).Error; err != nil {
+			return missing(err)
 		}
+		env, err := resolveEnvironment(tx, envIDOrSlug)
+		if err != nil {
+			if envIDOrSlug == "" && errors.Is(err, authorization.ErrNotFound) {
+				target.NotDeployed = true
+				return nil
+			}
+			return err
+		}
+		target.EnvironmentID = env.ID
+		target.EnvironmentSlug = env.Slug
+		target.Namespace = naming.RuntimeNamespace(env.Slug, spaceSlug)
+		target.WorkloadName = appRow.Name + "-" + deploy
+		state, err := readState(tx, ws, app, env.ID, deploy)
+		if err != nil {
+			return err
+		}
+		clusterID := text(state.ClusterID)
+		if clusterID == "" {
+			if state.ObservedState == "NOT_DEPLOYED" {
+				target.NotDeployed = true
+				return nil
+			}
+			var slot appDeploymentRecord
+			slotErr := tx.Select("cluster_id").Where("application_id = ? AND environment_id = ? AND slug = ?", app, env.ID, deploy).Take(&slot).Error
+			if slotErr != nil && !errors.Is(slotErr, gorm.ErrRecordNotFound) {
+				return slotErr
+			}
+			if slotErr == nil && slot.ClusterID != "" {
+				clusterID = slot.ClusterID
+			}
+		}
+		if clusterID == "" {
+			target.NotDeployed = true
+			return nil
+		}
+		target.ClusterID = clusterID
 		return nil
-	}); err != nil {
-		return result, err
-	}
-	victoriaDeploy := ""
-	if deployName != "" {
-		victoriaDeploy = naming.NormalizeDeploymentSlug(deployName)
-	}
-	scope := "runtime-logs:" + ws + ":" + app + ":" + p.UserID + ":" + p.TokenID + ":" + filter.PodUID + ":" + filter.Container
-	if victoriaEnvID != "" {
-		scope += "|env:" + victoriaEnvID
-	}
-	if victoriaDeploy != "" {
-		scope += "|deploy:" + victoriaDeploy
-	}
-	if filter.ReleaseID != "" {
-		scope += "|release:" + filter.ReleaseID
-	}
-	if !filter.Since.IsZero() || !filter.Until.IsZero() {
-		scope += ":" + filter.Since.UTC().Format(time.RFC3339Nano) + ":" + filter.Until.UTC().Format(time.RFC3339Nano)
-	}
-	limit, after, err := store.ParsePage(filter.Limit, filter.Cursor, scope)
+	})
 	if err != nil {
-		return result, authorization.ErrInvalid
+		return RuntimeLogTarget{}, err
 	}
-	var afterTime time.Time
-	if after != "" {
-		if afterTime, err = splitRuntimeLogCursor(after); err != nil {
-			return result, authorization.ErrInvalid
-		}
-	}
-	// Phase 2: outside Access.mu and any PG transaction.
-	// The inclusive Since boundary at the cursor re-delivers one already-
-	// returned entry; fetch one extra slot so the page still holds limit+1
-	// candidates after the caller-side boundary filter.
-	fetchLimit := limit + 1
-	if !afterTime.IsZero() {
-		fetchLimit = limit + 2
-	}
-	entries, err := s.logs.QueryRuntimeLogs(ctx, victoria.RuntimeLogQuery{WorkspaceID: ws, ApplicationID: app, EnvironmentID: victoriaEnvID, DeploymentName: victoriaDeploy, ReleaseID: filter.ReleaseID, PodUID: filter.PodUID, Container: filter.Container, Search: filter.Search, Since: windowSince(filter.Since, afterTime), Until: filter.Until, Limit: fetchLimit})
-	if err != nil {
-		return result, err
-	}
-	if !afterTime.IsZero() {
-		kept := entries[:0]
-		for _, e := range entries {
-			if e.Timestamp.After(afterTime) {
-				kept = append(kept, e)
-			}
-		}
-		entries = kept
-	}
-	if len(entries) > limit {
-		result.NextCursor = store.NextCursor(scope, runtimeLogCursor(entries[limit-1]))
-		entries = entries[:limit]
-	}
-	result.ResumeCursor = filter.Cursor
-	if len(entries) != 0 {
-		result.ResumeCursor = store.NextCursor(scope, runtimeLogCursor(entries[len(entries)-1]))
-	}
-	for _, e := range entries {
-		result.Items = append(result.Items, RuntimeLog{WorkspaceID: e.WorkspaceID, ApplicationID: e.ApplicationID, EnvironmentID: e.EnvironmentID, DeploymentName: e.DeploymentName, ReleaseID: e.ReleaseID, PodUID: e.PodUID, Container: e.Container, RestartCount: e.RestartCount, Seq: e.Seq, Content: []byte(e.Content), Truncated: e.Truncated, Timestamp: e.Timestamp})
-	}
-	return result, nil
+	return target, nil
 }
 
 // ListRuntimeMetrics returns samples in ascending collection order within

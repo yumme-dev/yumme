@@ -243,7 +243,7 @@ function mockTransport(overrides?: (methodName: string, message: Record<string, 
                           },
                         }
                       : method.name === "GetRuntimeLogs"
-                        ? { chunks: [], nextCursor: "" }
+                        ? { content: new Uint8Array(), truncated: false, podName: "", podUid: "", container: "", releaseId: "", pods: [] }
                         : method.name === "GetRuntimeMetrics"
                           ? { samples: [] }
                           : {});

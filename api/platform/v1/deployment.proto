@@ -83,24 +83,39 @@ message RollbackDeploymentRequest { string workspace_id = 1; string application_
 message RollbackDeploymentResponse { Deployment deployment = 1; }
 message ChangeRuntimeRequest { string workspace_id = 1; string application_id = 2; string action = 3; ExpectedRuntime expected = 4; string idempotency_key = 5; string environment_id = 6; string deployment_name = 7; }
 message ChangeRuntimeResponse { Deployment deployment = 1; }
-// 运行日志块：内容是 worker 上报的字节分块，时间为控制面数据库落库时间。
-message RuntimeLogChunk {
-  string id = 1; string workspace_id = 2; string application_id = 3; string pod_uid = 4;
-  string container = 5; int32 restart_count = 6; int64 seq = 7; bytes content = 8; bool truncated = 9; string created_at = 10; string release_id = 11;
+// Metadata for a runtime pod belonging to the target deployment slot.
+message RuntimePod {
+  string name = 1;
+  string uid = 2;
+  string phase = 3;
+  bool ready = 4;
+  int32 restart_count = 5;
+  string container = 6;
+  string release_id = 7;
+  string started_at = 8;
 }
+// Request to fetch runtime logs on demand from the cluster worker.
 message GetRuntimeLogsRequest {
-  string workspace_id = 1; string application_id = 2; int32 limit = 3; string cursor = 4; string pod_uid = 5; string container = 6;
-  // 可选的 RFC3339 落库时间边界，包含边界时刻。
-  string since = 7; string until = 8;
-  string release_id = 9;
-  string environment_id = 10;
-  // Deployment slot whose logs to read; "" resolves to the built-in default deployment.
-  string deployment_name = 11;
+  string workspace_id = 1;
+  string application_id = 2;
+  string environment_id = 3;
+  string deployment_name = 4;
+  string pod_name = 5;
+  string container = 6;
+  int32 tail_lines = 7;
+  int64 since_seconds = 8;
+  string since_time = 9;
+  bool previous = 10;
 }
+// On-demand runtime log payload and the current pod list for the deployment slot.
 message GetRuntimeLogsResponse {
-  repeated RuntimeLogChunk chunks = 1; string next_cursor = 2;
-  // 已读到的最后位置，尾页或当前没有新日志时仍可用来继续追踪。
-  string resume_cursor = 3;
+  bytes content = 1;
+  bool truncated = 2;
+  string pod_name = 3;
+  string pod_uid = 4;
+  string container = 5;
+  string release_id = 6;
+  repeated RuntimePod pods = 7;
 }
 // 基础监控采样点；since/until 为可选 RFC3339 时间，缺省覆盖全部保留窗口（24 小时）。
 message RuntimeMetricSample {

@@ -68,7 +68,7 @@ import { TableSkeleton } from "../components/skeletons";
 import { StatusFromMeta, StatusBadge } from "../components/status-badge";
 import { RuntimeObservation } from "../components/runtime-observation";
 import { RuntimeChanges } from "../components/runtime-changes";
-import { isRuntimeActive, useRuntimeLogs } from "../lib/runtime";
+import { isRuntimeActive, runtimeLogDefaultTailLines, useRuntimeLogs } from "../lib/runtime";
 
 // Lazy-load xterm.js container terminal so the default observation bundle stays lean.
 const LazyRuntimeTerminal = lazy(() =>
@@ -147,7 +147,7 @@ export function DeploymentsPage() {
     { enabled: can(app, "runtime:read"), refetchInterval: 5000 },
   );
   const statusData = status.data?.status;
-  // Discover pod instances from the same react-query cache entry the observation log
+  // Discover live K8s pod instances from the same react-query cache entry the observation log
   // card uses (identical default filters), so terminal pod selection adds no extra RPC.
   const runtimeLogs = useRuntimeLogs(
     {
@@ -155,16 +155,16 @@ export function DeploymentsPage() {
       applicationId: app.id,
       environmentId: activeEnvironmentId,
       deploymentName: activeDeploymentName,
-      podUid: "",
+      podName: "",
       container: "",
-      releaseId: "",
-      since: "",
-      until: "",
+      tailLines: runtimeLogDefaultTailLines,
+      sinceSeconds: 0,
+      previous: false,
     },
-    { enabled: can(app, "logs:read") && statusData !== undefined && statusData.observedState !== "NOT_DEPLOYED" },
+    { enabled: can(app, "logs:read") && isRuntimeActive(statusData) },
   );
   const discoveredPods = useMemo(
-    () => [...new Set(runtimeLogs.data?.pages.flatMap((page) => page.chunks).map((chunk) => chunk.podUid).filter(Boolean))],
+    () => [...new Set(runtimeLogs.data?.pods.map((p) => p.name).filter(Boolean) ?? [])],
     [runtimeLogs.data],
   );
 

@@ -48,6 +48,12 @@ const (
 	// relayRPCCallTimeout bounds the worker-side execution of one relayed
 	// RPC, leaving headroom above the wait timeout for the reply publish.
 	relayRPCCallTimeout = 12 * time.Second
+	// runtimeLogRelayWaitTimeout bounds the remote replica's wait for an
+	// on-demand runtime log reply; it mirrors runtimeLogWaitTimeout.
+	runtimeLogRelayWaitTimeout = 15 * time.Second
+	// runtimeLogRelayCallTimeout bounds the owning replica's execution of one
+	// relayed runtime log request, leaving headroom for the reply publish.
+	runtimeLogRelayCallTimeout = 20 * time.Second
 	// buildCachePruneRelayWaitTimeout bounds the remote replica's wait for a
 	// cache prune reply; it mirrors the in-process prune wait timeout.
 	buildCachePruneRelayWaitTimeout = 90 * time.Second
@@ -102,6 +108,7 @@ const (
 const (
 	rpcKindMachineBuildConfig = "machine_build_config"
 	rpcKindSystemLog          = "system_log"
+	rpcKindRuntimeLog         = "runtime_log"
 	rpcKindBuildCachePrune    = "build_cache_prune"
 	rpcKindPlatformUpgrade    = "platform_upgrade"
 )
@@ -507,6 +514,8 @@ func (g *Gateway) handleClusterRPCRelay(parent context.Context, s *session, payl
 		// headroom above their remote wait timeout for the reply publish.
 		callTimeout := relayRPCCallTimeout
 		switch envelope.Kind {
+		case rpcKindRuntimeLog:
+			callTimeout = runtimeLogRelayCallTimeout
 		case rpcKindBuildCachePrune:
 			callTimeout = buildCachePruneRelayCallTimeout
 		case rpcKindPlatformUpgrade:
@@ -540,6 +549,23 @@ func (g *Gateway) handleClusterRPCRelay(parent context.Context, s *session, payl
 				break
 			}
 			response, err := g.ReadSystemComponentLogs(ctx, s.identity.ClusterID, &request)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			data, err := proto.Marshal(response)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			reply.Payload = data
+		case rpcKindRuntimeLog:
+			var request platformv1.WorkerRuntimeLogRequest
+			if err := proto.Unmarshal(envelope.Payload, &request); err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			response, err := g.ReadRuntimeLogs(ctx, s.identity.ClusterID, &request)
 			if err != nil {
 				reply.Error = err.Error()
 				break
@@ -752,6 +778,24 @@ func (r *gatewayRelay) readSystemComponentLogsRemote(ctx context.Context, cluste
 		return nil, err
 	}
 	var value platformv1.WorkerSystemLogResponse
+	if err := proto.Unmarshal(response, &value); err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
+// readRuntimeLogsRemote relays one on-demand runtime log fetch to the replica
+// that owns the worker stream using the runtime log wait budget.
+func (r *gatewayRelay) readRuntimeLogsRemote(ctx context.Context, clusterID string, request *platformv1.WorkerRuntimeLogRequest) (*platformv1.WorkerRuntimeLogResponse, error) {
+	payload, err := proto.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	response, err := r.callClusterRPCWithTimeout(ctx, clusterID, rpcKindRuntimeLog, payload, runtimeLogRelayWaitTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var value platformv1.WorkerRuntimeLogResponse
 	if err := proto.Unmarshal(response, &value); err != nil {
 		return nil, err
 	}

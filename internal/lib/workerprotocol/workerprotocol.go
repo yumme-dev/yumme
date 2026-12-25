@@ -2,12 +2,7 @@
 package workerprotocol
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"strconv"
-
-	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 )
 
 var (
@@ -17,15 +12,13 @@ var (
 	ErrProtocol      = errors.New("worker协议无效")
 )
 
-// RuntimeLogMaxChunkBytes 是运行日志单块字节上限，与数据库约束保持一致。
-const RuntimeLogMaxChunkBytes = 16 << 10
-
-// RuntimeLogStreamID 是运行日志流的 journal 键，worker 持久化与控制面 ack 两侧共用同一实现，
-// 因此不存在构造分歧；对 (pod, container, restart) 取 SHA-256 保证长度有界且无歧义。
-func RuntimeLogStreamID(value *platformv1.WorkerRuntimeLog) (string, error) {
-	if value == nil {
-		return "", ErrProtocol
-	}
-	sum := sha256.Sum256([]byte(value.PodUid + "\x00" + value.Container + "\x00" + strconv.FormatInt(int64(value.RestartCount), 10)))
-	return hex.EncodeToString(sum[:]), nil
-}
+const (
+	// RuntimeLogMaxBytes bounds a single on-demand runtime log response payload (256 KiB).
+	RuntimeLogMaxBytes = 256 * 1024
+	// RuntimeLogDefaultTailLines is the default number of trailing log lines fetched when omitted.
+	RuntimeLogDefaultTailLines = 200
+	// RuntimeLogMaxTailLines bounds the number of trailing log lines accepted per request.
+	RuntimeLogMaxTailLines = 2000
+	// RuntimePodLimit bounds the number of pod entries returned in a runtime log response.
+	RuntimePodLimit = 32
+)

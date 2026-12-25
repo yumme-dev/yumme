@@ -5,7 +5,8 @@ import (
 	"time"
 )
 
-// staleObservationWindow 与 ApplyProbe/GetStatus 的新鲜度窗口一致：观察超过 90 秒未更新即视为过期。
+// staleObservationWindow matches the observation freshness threshold used by
+// GetStatus: observations older than 90 seconds without an update become UNKNOWN.
 const staleObservationWindow = 90 * time.Second
 
 // Sweep 做服务端观察收敛：把超过新鲜度窗口未更新的运行观察置为 UNKNOWN。

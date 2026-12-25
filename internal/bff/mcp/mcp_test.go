@@ -321,7 +321,7 @@ func TestMCPMultiEnvironmentToolsAndIsolation(t *testing.T) {
 		t.Fatalf("runtime_status with environmentId failed: %s", contentJSON(t, statusRes))
 	}
 	logsRes := call(t, admin, "runtime_logs", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging"})
-	if logsRes.IsError || !strings.Contains(contentJSON(t, logsRes), "env_staging") {
+	if logsRes.IsError || !strings.Contains(contentJSON(t, logsRes), "yumme-ws_a-staging") {
 		t.Fatalf("runtime_logs with environmentId failed: %s", contentJSON(t, logsRes))
 	}
 	metricsRes := call(t, admin, "runtime_metrics", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging"})

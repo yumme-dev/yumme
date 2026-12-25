@@ -241,6 +241,19 @@ func serveRelayWorker(stream *connect.BidiStreamForClient[platformv1.WorkerEnvel
 		case *platformv1.ControlEnvelope_SystemLogRequest:
 			request := payload.SystemLogRequest
 			_ = stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_SystemLogResponse{SystemLogResponse: &platformv1.WorkerSystemLogResponse{RequestId: request.GetRequestId(), Content: []byte("relay-log-line\n")}}})
+		case *platformv1.ControlEnvelope_RuntimeLogRequest:
+			request := payload.RuntimeLogRequest
+			_ = stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLogResponse{RuntimeLogResponse: &platformv1.WorkerRuntimeLogResponse{
+				RequestId: request.GetRequestId(),
+				Content:   []byte("2026-12-25T12:00:00Z relay-app-log\n"),
+				PodName:   "app-default-0",
+				PodUid:    "uid-relay-0",
+				Container: "app",
+				ReleaseId: "rel-relay",
+				Pods: []*platformv1.RuntimePodInfo{
+					{Name: "app-default-0", Uid: "uid-relay-0", Phase: "Running", Ready: true, Container: "app", ReleaseId: "rel-relay"},
+				},
+			}}})
 		case *platformv1.ControlEnvelope_ExecCommand:
 			command := payload.ExecCommand
 			switch command.GetKind() {
@@ -354,6 +367,18 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 	cancelLog()
 	if err != nil || logResponse.GetErrorCode() != "" || string(logResponse.GetContent()) != "relay-log-line\n" {
 		t.Fatalf("跨副本系统日志响应异常=%#v %v", logResponse, err)
+	}
+
+	// 3b. On-demand application runtime logs relay through Redis to the worker on A.
+	rtLogCtx, cancelRTLog := context.WithTimeout(context.Background(), 15*time.Second)
+	rtLogResp, err := pair.b.gateway.ReadRuntimeLogs(rtLogCtx, pair.clusterID, &platformv1.WorkerRuntimeLogRequest{
+		Namespace: "yumme-ws-prod", DeploymentName: "app-default",
+		WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+		TailLines: 200, Timestamps: true,
+	})
+	cancelRTLog()
+	if err != nil || rtLogResp.GetErrorCode() != "" || string(rtLogResp.GetContent()) != "2026-12-25T12:00:00Z relay-app-log\n" || len(rtLogResp.GetPods()) != 1 {
+		t.Fatalf("跨副本应用运行日志响应异常=%#v %v", rtLogResp, err)
 	}
 
 	// 4. The container web terminal round-trips through Redis: OPEN, STDIN

@@ -44,6 +44,7 @@ type WorkerConfig struct {
 	Executor                                 Executor
 	Cleanup                                  func(context.Context, *platformv1.WorkerCleanupCommand, func(context.Context) error) (done, hasVolumes bool, errorCode string)
 	SystemLogs                               func(context.Context, *platformv1.WorkerSystemLogRequest) *platformv1.WorkerSystemLogResponse
+	ReadRuntimeLogs                          func(context.Context, *platformv1.WorkerRuntimeLogRequest) *platformv1.WorkerRuntimeLogResponse
 	ConfigureMachineBuild                    func(context.Context, *platformv1.WorkerMachineBuildConfigRequest) *platformv1.WorkerMachineBuildConfigResponse
 	// PruneBuildCache 将控制面的 BuildKit 缓存清理请求落到本地 buildctl；
 	// nil 时 worker 对该类请求回 UNAVAILABLE。
@@ -63,12 +64,13 @@ type WorkerConfig struct {
 	Instrumentation []connect.ClientOption
 }
 type WorkerClient struct {
-	config       WorkerConfig
-	http         *http.Client
-	transport    *http.Transport
-	mu           sync.Mutex
-	active       map[string]bool
-	systemLogSem chan struct{}
+	config        WorkerConfig
+	http          *http.Client
+	transport     *http.Transport
+	mu            sync.Mutex
+	active        map[string]bool
+	systemLogSem  chan struct{}
+	runtimeLogSem chan struct{}
 	// machineBuildSem bounds concurrent node build-role patches relayed over
 	// the stream; created lazily like systemLogSem.
 	machineBuildSem chan struct{}
@@ -287,6 +289,8 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 				}
 			case *platformv1.ControlEnvelope_SystemLogRequest:
 				c.handleSystemLogRequest(ctx, value.SystemLogRequest, outbound)
+			case *platformv1.ControlEnvelope_RuntimeLogRequest:
+				c.handleRuntimeLogRequest(ctx, value.RuntimeLogRequest, outbound)
 			case *platformv1.ControlEnvelope_MachineBuildConfigRequest:
 				c.handleMachineBuildConfigRequest(ctx, value.MachineBuildConfigRequest, outbound)
 			case *platformv1.ControlEnvelope_BuildCachePruneRequest:
@@ -386,13 +390,13 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 // (for example a redelivery the control plane refuses): a rejected entry is
 // never accepted later, so unbounded retransmission would only cause
 // reconnect storms and interrupt heartbeats. For SEQUENCE_CONFLICT on the
-// deployment/runtime-log observation channels it instead resyncs the whole
-// stream to the control plane's expected next sequence: stateless k3s
-// workers lose their journal across restarts, so every queued entry may be
-// permanently mismatched and only wholesale resync prevents cascading
-// conflicts. Reporting keeps the stream alive.
+// deployment observation channel it instead resyncs the whole stream to the
+// control plane's expected next sequence: stateless k3s workers lose their
+// journal across restarts, so every queued entry may be permanently mismatched
+// and only wholesale resync prevents cascading conflicts. Reporting keeps the
+// stream alive.
 func (c *WorkerClient) handleRejection(rejection *platformv1.WorkerRejection) {
-	if rejection.Code == "SEQUENCE_CONFLICT" && rejection.ExpectedNextSeq > 0 && (rejection.Channel == "deployment" || rejection.Channel == "runtime-log") {
+	if rejection.Code == "SEQUENCE_CONFLICT" && rejection.ExpectedNextSeq > 0 && rejection.Channel == "deployment" {
 		if err := c.config.Journal.resyncSequence(rejection.Channel, rejection.ExecutionId, rejection.ExpectedNextSeq); err != nil {
 			c.report(fmt.Errorf("worker序号重同步失败: %w", err))
 		}
@@ -575,12 +579,6 @@ func (e *journalEmitter) Observation(value *platformv1.WorkerDeploymentObservati
 		return workerprotocol.ErrProtocol
 	}
 	return e.persist(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: value}})
-}
-func (e *journalEmitter) RuntimeLog(value *platformv1.WorkerRuntimeLog) error {
-	if value == nil {
-		return workerprotocol.ErrProtocol
-	}
-	return e.persist(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLog{RuntimeLog: value}})
 }
 func (e *journalEmitter) RuntimeMetric(value *platformv1.WorkerRuntimeMetric) error {
 	if value == nil {

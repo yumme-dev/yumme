@@ -16,6 +16,7 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/domains/application"
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
@@ -432,12 +433,37 @@ func (f *fakeDeployments) GetStatusForSlot(_ context.Context, _ authorization.Pr
 		Generation: 4, DesiredState: "RUN", ObservedState: "RUNNING", ServingReleaseID: "rel_" + slug,
 	}, nil
 }
-func (f *fakeDeployments) ListRuntimeLogs(ctx context.Context, p authorization.Principal, ws, app string, q deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error) {
-	return f.ListRuntimeLogsForSlot(ctx, p, ws, app, "", "", q)
-}
-func (f *fakeDeployments) ListRuntimeLogsForSlot(_ context.Context, _ authorization.Principal, ws, app, env, deploy string, _ deployment.RuntimeLogQuery) (deployment.RuntimeLogPage, error) {
+func (f *fakeDeployments) ResolveRuntimeLogTarget(_ context.Context, _ authorization.Principal, ws, app, env, deploy string) (deployment.RuntimeLogTarget, error) {
 	slug := f.recordSlot(env, deploy)
-	return deployment.RuntimeLogPage{Items: []deployment.RuntimeLog{{WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, ReleaseID: "rel_" + slug, Content: []byte("hello " + slug)}}}, nil
+	slot := deploy
+	if slot == "" {
+		slot = "default"
+	}
+	return deployment.RuntimeLogTarget{
+		WorkspaceID:     ws,
+		ApplicationID:   app,
+		EnvironmentID:   "env_" + slug,
+		EnvironmentSlug: slug,
+		DeploymentName:  slot,
+		ClusterID:       "cluster-1",
+		Namespace:       "yumme-" + ws + "-" + slug,
+		WorkloadName:    app + "-" + slot,
+	}, nil
+}
+
+type fakeRuntimeLogs struct{}
+
+func (fakeRuntimeLogs) ReadRuntimeLogs(_ context.Context, _ string, req *platformv1.WorkerRuntimeLogRequest) (*platformv1.WorkerRuntimeLogResponse, error) {
+	return &platformv1.WorkerRuntimeLogResponse{
+		Content:   []byte("hello " + req.Namespace),
+		PodName:   req.DeploymentName + "-0",
+		PodUid:    "pod-uid-0",
+		Container: "app",
+		ReleaseId: "rel-0",
+		Pods: []*platformv1.RuntimePodInfo{
+			{Name: req.DeploymentName + "-0", Uid: "pod-uid-0", Phase: "Running", Ready: true, Container: "app", ReleaseId: "rel-0"},
+		},
+	}, nil
 }
 func (f *fakeDeployments) ListRuntimeMetrics(ctx context.Context, p authorization.Principal, ws, app string, since, until time.Time) ([]deployment.RuntimeMetricSample, error) {
 	return f.ListRuntimeMetricsForSlot(ctx, p, ws, app, "", "", since, until)
@@ -819,6 +845,7 @@ func fixture(t *testing.T, enableOAuth bool) (*httptest.Server, *fakeApplication
 		Sources:        &fakeSources{},
 		Builds:         builds,
 		Deployments:    deploys,
+		RuntimeLogs:    fakeRuntimeLogs{},
 		Inventory:      &fakeInventory{},
 		Audit:          &fakeAudit{},
 		OIDCProviders:  &fakeOIDCProviders{},

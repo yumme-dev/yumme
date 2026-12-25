@@ -1811,38 +1811,35 @@ func (x *ChangeRuntimeResponse) GetDeployment() *Deployment {
 	return nil
 }
 
-// 运行日志块：内容是 worker 上报的字节分块，时间为控制面数据库落库时间。
-type RuntimeLogChunk struct {
+// Metadata for a runtime pod belonging to the target deployment slot.
+type RuntimePod struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	WorkspaceId   string                 `protobuf:"bytes,2,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId string                 `protobuf:"bytes,3,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	PodUid        string                 `protobuf:"bytes,4,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
-	Container     string                 `protobuf:"bytes,5,opt,name=container,proto3" json:"container,omitempty"`
-	RestartCount  int32                  `protobuf:"varint,6,opt,name=restart_count,json=restartCount,proto3" json:"restart_count,omitempty"`
-	Seq           int64                  `protobuf:"varint,7,opt,name=seq,proto3" json:"seq,omitempty"`
-	Content       []byte                 `protobuf:"bytes,8,opt,name=content,proto3" json:"content,omitempty"`
-	Truncated     bool                   `protobuf:"varint,9,opt,name=truncated,proto3" json:"truncated,omitempty"`
-	CreatedAt     string                 `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	ReleaseId     string                 `protobuf:"bytes,11,opt,name=release_id,json=releaseId,proto3" json:"release_id,omitempty"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Uid           string                 `protobuf:"bytes,2,opt,name=uid,proto3" json:"uid,omitempty"`
+	Phase         string                 `protobuf:"bytes,3,opt,name=phase,proto3" json:"phase,omitempty"`
+	Ready         bool                   `protobuf:"varint,4,opt,name=ready,proto3" json:"ready,omitempty"`
+	RestartCount  int32                  `protobuf:"varint,5,opt,name=restart_count,json=restartCount,proto3" json:"restart_count,omitempty"`
+	Container     string                 `protobuf:"bytes,6,opt,name=container,proto3" json:"container,omitempty"`
+	ReleaseId     string                 `protobuf:"bytes,7,opt,name=release_id,json=releaseId,proto3" json:"release_id,omitempty"`
+	StartedAt     string                 `protobuf:"bytes,8,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *RuntimeLogChunk) Reset() {
-	*x = RuntimeLogChunk{}
+func (x *RuntimePod) Reset() {
+	*x = RuntimePod{}
 	mi := &file_platform_v1_deployment_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *RuntimeLogChunk) String() string {
+func (x *RuntimePod) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*RuntimeLogChunk) ProtoMessage() {}
+func (*RuntimePod) ProtoMessage() {}
 
-func (x *RuntimeLogChunk) ProtoReflect() protoreflect.Message {
+func (x *RuntimePod) ProtoReflect() protoreflect.Message {
 	mi := &file_platform_v1_deployment_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -1854,103 +1851,80 @@ func (x *RuntimeLogChunk) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use RuntimeLogChunk.ProtoReflect.Descriptor instead.
-func (*RuntimeLogChunk) Descriptor() ([]byte, []int) {
+// Deprecated: Use RuntimePod.ProtoReflect.Descriptor instead.
+func (*RuntimePod) Descriptor() ([]byte, []int) {
 	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{21}
 }
 
-func (x *RuntimeLogChunk) GetId() string {
+func (x *RuntimePod) GetName() string {
 	if x != nil {
-		return x.Id
+		return x.Name
 	}
 	return ""
 }
 
-func (x *RuntimeLogChunk) GetWorkspaceId() string {
+func (x *RuntimePod) GetUid() string {
 	if x != nil {
-		return x.WorkspaceId
+		return x.Uid
 	}
 	return ""
 }
 
-func (x *RuntimeLogChunk) GetApplicationId() string {
+func (x *RuntimePod) GetPhase() string {
 	if x != nil {
-		return x.ApplicationId
+		return x.Phase
 	}
 	return ""
 }
 
-func (x *RuntimeLogChunk) GetPodUid() string {
+func (x *RuntimePod) GetReady() bool {
 	if x != nil {
-		return x.PodUid
+		return x.Ready
 	}
-	return ""
+	return false
 }
 
-func (x *RuntimeLogChunk) GetContainer() string {
-	if x != nil {
-		return x.Container
-	}
-	return ""
-}
-
-func (x *RuntimeLogChunk) GetRestartCount() int32 {
+func (x *RuntimePod) GetRestartCount() int32 {
 	if x != nil {
 		return x.RestartCount
 	}
 	return 0
 }
 
-func (x *RuntimeLogChunk) GetSeq() int64 {
+func (x *RuntimePod) GetContainer() string {
 	if x != nil {
-		return x.Seq
-	}
-	return 0
-}
-
-func (x *RuntimeLogChunk) GetContent() []byte {
-	if x != nil {
-		return x.Content
-	}
-	return nil
-}
-
-func (x *RuntimeLogChunk) GetTruncated() bool {
-	if x != nil {
-		return x.Truncated
-	}
-	return false
-}
-
-func (x *RuntimeLogChunk) GetCreatedAt() string {
-	if x != nil {
-		return x.CreatedAt
+		return x.Container
 	}
 	return ""
 }
 
-func (x *RuntimeLogChunk) GetReleaseId() string {
+func (x *RuntimePod) GetReleaseId() string {
 	if x != nil {
 		return x.ReleaseId
 	}
 	return ""
 }
 
+func (x *RuntimePod) GetStartedAt() string {
+	if x != nil {
+		return x.StartedAt
+	}
+	return ""
+}
+
+// Request to fetch runtime logs on demand from the cluster worker.
 type GetRuntimeLogsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	Limit         int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
-	Cursor        string                 `protobuf:"bytes,4,opt,name=cursor,proto3" json:"cursor,omitempty"`
-	PodUid        string                 `protobuf:"bytes,5,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
-	Container     string                 `protobuf:"bytes,6,opt,name=container,proto3" json:"container,omitempty"`
-	// 可选的 RFC3339 落库时间边界，包含边界时刻。
-	Since         string `protobuf:"bytes,7,opt,name=since,proto3" json:"since,omitempty"`
-	Until         string `protobuf:"bytes,8,opt,name=until,proto3" json:"until,omitempty"`
-	ReleaseId     string `protobuf:"bytes,9,opt,name=release_id,json=releaseId,proto3" json:"release_id,omitempty"`
-	EnvironmentId string `protobuf:"bytes,10,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	// Deployment slot whose logs to read; "" resolves to the built-in default deployment.
-	DeploymentName string `protobuf:"bytes,11,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId  string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId  string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName string                 `protobuf:"bytes,4,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	PodName        string                 `protobuf:"bytes,5,opt,name=pod_name,json=podName,proto3" json:"pod_name,omitempty"`
+	Container      string                 `protobuf:"bytes,6,opt,name=container,proto3" json:"container,omitempty"`
+	TailLines      int32                  `protobuf:"varint,7,opt,name=tail_lines,json=tailLines,proto3" json:"tail_lines,omitempty"`
+	SinceSeconds   int64                  `protobuf:"varint,8,opt,name=since_seconds,json=sinceSeconds,proto3" json:"since_seconds,omitempty"`
+	SinceTime      string                 `protobuf:"bytes,9,opt,name=since_time,json=sinceTime,proto3" json:"since_time,omitempty"`
+	Previous       bool                   `protobuf:"varint,10,opt,name=previous,proto3" json:"previous,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -1999,55 +1973,6 @@ func (x *GetRuntimeLogsRequest) GetApplicationId() string {
 	return ""
 }
 
-func (x *GetRuntimeLogsRequest) GetLimit() int32 {
-	if x != nil {
-		return x.Limit
-	}
-	return 0
-}
-
-func (x *GetRuntimeLogsRequest) GetCursor() string {
-	if x != nil {
-		return x.Cursor
-	}
-	return ""
-}
-
-func (x *GetRuntimeLogsRequest) GetPodUid() string {
-	if x != nil {
-		return x.PodUid
-	}
-	return ""
-}
-
-func (x *GetRuntimeLogsRequest) GetContainer() string {
-	if x != nil {
-		return x.Container
-	}
-	return ""
-}
-
-func (x *GetRuntimeLogsRequest) GetSince() string {
-	if x != nil {
-		return x.Since
-	}
-	return ""
-}
-
-func (x *GetRuntimeLogsRequest) GetUntil() string {
-	if x != nil {
-		return x.Until
-	}
-	return ""
-}
-
-func (x *GetRuntimeLogsRequest) GetReleaseId() string {
-	if x != nil {
-		return x.ReleaseId
-	}
-	return ""
-}
-
 func (x *GetRuntimeLogsRequest) GetEnvironmentId() string {
 	if x != nil {
 		return x.EnvironmentId
@@ -2062,12 +1987,58 @@ func (x *GetRuntimeLogsRequest) GetDeploymentName() string {
 	return ""
 }
 
+func (x *GetRuntimeLogsRequest) GetPodName() string {
+	if x != nil {
+		return x.PodName
+	}
+	return ""
+}
+
+func (x *GetRuntimeLogsRequest) GetContainer() string {
+	if x != nil {
+		return x.Container
+	}
+	return ""
+}
+
+func (x *GetRuntimeLogsRequest) GetTailLines() int32 {
+	if x != nil {
+		return x.TailLines
+	}
+	return 0
+}
+
+func (x *GetRuntimeLogsRequest) GetSinceSeconds() int64 {
+	if x != nil {
+		return x.SinceSeconds
+	}
+	return 0
+}
+
+func (x *GetRuntimeLogsRequest) GetSinceTime() string {
+	if x != nil {
+		return x.SinceTime
+	}
+	return ""
+}
+
+func (x *GetRuntimeLogsRequest) GetPrevious() bool {
+	if x != nil {
+		return x.Previous
+	}
+	return false
+}
+
+// On-demand runtime log payload and the current pod list for the deployment slot.
 type GetRuntimeLogsResponse struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	Chunks     []*RuntimeLogChunk     `protobuf:"bytes,1,rep,name=chunks,proto3" json:"chunks,omitempty"`
-	NextCursor string                 `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
-	// 已读到的最后位置，尾页或当前没有新日志时仍可用来继续追踪。
-	ResumeCursor  string `protobuf:"bytes,3,opt,name=resume_cursor,json=resumeCursor,proto3" json:"resume_cursor,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Content       []byte                 `protobuf:"bytes,1,opt,name=content,proto3" json:"content,omitempty"`
+	Truncated     bool                   `protobuf:"varint,2,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	PodName       string                 `protobuf:"bytes,3,opt,name=pod_name,json=podName,proto3" json:"pod_name,omitempty"`
+	PodUid        string                 `protobuf:"bytes,4,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
+	Container     string                 `protobuf:"bytes,5,opt,name=container,proto3" json:"container,omitempty"`
+	ReleaseId     string                 `protobuf:"bytes,6,opt,name=release_id,json=releaseId,proto3" json:"release_id,omitempty"`
+	Pods          []*RuntimePod          `protobuf:"bytes,7,rep,name=pods,proto3" json:"pods,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2102,25 +2073,53 @@ func (*GetRuntimeLogsResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{23}
 }
 
-func (x *GetRuntimeLogsResponse) GetChunks() []*RuntimeLogChunk {
+func (x *GetRuntimeLogsResponse) GetContent() []byte {
 	if x != nil {
-		return x.Chunks
+		return x.Content
 	}
 	return nil
 }
 
-func (x *GetRuntimeLogsResponse) GetNextCursor() string {
+func (x *GetRuntimeLogsResponse) GetTruncated() bool {
 	if x != nil {
-		return x.NextCursor
+		return x.Truncated
+	}
+	return false
+}
+
+func (x *GetRuntimeLogsResponse) GetPodName() string {
+	if x != nil {
+		return x.PodName
 	}
 	return ""
 }
 
-func (x *GetRuntimeLogsResponse) GetResumeCursor() string {
+func (x *GetRuntimeLogsResponse) GetPodUid() string {
 	if x != nil {
-		return x.ResumeCursor
+		return x.PodUid
 	}
 	return ""
+}
+
+func (x *GetRuntimeLogsResponse) GetContainer() string {
+	if x != nil {
+		return x.Container
+	}
+	return ""
+}
+
+func (x *GetRuntimeLogsResponse) GetReleaseId() string {
+	if x != nil {
+		return x.ReleaseId
+	}
+	return ""
+}
+
+func (x *GetRuntimeLogsResponse) GetPods() []*RuntimePod {
+	if x != nil {
+		return x.Pods
+	}
+	return nil
 }
 
 // 基础监控采样点；since/until 为可选 RFC3339 时间，缺省覆盖全部保留窗口（24 小时）。
@@ -2752,41 +2751,42 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x15ChangeRuntimeResponse\x127\n" +
 	"\n" +
 	"deployment\x18\x01 \x01(\v2\x17.platform.v1.DeploymentR\n" +
-	"deployment\"\xcf\x02\n" +
-	"\x0fRuntimeLogChunk\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
-	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
-	"\x0eapplication_id\x18\x03 \x01(\tR\rapplicationId\x12\x17\n" +
-	"\apod_uid\x18\x04 \x01(\tR\x06podUid\x12\x1c\n" +
-	"\tcontainer\x18\x05 \x01(\tR\tcontainer\x12#\n" +
-	"\rrestart_count\x18\x06 \x01(\x05R\frestartCount\x12\x10\n" +
-	"\x03seq\x18\a \x01(\x03R\x03seq\x12\x18\n" +
-	"\acontent\x18\b \x01(\fR\acontent\x12\x1c\n" +
-	"\ttruncated\x18\t \x01(\bR\ttruncated\x12\x1d\n" +
+	"deployment\"\xdf\x01\n" +
 	"\n" +
-	"created_at\x18\n" +
-	" \x01(\tR\tcreatedAt\x12\x1d\n" +
+	"RuntimePod\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
+	"\x03uid\x18\x02 \x01(\tR\x03uid\x12\x14\n" +
+	"\x05phase\x18\x03 \x01(\tR\x05phase\x12\x14\n" +
+	"\x05ready\x18\x04 \x01(\bR\x05ready\x12#\n" +
+	"\rrestart_count\x18\x05 \x01(\x05R\frestartCount\x12\x1c\n" +
+	"\tcontainer\x18\x06 \x01(\tR\tcontainer\x12\x1d\n" +
 	"\n" +
-	"release_id\x18\v \x01(\tR\treleaseId\"\xe1\x02\n" +
+	"release_id\x18\a \x01(\tR\treleaseId\x12\x1d\n" +
+	"\n" +
+	"started_at\x18\b \x01(\tR\tstartedAt\"\xe9\x02\n" +
 	"\x15GetRuntimeLogsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
-	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x16\n" +
-	"\x06cursor\x18\x04 \x01(\tR\x06cursor\x12\x17\n" +
-	"\apod_uid\x18\x05 \x01(\tR\x06podUid\x12\x1c\n" +
-	"\tcontainer\x18\x06 \x01(\tR\tcontainer\x12\x14\n" +
-	"\x05since\x18\a \x01(\tR\x05since\x12\x14\n" +
-	"\x05until\x18\b \x01(\tR\x05until\x12\x1d\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x04 \x01(\tR\x0edeploymentName\x12\x19\n" +
+	"\bpod_name\x18\x05 \x01(\tR\apodName\x12\x1c\n" +
+	"\tcontainer\x18\x06 \x01(\tR\tcontainer\x12\x1d\n" +
 	"\n" +
-	"release_id\x18\t \x01(\tR\treleaseId\x12%\n" +
-	"\x0eenvironment_id\x18\n" +
-	" \x01(\tR\renvironmentId\x12'\n" +
-	"\x0fdeployment_name\x18\v \x01(\tR\x0edeploymentName\"\x94\x01\n" +
-	"\x16GetRuntimeLogsResponse\x124\n" +
-	"\x06chunks\x18\x01 \x03(\v2\x1c.platform.v1.RuntimeLogChunkR\x06chunks\x12\x1f\n" +
-	"\vnext_cursor\x18\x02 \x01(\tR\n" +
-	"nextCursor\x12#\n" +
-	"\rresume_cursor\x18\x03 \x01(\tR\fresumeCursor\"\xf5\x02\n" +
+	"tail_lines\x18\a \x01(\x05R\ttailLines\x12#\n" +
+	"\rsince_seconds\x18\b \x01(\x03R\fsinceSeconds\x12\x1d\n" +
+	"\n" +
+	"since_time\x18\t \x01(\tR\tsinceTime\x12\x1a\n" +
+	"\bprevious\x18\n" +
+	" \x01(\bR\bprevious\"\xee\x01\n" +
+	"\x16GetRuntimeLogsResponse\x12\x18\n" +
+	"\acontent\x18\x01 \x01(\fR\acontent\x12\x1c\n" +
+	"\ttruncated\x18\x02 \x01(\bR\ttruncated\x12\x19\n" +
+	"\bpod_name\x18\x03 \x01(\tR\apodName\x12\x17\n" +
+	"\apod_uid\x18\x04 \x01(\tR\x06podUid\x12\x1c\n" +
+	"\tcontainer\x18\x05 \x01(\tR\tcontainer\x12\x1d\n" +
+	"\n" +
+	"release_id\x18\x06 \x01(\tR\treleaseId\x12+\n" +
+	"\x04pods\x18\a \x03(\v2\x17.platform.v1.RuntimePodR\x04pods\"\xf5\x02\n" +
 	"\x13RuntimeMetricSample\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -2875,7 +2875,7 @@ var file_platform_v1_deployment_proto_goTypes = []any{
 	(*RollbackDeploymentResponse)(nil), // 18: platform.v1.RollbackDeploymentResponse
 	(*ChangeRuntimeRequest)(nil),       // 19: platform.v1.ChangeRuntimeRequest
 	(*ChangeRuntimeResponse)(nil),      // 20: platform.v1.ChangeRuntimeResponse
-	(*RuntimeLogChunk)(nil),            // 21: platform.v1.RuntimeLogChunk
+	(*RuntimePod)(nil),                 // 21: platform.v1.RuntimePod
 	(*GetRuntimeLogsRequest)(nil),      // 22: platform.v1.GetRuntimeLogsRequest
 	(*GetRuntimeLogsResponse)(nil),     // 23: platform.v1.GetRuntimeLogsResponse
 	(*RuntimeMetricSample)(nil),        // 24: platform.v1.RuntimeMetricSample
@@ -2899,7 +2899,7 @@ var file_platform_v1_deployment_proto_depIdxs = []int32{
 	5,  // 11: platform.v1.RollbackDeploymentResponse.deployment:type_name -> platform.v1.Deployment
 	0,  // 12: platform.v1.ChangeRuntimeRequest.expected:type_name -> platform.v1.ExpectedRuntime
 	5,  // 13: platform.v1.ChangeRuntimeResponse.deployment:type_name -> platform.v1.Deployment
-	21, // 14: platform.v1.GetRuntimeLogsResponse.chunks:type_name -> platform.v1.RuntimeLogChunk
+	21, // 14: platform.v1.GetRuntimeLogsResponse.pods:type_name -> platform.v1.RuntimePod
 	24, // 15: platform.v1.GetRuntimeMetricsResponse.samples:type_name -> platform.v1.RuntimeMetricSample
 	0,  // 16: platform.v1.PromoteDeploymentRequest.expected:type_name -> platform.v1.ExpectedRuntime
 	3,  // 17: platform.v1.PromoteDeploymentResponse.release:type_name -> platform.v1.Release

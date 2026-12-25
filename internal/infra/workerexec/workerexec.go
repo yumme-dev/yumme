@@ -474,3 +474,11 @@ func (e *Executor) CloseExecSessions() {
 		e.options.Exec.CloseAll()
 	}
 }
+
+// ReadRuntimeLogs fetches trailing container logs for an owned runtime pod on demand.
+func (e *Executor) ReadRuntimeLogs(ctx context.Context, req *platformv1.WorkerRuntimeLogRequest) *platformv1.WorkerRuntimeLogResponse {
+	if e == nil {
+		return ReadRuntimeLogs(ctx, nil, req)
+	}
+	return ReadRuntimeLogs(ctx, e.options.Client, req)
+}

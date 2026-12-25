@@ -7,7 +7,6 @@ import (
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/workerexec"
-	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -147,10 +146,10 @@ func TestSeedSequenceOnlyMovesForwardAndIgnoresInertInput(t *testing.T) {
 	}
 }
 
-// A SEQUENCE_CONFLICT rejection on the observation channels must resync the
-// journal: stale entries are dropped, the stream restarts at ExpectedNextSeq,
-// and unrelated entries survive. Other rejections keep the plain
-// single-entry discard.
+// A SEQUENCE_CONFLICT rejection on the deployment observation channel must
+// resync the journal: stale entries are dropped, the stream restarts at
+// ExpectedNextSeq, and unrelated entries survive. Other rejections keep the
+// plain single-entry discard.
 func TestSequenceConflictRejectionResyncsObservationChannels(t *testing.T) {
 	journal, err := OpenJournal(journalDirectory(t), 0)
 	if err != nil {
@@ -158,28 +157,17 @@ func TestSequenceConflictRejectionResyncsObservationChannels(t *testing.T) {
 	}
 	defer journal.Close()
 	client := &WorkerClient{config: WorkerConfig{NodeID: "node", WorkerID: "worker", Journal: journal, MaxExecutions: 4}, active: map[string]bool{}}
-	stream := &platformv1.WorkerRuntimeLog{PodUid: "pod-1", Container: "app", RestartCount: 2}
-	streamID, err := workerprotocol.RuntimeLogStreamID(stream)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for i := 0; i < 3; i++ {
 		if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "op", Kind: "PROGRESS"}}}); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLog{RuntimeLog: &platformv1.WorkerRuntimeLog{PodUid: "pod-1", Container: "app", RestartCount: 2, Content: []byte("stale-1")}}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLog{RuntimeLog: &platformv1.WorkerRuntimeLog{PodUid: "pod-1", Container: "app", RestartCount: 2, Content: []byte("stale-2")}}}); err != nil {
-		t.Fatal(err)
 	}
 	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_BuildEvent{BuildEvent: &platformv1.WorkerBuildEvent{AttemptId: "attempt", Kind: "ACCEPTED"}}}); err != nil {
 		t.Fatal(err)
 	}
 	client.handleRejection(&platformv1.WorkerRejection{Channel: "deployment", Code: "SEQUENCE_CONFLICT", ExecutionId: "op", Seq: 3, ExpectedNextSeq: 20})
 	pending, err := journal.pending()
-	if err != nil || len(pending) != 3 {
+	if err != nil || len(pending) != 1 {
 		t.Fatalf("stale deployment entries must be dropped, others kept: %d %v", len(pending), err)
 	}
 	for _, message := range pending {
@@ -194,23 +182,6 @@ func TestSequenceConflictRejectionResyncsObservationChannels(t *testing.T) {
 	if last := pending[len(pending)-1]; last.GetDeploymentObservation().Seq != 20 {
 		t.Fatalf("next deployment observation must carry seq 20: %#v", pending)
 	}
-	client.handleRejection(&platformv1.WorkerRejection{Channel: "runtime-log", Code: "SEQUENCE_CONFLICT", ExecutionId: streamID, Seq: 2, ExpectedNextSeq: 20})
-	pending, _ = journal.pending()
-	if len(pending) != 2 {
-		t.Fatalf("stale runtime-log entries must be dropped: %#v", pending)
-	}
-	// Drain bookkeeping must be cleared with the dropped entries, otherwise
-	// the stale truncated flag would silently discard every future chunk.
-	if journal.state.Truncated[streamID] || journal.state.LogBytes[streamID] != 0 {
-		t.Fatalf("runtime-log accounting not drained: bytes=%d truncated=%v", journal.state.LogBytes[streamID], journal.state.Truncated[streamID])
-	}
-	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeLog{RuntimeLog: &platformv1.WorkerRuntimeLog{PodUid: "pod-1", Container: "app", RestartCount: 2, Content: []byte("fresh")}}}); err != nil {
-		t.Fatal(err)
-	}
-	pending, _ = journal.pending()
-	if last := pending[len(pending)-1]; last.GetRuntimeLog().Seq != 20 || string(last.GetRuntimeLog().Content) != "fresh" {
-		t.Fatalf("next runtime-log chunk must carry seq 20: %#v", pending)
-	}
 	// Non-conflict rejections keep the plain single-entry discard.
 	client.handleRejection(&platformv1.WorkerRejection{Channel: "deployment", Code: "OBSOLETE", ExecutionId: "op", Seq: 20})
 	pending, _ = journal.pending()
@@ -219,13 +190,12 @@ func TestSequenceConflictRejectionResyncsObservationChannels(t *testing.T) {
 			t.Fatalf("plain rejection must drop exactly the named entry: %#v", pending)
 		}
 	}
-	// SEQUENCE_CONFLICT on non-observation channels must not resync wholesale:
-	// only the build-event and fresh runtime-log entries survive here.
+	// SEQUENCE_CONFLICT on non-observation channels must not resync wholesale.
 	if err := journal.resyncSequence("build-event", "attempt", 20); err != nil {
 		t.Fatal(err)
 	}
 	pending, _ = journal.pending()
-	if len(pending) != 2 {
+	if len(pending) != 1 {
 		t.Fatalf("build-event entries must survive a resync attempt: %#v", pending)
 	}
 	if journal.state.Sequences["build-event:attempt"] != 1 {

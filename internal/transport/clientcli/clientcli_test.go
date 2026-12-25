@@ -355,7 +355,7 @@ func TestEnvFlagPropagationAndPromoteAndEnvList(t *testing.T) {
 		case "GetRuntimeStatus":
 			respond(`{"status":{"environmentId":"env_stg","environmentSlug":"staging","generation":"4","servingReleaseId":"rel_stg"}}`)
 		case "GetRuntimeLogs":
-			respond(`{"chunks":[{"id":"log_stg"}],"resumeCursor":"c2"}`)
+			respond(`{"content":"bG9nLXN0Zwo=","podName":"app-default-0"}`)
 		case "GetRuntimeMetrics":
 			respond(`{"samples":[{"id":"met_stg","cpuNanoCores":"250"}]}`)
 		case "GetRuntimeConfig":
@@ -640,7 +640,7 @@ func TestDeploymentSlotFlagForwardingAndPromoteSlots(t *testing.T) {
 		case "GetRuntimeStatus":
 			respond(`{"status":{"environmentSlug":"prod","generation":"4","servingReleaseId":"rel_w"}}`)
 		case "GetRuntimeLogs":
-			respond(`{"chunks":[{"id":"log1"}],"resumeCursor":"c2"}`)
+			respond(`{"content":"bG9nLXcK","podName":"app-worker-0"}`)
 		case "GetRuntimeMetrics":
 			respond(`{"samples":[{"id":"m1","cpuNanoCores":"250"}]}`)
 		case "GetRuntimeConfig":
