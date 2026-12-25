@@ -25,6 +25,9 @@
 ### 修复
 - **数据库备份 Job 的 CNI NetworkPolicy 兼容性修复**：`BACKUP` Job 改为将 `dump` 与 `transfer` 作为并列主容器运行（不再使用 `InitContainers`），通过共享卷 `/backup-work/.dump-done` 与 `.dump-failed` 标记文件协同顺序，使 Pod 立即进入 `Phase: Running` 从而被 k3s `kube-router` 等 CNI NetworkPolicy 纳入同命名空间 `podSelector` ipset；同时三引擎数据库客户端增加最长 20 秒就绪等待重试（`pg_isready` / `mysqladmin ping` / `dialRedis`）。`RESTORE` Job 仍将 fail-closed 的 SHA-256 校验下载保留在 `InitContainers`，并在 `restore` 主容器中加入 20 秒数据库就绪等待。
 
+### 优化
+- **架构精简（移除历史遗留执行路径与冗余层）**：移除未使用的代码生成查询层（`internal/infra/store/query` 与 `generate`）、Pod 嵌套构建器（`cmd/build-runner`、`runner.Dockerfile` 与 `internal/infra/kube/build.go`）、非集群单节点 worker 兼容模式（`--node-name`）以及旧版冗余执行策略层（`instance_settings.execution_policy`、`GetExecutionPolicy`/`SaveExecutionPolicy`、`/platform/policy` 与 `platform_policy_get`/`platform_policy_save` 工具，同步清理 `"0"` 环境哨兵回退与冗余 `*ForEnv` 包装），统一以普通 GORM 模型、集群级 `yumme-worker` + `yumme-buildkit` DaemonSet 构建池，以及「环境与集群」（`/platform/environments`）的默认 `prod` 环境作为唯一事实源（控制台新实例接入检查亦直指 `/platform/environments`）。
+
 ## [v0.2.0] - 2026-12-23
 
 ### 新增

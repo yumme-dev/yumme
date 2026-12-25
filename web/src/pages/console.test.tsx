@@ -9,7 +9,6 @@ import { platform } from "../lib/platform";
 import { sessionOptions } from "../session";
 import { CreateUserResponseSchema, GetSessionResponseSchema } from "../gen/platform/v1/identity_pb";
 import { SaveRuntimeConfigResponseSchema } from "../gen/platform/v1/runtime_config_pb";
-import { Code, ConnectError } from "@connectrpc/connect";
 import { GetRuntimeSettingResponseSchema, UpdateRegistryResponseSchema, UpdateRuntimeSettingResponseSchema, VerifyRegistryResponseSchema } from "../gen/platform/v1/inventory_pb";
 
 function mount(path: string, admin = false) {
@@ -131,21 +130,50 @@ describe("正式页面权限与作用域", () => {
     expect(await screen.findByText("已受理「with-volume」的清理请求")).toBeTruthy();
     expect(await screen.findByText("等待清理持久卷")).toBeTruthy();
   });
-  it("未配置的平台策略由NotFound进入首次配置而不是伪造现有策略", async () => {
+  it("未配置默认部署环境时接入检查引导前往部署环境配置", async () => {
     vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
-      if (method.name === "GetExecutionPolicy") throw new ConnectError("尚未配置", Code.NotFound);
-      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, { clusters: [], registries: [] }) };
+      const values: Record<string, Record<string, unknown>> = {
+        ListEnvironments: { environments: [] },
+        ListWorkspaces: { workspaces: [] },
+      };
+      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values[method.name] ?? {}) };
     });
-    mount("/platform/policy", true);
-    expect(await screen.findByText("实例尚未配置执行策略，请选择执行集群、输出仓库并设置资源默认值。")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "保存平台策略" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "切换工作空间" })).toBeNull();
+    mount("/platform/workspaces", true);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "接入检查" }));
+    expect(await screen.findByText("在部署环境中选择构建和运行集群。请先登记并启动 worker。")).toBeTruthy();
+    expect(await screen.findByText("请添加输出仓库并在默认部署环境中选用。")).toBeTruthy();
+    expect((await screen.findByRole("link", { name: "配置部署环境" })).getAttribute("href")).toBe("/platform/environments");
+    expect((await screen.findByRole("link", { name: "配置应用根域名" })).getAttribute("href")).toBe("/platform/environments");
   });
-  it("全局接入检查读取策略选定的集群和仓库，并区分入口配置与验证", async () => {
+  it("全局接入检查读取默认环境选定的集群和仓库，并区分入口配置与验证", async () => {
     const calls = vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
       const values: Record<string, Record<string, unknown>> = {
-        GetExecutionPolicy: { policy: { revision: 1n, buildClusterId: "b1", runtimeClusterId: "r1", registryId: "reg1", baseDomain: "apps.example.test" } },
-        GetCluster: { cluster: { status: "ACTIVE", os: "linux", arch: "amd64", clusterUid: "k8s-node", lastSeen: new Date().toISOString(), buildReady: true, runtimeReady: true, ingressReady: true, metricsReady: true } },
+        ListEnvironments: {
+          environments: [
+            {
+              id: "env-dev",
+              slug: "dev",
+              name: "开发环境",
+              isDefault: false,
+              buildClusterId: "other-b",
+              defaultClusterId: "other-r",
+              registryId: "other-reg",
+              baseDomain: "dev.example.test",
+            },
+            {
+              id: "env-prod",
+              slug: "prod",
+              name: "生产环境",
+              isDefault: true,
+              buildClusterId: "b1",
+              defaultClusterId: "r1",
+              registryId: "reg1",
+              baseDomain: "apps.example.test",
+            },
+          ],
+        },
+        GetCluster: { cluster: { status: "ACTIVE", os: "linux", arch: "arm64", clusterUid: "k8s-node", lastSeen: new Date().toISOString(), buildReady: true, runtimeReady: true, ingressReady: true, metricsReady: true } },
         GetRegistry: { registry: { id: "reg1", name: "输出", status: "ACTIVE" } },
         ListWorkspaces: { workspaces: [{ id: "w1", name: "验收空间", slug: "demo" }] },
         ListApplications: { applications: [{ id: "app1", name: "gateway" }] },
@@ -156,6 +184,7 @@ describe("正式页面权限与作用域", () => {
     mount("/platform/workspaces", true);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "接入检查" }));
+    expect(await screen.findByText("默认环境中的构建和运行集群均已有在线资格。")).toBeTruthy();
     expect(await screen.findByText("输出仓库尚未验证，请先验证连接。")).toBeTruthy();
     expect(await screen.findByText("apps.example.test 已配置，等待 HTTP 应用的实际入口探测。")).toBeTruthy();
     expect(await screen.findByText("「验收空间」已创建，可继续抽查其应用与运行状态。")).toBeTruthy();

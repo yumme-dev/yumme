@@ -28,6 +28,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/source"
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
@@ -372,9 +373,9 @@ func (f *fakeInventory) ResolveBuildForEnv(_ context.Context, _ authorization.Pr
 	return inventory.ExecutionSummary{PolicyRevision: 5, Platform: inventory.Platform, Ready: true, EnvironmentID: "env_" + slug, EnvironmentSlug: slug}, nil
 }
 func (f *fakeInventory) ResolveRuntime(ctx context.Context, p authorization.Principal, ws, app string, rev int64) (inventory.ExecutionSummary, error) {
-	return f.ResolveRuntimeForEnv(ctx, p, ws, app, "", rev)
+	return f.ResolveRuntimeForSlot(ctx, p, ws, app, "", naming.DefaultDeploymentSlug, rev)
 }
-func (f *fakeInventory) ResolveRuntimeForEnv(_ context.Context, _ authorization.Principal, _, _, env string, _ int64) (inventory.ExecutionSummary, error) {
+func (f *fakeInventory) ResolveRuntimeForSlot(_ context.Context, _ authorization.Principal, _, _, env, deploy string, _ int64) (inventory.ExecutionSummary, error) {
 	f.mu.Lock()
 	f.lastEnv = env
 	f.mu.Unlock()
@@ -382,7 +383,7 @@ func (f *fakeInventory) ResolveRuntimeForEnv(_ context.Context, _ authorization.
 	if slug == "" {
 		slug = "prod"
 	}
-	return inventory.ExecutionSummary{PolicyRevision: 5, Platform: inventory.Platform, Ready: true, EnvironmentID: "env_" + slug, EnvironmentSlug: slug}, nil
+	return inventory.ExecutionSummary{PolicyRevision: 5, Platform: inventory.Platform, Ready: true, EnvironmentID: "env_" + slug, EnvironmentSlug: slug, DeploymentName: deploy}, nil
 }
 func (*fakeInventory) ListEnvironments(context.Context, authorization.Principal) ([]inventory.EnvironmentView, error) {
 	return []inventory.EnvironmentView{
@@ -566,18 +567,12 @@ func (*fakeInventory) UpdateRegistry(context.Context, authorization.Principal, s
 func (*fakeInventory) VerifyRegistry(context.Context, authorization.Principal, string, int64, string) (inventory.RegistryView, inventory.RegistryProbeView, bool, error) {
 	return inventory.RegistryView{}, inventory.RegistryProbeView{}, true, nil
 }
-func (*fakeInventory) GetPolicy(context.Context, authorization.Principal, int64) (inventory.PolicyView, error) {
-	return inventory.PolicyView{Revision: 5}, nil
-}
-func (*fakeInventory) SavePolicy(context.Context, authorization.Principal, inventory.PolicyInput) (inventory.PolicyView, error) {
-	return inventory.PolicyView{Revision: 6}, nil
-}
 func (*fakeInventory) GetSetting(_ context.Context, p authorization.Principal, groupKey string) (inventory.SettingView, error) {
 	if !p.InstanceAdmin {
 		return inventory.SettingView{}, authorization.ErrDenied
 	}
 	switch groupKey {
-	case "general", "security", "retention", "object_store", "notifications", "execution_policy":
+	case "general", "security", "retention", "object_store", "notifications":
 		return inventory.SettingView{GroupKey: groupKey, Value: map[string]any{"workspaceSelfCreate": true}, Revision: 3}, nil
 	default:
 		return inventory.SettingView{}, authorization.ErrInvalid
@@ -941,7 +936,7 @@ func TestSDKModularToolsSecurityAndParity(t *testing.T) {
 				t.Errorf("缺少工具 %s", name)
 			}
 		}
-		for _, name := range []string{"workspace_invitation_list", "workspace_invitation_create", "workspace_invitation_revoke", "platform_allocation_get", "platform_allocation_set", "platform_node_list", "platform_node_get", "platform_node_create", "platform_node_update", "platform_node_registration_create", "platform_node_disable", "platform_node_enable", "platform_node_qualification_list", "platform_node_qualification_register", "platform_node_qualification_revoke", "platform_settings_get", "platform_workspace_self_create_set", "source_preview"} {
+		for _, name := range []string{"workspace_invitation_list", "workspace_invitation_create", "workspace_invitation_revoke", "platform_allocation_get", "platform_allocation_set", "platform_node_list", "platform_node_get", "platform_node_create", "platform_node_update", "platform_node_registration_create", "platform_node_disable", "platform_node_enable", "platform_node_qualification_list", "platform_node_qualification_register", "platform_node_qualification_revoke", "platform_settings_get", "platform_workspace_self_create_set", "platform_policy_get", "platform_policy_save", "source_preview"} {
 			if seen[name] != nil {
 				t.Errorf("已删除概念的工具不应再注册: %s", name)
 			}
@@ -1042,7 +1037,7 @@ func TestMCPNewDomainCapabilities(t *testing.T) {
 		t.Fatalf("oidc_provider_delete 未知 ID 未拒绝: %s", contentJSON(t, missing))
 	}
 
-	// 4. runtime_setting_get/update：分组读取与乐观锁写入；execution_policy 只读。
+	// 4. runtime_setting_get/update：分组读取与乐观锁写入；execution_policy 已移除。
 	setting := call(t, s, "runtime_setting_get", map[string]any{"groupKey": "general"})
 	if setting.IsError || !strings.Contains(contentJSON(t, setting), `"workspaceSelfCreate":true`) {
 		t.Fatalf("runtime_setting_get 异常: %s", contentJSON(t, setting))
@@ -1051,8 +1046,11 @@ func TestMCPNewDomainCapabilities(t *testing.T) {
 	if updatedSetting.IsError || !strings.Contains(contentJSON(t, updatedSetting), `"revision":4`) {
 		t.Fatalf("runtime_setting_update 异常: %s", contentJSON(t, updatedSetting))
 	}
+	if bad := call(t, s, "runtime_setting_get", map[string]any{"groupKey": "execution_policy"}); !bad.IsError || !strings.Contains(contentJSON(t, bad), "INVALID_ARGUMENT") {
+		t.Fatalf("已移除的 execution_policy 分组应被拒绝读取: %s", contentJSON(t, bad))
+	}
 	if bad := call(t, s, "runtime_setting_update", map[string]any{"groupKey": "execution_policy", "expectedRevision": 0}); !bad.IsError || !strings.Contains(contentJSON(t, bad), "INVALID_ARGUMENT") {
-		t.Fatalf("execution_policy 应只读: %s", contentJSON(t, bad))
+		t.Fatalf("已移除的 execution_policy 分组应被拒绝写入: %s", contentJSON(t, bad))
 	}
 	if bad := call(t, s, "runtime_setting_get", map[string]any{"groupKey": "unknown_group"}); !bad.IsError || !strings.Contains(contentJSON(t, bad), "INVALID_ARGUMENT") {
 		t.Fatalf("未知分组未拒绝: %s", contentJSON(t, bad))

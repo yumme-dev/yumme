@@ -261,36 +261,41 @@ func (s *Service) prepare(tx *gorm.DB, ws, app string, in CreateInput) (Preview,
 }
 
 // prepareExecution re-reads and re-verifies the frozen execution facts shared
-// by snapshot and Git build acceptance: the execution policy via
-// inventory.LoadExecutionPolicy, registry verification, and build node
+// by snapshot and Git build acceptance: the default environment via
+// inventory.ResolveDefaultEnvironment, registry verification, and build node
 // eligibility. expectedPolicyRevision keeps the caller's revision CAS against
-// the current instance settings; any mismatch is a conflict, never a silent
+// the current default environment; any mismatch is a conflict, never a silent
 // fallback.
 func (s *Service) prepareExecution(tx *gorm.DB, app string, expectedPolicyRevision int64) (int64, registryRecord, inventory.ExecutionSummary, error) {
 	var registry registryRecord
 	fail := func(err error) (int64, registryRecord, inventory.ExecutionSummary, error) {
 		return 0, registry, inventory.ExecutionSummary{}, err
 	}
-	spec, revision, err := inventory.LoadExecutionPolicy(tx)
+	env, err := inventory.ResolveDefaultEnvironment(tx)
 	if err != nil {
 		return fail(err)
 	}
+	revision := env.Revision
 	if revision != expectedPolicyRevision {
 		return fail(authorization.ErrConflict)
 	}
+	buildClusterID := env.BuildClusterID
+	if buildClusterID == "" {
+		buildClusterID = env.DefaultClusterID
+	}
 	var cluster clusterRecord
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&cluster, "id = ?", spec.BuildClusterID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&cluster, "id = ?", buildClusterID).Error; err != nil {
 		return fail(err)
 	}
 	now := time.Now()
 	if !clusterReady(cluster, now) {
-		// Multi-worker pool resilience: the policy's build cluster is only a
+		// Multi-worker pool resilience: the environment's build cluster is only a
 		// display hint while queued. When it is not ready, any other ACTIVE,
 		// build-ready linux (amd64 or arm64) cluster in the pool can host the
 		// build; the cluster is bound for real when a worker claims the shared
 		// queue and the platform follows the claiming cluster.
 		var pool []clusterRecord
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id <> ? AND status = ? AND build_ready = ? AND os = ? AND arch IN (?)", spec.BuildClusterID, "ACTIVE", true, "linux", []string{"amd64", "arm64"}).Order("id").Find(&pool).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id <> ? AND status = ? AND build_ready = ? AND os = ? AND arch IN (?)", buildClusterID, "ACTIVE", true, "linux", []string{"amd64", "arm64"}).Order("id").Find(&pool).Error; err != nil {
 			return fail(err)
 		}
 		fallback := clusterRecord{}
@@ -305,13 +310,13 @@ func (s *Service) prepareExecution(tx *gorm.DB, app string, expectedPolicyRevisi
 		}
 		cluster = fallback
 	}
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&registry, "id = ?", spec.RegistryID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&registry, "id = ?", env.RegistryID).Error; err != nil {
 		return fail(err)
 	}
 	if registry.Status != "ACTIVE" || registry.VerifiedAt == nil || registry.VerifiedRevision == nil || *registry.VerifiedRevision != registry.Revision {
 		return fail(fmt.Errorf("%w: 输出仓库当前版本尚未验证", inventory.ErrNotReady))
 	}
-	prefix := strings.Trim(strings.Join([]string{registry.RepositoryPrefix, spec.RepositoryPrefix}, "/"), "/")
+	prefix := strings.Trim(strings.Join([]string{registry.RepositoryPrefix, env.RepositoryPrefix}, "/"), "/")
 	repo := strings.TrimPrefix(registry.URL, "https://") + "/"
 	if prefix != "" {
 		repo += prefix + "/"
@@ -321,7 +326,7 @@ func (s *Service) prepareExecution(tx *gorm.DB, app string, expectedPolicyRevisi
 	// build: an arm64 build cluster freezes linux/arm64 instead of the amd64
 	// default.
 	resolvedPlatform, _ := platform.FromOSArch(cluster.OS, cluster.Arch)
-	execution := inventory.ExecutionSummary{PolicyRevision: revision, Platform: resolvedPlatform, ClusterID: cluster.ID, ClusterName: cluster.Name, ImageRepository: repo, ResourceDefault: spec.ResourceDefault, ResourceLimits: spec.ResourceLimits, AutoRecoveryEnabled: spec.AutoRecoveryEnabled, Ready: true}
+	execution := inventory.ExecutionSummary{PolicyRevision: revision, Platform: resolvedPlatform, ClusterID: cluster.ID, ClusterName: cluster.Name, ImageRepository: repo, ResourceDefault: env.ResourceDefault, ResourceLimits: env.ResourceLimits, AutoRecoveryEnabled: env.AutoRecoveryEnabled, Ready: true}
 	return revision, registry, execution, nil
 }
 func clusterReady(cluster clusterRecord, now time.Time) bool {

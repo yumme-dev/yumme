@@ -8,6 +8,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/domains/oauth"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 )
 
 type executionResolveInput struct {
@@ -96,27 +97,11 @@ type registryVerifyInput struct {
 	ReadReference    string `json:"readReference,omitempty"`
 }
 
-type policyGetInput struct {
-	Revision int64 `json:"revision,omitempty" jsonschema:"可选策略版本号，0 或省略返回最新版本"`
-}
-
-type policySaveInput struct {
-	BuildClusterID      string              `json:"buildClusterId"`
-	RuntimeClusterID    string              `json:"runtimeClusterId"`
-	RegistryID          string              `json:"registryId"`
-	RepositoryPrefix    string              `json:"repositoryPrefix,omitempty"`
-	BaseDomain          string              `json:"baseDomain,omitempty"`
-	ResourceDefault     inventory.Resources `json:"resourceDefault"`
-	ResourceLimits      inventory.Resources `json:"resourceLimits"`
-	AutoRecoveryEnabled bool                `json:"autoRecoveryEnabled,omitempty"`
-	ExpectedRevision    int64               `json:"expectedRevision"`
-}
-
 // settingUpdateInput carries one grouped instance setting write. A nil Value
 // keeps the stored value (secret-only rotation); Secrets encrypt server-side
-// and never round-trip; execution_policy is read-only (platform_policy_save).
+// and never round-trip.
 type settingGetInput struct {
-	GroupKey string `json:"groupKey" jsonschema:"设置分组：general、security、retention、object_store、notifications 或 execution_policy"`
+	GroupKey string `json:"groupKey" jsonschema:"设置分组：general、security、retention、object_store 或 notifications"`
 }
 
 type settingUpdateInput struct {
@@ -231,7 +216,7 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 				err error
 			)
 			if in.Runtime {
-				out, err = s.services.Inventory.ResolveRuntimeForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.ExpectedPolicyRevision)
+				out, err = s.services.Inventory.ResolveRuntimeForSlot(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, naming.DefaultDeploymentSlug, in.ExpectedPolicyRevision)
 			} else {
 				out, err = s.services.Inventory.ResolveBuildForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.ExpectedPolicyRevision)
 			}
@@ -240,7 +225,7 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			}
 			return out, nil
 		})
-		typedTool(server, "runtime_setting_get", "读取一个分组实例运行期设置（general、security、retention、object_store、notifications、execution_policy）；密钥永不回传，仅报告是否存在（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in settingGetInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "runtime_setting_get", "读取一个分组实例运行期设置（general、security、retention、object_store、notifications）；密钥永不回传，仅报告是否存在（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in settingGetInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
@@ -253,7 +238,7 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			}
 			return out, nil
 		})
-		typedTool(server, "runtime_setting_update", "替换一个可更新分组的实例运行期设置值与密钥表（general、security、retention、object_store、notifications）；value 留空保持当前值，仅密钥轮换；execution_policy 请使用 platform_policy_save（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in settingUpdateInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "runtime_setting_update", "替换一个可更新分组的实例运行期设置值与密钥表（general、security、retention、object_store、notifications）；value 留空保持当前值，仅密钥轮换（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in settingUpdateInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
@@ -381,37 +366,6 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 				return nil, failure(err)
 			}
 			return map[string]any{"registry": reg, "probe": probe, "verified": ok}, nil
-		})
-		typedTool(server, "platform_policy_get", "读取实例执行策略（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in policyGetInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(ctx); err != nil {
-				return nil, err
-			}
-			if in.Revision < 0 {
-				return nil, toolError("INVALID_ARGUMENT", "策略版本号无效")
-			}
-			out, err := s.services.Inventory.GetPolicy(ctx, s.caller(ctx), in.Revision)
-			if err != nil {
-				return nil, failure(err)
-			}
-			return out, nil
-		})
-		typedTool(server, "platform_policy_save", "保存实例执行策略并递增策略版本（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in policySaveInput) (any, *sdk.CallToolResult) {
-			if err := s.checkAuth(ctx); err != nil {
-				return nil, err
-			}
-			if in.ExpectedRevision < 0 {
-				return nil, toolError("INVALID_ARGUMENT", "策略版本号无效")
-			}
-			out, err := s.services.Inventory.SavePolicy(ctx, s.caller(ctx), inventory.PolicyInput{
-				BuildClusterID: in.BuildClusterID, RuntimeClusterID: in.RuntimeClusterID, RegistryID: in.RegistryID,
-				RepositoryPrefix: in.RepositoryPrefix, BaseDomain: in.BaseDomain,
-				ResourceDefault: in.ResourceDefault, ResourceLimits: in.ResourceLimits,
-				AutoRecoveryEnabled: in.AutoRecoveryEnabled, ExpectedRevision: in.ExpectedRevision,
-			})
-			if err != nil {
-				return nil, failure(err)
-			}
-			return out, nil
 		})
 		typedTool(server, "platform_domain_tls_get", "读取域名的预置 TLS Secret 绑定状态（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in domainTLSGetInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {

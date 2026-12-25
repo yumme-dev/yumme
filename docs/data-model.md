@@ -371,7 +371,7 @@ OAuth 协议令牌存储（Fosite），`kind` 覆盖授权码、访问与刷新�
 
 ### instance_settings
 
-按模块分组的运行时可编辑实例设置：一行一个 `group_key`（如 `execution_policy`、`security`、`retention`、`general`、`object_store`、`notifications`），改后免重启即时生效，`revision` 作乐观锁。`value` JSONB 禁止存放明文密钥，敏感键值集中存 `encrypted_secrets`。
+按模块分组的运行时可编辑实例设置：一行一个 `group_key`（`security`、`retention`、`general`、`object_store`、`notifications`），改后免重启即时生效，`revision` 作乐观锁。`value` JSONB 禁止存放明文密钥，敏感键值集中存 `encrypted_secrets`。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |

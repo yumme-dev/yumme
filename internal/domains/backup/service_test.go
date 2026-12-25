@@ -109,9 +109,17 @@ func setup(t *testing.T) environment {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := inv.SavePolicy(ctx, env.root, inventory.PolicyInput{
-		BuildClusterID: env.cluster.ID, RuntimeClusterID: env.cluster.ID, RegistryID: registry.ID, BaseDomain: "apps.example.com",
-		ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048},
+	if _, err := inv.CreateEnvironment(ctx, env.root, inventory.CreateEnvironmentInput{
+		Slug:             "prod",
+		Name:             "生产环境",
+		ClusterIDs:       []string{env.cluster.ID},
+		DefaultClusterID: env.cluster.ID,
+		BuildClusterID:   env.cluster.ID,
+		RegistryID:       registry.ID,
+		BaseDomain:       "apps.example.com",
+		ResourceDefault:  inventory.Resources{CPUMillis: 100, MemoryMiB: 128},
+		ResourceLimits:   inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048},
+		IsDefault:        true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -574,10 +582,9 @@ func TestScheduleDueSkipsAndAdvances(t *testing.T) {
 	}
 
 	// Phase 2: a deleted app (303) and an app without a runtime node (304,
-	// execution policy removed) skip creation while their schedules advance.
+	// default environment removed) skip creation while their schedules advance.
 	mustExec(t, env.db, "UPDATE applications SET status = 'DELETED' WHERE id = '303'")
 	mustExec(t, env.db, "DELETE FROM environments")
-	mustExec(t, env.db, "DELETE FROM instance_settings WHERE group_key = ?", model.SettingGroupExecutionPolicy)
 	mustExec(t, env.db, "UPDATE database_backup_policies SET next_run_at = ? WHERE application_id IN ('303','304')", now.Add(-time.Minute))
 	created, err = env.service.ScheduleDue(ctx, now.Add(time.Minute), 10)
 	if err != nil {
@@ -745,7 +752,7 @@ func TestClaimPendingMaterializeFailures(t *testing.T) {
 		t.Fatalf("failed claim = %+v", failed)
 	}
 
-	// Runtime-state placement node wins over the execution policy when both exist.
+	// Runtime-state placement node wins over the environment's default cluster when both exist.
 	input := runtimeconfig.DefaultInput()
 	input.Type = runtimeconfig.TypeTCP
 	input.Port = 5432
@@ -759,7 +766,6 @@ func TestClaimPendingMaterializeFailures(t *testing.T) {
 	if _, err := env.configs.Save(ctx, env.root, "201", "306", input); err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, env.db, "DELETE FROM instance_settings WHERE group_key = ?", model.SettingGroupExecutionPolicy)
 	// TCP runtime states keep default_domain empty per placement_check.
 	mustExec(t, env.db, "INSERT INTO application_runtime_states(workspace_id, application_id, environment_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain) VALUES ('201','306',?,'888','worker-one','uid-1',1,'TCP','')", defaultEnvID(t, env.db))
 	sixth := queueBackup(t, env, "306")
@@ -910,8 +916,8 @@ func TestMultiEnvironmentBackupIsolation(t *testing.T) {
 			{Name: "POSTGRES_DB", Value: cfg.dbName},
 			{Name: "POSTGRES_PASSWORD", Value: cfg.pass, Sensitive: true},
 		}
-		if _, _, err := env.configs.SaveForEnv(ctx, env.root, "201", "301", cfg.envSlug, in); err != nil {
-			t.Fatalf("SaveForEnv(%s): %v", cfg.envSlug, err)
+		if _, _, err := env.configs.SaveForSlot(ctx, env.root, "201", "301", cfg.envSlug, "", in); err != nil {
+			t.Fatalf("SaveForSlot(%s): %v", cfg.envSlug, err)
 		}
 	}
 

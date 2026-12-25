@@ -34,7 +34,7 @@ const ENV_SLUG_PATTERN = /^[a-z](-?[a-z0-9])*$/;
 const ENV_SLUG_MAX_LEN = 20;
 const RESERVED_ENV_SLUGS = new Set(["kube", "k3s", "yumme", "build", "traefik", "default", "system"]);
 
-const INVALIDATE_ENV_POLICY_METHODS = ["ListEnvironments", "GetExecutionPolicy", "GetPolicy", "ResolveExecution"];
+const INVALIDATE_ENV_POLICY_METHODS = ["ListEnvironments", "ResolveExecution"];
 
 type EnvironmentDraft = {
   slug: string;

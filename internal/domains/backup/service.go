@@ -265,7 +265,7 @@ func lockApplication(tx *gorm.DB, workspaceID, applicationID string) (model.Appl
 // the frozen runtime-state cluster for (application_id, environment_id) first,
 // then the latest release's placement snapshot in that environment, then the
 // environment's default cluster from environment_clusters, and finally the
-// legacy execution policy's runtime cluster when no environment row exists yet.
+// default environment's default cluster when no environment row matched.
 // authorization.ErrInvalid means no runtime cluster has ever been configured.
 func resolveClusterID(tx *gorm.DB, workspaceID, applicationID, envID, envDefaultClusterID string) (string, error) {
 	var state struct {
@@ -292,14 +292,14 @@ func resolveClusterID(tx *gorm.DB, workspaceID, applicationID, envID, envDefault
 	if envDefaultClusterID != "" && envDefaultClusterID != "0" {
 		return envDefaultClusterID, nil
 	}
-	spec, _, err := inventory.LoadExecutionPolicy(tx)
-	if errors.Is(err, authorization.ErrNotFound) || (err == nil && spec.RuntimeClusterID == "") {
+	env, err := inventory.ResolveDefaultEnvironment(tx)
+	if errors.Is(err, authorization.ErrNotFound) || (err == nil && env.DefaultClusterID == "") {
 		return "", fmt.Errorf("%w: 尚未配置运行集群，无法执行数据库备份任务", authorization.ErrInvalid)
 	}
 	if err != nil {
 		return "", err
 	}
-	return spec.RuntimeClusterID, nil
+	return env.DefaultClusterID, nil
 }
 
 // GetPolicy reports backup support for the application's template and the
@@ -1009,14 +1009,14 @@ func (s *Service) buildDispatch(ctx context.Context, task claimedTask, now time.
 		if s.runtimeConfigs == nil {
 			return errors.New("运行配置服务不可用")
 		}
-		revision, confirmed, err := s.runtimeConfigs.LatestRevisionForEnv(tx, workspaceID, applicationID, envID)
+		revision, confirmed, err := s.runtimeConfigs.LatestRevisionForSlot(tx, workspaceID, applicationID, envID, "")
 		if err != nil {
 			return fmt.Errorf("加载运行配置失败: %w", err)
 		}
 		if !confirmed || revision <= 0 {
 			return errors.New("运行配置尚未确认，无法执行数据库备份任务")
 		}
-		materialized, err := s.runtimeConfigs.MaterializeForDeploymentEnv(tx, workspaceID, applicationID, envID, revision)
+		materialized, err := s.runtimeConfigs.MaterializeForDeploymentSlot(tx, workspaceID, applicationID, envID, "", revision)
 		if err != nil {
 			return fmt.Errorf("物化运行配置失败: %w", err)
 		}

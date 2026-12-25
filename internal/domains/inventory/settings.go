@@ -20,45 +20,13 @@ const (
 	SettingGroupNotifications = "notifications"
 )
 
-// settingGroups lists every readable group; the generic write path rejects
-// execution_policy because SavePolicy is its single writer and owns the
-// revision linkage that build/deployment freeze into execution records.
+// settingGroups lists every readable and updatable runtime setting group.
 var settingGroups = map[string]bool{
-	model.SettingGroupExecutionPolicy: true,
-	model.SettingGroupSecurity:        true,
-	model.SettingGroupRetention:       true,
-	model.SettingGroupGeneral:         true,
-	SettingGroupObjectStore:           true,
-	SettingGroupNotifications:         true,
-}
-
-var updatableSettingGroups = map[string]bool{
 	model.SettingGroupSecurity:  true,
 	model.SettingGroupRetention: true,
 	model.SettingGroupGeneral:   true,
 	SettingGroupObjectStore:     true,
 	SettingGroupNotifications:   true,
-}
-
-// LoadExecutionPolicy reads the current execution policy group inside the
-// caller's transaction and returns the spec with its optimistic revision, so
-// build and deployment services share one parser instead of duplicating the
-// JSON decoding. authorization.ErrNotFound means the platform has not been
-// configured yet (no execution_policy row).
-func LoadExecutionPolicy(tx *gorm.DB) (ExecutionPolicySpec, int64, error) {
-	var row model.InstanceSetting
-	err := tx.First(&row, "group_key = ?", model.SettingGroupExecutionPolicy).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ExecutionPolicySpec{}, 0, authorization.ErrNotFound
-	}
-	if err != nil {
-		return ExecutionPolicySpec{}, 0, err
-	}
-	spec, err := decodePolicyValue(row.Value)
-	if err != nil {
-		return ExecutionPolicySpec{}, 0, err
-	}
-	return spec, row.Revision, nil
 }
 
 // lockSettingRow locks (but does not create) the row for groupKey under the
@@ -75,31 +43,6 @@ func lockSettingRow(tx *gorm.DB, groupKey string) (row model.InstanceSetting, ex
 		return model.InstanceSetting{}, false, err
 	}
 	return row, true, nil
-}
-
-// policyValue marshals the spec into the JSONB object stored in value.
-func policyValue(spec ExecutionPolicySpec) (map[string]any, error) {
-	raw, err := json.Marshal(spec)
-	if err != nil {
-		return nil, err
-	}
-	var value map[string]any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, err
-	}
-	return value, nil
-}
-
-func decodePolicyValue(value map[string]any) (ExecutionPolicySpec, error) {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return ExecutionPolicySpec{}, err
-	}
-	var spec ExecutionPolicySpec
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		return ExecutionPolicySpec{}, err
-	}
-	return spec, nil
 }
 
 func settingView(row model.InstanceSetting) SettingView {
@@ -144,7 +87,7 @@ func (s *Service) GetSetting(ctx context.Context, p authorization.Principal, gro
 // is the optimistic lock: 0 creates the row, any other value must match the
 // current revision. Instance administrators only.
 func (s *Service) UpdateSetting(ctx context.Context, p authorization.Principal, groupKey string, value map[string]any, secrets map[string]string, clearSecrets bool, expectedRevision int64) (SettingView, error) {
-	if !updatableSettingGroups[groupKey] || expectedRevision < 0 || (clearSecrets && secrets != nil) {
+	if !settingGroups[groupKey] || expectedRevision < 0 || (clearSecrets && secrets != nil) {
 		return SettingView{}, authorization.ErrInvalid
 	}
 	var result SettingView

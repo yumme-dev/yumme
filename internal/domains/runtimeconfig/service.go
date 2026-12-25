@@ -89,14 +89,14 @@ func suggested(workspaceID, applicationID, deploymentName string) runtimeconfig.
 }
 
 // resolveEnvironmentID resolves an environment identifier (numeric ID or slug)
-// against the environments table. An empty string or "0" resolves the built-in
+// against the environments table. An empty string resolves the built-in
 // default environment, falling back to "0" when no environment row exists yet.
 func resolveEnvironmentID(tx *gorm.DB, envIDOrSlug string) (string, error) {
 	envIDOrSlug = strings.TrimSpace(envIDOrSlug)
 	var row struct {
 		ID string `gorm:"column:id"`
 	}
-	if envIDOrSlug == "" || envIDOrSlug == "0" {
+	if envIDOrSlug == "" {
 		err := tx.Table("environments").Select("id").Where("is_default = ?", true).Limit(1).Take(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "0", nil
@@ -158,15 +158,8 @@ func asView(value record, spec storedSpec) runtimeconfig.View {
 }
 
 func (s *Service) Get(ctx context.Context, p authorization.Principal, workspaceID, applicationID string) (runtimeconfig.View, error) {
-	view, _, err := s.GetForEnv(ctx, p, workspaceID, applicationID, "")
+	view, _, err := s.GetForSlot(ctx, p, workspaceID, applicationID, "", naming.DefaultDeploymentSlug)
 	return view, err
-}
-
-// GetForEnv returns the latest runtime config view for the specified
-// environment (or the default environment when envIDOrSlug is empty) and the
-// built-in default deployment slot, along with the resolved environment ID.
-func (s *Service) GetForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string) (runtimeconfig.View, string, error) {
-	return s.GetForSlot(ctx, p, workspaceID, applicationID, envIDOrSlug, naming.DefaultDeploymentSlug)
 }
 
 // GetForSlot returns the latest runtime config view for one deployment slot
@@ -203,15 +196,8 @@ func (s *Service) GetForSlot(ctx context.Context, p authorization.Principal, wor
 }
 
 func (s *Service) GetRevision(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, revision int64) (runtimeconfig.View, error) {
-	view, _, err := s.GetRevisionForEnv(ctx, p, workspaceID, applicationID, "", revision)
+	view, _, err := s.GetRevisionForSlot(ctx, p, workspaceID, applicationID, "", naming.DefaultDeploymentSlug, revision)
 	return view, err
-}
-
-// GetRevisionForEnv returns a specific runtime config revision for the
-// specified environment and the built-in default deployment slot along with
-// the resolved environment ID.
-func (s *Service) GetRevisionForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, revision int64) (runtimeconfig.View, string, error) {
-	return s.GetRevisionForSlot(ctx, p, workspaceID, applicationID, envIDOrSlug, naming.DefaultDeploymentSlug, revision)
 }
 
 // GetRevisionForSlot returns a specific runtime config revision for one
@@ -258,17 +244,9 @@ func readRevision(tx *gorm.DB, workspaceID, applicationID, envID, deploymentName
 }
 
 // LatestRevision returns the application's latest runtime config revision and
-// confirmation state for the default environment.
+// confirmation state for the default environment's default deployment slot.
 func (s *Service) LatestRevision(tx *gorm.DB, workspaceID, applicationID string) (int64, bool, error) {
-	return s.LatestRevisionForEnv(tx, workspaceID, applicationID, "")
-}
-
-// LatestRevisionForEnv returns the application's latest runtime config revision
-// and confirmation state for the specified environment's default deployment
-// slot (0, false, nil when no revision exists yet). Callers provide their own
-// transaction and serialization.
-func (s *Service) LatestRevisionForEnv(tx *gorm.DB, workspaceID, applicationID, envID string) (int64, bool, error) {
-	return s.LatestRevisionForSlot(tx, workspaceID, applicationID, envID, naming.DefaultDeploymentSlug)
+	return s.LatestRevisionForSlot(tx, workspaceID, applicationID, "", naming.DefaultDeploymentSlug)
 }
 
 // LatestRevisionForSlot returns the latest runtime config revision and
@@ -291,15 +269,8 @@ func (s *Service) LatestRevisionForSlot(tx *gorm.DB, workspaceID, applicationID,
 }
 
 func (s *Service) Save(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, input runtimeconfig.Input) (runtimeconfig.View, error) {
-	view, _, err := s.SaveForEnv(ctx, p, workspaceID, applicationID, "", input)
+	view, _, err := s.SaveForSlot(ctx, p, workspaceID, applicationID, "", naming.DefaultDeploymentSlug, input)
 	return view, err
-}
-
-// SaveForEnv validates and persists a new immutable runtime config revision in
-// the specified environment's default deployment slot, returning the public
-// view and resolved environment ID.
-func (s *Service) SaveForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, input runtimeconfig.Input) (runtimeconfig.View, string, error) {
-	return s.SaveForSlot(ctx, p, workspaceID, applicationID, envIDOrSlug, naming.DefaultDeploymentSlug, input)
 }
 
 // SaveForSlot validates and persists a new immutable runtime config revision
@@ -318,15 +289,8 @@ func (s *Service) SaveForSlot(ctx context.Context, p authorization.Principal, wo
 }
 
 func (s *Service) RestoreRevision(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, sourceRevision, expectedRevision int64, idempotencyKey string) (runtimeconfig.View, error) {
-	view, _, err := s.RestoreRevisionForEnv(ctx, p, workspaceID, applicationID, "", sourceRevision, expectedRevision, idempotencyKey)
+	view, _, err := s.RestoreRevisionForSlot(ctx, p, workspaceID, applicationID, "", naming.DefaultDeploymentSlug, sourceRevision, expectedRevision, idempotencyKey)
 	return view, err
-}
-
-// RestoreRevisionForEnv creates a new revision in the specified environment's
-// default deployment slot by copying an older revision from that same slot,
-// returning the public view and resolved environment ID.
-func (s *Service) RestoreRevisionForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, sourceRevision, expectedRevision int64, idempotencyKey string) (runtimeconfig.View, string, error) {
-	return s.RestoreRevisionForSlot(ctx, p, workspaceID, applicationID, envIDOrSlug, naming.DefaultDeploymentSlug, sourceRevision, expectedRevision, idempotencyKey)
 }
 
 // RestoreRevisionForSlot creates a new revision in one deployment slot by
@@ -533,16 +497,7 @@ func (s *Service) prepareSecret(workspaceID, applicationID, deploymentName, kind
 // MaterializeForDeployment materializes a frozen confirmed revision in the
 // default environment's default deployment slot for internal dispatch only.
 func (s *Service) MaterializeForDeployment(tx *gorm.DB, workspaceID, applicationID string, revision int64) (runtimeconfig.Materialized, error) {
-	return s.MaterializeForDeploymentEnv(tx, workspaceID, applicationID, "", revision)
-}
-
-// MaterializeForDeploymentEnv materializes a frozen confirmed revision in the
-// specified environment's default deployment slot for internal
-// deployment/worker dispatch only. Secret AAD remains bound to
-// (workspaceID, applicationID, deploymentName, kind, name, revision) so
-// backfilling environment_id 0 -> default environment never breaks decryption.
-func (s *Service) MaterializeForDeploymentEnv(tx *gorm.DB, workspaceID, applicationID, envID string, revision int64) (runtimeconfig.Materialized, error) {
-	return s.MaterializeForDeploymentSlot(tx, workspaceID, applicationID, envID, naming.DefaultDeploymentSlug, revision)
+	return s.MaterializeForDeploymentSlot(tx, workspaceID, applicationID, "", naming.DefaultDeploymentSlug, revision)
 }
 
 // MaterializeForDeploymentSlot materializes a frozen confirmed revision of one
@@ -605,14 +560,7 @@ type Summary struct {
 // application in the default environment's default deployment slot using a
 // single window query.
 func (s *Service) LatestSummaries(ctx context.Context, workspaceID string, appIDs []string) (map[string]Summary, error) {
-	return s.LatestSummariesForEnv(ctx, workspaceID, "", appIDs)
-}
-
-// LatestSummariesForEnv returns the latest runtime config summary for each
-// listed application in the specified environment's default deployment slot
-// using a single window query.
-func (s *Service) LatestSummariesForEnv(ctx context.Context, workspaceID, envIDOrSlug string, appIDs []string) (map[string]Summary, error) {
-	return s.LatestSummariesForSlot(ctx, workspaceID, envIDOrSlug, naming.DefaultDeploymentSlug, appIDs)
+	return s.LatestSummariesForSlot(ctx, workspaceID, "", naming.DefaultDeploymentSlug, appIDs)
 }
 
 // LatestSummariesForSlot returns the latest runtime config summary for each
@@ -667,14 +615,7 @@ func (s *Service) LatestSummariesForSlot(ctx context.Context, workspaceID, envID
 // default environment's default deployment slot for an authorized writer and
 // records an application.connection.reveal audit event.
 func (s *Service) RevealLatestVariables(ctx context.Context, p authorization.Principal, workspaceID, applicationID string) (runtimeconfig.View, map[string]string, error) {
-	return s.RevealLatestVariablesForEnv(ctx, p, workspaceID, applicationID, "")
-}
-
-// RevealLatestVariablesForEnv decrypts the latest runtime config variables in
-// the specified environment's default deployment slot for an authorized writer
-// and records an application.connection.reveal audit event.
-func (s *Service) RevealLatestVariablesForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string) (runtimeconfig.View, map[string]string, error) {
-	return s.RevealLatestVariablesForSlot(ctx, p, workspaceID, applicationID, envIDOrSlug, naming.DefaultDeploymentSlug)
+	return s.RevealLatestVariablesForSlot(ctx, p, workspaceID, applicationID, "", naming.DefaultDeploymentSlug)
 }
 
 // RevealLatestVariablesForSlot decrypts the latest runtime config variables of

@@ -2,7 +2,6 @@ package workerexec
 
 import (
 	"context"
-	"errors"
 	"runtime"
 	"strconv"
 	"strings"
@@ -12,9 +11,7 @@ import (
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -34,7 +31,6 @@ const (
 )
 
 var (
-	testRunnerImage    = "registry.example/yumme-runner@sha256:" + strings.Repeat("a", 64)
 	testArtifactDigest = "sha256:" + strings.Repeat("c", 64)
 	testAppDigest      = "sha256:" + strings.Repeat("d", 64)
 	testAppImage       = "registry.example/app@" + testAppDigest
@@ -157,8 +153,9 @@ func (e *recordingEmitter) runtimeMetricsList() []*platformv1.WorkerRuntimeMetri
 
 func newKubeFixture(t *testing.T) (*kube.Adapter, *fake.Clientset) {
 	t.Helper()
+	kubeSystem := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID(testNodeUID)}}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: testNodeName, UID: types.UID(testNodeUID), Labels: map[string]string{"yumme.dev/build-node": "true"}}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}, Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
-	client := fake.NewClientset(node)
+	client := fake.NewClientset(kubeSystem, node)
 	// fake不运行admission/controller；UID只为适配逻辑测试显式模拟，不是集群验收。
 	client.PrependReactor("create", "*", func(action ktesting.Action) (bool, kruntime.Object, error) {
 		if object, ok := action.(ktesting.CreateAction).GetObject().(metav1.Object); ok {
@@ -173,7 +170,7 @@ func newKubeFixture(t *testing.T) (*kube.Adapter, *fake.Clientset) {
 		}
 		return false, nil, nil
 	})
-	adapter, err := kube.New(client, kube.Config{Node: kube.NodeTarget{Name: testNodeName, UID: types.UID(testNodeUID)}, BuildNamespace: testBuildNamespace, RuntimeNamespace: testRuntimeNamespace, BuildDeadline: time.Minute, StorageClass: "local-path", IngressClass: "traefik", Installed: kube.InstalledCapabilities{Build: true, Runtime: true, Ingress: true, Metrics: true, RunnerImage: testRunnerImage, BuildKitImage: testRunnerImage}})
+	adapter, err := kube.New(client, kube.Config{Node: kube.NodeTarget{Name: testNodeName, UID: types.UID(testNodeUID)}, BuildNamespace: testBuildNamespace, RuntimeNamespace: testRuntimeNamespace, BuildDeadline: time.Minute, StorageClass: "local-path", IngressClass: "traefik", Installed: kube.InstalledCapabilities{Build: true, Runtime: true, Ingress: true, Metrics: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,153 +249,6 @@ func waitObservationOrDone(t *testing.T, timeout time.Duration, done <-chan erro
 	buffer := make([]byte, 1<<20)
 	stackSize := runtime.Stack(buffer, true)
 	t.Fatalf("等待观察超时\n%s", buffer[:stackSize])
-}
-
-// completeBuildEvidence 给已存在的Job补齐终止Pod（含termination metadata）与
-// Complete状态，模拟kube控制器收敛后的真实证据形态。
-func completeBuildEvidence(t *testing.T, client *fake.Clientset, jobName string) {
-	t.Helper()
-	ctx := context.Background()
-	job, err := client.BatchV1().Jobs(testBuildNamespace).Get(ctx, jobName, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: jobName + "-pod", Namespace: testBuildNamespace, Labels: map[string]string{kube.LabelManaged: "worker", kube.LabelWorkspace: testWorkspace, kube.LabelApplication: testApplication, kube.LabelNodeUID: testNodeUID, kube.LabelAttempt: testAttempt}, OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: jobName, UID: job.UID, Controller: boolPtr(true)}}}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{Name: "build", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: `{"containerimage.digest":"` + testArtifactDigest + `"}`}}}}}}
-	if _, err := client.CoreV1().Pods(testBuildNamespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-	job.Status.Active = 0
-	if _, err := client.BatchV1().Jobs(testBuildNamespace).UpdateStatus(ctx, job, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestBuildRunCreatesJobWithSequencedEvents(t *testing.T) {
-	executor, client, _, emitter := newExecutorFixture(t)
-	command := buildCommand("RUN")
-	done := make(chan error, 1)
-	go func() { done <- executor.Build(context.Background(), command, false, emitter) }()
-	jobName := kube.JobName(testAttempt)
-	waitFor(t, 2*time.Second, func() bool {
-		_, err := client.BatchV1().Jobs(testBuildNamespace).Get(context.Background(), jobName, metav1.GetOptions{})
-		return err == nil
-	})
-	waitFor(t, 2*time.Second, func() bool { return len(emitter.buildEvents()) >= 1 })
-	events := emitter.buildEvents()
-	if len(events) != 1 || events[0].Kind != "ACCEPTED" || events[0].Seq != 1 {
-		t.Fatalf("首个事件应为ACCEPTED seq=1: %+v", events)
-	}
-	if events[0].JobUid != "uid-"+jobName {
-		t.Fatalf("JobUID必须来自运行证据: %q", events[0].JobUid)
-	}
-	completeBuildEvidence(t, client, jobName)
-	waitFor(t, 2*time.Second, func() bool { return len(emitter.buildEvents()) >= 2 })
-	if err := <-done; err != nil {
-		t.Fatalf("Build返回错误: %v", err)
-	}
-	events = emitter.buildEvents()
-	if len(events) != 2 || events[1].Kind != "SUCCEEDED" || events[1].Digest != testArtifactDigest {
-		t.Fatalf("终态事件应为SUCCEEDED且digest只来自termination metadata: %+v", events)
-	}
-	if events[1].JobUid != "uid-"+jobName || events[1].Seq != 2 {
-		t.Fatalf("终态事件字段不完整: %+v", events[1])
-	}
-	logs := emitter.buildLogs()
-	if len(logs) != 1 || string(logs[0].Content) != "build log line" || logs[0].Seq != 1 || logs[0].AttemptId != testAttempt {
-		t.Fatalf("日志块应来自日志流并按序发射: %+v", logs)
-	}
-}
-
-func TestBuildCancelDeletesJobAndEmitsStopped(t *testing.T) {
-	executor, client, _, emitter := newExecutorFixture(t)
-	ctx := context.Background()
-	task, err := executor.buildTask(buildCommand("RUN"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	evidence, err := executor.options.Adapter.Run(ctx, task)
-	if err != nil || !evidence.Found {
-		t.Fatalf("预置Job失败: %v %+v", err, evidence)
-	}
-	cancel := buildCommand("CANCEL")
-	cancel.JobUid = string(evidence.JobUID)
-	if err := executor.Build(ctx, cancel, false, emitter); err != nil {
-		t.Fatalf("取消返回错误: %v", err)
-	}
-	_, err = client.BatchV1().Jobs(testBuildNamespace).Get(ctx, kube.JobName(testAttempt), metav1.GetOptions{})
-	if !apierrors.IsNotFound(err) {
-		t.Fatalf("Job应已删除: %v", err)
-	}
-	events := emitter.buildEvents()
-	if len(events) != 1 || events[0].Kind != "STOPPED" || events[0].JobUid != string(evidence.JobUID) || events[0].Seq != 1 {
-		t.Fatalf("取消只应发射一条STOPPED事件: %+v", events)
-	}
-}
-
-func TestBuildReconcileRestoresWithoutRecreating(t *testing.T) {
-	executor, client, _, emitter := newExecutorFixture(t)
-	ctx := context.Background()
-	task, err := executor.buildTask(buildCommand("RUN"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	evidence, err := executor.options.Adapter.Run(ctx, task)
-	if err != nil || !evidence.Found {
-		t.Fatalf("预置Job失败: %v %+v", err, evidence)
-	}
-	command := buildCommand("RECONCILE")
-	command.JobUid = string(evidence.JobUID)
-	client.ClearActions()
-	if err := executor.Build(ctx, command, true, emitter); err != nil {
-		t.Fatalf("RECONCILE返回错误: %v", err)
-	}
-	for _, action := range client.Actions() {
-		// 命名空间引导的创建合法；不得重建的是构建 Job 本体。
-		if action.GetVerb() == "create" && action.GetResource().Resource == "jobs" {
-			t.Fatalf("RECONCILE按JobUID恢复，不得重建Job: %s", action.GetVerb())
-		}
-	}
-	events := emitter.buildEvents()
-	if len(events) != 1 || events[0].Kind != "RUNNING" || events[0].JobUid != string(evidence.JobUID) || events[0].Seq != 1 {
-		t.Fatalf("运行中恢复只应报告RUNNING: %+v", events)
-	}
-}
-
-func TestBuildReconcileReportsTerminalEvidence(t *testing.T) {
-	executor, client, _, emitter := newExecutorFixture(t)
-	ctx := context.Background()
-	task, err := executor.buildTask(buildCommand("RUN"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	evidence, err := executor.options.Adapter.Run(ctx, task)
-	if err != nil || !evidence.Found {
-		t.Fatalf("预置Job失败: %v %+v", err, evidence)
-	}
-	completeBuildEvidence(t, client, kube.JobName(testAttempt))
-	command := buildCommand("RECONCILE")
-	command.JobUid = string(evidence.JobUID)
-	if err := executor.Build(ctx, command, true, emitter); err != nil {
-		t.Fatalf("RECONCILE返回错误: %v", err)
-	}
-	events := emitter.buildEvents()
-	if len(events) != 1 || events[0].Kind != "SUCCEEDED" || events[0].Digest != testArtifactDigest || events[0].Seq != 1 {
-		t.Fatalf("恢复时终态证据应如实上报: %+v", events)
-	}
-}
-
-func TestBuildRunNeverRecreatesAcknowledgedJob(t *testing.T) {
-	executor, _, _, emitter := newExecutorFixture(t)
-	command := buildCommand("RUN")
-	command.JobUid = "uid-vanished"
-	err := executor.Build(context.Background(), command, true, emitter)
-	if !errors.Is(err, kube.ErrJobLost) {
-		t.Fatalf("已确认Job消失必须拒绝补跑: %v", err)
-	}
-	if len(emitter.buildEvents()) != 0 {
-		t.Fatal("失败执行不得发射伪造事件")
-	}
 }
 
 func TestBuildRejectsUnknownAction(t *testing.T) {

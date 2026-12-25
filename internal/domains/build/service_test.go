@@ -69,7 +69,18 @@ func setup(t *testing.T) environment {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = inv.SavePolicy(ctx, e.root, inventory.PolicyInput{BuildClusterID: e.cluster.ID, RuntimeClusterID: e.cluster.ID, RegistryID: e.registry.ID, RepositoryPrefix: "apps", ResourceDefault: inventory.Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
+	_, err = inv.CreateEnvironment(ctx, e.root, inventory.CreateEnvironmentInput{
+		Slug:             "prod",
+		Name:             "生产环境",
+		ClusterIDs:       []string{e.cluster.ID},
+		DefaultClusterID: e.cluster.ID,
+		BuildClusterID:   e.cluster.ID,
+		RegistryID:       e.registry.ID,
+		RepositoryPrefix: "apps",
+		ResourceDefault:  inventory.Resources{CPUMillis: 500, MemoryMiB: 512},
+		ResourceLimits:   inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024},
+		IsDefault:        true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +484,21 @@ func TestSourceScopeExpiryReadinessAndRevisionCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := create(t, e, "frozen")
-	_, err := e.inv.SavePolicy(ctx, e.root, inventory.PolicyInput{ExpectedRevision: 1, BuildClusterID: e.cluster.ID, RuntimeClusterID: e.cluster.ID, RegistryID: e.registry.ID, RepositoryPrefix: "changed", ResourceDefault: inventory.Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
+	prodEnv, err := e.inv.GetEnvironment(ctx, e.root, "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.inv.UpdateEnvironment(ctx, e.root, prodEnv.ID, inventory.UpdateEnvironmentInput{
+		Name:             prodEnv.Name,
+		ClusterIDs:       []string{e.cluster.ID},
+		DefaultClusterID: e.cluster.ID,
+		BuildClusterID:   e.cluster.ID,
+		RegistryID:       e.registry.ID,
+		RepositoryPrefix: "changed",
+		ResourceDefault:  inventory.Resources{CPUMillis: 500, MemoryMiB: 512},
+		ResourceLimits:   inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024},
+		ExpectedRevision: prodEnv.Revision,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

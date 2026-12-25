@@ -9,7 +9,6 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/build"
-	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
@@ -148,18 +147,7 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	if revision != candidate.RuntimeConfigRevision {
 		return false, s.auditAutoDeploySkip(ctx, candidate, "stale_config")
 	}
-	var policyRevision int64
-	if defaultEnv.HasRow {
-		policyRevision = defaultEnv.Revision
-	} else {
-		// The execution policy is read uniformly through inventory.LoadExecutionPolicy;
-		// an unconfigured instance policy is an environment fact and, like the old
-		// settings read, surfaces as an error that aborts the scan round.
-		_, policyRevision, err = inventory.LoadExecutionPolicy(db)
-		if err != nil {
-			return false, err
-		}
-	}
+	policyRevision := defaultEnv.Revision
 	// actor 使用构建提交者身份（含构建时冻结的 AuthVersion）；权限、状态机与凭据校验全部复用 create 路径。
 	principal := authorization.Principal{UserID: candidate.ActorID, AuthVersion: candidate.ActorAuthVersion}
 	input := CreateInput{ArtifactID: candidate.Artifact.ID, DeploymentName: naming.DefaultDeploymentSlug, RuntimeConfigRevision: candidate.RuntimeConfigRevision, ExpectedPolicyRevision: policyRevision, Expected: Expected{Generation: state.Generation, ServingReleaseID: text(state.ServingReleaseID), ConfigRevision: candidate.RuntimeConfigRevision}, IdempotencyKey: key}

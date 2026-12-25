@@ -176,7 +176,6 @@ func previewDomainClaims(tx *gorm.DB, ws, app, envID, deployName string, domains
 	if len(domains) == 0 {
 		return "NOT_APPLICABLE", nil
 	}
-	envID = normalizeEnvID(envID)
 	deployName = naming.NormalizeDeploymentSlug(deployName)
 	var claims []domainRecord
 	if err := tx.Where("domain IN ?", domains).Find(&claims).Error; err != nil {

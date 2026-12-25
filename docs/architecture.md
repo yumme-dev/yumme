@@ -27,12 +27,11 @@ flowchart TB
         victoria[("VictoriaLogs / VictoriaMetrics<br/>日志与指标外迁（可选）")]
     end
 
-    subgraph worker_node["worker 节点（可多台，可在客户网络）"]
-        workerproc["bin/yumme-worker run<br/>集群级默认：每 k3s 集群 1 个无状态容器<br/>mTLS 证书与状态存 K8s Secret（0 PVC）<br/>journal 保证事件不丢、重投幂等<br/>保留 --node-name 单节点兼容模式"]
-        subgraph k3s["k3s 集群（第一版每实例一个）"]
-            buildkit["无状态 rootless BuildKit 服务<br/>tcp://yumme-buildkit:1234"]
-            buildpod["构建 Pod（按任务拉起）<br/>yumme-runner + buildctl<br/>命名空间 build-空间名"]
-            apprt["应用运行时 Deployment<br/>命名空间 prod-空间名"]
+    subgraph worker_node["worker 集群（可多集群，可在客户网络）"]
+        workerproc["bin/yumme-worker run<br/>集群级：每 k3s 集群 1 个无状态容器<br/>mTLS 证书与状态存 K8s Secret（0 PVC）<br/>journal 保证事件不丢、重投幂等"]
+        subgraph k3s["k3s 集群"]
+            buildkit["无状态 rootless BuildKit DaemonSet<br/>yumme-buildkit / yumme-buildkit-dedicated"]
+            apprt["应用运行时 Deployment<br/>命名空间 &lt;env&gt;-&lt;space&gt;（prod 为 prod-&lt;space&gt;）"]
             registry[("输出镜像仓库 registry:2<br/>All-in-One 默认内置（S3 后端，可关闭）<br/>全局管理员统一管理，可改用外部仓库")]
         end
     end
@@ -47,10 +46,9 @@ flowchart TB
     services --> redis
     services --> objectstore
     workerproc -->|"mTLS 注册（一次性注册码）+ 双向流"| worker_listener
-    workerproc -->|"buildctl 直连"| buildkit
-    workerproc -->|"驱动"| buildpod
+    workerproc -->|"buildctl 直连构建"| buildkit
     workerproc -->|"驱动与观察"| apprt
-    buildpod -->|"push 镜像"| registry
+    buildkit -->|"push 镜像"| registry
     apprt -->|"pull 镜像"| registry
     visitors["终端用户"] -->|"应用名-后缀.应用根域名"| traefik
     traefik --> apprt
@@ -64,7 +62,7 @@ flowchart TB
 
 | 项 | 说明 |
 |---|---|
-| 常驻进程 | 控制面 ×1 + 集群级 worker ×1（每 k3s 集群一个，保留单节点兼容模式）；构建 Pod 按任务拉起、结束即退，不算常驻 |
+| 常驻进程 | 控制面（支持多副本 HA）+ 集群级 worker ×1（每 k3s 集群一个）+ BuildKit DaemonSet |
 | 按需客户端 | CLI（`yumme`）——不新增任何常驻服务 |
 | 控制面监听 | :8080 页面/API/传输（传输自带 10 分钟截止，业务 30s 超时预算）、:8082 管理面 /healthz 与 /metrics 只绑回环、:8443 worker mTLS |
 | 数据与备份 | PostgreSQL（事实源）+ master-key 必须成套备份；对象存储里的源码归档是可再生的缓冲，建议同点备份但非恢复前提。控制面无状态，不依赖本地磁盘 |
@@ -80,8 +78,7 @@ flowchart TB
     subgraph entry["① 入口装配"]
         cmdsrv["cmd/yumme-server<br/>控制面分发件"]
         cmdcli["cmd/yumme<br/>按需客户端分发件"]
-        cmdworker["cmd/yumme-worker<br/>宿主机分发件"]
-        cmdr["cmd/build-runner<br/>构建 Pod 一次性进程"]
+        cmdworker["cmd/yumme-worker<br/>集群级执行进程"]
         cpcli["controlplane/cli<br/>serve · migrate · admin"]
         cpsrv["controlplane/server<br/>装配全部域服务与网关"]
         webui["controlplane/webui<br/>嵌入 React SPA"]

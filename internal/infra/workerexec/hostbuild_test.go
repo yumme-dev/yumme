@@ -305,7 +305,10 @@ func TestDetectGitBuildMethod(t *testing.T) {
 // roots and a stub buildctl; returns the three roots for assertions.
 func hostBuildExecutor(t *testing.T, buildCtl string, buildConcurrency int) (*Executor, string, string, string) {
 	t.Helper()
-	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: testNodeName, UID: types.UID(testNodeUID), Labels: map[string]string{"yumme.dev/build-node": "true"}}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}, Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}})
+	client := fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID(testNodeUID)}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: testNodeName, UID: types.UID(testNodeUID), Labels: map[string]string{"yumme.dev/build-node": "true"}}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}, Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}},
+	)
 	adapter, err := kube.New(client, kube.Config{Node: kube.NodeTarget{Name: testNodeName, UID: types.UID(testNodeUID)}, BuildNamespace: testBuildNamespace, RuntimeNamespace: testRuntimeNamespace, BuildDeadline: time.Minute, StorageClass: "local-path", IngressClass: "traefik", Installed: kube.InstalledCapabilities{Build: true, Runtime: true, Ingress: true}})
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +319,7 @@ func hostBuildExecutor(t *testing.T, buildCtl string, buildConcurrency int) (*Ex
 	executor, err := NewExecutor(Options{
 		Adapter: adapter, Client: client, Node: kube.NodeTarget{Name: testNodeName, UID: types.UID(testNodeUID)},
 		BuildNamespace: testBuildNamespace, RuntimeNamespace: testRuntimeNamespace, Generation: &stubGeneration{},
-		Installed: kube.InstalledCapabilities{HostBuild: true}, BuildKitAddr: "tcp://127.0.0.1:1", HostBuildCtl: buildCtl,
+		BuildKitAddr: "tcp://127.0.0.1:1", HostBuildCtl: buildCtl,
 		BuildConcurrency: buildConcurrency, BuildWorkspaceRoot: workspaceRoot, SourceAuthRoot: sourceAuthRoot, BuildAuthRoot: buildAuthRoot,
 	})
 	if err != nil {

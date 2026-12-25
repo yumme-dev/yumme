@@ -10,17 +10,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 	"unicode/utf8"
 )
 
@@ -194,28 +190,11 @@ func TestRedactionWithoutSecretsPassesThrough(t *testing.T) {
 		}
 	}
 }
-func TestRegistryCredentials0600AndHelperForbidden(t *testing.T) {
-	p := testPaths(t)
+func TestRegistrySecretsValidatesFixedAuths(t *testing.T) {
 	config := []byte(`{"auths":{"registry.example":{"auth":"dXNlcjpwYXNzd29yZA=="}}}`)
-	_ = os.WriteFile(filepath.Join(p.buildAuth, "config.json"), config, 0400)
-	_ = os.WriteFile(filepath.Join(p.buildAuth, "secret-0"), []byte("buildsecret"), 0400)
-	// 模拟实机形态：挂载根世界可写（root 属主 1777），私有运行目录由 ensureOwnedRuntime 创建。
-	if err := os.Chmod(p.runtime, 0777); err != nil {
-		t.Fatal(err)
-	}
-	runtime, err := ensureOwnedRuntime(p.runtime)
+	secrets, err := RegistrySecrets(config)
 	if err != nil {
 		t.Fatal(err)
-	}
-	defer os.RemoveAll(runtime)
-	dir, secrets, err := prepareCredentials(p, runtime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	info, err := os.Stat(filepath.Join(dir, "config.json"))
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatal(info, err)
 	}
 	found := false
 	for _, s := range secrets {
@@ -247,72 +226,7 @@ func TestMetadataOnlyDigestNotLog(t *testing.T) {
 	}
 }
 
-// 测试进程使用当前Go测试二进制，不执行主机Shell/BuildKit/任意用户脚本。
-func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "build" {
-		runnerChild()
-		return
-	}
-	os.Exit(m.Run())
-}
-func runnerChild() {
-	for _, arg := range os.Args[1:] {
-		if arg == "--opt=build-arg:MODE=wait" {
-			signal.Ignore(syscall.SIGTERM)
-			time.Sleep(30 * time.Second)
-			os.Exit(5)
-		}
-	}
-	metadata := ""
-	for _, arg := range os.Args[1:] {
-		if strings.HasPrefix(arg, "--metadata-file=") {
-			metadata = strings.TrimPrefix(arg, "--metadata-file=")
-		}
-	}
-	if metadata == "" {
-		os.Exit(4)
-	}
-	fmt.Fprint(os.Stdout, "REGISTRY-password BUILD-secret")
-	_ = os.WriteFile(metadata, []byte(`{"containerimage.digest":"sha256:`+strings.Repeat("a", 64)+`"}`), 0600)
-	os.Exit(0)
-}
-
 var _ io.Writer = (*redactingWriter)(nil)
-
-func TestBuildFixedProcessMetadataRedactionAndCancellation(t *testing.T) {
-	p := testPaths(t)
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.script = executable
-	_ = os.WriteFile(filepath.Join(p.buildAuth, "config.json"), []byte(`{"auths":{"registry.example":{"password":"REGISTRY-password"}}}`), 0400)
-	_ = os.WriteFile(filepath.Join(p.buildAuth, "secret-0"), []byte("BUILD-secret"), 0400)
-	var out, errOut bytes.Buffer
-	if err := runBuildKit(context.Background(), validArgs(p), false, &out, &errOut, p); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out.String(), "REGISTRY-password") || strings.Contains(out.String(), "BUILD-secret") {
-		t.Fatal("已知秘密未脱敏")
-	}
-	result, err := os.ReadFile(p.result)
-	if err != nil || !strings.Contains(string(result), strings.Repeat("a", 64)) {
-		t.Fatal(string(result), err)
-	}
-	entries, err := os.ReadDir(p.runtime)
-	if err != nil || len(entries) != 0 {
-		t.Fatal("临时凭据未清理", entries, err)
-	}
-	args := validArgs(p)
-	args[8] = "--opt=build-arg:MODE=wait"
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	err = runBuildKit(ctx, args, false, &out, &errOut, p)
-	if err == nil || time.Since(started) > 8*time.Second {
-		t.Fatal("取消未有界收敛", err, time.Since(started))
-	}
-}
 
 type chunkCollector [][]byte
 

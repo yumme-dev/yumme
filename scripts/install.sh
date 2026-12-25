@@ -1335,7 +1335,6 @@ if [[ -n "${_worker_prepull_pid:-}" ]]; then
 fi
 cat > "${YUMME_ETC}/rendered/qualification.json" <<EOF
 {
-  "host_build": true,
   "railpack_frontend_image": "${RAILPACK_FRONTEND_IMAGE}"
 }
 EOF

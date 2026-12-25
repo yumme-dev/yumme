@@ -23,7 +23,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -421,54 +420,19 @@ func InspectCluster(ctx context.Context, client kubernetes.Interface) (NodeFacts
 	return NodeFacts{UID: string(ns.UID), OS: osName, Arch: arch}, nil
 }
 
-// InspectNode 从真实 kube API 读取节点 UID/OS/arch；不读取本机缓存或推断值。
-func InspectNode(ctx context.Context, client kubernetes.Interface, nodeName string) (NodeFacts, error) {
-	if nodeName == "" {
-		return NodeFacts{}, errors.New("workerexec: --node-name 不能为空")
-	}
-	node, err := client.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
-	if err != nil {
-		return NodeFacts{}, fmt.Errorf("workerexec: 读取节点 %s 失败: %w", nodeName, err)
-	}
-	if node.UID == "" {
-		return NodeFacts{}, errors.New("workerexec: 节点缺少UID事实")
-	}
-	return NodeFacts{UID: string(node.UID), OS: node.Status.NodeInfo.OperatingSystem, Arch: node.Status.NodeInfo.Architecture}, nil
-}
-
-// installationFile 承载节点本机的安装配置：digest 钉住的镜像、构建执行路径
-// 与安全放宽开关。能力就绪布尔不再离线申报，改由 ProbeCapabilities 从有效
-// 配置自探得出；控制面只持久化经 mTLS+nonce 校验后的自报值。
+// installationFile holds the optional node-local installation config. Only
+// railpack_frontend_image remains; pod-mode build switches and offline
+// capability booleans have been removed.
 type installationFile struct {
-	RunnerImage   string `json:"runner_image"`
-	BuildKitImage string `json:"buildkit_image"`
-	// RailpackFrontendImage 是 Railpack 的 BuildKit 前端镜像（digest 钉住，可选）；
-	// 缺失时本节点不接受没有 Dockerfile 的构建。
+	// RailpackFrontendImage is the digest-pinned Railpack BuildKit frontend
+	// image (optional). Empty disables builds without a Dockerfile.
 	RailpackFrontendImage string `json:"railpack_frontend_image"`
-	SeccompUnconfined     bool   `json:"seccomp_unconfined"`
-	AppArmorUnconfined    bool   `json:"apparmor_unconfined"`
-	NoProcessSandbox      bool   `json:"no_process_sandbox"`
-	// AllowPrivilegeEscalation 解除构建容器 no_new_privs，供 setuid 的 newuidmap
-	// 完成嵌套 userns 的 UID 映射；仅安装配置可显式授权。
-	AllowPrivilegeEscalation bool `json:"allow_privilege_escalation"`
-	// HostBuild 构建改由 worker 在宿主机直接驱动节点级 rootless BuildKit 守护
-	// （不再创建 k8s Job）；部署仍走 Kubernetes pod。仅安装配置可显式授权。
-	HostBuild bool `json:"host_build"`
-}
-
-// digestPattern 与 kube.digestPattern 保持一致（kube 包未导出该判定）。
-var digestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-
-func pinnedDigest(image string) bool {
-	parts := strings.Split(image, "@")
-	return len(parts) == 2 && parts[0] != "" && !strings.ContainsAny(parts[0], " \t\r\n,;") && !strings.HasSuffix(parts[0], ":latest") && digestPattern.MatchString(parts[1])
 }
 
 // LoadInstalledCapabilities reads the optional installation file and overlays
-// CLI image arguments. It carries only installation switches and pinned
-// images; capability readiness is not declared offline and is derived by
-// ProbeCapabilities from the effective configuration at run time.
-func LoadInstalledCapabilities(path, runnerImage, buildKitImage, railpackFrontendImage string) (kube.InstalledCapabilities, error) {
+// the CLI Railpack frontend image argument. Capability readiness is self-probed
+// by ProbeCapabilities from the effective runtime configuration.
+func LoadInstalledCapabilities(path, railpackFrontendImage string) (kube.InstalledCapabilities, error) {
 	capabilities := kube.InstalledCapabilities{}
 	if path != "" {
 		data, err := readBoundedFile(path, 64<<10)
@@ -482,22 +446,8 @@ func LoadInstalledCapabilities(path, runnerImage, buildKitImage, railpackFronten
 			return capabilities, fmt.Errorf("workerexec: --qualification-file 格式无效: %w", err)
 		}
 		capabilities = kube.InstalledCapabilities{
-			RunnerImage:              parsed.RunnerImage,
-			BuildKitImage:            parsed.BuildKitImage,
-			RailpackFrontendImage:    parsed.RailpackFrontendImage,
-			SeccompUnconfined:        parsed.SeccompUnconfined,
-			AppArmorUnconfined:       parsed.AppArmorUnconfined,
-			NoProcessSandbox:         parsed.NoProcessSandbox,
-			AllowPrivilegeEscalation: parsed.AllowPrivilegeEscalation,
-			HostBuild:                parsed.HostBuild,
+			RailpackFrontendImage: parsed.RailpackFrontendImage,
 		}
-	}
-	// CLI 镜像参数优先于安装文件记录，便于修复镜像引用而不改动安装登记。
-	if runnerImage != "" {
-		capabilities.RunnerImage = runnerImage
-	}
-	if buildKitImage != "" {
-		capabilities.BuildKitImage = buildKitImage
 	}
 	if railpackFrontendImage != "" {
 		capabilities.RailpackFrontendImage = railpackFrontendImage
@@ -509,40 +459,25 @@ func LoadInstalledCapabilities(path, runnerImage, buildKitImage, railpackFronten
 	return capabilities, nil
 }
 
-// CapabilityProbe 汇总节点自探能力所需的有效本地配置；字段全部来自 run
-// 命令已验证的装配结果，不包含任何离线申报值。
+// CapabilityProbe summarizes the local configuration used to self-probe
+// cluster worker capabilities.
 type CapabilityProbe struct {
-	// Installed 携带安装文件/CLI 叠加后的镜像与执行路径开关。
 	Installed kube.InstalledCapabilities
-	// BuildKitAddr/HostBuildCtl 补全宿主构建栈；HostBuild 开启时两者缺一即
-	// 构建能力不可用（执行层同样失败关闭）。
+	// BuildKitAddr and HostBuildCtl are both required to report Build ready.
 	BuildKitAddr, HostBuildCtl string
-	// ClusterMode 节点按集群抓取全部就绪节点的 kubelet 指标；单节点必须有
-	// 显式 endpoint。没有采集路径就不申报 metrics 能力。
-	ClusterMode     bool
-	MetricsEndpoint string
 }
 
-// ProbeCapabilities derives the capabilities a node can actually exercise
-// from its effective local configuration; no offline qualification record or
-// ID is involved. The gateway persists these booleans verbatim after
-// verifying the welcome nonce on the certificate-authenticated stream.
+// ProbeCapabilities derives the capabilities this cluster worker can exercise
+// from its effective local configuration:
 //
-//   - build needs a complete stack: a host rootless BuildKit daemon with
-//     buildctl, or digest-pinned pod runner/buildkit images.
-//   - runtime is the worker's core duty and is ready once its Kubernetes
-//     client is constructed.
-//   - ingress objects are always creatable; an empty IngressClass falls back
-//     to the cluster default class.
-//   - metrics needs a collector path: cluster-wide scraping in cluster mode,
-//     or an explicit kubelet endpoint on single nodes.
+//   - build requires both a BuildKit daemon address and buildctl binary.
+//   - runtime and ingress are always ready once the Kubernetes client is built.
+//   - metrics always scrapes all Ready nodes' kubelet /metrics/resource.
 func ProbeCapabilities(input CapabilityProbe) kube.InstalledCapabilities {
 	probe := input.Installed
-	hostBuildReady := input.Installed.HostBuild && input.BuildKitAddr != "" && input.HostBuildCtl != ""
-	podBuildReady := !input.Installed.HostBuild && pinnedDigest(input.Installed.RunnerImage) && pinnedDigest(input.Installed.BuildKitImage)
-	probe.Build = hostBuildReady || podBuildReady
+	probe.Build = input.BuildKitAddr != "" && input.HostBuildCtl != ""
 	probe.Runtime = true
 	probe.Ingress = true
-	probe.Metrics = input.ClusterMode || input.MetricsEndpoint != ""
+	probe.Metrics = true
 	return probe
 }

@@ -99,17 +99,17 @@ func newRoot(settings map[string]any) *cobra.Command {
 	var (
 		runServer, runStateDir, runStateSecret, kubeAPIServer, kubeCAFile, kubeTokenFile string
 		runServerCAFile, runRegisterToken, runRegisterTokenFile                          string
-		nodeName, buildNamespace, runtimeNamespace                                       string
-		storageClass, ingressClass, ingressCertResolver, runnerImage, buildKitImage      string
+		buildNamespace, runtimeNamespace                                                 string
+		storageClass, ingressClass, ingressCertResolver                                  string
 		qualificationFile, journalDir                                                    string
 		observeInterval, rotationCheckInterval                                           time.Duration
-		buildKitAddr, hostBuildCtl, kubeletMetricsEndpoint                               string
+		buildKitAddr, hostBuildCtl                                                       string
 		kubeletPort                                                                      int
 		railpackFrontendImage, railpackPath                                              string
 		buildConcurrency                                                                 int
 		buildOnly                                                                        bool
 	)
-	run := &cobra.Command{Use: "run", Short: "以已登记身份运行worker执行内核（未指定--node-name时以集群级模式运行）", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	run := &cobra.Command{Use: "run", Short: "以已登记身份运行集群级 worker 执行内核", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		obs, err := observability.Start(cmd.Context(), observability.Options{ServiceName: "yumme-worker", OTLPEndpoint: config.GetString("otel-endpoint"), LogLevel: config.GetString("log-level")})
 		if err != nil {
 			return err
@@ -196,30 +196,18 @@ func newRoot(settings map[string]any) *cobra.Command {
 		if runServer == "" {
 			runServer = identity.Server
 		}
-		// 未指定 --node-name 时启用集群级模式（一个集群只需一个 worker）；显式指定时保持单节点兼容模式。
-		clusterMode := strings.TrimSpace(nodeName) == ""
-		var facts workerexec.NodeFacts
-		var node kube.NodeTarget
-		if clusterMode {
-			facts, err = workerexec.InspectCluster(cmd.Context(), client)
-			if err != nil {
-				return err
-			}
-			node = kube.NodeTarget{Name: "cluster", UID: types.UID(facts.UID)}
-		} else {
-			facts, err = workerexec.InspectNode(cmd.Context(), client, nodeName)
-			if err != nil {
-				return err
-			}
-			node = kube.NodeTarget{Name: nodeName, UID: types.UID(facts.UID)}
+		facts, err := workerexec.InspectCluster(cmd.Context(), client)
+		if err != nil {
+			return err
 		}
-		capabilities, err := workerexec.LoadInstalledCapabilities(qualificationFile, runnerImage, buildKitImage, railpackFrontendImage)
+		node := kube.NodeTarget{Name: "cluster", UID: types.UID(facts.UID)}
+		capabilities, err := workerexec.LoadInstalledCapabilities(qualificationFile, railpackFrontendImage)
 		if err != nil {
 			return err
 		}
 		// Self-probe readiness from the effective configuration (installation
 		// file plus CLI flags); no offline qualification record or ID exists.
-		capabilities = workerexec.ProbeCapabilities(workerexec.CapabilityProbe{Installed: capabilities, BuildKitAddr: buildKitAddr, HostBuildCtl: hostBuildCtl, ClusterMode: clusterMode, MetricsEndpoint: kubeletMetricsEndpoint})
+		capabilities = workerexec.ProbeCapabilities(workerexec.CapabilityProbe{Installed: capabilities, BuildKitAddr: buildKitAddr, HostBuildCtl: hostBuildCtl})
 		// --build-only pins the worker to the build role: runtime/ingress/metrics
 		// report false and their subsystems (web terminal manager, kubelet
 		// metrics collector) below stay off because assembly gates on these
@@ -228,7 +216,7 @@ func newRoot(settings map[string]any) *cobra.Command {
 		if buildOnly {
 			applyBuildOnlyCapabilities(&capabilities)
 		}
-		adapter, err := kube.NewFromRESTConfig(restConfig, kube.Config{Node: node, ClusterMode: clusterMode, BuildNamespace: buildNamespace, RuntimeNamespace: runtimeNamespace, Installed: capabilities, StorageClass: storageClass, IngressClass: ingressClass, IngressCertResolver: ingressCertResolver})
+		adapter, err := kube.NewFromRESTConfig(restConfig, kube.Config{Node: node, BuildNamespace: buildNamespace, RuntimeNamespace: runtimeNamespace, Installed: capabilities, StorageClass: storageClass, IngressClass: ingressClass, IngressCertResolver: ingressCertResolver})
 		if err != nil {
 			return err
 		}
@@ -259,7 +247,7 @@ func newRoot(settings map[string]any) *cobra.Command {
 				return err
 			}
 			runOptions.MetricsEnabled = true
-			runOptions.KubeletMetrics = &kube.MetricsConfig{Endpoint: kubeletMetricsEndpoint, ClusterScope: clusterMode, KubeletPort: kubeletPort, CAData: caData, BearerTokenFile: kubeTokenFile}
+			runOptions.KubeletMetrics = &kube.MetricsConfig{KubeletPort: kubeletPort, CAData: caData, BearerTokenFile: kubeTokenFile}
 		}
 		executor, err := workerexec.NewExecutor(runOptions)
 		if err != nil {
@@ -372,22 +360,18 @@ func newRoot(settings map[string]any) *cobra.Command {
 	run.Flags().StringVar(&kubeAPIServer, "kube-apiserver", "", "Kubernetes HTTPS API server地址（容器内留空时自动读取 In-Cluster 服务地址，绝不读取 kubeconfig）")
 	run.Flags().StringVar(&kubeCAFile, "kube-ca-file", "", "集群CA证书PEM路径（容器内留空时自动读取 ServiceAccount CA）")
 	run.Flags().StringVar(&kubeTokenFile, "kube-token-file", "", "受限服务账户令牌文件路径（容器内留空时自动读取 ServiceAccount Token）")
-	run.Flags().StringVar(&nodeName, "node-name", "", "可选单节点模式目标节点名；留空启用集群级模式（一个集群仅需一个 worker）")
 	run.Flags().StringVar(&buildNamespace, "build-namespace", "yumme-build", "兼容回退用构建Job命名空间（默认 yumme-build）")
 	run.Flags().StringVar(&runtimeNamespace, "runtime-namespace", "yumme-runtime", "兼容回退用应用运行时命名空间（默认 yumme-runtime）")
 	run.Flags().StringVar(&storageClass, "storage-class", "", "可选持久卷StorageClass")
 	run.Flags().StringVar(&ingressClass, "ingress-class", "", "可选IngressClass")
 	run.Flags().StringVar(&ingressCertResolver, "ingress-cert-resolver", "", "可选Traefik ACME certResolver 名称（如 letsencrypt），用于未绑定预置 Secret 的应用自动签发 HTTPS 证书")
-	run.Flags().StringVar(&runnerImage, "runner-image", "", "可选runner镜像（digest钉住，覆盖资格文件）")
-	run.Flags().StringVar(&buildKitImage, "buildkit-image", "", "可选BuildKit镜像（digest钉住，覆盖资格文件）")
-	run.Flags().StringVar(&qualificationFile, "qualification-file", "", "可选安装配置JSON文件（镜像与安全放宽开关；能力就绪由 worker 自探后自报）")
+	run.Flags().StringVar(&qualificationFile, "qualification-file", "", "可选安装配置JSON文件（railpack_frontend_image 等；能力就绪由 worker 自探后自报）")
 	run.Flags().StringVar(&journalDir, "journal-dir", "", "可选事件journal目录（缺省为state-dir/journal）")
-	run.Flags().StringVar(&buildKitAddr, "buildkit-addr", "", "构建服务地址：支持容器内 tcp://yumme-buildkit:1234 或宿主机 unix://...（资格 host_build=true 时必填）")
-	run.Flags().StringVar(&hostBuildCtl, "buildctl-path", "", "buildctl 固定二进制路径（资格 host_build=true 时必填）")
+	run.Flags().StringVar(&buildKitAddr, "buildkit-addr", "", "构建服务地址：支持容器内 tcp://yumme-buildkit:1234 或宿主机 unix://...（启用构建能力时必填）")
+	run.Flags().StringVar(&hostBuildCtl, "buildctl-path", "", "buildctl 固定二进制路径（启用构建能力时必填）")
 	run.Flags().StringVar(&railpackFrontendImage, "railpack-frontend-image", "", "可选 Railpack BuildKit 前端镜像（digest 钉住，覆盖资格文件）；与所用 Railpack 版本配套。未配置时本节点拒绝没有 Dockerfile 的构建")
-	run.Flags().StringVar(&railpackPath, "railpack-path", "", "Railpack 固定二进制路径（与 --railpack-frontend-image 同时配置才接受没有 Dockerfile 的构建；Pod 模式随 runner 镜像提供）")
-	run.Flags().StringVar(&kubeletMetricsEndpoint, "kubelet-metrics-endpoint", "", "可选单节点 kubelet metrics 地址；集群级模式留空时自动抓取全部就绪节点")
-	run.Flags().IntVar(&kubeletPort, "kubelet-port", 10250, "集群级模式抓取各节点 kubelet /metrics/resource 使用的 HTTPS 端口")
+	run.Flags().StringVar(&railpackPath, "railpack-path", "", "Railpack 固定二进制路径（与 --railpack-frontend-image 同时配置才接受没有 Dockerfile 的构建）")
+	run.Flags().IntVar(&kubeletPort, "kubelet-port", 10250, "抓取集群各节点 kubelet /metrics/resource 使用的 HTTPS 端口")
 	run.Flags().IntVar(&buildConcurrency, "build-concurrency", 0, "并发构建槽位上限（0=自动：多节点按 BuildKit DaemonSet 容量，单端点按本节点资源推导；最大 32）")
 	run.Flags().BoolVar(&buildOnly, "build-only", false, "只承担构建角色：runtime/ingress/metrics 能力与相应子系统全部关闭，只上报构建能力")
 	run.Flags().DurationVar(&observeInterval, "observe-interval", 0, "可选部署观察间隔（默认5秒）")

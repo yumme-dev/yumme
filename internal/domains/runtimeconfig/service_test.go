@@ -514,24 +514,23 @@ func TestMultiEnvironmentIsolationAndBackfillCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Default resolution maps "" and "0" to prod (10); slug and numeric ID both resolve.
+	// Default resolution maps "" to prod (10); slug and numeric ID both resolve.
 	for _, lookup := range []struct {
 		arg  string
 		want string
 	}{
 		{"", "10"},
-		{"0", "10"},
 		{"prod", "10"},
 		{"10", "10"},
 		{"dev", "20"},
 		{"20", "20"},
 	} {
-		view, envID, err := s.GetForEnv(ctx, p, "201", "301", lookup.arg)
+		view, envID, err := s.GetForSlot(ctx, p, "201", "301", lookup.arg, "")
 		if err != nil || envID != lookup.want || view.Revision != 0 {
-			t.Fatalf("GetForEnv(%q) = (rev=%d, env=%q, err=%v), want env=%q", lookup.arg, view.Revision, envID, err, lookup.want)
+			t.Fatalf("GetForSlot(%q) = (rev=%d, env=%q, err=%v), want env=%q", lookup.arg, view.Revision, envID, err, lookup.want)
 		}
 	}
-	if _, _, err := s.GetForEnv(ctx, p, "201", "301", "staging"); !errors.Is(err, authorization.ErrNotFound) {
+	if _, _, err := s.GetForSlot(ctx, p, "201", "301", "staging", ""); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("unknown environment error = %v, want ErrNotFound", err)
 	}
 
@@ -544,9 +543,9 @@ func TestMultiEnvironmentIsolationAndBackfillCompatibility(t *testing.T) {
 		{Name: "ENV_NAME", Value: "prod"},
 		{Name: "API_SECRET", Value: "prod-secret-v1", Sensitive: true},
 	}
-	prodV1, prodEnvID, err := s.SaveForEnv(ctx, p, "201", "301", "prod", prodV1Input)
+	prodV1, prodEnvID, err := s.SaveForSlot(ctx, p, "201", "301", "prod", "", prodV1Input)
 	if err != nil || prodV1.Revision != 1 || prodEnvID != "10" {
-		t.Fatalf("SaveForEnv(prod v1) = (%+v, %q, %v)", prodV1, prodEnvID, err)
+		t.Fatalf("SaveForSlot(prod v1) = (%+v, %q, %v)", prodV1, prodEnvID, err)
 	}
 
 	devV1Input := runtimeconfig.DefaultInput()
@@ -557,9 +556,9 @@ func TestMultiEnvironmentIsolationAndBackfillCompatibility(t *testing.T) {
 		{Name: "ENV_NAME", Value: "dev"},
 		{Name: "API_SECRET", Value: "dev-secret-v1", Sensitive: true},
 	}
-	devV1, devEnvID, err := s.SaveForEnv(ctx, p, "201", "301", "dev", devV1Input)
+	devV1, devEnvID, err := s.SaveForSlot(ctx, p, "201", "301", "dev", "", devV1Input)
 	if err != nil || devV1.Revision != 1 || devEnvID != "20" {
-		t.Fatalf("SaveForEnv(dev v1) = (%+v, %q, %v)", devV1, devEnvID, err)
+		t.Fatalf("SaveForSlot(dev v1) = (%+v, %q, %v)", devV1, devEnvID, err)
 	}
 
 	// Update dev to revision 2 with a new secret; prod stays at revision 1.
@@ -570,18 +569,18 @@ func TestMultiEnvironmentIsolationAndBackfillCompatibility(t *testing.T) {
 		{Name: "ENV_NAME", Value: "dev-updated"},
 		{Name: "API_SECRET", Value: "dev-secret-v2", Sensitive: true},
 	}
-	devV2, _, err := s.SaveForEnv(ctx, p, "201", "301", "20", devV2Input)
+	devV2, _, err := s.SaveForSlot(ctx, p, "201", "301", "20", "", devV2Input)
 	if err != nil || devV2.Revision != 2 {
-		t.Fatalf("SaveForEnv(dev v2) = (%+v, %v)", devV2, err)
+		t.Fatalf("SaveForSlot(dev v2) = (%+v, %v)", devV2, err)
 	}
 
 	prodRev, prodConfirmed, err := s.LatestRevision(db, "201", "301")
 	if err != nil || prodRev != 1 || !prodConfirmed {
 		t.Fatalf("LatestRevision(default/prod) = (%d, %t, %v)", prodRev, prodConfirmed, err)
 	}
-	devRev, devConfirmed, err := s.LatestRevisionForEnv(db, "201", "301", "dev")
+	devRev, devConfirmed, err := s.LatestRevisionForSlot(db, "201", "301", "dev", "")
 	if err != nil || devRev != 2 || !devConfirmed {
-		t.Fatalf("LatestRevisionForEnv(dev) = (%d, %t, %v)", devRev, devConfirmed, err)
+		t.Fatalf("LatestRevisionForSlot(dev) = (%d, %t, %v)", devRev, devConfirmed, err)
 	}
 
 	// Update prod via legacy Save with KeepExisting; must keep prod's secret, not dev's.
@@ -598,56 +597,56 @@ func TestMultiEnvironmentIsolationAndBackfillCompatibility(t *testing.T) {
 	}
 
 	// Materialize both environments and verify secrets remain strictly isolated.
-	prodMat, err := s.MaterializeForDeploymentEnv(db, "201", "301", "prod", 2)
+	prodMat, err := s.MaterializeForDeploymentSlot(db, "201", "301", "prod", "", 2)
 	if err != nil || prodMat.Variables["ENV_NAME"] != "prod-updated" || prodMat.Variables["API_SECRET"] != "prod-secret-v1" {
-		t.Fatalf("MaterializeForDeploymentEnv(prod v2) = (%+v, %v)", prodMat.Variables, err)
+		t.Fatalf("MaterializeForDeploymentSlot(prod v2) = (%+v, %v)", prodMat.Variables, err)
 	}
-	devMatV1, err := s.MaterializeForDeploymentEnv(db, "201", "301", "dev", 1)
+	devMatV1, err := s.MaterializeForDeploymentSlot(db, "201", "301", "dev", "", 1)
 	if err != nil || devMatV1.Variables["API_SECRET"] != "dev-secret-v1" {
-		t.Fatalf("MaterializeForDeploymentEnv(dev v1) = (%+v, %v)", devMatV1.Variables, err)
+		t.Fatalf("MaterializeForDeploymentSlot(dev v1) = (%+v, %v)", devMatV1.Variables, err)
 	}
-	devMatV2, err := s.MaterializeForDeploymentEnv(db, "201", "301", "20", 2)
+	devMatV2, err := s.MaterializeForDeploymentSlot(db, "201", "301", "20", "", 2)
 	if err != nil || devMatV2.Variables["API_SECRET"] != "dev-secret-v2" {
-		t.Fatalf("MaterializeForDeploymentEnv(dev v2) = (%+v, %v)", devMatV2.Variables, err)
+		t.Fatalf("MaterializeForDeploymentSlot(dev v2) = (%+v, %v)", devMatV2.Variables, err)
 	}
 
-	// CompareForEnv compares revisions strictly within the requested environment.
-	prodDiff, err := s.CompareForEnv(ctx, p, "201", "301", "prod", 1, 2)
+	// CompareForSlot compares revisions strictly within the requested environment.
+	prodDiff, err := s.CompareForSlot(ctx, p, "201", "301", "prod", "", 1, 2)
 	if err != nil || len(prodDiff) != 1 || prodDiff[0] != (Change{Field: "variable", Name: "ENV_NAME", Operation: "UPDATED"}) {
-		t.Fatalf("CompareForEnv(prod) = (%+v, %v)", prodDiff, err)
+		t.Fatalf("CompareForSlot(prod) = (%+v, %v)", prodDiff, err)
 	}
-	devDiff, err := s.CompareForEnv(ctx, p, "201", "301", "dev", 1, 2)
+	devDiff, err := s.CompareForSlot(ctx, p, "201", "301", "dev", "", 1, 2)
 	if err != nil || len(devDiff) != 2 {
-		t.Fatalf("CompareForEnv(dev) = (%+v, %v)", devDiff, err)
+		t.Fatalf("CompareForSlot(dev) = (%+v, %v)", devDiff, err)
 	}
 
-	// RestoreRevisionForEnv restores dev rev 1 into dev rev 3 without affecting prod.
-	devV3, envID, err := s.RestoreRevisionForEnv(ctx, p, "201", "301", "dev", 1, 2, "restore-dev")
+	// RestoreRevisionForSlot restores dev rev 1 into dev rev 3 without affecting prod.
+	devV3, envID, err := s.RestoreRevisionForSlot(ctx, p, "201", "301", "dev", "", 1, 2, "restore-dev")
 	if err != nil || devV3.Revision != 3 || envID != "20" {
-		t.Fatalf("RestoreRevisionForEnv(dev) = (%+v, %q, %v)", devV3, envID, err)
+		t.Fatalf("RestoreRevisionForSlot(dev) = (%+v, %q, %v)", devV3, envID, err)
 	}
-	if _, _, err := s.GetRevisionForEnv(ctx, p, "201", "301", "prod", 3); !errors.Is(err, authorization.ErrNotFound) {
-		t.Fatalf("GetRevisionForEnv(prod, 3) = %v, want ErrNotFound", err)
+	if _, _, err := s.GetRevisionForSlot(ctx, p, "201", "301", "prod", "", 3); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("GetRevisionForSlot(prod, 3) = %v, want ErrNotFound", err)
 	}
 
-	// RevealLatestVariablesForEnv decrypts each environment's own latest revision.
-	_, prodVars, err := s.RevealLatestVariablesForEnv(ctx, p, "201", "301", "prod")
+	// RevealLatestVariablesForSlot decrypts each environment's own latest revision.
+	_, prodVars, err := s.RevealLatestVariablesForSlot(ctx, p, "201", "301", "prod", "")
 	if err != nil || prodVars["API_SECRET"] != "prod-secret-v1" {
-		t.Fatalf("RevealLatestVariablesForEnv(prod) = (%+v, %v)", prodVars, err)
+		t.Fatalf("RevealLatestVariablesForSlot(prod) = (%+v, %v)", prodVars, err)
 	}
-	_, devVars, err := s.RevealLatestVariablesForEnv(ctx, p, "201", "301", "dev")
+	_, devVars, err := s.RevealLatestVariablesForSlot(ctx, p, "201", "301", "dev", "")
 	if err != nil || devVars["API_SECRET"] != "dev-secret-v1" || devVars["ENV_NAME"] != "dev" {
-		t.Fatalf("RevealLatestVariablesForEnv(dev) = (%+v, %v)", devVars, err)
+		t.Fatalf("RevealLatestVariablesForSlot(dev) = (%+v, %v)", devVars, err)
 	}
 
-	// LatestSummaries scopes to the default environment; LatestSummariesForEnv scopes to dev.
+	// LatestSummaries scopes to the default environment; LatestSummariesForSlot scopes to dev.
 	prodSummaries, err := s.LatestSummaries(ctx, "201", []string{"301"})
 	if err != nil || prodSummaries["301"].Revision != 2 || prodSummaries["301"].Port != 8080 {
 		t.Fatalf("LatestSummaries(prod) = (%+v, %v)", prodSummaries, err)
 	}
-	devSummaries, err := s.LatestSummariesForEnv(ctx, "201", "dev", []string{"301"})
+	devSummaries, err := s.LatestSummariesForSlot(ctx, "201", "dev", "", []string{"301"})
 	if err != nil || devSummaries["301"].Revision != 3 || devSummaries["301"].Port != 9090 {
-		t.Fatalf("LatestSummariesForEnv(dev) = (%+v, %v)", devSummaries, err)
+		t.Fatalf("LatestSummariesForSlot(dev) = (%+v, %v)", devSummaries, err)
 	}
 }
 
@@ -664,7 +663,7 @@ func TestSecretDecryptionSurvivesDefaultEnvironmentBackfill(t *testing.T) {
 		t.Fatalf("Save before environments = (%+v, %v)", saved, err)
 	}
 
-	// Simulate SavePolicy creating the default environment and backfilling environment_id 0 -> 10.
+	// Simulate creating the default environment and backfilling environment_id 0 -> 10.
 	if err := db.Exec(`
 		INSERT INTO environments (id, slug, name, registry_id, is_default)
 		VALUES (10, 'prod', 'Production', 601, TRUE)

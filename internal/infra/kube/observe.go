@@ -159,9 +159,6 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 			e.Reasons = append(e.Reasons, "pod "+p.Name+" 的ReplicaSet本轮未观察到，等待控制器收敛")
 			continue
 		}
-		if !a.config.ClusterMode && p.Spec.NodeName != c.Release.Placement.Name {
-			return e, fmt.Errorf("%w: pod %s 不属于本节点受管ReplicaSet", ErrOwnership, p.Name)
-		}
 		pe := PodEvidence{UID: p.UID, Name: p.Name, ReleaseID: p.Labels[LabelRelease], Phase: string(p.Status.Phase), Ready: podReady(p), Deleting: p.DeletionTimestamp != nil}
 		for _, status := range p.Status.ContainerStatuses {
 			pe.Restarts += status.RestartCount
@@ -356,29 +353,6 @@ func (a *Adapter) followPodLogs(ctx context.Context, p *corev1.Pod, request LogR
 	}
 	return &LogStream{ReadCloser: stream, PodUID: p.UID, PodReleaseID: p.Labels[LabelRelease], Container: request.Container, RestartCount: count, Previous: request.Previous}, nil
 }
-func (a *Adapter) FollowLogs(ctx context.Context, t BuildTask, request LogRequest) (*LogStream, error) {
-	if err := t.validate(); err != nil {
-		return nil, err
-	}
-	if request.Namespace != a.buildNamespace(t) || request.Container != "build" {
-		return nil, ErrOwnership
-	}
-	j, err := a.client.BatchV1().Jobs(request.Namespace).Get(ctx, t.JobName, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-	if err := owns(j, buildLabels(t), t.JobUID); err != nil {
-		return nil, err
-	}
-	p, err := a.client.CoreV1().Pods(request.Namespace).Get(ctx, request.PodName, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-	if err := jobPod(p, t, j.UID); err != nil {
-		return nil, err
-	}
-	return a.followPodLogs(ctx, p, request)
-}
 func (r *Runtime) FollowLogs(ctx context.Context, c RuntimeChange, request LogRequest) (*LogStream, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -404,19 +378,10 @@ func (r *Runtime) FollowLogs(ctx context.Context, c RuntimeChange, request LogRe
 	if expectedRelease == "" {
 		expectedRelease = c.Release.ID
 	}
-	if p.Labels[LabelRelease] != expectedRelease || (!a.config.ClusterMode && p.Spec.NodeName != c.Release.Placement.Name) {
+	if p.Labels[LabelRelease] != expectedRelease {
 		return nil, ErrOwnership
 	}
 	return a.followPodLogs(ctx, p, request)
-}
-
-// buildNamespace 返回构建任务的命名空间：命令携带空间标识时按统一命名规范
-// 派生 build-<space_slug>，否则回退到安装配置的固定命名空间（旧控制面兼容）。
-func (a *Adapter) buildNamespace(t BuildTask) string {
-	if t.SpaceSlug != "" {
-		return BuildNamespaceFor(t.SpaceSlug)
-	}
-	return a.config.BuildNamespace
 }
 
 // runtimeNamespace returns <env>-<space> when SpaceSlug is set (defaulting an

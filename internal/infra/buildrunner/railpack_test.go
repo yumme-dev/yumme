@@ -134,27 +134,6 @@ func TestPlanRailpackRejectsUnsupportedVersionBeforeInspectingSource(t *testing.
 	}
 }
 
-func TestPlanForBuildAcceptsContextStartingWithTwoDots(t *testing.T) {
-	p, source := railpackFixture(t)
-	if err := os.Mkdir(filepath.Join(source, "..service"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	binary, record := fakeRailpack(t, okBody)
-	var output bytes.Buffer
-	if err := planForBuild(context.Background(), "..service", nil, nil, &output, binary, p); err != nil {
-		t.Fatalf("上下文 ..service 合法: %v", err)
-	}
-	data, err := os.ReadFile(record)
-	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(data)), filepath.Join(source, "..service")) {
-		t.Fatalf("规划器未使用原目录: %q, %v", data, err)
-	}
-	for _, contextPath := range []string{"..", "../service"} {
-		if err := planForBuild(context.Background(), contextPath, nil, nil, &output, binary, p); !errors.Is(err, ErrInvalid) {
-			t.Fatalf("应拒绝越出源码根的路径 %q: %v", contextPath, err)
-		}
-	}
-}
-
 func TestPlanRailpackRetriesOnlyTransientFailures(t *testing.T) {
 	quickRetries(t)
 	t.Run("暂时性失败后重试成功", func(t *testing.T) {

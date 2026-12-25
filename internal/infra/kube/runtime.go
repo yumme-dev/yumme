@@ -327,26 +327,21 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 	secret := &corev1.Secret{ObjectMeta: runtimeMeta(configName, ns, c), Immutable: ptr(true), Type: corev1.SecretTypeOpaque, Data: map[string][]byte{}}
 	cm.Annotations = map[string]string{annotationSnapshot: fingerprint(c.Release)}
 	secret.Annotations = map[string]string{annotationSnapshot: fingerprint(c.Release)}
-	container := corev1.Container{Name: "app", Image: c.Release.Image, ImagePullPolicy: corev1.PullIfNotPresent, Command: slices.Clone(v.Command), Args: slices.Clone(v.Args), // 应用容器不随构建资格放宽：始终保持 no_new_privs 与默认硬化。
-		SecurityContext: containerSecurity(InstalledCapabilities{}), Resources: runtimeResources(v.Resources)}
+	container := corev1.Container{Name: "app", Image: c.Release.Image, ImagePullPolicy: corev1.PullIfNotPresent, Command: slices.Clone(v.Command), Args: slices.Clone(v.Args),
+		SecurityContext: containerSecurity(), Resources: runtimeResources(v.Resources)}
 	pod := corev1.PodSpec{AutomountServiceAccountToken: ptr(false), SecurityContext: podSecurity(), EnableServiceLinks: ptr(false), RestartPolicy: corev1.RestartPolicyAlways}
-	if a.config.ClusterMode {
-		// Cluster mode never pins NodeName: kube-scheduler spreads pods across
-		// every Ready node matching the frozen release platform. An omitted
-		// platform keeps the historical linux/amd64 selector so legacy releases
-		// schedule exactly as before.
-		osName, arch := "linux", "amd64"
-		if c.Release.Platform != "" {
-			parsedOS, parsedArch, ok := platform.Parse(c.Release.Platform)
-			if !ok {
-				return objects, fmt.Errorf("%w: 不支持的运行平台 %q", ErrInvalid, c.Release.Platform)
-			}
-			osName, arch = parsedOS, parsedArch
+	// Never pin NodeName: kube-scheduler spreads pods across every Ready node
+	// matching the frozen release platform. An omitted platform keeps the
+	// default linux/amd64 selector.
+	osName, arch := "linux", "amd64"
+	if c.Release.Platform != "" {
+		parsedOS, parsedArch, ok := platform.Parse(c.Release.Platform)
+		if !ok {
+			return objects, fmt.Errorf("%w: 不支持的运行平台 %q", ErrInvalid, c.Release.Platform)
 		}
-		pod.NodeSelector = map[string]string{"kubernetes.io/os": osName, "kubernetes.io/arch": arch}
-	} else {
-		pod.NodeName = c.Release.Placement.Name
+		osName, arch = parsedOS, parsedArch
 	}
+	pod.NodeSelector = map[string]string{"kubernetes.io/os": osName, "kubernetes.io/arch": arch}
 	if len(c.Release.RegistryDockerConfig) > 0 {
 		pullName := configName + "-pull"
 		objects.pullSecret = &corev1.Secret{ObjectMeta: runtimeMeta(pullName, ns, c), Type: corev1.SecretTypeDockerConfigJson, Immutable: ptr(true), Data: map[string][]byte{corev1.DockerConfigJsonKey: slices.Clone(c.Release.RegistryDockerConfig)}}
@@ -405,12 +400,6 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 		}
 		claimName := name + "-pvc-" + volume.Name
 		claimMeta := runtimeMeta(claimName, ns, c)
-		if !a.config.ClusterMode {
-			// 单节点模式 Pod 显式固定 NodeName 会绕过 kube-scheduler，WaitForFirstConsumer 存储类（如 k3s 默认 local-path）
-			// 无法自动获得 selected-node 注解而卡在 Pending；直接写入冻结放置节点触发卷制备。
-			// 集群级模式交由 kube-scheduler 按首个消费者自动选定节点并绑定卷。
-			claimMeta.Annotations = map[string]string{"volume.kubernetes.io/selected-node": c.Release.Placement.Name}
-		}
 		claim := &corev1.PersistentVolumeClaim{ObjectMeta: claimMeta, Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, StorageClassName: ptr(a.config.StorageClass), Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(fmt.Sprintf("%dGi", volume.SizeGiB))}}}}
 		objects.pvcs = append(objects.pvcs, claim)
 		pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "pvc-" + volume.Name, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claimName}}})

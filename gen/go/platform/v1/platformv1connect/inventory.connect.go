@@ -63,12 +63,6 @@ const (
 	// InventoryServiceUpdateRegistryProcedure is the fully-qualified name of the InventoryService's
 	// UpdateRegistry RPC.
 	InventoryServiceUpdateRegistryProcedure = "/platform.v1.InventoryService/UpdateRegistry"
-	// InventoryServiceGetExecutionPolicyProcedure is the fully-qualified name of the InventoryService's
-	// GetExecutionPolicy RPC.
-	InventoryServiceGetExecutionPolicyProcedure = "/platform.v1.InventoryService/GetExecutionPolicy"
-	// InventoryServiceSaveExecutionPolicyProcedure is the fully-qualified name of the
-	// InventoryService's SaveExecutionPolicy RPC.
-	InventoryServiceSaveExecutionPolicyProcedure = "/platform.v1.InventoryService/SaveExecutionPolicy"
 	// InventoryServiceResolveExecutionProcedure is the fully-qualified name of the InventoryService's
 	// ResolveExecution RPC.
 	InventoryServiceResolveExecutionProcedure = "/platform.v1.InventoryService/ResolveExecution"
@@ -134,8 +128,6 @@ type InventoryServiceClient interface {
 	GetRegistry(context.Context, *connect.Request[v1.GetRegistryRequest]) (*connect.Response[v1.GetRegistryResponse], error)
 	CreateRegistry(context.Context, *connect.Request[v1.CreateRegistryRequest]) (*connect.Response[v1.CreateRegistryResponse], error)
 	UpdateRegistry(context.Context, *connect.Request[v1.UpdateRegistryRequest]) (*connect.Response[v1.UpdateRegistryResponse], error)
-	GetExecutionPolicy(context.Context, *connect.Request[v1.GetExecutionPolicyRequest]) (*connect.Response[v1.GetExecutionPolicyResponse], error)
-	SaveExecutionPolicy(context.Context, *connect.Request[v1.SaveExecutionPolicyRequest]) (*connect.Response[v1.SaveExecutionPolicyResponse], error)
 	ResolveExecution(context.Context, *connect.Request[v1.ResolveExecutionRequest]) (*connect.Response[v1.ResolveExecutionResponse], error)
 	// 域名 TLS 绑定属实例级证书管理：secret_name 为空串即解除绑定，不删除 Secret 本身。
 	SetDomainTLSSecret(context.Context, *connect.Request[v1.SetDomainTLSSecretRequest]) (*connect.Response[v1.SetDomainTLSSecretResponse], error)
@@ -235,18 +227,6 @@ func NewInventoryServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			httpClient,
 			baseURL+InventoryServiceUpdateRegistryProcedure,
 			connect.WithSchema(inventoryServiceMethods.ByName("UpdateRegistry")),
-			connect.WithClientOptions(opts...),
-		),
-		getExecutionPolicy: connect.NewClient[v1.GetExecutionPolicyRequest, v1.GetExecutionPolicyResponse](
-			httpClient,
-			baseURL+InventoryServiceGetExecutionPolicyProcedure,
-			connect.WithSchema(inventoryServiceMethods.ByName("GetExecutionPolicy")),
-			connect.WithClientOptions(opts...),
-		),
-		saveExecutionPolicy: connect.NewClient[v1.SaveExecutionPolicyRequest, v1.SaveExecutionPolicyResponse](
-			httpClient,
-			baseURL+InventoryServiceSaveExecutionPolicyProcedure,
-			connect.WithSchema(inventoryServiceMethods.ByName("SaveExecutionPolicy")),
 			connect.WithClientOptions(opts...),
 		),
 		resolveExecution: connect.NewClient[v1.ResolveExecutionRequest, v1.ResolveExecutionResponse](
@@ -360,8 +340,6 @@ type inventoryServiceClient struct {
 	getRegistry                  *connect.Client[v1.GetRegistryRequest, v1.GetRegistryResponse]
 	createRegistry               *connect.Client[v1.CreateRegistryRequest, v1.CreateRegistryResponse]
 	updateRegistry               *connect.Client[v1.UpdateRegistryRequest, v1.UpdateRegistryResponse]
-	getExecutionPolicy           *connect.Client[v1.GetExecutionPolicyRequest, v1.GetExecutionPolicyResponse]
-	saveExecutionPolicy          *connect.Client[v1.SaveExecutionPolicyRequest, v1.SaveExecutionPolicyResponse]
 	resolveExecution             *connect.Client[v1.ResolveExecutionRequest, v1.ResolveExecutionResponse]
 	setDomainTLSSecret           *connect.Client[v1.SetDomainTLSSecretRequest, v1.SetDomainTLSSecretResponse]
 	getDomainTLSSecret           *connect.Client[v1.GetDomainTLSSecretRequest, v1.GetDomainTLSSecretResponse]
@@ -428,16 +406,6 @@ func (c *inventoryServiceClient) CreateRegistry(ctx context.Context, req *connec
 // UpdateRegistry calls platform.v1.InventoryService.UpdateRegistry.
 func (c *inventoryServiceClient) UpdateRegistry(ctx context.Context, req *connect.Request[v1.UpdateRegistryRequest]) (*connect.Response[v1.UpdateRegistryResponse], error) {
 	return c.updateRegistry.CallUnary(ctx, req)
-}
-
-// GetExecutionPolicy calls platform.v1.InventoryService.GetExecutionPolicy.
-func (c *inventoryServiceClient) GetExecutionPolicy(ctx context.Context, req *connect.Request[v1.GetExecutionPolicyRequest]) (*connect.Response[v1.GetExecutionPolicyResponse], error) {
-	return c.getExecutionPolicy.CallUnary(ctx, req)
-}
-
-// SaveExecutionPolicy calls platform.v1.InventoryService.SaveExecutionPolicy.
-func (c *inventoryServiceClient) SaveExecutionPolicy(ctx context.Context, req *connect.Request[v1.SaveExecutionPolicyRequest]) (*connect.Response[v1.SaveExecutionPolicyResponse], error) {
-	return c.saveExecutionPolicy.CallUnary(ctx, req)
 }
 
 // ResolveExecution calls platform.v1.InventoryService.ResolveExecution.
@@ -535,8 +503,6 @@ type InventoryServiceHandler interface {
 	GetRegistry(context.Context, *connect.Request[v1.GetRegistryRequest]) (*connect.Response[v1.GetRegistryResponse], error)
 	CreateRegistry(context.Context, *connect.Request[v1.CreateRegistryRequest]) (*connect.Response[v1.CreateRegistryResponse], error)
 	UpdateRegistry(context.Context, *connect.Request[v1.UpdateRegistryRequest]) (*connect.Response[v1.UpdateRegistryResponse], error)
-	GetExecutionPolicy(context.Context, *connect.Request[v1.GetExecutionPolicyRequest]) (*connect.Response[v1.GetExecutionPolicyResponse], error)
-	SaveExecutionPolicy(context.Context, *connect.Request[v1.SaveExecutionPolicyRequest]) (*connect.Response[v1.SaveExecutionPolicyResponse], error)
 	ResolveExecution(context.Context, *connect.Request[v1.ResolveExecutionRequest]) (*connect.Response[v1.ResolveExecutionResponse], error)
 	// 域名 TLS 绑定属实例级证书管理：secret_name 为空串即解除绑定，不删除 Secret 本身。
 	SetDomainTLSSecret(context.Context, *connect.Request[v1.SetDomainTLSSecretRequest]) (*connect.Response[v1.SetDomainTLSSecretResponse], error)
@@ -632,18 +598,6 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 		InventoryServiceUpdateRegistryProcedure,
 		svc.UpdateRegistry,
 		connect.WithSchema(inventoryServiceMethods.ByName("UpdateRegistry")),
-		connect.WithHandlerOptions(opts...),
-	)
-	inventoryServiceGetExecutionPolicyHandler := connect.NewUnaryHandler(
-		InventoryServiceGetExecutionPolicyProcedure,
-		svc.GetExecutionPolicy,
-		connect.WithSchema(inventoryServiceMethods.ByName("GetExecutionPolicy")),
-		connect.WithHandlerOptions(opts...),
-	)
-	inventoryServiceSaveExecutionPolicyHandler := connect.NewUnaryHandler(
-		InventoryServiceSaveExecutionPolicyProcedure,
-		svc.SaveExecutionPolicy,
-		connect.WithSchema(inventoryServiceMethods.ByName("SaveExecutionPolicy")),
 		connect.WithHandlerOptions(opts...),
 	)
 	inventoryServiceResolveExecutionHandler := connect.NewUnaryHandler(
@@ -764,10 +718,6 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 			inventoryServiceCreateRegistryHandler.ServeHTTP(w, r)
 		case InventoryServiceUpdateRegistryProcedure:
 			inventoryServiceUpdateRegistryHandler.ServeHTTP(w, r)
-		case InventoryServiceGetExecutionPolicyProcedure:
-			inventoryServiceGetExecutionPolicyHandler.ServeHTTP(w, r)
-		case InventoryServiceSaveExecutionPolicyProcedure:
-			inventoryServiceSaveExecutionPolicyHandler.ServeHTTP(w, r)
 		case InventoryServiceResolveExecutionProcedure:
 			inventoryServiceResolveExecutionHandler.ServeHTTP(w, r)
 		case InventoryServiceSetDomainTLSSecretProcedure:
@@ -847,14 +797,6 @@ func (UnimplementedInventoryServiceHandler) CreateRegistry(context.Context, *con
 
 func (UnimplementedInventoryServiceHandler) UpdateRegistry(context.Context, *connect.Request[v1.UpdateRegistryRequest]) (*connect.Response[v1.UpdateRegistryResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.UpdateRegistry is not implemented"))
-}
-
-func (UnimplementedInventoryServiceHandler) GetExecutionPolicy(context.Context, *connect.Request[v1.GetExecutionPolicyRequest]) (*connect.Response[v1.GetExecutionPolicyResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.GetExecutionPolicy is not implemented"))
-}
-
-func (UnimplementedInventoryServiceHandler) SaveExecutionPolicy(context.Context, *connect.Request[v1.SaveExecutionPolicyRequest]) (*connect.Response[v1.SaveExecutionPolicyResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.SaveExecutionPolicy is not implemented"))
 }
 
 func (UnimplementedInventoryServiceHandler) ResolveExecution(context.Context, *connect.Request[v1.ResolveExecutionRequest]) (*connect.Response[v1.ResolveExecutionResponse], error) {

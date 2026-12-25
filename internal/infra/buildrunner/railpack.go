@@ -30,9 +30,7 @@ const (
 	RailpackPlanDir = "/workspace/railpack"
 	// RailpackPlanFile 是 Railpack 前端默认读取的计划文件名。
 	RailpackPlanFile = "railpack-plan.json"
-	// PodRailpackBinary 是 runner 镜像内 Railpack 的固定路径；宿主构建由安装配置给出路径。
-	PodRailpackBinary = "/usr/local/bin/railpack"
-	// 只允许已核对 Mise 安全模式的官方版本，与 runner.Dockerfile 固定值一致。
+	// 只允许已核对 Mise 安全模式的官方版本。
 	railpackVersionOutput = "railpack version 0.43.0"
 
 	railpackInfoFile = "railpack-info.json"
@@ -362,36 +360,7 @@ func isPrintable(value string) bool {
 	return true
 }
 
-// PlanForBuild 是构建 Pod 内 runner 的 Railpack 识别步骤：使用镜像内固定的 Railpack，
-// 上下文必须是源码根下的相对目录；rawArgs 是 NAME=VALUE 形式的非敏感构建参数，secretNames 只含名称。
-// 识别输出与版本、计划摘要都写到 out，进入 build 容器日志。
-func PlanForBuild(ctx context.Context, contextPath string, rawArgs, secretNames []string, out io.Writer) error {
-	return planForBuild(ctx, contextPath, rawArgs, secretNames, out, PodRailpackBinary, fixedPaths())
-}
-
-func planForBuild(ctx context.Context, contextPath string, rawArgs, secretNames []string, out io.Writer, binary string, p paths) error {
-	if !safeRelative(contextPath) {
-		return ErrInvalid
-	}
-	args := make(map[string]string, len(rawArgs))
-	for _, raw := range rawArgs {
-		name, value, ok := strings.Cut(raw, "=")
-		if _, duplicate := args[name]; !ok || duplicate {
-			return ErrInvalid
-		}
-		args[name] = value
-	}
-	result, err := planRailpack(ctx, PlanOptions{Binary: binary, SourceDir: filepath.Join(p.workspace, "source", contextPath), Args: args, SecretNames: secretNames, Output: out}, p)
-	if err != nil {
-		_, _ = fmt.Fprintf(out, "Railpack 识别失败：%v\n", err)
-		return err
-	}
-	_, _ = fmt.Fprintln(out, PlanSummary(result))
-	return nil
-}
-
 // PlanSummary 是写入构建日志的计划摘要行：版本与计划摘要用于追溯本次构建使用的 Railpack。
-// 宿主构建与 Pod 内 runner 使用同一格式。
 func PlanSummary(result PlanResult) string {
 	version := result.Version
 	if version == "" {

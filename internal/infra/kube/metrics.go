@@ -26,13 +26,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// MetricsConfig 由安装者显式配置 Kubelet 证书、URL 及 nodes/metrics 凭证。
-// 单节点模式须显式给出 Endpoint；集群级模式（ClusterScope=true）按 nodes:list 动态发现
-// 全部就绪节点 InternalIP 并以同一受限凭据抓取各节点 /metrics/resource，不走 nodes/proxy，
-// 不读取 kubeconfig，不允许跳过 TLS 验证或重定向携带凭证。
+// MetricsConfig configures cluster-wide kubelet /metrics/resource scraping.
+// By default it discovers every Ready node's InternalIP via nodes:list and
+// scrapes KubeletPort (default 10250). Endpoint may be set explicitly to
+// scrape a single URL (used by tests and overrides).
 type MetricsConfig struct {
 	Endpoint                             string
-	ClusterScope                         bool
 	KubeletPort                          int
 	CAData, ClientCertificate, ClientKey []byte
 	BearerToken                          string
@@ -49,7 +48,6 @@ type MetricsCollector struct {
 	tokenMu         sync.Mutex
 	tokenValue      string
 	tokenReadAt     time.Time
-	clusterScope    bool
 	kubeletPort     int
 	mu              sync.Mutex
 	previous        map[metricIdentity]cpuPoint
@@ -77,23 +75,16 @@ func (a *Adapter) Metrics(config MetricsConfig) (*MetricsCollector, error) {
 		return nil, fmt.Errorf("%w: 必须显式配置kubelet CA", ErrInvalid)
 	}
 	kubeletPort := config.KubeletPort
-	if config.ClusterScope {
-		if kubeletPort == 0 {
-			kubeletPort = 10250
-		}
-		if kubeletPort < 1 || kubeletPort > 65535 {
-			return nil, fmt.Errorf("%w: kubelet端口无效", ErrInvalid)
-		}
-		if config.Endpoint != "" {
-			endpoint, err := url.Parse(config.Endpoint)
-			if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Path != "/metrics/resource" || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
-				return nil, fmt.Errorf("%w: kubelet HTTPS/metrics/resource地址无效", ErrInvalid)
-			}
-		}
-	} else {
+	if kubeletPort == 0 {
+		kubeletPort = 10250
+	}
+	if kubeletPort < 1 || kubeletPort > 65535 {
+		return nil, fmt.Errorf("%w: kubelet端口无效", ErrInvalid)
+	}
+	if config.Endpoint != "" {
 		endpoint, err := url.Parse(config.Endpoint)
 		if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Path != "/metrics/resource" || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
-			return nil, fmt.Errorf("%w: 必须显式配置本node kubelet HTTPS/metrics/resource与CA", ErrInvalid)
+			return nil, fmt.Errorf("%w: kubelet HTTPS/metrics/resource地址无效", ErrInvalid)
 		}
 	}
 	roots := x509.NewCertPool()
@@ -113,7 +104,7 @@ func (a *Adapter) Metrics(config MetricsConfig) (*MetricsCollector, error) {
 	}
 	transport := &http.Transport{TLSClientConfig: tlsConfig, Proxy: nil, ResponseHeaderTimeout: 10 * time.Second}
 	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &MetricsCollector{adapter: a, client: client, endpoint: config.Endpoint, token: config.BearerToken, tokenFile: config.BearerTokenFile, clusterScope: config.ClusterScope, kubeletPort: kubeletPort, previous: map[metricIdentity]cpuPoint{}}, nil
+	return &MetricsCollector{adapter: a, client: client, endpoint: config.Endpoint, token: config.BearerToken, tokenFile: config.BearerTokenFile, kubeletPort: kubeletPort, previous: map[metricIdentity]cpuPoint{}}, nil
 }
 func (m *MetricsCollector) Close() { m.client.CloseIdleConnections() }
 
@@ -251,13 +242,6 @@ func (m *MetricsCollector) Collect(ctx context.Context) ([]MetricSample, error) 
 	}
 	if err := m.adapter.checkNode(ctx, m.adapter.config.Node); err != nil {
 		return nil, err
-	}
-	if !m.clusterScope {
-		data, err := m.fetchEndpoint(ctx, m.endpoint)
-		if err != nil {
-			return nil, err
-		}
-		return m.samples(ctx, [][]byte{data}, time.Now().UTC())
 	}
 	endpoints, err := m.clusterEndpoints(ctx)
 	if err != nil {
@@ -433,7 +417,7 @@ func (m *MetricsCollector) samples(ctx context.Context, payloads [][]byte, at ti
 	next := map[metricIdentity]cpuPoint{}
 	result := []MetricSample{}
 	for _, pod := range pods.Items {
-		if pod.UID == "" || (!m.adapter.config.ClusterMode && !m.clusterScope && pod.Spec.NodeName != m.adapter.config.Node.Name) || terminalPod(&pod) || !validIdentity(pod.Labels[LabelApplication]) || !validIdentity(pod.Labels[LabelRelease]) || !validIdentity(pod.Labels[LabelWorkspace]) {
+		if pod.UID == "" || terminalPod(&pod) || !validIdentity(pod.Labels[LabelApplication]) || !validIdentity(pod.Labels[LabelRelease]) || !validIdentity(pod.Labels[LabelWorkspace]) {
 			continue
 		}
 		entry := values[scrapeKey{pod.Namespace, pod.Name, "app"}]

@@ -270,7 +270,6 @@ func lockApplication(tx *gorm.DB, ws, app string) error {
 	return missing(tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&value, "workspace_id = ? AND id = ? AND status = ?", ws, app, model.ResourceActive).Error)
 }
 func readState(tx *gorm.DB, ws, app, envID, deployName string) (stateRecord, error) {
-	envID = normalizeEnvID(envID)
 	deployName = naming.NormalizeDeploymentSlug(deployName)
 	v := stateRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: envID, DeploymentName: deployName, DesiredState: Run, ObservedState: "NOT_DEPLOYED"}
 	err := tx.First(&v, "workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, envID, deployName).Error
@@ -299,7 +298,7 @@ func readRelease(tx *gorm.DB, ws, app, id string) (releaseRecord, error) {
 }
 func readReleaseInSlot(tx *gorm.DB, ws, app, envID, deployName, id string) (releaseRecord, error) {
 	var v releaseRecord
-	err := tx.First(&v, "workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ? AND id = ?", ws, app, normalizeEnvID(envID), naming.NormalizeDeploymentSlug(deployName), id).Error
+	err := tx.First(&v, "workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ? AND id = ?", ws, app, envID, naming.NormalizeDeploymentSlug(deployName), id).Error
 	return v, missing(err)
 }
 
@@ -310,7 +309,7 @@ func readReleaseInSlot(tx *gorm.DB, ws, app, envID, deployName, id string) (rele
 // "default" and "worker" slots of one environment never collide.
 func idempotencyAction(action, applicationID string, env envSpec, deployName string) string {
 	key := "deployment." + strings.ToLower(action) + ":" + applicationID
-	if !(env.IsDefault || env.ID == "" || env.ID == "0") {
+	if !(env.IsDefault || env.ID == "") {
 		key += ":" + env.ID
 	}
 	return key + ":" + naming.NormalizeDeploymentSlug(deployName)
@@ -552,40 +551,11 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, deploySlug
 	fail := func(err error) (Placement, bool, bool, string, error) {
 		return out, false, false, "", err
 	}
-	var (
-		revision       int64
-		policyCluster  string
-		baseDomain     string
-		resourceLimits inventory.Resources
-		autoRecovery   bool
-	)
-	if env.HasRow {
-		revision = env.Revision
-		policyCluster = env.DefaultClusterID
-		baseDomain = env.BaseDomain
-		resourceLimits = env.ResourceLimits
-		autoRecovery = env.AutoRecoveryEnabled
-		if env.IsDefault {
-			// Legacy callers/tests may toggle autoRecoveryEnabled directly on
-			// instance_settings.execution_policy while the default environment
-			// row stays at the same revision; honor it when revisions match.
-			if spec, policyRev, err := inventory.LoadExecutionPolicy(tx); err == nil && policyRev == env.Revision {
-				autoRecovery = autoRecovery || spec.AutoRecoveryEnabled
-			}
-		}
-	} else {
-		// Legacy fallback when no explicit environments row exists yet: load
-		// the global execution policy via inventory.LoadExecutionPolicy.
-		spec, policyRev, err := inventory.LoadExecutionPolicy(tx)
-		if err != nil {
-			return fail(err)
-		}
-		revision = policyRev
-		policyCluster = spec.RuntimeClusterID
-		baseDomain = spec.BaseDomain
-		resourceLimits = spec.ResourceLimits
-		autoRecovery = spec.AutoRecoveryEnabled
-	}
+	revision := env.Revision
+	policyCluster := env.DefaultClusterID
+	baseDomain := env.BaseDomain
+	resourceLimits := env.ResourceLimits
+	autoRecovery := env.AutoRecoveryEnabled
 	if expectedPolicy > 0 && revision != expectedPolicy {
 		return fail(authorization.ErrConflict)
 	}
@@ -602,7 +572,7 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, deploySlug
 	if err != nil {
 		return fail(err)
 	}
-	if env.HasRow && slotClusterID != "" {
+	if slotClusterID != "" {
 		// 失败关闭：显式绑定的槽位集群必须仍挂在环境的 environment_clusters
 		// 关联上，未绑定的集群不能承接发布。
 		bound, err := inventory.EnvironmentHasCluster(tx, env.ID, slotClusterID)
@@ -616,7 +586,6 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, deploySlug
 	frozen := placementFrozen(state)
 	clusterID := slotClusterID
 	if clusterID == "" {
-		// 无环境行的旧单策略路径：集群由执行策略决定。
 		clusterID = policyCluster
 	}
 	if frozen {
@@ -673,7 +642,6 @@ func releaseDomains(config runtimeconfig.View, placement Placement) []string {
 }
 
 func claimDomains(tx *gorm.DB, ws, app, envID, deployName, defaultDomain string, domains []string) error {
-	envID = normalizeEnvID(envID)
 	deployName = naming.NormalizeDeploymentSlug(deployName)
 	for _, domain := range domains {
 		canonical, err := runtimeconfig.CanonicalDomain(domain)
@@ -699,7 +667,7 @@ func claimDomains(tx *gorm.DB, ws, app, envID, deployName, defaultDomain string,
 func newOperation(tx *gorm.DB, state *stateRecord, release releaseRecord, actor, action, idempAction, key, hash string, recoveryOf *string) (operationRecord, error) {
 	// next_dispatch_at 用数据库时钟写入：领取侧以 NOW() 比较，混合宿主机时钟会在
 	// 时钟偏差（如 Docker Desktop 虚拟机漂移）下让到期任务永远不可领取。
-	envID := normalizeEnvID(release.EnvironmentID)
+	envID := release.EnvironmentID
 	deployName := naming.NormalizeDeploymentSlug(release.DeploymentName)
 	op := operationRecord{WorkspaceID: release.WorkspaceID, ApplicationID: release.ApplicationID, EnvironmentID: envID, DeploymentName: deployName, ReleaseID: release.ID, Generation: state.Generation + 1, Action: action, State: Queued, Active: true, RecoveryOf: recoveryOf, CreatedBy: actor}
 	if err := tx.Create(&op).Error; err != nil {
@@ -760,6 +728,9 @@ func (s *Service) BatchRuntimeStatuses(ctx context.Context, workspaceID string, 
 	db := s.db.WithContext(ctx)
 	defaultEnv, err := resolveEnvironment(db, "")
 	if err != nil {
+		if errors.Is(err, authorization.ErrNotFound) {
+			return result, nil
+		}
 		return nil, err
 	}
 	var states []stateRecord

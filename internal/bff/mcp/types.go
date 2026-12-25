@@ -169,7 +169,7 @@ type Inventory interface {
 	ResolveBuild(context.Context, authorization.Principal, string, string, int64) (inventory.ExecutionSummary, error)
 	ResolveBuildForEnv(context.Context, authorization.Principal, string, string, string, int64) (inventory.ExecutionSummary, error)
 	ResolveRuntime(context.Context, authorization.Principal, string, string, int64) (inventory.ExecutionSummary, error)
-	ResolveRuntimeForEnv(context.Context, authorization.Principal, string, string, string, int64) (inventory.ExecutionSummary, error)
+	ResolveRuntimeForSlot(context.Context, authorization.Principal, string, string, string, string, int64) (inventory.ExecutionSummary, error)
 	ListEnvironments(context.Context, authorization.Principal) ([]inventory.EnvironmentView, error)
 	// CurrentBaseDomain exposes the platform default domain so template
 	// deploys can derive public HTTP addresses without direct policy reads.
@@ -183,15 +183,11 @@ type Inventory interface {
 	CreateRegistry(context.Context, authorization.Principal, inventory.RegistryInput) (inventory.RegistryView, error)
 	UpdateRegistry(context.Context, authorization.Principal, string, inventory.UpdateRegistryInput) (inventory.RegistryView, error)
 	VerifyRegistry(context.Context, authorization.Principal, string, int64, string) (inventory.RegistryView, inventory.RegistryProbeView, bool, error)
-	GetPolicy(context.Context, authorization.Principal, int64) (inventory.PolicyView, error)
-	SavePolicy(context.Context, authorization.Principal, inventory.PolicyInput) (inventory.PolicyView, error)
 	// GetSetting reads one grouped instance setting (general, security,
-	// retention, object_store, notifications, execution_policy); instance
-	// administrators only.
+	// retention, object_store, notifications); instance administrators only.
 	GetSetting(context.Context, authorization.Principal, string) (inventory.SettingView, error)
 	// UpdateSetting replaces one updatable group's value and secret map with
-	// an optimistic revision lock; execution_policy is read-only here because
-	// SavePolicy is its single writer.
+	// an optimistic revision lock.
 	UpdateSetting(context.Context, authorization.Principal, string, map[string]any, map[string]string, bool, int64) (inventory.SettingView, error)
 	GetDomainTLSSecret(context.Context, authorization.Principal, string) (inventory.DomainTLSView, error)
 	SetDomainTLSSecret(context.Context, authorization.Principal, string, string) (inventory.DomainTLSView, error)

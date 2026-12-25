@@ -271,14 +271,12 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	if cluster.Msg.Cluster.BuildReady || registry.Msg.Registry.VerifiedAt != "" {
 		t.Fatal("新建集群/仓库伪造资格")
 	}
-	_, err = inventory.SaveExecutionPolicy(context.Background(), connect.NewRequest(&platformv1.SaveExecutionPolicyRequest{BuildClusterId: cluster.Msg.Cluster.Id, RuntimeClusterId: cluster.Msg.Cluster.Id, RegistryId: registry.Msg.Registry.Id, RepositoryPrefix: "apps", BaseDomain: "apps.example.com", ResourceDefault: &platformv1.ExecutionResources{CpuMillis: 100, MemoryMib: 128}, ResourceLimits: &platformv1.ExecutionResources{CpuMillis: 1000, MemoryMib: 1024}}))
+	_, err = inventory.CreateEnvironment(context.Background(), connect.NewRequest(&platformv1.CreateEnvironmentRequest{Slug: "prod", Name: "生产环境", ClusterIds: []string{cluster.Msg.Cluster.Id}, DefaultClusterId: cluster.Msg.Cluster.Id, BuildClusterId: cluster.Msg.Cluster.Id, RegistryId: registry.Msg.Registry.Id, RepositoryPrefix: "apps", BaseDomain: "apps.example.com", ResourceDefault: &platformv1.ExecutionResources{CpuMillis: 100, MemoryMib: 128}, ResourceLimits: &platformv1.ExecutionResources{CpuMillis: 1000, MemoryMib: 1024}, SortOrder: 10, IsDefault: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Save the confirmed runtime config only after the policy exists: the
-	// default prod environment row is created by SaveExecutionPolicy, and the
-	// config must bind to that environment (not the no-row sentinel) for
-	// builds and deployments to resolve it.
+	// Save the confirmed runtime config only after the default prod environment
+	// exists so the config binds to it for builds and deployments to resolve.
 	suggested, err := configs.GetRuntimeConfig(context.Background(), connect.NewRequest(&platformv1.GetRuntimeConfigRequest{WorkspaceId: ws, ApplicationId: app}))
 	if err != nil || suggested.Msg.Config.Revision != 0 {
 		t.Fatalf("建议配置: %v", err)
@@ -621,13 +619,11 @@ func seedExecutionFixture(t *testing.T, f wiringFixture, runtimeReady bool) stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = inventory.SaveExecutionPolicy(ctx, connect.NewRequest(&platformv1.SaveExecutionPolicyRequest{BuildClusterId: cluster.Msg.Cluster.Id, RuntimeClusterId: cluster.Msg.Cluster.Id, RegistryId: registry.Msg.Registry.Id, BaseDomain: "apps.example.com", ResourceDefault: &platformv1.ExecutionResources{CpuMillis: 100, MemoryMib: 128}, ResourceLimits: &platformv1.ExecutionResources{CpuMillis: 1000, MemoryMib: 1024}})); err != nil {
+	if _, err = inventory.CreateEnvironment(ctx, connect.NewRequest(&platformv1.CreateEnvironmentRequest{Slug: "prod", Name: "生产环境", ClusterIds: []string{cluster.Msg.Cluster.Id}, DefaultClusterId: cluster.Msg.Cluster.Id, BuildClusterId: cluster.Msg.Cluster.Id, RegistryId: registry.Msg.Registry.Id, BaseDomain: "apps.example.com", ResourceDefault: &platformv1.ExecutionResources{CpuMillis: 100, MemoryMib: 128}, ResourceLimits: &platformv1.ExecutionResources{CpuMillis: 1000, MemoryMib: 1024}, SortOrder: 10, IsDefault: true})); err != nil {
 		t.Fatal(err)
 	}
-	// Save the confirmed runtime config only after the policy exists: the
-	// default prod environment row is created by SaveExecutionPolicy, and the
-	// config must bind to that environment (not the no-row sentinel) for
-	// builds and deployments to resolve it.
+	// Save the confirmed runtime config only after the default prod environment
+	// exists so the config binds to it for builds and deployments to resolve.
 	configs := platformv1connect.NewRuntimeConfigServiceClient(f.client, f.base+"/api", f.csrf)
 	suggested, err := configs.GetRuntimeConfig(ctx, connect.NewRequest(&platformv1.GetRuntimeConfigRequest{WorkspaceId: f.ws, ApplicationId: f.app}))
 	if err != nil {
@@ -654,7 +650,7 @@ func seedExecutionFixture(t *testing.T, f wiringFixture, runtimeReady bool) stri
 // application_runtime_states for the terminal target resolver; the placement
 // columns satisfy the baseline placement_check (cluster_id NOT NULL and
 // policy revision >= 1). The row targets the default prod environment that
-// SaveExecutionPolicy seeded in seedExecutionFixture, on the built-in
+// CreateEnvironment seeded in seedExecutionFixture, on the built-in
 // default deployment slot.
 func insertRuntimeStatePlacement(t *testing.T, f wiringFixture, clusterID string) {
 	t.Helper()
@@ -1533,12 +1529,18 @@ func TestPlatformOpsRoutesWiredAndAdminGated(t *testing.T) {
 		t.Fatalf("未配置策略的缓存清理=%v", err)
 	}
 
-	// Configure a minimal execution policy so the upgrade target validation
-	// (which runs after the admin+policy gate) is exercised end to end.
+	// Configure a minimal default environment so the upgrade target validation
+	// (which runs after the admin+environment gate) is exercised end to end.
 	if err = db.Exec(`INSERT INTO clusters(id,name,worker_id) VALUES(301,'默认集群','platops-worker')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeClusterId": "301"}}).Error; err != nil {
+	if err = db.Exec(`INSERT INTO registries(id,name,url) VALUES(401,'默认仓库','https://registry.example.com') ON CONFLICT (id) DO NOTHING`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Exec(`INSERT INTO environments(id,slug,name,build_cluster_id,registry_id,base_domain,is_default) VALUES(501,'prod','生产环境',301,401,'apps.example.com',TRUE)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Exec(`INSERT INTO environment_clusters(environment_id,cluster_id,is_default) VALUES(501,301,TRUE)`).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err = admin.TriggerPlatformUpgrade(context.Background(), connect.NewRequest(&platformv1.TriggerPlatformUpgradeRequest{TargetVersion: "latest"})); connect.CodeOf(err) != connect.CodeInvalidArgument {

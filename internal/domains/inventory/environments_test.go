@@ -9,7 +9,6 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
-	"github.com/yumme-dev/yumme/internal/lib/naming"
 )
 
 func TestEnvironmentCRUDAuthAndAudit(t *testing.T) {
@@ -281,106 +280,13 @@ func TestEnvironmentCRUDAuthAndAudit(t *testing.T) {
 	}
 }
 
-func TestSavePolicySyncsDefaultEnvironmentAndClusters(t *testing.T) {
+func TestResolveDefaultEnvironmentWhenUnconfigured(t *testing.T) {
 	env := setup(t)
-	ctx := context.Background()
-
-	// Before SavePolicy, ResolveEnvironment("") returns synthetic sentinel with found=false.
-	synth, found, err := ResolveEnvironment(env.db, "")
-	if err != nil || found || synth.ID != "0" || synth.Slug != naming.DefaultEnvironmentSlug || !synth.IsDefault || synth.DefaultClusterID != "" || len(synth.Clusters) != 0 {
-		t.Fatalf("pre-policy ResolveEnvironment('') = %#v, found=%v, err=%v", synth, found, err)
+	if view, found, err := ResolveEnvironment(env.db, ""); err != nil || found || view.ID != "" {
+		t.Fatalf("unconfigured ResolveEnvironment('') = %#v, found=%v, err=%v", view, found, err)
 	}
-
-	clusterA, err := env.service.CreateCluster(ctx, env.root, ClusterInput{Name: "集群A", WorkerID: "worker-a", Capacity: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	clusterB, err := env.service.CreateCluster(ctx, env.root, ClusterInput{Name: "集群B", WorkerID: "worker-b", Capacity: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := env.service.CreateRegistry(ctx, env.root, RegistryInput{Name: "仓库", URL: "https://registry.example.com", RepositoryPrefix: "tenant"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Legacy sentinel rows (environment_id = 0) stay untouched: the policy
-	// sync must no longer backfill them.
-	if err := env.db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, observed_state) VALUES (201, 301, 'NOT_DEPLOYED')`).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	// First SavePolicy creates the default prod environment and binds the
-	// runtime cluster as its default in environment_clusters.
-	policy, err := env.service.SavePolicy(ctx, env.root, PolicyInput{
-		BuildClusterID:      clusterA.ID,
-		RuntimeClusterID:    clusterA.ID,
-		RegistryID:          registry.ID,
-		RepositoryPrefix:    "apps",
-		BaseDomain:          "apps.example.com",
-		ResourceDefault:     Resources{CPUMillis: 500, MemoryMiB: 512},
-		ResourceLimits:      Resources{CPUMillis: 2000, MemoryMiB: 2048},
-		AutoRecoveryEnabled: false,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prod, found, err := ResolveEnvironment(env.db, "")
-	if err != nil || !found || prod.Slug != "prod" || !prod.IsDefault || prod.DefaultClusterID != clusterA.ID || prod.DefaultClusterName != "集群A" || prod.BuildClusterID != clusterA.ID || len(prod.Clusters) != 1 || !prod.Clusters[0].IsDefault || prod.BaseDomain != "apps.example.com" {
-		t.Fatalf("synced prod env = %#v, found=%v, err=%v", prod, found, err)
-	}
-	var pairCount, defaultCount int64
-	if err := env.db.Model(&environmentClusterRecord{}).Where("environment_id = ?", prod.ID).Count(&pairCount).Error; err != nil || pairCount != 1 {
-		t.Fatalf("environment_clusters pairs after first sync = %d, %v", pairCount, err)
-	}
-	if err := env.db.Model(&environmentClusterRecord{}).Where("environment_id = ? AND is_default = ?", prod.ID, true).Count(&defaultCount).Error; err != nil || defaultCount != 1 {
-		t.Fatalf("default pairs after first sync = %d, %v", defaultCount, err)
-	}
-	var sentinelCount int64
-	if err := env.db.Table("application_runtime_states").Where("environment_id = 0").Count(&sentinelCount).Error; err != nil || sentinelCount != 1 {
-		t.Fatalf("environment_id = 0 sentinel must not be backfilled: %d, %v", sentinelCount, err)
-	}
-
-	// Subsequent SavePolicy updates the default prod row idempotently and
-	// moves the default cluster binding to the new runtime cluster without
-	// violating uk_environment_clusters_default.
-	if _, err := env.service.SavePolicy(ctx, env.root, PolicyInput{
-		BuildClusterID:      clusterA.ID,
-		RuntimeClusterID:    clusterB.ID,
-		RegistryID:          registry.ID,
-		RepositoryPrefix:    "apps-v2",
-		BaseDomain:          "v2.example.com",
-		ResourceDefault:     Resources{CPUMillis: 250, MemoryMiB: 256},
-		ResourceLimits:      Resources{CPUMillis: 1500, MemoryMiB: 1536},
-		AutoRecoveryEnabled: true,
-		ExpectedRevision:    policy.Revision,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	list, err := env.service.ListEnvironments(ctx, env.root)
-	if err != nil || len(list) != 1 {
-		t.Fatalf("expected single synced default env, got %#v, %v", list, err)
-	}
-	rebound := list[0]
-	if rebound.ID != prod.ID || rebound.DefaultClusterID != clusterB.ID || rebound.DefaultClusterName != "集群B" || rebound.BuildClusterID != clusterA.ID || rebound.BaseDomain != "v2.example.com" || !rebound.AutoRecoveryEnabled || rebound.Revision != 2 || len(rebound.Clusters) != 2 {
-		t.Fatalf("second SavePolicy did not rebind default cluster = %#v", rebound)
-	}
-	for _, item := range rebound.Clusters {
-		if item.ClusterID == clusterA.ID && item.IsDefault {
-			t.Fatalf("previous default cluster must lose the default flag: %#v", rebound.Clusters)
-		}
-		if item.ClusterID == clusterB.ID && !item.IsDefault {
-			t.Fatalf("new runtime cluster must become the default: %#v", rebound.Clusters)
-		}
-	}
-	if err := env.db.Model(&environmentClusterRecord{}).Where("environment_id = ?", prod.ID).Count(&pairCount).Error; err != nil || pairCount != 2 {
-		t.Fatalf("environment_clusters pairs after rebind = %d, %v", pairCount, err)
-	}
-	if err := env.db.Model(&environmentClusterRecord{}).Where("environment_id = ? AND is_default = ?", prod.ID, true).Count(&defaultCount).Error; err != nil || defaultCount != 1 {
-		t.Fatalf("default pairs after rebind = %d, %v", defaultCount, err)
-	}
-	if !auditActions(env, model.SettingGroupExecutionPolicy)["instance.policy.save"] {
-		t.Fatal("missing policy audit")
+	if _, err := ResolveDefaultEnvironment(env.db); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("unconfigured ResolveDefaultEnvironment = %v, want ErrNotFound", err)
 	}
 }
 
@@ -513,20 +419,20 @@ func TestResolveForEnvMultiClusterAndSuffixOverride(t *testing.T) {
 		}
 	}
 
-	// SavePolicy creates default prod environment on clusterProd/regProd.
-	policy, err := env.service.SavePolicy(ctx, env.root, PolicyInput{
+	// Create default prod environment on clusterProd/regProd.
+	prodEnv, err := env.service.CreateEnvironment(ctx, env.root, CreateEnvironmentInput{
+		Slug:             "prod",
+		Name:             "生产环境",
+		ClusterIDs:       []string{clusterProd.ID},
+		DefaultClusterID: clusterProd.ID,
 		BuildClusterID:   clusterProd.ID,
-		RuntimeClusterID: clusterProd.ID,
 		RegistryID:       regProd.ID,
 		RepositoryPrefix: "apps",
 		BaseDomain:       "apps.example.com",
 		ResourceDefault:  Resources{CPUMillis: 500, MemoryMiB: 512},
 		ResourceLimits:   Resources{CPUMillis: 2000, MemoryMiB: 2048},
+		IsDefault:        true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prodEnv, err := env.service.GetEnvironment(ctx, env.root, "prod")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +471,7 @@ func TestResolveForEnvMultiClusterAndSuffixOverride(t *testing.T) {
 	}
 
 	// Default resolution (empty envIDOrSlug) uses prod.
-	prodSummary, err := env.service.ResolveRuntime(ctx, env.viewer, "201", "301", policy.Revision)
+	prodSummary, err := env.service.ResolveRuntime(ctx, env.viewer, "201", "301", prodEnv.Revision)
 	if err != nil || !prodSummary.Ready {
 		t.Fatalf("ResolveRuntime default = %#v, %v", prodSummary, err)
 	}
@@ -575,9 +481,9 @@ func TestResolveForEnvMultiClusterAndSuffixOverride(t *testing.T) {
 
 	// Staging runtime & build resolution (by slug and by ID): arm64
 	// clusterStaging is the default cluster, build falls back to it.
-	stgRuntime, err := env.service.ResolveRuntimeForEnv(ctx, env.viewer, "201", "301", "staging", 0)
+	stgRuntime, err := env.service.ResolveRuntimeForSlot(ctx, env.viewer, "201", "301", "staging", "", 0)
 	if err != nil || !stgRuntime.Ready {
-		t.Fatalf("ResolveRuntimeForEnv staging = %#v, %v", stgRuntime, err)
+		t.Fatalf("ResolveRuntimeForSlot staging = %#v, %v", stgRuntime, err)
 	}
 	if stgRuntime.EnvironmentID != stagingEnv.ID || stgRuntime.EnvironmentSlug != "staging" || stgRuntime.ClusterID != clusterStaging.ID || stgRuntime.Platform != "linux/arm64" || stgRuntime.DefaultDomain != "gateway-staging-k7m2x9.staging.example.com" || stgRuntime.ImageRepository != "reg-staging.example.com/org-stg/stg-apps/301" || !stgRuntime.AutoRecoveryEnabled {
 		t.Fatalf("unexpected staging runtime summary = %#v", stgRuntime)
@@ -592,9 +498,9 @@ func TestResolveForEnvMultiClusterAndSuffixOverride(t *testing.T) {
 	if err != nil || !devBuild.Ready || devBuild.ClusterID != clusterBuild.ID || devBuild.Platform != "linux/amd64" {
 		t.Fatalf("ResolveBuildForEnv dev = %#v, %v", devBuild, err)
 	}
-	devRuntime, err := env.service.ResolveRuntimeForEnv(ctx, env.viewer, "201", "301", devEnv.Slug, 0)
+	devRuntime, err := env.service.ResolveRuntimeForSlot(ctx, env.viewer, "201", "301", devEnv.Slug, "", 0)
 	if err != nil || !devRuntime.Ready || devRuntime.ClusterID != clusterStaging.ID || devRuntime.Platform != "linux/arm64" {
-		t.Fatalf("ResolveRuntimeForEnv dev = %#v, %v", devRuntime, err)
+		t.Fatalf("ResolveRuntimeForSlot dev = %#v, %v", devRuntime, err)
 	}
 
 	// EnvironmentHasCluster sees the M:N associations written above.
@@ -609,16 +515,16 @@ func TestResolveForEnvMultiClusterAndSuffixOverride(t *testing.T) {
 	if err := env.db.Exec(`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix, status) VALUES (201, 301, ?, 'z9y8x7', 'ACTIVE')`, stagingEnv.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	stgWithBinding, err := env.service.ResolveRuntimeForEnv(ctx, env.viewer, "201", "301", "staging", 0)
+	stgWithBinding, err := env.service.ResolveRuntimeForSlot(ctx, env.viewer, "201", "301", "staging", "", 0)
 	if err != nil || stgWithBinding.DefaultDomain != "gateway-staging-z9y8x7.staging.example.com" {
 		t.Fatalf("staging domain with binding = %#v, %v", stgWithBinding, err)
 	}
 
 	// Unknown environment returns ErrNotFound; stale revision returns ErrConflict.
-	if _, err := env.service.ResolveRuntimeForEnv(ctx, env.viewer, "201", "301", "nonexistent", 0); !errors.Is(err, authorization.ErrNotFound) {
+	if _, err := env.service.ResolveRuntimeForSlot(ctx, env.viewer, "201", "301", "nonexistent", "", 0); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("unknown env = %v", err)
 	}
-	if _, err := env.service.ResolveRuntimeForEnv(ctx, env.viewer, "201", "301", "staging", stagingEnv.Revision+1); !errors.Is(err, authorization.ErrConflict) {
+	if _, err := env.service.ResolveRuntimeForSlot(ctx, env.viewer, "201", "301", "staging", "", stagingEnv.Revision+1); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("stale env revision = %v", err)
 	}
 

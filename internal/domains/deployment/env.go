@@ -40,14 +40,11 @@ type appEnvironmentRecord struct {
 func (appEnvironmentRecord) TableName() string { return "application_environments" }
 
 // envSpec holds the resolved placement and policy parameters for a deployment
-// environment. When HasRow is false, the instance has no explicit environments
-// rows yet and falls back to the built-in sentinel id "0" / slug "prod" backed
-// by inventory.LoadExecutionPolicy.
+// environment.
 type envSpec struct {
 	ID                  string
 	Slug                string
 	IsDefault           bool
-	HasRow              bool
 	DefaultClusterID    string
 	BuildClusterID      string
 	RegistryID          string
@@ -79,26 +76,18 @@ func normalizeDeployment(slug string) (string, error) {
 // resolveDeploymentSlot resolves one deployment slot's immutable placement
 // facts: the bound cluster and the slot's own address suffix.
 //
-// When the environment row exists, the application_deployments binding is
-// authoritative: a found row returns its (cluster_id, address_suffix) pair —
-// the immutable (environment_id, cluster_id) contract — after rejecting rows
-// already being deleted. A missing row is the built-in "default" slot only
-// when slug == "default", falling back to the environment's default cluster
-// and the application_environments/applications suffix chain so applications
-// without seeded deployment rows keep working; any other slug has no slot and
-// reports ErrNotFound. Without an environment row (legacy single-policy
-// instance) only the default slot exists and placement stays policy-driven
-// (empty clusterID, application-level suffix).
+// The application_deployments binding is authoritative: a found row returns its
+// (cluster_id, address_suffix) pair — the immutable (environment_id,
+// cluster_id) contract — after rejecting rows already being deleted. A missing
+// row is the built-in "default" slot only when slug == "default", falling back
+// to the environment's default cluster and the
+// application_environments/applications suffix chain so applications without
+// seeded deployment rows keep working; any other slug has no slot and reports
+// ErrNotFound.
 func resolveDeploymentSlot(tx *gorm.DB, appID string, env envSpec, deploySlug, appDefaultSuffix string) (string, string, error) {
 	deploy, err := normalizeDeployment(deploySlug)
 	if err != nil {
 		return "", "", err
-	}
-	if !env.HasRow {
-		if deploy != naming.DefaultDeploymentSlug {
-			return "", "", authorization.ErrNotFound
-		}
-		return "", appDefaultSuffix, nil
 	}
 	var row appDeploymentRecord
 	err = tx.Where("application_id = ? AND environment_id = ? AND slug = ?", appID, env.ID, deploy).Take(&row).Error
@@ -135,13 +124,6 @@ func requireDeploymentSlot(tx *gorm.DB, appID string, env envSpec, deploySlug st
 	return err
 }
 
-func normalizeEnvID(envID string) string {
-	if envID == "" {
-		return "0"
-	}
-	return envID
-}
-
 // envSpecFromView maps the inventory EnvironmentView read model onto the
 // deployment placement facts; DefaultClusterID is resolved by inventory from
 // the environment_clusters M:N association.
@@ -150,7 +132,6 @@ func envSpecFromView(view inventory.EnvironmentView) envSpec {
 		ID:                  view.ID,
 		Slug:                view.Slug,
 		IsDefault:           view.IsDefault,
-		HasRow:              true,
 		DefaultClusterID:    view.DefaultClusterID,
 		BuildClusterID:      view.BuildClusterID,
 		RegistryID:          view.RegistryID,
@@ -163,11 +144,9 @@ func envSpecFromView(view inventory.EnvironmentView) envSpec {
 	}
 }
 
-// resolveEnvironment resolves an environment by numeric id or slug. Empty (or
-// "0") resolves the default environment (is_default = TRUE), falling back to
-// sentinel id "0" / slug "prod" plus inventory.LoadExecutionPolicy when no
-// environment row exists yet (inventory.ResolveEnvironment reports the
-// sentinel with found = false; placement re-reads the policy in that case).
+// resolveEnvironment resolves an environment by numeric id or slug. Empty
+// resolves the default environment (is_default = TRUE). Returns
+// authorization.ErrNotFound when no matching environment is configured.
 func resolveEnvironment(tx *gorm.DB, envIDOrSlug string) (envSpec, error) {
 	trimmed := strings.TrimSpace(envIDOrSlug)
 	if trimmed != envIDOrSlug {
@@ -178,15 +157,15 @@ func resolveEnvironment(tx *gorm.DB, envIDOrSlug string) (envSpec, error) {
 		return envSpec{}, err
 	}
 	if !found {
-		return envSpec{ID: view.ID, Slug: view.Slug, IsDefault: true, HasRow: false}, nil
+		return envSpec{}, authorization.ErrNotFound
 	}
 	return envSpecFromView(view), nil
 }
 
 // envSlugByID returns the slug for a stored environment_id, defaulting to
-// "prod" for the sentinel id "0" or when the row is absent.
+// "prod" when empty or when the row is absent.
 func envSlugByID(tx *gorm.DB, envID string) string {
-	if envID == "" || envID == "0" {
+	if envID == "" {
 		return naming.DefaultEnvironmentSlug
 	}
 	var slug string
@@ -200,7 +179,7 @@ func envSlugByID(tx *gorm.DB, envID string) string {
 // in application_environments. If a DISABLED row exists, deployment is refused;
 // if an ACTIVE row exists, its suffix overrides the application-level suffix.
 func resolveAppEnvSuffix(tx *gorm.DB, appID, envID, defaultSuffix string) (string, error) {
-	if envID == "" || envID == "0" {
+	if envID == "" {
 		return defaultSuffix, nil
 	}
 	var row appEnvironmentRecord

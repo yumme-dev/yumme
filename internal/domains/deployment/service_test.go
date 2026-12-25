@@ -74,7 +74,18 @@ func setup(t *testing.T) environment {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.inventory.SavePolicy(ctx, e.root, inventory.PolicyInput{BuildClusterID: e.cluster.ID, RuntimeClusterID: e.cluster.ID, RegistryID: e.registry.ID, BaseDomain: "apps.example.com", ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048}})
+	_, err = e.inventory.CreateEnvironment(ctx, e.root, inventory.CreateEnvironmentInput{
+		Slug:             "prod",
+		Name:             "生产环境",
+		ClusterIDs:       []string{e.cluster.ID},
+		DefaultClusterID: e.cluster.ID,
+		BuildClusterID:   e.cluster.ID,
+		RegistryID:       e.registry.ID,
+		BaseDomain:       "apps.example.com",
+		ResourceDefault:  inventory.Resources{CPUMillis: 100, MemoryMiB: 128},
+		ResourceLimits:   inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048},
+		IsDefault:        true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +285,21 @@ func TestFailedFirstPlacementAndDefaultDomainNeverMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.inventory.SavePolicy(ctx, e.root, inventory.PolicyInput{BuildClusterID: e.cluster.ID, RuntimeClusterID: other.ID, RegistryID: e.registry.ID, BaseDomain: "changed.example.com", ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048}, ExpectedRevision: 1})
+	prodEnv, err := e.inventory.GetEnvironment(ctx, e.root, "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.inventory.UpdateEnvironment(ctx, e.root, prodEnv.ID, inventory.UpdateEnvironmentInput{
+		Name:             prodEnv.Name,
+		ClusterIDs:       []string{e.cluster.ID, other.ID},
+		DefaultClusterID: other.ID,
+		BuildClusterID:   e.cluster.ID,
+		RegistryID:       e.registry.ID,
+		BaseDomain:       "changed.example.com",
+		ResourceDefault:  inventory.Resources{CPUMillis: 100, MemoryMiB: 128},
+		ResourceLimits:   inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048},
+		ExpectedRevision: prodEnv.Revision,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +484,7 @@ func TestAutomaticRecoveryIsOptInOnceAndKeepsServingHistory(t *testing.T) {
 			ctx := context.Background()
 			one := create(t, e, "one")
 			finishHTTP(t, e, one)
-			mustExec(t, e.db, "UPDATE instance_settings SET value = jsonb_set(value, '{autoRecoveryEnabled}', to_jsonb(?::boolean)) WHERE group_key = 'execution_policy'", enabled)
+			mustExec(t, e.db, "UPDATE environments SET auto_recovery_enabled = ? WHERE is_default = TRUE", enabled)
 			in := createInput("two")
 			in.Expected = expected(status(t, e), 1)
 			two, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/lib/naming"
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -39,7 +40,6 @@ var (
 	ErrOwnership        = errors.New("Kubernetes资源身份不匹配，拒绝接管")
 	ErrNotReady         = errors.New("节点未启用所需能力")
 	ErrGeneration       = errors.New("操作已被新的期望generation替代")
-	ErrJobLost          = errors.New("已确认的Job消失，禁止在同一attempt补跑")
 	digestPattern       = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	certResolverPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 )
@@ -49,34 +49,19 @@ type NodeTarget struct {
 	UID  types.UID
 }
 
-// InstalledCapabilities 来自节点本机的安装配置（--qualification-file 或等价 CLI 参数），
-// 不能由API连通或fake测试自动产生。放宽LSM和no-process-sandbox的开关仅允许显式
-// 安装决策；默认不放宽。能力就绪布尔改由 worker 自探有效配置后经 mTLS 网关直接
-// 自报（见 workerexec.ProbeCapabilities），控制面不再持有独立资格审批记录。
+// InstalledCapabilities holds the effective cluster worker capabilities
+// reported to the control plane over mTLS after self-probing local config.
+// Pod-mode build and single-node switches have been removed: builds always run
+// via BuildKit DaemonSet + buildctl, and deployments always run in cluster mode.
 type InstalledCapabilities struct {
-	Build, Runtime, Ingress, Metrics                        bool
-	RunnerImage, BuildKitImage                              string
-	SeccompUnconfined, AppArmorUnconfined, NoProcessSandbox bool
-	// AllowPrivilegeEscalation 允许构建容器 exec setuid 助手（如 rootlesskit 的 newuidmap），
-	// 解除 no_new_privs。实机验收发现：嵌套 rootless userns 需要它，由资格记录显式授权。
-	AllowPrivilegeEscalation bool
-	// HostBuild 构建改由 worker 进程在宿主机直接驱动节点级 rootless BuildKit
-	// 守护（实机验收发现：k8s pod 内嵌套 rootless 被 containerd 锁定挂载与
-	// 默认 seccomp 双重封锁，privileged 方案违背安全不变量）。仅作为构建
-	// 执行路径开关；部署仍走 Kubernetes pod 且不随此开关放宽。
-	HostBuild bool
-	// RailpackFrontendImage 是 Railpack 的 BuildKit 前端镜像，必须以 digest 钉住并与固定的
-	// Railpack 版本配套。空值表示本节点不接受没有 Dockerfile 的构建（失败关闭）。
-	// 只来自安装配置，控制面与构建请求都不能下发：前端镜像等同于在 BuildKit 内执行的代码。
+	Build, Runtime, Ingress, Metrics bool
+	// RailpackFrontendImage is the digest-pinned Railpack BuildKit frontend
+	// image. Empty disables builds without a Dockerfile (fail closed).
 	RailpackFrontendImage string
 }
 
 type Config struct {
-	Node NodeTarget
-	// ClusterMode 为真时表示集群级 worker（一个 k3s 集群仅需一个 worker）：
-	// Node.UID 为 kube-system 命名空间 UID，应用与构建 Pod 不再硬编码 NodeName，
-	// 交由 kube-scheduler 在集群内所有就绪的 linux/amd64 节点间自动调度。
-	ClusterMode                      bool
+	Node                             NodeTarget
 	BuildNamespace, RuntimeNamespace string
 	Installed                        InstalledCapabilities
 	BuildDeadline                    time.Duration
@@ -225,34 +210,24 @@ func owns(meta metav1.Object, expected map[string]string, uid types.UID) error {
 	return nil
 }
 func (a *Adapter) checkNodeIdentity(ctx context.Context, target NodeTarget) error {
-	if a.config.ClusterMode {
-		if target.UID != a.config.Node.UID {
-			return fmt.Errorf("%w: 不允许迁移到其他集群", ErrOwnership)
-		}
-		ns, err := a.client.CoreV1().Namespaces().Get(ctx, "kube-system", metav1.GetOptions{})
-		if err != nil {
-			return err
-		}
-		if ns.UID != target.UID {
-			return ErrOwnership
-		}
-		return nil
+	if target.UID != a.config.Node.UID {
+		return fmt.Errorf("%w: 不允许迁移到其他集群", ErrOwnership)
 	}
-	if target != a.config.Node {
-		return fmt.Errorf("%w: 不允许迁移到其他节点", ErrOwnership)
-	}
-	node, err := a.client.CoreV1().Nodes().Get(ctx, target.Name, metav1.GetOptions{})
+	ns, err := a.client.CoreV1().Namespaces().Get(ctx, "kube-system", metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
-	if node.UID != target.UID {
+	if ns.UID != target.UID {
 		return ErrOwnership
 	}
 	return nil
 }
 
-func nodeReadyLinuxAMD64(node *corev1.Node) bool {
-	if node == nil || node.Status.NodeInfo.OperatingSystem != "linux" || node.Status.NodeInfo.Architecture != "amd64" || node.Spec.Unschedulable {
+func nodeReadySupportedPlatform(node *corev1.Node) bool {
+	if node == nil || node.Spec.Unschedulable {
+		return false
+	}
+	if _, ok := platform.FromOSArch(node.Status.NodeInfo.OperatingSystem, node.Status.NodeInfo.Architecture); !ok {
 		return false
 	}
 	for _, c := range node.Status.Conditions {
@@ -264,51 +239,26 @@ func nodeReadyLinuxAMD64(node *corev1.Node) bool {
 }
 
 func (a *Adapter) checkNode(ctx context.Context, target NodeTarget) error {
-	if a.config.ClusterMode {
-		if err := a.checkNodeIdentity(ctx, target); err != nil {
-			return err
-		}
-		nodes, err := a.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return err
-		}
-		for i := range nodes.Items {
-			if nodeReadyLinuxAMD64(&nodes.Items[i]) {
-				return nil
-			}
-		}
-		return fmt.Errorf("%w: 集群内没有就绪且可调度的 linux/amd64 节点", ErrNotReady)
+	if err := a.checkNodeIdentity(ctx, target); err != nil {
+		return err
 	}
-	if target != a.config.Node {
-		return fmt.Errorf("%w: 不允许迁移到其他节点", ErrOwnership)
-	}
-	node, err := a.client.CoreV1().Nodes().Get(ctx, target.Name, metav1.GetOptions{})
+	nodes, err := a.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return err
 	}
-	if node.UID != target.UID {
-		return ErrOwnership
-	}
-	if node.Status.NodeInfo.OperatingSystem != "linux" || node.Status.NodeInfo.Architecture != "amd64" {
-		return fmt.Errorf("%w: 仅认证原生linux/amd64", ErrNotReady)
-	}
-	ready := false
-	for _, c := range node.Status.Conditions {
-		if c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue {
-			ready = true
+	for i := range nodes.Items {
+		if nodeReadySupportedPlatform(&nodes.Items[i]) {
+			return nil
 		}
 	}
-	if !ready || node.Spec.Unschedulable {
-		return fmt.Errorf("%w: 节点不可调度或未就绪", ErrNotReady)
-	}
-	return nil
+	return fmt.Errorf("%w: 集群内没有就绪且可调度的 linux/amd64 或 linux/arm64 节点", ErrNotReady)
 }
 func (a *Adapter) capability(name string) error {
 	c := a.config.Installed
 	ready := false
 	switch name {
 	case "build":
-		ready = c.Build && pinnedImage(c.RunnerImage) && pinnedImage(c.BuildKitImage)
+		ready = c.Build
 	case "runtime":
 		ready = c.Runtime
 	case "ingress":
@@ -324,16 +274,8 @@ func (a *Adapter) capability(name string) error {
 func podSecurity() *corev1.PodSecurityContext {
 	return &corev1.PodSecurityContext{RunAsNonRoot: ptr(true), RunAsUser: ptr(int64(1000)), RunAsGroup: ptr(int64(1000)), FSGroup: ptr(int64(1000)), SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}}
 }
-func containerSecurity(installed InstalledCapabilities) *corev1.SecurityContext {
-	security := &corev1.SecurityContext{Privileged: ptr(false), AllowPrivilegeEscalation: ptr(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}, AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeRuntimeDefault}}
-	// 仅在资格记录显式授权时解除 no_new_privs 并补 SETUID/SETGID：
-	// 嵌套 rootless userns 的 newuidmap 是 setuid 二进制，Drop ALL 清空 bounding
-	// 集后即使 setuid 提权也拿不到这两个能力；其余硬化保持不变。
-	if installed.AllowPrivilegeEscalation {
-		security.AllowPrivilegeEscalation = ptr(true)
-		security.Capabilities = &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}, Add: []corev1.Capability{"SETUID", "SETGID"}}
-	}
-	return security
+func containerSecurity() *corev1.SecurityContext {
+	return &corev1.SecurityContext{Privileged: ptr(false), AllowPrivilegeEscalation: ptr(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}, AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeRuntimeDefault}}
 }
 
 // CapabilityEvidence 分开报告能力，不把API可达误当作全部ready。

@@ -22,21 +22,6 @@ type Resources struct {
 	MemoryMiB int64 `json:"memoryMiB"`
 }
 
-// ExecutionPolicySpec is the JSON schema stored in instance_settings.value
-// for group_key = 'execution_policy'. Build and deployment services load it
-// through LoadExecutionPolicy instead of duplicating the JSON parsing, and
-// freeze the returned revision into their own execution records.
-type ExecutionPolicySpec struct {
-	BuildClusterID      string    `json:"build_cluster_id"`
-	RuntimeClusterID    string    `json:"runtime_cluster_id"`
-	RegistryID          string    `json:"registryId"`
-	RepositoryPrefix    string    `json:"repositoryPrefix"`
-	BaseDomain          string    `json:"baseDomain"`
-	ResourceDefault     Resources `json:"resourceDefault"`
-	ResourceLimits      Resources `json:"resourceLimits"`
-	AutoRecoveryEnabled bool      `json:"autoRecoveryEnabled"`
-}
-
 type ClusterInput struct {
 	Name, WorkerID string
 	Capacity       int
@@ -100,26 +85,6 @@ type RegistryView struct {
 type RegistryPage struct {
 	Items      []RegistryView `json:"items"`
 	NextCursor string         `json:"nextCursor,omitempty"`
-}
-
-type PolicyInput struct {
-	BuildClusterID, RuntimeClusterID, RegistryID, RepositoryPrefix, BaseDomain string
-	ResourceDefault, ResourceLimits                                            Resources
-	AutoRecoveryEnabled                                                        bool
-	ExpectedRevision                                                           int64
-}
-type PolicyView struct {
-	Revision            int64     `json:"revision"`
-	BuildClusterID      string    `json:"buildClusterId"`
-	RuntimeClusterID    string    `json:"runtimeClusterId"`
-	RegistryID          string    `json:"registryId"`
-	RepositoryPrefix    string    `json:"repositoryPrefix"`
-	BaseDomain          string    `json:"baseDomain"`
-	ResourceDefault     Resources `json:"resourceDefault"`
-	ResourceLimits      Resources `json:"resourceLimits"`
-	AutoRecoveryEnabled bool      `json:"autoRecoveryEnabled"`
-	CreatedAt           time.Time `json:"createdAt"`
-	UpdatedAt           time.Time `json:"updatedAt"`
 }
 
 // SettingView is one runtime-editable instance setting group. Encrypted

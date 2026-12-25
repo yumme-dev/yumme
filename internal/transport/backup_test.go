@@ -96,9 +96,13 @@ func backupTestSetup(t *testing.T) backupTestEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := inv.SavePolicy(ctx, env.root, inventory.PolicyInput{
-		BuildClusterID: env.cluster.ID, RuntimeClusterID: env.cluster.ID, RegistryID: registry.ID, BaseDomain: "apps.example.com",
-		ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048},
+	if _, err := inv.CreateEnvironment(ctx, env.root, inventory.CreateEnvironmentInput{
+		Slug: "prod", Name: "生产环境",
+		ClusterIDs: []string{env.cluster.ID}, DefaultClusterID: env.cluster.ID, BuildClusterID: env.cluster.ID,
+		RegistryID: registry.ID, BaseDomain: "apps.example.com",
+		ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128},
+		ResourceLimits:  inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048},
+		SortOrder:       10, IsDefault: true,
 	}); err != nil {
 		t.Fatal(err)
 	}

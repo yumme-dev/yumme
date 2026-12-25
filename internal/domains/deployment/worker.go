@@ -672,7 +672,7 @@ func (s *Service) scheduleRecovery(tx *gorm.DB, state *stateRecord, failed opera
 	}
 	env, err := resolveEnvironment(tx, release.EnvironmentID)
 	if err != nil {
-		env = envSpec{ID: normalizeEnvID(release.EnvironmentID), IsDefault: release.EnvironmentID == "" || release.EnvironmentID == "0"}
+		env = envSpec{ID: release.EnvironmentID, IsDefault: release.EnvironmentID == ""}
 	}
 	idempAction := idempotencyAction(Recovery, recovery.ApplicationID, env, recovery.DeploymentName)
 	op, err := newOperation(tx, state, recovery, failed.CreatedBy, Recovery, idempAction, "recovery:"+failed.ID, fingerprint([]string{Recovery, failed.ID}), &failed.ID)

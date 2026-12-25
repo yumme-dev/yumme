@@ -19,14 +19,7 @@ type Change struct {
 }
 
 func (s *Service) Compare(ctx context.Context, p authorization.Principal, ws, app string, baseRevision, targetRevision int64) ([]Change, error) {
-	return s.CompareForEnv(ctx, p, ws, app, "", baseRevision, targetRevision)
-}
-
-// CompareForEnv computes the field-level diff between two revisions within the
-// specified environment's default deployment slot (or the default environment
-// when envIDOrSlug is empty).
-func (s *Service) CompareForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, baseRevision, targetRevision int64) ([]Change, error) {
-	return s.CompareForSlot(ctx, p, workspaceID, applicationID, envIDOrSlug, naming.DefaultDeploymentSlug, baseRevision, targetRevision)
+	return s.CompareForSlot(ctx, p, ws, app, "", naming.DefaultDeploymentSlug, baseRevision, targetRevision)
 }
 
 // CompareForSlot computes the field-level diff between two revisions of one

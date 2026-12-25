@@ -137,10 +137,10 @@ export function CommandPalette({
         { id: "plat-users", group: "全局管理", label: "全局管理 · 用户与安全", icon: Shield, onSelect: () => go("/platform/users") },
         { id: "plat-clusters", group: "全局管理", label: "全局管理 · 集群管理与集群节点", icon: Shield, onSelect: () => go("/platform/clusters") },
         { id: "plat-reg", group: "全局管理", label: "全局管理 · 输出仓库", icon: Shield, onSelect: () => go("/platform/registries") },
+        { id: "plat-envs", group: "全局管理", label: "全局管理 · 环境与集群", icon: Shield, onSelect: () => go("/platform/environments") },
         ...(showSystemStatus
           ? [{ id: "plat-sys", group: "全局管理", label: "全局管理 · 系统状态与组件日志", keywords: "yumme-system logs", icon: Shield, onSelect: () => go("/platform/system") }]
           : []),
-        { id: "plat-policy", group: "全局管理", label: "全局管理 · 平台策略", icon: Shield, onSelect: () => go("/platform/policy") },
         { id: "plat-oidc", group: "全局管理", label: "全局管理 · OIDC 身份源", icon: Shield, onSelect: () => go("/platform/oidc") },
         { id: "plat-settings", group: "全局管理", label: "全局管理 · 运行时设置", icon: Shield, onSelect: () => go("/platform/settings") },
         { id: "plat-oauth", group: "全局管理", label: "全局管理 · OAuth 客户端", icon: Shield, onSelect: () => go("/platform/oauth-clients") },

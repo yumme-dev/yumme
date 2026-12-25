@@ -161,11 +161,6 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 		}
 	}
 
-	envIDs := []string{env.ID}
-	if env.IsDefault && env.ID != "0" {
-		envIDs = append(envIDs, "0")
-	}
-
 	type runtimeStateRow struct {
 		EnvironmentID    string  `gorm:"column:environment_id"`
 		DeploymentName   string  `gorm:"column:deployment_name"`
@@ -177,15 +172,13 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 	var stateRows []runtimeStateRow
 	if err := tx.Table("application_runtime_states").
 		Select("environment_id, deployment_name, observed_state, serving_release_id, desired_replicas, ready_replicas").
-		Where("workspace_id = ? AND application_id = ? AND environment_id IN ?", workspaceID, applicationID, envIDs).
+		Where("workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, env.ID).
 		Find(&stateRows).Error; err != nil {
 		return nil, err
 	}
 	statesBySlot := make(map[string]runtimeStateRow, len(stateRows))
 	for _, st := range stateRows {
-		if existing, ok := statesBySlot[st.DeploymentName]; !ok || (existing.EnvironmentID == "0" && st.EnvironmentID == env.ID) {
-			statesBySlot[st.DeploymentName] = st
-		}
+		statesBySlot[st.DeploymentName] = st
 	}
 
 	type latestConfigRow struct {
@@ -201,18 +194,16 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 		INNER JOIN (
 			SELECT environment_id, deployment_name, MAX(revision) AS max_rev
 			FROM runtime_config_revisions
-			WHERE workspace_id = ? AND application_id = ? AND environment_id IN ?
+			WHERE workspace_id = ? AND application_id = ? AND environment_id = ?
 			GROUP BY environment_id, deployment_name
 		) m ON r.environment_id = m.environment_id AND r.deployment_name = m.deployment_name AND r.revision = m.max_rev
-		WHERE r.workspace_id = ? AND r.application_id = ? AND r.environment_id IN ?
-	`, workspaceID, applicationID, envIDs, workspaceID, applicationID, envIDs).Scan(&configRows).Error; err != nil {
+		WHERE r.workspace_id = ? AND r.application_id = ? AND r.environment_id = ?
+	`, workspaceID, applicationID, env.ID, workspaceID, applicationID, env.ID).Scan(&configRows).Error; err != nil {
 		return nil, err
 	}
 	configsBySlot := make(map[string]latestConfigRow, len(configRows))
 	for _, cfg := range configRows {
-		if existing, ok := configsBySlot[cfg.DeploymentName]; !ok || (existing.EnvironmentID == "0" && cfg.EnvironmentID == env.ID) {
-			configsBySlot[cfg.DeploymentName] = cfg
-		}
+		configsBySlot[cfg.DeploymentName] = cfg
 	}
 
 	type activeOpRow struct {
@@ -223,15 +214,13 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 	var opRows []activeOpRow
 	if err := tx.Table("deployment_operations").
 		Select("environment_id, deployment_name, state").
-		Where("workspace_id = ? AND application_id = ? AND environment_id IN ? AND active = ?", workspaceID, applicationID, envIDs, true).
+		Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND active = ?", workspaceID, applicationID, env.ID, true).
 		Find(&opRows).Error; err != nil {
 		return nil, err
 	}
 	opsBySlot := make(map[string]activeOpRow, len(opRows))
 	for _, op := range opRows {
-		if existing, ok := opsBySlot[op.DeploymentName]; !ok || (existing.EnvironmentID == "0" && op.EnvironmentID == env.ID) {
-			opsBySlot[op.DeploymentName] = op
-		}
+		opsBySlot[op.DeploymentName] = op
 	}
 
 	for _, row := range rows {

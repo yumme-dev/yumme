@@ -334,7 +334,6 @@ const auditObjectTypeMap: Record<string, string> = {
   application_deployment: "应用部署",
   cluster: "集群",
   registry_connection: "输出仓库",
-  execution_policy: "平台策略",
   oauth_client: "OAuth 客户端",
 };
 

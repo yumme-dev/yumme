@@ -34,8 +34,9 @@ const image = "registry.example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 func fixture(t *testing.T) (*Adapter, *fake.Clientset, BuildTask) {
 	t.Helper()
+	kubeSystem := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "node-uid"}}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "node-uid"}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}, Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
-	client := fake.NewClientset(node)
+	client := fake.NewClientset(kubeSystem, node)
 	// fake不会运行API admission/controller；UID只为适配逻辑测试显式模拟，不是集群验收。
 	client.PrependReactor("create", "*", func(action ktesting.Action) (bool, kruntime.Object, error) {
 		object := action.(ktesting.CreateAction).GetObject()
@@ -44,7 +45,7 @@ func fixture(t *testing.T) (*Adapter, *fake.Clientset, BuildTask) {
 		}
 		return false, nil, nil
 	})
-	a, err := New(client, Config{Node: NodeTarget{"worker", "node-uid"}, BuildNamespace: "build", RuntimeNamespace: "runtime", BuildDeadline: time.Minute, StorageClass: "local-path", IngressClass: "traefik", Installed: InstalledCapabilities{Build: true, Runtime: true, Ingress: true, Metrics: true, RunnerImage: image, BuildKitImage: image}})
+	a, err := New(client, Config{Node: NodeTarget{"worker", "node-uid"}, BuildNamespace: "build", RuntimeNamespace: "runtime", BuildDeadline: time.Minute, StorageClass: "local-path", IngressClass: "traefik", Installed: InstalledCapabilities{Build: true, Runtime: true, Ingress: true, Metrics: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,202 +100,6 @@ func assertRestricted(t *testing.T, p corev1.PodSpec) {
 		if len(c.Resources.Limits) < 3 {
 			t.Fatal("资源上限缺失")
 		}
-	}
-}
-func TestBuildRunSpecSecretsAndIdempotency(t *testing.T) {
-	a, client, task := fixture(t)
-	e, err := a.Run(ctx, task)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !e.Found || e.JobUID == "" {
-		t.Fatal(e)
-	}
-	job, err := client.BatchV1().Jobs("build").Get(ctx, task.JobName, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertRestricted(t, job.Spec.Template.Spec)
-	if *job.Spec.BackoffLimit != 0 || job.Spec.Template.Spec.RestartPolicy != corev1.RestartPolicyNever || *job.Spec.ActiveDeadlineSeconds != 60 || job.Spec.TTLSecondsAfterFinished == nil || *job.Spec.TTLSecondsAfterFinished != defaultBuildJobTTLSeconds {
-		t.Fatal("Job生命周期配置")
-	}
-	data, _ := json.Marshal(job)
-	for _, secret := range []string{"SOURCE-TOKEN", "REGISTRY-CREDENTIAL", "BUILD-SECRET"} {
-		if strings.Contains(string(data), secret) {
-			t.Fatal("秘密进入Pod对象")
-		}
-	}
-	build := job.Spec.Template.Spec.Containers[0]
-	if build.Command[0] != "/usr/local/bin/yumme-runner" || !strings.Contains(strings.Join(build.Args, "|"), "--secret=id=npm,src=/run/build-auth/secret-0") {
-		t.Fatal(build.Args)
-	}
-	for _, mount := range build.VolumeMounts {
-		if mount.Name == "source-auth" {
-			t.Fatal("构建容器不得访问源码下载令牌")
-		}
-	}
-	secret, err := client.CoreV1().Secrets("build").Get(ctx, task.JobName+"-auth", metav1.GetOptions{})
-	if err != nil || string(secret.Data["source-token"]) != "SOURCE-TOKEN" || string(secret.Data["secret-0"]) != "BUILD-SECRET" {
-		t.Fatal(secret, err)
-	}
-	if len(secret.OwnerReferences) != 1 || secret.OwnerReferences[0].APIVersion != "batch/v1" || secret.OwnerReferences[0].Kind != "Job" || secret.OwnerReferences[0].Name != job.Name || secret.OwnerReferences[0].UID != job.UID || secret.OwnerReferences[0].Controller == nil || !*secret.OwnerReferences[0].Controller {
-		t.Fatalf("构建Secret必须挂到Job的controller OwnerReference: %+v", secret.OwnerReferences)
-	}
-	client.ClearActions()
-	task.JobUID = e.JobUID
-	task.Acknowledged = true
-	if _, err := a.Run(ctx, task); err != nil {
-		t.Fatal(err)
-	}
-	for _, action := range client.Actions() {
-		if action.GetVerb() == "create" {
-			t.Fatal("重投重复创建")
-		}
-	}
-}
-func TestBuildOwnershipLostAndUnknown(t *testing.T) {
-	for _, mode := range []string{"foreign-app", "foreign-uid", "different-spec", "lost", "unknown", "query-token", "not-qualified"} {
-		t.Run(mode, func(t *testing.T) {
-			a, client, task := fixture(t)
-			want, _, _ := a.buildObjects(task)
-			want.UID = "original"
-			want.Spec.Template.Spec.Containers[0].Image = image
-			switch mode {
-			case "foreign-app":
-				want.Labels[LabelApplication] = "other"
-				_ = client.Tracker().Add(want)
-			case "foreign-uid":
-				task.JobUID = "expected"
-				_ = client.Tracker().Add(want)
-			case "different-spec":
-				want.Spec.Template.Spec.HostNetwork = true
-				_ = client.Tracker().Add(want)
-			case "lost":
-				task.Acknowledged = true
-			case "unknown":
-				client.PrependReactor("get", "jobs", func(ktesting.Action) (bool, kruntime.Object, error) { return true, nil, errors.New("network unknown") })
-			case "query-token":
-				task.Source.URI += "?token=secret"
-			case "not-qualified":
-				a.config.Installed.RunnerImage = "runner:latest"
-			}
-			_, err := a.Run(ctx, task)
-			if err == nil {
-				t.Fatal("危险输入未拒绝")
-			}
-			for _, action := range client.Actions() {
-				if action.GetVerb() == "create" {
-					t.Fatal("拒绝后不应创建")
-				}
-			}
-		})
-	}
-}
-func TestBuildAlreadyExistsAdoption(t *testing.T) {
-	a, client, task := fixture(t)
-	want, _, _ := a.buildObjects(task)
-	want.UID = "adopted"
-	client.PrependReactor("create", "jobs", func(ktesting.Action) (bool, kruntime.Object, error) {
-		if err := client.Tracker().Add(want); err != nil {
-			t.Fatal(err)
-		}
-		return true, nil, apierrors.NewAlreadyExists(schema.GroupResource{Group: "batch", Resource: "jobs"}, task.JobName)
-	})
-	e, err := a.Run(ctx, task)
-	if err != nil || e.JobUID != "adopted" {
-		t.Fatal(e, err)
-	}
-}
-func buildPod(task BuildTask, uid types.UID) *corev1.Pod {
-	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "build-pod", Namespace: "build", UID: "pod-uid", Labels: buildLabels(task), OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: task.JobName, UID: uid, Controller: ptr(true)}}}}
-}
-func TestBuildMetadataNotLogs(t *testing.T) {
-	a, client, task := fixture(t)
-	j, _, _ := a.buildObjects(task)
-	j.UID = "job-uid"
-	j.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-	p := buildPod(task, j.UID)
-	task.JobUID, task.Acknowledged = j.UID, true
-	p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "build", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: "build succeeded"}}}}
-	_ = client.Tracker().Add(j)
-	_ = client.Tracker().Add(p)
-	e, err := a.Reconcile(ctx, task)
-	if err != nil || !e.Complete || e.Digest != "" || e.Reason == "" {
-		t.Fatal(e, err)
-	}
-	p.Status.ContainerStatuses[0].State.Terminated.Message = `{"containerimage.digest":"sha256:` + strings.Repeat("a", 64) + `"}`
-	_, _ = client.CoreV1().Pods("build").UpdateStatus(ctx, p, metav1.UpdateOptions{})
-	e, err = a.Reconcile(ctx, task)
-	if err != nil || e.Digest == "" {
-		t.Fatal(e, err)
-	}
-}
-func TestReconcileUsesPersistedUIDWithoutExpiringSecrets(t *testing.T) {
-	a, client, task := fixture(t)
-	original, err := a.Run(ctx, task)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task.JobUID, task.Acknowledged = original.JobUID, true
-	task.Source = SourceGrant{}
-	task.RegistryDockerConfig, task.Secrets = nil, nil
-	client.ClearActions()
-	found, err := a.Reconcile(ctx, task)
-	if err != nil || !found.Found || found.JobUID != original.JobUID {
-		t.Fatalf("不带秘密恢复原任务失败: %+v %v", found, err)
-	}
-	for _, action := range client.Actions() {
-		if action.GetVerb() == "create" || action.GetVerb() == "update" {
-			t.Fatal("恢复查询不得创建或修改资源")
-		}
-	}
-	task.JobUID = "wrong"
-	if _, err := a.Reconcile(ctx, task); !errors.Is(err, ErrOwnership) {
-		t.Fatalf("错 UID 恢复=%v", err)
-	}
-	task.JobUID = ""
-	if _, err := a.Reconcile(ctx, task); !errors.Is(err, ErrOwnership) {
-		t.Fatalf("无 UID 恢复=%v", err)
-	}
-}
-
-func TestCancelConfirmsAbsenceNotAPIError(t *testing.T) {
-	for _, mode := range []string{"delete-complete", "still-deleting", "unknown-get", "unknown-pods", "foreign-pod", "node-not-ready"} {
-		t.Run(mode, func(t *testing.T) {
-			a, client, task := fixture(t)
-			j, _, _ := a.buildObjects(task)
-			j.UID = "job-uid"
-			task.JobUID = j.UID
-			_ = client.Tracker().Add(j)
-			p := buildPod(task, j.UID)
-			_ = client.Tracker().Add(p)
-			// 取消不再需要凭据，清空后也必须能停止。
-			task.Source = SourceGrant{}
-			task.RegistryDockerConfig = nil
-			switch mode {
-			case "still-deleting":
-				client.PrependReactor("delete", "jobs", func(ktesting.Action) (bool, kruntime.Object, error) { return true, nil, nil })
-			case "unknown-get":
-				client.PrependReactor("get", "jobs", func(ktesting.Action) (bool, kruntime.Object, error) { return true, nil, errors.New("unknown") })
-			case "unknown-pods":
-				client.PrependReactor("list", "pods", func(ktesting.Action) (bool, kruntime.Object, error) { return true, nil, errors.New("unknown") })
-			case "foreign-pod":
-				p.OwnerReferences[0].UID = "foreign-job"
-				_, _ = client.CoreV1().Pods("build").Update(ctx, p, metav1.UpdateOptions{})
-			case "node-not-ready":
-				node, _ := client.CoreV1().Nodes().Get(ctx, "worker", metav1.GetOptions{})
-				node.Status.Conditions = nil
-				_, _ = client.CoreV1().Nodes().UpdateStatus(ctx, node, metav1.UpdateOptions{})
-			}
-			e, err := a.Cancel(ctx, task)
-			expected := mode == "delete-complete" || mode == "node-not-ready"
-			if e.Stopped != expected {
-				t.Fatal(e, err)
-			}
-			if expected && err != nil {
-				t.Fatal(err)
-			}
-		})
 	}
 }
 func TestRuntimeApplyResourcesAndSecrets(t *testing.T) {
@@ -369,8 +174,8 @@ func TestRuntimePVCAndIdempotentRestartStop(t *testing.T) {
 	if len(pvcs.Items) != 1 {
 		t.Fatal("Stop删除了PVC")
 	}
-	if pvcs.Items[0].Annotations["volume.kubernetes.io/selected-node"] != c.Release.Placement.Name {
-		t.Fatalf("PVC 必须预写 selected-node 注解以兼容 WaitForFirstConsumer 存储类: %v", pvcs.Items[0].Annotations)
+	if pvcs.Items[0].Annotations["volume.kubernetes.io/selected-node"] != "" {
+		t.Fatalf("集群级模式 PVC 不得预写 selected-node 注解: %v", pvcs.Items[0].Annotations)
 	}
 	c.ExpectedGeneration = 4
 	c.OperationID = "start-4"
@@ -444,9 +249,9 @@ func TestRuntimeGenerationAndOwnership(t *testing.T) {
 				}
 				_ = client.Tracker().Add(d)
 			case "node-replaced":
-				node, _ := client.CoreV1().Nodes().Get(ctx, "worker", metav1.GetOptions{})
-				node.UID = "replaced"
-				_, _ = client.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{})
+				ns, _ := client.CoreV1().Namespaces().Get(ctx, "kube-system", metav1.GetOptions{})
+				ns.UID = "replaced"
+				_, _ = client.CoreV1().Namespaces().Update(ctx, ns, metav1.UpdateOptions{})
 			case "config-mismatch":
 				m.View.Revision = 2
 			case "mutable-image":
@@ -517,20 +322,6 @@ func TestObserveRequiresGenerationDigestOldPodAndEndpoints(t *testing.T) {
 		t.Fatal(e, err)
 	}
 }
-func TestLogsRejectWrongUIDBeforeRequest(t *testing.T) {
-	a, client, task := fixture(t)
-	j, _, _ := a.buildObjects(task)
-	j.UID = "job"
-	p := buildPod(task, j.UID)
-	p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "build", RestartCount: 1}}
-	_ = client.Tracker().Add(j)
-	_ = client.Tracker().Add(p)
-	_, err := a.FollowLogs(ctx, task, LogRequest{Namespace: "build", PodName: p.Name, PodUID: "wrong", Container: "build", RestartCount: 1, TailLines: 100})
-	if !errors.Is(err, ErrOwnership) {
-		t.Fatal(err)
-	}
-}
-
 func TestPodLogOptionsOmitsZeroTailLines(t *testing.T) {
 	unbounded := podLogOptions(LogRequest{Container: "app"})
 	if unbounded.TailLines != nil {
@@ -838,22 +629,6 @@ func TestBootstrapRuntimeNamespaceIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestFollowLogsValidatesSpaceDerivedBuildNamespace proves FollowLogs checks
-// the space-derived build namespace instead of the legacy fixed one.
-func TestFollowLogsValidatesSpaceDerivedBuildNamespace(t *testing.T) {
-	a, _, task := fixture(t)
-	task.SpaceSlug = "team"
-	// The derived build-<slug> namespace must pass validation (the request then
-	// fails later on the missing Job, which proves it got past the check).
-	if _, err := a.FollowLogs(ctx, task, LogRequest{Namespace: BuildNamespaceFor("team"), PodName: "build-pod", PodUID: "pod-uid", Container: "build", RestartCount: 1, TailLines: 100}); errors.Is(err, ErrOwnership) {
-		t.Fatalf("space派生的构建命名空间被拒绝: %v", err)
-	}
-	// The legacy fixed namespace must stay rejected for space-scoped tasks.
-	if _, err := a.FollowLogs(ctx, task, LogRequest{Namespace: "build", PodName: "build-pod", PodUID: "pod-uid", Container: "build", RestartCount: 1, TailLines: 100}); !errors.Is(err, ErrOwnership) {
-		t.Fatalf("旧固定命名空间应被拒绝: %v", err)
-	}
-}
-
 // runtimePodForTest creates one managed current-release pod for multi-replica
 // observation tests, cloned from the applied deployment template.
 func runtimePodForTest(t *testing.T, client *fake.Clientset, deployment *appsv1.Deployment, c RuntimeChange, name, uid string, ready bool) *corev1.Pod {
@@ -1003,53 +778,6 @@ func TestValidateMaterializedRejectsReplicaMismatch(t *testing.T) {
 	if err := validateMaterialized(lc, lcMaterial); err != nil {
 		t.Fatalf("旧快照缺省副本必须兼容: %v", err)
 	}
-}
-
-// A lost auth Secret must be rebuilt by the next Run against the surviving
-// verified Job: Job carries the 1h finished-TTL, the Secret carries the Job's
-// controller OwnerReference, and the retry never recreates the Job itself.
-func TestBuildRunSetsJobTTLAndRecreatesSecretWithJobOwnerReference(t *testing.T) {
-	a, client, task := fixture(t)
-	first, err := a.Run(ctx, task)
-	if err != nil || first.JobUID == "" {
-		t.Fatal(first, err)
-	}
-	job, err := client.BatchV1().Jobs("build").Get(ctx, task.JobName, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if job.Spec.TTLSecondsAfterFinished == nil || *job.Spec.TTLSecondsAfterFinished != defaultBuildJobTTLSeconds {
-		t.Fatalf("Pod模式构建Job必须携带1小时TTL: %+v", job.Spec.TTLSecondsAfterFinished)
-	}
-	readSecret := func() *corev1.Secret {
-		s, err := client.CoreV1().Secrets("build").Get(ctx, task.JobName+"-auth", metav1.GetOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
-	assertJobOwner := func(s *corev1.Secret) {
-		if len(s.OwnerReferences) != 1 || s.OwnerReferences[0].APIVersion != "batch/v1" || s.OwnerReferences[0].Kind != "Job" || s.OwnerReferences[0].Name != job.Name || s.OwnerReferences[0].UID != job.UID || s.OwnerReferences[0].Controller == nil || !*s.OwnerReferences[0].Controller {
-			t.Fatalf("构建Secret必须挂Job controller OwnerReference: %+v", s.OwnerReferences)
-		}
-	}
-	assertJobOwner(readSecret())
-	// Simulate a crash between Job creation and Secret creation: the retry on
-	// the found-Job path rebuilds the Secret without recreating the Job.
-	if err := client.CoreV1().Secrets("build").Delete(ctx, task.JobName+"-auth", metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	client.ClearActions()
-	again, err := a.Run(ctx, task)
-	if err != nil || again.JobUID != first.JobUID {
-		t.Fatalf("重投必须恢复同一Job: %+v %v", again, err)
-	}
-	for _, action := range client.Actions() {
-		if action.GetVerb() == "create" && action.GetResource().Resource == "jobs" {
-			t.Fatal("重投不得重建Job")
-		}
-	}
-	assertJobOwner(readSecret())
 }
 
 // releaseObjectMeta builds metadata for a release-scoped runtime object with

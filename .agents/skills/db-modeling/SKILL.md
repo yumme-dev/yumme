@@ -62,11 +62,11 @@ description: 本工程数据库建模与迁移规范。设计或修改表结构�
 - 迁移文件是 PG 方言（TIMESTAMPTZ/JSONB/部分索引已是既有事实）；保持 MySQL 可切换的手段是**业务 SQL 通用化**，切换时迁移目录整体按方言重写，不做逐文件兼容层。
 - 开发期按 [项目约定](../../../AGENTS.md) 维护单份合并后的空库开发基线 `migrations/01_init.sql`（Goose 版本号 `1`）：该基线是当前合并后的 30 表开发基线，表结构变化直接合入基线重建空库，不叠加增量迁移文件。正式发版冻结基线后，后续增量迁移统一按顺序编号并关联发版版本号，按 `<两位序号>_v<主>_<次>_<修订>_<摘要>.sql` 编写（如 `02_v0_1_1_fix_xxx.sql`）。负责人明确提出兼容要求时，再为指定历史版本设计升级迁移。
 - 新表建表即带五件套与业务键 UNIQUE，不要先建后补。
-- 迁移加列后：模型加字段（含 tag）→ `go run ./internal/infra/store/generate` 重生成 DAO → 真库测试（`TEST_DATABASE_URL`）验证。
+- 迁移加列后：模型加字段（含 tag，共享模型位于 `internal/infra/store/model`，领域服务直接使用普通 GORM 结构体）→ 真库测试（`TEST_DATABASE_URL`）验证。
 
 ## 6. 方言限制（PostgreSQL / MySQL）
 
-- 常规 CRUD 使用 GORM 和生成的 DAO。复杂 SQL 集中在所属领域的数据访问文件。
+- 常规 CRUD 直接使用 GORM 与普通模型结构体（共享模型位于 `internal/infra/store/model`）。复杂 SQL 集中在所属领域的数据访问文件。
 - 默认只用两方言通用的 SQL：标准 DML、JOIN、`IN`、`EXISTS`、`CONCAT`、`RENAME COLUMN`、窗口函数（两者 8.0+ 均支持）。
 - 确需 PG 特有能力（advisory lock、RETURNING、JSONB 操作符 `@>`/`||`、`make_interval`、`::cast`、数据修改 CTE）时：
   - 收口到领域的数据访问文件，不散落业务代码；
@@ -86,6 +86,6 @@ description: 本工程数据库建模与迁移规范。设计或修改表结构�
 
 1. 先想清楚表的类别：可变实体 / append-only 事件 / 版本快照 / 协议存储——决定 §1 的豁免范围。识别敏感字段，按 §4.1 确定存储和查询设计。
 2. 按 §5 修改空库基线或编写升级迁移，并遵守 §1-§4 和 §6。
-3. 更新领域模型或 `infra/store/model` 中的共享模型。共享模型改动后重新生成 DAO。
+3. 更新领域模型或 `infra/store/model` 中的共享模型（直接使用普通 GORM 结构体）。
 4. 数据访问放领域 `store.go`，复杂 SQL 按 §6 处理方言。
 5. 跑真库集成测试（`TEST_DATABASE_URL`），核对自增主键、唯一约束、应用层关联校验及删除行为。由数据库外键迁出的校验需覆盖跨作用域关联和并发写入与删除。

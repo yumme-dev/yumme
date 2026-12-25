@@ -173,8 +173,8 @@ func TestNodeRESTConfigValidatesInputs(t *testing.T) {
 
 func TestLoadInstalledCapabilitiesDefaultsAndOverrides(t *testing.T) {
 	// No installation file: switches stay closed; ProbeCapabilities derives readiness later.
-	capabilities, err := LoadInstalledCapabilities("", "", "", "")
-	if err != nil || capabilities.Build || capabilities.Runtime || capabilities.Ingress || capabilities.Metrics || capabilities.HostBuild || capabilities.RunnerImage != "" {
+	capabilities, err := LoadInstalledCapabilities("", "")
+	if err != nil || capabilities.Build || capabilities.Runtime || capabilities.Ingress || capabilities.Metrics || capabilities.RailpackFrontendImage != "" {
 		t.Fatalf("无安装文件必须全部关闭: %+v %v", capabilities, err)
 	}
 	directory := t.TempDir()
@@ -184,87 +184,55 @@ func TestLoadInstalledCapabilitiesDefaultsAndOverrides(t *testing.T) {
 	if err := os.WriteFile(legacy, []byte(`{"build":true,"qualification_id":"qual-1"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadInstalledCapabilities(legacy, "", "", ""); err == nil {
+	if _, err := LoadInstalledCapabilities(legacy, ""); err == nil {
 		t.Fatal("离线能力布尔与资格ID必须被拒绝")
 	}
+	pinned := "registry.example/railpack-frontend@sha256:" + strings.Repeat("a", 64)
 	path := filepath.Join(directory, "install.json")
-	content := `{"runner_image":"` + testRunnerImage + `","buildkit_image":"` + testRunnerImage + `"}`
+	content := `{"railpack_frontend_image":"` + pinned + `"}`
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	capabilities, err = LoadInstalledCapabilities(path, "", "", "")
-	if err != nil || capabilities.RunnerImage != testRunnerImage || capabilities.BuildKitImage != testRunnerImage || capabilities.Build || capabilities.HostBuild {
+	capabilities, err = LoadInstalledCapabilities(path, "")
+	if err != nil || capabilities.RailpackFrontendImage != pinned || capabilities.Build {
 		t.Fatalf("安装文件解析不正确: %+v %v", capabilities, err)
 	}
-	overridden, err := LoadInstalledCapabilities(path, "registry.example/r2@sha256:"+strings.Repeat("e", 64), "", "")
-	if err != nil || overridden.RunnerImage != "registry.example/r2@sha256:"+strings.Repeat("e", 64) {
-		t.Fatalf("CLI镜像参数应覆盖安装文件: %+v %v", overridden.RunnerImage, err)
+	override := "registry.example/r2@sha256:" + strings.Repeat("e", 64)
+	overridden, err := LoadInstalledCapabilities(path, override)
+	if err != nil || overridden.RailpackFrontendImage != override {
+		t.Fatalf("CLI镜像参数应覆盖安装文件: %+v %v", overridden.RailpackFrontendImage, err)
+	}
+	if _, err := LoadInstalledCapabilities(path, "registry.example/r2:latest"); err == nil {
+		t.Fatal("未钉住 digest 的前端镜像必须被拒绝")
 	}
 	unknown := filepath.Join(directory, "unknown.json")
 	if err := os.WriteFile(unknown, []byte(`{"bogus":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadInstalledCapabilities(unknown, "", "", ""); err == nil {
+	if _, err := LoadInstalledCapabilities(unknown, ""); err == nil {
 		t.Fatal("未知字段必须被拒绝")
 	}
 }
 
 func TestProbeCapabilitiesDerivesReadinessFromEffectiveConfiguration(t *testing.T) {
 	image := "registry.example/r@sha256:" + strings.Repeat("a", 64)
-	// Pod build: readiness requires both images digest-pinned.
-	probed := ProbeCapabilities(CapabilityProbe{Installed: kube.InstalledCapabilities{RunnerImage: image}})
-	if probed.Build || !probed.Runtime || !probed.Ingress || probed.Metrics || probed.HostBuild {
-		t.Fatalf("缺少完整构建栈不得申报build: %+v", probed)
+	// Build readiness requires both BuildKitAddr and HostBuildCtl.
+	probed := ProbeCapabilities(CapabilityProbe{Installed: kube.InstalledCapabilities{RailpackFrontendImage: image}})
+	if probed.Build || !probed.Runtime || !probed.Ingress || !probed.Metrics {
+		t.Fatalf("缺少 buildctl/addr 不得申报build，但集群级 runtime/ingress/metrics 就绪: %+v", probed)
 	}
-	probed = ProbeCapabilities(CapabilityProbe{Installed: kube.InstalledCapabilities{RunnerImage: image, BuildKitImage: image}})
-	if !probed.Build || !probed.Runtime || !probed.Ingress || probed.Metrics {
-		t.Fatalf("pod 构建栈齐备即自报 build/runtime/ingress: %+v", probed)
-	}
-	// Host build: readiness additionally requires the daemon address and buildctl.
-	probed = ProbeCapabilities(CapabilityProbe{Installed: kube.InstalledCapabilities{HostBuild: true}})
+	probed = ProbeCapabilities(CapabilityProbe{Installed: kube.InstalledCapabilities{RailpackFrontendImage: image}, BuildKitAddr: "tcp://127.0.0.1:1234"})
 	if probed.Build {
-		t.Fatalf("宿主构建缺 buildctl/addr 不得申报 build: %+v", probed)
+		t.Fatalf("缺少 buildctl 不得申报build: %+v", probed)
 	}
-	probed = ProbeCapabilities(CapabilityProbe{Installed: kube.InstalledCapabilities{HostBuild: true, RailpackFrontendImage: image}, BuildKitAddr: "unix:///run/buildkit/buildkitd.sock", HostBuildCtl: "/usr/local/bin/buildctl"})
-	if !probed.Build || !probed.HostBuild {
-		t.Fatalf("宿主构建栈齐备即自报 build: %+v", probed)
-	}
-	// Metrics only with a collector path; cluster mode scrapes every node.
-	if ProbeCapabilities(CapabilityProbe{Installed: kube.InstalledCapabilities{HostBuild: true}, BuildKitAddr: "tcp://x", HostBuildCtl: "buildctl"}).Metrics {
-		t.Fatal("无采集路径不得申报 metrics")
-	}
-	if !ProbeCapabilities(CapabilityProbe{ClusterMode: true}).Metrics {
-		t.Fatal("集群级模式自动抓取节点指标")
-	}
-	if !ProbeCapabilities(CapabilityProbe{MetricsEndpoint: "https://127.0.0.1:10250"}).Metrics {
-		t.Fatal("单节点显式 endpoint 即申报 metrics")
-	}
-}
-
-func TestInspectNodeReadsRealNodeFacts(t *testing.T) {
-	_, client := newKubeFixture(t)
-	facts, err := InspectNode(context.Background(), client, testNodeName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if facts.UID != testNodeUID || facts.OS != "linux" || facts.Arch != "amd64" {
-		t.Fatalf("节点事实必须来自真实kube API: %+v", facts)
-	}
-	if _, err := InspectNode(context.Background(), client, ""); err == nil {
-		t.Fatal("缺少节点名必须被拒绝")
-	}
-	if _, err := InspectNode(context.Background(), client, "unknown-node"); err == nil {
-		t.Fatal("未知节点必须失败")
+	probed = ProbeCapabilities(CapabilityProbe{Installed: kube.InstalledCapabilities{RailpackFrontendImage: image}, BuildKitAddr: "unix:///run/buildkit/buildkitd.sock", HostBuildCtl: "/usr/local/bin/buildctl"})
+	if !probed.Build || !probed.Runtime || !probed.Ingress || !probed.Metrics || probed.RailpackFrontendImage != image {
+		t.Fatalf("构建栈齐备即自报全部能力: %+v", probed)
 	}
 }
 
 func TestInspectClusterAndCapacityAndSymlinkSecretFile(t *testing.T) {
 	_, client := newKubeFixture(t)
-	if _, err := client.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "kube-system-cluster-uid"},
-	}, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
 	node, err := client.CoreV1().Nodes().Get(context.Background(), testNodeName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -280,7 +248,7 @@ func TestInspectClusterAndCapacityAndSymlinkSecretFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectCluster 失败: %v", err)
 	}
-	if facts.UID != "uid-kube-system" || facts.OS != "linux" || facts.Arch != "amd64" {
+	if facts.UID != testNodeUID || facts.OS != "linux" || facts.Arch != "amd64" {
 		t.Fatalf("集群事实不正确: %+v", facts)
 	}
 	report := ReadClusterMachines(context.Background(), client)
@@ -292,15 +260,16 @@ func TestInspectClusterAndCapacityAndSymlinkSecretFile(t *testing.T) {
 	dir := t.TempDir()
 	realFile := filepath.Join(dir, "real.json")
 	linkFile := filepath.Join(dir, "install.json")
-	if err := os.WriteFile(realFile, []byte(`{"host_build":true,"runner_image":"registry.example/r@sha256:`+strings.Repeat("c", 64)+`"}`), 0600); err != nil {
+	pinned := "registry.example/r@sha256:" + strings.Repeat("c", 64)
+	if err := os.WriteFile(realFile, []byte(`{"railpack_frontend_image":"`+pinned+`"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(realFile, linkFile); err != nil {
 		t.Fatal(err)
 	}
-	caps, err := LoadInstalledCapabilities(linkFile, "", "", "")
-	if err != nil || !caps.HostBuild || caps.RunnerImage != "registry.example/r@sha256:"+strings.Repeat("c", 64) {
-		t.Fatalf("host_build 安装文件经符号链接加载应成功: %+v %v", caps, err)
+	caps, err := LoadInstalledCapabilities(linkFile, "")
+	if err != nil || caps.RailpackFrontendImage != pinned {
+		t.Fatalf("安装文件经符号链接加载应成功: %+v %v", caps, err)
 	}
 	// 指向目录的符号链接仍须被拒绝。
 	dirLink := filepath.Join(dir, "dir-link")

@@ -111,11 +111,6 @@ const globalSystem = createRoute({
   path: "/platform/system",
   component: lazyRouteComponent(() => import("./pages/platform"), "PlatformSystemRoute"),
 });
-const globalPolicy = createRoute({
-  getParentRoute: () => authenticated,
-  path: "/platform/policy",
-  component: lazyRouteComponent(() => import("./pages/platform"), "PlatformPolicyRoute"),
-});
 const globalSettings = createRoute({
   getParentRoute: () => authenticated,
   path: "/platform/settings",
@@ -237,7 +232,6 @@ const routeTree = root.addChildren([
     globalEnvironments,
     globalTemplates,
     globalSystem,
-    globalPolicy,
     globalSettings,
     globalOIDC,
     globalOAuthClients,

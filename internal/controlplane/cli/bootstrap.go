@@ -17,6 +17,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
@@ -191,31 +192,41 @@ func runBootstrapClusterWithDB(ctx context.Context, db *gorm.DB, in BootstrapClu
 		}
 	}
 
-	// 4. Idempotently ensure the default platform policy is saved. The policy
-	//    is instance-global: one build cluster, one runtime cluster, one registry.
-	policy, err := invSvc.GetPolicy(ctx, principal, 0)
-	if err == nil {
-		result.PolicyRevision = policy.Revision
-	} else if errors.Is(err, authorization.ErrNotFound) {
-		if result.RegistryID != "" && strings.TrimSpace(in.AppDomain) != "" {
-			saved, err := invSvc.SavePolicy(ctx, principal, inventory.PolicyInput{
-				BuildClusterID:      cluster.ID,
-				RuntimeClusterID:    cluster.ID,
-				RegistryID:          result.RegistryID,
-				RepositoryPrefix:    in.RegistryPrefix,
-				BaseDomain:          in.AppDomain,
-				ResourceDefault:     inventory.Resources{CPUMillis: 100, MemoryMiB: 128},
-				ResourceLimits:      inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024},
-				AutoRecoveryEnabled: true,
-				ExpectedRevision:    0,
-			})
-			if err != nil {
-				return BootstrapClusterResult{}, fmt.Errorf("保存默认平台策略失败: %w", err)
-			}
-			result.PolicyRevision = saved.Revision
+	// 4. Idempotently ensure the default prod environment exists. It binds the
+	//    single-node cluster (build & runtime), registry, and base domain.
+	envs, err := invSvc.ListEnvironments(ctx, principal)
+	if err != nil {
+		return BootstrapClusterResult{}, fmt.Errorf("读取部署环境列表失败: %w", err)
+	}
+	var defaultEnv *inventory.EnvironmentView
+	for i := range envs {
+		if envs[i].IsDefault || envs[i].Slug == naming.DefaultEnvironmentSlug {
+			defaultEnv = &envs[i]
+			break
 		}
-	} else {
-		return BootstrapClusterResult{}, fmt.Errorf("读取平台策略失败: %w", err)
+	}
+	if defaultEnv != nil {
+		result.PolicyRevision = defaultEnv.Revision
+	} else if result.RegistryID != "" && strings.TrimSpace(in.AppDomain) != "" {
+		created, err := invSvc.CreateEnvironment(ctx, principal, inventory.CreateEnvironmentInput{
+			Slug:                naming.DefaultEnvironmentSlug,
+			Name:                "生产环境",
+			ClusterIDs:          []string{cluster.ID},
+			DefaultClusterID:    cluster.ID,
+			BuildClusterID:      cluster.ID,
+			RegistryID:          result.RegistryID,
+			RepositoryPrefix:    in.RegistryPrefix,
+			BaseDomain:          in.AppDomain,
+			ResourceDefault:     inventory.Resources{CPUMillis: 100, MemoryMiB: 128},
+			ResourceLimits:      inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024},
+			AutoRecoveryEnabled: true,
+			SortOrder:           10,
+			IsDefault:           true,
+		})
+		if err != nil {
+			return BootstrapClusterResult{}, fmt.Errorf("创建默认部署环境失败: %w", err)
+		}
+		result.PolicyRevision = created.Revision
 	}
 
 	// 5. Idempotently create the default workspace. Members are added directly

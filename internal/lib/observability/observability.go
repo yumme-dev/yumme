@@ -34,7 +34,7 @@ import (
 // Options 描述三信号的启动配置。OTLPEndpoint 为空时关闭 push 通道；
 // MetricsPull 开启时由调用方把 Runtime.MetricsHandler 挂到自己的路由上。
 type Options struct {
-	ServiceName    string  // 服务名，如 yumme-control-plane / yumme-worker / yumme-build-runner
+	ServiceName    string  // Service name, e.g. yumme-control-plane / yumme-worker
 	ServiceVersion string  // 构建版本，可为空
 	OTLPEndpoint   string  // OTLP HTTP 端点（http:// 前缀自动视为非 TLS），空则关闭 push
 	MetricsPull    bool    // 是否启用 Prometheus pull（/metrics）

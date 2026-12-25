@@ -19,6 +19,7 @@ import (
 	runtimeconfigdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"go.uber.org/zap"
@@ -401,8 +402,8 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 			{Name: "POSTGRES_DB", Value: "app"},
 			{Name: "POSTGRES_PASSWORD", Value: "secret-pass", Sensitive: true},
 		}
-		if _, _, err := cfgSvc.SaveForEnv(rootCtx, root, "201", "302", envID, in); err != nil {
-			t.Fatalf("SaveForEnv(302, %s): %v", envID, err)
+		if _, _, err := cfgSvc.SaveForSlot(rootCtx, root, "201", "302", envID, naming.DefaultDeploymentSlug, in); err != nil {
+			t.Fatalf("SaveForSlot(302, %s): %v", envID, err)
 		}
 	}
 	savePGCfg(prodEnv.Id)

@@ -15,7 +15,6 @@ import {
   Server,
   Settings2,
   ShieldCheck,
-  SlidersHorizontal,
   UserPlus,
   Users as UsersIcon,
 } from "lucide-react";
@@ -54,7 +53,7 @@ import { sessionOptions } from "../session";
 import { CreateWorkspaceDialog, useCursor } from "./workspaces";
 import { AuditEvents } from "./audit";
 import { PlatformSetup } from "./platform-setup";
-import { ClustersPage, OIDCProvidersPage, PolicyPage, RegistriesPage, RuntimeSettingsPage } from "./inventory";
+import { ClustersPage, OIDCProvidersPage, RegistriesPage, RuntimeSettingsPage } from "./inventory";
 import { EnvironmentsPage } from "./environments";
 import { SystemStatusPage } from "./system-status";
 import { TemplatesPage } from "./templates";
@@ -64,7 +63,7 @@ export function PlatformPage({
   tab,
 }: {
   users?: boolean;
-  tab?: "clusters" | "registries" | "environments" | "templates" | "system" | "policy" | "settings" | "oidc" | "oauth-clients" | "audit";
+  tab?: "clusters" | "registries" | "environments" | "templates" | "system" | "settings" | "oidc" | "oauth-clients" | "audit";
 }) {
   const user = useUser();
   const session = useQuery(sessionOptions);
@@ -114,7 +113,6 @@ export function PlatformPage({
         {
           title: "策略与合规",
           items: [
-            { to: "/platform/policy", label: "平台策略", icon: SlidersHorizontal, active: activeKey === "policy" },
             { to: "/platform/settings", label: "运行时设置", icon: Settings2, active: activeKey === "settings" },
             { to: "/platform/audit", label: "全局审计", icon: FileClock, active: activeKey === "audit" },
           ],
@@ -133,8 +131,6 @@ export function PlatformPage({
         <TemplatesPage />
       ) : tab === "system" ? (
         <SystemStatusPage />
-      ) : tab === "policy" ? (
-        <PolicyPage />
       ) : tab === "settings" ? (
         <RuntimeSettingsPage />
       ) : tab === "oidc" ? (
@@ -157,7 +153,6 @@ export const PlatformRegistriesRoute = () => <PlatformPage tab="registries" />;
 export const PlatformEnvironmentsRoute = () => <PlatformPage tab="environments" />;
 export const PlatformTemplatesRoute = () => <PlatformPage tab="templates" />;
 export const PlatformSystemRoute = () => <PlatformPage tab="system" />;
-export const PlatformPolicyRoute = () => <PlatformPage tab="policy" />;
 export const PlatformOAuthClientsRoute = () => <PlatformPage tab="oauth-clients" />;
 export const PlatformAuditRoute = () => <PlatformPage tab="audit" />;
 export const PlatformSettingsRoute = () => <PlatformPage tab="settings" />;

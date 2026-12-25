@@ -231,13 +231,6 @@ func (s *Service) List(ctx context.Context, p authorization.Principal, ws, app s
 	return s.ListForSlot(ctx, p, ws, app, "", naming.DefaultDeploymentSlug, limit, cursor)
 }
 
-// ListForEnv lists deployment operations (paired with their release snapshots)
-// scoped to the resolved environment's built-in default deployment slot (empty
-// = default environment).
-func (s *Service) ListForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, limit int, cursor string) (Page, error) {
-	return s.ListForSlot(ctx, p, ws, app, envIDOrSlug, naming.DefaultDeploymentSlug, limit, cursor)
-}
-
 // ListForSlot lists deployment operations (paired with their release
 // snapshots) scoped to one deployment slot of the resolved environment (empty
 // env = default environment, empty slug = built-in default slot).
@@ -261,6 +254,9 @@ func (s *Service) ListForSlot(ctx context.Context, p authorization.Principal, ws
 		}
 		env, err := resolveEnvironment(tx, envIDOrSlug)
 		if err != nil {
+			if envIDOrSlug == "" && errors.Is(err, authorization.ErrNotFound) {
+				return nil
+			}
 			return err
 		}
 		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, env.ID, deploy)
@@ -316,6 +312,9 @@ func (s *Service) ListReleasesForSlot(ctx context.Context, p authorization.Princ
 		}
 		env, err := resolveEnvironment(tx, envIDOrSlug)
 		if err != nil {
+			if envIDOrSlug == "" && errors.Is(err, authorization.ErrNotFound) {
+				return nil
+			}
 			return err
 		}
 		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, env.ID, deploy)
@@ -367,6 +366,9 @@ func (s *Service) ListOperationsForSlot(ctx context.Context, p authorization.Pri
 		}
 		env, err := resolveEnvironment(tx, envIDOrSlug)
 		if err != nil {
+			if envIDOrSlug == "" && errors.Is(err, authorization.ErrNotFound) {
+				return nil
+			}
 			return err
 		}
 		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, env.ID, deploy)
@@ -393,12 +395,6 @@ func (s *Service) GetStatus(ctx context.Context, p authorization.Principal, ws, 
 	return s.GetStatusForSlot(ctx, p, ws, app, "", naming.DefaultDeploymentSlug)
 }
 
-// GetStatusForEnv returns the runtime status of an application in the resolved
-// environment's built-in default deployment slot (empty = default environment).
-func (s *Service) GetStatusForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string) (Status, error) {
-	return s.GetStatusForSlot(ctx, p, ws, app, envIDOrSlug, naming.DefaultDeploymentSlug)
-}
-
 // GetStatusForSlot returns the runtime status of one deployment slot of the
 // resolved environment (empty env = default environment, empty slug =
 // built-in default slot).
@@ -414,6 +410,10 @@ func (s *Service) GetStatusForSlot(ctx context.Context, p authorization.Principa
 		}
 		env, err := resolveEnvironment(tx, envIDOrSlug)
 		if err != nil {
+			if envIDOrSlug == "" && errors.Is(err, authorization.ErrNotFound) {
+				result = Status{WorkspaceID: ws, ApplicationID: app, DeploymentName: deploy, DesiredState: Run, ObservedState: "NOT_DEPLOYED"}
+				return nil
+			}
 			return err
 		}
 		v, err := readState(tx, ws, app, env.ID, deploy)

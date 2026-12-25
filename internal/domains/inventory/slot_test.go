@@ -100,13 +100,13 @@ func TestResolveRuntimeForSlotUsesDeploymentBinding(t *testing.T) {
 		t.Fatalf("default slot fallback domain = %q", defaultSummary.DefaultDomain)
 	}
 
-	// ResolveRuntimeForEnv delegates to the same default-slot resolution.
-	envSummary, err := env.service.ResolveRuntimeForEnv(ctx, env.root, "201", "301", prod.ID, 0)
+	// ResolveRuntime delegates to default-env default-slot resolution.
+	envSummary, err := env.service.ResolveRuntime(ctx, env.root, "201", "301", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if envSummary.DeploymentName != naming.DefaultDeploymentSlug || envSummary.ClusterID != prod.DefaultClusterID {
-		t.Fatalf("ResolveRuntimeForEnv summary = %#v", envSummary)
+		t.Fatalf("ResolveRuntime summary = %#v", envSummary)
 	}
 
 	// An unknown non-default deployment slug is ErrNotFound; an invalid slug

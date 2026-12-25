@@ -148,10 +148,10 @@ func (h *GitWebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gitWebhookJSON(w, http.StatusOK, map[string]any{"ignored": true, "reason": "trigger user unavailable"})
 		return
 	}
-	// The 30-table baseline stores the execution policy as the
-	// instance_settings execution_policy group; the live row revision is the
-	// same policy revision every other call site reads through inventory.
-	_, policyRevision, err := inventory.LoadExecutionPolicy(h.DB.WithContext(r.Context()))
+	// Read the live default environment revision so webhook-triggered builds
+	// bind to the same policy revision every other call site resolves.
+	defaultEnv, err := inventory.ResolveDefaultEnvironment(h.DB.WithContext(r.Context()))
+	policyRevision := defaultEnv.Revision
 	if err != nil || policyRevision < 1 {
 		h.Log.Error("git webhook policy revision lookup failed", zap.Error(err))
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)

@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
-	"github.com/yumme-dev/yumme/internal/infra/store/query"
 	"github.com/yumme-dev/yumme/migrations"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -232,32 +231,22 @@ func TestAccessTokenRoundTripAndUniqueness(t *testing.T) {
 	requirePostgresCode(t, db.Create(&model.AccessToken{ID: "503", UserID: "101", Name: "重复摘要", TokenHash: fingerprint("token-501"), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}).Error, "23505")
 }
 
-func TestGeneratedQueryKeepsSerializationAndTransactionBoundary(t *testing.T) {
+// TestPlainGORMRoundTripSmoke verifies basic write/read parity through plain
+// GORM after the generated DAO layer was removed: db.Create must persist a
+// row and db.First must read it back unchanged.
+func TestPlainGORMRoundTripSmoke(t *testing.T) {
 	db := openIsolatedStore(t)
 	createFixture(t, db)
-	ctx := context.Background()
-	queries := query.Use(db)
-	token := &model.AccessToken{ID: "502", UserID: "101", Name: "生成查询", TokenHash: fingerprint("token-502"), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
-	if err := queries.AccessToken.WithContext(ctx).Create(token); err != nil {
+	user := &model.User{ID: "102", Username: "bob", PasswordHash: "test-hash", Status: "ACTIVE", AuthVersion: 1}
+	if err := db.Create(user).Error; err != nil {
 		t.Fatal(err)
 	}
-	got, err := queries.AccessToken.WithContext(ctx).Where(queries.AccessToken.ID.Eq(token.ID)).First()
-	if err != nil || got.Name != "生成查询" {
-		t.Fatalf("生成 DAO 回读错误: %#v, %v", got, err)
-	}
-	rollback := errors.New("撤销事务")
-	err = queries.Transaction(func(tx *query.Query) error {
-		if err := tx.AuditEvent.WithContext(ctx).Create(&model.AuditEvent{ID: "601", ActorID: "101", Action: "account.token.create", ObjectType: "token", ObjectID: token.ID, Result: "SUCCESS"}); err != nil {
-			return err
-		}
-		return rollback
-	})
-	if !errors.Is(err, rollback) {
+	var got model.User
+	if err := db.First(&got, "id = ?", user.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	count, err := queries.AuditEvent.WithContext(ctx).Where(queries.AuditEvent.ID.Eq("601")).Count()
-	if err != nil || count != 0 {
-		t.Fatalf("生成 DAO 未保持事务边界: count=%d, %v", count, err)
+	if got.Username != "bob" || got.Status != "ACTIVE" || got.AuthVersion != 1 {
+		t.Fatalf("GORM 回读错误: %#v", got)
 	}
 }
 
@@ -416,7 +405,7 @@ func TestAuditEventWritesNullActorAndObjectMetadata(t *testing.T) {
 // encrypted_secrets 空串落 NULL、group_key 唯一、revision 默认 1、nil value 落 '{}'。
 func TestInstanceSettingRoundTrip(t *testing.T) {
 	db := openIsolatedStore(t)
-	setting := model.InstanceSetting{ID: "801", GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"max_parallel": "4"}}
+	setting := model.InstanceSetting{ID: "801", GroupKey: model.SettingGroupSecurity, Value: map[string]any{"max_parallel": "4"}}
 	if err := db.Create(&setting).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +426,7 @@ func TestInstanceSettingRoundTrip(t *testing.T) {
 	}
 
 	// group_key 唯一；同组重复插入必须被拒绝。
-	requirePostgresCode(t, db.Create(&model.InstanceSetting{ID: "802", GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{}}).Error, "23505")
+	requirePostgresCode(t, db.Create(&model.InstanceSetting{ID: "802", GroupKey: model.SettingGroupSecurity, Value: map[string]any{}}).Error, "23505")
 
 	// nil value 必须落库为 '{}' 对象（default tag 省略列，数据库默认值生效）。
 	empty := model.InstanceSetting{ID: "803", GroupKey: model.SettingGroupRetention}

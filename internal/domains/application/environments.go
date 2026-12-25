@@ -147,33 +147,15 @@ func enrichAppEnvironments(tx *gorm.DB, workspaceID, applicationID, appName, spa
 			}
 			view.DesiredReplicas = st.DesiredReplicas
 			view.ReadyReplicas = st.ReadyReplicas
-		} else if env.IsDefault {
-			if st, ok := statesByEnv["0"]; ok {
-				view.ObservedState = st.ObservedState
-				if st.ServingReleaseID != nil {
-					view.ServingReleaseID = *st.ServingReleaseID
-				}
-				view.DesiredReplicas = st.DesiredReplicas
-				view.ReadyReplicas = st.ReadyReplicas
-			}
 		}
 
 		if cfg, ok := configsByEnv[env.ID]; ok {
 			view.LatestConfigRevision = cfg.Revision
 			view.LatestConfigConfirmed = cfg.Confirmed
-		} else if env.IsDefault {
-			if cfg, ok := configsByEnv["0"]; ok {
-				view.LatestConfigRevision = cfg.Revision
-				view.LatestConfigConfirmed = cfg.Confirmed
-			}
 		}
 
 		if op, ok := opsByEnv[env.ID]; ok {
 			view.ActiveOperationState = op.State
-		} else if env.IsDefault {
-			if op, ok := opsByEnv["0"]; ok {
-				view.ActiveOperationState = op.State
-			}
 		}
 
 		result = append(result, view)

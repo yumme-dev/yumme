@@ -361,122 +361,6 @@ func (x *ExecutionResources) GetMemoryMib() int64 {
 	return 0
 }
 
-type ExecutionPolicy struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Revision            int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
-	BuildClusterId      string                 `protobuf:"bytes,2,opt,name=build_cluster_id,json=buildClusterId,proto3" json:"build_cluster_id,omitempty"`
-	RuntimeClusterId    string                 `protobuf:"bytes,3,opt,name=runtime_cluster_id,json=runtimeClusterId,proto3" json:"runtime_cluster_id,omitempty"`
-	RegistryId          string                 `protobuf:"bytes,4,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
-	RepositoryPrefix    string                 `protobuf:"bytes,5,opt,name=repository_prefix,json=repositoryPrefix,proto3" json:"repository_prefix,omitempty"`
-	BaseDomain          string                 `protobuf:"bytes,6,opt,name=base_domain,json=baseDomain,proto3" json:"base_domain,omitempty"`
-	ResourceDefault     *ExecutionResources    `protobuf:"bytes,7,opt,name=resource_default,json=resourceDefault,proto3" json:"resource_default,omitempty"`
-	ResourceLimits      *ExecutionResources    `protobuf:"bytes,8,opt,name=resource_limits,json=resourceLimits,proto3" json:"resource_limits,omitempty"`
-	AutoRecoveryEnabled bool                   `protobuf:"varint,9,opt,name=auto_recovery_enabled,json=autoRecoveryEnabled,proto3" json:"auto_recovery_enabled,omitempty"`
-	CreatedAt           string                 `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *ExecutionPolicy) Reset() {
-	*x = ExecutionPolicy{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ExecutionPolicy) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ExecutionPolicy) ProtoMessage() {}
-
-func (x *ExecutionPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ExecutionPolicy.ProtoReflect.Descriptor instead.
-func (*ExecutionPolicy) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *ExecutionPolicy) GetRevision() int64 {
-	if x != nil {
-		return x.Revision
-	}
-	return 0
-}
-
-func (x *ExecutionPolicy) GetBuildClusterId() string {
-	if x != nil {
-		return x.BuildClusterId
-	}
-	return ""
-}
-
-func (x *ExecutionPolicy) GetRuntimeClusterId() string {
-	if x != nil {
-		return x.RuntimeClusterId
-	}
-	return ""
-}
-
-func (x *ExecutionPolicy) GetRegistryId() string {
-	if x != nil {
-		return x.RegistryId
-	}
-	return ""
-}
-
-func (x *ExecutionPolicy) GetRepositoryPrefix() string {
-	if x != nil {
-		return x.RepositoryPrefix
-	}
-	return ""
-}
-
-func (x *ExecutionPolicy) GetBaseDomain() string {
-	if x != nil {
-		return x.BaseDomain
-	}
-	return ""
-}
-
-func (x *ExecutionPolicy) GetResourceDefault() *ExecutionResources {
-	if x != nil {
-		return x.ResourceDefault
-	}
-	return nil
-}
-
-func (x *ExecutionPolicy) GetResourceLimits() *ExecutionResources {
-	if x != nil {
-		return x.ResourceLimits
-	}
-	return nil
-}
-
-func (x *ExecutionPolicy) GetAutoRecoveryEnabled() bool {
-	if x != nil {
-		return x.AutoRecoveryEnabled
-	}
-	return false
-}
-
-func (x *ExecutionPolicy) GetCreatedAt() string {
-	if x != nil {
-		return x.CreatedAt
-	}
-	return ""
-}
-
 type ExecutionSummary struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	PolicyRevision      int64                  `protobuf:"varint,1,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
@@ -502,7 +386,7 @@ type ExecutionSummary struct {
 
 func (x *ExecutionSummary) Reset() {
 	*x = ExecutionSummary{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[4]
+	mi := &file_platform_v1_inventory_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -514,7 +398,7 @@ func (x *ExecutionSummary) String() string {
 func (*ExecutionSummary) ProtoMessage() {}
 
 func (x *ExecutionSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[4]
+	mi := &file_platform_v1_inventory_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -527,7 +411,7 @@ func (x *ExecutionSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecutionSummary.ProtoReflect.Descriptor instead.
 func (*ExecutionSummary) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{4}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ExecutionSummary) GetPolicyRevision() int64 {
@@ -638,7 +522,7 @@ type ListClustersRequest struct {
 
 func (x *ListClustersRequest) Reset() {
 	*x = ListClustersRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[5]
+	mi := &file_platform_v1_inventory_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -650,7 +534,7 @@ func (x *ListClustersRequest) String() string {
 func (*ListClustersRequest) ProtoMessage() {}
 
 func (x *ListClustersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[5]
+	mi := &file_platform_v1_inventory_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -663,7 +547,7 @@ func (x *ListClustersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClustersRequest.ProtoReflect.Descriptor instead.
 func (*ListClustersRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{5}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ListClustersRequest) GetLimit() int32 {
@@ -690,7 +574,7 @@ type ListClustersResponse struct {
 
 func (x *ListClustersResponse) Reset() {
 	*x = ListClustersResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[6]
+	mi := &file_platform_v1_inventory_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -702,7 +586,7 @@ func (x *ListClustersResponse) String() string {
 func (*ListClustersResponse) ProtoMessage() {}
 
 func (x *ListClustersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[6]
+	mi := &file_platform_v1_inventory_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -715,7 +599,7 @@ func (x *ListClustersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClustersResponse.ProtoReflect.Descriptor instead.
 func (*ListClustersResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{6}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ListClustersResponse) GetClusters() []*Cluster {
@@ -741,7 +625,7 @@ type GetClusterRequest struct {
 
 func (x *GetClusterRequest) Reset() {
 	*x = GetClusterRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[7]
+	mi := &file_platform_v1_inventory_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -753,7 +637,7 @@ func (x *GetClusterRequest) String() string {
 func (*GetClusterRequest) ProtoMessage() {}
 
 func (x *GetClusterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[7]
+	mi := &file_platform_v1_inventory_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -766,7 +650,7 @@ func (x *GetClusterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetClusterRequest.ProtoReflect.Descriptor instead.
 func (*GetClusterRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{7}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *GetClusterRequest) GetClusterId() string {
@@ -785,7 +669,7 @@ type GetClusterResponse struct {
 
 func (x *GetClusterResponse) Reset() {
 	*x = GetClusterResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[8]
+	mi := &file_platform_v1_inventory_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -797,7 +681,7 @@ func (x *GetClusterResponse) String() string {
 func (*GetClusterResponse) ProtoMessage() {}
 
 func (x *GetClusterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[8]
+	mi := &file_platform_v1_inventory_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -810,7 +694,7 @@ func (x *GetClusterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetClusterResponse.ProtoReflect.Descriptor instead.
 func (*GetClusterResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{8}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *GetClusterResponse) GetCluster() *Cluster {
@@ -832,7 +716,7 @@ type CreateClusterRequest struct {
 
 func (x *CreateClusterRequest) Reset() {
 	*x = CreateClusterRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[9]
+	mi := &file_platform_v1_inventory_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -844,7 +728,7 @@ func (x *CreateClusterRequest) String() string {
 func (*CreateClusterRequest) ProtoMessage() {}
 
 func (x *CreateClusterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[9]
+	mi := &file_platform_v1_inventory_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -857,7 +741,7 @@ func (x *CreateClusterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateClusterRequest.ProtoReflect.Descriptor instead.
 func (*CreateClusterRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{9}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *CreateClusterRequest) GetName() string {
@@ -897,7 +781,7 @@ type CreateClusterResponse struct {
 
 func (x *CreateClusterResponse) Reset() {
 	*x = CreateClusterResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[10]
+	mi := &file_platform_v1_inventory_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -909,7 +793,7 @@ func (x *CreateClusterResponse) String() string {
 func (*CreateClusterResponse) ProtoMessage() {}
 
 func (x *CreateClusterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[10]
+	mi := &file_platform_v1_inventory_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -922,7 +806,7 @@ func (x *CreateClusterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateClusterResponse.ProtoReflect.Descriptor instead.
 func (*CreateClusterResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{10}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CreateClusterResponse) GetCluster() *Cluster {
@@ -946,7 +830,7 @@ type UpdateClusterRequest struct {
 
 func (x *UpdateClusterRequest) Reset() {
 	*x = UpdateClusterRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[11]
+	mi := &file_platform_v1_inventory_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -958,7 +842,7 @@ func (x *UpdateClusterRequest) String() string {
 func (*UpdateClusterRequest) ProtoMessage() {}
 
 func (x *UpdateClusterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[11]
+	mi := &file_platform_v1_inventory_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -971,7 +855,7 @@ func (x *UpdateClusterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateClusterRequest.ProtoReflect.Descriptor instead.
 func (*UpdateClusterRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{11}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *UpdateClusterRequest) GetClusterId() string {
@@ -1025,7 +909,7 @@ type UpdateClusterResponse struct {
 
 func (x *UpdateClusterResponse) Reset() {
 	*x = UpdateClusterResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[12]
+	mi := &file_platform_v1_inventory_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1037,7 +921,7 @@ func (x *UpdateClusterResponse) String() string {
 func (*UpdateClusterResponse) ProtoMessage() {}
 
 func (x *UpdateClusterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[12]
+	mi := &file_platform_v1_inventory_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1050,7 +934,7 @@ func (x *UpdateClusterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateClusterResponse.ProtoReflect.Descriptor instead.
 func (*UpdateClusterResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{12}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *UpdateClusterResponse) GetCluster() *Cluster {
@@ -1070,7 +954,7 @@ type ListRegistriesRequest struct {
 
 func (x *ListRegistriesRequest) Reset() {
 	*x = ListRegistriesRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[13]
+	mi := &file_platform_v1_inventory_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1082,7 +966,7 @@ func (x *ListRegistriesRequest) String() string {
 func (*ListRegistriesRequest) ProtoMessage() {}
 
 func (x *ListRegistriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[13]
+	mi := &file_platform_v1_inventory_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1095,7 +979,7 @@ func (x *ListRegistriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRegistriesRequest.ProtoReflect.Descriptor instead.
 func (*ListRegistriesRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{13}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ListRegistriesRequest) GetLimit() int32 {
@@ -1122,7 +1006,7 @@ type ListRegistriesResponse struct {
 
 func (x *ListRegistriesResponse) Reset() {
 	*x = ListRegistriesResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[14]
+	mi := &file_platform_v1_inventory_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1134,7 +1018,7 @@ func (x *ListRegistriesResponse) String() string {
 func (*ListRegistriesResponse) ProtoMessage() {}
 
 func (x *ListRegistriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[14]
+	mi := &file_platform_v1_inventory_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1147,7 +1031,7 @@ func (x *ListRegistriesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRegistriesResponse.ProtoReflect.Descriptor instead.
 func (*ListRegistriesResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{14}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ListRegistriesResponse) GetRegistries() []*RegistryConnection {
@@ -1173,7 +1057,7 @@ type GetRegistryRequest struct {
 
 func (x *GetRegistryRequest) Reset() {
 	*x = GetRegistryRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[15]
+	mi := &file_platform_v1_inventory_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1185,7 +1069,7 @@ func (x *GetRegistryRequest) String() string {
 func (*GetRegistryRequest) ProtoMessage() {}
 
 func (x *GetRegistryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[15]
+	mi := &file_platform_v1_inventory_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1198,7 +1082,7 @@ func (x *GetRegistryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRegistryRequest.ProtoReflect.Descriptor instead.
 func (*GetRegistryRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{15}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *GetRegistryRequest) GetRegistryId() string {
@@ -1217,7 +1101,7 @@ type GetRegistryResponse struct {
 
 func (x *GetRegistryResponse) Reset() {
 	*x = GetRegistryResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[16]
+	mi := &file_platform_v1_inventory_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1229,7 +1113,7 @@ func (x *GetRegistryResponse) String() string {
 func (*GetRegistryResponse) ProtoMessage() {}
 
 func (x *GetRegistryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[16]
+	mi := &file_platform_v1_inventory_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1242,7 +1126,7 @@ func (x *GetRegistryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRegistryResponse.ProtoReflect.Descriptor instead.
 func (*GetRegistryResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{16}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *GetRegistryResponse) GetRegistry() *RegistryConnection {
@@ -1265,7 +1149,7 @@ type CreateRegistryRequest struct {
 
 func (x *CreateRegistryRequest) Reset() {
 	*x = CreateRegistryRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[17]
+	mi := &file_platform_v1_inventory_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1277,7 +1161,7 @@ func (x *CreateRegistryRequest) String() string {
 func (*CreateRegistryRequest) ProtoMessage() {}
 
 func (x *CreateRegistryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[17]
+	mi := &file_platform_v1_inventory_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1290,7 +1174,7 @@ func (x *CreateRegistryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateRegistryRequest.ProtoReflect.Descriptor instead.
 func (*CreateRegistryRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{17}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CreateRegistryRequest) GetName() string {
@@ -1337,7 +1221,7 @@ type CreateRegistryResponse struct {
 
 func (x *CreateRegistryResponse) Reset() {
 	*x = CreateRegistryResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[18]
+	mi := &file_platform_v1_inventory_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1349,7 +1233,7 @@ func (x *CreateRegistryResponse) String() string {
 func (*CreateRegistryResponse) ProtoMessage() {}
 
 func (x *CreateRegistryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[18]
+	mi := &file_platform_v1_inventory_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1362,7 +1246,7 @@ func (x *CreateRegistryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateRegistryResponse.ProtoReflect.Descriptor instead.
 func (*CreateRegistryResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{18}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *CreateRegistryResponse) GetRegistry() *RegistryConnection {
@@ -1388,7 +1272,7 @@ type UpdateRegistryRequest struct {
 
 func (x *UpdateRegistryRequest) Reset() {
 	*x = UpdateRegistryRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[19]
+	mi := &file_platform_v1_inventory_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1400,7 +1284,7 @@ func (x *UpdateRegistryRequest) String() string {
 func (*UpdateRegistryRequest) ProtoMessage() {}
 
 func (x *UpdateRegistryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[19]
+	mi := &file_platform_v1_inventory_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1413,7 +1297,7 @@ func (x *UpdateRegistryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateRegistryRequest.ProtoReflect.Descriptor instead.
 func (*UpdateRegistryRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{19}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *UpdateRegistryRequest) GetRegistryId() string {
@@ -1481,7 +1365,7 @@ type UpdateRegistryResponse struct {
 
 func (x *UpdateRegistryResponse) Reset() {
 	*x = UpdateRegistryResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[20]
+	mi := &file_platform_v1_inventory_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1493,7 +1377,7 @@ func (x *UpdateRegistryResponse) String() string {
 func (*UpdateRegistryResponse) ProtoMessage() {}
 
 func (x *UpdateRegistryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[20]
+	mi := &file_platform_v1_inventory_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1506,252 +1390,12 @@ func (x *UpdateRegistryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateRegistryResponse.ProtoReflect.Descriptor instead.
 func (*UpdateRegistryResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{20}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *UpdateRegistryResponse) GetRegistry() *RegistryConnection {
 	if x != nil {
 		return x.Registry
-	}
-	return nil
-}
-
-type GetExecutionPolicyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Revision      int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetExecutionPolicyRequest) Reset() {
-	*x = GetExecutionPolicyRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[21]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetExecutionPolicyRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetExecutionPolicyRequest) ProtoMessage() {}
-
-func (x *GetExecutionPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[21]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetExecutionPolicyRequest.ProtoReflect.Descriptor instead.
-func (*GetExecutionPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{21}
-}
-
-func (x *GetExecutionPolicyRequest) GetRevision() int64 {
-	if x != nil {
-		return x.Revision
-	}
-	return 0
-}
-
-type GetExecutionPolicyResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Policy        *ExecutionPolicy       `protobuf:"bytes,1,opt,name=policy,proto3" json:"policy,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetExecutionPolicyResponse) Reset() {
-	*x = GetExecutionPolicyResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[22]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetExecutionPolicyResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetExecutionPolicyResponse) ProtoMessage() {}
-
-func (x *GetExecutionPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[22]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetExecutionPolicyResponse.ProtoReflect.Descriptor instead.
-func (*GetExecutionPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{22}
-}
-
-func (x *GetExecutionPolicyResponse) GetPolicy() *ExecutionPolicy {
-	if x != nil {
-		return x.Policy
-	}
-	return nil
-}
-
-type SaveExecutionPolicyRequest struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	BuildClusterId      string                 `protobuf:"bytes,1,opt,name=build_cluster_id,json=buildClusterId,proto3" json:"build_cluster_id,omitempty"`
-	RuntimeClusterId    string                 `protobuf:"bytes,2,opt,name=runtime_cluster_id,json=runtimeClusterId,proto3" json:"runtime_cluster_id,omitempty"`
-	RegistryId          string                 `protobuf:"bytes,3,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
-	RepositoryPrefix    string                 `protobuf:"bytes,4,opt,name=repository_prefix,json=repositoryPrefix,proto3" json:"repository_prefix,omitempty"`
-	BaseDomain          string                 `protobuf:"bytes,5,opt,name=base_domain,json=baseDomain,proto3" json:"base_domain,omitempty"`
-	ResourceDefault     *ExecutionResources    `protobuf:"bytes,6,opt,name=resource_default,json=resourceDefault,proto3" json:"resource_default,omitempty"`
-	ResourceLimits      *ExecutionResources    `protobuf:"bytes,7,opt,name=resource_limits,json=resourceLimits,proto3" json:"resource_limits,omitempty"`
-	AutoRecoveryEnabled bool                   `protobuf:"varint,8,opt,name=auto_recovery_enabled,json=autoRecoveryEnabled,proto3" json:"auto_recovery_enabled,omitempty"`
-	ExpectedRevision    int64                  `protobuf:"varint,9,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *SaveExecutionPolicyRequest) Reset() {
-	*x = SaveExecutionPolicyRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[23]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SaveExecutionPolicyRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SaveExecutionPolicyRequest) ProtoMessage() {}
-
-func (x *SaveExecutionPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[23]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SaveExecutionPolicyRequest.ProtoReflect.Descriptor instead.
-func (*SaveExecutionPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{23}
-}
-
-func (x *SaveExecutionPolicyRequest) GetBuildClusterId() string {
-	if x != nil {
-		return x.BuildClusterId
-	}
-	return ""
-}
-
-func (x *SaveExecutionPolicyRequest) GetRuntimeClusterId() string {
-	if x != nil {
-		return x.RuntimeClusterId
-	}
-	return ""
-}
-
-func (x *SaveExecutionPolicyRequest) GetRegistryId() string {
-	if x != nil {
-		return x.RegistryId
-	}
-	return ""
-}
-
-func (x *SaveExecutionPolicyRequest) GetRepositoryPrefix() string {
-	if x != nil {
-		return x.RepositoryPrefix
-	}
-	return ""
-}
-
-func (x *SaveExecutionPolicyRequest) GetBaseDomain() string {
-	if x != nil {
-		return x.BaseDomain
-	}
-	return ""
-}
-
-func (x *SaveExecutionPolicyRequest) GetResourceDefault() *ExecutionResources {
-	if x != nil {
-		return x.ResourceDefault
-	}
-	return nil
-}
-
-func (x *SaveExecutionPolicyRequest) GetResourceLimits() *ExecutionResources {
-	if x != nil {
-		return x.ResourceLimits
-	}
-	return nil
-}
-
-func (x *SaveExecutionPolicyRequest) GetAutoRecoveryEnabled() bool {
-	if x != nil {
-		return x.AutoRecoveryEnabled
-	}
-	return false
-}
-
-func (x *SaveExecutionPolicyRequest) GetExpectedRevision() int64 {
-	if x != nil {
-		return x.ExpectedRevision
-	}
-	return 0
-}
-
-type SaveExecutionPolicyResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Policy        *ExecutionPolicy       `protobuf:"bytes,1,opt,name=policy,proto3" json:"policy,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SaveExecutionPolicyResponse) Reset() {
-	*x = SaveExecutionPolicyResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[24]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SaveExecutionPolicyResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SaveExecutionPolicyResponse) ProtoMessage() {}
-
-func (x *SaveExecutionPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[24]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SaveExecutionPolicyResponse.ProtoReflect.Descriptor instead.
-func (*SaveExecutionPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{24}
-}
-
-func (x *SaveExecutionPolicyResponse) GetPolicy() *ExecutionPolicy {
-	if x != nil {
-		return x.Policy
 	}
 	return nil
 }
@@ -1770,7 +1414,7 @@ type ResolveExecutionRequest struct {
 
 func (x *ResolveExecutionRequest) Reset() {
 	*x = ResolveExecutionRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[25]
+	mi := &file_platform_v1_inventory_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1782,7 +1426,7 @@ func (x *ResolveExecutionRequest) String() string {
 func (*ResolveExecutionRequest) ProtoMessage() {}
 
 func (x *ResolveExecutionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[25]
+	mi := &file_platform_v1_inventory_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1795,7 +1439,7 @@ func (x *ResolveExecutionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveExecutionRequest.ProtoReflect.Descriptor instead.
 func (*ResolveExecutionRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{25}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ResolveExecutionRequest) GetWorkspaceId() string {
@@ -1849,7 +1493,7 @@ type ResolveExecutionResponse struct {
 
 func (x *ResolveExecutionResponse) Reset() {
 	*x = ResolveExecutionResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[26]
+	mi := &file_platform_v1_inventory_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1861,7 +1505,7 @@ func (x *ResolveExecutionResponse) String() string {
 func (*ResolveExecutionResponse) ProtoMessage() {}
 
 func (x *ResolveExecutionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[26]
+	mi := &file_platform_v1_inventory_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1874,7 +1518,7 @@ func (x *ResolveExecutionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveExecutionResponse.ProtoReflect.Descriptor instead.
 func (*ResolveExecutionResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{26}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ResolveExecutionResponse) GetSummary() *ExecutionSummary {
@@ -1894,7 +1538,7 @@ type DomainTLSSecret struct {
 
 func (x *DomainTLSSecret) Reset() {
 	*x = DomainTLSSecret{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[27]
+	mi := &file_platform_v1_inventory_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1906,7 +1550,7 @@ func (x *DomainTLSSecret) String() string {
 func (*DomainTLSSecret) ProtoMessage() {}
 
 func (x *DomainTLSSecret) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[27]
+	mi := &file_platform_v1_inventory_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1919,7 +1563,7 @@ func (x *DomainTLSSecret) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DomainTLSSecret.ProtoReflect.Descriptor instead.
 func (*DomainTLSSecret) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{27}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *DomainTLSSecret) GetDomain() string {
@@ -1947,7 +1591,7 @@ type SetDomainTLSSecretRequest struct {
 
 func (x *SetDomainTLSSecretRequest) Reset() {
 	*x = SetDomainTLSSecretRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[28]
+	mi := &file_platform_v1_inventory_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1959,7 +1603,7 @@ func (x *SetDomainTLSSecretRequest) String() string {
 func (*SetDomainTLSSecretRequest) ProtoMessage() {}
 
 func (x *SetDomainTLSSecretRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[28]
+	mi := &file_platform_v1_inventory_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1972,7 +1616,7 @@ func (x *SetDomainTLSSecretRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDomainTLSSecretRequest.ProtoReflect.Descriptor instead.
 func (*SetDomainTLSSecretRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{28}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *SetDomainTLSSecretRequest) GetDomain() string {
@@ -1998,7 +1642,7 @@ type SetDomainTLSSecretResponse struct {
 
 func (x *SetDomainTLSSecretResponse) Reset() {
 	*x = SetDomainTLSSecretResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[29]
+	mi := &file_platform_v1_inventory_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2010,7 +1654,7 @@ func (x *SetDomainTLSSecretResponse) String() string {
 func (*SetDomainTLSSecretResponse) ProtoMessage() {}
 
 func (x *SetDomainTLSSecretResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[29]
+	mi := &file_platform_v1_inventory_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2023,7 +1667,7 @@ func (x *SetDomainTLSSecretResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDomainTLSSecretResponse.ProtoReflect.Descriptor instead.
 func (*SetDomainTLSSecretResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{29}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *SetDomainTLSSecretResponse) GetBinding() *DomainTLSSecret {
@@ -2042,7 +1686,7 @@ type GetDomainTLSSecretRequest struct {
 
 func (x *GetDomainTLSSecretRequest) Reset() {
 	*x = GetDomainTLSSecretRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[30]
+	mi := &file_platform_v1_inventory_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2054,7 +1698,7 @@ func (x *GetDomainTLSSecretRequest) String() string {
 func (*GetDomainTLSSecretRequest) ProtoMessage() {}
 
 func (x *GetDomainTLSSecretRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[30]
+	mi := &file_platform_v1_inventory_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2067,7 +1711,7 @@ func (x *GetDomainTLSSecretRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDomainTLSSecretRequest.ProtoReflect.Descriptor instead.
 func (*GetDomainTLSSecretRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{30}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *GetDomainTLSSecretRequest) GetDomain() string {
@@ -2086,7 +1730,7 @@ type GetDomainTLSSecretResponse struct {
 
 func (x *GetDomainTLSSecretResponse) Reset() {
 	*x = GetDomainTLSSecretResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[31]
+	mi := &file_platform_v1_inventory_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2098,7 +1742,7 @@ func (x *GetDomainTLSSecretResponse) String() string {
 func (*GetDomainTLSSecretResponse) ProtoMessage() {}
 
 func (x *GetDomainTLSSecretResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[31]
+	mi := &file_platform_v1_inventory_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2111,7 +1755,7 @@ func (x *GetDomainTLSSecretResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDomainTLSSecretResponse.ProtoReflect.Descriptor instead.
 func (*GetDomainTLSSecretResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{31}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *GetDomainTLSSecretResponse) GetBinding() *DomainTLSSecret {
@@ -2132,7 +1776,7 @@ type VerifyRegistryRequest struct {
 
 func (x *VerifyRegistryRequest) Reset() {
 	*x = VerifyRegistryRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[32]
+	mi := &file_platform_v1_inventory_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2144,7 +1788,7 @@ func (x *VerifyRegistryRequest) String() string {
 func (*VerifyRegistryRequest) ProtoMessage() {}
 
 func (x *VerifyRegistryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[32]
+	mi := &file_platform_v1_inventory_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2157,7 +1801,7 @@ func (x *VerifyRegistryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyRegistryRequest.ProtoReflect.Descriptor instead.
 func (*VerifyRegistryRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{32}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *VerifyRegistryRequest) GetRegistryId() string {
@@ -2196,7 +1840,7 @@ type VerifyRegistryResponse struct {
 
 func (x *VerifyRegistryResponse) Reset() {
 	*x = VerifyRegistryResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[33]
+	mi := &file_platform_v1_inventory_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2208,7 +1852,7 @@ func (x *VerifyRegistryResponse) String() string {
 func (*VerifyRegistryResponse) ProtoMessage() {}
 
 func (x *VerifyRegistryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[33]
+	mi := &file_platform_v1_inventory_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2221,7 +1865,7 @@ func (x *VerifyRegistryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyRegistryResponse.ProtoReflect.Descriptor instead.
 func (*VerifyRegistryResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{33}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *VerifyRegistryResponse) GetRegistry() *RegistryConnection {
@@ -2290,7 +1934,7 @@ type RuntimeSetting struct {
 
 func (x *RuntimeSetting) Reset() {
 	*x = RuntimeSetting{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[34]
+	mi := &file_platform_v1_inventory_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2302,7 +1946,7 @@ func (x *RuntimeSetting) String() string {
 func (*RuntimeSetting) ProtoMessage() {}
 
 func (x *RuntimeSetting) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[34]
+	mi := &file_platform_v1_inventory_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2315,7 +1959,7 @@ func (x *RuntimeSetting) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeSetting.ProtoReflect.Descriptor instead.
 func (*RuntimeSetting) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{34}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *RuntimeSetting) GetGroupKey() string {
@@ -2362,7 +2006,7 @@ type GetRuntimeSettingRequest struct {
 
 func (x *GetRuntimeSettingRequest) Reset() {
 	*x = GetRuntimeSettingRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[35]
+	mi := &file_platform_v1_inventory_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2374,7 +2018,7 @@ func (x *GetRuntimeSettingRequest) String() string {
 func (*GetRuntimeSettingRequest) ProtoMessage() {}
 
 func (x *GetRuntimeSettingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[35]
+	mi := &file_platform_v1_inventory_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2387,7 +2031,7 @@ func (x *GetRuntimeSettingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRuntimeSettingRequest.ProtoReflect.Descriptor instead.
 func (*GetRuntimeSettingRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{35}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetRuntimeSettingRequest) GetGroupKey() string {
@@ -2406,7 +2050,7 @@ type GetRuntimeSettingResponse struct {
 
 func (x *GetRuntimeSettingResponse) Reset() {
 	*x = GetRuntimeSettingResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[36]
+	mi := &file_platform_v1_inventory_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2418,7 +2062,7 @@ func (x *GetRuntimeSettingResponse) String() string {
 func (*GetRuntimeSettingResponse) ProtoMessage() {}
 
 func (x *GetRuntimeSettingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[36]
+	mi := &file_platform_v1_inventory_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2431,7 +2075,7 @@ func (x *GetRuntimeSettingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRuntimeSettingResponse.ProtoReflect.Descriptor instead.
 func (*GetRuntimeSettingResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{36}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *GetRuntimeSettingResponse) GetSetting() *RuntimeSetting {
@@ -2457,7 +2101,7 @@ type UpdateRuntimeSettingRequest struct {
 
 func (x *UpdateRuntimeSettingRequest) Reset() {
 	*x = UpdateRuntimeSettingRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[37]
+	mi := &file_platform_v1_inventory_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2469,7 +2113,7 @@ func (x *UpdateRuntimeSettingRequest) String() string {
 func (*UpdateRuntimeSettingRequest) ProtoMessage() {}
 
 func (x *UpdateRuntimeSettingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[37]
+	mi := &file_platform_v1_inventory_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2482,7 +2126,7 @@ func (x *UpdateRuntimeSettingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateRuntimeSettingRequest.ProtoReflect.Descriptor instead.
 func (*UpdateRuntimeSettingRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{37}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *UpdateRuntimeSettingRequest) GetGroupKey() string {
@@ -2529,7 +2173,7 @@ type UpdateRuntimeSettingResponse struct {
 
 func (x *UpdateRuntimeSettingResponse) Reset() {
 	*x = UpdateRuntimeSettingResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[38]
+	mi := &file_platform_v1_inventory_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2541,7 +2185,7 @@ func (x *UpdateRuntimeSettingResponse) String() string {
 func (*UpdateRuntimeSettingResponse) ProtoMessage() {}
 
 func (x *UpdateRuntimeSettingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[38]
+	mi := &file_platform_v1_inventory_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2554,7 +2198,7 @@ func (x *UpdateRuntimeSettingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateRuntimeSettingResponse.ProtoReflect.Descriptor instead.
 func (*UpdateRuntimeSettingResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{38}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *UpdateRuntimeSettingResponse) GetSetting() *RuntimeSetting {
@@ -2592,7 +2236,7 @@ type ClusterMachine struct {
 
 func (x *ClusterMachine) Reset() {
 	*x = ClusterMachine{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[39]
+	mi := &file_platform_v1_inventory_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2604,7 +2248,7 @@ func (x *ClusterMachine) String() string {
 func (*ClusterMachine) ProtoMessage() {}
 
 func (x *ClusterMachine) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[39]
+	mi := &file_platform_v1_inventory_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2617,7 +2261,7 @@ func (x *ClusterMachine) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterMachine.ProtoReflect.Descriptor instead.
 func (*ClusterMachine) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{39}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ClusterMachine) GetUid() string {
@@ -2751,7 +2395,7 @@ type ConfigureClusterMachineBuildRequest struct {
 
 func (x *ConfigureClusterMachineBuildRequest) Reset() {
 	*x = ConfigureClusterMachineBuildRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[40]
+	mi := &file_platform_v1_inventory_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2763,7 +2407,7 @@ func (x *ConfigureClusterMachineBuildRequest) String() string {
 func (*ConfigureClusterMachineBuildRequest) ProtoMessage() {}
 
 func (x *ConfigureClusterMachineBuildRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[40]
+	mi := &file_platform_v1_inventory_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2776,7 +2420,7 @@ func (x *ConfigureClusterMachineBuildRequest) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use ConfigureClusterMachineBuildRequest.ProtoReflect.Descriptor instead.
 func (*ConfigureClusterMachineBuildRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{40}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *ConfigureClusterMachineBuildRequest) GetMachineName() string {
@@ -2816,7 +2460,7 @@ type ConfigureClusterMachineBuildResponse struct {
 
 func (x *ConfigureClusterMachineBuildResponse) Reset() {
 	*x = ConfigureClusterMachineBuildResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[41]
+	mi := &file_platform_v1_inventory_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2828,7 +2472,7 @@ func (x *ConfigureClusterMachineBuildResponse) String() string {
 func (*ConfigureClusterMachineBuildResponse) ProtoMessage() {}
 
 func (x *ConfigureClusterMachineBuildResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[41]
+	mi := &file_platform_v1_inventory_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2841,7 +2485,7 @@ func (x *ConfigureClusterMachineBuildResponse) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use ConfigureClusterMachineBuildResponse.ProtoReflect.Descriptor instead.
 func (*ConfigureClusterMachineBuildResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{41}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ConfigureClusterMachineBuildResponse) GetMachine() *ClusterMachine {
@@ -2859,7 +2503,7 @@ type ListClusterMachinesRequest struct {
 
 func (x *ListClusterMachinesRequest) Reset() {
 	*x = ListClusterMachinesRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[42]
+	mi := &file_platform_v1_inventory_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2871,7 +2515,7 @@ func (x *ListClusterMachinesRequest) String() string {
 func (*ListClusterMachinesRequest) ProtoMessage() {}
 
 func (x *ListClusterMachinesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[42]
+	mi := &file_platform_v1_inventory_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2884,7 +2528,7 @@ func (x *ListClusterMachinesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClusterMachinesRequest.ProtoReflect.Descriptor instead.
 func (*ListClusterMachinesRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{42}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{37}
 }
 
 type ListClusterMachinesResponse struct {
@@ -2899,7 +2543,7 @@ type ListClusterMachinesResponse struct {
 
 func (x *ListClusterMachinesResponse) Reset() {
 	*x = ListClusterMachinesResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[43]
+	mi := &file_platform_v1_inventory_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2911,7 +2555,7 @@ func (x *ListClusterMachinesResponse) String() string {
 func (*ListClusterMachinesResponse) ProtoMessage() {}
 
 func (x *ListClusterMachinesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[43]
+	mi := &file_platform_v1_inventory_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2924,7 +2568,7 @@ func (x *ListClusterMachinesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClusterMachinesResponse.ProtoReflect.Descriptor instead.
 func (*ListClusterMachinesResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{43}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ListClusterMachinesResponse) GetMachines() []*ClusterMachine {
@@ -2974,7 +2618,7 @@ type SystemComponent struct {
 
 func (x *SystemComponent) Reset() {
 	*x = SystemComponent{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[44]
+	mi := &file_platform_v1_inventory_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2986,7 +2630,7 @@ func (x *SystemComponent) String() string {
 func (*SystemComponent) ProtoMessage() {}
 
 func (x *SystemComponent) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[44]
+	mi := &file_platform_v1_inventory_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2999,7 +2643,7 @@ func (x *SystemComponent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SystemComponent.ProtoReflect.Descriptor instead.
 func (*SystemComponent) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{44}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *SystemComponent) GetUid() string {
@@ -3087,7 +2731,7 @@ type ListSystemComponentsRequest struct {
 
 func (x *ListSystemComponentsRequest) Reset() {
 	*x = ListSystemComponentsRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[45]
+	mi := &file_platform_v1_inventory_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3099,7 +2743,7 @@ func (x *ListSystemComponentsRequest) String() string {
 func (*ListSystemComponentsRequest) ProtoMessage() {}
 
 func (x *ListSystemComponentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[45]
+	mi := &file_platform_v1_inventory_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3112,7 +2756,7 @@ func (x *ListSystemComponentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSystemComponentsRequest.ProtoReflect.Descriptor instead.
 func (*ListSystemComponentsRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{45}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{40}
 }
 
 type ListSystemComponentsResponse struct {
@@ -3127,7 +2771,7 @@ type ListSystemComponentsResponse struct {
 
 func (x *ListSystemComponentsResponse) Reset() {
 	*x = ListSystemComponentsResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[46]
+	mi := &file_platform_v1_inventory_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3139,7 +2783,7 @@ func (x *ListSystemComponentsResponse) String() string {
 func (*ListSystemComponentsResponse) ProtoMessage() {}
 
 func (x *ListSystemComponentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[46]
+	mi := &file_platform_v1_inventory_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3152,7 +2796,7 @@ func (x *ListSystemComponentsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSystemComponentsResponse.ProtoReflect.Descriptor instead.
 func (*ListSystemComponentsResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{46}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ListSystemComponentsResponse) GetComponents() []*SystemComponent {
@@ -3196,7 +2840,7 @@ type ReadSystemComponentLogsRequest struct {
 
 func (x *ReadSystemComponentLogsRequest) Reset() {
 	*x = ReadSystemComponentLogsRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[47]
+	mi := &file_platform_v1_inventory_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3208,7 +2852,7 @@ func (x *ReadSystemComponentLogsRequest) String() string {
 func (*ReadSystemComponentLogsRequest) ProtoMessage() {}
 
 func (x *ReadSystemComponentLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[47]
+	mi := &file_platform_v1_inventory_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3221,7 +2865,7 @@ func (x *ReadSystemComponentLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadSystemComponentLogsRequest.ProtoReflect.Descriptor instead.
 func (*ReadSystemComponentLogsRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{47}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ReadSystemComponentLogsRequest) GetNamespace() string {
@@ -3270,7 +2914,7 @@ type ReadSystemComponentLogsResponse struct {
 
 func (x *ReadSystemComponentLogsResponse) Reset() {
 	*x = ReadSystemComponentLogsResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[48]
+	mi := &file_platform_v1_inventory_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3282,7 +2926,7 @@ func (x *ReadSystemComponentLogsResponse) String() string {
 func (*ReadSystemComponentLogsResponse) ProtoMessage() {}
 
 func (x *ReadSystemComponentLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[48]
+	mi := &file_platform_v1_inventory_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3295,7 +2939,7 @@ func (x *ReadSystemComponentLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadSystemComponentLogsResponse.ProtoReflect.Descriptor instead.
 func (*ReadSystemComponentLogsResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{48}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ReadSystemComponentLogsResponse) GetContent() string {
@@ -3329,7 +2973,7 @@ type PruneBuildCacheRequest struct {
 
 func (x *PruneBuildCacheRequest) Reset() {
 	*x = PruneBuildCacheRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[49]
+	mi := &file_platform_v1_inventory_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3341,7 +2985,7 @@ func (x *PruneBuildCacheRequest) String() string {
 func (*PruneBuildCacheRequest) ProtoMessage() {}
 
 func (x *PruneBuildCacheRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[49]
+	mi := &file_platform_v1_inventory_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3354,7 +2998,7 @@ func (x *PruneBuildCacheRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PruneBuildCacheRequest.ProtoReflect.Descriptor instead.
 func (*PruneBuildCacheRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{49}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *PruneBuildCacheRequest) GetMachineName() string {
@@ -3384,7 +3028,7 @@ type BuildCachePruneTarget struct {
 
 func (x *BuildCachePruneTarget) Reset() {
 	*x = BuildCachePruneTarget{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[50]
+	mi := &file_platform_v1_inventory_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3396,7 +3040,7 @@ func (x *BuildCachePruneTarget) String() string {
 func (*BuildCachePruneTarget) ProtoMessage() {}
 
 func (x *BuildCachePruneTarget) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[50]
+	mi := &file_platform_v1_inventory_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3409,7 +3053,7 @@ func (x *BuildCachePruneTarget) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildCachePruneTarget.ProtoReflect.Descriptor instead.
 func (*BuildCachePruneTarget) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{50}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *BuildCachePruneTarget) GetMachineName() string {
@@ -3457,7 +3101,7 @@ type PruneBuildCacheResponse struct {
 
 func (x *PruneBuildCacheResponse) Reset() {
 	*x = PruneBuildCacheResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[51]
+	mi := &file_platform_v1_inventory_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3469,7 +3113,7 @@ func (x *PruneBuildCacheResponse) String() string {
 func (*PruneBuildCacheResponse) ProtoMessage() {}
 
 func (x *PruneBuildCacheResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[51]
+	mi := &file_platform_v1_inventory_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3482,7 +3126,7 @@ func (x *PruneBuildCacheResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PruneBuildCacheResponse.ProtoReflect.Descriptor instead.
 func (*PruneBuildCacheResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{51}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *PruneBuildCacheResponse) GetResults() []*BuildCachePruneTarget {
@@ -3508,7 +3152,7 @@ type CheckPlatformUpgradeRequest struct {
 
 func (x *CheckPlatformUpgradeRequest) Reset() {
 	*x = CheckPlatformUpgradeRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[52]
+	mi := &file_platform_v1_inventory_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3520,7 +3164,7 @@ func (x *CheckPlatformUpgradeRequest) String() string {
 func (*CheckPlatformUpgradeRequest) ProtoMessage() {}
 
 func (x *CheckPlatformUpgradeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[52]
+	mi := &file_platform_v1_inventory_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3533,7 +3177,7 @@ func (x *CheckPlatformUpgradeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckPlatformUpgradeRequest.ProtoReflect.Descriptor instead.
 func (*CheckPlatformUpgradeRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{52}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *CheckPlatformUpgradeRequest) GetForceRefresh() bool {
@@ -3562,7 +3206,7 @@ type CheckPlatformUpgradeResponse struct {
 
 func (x *CheckPlatformUpgradeResponse) Reset() {
 	*x = CheckPlatformUpgradeResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[53]
+	mi := &file_platform_v1_inventory_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3574,7 +3218,7 @@ func (x *CheckPlatformUpgradeResponse) String() string {
 func (*CheckPlatformUpgradeResponse) ProtoMessage() {}
 
 func (x *CheckPlatformUpgradeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[53]
+	mi := &file_platform_v1_inventory_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3587,7 +3231,7 @@ func (x *CheckPlatformUpgradeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckPlatformUpgradeResponse.ProtoReflect.Descriptor instead.
 func (*CheckPlatformUpgradeResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{53}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *CheckPlatformUpgradeResponse) GetCurrentVersion() string {
@@ -3676,7 +3320,7 @@ type TriggerPlatformUpgradeRequest struct {
 
 func (x *TriggerPlatformUpgradeRequest) Reset() {
 	*x = TriggerPlatformUpgradeRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[54]
+	mi := &file_platform_v1_inventory_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3688,7 +3332,7 @@ func (x *TriggerPlatformUpgradeRequest) String() string {
 func (*TriggerPlatformUpgradeRequest) ProtoMessage() {}
 
 func (x *TriggerPlatformUpgradeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[54]
+	mi := &file_platform_v1_inventory_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3701,7 +3345,7 @@ func (x *TriggerPlatformUpgradeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TriggerPlatformUpgradeRequest.ProtoReflect.Descriptor instead.
 func (*TriggerPlatformUpgradeRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{54}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *TriggerPlatformUpgradeRequest) GetTargetVersion() string {
@@ -3724,7 +3368,7 @@ type TriggerPlatformUpgradeResponse struct {
 
 func (x *TriggerPlatformUpgradeResponse) Reset() {
 	*x = TriggerPlatformUpgradeResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[55]
+	mi := &file_platform_v1_inventory_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3736,7 +3380,7 @@ func (x *TriggerPlatformUpgradeResponse) String() string {
 func (*TriggerPlatformUpgradeResponse) ProtoMessage() {}
 
 func (x *TriggerPlatformUpgradeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[55]
+	mi := &file_platform_v1_inventory_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3749,7 +3393,7 @@ func (x *TriggerPlatformUpgradeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TriggerPlatformUpgradeResponse.ProtoReflect.Descriptor instead.
 func (*TriggerPlatformUpgradeResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{55}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *TriggerPlatformUpgradeResponse) GetTargetVersion() string {
@@ -3799,7 +3443,7 @@ type EnvironmentCluster struct {
 
 func (x *EnvironmentCluster) Reset() {
 	*x = EnvironmentCluster{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[56]
+	mi := &file_platform_v1_inventory_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3811,7 +3455,7 @@ func (x *EnvironmentCluster) String() string {
 func (*EnvironmentCluster) ProtoMessage() {}
 
 func (x *EnvironmentCluster) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[56]
+	mi := &file_platform_v1_inventory_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3824,7 +3468,7 @@ func (x *EnvironmentCluster) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnvironmentCluster.ProtoReflect.Descriptor instead.
 func (*EnvironmentCluster) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{56}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *EnvironmentCluster) GetClusterId() string {
@@ -3878,7 +3522,7 @@ type Environment struct {
 
 func (x *Environment) Reset() {
 	*x = Environment{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[57]
+	mi := &file_platform_v1_inventory_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3890,7 +3534,7 @@ func (x *Environment) String() string {
 func (*Environment) ProtoMessage() {}
 
 func (x *Environment) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[57]
+	mi := &file_platform_v1_inventory_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3903,7 +3547,7 @@ func (x *Environment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Environment.ProtoReflect.Descriptor instead.
 func (*Environment) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{57}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *Environment) GetId() string {
@@ -4047,7 +3691,7 @@ type ListEnvironmentsRequest struct {
 
 func (x *ListEnvironmentsRequest) Reset() {
 	*x = ListEnvironmentsRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[58]
+	mi := &file_platform_v1_inventory_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4059,7 +3703,7 @@ func (x *ListEnvironmentsRequest) String() string {
 func (*ListEnvironmentsRequest) ProtoMessage() {}
 
 func (x *ListEnvironmentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[58]
+	mi := &file_platform_v1_inventory_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4072,7 +3716,7 @@ func (x *ListEnvironmentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEnvironmentsRequest.ProtoReflect.Descriptor instead.
 func (*ListEnvironmentsRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{58}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{53}
 }
 
 type ListEnvironmentsResponse struct {
@@ -4084,7 +3728,7 @@ type ListEnvironmentsResponse struct {
 
 func (x *ListEnvironmentsResponse) Reset() {
 	*x = ListEnvironmentsResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[59]
+	mi := &file_platform_v1_inventory_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4096,7 +3740,7 @@ func (x *ListEnvironmentsResponse) String() string {
 func (*ListEnvironmentsResponse) ProtoMessage() {}
 
 func (x *ListEnvironmentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[59]
+	mi := &file_platform_v1_inventory_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4109,7 +3753,7 @@ func (x *ListEnvironmentsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEnvironmentsResponse.ProtoReflect.Descriptor instead.
 func (*ListEnvironmentsResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{59}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ListEnvironmentsResponse) GetEnvironments() []*Environment {
@@ -4141,7 +3785,7 @@ type CreateEnvironmentRequest struct {
 
 func (x *CreateEnvironmentRequest) Reset() {
 	*x = CreateEnvironmentRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[60]
+	mi := &file_platform_v1_inventory_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4153,7 +3797,7 @@ func (x *CreateEnvironmentRequest) String() string {
 func (*CreateEnvironmentRequest) ProtoMessage() {}
 
 func (x *CreateEnvironmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[60]
+	mi := &file_platform_v1_inventory_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4166,7 +3810,7 @@ func (x *CreateEnvironmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateEnvironmentRequest.ProtoReflect.Descriptor instead.
 func (*CreateEnvironmentRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{60}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *CreateEnvironmentRequest) GetSlug() string {
@@ -4276,7 +3920,7 @@ type CreateEnvironmentResponse struct {
 
 func (x *CreateEnvironmentResponse) Reset() {
 	*x = CreateEnvironmentResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[61]
+	mi := &file_platform_v1_inventory_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4288,7 +3932,7 @@ func (x *CreateEnvironmentResponse) String() string {
 func (*CreateEnvironmentResponse) ProtoMessage() {}
 
 func (x *CreateEnvironmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[61]
+	mi := &file_platform_v1_inventory_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4301,7 +3945,7 @@ func (x *CreateEnvironmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateEnvironmentResponse.ProtoReflect.Descriptor instead.
 func (*CreateEnvironmentResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{61}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *CreateEnvironmentResponse) GetEnvironment() *Environment {
@@ -4335,7 +3979,7 @@ type UpdateEnvironmentRequest struct {
 
 func (x *UpdateEnvironmentRequest) Reset() {
 	*x = UpdateEnvironmentRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[62]
+	mi := &file_platform_v1_inventory_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4347,7 +3991,7 @@ func (x *UpdateEnvironmentRequest) String() string {
 func (*UpdateEnvironmentRequest) ProtoMessage() {}
 
 func (x *UpdateEnvironmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[62]
+	mi := &file_platform_v1_inventory_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4360,7 +4004,7 @@ func (x *UpdateEnvironmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateEnvironmentRequest.ProtoReflect.Descriptor instead.
 func (*UpdateEnvironmentRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{62}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *UpdateEnvironmentRequest) GetEnvironmentId() string {
@@ -4470,7 +4114,7 @@ type UpdateEnvironmentResponse struct {
 
 func (x *UpdateEnvironmentResponse) Reset() {
 	*x = UpdateEnvironmentResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[63]
+	mi := &file_platform_v1_inventory_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4482,7 +4126,7 @@ func (x *UpdateEnvironmentResponse) String() string {
 func (*UpdateEnvironmentResponse) ProtoMessage() {}
 
 func (x *UpdateEnvironmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[63]
+	mi := &file_platform_v1_inventory_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4495,7 +4139,7 @@ func (x *UpdateEnvironmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateEnvironmentResponse.ProtoReflect.Descriptor instead.
 func (*UpdateEnvironmentResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{63}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *UpdateEnvironmentResponse) GetEnvironment() *Environment {
@@ -4514,7 +4158,7 @@ type DeleteEnvironmentRequest struct {
 
 func (x *DeleteEnvironmentRequest) Reset() {
 	*x = DeleteEnvironmentRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[64]
+	mi := &file_platform_v1_inventory_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4526,7 +4170,7 @@ func (x *DeleteEnvironmentRequest) String() string {
 func (*DeleteEnvironmentRequest) ProtoMessage() {}
 
 func (x *DeleteEnvironmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[64]
+	mi := &file_platform_v1_inventory_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4539,7 +4183,7 @@ func (x *DeleteEnvironmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEnvironmentRequest.ProtoReflect.Descriptor instead.
 func (*DeleteEnvironmentRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{64}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *DeleteEnvironmentRequest) GetEnvironmentId() string {
@@ -4557,7 +4201,7 @@ type DeleteEnvironmentResponse struct {
 
 func (x *DeleteEnvironmentResponse) Reset() {
 	*x = DeleteEnvironmentResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[65]
+	mi := &file_platform_v1_inventory_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4569,7 +4213,7 @@ func (x *DeleteEnvironmentResponse) String() string {
 func (*DeleteEnvironmentResponse) ProtoMessage() {}
 
 func (x *DeleteEnvironmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[65]
+	mi := &file_platform_v1_inventory_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4582,7 +4226,7 @@ func (x *DeleteEnvironmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEnvironmentResponse.ProtoReflect.Descriptor instead.
 func (*DeleteEnvironmentResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{65}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{60}
 }
 
 // Move the built-in default marker to another environment atomically; the
@@ -4596,7 +4240,7 @@ type SetDefaultEnvironmentRequest struct {
 
 func (x *SetDefaultEnvironmentRequest) Reset() {
 	*x = SetDefaultEnvironmentRequest{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[66]
+	mi := &file_platform_v1_inventory_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4608,7 +4252,7 @@ func (x *SetDefaultEnvironmentRequest) String() string {
 func (*SetDefaultEnvironmentRequest) ProtoMessage() {}
 
 func (x *SetDefaultEnvironmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[66]
+	mi := &file_platform_v1_inventory_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4621,7 +4265,7 @@ func (x *SetDefaultEnvironmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDefaultEnvironmentRequest.ProtoReflect.Descriptor instead.
 func (*SetDefaultEnvironmentRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{66}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *SetDefaultEnvironmentRequest) GetEnvironmentId() string {
@@ -4640,7 +4284,7 @@ type SetDefaultEnvironmentResponse struct {
 
 func (x *SetDefaultEnvironmentResponse) Reset() {
 	*x = SetDefaultEnvironmentResponse{}
-	mi := &file_platform_v1_inventory_proto_msgTypes[67]
+	mi := &file_platform_v1_inventory_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4652,7 +4296,7 @@ func (x *SetDefaultEnvironmentResponse) String() string {
 func (*SetDefaultEnvironmentResponse) ProtoMessage() {}
 
 func (x *SetDefaultEnvironmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_inventory_proto_msgTypes[67]
+	mi := &file_platform_v1_inventory_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4665,7 +4309,7 @@ func (x *SetDefaultEnvironmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDefaultEnvironmentResponse.ProtoReflect.Descriptor instead.
 func (*SetDefaultEnvironmentResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{67}
+	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *SetDefaultEnvironmentResponse) GetEnvironment() *Environment {
@@ -4717,22 +4361,7 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\n" +
 	"cpu_millis\x18\x01 \x01(\x03R\tcpuMillis\x12\x1d\n" +
 	"\n" +
-	"memory_mib\x18\x02 \x01(\x03R\tmemoryMib\"\xdd\x03\n" +
-	"\x0fExecutionPolicy\x12\x1a\n" +
-	"\brevision\x18\x01 \x01(\x03R\brevision\x12(\n" +
-	"\x10build_cluster_id\x18\x02 \x01(\tR\x0ebuildClusterId\x12,\n" +
-	"\x12runtime_cluster_id\x18\x03 \x01(\tR\x10runtimeClusterId\x12\x1f\n" +
-	"\vregistry_id\x18\x04 \x01(\tR\n" +
-	"registryId\x12+\n" +
-	"\x11repository_prefix\x18\x05 \x01(\tR\x10repositoryPrefix\x12\x1f\n" +
-	"\vbase_domain\x18\x06 \x01(\tR\n" +
-	"baseDomain\x12J\n" +
-	"\x10resource_default\x18\a \x01(\v2\x1f.platform.v1.ExecutionResourcesR\x0fresourceDefault\x12H\n" +
-	"\x0fresource_limits\x18\b \x01(\v2\x1f.platform.v1.ExecutionResourcesR\x0eresourceLimits\x122\n" +
-	"\x15auto_recovery_enabled\x18\t \x01(\bR\x13autoRecoveryEnabled\x12\x1d\n" +
-	"\n" +
-	"created_at\x18\n" +
-	" \x01(\tR\tcreatedAt\"\xde\x04\n" +
+	"memory_mib\x18\x02 \x01(\x03R\tmemoryMib\"\xde\x04\n" +
 	"\x10ExecutionSummary\x12'\n" +
 	"\x0fpolicy_revision\x18\x01 \x01(\x03R\x0epolicyRevision\x12\x1a\n" +
 	"\bplatform\x18\x02 \x01(\tR\bplatform\x12\x1d\n" +
@@ -4814,25 +4443,7 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\t_usernameB\v\n" +
 	"\t_password\"U\n" +
 	"\x16UpdateRegistryResponse\x12;\n" +
-	"\bregistry\x18\x01 \x01(\v2\x1f.platform.v1.RegistryConnectionR\bregistry\"7\n" +
-	"\x19GetExecutionPolicyRequest\x12\x1a\n" +
-	"\brevision\x18\x01 \x01(\x03R\brevision\"R\n" +
-	"\x1aGetExecutionPolicyResponse\x124\n" +
-	"\x06policy\x18\x01 \x01(\v2\x1c.platform.v1.ExecutionPolicyR\x06policy\"\xda\x03\n" +
-	"\x1aSaveExecutionPolicyRequest\x12(\n" +
-	"\x10build_cluster_id\x18\x01 \x01(\tR\x0ebuildClusterId\x12,\n" +
-	"\x12runtime_cluster_id\x18\x02 \x01(\tR\x10runtimeClusterId\x12\x1f\n" +
-	"\vregistry_id\x18\x03 \x01(\tR\n" +
-	"registryId\x12+\n" +
-	"\x11repository_prefix\x18\x04 \x01(\tR\x10repositoryPrefix\x12\x1f\n" +
-	"\vbase_domain\x18\x05 \x01(\tR\n" +
-	"baseDomain\x12J\n" +
-	"\x10resource_default\x18\x06 \x01(\v2\x1f.platform.v1.ExecutionResourcesR\x0fresourceDefault\x12H\n" +
-	"\x0fresource_limits\x18\a \x01(\v2\x1f.platform.v1.ExecutionResourcesR\x0eresourceLimits\x122\n" +
-	"\x15auto_recovery_enabled\x18\b \x01(\bR\x13autoRecoveryEnabled\x12+\n" +
-	"\x11expected_revision\x18\t \x01(\x03R\x10expectedRevision\"S\n" +
-	"\x1bSaveExecutionPolicyResponse\x124\n" +
-	"\x06policy\x18\x01 \x01(\v2\x1c.platform.v1.ExecutionPolicyR\x06policy\"\x87\x02\n" +
+	"\bregistry\x18\x01 \x01(\v2\x1f.platform.v1.RegistryConnectionR\bregistry\"\x87\x02\n" +
 	"\x17ResolveExecutionRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x128\n" +
@@ -5090,7 +4701,7 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x1cSetDefaultEnvironmentRequest\x12%\n" +
 	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\"[\n" +
 	"\x1dSetDefaultEnvironmentResponse\x12:\n" +
-	"\venvironment\x18\x01 \x01(\v2\x18.platform.v1.EnvironmentR\venvironment2\x83\x16\n" +
+	"\venvironment\x18\x01 \x01(\v2\x18.platform.v1.EnvironmentR\venvironment2\xb2\x14\n" +
 	"\x10InventoryService\x12h\n" +
 	"\x13ListClusterMachines\x12'.platform.v1.ListClusterMachinesRequest\x1a(.platform.v1.ListClusterMachinesResponse\x12\x83\x01\n" +
 	"\x1cConfigureClusterMachineBuild\x120.platform.v1.ConfigureClusterMachineBuildRequest\x1a1.platform.v1.ConfigureClusterMachineBuildResponse\x12S\n" +
@@ -5102,9 +4713,7 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x0eListRegistries\x12\".platform.v1.ListRegistriesRequest\x1a#.platform.v1.ListRegistriesResponse\x12P\n" +
 	"\vGetRegistry\x12\x1f.platform.v1.GetRegistryRequest\x1a .platform.v1.GetRegistryResponse\x12Y\n" +
 	"\x0eCreateRegistry\x12\".platform.v1.CreateRegistryRequest\x1a#.platform.v1.CreateRegistryResponse\x12Y\n" +
-	"\x0eUpdateRegistry\x12\".platform.v1.UpdateRegistryRequest\x1a#.platform.v1.UpdateRegistryResponse\x12e\n" +
-	"\x12GetExecutionPolicy\x12&.platform.v1.GetExecutionPolicyRequest\x1a'.platform.v1.GetExecutionPolicyResponse\x12h\n" +
-	"\x13SaveExecutionPolicy\x12'.platform.v1.SaveExecutionPolicyRequest\x1a(.platform.v1.SaveExecutionPolicyResponse\x12_\n" +
+	"\x0eUpdateRegistry\x12\".platform.v1.UpdateRegistryRequest\x1a#.platform.v1.UpdateRegistryResponse\x12_\n" +
 	"\x10ResolveExecution\x12$.platform.v1.ResolveExecutionRequest\x1a%.platform.v1.ResolveExecutionResponse\x12e\n" +
 	"\x12SetDomainTLSSecret\x12&.platform.v1.SetDomainTLSSecretRequest\x1a'.platform.v1.SetDomainTLSSecretResponse\x12e\n" +
 	"\x12GetDomainTLSSecret\x12&.platform.v1.GetDomainTLSSecretRequest\x1a'.platform.v1.GetDomainTLSSecretResponse\x12Y\n" +
@@ -5134,178 +4743,163 @@ func file_platform_v1_inventory_proto_rawDescGZIP() []byte {
 	return file_platform_v1_inventory_proto_rawDescData
 }
 
-var file_platform_v1_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 69)
+var file_platform_v1_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 64)
 var file_platform_v1_inventory_proto_goTypes = []any{
 	(*Cluster)(nil),                              // 0: platform.v1.Cluster
 	(*RegistryConnection)(nil),                   // 1: platform.v1.RegistryConnection
 	(*ExecutionResources)(nil),                   // 2: platform.v1.ExecutionResources
-	(*ExecutionPolicy)(nil),                      // 3: platform.v1.ExecutionPolicy
-	(*ExecutionSummary)(nil),                     // 4: platform.v1.ExecutionSummary
-	(*ListClustersRequest)(nil),                  // 5: platform.v1.ListClustersRequest
-	(*ListClustersResponse)(nil),                 // 6: platform.v1.ListClustersResponse
-	(*GetClusterRequest)(nil),                    // 7: platform.v1.GetClusterRequest
-	(*GetClusterResponse)(nil),                   // 8: platform.v1.GetClusterResponse
-	(*CreateClusterRequest)(nil),                 // 9: platform.v1.CreateClusterRequest
-	(*CreateClusterResponse)(nil),                // 10: platform.v1.CreateClusterResponse
-	(*UpdateClusterRequest)(nil),                 // 11: platform.v1.UpdateClusterRequest
-	(*UpdateClusterResponse)(nil),                // 12: platform.v1.UpdateClusterResponse
-	(*ListRegistriesRequest)(nil),                // 13: platform.v1.ListRegistriesRequest
-	(*ListRegistriesResponse)(nil),               // 14: platform.v1.ListRegistriesResponse
-	(*GetRegistryRequest)(nil),                   // 15: platform.v1.GetRegistryRequest
-	(*GetRegistryResponse)(nil),                  // 16: platform.v1.GetRegistryResponse
-	(*CreateRegistryRequest)(nil),                // 17: platform.v1.CreateRegistryRequest
-	(*CreateRegistryResponse)(nil),               // 18: platform.v1.CreateRegistryResponse
-	(*UpdateRegistryRequest)(nil),                // 19: platform.v1.UpdateRegistryRequest
-	(*UpdateRegistryResponse)(nil),               // 20: platform.v1.UpdateRegistryResponse
-	(*GetExecutionPolicyRequest)(nil),            // 21: platform.v1.GetExecutionPolicyRequest
-	(*GetExecutionPolicyResponse)(nil),           // 22: platform.v1.GetExecutionPolicyResponse
-	(*SaveExecutionPolicyRequest)(nil),           // 23: platform.v1.SaveExecutionPolicyRequest
-	(*SaveExecutionPolicyResponse)(nil),          // 24: platform.v1.SaveExecutionPolicyResponse
-	(*ResolveExecutionRequest)(nil),              // 25: platform.v1.ResolveExecutionRequest
-	(*ResolveExecutionResponse)(nil),             // 26: platform.v1.ResolveExecutionResponse
-	(*DomainTLSSecret)(nil),                      // 27: platform.v1.DomainTLSSecret
-	(*SetDomainTLSSecretRequest)(nil),            // 28: platform.v1.SetDomainTLSSecretRequest
-	(*SetDomainTLSSecretResponse)(nil),           // 29: platform.v1.SetDomainTLSSecretResponse
-	(*GetDomainTLSSecretRequest)(nil),            // 30: platform.v1.GetDomainTLSSecretRequest
-	(*GetDomainTLSSecretResponse)(nil),           // 31: platform.v1.GetDomainTLSSecretResponse
-	(*VerifyRegistryRequest)(nil),                // 32: platform.v1.VerifyRegistryRequest
-	(*VerifyRegistryResponse)(nil),               // 33: platform.v1.VerifyRegistryResponse
-	(*RuntimeSetting)(nil),                       // 34: platform.v1.RuntimeSetting
-	(*GetRuntimeSettingRequest)(nil),             // 35: platform.v1.GetRuntimeSettingRequest
-	(*GetRuntimeSettingResponse)(nil),            // 36: platform.v1.GetRuntimeSettingResponse
-	(*UpdateRuntimeSettingRequest)(nil),          // 37: platform.v1.UpdateRuntimeSettingRequest
-	(*UpdateRuntimeSettingResponse)(nil),         // 38: platform.v1.UpdateRuntimeSettingResponse
-	(*ClusterMachine)(nil),                       // 39: platform.v1.ClusterMachine
-	(*ConfigureClusterMachineBuildRequest)(nil),  // 40: platform.v1.ConfigureClusterMachineBuildRequest
-	(*ConfigureClusterMachineBuildResponse)(nil), // 41: platform.v1.ConfigureClusterMachineBuildResponse
-	(*ListClusterMachinesRequest)(nil),           // 42: platform.v1.ListClusterMachinesRequest
-	(*ListClusterMachinesResponse)(nil),          // 43: platform.v1.ListClusterMachinesResponse
-	(*SystemComponent)(nil),                      // 44: platform.v1.SystemComponent
-	(*ListSystemComponentsRequest)(nil),          // 45: platform.v1.ListSystemComponentsRequest
-	(*ListSystemComponentsResponse)(nil),         // 46: platform.v1.ListSystemComponentsResponse
-	(*ReadSystemComponentLogsRequest)(nil),       // 47: platform.v1.ReadSystemComponentLogsRequest
-	(*ReadSystemComponentLogsResponse)(nil),      // 48: platform.v1.ReadSystemComponentLogsResponse
-	(*PruneBuildCacheRequest)(nil),               // 49: platform.v1.PruneBuildCacheRequest
-	(*BuildCachePruneTarget)(nil),                // 50: platform.v1.BuildCachePruneTarget
-	(*PruneBuildCacheResponse)(nil),              // 51: platform.v1.PruneBuildCacheResponse
-	(*CheckPlatformUpgradeRequest)(nil),          // 52: platform.v1.CheckPlatformUpgradeRequest
-	(*CheckPlatformUpgradeResponse)(nil),         // 53: platform.v1.CheckPlatformUpgradeResponse
-	(*TriggerPlatformUpgradeRequest)(nil),        // 54: platform.v1.TriggerPlatformUpgradeRequest
-	(*TriggerPlatformUpgradeResponse)(nil),       // 55: platform.v1.TriggerPlatformUpgradeResponse
-	(*EnvironmentCluster)(nil),                   // 56: platform.v1.EnvironmentCluster
-	(*Environment)(nil),                          // 57: platform.v1.Environment
-	(*ListEnvironmentsRequest)(nil),              // 58: platform.v1.ListEnvironmentsRequest
-	(*ListEnvironmentsResponse)(nil),             // 59: platform.v1.ListEnvironmentsResponse
-	(*CreateEnvironmentRequest)(nil),             // 60: platform.v1.CreateEnvironmentRequest
-	(*CreateEnvironmentResponse)(nil),            // 61: platform.v1.CreateEnvironmentResponse
-	(*UpdateEnvironmentRequest)(nil),             // 62: platform.v1.UpdateEnvironmentRequest
-	(*UpdateEnvironmentResponse)(nil),            // 63: platform.v1.UpdateEnvironmentResponse
-	(*DeleteEnvironmentRequest)(nil),             // 64: platform.v1.DeleteEnvironmentRequest
-	(*DeleteEnvironmentResponse)(nil),            // 65: platform.v1.DeleteEnvironmentResponse
-	(*SetDefaultEnvironmentRequest)(nil),         // 66: platform.v1.SetDefaultEnvironmentRequest
-	(*SetDefaultEnvironmentResponse)(nil),        // 67: platform.v1.SetDefaultEnvironmentResponse
-	nil,                                          // 68: platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
+	(*ExecutionSummary)(nil),                     // 3: platform.v1.ExecutionSummary
+	(*ListClustersRequest)(nil),                  // 4: platform.v1.ListClustersRequest
+	(*ListClustersResponse)(nil),                 // 5: platform.v1.ListClustersResponse
+	(*GetClusterRequest)(nil),                    // 6: platform.v1.GetClusterRequest
+	(*GetClusterResponse)(nil),                   // 7: platform.v1.GetClusterResponse
+	(*CreateClusterRequest)(nil),                 // 8: platform.v1.CreateClusterRequest
+	(*CreateClusterResponse)(nil),                // 9: platform.v1.CreateClusterResponse
+	(*UpdateClusterRequest)(nil),                 // 10: platform.v1.UpdateClusterRequest
+	(*UpdateClusterResponse)(nil),                // 11: platform.v1.UpdateClusterResponse
+	(*ListRegistriesRequest)(nil),                // 12: platform.v1.ListRegistriesRequest
+	(*ListRegistriesResponse)(nil),               // 13: platform.v1.ListRegistriesResponse
+	(*GetRegistryRequest)(nil),                   // 14: platform.v1.GetRegistryRequest
+	(*GetRegistryResponse)(nil),                  // 15: platform.v1.GetRegistryResponse
+	(*CreateRegistryRequest)(nil),                // 16: platform.v1.CreateRegistryRequest
+	(*CreateRegistryResponse)(nil),               // 17: platform.v1.CreateRegistryResponse
+	(*UpdateRegistryRequest)(nil),                // 18: platform.v1.UpdateRegistryRequest
+	(*UpdateRegistryResponse)(nil),               // 19: platform.v1.UpdateRegistryResponse
+	(*ResolveExecutionRequest)(nil),              // 20: platform.v1.ResolveExecutionRequest
+	(*ResolveExecutionResponse)(nil),             // 21: platform.v1.ResolveExecutionResponse
+	(*DomainTLSSecret)(nil),                      // 22: platform.v1.DomainTLSSecret
+	(*SetDomainTLSSecretRequest)(nil),            // 23: platform.v1.SetDomainTLSSecretRequest
+	(*SetDomainTLSSecretResponse)(nil),           // 24: platform.v1.SetDomainTLSSecretResponse
+	(*GetDomainTLSSecretRequest)(nil),            // 25: platform.v1.GetDomainTLSSecretRequest
+	(*GetDomainTLSSecretResponse)(nil),           // 26: platform.v1.GetDomainTLSSecretResponse
+	(*VerifyRegistryRequest)(nil),                // 27: platform.v1.VerifyRegistryRequest
+	(*VerifyRegistryResponse)(nil),               // 28: platform.v1.VerifyRegistryResponse
+	(*RuntimeSetting)(nil),                       // 29: platform.v1.RuntimeSetting
+	(*GetRuntimeSettingRequest)(nil),             // 30: platform.v1.GetRuntimeSettingRequest
+	(*GetRuntimeSettingResponse)(nil),            // 31: platform.v1.GetRuntimeSettingResponse
+	(*UpdateRuntimeSettingRequest)(nil),          // 32: platform.v1.UpdateRuntimeSettingRequest
+	(*UpdateRuntimeSettingResponse)(nil),         // 33: platform.v1.UpdateRuntimeSettingResponse
+	(*ClusterMachine)(nil),                       // 34: platform.v1.ClusterMachine
+	(*ConfigureClusterMachineBuildRequest)(nil),  // 35: platform.v1.ConfigureClusterMachineBuildRequest
+	(*ConfigureClusterMachineBuildResponse)(nil), // 36: platform.v1.ConfigureClusterMachineBuildResponse
+	(*ListClusterMachinesRequest)(nil),           // 37: platform.v1.ListClusterMachinesRequest
+	(*ListClusterMachinesResponse)(nil),          // 38: platform.v1.ListClusterMachinesResponse
+	(*SystemComponent)(nil),                      // 39: platform.v1.SystemComponent
+	(*ListSystemComponentsRequest)(nil),          // 40: platform.v1.ListSystemComponentsRequest
+	(*ListSystemComponentsResponse)(nil),         // 41: platform.v1.ListSystemComponentsResponse
+	(*ReadSystemComponentLogsRequest)(nil),       // 42: platform.v1.ReadSystemComponentLogsRequest
+	(*ReadSystemComponentLogsResponse)(nil),      // 43: platform.v1.ReadSystemComponentLogsResponse
+	(*PruneBuildCacheRequest)(nil),               // 44: platform.v1.PruneBuildCacheRequest
+	(*BuildCachePruneTarget)(nil),                // 45: platform.v1.BuildCachePruneTarget
+	(*PruneBuildCacheResponse)(nil),              // 46: platform.v1.PruneBuildCacheResponse
+	(*CheckPlatformUpgradeRequest)(nil),          // 47: platform.v1.CheckPlatformUpgradeRequest
+	(*CheckPlatformUpgradeResponse)(nil),         // 48: platform.v1.CheckPlatformUpgradeResponse
+	(*TriggerPlatformUpgradeRequest)(nil),        // 49: platform.v1.TriggerPlatformUpgradeRequest
+	(*TriggerPlatformUpgradeResponse)(nil),       // 50: platform.v1.TriggerPlatformUpgradeResponse
+	(*EnvironmentCluster)(nil),                   // 51: platform.v1.EnvironmentCluster
+	(*Environment)(nil),                          // 52: platform.v1.Environment
+	(*ListEnvironmentsRequest)(nil),              // 53: platform.v1.ListEnvironmentsRequest
+	(*ListEnvironmentsResponse)(nil),             // 54: platform.v1.ListEnvironmentsResponse
+	(*CreateEnvironmentRequest)(nil),             // 55: platform.v1.CreateEnvironmentRequest
+	(*CreateEnvironmentResponse)(nil),            // 56: platform.v1.CreateEnvironmentResponse
+	(*UpdateEnvironmentRequest)(nil),             // 57: platform.v1.UpdateEnvironmentRequest
+	(*UpdateEnvironmentResponse)(nil),            // 58: platform.v1.UpdateEnvironmentResponse
+	(*DeleteEnvironmentRequest)(nil),             // 59: platform.v1.DeleteEnvironmentRequest
+	(*DeleteEnvironmentResponse)(nil),            // 60: platform.v1.DeleteEnvironmentResponse
+	(*SetDefaultEnvironmentRequest)(nil),         // 61: platform.v1.SetDefaultEnvironmentRequest
+	(*SetDefaultEnvironmentResponse)(nil),        // 62: platform.v1.SetDefaultEnvironmentResponse
+	nil,                                          // 63: platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
 }
 var file_platform_v1_inventory_proto_depIdxs = []int32{
-	2,  // 0: platform.v1.ExecutionPolicy.resource_default:type_name -> platform.v1.ExecutionResources
-	2,  // 1: platform.v1.ExecutionPolicy.resource_limits:type_name -> platform.v1.ExecutionResources
-	2,  // 2: platform.v1.ExecutionSummary.resource_default:type_name -> platform.v1.ExecutionResources
-	2,  // 3: platform.v1.ExecutionSummary.resource_limits:type_name -> platform.v1.ExecutionResources
-	0,  // 4: platform.v1.ListClustersResponse.clusters:type_name -> platform.v1.Cluster
-	0,  // 5: platform.v1.GetClusterResponse.cluster:type_name -> platform.v1.Cluster
-	0,  // 6: platform.v1.CreateClusterResponse.cluster:type_name -> platform.v1.Cluster
-	0,  // 7: platform.v1.UpdateClusterResponse.cluster:type_name -> platform.v1.Cluster
-	1,  // 8: platform.v1.ListRegistriesResponse.registries:type_name -> platform.v1.RegistryConnection
-	1,  // 9: platform.v1.GetRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
-	1,  // 10: platform.v1.CreateRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
-	1,  // 11: platform.v1.UpdateRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
-	3,  // 12: platform.v1.GetExecutionPolicyResponse.policy:type_name -> platform.v1.ExecutionPolicy
-	2,  // 13: platform.v1.SaveExecutionPolicyRequest.resource_default:type_name -> platform.v1.ExecutionResources
-	2,  // 14: platform.v1.SaveExecutionPolicyRequest.resource_limits:type_name -> platform.v1.ExecutionResources
-	3,  // 15: platform.v1.SaveExecutionPolicyResponse.policy:type_name -> platform.v1.ExecutionPolicy
-	4,  // 16: platform.v1.ResolveExecutionResponse.summary:type_name -> platform.v1.ExecutionSummary
-	27, // 17: platform.v1.SetDomainTLSSecretResponse.binding:type_name -> platform.v1.DomainTLSSecret
-	27, // 18: platform.v1.GetDomainTLSSecretResponse.binding:type_name -> platform.v1.DomainTLSSecret
-	1,  // 19: platform.v1.VerifyRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
-	34, // 20: platform.v1.GetRuntimeSettingResponse.setting:type_name -> platform.v1.RuntimeSetting
-	68, // 21: platform.v1.UpdateRuntimeSettingRequest.secrets:type_name -> platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
-	34, // 22: platform.v1.UpdateRuntimeSettingResponse.setting:type_name -> platform.v1.RuntimeSetting
-	39, // 23: platform.v1.ConfigureClusterMachineBuildResponse.machine:type_name -> platform.v1.ClusterMachine
-	39, // 24: platform.v1.ListClusterMachinesResponse.machines:type_name -> platform.v1.ClusterMachine
-	44, // 25: platform.v1.ListSystemComponentsResponse.components:type_name -> platform.v1.SystemComponent
-	50, // 26: platform.v1.PruneBuildCacheResponse.results:type_name -> platform.v1.BuildCachePruneTarget
-	2,  // 27: platform.v1.Environment.resource_default:type_name -> platform.v1.ExecutionResources
-	2,  // 28: platform.v1.Environment.resource_limits:type_name -> platform.v1.ExecutionResources
-	56, // 29: platform.v1.Environment.clusters:type_name -> platform.v1.EnvironmentCluster
-	57, // 30: platform.v1.ListEnvironmentsResponse.environments:type_name -> platform.v1.Environment
-	2,  // 31: platform.v1.CreateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
-	2,  // 32: platform.v1.CreateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
-	57, // 33: platform.v1.CreateEnvironmentResponse.environment:type_name -> platform.v1.Environment
-	2,  // 34: platform.v1.UpdateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
-	2,  // 35: platform.v1.UpdateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
-	57, // 36: platform.v1.UpdateEnvironmentResponse.environment:type_name -> platform.v1.Environment
-	57, // 37: platform.v1.SetDefaultEnvironmentResponse.environment:type_name -> platform.v1.Environment
-	42, // 38: platform.v1.InventoryService.ListClusterMachines:input_type -> platform.v1.ListClusterMachinesRequest
-	40, // 39: platform.v1.InventoryService.ConfigureClusterMachineBuild:input_type -> platform.v1.ConfigureClusterMachineBuildRequest
-	5,  // 40: platform.v1.InventoryService.ListClusters:input_type -> platform.v1.ListClustersRequest
-	7,  // 41: platform.v1.InventoryService.GetCluster:input_type -> platform.v1.GetClusterRequest
-	9,  // 42: platform.v1.InventoryService.CreateCluster:input_type -> platform.v1.CreateClusterRequest
-	11, // 43: platform.v1.InventoryService.UpdateCluster:input_type -> platform.v1.UpdateClusterRequest
-	13, // 44: platform.v1.InventoryService.ListRegistries:input_type -> platform.v1.ListRegistriesRequest
-	15, // 45: platform.v1.InventoryService.GetRegistry:input_type -> platform.v1.GetRegistryRequest
-	17, // 46: platform.v1.InventoryService.CreateRegistry:input_type -> platform.v1.CreateRegistryRequest
-	19, // 47: platform.v1.InventoryService.UpdateRegistry:input_type -> platform.v1.UpdateRegistryRequest
-	21, // 48: platform.v1.InventoryService.GetExecutionPolicy:input_type -> platform.v1.GetExecutionPolicyRequest
-	23, // 49: platform.v1.InventoryService.SaveExecutionPolicy:input_type -> platform.v1.SaveExecutionPolicyRequest
-	25, // 50: platform.v1.InventoryService.ResolveExecution:input_type -> platform.v1.ResolveExecutionRequest
-	28, // 51: platform.v1.InventoryService.SetDomainTLSSecret:input_type -> platform.v1.SetDomainTLSSecretRequest
-	30, // 52: platform.v1.InventoryService.GetDomainTLSSecret:input_type -> platform.v1.GetDomainTLSSecretRequest
-	32, // 53: platform.v1.InventoryService.VerifyRegistry:input_type -> platform.v1.VerifyRegistryRequest
-	35, // 54: platform.v1.InventoryService.GetRuntimeSetting:input_type -> platform.v1.GetRuntimeSettingRequest
-	37, // 55: platform.v1.InventoryService.UpdateRuntimeSetting:input_type -> platform.v1.UpdateRuntimeSettingRequest
-	45, // 56: platform.v1.InventoryService.ListSystemComponents:input_type -> platform.v1.ListSystemComponentsRequest
-	47, // 57: platform.v1.InventoryService.ReadSystemComponentLogs:input_type -> platform.v1.ReadSystemComponentLogsRequest
-	49, // 58: platform.v1.InventoryService.PruneBuildCache:input_type -> platform.v1.PruneBuildCacheRequest
-	52, // 59: platform.v1.InventoryService.CheckPlatformUpgrade:input_type -> platform.v1.CheckPlatformUpgradeRequest
-	54, // 60: platform.v1.InventoryService.TriggerPlatformUpgrade:input_type -> platform.v1.TriggerPlatformUpgradeRequest
-	58, // 61: platform.v1.InventoryService.ListEnvironments:input_type -> platform.v1.ListEnvironmentsRequest
-	60, // 62: platform.v1.InventoryService.CreateEnvironment:input_type -> platform.v1.CreateEnvironmentRequest
-	62, // 63: platform.v1.InventoryService.UpdateEnvironment:input_type -> platform.v1.UpdateEnvironmentRequest
-	64, // 64: platform.v1.InventoryService.DeleteEnvironment:input_type -> platform.v1.DeleteEnvironmentRequest
-	66, // 65: platform.v1.InventoryService.SetDefaultEnvironment:input_type -> platform.v1.SetDefaultEnvironmentRequest
-	43, // 66: platform.v1.InventoryService.ListClusterMachines:output_type -> platform.v1.ListClusterMachinesResponse
-	41, // 67: platform.v1.InventoryService.ConfigureClusterMachineBuild:output_type -> platform.v1.ConfigureClusterMachineBuildResponse
-	6,  // 68: platform.v1.InventoryService.ListClusters:output_type -> platform.v1.ListClustersResponse
-	8,  // 69: platform.v1.InventoryService.GetCluster:output_type -> platform.v1.GetClusterResponse
-	10, // 70: platform.v1.InventoryService.CreateCluster:output_type -> platform.v1.CreateClusterResponse
-	12, // 71: platform.v1.InventoryService.UpdateCluster:output_type -> platform.v1.UpdateClusterResponse
-	14, // 72: platform.v1.InventoryService.ListRegistries:output_type -> platform.v1.ListRegistriesResponse
-	16, // 73: platform.v1.InventoryService.GetRegistry:output_type -> platform.v1.GetRegistryResponse
-	18, // 74: platform.v1.InventoryService.CreateRegistry:output_type -> platform.v1.CreateRegistryResponse
-	20, // 75: platform.v1.InventoryService.UpdateRegistry:output_type -> platform.v1.UpdateRegistryResponse
-	22, // 76: platform.v1.InventoryService.GetExecutionPolicy:output_type -> platform.v1.GetExecutionPolicyResponse
-	24, // 77: platform.v1.InventoryService.SaveExecutionPolicy:output_type -> platform.v1.SaveExecutionPolicyResponse
-	26, // 78: platform.v1.InventoryService.ResolveExecution:output_type -> platform.v1.ResolveExecutionResponse
-	29, // 79: platform.v1.InventoryService.SetDomainTLSSecret:output_type -> platform.v1.SetDomainTLSSecretResponse
-	31, // 80: platform.v1.InventoryService.GetDomainTLSSecret:output_type -> platform.v1.GetDomainTLSSecretResponse
-	33, // 81: platform.v1.InventoryService.VerifyRegistry:output_type -> platform.v1.VerifyRegistryResponse
-	36, // 82: platform.v1.InventoryService.GetRuntimeSetting:output_type -> platform.v1.GetRuntimeSettingResponse
-	38, // 83: platform.v1.InventoryService.UpdateRuntimeSetting:output_type -> platform.v1.UpdateRuntimeSettingResponse
-	46, // 84: platform.v1.InventoryService.ListSystemComponents:output_type -> platform.v1.ListSystemComponentsResponse
-	48, // 85: platform.v1.InventoryService.ReadSystemComponentLogs:output_type -> platform.v1.ReadSystemComponentLogsResponse
-	51, // 86: platform.v1.InventoryService.PruneBuildCache:output_type -> platform.v1.PruneBuildCacheResponse
-	53, // 87: platform.v1.InventoryService.CheckPlatformUpgrade:output_type -> platform.v1.CheckPlatformUpgradeResponse
-	55, // 88: platform.v1.InventoryService.TriggerPlatformUpgrade:output_type -> platform.v1.TriggerPlatformUpgradeResponse
-	59, // 89: platform.v1.InventoryService.ListEnvironments:output_type -> platform.v1.ListEnvironmentsResponse
-	61, // 90: platform.v1.InventoryService.CreateEnvironment:output_type -> platform.v1.CreateEnvironmentResponse
-	63, // 91: platform.v1.InventoryService.UpdateEnvironment:output_type -> platform.v1.UpdateEnvironmentResponse
-	65, // 92: platform.v1.InventoryService.DeleteEnvironment:output_type -> platform.v1.DeleteEnvironmentResponse
-	67, // 93: platform.v1.InventoryService.SetDefaultEnvironment:output_type -> platform.v1.SetDefaultEnvironmentResponse
-	66, // [66:94] is the sub-list for method output_type
-	38, // [38:66] is the sub-list for method input_type
-	38, // [38:38] is the sub-list for extension type_name
-	38, // [38:38] is the sub-list for extension extendee
-	0,  // [0:38] is the sub-list for field type_name
+	2,  // 0: platform.v1.ExecutionSummary.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 1: platform.v1.ExecutionSummary.resource_limits:type_name -> platform.v1.ExecutionResources
+	0,  // 2: platform.v1.ListClustersResponse.clusters:type_name -> platform.v1.Cluster
+	0,  // 3: platform.v1.GetClusterResponse.cluster:type_name -> platform.v1.Cluster
+	0,  // 4: platform.v1.CreateClusterResponse.cluster:type_name -> platform.v1.Cluster
+	0,  // 5: platform.v1.UpdateClusterResponse.cluster:type_name -> platform.v1.Cluster
+	1,  // 6: platform.v1.ListRegistriesResponse.registries:type_name -> platform.v1.RegistryConnection
+	1,  // 7: platform.v1.GetRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
+	1,  // 8: platform.v1.CreateRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
+	1,  // 9: platform.v1.UpdateRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
+	3,  // 10: platform.v1.ResolveExecutionResponse.summary:type_name -> platform.v1.ExecutionSummary
+	22, // 11: platform.v1.SetDomainTLSSecretResponse.binding:type_name -> platform.v1.DomainTLSSecret
+	22, // 12: platform.v1.GetDomainTLSSecretResponse.binding:type_name -> platform.v1.DomainTLSSecret
+	1,  // 13: platform.v1.VerifyRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
+	29, // 14: platform.v1.GetRuntimeSettingResponse.setting:type_name -> platform.v1.RuntimeSetting
+	63, // 15: platform.v1.UpdateRuntimeSettingRequest.secrets:type_name -> platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
+	29, // 16: platform.v1.UpdateRuntimeSettingResponse.setting:type_name -> platform.v1.RuntimeSetting
+	34, // 17: platform.v1.ConfigureClusterMachineBuildResponse.machine:type_name -> platform.v1.ClusterMachine
+	34, // 18: platform.v1.ListClusterMachinesResponse.machines:type_name -> platform.v1.ClusterMachine
+	39, // 19: platform.v1.ListSystemComponentsResponse.components:type_name -> platform.v1.SystemComponent
+	45, // 20: platform.v1.PruneBuildCacheResponse.results:type_name -> platform.v1.BuildCachePruneTarget
+	2,  // 21: platform.v1.Environment.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 22: platform.v1.Environment.resource_limits:type_name -> platform.v1.ExecutionResources
+	51, // 23: platform.v1.Environment.clusters:type_name -> platform.v1.EnvironmentCluster
+	52, // 24: platform.v1.ListEnvironmentsResponse.environments:type_name -> platform.v1.Environment
+	2,  // 25: platform.v1.CreateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 26: platform.v1.CreateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
+	52, // 27: platform.v1.CreateEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	2,  // 28: platform.v1.UpdateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 29: platform.v1.UpdateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
+	52, // 30: platform.v1.UpdateEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	52, // 31: platform.v1.SetDefaultEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	37, // 32: platform.v1.InventoryService.ListClusterMachines:input_type -> platform.v1.ListClusterMachinesRequest
+	35, // 33: platform.v1.InventoryService.ConfigureClusterMachineBuild:input_type -> platform.v1.ConfigureClusterMachineBuildRequest
+	4,  // 34: platform.v1.InventoryService.ListClusters:input_type -> platform.v1.ListClustersRequest
+	6,  // 35: platform.v1.InventoryService.GetCluster:input_type -> platform.v1.GetClusterRequest
+	8,  // 36: platform.v1.InventoryService.CreateCluster:input_type -> platform.v1.CreateClusterRequest
+	10, // 37: platform.v1.InventoryService.UpdateCluster:input_type -> platform.v1.UpdateClusterRequest
+	12, // 38: platform.v1.InventoryService.ListRegistries:input_type -> platform.v1.ListRegistriesRequest
+	14, // 39: platform.v1.InventoryService.GetRegistry:input_type -> platform.v1.GetRegistryRequest
+	16, // 40: platform.v1.InventoryService.CreateRegistry:input_type -> platform.v1.CreateRegistryRequest
+	18, // 41: platform.v1.InventoryService.UpdateRegistry:input_type -> platform.v1.UpdateRegistryRequest
+	20, // 42: platform.v1.InventoryService.ResolveExecution:input_type -> platform.v1.ResolveExecutionRequest
+	23, // 43: platform.v1.InventoryService.SetDomainTLSSecret:input_type -> platform.v1.SetDomainTLSSecretRequest
+	25, // 44: platform.v1.InventoryService.GetDomainTLSSecret:input_type -> platform.v1.GetDomainTLSSecretRequest
+	27, // 45: platform.v1.InventoryService.VerifyRegistry:input_type -> platform.v1.VerifyRegistryRequest
+	30, // 46: platform.v1.InventoryService.GetRuntimeSetting:input_type -> platform.v1.GetRuntimeSettingRequest
+	32, // 47: platform.v1.InventoryService.UpdateRuntimeSetting:input_type -> platform.v1.UpdateRuntimeSettingRequest
+	40, // 48: platform.v1.InventoryService.ListSystemComponents:input_type -> platform.v1.ListSystemComponentsRequest
+	42, // 49: platform.v1.InventoryService.ReadSystemComponentLogs:input_type -> platform.v1.ReadSystemComponentLogsRequest
+	44, // 50: platform.v1.InventoryService.PruneBuildCache:input_type -> platform.v1.PruneBuildCacheRequest
+	47, // 51: platform.v1.InventoryService.CheckPlatformUpgrade:input_type -> platform.v1.CheckPlatformUpgradeRequest
+	49, // 52: platform.v1.InventoryService.TriggerPlatformUpgrade:input_type -> platform.v1.TriggerPlatformUpgradeRequest
+	53, // 53: platform.v1.InventoryService.ListEnvironments:input_type -> platform.v1.ListEnvironmentsRequest
+	55, // 54: platform.v1.InventoryService.CreateEnvironment:input_type -> platform.v1.CreateEnvironmentRequest
+	57, // 55: platform.v1.InventoryService.UpdateEnvironment:input_type -> platform.v1.UpdateEnvironmentRequest
+	59, // 56: platform.v1.InventoryService.DeleteEnvironment:input_type -> platform.v1.DeleteEnvironmentRequest
+	61, // 57: platform.v1.InventoryService.SetDefaultEnvironment:input_type -> platform.v1.SetDefaultEnvironmentRequest
+	38, // 58: platform.v1.InventoryService.ListClusterMachines:output_type -> platform.v1.ListClusterMachinesResponse
+	36, // 59: platform.v1.InventoryService.ConfigureClusterMachineBuild:output_type -> platform.v1.ConfigureClusterMachineBuildResponse
+	5,  // 60: platform.v1.InventoryService.ListClusters:output_type -> platform.v1.ListClustersResponse
+	7,  // 61: platform.v1.InventoryService.GetCluster:output_type -> platform.v1.GetClusterResponse
+	9,  // 62: platform.v1.InventoryService.CreateCluster:output_type -> platform.v1.CreateClusterResponse
+	11, // 63: platform.v1.InventoryService.UpdateCluster:output_type -> platform.v1.UpdateClusterResponse
+	13, // 64: platform.v1.InventoryService.ListRegistries:output_type -> platform.v1.ListRegistriesResponse
+	15, // 65: platform.v1.InventoryService.GetRegistry:output_type -> platform.v1.GetRegistryResponse
+	17, // 66: platform.v1.InventoryService.CreateRegistry:output_type -> platform.v1.CreateRegistryResponse
+	19, // 67: platform.v1.InventoryService.UpdateRegistry:output_type -> platform.v1.UpdateRegistryResponse
+	21, // 68: platform.v1.InventoryService.ResolveExecution:output_type -> platform.v1.ResolveExecutionResponse
+	24, // 69: platform.v1.InventoryService.SetDomainTLSSecret:output_type -> platform.v1.SetDomainTLSSecretResponse
+	26, // 70: platform.v1.InventoryService.GetDomainTLSSecret:output_type -> platform.v1.GetDomainTLSSecretResponse
+	28, // 71: platform.v1.InventoryService.VerifyRegistry:output_type -> platform.v1.VerifyRegistryResponse
+	31, // 72: platform.v1.InventoryService.GetRuntimeSetting:output_type -> platform.v1.GetRuntimeSettingResponse
+	33, // 73: platform.v1.InventoryService.UpdateRuntimeSetting:output_type -> platform.v1.UpdateRuntimeSettingResponse
+	41, // 74: platform.v1.InventoryService.ListSystemComponents:output_type -> platform.v1.ListSystemComponentsResponse
+	43, // 75: platform.v1.InventoryService.ReadSystemComponentLogs:output_type -> platform.v1.ReadSystemComponentLogsResponse
+	46, // 76: platform.v1.InventoryService.PruneBuildCache:output_type -> platform.v1.PruneBuildCacheResponse
+	48, // 77: platform.v1.InventoryService.CheckPlatformUpgrade:output_type -> platform.v1.CheckPlatformUpgradeResponse
+	50, // 78: platform.v1.InventoryService.TriggerPlatformUpgrade:output_type -> platform.v1.TriggerPlatformUpgradeResponse
+	54, // 79: platform.v1.InventoryService.ListEnvironments:output_type -> platform.v1.ListEnvironmentsResponse
+	56, // 80: platform.v1.InventoryService.CreateEnvironment:output_type -> platform.v1.CreateEnvironmentResponse
+	58, // 81: platform.v1.InventoryService.UpdateEnvironment:output_type -> platform.v1.UpdateEnvironmentResponse
+	60, // 82: platform.v1.InventoryService.DeleteEnvironment:output_type -> platform.v1.DeleteEnvironmentResponse
+	62, // 83: platform.v1.InventoryService.SetDefaultEnvironment:output_type -> platform.v1.SetDefaultEnvironmentResponse
+	58, // [58:84] is the sub-list for method output_type
+	32, // [32:58] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_inventory_proto_init() }
@@ -5313,14 +4907,14 @@ func file_platform_v1_inventory_proto_init() {
 	if File_platform_v1_inventory_proto != nil {
 		return
 	}
-	file_platform_v1_inventory_proto_msgTypes[19].OneofWrappers = []any{}
+	file_platform_v1_inventory_proto_msgTypes[18].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_inventory_proto_rawDesc), len(file_platform_v1_inventory_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   69,
+			NumMessages:   64,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

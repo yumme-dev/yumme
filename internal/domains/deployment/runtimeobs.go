@@ -75,7 +75,7 @@ func alignRuntimeObservation(tx *gorm.DB, worker WorkerIdentity, ws, app, envID,
 		var rel releaseRecord
 		if err := tx.Select("environment_id, deployment_name").First(&rel, "workspace_id = ? AND application_id = ? AND id = ?", ws, app, releaseID).Error; err == nil {
 			if targetEnvID == "" {
-				targetEnvID = normalizeEnvID(rel.EnvironmentID)
+				targetEnvID = rel.EnvironmentID
 			}
 			targetDeploy = naming.NormalizeDeploymentSlug(rel.DeploymentName)
 		}
@@ -105,7 +105,7 @@ func alignRuntimeObservation(tx *gorm.DB, worker WorkerIdentity, ws, app, envID,
 	if err != nil {
 		return "", "", err
 	}
-	if normalizeEnvID(release.EnvironmentID) != targetEnvID || naming.NormalizeDeploymentSlug(release.DeploymentName) != targetDeploy {
+	if release.EnvironmentID != targetEnvID || naming.NormalizeDeploymentSlug(release.DeploymentName) != targetDeploy {
 		return "", "", authorization.ErrDenied
 	}
 	placement := release.PlacementSnapshot
@@ -126,7 +126,7 @@ func alignRuntimeObservation(tx *gorm.DB, worker WorkerIdentity, ws, app, envID,
 	if err = tx.First(&op, "workspace_id = ? AND application_id = ? AND id = ?", ws, app, operationID).Error; err != nil {
 		return "", "", missing(err)
 	}
-	if op.ReleaseID != releaseID || op.Generation != generation || normalizeEnvID(op.EnvironmentID) != targetEnvID || naming.NormalizeDeploymentSlug(op.DeploymentName) != targetDeploy {
+	if op.ReleaseID != releaseID || op.Generation != generation || op.EnvironmentID != targetEnvID || naming.NormalizeDeploymentSlug(op.DeploymentName) != targetDeploy {
 		return "", "", ErrStaleObservation
 	}
 	return targetEnvID, targetDeploy, nil
@@ -405,15 +405,6 @@ func (s *Service) ListRuntimeLogs(ctx context.Context, p authorization.Principal
 	return s.listRuntimeLogs(ctx, p, ws, app, filter.EnvironmentID, filter.DeploymentName, filter)
 }
 
-// ListRuntimeLogsForEnv returns runtime log chunks scoped to envIDOrSlug's
-// built-in default deployment slot (empty = default environment).
-func (s *Service) ListRuntimeLogsForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, filter RuntimeLogQuery) (RuntimeLogPage, error) {
-	if envIDOrSlug == "" && filter.EnvironmentID != "" {
-		envIDOrSlug = filter.EnvironmentID
-	}
-	return s.ListRuntimeLogsForSlot(ctx, p, ws, app, envIDOrSlug, naming.DefaultDeploymentSlug, filter)
-}
-
 // ListRuntimeLogsForSlot returns runtime log chunks scoped to one deployment
 // slot of envIDOrSlug (empty env = default environment, empty slug = built-in
 // default slot).
@@ -520,12 +511,6 @@ func (s *Service) ListRuntimeMetrics(ctx context.Context, p authorization.Princi
 	return s.listRuntimeMetrics(ctx, p, ws, app, "", "", since, until)
 }
 
-// ListRuntimeMetricsForEnv returns runtime metric samples scoped to
-// envIDOrSlug's built-in default deployment slot (empty = default environment).
-func (s *Service) ListRuntimeMetricsForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug string, since, until time.Time) ([]RuntimeMetricSample, error) {
-	return s.ListRuntimeMetricsForSlot(ctx, p, ws, app, envIDOrSlug, naming.DefaultDeploymentSlug, since, until)
-}
-
 // ListRuntimeMetricsForSlot returns runtime metric samples scoped to one
 // deployment slot of envIDOrSlug (empty env = default environment, empty slug
 // = built-in default slot).
@@ -576,13 +561,6 @@ func (s *Service) listRuntimeMetrics(ctx context.Context, p authorization.Princi
 		result = append(result, RuntimeMetricSample{WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID, EnvironmentID: row.EnvironmentID, DeploymentName: row.DeploymentName, ReleaseID: row.ReleaseID, Generation: row.Generation, PodUID: row.PodUID, CPUNanoCores: row.CPUNanoCores, CPUWindowMillis: row.CPUWindowMillis, MemoryWorkingSetBytes: row.MemoryWorkingSetBytes, CollectedAt: row.CollectedAt})
 	}
 	return result, nil
-}
-
-// ListRuntimeEventsForEnv returns runtime observation events from VictoriaLogs
-// scoped to envIDOrSlug's built-in default deployment slot (empty = default
-// environment) and optionally narrowed to one operationID.
-func (s *Service) ListRuntimeEventsForEnv(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, operationID string, limit int) ([]victoria.EventEntry, error) {
-	return s.ListRuntimeEventsForSlot(ctx, p, ws, app, envIDOrSlug, naming.DefaultDeploymentSlug, operationID, limit)
 }
 
 // ListRuntimeEventsForSlot returns runtime observation events from VictoriaLogs

@@ -75,9 +75,6 @@ func registryMessage(v inventory.RegistryView) *platformv1.RegistryConnection {
 func executionResources(v inventory.Resources) *platformv1.ExecutionResources {
 	return &platformv1.ExecutionResources{CpuMillis: v.CPUMillis, MemoryMib: v.MemoryMiB}
 }
-func policyMessage(v inventory.PolicyView) *platformv1.ExecutionPolicy {
-	return &platformv1.ExecutionPolicy{Revision: v.Revision, BuildClusterId: v.BuildClusterID, RuntimeClusterId: v.RuntimeClusterID, RegistryId: v.RegistryID, RepositoryPrefix: v.RepositoryPrefix, BaseDomain: v.BaseDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, CreatedAt: timestamp(v.CreatedAt)}
-}
 func summaryMessage(v inventory.ExecutionSummary) *platformv1.ExecutionSummary {
 	return &platformv1.ExecutionSummary{PolicyRevision: v.PolicyRevision, Platform: v.Platform, ClusterId: v.ClusterID, ClusterName: v.ClusterName, ImageRepository: v.ImageRepository, DefaultDomain: v.DefaultDomain, ResourceDefault: executionResources(v.ResourceDefault), ResourceLimits: executionResources(v.ResourceLimits), AutoRecoveryEnabled: v.AutoRecoveryEnabled, Ready: v.Ready, Reason: v.Reason, EnvironmentId: v.EnvironmentID, EnvironmentSlug: v.EnvironmentSlug, DeploymentName: v.DeploymentName}
 }
@@ -116,7 +113,7 @@ func (h *InventoryHandler) ListClusterMachines(ctx context.Context, _ *connect.R
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	policy, err := h.Service.GetPolicy(ctx, principal, 0)
+	runtimeClusterID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, principal)
 	result := &platformv1.ListClusterMachinesResponse{}
 	if errors.Is(err, authorization.ErrNotFound) {
 		result.Reason = "请先配置平台运行节点。"
@@ -129,7 +126,7 @@ func (h *InventoryHandler) ListClusterMachines(ctx context.Context, _ *connect.R
 		result.Reason = "控制面尚未启用 worker 网关。"
 		return connect.NewResponse(result), nil
 	}
-	report, observed := h.Observer.ReadClusterMachines(policy.RuntimeClusterID)
+	report, observed := h.Observer.ReadClusterMachines(runtimeClusterID)
 	switch {
 	case report == nil:
 		result.Reason = "等待策略运行节点的 worker 上报集群机器。"
@@ -238,36 +235,6 @@ func (h *InventoryHandler) UpdateRegistry(ctx context.Context, r *connect.Reques
 		return nil, inventoryError(h.Log, e)
 	}
 	return connect.NewResponse(&platformv1.UpdateRegistryResponse{Registry: registryMessage(v)}), nil
-}
-func (h *InventoryHandler) GetExecutionPolicy(ctx context.Context, r *connect.Request[platformv1.GetExecutionPolicyRequest]) (*connect.Response[platformv1.GetExecutionPolicyResponse], error) {
-	p, e := authorization.FromContext(ctx)
-	if e != nil {
-		return nil, inventoryError(h.Log, e)
-	}
-	v, e := h.Service.GetPolicy(ctx, p, r.Msg.Revision)
-	if e != nil {
-		return nil, inventoryError(h.Log, e)
-	}
-	return connect.NewResponse(&platformv1.GetExecutionPolicyResponse{Policy: policyMessage(v)}), nil
-}
-func (h *InventoryHandler) SaveExecutionPolicy(ctx context.Context, r *connect.Request[platformv1.SaveExecutionPolicyRequest]) (*connect.Response[platformv1.SaveExecutionPolicyResponse], error) {
-	p, e := authorization.FromContext(ctx)
-	if e != nil {
-		return nil, inventoryError(h.Log, e)
-	}
-	m := r.Msg
-	i := inventory.PolicyInput{BuildClusterID: m.BuildClusterId, RuntimeClusterID: m.RuntimeClusterId, RegistryID: m.RegistryId, RepositoryPrefix: m.RepositoryPrefix, BaseDomain: m.BaseDomain, ExpectedRevision: m.ExpectedRevision, AutoRecoveryEnabled: m.AutoRecoveryEnabled}
-	if m.ResourceDefault != nil {
-		i.ResourceDefault = inventory.Resources{CPUMillis: m.ResourceDefault.CpuMillis, MemoryMiB: m.ResourceDefault.MemoryMib}
-	}
-	if m.ResourceLimits != nil {
-		i.ResourceLimits = inventory.Resources{CPUMillis: m.ResourceLimits.CpuMillis, MemoryMiB: m.ResourceLimits.MemoryMib}
-	}
-	v, e := h.Service.SavePolicy(ctx, p, i)
-	if e != nil {
-		return nil, inventoryError(h.Log, e)
-	}
-	return connect.NewResponse(&platformv1.SaveExecutionPolicyResponse{Policy: policyMessage(v)}), nil
 }
 func (h *InventoryHandler) ResolveExecution(ctx context.Context, r *connect.Request[platformv1.ResolveExecutionRequest]) (*connect.Response[platformv1.ResolveExecutionResponse], error) {
 	p, e := authorization.FromContext(ctx)
@@ -500,7 +467,7 @@ func (h *InventoryHandler) ListSystemComponents(ctx context.Context, _ *connect.
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	policy, err := h.Service.GetPolicy(ctx, principal, 0)
+	runtimeClusterID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, principal)
 	result := &platformv1.ListSystemComponentsResponse{}
 	if !h.Observer.SystemStatusEnabled && (err == nil || errors.Is(err, authorization.ErrNotFound)) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("当前实例已关闭系统组件观测"))
@@ -516,7 +483,7 @@ func (h *InventoryHandler) ListSystemComponents(ctx context.Context, _ *connect.
 		result.Reason = "控制面尚未启用 worker 网关。"
 		return connect.NewResponse(result), nil
 	}
-	report, observed := h.Observer.ReadSystemComponents(policy.RuntimeClusterID)
+	report, observed := h.Observer.ReadSystemComponents(runtimeClusterID)
 	switch {
 	case report == nil:
 		result.Reason = "等待策略运行节点的 worker 上报系统组件状态。"
@@ -536,7 +503,7 @@ func (h *InventoryHandler) ReadSystemComponentLogs(ctx context.Context, r *conne
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	policy, err := h.Service.GetPolicy(ctx, principal, 0)
+	runtimeClusterID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, principal)
 	if !h.Observer.SystemStatusEnabled && (err == nil || errors.Is(err, authorization.ErrNotFound)) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("当前实例已关闭系统组件观测"))
 	}
@@ -555,7 +522,7 @@ func (h *InventoryHandler) ReadSystemComponentLogs(ctx context.Context, r *conne
 	if h.Observer.ReadSystemComponentLogs == nil {
 		return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{Reason: "控制面尚未启用 worker 网关。"}), nil
 	}
-	resp, err := h.Observer.ReadSystemComponentLogs(ctx, policy.RuntimeClusterID, &platformv1.WorkerSystemLogRequest{
+	resp, err := h.Observer.ReadSystemComponentLogs(ctx, runtimeClusterID, &platformv1.WorkerSystemLogRequest{
 		Namespace: r.Msg.Namespace,
 		PodName:   r.Msg.PodName,
 		Container: r.Msg.Container,

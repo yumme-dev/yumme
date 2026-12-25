@@ -10,22 +10,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
-	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
 	"github.com/yumme-dev/yumme/internal/infra/kubeexec"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 )
@@ -83,14 +78,14 @@ type Options struct {
 	// Installed 安装能力快照（镜像与执行路径开关来自安装文件/CLI；就绪布尔
 	// 由 ProbeCapabilities 自探得出，用于 WorkerQualification 自报）。
 	Installed kube.InstalledCapabilities
-	// BuildKitAddr 宿主构建模式下的节点级 rootless BuildKit 守护 socket 地址；
-	// Installed.HostBuild 为真时必填，缺失即失败关闭。
+	// BuildKitAddr is the BuildKit daemon address (e.g. tcp://yumme-buildkit:1234
+	// or unix://...); required for host builds (fail closed).
 	BuildKitAddr string
-	// HostBuildCtl 宿主构建模式下的 buildctl 固定二进制路径；同为必填。
+	// HostBuildCtl is the pinned buildctl binary path; required for host builds.
 	HostBuildCtl string
-	// RailpackPath 宿主构建模式下的 Railpack 固定二进制路径。与资格配置里 digest 钉住的
-	// RailpackFrontendImage 同时具备，节点才接受没有 Dockerfile 的构建（失败关闭）；
-	// Pod 构建模式的 Railpack 随 runner 镜像提供，不使用此项。
+	// RailpackPath is the pinned Railpack binary path. Both RailpackPath and
+	// a digest-pinned Installed.RailpackFrontendImage are required to accept
+	// builds without a Dockerfile (fail closed).
 	RailpackPath string
 	// ObserveInterval 部署观察间隔（默认5秒）。
 	ObserveInterval time.Duration
@@ -303,9 +298,9 @@ func (e *Executor) ReportedBuildCapacity() int {
 	return e.buildPool.ReportedBuildCapacity()
 }
 
-// Build 把构建命令翻译为 kube.BuildTask 并按 RUN/CANCEL/RECONCILE 三种动作执行。
-// reconcile 只作提示：同一 attempt 永远复用控制面 StableJobName，kube.Run 先读后建、
-// 绝不补跑已确认的 Job，重复安全性由适配器契约保证，Executor 不另起第二个任务。
+// Build translates a build command into kube.BuildTask and dispatches
+// RUN/CANCEL/RECONCILE directly to the host build executor (BuildKit DaemonSet
+// + buildctl).
 func (e *Executor) Build(ctx context.Context, command *platformv1.WorkerBuildCommand, reconcile bool, emitter Emitter) error {
 	if command == nil || emitter == nil {
 		return errors.New("workerexec: 构建命令或发射器为空")
@@ -315,31 +310,10 @@ func (e *Executor) Build(ctx context.Context, command *platformv1.WorkerBuildCom
 		return err
 	}
 	switch command.Action {
-	case "RUN":
-		if e.options.Installed.HostBuild {
-			return e.runHostBuild(ctx, command, task, emitter)
-		}
-		// Pod 模式的 Railpack 随 runner 镜像提供，只需配置 digest 钉住的前端镜像；缺失时失败关闭，不创建 Job。
-		if task.Method == kube.MethodRailpack && !buildrunner.ValidRailpackFrontendImage(e.options.Installed.RailpackFrontendImage) {
-			return e.railpackUnavailable(command, "railpack-unavailable-"+command.StableJobName, emitter)
-		}
-		if err := e.options.Adapter.BootstrapBuildNamespace(ctx, task.SpaceSlug, task.WorkspaceID); err != nil {
-			return err
-		}
-		return e.runBuild(ctx, command, task, emitter)
+	case "RUN", "RECONCILE":
+		return e.runHostBuild(ctx, command, task, emitter)
 	case "CANCEL":
-		if e.options.Installed.HostBuild {
-			return e.cancelHostBuild(ctx, command, emitter)
-		}
-		return e.cancelBuild(ctx, command, task, emitter)
-	case "RECONCILE":
-		if e.options.Installed.HostBuild {
-			return e.runHostBuild(ctx, command, task, emitter)
-		}
-		if err := e.options.Adapter.BootstrapBuildNamespace(ctx, task.SpaceSlug, task.WorkspaceID); err != nil {
-			return err
-		}
-		return e.reconcileBuild(ctx, command, task, emitter)
+		return e.cancelHostBuild(ctx, command, emitter)
 	default:
 		return fmt.Errorf("workerexec: 未知构建动作 %q", command.Action)
 	}
@@ -430,254 +404,6 @@ func dockerConfigJSON(credential *platformv1.WorkerRegistryCredential) ([]byte, 
 	return json.Marshal(map[string]map[string]map[string]string{
 		"auths": {origin.Host: {"auth": auth}},
 	})
-}
-
-// listManagedBuildPods 按受管标签列出本 attempt 的构建 Pod；只做发现，
-// 归属与安全核对由 FollowLogs 对 Job/Pod owner UID 重新验证完成。
-func (e *Executor) listManagedBuildPods(ctx context.Context, attemptID string, spaceSlug string) ([]corev1.Pod, error) {
-	selector := kube.LabelManaged + "=worker," + kube.LabelAttempt + "=" + attemptID + "," + kube.LabelNodeUID + "=" + string(e.options.Node.UID)
-	// 构建命名空间按空间派生（旧命令回退安装配置的固定命名空间）。
-	buildNS := e.options.BuildNamespace
-	if spaceSlug != "" {
-		buildNS = kube.BuildNamespaceFor(spaceSlug)
-	}
-	pods, err := e.options.Client.CoreV1().Pods(buildNS).List(ctx, metav1.ListOptions{LabelSelector: selector})
-	if err != nil {
-		return nil, err
-	}
-	return pods.Items, nil
-}
-
-// runBuild 用 kube.BuildTask 启动同一稳定 Job 名的构建（kube.Run 先读后建，
-// 已确认的 Job 绝不补跑），发射 ACCEPTED 后转入证据轮询直到终态。
-// 终态 Digest 只取 kube 适配器从 build 容器终止消息 metadata 解析出的证据，
-// 绝不从日志文本推断；拿不到 UID 运行证据立即失败，不伪造任何事件。
-func (e *Executor) runBuild(ctx context.Context, command *platformv1.WorkerBuildCommand, task kube.BuildTask, emitter Emitter) error {
-	evidence, err := e.options.Adapter.Run(ctx, task)
-	if err != nil {
-		return err
-	}
-	if !evidence.Found || evidence.JobUID == "" {
-		return fmt.Errorf("workerexec: Job %s 缺少UID运行证据", task.JobName)
-	}
-	task.JobUID = evidence.JobUID
-	task.Acknowledged = true
-	event := &platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "ACCEPTED", JobUid: string(evidence.JobUID)}
-	if err := emitter.BuildEvent(event); err != nil {
-		return err
-	}
-	return e.trackBuild(ctx, command, task, emitter, evidence)
-}
-
-// trackBuild 轮询构建证据直到终态；日志跟随是尽力而为的旁路，无法排空不得阻断
-// 状态事件。ctx 取消立即退出且不发终态，journal 保留已持久化事件，由 RECONCILE
-// 重投恢复。
-func (e *Executor) trackBuild(ctx context.Context, command *platformv1.WorkerBuildCommand, task kube.BuildTask, emitter Emitter, evidence kube.BuildEvidence) error {
-	logCtx, stopLogs := context.WithCancel(ctx)
-	defer stopLogs()
-	logsDone := make(chan bool, 1)
-	go func() {
-		drained, err := e.followBuildLogs(logCtx, task, emitter)
-		if drained && err == nil {
-			logsDone <- true
-			return
-		}
-		logsDone <- false
-	}()
-	for !evidence.Complete && !evidence.Failed {
-		if err := sleepContext(ctx, e.options.BuildPollInterval); err != nil {
-			return err
-		}
-		// 已确认的 Job 只按 UID 恢复只读观察；消失即 ErrJobLost，绝不补跑。
-		next, err := e.options.Adapter.Reconcile(ctx, task)
-		if err != nil {
-			return err
-		}
-		if next.JobUID != "" {
-			task.JobUID = next.JobUID
-			task.Acknowledged = true
-		}
-		if next.Found {
-			evidence = next
-		}
-	}
-	// Give the log stream a short drain window so tail chunks enter the
-	// journal before the terminal event; a timeout never blocks the terminal
-	// report, and the control plane judges log completeness per chunk.
-	timer := time.NewTimer(logDrainGrace)
-	defer timer.Stop()
-	select {
-	case <-logsDone:
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		stopLogs()
-	}
-	return e.emitBuildTerminal(command, evidence, emitter)
-}
-
-// logDrainGrace 是终态确认前等待构建日志流自然排空的窗口；Pod 终止后日志
-// 排空通常立即完成，超时只让尾部日志晚一点入账，不改变状态证据。
-const logDrainGrace = time.Second
-
-// emitBuildTerminal 把 kube 证据映射为终态构建事件：SUCCEEDED 必须携带
-// termination metadata 的 Digest；Job 完成但缺少可信 metadata 时按适配器
-// 约束拒绝视为成功，如实上报 FAILED。
-func (e *Executor) emitBuildTerminal(command *platformv1.WorkerBuildCommand, evidence kube.BuildEvidence, emitter Emitter) error {
-	event := &platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, JobUid: string(evidence.JobUID)}
-	switch {
-	case evidence.Complete && evidence.Digest != "":
-		event.Kind = "SUCCEEDED"
-		event.Digest = evidence.Digest
-	case evidence.Complete:
-		event.Kind = "FAILED"
-		event.ErrorCode = "ARTIFACT_METADATA_MISSING"
-	default:
-		event.Kind = "FAILED"
-		event.ErrorCode = terminalErrorCode(evidence.Reason)
-	}
-	return emitter.BuildEvent(event)
-}
-
-// cancelBuild 删除稳定 Job 名对应的 Job 并循环确认；只有 kube 适配器返回
-// Stopped（Job 与 Pod 均已消失）才发射 STOPPED，不凭删除请求编造终态。
-// JobUID 用控制面已持久化的运行证据（command.JobUid），从不发明新 UID。
-func (e *Executor) cancelBuild(ctx context.Context, command *platformv1.WorkerBuildCommand, task kube.BuildTask, emitter Emitter) error {
-	for {
-		stop, err := e.options.Adapter.Cancel(ctx, task)
-		if err != nil {
-			return err
-		}
-		if stop.Stopped {
-			return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "STOPPED", JobUid: command.JobUid})
-		}
-		if err := sleepContext(ctx, e.options.BuildPollInterval); err != nil {
-			return err
-		}
-	}
-}
-
-// reconcileBuild 按持久化 JobUID 恢复只读观察：绝不创建或补跑 Job。
-// 终态证据存在时发射终态事件封存执行，否则报告 RUNNING 让控制面继续调度；
-// Job 尚未创建时静默返回，等待 RUN 流程建立，不做任何伪造状态。
-func (e *Executor) reconcileBuild(ctx context.Context, command *platformv1.WorkerBuildCommand, task kube.BuildTask, emitter Emitter) error {
-	evidence, err := e.options.Adapter.Reconcile(ctx, task)
-	if err != nil {
-		return err
-	}
-	if !evidence.Found || evidence.JobUID == "" {
-		return nil
-	}
-	if !evidence.Complete && !evidence.Failed {
-		return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "RUNNING", JobUid: string(evidence.JobUID)})
-	}
-	return e.emitBuildTerminal(command, evidence, emitter)
-}
-
-// followBuildLogs 按受管标签发现本 attempt 的构建 Pod 并跟随 build 容器日志，
-// 按固定块大小发射；单实例排空后不再重复跟随。跟随失败不影响构建状态。
-func (e *Executor) followBuildLogs(ctx context.Context, task kube.BuildTask, emitter Emitter) (bool, error) {
-	drained := map[string]bool{}
-	for {
-		if ctx.Err() != nil {
-			return false, ctx.Err()
-		}
-		pods, err := e.listManagedBuildPods(ctx, task.AttemptID, task.SpaceSlug)
-		if err != nil {
-			return false, err
-		}
-		pod, status := pickBuildContainer(pods)
-		if pod == nil {
-			if err := sleepContext(ctx, e.options.BuildPollInterval); err != nil {
-				return false, err
-			}
-			continue
-		}
-		terminated := status.State.Terminated != nil
-		key := string(pod.UID) + "/" + strconv.Itoa(int(status.RestartCount))
-		if drained[key] {
-			if terminated {
-				return true, nil
-			}
-			if err := sleepContext(ctx, e.options.BuildPollInterval); err != nil {
-				return false, err
-			}
-			continue
-		}
-		followNS := e.options.BuildNamespace
-		if task.SpaceSlug != "" {
-			followNS = kube.BuildNamespaceFor(task.SpaceSlug)
-		}
-		stream, err := e.options.Adapter.FollowLogs(ctx, task, kube.LogRequest{Namespace: followNS, PodName: pod.Name, PodUID: pod.UID, Container: "build", RestartCount: status.RestartCount})
-		if err != nil {
-			return false, err
-		}
-		err = e.drainLogStream(ctx, stream, task.AttemptID, emitter)
-		_ = stream.Close()
-		if err != nil {
-			return false, err
-		}
-		drained[key] = true
-		if terminated {
-			return true, nil
-		}
-	}
-}
-
-// drainLogStream 读取日志流并按 LogChunkBytes 分块发射；块大小不超过
-// workerclient.Journal 的单块上限，末尾不足一块时单独发射。
-func (e *Executor) drainLogStream(ctx context.Context, stream *kube.LogStream, attemptID string, emitter Emitter) error {
-	buffer := make([]byte, e.options.LogChunkBytes)
-	pending := []byte{}
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, readErr := stream.Read(buffer)
-		if n > 0 {
-			pending = append(pending, buffer[:n]...)
-			for len(pending) >= e.options.LogChunkBytes {
-				chunk := append([]byte(nil), pending[:e.options.LogChunkBytes]...)
-				if err := emitter.BuildLog(&platformv1.WorkerBuildLog{AttemptId: attemptID, Content: chunk}); err != nil {
-					return err
-				}
-				pending = pending[e.options.LogChunkBytes:]
-			}
-		}
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) || errors.Is(readErr, context.Canceled) || errors.Is(readErr, context.DeadlineExceeded) {
-				break
-			}
-			return readErr
-		}
-	}
-	if len(pending) > 0 {
-		return emitter.BuildLog(&platformv1.WorkerBuildLog{AttemptId: attemptID, Content: pending})
-	}
-	return nil
-}
-
-// pickBuildContainer 选择需要跟随日志的 Pod 与 build 容器状态；
-// 优先仍在运行的实例，全部终止时取第一个有证据的实例。
-func pickBuildContainer(pods []corev1.Pod) (*corev1.Pod, *corev1.ContainerStatus) {
-	var fallbackPod *corev1.Pod
-	var fallbackStatus *corev1.ContainerStatus
-	for i := range pods {
-		pod := &pods[i]
-		for j := range pod.Status.ContainerStatuses {
-			status := &pod.Status.ContainerStatuses[j]
-			if status.Name != "build" {
-				continue
-			}
-			if status.State.Terminated == nil {
-				return pod, status
-			}
-			if fallbackPod == nil {
-				fallbackPod, fallbackStatus = pod, status
-			}
-		}
-	}
-	return fallbackPod, fallbackStatus
 }
 
 // terminalErrorCode 把终止原因转成有界错误码；空值与噪声统一回退为

@@ -95,7 +95,7 @@ AI Agent 替用户执行 `scripts/install.sh`（尤其 `--non-interactive`）前
 
 ### 1. 第一台主机免 `git clone` 单行一键安装（含自动 HTTPS 与零手工闭环初始化）
 
-无需克隆仓库：`scripts/install.sh` 检测到本机无 `deploy/all-in-one/` 时会自动按版本拉取对应部署清单包（Release 优先下载 `yumme-deploy-<version>.tar.gz` 并校对 `SHA256SUMS.txt`，`latest`/`main` 回退拉取轻量清单文件，国内自动走多源加速代理）。传入 `--acme-email` 时自动为 k3s 内置 Traefik 启用 Let's Encrypt（HTTP-01）自动签发公网可信 HTTPS 证书，同时覆盖控制台域名与全部应用域名（未传时交互终端经 `/dev/tty` 询问确认，或支持 `--tls-cert-file`/`--tls-key-file` 与自动自签证书）。安装脚本会自动完成默认集群登记（`yumme-server admin bootstrap-cluster --cluster-name`，默认「默认集群」）、worker 首次 mTLS 注册与能力自报、内置私有仓库校验、平台策略保存与默认工作空间 `default` 初始化，安装结束打开浏览器即可直接新建应用部署。主机挂载了独立数据盘时，可追加可选 `--data-dir /data/yumme`（默认 `/var/lib/rancher/k3s`，见上方「AI Agent 执行安装前确认清单」）：
+无需克隆仓库：`scripts/install.sh` 检测到本机无 `deploy/all-in-one/` 时会自动按版本拉取对应部署清单包（Release 优先下载 `yumme-deploy-<version>.tar.gz` 并校对 `SHA256SUMS.txt`，`latest`/`main` 回退拉取轻量清单文件，国内自动走多源加速代理）。传入 `--acme-email` 时自动为 k3s 内置 Traefik 启用 Let's Encrypt（HTTP-01）自动签发公网可信 HTTPS 证书，同时覆盖控制台域名与全部应用域名（未传时交互终端经 `/dev/tty` 询问确认，或支持 `--tls-cert-file`/`--tls-key-file` 与自动自签证书）。安装脚本会自动完成默认集群登记（`yumme-server admin bootstrap-cluster --cluster-name`，默认「默认集群」）、worker 首次 mTLS 注册与能力自报、内置私有仓库校验、默认 `prod` 部署环境初始化与默认工作空间 `default` 初始化，安装结束打开浏览器即可直接新建应用部署。主机挂载了独立数据盘时，可追加可选 `--data-dir /data/yumme`（默认 `/var/lib/rancher/k3s`，见上方「AI Agent 执行安装前确认清单」）：
 
 ```bash
 # 国内主机单行一键安装（自动走国内镜像源与 GitHub 代理）

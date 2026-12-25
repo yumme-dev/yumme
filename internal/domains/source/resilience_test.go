@@ -129,7 +129,18 @@ func TestTxStoreTimeoutAndConcurrencyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = inv.SavePolicy(ctx, e.admin, inventory.PolicyInput{BuildClusterID: node.ID, RuntimeClusterID: node.ID, RegistryID: registry.ID, ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}})
+	_, err = inv.CreateEnvironment(ctx, e.admin, inventory.CreateEnvironmentInput{
+		Name:             "生产环境",
+		Slug:             "prod",
+		IsDefault:        true,
+		SortOrder:        10,
+		ClusterIDs:       []string{node.ID},
+		DefaultClusterID: node.ID,
+		BuildClusterID:   node.ID,
+		RegistryID:       registry.ID,
+		ResourceDefault:  inventory.Resources{CPUMillis: 100, MemoryMiB: 128},
+		ResourceLimits:   inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

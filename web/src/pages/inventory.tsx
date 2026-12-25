@@ -1,13 +1,11 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Code, ConnectError } from "@connectrpc/connect";
 import { Container, KeyRound, Plus, Server } from "lucide-react";
 import { z } from "zod";
 import {
   InventoryService,
   type Cluster,
   type RegistryConnection,
-  type ExecutionPolicy,
   type VerifyRegistryResponse,
   type RuntimeSetting,
 } from "../gen/platform/v1/inventory_pb";
@@ -18,7 +16,6 @@ import { activeStatusMeta, nodeStatusMeta } from "../lib/status";
 import { Button } from "../components/ui/button";
 import { Label } from "../components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../components/ui/dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import {
   ConfirmAction,
@@ -582,150 +579,6 @@ function RegistryVerification({ registry }: { registry: RegistryConnection }) {
             : result.message || "仓库验证失败，请检查地址、认证凭据和镜像引用。"}
         </Notice>
       )}
-    </div>
-  );
-}
-
-function isNotFound(error: unknown) {
-  return error instanceof ConnectError && error.code === Code.NotFound;
-}
-
-export function PolicyPage() {
-  const query = useRPC(InventoryService.method.getExecutionPolicy, {});
-  if (query.isPending) return <Loading />;
-  if (query.error && !isNotFound(query.error)) return <QueryState query={query}>{null}</QueryState>;
-  return <PolicyEditor key={query.data?.policy?.revision.toString() ?? "new"} policy={query.data?.policy} />;
-}
-
-function PolicyEditor({ policy }: { policy?: ExecutionPolicy }) {
-  const client = useQueryClient();
-  const [autoRecovery, setAutoRecovery] = useState(policy?.autoRecoveryEnabled ?? false);
-  const clusters = useRPC(InventoryService.method.listClusters, { limit: 100, cursor: "" });
-  const registries = useRPC(InventoryService.method.listRegistries, { limit: 100, cursor: "" });
-  const [selectedBuild, setSelectedBuild] = useState(policy?.buildClusterId ?? "");
-  const [selectedRuntime, setSelectedRuntime] = useState(policy?.runtimeClusterId ?? "");
-  const [selectedRegistry, setSelectedRegistry] = useState(policy?.registryId ?? "");
-
-  const clusterList = clusters.data?.clusters ?? [];
-  const registryList = registries.data?.registries ?? [];
-
-  return (
-    <div className="stack max-w-3xl">
-      <div>
-        <h2 className="text-lg font-semibold">平台执行策略</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {policy
-            ? `当前策略 v${policy.revision}。统一控制构建集群、首次运行集群、输出仓库与资源默认配额；保存产生新版本，不迁移已部署应用。`
-            : "实例尚未配置执行策略，请选择执行集群、输出仓库并设置资源默认值。"}
-        </p>
-      </div>
-
-      <section className="section space-y-6">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label htmlFor="policy-build-cluster">构建集群</Label>
-            <Select value={selectedBuild} onValueChange={setSelectedBuild}>
-              <SelectTrigger id="policy-build-cluster">
-                <SelectValue placeholder="选择构建集群" />
-              </SelectTrigger>
-              <SelectContent>
-                {clusterList.map((cluster) => (
-                  <SelectItem key={cluster.id} value={cluster.id}>
-                    {cluster.name}（{nodeStatusMeta(cluster.status).label}）
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="policy-runtime-cluster">首次运行集群</Label>
-            <Select value={selectedRuntime} onValueChange={setSelectedRuntime}>
-              <SelectTrigger id="policy-runtime-cluster">
-                <SelectValue placeholder="选择运行集群" />
-              </SelectTrigger>
-              <SelectContent>
-                {clusterList.map((cluster) => (
-                  <SelectItem key={cluster.id} value={cluster.id}>
-                    {cluster.name}（{nodeStatusMeta(cluster.status).label}）
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1.5 sm:col-span-2">
-            <Label htmlFor="policy-registry">输出仓库</Label>
-            <Select value={selectedRegistry} onValueChange={setSelectedRegistry}>
-              <SelectTrigger id="policy-registry">
-                <SelectValue placeholder="选择输出镜像仓库" />
-              </SelectTrigger>
-              <SelectContent>
-                {registryList.map((registry) => (
-                  <SelectItem key={registry.id} value={registry.id}>
-                    {registry.name}（{activeStatusMeta(registry.status).label}）
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        <DataForm
-          toastSuccess="平台执行策略已保存"
-          fields={[
-            {
-              name: "repositoryPrefix",
-              label: "平台仓库前缀",
-              value: policy?.repositoryPrefix,
-              schema: z.string().max(200),
-              hint: "规范小写 repository 路径，可为空；应用镜像路径按不可变 ID 自动生成。",
-            },
-            {
-              name: "baseDomain",
-              label: "平台默认根域名",
-              value: policy?.baseDomain,
-              placeholder: "例如 apps.example.com",
-              hint: "仅 DNS 根域名，不含协议；需与控制台分属不同可注册域名。",
-            },
-            { name: "defaultCPU", label: "默认 CPU（毫核）", type: "number", required: true, value: policy?.resourceDefault?.cpuMillis.toString() ?? "", schema: integer() },
-            { name: "defaultMemory", label: "默认内存（MiB）", type: "number", required: true, value: policy?.resourceDefault?.memoryMib.toString() ?? "", schema: integer(1, 1_048_576) },
-            { name: "limitCPU", label: "CPU 上限（毫核）", type: "number", required: true, value: policy?.resourceLimits?.cpuMillis.toString() ?? "", schema: integer() },
-            { name: "limitMemory", label: "内存上限（MiB）", type: "number", required: true, value: policy?.resourceLimits?.memoryMib.toString() ?? "", schema: integer(1, 1_048_576) },
-          ]}
-          submitLabel="保存平台策略"
-          onSubmit={async (value) => {
-            if (!selectedBuild || !selectedRuntime || !selectedRegistry) {
-              throw new Error("请选择构建集群、首次运行集群和输出仓库。");
-            }
-            if (Number(value.defaultCPU) > Number(value.limitCPU) || Number(value.defaultMemory) > Number(value.limitMemory)) {
-              throw new Error("默认资源不能超过资源上限。");
-            }
-            await platform.inventory.saveExecutionPolicy({
-              buildClusterId: selectedBuild,
-              runtimeClusterId: selectedRuntime,
-              registryId: selectedRegistry,
-              repositoryPrefix: value.repositoryPrefix,
-              baseDomain: value.baseDomain,
-              resourceDefault: { cpuMillis: BigInt(value.defaultCPU), memoryMib: BigInt(value.defaultMemory) },
-              resourceLimits: { cpuMillis: BigInt(value.limitCPU), memoryMib: BigInt(value.limitMemory) },
-              autoRecoveryEnabled: autoRecovery,
-              expectedRevision: policy?.revision ?? 0n,
-            });
-            await invalidateMethods(client, ["GetExecutionPolicy", "ResolveExecution"]);
-          }}
-        >
-          <div className="flex items-center justify-between gap-4 rounded-lg border bg-surface-subtle/60 p-3.5 text-sm">
-            <div className="min-w-0">
-              <Label htmlFor="policy-auto-recovery" className="cursor-pointer font-medium">
-                启用自动恢复策略
-              </Label>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                此处仅保存策略标记，不表示恢复调度已执行。
-              </p>
-            </div>
-            <Switch id="policy-auto-recovery" checked={autoRecovery} onCheckedChange={setAutoRecovery} />
-          </div>
-        </DataForm>
-      </section>
     </div>
   );
 }

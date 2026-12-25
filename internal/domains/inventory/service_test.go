@@ -42,7 +42,7 @@ func setup(t *testing.T) testEnvironment {
 	}
 	return testEnvironment{db: db, service: NewService(db, access, box), box: box, root: authorization.Principal{UserID: "101", AuthVersion: 1}, admin: authorization.Principal{UserID: "102", AuthVersion: 1}, viewer: authorization.Principal{UserID: "103", AuthVersion: 1}}
 }
-func configure(t *testing.T, env testEnvironment) (ClusterView, RegistryView, PolicyView) {
+func configure(t *testing.T, env testEnvironment) (ClusterView, RegistryView, EnvironmentView) {
 	t.Helper()
 	ctx := context.Background()
 	cluster, err := env.service.CreateCluster(ctx, env.root, ClusterInput{Name: "执行集群", WorkerID: "worker-1", Capacity: 1})
@@ -53,11 +53,23 @@ func configure(t *testing.T, env testEnvironment) (ClusterView, RegistryView, Po
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := env.service.SavePolicy(ctx, env.root, PolicyInput{BuildClusterID: cluster.ID, RuntimeClusterID: cluster.ID, RegistryID: registry.ID, RepositoryPrefix: "apps", BaseDomain: "Apps.Example.COM.", ResourceDefault: Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: Resources{CPUMillis: 2000, MemoryMiB: 2048}})
+	defaultEnv, err := env.service.CreateEnvironment(ctx, env.root, CreateEnvironmentInput{
+		Slug:             "prod",
+		Name:             "生产环境",
+		ClusterIDs:       []string{cluster.ID},
+		DefaultClusterID: cluster.ID,
+		BuildClusterID:   cluster.ID,
+		RegistryID:       registry.ID,
+		RepositoryPrefix: "apps",
+		BaseDomain:       "Apps.Example.COM.",
+		ResourceDefault:  Resources{CPUMillis: 500, MemoryMiB: 512},
+		ResourceLimits:   Resources{CPUMillis: 2000, MemoryMiB: 2048},
+		IsDefault:        true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cluster, registry, policy
+	return cluster, registry, defaultEnv
 }
 
 // Only tests write the mTLS-authenticated worker's self-reported readiness
@@ -195,55 +207,6 @@ func TestRegistryCredentialsAreEncryptedAndNeverReturned(t *testing.T) {
 	auditJSON, _ := json.Marshal(audits)
 	if strings.Contains(string(auditJSON), "secret-password") || strings.Contains(string(auditJSON), "second-password") {
 		t.Fatal("审计泄漏凭据")
-	}
-}
-
-func TestExecutionPolicyLivesInInstanceSettingsWithOptimisticRevision(t *testing.T) {
-	env := setup(t)
-	ctx := context.Background()
-	if _, _, err := LoadExecutionPolicy(env.db); !errors.Is(err, authorization.ErrNotFound) {
-		t.Fatalf("未配置策略应返回ErrNotFound=%v", err)
-	}
-	cluster, registry, first := configure(t, env)
-	if first.Revision != 1 || first.BaseDomain != "apps.example.com" || first.AutoRecoveryEnabled {
-		t.Fatal(first)
-	}
-	var row model.InstanceSetting
-	if err := env.db.First(&row, "group_key = ?", model.SettingGroupExecutionPolicy).Error; err != nil {
-		t.Fatal(err)
-	}
-	if row.Revision != 1 {
-		t.Fatalf("策略行版本=%d", row.Revision)
-	}
-	spec, revision, err := LoadExecutionPolicy(env.db)
-	if err != nil || revision != 1 || spec.BuildClusterID != cluster.ID || spec.RegistryID != registry.ID || spec.BaseDomain != "apps.example.com" || spec.ResourceDefault.CPUMillis != 500 {
-		t.Fatalf("LoadExecutionPolicy=%#v,%d,%v", spec, revision, err)
-	}
-	input := PolicyInput{BuildClusterID: cluster.ID, RuntimeClusterID: cluster.ID, RegistryID: registry.ID, RepositoryPrefix: "new", BaseDomain: "apps.example.com", ResourceDefault: Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: Resources{CPUMillis: 1000, MemoryMiB: 1024}, AutoRecoveryEnabled: true, ExpectedRevision: 1}
-	if _, err := env.service.SavePolicy(ctx, env.admin, input); !errors.Is(err, authorization.ErrDenied) {
-		t.Fatalf("空间修改策略=%v", err)
-	}
-	if _, err := env.service.SavePolicy(ctx, env.root, PolicyInput{BuildClusterID: "999", RuntimeClusterID: cluster.ID, RegistryID: registry.ID, ExpectedRevision: 1, ResourceDefault: Resources{CPUMillis: 1, MemoryMiB: 1}, ResourceLimits: Resources{CPUMillis: 2, MemoryMiB: 2}}); !errors.Is(err, authorization.ErrNotFound) {
-		t.Fatalf("不存在集群=%v", err)
-	}
-	second, err := env.service.SavePolicy(ctx, env.root, input)
-	if err != nil || second.Revision != 2 || !second.AutoRecoveryEnabled {
-		t.Fatalf("新策略=%#v,%v", second, err)
-	}
-	if _, err := env.service.SavePolicy(ctx, env.root, input); !errors.Is(err, authorization.ErrConflict) {
-		t.Fatalf("策略CAS=%v", err)
-	}
-	// Only the latest policy is retained: stale readers must conflict.
-	if _, err := env.service.GetPolicy(ctx, env.root, 1); !errors.Is(err, authorization.ErrConflict) {
-		t.Fatalf("历史版本读取=%v", err)
-	}
-	current, err := env.service.GetPolicy(ctx, env.root, 0)
-	if err != nil || current.Revision != 2 || current.RepositoryPrefix != "new" || current.UpdatedAt.Before(current.CreatedAt) {
-		t.Fatalf("当前策略=%#v,%v", current, err)
-	}
-	actions := auditActions(env, model.SettingGroupExecutionPolicy)
-	if !actions["instance.policy.save"] {
-		t.Fatalf("缺少策略审计=%v", actions)
 	}
 }
 

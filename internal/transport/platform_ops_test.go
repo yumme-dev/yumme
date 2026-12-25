@@ -78,7 +78,13 @@ func setupPlatformOps(t *testing.T) (*platformOpsEnvironment, context.Context, c
 
 func configurePlatformOpsPolicy(t *testing.T, env *platformOpsEnvironment) {
 	t.Helper()
-	if err := env.db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeClusterId": "301"}}).Error; err != nil {
+	if err := env.db.Exec(`INSERT INTO registries(id,name,url) VALUES(401,'默认仓库','https://registry.example.com') ON CONFLICT (id) DO NOTHING`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.Exec(`INSERT INTO environments(id,slug,name,build_cluster_id,registry_id,base_domain,is_default) VALUES(501,'prod','生产环境',301,401,'apps.example.com',TRUE)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.Exec(`INSERT INTO environment_clusters(environment_id,cluster_id,is_default) VALUES(501,301,TRUE)`).Error; err != nil {
 		t.Fatal(err)
 	}
 }

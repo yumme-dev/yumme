@@ -70,8 +70,8 @@ func TestInventoryRuntimeSettingHandlers(t *testing.T) {
 	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `not-json`, ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("非法value_json=%v", err)
 	}
-	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupExecutionPolicy, ValueJson: `{}`, ExpectedRevision: 0})); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("执行策略组只读=%v", err)
+	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: "execution_policy", ValueJson: `{}`, ExpectedRevision: 0})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("已移除的 execution_policy 分组应被拒绝=%v", err)
 	}
 
 	// Secret upsert marks has_secrets without echoing values; clearing flips it back.

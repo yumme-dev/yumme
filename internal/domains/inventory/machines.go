@@ -11,31 +11,31 @@ import (
 )
 
 // RequireAdminForMachineBuildConfig verifies the caller is an active global
-// admin and returns the runtime cluster ID hosting the cluster worker, so the
-// transport layer can relay cluster machine build configuration over the live
-// worker mTLS stream. authorization.ErrNotFound means the execution policy is
-// not configured yet.
+// admin and returns the default environment's default runtime cluster ID
+// hosting the cluster worker, so the transport layer can relay cluster machine
+// build configuration over the live worker mTLS stream.
+// authorization.ErrNotFound means the default environment is not configured yet.
 func (s *Service) RequireAdminForMachineBuildConfig(ctx context.Context, p authorization.Principal) (string, error) {
 	var clusterID string
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}
-		spec, _, err := LoadExecutionPolicy(tx)
+		env, err := ResolveDefaultEnvironment(tx)
 		if err != nil {
 			return err
 		}
-		clusterID = spec.RuntimeClusterID
+		clusterID = env.DefaultClusterID
 		return nil
 	})
 	return clusterID, err
 }
 
 // RequireAdmin verifies the caller is an active global admin without
-// requiring an execution policy: authorization.ErrNotFound from
-// RequireAdminForMachineBuildConfig therefore means "policy not configured
-// yet", never "not an admin". Version checks and audits that must stay
-// available before the platform runtime node exists rely on this gate.
+// requiring a default environment: authorization.ErrNotFound from
+// RequireAdminForMachineBuildConfig therefore means "default environment not
+// configured yet", never "not an admin". Version checks and audits that must
+// stay available before the platform runtime node exists rely on this gate.
 func (s *Service) RequireAdmin(ctx context.Context, p authorization.Principal) error {
 	return s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		return s.access.RequireInstance(current)

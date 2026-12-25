@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -46,7 +45,6 @@ func clusterFixture(t *testing.T, extraNodes ...*corev1.Node) (*Adapter, *fake.C
 	})
 	a, err := New(client, Config{
 		Node:             NodeTarget{Name: "cluster", UID: "cluster-kube-system-uid"},
-		ClusterMode:      true,
 		BuildNamespace:   "build",
 		RuntimeNamespace: "runtime",
 		BuildDeadline:    time.Minute,
@@ -54,7 +52,6 @@ func clusterFixture(t *testing.T, extraNodes ...*corev1.Node) (*Adapter, *fake.C
 		IngressClass:     "traefik",
 		Installed: InstalledCapabilities{
 			Build: true, Runtime: true, Ingress: true, Metrics: true,
-			RunnerImage: image, BuildKitImage: image,
 		},
 	})
 	if err != nil {
@@ -63,7 +60,7 @@ func clusterFixture(t *testing.T, extraNodes ...*corev1.Node) (*Adapter, *fake.C
 	return a, client
 }
 
-func TestClusterModeSchedulesViaKubeSchedulerAndObservesAnyNode(t *testing.T) {
+func TestClusterSchedulesViaKubeSchedulerAndObservesAnyNode(t *testing.T) {
 	node2 := &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: "agent-2", UID: "node-2-uid"},
 		Status: corev1.NodeStatus{
@@ -150,7 +147,7 @@ func TestClusterModeSchedulesViaKubeSchedulerAndObservesAnyNode(t *testing.T) {
 	}
 }
 
-func TestClusterModeRejectsWhenNoSchedulableNode(t *testing.T) {
+func TestClusterRejectsWhenNoSchedulableNode(t *testing.T) {
 	a, client := clusterFixture(t)
 	node, err := client.CoreV1().Nodes().Get(ctx, "server-1", metav1.GetOptions{})
 	if err != nil {
@@ -222,7 +219,7 @@ container_memory_working_set_bytes{namespace="prod-beta",pod="pod-b",container="
 	})
 
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-	collector, err := a.Metrics(MetricsConfig{ClusterScope: true, KubeletPort: port, CAData: ca, BearerToken: "cluster-token"})
+	collector, err := a.Metrics(MetricsConfig{KubeletPort: port, CAData: ca, BearerToken: "cluster-token"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +280,7 @@ func TestIngressCertResolverAutoACMEAndExplicitSecretPrecedence(t *testing.T) {
 
 	// 非法 resolver 名称必须被拒绝。
 	if _, err := New(client, Config{
-		Node: a.config.Node, ClusterMode: true, BuildNamespace: "build", RuntimeNamespace: "runtime",
+		Node: a.config.Node, BuildNamespace: "build", RuntimeNamespace: "runtime",
 		IngressCertResolver: "bad resolver!",
 	}); err == nil {
 		t.Fatal("非法 IngressCertResolver 必须被拒绝")
@@ -294,7 +291,7 @@ func TestIngressCertResolverAutoACMEAndExplicitSecretPrecedence(t *testing.T) {
 // translate into os/arch nodeSelector constraints (arm64 releases schedule on
 // arm64 nodes), unknown platforms fail closed, and the pod-mode build path
 // accepts linux/arm64 tasks and schedules their Job pods accordingly.
-func TestClusterModeMultiArchSchedulingAndBuildTask(t *testing.T) {
+func TestClusterMultiArchScheduling(t *testing.T) {
 	a, client := clusterFixture(t)
 	r, err := a.Runtime(guardFunc(func(context.Context, RuntimeChange) error { return nil }))
 	if err != nil {
@@ -323,36 +320,5 @@ func TestClusterModeMultiArchSchedulingAndBuildTask(t *testing.T) {
 	bad.ExpectedGeneration, bad.OperationID = 2, "operation-2"
 	if _, err := r.Apply(ctx, bad, materialized(bad, false), Route{}); err == nil {
 		t.Fatal("未知运行平台必须失败关闭")
-	}
-	// Pod-mode build path: a linux/arm64 task validates and its Job pod
-	// carries the matching nodeSelector and buildctl platform flag.
-	task := BuildTask{AttemptID: "attempt-arm", WorkspaceID: "ws-1", ApplicationID: "app-1", Node: a.config.Node, Platform: "linux/arm64", Source: SourceGrant{URI: "https://source.example/grants/one", ArchiveSHA256: "sha256:" + strings.Repeat("b", 64), MaxBytes: 1024, Token: []byte("SOURCE-TOKEN")}, ImageTag: "registry.example/app:build-1", Dockerfile: "Dockerfile", Context: ".", RegistryDockerConfig: []byte(`{"auths":{"registry.example":{"auth":"REGISTRY-CREDENTIAL"}}}`)}
-	task.JobName = JobName(task.AttemptID)
-	task.StableJobName = task.JobName
-	if err := task.validate(); err != nil {
-		t.Fatalf("linux/arm64 构建任务必须被接受: %v", err)
-	}
-	job, _, err := a.buildObjects(task)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sel = job.Spec.Template.Spec.NodeSelector
-	if sel["kubernetes.io/os"] != "linux" || sel["kubernetes.io/arch"] != "arm64" {
-		t.Fatalf("arm64 构建 Pod 应调度到 arm64 节点: %+v", sel)
-	}
-	args := strings.Join(job.Spec.Template.Spec.Containers[0].Args, "|")
-	if !strings.Contains(args, "--opt=platform=linux/arm64") {
-		t.Fatalf("buildctl 必须收到任务平台而非硬编码值: %s", args)
-	}
-	// Empty or unsupported build platforms stay rejected (fail closed).
-	empty := task
-	empty.Platform = ""
-	if err := empty.validateIdentity(); err == nil {
-		t.Fatal("空构建平台必须拒绝")
-	}
-	unknown := task
-	unknown.Platform = "linux/riscv"
-	if err := unknown.validateIdentity(); err == nil {
-		t.Fatal("未知构建平台必须拒绝")
 	}
 }

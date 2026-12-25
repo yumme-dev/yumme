@@ -326,26 +326,26 @@ func TestMultiEnvSimultaneousDeploymentAndClusterIsolation(t *testing.T) {
 
 	// Complete dev while prod is still PENDING.
 	finishMultiEnvHTTP(t, f.service, f.workerB, "cluster-b-uid", devRes, 1, "pod-dev-1")
-	devStatus, err := f.service.GetStatusForEnv(ctx, f.root, "201", "301", "dev")
+	devStatus, err := f.service.GetStatusForSlot(ctx, f.root, "201", "301", "dev", "")
 	if err != nil || devStatus.ObservedState != "RUNNING" || devStatus.EnvironmentSlug != "dev" || devStatus.ServingReleaseID != devRes.Release.ID {
 		t.Fatalf("dev status mismatch: %+v err=%v", devStatus, err)
 	}
-	prodStatus, err := f.service.GetStatusForEnv(ctx, f.root, "201", "301", "prod")
+	prodStatus, err := f.service.GetStatusForSlot(ctx, f.root, "201", "301", "prod", "")
 	if err != nil || prodStatus.ObservedState != "PENDING" || prodStatus.EnvironmentSlug != "prod" || prodStatus.ServingReleaseID != "" {
 		t.Fatalf("prod status should still be PENDING: %+v err=%v", prodStatus, err)
 	}
 
 	// Complete prod.
 	finishMultiEnvHTTP(t, f.service, f.workerA, "node-uid", prodRes, 2, "pod-prod-1")
-	prodStatus, err = f.service.GetStatusForEnv(ctx, f.root, "201", "301", "prod")
+	prodStatus, err = f.service.GetStatusForSlot(ctx, f.root, "201", "301", "prod", "")
 	if err != nil || prodStatus.ObservedState != "RUNNING" || prodStatus.ServingReleaseID != prodRes.Release.ID || prodStatus.ReadyReplicas != 2 {
 		t.Fatalf("prod status after finish mismatch: %+v err=%v", prodStatus, err)
 	}
 
-	// ListForEnv, ListReleases, ListOperations isolate dev vs prod.
-	devList, err := f.service.ListForEnv(ctx, f.root, "201", "301", "dev", 10, "")
+	// ListForSlot, ListReleases, ListOperations isolate dev vs prod.
+	devList, err := f.service.ListForSlot(ctx, f.root, "201", "301", "dev", "", 10, "")
 	if err != nil || len(devList.Items) != 1 || devList.Items[0].Release.ID != devRes.Release.ID {
-		t.Fatalf("ListForEnv(dev) mismatch: %+v err=%v", devList, err)
+		t.Fatalf("ListForSlot(dev) mismatch: %+v err=%v", devList, err)
 	}
 	prodReleases, err := f.service.ListReleases(ctx, f.root, "201", "301", "prod", 10, "")
 	if err != nil || len(prodReleases.Items) != 1 || prodReleases.Items[0].ID != prodRes.Release.ID {
@@ -370,13 +370,13 @@ func TestMultiEnvSimultaneousDeploymentAndClusterIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ApplyRuntimeLog(prod): %v", err)
 	}
-	devLogs, err := f.service.ListRuntimeLogsForEnv(ctx, f.root, "201", "301", "dev", RuntimeLogQuery{Limit: 10})
+	devLogs, err := f.service.ListRuntimeLogsForSlot(ctx, f.root, "201", "301", "dev", "", RuntimeLogQuery{Limit: 10})
 	if err != nil || len(devLogs.Items) != 1 || string(devLogs.Items[0].Content) != "dev-only-log" {
-		t.Fatalf("ListRuntimeLogsForEnv(dev) mismatch: %+v err=%v", devLogs, err)
+		t.Fatalf("ListRuntimeLogsForSlot(dev) mismatch: %+v err=%v", devLogs, err)
 	}
-	prodLogs, err := f.service.ListRuntimeLogsForEnv(ctx, f.root, "201", "301", "prod", RuntimeLogQuery{Limit: 10})
+	prodLogs, err := f.service.ListRuntimeLogsForSlot(ctx, f.root, "201", "301", "prod", "", RuntimeLogQuery{Limit: 10})
 	if err != nil || len(prodLogs.Items) != 1 || string(prodLogs.Items[0].Content) != "prod-only-log" {
-		t.Fatalf("ListRuntimeLogsForEnv(prod) mismatch: %+v err=%v", prodLogs, err)
+		t.Fatalf("ListRuntimeLogsForSlot(prod) mismatch: %+v err=%v", prodLogs, err)
 	}
 
 	if _, err := f.service.ApplyRuntimeMetric(ctx, f.workerB, RuntimeMetricInput{
@@ -391,22 +391,22 @@ func TestMultiEnvSimultaneousDeploymentAndClusterIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ApplyRuntimeMetric(prod): %v", err)
 	}
-	devMetrics, err := f.service.ListRuntimeMetricsForEnv(ctx, f.root, "201", "301", "dev", time.Time{}, time.Time{})
+	devMetrics, err := f.service.ListRuntimeMetricsForSlot(ctx, f.root, "201", "301", "dev", "", time.Time{}, time.Time{})
 	if err != nil || len(devMetrics) != 1 || devMetrics[0].CPUNanoCores != 111 {
-		t.Fatalf("ListRuntimeMetricsForEnv(dev) mismatch: %+v err=%v", devMetrics, err)
+		t.Fatalf("ListRuntimeMetricsForSlot(dev) mismatch: %+v err=%v", devMetrics, err)
 	}
-	prodMetrics, err := f.service.ListRuntimeMetricsForEnv(ctx, f.root, "201", "301", "prod", time.Time{}, time.Time{})
+	prodMetrics, err := f.service.ListRuntimeMetricsForSlot(ctx, f.root, "201", "301", "prod", "", time.Time{}, time.Time{})
 	if err != nil || len(prodMetrics) != 1 || prodMetrics[0].CPUNanoCores != 999 {
-		t.Fatalf("ListRuntimeMetricsForEnv(prod) mismatch: %+v err=%v", prodMetrics, err)
+		t.Fatalf("ListRuntimeMetricsForSlot(prod) mismatch: %+v err=%v", prodMetrics, err)
 	}
 
-	devEvents, err := f.service.ListRuntimeEventsForEnv(ctx, f.root, "201", "301", "dev", "", 10)
+	devEvents, err := f.service.ListRuntimeEventsForSlot(ctx, f.root, "201", "301", "dev", "", "", 10)
 	if err != nil || len(devEvents) != 1 || devEvents[0].RefID != devRes.Operation.ID {
-		t.Fatalf("ListRuntimeEventsForEnv(dev) mismatch: %+v err=%v", devEvents, err)
+		t.Fatalf("ListRuntimeEventsForSlot(dev) mismatch: %+v err=%v", devEvents, err)
 	}
-	prodEvents, err := f.service.ListRuntimeEventsForEnv(ctx, f.root, "201", "301", "prod", "", 10)
+	prodEvents, err := f.service.ListRuntimeEventsForSlot(ctx, f.root, "201", "301", "prod", "", "", 10)
 	if err != nil || len(prodEvents) != 1 || prodEvents[0].RefID != prodRes.Operation.ID {
-		t.Fatalf("ListRuntimeEventsForEnv(prod) mismatch: %+v err=%v", prodEvents, err)
+		t.Fatalf("ListRuntimeEventsForSlot(prod) mismatch: %+v err=%v", prodEvents, err)
 	}
 }
 

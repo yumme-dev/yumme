@@ -39,20 +39,11 @@ var systemSourceClient = func() (*http.Client, error) {
 	return sourceClient(roots), nil
 }
 
-func PrepareSource(ctx context.Context, options PrepareOptions) error {
-	client, err := systemSourceClient()
-	if err != nil {
-		return err
-	}
-	defer client.CloseIdleConnections()
-	return prepareSource(ctx, options, fixedPaths(), client)
-}
-
 // PrepareSourceAt prepares one build attempt's source tree under a caller-supplied
-// isolated workspace, so concurrent host builds never share the fixed Pod layout.
+// isolated workspace, so concurrent host builds never share a single layout.
 // workspaceDir receives the temporary archive and staging directories; tokenFile is
 // the per-attempt source authorization token path and must match options.TokenFile.
-// Both must be cleaned absolute paths; PrepareSource keeps the fixed Pod layout.
+// Both must be cleaned absolute paths.
 func PrepareSourceAt(ctx context.Context, options PrepareOptions, workspaceDir, tokenFile string) error {
 	if !isolatedPathValid(workspaceDir) || !isolatedPathValid(tokenFile) {
 		return ErrInvalid

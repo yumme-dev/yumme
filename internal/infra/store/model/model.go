@@ -98,10 +98,9 @@ func (OneTimeToken) TableName() string { return "one_time_tokens" }
 // secrets are forbidden inside Value; secret maps go into EncryptedSecrets as
 // ENC(v1.…) ciphertext.
 const (
-	SettingGroupExecutionPolicy = "execution_policy"
-	SettingGroupSecurity        = "security"
-	SettingGroupRetention       = "retention"
-	SettingGroupGeneral         = "general"
+	SettingGroupSecurity  = "security"
+	SettingGroupRetention = "retention"
+	SettingGroupGeneral   = "general"
 )
 
 type InstanceSetting struct {

@@ -1,6 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Code, ConnectError } from "@connectrpc/connect";
 import { Link } from "@tanstack/react-router";
 import { CheckCircle2, ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { DeploymentService } from "../gen/platform/v1/deployment_pb";
@@ -16,7 +15,7 @@ import { invalidateMethods, useRPC } from "../lib/queries";
 import type { StatusTone } from "../lib/status";
 
 const refreshMethods = [
-  "GetExecutionPolicy",
+  "ListEnvironments",
   "GetCluster",
   "GetRegistry",
   "ListWorkspaces",
@@ -26,10 +25,6 @@ const refreshMethods = [
 ];
 type Check = { state: "通过" | "待处理" | "检查失败" | "检查中"; detail: string };
 type QueryCheck = { isPending: boolean; error: unknown };
-
-function notFound(error: unknown) {
-  return error instanceof ConnectError && error.code === Code.NotFound;
-}
 
 function checkQuery(queries: QueryCheck[], next: () => Check): Check {
   const failure = queries.find((query) => query.error);
@@ -46,12 +41,12 @@ function checkTone(state: Check["state"]): StatusTone {
 }
 
 function clusterProblem(cluster: Cluster | undefined, build: boolean) {
-  if (!cluster) return "没有找到策略指定的执行集群。";
+  if (!cluster) return "没有找到默认环境指定的执行集群。";
   if (cluster.status !== "ACTIVE") return `「${cluster.name}」未启用或正在排空。`;
   const age = Date.now() - Date.parse(cluster.lastSeen);
   if (!Number.isFinite(age) || age > 90_000 || age < -30_000) return `「${cluster.name}」的 worker 心跳缺失或已过期。`;
-  if (cluster.os !== "linux" || cluster.arch !== "amd64" || !cluster.clusterUid) {
-    return `「${cluster.name}」尚未通过 Linux/AMD64 集群身份检查。`;
+  if (cluster.os !== "linux" || (cluster.arch !== "amd64" && cluster.arch !== "arm64") || !cluster.clusterUid) {
+    return `「${cluster.name}」尚未通过 Linux(amd64/arm64) 集群身份检查。`;
   }
   if (build ? !cluster.buildReady : !cluster.runtimeReady || !cluster.metricsReady) {
     return cluster.readinessReason || `「${cluster.name}」尚未通过${build ? "构建" : "运行与监控"}资格检查。`;
@@ -141,12 +136,15 @@ function SetupChecks({
   const [workspaceID, setWorkspaceID] = useState("");
   const workspace = workspaces.find((item) => item.id === workspaceID) ?? workspaces[0];
   const selectedWorkspaceID = workspace?.id ?? "";
-  const policyQuery = useRPC(InventoryService.method.getExecutionPolicy, {});
-  const policy = policyQuery.data?.policy;
-  const policyStatus = { isPending: policyQuery.isPending, error: notFound(policyQuery.error) ? null : policyQuery.error };
-  const buildCluster = useRPC(InventoryService.method.getCluster, { clusterId: policy?.buildClusterId ?? "" }, { enabled: policy?.buildClusterId !== undefined });
-  const runtimeCluster = useRPC(InventoryService.method.getCluster, { clusterId: policy?.runtimeClusterId ?? "" }, { enabled: policy?.runtimeClusterId !== undefined });
-  const registry = useRPC(InventoryService.method.getRegistry, { registryId: policy?.registryId ?? "" }, { enabled: policy?.registryId !== undefined });
+  const envQuery = useRPC(InventoryService.method.listEnvironments, {});
+  const defaultEnv = envQuery.data?.environments.find((e) => e.isDefault) ?? envQuery.data?.environments[0];
+  const buildClusterId = defaultEnv?.buildClusterId || defaultEnv?.defaultClusterId || "";
+  const runtimeClusterId = defaultEnv?.defaultClusterId || "";
+  const registryId = defaultEnv?.registryId || "";
+  const baseDomain = defaultEnv?.baseDomain || "";
+  const buildCluster = useRPC(InventoryService.method.getCluster, { clusterId: buildClusterId }, { enabled: buildClusterId !== "" });
+  const runtimeCluster = useRPC(InventoryService.method.getCluster, { clusterId: runtimeClusterId }, { enabled: runtimeClusterId !== "" });
+  const registry = useRPC(InventoryService.method.getRegistry, { registryId }, { enabled: registryId !== "" });
   const apps = useRPC(ApplicationService.method.listApplications, { workspaceId: selectedWorkspaceID, limit: 24 }, { enabled: workspace !== undefined });
   const [applicationID, setApplicationID] = useState("");
   const app = apps.data?.applications.find((item) => item.id === applicationID) ?? apps.data?.applications[0];
@@ -163,34 +161,34 @@ function SetupChecks({
     { enabled: running && servingRevision > 0n },
   );
 
-  const clusterCheck = checkQuery([policyStatus, ...(policy?.buildClusterId && policy?.runtimeClusterId ? [buildCluster, runtimeCluster] : [])], () => {
-    if (!policy?.buildClusterId || !policy.runtimeClusterId) {
-      return { state: "待处理", detail: "在平台策略中选择构建和运行集群。请先登记并启动 worker。" };
+  const clusterCheck = checkQuery([envQuery, ...(buildClusterId && runtimeClusterId ? [buildCluster, runtimeCluster] : [])], () => {
+    if (!buildClusterId || !runtimeClusterId) {
+      return { state: "待处理", detail: "在部署环境中选择构建和运行集群。请先登记并启动 worker。" };
     }
     const problem = clusterProblem(buildCluster.data?.cluster, true) || clusterProblem(runtimeCluster.data?.cluster, false);
-    return problem ? { state: "待处理", detail: problem } : { state: "通过", detail: "策略中的构建和运行集群均已有在线资格。" };
+    return problem ? { state: "待处理", detail: problem } : { state: "通过", detail: "默认环境中的构建和运行集群均已有在线资格。" };
   });
-  const registryCheck = checkQuery([policyStatus, ...(policy?.registryId ? [registry] : [])], () => {
-    if (!policy?.registryId) return { state: "待处理", detail: "请添加输出仓库并在平台策略中选用。" };
+  const registryCheck = checkQuery([envQuery, ...(registryId ? [registry] : [])], () => {
+    if (!registryId) return { state: "待处理", detail: "请添加输出仓库并在默认部署环境中选用。" };
     return registry.data?.registry?.status === "ACTIVE" && registry.data.registry.verifiedAt
       ? { state: "通过", detail: `「${registry.data.registry.name}」当前配置已验证。` }
       : { state: "待处理", detail: "输出仓库尚未验证，请先验证连接。" };
   });
   const ingressCheck = checkQuery(
     [
-      policyStatus,
-      ...(policy?.runtimeClusterId ? [runtimeCluster] : []),
+      envQuery,
+      ...(runtimeClusterId ? [runtimeCluster] : []),
       ...(app ? [runtime] : []),
       ...(running && servingRevision > 0n ? [servingConfig] : []),
     ],
     () => {
-      if (!policy?.baseDomain) return { state: "待处理", detail: "请设置应用根域名并配置 DNS 与 HTTPS 入口。" };
+      if (!baseDomain) return { state: "待处理", detail: "请设置应用根域名并配置 DNS 与 HTTPS 入口。" };
       if (!runtimeCluster.data?.cluster?.ingressReady || clusterProblem(runtimeCluster.data.cluster, false)) {
-        return { state: "待处理", detail: `${policy.baseDomain} 已配置，运行集群尚未通过入口资格检查。` };
+        return { state: "待处理", detail: `${baseDomain} 已配置，运行集群尚未通过入口资格检查。` };
       }
       return running && servingConfig.data?.config?.type === "HTTP"
         ? { state: "通过", detail: `「${app?.name}」的当前发布已通过入口探测。` }
-        : { state: "待处理", detail: `${policy.baseDomain} 已配置，等待 HTTP 应用的实际入口探测。` };
+        : { state: "待处理", detail: `${baseDomain} 已配置，等待 HTTP 应用的实际入口探测。` };
     },
   );
   const workspaceCheck = checkQuery([workspaceQuery], () => {
@@ -245,8 +243,8 @@ function SetupChecks({
             <Link className="text-link" to="/platform/clusters">
               管理集群
             </Link>
-            <Link className="text-link" to="/platform/policy">
-              选择策略集群
+            <Link className="text-link" to="/platform/environments">
+              配置部署环境
             </Link>
           </div>
         </Step>
@@ -256,7 +254,7 @@ function SetupChecks({
           </Link>
         </Step>
         <Step index={3} title="运行入口" check={ingressCheck}>
-          <Link className="text-link text-xs" to="/platform/policy">
+          <Link className="text-link text-xs" to="/platform/environments">
             配置应用根域名
           </Link>
         </Step>

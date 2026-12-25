@@ -59,22 +59,33 @@ func setupBuildConfig(t *testing.T) (*buildConfigEnvironment, context.Context, c
 	return env, admin, member
 }
 
+func seedDefaultEnvForCluster(t *testing.T, db *gorm.DB, clusterID string) {
+	t.Helper()
+	if err := db.Exec(`INSERT INTO registries(id,name,url) VALUES(401,'默认仓库','https://registry.example.com') ON CONFLICT (id) DO NOTHING`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO environments(id,slug,name,build_cluster_id,registry_id,base_domain,is_default) VALUES(501,'prod','生产环境',?,401,'apps.example.com',TRUE)`, clusterID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO environment_clusters(environment_id,cluster_id,is_default) VALUES(501,?,TRUE)`, clusterID).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestConfigureClusterMachineBuildAdminOnlyAndValidation pins the transport
 // guardrails before the worker relay: global admins only, strict input
-// validation, and the not-configured policy surfaced as CodeNotFound.
+// validation, and the not-configured default environment surfaced as CodeNotFound.
 func TestConfigureClusterMachineBuildAdminOnlyAndValidation(t *testing.T) {
 	env, admin, member := setupBuildConfig(t)
 	valid := func() *platformv1.ConfigureClusterMachineBuildRequest {
 		return &platformv1.ConfigureClusterMachineBuildRequest{MachineName: "node-1", BuildRole: "SHARED", ConcurrencyMode: "AUTO"}
 	}
 
-	// No execution policy configured yet: the admin check fails closed.
+	// No default environment configured yet: the admin check fails closed.
 	if _, err := env.handler.ConfigureClusterMachineBuild(admin, connect.NewRequest(valid())); connect.CodeOf(err) != connect.CodeNotFound {
-		t.Fatalf("未配置执行策略=%v", err)
+		t.Fatalf("未配置默认环境=%v", err)
 	}
-	if err := env.db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeClusterId": "301"}}).Error; err != nil {
-		t.Fatal(err)
-	}
+	seedDefaultEnvForCluster(t, env.db, "301")
 
 	// Non-admins are denied before any validation or relay.
 	if _, err := env.handler.ConfigureClusterMachineBuild(member, connect.NewRequest(valid())); connect.CodeOf(err) != connect.CodePermissionDenied {
@@ -107,9 +118,7 @@ func TestConfigureClusterMachineBuildAdminOnlyAndValidation(t *testing.T) {
 // their Connect counterparts, and success audits the change.
 func TestConfigureClusterMachineBuildRelayErrorMapping(t *testing.T) {
 	env, admin, _ := setupBuildConfig(t)
-	if err := env.db.Create(&model.InstanceSetting{GroupKey: model.SettingGroupExecutionPolicy, Value: map[string]any{"runtimeClusterId": "301"}}).Error; err != nil {
-		t.Fatal(err)
-	}
+	seedDefaultEnvForCluster(t, env.db, "301")
 	request := connect.NewRequest(&platformv1.ConfigureClusterMachineBuildRequest{MachineName: "node-1", BuildRole: "DEDICATED", ConcurrencyMode: "MANUAL", ManualConcurrency: 4})
 	snapshot := &platformv1.WorkerMachineBuildConfigResponse{Machine: &platformv1.ClusterMachine{Name: "node-1", Ready: true, BuildRole: "DEDICATED", BuildConcurrencyOverride: 4, EffectiveBuildConcurrency: 4}}
 

@@ -27,17 +27,11 @@ func (s *Service) ResolveBuildForEnv(ctx context.Context, p authorization.Princi
 	return s.resolve(ctx, p, workspaceID, applicationID, envIDOrSlug, "", expectedPolicyRevision, false)
 }
 
-// ResolveRuntime only previews the digest in the default environment;
-// deployment acceptance must freeze the actual run placement inside its own transaction.
+// ResolveRuntime only previews the digest in the default environment and
+// built-in default deployment slot; deployment acceptance must freeze the
+// actual run placement inside its own transaction.
 func (s *Service) ResolveRuntime(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, expectedPolicyRevision int64) (ExecutionSummary, error) {
-	return s.ResolveRuntimeForEnv(ctx, p, workspaceID, applicationID, "", expectedPolicyRevision)
-}
-
-// ResolveRuntimeForEnv previews the frozen runtime execution digest targeting a
-// specific environment (by ID or slug; empty selects the default environment)
-// and the built-in default deployment slot.
-func (s *Service) ResolveRuntimeForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, expectedPolicyRevision int64) (ExecutionSummary, error) {
-	return s.ResolveRuntimeForSlot(ctx, p, workspaceID, applicationID, envIDOrSlug, naming.DefaultDeploymentSlug, expectedPolicyRevision)
+	return s.ResolveRuntimeForSlot(ctx, p, workspaceID, applicationID, "", naming.DefaultDeploymentSlug, expectedPolicyRevision)
 }
 
 // ResolveRuntimeForSlot previews the frozen runtime execution digest for one
@@ -76,100 +70,65 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		if err != nil {
 			return err
 		}
-		result.EnvironmentID = env.ID
-		result.EnvironmentSlug = env.Slug
 		deploymentName := ""
 		if runtime {
 			deploymentName = deploymentSlug
 			result.DeploymentName = deploymentName
 		}
+		if !envFound {
+			return notReady(&result, "实例尚未配置部署环境")
+		}
+		result.EnvironmentID = env.ID
+		result.EnvironmentSlug = env.Slug
 
-		var (
-			revision            int64
-			clusterID           string
-			registryID          string
-			repoPrefix          string
-			resourceDefault     Resources
-			resourceLimits      Resources
-			autoRecoveryEnabled bool
-			domainEnv           EnvironmentView
-			addressSuffix       = appRow.AddressSuffix
-		)
-		if envFound {
-			revision = env.Revision
-			if runtime {
-				clusterID = env.DefaultClusterID
-			} else if env.BuildClusterID != "" {
-				clusterID = env.BuildClusterID
-			} else {
-				clusterID = env.DefaultClusterID
-			}
-			registryID = env.RegistryID
-			repoPrefix = env.RepositoryPrefix
-			resourceDefault = env.ResourceDefault
-			resourceLimits = env.ResourceLimits
-			autoRecoveryEnabled = env.AutoRecoveryEnabled
-			domainEnv = env
+		revision := env.Revision
+		clusterID := env.DefaultClusterID
+		if !runtime && env.BuildClusterID != "" {
+			clusterID = env.BuildClusterID
+		}
+		registryID := env.RegistryID
+		repoPrefix := env.RepositoryPrefix
+		resourceDefault := env.ResourceDefault
+		resourceLimits := env.ResourceLimits
+		autoRecoveryEnabled := env.AutoRecoveryEnabled
+		domainEnv := env
+		addressSuffix := appRow.AddressSuffix
 
-			// Prefer the environment-specific address suffix when bound.
-			var appEnv struct {
+		// Prefer the environment-specific address suffix when bound.
+		var appEnv struct {
+			AddressSuffix string `gorm:"column:address_suffix"`
+		}
+		if err := tx.Table("application_environments").
+			Select("address_suffix").
+			Where("application_id = ? AND environment_id = ?", applicationID, env.ID).
+			Take(&appEnv).Error; err == nil && appEnv.AddressSuffix != "" {
+			addressSuffix = appEnv.AddressSuffix
+		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if runtime {
+			// The deployment slot's immutable binding decides cluster and
+			// address suffix; a missing built-in default slot falls back to
+			// the environment defaults so apps without seeded deployments
+			// still resolve cleanly.
+			var slot struct {
+				ClusterID     string `gorm:"column:cluster_id"`
 				AddressSuffix string `gorm:"column:address_suffix"`
 			}
-			if err := tx.Table("application_environments").
-				Select("address_suffix").
-				Where("application_id = ? AND environment_id = ?", applicationID, env.ID).
-				Take(&appEnv).Error; err == nil && appEnv.AddressSuffix != "" {
-				addressSuffix = appEnv.AddressSuffix
-			} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-			if runtime {
-				// The deployment slot's immutable binding decides cluster and
-				// address suffix; a missing built-in default slot falls back to
-				// the environment defaults so apps without seeded deployments
-				// still resolve cleanly.
-				var slot struct {
-					ClusterID     string `gorm:"column:cluster_id"`
-					AddressSuffix string `gorm:"column:address_suffix"`
+			err := tx.Table("application_deployments").
+				Select("cluster_id, address_suffix").
+				Where("application_id = ? AND environment_id = ? AND slug = ?", applicationID, env.ID, deploymentSlug).
+				Take(&slot).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				if deploymentSlug != naming.DefaultDeploymentSlug {
+					return authorization.ErrNotFound
 				}
-				err := tx.Table("application_deployments").
-					Select("cluster_id, address_suffix").
-					Where("application_id = ? AND environment_id = ? AND slug = ?", applicationID, env.ID, deploymentSlug).
-					Take(&slot).Error
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					if deploymentSlug != naming.DefaultDeploymentSlug {
-						return authorization.ErrNotFound
-					}
-				} else if err != nil {
-					return err
-				} else {
-					clusterID = slot.ClusterID
-					addressSuffix = slot.AddressSuffix
-				}
-			}
-		} else {
-			spec, policyRev, err := LoadExecutionPolicy(tx)
-			if errors.Is(err, authorization.ErrNotFound) {
-				// The policy row is lazily created by the first instance admin
-				// operation; a fresh instance must surface as "not configured"
-				// instead of a generic not-found that reads like a permission bug.
-				return notReady(&result, "实例尚未配置执行策略")
-			}
-			if err != nil {
+			} else if err != nil {
 				return err
+			} else {
+				clusterID = slot.ClusterID
+				addressSuffix = slot.AddressSuffix
 			}
-			revision = policyRev
-			clusterID = spec.BuildClusterID
-			if runtime {
-				clusterID = spec.RuntimeClusterID
-			}
-			registryID = spec.RegistryID
-			repoPrefix = spec.RepositoryPrefix
-			resourceDefault = spec.ResourceDefault
-			resourceLimits = spec.ResourceLimits
-			autoRecoveryEnabled = spec.AutoRecoveryEnabled
-			domainEnv = env
-			domainEnv.BaseDomain = spec.BaseDomain
 		}
 
 		if expected == 0 {
@@ -178,7 +137,7 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		result.PolicyRevision = revision
 		result.Platform = Platform
 		if expected < 1 {
-			return notReady(&result, "实例尚未配置执行策略")
+			return notReady(&result, "实例尚未配置部署环境")
 		}
 		if revision != expected {
 			return authorization.ErrConflict
@@ -244,23 +203,14 @@ func notReady(result *ExecutionSummary, reason string) error {
 }
 
 // CurrentBaseDomain returns the application base domain of the current default
-// environment (falling back to the legacy execution_policy setting when no
-// environment row exists); an unconfigured instance returns "" without error.
+// environment; an unconfigured instance returns "" without error.
 func (s *Service) CurrentBaseDomain(ctx context.Context) (string, error) {
-	tx := s.db.WithContext(ctx)
-	env, found, err := ResolveEnvironment(tx, "")
+	env, found, err := ResolveEnvironment(s.db.WithContext(ctx), "")
 	if err != nil {
 		return "", err
 	}
-	if found {
-		return env.BaseDomain, nil
-	}
-	spec, _, err := LoadExecutionPolicy(tx)
-	if errors.Is(err, authorization.ErrNotFound) {
+	if !found {
 		return "", nil
 	}
-	if err != nil {
-		return "", err
-	}
-	return spec.BaseDomain, nil
+	return env.BaseDomain, nil
 }

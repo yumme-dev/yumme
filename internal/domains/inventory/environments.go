@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -16,17 +18,36 @@ import (
 )
 
 const (
-	defaultEnvName             = "生产环境"
-	defaultEnvSortOrder        = int32(10)
-	defaultCustomEnvSortOrder  = int32(100)
-	defaultResourceCPUMillis   = int64(250)
-	defaultResourceMemoryMiB   = int64(256)
-	defaultLimitCPUMillis      = int64(2000)
-	defaultLimitMemoryMiB      = int64(2048)
-	environmentNameMaxRunes    = 64
-	environmentDescMaxRunes    = 2000
-	defaultEnvironmentSentinel = "0"
+	defaultCustomEnvSortOrder = int32(100)
+	defaultResourceCPUMillis  = int64(250)
+	defaultResourceMemoryMiB  = int64(256)
+	defaultLimitCPUMillis     = int64(2000)
+	defaultLimitMemoryMiB     = int64(2048)
+	environmentNameMaxRunes   = 64
+	environmentDescMaxRunes   = 2000
 )
+
+var domainLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func normalizeDomain(value string) (string, error) {
+	value = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(value), "."))
+	if value == "" {
+		return "", nil
+	}
+	if len(value) > 253 || net.ParseIP(value) != nil || !strings.Contains(value, ".") {
+		return "", invalid("根域名需要合法DNS名称")
+	}
+	for _, label := range strings.Split(value, ".") {
+		if !domainLabel.MatchString(label) {
+			return "", invalid("根域名需要ASCII DNS名称，国际域名请先转punycode")
+		}
+	}
+	return value, nil
+}
+
+func validResources(defaults, limits Resources) bool {
+	return defaults.CPUMillis > 0 && defaults.MemoryMiB > 0 && limits.CPUMillis >= defaults.CPUMillis && limits.MemoryMiB >= defaults.MemoryMiB && limits.CPUMillis <= 1000000 && limits.MemoryMiB <= 1048576
+}
 
 func validateEnvironmentName(name string) (string, error) {
 	name = strings.TrimSpace(name)
@@ -175,12 +196,26 @@ func lookupEnvironmentByIDOrSlug(tx *gorm.DB, idOrSlug string, forUpdate bool) (
 	return row, nil
 }
 
+// ResolveDefaultEnvironment loads the current default deployment environment
+// (is_default = TRUE) inside the caller's transaction. Returns
+// authorization.ErrNotFound when the platform has not configured any
+// default environment yet.
+func ResolveDefaultEnvironment(tx *gorm.DB) (EnvironmentView, error) {
+	env, found, err := ResolveEnvironment(tx, "")
+	if err != nil {
+		return EnvironmentView{}, err
+	}
+	if !found {
+		return EnvironmentView{}, authorization.ErrNotFound
+	}
+	return env, nil
+}
+
 // ResolveEnvironment looks up an environment inside the caller's transaction.
 // When envIDOrSlug is non-empty, it matches by numeric ID (if valid) or slug
 // and returns authorization.ErrNotFound if absent. When envIDOrSlug is empty,
 // it resolves the current default environment (is_default = TRUE); if no
-// environment row exists yet, it returns the synthetic default sentinel
-// (ID = "0", Slug = "prod") with found = false.
+// default environment row exists yet, it returns (EnvironmentView{}, false, nil).
 func ResolveEnvironment(tx *gorm.DB, envIDOrSlug string) (EnvironmentView, bool, error) {
 	idOrSlug := strings.TrimSpace(envIDOrSlug)
 	if idOrSlug != "" {
@@ -197,13 +232,7 @@ func ResolveEnvironment(tx *gorm.DB, envIDOrSlug string) (EnvironmentView, bool,
 	var row environmentRecord
 	err := tx.First(&row, "is_default = ?", true).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return EnvironmentView{
-			ID:        defaultEnvironmentSentinel,
-			Slug:      naming.DefaultEnvironmentSlug,
-			Name:      defaultEnvName,
-			IsDefault: true,
-			Clusters:  []EnvironmentClusterView{},
-		}, false, nil
+		return EnvironmentView{}, false, nil
 	}
 	if err != nil {
 		return EnvironmentView{}, false, err
@@ -238,94 +267,6 @@ func EnvironmentHasCluster(tx *gorm.DB, environmentID, clusterID string) (bool, 
 		return false, err
 	}
 	return count > 0, nil
-}
-
-// bindDefaultEnvironmentCluster marks (environmentID, clusterID) as the
-// environment's default association: the previous default flag on the
-// environment is cleared first so the partial unique index
-// uk_environment_clusters_default never conflicts, then the pair is upserted
-// with is_default = TRUE. The caller must have verified the cluster exists.
-func bindDefaultEnvironmentCluster(tx *gorm.DB, environmentID, clusterID string) error {
-	if err := tx.Model(&environmentClusterRecord{}).Where("environment_id = ? AND is_default = ?", environmentID, true).Update("is_default", false).Error; err != nil {
-		return err
-	}
-	updated := tx.Model(&environmentClusterRecord{}).Where("environment_id = ? AND cluster_id = ?", environmentID, clusterID).Update("is_default", true)
-	if updated.Error != nil {
-		return conflicting(updated.Error)
-	}
-	if updated.RowsAffected == 1 {
-		return nil
-	}
-	pair := environmentClusterRecord{EnvironmentID: environmentID, ClusterID: clusterID, IsDefault: true}
-	if err := tx.Create(&pair).Error; err != nil {
-		return conflicting(err)
-	}
-	return nil
-}
-
-// syncDefaultEnvironmentFromPolicy idempotently upserts the default 'prod'
-// environment inside SavePolicy's transaction and binds the policy's runtime
-// cluster as its default cluster row in environment_clusters.
-func syncDefaultEnvironmentFromPolicy(tx *gorm.DB, spec ExecutionPolicySpec) error {
-	var buildClusterID *string
-	if spec.BuildClusterID != "" {
-		v := spec.BuildClusterID
-		buildClusterID = &v
-	}
-	var existing environmentRecord
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "is_default = ?", true).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "slug = ?", naming.DefaultEnvironmentSlug).Error
-	}
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
-	}
-	envID := existing.ID
-	if err == nil {
-		buildCol := any(nil)
-		if buildClusterID != nil {
-			buildCol = *buildClusterID
-		}
-		updated := tx.Model(&environmentRecord{}).Where("id = ?", existing.ID).Updates(map[string]any{
-			"build_cluster_id":            buildCol,
-			"registry_id":                 spec.RegistryID,
-			"repository_prefix":           spec.RepositoryPrefix,
-			"base_domain":                 spec.BaseDomain,
-			"resource_default_cpu_millis": spec.ResourceDefault.CPUMillis,
-			"resource_default_memory_mib": spec.ResourceDefault.MemoryMiB,
-			"resource_limit_cpu_millis":   spec.ResourceLimits.CPUMillis,
-			"resource_limit_memory_mib":   spec.ResourceLimits.MemoryMiB,
-			"auto_recovery_enabled":       spec.AutoRecoveryEnabled,
-			"is_default":                  true,
-			"revision":                    gorm.Expr("revision + 1"),
-		})
-		if updated.Error != nil {
-			return conflicting(updated.Error)
-		}
-	} else {
-		row := environmentRecord{
-			Slug:                     naming.DefaultEnvironmentSlug,
-			Name:                     defaultEnvName,
-			Description:              "",
-			BuildClusterID:           buildClusterID,
-			RegistryID:               spec.RegistryID,
-			RepositoryPrefix:         spec.RepositoryPrefix,
-			BaseDomain:               spec.BaseDomain,
-			ResourceDefaultCPUMillis: spec.ResourceDefault.CPUMillis,
-			ResourceDefaultMemoryMiB: spec.ResourceDefault.MemoryMiB,
-			ResourceLimitCPUMillis:   spec.ResourceLimits.CPUMillis,
-			ResourceLimitMemoryMiB:   spec.ResourceLimits.MemoryMiB,
-			AutoRecoveryEnabled:      spec.AutoRecoveryEnabled,
-			SortOrder:                defaultEnvSortOrder,
-			IsDefault:                true,
-			Revision:                 1,
-		}
-		if err := tx.Create(&row).Error; err != nil {
-			return conflicting(err)
-		}
-		envID = row.ID
-	}
-	return bindDefaultEnvironmentCluster(tx, envID, spec.RuntimeClusterID)
 }
 
 // checkEnvironmentAssociations verifies that every bound cluster, the

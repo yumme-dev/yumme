@@ -20,10 +20,12 @@ func TestSettingGroupsValidateAccessAndUnknownKeys(t *testing.T) {
 	if _, err := env.service.UpdateSetting(ctx, env.root, "bogus_group", map[string]any{}, nil, false, 0); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("未知分组写入=%v", err)
 	}
-	// The generic write path must never touch execution_policy; SavePolicy is
-	// its single writer.
-	if _, err := env.service.UpdateSetting(ctx, env.root, model.SettingGroupExecutionPolicy, map[string]any{"a": 1}, nil, false, 0); !errors.Is(err, authorization.ErrInvalid) {
-		t.Fatalf("通用路径改写执行策略=%v", err)
+	// Legacy execution_policy is no longer a valid setting group.
+	if _, err := env.service.GetSetting(ctx, env.root, "execution_policy"); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("已移除执行策略读取=%v", err)
+	}
+	if _, err := env.service.UpdateSetting(ctx, env.root, "execution_policy", map[string]any{"a": 1}, nil, false, 0); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("已移除执行策略写入=%v", err)
 	}
 	if _, err := env.service.GetSetting(ctx, env.admin, model.SettingGroupGeneral); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("空间管理员读取设置=%v", err)

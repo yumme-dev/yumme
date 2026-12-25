@@ -15,8 +15,6 @@ service InventoryService {
   rpc GetRegistry(GetRegistryRequest) returns (GetRegistryResponse);
   rpc CreateRegistry(CreateRegistryRequest) returns (CreateRegistryResponse);
   rpc UpdateRegistry(UpdateRegistryRequest) returns (UpdateRegistryResponse);
-  rpc GetExecutionPolicy(GetExecutionPolicyRequest) returns (GetExecutionPolicyResponse);
-  rpc SaveExecutionPolicy(SaveExecutionPolicyRequest) returns (SaveExecutionPolicyResponse);
   rpc ResolveExecution(ResolveExecutionRequest) returns (ResolveExecutionResponse);
   // 域名 TLS 绑定属实例级证书管理：secret_name 为空串即解除绑定，不删除 Secret 本身。
   rpc SetDomainTLSSecret(SetDomainTLSSecretRequest) returns (SetDomainTLSSecretResponse);
@@ -58,12 +56,6 @@ message RegistryConnection {
   bool credential_configured = 6; int64 revision = 7; string verified_at = 8;
 }
 message ExecutionResources { int64 cpu_millis = 1; int64 memory_mib = 2; }
-message ExecutionPolicy {
-  int64 revision = 1; string build_cluster_id = 2; string runtime_cluster_id = 3;
-  string registry_id = 4; string repository_prefix = 5; string base_domain = 6;
-  ExecutionResources resource_default = 7; ExecutionResources resource_limits = 8;
-  bool auto_recovery_enabled = 9; string created_at = 10;
-}
 message ExecutionSummary {
   int64 policy_revision = 1; string platform = 2; string cluster_id = 3; string cluster_name = 4;
   string image_repository = 5; string default_domain = 6; ExecutionResources resource_default = 7;
@@ -90,13 +82,6 @@ message CreateRegistryRequest { string name = 1; string url = 2; string reposito
 message CreateRegistryResponse { RegistryConnection registry = 1; }
 message UpdateRegistryRequest { string registry_id = 1; string name = 2; string url = 3; string repository_prefix = 4; string status = 5; int64 expected_revision = 6; optional string username = 7; optional string password = 8; }
 message UpdateRegistryResponse { RegistryConnection registry = 1; }
-message GetExecutionPolicyRequest { int64 revision = 1; }
-message GetExecutionPolicyResponse { ExecutionPolicy policy = 1; }
-message SaveExecutionPolicyRequest {
-  string build_cluster_id = 1; string runtime_cluster_id = 2; string registry_id = 3; string repository_prefix = 4; string base_domain = 5;
-  ExecutionResources resource_default = 6; ExecutionResources resource_limits = 7; bool auto_recovery_enabled = 8; int64 expected_revision = 9;
-}
-message SaveExecutionPolicyResponse { ExecutionPolicy policy = 1; }
 message ResolveExecutionRequest { string workspace_id = 1; string application_id = 2; int64 expected_policy_revision = 3; bool runtime = 4; string environment_id = 5; string deployment_name = 6; }
 message ResolveExecutionResponse { ExecutionSummary summary = 1; }
 message DomainTLSSecret { string domain = 1; string secret_name = 2; }

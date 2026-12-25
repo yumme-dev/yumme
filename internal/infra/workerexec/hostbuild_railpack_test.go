@@ -15,9 +15,7 @@ import (
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes/fake"
 )
 
 var testRailpackFrontend = "ghcr.io/railwayapp/railpack-frontend:v0.99.0@sha256:" + strings.Repeat("e", 64)
@@ -46,71 +44,6 @@ func TestBuildTaskMapsBuildMethod(t *testing.T) {
 	}
 }
 
-// Pod 模式的节点没有配置 Railpack 前端镜像时失败关闭：日志说明原因，错误码明确，不创建 Job。
-func TestPodBuildRailpackWithoutFrontendFailsClosed(t *testing.T) {
-	executor, client, _, emitter := newExecutorFixture(t)
-	if err := executor.Build(context.Background(), railpackCommand("RUN"), false, emitter); err != nil {
-		t.Fatal(err)
-	}
-	events := emitter.buildEvents()
-	if len(events) != 1 || events[0].Kind != "FAILED" || events[0].ErrorCode != "RAILPACK_UNAVAILABLE" || events[0].JobUid == "" {
-		t.Fatalf("应只上报明确的失败事件: %+v", events)
-	}
-	logs := emitter.buildLogs()
-	if len(logs) != 1 || !strings.Contains(string(logs[0].Content), "Railpack") {
-		t.Fatalf("日志应说明原因: %+v", logs)
-	}
-	jobs, err := client.BatchV1().Jobs(testBuildNamespace).List(context.Background(), metav1.ListOptions{})
-	if err != nil || len(jobs.Items) != 0 {
-		t.Fatalf("不应创建 Job: %v %v", jobs, err)
-	}
-}
-
-// Pod 模式配置了前端镜像后，Railpack 构建创建带 runner 识别参数的 Job。
-func TestPodBuildRailpackCreatesJob(t *testing.T) {
-	adapter, client, capabilities := newKubeFixtureWithRailpack(t)
-	executor, err := NewExecutor(Options{Adapter: adapter, Client: client, Node: kube.NodeTarget{Name: testNodeName, UID: types.UID(testNodeUID)}, BuildNamespace: testBuildNamespace, RuntimeNamespace: testRuntimeNamespace, Generation: &stubGeneration{}, Installed: capabilities, BuildPollInterval: 100 * time.Millisecond, ObserveInterval: 100 * time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
-	}
-	emitter := newRecordingEmitter()
-	command := railpackCommand("RUN")
-	command.BuildArgs = map[string]string{"NODE_ENV": "production"}
-	done := make(chan error, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { done <- executor.Build(ctx, command, false, emitter) }()
-	waitFor(t, 5*time.Second, func() bool { return len(emitter.buildEvents()) >= 1 })
-	cancel()
-	<-done
-	job, err := client.BatchV1().Jobs(testBuildNamespace).Get(context.Background(), kube.JobName(testAttempt), metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := strings.Join(job.Spec.Template.Spec.Containers[0].Args, "\n")
-	for _, want := range []string{"--railpack-context=.", "--railpack-arg=NODE_ENV=production", "--frontend=gateway.v0", "--opt=source=" + testRailpackFrontend} {
-		if !strings.Contains(args, want) {
-			t.Fatalf("Job 缺少 %q:\n%s", want, args)
-		}
-	}
-	if events := emitter.buildEvents(); events[0].Kind != "ACCEPTED" {
-		t.Fatalf("第一个事件应是 ACCEPTED: %+v", events)
-	}
-}
-
-// newKubeFixtureWithRailpack 复用同一个 fake 客户端，用配置了 Railpack 前端镜像的资格重建适配器；
-// 生产装配把同一份资格同时交给适配器与 Options.Installed，测试也必须一致。
-func newKubeFixtureWithRailpack(t *testing.T) (*kube.Adapter, *fake.Clientset, kube.InstalledCapabilities) {
-	t.Helper()
-	_, client := newKubeFixture(t)
-	capabilities := kube.InstalledCapabilities{Build: true, Runtime: true, Ingress: true, Metrics: true, RunnerImage: testRunnerImage, BuildKitImage: testRunnerImage, RailpackFrontendImage: testRailpackFrontend}
-	adapter, err := kube.New(client, kube.Config{Node: kube.NodeTarget{Name: testNodeName, UID: types.UID(testNodeUID)}, BuildNamespace: testBuildNamespace, RuntimeNamespace: testRuntimeNamespace, BuildDeadline: time.Minute, StorageClass: "local-path", IngressClass: "traefik", Installed: capabilities})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return adapter, client, capabilities
-}
-
 // 宿主模式缺少 Railpack 二进制或前端镜像时同样失败关闭：先 ACCEPTED，再以明确错误码 FAILED。
 func TestHostBuildRailpackWithoutConfigurationFailsClosed(t *testing.T) {
 	for name, configure := range map[string]func(*Options){
@@ -124,7 +57,7 @@ func TestHostBuildRailpackWithoutConfigurationFailsClosed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			adapter, client := newKubeFixture(t)
-			options := Options{Adapter: adapter, Client: client, Node: kube.NodeTarget{Name: testNodeName, UID: types.UID(testNodeUID)}, BuildNamespace: testBuildNamespace, RuntimeNamespace: testRuntimeNamespace, Generation: &stubGeneration{}, BuildKitAddr: "unix:///run/buildkit/buildkitd.sock", HostBuildCtl: "/usr/local/bin/buildctl", Installed: kube.InstalledCapabilities{HostBuild: true}}
+			options := Options{Adapter: adapter, Client: client, Node: kube.NodeTarget{Name: testNodeName, UID: types.UID(testNodeUID)}, BuildNamespace: testBuildNamespace, RuntimeNamespace: testRuntimeNamespace, Generation: &stubGeneration{}, BuildKitAddr: "unix:///run/buildkit/buildkitd.sock", HostBuildCtl: "/usr/local/bin/buildctl"}
 			configure(&options)
 			executor, err := NewExecutor(options)
 			if err != nil {
@@ -144,7 +77,6 @@ func TestHostBuildRailpackWithoutConfigurationFailsClosed(t *testing.T) {
 
 func TestHostBuildCancelWaitsForExecutionBeforeBuildctl(t *testing.T) {
 	executor, _, _, _ := newExecutorFixture(t)
-	executor.options.Installed.HostBuild = true
 	executor.options.BuildKitAddr = "unix:///run/buildkit/buildkitd.sock"
 	executor.options.HostBuildCtl = "/usr/local/bin/buildctl"
 	emitter := &blockingHostBuildEmitter{recordingEmitter: newRecordingEmitter(), kind: "ACCEPTED", entered: make(chan struct{}), release: make(chan struct{})}
@@ -198,7 +130,6 @@ func (e *blockingHostBuildEmitter) BuildEvent(event *platformv1.WorkerBuildEvent
 
 func TestHostBuildSerializesDifferentApplicationsAndCancelsWaitingBuild(t *testing.T) {
 	executor, _, _, _ := newExecutorFixture(t)
-	executor.options.Installed.HostBuild = true
 	executor.options.BuildKitAddr = "unix:///run/buildkit/buildkitd.sock"
 	executor.options.HostBuildCtl = "/usr/local/bin/buildctl"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -343,7 +274,6 @@ func TestSecretIDsKeepsOrder(t *testing.T) {
 
 func TestHostBuildReconcileWhileRunningReportsRunning(t *testing.T) {
 	executor, _, _, _ := newExecutorFixture(t)
-	executor.options.Installed.HostBuild = true
 	executor.options.BuildKitAddr = "unix:///tmp/test-buildkit.sock"
 	executor.options.HostBuildCtl = "/usr/local/bin/buildctl"
 	attemptID := "attempt-reconcile-running"

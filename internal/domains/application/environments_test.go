@@ -45,17 +45,19 @@ func setupEnvironments(t *testing.T, db *gorm.DB, root authorization.Principal) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := inv.SavePolicy(ctx, root, inventory.PolicyInput{
+	prod, err = inv.CreateEnvironment(ctx, root, inventory.CreateEnvironmentInput{
+		Slug:             "prod",
+		Name:             "生产环境",
+		ClusterIDs:       []string{clusterProd.ID},
+		DefaultClusterID: clusterProd.ID,
 		BuildClusterID:   clusterProd.ID,
-		RuntimeClusterID: clusterProd.ID,
 		RegistryID:       reg.ID,
 		BaseDomain:       "apps.example.com",
 		ResourceDefault:  inventory.Resources{CPUMillis: 250, MemoryMiB: 256},
 		ResourceLimits:   inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	prod, err = inv.GetEnvironment(ctx, root, "prod")
+		SortOrder:        10,
+		IsDefault:        true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

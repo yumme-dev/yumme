@@ -40,7 +40,19 @@ func cleanupSetup(t *testing.T) *cleanupEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := inv.SavePolicy(ctx, base.admin, inventory.PolicyInput{BuildClusterID: node.ID, RuntimeClusterID: node.ID, RegistryID: registry.ID, RepositoryPrefix: "apps", ResourceDefault: inventory.Resources{CPUMillis: 500, MemoryMiB: 512}, ResourceLimits: inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024}}); err != nil {
+	if _, err := inv.CreateEnvironment(ctx, base.admin, inventory.CreateEnvironmentInput{
+		Name:             "生产环境",
+		Slug:             "prod",
+		IsDefault:        true,
+		SortOrder:        10,
+		ClusterIDs:       []string{node.ID},
+		DefaultClusterID: node.ID,
+		BuildClusterID:   node.ID,
+		RegistryID:       registry.ID,
+		RepositoryPrefix: "apps",
+		ResourceDefault:  inventory.Resources{CPUMillis: 500, MemoryMiB: 512},
+		ResourceLimits:   inventory.Resources{CPUMillis: 1000, MemoryMiB: 1024},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	// 只有测试显式写入节点与仓库就绪事实；不声称本机执行过真实构建。
