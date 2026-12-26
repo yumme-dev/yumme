@@ -28,7 +28,7 @@ func (a *clientApp) statusCommand() *cobra.Command {
 
 func (a *clientApp) metricsCommand() *cobra.Command {
 	var since, until, envID, deploymentName string
-	cmd := &cobra.Command{Use: "metrics", Short: "读取当前目录关联应用的 CPU 与内存采样", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	cmd := &cobra.Command{Use: "metrics", Short: "读取当前目录关联应用的 CPU、内存、网络 IO 与磁盘 IO 采样", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		c, ws, app, err := a.currentProject()
 		if err != nil {
 			return err

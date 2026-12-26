@@ -9,7 +9,27 @@ service RuntimeConfigService {
   rpc RestoreRuntimeConfig(RestoreRuntimeConfigRequest) returns (RestoreRuntimeConfigResponse);
 }
 message RuntimeResources { int64 cpu_request_milli = 1; int64 cpu_limit_milli = 2; int64 memory_request_mib = 3; int64 memory_limit_mib = 4; }
-message RuntimeProbe { string path = 1; int32 initial_delay_seconds = 2; int32 period_seconds = 3; int32 timeout_seconds = 4; int32 failure_threshold = 5; }
+// Optional override for a single probe (readiness, liveness, or startup).
+// When disabled is true, the probe is omitted; zero timing fields inherit the
+// base RuntimeProbe values (with startup defaulting failure_threshold to 30).
+message RuntimeProbeOverride {
+  bool disabled = 1;
+  string path = 2;
+  int32 initial_delay_seconds = 3;
+  int32 period_seconds = 4;
+  int32 timeout_seconds = 5;
+  int32 failure_threshold = 6;
+}
+message RuntimeProbe {
+  string path = 1;
+  int32 initial_delay_seconds = 2;
+  int32 period_seconds = 3;
+  int32 timeout_seconds = 4;
+  int32 failure_threshold = 5;
+  RuntimeProbeOverride readiness = 6;
+  RuntimeProbeOverride liveness = 7;
+  RuntimeProbeOverride startup = 8;
+}
 message RuntimeVariable { string name = 1; string value = 2; bool sensitive = 3; bool configured = 4; }
 message RuntimeVariableInput { string name = 1; string value = 2; bool sensitive = 3; bool keep_existing = 4; }
 message RuntimeFile { string path = 1; string content = 2; bool sensitive = 3; bool configured = 4; }

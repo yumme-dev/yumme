@@ -58,7 +58,6 @@ import { activeStatusMeta } from "../lib/status";
 import { sessionOptions } from "../session";
 import { CreateWorkspaceDialog, useCursor } from "./workspaces";
 import { AuditEvents } from "./audit";
-import { PlatformSetup } from "./platform-setup";
 import { ClustersPage, OIDCProvidersPage, RegistriesPage, RuntimeSettingsPage } from "./inventory";
 import { EnvironmentsPage } from "./environments";
 import { SystemStatusPage } from "./system-status";
@@ -188,12 +187,6 @@ function Workspaces() {
 
   return (
     <div className="stack">
-      <PlatformSetup
-        workspaces={allWorkspaces}
-        workspaceQuery={query}
-        onCreateWorkspace={() => setCreateOpen(true)}
-      />
-
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0 max-w-2xl">
           <h2 className="text-lg font-semibold">全部工作空间</h2>

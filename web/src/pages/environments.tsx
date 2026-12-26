@@ -34,8 +34,69 @@ const AUTO_BUILD_CLUSTER = "__auto__";
 const ENV_SLUG_PATTERN = /^[a-z](-?[a-z0-9])*$/;
 const ENV_SLUG_MAX_LEN = 20;
 const RESERVED_ENV_SLUGS = new Set(["kube", "k3s", "yumme", "build", "traefik", "default", "system"]);
+// Matches inventory.validatePrefix and inventory.normalizeDomain on the server.
+const REPO_PREFIX_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/;
+const DOMAIN_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const IPV4_PATTERN = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 const INVALIDATE_ENV_POLICY_METHODS = ["ListEnvironments", "ResolveExecution"];
+
+type EnvironmentField =
+  | "slug"
+  | "name"
+  | "description"
+  | "clusterIds"
+  | "defaultClusterId"
+  | "registryId"
+  | "repositoryPrefix"
+  | "baseDomain"
+  | "sortOrder"
+  | "defaultCpu"
+  | "defaultMemory"
+  | "limitCpu"
+  | "limitMemory";
+
+const ALL_ENV_FIELDS: EnvironmentField[] = [
+  "slug",
+  "name",
+  "description",
+  "clusterIds",
+  "defaultClusterId",
+  "registryId",
+  "repositoryPrefix",
+  "baseDomain",
+  "sortOrder",
+  "defaultCpu",
+  "defaultMemory",
+  "limitCpu",
+  "limitMemory",
+];
+
+type EnvironmentFieldErrors = Partial<Record<EnvironmentField, string>>;
+type EnvironmentTouched = Partial<Record<EnvironmentField, boolean>>;
+
+function allFieldsTouched(): EnvironmentTouched {
+  const touched: EnvironmentTouched = {};
+  for (const field of ALL_ENV_FIELDS) touched[field] = true;
+  return touched;
+}
+
+function RequiredMark() {
+  return (
+    <span className="ml-0.5 text-destructive" aria-hidden="true">
+      *
+    </span>
+  );
+}
+
+function FieldError({ id, message }: { id: string; message?: string }) {
+  if (!message) return null;
+  return (
+    <p id={id} role="alert" className="text-xs leading-relaxed text-destructive">
+      {message}
+    </p>
+  );
+}
 
 type EnvironmentDraft = {
   slug: string;
@@ -124,38 +185,114 @@ function formatResources(resources?: ExecutionResources): string {
   return `${resources.cpuMillis.toString()}m / ${resources.memoryMib.toString()} MiB`;
 }
 
-function validateDraft(draft: EnvironmentDraft, mode: "create" | "edit"): string | null {
-  if (mode === "create") {
-    const slug = draft.slug.trim();
-    if (!slug) return "请填写环境标识（slug）。";
-    if (slug.length > ENV_SLUG_MAX_LEN || !ENV_SLUG_PATTERN.test(slug)) {
-      return "环境标识须以小写字母开头，仅含小写字母、数字与单个连字符，且不超过 20 个字符。";
-    }
-    if (RESERVED_ENV_SLUGS.has(slug)) {
-      return `环境标识「${slug}」为平台保留名称，请改用其他标识。`;
+function validateRepositoryPrefix(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 200 || value !== trimmed || !REPO_PREFIX_PATTERN.test(trimmed)) {
+    return "镜像仓库前缀须为规范小写路径（仅含小写字母、数字、._- 与 /，不含首尾空格），且不超过 200 个字符。";
+  }
+  return undefined;
+}
+
+function validateBaseDomain(value: string): string | undefined {
+  const raw = value.trim();
+  if (!raw) return undefined;
+  if (raw.includes("://") || raw.includes("/")) {
+    return "默认根域名不能包含协议头（如 https://）或路径，请仅填写域名本身（例如 dev.apps.example.com）。";
+  }
+  const normalized = raw.toLowerCase().replace(/\.$/, "");
+  if (normalized.length > 253 || IPV4_PATTERN.test(normalized) || normalized.includes(":") || !normalized.includes(".")) {
+    return "默认根域名须为合法的 ASCII DNS 域名（至少包含一个点，如 apps.example.com），不能为 IP 地址。";
+  }
+  for (const label of normalized.split(".")) {
+    if (!DOMAIN_LABEL_PATTERN.test(label)) {
+      return "默认根域名须为 ASCII DNS 名称（仅含小写字母、数字与连字符，国际域名请先转 punycode）。";
     }
   }
+  return undefined;
+}
+
+function validateEnvironmentDraft(draft: EnvironmentDraft, mode: "create" | "edit"): EnvironmentFieldErrors {
+  const errors: EnvironmentFieldErrors = {};
+  if (mode === "create") {
+    const slug = draft.slug.trim();
+    if (!slug) {
+      errors.slug = "请填写环境标识（slug），例如 dev 或 staging。";
+    } else if (slug.length > ENV_SLUG_MAX_LEN || !ENV_SLUG_PATTERN.test(slug)) {
+      errors.slug = "环境标识须以小写字母开头，仅含小写字母、数字与单个连字符，且不超过 20 个字符。";
+    } else if (RESERVED_ENV_SLUGS.has(slug)) {
+      errors.slug = `环境标识「${slug}」为平台保留名称，请改用其他标识（如 dev-app）。`;
+    }
+  }
+
   const name = draft.name.trim();
-  if (!name) return "请填写环境名称。";
-  if (name.length > 64) return "环境名称不能超过 64 个字符。";
-  if (!draft.clusterIds.length) return "请至少关联一个集群。";
-  if (!draft.defaultClusterId) return "请选择默认集群。";
-  if (!draft.registryId) return "请选择输出镜像仓库。";
+  if (!name) {
+    errors.name = "请填写环境名称（1～64 个字符，例如开发环境）。";
+  } else if ([...name].length > 64) {
+    errors.name = "环境名称不能超过 64 个字符，请精简后重试。";
+  }
+
+  if ([...draft.description.trim()].length > 2000) {
+    errors.description = "环境说明不能超过 2000 个字符，请精简后重试。";
+  }
+
+  if (!draft.clusterIds.length) {
+    errors.clusterIds = "请至少勾选一个关联集群，以便应用可部署到该环境。";
+  }
+  if (!draft.defaultClusterId || !draft.clusterIds.includes(draft.defaultClusterId)) {
+    errors.defaultClusterId = draft.clusterIds.length
+      ? "请在已关联集群中选择一个默认集群。"
+      : "请先勾选关联集群，再选择默认集群。";
+  }
+  if (!draft.registryId) {
+    errors.registryId = "请选择输出镜像仓库，用于推送和拉取构建产物镜像。";
+  }
+
+  const prefixError = validateRepositoryPrefix(draft.repositoryPrefix);
+  if (prefixError) errors.repositoryPrefix = prefixError;
+
+  const domainError = validateBaseDomain(draft.baseDomain);
+  if (domainError) errors.baseDomain = domainError;
+
+  if (parseInteger(draft.sortOrder, 0, 1_000_000) === null) {
+    errors.sortOrder = "排序值须为 0～1000000 之间的整数（数字越小越靠前）。";
+  }
 
   const defaultCpu = parseInteger(draft.defaultCpu, 1, 1_000_000);
   const defaultMemory = parseInteger(draft.defaultMemory, 1, 1_048_576);
   const limitCpu = parseInteger(draft.limitCpu, 1, 1_000_000);
   const limitMemory = parseInteger(draft.limitMemory, 1, 1_048_576);
-  if (defaultCpu === null || defaultMemory === null || limitCpu === null || limitMemory === null) {
-    return "默认与上限资源均须填写正整数。";
+
+  if (defaultCpu === null) {
+    errors.defaultCpu = "默认 CPU 须为 1～1000000 之间的正整数（毫核，例如 250）。";
   }
-  if (defaultCpu > limitCpu || defaultMemory > limitMemory) {
-    return "默认资源不能超过资源上限。";
+  if (defaultMemory === null) {
+    errors.defaultMemory = "默认内存须为 1～1048576 之间的正整数（MiB，例如 256）。";
   }
-  if (parseInteger(draft.sortOrder, 0, 1_000_000) === null) {
-    return "排序值须为不小于 0 的整数。";
+  if (limitCpu === null) {
+    errors.limitCpu = "CPU 上限须为 1～1000000 之间的正整数（毫核，例如 2000）。";
   }
-  return null;
+  if (limitMemory === null) {
+    errors.limitMemory = "内存上限须为 1～1048576 之间的正整数（MiB，例如 2048）。";
+  }
+
+  if (defaultCpu !== null && limitCpu !== null && defaultCpu > limitCpu) {
+    errors.defaultCpu = `默认 CPU 不能大于 CPU 上限（${limitCpu}m），请调小默认值或提高上限。`;
+    errors.limitCpu = `CPU 上限不能小于默认 CPU（${defaultCpu}m），请提高上限或调小默认值。`;
+  }
+  if (defaultMemory !== null && limitMemory !== null && defaultMemory > limitMemory) {
+    errors.defaultMemory = `默认内存不能大于内存上限（${limitMemory} MiB），请调小默认值或提高上限。`;
+    errors.limitMemory = `内存上限不能小于默认内存（${defaultMemory} MiB），请提高上限或调小默认值。`;
+  }
+
+  return errors;
+}
+
+function firstErrorMessage(errors: EnvironmentFieldErrors): string | undefined {
+  for (const field of ALL_ENV_FIELDS) {
+    if (errors[field]) return errors[field];
+  }
+  return undefined;
 }
 
 export function EnvironmentsPage() {
@@ -357,14 +494,18 @@ function EnvironmentFormFields({
   idPrefix,
   mode,
   draft,
+  errors,
   onChange,
+  onBlur,
   clusters,
   registries,
 }: {
   idPrefix: string;
   mode: "create" | "edit";
   draft: EnvironmentDraft;
+  errors: EnvironmentFieldErrors;
   onChange: (patch: Partial<EnvironmentDraft>) => void;
+  onBlur: (field: EnvironmentField) => void;
   clusters: Cluster[];
   registries: RegistryConnection[];
 }) {
@@ -373,16 +514,26 @@ function EnvironmentFormFields({
     <div className="space-y-4">
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-slug`}>环境标识（slug）</Label>
+          <div className="flex items-center">
+            <Label htmlFor={`${idPrefix}-slug`}>环境标识（slug）</Label>
+            {mode === "create" && <RequiredMark />}
+          </div>
           {mode === "create" ? (
             <>
               <Input
                 id={`${idPrefix}-slug`}
                 placeholder="例如 dev 或 staging"
                 value={draft.slug}
+                aria-required="true"
+                aria-invalid={!!errors.slug}
+                aria-describedby={errors.slug ? `${idPrefix}-slug-error` : undefined}
+                onBlur={() => onBlur("slug")}
                 onChange={(event) => onChange({ slug: event.target.value })}
               />
-              <p className="text-xs text-muted-foreground">小写字母开头，支持数字与连字符，创建后不可修改。</p>
+              <FieldError id={`${idPrefix}-slug-error`} message={errors.slug} />
+              {!errors.slug && (
+                <p className="text-xs text-muted-foreground">小写字母开头，支持数字与单个连字符，创建后不可修改。</p>
+              )}
             </>
           ) : (
             <div className="flex h-9 items-center rounded-md border bg-surface-subtle/60 px-3">
@@ -391,13 +542,21 @@ function EnvironmentFormFields({
           )}
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-name`}>环境名称</Label>
+          <div className="flex items-center">
+            <Label htmlFor={`${idPrefix}-name`}>环境名称</Label>
+            <RequiredMark />
+          </div>
           <Input
             id={`${idPrefix}-name`}
             placeholder="例如 开发环境"
             value={draft.name}
+            aria-required="true"
+            aria-invalid={!!errors.name}
+            aria-describedby={errors.name ? `${idPrefix}-name-error` : undefined}
+            onBlur={() => onBlur("name")}
             onChange={(event) => onChange({ name: event.target.value })}
           />
+          <FieldError id={`${idPrefix}-name-error`} message={errors.name} />
         </div>
       </div>
 
@@ -408,12 +567,19 @@ function EnvironmentFormFields({
           rows={2}
           placeholder="说明该环境的用途、目标集群位置或发布约束（选填）"
           value={draft.description}
+          aria-invalid={!!errors.description}
+          aria-describedby={errors.description ? `${idPrefix}-description-error` : undefined}
+          onBlur={() => onBlur("description")}
           onChange={(event) => onChange({ description: event.target.value })}
         />
+        <FieldError id={`${idPrefix}-description-error`} message={errors.description} />
       </div>
 
       <div className="space-y-1.5">
-        <Label>关联集群</Label>
+        <div className="flex items-center">
+          <Label>关联集群</Label>
+          <RequiredMark />
+        </div>
         {clusters.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             暂无已登记集群，请先前往{" "}
@@ -423,7 +589,15 @@ function EnvironmentFormFields({
             登记并接入集群。
           </p>
         ) : (
-          <div className="grid gap-2 rounded-md border p-3 sm:grid-cols-2">
+          <div
+            className={
+              errors.clusterIds
+                ? "grid gap-2 rounded-md border border-destructive p-3 sm:grid-cols-2"
+                : "grid gap-2 rounded-md border p-3 sm:grid-cols-2"
+            }
+            aria-invalid={!!errors.clusterIds}
+            aria-describedby={errors.clusterIds ? `${idPrefix}-clusters-error` : undefined}
+          >
             {clusters.map((cluster) => (
               <label
                 key={cluster.id}
@@ -433,7 +607,12 @@ function EnvironmentFormFields({
                 <Checkbox
                   id={`${idPrefix}-cluster-${cluster.id}`}
                   checked={draft.clusterIds.includes(cluster.id)}
-                  onChange={(event) => onChange(toggleClusterSelection(draft, cluster.id, event.target.checked))}
+                  onBlur={() => onBlur("clusterIds")}
+                  onChange={(event) => {
+                    onChange(toggleClusterSelection(draft, cluster.id, event.target.checked));
+                    onBlur("clusterIds");
+                    onBlur("defaultClusterId");
+                  }}
                 />
                 <span className="min-w-0 truncate">
                   {cluster.name}
@@ -443,14 +622,37 @@ function EnvironmentFormFields({
             ))}
           </div>
         )}
-        <p className="text-xs text-muted-foreground">可多选；环境可部署到全部已关联集群，默认集群为应用初始部署目标。</p>
+        <FieldError id={`${idPrefix}-clusters-error`} message={errors.clusterIds} />
+        {!errors.clusterIds && (
+          <p className="text-xs text-muted-foreground">可多选；环境可部署到全部已关联集群，默认集群为应用初始部署目标。</p>
+        )}
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-default-cluster`}>默认集群</Label>
-          <Select value={draft.defaultClusterId} onValueChange={(value) => onChange({ defaultClusterId: value })} disabled={!selectedClusters.length}>
-            <SelectTrigger id={`${idPrefix}-default-cluster`} aria-label="默认集群">
+          <div className="flex items-center">
+            <Label htmlFor={`${idPrefix}-default-cluster`}>默认集群</Label>
+            <RequiredMark />
+          </div>
+          <Select
+            value={draft.defaultClusterId}
+            onOpenChange={(open) => {
+              if (!open) onBlur("defaultClusterId");
+            }}
+            onValueChange={(value) => {
+              onChange({ defaultClusterId: value });
+              onBlur("defaultClusterId");
+            }}
+            disabled={!selectedClusters.length}
+          >
+            <SelectTrigger
+              id={`${idPrefix}-default-cluster`}
+              aria-label="默认集群"
+              aria-required="true"
+              aria-invalid={!!errors.defaultClusterId}
+              aria-describedby={errors.defaultClusterId ? `${idPrefix}-default-cluster-error` : undefined}
+              onBlur={() => onBlur("defaultClusterId")}
+            >
               <SelectValue placeholder={selectedClusters.length ? "选择默认集群" : "请先关联集群"} />
             </SelectTrigger>
             <SelectContent>
@@ -461,7 +663,10 @@ function EnvironmentFormFields({
               ))}
             </SelectContent>
           </Select>
-          <p className="text-xs text-muted-foreground">仅在已关联集群中选择；取消勾选默认集群时自动改选剩余集群中的第一个。</p>
+          <FieldError id={`${idPrefix}-default-cluster-error`} message={errors.defaultClusterId} />
+          {!errors.defaultClusterId && (
+            <p className="text-xs text-muted-foreground">仅在已关联集群中选择；取消勾选默认集群时自动改选剩余集群中的第一个。</p>
+          )}
         </div>
 
         <div className="space-y-1.5">
@@ -484,9 +689,28 @@ function EnvironmentFormFields({
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-registry`}>输出镜像仓库</Label>
-          <Select value={draft.registryId} onValueChange={(value) => onChange({ registryId: value })}>
-            <SelectTrigger id={`${idPrefix}-registry`} aria-label="输出镜像仓库">
+          <div className="flex items-center">
+            <Label htmlFor={`${idPrefix}-registry`}>输出镜像仓库</Label>
+            <RequiredMark />
+          </div>
+          <Select
+            value={draft.registryId}
+            onOpenChange={(open) => {
+              if (!open) onBlur("registryId");
+            }}
+            onValueChange={(value) => {
+              onChange({ registryId: value });
+              onBlur("registryId");
+            }}
+          >
+            <SelectTrigger
+              id={`${idPrefix}-registry`}
+              aria-label="输出镜像仓库"
+              aria-required="true"
+              aria-invalid={!!errors.registryId}
+              aria-describedby={errors.registryId ? `${idPrefix}-registry-error` : undefined}
+              onBlur={() => onBlur("registryId")}
+            >
               <SelectValue placeholder="选择输出镜像仓库" />
             </SelectTrigger>
             <SelectContent>
@@ -497,16 +721,24 @@ function EnvironmentFormFields({
               ))}
             </SelectContent>
           </Select>
+          <FieldError id={`${idPrefix}-registry-error`} message={errors.registryId} />
         </div>
 
         <div className="space-y-1.5">
           <Label htmlFor={`${idPrefix}-repo-prefix`}>镜像仓库前缀</Label>
           <Input
             id={`${idPrefix}-repo-prefix`}
-            placeholder="例如 yumme-apps"
+            placeholder="例如 yumme-apps（选填）"
             value={draft.repositoryPrefix}
+            aria-invalid={!!errors.repositoryPrefix}
+            aria-describedby={errors.repositoryPrefix ? `${idPrefix}-repo-prefix-error` : undefined}
+            onBlur={() => onBlur("repositoryPrefix")}
             onChange={(event) => onChange({ repositoryPrefix: event.target.value })}
           />
+          <FieldError id={`${idPrefix}-repo-prefix-error`} message={errors.repositoryPrefix} />
+          {!errors.repositoryPrefix && (
+            <p className="text-xs text-muted-foreground">选填；规范小写仓库路径，不含空格。</p>
+          )}
         </div>
       </div>
 
@@ -515,65 +747,113 @@ function EnvironmentFormFields({
           <Label htmlFor={`${idPrefix}-base-domain`}>默认根域名</Label>
           <Input
             id={`${idPrefix}-base-domain`}
-            placeholder="例如 dev.apps.example.com"
+            placeholder="例如 dev.apps.example.com（选填）"
             value={draft.baseDomain}
+            aria-invalid={!!errors.baseDomain}
+            aria-describedby={errors.baseDomain ? `${idPrefix}-base-domain-error` : undefined}
+            onBlur={() => onBlur("baseDomain")}
             onChange={(event) => onChange({ baseDomain: event.target.value })}
           />
-          <p className="text-xs text-muted-foreground">仅 DNS 根域名，不含协议与路径。</p>
+          <FieldError id={`${idPrefix}-base-domain-error`} message={errors.baseDomain} />
+          {!errors.baseDomain && (
+            <p className="text-xs text-muted-foreground">选填；仅 DNS 根域名，不含协议与路径。</p>
+          )}
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-sort-order`}>排序值</Label>
+          <div className="flex items-center">
+            <Label htmlFor={`${idPrefix}-sort-order`}>排序值</Label>
+            <RequiredMark />
+          </div>
           <Input
             id={`${idPrefix}-sort-order`}
             type="number"
             min={0}
             value={draft.sortOrder}
+            aria-required="true"
+            aria-invalid={!!errors.sortOrder}
+            aria-describedby={errors.sortOrder ? `${idPrefix}-sort-order-error` : undefined}
+            onBlur={() => onBlur("sortOrder")}
             onChange={(event) => onChange({ sortOrder: event.target.value })}
           />
-          <p className="text-xs text-muted-foreground">数字越小，在环境切换列表中越靠前。</p>
+          <FieldError id={`${idPrefix}-sort-order-error`} message={errors.sortOrder} />
+          {!errors.sortOrder && (
+            <p className="text-xs text-muted-foreground">数字越小，在环境切换列表中越靠前。</p>
+          )}
         </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-default-cpu`}>默认 CPU（毫核）</Label>
+          <div className="flex items-center">
+            <Label htmlFor={`${idPrefix}-default-cpu`}>默认 CPU（毫核）</Label>
+            <RequiredMark />
+          </div>
           <Input
             id={`${idPrefix}-default-cpu`}
             type="number"
             min={1}
             value={draft.defaultCpu}
+            aria-required="true"
+            aria-invalid={!!errors.defaultCpu}
+            aria-describedby={errors.defaultCpu ? `${idPrefix}-default-cpu-error` : undefined}
+            onBlur={() => onBlur("defaultCpu")}
             onChange={(event) => onChange({ defaultCpu: event.target.value })}
           />
+          <FieldError id={`${idPrefix}-default-cpu-error`} message={errors.defaultCpu} />
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-default-memory`}>默认内存（MiB）</Label>
+          <div className="flex items-center">
+            <Label htmlFor={`${idPrefix}-default-memory`}>默认内存（MiB）</Label>
+            <RequiredMark />
+          </div>
           <Input
             id={`${idPrefix}-default-memory`}
             type="number"
             min={1}
             value={draft.defaultMemory}
+            aria-required="true"
+            aria-invalid={!!errors.defaultMemory}
+            aria-describedby={errors.defaultMemory ? `${idPrefix}-default-memory-error` : undefined}
+            onBlur={() => onBlur("defaultMemory")}
             onChange={(event) => onChange({ defaultMemory: event.target.value })}
           />
+          <FieldError id={`${idPrefix}-default-memory-error`} message={errors.defaultMemory} />
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-limit-cpu`}>CPU 上限（毫核）</Label>
+          <div className="flex items-center">
+            <Label htmlFor={`${idPrefix}-limit-cpu`}>CPU 上限（毫核）</Label>
+            <RequiredMark />
+          </div>
           <Input
             id={`${idPrefix}-limit-cpu`}
             type="number"
             min={1}
             value={draft.limitCpu}
+            aria-required="true"
+            aria-invalid={!!errors.limitCpu}
+            aria-describedby={errors.limitCpu ? `${idPrefix}-limit-cpu-error` : undefined}
+            onBlur={() => onBlur("limitCpu")}
             onChange={(event) => onChange({ limitCpu: event.target.value })}
           />
+          <FieldError id={`${idPrefix}-limit-cpu-error`} message={errors.limitCpu} />
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-limit-memory`}>内存上限（MiB）</Label>
+          <div className="flex items-center">
+            <Label htmlFor={`${idPrefix}-limit-memory`}>内存上限（MiB）</Label>
+            <RequiredMark />
+          </div>
           <Input
             id={`${idPrefix}-limit-memory`}
             type="number"
             min={1}
             value={draft.limitMemory}
+            aria-required="true"
+            aria-invalid={!!errors.limitMemory}
+            aria-describedby={errors.limitMemory ? `${idPrefix}-limit-memory-error` : undefined}
+            onBlur={() => onBlur("limitMemory")}
             onChange={(event) => onChange({ limitMemory: event.target.value })}
           />
+          <FieldError id={`${idPrefix}-limit-memory-error`} message={errors.limitMemory} />
         </div>
       </div>
 
@@ -631,21 +911,38 @@ function CreateEnvironmentDialog({
 }) {
   const client = useQueryClient();
   const [draft, setDraft] = useState<EnvironmentDraft>(emptyDraft);
+  const [touched, setTouched] = useState<EnvironmentTouched>({});
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const allErrors = useMemo(() => validateEnvironmentDraft(draft, "create"), [draft]);
+  const visibleErrors = useMemo(() => {
+    const shown: EnvironmentFieldErrors = {};
+    for (const field of ALL_ENV_FIELDS) {
+      if (touched[field] && allErrors[field]) shown[field] = allErrors[field];
+    }
+    return shown;
+  }, [allErrors, touched]);
 
   function close(next: boolean) {
     if (submitting) return;
     onOpenChange(next);
-    if (!next) setError("");
+    if (!next) {
+      setError("");
+      setTouched({});
+    }
   }
 
   async function submit() {
     if (submitting) return;
-    const validationError = validateDraft(draft, "create");
+    setTouched(allFieldsTouched());
+    const validationError = firstErrorMessage(allErrors);
     if (validationError) {
-      setError(validationError);
+      setError("请先修正标红的字段后再创建环境。");
       toast.error(validationError);
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>('[id^="create-env-"][aria-invalid="true"]')?.focus();
+      });
       return;
     }
     setSubmitting(true);
@@ -676,6 +973,7 @@ function CreateEnvironmentDialog({
       toast.success(`已创建环境「${draft.name.trim()}」`);
       onOpenChange(false);
       setDraft(emptyDraft());
+      setTouched({});
       await invalidateMethods(client, INVALIDATE_ENV_POLICY_METHODS);
     } catch (reason) {
       const message = errorMessage(reason);
@@ -700,7 +998,12 @@ function CreateEnvironmentDialog({
             idPrefix="create-env"
             mode="create"
             draft={draft}
-            onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
+            errors={visibleErrors}
+            onChange={(patch) => {
+              setDraft((prev) => ({ ...prev, ...patch }));
+              if (error) setError("");
+            }}
+            onBlur={(field) => setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }))}
             clusters={clusters}
             registries={registries}
           />
@@ -732,6 +1035,7 @@ function EditEnvironmentDialog({
 }) {
   const client = useQueryClient();
   const [draft, setDraft] = useState<EnvironmentDraft>(emptyDraft);
+  const [touched, setTouched] = useState<EnvironmentTouched>({});
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -743,17 +1047,31 @@ function EditEnvironmentDialog({
     const current = latest.current;
     if (current) {
       setDraft(draftFromEnvironment(current));
+      setTouched({});
       setError("");
     }
   }, [environmentId]);
 
+  const allErrors = useMemo(() => validateEnvironmentDraft(draft, "edit"), [draft]);
+  const visibleErrors = useMemo(() => {
+    const shown: EnvironmentFieldErrors = {};
+    for (const field of ALL_ENV_FIELDS) {
+      if (touched[field] && allErrors[field]) shown[field] = allErrors[field];
+    }
+    return shown;
+  }, [allErrors, touched]);
+
   async function submit() {
     const current = latest.current;
     if (!current || submitting) return;
-    const validationError = validateDraft(draft, "edit");
+    setTouched(allFieldsTouched());
+    const validationError = firstErrorMessage(allErrors);
     if (validationError) {
-      setError(validationError);
+      setError("请先修正标红的字段后再保存更改。");
       toast.error(validationError);
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>('[id^="edit-env-"][aria-invalid="true"]')?.focus();
+      });
       return;
     }
     setSubmitting(true);
@@ -812,7 +1130,12 @@ function EditEnvironmentDialog({
             idPrefix="edit-env"
             mode="edit"
             draft={draft}
-            onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
+            errors={visibleErrors}
+            onChange={(patch) => {
+              setDraft((prev) => ({ ...prev, ...patch }));
+              if (error) setError("");
+            }}
+            onBlur={(field) => setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }))}
             clusters={clusters}
             registries={registries}
           />

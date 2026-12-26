@@ -43,7 +43,10 @@ func TestGatewayRoutesRuntimeMetricAndObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	collected := time.UnixMilli(1700000000000)
-	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeMetric{RuntimeMetric: &platformv1.WorkerRuntimeMetric{WorkspaceId: "ws", ApplicationId: "app", EnvironmentId: "env-42", ReleaseId: "rel", Generation: 1, PodUid: "pod-1", CpuNanoCores: 5, CpuWindowMillis: 1000, MemoryWorkingSetBytes: 4096, CollectedUnixMilli: 1700000000000}}}); err != nil {
+	netRx := int64(0)
+	netTx := int64(512)
+	diskRead := int64(1024)
+	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeMetric{RuntimeMetric: &platformv1.WorkerRuntimeMetric{WorkspaceId: "ws", ApplicationId: "app", EnvironmentId: "env-42", ReleaseId: "rel", Generation: 1, PodUid: "pod-1", CpuNanoCores: 5, CpuWindowMillis: 1000, MemoryWorkingSetBytes: 4096, CollectedUnixMilli: 1700000000000, NetworkRxBytesPerSec: &netRx, NetworkTxBytesPerSec: &netTx, DiskReadBytesPerSec: &diskRead}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{WorkspaceId: "ws", ApplicationId: "app", EnvironmentId: "env-42", OperationId: "op", ReleaseId: "rel", Generation: 1, Seq: 1, Kind: "OBSERVE", CollectedUnixMilli: 1700000000000}}}); err != nil {
@@ -67,6 +70,9 @@ func TestGatewayRoutesRuntimeMetricAndObservation(t *testing.T) {
 	defer backend.mu.Unlock()
 	if len(backend.metrics) != 1 || backend.metrics[0].CPUWindowMillis != 1000 || backend.metrics[0].CPUNanoCores != 5 || !backend.metrics[0].CollectedAt.Equal(collected.UTC()) || backend.metrics[0].EnvironmentID != "env-42" {
 		t.Fatalf("采样未正确路由: %+v", backend.metrics)
+	}
+	if m := backend.metrics[0]; m.NetworkRxBytesPerSec == nil || *m.NetworkRxBytesPerSec != 0 || m.NetworkTxBytesPerSec == nil || *m.NetworkTxBytesPerSec != 512 || m.DiskReadBytesPerSec == nil || *m.DiskReadBytesPerSec != 1024 || m.DiskWriteBytesPerSec != nil {
+		t.Fatalf("optional IO metrics not routed faithfully: %+v", m)
 	}
 	if len(backend.observations) != 1 || backend.observations[0].EnvironmentID != "env-42" {
 		t.Fatalf("部署观察未传递环境标识: %+v", backend.observations)

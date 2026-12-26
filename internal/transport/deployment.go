@@ -375,7 +375,21 @@ func (h *DeploymentHandler) GetRuntimeMetrics(ctx context.Context, r *connect.Re
 	response := &platformv1.GetRuntimeMetricsResponse{}
 	for _, item := range v {
 		// Metric samples are keyed by (pod, collected_at); no stable row id.
-		response.Samples = append(response.Samples, &platformv1.RuntimeMetricSample{WorkspaceId: item.WorkspaceID, ApplicationId: item.ApplicationID, ReleaseId: item.ReleaseID, Generation: item.Generation, PodUid: item.PodUID, CpuNanoCores: item.CPUNanoCores, CpuWindowMillis: item.CPUWindowMillis, MemoryWorkingSetBytes: item.MemoryWorkingSetBytes, CollectedAt: timestamp(item.CollectedAt)})
+		response.Samples = append(response.Samples, &platformv1.RuntimeMetricSample{
+			WorkspaceId:           item.WorkspaceID,
+			ApplicationId:         item.ApplicationID,
+			ReleaseId:             item.ReleaseID,
+			Generation:            item.Generation,
+			PodUid:                item.PodUID,
+			CpuNanoCores:          item.CPUNanoCores,
+			CpuWindowMillis:       item.CPUWindowMillis,
+			MemoryWorkingSetBytes: item.MemoryWorkingSetBytes,
+			NetworkRxBytesPerSec:  item.NetworkRxBytesPerSec,
+			NetworkTxBytesPerSec:  item.NetworkTxBytesPerSec,
+			DiskReadBytesPerSec:   item.DiskReadBytesPerSec,
+			DiskWriteBytesPerSec:  item.DiskWriteBytesPerSec,
+			CollectedAt:           timestamp(item.CollectedAt),
+		})
 	}
 	return connect.NewResponse(response), nil
 }

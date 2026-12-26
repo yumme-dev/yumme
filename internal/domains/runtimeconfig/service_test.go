@@ -689,3 +689,53 @@ func TestSecretDecryptionSurvivesDefaultEnvironmentBackfill(t *testing.T) {
 		t.Fatalf("RevealLatestVariables after backfill = (%+v, %v)", vars, err)
 	}
 }
+
+func TestProbeOverridesSaveAndCompare(t *testing.T) {
+	s, _, p := setup(t)
+	ctx := context.Background()
+
+	first := runtimeconfig.DefaultInput()
+	first.Confirmed = true
+	saved1, err := s.Save(ctx, p, "201", "301", first)
+	if err != nil || saved1.Revision != 1 {
+		t.Fatalf("save rev1: %+v err=%v", saved1, err)
+	}
+
+	second := runtimeconfig.DefaultInput()
+	second.ExpectedRevision = 1
+	second.Confirmed = true
+	second.Probe.Readiness = &runtimeconfig.ProbeOverride{Path: "/readyz", PeriodSeconds: 5}
+	second.Probe.Startup = &runtimeconfig.ProbeOverride{Disabled: true}
+	saved2, err := s.Save(ctx, p, "201", "301", second)
+	if err != nil || saved2.Revision != 2 {
+		t.Fatalf("save rev2: %+v err=%v", saved2, err)
+	}
+	if saved2.Probe.Readiness == nil || saved2.Probe.Readiness.Path != "/readyz" || saved2.Probe.Startup == nil || !saved2.Probe.Startup.Disabled {
+		t.Fatalf("probe overrides not round-tripped: %+v", saved2.Probe)
+	}
+
+	changes, err := s.Compare(ctx, p, "201", "301", 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]bool{}
+	for _, ch := range changes {
+		fields[ch.Field] = true
+	}
+	if !fields["probe_readiness"] || !fields["probe_startup"] || fields["probe"] || fields["probe_liveness"] {
+		t.Fatalf("unexpected compare diff for probe overrides: %+v", changes)
+	}
+
+	// Identical override values compare equal even though pointer addresses differ.
+	third := second
+	third.ExpectedRevision = 2
+	third.Probe.Readiness = &runtimeconfig.ProbeOverride{Path: "/readyz", PeriodSeconds: 5}
+	third.Probe.Startup = &runtimeconfig.ProbeOverride{Disabled: true}
+	if _, err := s.Save(ctx, p, "201", "301", third); err != nil {
+		t.Fatal(err)
+	}
+	noChanges, err := s.Compare(ctx, p, "201", "301", 2, 3)
+	if err != nil || len(noChanges) != 0 {
+		t.Fatalf("identical probe overrides must not diff: %+v err=%v", noChanges, err)
+	}
+}

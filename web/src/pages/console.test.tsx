@@ -138,13 +138,14 @@ describe("正式页面权限与作用域", () => {
       };
       return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values[method.name] ?? {}) };
     });
-    mount("/platform/workspaces", true);
+    mount("/platform/system", true);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "接入检查" }));
     expect(await screen.findByText("在部署环境中选择构建和运行集群。请先登记并启动 worker。")).toBeTruthy();
     expect(await screen.findByText("请添加输出仓库并在默认部署环境中选用。")).toBeTruthy();
     expect((await screen.findByRole("link", { name: "配置部署环境" })).getAttribute("href")).toBe("/platform/environments");
     expect((await screen.findByRole("link", { name: "配置应用根域名" })).getAttribute("href")).toBe("/platform/environments");
+    expect((await screen.findByRole("link", { name: "前往创建工作空间" })).getAttribute("href")).toBe("/platform/workspaces");
   });
   it("全局接入检查读取默认环境选定的集群和仓库，并区分入口配置与验证", async () => {
     const calls = vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
@@ -181,7 +182,7 @@ describe("正式页面权限与作用域", () => {
       };
       return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values[method.name] ?? {}) };
     });
-    mount("/platform/workspaces", true);
+    mount("/platform/system", true);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "接入检查" }));
     expect(await screen.findByText("默认环境中的构建和运行集群均已有在线资格。")).toBeTruthy();

@@ -2,7 +2,8 @@ import { useId, useState } from "react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Eye, EyeOff, Hammer, KeyRound, LoaderCircle, Rocket, UploadCloud } from "lucide-react";
-import { DataForm, Notice, passwordSchema, required } from "../components/console-kit";
+import { z } from "zod";
+import { DataForm, Notice, passwordSchema } from "../components/console-kit";
 import { BrandLogo } from "../components/brand-logo";
 import { ThemeToggle } from "../components/theme-toggle";
 import { Button } from "../components/ui/button";
@@ -133,13 +134,15 @@ export function AuthPage({ mode }: { mode: "login" | "reset" }) {
                   name: "token",
                   label: "激活 / 重置令牌",
                   value: initialToken,
-                  schema: required,
+                  required: true,
+                  schema: z.string().trim().min(1, "请填写管理员提供的一次性激活 / 重置令牌。"),
                   autoComplete: "off",
                 },
                 {
                   name: "password",
                   label: "新密码",
                   type: "password",
+                  required: true,
                   schema: passwordSchema,
                   hint: "新密码必须为 12～128 个字节。",
                   autoComplete: "new-password",
@@ -148,7 +151,8 @@ export function AuthPage({ mode }: { mode: "login" | "reset" }) {
                   name: "confirm",
                   label: "确认新密码",
                   type: "password",
-                  schema: required,
+                  required: true,
+                  schema: z.string().min(1, "请再次输入新密码以确认。"),
                   autoComplete: "new-password",
                 },
               ]}
@@ -228,15 +232,23 @@ function LoginForm({ onSuccess }: { onSuccess: () => Promise<void> }) {
   const id = useId();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [touched, setTouched] = useState<{ username?: boolean; password?: boolean }>({});
   const [showPassword, setShowPassword] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
-  async function submit(event: React.FormEvent) {
+  const usernameError = touched.username && !username.trim() ? "请填写用户名。" : "";
+  const passwordError = touched.password && !password ? "请填写密码。" : "";
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
+    setTouched({ username: true, password: true });
     if (!username.trim() || !password) {
-      setError("请输入用户名和密码。");
+      const form = event.currentTarget;
+      requestAnimationFrame(() => {
+        form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+      });
       return;
     }
     setPending(true);
@@ -254,20 +266,42 @@ function LoginForm({ onSuccess }: { onSuccess: () => Promise<void> }) {
   return (
     <form className="space-y-4" noValidate onSubmit={(event) => void submit(event)}>
       <div className="space-y-1.5">
-        <Label htmlFor={`${id}-username`}>用户名</Label>
+        <div className="flex items-center">
+          <Label htmlFor={`${id}-username`}>用户名</Label>
+          <span className="ml-0.5 text-destructive" aria-hidden="true">
+            *
+          </span>
+        </div>
         <Input
           id={`${id}-username`}
           name="username"
           value={username}
           placeholder="输入用户名"
           autoFocus
-          onChange={(event) => setUsername(event.target.value)}
+          aria-required="true"
+          aria-invalid={!!usernameError}
+          aria-describedby={usernameError ? `${id}-username-error` : undefined}
+          onBlur={() => setTouched((prev) => ({ ...prev, username: true }))}
+          onChange={(event) => {
+            setUsername(event.target.value);
+            if (error) setError("");
+          }}
           autoComplete="username"
           disabled={pending}
         />
+        {usernameError && (
+          <p id={`${id}-username-error`} role="alert" className="text-xs leading-relaxed text-destructive">
+            {usernameError}
+          </p>
+        )}
       </div>
       <div className="space-y-1.5">
-        <Label htmlFor={`${id}-password`}>密码</Label>
+        <div className="flex items-center">
+          <Label htmlFor={`${id}-password`}>密码</Label>
+          <span className="ml-0.5 text-destructive" aria-hidden="true">
+            *
+          </span>
+        </div>
         <div className="relative">
           <Input
             id={`${id}-password`}
@@ -275,7 +309,14 @@ function LoginForm({ onSuccess }: { onSuccess: () => Promise<void> }) {
             type={showPassword ? "text" : "password"}
             value={password}
             placeholder="输入密码"
-            onChange={(event) => setPassword(event.target.value)}
+            aria-required="true"
+            aria-invalid={!!passwordError}
+            aria-describedby={passwordError ? `${id}-password-error` : undefined}
+            onBlur={() => setTouched((prev) => ({ ...prev, password: true }))}
+            onChange={(event) => {
+              setPassword(event.target.value);
+              if (error) setError("");
+            }}
             autoComplete="current-password"
             disabled={pending}
             className="pr-9"
@@ -289,6 +330,11 @@ function LoginForm({ onSuccess }: { onSuccess: () => Promise<void> }) {
             {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
           </button>
         </div>
+        {passwordError && (
+          <p id={`${id}-password-error`} role="alert" className="text-xs leading-relaxed text-destructive">
+            {passwordError}
+          </p>
+        )}
       </div>
       {error && <Notice tone="error">{error}</Notice>}
       <Button type="submit" disabled={pending} className="w-full">

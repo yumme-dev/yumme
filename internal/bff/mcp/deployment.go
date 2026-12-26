@@ -311,7 +311,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 			return nil, toolError("UNAVAILABLE", "集群 worker 暂不可用，无法读取运行日志")
 		}
 	})
-	typedTool(server, "runtime_metrics", "读取指定应用保留窗口内的 CPU 与内存采样，支持 since/until 时间范围筛选。", annotations(true, false, true, false), func(ctx context.Context, in runtimeMetricsInput) (any, *sdk.CallToolResult) {
+	typedTool(server, "runtime_metrics", "读取指定应用保留窗口内的 CPU、内存、网络 IO 与磁盘 IO 采样，支持 since/until 时间范围筛选。", annotations(true, false, true, false), func(ctx context.Context, in runtimeMetricsInput) (any, *sdk.CallToolResult) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}

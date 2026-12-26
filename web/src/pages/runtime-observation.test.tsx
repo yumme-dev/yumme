@@ -22,6 +22,7 @@ import {
   type RuntimePod,
 } from "../gen/platform/v1/deployment_pb";
 import { buildTerminalUrl } from "../components/runtime-terminal";
+import { axisBytesPerSec, buildIoSeries, formatBytesPerSec } from "../components/runtime-metrics";
 
 // Terminal tests only assert selector rendering and URL assembly; stub xterm to avoid canvas in jsdom.
 vi.mock("@xterm/xterm", () => ({
@@ -93,8 +94,37 @@ function makeLogsResponse(overrides: Partial<Message> = {}) {
   });
 }
 
-function makeSample(id: string, collectedAt: string, cpuNanoCores: bigint, cpuWindowMillis: bigint, memoryBytes: bigint): RuntimeMetricSample {
-  return { id, workspaceId: "w1", applicationId: "a1", releaseId: "rel-1", generation: 1n, podUid: "pod-1", cpuNanoCores, cpuWindowMillis, memoryWorkingSetBytes: memoryBytes, collectedAt, $typeName: "platform.v1.RuntimeMetricSample" };
+type SampleIoOverrides = {
+  podUid?: string;
+  networkRxBytesPerSec?: bigint;
+  networkTxBytesPerSec?: bigint;
+  diskReadBytesPerSec?: bigint;
+  diskWriteBytesPerSec?: bigint;
+};
+
+function makeSample(
+  id: string,
+  collectedAt: string,
+  cpuNanoCores: bigint,
+  cpuWindowMillis: bigint,
+  memoryBytes: bigint,
+  overrides: SampleIoOverrides = {},
+): RuntimeMetricSample {
+  const { podUid = "pod-1", ...io } = overrides;
+  return {
+    id,
+    workspaceId: "w1",
+    applicationId: "a1",
+    releaseId: "rel-1",
+    generation: 1n,
+    podUid,
+    cpuNanoCores,
+    cpuWindowMillis,
+    memoryWorkingSetBytes: memoryBytes,
+    collectedAt,
+    ...io,
+    $typeName: "platform.v1.RuntimeMetricSample",
+  };
 }
 
 function mount(handlers: Record<string, Handler>) {
@@ -364,12 +394,157 @@ describe("应用运行日志与基础监控", () => {
     mount({
       ...baseHandlers("RUNNING"),
       GetRuntimeLogs: () => makeLogsResponse(),
-      GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [makeSample("s-1", "2026-11-10T09:00:10Z", 812_000_000n, 1000n, 128n * 1024n * 1024n)] }),
+      GetRuntimeMetrics: () =>
+        create(GetRuntimeMetricsResponseSchema, {
+          samples: [
+            makeSample("s-1", "2026-11-10T09:00:10Z", 812_000_000n, 1000n, 128n * 1024n * 1024n, {
+              networkRxBytesPerSec: 2048n,
+              diskWriteBytesPerSec: 0n,
+            }),
+          ],
+        }),
     });
     const summary = await screen.findByText(/窗口内只有 1 个采样点/);
     expect(summary.textContent).toContain("812 毫核");
     expect(summary.textContent).toContain("128 MiB");
+    expect(summary.textContent).toContain("网络入站 2.0 KiB/s");
+    expect(summary.textContent).toContain("磁盘写入 0 B/s");
+    expect(summary.textContent).not.toContain("网络出站");
+    expect(summary.textContent).not.toContain("磁盘读取");
     expect(document.querySelector(".recharts-surface")).toBeNull();
+  });
+
+  it("formatBytesPerSec 与 buildIoSeries 正确格式化速率、按秒聚合多 Pod 且不补零", () => {
+    expect(formatBytesPerSec(0)).toBe("0 B/s");
+    expect(formatBytesPerSec(512)).toBe("512 B/s");
+    expect(formatBytesPerSec(1536)).toBe("1.5 KiB/s");
+    expect(formatBytesPerSec(3 * 1024 * 1024)).toBe("3.0 MiB/s");
+    expect(formatBytesPerSec(2.5 * 1024 * 1024 * 1024)).toBe("2.5 GiB/s");
+    expect(axisBytesPerSec(0)).toBe("0B/s");
+    expect(axisBytesPerSec(512)).toBe("512B/s");
+    expect(axisBytesPerSec(585.9 * 1024)).toBe("586K/s");
+    expect(axisBytesPerSec(1.2 * 1024 * 1024)).toBe("1.2M/s");
+    expect(axisBytesPerSec(120 * 1024 * 1024)).toBe("120M/s");
+    expect(axisBytesPerSec(2.1 * 1024 * 1024 * 1024)).toBe("2.1G/s");
+
+    const mixed = buildIoSeries([
+      makeSample("a-1", "2026-11-10T09:00:10.100Z", 100_000_000n, 1000n, 64n * 1024n * 1024n, {
+        podUid: "pod-1",
+        networkRxBytesPerSec: 1024n,
+        networkTxBytesPerSec: 0n,
+        diskReadBytesPerSec: 512n,
+      }),
+      makeSample("a-2", "2026-11-10T09:00:10.800Z", 100_000_000n, 1000n, 64n * 1024n * 1024n, {
+        podUid: "pod-2",
+        networkRxBytesPerSec: 2048n,
+        // Missing tx and disk read on pod-2 must not drop pod-1's real measurement or fabricate disk write.
+      }),
+      makeSample("a-3", "2026-11-10T09:00:40Z", 100_000_000n, 1000n, 64n * 1024n * 1024n, {
+        podUid: "pod-1",
+      }),
+    ]);
+
+    expect(mixed.hasNetworkSamples).toBe(true);
+    expect(mixed.hasDiskSamples).toBe(true);
+    expect(mixed.points).toEqual([
+      {
+        time: Date.parse("2026-11-10T09:00:10Z"),
+        networkRx: 3072,
+        networkTx: 0,
+        diskRead: 512,
+        diskWrite: null,
+      },
+      {
+        time: Date.parse("2026-11-10T09:00:40Z"),
+        networkRx: null,
+        networkTx: null,
+        diskRead: null,
+        diskWrite: null,
+      },
+    ]);
+
+    const legacy = buildIoSeries([
+      makeSample("l-1", "2026-11-10T09:00:10Z", 100_000_000n, 1000n, 64n * 1024n * 1024n),
+      makeSample("l-2", "2026-11-10T09:00:40Z", 100_000_000n, 1000n, 64n * 1024n * 1024n),
+    ]);
+    expect(legacy.hasNetworkSamples).toBe(false);
+    expect(legacy.hasDiskSamples).toBe(false);
+  });
+
+  it("2x2 四图渲染真实多 Pod 网络 IO 与磁盘 IO 速率与峰值", async () => {
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    const samples = [
+      makeSample("p1-1", "2026-11-10T09:00:10Z", 400_000_000n, 1000n, 256n * 1024n * 1024n, {
+        podUid: "pod-1",
+        networkRxBytesPerSec: 1024n,
+        networkTxBytesPerSec: 2048n,
+        diskReadBytesPerSec: 512n * 1024n,
+        diskWriteBytesPerSec: 0n,
+      }),
+      makeSample("p2-1", "2026-11-10T09:00:10Z", 300_000_000n, 1000n, 256n * 1024n * 1024n, {
+        podUid: "pod-2",
+        networkRxBytesPerSec: 3072n,
+        networkTxBytesPerSec: 1024n,
+        diskReadBytesPerSec: 512n * 1024n,
+        diskWriteBytesPerSec: 0n,
+      }),
+      makeSample("p1-2", "2026-11-10T09:00:40Z", 500_000_000n, 1000n, 300n * 1024n * 1024n, {
+        podUid: "pod-1",
+        networkRxBytesPerSec: 2048n,
+        networkTxBytesPerSec: 4096n,
+        diskReadBytesPerSec: 256n * 1024n,
+        diskWriteBytesPerSec: 2n * 1024n * 1024n,
+      }),
+      makeSample("p2-2", "2026-11-10T09:00:40Z", 400_000_000n, 1000n, 300n * 1024n * 1024n, {
+        podUid: "pod-2",
+        networkRxBytesPerSec: 512n,
+        networkTxBytesPerSec: 1024n,
+        diskReadBytesPerSec: 256n * 1024n,
+        diskWriteBytesPerSec: 1n * 1024n * 1024n,
+      }),
+    ];
+    mount({
+      ...baseHandlers("RUNNING"),
+      GetRuntimeLogs: () => makeLogsResponse(),
+      GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples }),
+    });
+
+    const section = await screen.findByRole("region", { name: "基础监控" });
+    await vi.waitFor(() => expect(section.querySelectorAll(".recharts-surface").length).toBe(4));
+    expect(within(section).getByText("CPU")).toBeTruthy();
+    expect(within(section).getByText("内存")).toBeTruthy();
+    expect(within(section).getByText("网络 IO")).toBeTruthy();
+    expect(within(section).getByText("磁盘 IO")).toBeTruthy();
+    expect(section.textContent).toContain("CPU、内存、网络 IO 与磁盘 IO 均来自 worker 真实采样");
+    expect(section.textContent).toContain("当前 2 个 Pod 按秒对齐求和");
+    // Latest RX = 2.5 KiB/s, peak RX = 4.0 KiB/s; latest TX = peak TX = 5.0 KiB/s.
+    expect(section.textContent).toContain("2.5 KiB/s");
+    expect(section.textContent).toContain("入站 RX · 峰值 4.0 KiB/s");
+    expect(section.textContent).toContain("出站 TX · 峰值 5.0 KiB/s");
+    // Latest read = 512.0 KiB/s, peak read = 1.0 MiB/s; latest write = peak write = 3.0 MiB/s.
+    expect(section.textContent).toContain("读取 · 峰值 1.0 MiB/s");
+    expect(section.textContent).toContain("写入 · 峰值 3.0 MiB/s");
+    expect(within(section).queryByText("暂无网络 IO 采样，等待 worker 下一轮采集")).toBeNull();
+    expect(within(section).queryByText("暂无磁盘 IO 采样，等待 worker 下一轮采集")).toBeNull();
+  });
+
+  it("历史采样缺少 IO 字段时仅渲染 CPU/内存并诚实提示无 IO 采样", async () => {
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    const samples = [
+      makeSample("legacy-1", "2026-11-10T09:00:10Z", 500_000_000n, 1000n, 512n * 1024n * 1024n),
+      makeSample("legacy-2", "2026-11-10T09:00:40Z", 600_000_000n, 1000n, 540n * 1024n * 1024n),
+    ];
+    mount({
+      ...baseHandlers("RUNNING"),
+      GetRuntimeLogs: () => makeLogsResponse(),
+      GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples }),
+    });
+
+    const section = await screen.findByRole("region", { name: "基础监控" });
+    await vi.waitFor(() => expect(section.querySelectorAll(".recharts-surface").length).toBe(2));
+    expect(within(section).getByText("暂无网络 IO 采样，等待 worker 下一轮采集")).toBeTruthy();
+    expect(within(section).getByText("暂无磁盘 IO 采样，等待 worker 下一轮采集")).toBeTruthy();
+    expect(section.textContent).not.toContain("0 B/s");
   });
 });
 

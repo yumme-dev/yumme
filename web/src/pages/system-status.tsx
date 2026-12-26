@@ -4,7 +4,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, Copy, RefreshCw, Rocket, ScrollText, Search } from "lucide-react";
 import { toast } from "sonner";
 import { InventoryService, type SystemComponent } from "../gen/platform/v1/inventory_pb";
+import { WorkspaceService } from "../gen/platform/v1/resources_pb";
 import { sessionOptions } from "../session";
+import { PlatformSetup } from "./platform-setup";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
@@ -71,6 +73,11 @@ export function SystemStatusPage() {
   const upgradeQuery = useRPC(
     InventoryService.method.checkPlatformUpgrade,
     { forceRefresh: false },
+    { enabled: !disabled },
+  );
+  const workspacesQuery = useRPC(
+    WorkspaceService.method.listWorkspaces,
+    { limit: 24, cursor: "" },
     { enabled: !disabled },
   );
   const upgrade = upgradeQuery.data;
@@ -243,6 +250,11 @@ export function SystemStatusPage() {
             </div>
           </div>
         </div>
+
+        <PlatformSetup
+          workspaces={workspacesQuery.data?.workspaces ?? []}
+          workspaceQuery={workspacesQuery}
+        />
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-lg border border-border bg-card p-3">

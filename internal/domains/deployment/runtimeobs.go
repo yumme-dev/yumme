@@ -120,8 +120,24 @@ func readApplication(tx *gorm.DB, ws, app string) error {
 // database transaction, so observability HTTP latency never holds application
 // locks. Retention beyond the freshness window is the metric store's own
 // concern.
+func negativeOptionalMetric(values ...*int64) bool {
+	for _, value := range values {
+		if value != nil && *value < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func optionalInt64Equal(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func (s *Service) ApplyRuntimeMetric(ctx context.Context, worker WorkerIdentity, input RuntimeMetricInput) (Ack, error) {
-	if input.WorkspaceID == "" || input.ApplicationID == "" || input.Generation < 1 || input.ReleaseID == "" || len(input.ReleaseID) > 128 || input.PodUID == "" || len(input.PodUID) > 128 || input.CPUNanoCores < 0 || input.CPUWindowMillis <= 0 || input.MemoryWorkingSetBytes < 0 || input.CollectedAt.IsZero() {
+	if input.WorkspaceID == "" || input.ApplicationID == "" || input.Generation < 1 || input.ReleaseID == "" || len(input.ReleaseID) > 128 || input.PodUID == "" || len(input.PodUID) > 128 || input.CPUNanoCores < 0 || input.CPUWindowMillis <= 0 || input.MemoryWorkingSetBytes < 0 || negativeOptionalMetric(input.NetworkRxBytesPerSec, input.NetworkTxBytesPerSec, input.DiskReadBytesPerSec, input.DiskWriteBytesPerSec) || input.CollectedAt.IsZero() {
 		return Ack{}, authorization.ErrInvalid
 	}
 	// Phase 1: short read-only authorization transaction — no FOR UPDATE; the
@@ -196,12 +212,32 @@ func (s *Service) appendRuntimeMetric(ctx context.Context, input RuntimeMetricIn
 		stored := runtimeMetricFacts{ReleaseID: old.ReleaseID, Generation: old.Generation, CPUNanoCores: old.CPUNanoCores, CPUWindowMillis: old.CPUWindowMillis, MemoryWorkingSetBytes: old.MemoryWorkingSetBytes}
 		// Cache the decided facts either way so replays never re-query.
 		metricSampleStore(stripe, key, stored)
-		if stored != facts {
+		if stored != facts ||
+			!optionalInt64Equal(old.NetworkRxBytesPerSec, input.NetworkRxBytesPerSec) ||
+			!optionalInt64Equal(old.NetworkTxBytesPerSec, input.NetworkTxBytesPerSec) ||
+			!optionalInt64Equal(old.DiskReadBytesPerSec, input.DiskReadBytesPerSec) ||
+			!optionalInt64Equal(old.DiskWriteBytesPerSec, input.DiskWriteBytesPerSec) {
 			return Ack{}, ErrSequence
 		}
 		return Ack{Seq: key.CollectedAtMillis, Duplicate: true}, nil
 	}
-	sample := victoria.RuntimeMetricSample{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, DeploymentName: input.DeploymentName, ReleaseID: input.ReleaseID, Generation: input.Generation, PodUID: input.PodUID, CPUNanoCores: input.CPUNanoCores, CPUWindowMillis: input.CPUWindowMillis, MemoryWorkingSetBytes: input.MemoryWorkingSetBytes, CollectedAt: input.CollectedAt}
+	sample := victoria.RuntimeMetricSample{
+		WorkspaceID:           input.WorkspaceID,
+		ApplicationID:         input.ApplicationID,
+		EnvironmentID:         input.EnvironmentID,
+		DeploymentName:        input.DeploymentName,
+		ReleaseID:             input.ReleaseID,
+		Generation:            input.Generation,
+		PodUID:                input.PodUID,
+		CPUNanoCores:          input.CPUNanoCores,
+		CPUWindowMillis:       input.CPUWindowMillis,
+		MemoryWorkingSetBytes: input.MemoryWorkingSetBytes,
+		NetworkRxBytesPerSec:  input.NetworkRxBytesPerSec,
+		NetworkTxBytesPerSec:  input.NetworkTxBytesPerSec,
+		DiskReadBytesPerSec:   input.DiskReadBytesPerSec,
+		DiskWriteBytesPerSec:  input.DiskWriteBytesPerSec,
+		CollectedAt:           input.CollectedAt,
+	}
 	if err := s.metrics.WriteRuntimeMetric(ctx, sample); err != nil {
 		return Ack{}, err
 	}
@@ -340,7 +376,23 @@ func (s *Service) listRuntimeMetrics(ctx context.Context, p authorization.Princi
 	}
 	result := make([]RuntimeMetricSample, 0, len(fetched))
 	for _, row := range fetched {
-		result = append(result, RuntimeMetricSample{WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID, EnvironmentID: row.EnvironmentID, DeploymentName: row.DeploymentName, ReleaseID: row.ReleaseID, Generation: row.Generation, PodUID: row.PodUID, CPUNanoCores: row.CPUNanoCores, CPUWindowMillis: row.CPUWindowMillis, MemoryWorkingSetBytes: row.MemoryWorkingSetBytes, CollectedAt: row.CollectedAt})
+		result = append(result, RuntimeMetricSample{
+			WorkspaceID:           row.WorkspaceID,
+			ApplicationID:         row.ApplicationID,
+			EnvironmentID:         row.EnvironmentID,
+			DeploymentName:        row.DeploymentName,
+			ReleaseID:             row.ReleaseID,
+			Generation:            row.Generation,
+			PodUID:                row.PodUID,
+			CPUNanoCores:          row.CPUNanoCores,
+			CPUWindowMillis:       row.CPUWindowMillis,
+			MemoryWorkingSetBytes: row.MemoryWorkingSetBytes,
+			NetworkRxBytesPerSec:  row.NetworkRxBytesPerSec,
+			NetworkTxBytesPerSec:  row.NetworkTxBytesPerSec,
+			DiskReadBytesPerSec:   row.DiskReadBytesPerSec,
+			DiskWriteBytesPerSec:  row.DiskWriteBytesPerSec,
+			CollectedAt:           row.CollectedAt,
+		})
 	}
 	return result, nil
 }

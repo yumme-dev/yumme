@@ -164,7 +164,29 @@ func (e *Executor) runtimeChange(command *platformv1.WorkerDeploymentCommand) (k
 		view.ExtraPorts = append(view.ExtraPorts, runtimeconfig.ExtraPort{Name: port.GetName(), Port: port.GetPort()})
 	}
 	if probe := config.GetProbe(); probe != nil {
-		view.Probe = runtimeconfig.Probe{Path: probe.GetPath(), InitialDelaySeconds: probe.GetInitialDelaySeconds(), PeriodSeconds: probe.GetPeriodSeconds(), TimeoutSeconds: probe.GetTimeoutSeconds(), FailureThreshold: probe.GetFailureThreshold()}
+		override := func(ov *platformv1.RuntimeProbeOverride) *runtimeconfig.ProbeOverride {
+			if ov == nil {
+				return nil
+			}
+			return &runtimeconfig.ProbeOverride{
+				Disabled:            ov.GetDisabled(),
+				Path:                ov.GetPath(),
+				InitialDelaySeconds: ov.GetInitialDelaySeconds(),
+				PeriodSeconds:       ov.GetPeriodSeconds(),
+				TimeoutSeconds:      ov.GetTimeoutSeconds(),
+				FailureThreshold:    ov.GetFailureThreshold(),
+			}
+		}
+		view.Probe = runtimeconfig.Probe{
+			Path:                probe.GetPath(),
+			InitialDelaySeconds: probe.GetInitialDelaySeconds(),
+			PeriodSeconds:       probe.GetPeriodSeconds(),
+			TimeoutSeconds:      probe.GetTimeoutSeconds(),
+			FailureThreshold:    probe.GetFailureThreshold(),
+			Readiness:           override(probe.GetReadiness()),
+			Liveness:            override(probe.GetLiveness()),
+			Startup:             override(probe.GetStartup()),
+		}
 	}
 	if resources := config.GetResources(); resources != nil {
 		view.Resources = runtimeconfig.Resources{CPURequestMilli: resources.GetCpuRequestMilli(), CPULimitMilli: resources.GetCpuLimitMilli(), MemoryRequestMiB: resources.GetMemoryRequestMib(), MemoryLimitMiB: resources.GetMemoryLimitMib()}

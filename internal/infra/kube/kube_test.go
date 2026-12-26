@@ -1205,3 +1205,110 @@ func TestRemoveCleanupTargetsSkipsDeletingAndEmptyBatches(t *testing.T) {
 		t.Fatalf("批次授权与删除次数不符: removes=%d before=%d", removes, beforeCalls)
 	}
 }
+
+func TestRuntimeIndependentProbes(t *testing.T) {
+	t.Run("HTTP default compatibility", func(t *testing.T) {
+		r, client, c, _ := runtimeFixture(t)
+		m := materialized(c, true)
+		m.View.Probe = runtimeconfig.Probe{
+			Path:                "/healthz",
+			InitialDelaySeconds: 5,
+			PeriodSeconds:       10,
+			TimeoutSeconds:      2,
+			FailureThreshold:    3,
+		}
+		if _, err := r.Apply(ctx, c, m, Route{Hosts: []string{"app.example.com"}}); err != nil {
+			t.Fatal(err)
+		}
+		d, err := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		container := d.Spec.Template.Spec.Containers[0]
+		if container.ReadinessProbe == nil || container.ReadinessProbe.HTTPGet.Path != "/healthz" || container.ReadinessProbe.FailureThreshold != 3 {
+			t.Fatalf("unexpected readiness probe: %+v", container.ReadinessProbe)
+		}
+		if container.LivenessProbe == nil || container.LivenessProbe.HTTPGet.Path != "/healthz" || container.LivenessProbe.FailureThreshold != 3 {
+			t.Fatalf("unexpected liveness probe: %+v", container.LivenessProbe)
+		}
+		if container.StartupProbe == nil || container.StartupProbe.HTTPGet.Path != "/healthz" || container.StartupProbe.FailureThreshold != 30 {
+			t.Fatalf("unexpected startup probe: %+v", container.StartupProbe)
+		}
+	})
+
+	t.Run("HTTP independent overrides and disabled probe", func(t *testing.T) {
+		r, client, c, _ := runtimeFixture(t)
+		m := materialized(c, true)
+		m.View.Probe = runtimeconfig.Probe{
+			Path:                "/healthz",
+			InitialDelaySeconds: 5,
+			PeriodSeconds:       10,
+			TimeoutSeconds:      2,
+			FailureThreshold:    3,
+			Readiness: &runtimeconfig.ProbeOverride{
+				Path:             "/readyz",
+				PeriodSeconds:    5,
+				TimeoutSeconds:   1,
+				FailureThreshold: 2,
+			},
+			Liveness: &runtimeconfig.ProbeOverride{
+				Disabled: true,
+			},
+			Startup: &runtimeconfig.ProbeOverride{
+				Path:             "/started",
+				PeriodSeconds:    4,
+				FailureThreshold: 12,
+			},
+		}
+		if _, err := r.Apply(ctx, c, m, Route{Hosts: []string{"app.example.com"}}); err != nil {
+			t.Fatal(err)
+		}
+		d, err := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		container := d.Spec.Template.Spec.Containers[0]
+		if container.ReadinessProbe == nil || container.ReadinessProbe.HTTPGet.Path != "/readyz" || container.ReadinessProbe.InitialDelaySeconds != 5 || container.ReadinessProbe.PeriodSeconds != 5 || container.ReadinessProbe.TimeoutSeconds != 1 || container.ReadinessProbe.FailureThreshold != 2 {
+			t.Fatalf("readiness override mismatch: %+v", container.ReadinessProbe)
+		}
+		if container.LivenessProbe != nil {
+			t.Fatalf("expected disabled liveness probe to be nil: %+v", container.LivenessProbe)
+		}
+		if container.StartupProbe == nil || container.StartupProbe.HTTPGet.Path != "/started" || container.StartupProbe.PeriodSeconds != 4 || container.StartupProbe.TimeoutSeconds != 2 || container.StartupProbe.FailureThreshold != 12 {
+			t.Fatalf("startup override mismatch: %+v", container.StartupProbe)
+		}
+	})
+
+	t.Run("TCP independent overrides and disabled probe", func(t *testing.T) {
+		r, client, c, _ := runtimeFixture(t)
+		m := materializedTCP(c)
+		m.View.Probe = runtimeconfig.Probe{
+			Readiness: &runtimeconfig.ProbeOverride{
+				InitialDelaySeconds: 3,
+				PeriodSeconds:       6,
+				TimeoutSeconds:      1,
+				FailureThreshold:    4,
+			},
+			Startup: &runtimeconfig.ProbeOverride{
+				Disabled: true,
+			},
+		}
+		if _, err := r.Apply(ctx, c, m, Route{}); err != nil {
+			t.Fatal(err)
+		}
+		d, err := client.AppsV1().Deployments("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		container := d.Spec.Template.Spec.Containers[0]
+		if container.ReadinessProbe == nil || container.ReadinessProbe.TCPSocket == nil || container.ReadinessProbe.InitialDelaySeconds != 3 || container.ReadinessProbe.PeriodSeconds != 6 || container.ReadinessProbe.TimeoutSeconds != 1 || container.ReadinessProbe.FailureThreshold != 4 {
+			t.Fatalf("TCP readiness override mismatch: %+v", container.ReadinessProbe)
+		}
+		if container.LivenessProbe == nil || container.LivenessProbe.TCPSocket == nil || container.LivenessProbe.PeriodSeconds != 10 || container.LivenessProbe.TimeoutSeconds != 2 || container.LivenessProbe.FailureThreshold != 3 {
+			t.Fatalf("TCP liveness default fallback mismatch: %+v", container.LivenessProbe)
+		}
+		if container.StartupProbe != nil {
+			t.Fatalf("expected disabled TCP startup probe to be nil: %+v", container.StartupProbe)
+		}
+	})
+}

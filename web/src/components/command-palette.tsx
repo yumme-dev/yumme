@@ -150,14 +150,14 @@ export function CommandPalette({
 
     if (user.instanceAdmin) {
       list.push(
-        { id: "plat-ws", group: "全局管理", label: "全局管理 · 工作空间与接入检查", icon: Shield, onSelect: () => go("/platform/workspaces") },
+        { id: "plat-ws", group: "全局管理", label: "全局管理 · 工作空间", icon: Shield, onSelect: () => go("/platform/workspaces") },
         { id: "plat-users", group: "全局管理", label: "全局管理 · 用户与安全", icon: Shield, onSelect: () => go("/platform/users") },
         { id: "plat-clusters", group: "全局管理", label: "全局管理 · 集群管理与集群节点", icon: Shield, onSelect: () => go("/platform/clusters") },
         { id: "plat-reg", group: "全局管理", label: "全局管理 · 输出仓库", icon: Shield, onSelect: () => go("/platform/registries") },
         { id: "plat-envs", group: "全局管理", label: "全局管理 · 环境与集群", keywords: "environments clusters 环境 集群", icon: Shield, onSelect: () => go("/platform/environments") },
         { id: "plat-templates", group: "全局管理", label: "全局管理 · 应用模板", keywords: "templates catalog 模板 目录", icon: LayoutTemplate, onSelect: () => go("/platform/templates") },
         ...(showSystemStatus
-          ? [{ id: "plat-sys", group: "全局管理", label: "全局管理 · 系统状态与组件日志", keywords: "yumme-system logs", icon: Shield, onSelect: () => go("/platform/system") }]
+          ? [{ id: "plat-sys", group: "全局管理", label: "全局管理 · 系统状态与接入检查", keywords: "yumme-system logs setup check 接入检查 就绪检查 组件日志", icon: Shield, onSelect: () => go("/platform/system") }]
           : []),
         { id: "plat-oidc", group: "全局管理", label: "全局管理 · OIDC 身份源", icon: Shield, onSelect: () => go("/platform/oidc") },
         { id: "plat-settings", group: "全局管理", label: "全局管理 · 运行时设置", icon: Shield, onSelect: () => go("/platform/settings") },

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 import { DeploymentService } from "../gen/platform/v1/deployment_pb";
 import { InventoryService } from "../gen/platform/v1/inventory_pb";
-import { RuntimeConfigService, type RuntimeConfig } from "../gen/platform/v1/runtime_config_pb";
+import { RuntimeConfigService, type RuntimeConfig, type RuntimeProbeOverride } from "../gen/platform/v1/runtime_config_pb";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import { Link, useBlocker, useNavigate, useParams } from "@tanstack/react-router";
 import { can, errorMessage, platform } from "../lib/platform";
@@ -23,6 +23,7 @@ import { StatusBadge } from "../components/status-badge";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
+import { Switch } from "../components/ui/switch";
 import { EnvImport } from "../components/env-import";
 import { RuntimeChanges } from "../components/runtime-changes";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
@@ -33,6 +34,79 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 
 type ConfigFile = { path: string; content: string; sensitive: boolean; keepExisting: boolean; key: string };
 type Volume = { name: string; mountPath: string; sizeGiB: string; key: string };
+type ProbeRole = "startup" | "readiness" | "liveness";
+type ProbeOverrideDraft = {
+  disabled: boolean;
+  path: string;
+  initialDelay: string;
+  period: string;
+  timeout: string;
+  failureThreshold: string;
+};
+
+const emptyProbeOverride = (): ProbeOverrideDraft => ({
+  disabled: false,
+  path: "",
+  initialDelay: "",
+  period: "",
+  timeout: "",
+  failureThreshold: "",
+});
+
+const toOverrideDraft = (ov?: RuntimeProbeOverride): ProbeOverrideDraft => ({
+  disabled: Boolean(ov?.disabled),
+  path: ov?.path ?? "",
+  initialDelay: ov?.initialDelaySeconds ? String(ov.initialDelaySeconds) : "",
+  period: ov?.periodSeconds ? String(ov.periodSeconds) : "",
+  timeout: ov?.timeoutSeconds ? String(ov.timeoutSeconds) : "",
+  failureThreshold: ov?.failureThreshold ? String(ov.failureThreshold) : "",
+});
+
+const hasOverrideConfig = (ov?: RuntimeProbeOverride) =>
+  Boolean(
+    ov &&
+      (ov.disabled ||
+        ov.path ||
+        ov.initialDelaySeconds ||
+        ov.periodSeconds ||
+        ov.timeoutSeconds ||
+        ov.failureThreshold),
+  );
+
+const serializeOverride = (draft: ProbeOverrideDraft, isHttp: boolean) => {
+  if (draft.disabled) {
+    return {
+      disabled: true,
+      path: "",
+      initialDelaySeconds: 0,
+      periodSeconds: 0,
+      timeoutSeconds: 0,
+      failureThreshold: 0,
+    };
+  }
+  const path = isHttp ? draft.path.trim() : "";
+  const initialDelaySeconds = draft.initialDelay.trim() ? Number(draft.initialDelay.trim()) : 0;
+  const periodSeconds = draft.period.trim() ? Number(draft.period.trim()) : 0;
+  const timeoutSeconds = draft.timeout.trim() ? Number(draft.timeout.trim()) : 0;
+  const failureThreshold = draft.failureThreshold.trim() ? Number(draft.failureThreshold.trim()) : 0;
+  if (!path && initialDelaySeconds === 0 && periodSeconds === 0 && timeoutSeconds === 0 && failureThreshold === 0) {
+    return undefined;
+  }
+  return {
+    disabled: false,
+    path,
+    initialDelaySeconds,
+    periodSeconds,
+    timeoutSeconds,
+    failureThreshold,
+  };
+};
+
+const probeRoleMeta: { role: ProbeRole; title: string; description: string }[] = [
+  { role: "startup", title: "启动探针（Startup）", description: "保护慢启动容器，通过前暂不触发就绪与存活重启（默认失败阈值 30）。" },
+  { role: "readiness", title: "就绪探针（Readiness）", description: "决定实例何时接入流量；失败时临时摘除流量但不重启容器。" },
+  { role: "liveness", title: "存活探针（Liveness）", description: "检测进程死锁或假死；连续失败后由集群自动重启容器。" },
+];
 
 const integer = (min: number, max: number) =>
   z
@@ -121,6 +195,152 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
     });
   }
 
+  function setFieldError(fieldId: string, message?: string) {
+    if (!message) {
+      clearFieldError(fieldId);
+      return;
+    }
+    setFieldErrors((prev) => (prev[fieldId] === message ? prev : { ...prev, [fieldId]: message }));
+  }
+
+  const validatePortValue = (value: string): string | undefined => {
+    const trimmed = value.trim();
+    if (!trimmed) return "请填写容器监听端口（1～65535 的整数）。";
+    const result = integer(1, 65535).safeParse(trimmed);
+    return result.success ? undefined : `监听端口须为 1～65535 的整数。`;
+  };
+
+  const validateDomainsValue = (value: string): string | undefined => {
+    const badDomain = value
+      .split("\n")
+      .map((item) => item.trim())
+      .find((item) => item && (/\s/.test(item) || item.includes("://") || item.includes("/")));
+    if (badDomain) {
+      return `自定义域名「${badDomain}」格式无效，请填写不含协议、路径或空格的裸域名。`;
+    }
+    return undefined;
+  };
+
+  const validateProbePathValue = (value: string, label = "健康探针路径"): string | undefined => {
+    const result = probePathSchema.safeParse(value);
+    return result.success ? undefined : `${label}：${result.error.issues[0]?.message}`;
+  };
+
+  const validateTimingValue = (
+    label: string,
+    value: string,
+    min: number,
+    max: number,
+    allowEmptyOrZero = false,
+  ): string | undefined => {
+    const trimmed = value.trim();
+    if (allowEmptyOrZero && (trimmed === "" || trimmed === "0")) return undefined;
+    if (!trimmed) return `请填写${label}（${min}～${max} 的整数）。`;
+    const result = integer(min, max).safeParse(trimmed);
+    return result.success ? undefined : `${label}须为 ${min}～${max} 的整数。`;
+  };
+
+  const validateResourceField = (
+    fieldId: "cpuRequest" | "cpuLimit" | "memoryRequest" | "memoryLimit",
+    nextResource = resource,
+  ): string | undefined => {
+    const raw = nextResource[fieldId].trim();
+    const meta = {
+      cpuRequest: { label: "CPU 请求", min: 10, max: 16000 },
+      cpuLimit: { label: "CPU 限制", min: 10, max: 16000 },
+      memoryRequest: { label: "内存请求", min: 32, max: 32768 },
+      memoryLimit: { label: "内存限制", min: 32, max: 32768 },
+    }[fieldId];
+    if (!raw) return `请填写${meta.label}（${meta.min}～${meta.max} 的整数）。`;
+    const result = integer(meta.min, meta.max).safeParse(raw);
+    if (!result.success) return `${meta.label}须为 ${meta.min}～${meta.max} 的整数。`;
+    if (fieldId === "cpuRequest" || fieldId === "cpuLimit") {
+      if (
+        /^\d+$/.test(nextResource.cpuRequest.trim()) &&
+        /^\d+$/.test(nextResource.cpuLimit.trim()) &&
+        Number(nextResource.cpuRequest) > Number(nextResource.cpuLimit)
+      ) {
+        return "CPU 请求不能超过 CPU 限制，请调低请求或提高限制。";
+      }
+    }
+    if (fieldId === "memoryRequest" || fieldId === "memoryLimit") {
+      if (
+        /^\d+$/.test(nextResource.memoryRequest.trim()) &&
+        /^\d+$/.test(nextResource.memoryLimit.trim()) &&
+        Number(nextResource.memoryRequest) > Number(nextResource.memoryLimit)
+      ) {
+        return "内存请求不能超过内存限制，请调低请求或提高限制。";
+      }
+    }
+    return undefined;
+  };
+
+  const validateReplicasValue = (value: string): string | undefined => {
+    if (hasVolumes) return undefined;
+    const trimmed = value.trim();
+    if (!trimmed) return "请填写副本数（1～16 的整数）。";
+    const parsed = Number(trimmed);
+    if (!/^\d+$/.test(trimmed) || !Number.isInteger(parsed) || parsed < 1 || parsed > 16) {
+      return "副本数必须为 1～16 的整数";
+    }
+    return undefined;
+  };
+
+  const validateExtraPortRow = (item: { name: string; port: string; key: string }, primary = port) => {
+    const name = item.name.trim();
+    let nameErr: string | undefined;
+    if (!name) {
+      nameErr = "请填写附加端口名称（小写字母开头，最长 15 位）。";
+    } else if (!/^[a-z][a-z0-9-]{0,14}$/.test(name)) {
+      nameErr = `附加端口「${name}」名称无效：须以小写字母开头，仅含小写字母、数字与中划线，最长 15 位。`;
+    } else if (name === "http" || name === "tcp") {
+      nameErr = `附加端口名称不能使用保留名「${name}」。`;
+    } else if (extraPorts.filter((row) => row.key !== item.key && row.name.trim() === name).length > 0) {
+      nameErr = `附加端口名称「${name}」重复，请修改后重试。`;
+    }
+
+    const portTrimmed = item.port.trim();
+    let portErr: string | undefined;
+    if (!portTrimmed) {
+      portErr = "请填写端口号（1～65535 的整数）。";
+    } else if (!integer(1, 65535).safeParse(portTrimmed).success) {
+      portErr = "端口号须为 1～65535 的整数。";
+    } else if (Number(portTrimmed) === Number(primary)) {
+      portErr = `附加端口「${name || "（未命名）"}」的端口不能与主监听端口相同。`;
+    } else if (extraPorts.filter((row) => row.key !== item.key && row.port.trim() === portTrimmed).length > 0) {
+      portErr = "附加端口号与其他附加端口重复。";
+    }
+    return { nameErr, portErr };
+  };
+
+  const validateMountPath = (value: string, label: string): string | undefined => {
+    const trimmed = value.trim();
+    if (!trimmed) return `请填写${label}，例如 /app/config/settings.json。`;
+    if (!trimmed.startsWith("/")) return `${label}必须是以 / 开头的绝对路径。`;
+    return undefined;
+  };
+
+  const validateVolumeNameValue = (value: string, key: string): string | undefined => {
+    const trimmed = value.trim();
+    if (!trimmed) return "请填写卷名称（小写字母开头，仅含小写字母、数字与中划线）。";
+    if (!/^[a-z][a-z0-9-]{0,31}$/.test(trimmed) || trimmed.endsWith("-")) {
+      return "卷名称须以小写字母开头，仅含小写字母、数字与中划线，不能以中划线结尾，最长 32 位。";
+    }
+    if (volumes.some((v) => v.key !== key && v.name.trim() === trimmed)) {
+      return `卷名称「${trimmed}」重复，请更换名称。`;
+    }
+    return undefined;
+  };
+
+  const validateVolumeSizeValue = (value: string): string | undefined => {
+    const trimmed = value.trim();
+    if (!trimmed) return "请填写持久卷容量（1～100 GiB 的整数）。";
+    if (!/^\d+$/.test(trimmed) || Number(trimmed) < 1 || Number(trimmed) > 100) {
+      return "持久卷容量必须为 1～100 GiB 的整数。";
+    }
+    return undefined;
+  };
+
   const [type, setType] = useState(config.type || "HTTP");
   const [port, setPort] = useState(String(config.port || 8080));
   const [domains, setDomains] = useState(config.domains.join("\n"));
@@ -135,6 +355,11 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
     timeout: String(config.probe?.timeoutSeconds || 2),
     failureThreshold: String(config.probe?.failureThreshold || 3),
   });
+  const [probeOverrides, setProbeOverrides] = useState<Record<ProbeRole, ProbeOverrideDraft>>(() => ({
+    startup: toOverrideDraft(config.probe?.startup),
+    readiness: toOverrideDraft(config.probe?.readiness),
+    liveness: toOverrideDraft(config.probe?.liveness),
+  }));
   const resources = config.resources;
   const [resource, setResource] = useState({
     cpuRequest: String(resources?.cpuRequestMilli ?? 100n),
@@ -163,7 +388,12 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
   const [extraPorts, setExtraPorts] = useState<{ name: string; port: string; key: string }[]>(() =>
     config.extraPorts.map((port) => ({ name: port.name, port: String(port.port), key: crypto.randomUUID() })),
   );
-  const [probeAdvancedOpen, setProbeAdvancedOpen] = useState(false);
+  const [probeAdvancedOpen, setProbeAdvancedOpen] = useState(
+    () =>
+      hasOverrideConfig(config.probe?.startup) ||
+      hasOverrideConfig(config.probe?.readiness) ||
+      hasOverrideConfig(config.probe?.liveness),
+  );
 
   const idempotency = useRef({ fingerprint: "", key: "" });
   const execution = useRPC(InventoryService.method.resolveExecution, {
@@ -183,10 +413,12 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
       setPort(item.port);
       setProbePath(item.probePath);
       setProbe({ initialDelay: "0", period: "10", timeout: "2", failureThreshold: "3" });
+      setProbeOverrides({ startup: emptyProbeOverride(), readiness: emptyProbeOverride(), liveness: emptyProbeOverride() });
     } else if (item.type === "TCP") {
       setPort(item.port);
       setProbePath("");
       setProbe({ initialDelay: "0", period: "10", timeout: "2", failureThreshold: "3" });
+      setProbeOverrides({ startup: emptyProbeOverride(), readiness: emptyProbeOverride(), liveness: emptyProbeOverride() });
     }
     toast.info(`已套用「${item.name}」预设值`);
   }
@@ -203,6 +435,11 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
       period: String(config.probe?.periodSeconds || 10),
       timeout: String(config.probe?.timeoutSeconds || 2),
       failureThreshold: String(config.probe?.failureThreshold || 3),
+    });
+    setProbeOverrides({
+      startup: toOverrideDraft(config.probe?.startup),
+      readiness: toOverrideDraft(config.probe?.readiness),
+      liveness: toOverrideDraft(config.probe?.liveness),
     });
     setResource({
       cpuRequest: String(resources?.cpuRequestMilli ?? 100n),
@@ -236,30 +473,43 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
     try {
       const errors: Record<string, string> = {};
       if (type === "HTTP" || type === "TCP") {
-        const portResult = integer(1, 65535).safeParse(port.trim());
-        if (!portResult.success) errors["runtime-port"] = `监听端口：${portResult.error.issues[0]?.message}`;
+        const portErr = validatePortValue(port);
+        if (portErr) errors["runtime-port"] = portErr;
       }
       if (type === "HTTP") {
-        const badDomain = domains
-          .split("\n")
-          .map((item) => item.trim())
-          .find((item) => item && (/\s/.test(item) || item.includes("://") || item.includes("/")));
-        if (badDomain) {
-          errors["runtime-domains"] = `自定义域名「${badDomain}」格式无效，请填写不含协议、路径或空格的裸域名。`;
-        }
-        const probeResult = probePathSchema.safeParse(probePath);
-        if (!probeResult.success) errors["runtime-probe-path"] = `健康探针路径：${probeResult.error.issues[0]?.message}`;
+        const domainErr = validateDomainsValue(domains);
+        if (domainErr) errors["runtime-domains"] = domainErr;
+        const probeErr = validateProbePathValue(probePath);
+        if (probeErr) errors["runtime-probe-path"] = probeErr;
       }
-      if (type === "TCP") {
+      if (type === "HTTP" || type === "TCP") {
         const timings: [string, string, string, number, number][] = [
-          ["probe-initialDelay", "初始延迟", probe.initialDelay, 0, 3600],
-          ["probe-period", "探测间隔", probe.period, 1, 3600],
-          ["probe-timeout", "单次超时", probe.timeout, 1, 3600],
-          ["probe-failureThreshold", "失败阈值", probe.failureThreshold, 1, 100],
+          ["probe-initialDelay", "初始延迟", probe.initialDelay, 0, 600],
+          ["probe-period", "探测间隔", probe.period, 1, 300],
+          ["probe-timeout", "单次超时", probe.timeout, 1, 30],
+          ["probe-failureThreshold", "失败阈值", probe.failureThreshold, 1, 30],
         ];
         for (const [fieldId, label, value, min, max] of timings) {
-          const result = integer(min, max).safeParse(value.trim());
-          if (!result.success) errors[fieldId] = `TCP 探测${label}：${result.error.issues[0]?.message}`;
+          const msg = validateTimingValue(label, value, min, max, false);
+          if (msg) errors[fieldId] = msg;
+        }
+        for (const { role, title } of probeRoleMeta) {
+          const ov = probeOverrides[role];
+          if (ov.disabled) continue;
+          if (type === "HTTP" && ov.path.trim()) {
+            const pathErr = validateProbePathValue(ov.path, `${title}路径`);
+            if (pathErr) errors[`probe-${role}-path`] = pathErr;
+          }
+          const ovTimings: [string, string, string, number, number][] = [
+            [`probe-${role}-initialDelay`, `${title}初始延迟`, ov.initialDelay, 0, 600],
+            [`probe-${role}-period`, `${title}探测间隔`, ov.period, 1, 300],
+            [`probe-${role}-timeout`, `${title}单次超时`, ov.timeout, 1, 30],
+            [`probe-${role}-failureThreshold`, `${title}失败阈值`, ov.failureThreshold, 1, 30],
+          ];
+          for (const [fieldId, label, value, min, max] of ovTimings) {
+            const msg = validateTimingValue(label, value, min, max, true);
+            if (msg) errors[fieldId] = msg;
+          }
         }
       }
       if (type === "HTTP" || type === "TCP") {
@@ -267,39 +517,10 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
         if (extraPorts.length > 8) {
           errors["sec-extra-ports"] = "附加内网端口最多 8 个。";
         } else {
-          const seenNames = new Set<string>();
-          const seenPorts = new Set<number>();
-          const primaryPort = Number(port);
           for (const item of extraPorts) {
-            const name = item.name.trim();
-            if (!/^[a-z][a-z0-9-]{0,14}$/.test(name)) {
-              errors["sec-extra-ports"] = `附加端口「${name || "（未命名）"}」名称不符合要求：小写字母开头，仅含小写字母、数字与中划线，最长 15 位。`;
-              break;
-            }
-            if (name === "http" || name === "tcp") {
-              errors["sec-extra-ports"] = `附加端口名称不能使用保留名「${name}」。`;
-              break;
-            }
-            if (seenNames.has(name)) {
-              errors["sec-extra-ports"] = `附加端口名称「${name}」重复，请修改后重试。`;
-              break;
-            }
-            seenNames.add(name);
-            const portResult = integer(1, 65535).safeParse(item.port.trim());
-            if (!portResult.success) {
-              errors["sec-extra-ports"] = `附加端口「${name}」端口号：${portResult.error.issues[0]?.message}`;
-              break;
-            }
-            const portValue = Number(item.port);
-            if (portValue === primaryPort) {
-              errors["sec-extra-ports"] = `附加端口「${name}」的端口不能与主监听端口相同。`;
-              break;
-            }
-            if (seenPorts.has(portValue)) {
-              errors["sec-extra-ports"] = `附加端口「${name}」的端口号与其他附加端口重复。`;
-              break;
-            }
-            seenPorts.add(portValue);
+            const { nameErr, portErr } = validateExtraPortRow(item);
+            if (nameErr) errors[`extra-port-name-${item.key}`] = nameErr;
+            if (portErr) errors[`extra-port-num-${item.key}`] = portErr;
           }
         }
       }
@@ -307,17 +528,18 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
       if (!cmdResult.success) errors["runtime-command"] = `启动命令：${cmdResult.error.issues[0]?.message}`;
       const argsResult = stringListSchema.safeParse(args);
       if (!argsResult.success) errors["runtime-args"] = `启动参数：${argsResult.error.issues[0]?.message}`;
-      if (Number(resource.cpuRequest) > Number(resource.cpuLimit)) {
-        errors["runtime-cpu-request"] = "CPU 请求不能超过 CPU 限制。";
-      }
-      if (Number(resource.memoryRequest) > Number(resource.memoryLimit)) {
-        errors["runtime-memory-request"] = "内存请求不能超过内存限制。";
-      }
+      const cpuReqErr = validateResourceField("cpuRequest");
+      if (cpuReqErr) errors["runtime-cpu-request"] = cpuReqErr;
+      const cpuLimErr = validateResourceField("cpuLimit");
+      if (cpuLimErr && cpuLimErr !== cpuReqErr) errors["runtime-cpu-limit"] = cpuLimErr;
+      const memReqErr = validateResourceField("memoryRequest");
+      if (memReqErr) errors["runtime-memory-request"] = memReqErr;
+      const memLimErr = validateResourceField("memoryLimit");
+      if (memLimErr && memLimErr !== memReqErr) errors["runtime-memory-limit"] = memLimErr;
       // Volume-backed apps always submit 1 replica (RWO guard); otherwise enforce the 1..16 integer range.
       const parsedReplicas = hasVolumes ? 1 : Number(replicas);
-      if (!Number.isInteger(parsedReplicas) || parsedReplicas < 1 || parsedReplicas > 16) {
-        errors["runtime-replicas"] = "副本数必须为 1～16 的整数";
-      }
+      const replicasErr = validateReplicasValue(replicas);
+      if (replicasErr) errors["runtime-replicas"] = replicasErr;
       const variableNames = new Set<string>();
       for (const item of variables) {
         if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(item.name) || variableNames.has(item.name)) {
@@ -326,10 +548,20 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
         }
         variableNames.add(item.name);
       }
+      for (const file of files) {
+        if (!file.keepExisting) {
+          const pathErr = validateMountPath(file.path, "配置文件挂载路径");
+          if (pathErr) errors[`file-path-${file.key}`] = pathErr;
+        }
+      }
       for (const volume of volumes) {
-        if (!/^\d+$/.test(volume.sizeGiB) || Number(volume.sizeGiB) < 1 || Number(volume.sizeGiB) > 100) {
-          errors["sec-volumes"] = "持久卷容量必须为 1～100 GiB 的整数。";
-          break;
+        const nameErr = validateVolumeNameValue(volume.name, volume.key);
+        if (nameErr) errors[`volume-name-${volume.key}`] = nameErr;
+        const pathErr = validateMountPath(volume.mountPath, "持久卷挂载路径");
+        if (pathErr) errors[`volume-path-${volume.key}`] = pathErr;
+        const sizeErr = validateVolumeSizeValue(volume.sizeGiB);
+        if (sizeErr) {
+          errors[`volume-size-${volume.key}`] = sizeErr;
         }
       }
 
@@ -356,14 +588,22 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
       }
 
       const trimmedProbe = probePath.trim();
-      // TCP probe is a port-dial with empty path; HTTP probe only applies when a path is configured.
-      let probeSpec: {
-        path: string;
-        initialDelaySeconds: number;
-        periodSeconds: number;
-        timeoutSeconds: number;
-        failureThreshold: number;
-      } | undefined;
+      const readinessOv = serializeOverride(probeOverrides.readiness, type === "HTTP");
+      const livenessOv = serializeOverride(probeOverrides.liveness, type === "HTTP");
+      const startupOv = serializeOverride(probeOverrides.startup, type === "HTTP");
+      // TCP probe is a port-dial with empty path; HTTP probe carries path and optional per-probe overrides.
+      let probeSpec:
+        | {
+            path: string;
+            initialDelaySeconds: number;
+            periodSeconds: number;
+            timeoutSeconds: number;
+            failureThreshold: number;
+            readiness?: ReturnType<typeof serializeOverride>;
+            liveness?: ReturnType<typeof serializeOverride>;
+            startup?: ReturnType<typeof serializeOverride>;
+          }
+        | undefined;
       if (type === "TCP") {
         probeSpec = {
           path: "",
@@ -371,14 +611,20 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
           periodSeconds: Number(probe.period),
           timeoutSeconds: Number(probe.timeout),
           failureThreshold: Number(probe.failureThreshold),
+          ...(readinessOv ? { readiness: readinessOv } : {}),
+          ...(livenessOv ? { liveness: livenessOv } : {}),
+          ...(startupOv ? { startup: startupOv } : {}),
         };
-      } else if (type === "HTTP" && trimmedProbe) {
+      } else if (type === "HTTP" && (trimmedProbe || readinessOv || livenessOv || startupOv)) {
         probeSpec = {
           path: trimmedProbe,
           initialDelaySeconds: Number(probe.initialDelay),
           periodSeconds: Number(probe.period),
           timeoutSeconds: Number(probe.timeout),
           failureThreshold: Number(probe.failureThreshold),
+          ...(readinessOv ? { readiness: readinessOv } : {}),
+          ...(livenessOv ? { liveness: livenessOv } : {}),
+          ...(startupOv ? { startup: startupOv } : {}),
         };
       }
       const payload = {
@@ -455,7 +701,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
               void navigate({
                 to: "/w/$workspaceSlug/apps/$applicationSlug/deployments",
                 params: { workspaceSlug, applicationSlug: app.name },
-                search: contextSearchParams(activeEnvironment, activeDeploymentName) as never,
+                search: { deploy: "config", ...contextSearchParams(activeEnvironment, activeDeploymentName) } as never,
               });
             },
           },
@@ -463,7 +709,15 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
       } else {
         toast.success(`已保存为未确认草稿 v${response.config.revision.toString()}`);
       }
-      await invalidateMethods(client, ["GetRuntimeConfig", "GetApplication", "ListApplications", "ListApplicationEnvironments"]);
+      await invalidateMethods(client, [
+        "GetRuntimeConfig",
+        "GetApplication",
+        "ListApplications",
+        "ListApplicationEnvironments",
+        "ListApplicationDeployments",
+        "GetRuntimeStatus",
+        "ListDeployments",
+      ]);
     } catch (reason) {
       setFormError(errorMessage(reason));
     } finally {
@@ -617,9 +871,15 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
               <section className="rounded-lg border bg-surface-subtle/50 px-4 py-3.5">
                 <dl className="grid gap-3 text-xs sm:grid-cols-4">
                   <div>
-                    <dt className="text-muted-foreground">默认地址</dt>
+                    <dt className="text-muted-foreground">
+                      {type === "TCP" ? "内网地址" : type === "WORKER" ? "访问入口" : "默认地址"}
+                    </dt>
                     <dd className="mt-0.5 break-all font-mono font-medium">
-                      {execution.data.summary.defaultDomain || "尚未配置"}
+                      {type === "TCP"
+                        ? activeEnvironment?.internalHost || "仅集群内访问"
+                        : type === "WORKER"
+                          ? "无（后台进程）"
+                          : execution.data.summary.defaultDomain || "尚未配置"}
                     </dd>
                   </div>
                   <div>
@@ -692,9 +952,11 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                     value={port}
                     disabled={readOnly}
                     onChange={(event) => {
-                      setPort(event.target.value);
-                      clearFieldError("runtime-port");
+                      const next = event.target.value;
+                      setPort(next);
+                      if (fieldErrors["runtime-port"]) setFieldError("runtime-port", validatePortValue(next));
                     }}
+                    onBlur={() => setFieldError("runtime-port", validatePortValue(port))}
                   />
                   {fieldErrors["runtime-port"] && (
                     <p role="alert" className="text-xs text-destructive">
@@ -716,9 +978,11 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                   disabled={readOnly}
                   placeholder="每行一个完整域名，例如 api.example.com（不含协议或路径）"
                   onChange={(event) => {
-                    setDomains(event.target.value);
-                    clearFieldError("runtime-domains");
+                    const next = event.target.value;
+                    setDomains(next);
+                    if (fieldErrors["runtime-domains"]) setFieldError("runtime-domains", validateDomainsValue(next));
                   }}
+                  onBlur={() => setFieldError("runtime-domains", validateDomainsValue(domains))}
                 />
                 {fieldErrors["runtime-domains"] && (
                   <p role="alert" className="text-xs text-destructive">
@@ -732,15 +996,15 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
             )}
           </section>
 
-          {/* 2. 健康检查（HTTP 路径探测 / TCP 端口拨测节奏） */}
+          {/* 2. Health checks with shared timing and optional per-probe overrides */}
           {(type === "HTTP" || type === "TCP") && (
             <section id="sec-health" className="section scroll-mt-28 space-y-4">
               <div>
                 <h3 className="section-title">{type === "TCP" ? "健康检查（TCP 拨测）" : "健康检查"}</h3>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {type === "TCP"
-                    ? "平台对容器监听端口执行 TCP 拨测，用于启动保护与存活判定；内网服务不配置公网域名与 HTTP 路径。"
-                    : "用于启动保护、就绪接流与存活重启判定。填写返回 2xx 的 HTTP 路径，留空表示不做 HTTP 健康检查。"}
+                    ? "默认对容器监听端口执行 TCP 拨测，并同时应用于启动（默认失败阈值 30）、就绪与存活探针；展开高级配置可分别覆盖或关闭。"
+                    : "默认将同一 HTTP 路径与节奏应用于启动（默认失败阈值 30）、就绪与存活探针；展开高级配置可分别启用、关闭或独立覆盖路径与节奏。"}
                 </p>
               </div>
               {type === "HTTP" && (
@@ -754,9 +1018,13 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                     placeholder="/health"
                     className={`font-mono text-sm ${fieldErrors["runtime-probe-path"] ? "border-destructive focus-visible:ring-destructive" : ""}`}
                     onChange={(event) => {
-                      setProbePath(event.target.value);
-                      clearFieldError("runtime-probe-path");
+                      const next = event.target.value;
+                      setProbePath(next);
+                      if (fieldErrors["runtime-probe-path"]) {
+                        setFieldError("runtime-probe-path", validateProbePathValue(next));
+                      }
                     }}
+                    onBlur={() => setFieldError("runtime-probe-path", validateProbePathValue(probePath))}
                   />
                   {fieldErrors["runtime-probe-path"] && (
                     <p role="alert" className="text-xs text-destructive">
@@ -766,37 +1034,349 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                 </div>
               )}
               {type === "TCP" && (
-                <div className="grid gap-3 rounded-lg border bg-surface-subtle/40 px-3.5 pb-3.5 pt-3 sm:grid-cols-2">
-                  <EditorInput id="probe-initialDelay" label="初始延迟（秒）" type="number" value={probe.initialDelay} disabled={readOnly} error={fieldErrors["probe-initialDelay"]} onChange={(initialDelay) => { setProbe({ ...probe, initialDelay }); clearFieldError("probe-initialDelay"); }} />
-                  <EditorInput id="probe-period" label="探测间隔（秒）" type="number" value={probe.period} disabled={readOnly} error={fieldErrors["probe-period"]} onChange={(period) => { setProbe({ ...probe, period }); clearFieldError("probe-period"); }} />
-                  <EditorInput id="probe-timeout" label="单次超时（秒）" type="number" value={probe.timeout} disabled={readOnly} error={fieldErrors["probe-timeout"]} onChange={(timeout) => { setProbe({ ...probe, timeout }); clearFieldError("probe-timeout"); }} />
-                  <EditorInput id="probe-failureThreshold" label="连续失败阈值" type="number" value={probe.failureThreshold} disabled={readOnly} error={fieldErrors["probe-failureThreshold"]} onChange={(failureThreshold) => { setProbe({ ...probe, failureThreshold }); clearFieldError("probe-failureThreshold"); }} />
+                <div className="grid gap-3 rounded-lg border bg-surface-subtle/40 px-3.5 pb-3.5 pt-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <EditorInput
+                    id="probe-initialDelay"
+                    label="初始延迟（秒）"
+                    type="number"
+                    required
+                    value={probe.initialDelay}
+                    disabled={readOnly}
+                    error={fieldErrors["probe-initialDelay"]}
+                    onChange={(initialDelay) => {
+                      setProbe({ ...probe, initialDelay });
+                      if (fieldErrors["probe-initialDelay"]) {
+                        setFieldError("probe-initialDelay", validateTimingValue("初始延迟", initialDelay, 0, 600));
+                      }
+                    }}
+                    onBlur={() => setFieldError("probe-initialDelay", validateTimingValue("初始延迟", probe.initialDelay, 0, 600))}
+                  />
+                  <EditorInput
+                    id="probe-period"
+                    label="探测间隔（秒）"
+                    type="number"
+                    required
+                    value={probe.period}
+                    disabled={readOnly}
+                    error={fieldErrors["probe-period"]}
+                    onChange={(period) => {
+                      setProbe({ ...probe, period });
+                      if (fieldErrors["probe-period"]) {
+                        setFieldError("probe-period", validateTimingValue("探测间隔", period, 1, 300));
+                      }
+                    }}
+                    onBlur={() => setFieldError("probe-period", validateTimingValue("探测间隔", probe.period, 1, 300))}
+                  />
+                  <EditorInput
+                    id="probe-timeout"
+                    label="单次超时（秒）"
+                    type="number"
+                    required
+                    value={probe.timeout}
+                    disabled={readOnly}
+                    error={fieldErrors["probe-timeout"]}
+                    onChange={(timeout) => {
+                      setProbe({ ...probe, timeout });
+                      if (fieldErrors["probe-timeout"]) {
+                        setFieldError("probe-timeout", validateTimingValue("单次超时", timeout, 1, 30));
+                      }
+                    }}
+                    onBlur={() => setFieldError("probe-timeout", validateTimingValue("单次超时", probe.timeout, 1, 30))}
+                  />
+                  <EditorInput
+                    id="probe-failureThreshold"
+                    label="连续失败阈值"
+                    type="number"
+                    required
+                    value={probe.failureThreshold}
+                    disabled={readOnly}
+                    error={fieldErrors["probe-failureThreshold"]}
+                    onChange={(failureThreshold) => {
+                      setProbe({ ...probe, failureThreshold });
+                      if (fieldErrors["probe-failureThreshold"]) {
+                        setFieldError("probe-failureThreshold", validateTimingValue("失败阈值", failureThreshold, 1, 30));
+                      }
+                    }}
+                    onBlur={() => setFieldError("probe-failureThreshold", validateTimingValue("失败阈值", probe.failureThreshold, 1, 30))}
+                  />
                 </div>
               )}
-              {type === "HTTP" && (
-                <div className="rounded-lg border bg-surface-subtle/40">
-                  <button
-                    type="button"
-                    aria-expanded={probeAdvancedOpen}
-                    onClick={() => setProbeAdvancedOpen((open) => !open)}
-                    className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    <ChevronRight
-                      className={`size-3.5 shrink-0 transition-transform duration-150 ${probeAdvancedOpen ? "rotate-90" : ""}`}
-                      aria-hidden="true"
-                    />
-                    <span>探针高级节奏参数（默认：延迟 0s · 间隔 10s · 超时 2s · 失败阈值 3）</span>
-                  </button>
-                  {probeAdvancedOpen && (
-                    <div className="grid gap-3 border-t px-3.5 pb-3.5 pt-3 sm:grid-cols-2">
-                      <EditorInput label="初始延迟（秒）" type="number" value={probe.initialDelay} disabled={readOnly} onChange={(initialDelay) => setProbe({ ...probe, initialDelay })} />
-                      <EditorInput label="探测间隔（秒）" type="number" value={probe.period} disabled={readOnly} onChange={(period) => setProbe({ ...probe, period })} />
-                      <EditorInput label="单次超时（秒）" type="number" value={probe.timeout} disabled={readOnly} onChange={(timeout) => setProbe({ ...probe, timeout })} />
-                      <EditorInput label="连续失败阈值" type="number" value={probe.failureThreshold} disabled={readOnly} onChange={(failureThreshold) => setProbe({ ...probe, failureThreshold })} />
+
+              <div className="rounded-lg border bg-surface-subtle/40">
+                <button
+                  type="button"
+                  aria-expanded={probeAdvancedOpen}
+                  onClick={() => setProbeAdvancedOpen((open) => !open)}
+                  className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  <ChevronRight
+                    className={`size-3.5 shrink-0 transition-transform duration-150 ${probeAdvancedOpen ? "rotate-90" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {type === "TCP"
+                      ? "高级配置：分别覆盖启动 / 就绪 / 存活探针"
+                      : `探针高级参数与独立配置（默认：延迟 ${probe.initialDelay || "0"}s · 间隔 ${probe.period || "10"}s · 超时 ${probe.timeout || "2"}s · 失败阈值 ${probe.failureThreshold || "3"}）`}
+                  </span>
+                </button>
+                {probeAdvancedOpen && (
+                  <div className="space-y-4 border-t px-3.5 pb-4 pt-3">
+                    {type === "HTTP" && (
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <EditorInput
+                          id="probe-initialDelay"
+                          label="初始延迟（秒）"
+                          type="number"
+                          required
+                          value={probe.initialDelay}
+                          disabled={readOnly}
+                          error={fieldErrors["probe-initialDelay"]}
+                          onChange={(initialDelay) => {
+                            setProbe({ ...probe, initialDelay });
+                            if (fieldErrors["probe-initialDelay"]) {
+                              setFieldError("probe-initialDelay", validateTimingValue("初始延迟", initialDelay, 0, 600));
+                            }
+                          }}
+                          onBlur={() => setFieldError("probe-initialDelay", validateTimingValue("初始延迟", probe.initialDelay, 0, 600))}
+                        />
+                        <EditorInput
+                          id="probe-period"
+                          label="探测间隔（秒）"
+                          type="number"
+                          required
+                          value={probe.period}
+                          disabled={readOnly}
+                          error={fieldErrors["probe-period"]}
+                          onChange={(period) => {
+                            setProbe({ ...probe, period });
+                            if (fieldErrors["probe-period"]) {
+                              setFieldError("probe-period", validateTimingValue("探测间隔", period, 1, 300));
+                            }
+                          }}
+                          onBlur={() => setFieldError("probe-period", validateTimingValue("探测间隔", probe.period, 1, 300))}
+                        />
+                        <EditorInput
+                          id="probe-timeout"
+                          label="单次超时（秒）"
+                          type="number"
+                          required
+                          value={probe.timeout}
+                          disabled={readOnly}
+                          error={fieldErrors["probe-timeout"]}
+                          onChange={(timeout) => {
+                            setProbe({ ...probe, timeout });
+                            if (fieldErrors["probe-timeout"]) {
+                              setFieldError("probe-timeout", validateTimingValue("单次超时", timeout, 1, 30));
+                            }
+                          }}
+                          onBlur={() => setFieldError("probe-timeout", validateTimingValue("单次超时", probe.timeout, 1, 30))}
+                        />
+                        <EditorInput
+                          id="probe-failureThreshold"
+                          label="连续失败阈值"
+                          type="number"
+                          required
+                          value={probe.failureThreshold}
+                          disabled={readOnly}
+                          error={fieldErrors["probe-failureThreshold"]}
+                          onChange={(failureThreshold) => {
+                            setProbe({ ...probe, failureThreshold });
+                            if (fieldErrors["probe-failureThreshold"]) {
+                              setFieldError("probe-failureThreshold", validateTimingValue("失败阈值", failureThreshold, 1, 30));
+                            }
+                          }}
+                          onBlur={() => setFieldError("probe-failureThreshold", validateTimingValue("失败阈值", probe.failureThreshold, 1, 30))}
+                        />
+                      </div>
+                    )}
+
+                    <div className="space-y-3 border-t pt-3 first:border-t-0 first:pt-0">
+                      <div>
+                        <h4 className="text-xs font-semibold text-foreground">分别配置就绪 / 存活 / 启动探针</h4>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          留空或 0 表示沿用上方基础参数（启动探针默认失败阈值为 30）；关闭后部署时不会向容器挂载对应探针。
+                        </p>
+                      </div>
+                      <div className="space-y-3">
+                        {probeRoleMeta.map(({ role, title, description }) => {
+                          const ov = probeOverrides[role];
+                          const updateOv = (patch: Partial<ProbeOverrideDraft>) => {
+                            setProbeOverrides((prev) => ({ ...prev, [role]: { ...prev[role], ...patch } }));
+                            setDirty(true);
+                          };
+                          return (
+                            <div key={role} className="space-y-3 rounded-md border bg-card p-3.5">
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs font-semibold">{title}</span>
+                                    {ov.disabled && <Badge variant="secondary">已关闭</Badge>}
+                                  </div>
+                                  <p className="text-[11px] text-muted-foreground">{description}</p>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-2">
+                                  <Label htmlFor={`probe-${role}-enabled`} className="text-xs text-muted-foreground">
+                                    {ov.disabled ? "已关闭" : "启用"}
+                                  </Label>
+                                  <Switch
+                                    id={`probe-${role}-enabled`}
+                                    aria-label={`启用${title}`}
+                                    checked={!ov.disabled}
+                                    disabled={readOnly}
+                                    data-config-edit=""
+                                    onCheckedChange={(checked) => {
+                                      updateOv({ disabled: !checked });
+                                      if (!checked) {
+                                        clearFieldError(`probe-${role}-path`);
+                                        clearFieldError(`probe-${role}-initialDelay`);
+                                        clearFieldError(`probe-${role}-period`);
+                                        clearFieldError(`probe-${role}-timeout`);
+                                        clearFieldError(`probe-${role}-failureThreshold`);
+                                      }
+                                    }}
+                                  />
+                                </div>
+                              </div>
+
+                              {ov.disabled ? (
+                                <p className="text-xs text-muted-foreground">
+                                  已关闭此探针，部署时不会向容器挂载该探针。
+                                </p>
+                              ) : (
+                                <div className="space-y-3">
+                                  {type === "HTTP" && (
+                                    <EditorInput
+                                      id={`probe-${role}-path`}
+                                      label={`${title}路径（选填）`}
+                                      value={ov.path}
+                                      disabled={readOnly}
+                                      placeholder={`留空沿用主路径 ${probePath.trim() || "/health"}`}
+                                      error={fieldErrors[`probe-${role}-path`]}
+                                      onChange={(nextPath) => {
+                                        updateOv({ path: nextPath });
+                                        if (fieldErrors[`probe-${role}-path`]) {
+                                          setFieldError(
+                                            `probe-${role}-path`,
+                                            nextPath.trim() ? validateProbePathValue(nextPath, `${title}路径`) : undefined,
+                                          );
+                                        }
+                                      }}
+                                      onBlur={() =>
+                                        setFieldError(
+                                          `probe-${role}-path`,
+                                          ov.path.trim() ? validateProbePathValue(ov.path, `${title}路径`) : undefined,
+                                        )
+                                      }
+                                    />
+                                  )}
+                                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                                    <EditorInput
+                                      id={`probe-${role}-initialDelay`}
+                                      label="初始延迟（秒）"
+                                      type="number"
+                                      value={ov.initialDelay}
+                                      disabled={readOnly}
+                                      placeholder={`沿用 ${probe.initialDelay || "0"}s`}
+                                      error={fieldErrors[`probe-${role}-initialDelay`]}
+                                      onChange={(initialDelay) => {
+                                        updateOv({ initialDelay });
+                                        if (fieldErrors[`probe-${role}-initialDelay`]) {
+                                          setFieldError(
+                                            `probe-${role}-initialDelay`,
+                                            validateTimingValue(`${title}初始延迟`, initialDelay, 0, 600, true),
+                                          );
+                                        }
+                                      }}
+                                      onBlur={() =>
+                                        setFieldError(
+                                          `probe-${role}-initialDelay`,
+                                          validateTimingValue(`${title}初始延迟`, ov.initialDelay, 0, 600, true),
+                                        )
+                                      }
+                                    />
+                                    <EditorInput
+                                      id={`probe-${role}-period`}
+                                      label="探测间隔（秒）"
+                                      type="number"
+                                      value={ov.period}
+                                      disabled={readOnly}
+                                      placeholder={`沿用 ${probe.period || "10"}s`}
+                                      error={fieldErrors[`probe-${role}-period`]}
+                                      onChange={(period) => {
+                                        updateOv({ period });
+                                        if (fieldErrors[`probe-${role}-period`]) {
+                                          setFieldError(
+                                            `probe-${role}-period`,
+                                            validateTimingValue(`${title}探测间隔`, period, 1, 300, true),
+                                          );
+                                        }
+                                      }}
+                                      onBlur={() =>
+                                        setFieldError(
+                                          `probe-${role}-period`,
+                                          validateTimingValue(`${title}探测间隔`, ov.period, 1, 300, true),
+                                        )
+                                      }
+                                    />
+                                    <EditorInput
+                                      id={`probe-${role}-timeout`}
+                                      label="单次超时（秒）"
+                                      type="number"
+                                      value={ov.timeout}
+                                      disabled={readOnly}
+                                      placeholder={`沿用 ${probe.timeout || "2"}s`}
+                                      error={fieldErrors[`probe-${role}-timeout`]}
+                                      onChange={(timeout) => {
+                                        updateOv({ timeout });
+                                        if (fieldErrors[`probe-${role}-timeout`]) {
+                                          setFieldError(
+                                            `probe-${role}-timeout`,
+                                            validateTimingValue(`${title}单次超时`, timeout, 1, 30, true),
+                                          );
+                                        }
+                                      }}
+                                      onBlur={() =>
+                                        setFieldError(
+                                          `probe-${role}-timeout`,
+                                          validateTimingValue(`${title}单次超时`, ov.timeout, 1, 30, true),
+                                        )
+                                      }
+                                    />
+                                    <EditorInput
+                                      id={`probe-${role}-failureThreshold`}
+                                      label="失败阈值"
+                                      type="number"
+                                      value={ov.failureThreshold}
+                                      disabled={readOnly}
+                                      placeholder={role === "startup" ? "默认 30" : `沿用 ${probe.failureThreshold || "3"}`}
+                                      error={fieldErrors[`probe-${role}-failureThreshold`]}
+                                      onChange={(failureThreshold) => {
+                                        updateOv({ failureThreshold });
+                                        if (fieldErrors[`probe-${role}-failureThreshold`]) {
+                                          setFieldError(
+                                            `probe-${role}-failureThreshold`,
+                                            validateTimingValue(`${title}失败阈值`, failureThreshold, 1, 30, true),
+                                          );
+                                        }
+                                      }}
+                                      onBlur={() =>
+                                        setFieldError(
+                                          `probe-${role}-failureThreshold`,
+                                          validateTimingValue(`${title}失败阈值`, ov.failureThreshold, 1, 30, true),
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                  )}
-                </div>
-              )}
+                  </div>
+                )}
+              </div>
             </section>
           )}
 
@@ -832,19 +1412,41 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                     <div key={item.key} className="space-y-3 rounded-lg border bg-surface-subtle/30 p-4">
                       <div className="grid gap-3 sm:grid-cols-2">
                         <EditorInput
+                          id={`extra-port-name-${item.key}`}
                           label={`端口 ${index + 1} 名称`}
+                          required
                           value={item.name}
                           disabled={readOnly}
                           placeholder="metrics"
-                          onChange={(name) => setExtraPorts(extraPorts.map((p) => (p.key === item.key ? { ...p, name } : p)))}
+                          error={fieldErrors[`extra-port-name-${item.key}`]}
+                          onChange={(name) => {
+                            const updated = { ...item, name };
+                            setExtraPorts(extraPorts.map((p) => (p.key === item.key ? updated : p)));
+                            if (fieldErrors[`extra-port-name-${item.key}`]) {
+                              setFieldError(`extra-port-name-${item.key}`, validateExtraPortRow(updated).nameErr);
+                            }
+                            clearFieldError("sec-extra-ports");
+                          }}
+                          onBlur={() => setFieldError(`extra-port-name-${item.key}`, validateExtraPortRow(item).nameErr)}
                         />
                         <EditorInput
+                          id={`extra-port-num-${item.key}`}
                           label={`端口 ${index + 1} 号`}
                           type="number"
+                          required
                           value={item.port}
                           disabled={readOnly}
                           placeholder="9101"
-                          onChange={(port) => setExtraPorts(extraPorts.map((p) => (p.key === item.key ? { ...p, port } : p)))}
+                          error={fieldErrors[`extra-port-num-${item.key}`]}
+                          onChange={(nextPort) => {
+                            const updated = { ...item, port: nextPort };
+                            setExtraPorts(extraPorts.map((p) => (p.key === item.key ? updated : p)));
+                            if (fieldErrors[`extra-port-num-${item.key}`]) {
+                              setFieldError(`extra-port-num-${item.key}`, validateExtraPortRow(updated).portErr);
+                            }
+                            clearFieldError("sec-extra-ports");
+                          }}
+                          onBlur={() => setFieldError(`extra-port-num-${item.key}`, validateExtraPortRow(item).portErr)}
                         />
                       </div>
                       <div className="flex justify-end">
@@ -891,7 +1493,14 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                 onChange={(next) => {
                   setCommand(next);
                   setDirty(true);
-                  clearFieldError("runtime-command");
+                  if (fieldErrors["runtime-command"]) {
+                    const res = stringListSchema.safeParse(next);
+                    setFieldError("runtime-command", res.success ? undefined : `启动命令：${res.error.issues[0]?.message}`);
+                  }
+                }}
+                onBlur={() => {
+                  const res = stringListSchema.safeParse(command);
+                  setFieldError("runtime-command", res.success ? undefined : `启动命令：${res.error.issues[0]?.message}`);
                 }}
               />
               <StringListEditor
@@ -907,7 +1516,14 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                 onChange={(next) => {
                   setArgs(next);
                   setDirty(true);
-                  clearFieldError("runtime-args");
+                  if (fieldErrors["runtime-args"]) {
+                    const res = stringListSchema.safeParse(next);
+                    setFieldError("runtime-args", res.success ? undefined : `启动参数：${res.error.issues[0]?.message}`);
+                  }
+                }}
+                onBlur={() => {
+                  const res = stringListSchema.safeParse(args);
+                  setFieldError("runtime-args", res.success ? undefined : `启动参数：${res.error.issues[0]?.message}`);
                 }}
               />
             </div>
@@ -922,14 +1538,91 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
               </p>
             </div>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <EditorInput id="runtime-cpu-request" label="CPU 请求（毫核）" type="number" value={resource.cpuRequest} disabled={readOnly} error={fieldErrors["runtime-cpu-request"]} onChange={(cpuRequest) => { setResource({ ...resource, cpuRequest }); clearFieldError("runtime-cpu-request"); }} />
-              <EditorInput id="runtime-cpu-limit" label="CPU 限制（毫核）" type="number" value={resource.cpuLimit} disabled={readOnly} onChange={(cpuLimit) => { setResource({ ...resource, cpuLimit }); clearFieldError("runtime-cpu-request"); }} />
-              <EditorInput id="runtime-memory-request" label="内存请求（MiB）" type="number" value={resource.memoryRequest} disabled={readOnly} error={fieldErrors["runtime-memory-request"]} onChange={(memoryRequest) => { setResource({ ...resource, memoryRequest }); clearFieldError("runtime-memory-request"); }} />
-              <EditorInput id="runtime-memory-limit" label="内存限制（MiB）" type="number" value={resource.memoryLimit} disabled={readOnly} onChange={(memoryLimit) => { setResource({ ...resource, memoryLimit }); clearFieldError("runtime-memory-request"); }} />
+              <EditorInput
+                id="runtime-cpu-request"
+                label="CPU 请求（毫核）"
+                type="number"
+                required
+                value={resource.cpuRequest}
+                disabled={readOnly}
+                error={fieldErrors["runtime-cpu-request"]}
+                onChange={(cpuRequest) => {
+                  const next = { ...resource, cpuRequest };
+                  setResource(next);
+                  if (fieldErrors["runtime-cpu-request"]) setFieldError("runtime-cpu-request", validateResourceField("cpuRequest", next));
+                  clearFieldError("runtime-cpu-limit");
+                }}
+                onBlur={() => setFieldError("runtime-cpu-request", validateResourceField("cpuRequest"))}
+              />
+              <EditorInput
+                id="runtime-cpu-limit"
+                label="CPU 限制（毫核）"
+                type="number"
+                required
+                value={resource.cpuLimit}
+                disabled={readOnly}
+                error={fieldErrors["runtime-cpu-limit"]}
+                onChange={(cpuLimit) => {
+                  const next = { ...resource, cpuLimit };
+                  setResource(next);
+                  if (fieldErrors["runtime-cpu-limit"]) setFieldError("runtime-cpu-limit", validateResourceField("cpuLimit", next));
+                  if (fieldErrors["runtime-cpu-request"]) setFieldError("runtime-cpu-request", validateResourceField("cpuRequest", next));
+                }}
+                onBlur={() => {
+                  const reqErr = validateResourceField("cpuRequest");
+                  const limErr = validateResourceField("cpuLimit");
+                  setFieldError("runtime-cpu-request", reqErr);
+                  setFieldError("runtime-cpu-limit", limErr && limErr !== reqErr ? limErr : undefined);
+                }}
+              />
+              <EditorInput
+                id="runtime-memory-request"
+                label="内存请求（MiB）"
+                type="number"
+                required
+                value={resource.memoryRequest}
+                disabled={readOnly}
+                error={fieldErrors["runtime-memory-request"]}
+                onChange={(memoryRequest) => {
+                  const next = { ...resource, memoryRequest };
+                  setResource(next);
+                  if (fieldErrors["runtime-memory-request"]) setFieldError("runtime-memory-request", validateResourceField("memoryRequest", next));
+                  clearFieldError("runtime-memory-limit");
+                }}
+                onBlur={() => setFieldError("runtime-memory-request", validateResourceField("memoryRequest"))}
+              />
+              <EditorInput
+                id="runtime-memory-limit"
+                label="内存限制（MiB）"
+                type="number"
+                required
+                value={resource.memoryLimit}
+                disabled={readOnly}
+                error={fieldErrors["runtime-memory-limit"]}
+                onChange={(memoryLimit) => {
+                  const next = { ...resource, memoryLimit };
+                  setResource(next);
+                  if (fieldErrors["runtime-memory-limit"]) setFieldError("runtime-memory-limit", validateResourceField("memoryLimit", next));
+                  if (fieldErrors["runtime-memory-request"]) setFieldError("runtime-memory-request", validateResourceField("memoryRequest", next));
+                }}
+                onBlur={() => {
+                  const reqErr = validateResourceField("memoryRequest");
+                  const limErr = validateResourceField("memoryLimit");
+                  setFieldError("runtime-memory-request", reqErr);
+                  setFieldError("runtime-memory-limit", limErr && limErr !== reqErr ? limErr : undefined);
+                }}
+              />
             </div>
             <div className="flex flex-col gap-3 rounded-lg border bg-surface-subtle/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 space-y-0.5">
-                <Label htmlFor="runtime-replicas">副本数（1～16）</Label>
+                <div className="flex items-center">
+                  <Label htmlFor="runtime-replicas">副本数（1～16）</Label>
+                  {!hasVolumes && (
+                    <span className="ml-0.5 text-destructive" aria-hidden="true">
+                      *
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-muted-foreground">
                   {hasVolumes
                     ? "挂载持久卷的应用暂仅支持 1 副本，避免 RWO 卷多节点挂载冲突"
@@ -942,14 +1635,17 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                   type="number"
                   min={1}
                   max={16}
+                  aria-required={!hasVolumes}
                   aria-invalid={Boolean(fieldErrors["runtime-replicas"])}
                   className={fieldErrors["runtime-replicas"] ? "border-destructive focus-visible:ring-destructive" : undefined}
                   value={hasVolumes ? "1" : replicas}
                   disabled={readOnly || hasVolumes}
                   onChange={(event) => {
-                    setReplicas(event.target.value);
-                    clearFieldError("runtime-replicas");
+                    const next = event.target.value;
+                    setReplicas(next);
+                    if (fieldErrors["runtime-replicas"]) setFieldError("runtime-replicas", validateReplicasValue(next));
                   }}
+                  onBlur={() => setFieldError("runtime-replicas", validateReplicasValue(replicas))}
                 />
                 {fieldErrors["runtime-replicas"] && (
                   <p role="alert" className="text-xs text-destructive">
@@ -1044,11 +1740,24 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                 {files.map((item, index) => (
                   <div key={item.key} className="space-y-3 rounded-lg border bg-surface-subtle/30 p-4">
                     <EditorInput
+                      id={`file-path-${item.key}`}
                       label={`文件 ${index + 1} 挂载路径`}
+                      required={!item.keepExisting}
                       value={item.path}
                       disabled={readOnly || item.keepExisting}
                       placeholder="/app/config/settings.json"
-                      onChange={(path) => setFiles(files.map((v) => (v.key === item.key ? { ...v, path } : v)))}
+                      error={fieldErrors[`file-path-${item.key}`]}
+                      onChange={(path) => {
+                        setFiles(files.map((v) => (v.key === item.key ? { ...v, path } : v)));
+                        if (fieldErrors[`file-path-${item.key}`]) {
+                          setFieldError(`file-path-${item.key}`, validateMountPath(path, "配置文件挂载路径"));
+                        }
+                      }}
+                      onBlur={() => {
+                        if (!item.keepExisting) {
+                          setFieldError(`file-path-${item.key}`, validateMountPath(item.path, "配置文件挂载路径"));
+                        }
+                      }}
                     />
                     <EditorInput
                       label={`文件 ${index + 1} 内容`}
@@ -1141,25 +1850,53 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                   <div key={item.key} className="space-y-3 rounded-lg border bg-surface-subtle/30 p-4">
                     <div className="grid gap-3 sm:grid-cols-3">
                       <EditorInput
+                        id={`volume-name-${item.key}`}
                         label={`卷 ${index + 1} 名称`}
+                        required
                         value={item.name}
                         disabled={readOnly}
                         placeholder="data"
-                        onChange={(name) => setVolumes(volumes.map((v) => (v.key === item.key ? { ...v, name } : v)))}
+                        error={fieldErrors[`volume-name-${item.key}`]}
+                        onChange={(name) => {
+                          setVolumes(volumes.map((v) => (v.key === item.key ? { ...v, name } : v)));
+                          if (fieldErrors[`volume-name-${item.key}`]) {
+                            setFieldError(`volume-name-${item.key}`, validateVolumeNameValue(name, item.key));
+                          }
+                        }}
+                        onBlur={() => setFieldError(`volume-name-${item.key}`, validateVolumeNameValue(item.name, item.key))}
                       />
                       <EditorInput
+                        id={`volume-path-${item.key}`}
                         label={`卷 ${index + 1} 挂载路径`}
+                        required
                         value={item.mountPath}
                         disabled={readOnly}
                         placeholder="/var/lib/data"
-                        onChange={(mountPath) => setVolumes(volumes.map((v) => (v.key === item.key ? { ...v, mountPath } : v)))}
+                        error={fieldErrors[`volume-path-${item.key}`]}
+                        onChange={(mountPath) => {
+                          setVolumes(volumes.map((v) => (v.key === item.key ? { ...v, mountPath } : v)));
+                          if (fieldErrors[`volume-path-${item.key}`]) {
+                            setFieldError(`volume-path-${item.key}`, validateMountPath(mountPath, "持久卷挂载路径"));
+                          }
+                        }}
+                        onBlur={() => setFieldError(`volume-path-${item.key}`, validateMountPath(item.mountPath, "持久卷挂载路径"))}
                       />
                       <EditorInput
+                        id={`volume-size-${item.key}`}
                         label={`卷 ${index + 1} 容量（GiB）`}
                         type="number"
+                        required
                         value={item.sizeGiB}
                         disabled={readOnly}
-                        onChange={(sizeGiB) => setVolumes(volumes.map((v) => (v.key === item.key ? { ...v, sizeGiB } : v)))}
+                        error={fieldErrors[`volume-size-${item.key}`]}
+                        onChange={(sizeGiB) => {
+                          setVolumes(volumes.map((v) => (v.key === item.key ? { ...v, sizeGiB } : v)));
+                          if (fieldErrors[`volume-size-${item.key}`]) {
+                            setFieldError(`volume-size-${item.key}`, validateVolumeSizeValue(sizeGiB));
+                          }
+                          clearFieldError("sec-volumes");
+                        }}
+                        onBlur={() => setFieldError(`volume-size-${item.key}`, validateVolumeSizeValue(item.sizeGiB))}
                       />
                     </div>
                     <div className="flex justify-end">
@@ -1307,6 +2044,7 @@ function StringListEditor({
   label,
   value,
   onChange,
+  onBlur,
   disabled,
   placeholder,
   jsonPlaceholder,
@@ -1318,6 +2056,7 @@ function StringListEditor({
   label: string;
   value: string;
   onChange: (nextJson: string) => void;
+  onBlur?: () => void;
   disabled?: boolean;
   placeholder: string;
   jsonPlaceholder: string;
@@ -1364,6 +2103,7 @@ function StringListEditor({
           placeholder={jsonPlaceholder}
           className={`font-mono text-xs ${error ? "border-destructive focus-visible:ring-destructive" : ""}`}
           onChange={(event) => onChange(event.target.value)}
+          onBlur={onBlur}
         />
       ) : (
         <div className="space-y-2">
@@ -1427,20 +2167,24 @@ function EditorInput({
   label,
   value,
   onChange,
+  onBlur,
   disabled,
   type = "text",
   placeholder,
   textarea,
+  required,
   error,
 }: {
   id?: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
+  onBlur?: () => void;
   disabled?: boolean;
   type?: string;
   placeholder?: string;
   textarea?: boolean;
+  required?: boolean;
   error?: string;
 }) {
   const generatedId = useId();
@@ -1448,30 +2192,41 @@ function EditorInput({
   const errorClass = error ? "border-destructive focus-visible:ring-destructive" : undefined;
   return (
     <div className="min-w-0 space-y-1.5">
-      <Label htmlFor={id}>{label}</Label>
+      <div className="flex items-center">
+        <Label htmlFor={id}>{label}</Label>
+        {required && (
+          <span className="ml-0.5 text-destructive" aria-hidden="true">
+            *
+          </span>
+        )}
+      </div>
       {textarea ? (
         <Textarea
           id={id}
           value={value}
           disabled={disabled}
+          aria-required={required}
           aria-invalid={Boolean(error)}
           className={errorClass}
           rows={4}
           placeholder={placeholder}
           autoComplete="off"
           onChange={(event) => onChange(event.target.value)}
+          onBlur={onBlur}
         />
       ) : (
         <Input
           id={id}
           value={value}
           disabled={disabled}
+          aria-required={required}
           aria-invalid={Boolean(error)}
           className={errorClass}
           type={type}
           placeholder={placeholder}
           autoComplete="off"
           onChange={(event) => onChange(event.target.value)}
+          onBlur={onBlur}
         />
       )}
       {error && (

@@ -403,4 +403,59 @@ describe("全局管理 · 环境与集群", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(calls.ListEnvironments!.length).toBeGreaterThan(1));
   });
+
+  it("新建环境弹窗为必填字段展示红星，失焦即时校验域名与资源上限并在修正后清除", async () => {
+    const user = userEvent.setup();
+    mountEnvironmentsPage();
+
+    await screen.findByText("生产环境");
+    await user.click(screen.getByRole("button", { name: "新建环境" }));
+    const dialog = await screen.findByRole("dialog");
+
+    // Required fields show a red asterisk; optional fields omit it.
+    expect(within(dialog).getByText("环境标识（slug）").parentElement?.textContent).toContain("*");
+    expect(within(dialog).getByText("环境名称").parentElement?.textContent).toContain("*");
+    expect(within(dialog).getByText("关联集群").parentElement?.textContent).toContain("*");
+    expect(within(dialog).getByText("默认集群").parentElement?.textContent).toContain("*");
+    expect(within(dialog).getByText("输出镜像仓库").parentElement?.textContent).toContain("*");
+    expect(within(dialog).getByText("排序值").parentElement?.textContent).toContain("*");
+    expect(within(dialog).getByText("默认 CPU（毫核）").parentElement?.textContent).toContain("*");
+    expect(within(dialog).getByText("环境说明").parentElement?.textContent).not.toContain("*");
+    expect(within(dialog).getByText("构建集群（选填）").parentElement?.textContent).not.toContain("*");
+    expect(within(dialog).getByText("镜像仓库前缀").parentElement?.textContent).not.toContain("*");
+    expect(within(dialog).getByText("默认根域名").parentElement?.textContent).not.toContain("*");
+
+    // Blurring an empty slug immediately reports an error and marks aria-invalid.
+    const slugInput = within(dialog).getByLabelText("环境标识（slug）");
+    await user.click(slugInput);
+    await user.tab();
+    expect(await within(dialog).findByText("请填写环境标识（slug），例如 dev 或 staging。")).toBeTruthy();
+    expect(slugInput.getAttribute("aria-invalid")).toBe("true");
+    await user.type(slugInput, "dev");
+    expect(within(dialog).queryByText("请填写环境标识（slug），例如 dev 或 staging。")).toBeNull();
+    expect(slugInput.getAttribute("aria-invalid")).toBe("false");
+
+    // A base domain with a URL scheme fails on blur and clears once fixed.
+    const domainInput = within(dialog).getByLabelText("默认根域名");
+    await user.type(domainInput, "https://dev.apps.example.com");
+    await user.tab();
+    expect(
+      await within(dialog).findByText("默认根域名不能包含协议头（如 https://）或路径，请仅填写域名本身（例如 dev.apps.example.com）。"),
+    ).toBeTruthy();
+    expect(domainInput.getAttribute("aria-invalid")).toBe("true");
+    await user.clear(domainInput);
+    await user.type(domainInput, "dev.apps.example.com");
+    expect(domainInput.getAttribute("aria-invalid")).toBe("false");
+
+    // Default CPU above the limit reports immediately and clears when the limit is raised.
+    const defaultCpuInput = within(dialog).getByLabelText("默认 CPU（毫核）");
+    const limitCpuInput = within(dialog).getByLabelText("CPU 上限（毫核）");
+    await user.clear(defaultCpuInput);
+    await user.type(defaultCpuInput, "3000");
+    await user.tab();
+    expect(await within(dialog).findByText("默认 CPU 不能大于 CPU 上限（2000m），请调小默认值或提高上限。")).toBeTruthy();
+    await user.clear(limitCpuInput);
+    await user.type(limitCpuInput, "4000");
+    expect(defaultCpuInput.getAttribute("aria-invalid")).toBe("false");
+  });
 });

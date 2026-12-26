@@ -21,9 +21,46 @@ type RuntimeConfigHandler struct {
 func NewRuntimeConfigHandler(service *runtimeconfigdomain.Service, log *zap.Logger, opts ...connect.HandlerOption) (string, http.Handler) {
 	return platformv1connect.NewRuntimeConfigServiceHandler(&RuntimeConfigHandler{service, log}, append(opts, connect.WithCodec(StrictJSONCodec{}), connect.WithReadMaxBytes(4<<20), connect.WithInterceptors(ValidationInterceptor()))...)
 }
+func probeOverrideMessage(ov *runtimeconfig.ProbeOverride) *platformv1.RuntimeProbeOverride {
+	if ov == nil {
+		return nil
+	}
+	return &platformv1.RuntimeProbeOverride{
+		Disabled:            ov.Disabled,
+		Path:                ov.Path,
+		InitialDelaySeconds: ov.InitialDelaySeconds,
+		PeriodSeconds:       ov.PeriodSeconds,
+		TimeoutSeconds:      ov.TimeoutSeconds,
+		FailureThreshold:    ov.FailureThreshold,
+	}
+}
+
+func probeOverrideInput(ov *platformv1.RuntimeProbeOverride) *runtimeconfig.ProbeOverride {
+	if ov == nil {
+		return nil
+	}
+	return &runtimeconfig.ProbeOverride{
+		Disabled:            ov.Disabled,
+		Path:                ov.Path,
+		InitialDelaySeconds: ov.InitialDelaySeconds,
+		PeriodSeconds:       ov.PeriodSeconds,
+		TimeoutSeconds:      ov.TimeoutSeconds,
+		FailureThreshold:    ov.FailureThreshold,
+	}
+}
+
 func runtimeMessage(v runtimeconfig.View, environmentID string) *platformv1.RuntimeConfig {
 	result := &platformv1.RuntimeConfig{WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: environmentID, DeploymentName: v.DeploymentName, Revision: v.Revision, Confirmed: v.Confirmed, Type: v.Type, Port: v.Port, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Command: v.Command, Args: v.Args, Domains: v.Domains, CreatedAt: timestamp(v.CreatedAt),
-		Probe:     &platformv1.RuntimeProbe{Path: v.Probe.Path, InitialDelaySeconds: v.Probe.InitialDelaySeconds, PeriodSeconds: v.Probe.PeriodSeconds, TimeoutSeconds: v.Probe.TimeoutSeconds, FailureThreshold: v.Probe.FailureThreshold},
+		Probe: &platformv1.RuntimeProbe{
+			Path:                v.Probe.Path,
+			InitialDelaySeconds: v.Probe.InitialDelaySeconds,
+			PeriodSeconds:       v.Probe.PeriodSeconds,
+			TimeoutSeconds:      v.Probe.TimeoutSeconds,
+			FailureThreshold:    v.Probe.FailureThreshold,
+			Readiness:           probeOverrideMessage(v.Probe.Readiness),
+			Liveness:            probeOverrideMessage(v.Probe.Liveness),
+			Startup:             probeOverrideMessage(v.Probe.Startup),
+		},
 		Resources: &platformv1.RuntimeResources{CpuRequestMilli: v.Resources.CPURequestMilli, CpuLimitMilli: v.Resources.CPULimitMilli, MemoryRequestMib: v.Resources.MemoryRequestMiB, MemoryLimitMib: v.Resources.MemoryLimitMiB}}
 	for _, extra := range v.ExtraPorts {
 		result.ExtraPorts = append(result.ExtraPorts, &platformv1.RuntimePort{Name: extra.Name, Port: extra.Port})
@@ -66,7 +103,16 @@ func (h *RuntimeConfigHandler) SaveRuntimeConfig(ctx context.Context, req *conne
 	msg := req.Msg
 	input := runtimeconfig.Input{Type: msg.Type, Port: msg.Port, Replicas: msg.Replicas, ExpectedRevision: msg.ExpectedRevision, Confirmed: msg.Confirmed, IdempotencyKey: msg.IdempotencyKey, Command: msg.Command, Args: msg.Args, Domains: msg.Domains}
 	if msg.Probe != nil {
-		input.Probe = runtimeconfig.Probe{Path: msg.Probe.Path, InitialDelaySeconds: msg.Probe.InitialDelaySeconds, PeriodSeconds: msg.Probe.PeriodSeconds, TimeoutSeconds: msg.Probe.TimeoutSeconds, FailureThreshold: msg.Probe.FailureThreshold}
+		input.Probe = runtimeconfig.Probe{
+			Path:                msg.Probe.Path,
+			InitialDelaySeconds: msg.Probe.InitialDelaySeconds,
+			PeriodSeconds:       msg.Probe.PeriodSeconds,
+			TimeoutSeconds:      msg.Probe.TimeoutSeconds,
+			FailureThreshold:    msg.Probe.FailureThreshold,
+			Readiness:           probeOverrideInput(msg.Probe.Readiness),
+			Liveness:            probeOverrideInput(msg.Probe.Liveness),
+			Startup:             probeOverrideInput(msg.Probe.Startup),
+		}
 	}
 	if msg.Resources != nil {
 		input.Resources = runtimeconfig.Resources{CPURequestMilli: msg.Resources.CpuRequestMilli, CPULimitMilli: msg.Resources.CpuLimitMilli, MemoryRequestMiB: msg.Resources.MemoryRequestMib, MemoryLimitMiB: msg.Resources.MemoryLimitMib}

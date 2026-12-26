@@ -752,6 +752,18 @@ func (c *Client) WriteRuntimeMetric(ctx context.Context, samples ...RuntimeMetri
 		body.WriteString(metricLine(MetricCPUNanoCores, s, s.CPUNanoCores, ts))
 		body.WriteString(metricLine(MetricCPUWindowMillis, s, s.CPUWindowMillis, ts))
 		body.WriteString(metricLine(MetricMemoryWorkingSetBytes, s, s.MemoryWorkingSetBytes, ts))
+		if s.NetworkRxBytesPerSec != nil {
+			body.WriteString(metricLine(MetricNetworkRxBytesPerSec, s, *s.NetworkRxBytesPerSec, ts))
+		}
+		if s.NetworkTxBytesPerSec != nil {
+			body.WriteString(metricLine(MetricNetworkTxBytesPerSec, s, *s.NetworkTxBytesPerSec, ts))
+		}
+		if s.DiskReadBytesPerSec != nil {
+			body.WriteString(metricLine(MetricDiskReadBytesPerSec, s, *s.DiskReadBytesPerSec, ts))
+		}
+		if s.DiskWriteBytesPerSec != nil {
+			body.WriteString(metricLine(MetricDiskWriteBytesPerSec, s, *s.DiskWriteBytesPerSec, ts))
+		}
 	}
 	target := resolveURL(c.metricsURL, importPath)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body.Bytes()))
@@ -772,8 +784,9 @@ func (c *Client) WriteRuntimeMetric(ctx context.Context, samples ...RuntimeMetri
 
 // ---------- VictoriaMetrics querying ----------
 
-// metricNamesRegex matches exactly the three runtime metric series of a sample.
-const metricNamesRegex = "^yumme_runtime_(cpu_nano_cores|cpu_window_millis|memory_working_set_bytes)$"
+// metricNamesRegex matches the runtime metric series of a sample, including
+// optional network and disk I/O rates.
+const metricNamesRegex = "^yumme_runtime_(cpu_nano_cores|cpu_window_millis|memory_working_set_bytes|network_rx_bytes_per_sec|network_tx_bytes_per_sec|disk_read_bytes_per_sec|disk_write_bytes_per_sec)$"
 
 func runtimeMetricSelector(q RuntimeMetricQuery) string {
 	matchers := []string{
@@ -898,7 +911,11 @@ func parseMetricExport(data []byte) ([]RuntimeMetricSample, error) {
 			return nil, fmt.Errorf("victoria: decode metric export line: %w", err)
 		}
 		name := fieldString(series.Metric, "__name__")
-		if name != MetricCPUNanoCores && name != MetricCPUWindowMillis && name != MetricMemoryWorkingSetBytes {
+		switch name {
+		case MetricCPUNanoCores, MetricCPUWindowMillis, MetricMemoryWorkingSetBytes,
+			MetricNetworkRxBytesPerSec, MetricNetworkTxBytesPerSec,
+			MetricDiskReadBytesPerSec, MetricDiskWriteBytesPerSec:
+		default:
 			continue
 		}
 		if len(series.Values) != len(series.Timestamps) {
@@ -939,6 +956,18 @@ func parseMetricExport(data []byte) ([]RuntimeMetricSample, error) {
 				acc.sample.CPUWindowMillis = value
 			case MetricMemoryWorkingSetBytes:
 				acc.sample.MemoryWorkingSetBytes = value
+			case MetricNetworkRxBytesPerSec:
+				v := value
+				acc.sample.NetworkRxBytesPerSec = &v
+			case MetricNetworkTxBytesPerSec:
+				v := value
+				acc.sample.NetworkTxBytesPerSec = &v
+			case MetricDiskReadBytesPerSec:
+				v := value
+				acc.sample.DiskReadBytesPerSec = &v
+			case MetricDiskWriteBytesPerSec:
+				v := value
+				acc.sample.DiskWriteBytesPerSec = &v
 			}
 		}
 	}

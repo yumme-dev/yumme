@@ -398,6 +398,7 @@ export function RegistriesPage() {
                         {
                           name: "status",
                           label: "连接状态",
+                          required: true,
                           value: editing.status,
                           options: [
                             { value: "ACTIVE", label: "启用" },

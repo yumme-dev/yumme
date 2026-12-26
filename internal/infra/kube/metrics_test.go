@@ -16,6 +16,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 func metricText(cpu, start, memory float64) []byte {
@@ -70,11 +71,15 @@ func TestMetricsTLSAndAuthorizationNoRedirect(t *testing.T) {
 	_ = client.Tracker().Add(p)
 	redirect := false
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/metrics/resource" || r.Header.Get("Authorization") != "Bearer restricted" {
+		if (r.URL.Path != "/metrics/resource" && r.URL.Path != "/metrics/cadvisor") || r.Header.Get("Authorization") != "Bearer restricted" {
 			t.Error("请求不符合nodes/metrics契约")
 		}
 		if redirect {
-			http.Redirect(w, r, "https://other.example/metrics/resource", http.StatusFound)
+			http.Redirect(w, r, "https://other.example"+r.URL.Path, http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/metrics/cadvisor" {
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		_, _ = w.Write(metricText(10, 1, 42))
@@ -123,6 +128,10 @@ func TestMetricsBearerTokenFileRotation(t *testing.T) {
 	}
 	var stale, fresh atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/metrics/cadvisor" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		switch r.Header.Get("Authorization") {
 		case "Bearer token-v2":
 			fresh.Add(1)
@@ -234,5 +243,130 @@ func TestScrapeEndpointsDropsFailuresAndTimesOut(t *testing.T) {
 	})
 	if err == nil || allBroken != nil {
 		t.Fatalf("全部失败应返回首个错误: %v %v", allBroken, err)
+	}
+}
+
+func cadvisorText(netEth0Rx, netCni0Rx, netLoRx, netTx, diskDev1Read, diskDev2Read, diskWrite float64) []byte {
+	return []byte(fmt.Sprintf(`# TYPE container_network_receive_bytes_total counter
+container_network_receive_bytes_total{container="",interface="eth0",namespace="runtime",pod="app-pod"} %g
+container_network_receive_bytes_total{container="",interface="cni0",namespace="runtime",pod="app-pod"} %g
+container_network_receive_bytes_total{container="",interface="lo",namespace="runtime",pod="app-pod"} %g
+container_network_receive_bytes_total{container="app",interface="eth0",namespace="runtime",pod="app-pod"} 999999
+container_network_receive_bytes_total{container="",interface="eth0",namespace="foreign",pod="app-pod"} 888888
+# TYPE container_network_transmit_bytes_total counter
+container_network_transmit_bytes_total{container="",interface="eth0",namespace="runtime",pod="app-pod"} %g
+container_network_transmit_bytes_total{container="",interface="lo",namespace="runtime",pod="app-pod"} 777777
+# TYPE container_fs_reads_bytes_total counter
+container_fs_reads_bytes_total{container="app",device="/dev/vda1",namespace="runtime",pod="app-pod"} %g
+container_fs_reads_bytes_total{container="app",device="/dev/vdb1",namespace="runtime",pod="app-pod"} %g
+container_fs_reads_bytes_total{container="POD",device="/dev/vda1",namespace="runtime",pod="app-pod"} 555555
+# TYPE container_fs_writes_bytes_total counter
+container_fs_writes_bytes_total{container="app",device="/dev/vda1",namespace="runtime",pod="app-pod"} %g
+container_fs_writes_bytes_total{broken line
+container_unrelated_metric{container="app",namespace="runtime",pod="app-pod"} 42
+`, netEth0Rx, netCni0Rx, netLoRx, netTx, diskDev1Read, diskDev2Read, diskWrite))
+}
+
+func TestCadvisorIOFirstSampleRatesIdleRestartAndFiltering(t *testing.T) {
+	a, client, _ := fixture(t)
+	c := change(a)
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app-pod", Namespace: "runtime", UID: "pod-uid", Labels: runtimeLabels(c)}, Spec: corev1.PodSpec{NodeName: a.config.Node.Name}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	_ = client.Tracker().Add(p)
+	m := &MetricsCollector{adapter: a, previous: map[metricIdentity]cpuPoint{}, previousNet: map[types.UID]netIOPoint{}, previousDisk: map[metricIdentity]diskIOPoint{}}
+	at := time.Unix(2000, 0)
+
+	// First sample establishes baselines; all four IO rates stay nil.
+	first, err := m.samplesWithCadvisor(ctx, [][]byte{metricText(10, 10, 1024)}, [][]byte{cadvisorText(1000, 500, 99999, 2000, 3000, 1000, 500)}, at)
+	if err != nil || len(first) != 1 {
+		t.Fatal(first, err)
+	}
+	if first[0].NetworkRxBytesPerSec != nil || first[0].NetworkTxBytesPerSec != nil || first[0].DiskReadBytesPerSec != nil || first[0].DiskWriteBytesPerSec != nil {
+		t.Fatalf("first sample IO rates must be nil: %+v", first[0])
+	}
+
+	// Second sample (+10s): multi-NIC and multi-device deltas are summed; lo/non-app/foreign are excluded.
+	second, err := m.samplesWithCadvisor(ctx, [][]byte{metricText(11, 10, 1024)}, [][]byte{cadvisorText(1600, 900, 500000, 2500, 4200, 1800, 900)}, at.Add(10*time.Second))
+	if err != nil || len(second) != 1 {
+		t.Fatal(second, err)
+	}
+	s := second[0]
+	if s.NetworkRxBytesPerSec == nil || *s.NetworkRxBytesPerSec != 100 {
+		t.Fatalf("want rx=100, got %v", s.NetworkRxBytesPerSec)
+	}
+	if s.NetworkTxBytesPerSec == nil || *s.NetworkTxBytesPerSec != 50 {
+		t.Fatalf("want tx=50, got %v", s.NetworkTxBytesPerSec)
+	}
+	if s.DiskReadBytesPerSec == nil || *s.DiskReadBytesPerSec != 200 {
+		t.Fatalf("want diskRead=200, got %v", s.DiskReadBytesPerSec)
+	}
+	if s.DiskWriteBytesPerSec == nil || *s.DiskWriteBytesPerSec != 40 {
+		t.Fatalf("want diskWrite=40, got %v", s.DiskWriteBytesPerSec)
+	}
+
+	// Third sample (+10s): unchanged counters report real 0 B/s (non-nil pointer to 0).
+	idle, err := m.samplesWithCadvisor(ctx, [][]byte{metricText(11, 10, 1024)}, [][]byte{cadvisorText(1600, 900, 600000, 2500, 4200, 1800, 900)}, at.Add(20*time.Second))
+	if err != nil || len(idle) != 1 {
+		t.Fatal(idle, err)
+	}
+	for name, val := range map[string]*int64{"rx": idle[0].NetworkRxBytesPerSec, "tx": idle[0].NetworkTxBytesPerSec, "read": idle[0].DiskReadBytesPerSec, "write": idle[0].DiskWriteBytesPerSec} {
+		if val == nil || *val != 0 {
+			t.Fatalf("idle %s should be non-nil 0, got %v", name, val)
+		}
+	}
+
+	// Fourth sample (+10s): container restart resets disk rates to nil; rx counter rollback resets only rx.
+	restarted, err := m.samplesWithCadvisor(ctx, [][]byte{metricText(12, 20, 1024)}, [][]byte{cadvisorText(100, 50, 600000, 2800, 5000, 2000, 1200)}, at.Add(30*time.Second))
+	if err != nil || len(restarted) != 1 {
+		t.Fatal(restarted, err)
+	}
+	r := restarted[0]
+	if r.NetworkRxBytesPerSec != nil {
+		t.Fatalf("rx rollback should emit nil, got %d", *r.NetworkRxBytesPerSec)
+	}
+	if r.NetworkTxBytesPerSec == nil || *r.NetworkTxBytesPerSec != 30 {
+		t.Fatalf("tx should remain valid (30), got %v", r.NetworkTxBytesPerSec)
+	}
+	if r.DiskReadBytesPerSec != nil || r.DiskWriteBytesPerSec != nil {
+		t.Fatalf("container restart should reset disk IO rates to nil: %+v", r)
+	}
+}
+
+func TestMetricsCadvisor404DegradesGracefully(t *testing.T) {
+	a, client, _ := fixture(t)
+	c := change(a)
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app-pod", Namespace: "runtime", UID: "pod-uid", Labels: runtimeLabels(c)}, Spec: corev1.PodSpec{NodeName: a.config.Node.Name}}
+	_ = client.Tracker().Add(p)
+	var scrapes atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/metrics/resource":
+			n := scrapes.Add(1)
+			_, _ = w.Write(metricText(float64(10*n), 1, 2048))
+		case "/metrics/cadvisor":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	m, err := a.Metrics(MetricsConfig{Endpoint: server.URL + "/metrics/resource", CAData: ca, BearerToken: "restricted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err := m.Collect(ctx); err != nil {
+		t.Fatalf("first collect should succeed despite cadvisor 404: %v", err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	samples, err := m.Collect(ctx)
+	if err != nil || len(samples) != 1 {
+		t.Fatalf("second collect should succeed despite cadvisor 404: %+v %v", samples, err)
+	}
+	if samples[0].CPUCores == nil || samples[0].MemoryWorkingSetBytes == nil || *samples[0].MemoryWorkingSetBytes != 2048 {
+		t.Fatalf("CPU/memory should remain populated: %+v", samples[0])
+	}
+	if samples[0].NetworkRxBytesPerSec != nil || samples[0].NetworkTxBytesPerSec != nil || samples[0].DiskReadBytesPerSec != nil || samples[0].DiskWriteBytesPerSec != nil {
+		t.Fatalf("IO fields must remain nil when cadvisor is unavailable: %+v", samples[0])
 	}
 }

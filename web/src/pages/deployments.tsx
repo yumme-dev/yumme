@@ -9,16 +9,12 @@ import {
   Hammer,
   History,
   LoaderCircle,
-  Pencil,
   Play,
-  Plus,
   Rocket,
   RotateCcw,
-  Server,
   SlidersHorizontal,
   Square,
   SquareTerminal,
-  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { BuildService } from "../gen/platform/v1/build_pb";
@@ -32,7 +28,7 @@ import {
 } from "../gen/platform/v1/deployment_pb";
 import { InventoryService } from "../gen/platform/v1/inventory_pb";
 import { RuntimeConfigService, type RuntimeConfigChange } from "../gen/platform/v1/runtime_config_pb";
-import { ApplicationService, type ApplicationDeployment } from "../gen/platform/v1/resources_pb";
+import { ApplicationService } from "../gen/platform/v1/resources_pb";
 import { invalidateMethods, useRPC, useUser } from "../lib/queries";
 import { can, errorMessage, platform } from "../lib/platform";
 import { formatRelativeTime, shortValue } from "../lib/format";
@@ -47,16 +43,12 @@ import {
   useApplicationDeployment,
   useApplicationEnvironment,
   useCursor,
-  useWorkspace,
-  CreateDeploymentDialog,
   contextSearchParams,
 } from "./workspaces";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
-import { Textarea } from "../components/ui/textarea";
-import { Checkbox } from "../components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
@@ -270,376 +262,16 @@ export function DeploymentsPage() {
         <Notice>当前账户无运行观察权限，可切换上方「发布记录」查看历史发布。</Notice>
       )}
 
-      {deployments.length > 0 && <DeploymentsManagementSection runtimeType={app.summary?.runtimeType} />}
-
       {can(app, "deployment:write") && (
         <DeployModal
           open={deployOpen}
           onOpenChange={handleDeployOpenChange}
           initialArtifactId={search.artifactId}
+          deployIntent={search.deploy}
           workspaceSlug={workspaceSlug}
         />
       )}
     </div>
-  );
-}
-
-// 本环境部署实例列表：切换、编辑与删除部署实例；数据来自部署上下文，不额外请求。
-function DeploymentsManagementSection({ runtimeType }: { runtimeType?: string }) {
-  const app = useApplication();
-  const workspace = useWorkspace();
-  const { activeEnvironment } = useApplicationEnvironment();
-  const { deployments, activeDeploymentName, setDeploymentName } = useApplicationDeployment();
-  const canManage =
-    can(app, "deployment:write") || can(app, "application:write") || can(app, "app:write") || can(app, "deploy:write");
-  const [createOpen, setCreateOpen] = useState(false);
-  const [editing, setEditing] = useState<ApplicationDeployment>();
-  const [deleting, setDeleting] = useState<ApplicationDeployment>();
-
-  return (
-    <section className="section space-y-3" aria-label="本环境部署列表">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="section-title">本环境部署列表</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            「{activeEnvironment?.environmentName || "当前环境"}」内共 {deployments.length} 个部署实例，切换后日志、监控与配置均作用域到该实例。
-          </p>
-        </div>
-        {canManage && (
-          <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="size-3.5" />
-            新建部署
-          </Button>
-        )}
-      </div>
-      <DataTable
-        label="本环境部署列表"
-        rows={deployments}
-        columns={[
-          {
-            id: "slot",
-            title: "部署实例",
-            cell: (deployment) => (
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span className="font-medium">{deployment.name}</span>
-                <Badge variant="outline" className="font-mono text-[11px]">
-                  {deployment.slug}
-                </Badge>
-                {deployment.slug === "default" && <Badge variant="secondary">默认</Badge>}
-                {deployment.slug === activeDeploymentName && <Badge variant="success">当前</Badge>}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={deployment.slug === activeDeploymentName}
-                  onClick={() => setDeploymentName(deployment.slug)}
-                >
-                  切换
-                </Button>
-              </div>
-            ),
-          },
-          {
-            id: "cluster",
-            title: "绑定集群",
-            cell: (deployment) => (
-              <Badge variant="outline" className="gap-1 font-mono text-xs">
-                <Server className="size-3" aria-hidden="true" />
-                {deployment.clusterName || deployment.clusterId}
-              </Badge>
-            ),
-          },
-          {
-            id: "state",
-            title: "运行状态与副本",
-            cell: (deployment) => (
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusFromMeta meta={runtimeStateMeta(deployment.observedState)} />
-                <span className="text-xs tabular-nums text-muted-foreground">
-                  {deployment.readyReplicas}/{deployment.desiredReplicas}
-                </span>
-              </div>
-            ),
-          },
-          {
-            id: "address",
-            title: "访问地址",
-            cell: (deployment) => {
-              const normalizedType = runtimeType?.toUpperCase();
-              const address =
-                normalizedType === "WORKER"
-                  ? "—"
-                  : normalizedType === "TCP"
-                    ? deployment.internalHost || "—"
-                    : deployment.defaultDomain || deployment.internalHost || "—";
-              return <span className="break-all font-mono text-xs text-muted-foreground">{address}</span>;
-            },
-          },
-          ...(canManage
-            ? [
-                {
-                  id: "actions",
-                  title: "操作",
-                  cell: (deployment: ApplicationDeployment) => (
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setEditing(deployment)}
-                      >
-                        <Pencil className="size-3.5" aria-hidden="true" />
-                        编辑
-                      </Button>
-                      {deployment.slug === "default" ? (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span tabIndex={0}>
-                              <Button type="button" variant="outline" size="sm" disabled>
-                                <Trash2 className="size-3.5" aria-hidden="true" />
-                                删除
-                              </Button>
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent>默认部署不可删除</TooltipContent>
-                        </Tooltip>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="text-destructive hover:text-destructive"
-                          onClick={() => setDeleting(deployment)}
-                        >
-                          <Trash2 className="size-3.5" aria-hidden="true" />
-                          删除
-                        </Button>
-                      )}
-                    </div>
-                  ),
-                },
-              ]
-            : []),
-        ]}
-      />
-      {canManage && (
-        <CreateDeploymentDialog
-          open={createOpen}
-          onOpenChange={setCreateOpen}
-          workspace={workspace}
-          application={app}
-          onCreated={setDeploymentName}
-        />
-      )}
-      {editing && <EditDeploymentDialog deployment={editing} onClose={() => setEditing(undefined)} />}
-      {deleting && <DeleteDeploymentDialog deployment={deleting} onClose={() => setDeleting(undefined)} />}
-    </section>
-  );
-}
-
-// 编辑部署实例：仅名称与说明可改；环境、集群与标识不可变。
-function EditDeploymentDialog({ deployment, onClose }: { deployment: ApplicationDeployment; onClose: () => void }) {
-  const app = useApplication();
-  const client = useQueryClient();
-  const [name, setName] = useState(deployment.name);
-  const [description, setDescription] = useState(deployment.description);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
-
-  async function submit(event: React.FormEvent) {
-    event.preventDefault();
-    if (submitting) return;
-    const trimmed = name.trim();
-    if (!trimmed || trimmed.length > 64) {
-      setError("请填写 1～64 字符的显示名称。");
-      return;
-    }
-    if (description.length > 2000) {
-      setError("说明最多 2000 字符。");
-      return;
-    }
-    setSubmitting(true);
-    setError("");
-    try {
-      await platform.applications.updateApplicationDeployment({
-        workspaceId: app.workspaceId,
-        applicationId: app.id,
-        environmentId: deployment.environmentId,
-        deploymentName: deployment.slug,
-        name: trimmed,
-        description,
-        expectedRevision: deployment.revision,
-      });
-      await invalidateMethods(client, ["ListApplicationDeployments"]);
-      toast.success(`已更新部署实例「${trimmed}」`);
-      onClose();
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && !submitting && onClose()}>
-      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>编辑部署实例「{deployment.name}」</DialogTitle>
-          <DialogDescription>仅显示名称与说明可修改；环境、绑定集群与部署标识创建后不可更改。</DialogDescription>
-        </DialogHeader>
-        <form className="space-y-4" noValidate onSubmit={(event) => void submit(event)}>
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-1">
-              <Label htmlFor="edit-deploy-name">显示名称</Label>
-              <span aria-hidden="true" className="text-sm leading-none text-destructive">
-                *
-              </span>
-            </div>
-            <Input
-              id="edit-deploy-name"
-              aria-required="true"
-              value={name}
-              disabled={submitting}
-              onChange={(event) => setName(event.target.value)}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="edit-deploy-desc">说明</Label>
-            <Textarea
-              id="edit-deploy-desc"
-              rows={3}
-              value={description}
-              disabled={submitting}
-              className="min-h-[72px]"
-              onChange={(event) => setDescription(event.target.value)}
-            />
-          </div>
-          <dl className="space-y-1.5 rounded-lg border bg-surface-subtle/50 p-3 text-xs text-muted-foreground">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <dt>部署标识</dt>
-              <dd className="font-mono text-foreground">{deployment.slug}</dd>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <dt>所属环境</dt>
-              <dd className="font-mono text-foreground">{deployment.environmentSlug}</dd>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <dt>绑定集群</dt>
-              <dd className="font-mono text-foreground">{deployment.clusterName || deployment.clusterId}</dd>
-            </div>
-          </dl>
-          {error && <Notice tone="error">{error}</Notice>}
-          <DialogFooter>
-            <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
-              取消
-            </Button>
-            <Button type="submit" disabled={submitting}>
-              {submitting ? (
-                <>
-                  <LoaderCircle className="animate-spin" />
-                  正在保存…
-                </>
-              ) : (
-                "保存更改"
-              )}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-// 删除部署实例：输入部署标识确认，可选同时删除持久卷；默认实例不可删除。
-function DeleteDeploymentDialog({ deployment, onClose }: { deployment: ApplicationDeployment; onClose: () => void }) {
-  const app = useApplication();
-  const client = useQueryClient();
-  const { activeDeploymentName, setDeploymentName } = useApplicationDeployment();
-  const [confirmation, setConfirmation] = useState("");
-  const [deleteVolumes, setDeleteVolumes] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
-
-  async function submit() {
-    if (submitting || confirmation !== deployment.slug) return;
-    setSubmitting(true);
-    setError("");
-    try {
-      await platform.applications.deleteApplicationDeployment({
-        workspaceId: app.workspaceId,
-        applicationId: app.id,
-        environmentId: deployment.environmentId,
-        deploymentName: deployment.slug,
-        deleteVolumes,
-      });
-      await invalidateMethods(client, ["ListApplicationDeployments", "ListAuditEvents"]);
-      toast.success(`已受理删除部署实例「${deployment.name}」，集群资源将异步清理`);
-      if (activeDeploymentName === deployment.slug) setDeploymentName("default");
-      onClose();
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && !submitting && onClose()}>
-      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>删除部署实例「{deployment.name}」</DialogTitle>
-          <DialogDescription>
-            删除该部署实例及其工作负载，独立访问地址与发布记录随之停用。实例须处于停止状态且无在途操作；此操作不可撤销。
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <Label htmlFor="delete-deploy-confirm">输入部署标识 {deployment.slug} 以确认删除</Label>
-            <Input
-              id="delete-deploy-confirm"
-              value={confirmation}
-              disabled={submitting}
-              autoComplete="off"
-              className="font-mono text-sm"
-              onChange={(event) => setConfirmation(event.target.value)}
-            />
-          </div>
-          <label
-            className="flex cursor-pointer items-center gap-2 text-sm"
-            htmlFor="delete-deploy-volumes"
-          >
-            <Checkbox
-              id="delete-deploy-volumes"
-              checked={deleteVolumes}
-              disabled={submitting}
-              onChange={(event) => setDeleteVolumes(event.target.checked)}
-            />
-            同时删除实例绑定的持久卷（数据不可恢复）
-          </label>
-          {error && <Notice tone="error">{error}</Notice>}
-        </div>
-        <DialogFooter>
-          <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            disabled={submitting || confirmation !== deployment.slug}
-            onClick={() => void submit()}
-          >
-            {submitting ? (
-              <>
-                <LoaderCircle className="animate-spin" />
-                正在删除…
-              </>
-            ) : (
-              "确认删除"
-            )}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
 
@@ -841,6 +473,7 @@ export function DeploymentReleasesPage() {
           open={deployOpen}
           onOpenChange={setDeployOpen}
           initialArtifactId={search.artifactId}
+          deployIntent={search.deploy}
           workspaceSlug={workspaceSlug}
         />
       )}
@@ -1131,16 +764,20 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
 // Sentinel for selecting public images without attaching a private registry credential.
 const PUBLIC_REGISTRY_VALUE = "__public__";
 
-// Focused deploy modal with artifact/registry selectors, debounced auto-preflight, and config diff.
+type DeploySourceMode = "reuse" | "artifact" | "image";
+
+// Focused deploy modal with current-image reuse, artifact/registry selectors, debounced auto-preflight, and config diff.
 function DeployModal({
   open,
   onOpenChange,
   initialArtifactId,
+  deployIntent,
   workspaceSlug,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialArtifactId?: string;
+  deployIntent?: string;
   workspaceSlug: string;
 }) {
   const user = useUser();
@@ -1149,10 +786,11 @@ function DeployModal({
   const { activeDeploymentName } = useApplicationDeployment();
   const client = useQueryClient();
   const navigate = useNavigate();
+  const hideArtifactTab = app.deployMode === "IMAGE" || app.deployMode === "TEMPLATE";
   const builds = useRPC(
     BuildService.method.listBuilds,
     { workspaceId: app.workspaceId, applicationId: app.id, limit: 24 },
-    { enabled: open && can(app, "build:read") },
+    { enabled: open && !hideArtifactTab && can(app, "build:read") },
   );
   const runtime = useRPC(
     RuntimeConfigService.method.getRuntimeConfig,
@@ -1163,6 +801,28 @@ function DeployModal({
       deploymentName: activeDeploymentName,
     },
     { enabled: open },
+  );
+  const statusQuery = useRPC(
+    DeploymentService.method.getRuntimeStatus,
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+    },
+    { enabled: open && can(app, "runtime:read") },
+  );
+  const releasesQuery = useRPC(
+    DeploymentService.method.listDeployments,
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+      limit: 24,
+      cursor: "",
+    },
+    { enabled: open && can(app, "deployment:read") },
   );
   const policy = useRPC(
     InventoryService.method.resolveExecution,
@@ -1182,14 +842,41 @@ function DeployModal({
     [builds.data],
   );
 
+  const servingRelease = useMemo(() => {
+    const items = releasesQuery.data?.deployments ?? [];
+    const servingId = statusQuery.data?.status?.servingReleaseId ?? "";
+    if (servingId) {
+      const exact = items.find((item) => item.release?.id === servingId)?.release;
+      if (exact?.artifact && (exact.artifact.id || exact.artifact.imageRef)) return exact;
+    }
+    return items.find(
+      (item) => item.operation?.state === "SUCCEEDED" && item.release?.artifact && (item.release.artifact.id || item.release.artifact.imageRef),
+    )?.release;
+  }, [releasesQuery.data, statusQuery.data]);
+  const reusableArtifact = servingRelease?.artifact;
+  const canReuse = Boolean(reusableArtifact && (reusableArtifact.id || reusableArtifact.imageRef));
+
+  const config = runtime.data?.config;
+  const servingConfigRev = statusQuery.data?.status?.servingConfigRevision ?? 0n;
+  const hasPendingConfigUpdate = Boolean(
+    config && config.confirmed && servingConfigRev > 0n && config.revision > servingConfigRev,
+  );
+  const preferReuse = canReuse && (deployIntent === "config" || hasPendingConfigUpdate || app.deployMode === "TEMPLATE");
+  const computeDefaultMode = (): DeploySourceMode => {
+    if (initialArtifactId && !hideArtifactTab) return "artifact";
+    if (preferReuse) return "reuse";
+    if (hideArtifactTab) return canReuse && app.deployMode === "TEMPLATE" ? "reuse" : "image";
+    return "artifact";
+  };
+
   const [manualMode, setManualMode] = useState(false);
   const [manualRegistryMode, setManualRegistryMode] = useState(false);
   const [artifactId, setArtifactId] = useState(initialArtifactId ?? "");
-  const defaultSourceMode: "artifact" | "image" =
-    initialArtifactId ? "artifact" : app.deployMode === "IMAGE" ? "image" : "artifact";
-  const [sourceMode, setSourceMode] = useState<"artifact" | "image">(defaultSourceMode);
+  const [sourceMode, setSourceMode] = useState<DeploySourceMode>(computeDefaultMode);
   const [imageRef, setImageRef] = useState("");
   const [registryId, setRegistryId] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<{ artifactId?: string; imageRef?: string }>({});
+  const [touched, setTouched] = useState<{ artifactId?: boolean; imageRef?: boolean }>({});
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -1199,6 +886,8 @@ function DeployModal({
   const idempotency = useRef({ fingerprint: "", key: "" });
   const preflightSeq = useRef(0);
   const autoTimer = useRef<number | undefined>(undefined);
+  const userPickedMode = useRef(false);
+  const wasOpen = useRef(false);
 
   // Only global admins can list platform registry connections; other roles fall back to manual ID input.
   const registries = useRPC(
@@ -1208,22 +897,78 @@ function DeployModal({
   );
   const availableRegistries = registries.data?.registries ?? [];
 
+  const validateArtifactId = (value: string): string | undefined => {
+    if (!value.trim()) return "请填写本应用已验证的 Artifact ID，或切换到最近构建下拉选择。";
+    return undefined;
+  };
+  const validateImageRef = (value: string): string | undefined => {
+    const trimmed = value.trim();
+    if (!trimmed) return "请填写要部署的镜像引用，例如 nginx:alpine 或 ghcr.io/org/app:v1.2.3。";
+    if (/\s/.test(trimmed)) return "镜像引用不能包含空格，请填写合法的 OCI 镜像地址。";
+    return undefined;
+  };
+
   useEffect(() => {
-    if (!open) return;
-    setError("");
-    setRequest(undefined);
-    setPreflight(undefined);
-    setComparison(undefined);
-    setImageRef("");
-    setRegistryId("");
-    setManualRegistryMode(false);
-    setSourceMode(defaultSourceMode);
+    if (!open) {
+      wasOpen.current = false;
+      userPickedMode.current = false;
+      return;
+    }
+    if (!wasOpen.current) {
+      wasOpen.current = true;
+      userPickedMode.current = false;
+      setError("");
+      setFieldErrors({});
+      setTouched({});
+      setRequest(undefined);
+      setPreflight(undefined);
+      setComparison(undefined);
+      setImageRef("");
+      setRegistryId("");
+      setManualRegistryMode(false);
+      setSourceMode(computeDefaultMode());
+    }
     if (initialArtifactId) {
       setArtifactId(initialArtifactId);
     } else if (verifiedBuilds[0]?.artifact?.id) {
       setArtifactId((prev) => prev || verifiedBuilds[0].artifact!.id);
     }
-  }, [open, initialArtifactId, verifiedBuilds, defaultSourceMode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialArtifactId, verifiedBuilds]);
+
+  // Switch into reuse mode automatically once async status/releases arrive, unless the user picked a tab manually.
+  useEffect(() => {
+    if (!open || userPickedMode.current) return;
+    if (initialArtifactId && !hideArtifactTab) return;
+    if (preferReuse && sourceMode !== "reuse") {
+      setSourceMode("reuse");
+      setRequest(undefined);
+      setPreflight(undefined);
+      setComparison(undefined);
+      setError("");
+      setFieldErrors({});
+      setTouched({});
+    } else if (!canReuse && sourceMode === "reuse") {
+      setSourceMode(hideArtifactTab ? "image" : "artifact");
+    }
+  }, [open, initialArtifactId, hideArtifactTab, preferReuse, canReuse, sourceMode]);
+
+  // Prefetch pending config diff in reuse mode so operators see what changes before deploying.
+  const previewBaseRevision = sourceMode === "reuse" && servingConfigRev > 0n && config && config.revision > servingConfigRev
+    ? servingConfigRev
+    : 0n;
+  const reuseDiffQuery = useRPC(
+    RuntimeConfigService.method.compareRuntimeConfigs,
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+      baseRevision: previewBaseRevision,
+      targetRevision: config?.revision ?? 0n,
+    },
+    { enabled: open && previewBaseRevision > 0n && Boolean(config?.revision) },
+  );
 
   async function runPreflight() {
     if (autoTimer.current !== undefined) {
@@ -1234,21 +979,34 @@ function DeployModal({
     const trimmedArtifact = artifactId.trim();
     const trimmedImage = imageRef.trim();
     const trimmedRegistry = registryId.trim();
-    if (sourceMode === "artifact" && !trimmedArtifact) {
-      setError("请选择或填写已验证的镜像产物 ID。");
+    if (sourceMode === "reuse" && !canReuse) {
+      setError("当前部署槽位尚无可供沿用的生效镜像，请先切换为指定镜像或构建产物。");
       return;
     }
-    if (sourceMode === "image" && !trimmedImage) {
-      setError("请填写要直接部署的镜像引用，例如 nginx:alpine。");
-      return;
+    if (sourceMode === "artifact") {
+      const nextErr = validateArtifactId(artifactId);
+      if (nextErr) {
+        setFieldErrors((prev) => ({ ...prev, artifactId: nextErr }));
+        setError("请修正标红的镜像产物字段后重试。");
+        return;
+      }
+    }
+    if (sourceMode === "image") {
+      const nextErr = validateImageRef(imageRef);
+      if (nextErr) {
+        setFieldErrors((prev) => ({ ...prev, imageRef: nextErr }));
+        setError("请修正标红的镜像引用字段后重试。");
+        return;
+      }
     }
     setChecking(true);
     setError("");
+    setFieldErrors({});
     setRequest(undefined);
     setPreflight(undefined);
     setComparison(undefined);
     try {
-      const [status, config, execution] = await Promise.all([
+      const [status, freshConfig, execution] = await Promise.all([
         platform.deployments.getRuntimeStatus({
           workspaceId: app.workspaceId,
           applicationId: app.id,
@@ -1271,38 +1029,57 @@ function DeployModal({
         }),
       ]);
       if (seq !== preflightSeq.current) return;
-      if (!status.status || !config.config || !execution.summary) {
+      if (!status.status || !freshConfig.config || !execution.summary) {
         throw new Error("缺少最新运行状态、配置或平台策略，无法安全提交。");
       }
       const viewedRevision = runtime.data?.config?.revision;
-      if (viewedRevision !== undefined && viewedRevision > 0n && config.config.revision !== viewedRevision) {
+      if (viewedRevision !== undefined && viewedRevision > 0n && freshConfig.config.revision !== viewedRevision) {
         await invalidateMethods(client, ["GetRuntimeConfig"]);
         throw new Error(
-          `运行配置已更新（v${viewedRevision.toString()} → v${config.config.revision.toString()}），请核对最新配置后再重新预检。`,
+          `运行配置已更新（v${viewedRevision.toString()} → v${freshConfig.config.revision.toString()}），请核对最新配置后再重新预检。`,
         );
       }
-      if (!config.config.confirmed || config.config.revision <= 0n) {
+      if (!freshConfig.config.confirmed || freshConfig.config.revision <= 0n) {
         throw new Error("当前最新运行配置尚未确认，请先到「运行配置」保存并确认后再部署。");
       }
       if (!execution.summary.ready) {
         throw new Error(execution.summary.reason || "平台运行资源尚未就绪。");
       }
+      const reuseImageRef = reusableArtifact?.imageRef ?? "";
       const payload = {
         workspaceId: app.workspaceId,
         applicationId: app.id,
         environmentId: activeEnvironmentId,
         deploymentName: activeDeploymentName,
-        // Direct image mode sends an empty artifactId plus the image/registry pair;
-        // artifact mode keeps image fields empty so the server treats it as a build artifact.
-        artifactId: sourceMode === "artifact" ? trimmedArtifact : "",
-        imageRef: sourceMode === "image" ? trimmedImage : "",
-        registryId: sourceMode === "image" ? trimmedRegistry : "",
-        runtimeConfigRevision: config.config.revision,
+        // Reuse mode mirrors the serving release's image/artifact tuple directly.
+        artifactId:
+          sourceMode === "reuse"
+            ? reuseImageRef
+              ? ""
+              : (reusableArtifact?.id ?? "")
+            : sourceMode === "artifact"
+              ? trimmedArtifact
+              : "",
+        imageRef:
+          sourceMode === "reuse"
+            ? reuseImageRef
+            : sourceMode === "image"
+              ? trimmedImage
+              : "",
+        registryId:
+          sourceMode === "reuse"
+            ? reuseImageRef
+              ? (reusableArtifact?.registryId ?? "")
+              : ""
+            : sourceMode === "image"
+              ? trimmedRegistry
+              : "",
+        runtimeConfigRevision: freshConfig.config.revision,
         expectedPolicyRevision: execution.summary.policyRevision,
         expected: {
           generation: status.status.generation,
           servingReleaseId: status.status.servingReleaseId,
-          configRevision: config.config.revision,
+          configRevision: freshConfig.config.revision,
         },
       };
       const fingerprint = JSON.stringify(payload, (_, v) => (typeof v === "bigint" ? v.toString() : v));
@@ -1319,7 +1096,7 @@ function DeployModal({
               environmentId: activeEnvironmentId,
               deploymentName: activeDeploymentName,
               baseRevision,
-              targetRevision: config.config.revision,
+              targetRevision: freshConfig.config.revision,
             })
           : undefined,
       ]);
@@ -1339,12 +1116,18 @@ function DeployModal({
     if (!open || request || checking || error) return;
     const readyConfig = Boolean(runtime.data?.config?.confirmed && (runtime.data.config.revision ?? 0n) > 0n);
     const readyPolicy = Boolean(policy.data?.summary?.ready);
-    const hasTarget = sourceMode === "artifact" ? Boolean(artifactId.trim()) : Boolean(imageRef.trim());
+    const hasTarget =
+      sourceMode === "reuse"
+        ? canReuse
+        : sourceMode === "artifact"
+          ? Boolean(artifactId.trim())
+          : Boolean(imageRef.trim()) && !validateImageRef(imageRef);
     if (!readyConfig || !readyPolicy || !hasTarget) return;
+    const delay = sourceMode === "reuse" ? 150 : 600;
     autoTimer.current = window.setTimeout(() => {
       autoTimer.current = undefined;
       void runPreflight();
-    }, 600);
+    }, delay);
     return () => {
       if (autoTimer.current !== undefined) {
         window.clearTimeout(autoTimer.current);
@@ -1352,7 +1135,7 @@ function DeployModal({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, sourceMode, artifactId, imageRef, registryId, runtime.data?.config?.confirmed, runtime.data?.config?.revision, policy.data?.summary?.ready, request, checking, error]);
+  }, [open, sourceMode, canReuse, artifactId, imageRef, registryId, runtime.data?.config?.confirmed, runtime.data?.config?.revision, policy.data?.summary?.ready, request, checking, error]);
 
   async function submitDeploy() {
     if (!request || submitting) return;
@@ -1363,8 +1146,14 @@ function DeployModal({
       if (!response.deployment?.operation?.id) {
         throw new Error("未返回发布操作，请刷新发布记录确认后再重试。");
       }
-      await invalidateMethods(client, ["GetRuntimeStatus", "ListDeployments", "GetApplication", "ListApplicationEnvironments"]);
-      toast.success("发布操作已受理，正在等待实例就绪");
+      await invalidateMethods(client, [
+        "GetRuntimeStatus",
+        "ListDeployments",
+        "GetApplication",
+        "ListApplicationEnvironments",
+        "ListApplicationDeployments",
+      ]);
+      toast.success(sourceMode === "reuse" ? "已受理新配置发布，正在等待实例就绪" : "发布操作已受理，正在等待实例就绪");
       onOpenChange(false);
       await navigate({
         to: "/w/$workspaceSlug/apps/$applicationSlug/deployments/$operationId",
@@ -1381,16 +1170,38 @@ function DeployModal({
     }
   }
 
-  const config = runtime.data?.config;
+  const runtimeType = config?.type || app.summary?.runtimeType || "HTTP";
+  const isReuseMode = sourceMode === "reuse";
+  const effectiveChanges = comparison?.changes ?? reuseDiffQuery.data?.changes;
+  const effectiveBaseRev = comparison?.revision ?? previewBaseRevision;
+
+  function handleModeChange(value: string) {
+    const nextMode = value as DeploySourceMode;
+    userPickedMode.current = true;
+    setSourceMode(nextMode);
+    if (nextMode === "image" && !imageRef && reusableArtifact?.imageRef) {
+      setImageRef(reusableArtifact.imageRef);
+      setRegistryId(reusableArtifact.registryId ?? "");
+    }
+    setRequest(undefined);
+    setPreflight(undefined);
+    setComparison(undefined);
+    setError("");
+    setFieldErrors({});
+    setTouched({});
+  }
 
   return (
     <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>部署新版本 · {app.name}</DialogTitle>
+          <DialogTitle>{isReuseMode ? `应用最新配置 · ${app.name}` : `部署新版本 · ${app.name}`}</DialogTitle>
           <DialogDescription>
-            选择本应用已验证的镜像产物，或直接填写外部镜像引用，并绑定最新已确认运行配置（v
-            {config?.revision?.toString() ?? "0"}）执行发布预检。
+            {isReuseMode
+              ? `沿用当前正在运行的镜像，仅应用最新已确认运行配置（v${config?.revision?.toString() ?? "0"}），无需填写 Artifact ID 或重新构建。`
+              : hideArtifactTab
+                ? `填写或调整 OCI 镜像引用，并绑定最新已确认运行配置（v${config?.revision?.toString() ?? "0"}）执行发布预检。`
+                : `选择本应用已验证的镜像产物，或直接填写外部镜像引用，并绑定最新已确认运行配置（v${config?.revision?.toString() ?? "0"}）执行发布预检。`}
           </DialogDescription>
         </DialogHeader>
 
@@ -1404,8 +1215,13 @@ function DeployModal({
               ]
                 .filter(Boolean)
                 .join(" · ")}
-              {policy.data.summary.defaultDomain && (
+              {runtimeType === "HTTP" && policy.data.summary.defaultDomain && (
                 <span className="mt-0.5 block font-mono text-xs">默认地址：{policy.data.summary.defaultDomain}</span>
+              )}
+              {runtimeType === "TCP" && (
+                <span className="mt-0.5 block font-mono text-xs">
+                  内网地址：{activeEnvironment?.internalHost || "仅集群内访问（无公网域名）"}
+                </span>
               )}
               {!policy.data.summary.ready && user.instanceAdmin && (
                 <Link
@@ -1433,98 +1249,181 @@ function DeployModal({
             </Notice>
           )}
 
-          <Tabs
-            value={sourceMode}
-            onValueChange={(value) => {
-              setSourceMode(value as "artifact" | "image");
-              setRequest(undefined);
-              setPreflight(undefined);
-              setComparison(undefined);
-              setError("");
-            }}
-          >
+          <Tabs value={sourceMode} onValueChange={handleModeChange}>
             <TabsList aria-label="部署来源">
-              <TabsTrigger value="artifact">构建产物</TabsTrigger>
-              <TabsTrigger value="image">直接部署镜像</TabsTrigger>
+              {canReuse && <TabsTrigger value="reuse">沿用当前镜像</TabsTrigger>}
+              {!hideArtifactTab && <TabsTrigger value="artifact">构建产物</TabsTrigger>}
+              <TabsTrigger value="image">{hideArtifactTab && canReuse ? "更换镜像" : "直接部署镜像"}</TabsTrigger>
             </TabsList>
-            <TabsContent value="artifact" className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="deploy-artifact">镜像版本（已验证构建产物）</Label>
-                {verifiedBuilds.length > 0 && (
-                  <button
-                    type="button"
-                    className="text-link text-xs"
-                    onClick={() => {
-                      setManualMode((v) => !v);
+
+            {canReuse && reusableArtifact && (
+              <TabsContent value="reuse" className="space-y-3">
+                <div className="space-y-2 rounded-lg border bg-surface-subtle/50 p-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-muted-foreground">当前运行镜像</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {reusableArtifact.imageRef ? (
+                        <>
+                          <Badge variant="secondary">直接镜像</Badge>
+                          <CopyableValue value={reusableArtifact.imageRef} label="当前镜像引用" truncate={false} />
+                        </>
+                      ) : (
+                        <>
+                          <Badge variant="secondary">构建产物</Badge>
+                          <CopyableValue
+                            value={reusableArtifact.id}
+                            display={`产物 #${shortValue(reusableArtifact.id, 10, 4)}`}
+                            label="当前产物 ID"
+                          />
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {reusableArtifact.digest && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-muted-foreground">镜像摘要</span>
+                      <CopyableValue value={reusableArtifact.digest} label="镜像摘要" head={14} tail={6} />
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                    <span className="text-muted-foreground">运行配置版本</span>
+                    <span className="font-medium">
+                      {servingConfigRev > 0n
+                        ? `v${servingConfigRev.toString()} → v${config?.revision?.toString() ?? "0"}`
+                        : `v${config?.revision?.toString() ?? "0"}`}
+                    </span>
+                  </div>
+                </div>
+                {effectiveBaseRev > 0n && effectiveChanges && (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-semibold text-muted-foreground">
+                      待应用配置变更（v{effectiveBaseRev.toString()} → v{config?.revision?.toString() ?? "0"}）
+                    </h4>
+                    <RuntimeChanges changes={effectiveChanges} />
+                  </div>
+                )}
+              </TabsContent>
+            )}
+
+            {!hideArtifactTab && (
+              <TabsContent value="artifact" className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center">
+                    <Label htmlFor="deploy-artifact">镜像版本（已验证构建产物）</Label>
+                    <span className="ml-0.5 text-destructive" aria-hidden="true">
+                      *
+                    </span>
+                  </div>
+                  {verifiedBuilds.length > 0 && (
+                    <button
+                      type="button"
+                      className="text-link text-xs"
+                      onClick={() => {
+                        setManualMode((v) => !v);
+                        setRequest(undefined);
+                        setFieldErrors((prev) => ({ ...prev, artifactId: undefined }));
+                      }}
+                    >
+                      {manualMode ? "从最近构建中选择" : "手动输入产物 ID"}
+                    </button>
+                  )}
+                </div>
+
+                {!manualMode && verifiedBuilds.length > 0 ? (
+                  <Select
+                    value={artifactId}
+                    onValueChange={(nextValue) => {
+                      setArtifactId(nextValue);
                       setRequest(undefined);
+                      setPreflight(undefined);
+                      setFieldErrors((prev) => ({ ...prev, artifactId: undefined }));
                     }}
                   >
-                    {manualMode ? "从最近构建中选择" : "手动输入产物 ID"}
-                  </button>
+                    <SelectTrigger id="deploy-artifact" aria-invalid={Boolean(fieldErrors.artifactId)}>
+                      <SelectValue placeholder="请选择已验证产物…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {verifiedBuilds.map((b) => (
+                        <SelectItem key={b.artifact!.id} value={b.artifact!.id}>
+                          {formatRelativeTime(b.createdAt)} · {shortValue(b.artifact!.digest, 14, 6)}（产物{" "}
+                          {shortValue(b.artifact!.id, 8, 4)}）
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Input
+                    id="deploy-artifact"
+                    aria-required="true"
+                    aria-invalid={Boolean(fieldErrors.artifactId)}
+                    value={artifactId}
+                    placeholder="输入本应用成功构建的 Artifact ID"
+                    className={`font-mono text-xs ${fieldErrors.artifactId ? "border-destructive focus-visible:ring-destructive" : ""}`}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      setArtifactId(next);
+                      setRequest(undefined);
+                      setPreflight(undefined);
+                      if (touched.artifactId || fieldErrors.artifactId) {
+                        setFieldErrors((prev) => ({ ...prev, artifactId: validateArtifactId(next) }));
+                      }
+                    }}
+                    onBlur={() => {
+                      setTouched((prev) => ({ ...prev, artifactId: true }));
+                      setFieldErrors((prev) => ({ ...prev, artifactId: validateArtifactId(artifactId) }));
+                    }}
+                  />
                 )}
-              </div>
+                {fieldErrors.artifactId ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {fieldErrors.artifactId}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    仅支持本应用构建并通过平台校验的镜像产物；配置、变量、文件与卷将在本次发布中一并生效。
+                  </p>
+                )}
+              </TabsContent>
+            )}
 
-              {!manualMode && verifiedBuilds.length > 0 ? (
-                <Select
-                  value={artifactId}
-                  onValueChange={(nextValue) => {
-                    setArtifactId(nextValue);
-                    setRequest(undefined);
-                    setPreflight(undefined);
-                  }}
-                >
-                  <SelectTrigger id="deploy-artifact">
-                    <SelectValue placeholder="请选择已验证产物…" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {verifiedBuilds.map((b) => (
-                      <SelectItem key={b.artifact!.id} value={b.artifact!.id}>
-                        {formatRelativeTime(b.createdAt)} · {shortValue(b.artifact!.digest, 14, 6)}（产物{" "}
-                        {shortValue(b.artifact!.id, 8, 4)}）
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <Input
-                  id="deploy-artifact"
-                  value={artifactId}
-                  placeholder="输入本应用成功构建的 Artifact ID"
-                  className="font-mono text-xs"
-                  onChange={(event) => {
-                    setArtifactId(event.target.value);
-                    setRequest(undefined);
-                    setPreflight(undefined);
-                  }}
-                />
-              )}
-              <p className="text-xs text-muted-foreground">
-                仅支持本应用构建并通过平台校验的镜像产物；配置、变量、文件与卷将在本次发布中一并生效。
-              </p>
-            </TabsContent>
             <TabsContent value="image" className="space-y-3">
               <div className="space-y-1.5">
-                <div className="flex items-center gap-1">
+                <div className="flex items-center">
                   <Label htmlFor="deploy-image-ref">镜像引用</Label>
-                  <span aria-hidden="true" className="text-sm leading-none text-destructive">
+                  <span aria-hidden="true" className="ml-0.5 text-destructive">
                     *
                   </span>
                 </div>
                 <Input
                   id="deploy-image-ref"
                   aria-required="true"
+                  aria-invalid={Boolean(fieldErrors.imageRef)}
                   value={imageRef}
                   placeholder="例如：nginx:alpine 或 ghcr.io/org/app:v1.2.3"
-                  className="font-mono text-xs"
+                  className={`font-mono text-xs ${fieldErrors.imageRef ? "border-destructive focus-visible:ring-destructive" : ""}`}
                   onChange={(event) => {
-                    setImageRef(event.target.value);
+                    const next = event.target.value;
+                    setImageRef(next);
                     setRequest(undefined);
                     setPreflight(undefined);
+                    if (touched.imageRef || fieldErrors.imageRef) {
+                      setFieldErrors((prev) => ({ ...prev, imageRef: validateImageRef(next) }));
+                    }
+                  }}
+                  onBlur={() => {
+                    setTouched((prev) => ({ ...prev, imageRef: true }));
+                    setFieldErrors((prev) => ({ ...prev, imageRef: validateImageRef(imageRef) }));
                   }}
                 />
-                <p className="text-xs text-muted-foreground">
-                  直接部署外部 OCI/Docker 镜像，无需本平台构建；本次发布按已确认运行配置启动该镜像。
-                </p>
+                {fieldErrors.imageRef ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {fieldErrors.imageRef}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    直接部署外部 OCI/Docker 镜像，无需本平台构建；本次发布按已确认运行配置启动该镜像。
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
@@ -1589,7 +1488,14 @@ function DeployModal({
               type="button"
               variant="outline"
               size="sm"
-              disabled={checking || (sourceMode === "artifact" ? !artifactId.trim() : !imageRef.trim())}
+              disabled={
+                checking ||
+                (sourceMode === "reuse"
+                  ? !canReuse
+                  : sourceMode === "artifact"
+                    ? !artifactId.trim()
+                    : !imageRef.trim())
+              }
               onClick={() => void runPreflight()}
             >
               {checking ? (
@@ -1610,16 +1516,17 @@ function DeployModal({
           {request && preflight && (
             <div className="space-y-4 rounded-lg border bg-surface-subtle/40 p-4">
               <DeploymentPreflight preview={preflight} />
-              {comparison ? (
-                <div className="space-y-2">
-                  <h4 className="text-xs font-semibold text-muted-foreground">
-                    运行配置变更（v{comparison.revision.toString()} → v{request.runtimeConfigRevision?.toString()}）
-                  </h4>
-                  <RuntimeChanges changes={comparison.changes} />
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground">首次部署，无历史生效配置可对比。</p>
-              )}
+              {!isReuseMode &&
+                (comparison ? (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-semibold text-muted-foreground">
+                      运行配置变更（v{comparison.revision.toString()} → v{request.runtimeConfigRevision?.toString()}）
+                    </h4>
+                    <RuntimeChanges changes={comparison.changes} />
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">首次部署，无历史生效配置可对比。</p>
+                ))}
             </div>
           )}
         </div>
@@ -1634,6 +1541,8 @@ function DeployModal({
                 <LoaderCircle className="animate-spin" />
                 正在提交部署…
               </>
+            ) : isReuseMode ? (
+              "应用配置并重新部署"
             ) : (
               "确认部署此版本"
             )}

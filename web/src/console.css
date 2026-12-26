@@ -50,6 +50,8 @@
   --radius: 0.5rem;
   --chart-1: #10b981;
   --chart-2: #38bdf8;
+  --chart-3: #f59e0b;
+  --chart-4: #a78bfa;
   --chart-limit: #f87171;
 }
 
@@ -99,6 +101,8 @@
   --overlay: rgba(15, 23, 42, 0.45);
   --chart-1: #059669;
   --chart-2: #0284c7;
+  --chart-3: #d97706;
+  --chart-4: #7c3aed;
   --chart-limit: #dc2626;
 }
 
@@ -140,6 +144,8 @@
   --color-danger-border: var(--danger-border);
   --color-log-surface: var(--log-surface);
   --color-overlay: var(--overlay);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
   --color-chart-limit: var(--chart-limit);
 }
 
@@ -149,6 +155,8 @@
   }
   html {
     overflow-x: clip;
+    /* Reserve vertical scrollbar space so short/long route transitions and modal locks never jitter horizontally. */
+    scrollbar-gutter: stable;
   }
   body {
     margin: 0;
@@ -159,6 +167,11 @@
     font-size: 14px;
     line-height: 1.55;
     text-rendering: optimizeLegibility;
+  }
+  /* Neutralize react-remove-scroll's inline body right-margin/padding compensation since scrollbar-gutter: stable already reserves the slot. */
+  body[data-scroll-locked] {
+    margin-right: 0 !important;
+    padding-right: 0 !important;
   }
   button, a {
     -webkit-tap-highlight-color: transparent;

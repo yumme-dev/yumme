@@ -1399,6 +1399,15 @@ function GitSourceEditor({
   function markDirty() {
     if (!readOnly && !dirty) setDirty(true);
   }
+  const [fieldErrors, setFieldErrors] = useState<{ repoUrl?: string }>({});
+  const validateRepoUrl = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return "请填写仓库地址（例如 https://github.com/org/repo.git）。";
+    if (!/^https:\/\/[^\s/]+\/[^\s]+/i.test(trimmed)) {
+      return "仓库地址必须以 https:// 开头，目前仅支持 HTTPS Git 仓库。";
+    }
+    return "";
+  };
 
   async function save(event?: React.FormEvent) {
     event?.preventDefault();
@@ -1527,16 +1536,26 @@ function GitSourceEditor({
             <Input
               id="git-repo-url"
               aria-required="true"
+              aria-invalid={Boolean(fieldErrors.repoUrl)}
               value={repoUrl}
               disabled={readOnly}
               placeholder="https://github.com/org/repo.git"
               className="font-mono text-xs"
+              onBlur={() => setFieldErrors((prev) => ({ ...prev, repoUrl: validateRepoUrl(repoUrl) }))}
               onChange={(event) => {
-                setRepoUrl(event.target.value);
+                const next = event.target.value;
+                setRepoUrl(next);
+                if (fieldErrors.repoUrl) setFieldErrors((prev) => ({ ...prev, repoUrl: validateRepoUrl(next) }));
                 markDirty();
               }}
             />
-            <p className="text-[11px] text-muted-foreground">仅支持 HTTPS 协议的 Git 仓库地址。</p>
+            {fieldErrors.repoUrl ? (
+              <p role="alert" className="text-xs text-destructive">
+                {fieldErrors.repoUrl}
+              </p>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">仅支持 HTTPS 协议的 Git 仓库地址。</p>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="git-branch">分支</Label>
@@ -1775,6 +1794,16 @@ function BuildConfigEditor({
     if (!readOnly && !dirty) setDirty(true);
   }
 
+  const [bsErrors, setBsErrors] = useState<{ context?: string }>({});
+  const validateContextDir = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return "请填写构建上下文路径（例如 . 表示仓库根目录）。";
+    if (trimmed.startsWith("/") || trimmed.includes("..")) {
+      return "构建上下文需为仓库内相对路径（不能以 / 开头或包含 ..）。";
+    }
+    return "";
+  };
+
   async function save(event: React.FormEvent) {
     event.preventDefault();
     if (readOnly || saving) return;
@@ -1854,15 +1883,24 @@ function BuildConfigEditor({
             <Input
               id="bs-context"
               aria-required="true"
+              aria-invalid={Boolean(bsErrors.context)}
               value={contextDir}
               disabled={readOnly}
               placeholder="."
               className="font-mono text-xs"
+              onBlur={() => setBsErrors((prev) => ({ ...prev, context: validateContextDir(contextDir) }))}
               onChange={(e) => {
-                setContextDir(e.target.value);
+                const next = e.target.value;
+                setContextDir(next);
+                if (bsErrors.context) setBsErrors((prev) => ({ ...prev, context: validateContextDir(next) }));
                 markDirty();
               }}
             />
+            {bsErrors.context && (
+              <p role="alert" className="text-xs text-destructive">
+                {bsErrors.context}
+              </p>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="bs-target">目标阶段（可选）</Label>

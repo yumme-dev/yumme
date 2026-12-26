@@ -37,13 +37,18 @@ const (
 )
 
 // Metric names exported to VictoriaMetrics for runtime observation samples.
-// All three series of one sample share the labels workspace_id,
-// application_id, release_id, generation and pod_uid and carry the explicit
-// millisecond timestamp of the sample.
+// All series of one sample share the labels workspace_id, application_id,
+// release_id, generation and pod_uid and carry the explicit millisecond
+// timestamp of the sample. Optional network and disk I/O series are emitted
+// only when collected (nil pointers are omitted; measured zeros are stored).
 const (
 	MetricCPUNanoCores          = "yumme_runtime_cpu_nano_cores"
 	MetricCPUWindowMillis       = "yumme_runtime_cpu_window_millis"
 	MetricMemoryWorkingSetBytes = "yumme_runtime_memory_working_set_bytes"
+	MetricNetworkRxBytesPerSec  = "yumme_runtime_network_rx_bytes_per_sec"
+	MetricNetworkTxBytesPerSec  = "yumme_runtime_network_tx_bytes_per_sec"
+	MetricDiskReadBytesPerSec   = "yumme_runtime_disk_read_bytes_per_sec"
+	MetricDiskWriteBytesPerSec  = "yumme_runtime_disk_write_bytes_per_sec"
 )
 
 // Sizing defaults shared by every implementation.
@@ -151,6 +156,11 @@ type RuntimeMetricSample struct {
 	CPUNanoCores          int64
 	CPUWindowMillis       int64
 	MemoryWorkingSetBytes int64
+	// Optional network and disk I/O rates in bytes/sec; nil means not collected.
+	NetworkRxBytesPerSec *int64
+	NetworkTxBytesPerSec *int64
+	DiskReadBytesPerSec  *int64
+	DiskWriteBytesPerSec *int64
 	// CollectedAt is the worker-reported collection time; stored with
 	// millisecond precision.
 	CollectedAt time.Time

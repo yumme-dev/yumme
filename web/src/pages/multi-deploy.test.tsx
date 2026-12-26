@@ -15,7 +15,11 @@ import {
   DeleteApplicationDeploymentResponseSchema,
   UpdateApplicationDeploymentResponseSchema,
 } from "../gen/platform/v1/resources_pb";
-import { PromoteDeploymentResponseSchema } from "../gen/platform/v1/deployment_pb";
+import {
+  CreateDeploymentResponseSchema,
+  PreviewDeploymentResponseSchema,
+  PromoteDeploymentResponseSchema,
+} from "../gen/platform/v1/deployment_pb";
 import { SaveRuntimeConfigResponseSchema } from "../gen/platform/v1/runtime_config_pb";
 
 // Radix Select opens a focus-trapped portal that deadlocks jsdom 29's focus
@@ -276,12 +280,11 @@ describe("单应用多部署：切换、创建、管理与作用域", () => {
     const { calls } = mockTransport();
     const { router: instance } = mount("/w/w1/apps/api/deployments");
 
-    // Active slot defaults to "default": cluster names appear in slot options (deduplicated from the switcher bar)
-    // and every GetRuntimeStatus call is scoped with deploymentName "default".
+    // Active slot defaults to "default": options include name, slug, cluster, and runtime state/replicas.
     const switcher = await screen.findByRole("combobox", { name: "切换部署实例" });
     const switcherBar = screen.getByRole("region", { name: "部署环境与部署实例切换" });
-    expect(within(switcherBar).getByRole("option", { name: /默认部署 \(default\) · prod-k3s/ })).toBeTruthy();
-    expect(within(switcherBar).getByRole("option", { name: /后台队列 Worker \(worker\) · worker-k3s/ })).toBeTruthy();
+    expect(within(switcherBar).getByRole("option", { name: /默认部署 \(default\) · prod-k3s · 运行中 1\/1/ })).toBeTruthy();
+    expect(within(switcherBar).getByRole("option", { name: /后台队列 Worker \(worker\) · worker-k3s · 已停止 0\/0/ })).toBeTruthy();
     await waitFor(() => {
       expect(calls.GetRuntimeStatus?.every((req) => req.deploymentName === "default")).toBe(true);
     });
@@ -394,7 +397,7 @@ describe("单应用多部署：切换、创建、管理与作用域", () => {
     expect(calls.ListApplicationDeployments?.length).toBeGreaterThan(0);
   });
 
-  it("本环境部署列表禁用 default 的删除，允许编辑 worker 并以 deleteVolumes 提交删除", async () => {
+  it("顶部管理菜单禁用 default 删除，切换后可编辑与删除 worker 且不再渲染冗余部署列表", async () => {
     mockTransport();
     const updateSpy = vi.spyOn(platform.applications, "updateApplicationDeployment").mockResolvedValue(
       create(UpdateApplicationDeploymentResponseSchema, {
@@ -405,30 +408,28 @@ describe("单应用多部署：切换、创建、管理与作用域", () => {
       create(DeleteApplicationDeploymentResponseSchema, { state: "QUEUED" }),
     );
 
-    mount("/w/w1/apps/api/deployments");
-    await screen.findByRole("region", { name: "部署环境与部署实例切换" });
-    const section = await screen.findByRole("region", { name: "本环境部署列表" });
+    const { router: instance } = mount("/w/w1/apps/api/deployments");
+    const switcherBar = await screen.findByRole("region", { name: "部署环境与部署实例切换" });
+    expect(screen.queryByRole("region", { name: "本环境部署列表" })).toBeNull();
+    expect(screen.queryByText("本环境部署列表")).toBeNull();
 
-    // Both slots are listed with immutable cluster badges; the active default row is highlighted.
-    expect(within(section).getByText("默认部署")).toBeTruthy();
-    expect(within(section).getByText("后台队列 Worker")).toBeTruthy();
-    expect(within(section).getAllByText("prod-k3s").length).toBeGreaterThan(0);
-    expect(within(section).getByText("worker-k3s")).toBeTruthy();
-    expect(within(section).getByText("当前")).toBeTruthy();
-
-    const switchButtons = within(section).getAllByRole("button", { name: "切换" });
-    expect(switchButtons[0]).toHaveProperty("disabled", true);
-    expect(switchButtons[1]).toHaveProperty("disabled", false);
-
-    // default row delete is disabled with the hint; worker row delete stays available.
-    const deleteButtons = within(section).getAllByRole("button", { name: "删除" });
-    expect(deleteButtons[0]).toHaveProperty("disabled", true);
-    expect(deleteButtons[1]).toHaveProperty("disabled", false);
-
-    // Edit worker: name is mutable, immutable fields are shown read-only.
     const user = userEvent.setup();
-    const editButtons = within(section).getAllByRole("button", { name: "编辑" });
-    await user.click(editButtons[1]);
+    // Default slot is active: delete menu item is disabled with the default hint.
+    await user.click(within(switcherBar).getByRole("button", { name: "管理部署与环境" }));
+    const disabledDeleteItem = await screen.findByRole("menuitem", { name: /删除当前部署（默认不可删）/ });
+    expect(disabledDeleteItem.getAttribute("aria-disabled")).toBe("true");
+    await user.keyboard("{Escape}");
+
+    // Switch to worker via the top deployment selector.
+    const switcher = within(switcherBar).getByRole("combobox", { name: "切换部署实例" });
+    await selectOption(switcher, /后台队列 Worker \(worker\)/);
+    await waitFor(() => {
+      expect((instance.state.location.search as { deployment?: string }).deployment).toBe("worker");
+    });
+
+    // Edit worker from the top management menu.
+    await user.click(within(switcherBar).getByRole("button", { name: "管理部署与环境" }));
+    await user.click(await screen.findByRole("menuitem", { name: "编辑当前部署" }));
     const editDialog = await screen.findByRole("dialog");
     expect(within(editDialog).getByText("编辑部署实例「后台队列 Worker」")).toBeTruthy();
     const nameInput = within(editDialog).getByLabelText("显示名称") as HTMLInputElement;
@@ -449,7 +450,8 @@ describe("单应用多部署：切换、创建、管理与作用域", () => {
     });
 
     // Delete worker with typed confirmation and the persistent-volume checkbox.
-    await user.click(within(section).getAllByRole("button", { name: "删除" })[1]);
+    await user.click(within(switcherBar).getByRole("button", { name: "管理部署与环境" }));
+    await user.click(await screen.findByRole("menuitem", { name: "删除当前部署" }));
     const deleteDialog = await screen.findByRole("dialog");
     await user.type(within(deleteDialog).getByLabelText("输入部署标识 worker 以确认删除"), "worker");
     await user.click(within(deleteDialog).getByRole("checkbox"));
@@ -562,5 +564,158 @@ describe("单应用多部署：切换、创建、管理与作用域", () => {
     expect(buildTerminalUrl("w1", "a1", "sh", 120, 36, undefined, undefined, "default")).toBe(
       `${base}&deployment=default`,
     );
+  });
+
+  it("TEMPLATE 应用改配置后点击应用最新配置默认沿用当前镜像一键重部署，并隐藏构建产物 Tab", async () => {
+    const previewSpy = vi.spyOn(platform.deployments, "previewDeployment").mockResolvedValue(
+      create(PreviewDeploymentResponseSchema, {
+        imageRef: "victoriametrics/victoria-metrics:v1.100.0",
+        platform: "linux/amd64",
+        runtimeConfigRevision: 4n,
+      }),
+    );
+    const createSpy = vi.spyOn(platform.deployments, "createDeployment").mockResolvedValue(
+      create(CreateDeploymentResponseSchema, {
+        deployment: {
+          operation: { id: "op-cfg-4", action: "DEPLOY", state: "QUEUED" },
+          release: { id: "rel-4", runtimeConfigRevision: 4n },
+        },
+      }),
+    );
+    mockTransport((method) => {
+      if (method === "GetRuntimeConfig") {
+        return {
+          config: {
+            workspaceId: "w1",
+            applicationId: "a1",
+            environmentId: "env-prod",
+            revision: 4n,
+            confirmed: true,
+            type: "TCP",
+            port: 8428,
+            replicas: 1,
+            resources: { cpuRequestMilli: 100n, cpuLimitMilli: 500n, memoryRequestMib: 128n, memoryLimitMib: 512n },
+          },
+        };
+      }
+      if (method === "ListDeployments") {
+        return {
+          deployments: [
+            {
+              operation: { id: "op-1", action: "DEPLOY", state: "SUCCEEDED", generation: 2n },
+              release: {
+                id: "rel-1",
+                runtimeConfigRevision: 3n,
+                artifact: { imageRef: "victoriametrics/victoria-metrics:v1.100.0", registryId: "reg-vm", platform: "linux/amd64" },
+              },
+            },
+          ],
+        };
+      }
+      if (method === "CompareRuntimeConfigs") {
+        return { changes: [{ field: "probe", name: "readiness", operation: "UPDATED" }] };
+      }
+      return undefined;
+    });
+
+    mount("/w/w1/apps/api/deployments?deploy=config");
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("应用最新配置 · api")).toBeTruthy();
+    expect(within(dialog).queryByRole("tab", { name: "构建产物" })).toBeNull();
+    expect(within(dialog).getByRole("tab", { name: "沿用当前镜像" })).toBeTruthy();
+    expect(within(dialog).getByText("victoriametrics/victoria-metrics:v1.100.0")).toBeTruthy();
+    // TCP runtime must never leak defaultDomain in the execution policy banner.
+    expect(dialog.textContent).toContain("内网地址");
+    expect(dialog.textContent).not.toContain("默认地址：api-default-abc123.apps.example.com");
+
+    await waitFor(() => expect(previewSpy).toHaveBeenCalled());
+    expect(previewSpy.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        artifactId: "",
+        imageRef: "victoriametrics/victoria-metrics:v1.100.0",
+        registryId: "reg-vm",
+        runtimeConfigRevision: 4n,
+      }),
+    );
+
+    const user = userEvent.setup();
+    const submitBtn = await within(dialog).findByRole("button", { name: "应用配置并重新部署" });
+    await waitFor(() => expect(submitBtn).toHaveProperty("disabled", false));
+    await user.click(submitBtn);
+    await waitFor(() => expect(createSpy).toHaveBeenCalled());
+    expect(createSpy.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        artifactId: "",
+        imageRef: "victoriametrics/victoria-metrics:v1.100.0",
+        registryId: "reg-vm",
+        runtimeConfigRevision: 4n,
+      }),
+    );
+  });
+
+  it("运行配置高级探针支持分别启用/关闭/覆盖并执行 onBlur 校验", async () => {
+    const { calls } = mockTransport();
+    const saveSpy = vi.spyOn(platform.runtime, "saveRuntimeConfig").mockResolvedValue(
+      create(SaveRuntimeConfigResponseSchema, {
+        config: { workspaceId: "w1", applicationId: "a1", environmentId: "env-prod", revision: 4n, confirmed: true },
+      }),
+    );
+
+    mount("/w/w1/apps/api/deployments/runtime-config");
+    await waitFor(() => {
+      expect(calls.GetRuntimeConfig?.some((req) => req.environmentId === "env-prod" && req.deploymentName === "default")).toBe(true);
+    });
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: /探针高级参数与独立配置/ }));
+    const readinessPath = await screen.findByLabelText("就绪探针（Readiness）路径（选填）");
+    await user.type(readinessPath, "ready?bad=1");
+    await user.tab();
+    expect((await screen.findByRole("alert")).textContent).toContain("留空表示关闭探测，或输入以 / 开头的路径");
+
+    await user.clear(readinessPath);
+    await user.type(readinessPath, "/ready");
+    await user.tab();
+
+    await user.click(screen.getByRole("switch", { name: "启用存活探针（Liveness）" }));
+    expect(screen.getByText("已关闭此探针，部署时不会向容器挂载该探针。")).toBeTruthy();
+
+    const startupSection = screen.getByText("启动探针（Startup）").closest("div.rounded-md") as HTMLElement;
+    const startupFailure = within(startupSection).getByLabelText("失败阈值");
+    await user.type(startupFailure, "20");
+
+    await user.click(screen.getByRole("button", { name: "保存并确认配置" }));
+    await waitFor(() => expect(saveSpy).toHaveBeenCalled());
+    expect(saveSpy.mock.calls[0][0].probe).toEqual(
+      expect.objectContaining({
+        readiness: expect.objectContaining({ disabled: false, path: "/ready" }),
+        liveness: expect.objectContaining({ disabled: true }),
+        startup: expect.objectContaining({ disabled: false, failureThreshold: 20 }),
+      }),
+    );
+  });
+
+  it("概览页待部署配置横幅区分已确认配置与未确认草稿", async () => {
+    let confirmed = true;
+    mockTransport((method) => {
+      if (method === "ListApplicationEnvironments") {
+        return {
+          environments: [{ ...prodEnv, latestConfigRevision: 5n, latestConfigConfirmed: confirmed }],
+        };
+      }
+      return undefined;
+    });
+
+    const first = mount("/w/w1/apps/api");
+    const applyLink = await screen.findByRole("link", { name: "应用最新配置" });
+    expect(applyLink.getAttribute("href")).toContain("deploy=config");
+    cleanup();
+    first.client.clear();
+
+    confirmed = false;
+    mount("/w/w1/apps/api");
+    expect(await screen.findByText(/存在未确认的运行配置草稿/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "前往确认配置" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "应用最新配置" })).toBeNull();
   });
 });

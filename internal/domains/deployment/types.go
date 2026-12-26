@@ -365,7 +365,12 @@ type RuntimeMetricInput struct {
 	PodUID                        string
 	CPUNanoCores, CPUWindowMillis int64
 	MemoryWorkingSetBytes         int64
-	CollectedAt                   time.Time
+	// Optional network and disk I/O rates in bytes/sec; nil means not collected.
+	NetworkRxBytesPerSec *int64
+	NetworkTxBytesPerSec *int64
+	DiskReadBytesPerSec  *int64
+	DiskWriteBytesPerSec *int64
+	CollectedAt          time.Time
 }
 
 // RuntimeLogTarget identifies the cluster, namespace, and workload name used
@@ -388,5 +393,10 @@ type RuntimeMetricSample struct {
 	WorkspaceID, ApplicationID, EnvironmentID, DeploymentName, ReleaseID, PodUID string
 	Generation                                                                   int64
 	CPUNanoCores, CPUWindowMillis, MemoryWorkingSetBytes                         int64
-	CollectedAt                                                                  time.Time
+	// Optional network and disk I/O rates in bytes/sec; nil means not collected.
+	NetworkRxBytesPerSec *int64 `json:"networkRxBytesPerSec,omitempty"`
+	NetworkTxBytesPerSec *int64 `json:"networkTxBytesPerSec,omitempty"`
+	DiskReadBytesPerSec  *int64 `json:"diskReadBytesPerSec,omitempty"`
+	DiskWriteBytesPerSec *int64 `json:"diskWriteBytesPerSec,omitempty"`
+	CollectedAt          time.Time
 }

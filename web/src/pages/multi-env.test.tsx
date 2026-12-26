@@ -270,8 +270,8 @@ describe("多环境切换、环境作用域与一键晋级", () => {
 
     mount("/w/w1/apps/api");
     const user = userEvent.setup();
-    const openBtn = await screen.findByRole("button", { name: "启用环境" });
-    await user.click(openBtn);
+    await user.click(await screen.findByRole("button", { name: "管理部署与环境" }));
+    await user.click(await screen.findByRole("menuitem", { name: "启用环境" }));
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("启用部署环境")).toBeTruthy();
@@ -295,7 +295,8 @@ describe("多环境切换、环境作用域与一键晋级", () => {
     });
     mount("/w/w1/apps/api");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "启用环境" }));
+    await user.click(await screen.findByRole("button", { name: "管理部署与环境" }));
+    await user.click(await screen.findByRole("menuitem", { name: "启用环境" }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText(/当前实例尚未配置任何集群或部署环境/)).toBeTruthy();
     expect(within(dialog).getByRole("link", { name: "前往集群管理" })).toBeTruthy();

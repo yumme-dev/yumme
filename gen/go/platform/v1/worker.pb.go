@@ -3103,8 +3103,13 @@ type WorkerRuntimeMetric struct {
 	EnvironmentId         string                 `protobuf:"bytes,10,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	// Deployment slot the sample belongs to; "" resolves to the built-in default deployment.
 	DeploymentName string `protobuf:"bytes,11,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Optional network and disk I/O rates in bytes/sec; unset means not collected.
+	NetworkRxBytesPerSec *int64 `protobuf:"varint,12,opt,name=network_rx_bytes_per_sec,json=networkRxBytesPerSec,proto3,oneof" json:"network_rx_bytes_per_sec,omitempty"`
+	NetworkTxBytesPerSec *int64 `protobuf:"varint,13,opt,name=network_tx_bytes_per_sec,json=networkTxBytesPerSec,proto3,oneof" json:"network_tx_bytes_per_sec,omitempty"`
+	DiskReadBytesPerSec  *int64 `protobuf:"varint,14,opt,name=disk_read_bytes_per_sec,json=diskReadBytesPerSec,proto3,oneof" json:"disk_read_bytes_per_sec,omitempty"`
+	DiskWriteBytesPerSec *int64 `protobuf:"varint,15,opt,name=disk_write_bytes_per_sec,json=diskWriteBytesPerSec,proto3,oneof" json:"disk_write_bytes_per_sec,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *WorkerRuntimeMetric) Reset() {
@@ -3212,6 +3217,34 @@ func (x *WorkerRuntimeMetric) GetDeploymentName() string {
 		return x.DeploymentName
 	}
 	return ""
+}
+
+func (x *WorkerRuntimeMetric) GetNetworkRxBytesPerSec() int64 {
+	if x != nil && x.NetworkRxBytesPerSec != nil {
+		return *x.NetworkRxBytesPerSec
+	}
+	return 0
+}
+
+func (x *WorkerRuntimeMetric) GetNetworkTxBytesPerSec() int64 {
+	if x != nil && x.NetworkTxBytesPerSec != nil {
+		return *x.NetworkTxBytesPerSec
+	}
+	return 0
+}
+
+func (x *WorkerRuntimeMetric) GetDiskReadBytesPerSec() int64 {
+	if x != nil && x.DiskReadBytesPerSec != nil {
+		return *x.DiskReadBytesPerSec
+	}
+	return 0
+}
+
+func (x *WorkerRuntimeMetric) GetDiskWriteBytesPerSec() int64 {
+	if x != nil && x.DiskWriteBytesPerSec != nil {
+		return *x.DiskWriteBytesPerSec
+	}
+	return 0
 }
 
 type WorkerAck struct {
@@ -4578,7 +4611,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"release_id\x18\a \x01(\tR\treleaseId\x12/\n" +
 	"\x04pods\x18\b \x03(\v2\x1b.platform.v1.RuntimePodInfoR\x04pods\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\t \x01(\tR\terrorCode\"\xc4\x03\n" +
+	"error_code\x18\t \x01(\tR\terrorCode\"\xa9\x06\n" +
 	"\x13WorkerRuntimeMetric\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1d\n" +
@@ -4594,7 +4627,15 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x14collected_unix_milli\x18\t \x01(\x03R\x12collectedUnixMilli\x12%\n" +
 	"\x0eenvironment_id\x18\n" +
 	" \x01(\tR\renvironmentId\x12'\n" +
-	"\x0fdeployment_name\x18\v \x01(\tR\x0edeploymentName\"\x8e\x01\n" +
+	"\x0fdeployment_name\x18\v \x01(\tR\x0edeploymentName\x12;\n" +
+	"\x18network_rx_bytes_per_sec\x18\f \x01(\x03H\x00R\x14networkRxBytesPerSec\x88\x01\x01\x12;\n" +
+	"\x18network_tx_bytes_per_sec\x18\r \x01(\x03H\x01R\x14networkTxBytesPerSec\x88\x01\x01\x129\n" +
+	"\x17disk_read_bytes_per_sec\x18\x0e \x01(\x03H\x02R\x13diskReadBytesPerSec\x88\x01\x01\x12;\n" +
+	"\x18disk_write_bytes_per_sec\x18\x0f \x01(\x03H\x03R\x14diskWriteBytesPerSec\x88\x01\x01B\x1b\n" +
+	"\x19_network_rx_bytes_per_secB\x1b\n" +
+	"\x19_network_tx_bytes_per_secB\x1a\n" +
+	"\x18_disk_read_bytes_per_secB\x1b\n" +
+	"\x19_disk_write_bytes_per_sec\"\x8e\x01\n" +
 	"\tWorkerAck\x12\x18\n" +
 	"\achannel\x18\x01 \x01(\tR\achannel\x12!\n" +
 	"\fexecution_id\x18\x02 \x01(\tR\vexecutionId\x12\x10\n" +
@@ -4871,6 +4912,7 @@ func file_platform_v1_worker_proto_init() {
 		(*ControlEnvelope_BackupCommand)(nil),
 		(*ControlEnvelope_RuntimeLogRequest)(nil),
 	}
+	file_platform_v1_worker_proto_msgTypes[28].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

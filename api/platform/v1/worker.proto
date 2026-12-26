@@ -249,6 +249,11 @@ message WorkerRuntimeMetric {
   string environment_id = 10;
   // Deployment slot the sample belongs to; "" resolves to the built-in default deployment.
   string deployment_name = 11;
+  // Optional network and disk I/O rates in bytes/sec; unset means not collected.
+  optional int64 network_rx_bytes_per_sec = 12;
+  optional int64 network_tx_bytes_per_sec = 13;
+  optional int64 disk_read_bytes_per_sec = 14;
+  optional int64 disk_write_bytes_per_sec = 15;
 }
 message WorkerAck { string channel = 1; string execution_id = 2; int64 seq = 3; bool duplicate = 4; string state = 5; }
 message WorkerRejection {

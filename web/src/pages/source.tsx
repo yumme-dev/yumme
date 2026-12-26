@@ -37,6 +37,7 @@ export function SourcePage() {
   const fileInputId = "source-file";
   const [file, setFile] = useState<File>();
   const [dockerfile, setDockerfile] = useState("");
+  const [dockerfileError, setDockerfileError] = useState("");
   const [dragging, setDragging] = useState(false);
   const [stepIndex, setStepIndex] = useState(-1);
   const [uploadError, setUploadError] = useState("");
@@ -231,9 +232,32 @@ export function SourcePage() {
                   value={dockerfile}
                   disabled={stepIndex >= 0}
                   placeholder="留空时自动检测根目录 Dockerfile 或使用 Railpack"
+                  aria-invalid={Boolean(dockerfileError)}
                   className="font-mono text-xs"
-                  onChange={(event) => setDockerfile(event.target.value)}
+                  onBlur={() => {
+                    const trimmed = dockerfile.trim();
+                    if (!trimmed) {
+                      setDockerfileError("");
+                    } else if (trimmed.startsWith("/") || trimmed.includes("..")) {
+                      setDockerfileError("请填写仓库内的相对路径（不能以 / 开头或包含 ..），留空将自动检测。");
+                    } else {
+                      setDockerfileError("");
+                    }
+                  }}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setDockerfile(next);
+                    if (dockerfileError) {
+                      const trimmed = next.trim();
+                      setDockerfileError(trimmed && (trimmed.startsWith("/") || trimmed.includes("..")) ? dockerfileError : "");
+                    }
+                  }}
                 />
+                {dockerfileError && (
+                  <p role="alert" className="text-xs text-destructive">
+                    {dockerfileError}
+                  </p>
+                )}
               </div>
               <Button type="submit" disabled={stepIndex >= 0 || !file}>
                 {stepIndex >= 0 ? (

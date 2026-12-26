@@ -16,7 +16,7 @@
 - `Stop` 仅将 replicas 写为 0，不等于已停；`Start/Restart` 使用 operation marker 幂等，不因重投再次触发模板变更。无卷 surge=1/unavailable=0；有卷 Recreate，首期一个期望实例。
 - `Observe` 核对 Deployment observedGeneration、模板/实际镜像 digest、受管 ReplicaSet/Pod UID、唯一 Ready 实例、旧 Pod 退出、Service EndpointSlice；返回证据。HTTP 的 `RequiresIngressProbe` 必须再由控制面验证已登记入口/TLS/健康路径，不能凭 Running 或 KubernetesReady 宣告真实 URL 成功。
 - `FollowLogs` 返回 `io.ReadCloser`，调用者必须 Close，按 PodUID/container/restart 去重。stream 打开后再次核对 PodUID/restart 防止同名替换，不能保证 Kubernetes 日志轮转不丢数据。日志落盘/脱敏/ack 在 worker 其他模块。
-- `Metrics` 显式接收本节点 Kubelet HTTPS `/metrics/resource`、CA、受限 nodes/metrics 凭据，禁止 nodes/proxy/不安全 TLS/重定向。Prometheus `expfmt` 解析，按受管 PodUID/app/release 输出 samples；CPU 使用相同 startup 下 counter 差值/真实 interval，首样本、reset、缺测为 nil；memory 为 working set。不新增 TSDB、不写控制面库。
+- `Metrics` 显式接收本节点 Kubelet HTTPS `/metrics/resource`、CA、受限 nodes/metrics 凭据，禁止 nodes/proxy/不安全 TLS/重定向。主抓取源 `/metrics/resource` 以 Prometheus `expfmt` 解析，按受管 PodUID/app/release 输出 CPU（同 startup 下 counter 差值/真实 interval）与 memory working set；同时复用同一凭证与 TLS 客户端 best-effort 抓取同源 `/metrics/cadvisor`（失败或 404 仅将 IO 字段置 `nil`，不影响 CPU/内存），流式提取 Pod 沙箱容器（`container=""`、排除 `lo`）的 `container_network_{receive,transmit}_bytes_total`（按 Pod 累加非环回网卡）与 `app` 容器的 `container_fs_{reads,writes}_bytes_total`（按 `(pod, app)` 累加设备），并按单调 counter 差值输出每秒字节速率。首样本、重启、回退、缺测均为 nil（空闲实测 0 保留为 0）。不新增 TSDB、不写控制面库。
 
 ## 安全与运维限制
 

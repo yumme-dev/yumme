@@ -87,7 +87,39 @@ const SAMPLE_SPEC = JSON.stringify(
 function parseSortOrder(value: string): number {
   const trimmed = value.trim();
   if (!/^\d+$/.test(trimmed)) return -1;
-  return Number(trimmed);
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 1_000_000) return -1;
+  return parsed;
+}
+
+function RequiredMark() {
+  return (
+    <span className="ml-0.5 text-destructive" aria-hidden="true">
+      *
+    </span>
+  );
+}
+
+function validateTemplateSpec(specText: string): string | undefined {
+  const trimmed = specText.trim();
+  if (!trimmed) {
+    return "请填写模板声明（JSON 或 YAML），或点击「填入示例 JSON」生成起步内容。";
+  }
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      JSON.parse(trimmed);
+    } catch {
+      return "JSON 语法有误，请检查括号、引号或逗号后重试。";
+    }
+  }
+  return undefined;
+}
+
+function validateTemplateSortOrder(sortOrder: string): string | undefined {
+  if (parseSortOrder(sortOrder) < 0) {
+    return "排序值须为 0～1000000 之间的整数（数字越小越靠前）。";
+  }
+  return undefined;
 }
 
 export function TemplatesPage() {
@@ -353,25 +385,37 @@ function CreateTemplateDialog({ open, onOpenChange }: { open: boolean; onOpenCha
   const [specText, setSpecText] = useState("");
   const [sortOrder, setSortOrder] = useState("100");
   const [enabled, setEnabled] = useState(true);
+  const [touched, setTouched] = useState<{ spec?: boolean; order?: boolean }>({});
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const client = useQueryClient();
 
+  const specError = touched.spec ? validateTemplateSpec(specText) : undefined;
+  const orderError = touched.order ? validateTemplateSortOrder(sortOrder) : undefined;
+
   function close(next: boolean) {
     if (submitting) return;
     onOpenChange(next);
-    if (!next) setError("");
+    if (!next) {
+      setError("");
+      setTouched({});
+    }
   }
 
   async function submit() {
     if (submitting) return;
-    const order = parseSortOrder(sortOrder);
-    if (order < 0) {
-      const message = "排序值需为不小于 0 的整数。";
-      setError(message);
-      toast.error(message);
+    setTouched({ spec: true, order: true });
+    const nextSpecError = validateTemplateSpec(specText);
+    const nextOrderError = validateTemplateSortOrder(sortOrder);
+    if (nextSpecError || nextOrderError) {
+      setError("请先修正标红的字段后再创建模板。");
+      toast.error(nextSpecError ?? nextOrderError ?? "请检查表单输入。");
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>('[id^="create-template-"][aria-invalid="true"]')?.focus();
+      });
       return;
     }
+    const order = parseSortOrder(sortOrder);
     setSubmitting(true);
     setError("");
     try {
@@ -381,6 +425,7 @@ function CreateTemplateDialog({ open, onOpenChange }: { open: boolean; onOpenCha
       setSpecText("");
       setSortOrder("100");
       setEnabled(true);
+      setTouched({});
       await invalidateMethods(client, ["ListTemplates"]);
     } catch (reason) {
       const message = errorMessage(reason);
@@ -401,43 +446,75 @@ function CreateTemplateDialog({ open, onOpenChange }: { open: boolean; onOpenCha
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <Label htmlFor="create-template-spec" className="pt-1.5">
-              模板声明（JSON 或 YAML）
-            </Label>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setSpecText(SAMPLE_SPEC);
-                setError("");
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-center pt-1.5">
+                <Label htmlFor="create-template-spec">模板声明（JSON 或 YAML）</Label>
+                <RequiredMark />
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setSpecText(SAMPLE_SPEC);
+                  setTouched((prev) => ({ ...prev, spec: true }));
+                  setError("");
+                }}
+              >
+                填入示例 JSON
+              </Button>
+            </div>
+            <Textarea
+              id="create-template-spec"
+              rows={14}
+              spellCheck={false}
+              aria-label="模板声明"
+              aria-required="true"
+              aria-invalid={!!specError}
+              aria-describedby={specError ? "create-template-spec-error" : undefined}
+              className="font-mono text-xs"
+              placeholder={'{\n  "id": "whoami",\n  "name": "Whoami",\n  ...\n}'}
+              value={specText}
+              onBlur={() => setTouched((prev) => ({ ...prev, spec: true }))}
+              onChange={(event) => {
+                setSpecText(event.target.value);
+                if (error) setError("");
               }}
-            >
-              填入示例 JSON
-            </Button>
+            />
+            {specError && (
+              <p id="create-template-spec-error" role="alert" className="text-xs leading-relaxed text-destructive">
+                {specError}
+              </p>
+            )}
           </div>
-          <Textarea
-            id="create-template-spec"
-            rows={14}
-            spellCheck={false}
-            aria-label="模板声明"
-            className="font-mono text-xs"
-            placeholder={'{\n  "id": "whoami",\n  "name": "Whoami",\n  ...\n}'}
-            value={specText}
-            onChange={(event) => setSpecText(event.target.value)}
-          />
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="create-template-sort-order">排序值</Label>
+              <div className="flex items-center">
+                <Label htmlFor="create-template-sort-order">排序值</Label>
+                <RequiredMark />
+              </div>
               <Input
                 id="create-template-sort-order"
                 type="number"
                 min={0}
                 value={sortOrder}
-                onChange={(event) => setSortOrder(event.target.value)}
+                aria-required="true"
+                aria-invalid={!!orderError}
+                aria-describedby={orderError ? "create-template-sort-order-error" : undefined}
+                onBlur={() => setTouched((prev) => ({ ...prev, order: true }))}
+                onChange={(event) => {
+                  setSortOrder(event.target.value);
+                  if (error) setError("");
+                }}
               />
-              <p className="text-xs text-muted-foreground">数字越小，模板在工作空间部署列表中越靠前。</p>
+              {orderError ? (
+                <p id="create-template-sort-order-error" role="alert" className="text-xs leading-relaxed text-destructive">
+                  {orderError}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">数字越小，模板在工作空间部署列表中越靠前。</p>
+              )}
             </div>
             <div className="flex items-start justify-between gap-4 rounded-lg border p-3.5">
               <div className="space-y-1">
@@ -454,12 +531,8 @@ function CreateTemplateDialog({ open, onOpenChange }: { open: boolean; onOpenCha
             <Button type="button" variant="outline" disabled={submitting} onClick={() => close(false)}>
               取消
             </Button>
-            <Button type="button" disabled={submitting || !specText.trim()} onClick={() => void submit()}>
-              {submitting ? (
-                "正在创建…"
-              ) : (
-                "创建模板"
-              )}
+            <Button type="button" disabled={submitting} onClick={() => void submit()}>
+              {submitting ? "正在创建…" : "创建模板"}
             </Button>
           </DialogFooter>
         </div>
@@ -471,6 +544,7 @@ function CreateTemplateDialog({ open, onOpenChange }: { open: boolean; onOpenCha
 // 编辑模板：预填当前规范的美化 JSON，提交时携带服务端返回的乐观并发版本号。
 function EditTemplateDialog({ template, onClose }: { template: CatalogTemplate | undefined; onClose: () => void }) {
   const [draft, setDraft] = useState({ spec: "", order: "100" });
+  const [touched, setTouched] = useState<{ spec?: boolean; order?: boolean }>({});
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const client = useQueryClient();
@@ -483,20 +557,29 @@ function EditTemplateDialog({ template, onClose }: { template: CatalogTemplate |
     const current = latest.current;
     if (current) {
       setDraft({ spec: prettySpec(current.specJson), order: String(current.sortOrder) });
+      setTouched({});
       setError("");
     }
   }, [templateId]);
 
+  const specError = touched.spec ? validateTemplateSpec(draft.spec) : undefined;
+  const orderError = touched.order ? validateTemplateSortOrder(draft.order) : undefined;
+
   async function submit() {
     const current = latest.current;
     if (!current || submitting) return;
-    const order = parseSortOrder(draft.order);
-    if (order < 0) {
-      const message = "排序值需为不小于 0 的整数。";
-      setError(message);
-      toast.error(message);
+    setTouched({ spec: true, order: true });
+    const nextSpecError = validateTemplateSpec(draft.spec);
+    const nextOrderError = validateTemplateSortOrder(draft.order);
+    if (nextSpecError || nextOrderError) {
+      setError("请先修正标红的字段后再保存更改。");
+      toast.error(nextSpecError ?? nextOrderError ?? "请检查表单输入。");
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>('[id^="edit-template-"][aria-invalid="true"]')?.focus();
+      });
       return;
     }
+    const order = parseSortOrder(draft.order);
     setSubmitting(true);
     setError("");
     try {
@@ -534,34 +617,65 @@ function EditTemplateDialog({ template, onClose }: { template: CatalogTemplate |
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="edit-template-spec">模板声明（JSON 或 YAML）</Label>
+            <div className="flex items-center">
+              <Label htmlFor="edit-template-spec">模板声明（JSON 或 YAML）</Label>
+              <RequiredMark />
+            </div>
             <Textarea
               id="edit-template-spec"
               rows={14}
               spellCheck={false}
               aria-label="模板声明"
+              aria-required="true"
+              aria-invalid={!!specError}
+              aria-describedby={specError ? "edit-template-spec-error" : undefined}
               className="font-mono text-xs"
               value={draft.spec}
-              onChange={(event) => setDraft({ ...draft, spec: event.target.value })}
+              onBlur={() => setTouched((prev) => ({ ...prev, spec: true }))}
+              onChange={(event) => {
+                setDraft({ ...draft, spec: event.target.value });
+                if (error) setError("");
+              }}
             />
+            {specError && (
+              <p id="edit-template-spec-error" role="alert" className="text-xs leading-relaxed text-destructive">
+                {specError}
+              </p>
+            )}
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="edit-template-sort-order">排序值</Label>
+            <div className="flex items-center">
+              <Label htmlFor="edit-template-sort-order">排序值</Label>
+              <RequiredMark />
+            </div>
             <Input
               id="edit-template-sort-order"
               type="number"
               min={0}
               value={draft.order}
-              onChange={(event) => setDraft({ ...draft, order: event.target.value })}
+              aria-required="true"
+              aria-invalid={!!orderError}
+              aria-describedby={orderError ? "edit-template-sort-order-error" : undefined}
+              onBlur={() => setTouched((prev) => ({ ...prev, order: true }))}
+              onChange={(event) => {
+                setDraft({ ...draft, order: event.target.value });
+                if (error) setError("");
+              }}
             />
-            <p className="text-xs text-muted-foreground">数字越小，模板在工作空间部署列表中越靠前。</p>
+            {orderError ? (
+              <p id="edit-template-sort-order-error" role="alert" className="text-xs leading-relaxed text-destructive">
+                {orderError}
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">数字越小，模板在工作空间部署列表中越靠前。</p>
+            )}
           </div>
           {error && <Notice tone="error">{error}</Notice>}
           <DialogFooter className="gap-2">
             <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
               取消
             </Button>
-            <Button type="button" disabled={submitting || !draft.spec.trim()} onClick={() => void submit()}>
+            <Button type="button" disabled={submitting} onClick={() => void submit()}>
               {submitting ? "正在保存…" : "保存更改"}
             </Button>
           </DialogFooter>

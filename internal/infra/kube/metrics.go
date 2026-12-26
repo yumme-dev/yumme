@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -51,6 +52,8 @@ type MetricsCollector struct {
 	kubeletPort     int
 	mu              sync.Mutex
 	previous        map[metricIdentity]cpuPoint
+	previousNet     map[types.UID]netIOPoint
+	previousDisk    map[metricIdentity]diskIOPoint
 }
 type metricIdentity struct {
 	podUID    types.UID
@@ -60,6 +63,16 @@ type cpuPoint struct {
 	value, start float64
 	at           time.Time
 }
+type netIOPoint struct {
+	rx, tx       float64
+	hasRx, hasTx bool
+	at           time.Time
+}
+type diskIOPoint struct {
+	read, write, start float64
+	hasRead, hasWrite  bool
+	at                 time.Time
+}
 type MetricSample struct {
 	CollectedAt                           time.Time
 	WorkspaceID, ApplicationID, ReleaseID string
@@ -68,6 +81,10 @@ type MetricSample struct {
 	ContainerStartSeconds                 *float64
 	CPUCores                              *float64
 	MemoryWorkingSetBytes                 *int64
+	NetworkRxBytesPerSec                  *int64
+	NetworkTxBytesPerSec                  *int64
+	DiskReadBytesPerSec                   *int64
+	DiskWriteBytesPerSec                  *int64
 }
 
 func (a *Adapter) Metrics(config MetricsConfig) (*MetricsCollector, error) {
@@ -104,7 +121,17 @@ func (a *Adapter) Metrics(config MetricsConfig) (*MetricsCollector, error) {
 	}
 	transport := &http.Transport{TLSClientConfig: tlsConfig, Proxy: nil, ResponseHeaderTimeout: 10 * time.Second}
 	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &MetricsCollector{adapter: a, client: client, endpoint: config.Endpoint, token: config.BearerToken, tokenFile: config.BearerTokenFile, kubeletPort: kubeletPort, previous: map[metricIdentity]cpuPoint{}}, nil
+	return &MetricsCollector{
+		adapter:      a,
+		client:       client,
+		endpoint:     config.Endpoint,
+		token:        config.BearerToken,
+		tokenFile:    config.BearerTokenFile,
+		kubeletPort:  kubeletPort,
+		previous:     map[metricIdentity]cpuPoint{},
+		previousNet:  map[types.UID]netIOPoint{},
+		previousDisk: map[metricIdentity]diskIOPoint{},
+	}, nil
 }
 func (m *MetricsCollector) Close() { m.client.CloseIdleConnections() }
 
@@ -151,8 +178,21 @@ func (e *kubeletStatusError) Error() string {
 	return fmt.Sprintf("kubelet metrics响应HTTP%d", e.status)
 }
 
+const (
+	maxResourceMetricsBytes = 8 << 20
+	maxCadvisorMetricsBytes = 32 << 20
+)
+
 func (m *MetricsCollector) fetchEndpoint(ctx context.Context, endpoint string) ([]byte, error) {
-	data, err := m.fetchEndpointOnce(ctx, endpoint)
+	return m.fetchEndpointWithLimit(ctx, endpoint, maxResourceMetricsBytes)
+}
+
+func (m *MetricsCollector) fetchCadvisorEndpoint(ctx context.Context, endpoint string) ([]byte, error) {
+	return m.fetchEndpointWithLimit(ctx, endpoint, maxCadvisorMetricsBytes)
+}
+
+func (m *MetricsCollector) fetchEndpointWithLimit(ctx context.Context, endpoint string, maxBytes int64) ([]byte, error) {
+	data, err := m.fetchEndpointOnce(ctx, endpoint, maxBytes)
 	if err == nil || m.tokenFile == "" {
 		return data, err
 	}
@@ -163,10 +203,10 @@ func (m *MetricsCollector) fetchEndpoint(ctx context.Context, endpoint string) (
 	// 401 means the cached token was rejected (the projected SA token rotates
 	// hourly): force a re-read from the token file and retry exactly once.
 	m.invalidateToken()
-	return m.fetchEndpointOnce(ctx, endpoint)
+	return m.fetchEndpointOnce(ctx, endpoint, maxBytes)
 }
 
-func (m *MetricsCollector) fetchEndpointOnce(ctx context.Context, endpoint string) ([]byte, error) {
+func (m *MetricsCollector) fetchEndpointOnce(ctx context.Context, endpoint string, maxBytes int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -182,13 +222,12 @@ func (m *MetricsCollector) fetchEndpointOnce(ctx context.Context, endpoint strin
 	if response.StatusCode != http.StatusOK {
 		return nil, &kubeletStatusError{status: response.StatusCode}
 	}
-	const maxBytes = 8 << 20
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxBytes {
-		return nil, fmt.Errorf("kubelet metrics超出8MiB边界")
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("kubelet metrics超出%dMiB边界", maxBytes>>20)
 	}
 	return data, nil
 }
@@ -236,6 +275,15 @@ func (m *MetricsCollector) clusterEndpoints(ctx context.Context) ([]string, erro
 	}
 	return endpoints, nil
 }
+func cadvisorEndpoint(resourceEndpoint string) string {
+	parsed, err := url.Parse(resourceEndpoint)
+	if err != nil || parsed.Path != "/metrics/resource" {
+		return ""
+	}
+	parsed.Path = "/metrics/cadvisor"
+	return parsed.String()
+}
+
 func (m *MetricsCollector) Collect(ctx context.Context) ([]MetricSample, error) {
 	if err := m.adapter.capability("metrics"); err != nil {
 		return nil, err
@@ -254,7 +302,21 @@ func (m *MetricsCollector) Collect(ctx context.Context) ([]MetricSample, error) 
 		}
 		return nil, scrapeErr
 	}
-	return m.samples(ctx, payloads, time.Now().UTC())
+	// Scrape /metrics/cadvisor only after /metrics/resource succeeds so auth
+	// rotation (401 retry) and unreachable-node failures are never duplicated.
+	cadvisorEndpoints := make([]string, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		if target := cadvisorEndpoint(endpoint); target != "" {
+			cadvisorEndpoints = append(cadvisorEndpoints, target)
+		}
+	}
+	var cadvisorPayloads [][]byte
+	if len(cadvisorEndpoints) > 0 {
+		// Best-effort scrape: any /metrics/cadvisor failure leaves IO fields nil
+		// without failing CPU/memory collection.
+		cadvisorPayloads, _ = scrapeEndpointsConcurrently(ctx, cadvisorEndpoints, 8, 10*time.Second, m.fetchCadvisorEndpoint)
+	}
+	return m.samplesWithCadvisor(ctx, payloads, cadvisorPayloads, time.Now().UTC())
 }
 
 // scrapeEndpointsConcurrently fetches all endpoints in parallel with bounded
@@ -329,9 +391,188 @@ func scrapeEndpointsConcurrently(ctx context.Context, endpoints []string, concur
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
 
 type scrapeKey struct{ namespace, pod, container string }
+type podKey struct{ namespace, pod string }
 type resourceValues struct{ cpu, memory, start *float64 }
+type netValues struct {
+	rx, tx       float64
+	hasRx, hasTx bool
+}
+type diskValues struct {
+	read, write       float64
+	hasRead, hasWrite bool
+}
+
+const (
+	metricNetRx     = "container_network_receive_bytes_total"
+	metricNetTx     = "container_network_transmit_bytes_total"
+	metricDiskRead  = "container_fs_reads_bytes_total"
+	metricDiskWrite = "container_fs_writes_bytes_total"
+)
+
+// parseCadvisorIO extracts only the four network/disk IO counters from raw
+// kubelet /metrics/cadvisor Prometheus text. Unrelated families and malformed
+// lines are skipped without failing the scrape.
+func parseCadvisorIO(data []byte, runtimeNamespace string) (map[podKey]*netValues, map[scrapeKey]*diskValues) {
+	nets := map[podKey]*netValues{}
+	disks := map[scrapeKey]*diskValues{}
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	// cAdvisor lines carry long pod/id/device labels; allow up to 1 MiB per line.
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		var metricName string
+		switch {
+		case strings.HasPrefix(line, metricNetRx+"{"):
+			metricName = metricNetRx
+		case strings.HasPrefix(line, metricNetTx+"{"):
+			metricName = metricNetTx
+		case strings.HasPrefix(line, metricDiskRead+"{"):
+			metricName = metricDiskRead
+		case strings.HasPrefix(line, metricDiskWrite+"{"):
+			metricName = metricDiskWrite
+		default:
+			continue
+		}
+		namespace, pod, container, iface, value, ok := parseCadvisorLine(line[len(metricName)+1:])
+		if !ok || !finite(value) {
+			continue
+		}
+		if (!ValidRuntimeNamespace(namespace) && namespace != runtimeNamespace) || pod == "" {
+			continue
+		}
+		switch metricName {
+		case metricNetRx, metricNetTx:
+			// Network counters live on the pod sandbox container (container="").
+			if container != "" || iface == "" || iface == "lo" {
+				continue
+			}
+			pk := podKey{namespace: namespace, pod: pod}
+			entry := nets[pk]
+			if entry == nil {
+				entry = &netValues{}
+				nets[pk] = entry
+			}
+			if metricName == metricNetRx {
+				entry.rx += value
+				entry.hasRx = true
+			} else {
+				entry.tx += value
+				entry.hasTx = true
+			}
+		case metricDiskRead, metricDiskWrite:
+			// Disk IO counters live on the application container (container="app"), summed across devices.
+			if container != "app" {
+				continue
+			}
+			sk := scrapeKey{namespace: namespace, pod: pod, container: "app"}
+			entry := disks[sk]
+			if entry == nil {
+				entry = &diskValues{}
+				disks[sk] = entry
+			}
+			if metricName == metricDiskRead {
+				entry.read += value
+				entry.hasRead = true
+			} else {
+				entry.write += value
+				entry.hasWrite = true
+			}
+		}
+	}
+	return nets, disks
+}
+
+// parseCadvisorLine parses `<labels>} <value>[ <timestamp>]` starting right after `{`.
+func parseCadvisorLine(rest string) (namespace, pod, container, iface string, value float64, ok bool) {
+	i := 0
+	n := len(rest)
+	for i < n {
+		for i < n && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == ',') {
+			i++
+		}
+		if i < n && rest[i] == '}' {
+			i++
+			break
+		}
+		eq := strings.IndexByte(rest[i:], '=')
+		if eq <= 0 {
+			return "", "", "", "", 0, false
+		}
+		key := strings.TrimSpace(rest[i : i+eq])
+		i += eq + 1
+		if i >= n || rest[i] != '"' {
+			return "", "", "", "", 0, false
+		}
+		i++
+		var valBuf strings.Builder
+		closed := false
+		for i < n {
+			ch := rest[i]
+			i++
+			if ch == '\\' && i < n {
+				esc := rest[i]
+				i++
+				switch esc {
+				case 'n':
+					valBuf.WriteByte('\n')
+				case '"', '\\':
+					valBuf.WriteByte(esc)
+				default:
+					valBuf.WriteByte(esc)
+				}
+				continue
+			}
+			if ch == '"' {
+				closed = true
+				break
+			}
+			valBuf.WriteByte(ch)
+		}
+		if !closed {
+			return "", "", "", "", 0, false
+		}
+		switch key {
+		case "namespace":
+			namespace = valBuf.String()
+		case "pod":
+			pod = valBuf.String()
+		case "container":
+			container = valBuf.String()
+		case "interface":
+			iface = valBuf.String()
+		}
+	}
+	fields := strings.Fields(rest[i:])
+	if len(fields) == 0 {
+		return "", "", "", "", 0, false
+	}
+	parsed, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil {
+		return "", "", "", "", 0, false
+	}
+	return namespace, pod, container, iface, parsed, true
+}
+
+func ratePerSec(curr, prev float64, elapsed float64) *int64 {
+	if curr < prev || elapsed <= 0 {
+		return nil
+	}
+	rate := math.Round((curr - prev) / elapsed)
+	if !finite(rate) || rate > float64(math.MaxInt64) {
+		return nil
+	}
+	v := int64(rate)
+	return &v
+}
 
 func (m *MetricsCollector) samples(ctx context.Context, payloads [][]byte, at time.Time) ([]MetricSample, error) {
+	return m.samplesWithCadvisor(ctx, payloads, nil, at)
+}
+
+func (m *MetricsCollector) samplesWithCadvisor(ctx context.Context, payloads [][]byte, cadvisorPayloads [][]byte, at time.Time) ([]MetricSample, error) {
 	values := map[scrapeKey]*resourceValues{}
 	for _, data := range payloads {
 		nodeValues := map[scrapeKey]*resourceValues{}
@@ -407,6 +648,21 @@ func (m *MetricsCollector) samples(ctx context.Context, payloads [][]byte, at ti
 			}
 		}
 	}
+	netMap := map[podKey]*netValues{}
+	diskMap := map[scrapeKey]*diskValues{}
+	for _, data := range cadvisorPayloads {
+		nodeNets, nodeDisks := parseCadvisorIO(data, m.adapter.config.RuntimeNamespace)
+		for key, entry := range nodeNets {
+			if _, exists := netMap[key]; !exists {
+				netMap[key] = entry
+			}
+		}
+		for key, entry := range nodeDisks {
+			if _, exists := diskMap[key]; !exists {
+				diskMap[key] = entry
+			}
+		}
+	}
 	// 受管 pod 可能分布在按空间派生的多个运行命名空间：按平台标签集群级列出。
 	pods, err := m.adapter.client.CoreV1().Pods("").List(ctx, metav1.ListOptions{LabelSelector: labels.SelectorFromSet(map[string]string{LabelManaged: "worker", LabelNodeUID: string(m.adapter.config.Node.UID)}).String()})
 	if err != nil {
@@ -415,6 +671,8 @@ func (m *MetricsCollector) samples(ctx context.Context, payloads [][]byte, at ti
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	next := map[metricIdentity]cpuPoint{}
+	nextNet := map[types.UID]netIOPoint{}
+	nextDisk := map[metricIdentity]diskIOPoint{}
 	result := []MetricSample{}
 	for _, pod := range pods.Items {
 		if pod.UID == "" || terminalPod(&pod) || !validIdentity(pod.Labels[LabelApplication]) || !validIdentity(pod.Labels[LabelRelease]) || !validIdentity(pod.Labels[LabelWorkspace]) {
@@ -441,9 +699,37 @@ func (m *MetricsCollector) samples(ctx context.Context, payloads [][]byte, at ti
 			}
 			next[key] = point
 		}
+		if netEntry := netMap[podKey{pod.Namespace, pod.Name}]; netEntry != nil && (netEntry.hasRx || netEntry.hasTx) {
+			point := netIOPoint{rx: netEntry.rx, tx: netEntry.tx, hasRx: netEntry.hasRx, hasTx: netEntry.hasTx, at: at}
+			if prev, ok := m.previousNet[pod.UID]; ok {
+				elapsed := at.Sub(prev.at).Seconds()
+				if netEntry.hasRx && prev.hasRx {
+					sample.NetworkRxBytesPerSec = ratePerSec(netEntry.rx, prev.rx, elapsed)
+				}
+				if netEntry.hasTx && prev.hasTx {
+					sample.NetworkTxBytesPerSec = ratePerSec(netEntry.tx, prev.tx, elapsed)
+				}
+			}
+			nextNet[pod.UID] = point
+		}
+		if diskEntry := diskMap[scrapeKey{pod.Namespace, pod.Name, "app"}]; diskEntry != nil && entry.start != nil && *entry.start > 0 && (diskEntry.hasRead || diskEntry.hasWrite) {
+			point := diskIOPoint{read: diskEntry.read, write: diskEntry.write, hasRead: diskEntry.hasRead, hasWrite: diskEntry.hasWrite, start: *entry.start, at: at}
+			if prev, ok := m.previousDisk[key]; ok && prev.start == point.start {
+				elapsed := at.Sub(prev.at).Seconds()
+				if diskEntry.hasRead && prev.hasRead {
+					sample.DiskReadBytesPerSec = ratePerSec(diskEntry.read, prev.read, elapsed)
+				}
+				if diskEntry.hasWrite && prev.hasWrite {
+					sample.DiskWriteBytesPerSec = ratePerSec(diskEntry.write, prev.write, elapsed)
+				}
+			}
+			nextDisk[key] = point
+		}
 		result = append(result, sample)
 	}
 	// 失败/缺测/容器消失不补0；缺少连续身份或counter重置后重新建立基线。
 	m.previous = next
+	m.previousNet = nextNet
+	m.previousDisk = nextDisk
 	return result, nil
 }

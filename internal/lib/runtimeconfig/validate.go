@@ -40,6 +40,9 @@ func Validate(input Input) (Input, error) {
 		if !validProbeTiming(input.Probe) {
 			return input, errors.New("探针时间或失败阈值超出允许范围")
 		}
+		if err := validateProbeOverrides(input.Type, input.Probe); err != nil {
+			return input, err
+		}
 		if err := validateExtraPorts(input.Port, input.ExtraPorts); err != nil {
 			return input, err
 		}
@@ -63,10 +66,13 @@ func Validate(input Input) (Input, error) {
 		if !validProbeTiming(input.Probe) {
 			return input, errors.New("探针时间或失败阈值超出允许范围")
 		}
+		if err := validateProbeOverrides(input.Type, input.Probe); err != nil {
+			return input, err
+		}
 		if err := validateExtraPorts(input.Port, input.ExtraPorts); err != nil {
 			return input, err
 		}
-	} else if input.Port != 0 || input.Probe.Path != "" || len(input.Domains) > 0 || len(input.ExtraPorts) > 0 {
+	} else if input.Port != 0 || input.Probe.Path != "" || input.Probe.Readiness != nil || input.Probe.Liveness != nil || input.Probe.Startup != nil || len(input.Domains) > 0 || len(input.ExtraPorts) > 0 {
 		return input, errors.New("后台进程不能配置HTTP端口、探针、域名或附加端口")
 	}
 	r := input.Resources
@@ -170,6 +176,93 @@ func validProbeTiming(p Probe) bool {
 		p.PeriodSeconds >= 1 && p.PeriodSeconds <= 300 &&
 		p.TimeoutSeconds >= 1 && p.TimeoutSeconds <= 30 &&
 		p.FailureThreshold >= 1 && p.FailureThreshold <= 30
+}
+
+func validProbePath(value string) bool {
+	return value != "" && strings.HasPrefix(value, "/") && !strings.ContainsAny(value, "?#\r\n\x00") && len(value) <= 1024
+}
+
+func validateProbeOverride(runtimeType string, ov *ProbeOverride) error {
+	if ov == nil {
+		return nil
+	}
+	if runtimeType == TypeWorker {
+		return errors.New("后台进程不能配置探针覆盖")
+	}
+	if ov.Disabled {
+		return nil
+	}
+	if runtimeType == TypeHTTP {
+		if ov.Path != "" && !validProbePath(ov.Path) {
+			return errors.New("探针路径必须为不含查询或片段的绝对HTTP路径")
+		}
+	} else if ov.Path != "" {
+		return errors.New("TCP服务使用TCP探针，不能配置HTTP路径")
+	}
+	if ov.InitialDelaySeconds < 0 || ov.InitialDelaySeconds > 600 ||
+		(ov.PeriodSeconds != 0 && (ov.PeriodSeconds < 1 || ov.PeriodSeconds > 300)) ||
+		(ov.TimeoutSeconds != 0 && (ov.TimeoutSeconds < 1 || ov.TimeoutSeconds > 30)) ||
+		(ov.FailureThreshold != 0 && (ov.FailureThreshold < 1 || ov.FailureThreshold > 30)) {
+		return errors.New("探针时间或失败阈值超出允许范围")
+	}
+	return nil
+}
+
+func validateProbeOverrides(runtimeType string, p Probe) error {
+	for _, ov := range []*ProbeOverride{p.Readiness, p.Liveness, p.Startup} {
+		if err := validateProbeOverride(runtimeType, ov); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ResolveProbes computes the effective readiness, liveness, and startup probes
+// for a runtime config view. A nil return value means that probe is disabled or
+// not applicable (e.g. WORKER). Without overrides, behavior matches the
+// historical single-probe contract with startup failureThreshold defaulting to 30.
+func ResolveProbes(v View) (readiness, liveness, startup *ResolvedProbe) {
+	if v.Type != TypeHTTP && v.Type != TypeTCP {
+		return nil, nil, nil
+	}
+	readiness = resolveSingleProbe(v.Probe, v.Probe.Readiness, 0)
+	liveness = resolveSingleProbe(v.Probe, v.Probe.Liveness, 0)
+	startup = resolveSingleProbe(v.Probe, v.Probe.Startup, 30)
+	return readiness, liveness, startup
+}
+
+func resolveSingleProbe(base Probe, ov *ProbeOverride, defaultFailureThreshold int32) *ResolvedProbe {
+	if ov != nil && ov.Disabled {
+		return nil
+	}
+	res := &ResolvedProbe{
+		Path:                base.Path,
+		InitialDelaySeconds: base.InitialDelaySeconds,
+		PeriodSeconds:       base.PeriodSeconds,
+		TimeoutSeconds:      base.TimeoutSeconds,
+		FailureThreshold:    base.FailureThreshold,
+	}
+	if defaultFailureThreshold > 0 {
+		res.FailureThreshold = defaultFailureThreshold
+	}
+	if ov != nil {
+		if ov.Path != "" {
+			res.Path = ov.Path
+		}
+		if ov.InitialDelaySeconds > 0 {
+			res.InitialDelaySeconds = ov.InitialDelaySeconds
+		}
+		if ov.PeriodSeconds > 0 {
+			res.PeriodSeconds = ov.PeriodSeconds
+		}
+		if ov.TimeoutSeconds > 0 {
+			res.TimeoutSeconds = ov.TimeoutSeconds
+		}
+		if ov.FailureThreshold > 0 {
+			res.FailureThreshold = ov.FailureThreshold
+		}
+	}
+	return res
 }
 
 // validateExtraPorts checks the additional ClusterIP ports allowed on HTTP

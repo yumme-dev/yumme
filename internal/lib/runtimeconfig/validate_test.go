@@ -320,3 +320,73 @@ func TestValidateVolumesRequireSingleReplica(t *testing.T) {
 		mustFail(t, in)
 	}
 }
+
+func TestValidateProbeOverridesAndResolveProbes(t *testing.T) {
+	// Default HTTP view without overrides keeps startup failureThreshold=30.
+	base := httpBase()
+	mustOK(t, base)
+	r, l, s := ResolveProbes(View{Type: TypeHTTP, Probe: base.Probe})
+	if r == nil || l == nil || s == nil {
+		t.Fatalf("expected all three probes resolved: r=%+v l=%+v s=%+v", r, l, s)
+	}
+	if r.Path != "/health" || r.FailureThreshold != 3 || l.FailureThreshold != 3 || s.FailureThreshold != 30 {
+		t.Fatalf("unexpected default resolved probes: r=%+v l=%+v s=%+v", r, l, s)
+	}
+
+	// Custom per-probe overrides and disabling startup probe.
+	custom := httpBase()
+	custom.Probe.Readiness = &ProbeOverride{Path: "/readyz", PeriodSeconds: 5, TimeoutSeconds: 1, FailureThreshold: 2}
+	custom.Probe.Liveness = &ProbeOverride{Path: "/livez", InitialDelaySeconds: 15}
+	custom.Probe.Startup = &ProbeOverride{Disabled: true}
+	out := mustOK(t, custom)
+	r, l, s = ResolveProbes(View{Type: TypeHTTP, Probe: out.Probe})
+	if r == nil || r.Path != "/readyz" || r.PeriodSeconds != 5 || r.TimeoutSeconds != 1 || r.FailureThreshold != 2 {
+		t.Fatalf("unexpected readiness override: %+v", r)
+	}
+	if l == nil || l.Path != "/livez" || l.InitialDelaySeconds != 15 || l.PeriodSeconds != 10 {
+		t.Fatalf("unexpected liveness override: %+v", l)
+	}
+	if s != nil {
+		t.Fatalf("disabled startup probe must resolve to nil: %+v", s)
+	}
+
+	// Disabled override allows empty path and zero timings.
+	disabled := httpBase()
+	disabled.Probe.Liveness = &ProbeOverride{Disabled: true}
+	mustOK(t, disabled)
+
+	// Invalid HTTP override path or out-of-range timing fails validation.
+	for _, ov := range []*ProbeOverride{
+		{Path: "relative"},
+		{Path: "/ok?a=1"},
+		{PeriodSeconds: 301},
+		{TimeoutSeconds: 31},
+		{FailureThreshold: 31},
+		{InitialDelaySeconds: 601},
+	} {
+		bad := httpBase()
+		bad.Probe.Readiness = ov
+		mustFail(t, bad)
+	}
+
+	// TCP allows timing overrides and disabling, rejects HTTP path.
+	tcpOK := tcpBase()
+	tcpOK.Probe.Startup = &ProbeOverride{FailureThreshold: 20}
+	tcpOK.Probe.Liveness = &ProbeOverride{Disabled: true}
+	tcpOut := mustOK(t, tcpOK)
+	r, l, s = ResolveProbes(View{Type: TypeTCP, Probe: tcpOut.Probe})
+	if r == nil || l != nil || s == nil || s.FailureThreshold != 20 {
+		t.Fatalf("unexpected TCP resolved probes: r=%+v l=%+v s=%+v", r, l, s)
+	}
+	tcpBad := tcpBase()
+	tcpBad.Probe.Readiness = &ProbeOverride{Path: "/ready"}
+	mustFail(t, tcpBad)
+
+	// WORKER rejects any probe override and resolves to (nil, nil, nil).
+	wBad := workerBase()
+	wBad.Probe.Readiness = &ProbeOverride{Disabled: true}
+	mustFail(t, wBad)
+	if wr, wl, ws := ResolveProbes(View{Type: TypeWorker}); wr != nil || wl != nil || ws != nil {
+		t.Fatalf("worker must resolve no probes: r=%+v l=%+v s=%+v", wr, wl, ws)
+	}
+}

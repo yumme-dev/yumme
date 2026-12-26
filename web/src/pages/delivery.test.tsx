@@ -300,4 +300,22 @@ describe("直接镜像部署与 Git 自动部署", () => {
     await user.click(screen.getByRole("button", { name: "前往创建构建密钥" }));
     expect(await screen.findByRole("heading", { name: "本应用构建密钥" })).toBeTruthy();
   });
+
+  it("直接部署镜像输入框在失焦为空或含空格时立即显示中文纠偏提示", async () => {
+    transport();
+    mount("/w/w1/apps/a1/deployments?deploy=open");
+    const user = userEvent.setup();
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("tab", { name: "直接部署镜像" }));
+    const imageInput = within(dialog).getByLabelText("镜像引用");
+    await user.click(imageInput);
+    await user.tab();
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("请填写要部署的镜像引用");
+    expect(imageInput.getAttribute("aria-invalid")).toBe("true");
+    await user.type(imageInput, "nginx alpine");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("镜像引用不能包含空格");
+    await user.clear(imageInput);
+    await user.type(imageInput, "nginx:alpine");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
 });

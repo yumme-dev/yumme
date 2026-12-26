@@ -5,7 +5,7 @@ import { z } from "zod";
 import { IdentityService } from "../gen/platform/v1/identity_pb";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
-import { ConfirmAction, DataForm, DataTable, Empty, Heading, QueryState, SecretOnce, passwordSchema, required } from "../components/console-kit";
+import { ConfirmAction, DataForm, DataTable, Empty, Heading, QueryState, SecretOnce, passwordSchema } from "../components/console-kit";
 import { CopyableValue } from "../components/copyable-value";
 import { RelativeTime } from "../components/relative-time";
 import { SidebarLayout } from "../components/sidebar-layout";
@@ -95,9 +95,31 @@ export function AccountPage({ tokens = false }: { tokens?: boolean }) {
             </div>
             <DataForm
               fields={[
-                { name: "oldPassword", label: "当前密码", type: "password", schema: required, autoComplete: "current-password" },
-                { name: "newPassword", label: "新密码", type: "password", schema: passwordSchema, hint: "12～128 个字节。", autoComplete: "new-password" },
-                { name: "confirm", label: "确认新密码", type: "password", schema: required, autoComplete: "new-password" },
+                {
+                  name: "oldPassword",
+                  label: "当前密码",
+                  type: "password",
+                  required: true,
+                  schema: z.string().min(1, "请填写当前密码。"),
+                  autoComplete: "current-password",
+                },
+                {
+                  name: "newPassword",
+                  label: "新密码",
+                  type: "password",
+                  required: true,
+                  schema: passwordSchema,
+                  hint: "12～128 个字节。",
+                  autoComplete: "new-password",
+                },
+                {
+                  name: "confirm",
+                  label: "确认新密码",
+                  type: "password",
+                  required: true,
+                  schema: z.string().min(1, "请再次输入新密码以确认。"),
+                  autoComplete: "new-password",
+                },
               ]}
               submitLabel="更新密码并重新登录"
               onSubmit={async (values) => {
@@ -141,11 +163,22 @@ function TokensPage() {
           toastSuccess="个人访问令牌已创建，请立即保存"
           onCancel={() => setOpen(false)}
           fields={[
-            { name: "name", label: "令牌名称", placeholder: "例如 laptop-cli", schema: required.max(100, "最多 100 字符") },
+            {
+              name: "name",
+              label: "令牌名称",
+              placeholder: "例如 laptop-cli",
+              required: true,
+              schema: z
+                .string()
+                .trim()
+                .min(1, "请填写令牌名称（例如 laptop-cli）。")
+                .max(100, "令牌名称不能超过 100 个字符，请精简后重试。"),
+            },
             {
               name: "days",
               label: "有效期",
               value: "30",
+              required: true,
               options: [
                 { value: "7", label: "7 天" },
                 { value: "30", label: "30 天" },

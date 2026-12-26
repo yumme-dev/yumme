@@ -320,4 +320,36 @@ describe("全局管理 · 应用模板目录", () => {
     expect(calls.DeleteTemplate![0]).toMatchObject({ templateId: "whoami", expectedRevision: 1n });
     await waitFor(() => expect(calls.ListTemplates!.length).toBeGreaterThan(1));
   });
+
+  it("新建模板弹窗渲染必填红星并在失焦时校验空值、非法 JSON 与非法排序值", async () => {
+    const user = userEvent.setup();
+    mountTemplatesPage({
+      ListTemplates: () => ({ templates: [builtinPostgres] }),
+    });
+
+    await screen.findByRole("heading", { name: "应用模板" });
+    await user.click(screen.getByRole("button", { name: "新建模板" }));
+    const dialog = await screen.findByRole("dialog");
+
+    expect(within(dialog).getByText("模板声明（JSON 或 YAML）").parentElement?.textContent).toContain("*");
+    expect(within(dialog).getByText("排序值").parentElement?.textContent).toContain("*");
+
+    const specInput = within(dialog).getByLabelText("模板声明");
+    await user.click(specInput);
+    await user.tab();
+    expect(await within(dialog).findByText(/请填写模板声明（JSON 或 YAML）/)).toBeTruthy();
+    expect(specInput.getAttribute("aria-invalid")).toBe("true");
+
+    fireEvent.change(specInput, { target: { value: "{ bad json" } });
+    expect(await within(dialog).findByText(/JSON 语法有误/)).toBeTruthy();
+
+    await user.click(within(dialog).getByRole("button", { name: "填入示例 JSON" }));
+    expect(specInput.getAttribute("aria-invalid")).toBe("false");
+
+    const sortInput = within(dialog).getByLabelText("排序值");
+    await user.clear(sortInput);
+    await user.tab();
+    expect(await within(dialog).findByText(/排序值须为 0～1000000 之间的整数/)).toBeTruthy();
+    expect(sortInput.getAttribute("aria-invalid")).toBe("true");
+  });
 });

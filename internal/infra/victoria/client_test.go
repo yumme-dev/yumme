@@ -642,7 +642,7 @@ func TestClientMetricExportRoundTrip(t *testing.T) {
 	}
 	selector := params.Get("match[]")
 	for _, want := range []string{
-		`__name__=~"^yumme_runtime_(cpu_nano_cores|cpu_window_millis|memory_working_set_bytes)$"`,
+		`__name__=~"` + metricNamesRegex + `"`,
 		`workspace_id="ws"`,
 		`application_id="app"`,
 	} {
@@ -753,7 +753,7 @@ func TestRuntimeMetricSelectorRegexMatcher(t *testing.T) {
 	// equality matcher would compare the whole series name against the regex
 	// text and select nothing.
 	for _, want := range []string{
-		`__name__=~"^yumme_runtime_(cpu_nano_cores|cpu_window_millis|memory_working_set_bytes)$"`,
+		`__name__=~"` + metricNamesRegex + `"`,
 		`workspace_id="ws"`,
 		`application_id="app"`,
 	} {
@@ -1013,5 +1013,103 @@ func TestMemoryStoreMissingScope(t *testing.T) {
 	}
 	if _, err := store.QueryRuntimeMetrics(ctx, RuntimeMetricQuery{}); !errors.Is(err, ErrMissingScope) {
 		t.Fatalf("QueryRuntimeMetrics scope = %v", err)
+	}
+}
+
+func TestRuntimeMetricOptionalIOSeriesAndZeroPreservation(t *testing.T) {
+	int64Ptr := func(v int64) *int64 { return &v }
+	var capturedBody string
+	ts := testTime
+	tsMillis := ts.UnixMilli()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case importPath:
+			raw, _ := io.ReadAll(r.Body)
+			capturedBody = string(raw)
+			w.WriteHeader(http.StatusNoContent)
+		case exportPath:
+			w.Header().Set("Content-Type", "application/stream+json")
+			lines := []string{
+				fmt.Sprintf(`{"metric":{"__name__":"%s","workspace_id":"ws","application_id":"app","release_id":"rel","generation":"1","pod_uid":"pod-io"},"values":["100"],"timestamps":[%d]}`, MetricCPUNanoCores, tsMillis),
+				fmt.Sprintf(`{"metric":{"__name__":"%s","workspace_id":"ws","application_id":"app","release_id":"rel","generation":"1","pod_uid":"pod-io"},"values":["1000"],"timestamps":[%d]}`, MetricCPUWindowMillis, tsMillis),
+				fmt.Sprintf(`{"metric":{"__name__":"%s","workspace_id":"ws","application_id":"app","release_id":"rel","generation":"1","pod_uid":"pod-io"},"values":["2048"],"timestamps":[%d]}`, MetricMemoryWorkingSetBytes, tsMillis),
+				fmt.Sprintf(`{"metric":{"__name__":"%s","workspace_id":"ws","application_id":"app","release_id":"rel","generation":"1","pod_uid":"pod-io"},"values":["0"],"timestamps":[%d]}`, MetricNetworkRxBytesPerSec, tsMillis),
+				fmt.Sprintf(`{"metric":{"__name__":"%s","workspace_id":"ws","application_id":"app","release_id":"rel","generation":"1","pod_uid":"pod-io"},"values":["512"],"timestamps":[%d]}`, MetricNetworkTxBytesPerSec, tsMillis),
+				fmt.Sprintf(`{"metric":{"__name__":"%s","workspace_id":"ws","application_id":"app","release_id":"rel","generation":"1","pod_uid":"pod-io"},"values":["1024"],"timestamps":[%d]}`, MetricDiskReadBytesPerSec, tsMillis),
+				fmt.Sprintf(`{"metric":{"__name__":"%s","workspace_id":"ws","application_id":"app","release_id":"rel","generation":"1","pod_uid":"pod-io"},"values":["0"],"timestamps":[%d]}`, MetricDiskWriteBytesPerSec, tsMillis),
+				fmt.Sprintf(`{"metric":{"__name__":"%s","workspace_id":"ws","application_id":"app","release_id":"rel","generation":"1","pod_uid":"pod-legacy"},"values":["50"],"timestamps":[%d]}`, MetricCPUNanoCores, tsMillis),
+				fmt.Sprintf(`{"metric":{"__name__":"%s","workspace_id":"ws","application_id":"app","release_id":"rel","generation":"1","pod_uid":"pod-legacy"},"values":["1000"],"timestamps":[%d]}`, MetricCPUWindowMillis, tsMillis),
+				fmt.Sprintf(`{"metric":{"__name__":"%s","workspace_id":"ws","application_id":"app","release_id":"rel","generation":"1","pod_uid":"pod-legacy"},"values":["1024"],"timestamps":[%d]}`, MetricMemoryWorkingSetBytes, tsMillis),
+			}
+			_, _ = io.WriteString(w, strings.Join(lines, "\n")+"\n")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{MetricsURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := client.WriteRuntimeMetric(ctx,
+		RuntimeMetricSample{
+			WorkspaceID: "ws", ApplicationID: "app", ReleaseID: "rel", Generation: 1, PodUID: "pod-io",
+			CPUNanoCores: 100, CPUWindowMillis: 1000, MemoryWorkingSetBytes: 2048,
+			NetworkRxBytesPerSec: int64Ptr(0), NetworkTxBytesPerSec: int64Ptr(512),
+			DiskReadBytesPerSec: int64Ptr(1024), DiskWriteBytesPerSec: int64Ptr(0),
+			CollectedAt: ts,
+		},
+		RuntimeMetricSample{
+			WorkspaceID: "ws", ApplicationID: "app", ReleaseID: "rel", Generation: 1, PodUID: "pod-legacy",
+			CPUNanoCores: 50, CPUWindowMillis: 1000, MemoryWorkingSetBytes: 1024,
+			CollectedAt: ts,
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(capturedBody, MetricNetworkRxBytesPerSec) || !strings.Contains(capturedBody, MetricDiskWriteBytesPerSec) {
+		t.Fatalf("expected measured 0 IO series to be emitted: %s", capturedBody)
+	}
+	if strings.Contains(capturedBody, `yumme_runtime_network_rx_bytes_per_sec{workspace_id="ws",application_id="app",release_id="rel",generation="1",pod_uid="pod-legacy"}`) {
+		t.Fatalf("nil IO fields must not be emitted: %s", capturedBody)
+	}
+
+	got, err := client.QueryRuntimeMetrics(ctx, RuntimeMetricQuery{WorkspaceID: "ws", ApplicationID: "app"})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("QueryRuntimeMetrics len=%d err=%v", len(got), err)
+	}
+	byPod := map[string]RuntimeMetricSample{}
+	for _, s := range got {
+		byPod[s.PodUID] = s
+	}
+	ioSample := byPod["pod-io"]
+	if ioSample.NetworkRxBytesPerSec == nil || *ioSample.NetworkRxBytesPerSec != 0 ||
+		ioSample.NetworkTxBytesPerSec == nil || *ioSample.NetworkTxBytesPerSec != 512 ||
+		ioSample.DiskReadBytesPerSec == nil || *ioSample.DiskReadBytesPerSec != 1024 ||
+		ioSample.DiskWriteBytesPerSec == nil || *ioSample.DiskWriteBytesPerSec != 0 {
+		t.Fatalf("unexpected IO sample round trip: %+v", ioSample)
+	}
+	legacy := byPod["pod-legacy"]
+	if legacy.NetworkRxBytesPerSec != nil || legacy.NetworkTxBytesPerSec != nil || legacy.DiskReadBytesPerSec != nil || legacy.DiskWriteBytesPerSec != nil {
+		t.Fatalf("legacy sample missing IO must stay nil: %+v", legacy)
+	}
+
+	// MemoryStore clones pointers and preserves nil vs measured zero.
+	mem := NewMemoryStore(10)
+	rx := int64(0)
+	tx := int64(256)
+	if err := mem.WriteRuntimeMetric(ctx, RuntimeMetricSample{
+		WorkspaceID: "ws", ApplicationID: "app", PodUID: "pod-mem",
+		NetworkRxBytesPerSec: &rx, NetworkTxBytesPerSec: &tx, CollectedAt: ts,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rx = 999
+	memGot, err := mem.QueryRuntimeMetrics(ctx, RuntimeMetricQuery{WorkspaceID: "ws", ApplicationID: "app"})
+	if err != nil || len(memGot) != 1 || memGot[0].NetworkRxBytesPerSec == nil || *memGot[0].NetworkRxBytesPerSec != 0 || memGot[0].DiskReadBytesPerSec != nil {
+		t.Fatalf("MemoryStore clone/optional mismatch: %+v err=%v", memGot, err)
 	}
 }

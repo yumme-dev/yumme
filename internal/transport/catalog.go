@@ -73,7 +73,16 @@ func catalogSubKey(key, suffix string) string {
 
 // catalogProbeMessage maps a runtimeconfig probe onto the shared proto probe.
 func catalogProbeMessage(probe runtimeconfig.Probe) *platformv1.RuntimeProbe {
-	return &platformv1.RuntimeProbe{Path: probe.Path, InitialDelaySeconds: probe.InitialDelaySeconds, PeriodSeconds: probe.PeriodSeconds, TimeoutSeconds: probe.TimeoutSeconds, FailureThreshold: probe.FailureThreshold}
+	return &platformv1.RuntimeProbe{
+		Path:                probe.Path,
+		InitialDelaySeconds: probe.InitialDelaySeconds,
+		PeriodSeconds:       probe.PeriodSeconds,
+		TimeoutSeconds:      probe.TimeoutSeconds,
+		FailureThreshold:    probe.FailureThreshold,
+		Readiness:           probeOverrideMessage(probe.Readiness),
+		Liveness:            probeOverrideMessage(probe.Liveness),
+		Startup:             probeOverrideMessage(probe.Startup),
+	}
 }
 
 // builtinEntry wraps a registry template into the catalog entry view; used

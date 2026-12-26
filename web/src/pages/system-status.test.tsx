@@ -185,6 +185,7 @@ describe("全局管理 · 系统组件只读观测与日志", () => {
     });
     expect(await screen.findByText("请先接入集群并完成注册。")).toBeTruthy();
     expect(screen.queryByText(/平台运行节点/)).toBeNull();
+    expect(screen.getByRole("button", { name: "接入检查" })).toBeTruthy();
     const links = screen.getAllByRole("link", { name: /前往集群管理/ });
     expect(links.length).toBeGreaterThanOrEqual(2);
     expect(links[0]!.getAttribute("href")).toBe("/platform/clusters");

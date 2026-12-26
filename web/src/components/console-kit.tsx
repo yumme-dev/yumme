@@ -205,18 +205,24 @@ export function DataForm({
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
   const allFields = useMemo(() => (groups?.length ? groups.flatMap((group) => group.fields) : fields ?? []), [fields, groups]);
   const values = useMemo(() => Object.fromEntries(allFields.map((f) => [f.name, f.value ?? ""])), [allFields]);
+  const formatIssueMessage = (field: FieldDefinition, message: string) => {
+    if (message === "请填写此项") {
+      return field.options ? `请选择${field.label}。` : `请填写${field.label}。`;
+    }
+    return message;
+  };
   const validateValues = (vals: Record<string, string>) => {
     const schema = z.record(z.string(), z.string()).superRefine((next, context) => {
       for (const field of allFields) {
         const result = (field.schema ?? z.string()).safeParse(next[field.name]);
         if (!result.success) {
           for (const issue of result.error.issues) {
-            context.addIssue({ code: "custom", path: [field.name], message: issue.message });
+            context.addIssue({ code: "custom", path: [field.name], message: formatIssueMessage(field, issue.message) });
           }
         }
       }
       if (next.confirm !== undefined && next.confirm !== (next.newPassword ?? next.password)) {
-        context.addIssue({ code: "custom", path: ["confirm"], message: "两次输入的密码不一致" });
+        context.addIssue({ code: "custom", path: ["confirm"], message: "两次输入的密码不一致，请重新确认。" });
       }
     });
     return schema.safeParse(vals);
@@ -253,11 +259,13 @@ export function DataForm({
     if (!def) return undefined;
     if (name === "confirm") {
       const target = form.getFieldValue("newPassword") ?? form.getFieldValue("password");
-      if (target !== undefined && nextValue !== target) return "两次输入的密码不一致";
+      if (target !== undefined && nextValue !== target) return "两次输入的密码不一致，请重新确认。";
     }
     if (!def.schema) return undefined;
     const parsed = def.schema.safeParse(nextValue);
-    return parsed.success ? undefined : parsed.error.issues.map((issue) => issue.message).join("；");
+    return parsed.success
+      ? undefined
+      : parsed.error.issues.map((issue) => formatIssueMessage(def, issue.message)).join("；");
   };
   const syncDirty = (changedName: string, nextValue: string) => {
     if (!warnOnDirty) return;
@@ -297,6 +305,34 @@ export function DataForm({
               const invalid = field.state.meta.errors.length > 0;
               const fieldID = `${id}-${definition.name}`;
               const isPassword = definition.type === "password";
+              const revalidateAfterChange = (nextValue: string) => {
+                if (field.state.meta.isTouched || field.state.meta.errors.length > 0) {
+                  const nextError = validateSingleField(definition.name, nextValue);
+                  form.setFieldMeta(definition.name, (prev) => ({
+                    ...prev,
+                    errorMap: {
+                      ...prev.errorMap,
+                      onBlur: nextError,
+                      onSubmit: undefined,
+                    },
+                  }));
+                }
+                if (
+                  (definition.name === "newPassword" || definition.name === "password") &&
+                  (form.getFieldMeta("confirm")?.isTouched || form.getFieldMeta("confirm")?.errors.length)
+                ) {
+                  const confirmValue = form.getFieldValue("confirm");
+                  const confirmError = confirmValue !== nextValue ? "两次输入的密码不一致，请重新确认。" : undefined;
+                  form.setFieldMeta("confirm", (prev) => ({
+                    ...prev,
+                    errorMap: {
+                      ...prev.errorMap,
+                      onBlur: confirmError,
+                      onSubmit: undefined,
+                    },
+                  }));
+                }
+              };
               const props = {
                 id: fieldID,
                 name: definition.name,
@@ -305,21 +341,23 @@ export function DataForm({
                 placeholder: definition.placeholder,
                 onBlur: field.handleBlur,
                 onChange: (event: { target: { value: string } }) => {
-                  field.handleChange(event.target.value);
+                  const nextValue = event.target.value;
+                  field.handleChange(nextValue);
+                  revalidateAfterChange(nextValue);
                   setSuccess(false);
-                  syncDirty(definition.name, event.target.value);
-                  onValuesChange?.(definition.name, event.target.value);
+                  syncDirty(definition.name, nextValue);
+                  onValuesChange?.(definition.name, nextValue);
                 },
                 "aria-invalid": invalid,
-                "aria-describedby": `${fieldID}-description`,
+                "aria-describedby": invalid || definition.hint ? `${fieldID}-description` : undefined,
                 "aria-required": definition.required === true,
               };
               return (
                 <div className="min-w-0 space-y-1.5">
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center">
                     <Label htmlFor={fieldID}>{definition.label}</Label>
                     {definition.required && (
-                      <span aria-hidden="true" className="text-sm leading-none text-destructive">
+                      <span aria-hidden="true" className="ml-0.5 text-sm leading-none text-destructive">
                         *
                       </span>
                     )}
@@ -333,6 +371,9 @@ export function DataForm({
                         <Select
                           value={field.state.value}
                           disabled={disabled || definition.readOnly}
+                          onOpenChange={(open) => {
+                            if (!open) field.handleBlur();
+                          }}
                           onValueChange={(nextValue) => {
                             field.handleChange(nextValue);
                             field.handleBlur();
@@ -344,7 +385,7 @@ export function DataForm({
                           <SelectTrigger
                             id={fieldID}
                             aria-invalid={invalid}
-                            aria-describedby={`${fieldID}-description`}
+                            aria-describedby={invalid || definition.hint ? `${fieldID}-description` : undefined}
                             aria-required={definition.required === true}
                             onBlur={field.handleBlur}
                           >
@@ -398,6 +439,7 @@ export function DataForm({
                   {(invalid || definition.hint) && (
                     <div
                       id={`${fieldID}-description`}
+                      role={invalid ? "alert" : undefined}
                       className={`text-xs leading-relaxed ${invalid ? "text-destructive" : "text-muted-foreground"}`}
                     >
                       {invalid

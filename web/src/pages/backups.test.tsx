@@ -174,6 +174,46 @@ describe("数据库备份与恢复", () => {
     expect(await screen.findByText("还没有备份记录")).toBeTruthy();
   });
 
+  it("定时策略表单必填项失焦立即校验并展示字段级中文纠偏提示", async () => {
+    transport();
+    mount("/w/w1/apps/a1/backups");
+    await screen.findByRole("region", { name: "定时备份策略" });
+    const user = userEvent.setup();
+    const cronInput = screen.getByLabelText("Cron 表达式") as HTMLInputElement;
+    await user.clear(cronInput);
+    await user.type(cronInput, "0 2 *");
+    await user.tab();
+    expect((await screen.findByText(/Cron 表达式必须为 5 段格式/)).getAttribute("role")).toBe("alert");
+    expect(cronInput.getAttribute("aria-invalid")).toBe("true");
+    await user.clear(cronInput);
+    await user.type(cronInput, "0 2 * * *");
+    expect(screen.queryByText(/Cron 表达式必须为 5 段格式/)).toBeNull();
+
+    const retentionInput = screen.getByLabelText("保留份数") as HTMLInputElement;
+    await user.clear(retentionInput);
+    await user.type(retentionInput, "99");
+    await user.tab();
+    expect((await screen.findByText(/保留份数须在 1～90 之间/)).getAttribute("role")).toBe("alert");
+    expect(retentionInput.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("恢复弹窗应用名称失焦为空或不一致时立即提示原因与改法", async () => {
+    transport((name) => (name === "ListBackups" ? { backups: [backupRecord()], nextCursor: "" } : undefined));
+    mount("/w/w1/apps/a1/backups");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "恢复" }));
+    const dialog = screen.getByRole("dialog");
+    const input = within(dialog).getByLabelText("输入应用名称「my-app」以确认恢复");
+    await user.click(input);
+    await user.tab();
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("请输入完整应用名称「my-app」以确认恢复");
+    await user.type(input, "wrong");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("不一致");
+    await user.clear(input);
+    await user.type(input, "my-app");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
   it("修改定时备份策略未保存时离开触发确认弹窗", async () => {
     transport();
     mount("/w/w1/apps/a1/backups");

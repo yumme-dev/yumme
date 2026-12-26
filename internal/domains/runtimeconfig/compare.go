@@ -50,11 +50,19 @@ func (s *Service) CompareForSlot(ctx context.Context, p authorization.Principal,
 		if err != nil {
 			return err
 		}
+		baseProbeChanged := a.Probe.Path != b.Probe.Path ||
+			a.Probe.InitialDelaySeconds != b.Probe.InitialDelaySeconds ||
+			a.Probe.PeriodSeconds != b.Probe.PeriodSeconds ||
+			a.Probe.TimeoutSeconds != b.Probe.TimeoutSeconds ||
+			a.Probe.FailureThreshold != b.Probe.FailureThreshold
 		for _, field := range []struct {
 			name    string
 			changed bool
 		}{
-			{"type", a.Type != b.Type}, {"port", a.Port != b.Port}, {"probe", a.Probe != b.Probe},
+			{"type", a.Type != b.Type}, {"port", a.Port != b.Port}, {"probe", baseProbeChanged},
+			{"probe_readiness", !probeOverrideEqual(a.Probe.Readiness, b.Probe.Readiness)},
+			{"probe_liveness", !probeOverrideEqual(a.Probe.Liveness, b.Probe.Liveness)},
+			{"probe_startup", !probeOverrideEqual(a.Probe.Startup, b.Probe.Startup)},
 			{"command", !slices.Equal(a.Command, b.Command)}, {"args", !slices.Equal(a.Args, b.Args)},
 			{"domains", !slices.Equal(a.Domains, b.Domains)}, {"resources", a.Resources != b.Resources},
 			{"volumes", !slices.Equal(a.Volumes, b.Volumes)}, {"confirmed", base.Confirmed != target.Confirmed},
@@ -126,6 +134,13 @@ func (s *Service) CompareForSlot(ctx context.Context, p authorization.Principal,
 		return changes[i].Name < changes[j].Name
 	})
 	return changes, nil
+}
+
+func probeOverrideEqual(a, b *runtimeconfig.ProbeOverride) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func (s *Service) compareSecret(ws, app, deploymentName, kind string, base, target int64, a, b secretValue) (bool, error) {

@@ -23,6 +23,7 @@ import {
   Search,
   Settings2,
   SlidersHorizontal,
+  Trash2,
   UserPlus,
   Users,
   X,
@@ -41,6 +42,7 @@ import { InventoryService } from "../gen/platform/v1/inventory_pb";
 import { CatalogService, type CatalogTemplate } from "../gen/platform/v1/catalog_pb";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
+import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
@@ -57,6 +59,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
@@ -218,6 +221,22 @@ export function CreateWorkspaceDialog({
   const [description, setDescription] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; slug?: string; description?: string }>({});
+
+  function validateWsField(field: "name" | "slug" | "description", value: string): string {
+    if (field === "name") {
+      if (!value.trim()) return "请填写工作空间名称（例如：核心业务）。";
+      const res = required.max(100, "名称最多 100 字符，请精简后重试。").safeParse(value);
+      return res.success ? "" : res.error.issues[0]?.message ?? "请填写工作空间名称";
+    }
+    if (field === "slug") {
+      if (!value.trim()) return "请填写空间标识（小写字母开头，仅含小写字母、数字与中划线，如 core-apps）。";
+      const res = resourceName.safeParse(value);
+      return res.success ? "" : res.error.issues[0]?.message ?? "空间标识格式不符合要求";
+    }
+    if (value.length > 2000) return "说明最多 2000 字符，请精简后重试。";
+    return "";
+  }
 
   function reset() {
     setName("");
@@ -225,31 +244,21 @@ export function CreateWorkspaceDialog({
     setSlugEdited(false);
     setDescription("");
     setError("");
+    setFieldErrors({});
   }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (pending) return;
-    if (!name.trim()) {
-      setError("请填写工作空间名称");
-      return;
-    }
-    const nameCheck = required.max(100, "名称最多 100 字符").safeParse(name);
-    if (!nameCheck.success) {
-      setError(nameCheck.error.issues[0]?.message ?? "请填写工作空间名称");
-      return;
-    }
-    if (!slug.trim()) {
-      setError("请填写空间标识（小写字母开头，仅含小写字母、数字与中划线）");
-      return;
-    }
-    const slugCheck = resourceName.safeParse(slug);
-    if (!slugCheck.success) {
-      setError(slugCheck.error.issues[0]?.message ?? "空间标识格式不符合要求");
-      return;
-    }
-    if (description.length > 2000) {
-      setError("说明最多 2000 字符");
+    const nextErrors = {
+      name: validateWsField("name", name),
+      slug: validateWsField("slug", slug),
+      description: validateWsField("description", description),
+    };
+    setFieldErrors(nextErrors);
+    const firstMsg = nextErrors.name || nextErrors.slug || nextErrors.description;
+    if (firstMsg) {
+      setError(firstMsg);
       return;
     }
     setPending(true);
@@ -301,15 +310,27 @@ export function CreateWorkspaceDialog({
             <Input
               id="create-ws-name"
               aria-required="true"
+              aria-invalid={Boolean(fieldErrors.name)}
               value={name}
               placeholder="例如 核心业务"
               disabled={pending}
+              onBlur={() => setFieldErrors((prev) => ({ ...prev, name: validateWsField("name", name) }))}
               onChange={(event) => {
                 const next = event.target.value;
                 setName(next);
-                if (!slugEdited) setSlug(suggestSlug(next));
+                if (fieldErrors.name) setFieldErrors((prev) => ({ ...prev, name: validateWsField("name", next) }));
+                if (!slugEdited) {
+                  const suggested = suggestSlug(next);
+                  setSlug(suggested);
+                  if (fieldErrors.slug) setFieldErrors((prev) => ({ ...prev, slug: validateWsField("slug", suggested) }));
+                }
               }}
             />
+            {fieldErrors.name && (
+              <p role="alert" className="text-xs text-destructive">
+                {fieldErrors.name}
+              </p>
+            )}
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center gap-1">
@@ -321,32 +342,53 @@ export function CreateWorkspaceDialog({
             <Input
               id="create-ws-slug"
               aria-required="true"
+              aria-invalid={Boolean(fieldErrors.slug)}
               value={slug}
               placeholder="例如 core-apps"
               disabled={pending}
               className="font-mono text-sm"
+              onBlur={() => setFieldErrors((prev) => ({ ...prev, slug: validateWsField("slug", slug) }))}
               onChange={(event) => {
-                setSlug(event.target.value);
+                const next = event.target.value;
+                setSlug(next);
                 setSlugEdited(true);
+                if (fieldErrors.slug) setFieldErrors((prev) => ({ ...prev, slug: validateWsField("slug", next) }));
               }}
             />
-            <p className="text-xs text-muted-foreground">
-              {name.trim() && !slugEdited && !suggestSlug(name)
-                ? "当前名称不含可自动转换的英文或数字，请手动输入小写字母开头的英文标识。"
-                : "小写字母开头，支持小写字母、数字与中划线，最长 30 位且全局唯一。"}
-            </p>
+            {fieldErrors.slug ? (
+              <p role="alert" className="text-xs text-destructive">
+                {fieldErrors.slug}
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {name.trim() && !slugEdited && !suggestSlug(name)
+                  ? "当前名称不含可自动转换的英文或数字，请手动输入小写字母开头的英文标识。"
+                  : "小写字母开头，支持小写字母、数字与中划线，最长 30 位且全局唯一。"}
+              </p>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="create-ws-desc">空间说明</Label>
             <Textarea
               id="create-ws-desc"
               rows={3}
+              aria-invalid={Boolean(fieldErrors.description)}
               value={description}
               disabled={pending}
               placeholder="选填；简要说明此空间的业务职责"
               className="min-h-[72px]"
-              onChange={(event) => setDescription(event.target.value)}
+              onBlur={() => setFieldErrors((prev) => ({ ...prev, description: validateWsField("description", description) }))}
+              onChange={(event) => {
+                const next = event.target.value;
+                setDescription(next);
+                if (fieldErrors.description) setFieldErrors((prev) => ({ ...prev, description: validateWsField("description", next) }));
+              }}
             />
+            {fieldErrors.description && (
+              <p role="alert" className="text-xs text-destructive">
+                {fieldErrors.description}
+              </p>
+            )}
           </div>
           {error && <Notice tone="error">{error}</Notice>}
           <div className="flex justify-end gap-2 pt-2">
@@ -392,13 +434,28 @@ function CreateApplicationDialog({
   const [version, setVersion] = useState("");
   const [storage, setStorage] = useState("");
   const [overrides, setOverrides] = useState<Record<string, string>>({});
+  const [plainErrors, setPlainErrors] = useState<{ SOURCE?: string; IMAGE?: string }>({});
+  const [tplErrors, setTplErrors] = useState<{ name?: string; storage?: string }>({});
   const idempotency = useRef({ fingerprint: "", key: "" });
+  const validateAppName = (raw: string) => {
+    const res = resourceName.safeParse(raw);
+    return res.success ? "" : res.error.issues[0]?.message ?? "请填写应用名称";
+  };
+  const validateTplStorage = (raw: string) => {
+    if (!selected?.volumes.length) return "";
+    if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > 100) {
+      return "存储容量必须为 1～100 GiB 的整数。";
+    }
+    return "";
+  };
 
   function reset() {
     setSourceName("");
     setImageName("");
     setMode("source");
     setError("");
+    setPlainErrors({});
+    setTplErrors({});
     setCategory("");
     setSelected(undefined);
     setTplName("");
@@ -528,6 +585,7 @@ function CreateApplicationDialog({
     const inputId = deployMode === "SOURCE" ? "create-app-name-source" : "create-app-name-image";
     const value = deployMode === "SOURCE" ? sourceName : imageName;
     const setValue = deployMode === "SOURCE" ? setSourceName : setImageName;
+    const fieldError = plainErrors[deployMode];
     return (
       <form
         className="space-y-4"
@@ -547,12 +605,24 @@ function CreateApplicationDialog({
           <Input
             id={inputId}
             aria-required="true"
+            aria-invalid={Boolean(fieldError)}
             value={value}
             placeholder="例如 my-service"
             disabled={pending}
-            onChange={(event) => setValue(event.target.value)}
+            onBlur={() => setPlainErrors((prev) => ({ ...prev, [deployMode]: validateAppName(value) }))}
+            onChange={(event) => {
+              const next = event.target.value;
+              setValue(next);
+              if (fieldError) setPlainErrors((prev) => ({ ...prev, [deployMode]: validateAppName(next) }));
+            }}
           />
-          <p className="text-xs text-muted-foreground">小写字母开头，支持小写字母、数字和中划线，最长 30 位，创建后不可修改。</p>
+          {fieldError ? (
+            <p role="alert" className="text-xs text-destructive">
+              {fieldError}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">小写字母开头，支持小写字母、数字和中划线，最长 30 位，创建后不可修改。</p>
+          )}
         </div>
         <div className="flex justify-end gap-2">
           <Button
@@ -697,11 +767,22 @@ function CreateApplicationDialog({
                     <Input
                       id="tpl-app-name"
                       aria-required="true"
+                      aria-invalid={Boolean(tplErrors.name)}
                       value={tplName}
                       disabled={pending}
                       className="font-mono text-sm"
-                      onChange={(event) => setTplName(event.target.value)}
+                      onBlur={() => setTplErrors((prev) => ({ ...prev, name: validateAppName(tplName) }))}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        setTplName(next);
+                        if (tplErrors.name) setTplErrors((prev) => ({ ...prev, name: validateAppName(next) }));
+                      }}
                     />
+                    {tplErrors.name && (
+                      <p role="alert" className="text-xs text-destructive">
+                        {tplErrors.name}
+                      </p>
+                    )}
                   </div>
                   {selected.versions.length > 0 && (
                     <div className="space-y-1.5">
@@ -728,11 +809,23 @@ function CreateApplicationDialog({
                         type="number"
                         min={1}
                         max={100}
+                        aria-invalid={Boolean(tplErrors.storage)}
                         value={storage}
                         disabled={pending}
-                        onChange={(event) => setStorage(event.target.value)}
+                        onBlur={() => setTplErrors((prev) => ({ ...prev, storage: validateTplStorage(storage) }))}
+                        onChange={(event) => {
+                          const next = event.target.value;
+                          setStorage(next);
+                          if (tplErrors.storage) setTplErrors((prev) => ({ ...prev, storage: validateTplStorage(next) }));
+                        }}
                       />
-                      <p className="text-xs text-muted-foreground">挂载于 {selected.volumes[0].mountPath}，范围 1～100 GiB。</p>
+                      {tplErrors.storage ? (
+                        <p role="alert" className="text-xs text-destructive">
+                          {tplErrors.storage}
+                        </p>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">挂载于 {selected.volumes[0].mountPath}，范围 1～100 GiB。</p>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1751,6 +1844,8 @@ function AppIdentityHeader({
   const { activeDeployment, deployments, activeDeploymentName, setDeploymentName } = useApplicationDeployment();
   const [enableOpen, setEnableOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingDeployment, setEditingDeployment] = useState<ApplicationDeployment>();
+  const [deletingDeployment, setDeletingDeployment] = useState<ApplicationDeployment>();
   const summary = application.summary;
   const isHttpRuntime = summary?.runtimeType !== "TCP" && summary?.runtimeType !== "WORKER";
   const isSourceApp = application.deployMode !== "IMAGE" && application.deployMode !== "TEMPLATE";
@@ -1778,8 +1873,6 @@ function AppIdentityHeader({
     can(application, "app:write") ||
     can(application, "deploy:write");
   const showEnvBar = showEnvBarForPage && (environments.length > 0 || deployments.length > 0 || (envLoaded && canEnableEnv));
-
-  const isCompactSingleSlot = environments.length === 1 && deployments.length === 1 && deployments[0].slug === "default";
 
   return (
     <div className="space-y-3 border-b pb-4">
@@ -1911,12 +2004,24 @@ function AppIdentityHeader({
                         <SelectValue placeholder="选择部署实例" />
                       </SelectTrigger>
                       <SelectContent>
-                        {deployments.map((deployment) => (
-                          <SelectItem key={deployment.id} value={deployment.slug}>
-                            {deployment.name} ({deployment.slug})
-                            {deployment.clusterName ? ` · ${deployment.clusterName}` : ""}
-                          </SelectItem>
-                        ))}
+                        {deployments.map((deployment) => {
+                          const stateMeta = runtimeStateMeta(deployment.observedState);
+                          const replicaText =
+                            deployment.observedState && deployment.observedState !== "NOT_DEPLOYED"
+                              ? `${stateMeta.label} ${deployment.readyReplicas}/${deployment.desiredReplicas}`
+                              : stateMeta.label;
+                          return (
+                            <SelectItem key={deployment.id} value={deployment.slug}>
+                              {[
+                                `${deployment.name} (${deployment.slug})`,
+                                deployment.clusterName || "",
+                                replicaText,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </SelectItem>
+                          );
+                        })}
                       </SelectContent>
                     </Select>
                   </>
@@ -1926,37 +2031,43 @@ function AppIdentityHeader({
           </div>
           {canEnableEnv && (
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {isCompactSingleSlot ? (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button type="button" variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
-                      <MoreHorizontal className="size-3.5" aria-hidden="true" />
-                      管理部署与环境
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem onSelect={() => setCreateOpen(true)}>
-                      <Plus className="size-3.5" />
-                      新建部署
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => setEnableOpen(true)}>
-                      <Layers className="size-3.5" />
-                      启用环境
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ) : (
-                <>
-                  <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
+                    <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                    管理部署与环境
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {activeDeployment && (
+                    <>
+                      <DropdownMenuItem onSelect={() => setEditingDeployment(activeDeployment)}>
+                        <Pencil className="size-3.5" />
+                        编辑当前部署
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={activeDeployment.slug === "default"}
+                        className={activeDeployment.slug === "default" ? undefined : "text-destructive focus:text-destructive"}
+                        onSelect={() => {
+                          if (activeDeployment.slug !== "default") setDeletingDeployment(activeDeployment);
+                        }}
+                      >
+                        <Trash2 className="size-3.5" />
+                        {activeDeployment.slug === "default" ? "删除当前部署（默认不可删）" : "删除当前部署"}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                    </>
+                  )}
+                  <DropdownMenuItem onSelect={() => setCreateOpen(true)}>
                     <Plus className="size-3.5" />
                     新建部署
-                  </Button>
-                  <Button type="button" variant="outline" size="sm" onClick={() => setEnableOpen(true)}>
-                    <Plus className="size-3.5" />
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setEnableOpen(true)}>
+                    <Layers className="size-3.5" />
                     启用环境
-                  </Button>
-                </>
-              )}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               <EnableEnvironmentDialog
                 open={enableOpen}
                 onOpenChange={setEnableOpen}
@@ -1972,11 +2083,266 @@ function AppIdentityHeader({
                 application={application}
                 onCreated={setDeploymentName}
               />
+              {editingDeployment && (
+                <EditDeploymentDialog
+                  application={application}
+                  deployment={editingDeployment}
+                  onClose={() => setEditingDeployment(undefined)}
+                />
+              )}
+              {deletingDeployment && (
+                <DeleteDeploymentDialog
+                  application={application}
+                  deployment={deletingDeployment}
+                  onClose={() => setDeletingDeployment(undefined)}
+                />
+              )}
             </div>
           )}
         </div>
       )}
     </div>
+  );
+}
+
+// Edit an application deployment slot; environment, cluster, and slug stay immutable.
+function EditDeploymentDialog({
+  application,
+  deployment,
+  onClose,
+}: {
+  application: Application;
+  deployment: ApplicationDeployment;
+  onClose: () => void;
+}) {
+  const client = useQueryClient();
+  const [name, setName] = useState(deployment.name);
+  const [description, setDescription] = useState(deployment.description);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (submitting) return;
+    const trimmed = name.trim();
+    if (!trimmed || trimmed.length > 64) {
+      setError("请填写 1～64 字符的显示名称。");
+      return;
+    }
+    if (description.length > 2000) {
+      setError("说明最多 2000 字符。");
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    try {
+      await platform.applications.updateApplicationDeployment({
+        workspaceId: application.workspaceId,
+        applicationId: application.id,
+        environmentId: deployment.environmentId,
+        deploymentName: deployment.slug,
+        name: trimmed,
+        description,
+        expectedRevision: deployment.revision,
+      });
+      await invalidateMethods(client, ["ListApplicationDeployments"]);
+      toast.success(`已更新部署实例「${trimmed}」`);
+      onClose();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !submitting && onClose()}>
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>编辑部署实例「{deployment.name}」</DialogTitle>
+          <DialogDescription>仅显示名称与说明可修改；环境、绑定集群与部署标识创建后不可更改。</DialogDescription>
+        </DialogHeader>
+        <form className="space-y-4" noValidate onSubmit={(event) => void submit(event)}>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1">
+              <Label htmlFor="edit-deploy-name">显示名称</Label>
+              <span aria-hidden="true" className="text-sm leading-none text-destructive">
+                *
+              </span>
+            </div>
+            <Input
+              id="edit-deploy-name"
+              aria-required="true"
+              aria-invalid={Boolean(error && !name.trim())}
+              value={name}
+              disabled={submitting}
+              onBlur={() => {
+                if (!name.trim()) setError("请填写部署实例显示名称。");
+                else if (name.trim().length > 100) setError("显示名称最多 100 字符，请精简后重试。");
+                else setError("");
+              }}
+              onChange={(event) => {
+                const next = event.target.value;
+                setName(next);
+                if (error && next.trim() && next.trim().length <= 100) setError("");
+              }}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="edit-deploy-desc">说明</Label>
+            <Textarea
+              id="edit-deploy-desc"
+              rows={3}
+              value={description}
+              disabled={submitting}
+              className="min-h-[72px]"
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </div>
+          <dl className="space-y-1.5 rounded-lg border bg-surface-subtle/50 p-3 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt>部署标识</dt>
+              <dd className="font-mono text-foreground">{deployment.slug}</dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt>所属环境</dt>
+              <dd className="font-mono text-foreground">{deployment.environmentSlug}</dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt>绑定集群</dt>
+              <dd className="font-mono text-foreground">{deployment.clusterName || deployment.clusterId}</dd>
+            </div>
+          </dl>
+          {error && <Notice tone="error">{error}</Notice>}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
+              取消
+            </Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <LoaderCircle className="animate-spin" />
+                  正在保存…
+                </>
+              ) : (
+                "保存更改"
+              )}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Delete a non-default deployment slot after typed slug confirmation.
+function DeleteDeploymentDialog({
+  application,
+  deployment,
+  onClose,
+}: {
+  application: Application;
+  deployment: ApplicationDeployment;
+  onClose: () => void;
+}) {
+  const client = useQueryClient();
+  const { activeDeploymentName, setDeploymentName } = useApplicationDeployment();
+  const [confirmation, setConfirmation] = useState("");
+  const [confirmationTouched, setConfirmationTouched] = useState(false);
+  const [deleteVolumes, setDeleteVolumes] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit() {
+    if (submitting || confirmation !== deployment.slug) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      await platform.applications.deleteApplicationDeployment({
+        workspaceId: application.workspaceId,
+        applicationId: application.id,
+        environmentId: deployment.environmentId,
+        deploymentName: deployment.slug,
+        deleteVolumes,
+      });
+      await invalidateMethods(client, ["ListApplicationDeployments", "ListAuditEvents"]);
+      toast.success(`已受理删除部署实例「${deployment.name}」，集群资源将异步清理`);
+      if (activeDeploymentName === deployment.slug) setDeploymentName("default");
+      onClose();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !submitting && onClose()}>
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>删除部署实例「{deployment.name}」</DialogTitle>
+          <DialogDescription>
+            删除该部署实例及其工作负载，独立访问地址与发布记录随之停用。实例须处于停止状态且无在途操作；此操作不可撤销。
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1">
+              <Label htmlFor="delete-deploy-confirm">输入部署标识 {deployment.slug} 以确认删除</Label>
+              <span aria-hidden="true" className="text-sm leading-none text-destructive">
+                *
+              </span>
+            </div>
+            <Input
+              id="delete-deploy-confirm"
+              aria-required="true"
+              aria-invalid={Boolean(confirmationTouched && confirmation !== deployment.slug)}
+              value={confirmation}
+              disabled={submitting}
+              autoComplete="off"
+              className="font-mono text-sm"
+              onBlur={() => setConfirmationTouched(true)}
+              onChange={(event) => setConfirmation(event.target.value)}
+            />
+            {confirmationTouched && confirmation !== deployment.slug && (
+              <p role="alert" className="text-xs text-destructive">
+                请输入完全一致的部署标识「{deployment.slug}」以确认删除。
+              </p>
+            )}
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-sm" htmlFor="delete-deploy-volumes">
+            <Checkbox
+              id="delete-deploy-volumes"
+              checked={deleteVolumes}
+              disabled={submitting}
+              onChange={(event) => setDeleteVolumes(event.target.checked)}
+            />
+            同时删除实例绑定的持久卷（数据不可恢复）
+          </label>
+          {error && <Notice tone="error">{error}</Notice>}
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
+            取消
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={submitting || confirmation !== deployment.slug}
+            onClick={() => void submit()}
+          >
+            {submitting ? (
+              <>
+                <LoaderCircle className="animate-spin" />
+                正在删除…
+              </>
+            ) : (
+              "确认删除"
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -2170,6 +2536,19 @@ export function CreateDeploymentDialog({
   const [cloneFrom, setCloneFrom] = useState(CLONE_NONE_VALUE);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [deployFieldErrors, setDeployFieldErrors] = useState<{ slug?: string; name?: string }>({});
+  const validateDeployField = (field: "slug" | "name", raw: string) => {
+    if (field === "slug") {
+      if (!raw.trim()) return "请填写部署标识（小写字母开头，最长 20 位，如 canary）。";
+      if (!/^[a-z](?:-?[a-z0-9]){0,19}$/.test(raw.trim())) {
+        return "部署标识需小写字母开头，仅含小写字母、数字与单个中划线，最长 20 位。";
+      }
+      return "";
+    }
+    if (!raw.trim()) return "请填写部署实例显示名称。";
+    if (raw.trim().length > 100) return "显示名称最多 100 字符，请精简后重试。";
+    return "";
+  };
 
   const boundEnvironment = useMemo(
     () => (instanceEnvironments.data?.environments ?? []).find((env) => env.id === activeEnvironmentId),
@@ -2184,6 +2563,7 @@ export function CreateDeploymentDialog({
       setDescription("");
       setCloneFrom(CLONE_NONE_VALUE);
       setError("");
+      setDeployFieldErrors({});
     }
   }, [open]);
 
@@ -2294,13 +2674,25 @@ export function CreateDeploymentDialog({
             <Input
               id="create-deploy-slug"
               aria-required="true"
+              aria-invalid={Boolean(deployFieldErrors.slug)}
               value={slug}
               placeholder="例如 worker、canary、us-west"
               disabled={submitting}
               className="font-mono text-sm"
-              onChange={(event) => setSlug(event.target.value)}
+              onBlur={() => setDeployFieldErrors((prev) => ({ ...prev, slug: validateDeployField("slug", slug) }))}
+              onChange={(event) => {
+                const next = event.target.value;
+                setSlug(next);
+                if (deployFieldErrors.slug) setDeployFieldErrors((prev) => ({ ...prev, slug: validateDeployField("slug", next) }));
+              }}
             />
-            <p className="text-xs text-muted-foreground">小写字母开头，最长 20 位。创建后不可修改。</p>
+            {deployFieldErrors.slug ? (
+              <p role="alert" className="text-xs text-destructive">
+                {deployFieldErrors.slug}
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">小写字母开头，最长 20 位。创建后不可修改。</p>
+            )}
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center gap-1">
@@ -2312,11 +2704,22 @@ export function CreateDeploymentDialog({
             <Input
               id="create-deploy-name"
               aria-required="true"
+              aria-invalid={Boolean(deployFieldErrors.name)}
               value={name}
               placeholder="例如 后台队列 Worker"
               disabled={submitting}
-              onChange={(event) => setName(event.target.value)}
+              onBlur={() => setDeployFieldErrors((prev) => ({ ...prev, name: validateDeployField("name", name) }))}
+              onChange={(event) => {
+                const next = event.target.value;
+                setName(next);
+                if (deployFieldErrors.name) setDeployFieldErrors((prev) => ({ ...prev, name: validateDeployField("name", next) }));
+              }}
             />
+            {deployFieldErrors.name && (
+              <p role="alert" className="text-xs text-destructive">
+                {deployFieldErrors.name}
+              </p>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="create-deploy-desc">说明</Label>

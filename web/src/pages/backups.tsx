@@ -144,18 +144,48 @@ function PolicyCard({
   const [saving, setSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<{ cron?: string; retention?: string }>({});
   const dirty = !justSaved && (enabled !== policy.enabled || cron !== initialCron || retention !== initialRetention);
   const navigation = useBlocker({ shouldBlockFn: () => dirty, enableBeforeUnload: dirty, withResolver: true });
 
-  const cronFields = cron.trim().split(/\s+/);
-  const cronValid = cronFields.length === 5 && cronFields.every((field) => field.length > 0);
-  const retentionCount = Number.parseInt(retention, 10);
-  const retentionValid = Number.isInteger(retentionCount) && retentionCount >= 1 && retentionCount <= 90;
+  function validateCron(value: string): string | undefined {
+    const trimmed = value.trim();
+    if (!trimmed) return "请填写 Cron 表达式，例如 0 2 * * *（每天凌晨 02:00 UTC）。";
+    const fields = trimmed.split(/\s+/);
+    if (fields.length !== 5 || fields.some((field) => field.length === 0)) {
+      return "Cron 表达式必须为 5 段格式（分 时 日 月 周，UTC），例如 0 2 * * *。";
+    }
+    return undefined;
+  }
+
+  function validateRetention(value: string): string | undefined {
+    const trimmed = value.trim();
+    if (!trimmed) return "请填写保留份数，支持 1～90 之间的整数。";
+    if (!/^\d+$/.test(trimmed)) return "保留份数必须是 1～90 之间的整数，不能包含小数或符号。";
+    const count = Number.parseInt(trimmed, 10);
+    if (!Number.isInteger(count) || count < 1 || count > 90) {
+      return "保留份数须在 1～90 之间，请调整后再保存。";
+    }
+    return undefined;
+  }
+
+  const cronError = validateCron(cron);
+  const retentionError = validateRetention(retention);
+  const cronValid = !cronError;
+  const retentionValid = !retentionError;
+  const retentionCount = Number.parseInt(retention.trim(), 10);
   const preset = cronPresets.find((item) => item.value === cron)?.value ?? "custom";
 
   async function save() {
+    const nextCronError = validateCron(cron);
+    const nextRetentionError = validateRetention(retention);
+    if (nextCronError || nextRetentionError) {
+      setFieldErrors({ cron: nextCronError, retention: nextRetentionError });
+      return;
+    }
     setSaving(true);
     setError("");
+    setFieldErrors({});
     try {
       await platform.backups.saveBackupPolicy({
         workspaceId: application.workspaceId,
@@ -219,32 +249,66 @@ function PolicyCard({
           </Select>
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="backup-cron">Cron 表达式</Label>
+          <div className="flex items-center">
+            <Label htmlFor="backup-cron">Cron 表达式</Label>
+            <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
+          </div>
           <Input
             id="backup-cron"
+            aria-required="true"
+            aria-invalid={Boolean(fieldErrors.cron)}
+            className={fieldErrors.cron ? "border-destructive focus-visible:ring-destructive" : undefined}
             value={cron}
             onChange={(event) => {
+              const next = event.target.value;
               setJustSaved(false);
-              setCron(event.target.value);
+              setCron(next);
+              if (fieldErrors.cron) {
+                setFieldErrors((prev) => ({ ...prev, cron: validateCron(next) }));
+              }
             }}
+            onBlur={() => setFieldErrors((prev) => ({ ...prev, cron: validateCron(cron) }))}
             autoComplete="off"
           />
-          <p className="text-xs text-muted-foreground">5 段格式：分 时 日 月 周（UTC）。</p>
+          {fieldErrors.cron ? (
+            <p role="alert" className="text-xs text-destructive">
+              {fieldErrors.cron}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">5 段格式：分 时 日 月 周（UTC）。</p>
+          )}
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="backup-retention">保留份数</Label>
+          <div className="flex items-center">
+            <Label htmlFor="backup-retention">保留份数</Label>
+            <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
+          </div>
           <Input
             id="backup-retention"
             type="number"
             min={1}
             max={90}
+            aria-required="true"
+            aria-invalid={Boolean(fieldErrors.retention)}
+            className={fieldErrors.retention ? "border-destructive focus-visible:ring-destructive" : undefined}
             value={retention}
             onChange={(event) => {
+              const next = event.target.value;
               setJustSaved(false);
-              setRetention(event.target.value);
+              setRetention(next);
+              if (fieldErrors.retention) {
+                setFieldErrors((prev) => ({ ...prev, retention: validateRetention(next) }));
+              }
             }}
+            onBlur={() => setFieldErrors((prev) => ({ ...prev, retention: validateRetention(retention) }))}
           />
-          <p className="text-xs text-muted-foreground">保留最近 1～90 份备份，超出上限自动清理。</p>
+          {fieldErrors.retention ? (
+            <p role="alert" className="text-xs text-destructive">
+              {fieldErrors.retention}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">保留最近 1～90 份备份，超出上限自动清理。</p>
+          )}
         </div>
       </div>
       <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted-foreground">
@@ -255,8 +319,6 @@ function PolicyCard({
           上次执行 <RelativeTime value={policy.lastRunAt} />
         </span>
       </div>
-      {!cronValid && <Notice tone="warning">Cron 表达式需要是 5 段格式（分 时 日 月 周），请修正后再保存。</Notice>}
-      {!retentionValid && <Notice tone="warning">保留份数需要是 1～90 之间的整数。</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
       <div>
         <Button
@@ -550,9 +612,17 @@ function RestoreDialog({
 }) {
   const client = useQueryClient();
   const [confirmation, setConfirmation] = useState("");
+  const [confirmationError, setConfirmationError] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const canSubmit = !pending && confirmation.trim() === application.name;
+
+  function validateConfirmation(value: string): string {
+    const trimmed = value.trim();
+    if (!trimmed) return `请输入完整应用名称「${application.name}」以确认恢复。`;
+    if (trimmed !== application.name) return `输入与当前应用名称「${application.name}」不一致，请核对后重新输入。`;
+    return "";
+  }
 
   async function submit() {
     setPending(true);
@@ -602,14 +672,30 @@ function RestoreDialog({
           </div>
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="restore-confirmation">输入应用名称「{application.name}」以确认恢复</Label>
+          <div className="flex items-center">
+            <Label htmlFor="restore-confirmation">输入应用名称「{application.name}」以确认恢复</Label>
+            <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
+          </div>
           <Input
             id="restore-confirmation"
+            aria-required="true"
+            aria-invalid={Boolean(confirmationError)}
+            className={confirmationError ? "border-destructive focus-visible:ring-destructive" : undefined}
             value={confirmation}
-            onChange={(event) => setConfirmation(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value;
+              setConfirmation(next);
+              if (confirmationError) setConfirmationError(validateConfirmation(next));
+            }}
+            onBlur={() => setConfirmationError(validateConfirmation(confirmation))}
             autoComplete="off"
             disabled={pending}
           />
+          {confirmationError && (
+            <p role="alert" className="text-xs text-destructive">
+              {confirmationError}
+            </p>
+          )}
         </div>
         {error && <Notice tone="error">{error}</Notice>}
         <DialogFooter>

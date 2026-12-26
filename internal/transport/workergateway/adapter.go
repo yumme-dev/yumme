@@ -115,7 +115,23 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		if value == nil {
 			return workerprotocol.ErrProtocol
 		}
-		ack, err := g.config.Deployments.ApplyRuntimeMetric(ctx, deploymentIdentity(s.identity, s.certificate), deployment.RuntimeMetricInput{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, EnvironmentID: value.EnvironmentId, DeploymentName: value.DeploymentName, ReleaseID: value.ReleaseId, Generation: value.Generation, PodUID: value.PodUid, CPUNanoCores: value.CpuNanoCores, CPUWindowMillis: value.CpuWindowMillis, MemoryWorkingSetBytes: value.MemoryWorkingSetBytes, CollectedAt: time.UnixMilli(value.CollectedUnixMilli).UTC()})
+		ack, err := g.config.Deployments.ApplyRuntimeMetric(ctx, deploymentIdentity(s.identity, s.certificate), deployment.RuntimeMetricInput{
+			WorkspaceID:           value.WorkspaceId,
+			ApplicationID:         value.ApplicationId,
+			EnvironmentID:         value.EnvironmentId,
+			DeploymentName:        value.DeploymentName,
+			ReleaseID:             value.ReleaseId,
+			Generation:            value.Generation,
+			PodUID:                value.PodUid,
+			CPUNanoCores:          value.CpuNanoCores,
+			CPUWindowMillis:       value.CpuWindowMillis,
+			MemoryWorkingSetBytes: value.MemoryWorkingSetBytes,
+			NetworkRxBytesPerSec:  value.NetworkRxBytesPerSec,
+			NetworkTxBytesPerSec:  value.NetworkTxBytesPerSec,
+			DiskReadBytesPerSec:   value.DiskReadBytesPerSec,
+			DiskWriteBytesPerSec:  value.DiskWriteBytesPerSec,
+			CollectedAt:           time.UnixMilli(value.CollectedUnixMilli).UTC(),
+		})
 		if err != nil {
 			return g.reject(s, "runtime-metric", value.PodUid, value.CollectedUnixMilli, err)
 		}
@@ -283,9 +299,23 @@ func (g *Gateway) sendDeployment(ctx context.Context, s *session, value deployme
 	}
 	return g.enqueue(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_DeploymentCommand{DeploymentCommand: message}})
 }
+func probeOverrideProto(ov *runtimeconfig.ProbeOverride) *platformv1.RuntimeProbeOverride {
+	if ov == nil {
+		return nil
+	}
+	return &platformv1.RuntimeProbeOverride{
+		Disabled:            ov.Disabled,
+		Path:                ov.Path,
+		InitialDelaySeconds: ov.InitialDelaySeconds,
+		PeriodSeconds:       ov.PeriodSeconds,
+		TimeoutSeconds:      ov.TimeoutSeconds,
+		FailureThreshold:    ov.FailureThreshold,
+	}
+}
+
 func deploymentCommand(value deployment.Dispatch) *platformv1.WorkerDeploymentCommand {
 	view := value.Config.View
-	config := &platformv1.RuntimeConfig{WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, EnvironmentId: value.EnvironmentID, DeploymentName: view.DeploymentName, Revision: view.Revision, Confirmed: view.Confirmed, Type: view.Type, Port: view.Port, Replicas: runtimeconfig.EffectiveReplicas(view.Replicas), Command: view.Command, Args: view.Args, Domains: view.Domains, Probe: &platformv1.RuntimeProbe{Path: view.Probe.Path, InitialDelaySeconds: view.Probe.InitialDelaySeconds, PeriodSeconds: view.Probe.PeriodSeconds, TimeoutSeconds: view.Probe.TimeoutSeconds, FailureThreshold: view.Probe.FailureThreshold}, Resources: &platformv1.RuntimeResources{CpuRequestMilli: view.Resources.CPURequestMilli, CpuLimitMilli: view.Resources.CPULimitMilli, MemoryRequestMib: view.Resources.MemoryRequestMiB, MemoryLimitMib: view.Resources.MemoryLimitMiB}}
+	config := &platformv1.RuntimeConfig{WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, EnvironmentId: value.EnvironmentID, DeploymentName: view.DeploymentName, Revision: view.Revision, Confirmed: view.Confirmed, Type: view.Type, Port: view.Port, Replicas: runtimeconfig.EffectiveReplicas(view.Replicas), Command: view.Command, Args: view.Args, Domains: view.Domains, Probe: &platformv1.RuntimeProbe{Path: view.Probe.Path, InitialDelaySeconds: view.Probe.InitialDelaySeconds, PeriodSeconds: view.Probe.PeriodSeconds, TimeoutSeconds: view.Probe.TimeoutSeconds, FailureThreshold: view.Probe.FailureThreshold, Readiness: probeOverrideProto(view.Probe.Readiness), Liveness: probeOverrideProto(view.Probe.Liveness), Startup: probeOverrideProto(view.Probe.Startup)}, Resources: &platformv1.RuntimeResources{CpuRequestMilli: view.Resources.CPURequestMilli, CpuLimitMilli: view.Resources.CPULimitMilli, MemoryRequestMib: view.Resources.MemoryRequestMiB, MemoryLimitMib: view.Resources.MemoryLimitMiB}}
 	for _, volume := range view.Volumes {
 		config.Volumes = append(config.Volumes, &platformv1.RuntimeVolume{Name: volume.Name, MountPath: volume.MountPath, SizeGib: volume.SizeGiB})
 	}

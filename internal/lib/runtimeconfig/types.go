@@ -40,12 +40,37 @@ type Resources struct {
 	MemoryLimitMiB   int64 `json:"memoryLimitMiB"`
 }
 
+// ProbeOverride optionally customizes or disables one probe (readiness,
+// liveness, or startup). Zero timing fields and an empty HTTP path inherit the
+// base Probe values (with startup defaulting FailureThreshold to 30).
+type ProbeOverride struct {
+	Disabled            bool   `json:"disabled,omitempty"`
+	Path                string `json:"path,omitempty"`
+	InitialDelaySeconds int32  `json:"initialDelaySeconds,omitempty"`
+	PeriodSeconds       int32  `json:"periodSeconds,omitempty"`
+	TimeoutSeconds      int32  `json:"timeoutSeconds,omitempty"`
+	FailureThreshold    int32  `json:"failureThreshold,omitempty"`
+}
+
+// ResolvedProbe holds the effective configuration for one Kubernetes probe
+// after applying optional per-probe overrides over the base Probe.
+type ResolvedProbe struct {
+	Path                string
+	InitialDelaySeconds int32
+	PeriodSeconds       int32
+	TimeoutSeconds      int32
+	FailureThreshold    int32
+}
+
 type Probe struct {
-	Path                string `json:"path"`
-	InitialDelaySeconds int32  `json:"initialDelaySeconds"`
-	PeriodSeconds       int32  `json:"periodSeconds"`
-	TimeoutSeconds      int32  `json:"timeoutSeconds"`
-	FailureThreshold    int32  `json:"failureThreshold"`
+	Path                string         `json:"path"`
+	InitialDelaySeconds int32          `json:"initialDelaySeconds"`
+	PeriodSeconds       int32          `json:"periodSeconds"`
+	TimeoutSeconds      int32          `json:"timeoutSeconds"`
+	FailureThreshold    int32          `json:"failureThreshold"`
+	Readiness           *ProbeOverride `json:"readiness,omitempty"`
+	Liveness            *ProbeOverride `json:"liveness,omitempty"`
+	Startup             *ProbeOverride `json:"startup,omitempty"`
 }
 
 type VariableInput struct {

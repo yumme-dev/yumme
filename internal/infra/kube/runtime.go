@@ -259,16 +259,22 @@ func validateMaterialized(c RuntimeChange, m runtimeconfig.Materialized) error {
 func runtimeResources(v runtimeconfig.Resources) corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: *resource.NewMilliQuantity(v.CPURequestMilli, resource.DecimalSI), corev1.ResourceMemory: *resource.NewQuantity(v.MemoryRequestMiB<<20, resource.BinarySI), corev1.ResourceEphemeralStorage: resource.MustParse("128Mi")}, Limits: corev1.ResourceList{corev1.ResourceCPU: *resource.NewMilliQuantity(v.CPULimitMilli, resource.DecimalSI), corev1.ResourceMemory: *resource.NewQuantity(v.MemoryLimitMiB<<20, resource.BinarySI), corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")}}
 }
-func httpProbe(v runtimeconfig.View) *corev1.Probe {
-	return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: v.Probe.Path, Port: intstr.FromInt32(v.Port)}}, InitialDelaySeconds: v.Probe.InitialDelaySeconds, PeriodSeconds: v.Probe.PeriodSeconds, TimeoutSeconds: v.Probe.TimeoutSeconds, FailureThreshold: v.Probe.FailureThreshold}
+func httpProbe(port int32, p *runtimeconfig.ResolvedProbe) *corev1.Probe {
+	if p == nil {
+		return nil
+	}
+	return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: p.Path, Port: intstr.FromInt32(port)}}, InitialDelaySeconds: p.InitialDelaySeconds, PeriodSeconds: p.PeriodSeconds, TimeoutSeconds: p.TimeoutSeconds, FailureThreshold: p.FailureThreshold}
 }
 
 // tcpProbe builds a TCPSocket probe against the container port named "tcp".
 // Zero probe timings fall back to PeriodSeconds=10, TimeoutSeconds=2 and
 // FailureThreshold=3, matching the runtimeconfig defaults for TCP services
 // so catalog templates need no explicit timing configuration.
-func tcpProbe(v runtimeconfig.View) *corev1.Probe {
-	period, timeout, failure := v.Probe.PeriodSeconds, v.Probe.TimeoutSeconds, v.Probe.FailureThreshold
+func tcpProbe(p *runtimeconfig.ResolvedProbe) *corev1.Probe {
+	if p == nil {
+		return nil
+	}
+	period, timeout, failure := p.PeriodSeconds, p.TimeoutSeconds, p.FailureThreshold
 	if period == 0 {
 		period = 10
 	}
@@ -278,7 +284,7 @@ func tcpProbe(v runtimeconfig.View) *corev1.Probe {
 	if failure == 0 {
 		failure = 3
 	}
-	return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString("tcp")}}, InitialDelaySeconds: v.Probe.InitialDelaySeconds, PeriodSeconds: period, TimeoutSeconds: timeout, FailureThreshold: failure}
+	return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString("tcp")}}, InitialDelaySeconds: p.InitialDelaySeconds, PeriodSeconds: period, TimeoutSeconds: timeout, FailureThreshold: failure}
 }
 
 // extraPorts appends the additional internal ClusterIP ports to the container
@@ -417,10 +423,10 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 		servicePorts := []corev1.ServicePort{{Name: "http", Port: 80, TargetPort: intstr.FromString("http")}}
 		containerPorts, servicePorts = extraPorts(v, containerPorts, servicePorts)
 		container.Ports = containerPorts
-		container.ReadinessProbe = httpProbe(v)
-		container.LivenessProbe = httpProbe(v)
-		container.StartupProbe = httpProbe(v)
-		container.StartupProbe.FailureThreshold = 30
+		readiness, liveness, startup := runtimeconfig.ResolveProbes(v)
+		container.ReadinessProbe = httpProbe(v.Port, readiness)
+		container.LivenessProbe = httpProbe(v.Port, liveness)
+		container.StartupProbe = httpProbe(v.Port, startup)
 		objects.service = &corev1.Service{ObjectMeta: runtimeMeta(name, ns, c), Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP, Selector: selector, Ports: servicePorts}}
 		if len(route.Hosts) == 0 {
 			return objects, fmt.Errorf("%w: HTTP缺少控制面已分配入口", ErrInvalid)
@@ -469,10 +475,10 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 		servicePorts := []corev1.ServicePort{{Name: "tcp", Port: v.Port, TargetPort: intstr.FromString("tcp")}}
 		containerPorts, servicePorts = extraPorts(v, containerPorts, servicePorts)
 		container.Ports = containerPorts
-		container.ReadinessProbe = tcpProbe(v)
-		container.LivenessProbe = tcpProbe(v)
-		container.StartupProbe = tcpProbe(v)
-		container.StartupProbe.FailureThreshold = 30
+		readiness, liveness, startup := runtimeconfig.ResolveProbes(v)
+		container.ReadinessProbe = tcpProbe(readiness)
+		container.LivenessProbe = tcpProbe(liveness)
+		container.StartupProbe = tcpProbe(startup)
 		objects.service = &corev1.Service{ObjectMeta: runtimeMeta(name, ns, c), Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP, Selector: selector, Ports: servicePorts}}
 	} else if len(route.Hosts) > 0 || route.HTTPS || route.TLSSecretName != "" {
 		return objects, fmt.Errorf("%w: 后台进程不创建入口", ErrInvalid)

@@ -182,6 +182,10 @@ func TestRuntimeSidecarEmitsMetricsForMultiplePods(t *testing.T) {
 	// multi-pod payload declares every metric type once and then lists one
 	// sample line per pod.
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/metrics/cadvisor" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		cpu := 100 + 10*float64(atomic.AddInt32(&scrapes, 1))
 		var b strings.Builder
 		b.WriteString("# TYPE container_cpu_usage_seconds_total counter\n")
@@ -274,6 +278,10 @@ func TestMetricsDisabledByDefaultNoEmission(t *testing.T) {
 func TestMetricsSkipsFirstSampleAndEmitsDelta(t *testing.T) {
 	var scrapes int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/metrics/cadvisor" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if r.URL.Path != "/metrics/resource" {
 			t.Errorf("Kubelet端点路径不正确: %s", r.URL.Path)
 		}
@@ -407,4 +415,68 @@ func TestRuntimeCollectorReplacedOnGenerationChange(t *testing.T) {
 		t.Fatalf("显式停止后采集器应注销且取消: remaining=%+v ctxErr=%v", remaining, h2.ctx.Err())
 	}
 	waitCollectorsDone(t, executor, 2*time.Second)
+}
+
+func TestMetricsEmitsCadvisorIOFields(t *testing.T) {
+	var resScrapes, cadScrapes int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/metrics/resource":
+			n := float64(atomic.AddInt32(&resScrapes, 1))
+			_, _ = w.Write(sidecarMetricText(testRuntimeNamespace, "pod-1", 100+10*n, 10, 2048))
+		case "/metrics/cadvisor":
+			n := float64(atomic.AddInt32(&cadScrapes, 1))
+			body := fmt.Sprintf(`# TYPE container_network_receive_bytes_total counter
+container_network_receive_bytes_total{container="",interface="eth0",namespace=%q,pod="pod-1"} %g
+container_network_receive_bytes_total{container="",interface="lo",namespace=%q,pod="pod-1"} %g
+# TYPE container_network_transmit_bytes_total counter
+container_network_transmit_bytes_total{container="",interface="eth0",namespace=%q,pod="pod-1"} %g
+# TYPE container_fs_reads_bytes_total counter
+container_fs_reads_bytes_total{container="app",device="/dev/vda1",namespace=%q,pod="pod-1"} %g
+# TYPE container_fs_writes_bytes_total counter
+container_fs_writes_bytes_total{container="app",device="/dev/vda1",namespace=%q,pod="pod-1"} %g
+`, testRuntimeNamespace, 1000*n, testRuntimeNamespace, 99999*n, testRuntimeNamespace, 500*n, testRuntimeNamespace, 2000*n, testRuntimeNamespace, 300*n)
+			_, _ = w.Write([]byte(body))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	executor, client, _, emitter := sidecarExecutor(t, func(options *Options) {
+		options.MetricsEnabled = true
+		options.KubeletMetrics = &kube.MetricsConfig{Endpoint: server.URL + "/metrics/resource", CAData: ca, BearerToken: "restricted"}
+	})
+	command := deployCommand("DEPLOY", "operation-io-1", 1, false)
+	done := make(chan error, 1)
+	go func() { done <- executor.Deploy(context.Background(), command, false, emitter) }()
+	waitFor(t, 2*time.Second, func() bool {
+		_, err := client.AppsV1().Deployments(testRuntimeNamespace).Get(context.Background(), expectedDeploymentName(), metav1.GetOptions{})
+		return err == nil
+	})
+	startRuntimePod(t, client, "pod-1", true, 0)
+	waitFor(t, 3*time.Second, func() bool {
+		for _, m := range emitter.runtimeMetricsList() {
+			if m.NetworkRxBytesPerSec != nil && m.NetworkTxBytesPerSec != nil && m.DiskReadBytesPerSec != nil && m.DiskWriteBytesPerSec != nil {
+				return true
+			}
+		}
+		return false
+	})
+	completeWorkerGate(t, client)
+	if err := <-done; err != nil {
+		t.Fatalf("Deploy returned error: %v", err)
+	}
+	found := false
+	for _, m := range emitter.runtimeMetricsList() {
+		if m.NetworkRxBytesPerSec != nil && m.NetworkTxBytesPerSec != nil && m.DiskReadBytesPerSec != nil && m.DiskWriteBytesPerSec != nil {
+			if *m.NetworkRxBytesPerSec <= 0 || *m.NetworkTxBytesPerSec <= 0 || *m.DiskReadBytesPerSec <= 0 || *m.DiskWriteBytesPerSec <= 0 {
+				t.Fatalf("expected positive IO rates, got %+v", m)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected at least one emitted metric with all four IO rates populated, got %+v", emitter.runtimeMetricsList())
+	}
 }

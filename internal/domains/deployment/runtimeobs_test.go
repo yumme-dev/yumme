@@ -230,3 +230,40 @@ func TestClaimPendingSynthesizesObservationResume(t *testing.T) {
 		t.Fatalf("停止意图不应合成恢复=%v", err)
 	}
 }
+
+func TestApplyRuntimeMetricOptionalIOValidationAndRoundTrip(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	r := create(t, e, "runtime-io-metric")
+	now := dbNow(t, e)
+	zero := int64(0)
+	neg := int64(-1)
+	rx := int64(128)
+	dw := int64(2048)
+
+	bad := runtimeMetricInput(r, "301", "pod-bad", now.Add(-time.Second))
+	bad.NetworkRxBytesPerSec = &neg
+	if _, err := e.service.ApplyRuntimeMetric(ctx, e.worker, bad); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("negative IO metric must fail validation: %v", err)
+	}
+
+	input := runtimeMetricInput(r, "301", "pod-io", now.Add(-time.Second))
+	input.NetworkRxBytesPerSec = &rx
+	input.NetworkTxBytesPerSec = &zero
+	input.DiskWriteBytesPerSec = &dw
+	if _, err := e.service.ApplyRuntimeMetric(ctx, e.worker, input); err != nil {
+		t.Fatalf("ApplyRuntimeMetric with IO failed: %v", err)
+	}
+
+	samples, err := e.service.ListRuntimeMetrics(ctx, e.root, "201", "301", time.Time{}, time.Time{})
+	if err != nil || len(samples) != 1 {
+		t.Fatalf("ListRuntimeMetrics len=%d err=%v", len(samples), err)
+	}
+	got := samples[0]
+	if got.NetworkRxBytesPerSec == nil || *got.NetworkRxBytesPerSec != 128 ||
+		got.NetworkTxBytesPerSec == nil || *got.NetworkTxBytesPerSec != 0 ||
+		got.DiskReadBytesPerSec != nil ||
+		got.DiskWriteBytesPerSec == nil || *got.DiskWriteBytesPerSec != 2048 {
+		t.Fatalf("IO round trip mismatch: %+v", got)
+	}
+}

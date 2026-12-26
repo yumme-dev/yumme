@@ -178,6 +178,10 @@ func (s *runtimeSidecar) emitMetric(sample kube.MetricSample, windowMillis int64
 		CollectedUnixMilli:    collected,
 		EnvironmentId:         s.command.EnvironmentId,
 		DeploymentName:        naming.NormalizeDeploymentSlug(s.command.DeploymentName),
+		NetworkRxBytesPerSec:  sample.NetworkRxBytesPerSec,
+		NetworkTxBytesPerSec:  sample.NetworkTxBytesPerSec,
+		DiskReadBytesPerSec:   sample.DiskReadBytesPerSec,
+		DiskWriteBytesPerSec:  sample.DiskWriteBytesPerSec,
 	})
 }
 

@@ -192,6 +192,23 @@ func (s *MemoryStore) QueryEvents(_ context.Context, q EventQuery) ([]EventEntry
 
 // ---------- MetricStore ----------
 
+// cloneMetricSample copies optional pointer fields so callers cannot mutate
+// stored samples in place.
+func cloneMetricSample(s RuntimeMetricSample) RuntimeMetricSample {
+	cloneInt64 := func(p *int64) *int64 {
+		if p == nil {
+			return nil
+		}
+		v := *p
+		return &v
+	}
+	s.NetworkRxBytesPerSec = cloneInt64(s.NetworkRxBytesPerSec)
+	s.NetworkTxBytesPerSec = cloneInt64(s.NetworkTxBytesPerSec)
+	s.DiskReadBytesPerSec = cloneInt64(s.DiskReadBytesPerSec)
+	s.DiskWriteBytesPerSec = cloneInt64(s.DiskWriteBytesPerSec)
+	return s
+}
+
 // WriteRuntimeMetric implements MetricStore.
 func (s *MemoryStore) WriteRuntimeMetric(_ context.Context, samples ...RuntimeMetricSample) error {
 	if len(samples) == 0 {
@@ -200,6 +217,7 @@ func (s *MemoryStore) WriteRuntimeMetric(_ context.Context, samples ...RuntimeMe
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, sample := range samples {
+		sample = cloneMetricSample(sample)
 		replaced := false
 		for i := range s.metrics {
 			if sameMetricKey(s.metrics[i], sample) {
@@ -251,7 +269,7 @@ func (s *MemoryStore) QueryRuntimeMetrics(_ context.Context, q RuntimeMetricQuer
 		if !q.Until.IsZero() && sample.CollectedAt.After(q.Until) {
 			continue
 		}
-		out = append(out, sample)
+		out = append(out, cloneMetricSample(sample))
 	}
 	sortMetrics(out)
 	if len(out) > limit {

@@ -74,6 +74,7 @@ export function ApplicationOverview() {
   const summary = app.summary;
   const servingConfigRev = activeEnvironment ? (status?.servingConfigRevision ?? 0n) : (summary?.servingConfigRevision ?? 0n);
   const latestConfigRev = activeEnvironment ? activeEnvironment.latestConfigRevision : (summary?.latestConfigRevision ?? 0n);
+  const latestConfigConfirmed = activeEnvironment ? activeEnvironment.latestConfigConfirmed : (summary?.latestConfigConfirmed ?? true);
   const hasPendingConfig = servingConfigRev > 0n && latestConfigRev > servingConfigRev;
   const envBadgeLabel = activeEnvironment
     ? `${activeEnvironment.environmentName} (${activeEnvironment.environmentSlug})`
@@ -90,27 +91,42 @@ export function ApplicationOverview() {
         <Notice tone="warning">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>
-              存在已保存但尚未部署的运行配置更改（当前生效 v{servingConfigRev.toString()} → 最新保存 v
-              {latestConfigRev.toString()}）。
+              {latestConfigConfirmed
+                ? `存在已确认但尚未部署的运行配置更改（当前生效 v${servingConfigRev.toString()} → 最新确认 v${latestConfigRev.toString()}）。`
+                : `存在未确认的运行配置草稿（当前生效 v${servingConfigRev.toString()} → 最新草稿 v${latestConfigRev.toString()}），确认后即可应用到线上。`}
             </span>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" asChild>
-                <Link
-                  to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
-                  params={params}
-                  search={contextSearch as never}
-                >
-                  查看差异
-                </Link>
-              </Button>
-              {can(app, "deployment:write") && (
+              {latestConfigConfirmed ? (
+                <>
+                  <Button variant="outline" size="sm" asChild>
+                    <Link
+                      to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                      params={params}
+                      search={contextSearch as never}
+                    >
+                      查看差异
+                    </Link>
+                  </Button>
+                  {can(app, "deployment:write") && (
+                    <Button size="sm" asChild>
+                      <Link
+                        to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                        params={params}
+                        search={{ deploy: "config", ...contextSearch } as never}
+                      >
+                        应用最新配置
+                      </Link>
+                    </Button>
+                  )}
+                </>
+              ) : (
                 <Button size="sm" asChild>
                   <Link
-                    to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                    to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
                     params={params}
-                    search={{ deploy: "open", ...contextSearch } as never}
+                    search={contextSearch as never}
                   >
-                    立即部署
+                    前往确认配置
                   </Link>
                 </Button>
               )}

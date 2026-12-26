@@ -340,7 +340,9 @@ function BuildConfigFields({
   onCancel: () => void;
   onSubmit: () => void;
 }) {
+  const [manualTouched, setManualTouched] = useState(false);
   const manualInvalid = draft.role !== "NONE" && draft.mode === "MANUAL" && parseManualConcurrency(draft.manual) < 0;
+  const showManualError = manualInvalid && manualTouched;
   return (
     <div className="space-y-4">
       <div className="space-y-1.5">
@@ -374,14 +376,22 @@ function BuildConfigFields({
           </div>
           {draft.mode === "MANUAL" && (
             <div className="space-y-1.5">
-              <Label htmlFor="build-manual-concurrency">构建并发度</Label>
+              <div className="flex items-center gap-0.5">
+                <Label htmlFor="build-manual-concurrency">构建并发度</Label>
+                <span className="text-sm leading-none text-destructive" aria-hidden="true">
+                  *
+                </span>
+              </div>
               <Input
                 id="build-manual-concurrency"
                 type="number"
                 min={1}
                 max={MANUAL_CONCURRENCY_MAX}
                 value={draft.manual}
-                aria-invalid={manualInvalid}
+                aria-required="true"
+                aria-invalid={showManualError}
+                aria-describedby="build-manual-concurrency-hint"
+                onBlur={() => setManualTouched(true)}
                 onChange={(event) =>
                   onChange({
                     ...draft,
@@ -390,9 +400,15 @@ function BuildConfigFields({
                   })
                 }
               />
-              <p className="text-xs text-muted-foreground">
-                1～{MANUAL_CONCURRENCY_MAX} 的整数；手动并发会覆盖平台按机器规格推算的建议值。
-              </p>
+              {showManualError ? (
+                <p id="build-manual-concurrency-hint" role="alert" className="text-xs text-destructive">
+                  请输入 1～{MANUAL_CONCURRENCY_MAX} 的整数（留空或超出范围均无法保存）；如需自动推荐请切回「自动推算」。
+                </p>
+              ) : (
+                <p id="build-manual-concurrency-hint" className="text-xs text-muted-foreground">
+                  1～{MANUAL_CONCURRENCY_MAX} 的整数；手动并发会覆盖平台按机器规格推算的建议值。
+                </p>
+              )}
             </div>
           )}
         </>

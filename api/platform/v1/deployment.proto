@@ -136,6 +136,11 @@ message RuntimeMetricSample {
   string id = 1; string workspace_id = 2; string application_id = 3; string release_id = 4;
   int64 generation = 5; string pod_uid = 6; int64 cpu_nano_cores = 7; int64 cpu_window_millis = 8;
   int64 memory_working_set_bytes = 9; string collected_at = 10;
+  // Optional network and disk I/O rates in bytes/sec; unset means not collected.
+  optional int64 network_rx_bytes_per_sec = 11;
+  optional int64 network_tx_bytes_per_sec = 12;
+  optional int64 disk_read_bytes_per_sec = 13;
+  optional int64 disk_write_bytes_per_sec = 14;
 }
 message GetRuntimeMetricsRequest { string workspace_id = 1; string application_id = 2; string since = 3; string until = 4; string environment_id = 5; string deployment_name = 6; }
 message GetRuntimeMetricsResponse { repeated RuntimeMetricSample samples = 1; }

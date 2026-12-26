@@ -72,7 +72,7 @@ function Step({ index, title, check, children }: { index: number; title: string;
   );
 }
 
-// 紧凑型可折叠实例接入检查横幅，替代原先占据大块留白的空白按钮卡片。
+// Compact collapsible readiness check banner placed on the system status page.
 export function PlatformSetup({
   workspaces,
   workspaceQuery,
@@ -80,7 +80,7 @@ export function PlatformSetup({
 }: {
   workspaces: Workspace[];
   workspaceQuery: QueryCheck;
-  onCreateWorkspace: () => void;
+  onCreateWorkspace?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const controls = useId();
@@ -92,7 +92,7 @@ export function PlatformSetup({
             <CheckCircle2 className="size-4" aria-hidden="true" />
           </span>
           <div className="min-w-0">
-            <p className="text-sm font-semibold">新实例接入检查</p>
+            <p className="text-sm font-semibold">实例接入与就绪检查</p>
             <p className="text-xs text-muted-foreground">
               核对执行集群、输出仓库、根域名入口与应用实际运行状态。
             </p>
@@ -129,7 +129,7 @@ function SetupChecks({
 }: {
   workspaces: Workspace[];
   workspaceQuery: QueryCheck;
-  onCreateWorkspace: () => void;
+  onCreateWorkspace?: () => void;
 }) {
   const client = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
@@ -206,7 +206,7 @@ function SetupChecks({
   const passed = checks.filter((c) => c.state === "通过").length;
 
   return (
-    <div className="space-y-4" aria-label="新实例接入检查">
+    <div className="space-y-4" aria-label="实例接入与就绪检查">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <span className="text-xs font-medium tabular-nums text-foreground">
@@ -285,9 +285,15 @@ function SetupChecks({
             </div>
           ) : (
             !workspaceQuery.isPending && (
-              <Button variant="outline" size="sm" onClick={onCreateWorkspace}>
-                开始创建工作空间
-              </Button>
+              onCreateWorkspace ? (
+                <Button variant="outline" size="sm" onClick={onCreateWorkspace}>
+                  开始创建工作空间
+                </Button>
+              ) : (
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/platform/workspaces">前往创建工作空间</Link>
+                </Button>
+              )
             )
           )}
         </Step>

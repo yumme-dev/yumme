@@ -22,7 +22,7 @@ describe("正式控制台基础组件", () => {
     await user.type(screen.getByLabelText("新密码"), "password-one");
     await user.type(screen.getByLabelText("确认新密码"), "password-two");
     await user.click(screen.getByRole("button", { name: "保存更改" }));
-    expect(await screen.findByText("两次输入的密码不一致")).toBeTruthy();
+    expect(await screen.findByText(/两次输入的密码不一致/)).toBeTruthy();
     expect(submit).not.toHaveBeenCalled();
   });
   it("分页使用原始服务端cursor且末页不能前进", async () => {
@@ -123,5 +123,32 @@ describe("正式控制台基础组件", () => {
     );
     await user.click(screen.getByRole("button", { name: "归档" }));
     expect(await screen.findByRole("button", { name: "复制确认词" })).toBeTruthy();
+  });
+  it("DataForm 渲染必填红星、失焦报字段语义错误并在修正后即时清除", async () => {
+    const user = userEvent.setup();
+    render(
+      <DataForm
+        fields={[
+          { name: "displayName", label: "显示名称", required: true, schema: required },
+          { name: "note", label: "备注" },
+        ]}
+        onSubmit={vi.fn(async () => {})}
+      />,
+    );
+    const requiredWrapper = screen.getByText("显示名称").parentElement!;
+    expect(requiredWrapper.textContent).toContain("*");
+    const optionalWrapper = screen.getByText("备注").parentElement!;
+    expect(optionalWrapper.textContent).not.toContain("*");
+
+    const input = screen.getByLabelText("显示名称");
+    await user.click(input);
+    await user.tab();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("请填写显示名称。");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+
+    await user.type(input, "控制台应用");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(input.getAttribute("aria-invalid")).toBe("false");
   });
 });
