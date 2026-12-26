@@ -158,6 +158,11 @@
     /* Reserve vertical scrollbar space so short/long route transitions and modal locks never jitter horizontally. */
     scrollbar-gutter: stable;
   }
+  /* Lock scrolling on the viewport root instead of <body> so sticky headers, sidebars, and save bars stay anchored while Radix Select/Dialog scroll-locks are active. */
+  html:has(body[data-scroll-locked]) {
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
   body {
     margin: 0;
     min-width: 320px;
@@ -168,8 +173,10 @@
     line-height: 1.55;
     text-rendering: optimizeLegibility;
   }
-  /* Neutralize react-remove-scroll's inline body right-margin/padding compensation since scrollbar-gutter: stable already reserves the slot. */
+  /* Neutralize react-remove-scroll's body overflow:hidden (moved to <html> above so <body> never becomes a nested scroll container that breaks position:sticky) and its right-margin/padding compensation (already reserved by scrollbar-gutter: stable). */
   body[data-scroll-locked] {
+    overflow-x: clip !important;
+    overflow-y: visible !important;
     margin-right: 0 !important;
     padding-right: 0 !important;
   }

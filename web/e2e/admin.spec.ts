@@ -189,3 +189,72 @@ test("OAuth 客户端注册、停用、重新启用、再次停用均真实持�
 
   await expectCleanResponsiveLayout(page);
 });
+
+test("滚动状态下打开 Select 和 Dialog 不位移吸顶元素", async ({ page }) => {
+  test.skip(!username || !password, "由父级提供真实实例的 E2E 用户环境变量");
+  await login(page);
+  await page.goto("/platform/audit");
+  // Short viewport guarantees vertical scrolling is available even on a fresh database
+  // while keeping the audit filter Select visible after scrolling.
+  await page.setViewportSize({ width: 1280, height: 460 });
+  const actionSelect = page.getByRole("combobox", { name: "按操作筛选" });
+  await expect(actionSelect).toBeVisible();
+
+  await page.evaluate(() => window.scrollTo(0, 120));
+  await page.waitForFunction(() => window.scrollY >= 80);
+
+  const measure = () =>
+    page.evaluate(() => {
+      const header = document.querySelector("header");
+      const aside = document.querySelector("aside");
+      if (!header || !aside) throw new Error("Missing sticky header or sidebar");
+      return {
+        scrollY: window.scrollY,
+        bodyWidth: document.body.getBoundingClientRect().width,
+        headerTop: header.getBoundingClientRect().top,
+        asideTop: aside.getBoundingClientRect().top,
+        scrollLocked: document.body.hasAttribute("data-scroll-locked"),
+        htmlOverflow: window.getComputedStyle(document.documentElement).overflow,
+        bodyOverflowY: window.getComputedStyle(document.body).overflowY,
+      };
+    });
+
+  const baseline = await measure();
+  expect(baseline.scrollY).toBeGreaterThanOrEqual(80);
+  expect(baseline.scrollLocked).toBe(false);
+
+  const expectStable = (current: typeof baseline, label: string) => {
+    expect(Math.abs(current.scrollY - baseline.scrollY), `${label}: scrollY`).toBeLessThanOrEqual(1);
+    expect(Math.abs(current.bodyWidth - baseline.bodyWidth), `${label}: bodyWidth`).toBeLessThanOrEqual(1);
+    expect(Math.abs(current.headerTop - baseline.headerTop), `${label}: headerTop`).toBeLessThanOrEqual(1);
+    expect(Math.abs(current.asideTop - baseline.asideTop), `${label}: asideTop`).toBeLessThanOrEqual(1);
+  };
+
+  // Radix Select wraps its portal in react-remove-scroll and triggers data-scroll-locked.
+  await actionSelect.click();
+  await expect(page.getByRole("listbox")).toBeVisible();
+  const withSelect = await measure();
+  expect(withSelect.scrollLocked).toBe(true);
+  expect(withSelect.htmlOverflow).toBe("hidden");
+  expect(withSelect.bodyOverflowY).toBe("visible");
+  expectStable(withSelect, "Select open");
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("listbox")).toBeHidden();
+  const afterSelect = await measure();
+  expect(afterSelect.scrollLocked).toBe(false);
+  expectStable(afterSelect, "Select closed");
+
+  // Command palette uses Radix Dialog and shares the same scroll-lock path.
+  await page.getByRole("button", { name: "快速跳转" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  const withDialog = await measure();
+  expect(withDialog.scrollLocked).toBe(true);
+  expect(withDialog.htmlOverflow).toBe("hidden");
+  expect(withDialog.bodyOverflowY).toBe("visible");
+  expectStable(withDialog, "Dialog open");
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 900 });
+});
