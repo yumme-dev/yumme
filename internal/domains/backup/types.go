@@ -74,8 +74,8 @@ var (
 	// database declaration.
 	ErrUnsupported = errors.New("当前应用不是受支持的数据库模板（仅支持 PostgreSQL / MySQL / Redis）")
 	// ErrBusy means another backup or restore for this application is still
-	// QUEUED or RUNNING; one active database task per application.
-	ErrBusy = errors.New("该应用已有进行中的数据库备份或恢复任务")
+	// QUEUED or RUNNING; one active database task per deployment.
+	ErrBusy = errors.New("该部署已有进行中的数据库备份或恢复任务")
 	// ErrUnavailable means the object store is not configured, so no backup
 	// payload can be persisted.
 	ErrUnavailable = errors.New("对象存储不可用，无法执行数据库备份")
@@ -83,18 +83,19 @@ var (
 
 // PolicyView is the public read view of one database_backup_policies row.
 type PolicyView struct {
-	ID             string
-	WorkspaceID    string
-	ApplicationID  string
-	EnvironmentID  string
-	Engine         string
-	Enabled        bool
-	CronExpr       string
-	RetentionCount int32
-	NextRunAt      *time.Time
-	LastRunAt      *time.Time
-	Revision       int64
-	UpdatedAt      time.Time
+	ID              string
+	WorkspaceID     string
+	ApplicationID   string
+	EnvironmentID   string
+	DeploymentID    string
+	Engine          string
+	Enabled         bool
+	CronExpr        string
+	RetentionCount  int32
+	NextRunAt       *time.Time
+	LastEvaluatedAt *time.Time
+	Revision        int64
+	UpdatedAt       time.Time
 }
 
 // PolicySupport reports whether an application's template supports database
@@ -122,6 +123,7 @@ type BackupView struct {
 	WorkspaceID   string
 	ApplicationID string
 	EnvironmentID string
+	DeploymentID  string
 	PolicyID      string
 	ClusterID     string
 	TriggerType   string
@@ -142,6 +144,7 @@ type RestoreView struct {
 	WorkspaceID   string
 	ApplicationID string
 	EnvironmentID string
+	DeploymentID  string
 	BackupID      string
 	ClusterID     string
 	Engine        string
@@ -167,7 +170,7 @@ type RestorePage struct {
 // WorkerDispatch is one claimed task handed to the owning node's worker.
 // DBPassword materializes the template's sensitive variable at claim time and
 // never persists anywhere; TransferToken is a short-lived signed grant bound
-// to (action, record, workspace, application, object key) with an expiry.
+// to (action, record, workspace, application, deployment, object key) with an expiry.
 type WorkerDispatch struct {
 	TaskID          string
 	RecordID        string
@@ -175,6 +178,7 @@ type WorkerDispatch struct {
 	WorkspaceID     string
 	ApplicationID   string
 	EnvironmentID   string
+	DeploymentID    string
 	EnvironmentSlug string
 	SpaceSlug       string
 	AppName         string
@@ -211,24 +215,26 @@ type UploadResult struct {
 	SHA256    string
 }
 
-// policyRecord maps database_backup_policies. (application_id, environment_id)
-// is UNIQUE, so the row lock serializes concurrent policy saves per environment.
+// policyRecord maps database_backup_policies. deployment_id
+// is UNIQUE, so the row lock serializes concurrent policy saves per deployment.
 type policyRecord struct {
-	ID             string     `gorm:"column:id;primaryKey;autoIncrement"`
-	WorkspaceID    string     `gorm:"column:workspace_id"`
-	ApplicationID  string     `gorm:"column:application_id"`
-	EnvironmentID  string     `gorm:"column:environment_id;default:0"`
-	Engine         string     `gorm:"column:engine"`
-	Enabled        bool       `gorm:"column:enabled"`
-	CronExpr       string     `gorm:"column:cron_expr"`
-	RetentionCount int32      `gorm:"column:retention_count"`
-	NextRunAt      *time.Time `gorm:"column:next_run_at"`
-	LastRunAt      *time.Time `gorm:"column:last_run_at"`
-	Revision       int64      `gorm:"column:revision"`
-	CreatedAt      time.Time  `gorm:"column:created_at"`
-	UpdatedAt      time.Time  `gorm:"column:updated_at"`
-	CreatedBy      string     `gorm:"column:created_by;default:null"`
-	UpdatedBy      string     `gorm:"column:updated_by;default:null"`
+	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
+	WorkspaceID   string `gorm:"column:workspace_id"`
+	ApplicationID string `gorm:"column:application_id"`
+
+	EnvironmentID   string     `gorm:"column:environment_id"`
+	DeploymentID    string     `gorm:"column:deployment_id"`
+	Engine          string     `gorm:"column:engine"`
+	Enabled         bool       `gorm:"column:enabled"`
+	CronExpr        string     `gorm:"column:cron_expr"`
+	RetentionCount  int32      `gorm:"column:retention_count"`
+	NextRunAt       *time.Time `gorm:"column:next_run_at"`
+	LastEvaluatedAt *time.Time `gorm:"column:last_evaluated_at"`
+	Revision        int64      `gorm:"column:revision"`
+	CreatedAt       time.Time  `gorm:"column:created_at"`
+	UpdatedAt       time.Time  `gorm:"column:updated_at"`
+	CreatedBy       string     `gorm:"column:created_by;default:null"`
+	UpdatedBy       string     `gorm:"column:updated_by;default:null"`
 }
 
 func (policyRecord) TableName() string { return "database_backup_policies" }
@@ -237,13 +243,14 @@ func (policyRecord) TableName() string { return "database_backup_policies" }
 // pinned server-side during UploadTransfer; payloads live only in the object
 // store.
 type backupRecord struct {
-	ID            string     `gorm:"column:id;primaryKey;autoIncrement"`
-	WorkspaceID   string     `gorm:"column:workspace_id"`
-	ApplicationID string     `gorm:"column:application_id"`
-	EnvironmentID string     `gorm:"column:environment_id;default:0"`
+	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
+	WorkspaceID   string `gorm:"column:workspace_id"`
+	ApplicationID string `gorm:"column:application_id"`
+
+	EnvironmentID string     `gorm:"column:environment_id"`
+	DeploymentID  string     `gorm:"column:deployment_id"`
 	PolicyID      *string    `gorm:"column:policy_id;default:null"`
 	ClusterID     string     `gorm:"column:cluster_id"`
-	TriggerType   string     `gorm:"column:trigger_type"`
 	Engine        string     `gorm:"column:engine"`
 	State         string     `gorm:"column:state"`
 	ObjectKey     string     `gorm:"column:object_key"`
@@ -262,10 +269,12 @@ func (backupRecord) TableName() string { return "database_backups" }
 
 // restoreRecord maps database_restores.
 type restoreRecord struct {
-	ID            string     `gorm:"column:id;primaryKey;autoIncrement"`
-	WorkspaceID   string     `gorm:"column:workspace_id"`
-	ApplicationID string     `gorm:"column:application_id"`
-	EnvironmentID string     `gorm:"column:environment_id;default:0"`
+	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
+	WorkspaceID   string `gorm:"column:workspace_id"`
+	ApplicationID string `gorm:"column:application_id"`
+
+	EnvironmentID string     `gorm:"column:environment_id"`
+	DeploymentID  string     `gorm:"column:deployment_id"`
 	BackupID      string     `gorm:"column:backup_id"`
 	ClusterID     string     `gorm:"column:cluster_id"`
 	Engine        string     `gorm:"column:engine"`
@@ -288,6 +297,7 @@ type transferClaims struct {
 	RecordID      string `json:"record_id"`
 	WorkspaceID   string `json:"workspace_id"`
 	ApplicationID string `json:"application_id"`
+	DeploymentID  string `json:"deployment_id"`
 	ObjectKey     string `json:"object_key"`
 	ExpiresUnix   int64  `json:"expires_unix"`
 }

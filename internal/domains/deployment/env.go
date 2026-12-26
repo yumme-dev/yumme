@@ -1,41 +1,13 @@
 package deployment
 
 import (
-	"errors"
 	"strings"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
-	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 )
-
-// appDeploymentRecord is the minimal local projection of the
-// application_deployments row: one deployment slot's immutable
-// (environment_id, cluster_id) binding plus its own address suffix.
-type appDeploymentRecord struct {
-	ID            string `gorm:"column:id"`
-	ApplicationID string `gorm:"column:application_id"`
-	EnvironmentID string `gorm:"column:environment_id"`
-	ClusterID     string `gorm:"column:cluster_id"`
-	Slug          string `gorm:"column:slug"`
-	AddressSuffix string `gorm:"column:address_suffix"`
-	Status        string `gorm:"column:status"`
-}
-
-func (appDeploymentRecord) TableName() string { return "application_deployments" }
-
-// appEnvironmentRecord is the minimal local projection of the
-// application_environments row needed by deployment address-suffix resolution.
-type appEnvironmentRecord struct {
-	ApplicationID string `gorm:"column:application_id"`
-	EnvironmentID string `gorm:"column:environment_id"`
-	AddressSuffix string `gorm:"column:address_suffix"`
-	Status        string `gorm:"column:status"`
-}
-
-func (appEnvironmentRecord) TableName() string { return "application_environments" }
 
 // envSpec holds the resolved placement and policy parameters for a deployment
 // environment.
@@ -62,57 +34,6 @@ func normalizeDeployment(slug string) (string, error) {
 		return "", invalid("部署标识无效")
 	}
 	return deploy, nil
-}
-
-// resolveDeploymentSlot resolves one deployment slot's immutable placement
-// facts: the bound cluster and the slot's own address suffix.
-//
-// The application_deployments binding is authoritative: a found row returns its
-// (cluster_id, address_suffix) pair — the immutable (environment_id,
-// cluster_id) contract — after rejecting rows already being deleted. A missing
-// row is the built-in "default" slot only when slug == "default", falling back
-// to the environment's default cluster and the
-// application_environments/applications suffix chain so applications without
-// seeded deployment rows keep working; any other slug has no slot and reports
-// ErrNotFound.
-func resolveDeploymentSlot(tx *gorm.DB, appID string, env envSpec, deploySlug, appDefaultSuffix string) (string, string, error) {
-	deploy, err := normalizeDeployment(deploySlug)
-	if err != nil {
-		return "", "", err
-	}
-	var row appDeploymentRecord
-	err = tx.Where("application_id = ? AND environment_id = ? AND slug = ?", appID, env.ID, deploy).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		if deploy != naming.DefaultDeploymentSlug {
-			return "", "", authorization.ErrNotFound
-		}
-		suffix, err := resolveAppEnvSuffix(tx, appID, env.ID, appDefaultSuffix)
-		if err != nil {
-			return "", "", err
-		}
-		return env.DefaultClusterID, suffix, nil
-	}
-	if err != nil {
-		return "", "", err
-	}
-	if row.Status != "ACTIVE" {
-		return "", "", invalid("目标部署正在删除中，无法执行此操作")
-	}
-	return row.ClusterID, row.AddressSuffix, nil
-}
-
-// requireDeploymentSlot validates early that the target deployment slot exists
-// and is ACTIVE (fail-closed) so callers surface ErrNotFound/「正在删除」 instead
-// of a generic expectation conflict from deeper state checks. The full slot
-// resolution (including the environment_clusters binding) still runs in
-// placement under lock.
-func requireDeploymentSlot(tx *gorm.DB, appID string, env envSpec, deploySlug string) error {
-	var appSuffix string
-	if err := tx.Model(&model.Application{}).Select("address_suffix").Where("id = ?", appID).Take(&appSuffix).Error; err != nil {
-		return missing(err)
-	}
-	_, _, err := resolveDeploymentSlot(tx, appID, env, deploySlug, appSuffix)
-	return err
 }
 
 // envSpecFromView maps the inventory EnvironmentView read model onto the
@@ -153,39 +74,10 @@ func resolveEnvironment(tx *gorm.DB, envIDOrSlug string) (envSpec, error) {
 	return envSpecFromView(view), nil
 }
 
-// envSlugByID returns the slug for a stored environment_id, defaulting to
-// "prod" when empty or when the row is absent.
 func envSlugByID(tx *gorm.DB, envID string) string {
-	if envID == "" {
-		return naming.DefaultEnvironmentSlug
-	}
 	var slug string
-	if err := tx.Table("environments").Select("slug").Where("id = ?", envID).Take(&slug).Error; err != nil || slug == "" {
-		return naming.DefaultEnvironmentSlug
+	if err := tx.Table("environments").Select("slug").Where("id = ?", envID).Take(&slug).Error; err != nil {
+		return ""
 	}
 	return slug
-}
-
-// resolveAppEnvSuffix looks up an application's per-environment address suffix
-// in application_environments. If a DISABLED row exists, deployment is refused;
-// if an ACTIVE row exists, its suffix overrides the application-level suffix.
-func resolveAppEnvSuffix(tx *gorm.DB, appID, envID, defaultSuffix string) (string, error) {
-	if envID == "" {
-		return defaultSuffix, nil
-	}
-	var row appEnvironmentRecord
-	err := tx.Where("application_id = ? AND environment_id = ?", appID, envID).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return defaultSuffix, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if row.Status == "DISABLED" {
-		return "", invalid("该应用已停用目标部署环境")
-	}
-	if row.AddressSuffix != "" {
-		return row.AddressSuffix, nil
-	}
-	return defaultSuffix, nil
 }

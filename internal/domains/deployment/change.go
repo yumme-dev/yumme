@@ -8,7 +8,9 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -45,38 +47,24 @@ func (s *Service) StoppedForArchive(tx *gorm.DB, ws, app string) (bool, error) {
 	return true, nil
 }
 
-// CleanupPlacement 返回默认环境的固定运行位置（若默认环境无记录则回退首条运行状态），
-// 包含失败发布留下资源的情形。位置列自 30 表基线起冻结在 application_runtime_states 行上。
-func (s *Service) CleanupPlacement(tx *gorm.DB, ws, app string) (string, string, error) {
-	defaultEnv, err := resolveEnvironment(tx, "")
-	if err != nil {
-		return "", "", err
+func (s *Service) CleanupPlacements(tx *gorm.DB, ws, app string) (map[string]string, error) {
+	var rows []struct{ ClusterID, ClusterUID string }
+	if err := tx.Table("application_runtime_states").Distinct("cluster_id", "cluster_uid").Where("workspace_id = ? AND application_id = ? AND cluster_id IS NOT NULL", ws, app).Find(&rows).Error; err != nil {
+		return nil, err
 	}
-	var state stateRecord
-	err = tx.Select("cluster_id, cluster_uid").Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, defaultEnv.ID).Take(&state).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		err = tx.Select("cluster_id, cluster_uid").Where("workspace_id = ? AND application_id = ?", ws, app).Order("environment_id ASC").Take(&state).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", "", nil
+	targets := make(map[string]string)
+	for _, r := range rows {
+		if prev := targets[r.ClusterID]; prev != "" {
+			if r.ClusterUID != "" && r.ClusterUID != prev {
+				return nil, authorization.ErrConflict
+			}
+			continue
 		}
+		targets[r.ClusterID] = r.ClusterUID
 	}
-	return text(state.ClusterID), state.ClusterUID, err
+	return targets, nil
 }
 
-// CleanupPlacementForEnv returns the frozen placement for one specific
-// environment of an application.
-func (s *Service) CleanupPlacementForEnv(tx *gorm.DB, ws, app, envIDOrSlug string) (string, string, error) {
-	env, err := resolveEnvironment(tx, envIDOrSlug)
-	if err != nil {
-		return "", "", err
-	}
-	var state stateRecord
-	err = tx.Select("cluster_id, cluster_uid").Where("workspace_id = ? AND application_id = ? AND environment_id = ?", ws, app, env.ID).Take(&state).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", "", nil
-	}
-	return text(state.ClusterID), state.ClusterUID, err
-}
 func (s *Service) Start(ctx context.Context, p authorization.Principal, ws, app string, in ChangeInput) (Result, error) {
 	return s.change(ctx, p, ws, app, in, Start)
 }
@@ -96,7 +84,7 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 	var selected releaseRecord
 	var duplicate bool
 	var resolvedEnv envSpec
-	var resolvedDeploy string
+	var resolvedDeploy, resolvedID string
 	prepare := func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, ws, app, auth); err != nil {
 			return err
@@ -111,7 +99,18 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 		}
 		resolvedEnv = env
 		resolvedDeploy = deploy
-		idempAction := idempotencyAction(action, app, env, deploy)
+		slot, err := inventory.ResolveDeployment(tx, ws, app, env.ID, deploy, action != Stop)
+		if err != nil {
+			return err
+		}
+		if slot.Status != "ACTIVE" {
+			return invalid("目标部署正在删除中，无法执行此操作")
+		}
+		if resolvedID != "" && slot.ID != resolvedID {
+			return authorization.ErrConflict
+		}
+		resolvedID = slot.ID
+		idempAction := idempotencyAction(action, slot.ID)
 		result, duplicate, err = existing(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash)
 		if err != nil || duplicate {
 			return err
@@ -189,11 +188,11 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 				return authorization.ErrConflict
 			}
 			now := time.Now().UTC()
-			if err = tx.Model(&operationRecord{}).Where("id = ? AND active = TRUE", *state.ActiveOperationID).Updates(map[string]any{"active": false, "state": Superseded, "finished_at": now}).Error; err != nil {
+			if err = tx.Model(&operationRecord{}).Where("id = ? AND state IN ?", *state.ActiveOperationID, model.ActiveDeploymentStates()).Updates(map[string]any{"state": Superseded, "finished_at": now}).Error; err != nil {
 				return err
 			}
 		}
-		idempAction := idempotencyAction(action, app, resolvedEnv, resolvedDeploy)
+		idempAction := idempotencyAction(action, resolvedID)
 		op, err := newOperation(tx, &state, selected, current.UserID, action, idempAction, in.IdempotencyKey, hash, nil)
 		if err != nil {
 			return err
@@ -259,7 +258,14 @@ func (s *Service) ListForSlot(ctx context.Context, p authorization.Principal, ws
 			}
 			return err
 		}
-		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, env.ID, deploy)
+		slot, err := inventory.ResolveDeployment(tx, ws, app, env.ID, deploy, false)
+		if errors.Is(err, authorization.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		query := tx.Where("workspace_id = ? AND application_id = ? AND deployment_id = ?", ws, app, slot.ID)
 		if after != "" {
 			query = query.Where("id > ?", after)
 		}
@@ -317,7 +323,14 @@ func (s *Service) ListReleasesForSlot(ctx context.Context, p authorization.Princ
 			}
 			return err
 		}
-		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, env.ID, deploy)
+		slot, err := inventory.ResolveDeployment(tx, ws, app, env.ID, deploy, false)
+		if errors.Is(err, authorization.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		query := tx.Where("workspace_id = ? AND application_id = ? AND deployment_id = ?", ws, app, slot.ID)
 		if after != "" {
 			query = query.Where("id > ?", after)
 		}
@@ -371,7 +384,14 @@ func (s *Service) ListOperationsForSlot(ctx context.Context, p authorization.Pri
 			}
 			return err
 		}
-		query := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, env.ID, deploy)
+		slot, err := inventory.ResolveDeployment(tx, ws, app, env.ID, deploy, false)
+		if errors.Is(err, authorization.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		query := tx.Where("workspace_id = ? AND application_id = ? AND deployment_id = ?", ws, app, slot.ID)
 		if after != "" {
 			query = query.Where("id > ?", after)
 		}
@@ -448,12 +468,11 @@ func (s *Service) CheckGeneration(ctx context.Context, worker WorkerIdentity, ws
 		if err := tx.First(&op, "id = ? AND workspace_id = ? AND application_id = ?", operationID, ws, app).Error; err != nil {
 			return missing(err)
 		}
-		// 归一化的操作槽位参与状态行定位：default 与 worker 并行部署各查各的状态行。
-		state, err := readState(tx, ws, app, op.EnvironmentID, op.DeploymentName)
+		state, found, err := readStateByDeploymentID(tx, ws, app, op.DeploymentID)
 		if err != nil {
 			return err
 		}
-		if state.Generation != generation || text(state.DesiredReleaseID) != releaseID || op.ReleaseID != releaseID || op.Generation != generation {
+		if !found || state.DeploymentID != op.DeploymentID || state.Generation != generation || text(state.DesiredReleaseID) != releaseID || op.ReleaseID != releaseID || op.Generation != generation {
 			return ErrStaleObservation
 		}
 		if text(state.ActiveOperationID) != operationID && op.State != Succeeded {

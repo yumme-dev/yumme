@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
@@ -26,16 +26,20 @@ import (
 func invalid(message string) error { return fmt.Errorf("%w: %s", authorization.ErrInvalid, message) }
 
 type record struct {
-	ID             string    `gorm:"column:id;primaryKey;autoIncrement"`
-	WorkspaceID    string    `gorm:"column:workspace_id"`
-	ApplicationID  string    `gorm:"column:application_id"`
-	EnvironmentID  string    `gorm:"column:environment_id;default:0"`
+	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
+	WorkspaceID   string `gorm:"column:workspace_id"`
+	ApplicationID string `gorm:"column:application_id"`
+
+	EnvironmentID  string    `gorm:"column:environment_id"`
+	DeploymentID   string    `gorm:"column:deployment_id"`
 	DeploymentName string    `gorm:"column:deployment_name;default:default"`
 	Revision       int64     `gorm:"column:revision"`
 	Confirmed      bool      `gorm:"column:confirmed"`
 	Spec           []byte    `gorm:"column:spec;type:jsonb"`
 	CreatedBy      string    `gorm:"column:created_by;default:null"`
 	CreatedAt      time.Time `gorm:"column:created_at"`
+	UpdatedAt      time.Time `gorm:"column:updated_at"`
+	UpdatedBy      string    `gorm:"column:updated_by;default:null"`
 }
 
 func (record) TableName() string { return "runtime_config_revisions" }
@@ -90,7 +94,7 @@ func suggested(workspaceID, applicationID, deploymentName string) runtimeconfig.
 
 // resolveEnvironmentID resolves an environment identifier (numeric ID or slug)
 // against the environments table. An empty string resolves the built-in
-// default environment, falling back to "0" when no environment row exists yet.
+// default environment.
 func resolveEnvironmentID(tx *gorm.DB, envIDOrSlug string) (string, error) {
 	envIDOrSlug = strings.TrimSpace(envIDOrSlug)
 	var row struct {
@@ -99,7 +103,7 @@ func resolveEnvironmentID(tx *gorm.DB, envIDOrSlug string) (string, error) {
 	if envIDOrSlug == "" {
 		err := tx.Table("environments").Select("id").Where("is_default = ?", true).Limit(1).Take(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "0", nil
+			return "", authorization.ErrNotFound
 		}
 		if err != nil {
 			return "", err
@@ -125,7 +129,11 @@ func resolveEnvironmentID(tx *gorm.DB, envIDOrSlug string) (string, error) {
 func latest(tx *gorm.DB, workspaceID, applicationID, envID, deploymentName string) (record, storedSpec, error) {
 	var value record
 	var spec storedSpec
-	err := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", workspaceID, applicationID, envID, deploymentName).Order("revision DESC").First(&value).Error
+	slot, err := inventory.ResolveDeployment(tx, workspaceID, applicationID, envID, deploymentName, false)
+	if err != nil {
+		return value, spec, err
+	}
+	err = tx.Where("workspace_id = ? AND application_id = ? AND deployment_id = ?", workspaceID, applicationID, slot.ID).Order("revision DESC").First(&value).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return record{}, spec, nil
 	}
@@ -231,7 +239,11 @@ func (s *Service) GetRevisionForSlot(ctx context.Context, p authorization.Princi
 func readRevision(tx *gorm.DB, workspaceID, applicationID, envID, deploymentName string, revision int64) (record, storedSpec, error) {
 	var value record
 	var spec storedSpec
-	if err := tx.First(&value, "workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ? AND revision = ?", workspaceID, applicationID, envID, deploymentName, revision).Error; err != nil {
+	slot, err := inventory.ResolveDeployment(tx, workspaceID, applicationID, envID, deploymentName, false)
+	if err != nil {
+		return value, spec, err
+	}
+	if err := tx.First(&value, "workspace_id = ? AND application_id = ? AND deployment_id = ? AND revision = ?", workspaceID, applicationID, slot.ID, revision).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return value, spec, authorization.ErrNotFound
 		}
@@ -308,7 +320,7 @@ func (s *Service) RestoreRevisionForSlot(ctx context.Context, p authorization.Pr
 }
 
 func (s *Service) save(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug, deploymentSlug string, input runtimeconfig.Input, sourceRevision int64) (runtimeconfig.View, string, error) {
-	if input.IdempotencyKey != "" && (len(input.IdempotencyKey) > 128 || input.IdempotencyKey != strings.TrimSpace(input.IdempotencyKey) || !utf8.ValidString(input.IdempotencyKey) || strings.ContainsAny(input.IdempotencyKey, "\x00\r\n")) {
+	if input.IdempotencyKey != "" && !store.ValidIdempotencyKey(input.IdempotencyKey) {
 		return runtimeconfig.View{}, "", invalid("幂等键无效")
 	}
 	payload, _ := json.Marshal(input)
@@ -331,12 +343,19 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 		}
 		resolvedEnvID = envID
 		var app model.Application
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&app, "id = ? AND workspace_id = ?", applicationID, workspaceID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&app, "id = ? AND workspace_id = ? AND status = ?", applicationID, workspaceID, model.ResourceActive).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return authorization.ErrNotFound
+			}
 			return err
 		}
-		action := "runtime.config.save:" + applicationID + ":" + envID + ":" + deploymentSlug
+		slot, err := inventory.ResolveDeployment(tx, workspaceID, applicationID, envID, deploymentSlug, true)
+		if err != nil {
+			return err
+		}
+		action := "runtime.config.save:" + slot.ID
 		if sourceRevision != 0 {
-			action = "runtime.config.restore:" + applicationID + ":" + envID + ":" + deploymentSlug
+			action = "runtime.config.restore:" + slot.ID
 		}
 		// Unified idempotency_keys: the same payload replays the stored
 		// revision, a different payload under the same key is a conflict.
@@ -350,7 +369,7 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 			}
 			if found {
 				var saved record
-				if err := tx.First(&saved, "id = ? AND workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", resultID, workspaceID, applicationID, envID, deploymentSlug).Error; err != nil {
+				if err := tx.First(&saved, "id = ? AND workspace_id = ? AND application_id = ? AND deployment_id = ?", resultID, workspaceID, applicationID, slot.ID).Error; err != nil {
 					return err
 				}
 				var savedSpec storedSpec
@@ -372,14 +391,14 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 		revision := previous.Revision + 1
 		spec := storedSpec{Type: input.Type, Port: input.Port, Probe: input.Probe, Command: input.Command, Args: input.Args, Resources: input.Resources, Replicas: runtimeconfig.EffectiveReplicas(input.Replicas), Domains: input.Domains, ExtraPorts: input.ExtraPorts, Volumes: input.Volumes}
 		for _, variable := range input.Variables {
-			value, err := s.prepareSecret(workspaceID, applicationID, deploymentSlug, "variable", variable.Name, revision, previous.Revision, variable.Value, variable.Sensitive, variable.KeepExisting, oldSpec.Variables)
+			value, err := s.prepareSecret(workspaceID, applicationID, slot.ID, "variable", variable.Name, revision, previous.Revision, variable.Value, variable.Sensitive, variable.KeepExisting, oldSpec.Variables)
 			if err != nil {
 				return err
 			}
 			spec.Variables = append(spec.Variables, value)
 		}
 		for _, file := range input.Files {
-			value, err := s.prepareSecret(workspaceID, applicationID, deploymentSlug, "file", file.Path, revision, previous.Revision, file.Content, file.Sensitive, file.KeepExisting, oldSpec.Files)
+			value, err := s.prepareSecret(workspaceID, applicationID, slot.ID, "file", file.Path, revision, previous.Revision, file.Content, file.Sensitive, file.KeepExisting, oldSpec.Files)
 			if err != nil {
 				return err
 			}
@@ -393,28 +412,28 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 			spec = baseSpec
 			input.Confirmed = base.Confirmed
 			// Restored revisions keep the frozen replica count: omitted (0)
-			// normalizes to the default, and an out-of-range legacy value fails
+			// normalizes to the default, and an out-of-range value fails
 			// closed instead of propagating into a new revision.
 			spec.Replicas = runtimeconfig.EffectiveReplicas(baseSpec.Replicas)
 			if spec.Replicas < runtimeconfig.MinReplicas || spec.Replicas > runtimeconfig.MaxReplicas {
 				return invalid("副本数必须为1～16")
 			}
-			if err := s.reencrypt(workspaceID, applicationID, "variable", deploymentSlug, deploymentSlug, sourceRevision, revision, spec.Variables); err != nil {
+			if err := s.reencrypt(workspaceID, applicationID, "variable", slot.ID, slot.ID, sourceRevision, revision, spec.Variables); err != nil {
 				return err
 			}
-			if err := s.reencrypt(workspaceID, applicationID, "file", deploymentSlug, deploymentSlug, sourceRevision, revision, spec.Files); err != nil {
+			if err := s.reencrypt(workspaceID, applicationID, "file", slot.ID, slot.ID, sourceRevision, revision, spec.Files); err != nil {
 				return err
 			}
 		}
 		// Validate total plaintext size after expanding KeepExisting entries.
-		if err := s.validateFinalSize(workspaceID, applicationID, deploymentSlug, revision, spec); err != nil {
+		if err := s.validateFinalSize(workspaceID, applicationID, slot.ID, revision, spec); err != nil {
 			return err
 		}
 		data, err := json.Marshal(spec)
 		if err != nil {
 			return err
 		}
-		value := record{WorkspaceID: workspaceID, ApplicationID: applicationID, EnvironmentID: envID, DeploymentName: deploymentSlug, Revision: revision, Confirmed: input.Confirmed, Spec: data, CreatedBy: current.UserID}
+		value := record{WorkspaceID: workspaceID, ApplicationID: applicationID, EnvironmentID: envID, DeploymentID: slot.ID, DeploymentName: deploymentSlug, Revision: revision, Confirmed: input.Confirmed, Spec: data, CreatedBy: current.UserID}
 		if err := tx.Create(&value).Error; err != nil {
 			return err
 		}
@@ -456,19 +475,18 @@ func (s *Service) reencrypt(workspaceID, applicationID, kind, fromDeployment, to
 	return nil
 }
 
-func secretIdentity(workspaceID, applicationID, deploymentName, kind, name string, revision int64) string {
-	// 使用带长度语义的JSON数组，变量名或路径中的分隔符不能造成身份碰撞；
-	// deploymentName 使不同部署槽的同名秘密拥有独立密文身份。
-	data, _ := json.Marshal([]any{workspaceID, applicationID, deploymentName, kind, name, revision})
+func secretIdentity(workspaceID, applicationID, deploymentID, kind, name string, revision int64) string {
+	// JSON preserves field boundaries and binds each secret to its deployment.
+	data, _ := json.Marshal([]any{workspaceID, applicationID, deploymentID, kind, name, revision})
 	return string(data)
 }
-func (s *Service) prepareSecret(workspaceID, applicationID, deploymentName, kind, name string, revision, oldRevision int64, value string, sensitive, keep bool, previous []secretValue) (secretValue, error) {
+func (s *Service) prepareSecret(workspaceID, applicationID, deploymentID, kind, name string, revision, oldRevision int64, value string, sensitive, keep bool, previous []secretValue) (secretValue, error) {
 	result := secretValue{Name: name, Sensitive: sensitive}
 	if keep {
 		found := false
 		for _, old := range previous {
 			if old.Name == name && old.Sensitive {
-				plain, err := s.box.Decrypt(old.Ciphertext, secretIdentity(workspaceID, applicationID, deploymentName, kind, name, oldRevision))
+				plain, err := s.box.Decrypt(old.Ciphertext, secretIdentity(workspaceID, applicationID, deploymentID, kind, name, oldRevision))
 				if err != nil {
 					return result, err
 				}
@@ -483,7 +501,7 @@ func (s *Service) prepareSecret(workspaceID, applicationID, deploymentName, kind
 		}
 	}
 	if sensitive {
-		encrypted, err := s.box.Encrypt([]byte(value), secretIdentity(workspaceID, applicationID, deploymentName, kind, name, revision))
+		encrypted, err := s.box.Encrypt([]byte(value), secretIdentity(workspaceID, applicationID, deploymentID, kind, name, revision))
 		if err != nil {
 			return result, err
 		}
@@ -522,7 +540,7 @@ func (s *Service) MaterializeForDeploymentSlot(tx *gorm.DB, workspaceID, applica
 	for _, v := range spec.Variables {
 		plain := v.Value
 		if v.Sensitive {
-			data, err := s.box.Decrypt(v.Ciphertext, secretIdentity(workspaceID, applicationID, deploymentSlug, "variable", v.Name, revision))
+			data, err := s.box.Decrypt(v.Ciphertext, secretIdentity(workspaceID, applicationID, value.DeploymentID, "variable", v.Name, revision))
 			if err != nil {
 				return runtimeconfig.Materialized{}, err
 			}
@@ -534,7 +552,7 @@ func (s *Service) MaterializeForDeploymentSlot(tx *gorm.DB, workspaceID, applica
 	for _, f := range spec.Files {
 		plain := f.Value
 		if f.Sensitive {
-			data, err := s.box.Decrypt(f.Ciphertext, secretIdentity(workspaceID, applicationID, deploymentSlug, "file", f.Name, revision))
+			data, err := s.box.Decrypt(f.Ciphertext, secretIdentity(workspaceID, applicationID, value.DeploymentID, "file", f.Name, revision))
 			if err != nil {
 				return runtimeconfig.Materialized{}, err
 			}
@@ -575,18 +593,22 @@ func (s *Service) LatestSummariesForSlot(ctx context.Context, workspaceID, envID
 		return nil, err
 	}
 	envID, err := resolveEnvironmentID(s.db.WithContext(ctx), envIDOrSlug)
+	if envIDOrSlug == "" && errors.Is(err, authorization.ErrNotFound) {
+		return result, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	var rows []record
 	// Standard SQL window function (PostgreSQL and MySQL 8.0+ compatible).
 	err = s.db.WithContext(ctx).Raw(`
-		SELECT id, workspace_id, application_id, environment_id, deployment_name, revision, confirmed, spec
+		SELECT id, workspace_id, application_id, environment_id, deployment_id, deployment_name, revision, confirmed, spec
 		FROM (
-			SELECT id, workspace_id, application_id, environment_id, deployment_name, revision, confirmed, spec,
-			       ROW_NUMBER() OVER (PARTITION BY application_id ORDER BY revision DESC) AS rn
-			FROM runtime_config_revisions
-			WHERE workspace_id = ? AND environment_id = ? AND deployment_name = ? AND application_id IN ?
+			SELECT r.id, r.workspace_id, r.application_id, r.environment_id, r.deployment_id, r.deployment_name, r.revision, r.confirmed, r.spec,
+			       ROW_NUMBER() OVER (PARTITION BY r.deployment_id ORDER BY r.revision DESC) AS rn
+			FROM runtime_config_revisions r
+			INNER JOIN application_deployments d ON d.id = r.deployment_id
+			WHERE d.workspace_id = ? AND d.environment_id = ? AND d.slug = ? AND d.status = 'ACTIVE' AND d.application_id IN ?
 		) ranked
 		WHERE rn = 1
 	`, workspaceID, envID, deploymentSlug, appIDs).Scan(&rows).Error
@@ -648,7 +670,7 @@ func (s *Service) RevealLatestVariablesForSlot(ctx context.Context, p authorizat
 		for _, v := range spec.Variables {
 			plain := v.Value
 			if v.Sensitive {
-				data, err := s.box.Decrypt(v.Ciphertext, secretIdentity(workspaceID, applicationID, deploymentSlug, "variable", v.Name, value.Revision))
+				data, err := s.box.Decrypt(v.Ciphertext, secretIdentity(workspaceID, applicationID, value.DeploymentID, "variable", v.Name, value.Revision))
 				if err != nil {
 					return err
 				}
@@ -701,6 +723,10 @@ func (s *Service) CloneLatestToDeployment(tx *gorm.DB, workspaceID, applicationI
 	if source.ID == "" {
 		return 0, nil
 	}
+	slot, err := inventory.ResolveDeployment(tx, workspaceID, applicationID, resolvedEnvID, to, true)
+	if err != nil {
+		return 0, err
+	}
 	target, _, err := latest(tx, workspaceID, applicationID, resolvedEnvID, to)
 	if err != nil {
 		return 0, err
@@ -716,17 +742,17 @@ func (s *Service) CloneLatestToDeployment(tx *gorm.DB, workspaceID, applicationI
 	spec.Replicas = runtimeconfig.EffectiveReplicas(spec.Replicas)
 	spec.Variables = slices.Clone(sourceSpec.Variables)
 	spec.Files = slices.Clone(sourceSpec.Files)
-	if err := s.reencrypt(workspaceID, applicationID, "variable", from, to, source.Revision, 1, spec.Variables); err != nil {
+	if err := s.reencrypt(workspaceID, applicationID, "variable", source.DeploymentID, slot.ID, source.Revision, 1, spec.Variables); err != nil {
 		return 0, err
 	}
-	if err := s.reencrypt(workspaceID, applicationID, "file", from, to, source.Revision, 1, spec.Files); err != nil {
+	if err := s.reencrypt(workspaceID, applicationID, "file", source.DeploymentID, slot.ID, source.Revision, 1, spec.Files); err != nil {
 		return 0, err
 	}
 	data, err := json.Marshal(spec)
 	if err != nil {
 		return 0, err
 	}
-	value := record{WorkspaceID: workspaceID, ApplicationID: applicationID, EnvironmentID: resolvedEnvID, DeploymentName: to, Revision: 1, Confirmed: false, Spec: data, CreatedBy: actorID}
+	value := record{WorkspaceID: workspaceID, ApplicationID: applicationID, EnvironmentID: resolvedEnvID, DeploymentID: slot.ID, DeploymentName: to, Revision: 1, Confirmed: false, Spec: data, CreatedBy: actorID}
 	if err := tx.Create(&value).Error; err != nil {
 		return 0, err
 	}

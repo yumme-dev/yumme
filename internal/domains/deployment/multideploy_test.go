@@ -10,6 +10,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
@@ -42,7 +43,7 @@ func seedSlotConfig(t *testing.T, db *gorm.DB, ws, app, envID, deploy string, re
 	if err != nil {
 		t.Fatalf("marshal spec: %T %v", err, err)
 	}
-	if err := db.Exec(`INSERT INTO runtime_config_revisions(workspace_id, application_id, environment_id, deployment_name, revision, confirmed, spec, created_by) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, '101')`, ws, app, envID, deploy, rev, confirmed, raw).Error; err != nil {
+	if err := db.Exec(`INSERT INTO runtime_config_revisions(workspace_id, application_id, environment_id, deployment_name,deployment_id, revision, confirmed, spec, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, '101')`, ws, app, envID, deploy, testkit.DeploymentID(t, db, app, envID, deploy), rev, confirmed, raw).Error; err != nil {
 		t.Fatalf("seed runtime_config_revisions(%s): %T %v", deploy, err, err)
 	}
 }
@@ -57,9 +58,8 @@ func setupMultiDeploy(t *testing.T) multiDeployFixture {
 	// Immutable (environment_id, cluster_id) deployment bindings for app 301 in prod.
 	mustExec(t, f.db,
 		`INSERT INTO application_deployments(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix, status)
-		 VALUES ('201', '301', 10, ?, 'default', '默认部署', 'axk101', 'ACTIVE'),
-		        ('201', '301', 10, ?, 'worker', 'Worker 部署', 'wkr001', 'ACTIVE')`,
-		f.clusterA.ID, f.clusterB.ID)
+		 VALUES ('201', '301', 10, ?, 'worker', 'Worker 部署', 'wkr001', 'ACTIVE')`,
+		f.clusterB.ID)
 	// Independent confirmed runtime config for the worker slot (rev 1).
 	seedSlotConfig(t, f.db, "201", "301", "10", "worker", 1, true, 1, "worker")
 	return f
@@ -252,6 +252,9 @@ func TestMultiDeploymentSlotsBindIndependentClustersAndState(t *testing.T) {
 	mustExec(t, f.db, `UPDATE application_deployments SET status='DELETING' WHERE application_id='301' AND environment_id=10 AND slug='worker'`)
 	if _, err := f.service.CreateDeployment(ctx, f.root, "201", "301", CreateInput{EnvironmentID: "10", DeploymentName: "worker", ArtifactID: "301", RuntimeConfigRevision: 1, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: 1}, IdempotencyKey: "deleting"}); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("deleting slot deploy = %v, want ErrInvalid", err)
+	}
+	if _, err := f.service.Stop(ctx, f.root, "201", "301", ChangeInput{EnvironmentID: "10", DeploymentName: "worker", Expected: Expected{ConfigRevision: 1}, IdempotencyKey: "stop-deleting"}); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("deleting slot stop = %v, want ErrInvalid", err)
 	}
 }
 
@@ -483,5 +486,60 @@ func TestPromoteDeploymentSameEnvironmentCrossSlot(t *testing.T) {
 	defStatus, err := f.service.GetStatusForSlot(ctx, f.root, "201", "301", "10", "default")
 	if err != nil || defStatus.ServingReleaseID != defRes.Release.ID || defStatus.ObservedState != "RUNNING" || defStatus.ActiveOperationID != "" {
 		t.Fatalf("default slot disturbed by promote: %+v err=%v", defStatus, err)
+	}
+}
+
+func TestRecreatedDeploymentStartsNewHistory(t *testing.T) {
+	f := setupMultiDeploy(t)
+	ctx := context.Background()
+	first := deploySlot(t, f, "worker", "same-key")
+	finishMultiEnvHTTP(t, f.service, f.workerB, "cluster-b-uid", first, 1, "first-pod")
+	id := testkit.DeploymentID(t, f.db, "301", "10", "worker")
+	// Remove the live state as cleanup would, retaining historical releases and operations.
+	for _, table := range []string{"application_domain_claims", "application_runtime_states", "runtime_config_revisions"} {
+		mustExec(t, f.db, "DELETE FROM "+table+" WHERE deployment_id=?", id)
+	}
+	mustExec(t, f.db, "DELETE FROM application_deployments WHERE id=?", id)
+	mustExec(t, f.db, "INSERT INTO application_deployments(workspace_id,application_id,environment_id,cluster_id,slug,name,address_suffix) VALUES (201,301,10,?,'worker','New worker','wkr002')", f.clusterB.ID)
+	seedSlotConfig(t, f.db, "201", "301", "10", "worker", 1, true, 1, "new-worker")
+	second := deploySlot(t, f, "worker", "same-key")
+	if first.Release.ID == second.Release.ID || second.Operation.Generation != 1 {
+		t.Fatal("old operation replayed after recreation")
+	}
+	events, err := f.service.ListRuntimeEventsForSlot(ctx, f.root, "201", "301", "10", "worker", "", 10)
+	if err != nil || len(events) != 0 {
+		t.Fatalf("events from a previous deployment: %d, %v", len(events), err)
+	}
+	var n int64
+	if err := f.db.Table("deployment_operations").Where("deployment_id=?", id).Count(&n).Error; err != nil || n != 1 {
+		t.Fatal("old history lost", err)
+	}
+}
+
+func TestDeploymentAdmissionResolvesDefaultAndChecksBinding(t *testing.T) {
+	f := setupMultiEnv(t)
+	in := CreateInput{ArtifactID: "301", RuntimeConfigRevision: 1, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: 1}, IdempotencyKey: "same-key"}
+	deploy := func() (Result, error) {
+		return f.service.CreateDeployment(context.Background(), f.root, "201", "301", in)
+	}
+	first, err := deploy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, f.db, "UPDATE application_environments SET status='DISABLED' WHERE environment_id=20 AND application_id=301")
+	in.EnvironmentID = "dev"
+	if _, err := deploy(); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("disabled environment: %v", err)
+	}
+	mustExec(t, f.db, "UPDATE application_environments SET status='ACTIVE' WHERE environment_id=20 AND application_id=301")
+	mustExec(t, f.db, "UPDATE environments SET is_default=FALSE WHERE id=10")
+	mustExec(t, f.db, "UPDATE environments SET is_default=TRUE WHERE id=20")
+	in.EnvironmentID = ""
+	second, err := deploy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Operation.ID == second.Operation.ID || second.Release.EnvironmentID != "20" {
+		t.Fatal("default switch replayed an operation from another deployment")
 	}
 }

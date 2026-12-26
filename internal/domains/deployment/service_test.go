@@ -49,7 +49,7 @@ func mustExec(t *testing.T, db *gorm.DB, query string, args ...any) {
 func setup(t *testing.T) environment {
 	t.Helper()
 	db := testkit.OpenDatabase(t)
-	for _, v := range []any{&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true}, &model.User{ID: "103", Username: "viewer", PasswordHash: "hash"}, &model.Workspace{ID: "201", Name: "空间", Slug: "space"}, &model.WorkspaceMember{WorkspaceID: "201", UserID: "103", Role: "member"}, &model.Application{ID: "301", WorkspaceID: "201", Name: "one", AddressSuffix: "axk101"}, &model.Application{ID: "302", WorkspaceID: "201", Name: "two", AddressSuffix: "bxk202"}, &model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "103", Role: "viewer"}} {
+	for _, v := range []any{&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true}, &model.User{ID: "103", Username: "viewer", PasswordHash: "hash"}, &model.Workspace{ID: "201", Name: "空间", Slug: "space"}, &model.WorkspaceMember{WorkspaceID: "201", UserID: "103", Role: "member"}, &model.Application{ID: "301", WorkspaceID: "201", Name: "one"}, &model.Application{ID: "302", WorkspaceID: "201", Name: "two"}, &model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "103", Role: "viewer"}} {
 		if err := db.Create(v).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -89,10 +89,11 @@ func setup(t *testing.T) environment {
 	if err != nil {
 		t.Fatal(err)
 	}
+	testkit.SeedDeployments(t, db)
 	// 资格与产物均由测试显式注入，fake verifier 不构成任何真实 AMD64/k3s/仓库验收。
 	mustExec(t, db, "UPDATE clusters SET cluster_uid='node-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", e.cluster.ID)
 	mustExec(t, db, "UPDATE registries SET verified_at=NOW(),verified_revision=revision WHERE id=?", e.registry.ID)
-	mustExec(t, db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (601,'a1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", e.cluster.ID, e.cluster.WorkerID, strings.Repeat("1", 64), strings.Repeat("2", 64))
+	mustExec(t, db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES (601,'a1',?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", e.cluster.ID, e.cluster.WorkerID, strings.Repeat("1", 64))
 	e.worker = WorkerIdentity{ClusterID: e.cluster.ID, WorkerID: e.cluster.WorkerID, CertificateSerial: "a1", CertificateSHA256: strings.Repeat("1", 64)}
 	for _, app := range []string{"301", "302"} {
 		input := runtimeconfig.DefaultInput()
@@ -102,16 +103,16 @@ func setup(t *testing.T) environment {
 			t.Fatal(err)
 		}
 		digest := strings.Repeat("a", 64)
-		// 30-table baseline: uploads and snapshots share source_snapshots; a
+		// schema: uploads and snapshots share source_snapshots; a
 		// READY row freezes its facts and carries the snapshot_ storage key.
 		mustExec(t, db, `INSERT INTO source_snapshots(id,workspace_id,application_id,created_by,state,storage_key,sha256,compressed_bytes,expanded_bytes,file_bytes,entry_count,dockerfile,entries,completed_at,created_at,expires_at) VALUES (?,'201',?,'101','READY',?,?,1,1024,1,1,'Dockerfile','[{"Path":"Dockerfile","Size":1,"Directory":false}]',?,?,?)`, app, app, "snapshot_"+fingerprint(app)[:32]+".tar.gz", digest, time.Now().Add(-30*time.Minute), time.Now().Add(-30*time.Minute), time.Now().Add(time.Hour))
-		// Artifact facts live on the builds row in the 30-table baseline. Tests
+		// Artifact facts live on the builds row in the schema. Tests
 		// inject a succeeded, verified build whose id equals the application id
 		// so deployment inputs can reference it directly; the registry
 		// verification sweep is not exercised here (the fake verifier proves
 		// nothing about a real registry).
-		mustExec(t, db, `INSERT INTO builds(id,workspace_id,application_id,actor_id,actor_auth_version,source_snapshot_id,source_sha256,config_revision,config_snapshot,policy_revision,cluster_id,registry_id,repository,tag,platform,execution_snapshot,auto_deploy,state,artifact_state,artifact_verified_at,artifact_digest,desired_state,deadline_at) VALUES (?,'201',?,'101',1,?,?,0,'{}'::jsonb,1,?,?,?,?,'linux/amd64','{}'::jsonb,FALSE,'SUCCEEDED','VERIFIED',NOW(),?,'RUN',NOW()+INTERVAL '1 hour')`,
-			app, app, app, digest, e.cluster.ID, e.registry.ID, "registry.example.com/tenant/"+app, app, "sha256:"+strings.Repeat("b", 64))
+		mustExec(t, db, `INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, state, artifact_state, artifact_verified_at, artifact_digest, desired_state, deadline_at) VALUES (?, '201', ?, '101', 1, ?, ?, 0, '{}'::jsonb, 1, ?, ?, ?, 'linux/amd64', 'SUCCEEDED', 'VERIFIED', NOW(), ?, 'RUN', NOW()+INTERVAL '1 hour')`,
+			app, app, app, digest, e.cluster.ID, e.registry.ID, "registry.example.com/tenant/"+app, "sha256:"+strings.Repeat("b", 64))
 	}
 	e.artifact = "301"
 	return e

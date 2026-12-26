@@ -416,7 +416,7 @@ func runtimeSettingMessage(v inventory.SettingView) (*platformv1.RuntimeSetting,
 	if err != nil {
 		return nil, err
 	}
-	return &platformv1.RuntimeSetting{GroupKey: v.GroupKey, ValueJson: string(raw), HasSecrets: v.HasSecrets, Revision: v.Revision, UpdatedAt: timestamp(v.UpdatedAt)}, nil
+	return &platformv1.RuntimeSetting{GroupKey: v.GroupKey, ValueJson: string(raw), Revision: v.Revision, UpdatedAt: timestamp(v.UpdatedAt)}, nil
 }
 
 func (h *InventoryHandler) GetRuntimeSetting(ctx context.Context, r *connect.Request[platformv1.GetRuntimeSettingRequest]) (*connect.Response[platformv1.GetRuntimeSettingResponse], error) {
@@ -443,7 +443,6 @@ func (h *InventoryHandler) UpdateRuntimeSetting(ctx context.Context, r *connect.
 	var value map[string]any
 	if r.Msg.ValueJson != "" {
 		decoder := json.NewDecoder(strings.NewReader(r.Msg.ValueJson))
-		decoder.UseNumber()
 		if e := decoder.Decode(&value); e != nil {
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("value_json 必须是 JSON 对象"))
 		}
@@ -451,7 +450,7 @@ func (h *InventoryHandler) UpdateRuntimeSetting(ctx context.Context, r *connect.
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("value_json 必须是 JSON 对象"))
 		}
 	}
-	v, e := h.Service.UpdateSetting(ctx, p, r.Msg.GroupKey, value, r.Msg.Secrets, r.Msg.ClearSecrets, r.Msg.ExpectedRevision)
+	v, e := h.Service.UpdateSetting(ctx, p, r.Msg.GroupKey, value, r.Msg.ExpectedRevision)
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}

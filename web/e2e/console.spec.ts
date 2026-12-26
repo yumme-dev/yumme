@@ -10,8 +10,12 @@ for (const width of [375, 768, 1024, 1440]) {
     await expect(page.getByRole("heading", { name: "登录 Yumme" })).toBeVisible();
     await expect(page.getByLabel("用户名")).toBeVisible();
     await expect(page.getByLabel("密码", { exact: true })).toBeVisible();
-    await page.keyboard.press("Tab");
-    await expect(page.getByRole("link", { name: "跳转到主要内容" })).toBeFocused();
+    await expect(page.getByLabel("用户名")).toBeFocused();
+    const skipLink = page.getByRole("link", { name: "跳转到主要内容" });
+    for (let i = 0; i < 5 && !(await skipLink.evaluate((node) => node === document.activeElement)); i++) {
+      await page.keyboard.press("Shift+Tab");
+    }
+    await expect(skipLink).toBeFocused();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 }

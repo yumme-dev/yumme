@@ -391,7 +391,7 @@ func registerApplicationTools(server *sdk.Server, s scope) {
 			}
 			return out, nil
 		})
-		typedTool(server, "build_secret_replace", "替换应用构建密钥的加密值（30 表基线下每密钥单行单值，原地更新）；已受理构建继续使用受理时冻结的解析值。", annotations(false, true, false, false), func(ctx context.Context, in buildSecretReplaceInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "build_secret_replace", "替换应用构建密钥的值。尚未下发的构建在下发时读取新值。", annotations(false, true, false, false), func(ctx context.Context, in buildSecretReplaceInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}

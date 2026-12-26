@@ -277,8 +277,7 @@ func (g *Gateway) sendDeployment(ctx context.Context, s *session, value deployme
 		return err
 	}
 	message := deploymentCommand(value)
-	// RECONCILE 只重建观察循环与采集器，STOP 只缩容；两者都不触碰集群资源与
-	// 镜像拉取，不携带任何仓库凭据，凭据版本号已随 30 表基线移除。
+	// Neither reconciliation nor scaling down requires registry credentials.
 	if value.Action != deployment.Stop && value.Action != deployment.Reconcile {
 		if g.config.DeploymentMaterial == nil {
 			return workerprotocol.ErrQualification

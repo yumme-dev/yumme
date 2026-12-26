@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
@@ -30,7 +31,7 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 		if err := authenticateWorker(tx, worker); err != nil {
 			return err
 		}
-		err := tx.Table("deployment_operations AS o").Select("o.*").Joins("JOIN application_runtime_states st ON st.workspace_id = o.workspace_id AND st.application_id = o.application_id AND st.environment_id = o.environment_id AND st.deployment_name = o.deployment_name").Where("o.active = TRUE AND o.next_dispatch_at <= NOW() AND st.cluster_id = ? AND st.worker_id = ?", worker.ClusterID, worker.WorkerID).Order("CASE WHEN o.action = 'STOP' THEN 0 ELSE 1 END, o.next_dispatch_at, o.id").Take(&candidate).Error
+		err := tx.Table("deployment_operations AS o").Select("o.*").Joins("JOIN application_runtime_states st ON st.workspace_id = o.workspace_id AND st.application_id = o.application_id AND st.deployment_id = o.deployment_id").Where("o.state IN ? AND o.next_dispatch_at <= NOW() AND st.cluster_id = ? AND st.worker_id = ?", model.ActiveDeploymentStates(), worker.ClusterID, worker.WorkerID).Order("CASE WHEN o.action = 'STOP' THEN 0 ELSE 1 END, o.next_dispatch_at, o.id").Take(&candidate).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// 无可领取操作时尝试合成观察恢复：worker 重启丢失内存中的运行采集器，
 			// 已完成的部署操作不会重投，恢复只能由控制面按停更事实主动下发。
@@ -54,7 +55,7 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 		// 核验失败（或进程崩溃）的候选天然不再占队首，同 worker 其余到期任务
 		// 继续领取；条件更新保证只有仍到期且活跃的候选被标记，并发竞争输家
 		// 在此让路。
-		marked := tx.Model(&operationRecord{}).Where("id = ? AND active = TRUE AND next_dispatch_at <= NOW()", candidate.ID).Update("next_dispatch_at", store.NowPlusSeconds(tx, dispatchMarkSeconds))
+		marked := tx.Model(&operationRecord{}).Where("id = ? AND state IN ? AND next_dispatch_at <= NOW()", candidate.ID, model.ActiveDeploymentStates()).Update("next_dispatch_at", store.NowPlusSeconds(tx, dispatchMarkSeconds))
 		if marked.Error != nil {
 			return marked.Error
 		}
@@ -92,18 +93,18 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 		// 时间会永远失配；并发领取者（如网关重连重叠）只有一个能把计数从候选
 		// 快照值推进，第二个领取者在此失败。其余守卫（generation/active op/
 		// 节点/产物）照旧复核。
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND active = TRUE AND dispatch_count = ?", candidate.ID, candidate.DispatchCount).Take(&op).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND state IN ? AND dispatch_count = ?", candidate.ID, model.ActiveDeploymentStates(), candidate.DispatchCount).Take(&op).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrNoPending
 		}
 		if err != nil {
 			return err
 		}
-		state, err := readState(tx, op.WorkspaceID, op.ApplicationID, op.EnvironmentID, op.DeploymentName)
+		state, found, err := readStateByDeploymentID(tx, op.WorkspaceID, op.ApplicationID, op.DeploymentID)
 		if err != nil {
 			return err
 		}
-		if state.Generation != op.Generation || text(state.ActiveOperationID) != op.ID {
+		if !found || state.DeploymentID != op.DeploymentID || state.Generation != op.Generation || text(state.ActiveOperationID) != op.ID {
 			return ErrNoPending
 		}
 		release, err := readRelease(tx, op.WorkspaceID, op.ApplicationID, op.ReleaseID)
@@ -146,6 +147,9 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 			return err
 		}
 		envSlug := envSlugByID(tx, op.EnvironmentID)
+		if envSlug == "" {
+			return authorization.ErrNotFound
+		}
 		result = Dispatch{WorkspaceID: op.WorkspaceID, ApplicationID: op.ApplicationID, EnvironmentID: op.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: naming.NormalizeDeploymentSlug(op.DeploymentName), SpaceSlug: spaceSlug, AppName: appName, OperationID: op.ID, ReleaseID: release.ID, Action: op.Action, Generation: op.Generation, NextEventSeq: op.EventSeq + 1, Placement: release.PlacementSnapshot, Artifact: releaseView(release).Artifact, Config: material, Domains: release.Domains}
 		// 入口 TLS 是实例级运行设施的当下事实，不冻结进发布：证书轮换不应要求
 		// 重新发布。领取时按 release.Domains 查 application_domain_claims 当前绑定，
@@ -197,10 +201,10 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 	// 取一批候选而非队首单条：正在退避的应用绝不能队首阻塞同一 worker 其余
 	// 健康应用的恢复合成（head-of-line blocking）。
 	var candidates []struct {
-		WorkspaceID, ApplicationID, EnvironmentID, DeploymentName, ServingReleaseID string
+		WorkspaceID, ApplicationID, EnvironmentID, DeploymentID, DeploymentName, ServingReleaseID string
 	}
 	err := tx.Table("application_runtime_states AS st").
-		Select("st.workspace_id, st.application_id, st.environment_id, st.deployment_name, st.serving_release_id").
+		Select("st.workspace_id, st.application_id, st.environment_id, st.deployment_id, st.deployment_name, st.serving_release_id").
 		Where("st.cluster_id = ? AND st.worker_id = ?", worker.ClusterID, worker.WorkerID).
 		Where("st.serving_release_id IS NOT NULL").
 		Where("st.desired_state = ?", Run).
@@ -283,7 +287,17 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 	// serving 操作即恢复后观察续传的目标操作；绝不为停止意图（STOP serving）
 	// 合成——DesiredState 过滤已挡住，这里再按操作事实兜底。
 	var op operationRecord
-	if err := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ? AND release_id = ? AND state = ?", candidate.WorkspaceID, candidate.ApplicationID, candidate.EnvironmentID, naming.NormalizeDeploymentSlug(candidate.DeploymentName), candidate.ServingReleaseID, Succeeded).Order("created_at DESC").Take(&op).Error; err != nil {
+	if err := tx.Where("workspace_id = ? AND application_id = ? AND deployment_id = ? AND release_id = ? AND state = ?", candidate.WorkspaceID, candidate.ApplicationID, candidate.DeploymentID, candidate.ServingReleaseID, Succeeded).Order("created_at DESC").Take(&op).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return result, ErrNoPending
+		}
+		return result, err
+	}
+	var activeSlotID string
+	if err := tx.Table("application_deployments").Clauses(clause.Locking{Strength: "SHARE"}).
+		Select("id").
+		Where("workspace_id = ? AND application_id = ? AND id = ? AND status = 'ACTIVE'", candidate.WorkspaceID, candidate.ApplicationID, candidate.DeploymentID).
+		Take(&activeSlotID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return result, ErrNoPending
 		}
@@ -308,6 +322,9 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 		return result, err
 	}
 	envSlug := envSlugByID(tx, candidate.EnvironmentID)
+	if envSlug == "" || release.DeploymentID != candidate.DeploymentID {
+		return result, authorization.ErrNotFound
+	}
 	result = Dispatch{WorkspaceID: candidate.WorkspaceID, ApplicationID: candidate.ApplicationID, EnvironmentID: candidate.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: naming.NormalizeDeploymentSlug(candidate.DeploymentName), SpaceSlug: spaceSlug, AppName: appName, OperationID: op.ID, ReleaseID: release.ID, Action: Reconcile, Generation: op.Generation, NextEventSeq: op.EventSeq + 1, Placement: release.PlacementSnapshot, Artifact: releaseView(release).Artifact, Config: material, Domains: release.Domains, TLS: tls}
 	return result, nil
 }
@@ -346,12 +363,11 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 		if event.EnvironmentID != "" && event.EnvironmentID != op.EnvironmentID {
 			return authorization.ErrDenied
 		}
-		// 部署槽位标签必须与操作冻结的槽位一致：worker 上报空标签兼容旧版
-		// worker，非空标签与归一化槽位不匹配即为身份不符。
+		// The operation pins the deployment. Reject contradictory worker labels.
 		if event.DeploymentName != "" && naming.NormalizeDeploymentSlug(event.DeploymentName) != op.DeploymentName {
 			return authorization.ErrDenied
 		}
-		state, err := readState(tx, event.WorkspaceID, event.ApplicationID, op.EnvironmentID, op.DeploymentName)
+		state, found, err := readStateByDeploymentID(tx, event.WorkspaceID, event.ApplicationID, op.DeploymentID)
 		if err != nil {
 			return err
 		}
@@ -370,8 +386,8 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 		if cluster.ClusterUID != placement.ClusterUID {
 			return authorization.ErrDenied
 		}
-		// 先拒绝旧代际，再处理重复；停止之后旧成功重放也不能被当作有效观察。
-		if state.Generation != event.Generation || op.Generation != event.Generation || text(state.DesiredReleaseID) != event.ReleaseID || op.State == Superseded {
+		// Reject stale generations before deduplication so replayed successes after stop are ignored.
+		if !found || state.DeploymentID != op.DeploymentID || state.Generation != event.Generation || op.Generation != event.Generation || text(state.DesiredReleaseID) != event.ReleaseID || op.State == Superseded {
 			return ErrStaleObservation
 		}
 		// captureEvent freezes the accepted observation into the VictoriaLogs
@@ -386,13 +402,13 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			if err := json.Unmarshal(raw, &payload); err != nil {
 				return err
 			}
-			pendingEvent = victoria.EventEntry{Stream: victoria.StreamRuntimeObservation, WorkspaceID: event.WorkspaceID, ApplicationID: event.ApplicationID, EnvironmentID: op.EnvironmentID, DeploymentName: op.DeploymentName, RefID: op.ID, Seq: event.Seq, Kind: event.Kind, Payload: payload, Timestamp: event.CollectedAt}
+			pendingEvent = victoria.EventEntry{Stream: victoria.StreamRuntimeObservation, WorkspaceID: event.WorkspaceID, ApplicationID: event.ApplicationID, EnvironmentID: op.EnvironmentID, DeploymentID: op.DeploymentID, DeploymentName: op.DeploymentName, RefID: op.ID, Seq: event.Seq, Kind: event.Kind, Payload: payload, Timestamp: event.CollectedAt}
 			emitCaptured = true
 			return nil
 		}
 		// Deduplication lives on the operation row itself (event_seq +
 		// last_event_hash); the runtime_observations table is gone from the
-		// 30-table baseline. Same seq with the same payload hash is an
+		// schema. Same seq with the same payload hash is an
 		// idempotent ack, same seq with drifted content asks the worker to
 		// resync, strictly older seqs replay the stored ack unchanged.
 		if event.Seq <= op.EventSeq {
@@ -413,7 +429,7 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			return nil
 		}
 		monitoring := op.State == Succeeded && state.ActiveOperationID == nil
-		if !monitoring && (!op.Active || text(state.ActiveOperationID) != op.ID) {
+		if !monitoring && (!slices.Contains(model.ActiveDeploymentStates(), op.State) || text(state.ActiveOperationID) != op.ID) {
 			return ErrStaleObservation
 		}
 		if event.Seq != op.EventSeq+1 {
@@ -449,8 +465,7 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 		}
 		if monitoring {
 			// 历史发布结果保持 SUCCEEDED，后续失联或不健康仅更新运行观察事实。
-			op.KubernetesReady = observationReady(event, release)
-			op.PodUID = event.PodUID
+			ready := observationReady(event, release)
 			switch {
 			case event.Kind == "LOST":
 				state.ObservedState = Unknown
@@ -460,7 +475,7 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				} else {
 					state.ObservedState = Unknown
 				}
-			case !op.KubernetesReady:
+			case !ready:
 				state.ObservedState = "UNHEALTHY"
 			default:
 				// All runtime types (HTTP, TCP, WORKER) converge on ready
@@ -483,7 +498,6 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 		switch event.Kind {
 		case "LOST":
 			op.State = Reconciling
-			op.KubernetesReady = false
 			state.ObservedState = Unknown
 		case "FAILED":
 			op.ErrorCode = event.ErrorCode
@@ -503,8 +517,6 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				return invalid("停止缺少副本归零或旧实例退出证据")
 			}
 			state.ObservedState = Stopped
-			state.PodUID = ""
-			state.DeploymentUID = event.DeploymentUID
 			if err = finish(tx, &state, &op, Succeeded); err != nil {
 				return err
 			}
@@ -515,8 +527,6 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				break
 			}
 			ready := observationReady(event, release)
-			op.KubernetesReady = ready
-			op.PodUID = event.PodUID
 			if ready {
 				serve(&state, &op)
 				if err = finish(tx, &state, &op, Succeeded); err != nil {
@@ -615,12 +625,9 @@ func serve(state *stateRecord, op *operationRecord) {
 	state.ServingReleaseID = &op.ReleaseID
 	state.ServingGeneration = op.Generation
 	state.ObservedState = "RUNNING"
-	state.DeploymentUID = op.DeploymentUID
-	state.PodUID = op.PodUID
 }
 func finish(tx *gorm.DB, state *stateRecord, op *operationRecord, result string) error {
 	now := time.Now().UTC()
-	op.Active = false
 	op.State = result
 	op.FinishedAt = &now
 	state.ActiveOperationID = nil
@@ -657,11 +664,7 @@ func (s *Service) scheduleRecovery(tx *gorm.DB, state *stateRecord, failed opera
 	if err = tx.Create(&recovery).Error; err != nil {
 		return err
 	}
-	env, err := resolveEnvironment(tx, release.EnvironmentID)
-	if err != nil {
-		env = envSpec{ID: release.EnvironmentID, IsDefault: release.EnvironmentID == ""}
-	}
-	idempAction := idempotencyAction(Recovery, recovery.ApplicationID, env, recovery.DeploymentName)
+	idempAction := idempotencyAction(Recovery, recovery.DeploymentID)
 	op, err := newOperation(tx, state, recovery, failed.CreatedBy, Recovery, idempAction, "recovery:"+failed.ID, fingerprint([]string{Recovery, failed.ID}), &failed.ID)
 	if err != nil {
 		return err

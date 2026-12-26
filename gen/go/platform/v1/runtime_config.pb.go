@@ -680,7 +680,7 @@ type RuntimeConfig struct {
 	CreatedAt     string                 `protobuf:"bytes,15,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	ExtraPorts    []*RuntimePort         `protobuf:"bytes,16,rep,name=extra_ports,json=extraPorts,proto3" json:"extra_ports,omitempty"`
 	Replicas      int32                  `protobuf:"varint,17,opt,name=replicas,proto3" json:"replicas,omitempty"`
-	// Deployment environment the config belongs to; "" means the built-in default.
+	// An empty environment selector resolves to the current default.
 	EnvironmentId string `protobuf:"bytes,18,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	// Deployment slot the config belongs to; "" means the built-in default deployment.
 	DeploymentName string `protobuf:"bytes,19,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`

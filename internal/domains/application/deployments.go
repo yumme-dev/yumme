@@ -76,7 +76,7 @@ func validateDeploymentDescription(description string) (string, error) {
 // ensureDefaultDeployment idempotently creates the built-in "default" slot
 // row for (applicationID, envID) when absent. Callers serialize on the
 // application (or workspace) row inside the same transaction.
-func ensureDefaultDeployment(tx *gorm.DB, workspaceID, applicationID, envID, clusterID, addressSuffix, actorID string) (appDeploymentRecord, error) {
+func ensureDefaultDeployment(tx *gorm.DB, workspaceID, applicationID, envID, clusterID, actorID string) (appDeploymentRecord, error) {
 	var existing appDeploymentRecord
 	err := tx.Where("application_id = ? AND environment_id = ? AND slug = ?", applicationID, envID, naming.DefaultDeploymentSlug).
 		Take(&existing).Error
@@ -84,6 +84,10 @@ func ensureDefaultDeployment(tx *gorm.DB, workspaceID, applicationID, envID, clu
 		return existing, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return appDeploymentRecord{}, err
+	}
+	addressSuffix, err := uniqueDeploymentAddressSuffix(tx, applicationID, envID)
+	if err != nil {
 		return appDeploymentRecord{}, err
 	}
 	row := appDeploymentRecord{
@@ -162,8 +166,8 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 	}
 
 	type runtimeStateRow struct {
-		EnvironmentID    string  `gorm:"column:environment_id"`
-		DeploymentName   string  `gorm:"column:deployment_name"`
+		DeploymentID     string  `gorm:"column:deployment_id"`
+		DefaultDomain    string  `gorm:"column:default_domain"`
 		ObservedState    string  `gorm:"column:observed_state"`
 		ServingReleaseID *string `gorm:"column:serving_release_id"`
 		DesiredReplicas  int32   `gorm:"column:desired_replicas"`
@@ -171,57 +175,55 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 	}
 	var stateRows []runtimeStateRow
 	if err := tx.Table("application_runtime_states").
-		Select("environment_id, deployment_name, observed_state, serving_release_id, desired_replicas, ready_replicas").
+		Select("deployment_id, default_domain, observed_state, serving_release_id, desired_replicas, ready_replicas").
 		Where("workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, env.ID).
 		Find(&stateRows).Error; err != nil {
 		return nil, err
 	}
 	statesBySlot := make(map[string]runtimeStateRow, len(stateRows))
 	for _, st := range stateRows {
-		statesBySlot[st.DeploymentName] = st
+		statesBySlot[st.DeploymentID] = st
 	}
 
 	type latestConfigRow struct {
-		EnvironmentID  string `gorm:"column:environment_id"`
-		DeploymentName string `gorm:"column:deployment_name"`
-		Revision       int64  `gorm:"column:revision"`
-		Confirmed      bool   `gorm:"column:confirmed"`
-		RuntimeType    string `gorm:"column:runtime_type"`
+		DeploymentID string `gorm:"column:deployment_id"`
+		Revision     int64  `gorm:"column:revision"`
+		Confirmed    bool   `gorm:"column:confirmed"`
+		RuntimeType  string `gorm:"column:runtime_type"`
 	}
 	var configRows []latestConfigRow
 	if err := tx.Raw(`
-		SELECT r.environment_id, r.deployment_name, r.revision, r.confirmed, COALESCE(r.spec->>'type', '') AS runtime_type
+		SELECT r.deployment_id, r.revision, r.confirmed, COALESCE(r.spec->>'type', '') AS runtime_type
 		FROM runtime_config_revisions r
 		INNER JOIN (
-			SELECT environment_id, deployment_name, MAX(revision) AS max_rev
+			SELECT deployment_id, MAX(revision) AS max_rev
 			FROM runtime_config_revisions
 			WHERE workspace_id = ? AND application_id = ? AND environment_id = ?
-			GROUP BY environment_id, deployment_name
-		) m ON r.environment_id = m.environment_id AND r.deployment_name = m.deployment_name AND r.revision = m.max_rev
+			GROUP BY deployment_id
+		) m ON r.deployment_id = m.deployment_id AND r.revision = m.max_rev
 		WHERE r.workspace_id = ? AND r.application_id = ? AND r.environment_id = ?
 	`, workspaceID, applicationID, env.ID, workspaceID, applicationID, env.ID).Scan(&configRows).Error; err != nil {
 		return nil, err
 	}
 	configsBySlot := make(map[string]latestConfigRow, len(configRows))
 	for _, cfg := range configRows {
-		configsBySlot[cfg.DeploymentName] = cfg
+		configsBySlot[cfg.DeploymentID] = cfg
 	}
 
 	type activeOpRow struct {
-		EnvironmentID  string `gorm:"column:environment_id"`
-		DeploymentName string `gorm:"column:deployment_name"`
-		State          string `gorm:"column:state"`
+		DeploymentID string `gorm:"column:deployment_id"`
+		State        string `gorm:"column:state"`
 	}
 	var opRows []activeOpRow
 	if err := tx.Table("deployment_operations").
-		Select("environment_id, deployment_name, state").
-		Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND active = ?", workspaceID, applicationID, env.ID, true).
+		Select("deployment_id, state").
+		Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND state IN ?", workspaceID, applicationID, env.ID, model.ActiveDeploymentStates()).
 		Find(&opRows).Error; err != nil {
 		return nil, err
 	}
 	opsBySlot := make(map[string]activeOpRow, len(opRows))
 	for _, op := range opRows {
-		opsBySlot[op.DeploymentName] = op
+		opsBySlot[op.DeploymentID] = op
 	}
 
 	for _, row := range rows {
@@ -229,7 +231,7 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 		if clusterName == "" && row.ClusterID == env.DefaultClusterID {
 			clusterName = env.DefaultClusterName
 		}
-		cfg, hasCfg := configsBySlot[row.Slug]
+		cfg, hasCfg := configsBySlot[row.ID]
 		// Only HTTP or unconfigured (default HTTP) slots expose a public default domain.
 		defaultDomain := ""
 		if !hasCfg || (cfg.RuntimeType != "TCP" && cfg.RuntimeType != "WORKER") {
@@ -255,7 +257,10 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 			CreatedAt:       row.CreatedAt,
 			UpdatedAt:       row.UpdatedAt,
 		}
-		if st, ok := statesBySlot[row.Slug]; ok {
+		if st, ok := statesBySlot[row.ID]; ok {
+			if st.DefaultDomain != "" {
+				view.DefaultDomain = st.DefaultDomain
+			}
 			view.ObservedState = st.ObservedState
 			if st.ServingReleaseID != nil {
 				view.ServingReleaseID = *st.ServingReleaseID
@@ -267,7 +272,7 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 			view.LatestConfigRevision = cfg.Revision
 			view.LatestConfigConfirmed = cfg.Confirmed
 		}
-		if op, ok := opsBySlot[row.Slug]; ok {
+		if op, ok := opsBySlot[row.ID]; ok {
 			view.ActiveOperationState = op.State
 		}
 		result = append(result, view)
@@ -303,37 +308,6 @@ func (s *Service) ListDeployments(ctx context.Context, p authorization.Principal
 			Order("CASE WHEN slug = 'default' THEN 0 ELSE 1 END, id ASC").
 			Find(&rows).Error; err != nil {
 			return err
-		}
-
-		hasDefault := false
-		for _, row := range rows {
-			if row.Slug == naming.DefaultDeploymentSlug {
-				hasDefault = true
-				break
-			}
-		}
-		if !hasDefault {
-			suffix := app.AddressSuffix
-			var appEnv appEnvironmentRecord
-			if err := tx.Where("application_id = ? AND environment_id = ?", applicationID, env.ID).Take(&appEnv).Error; err == nil {
-				suffix = appEnv.AddressSuffix
-			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-			synthetic := appDeploymentRecord{
-				WorkspaceID:   workspaceID,
-				ApplicationID: applicationID,
-				EnvironmentID: env.ID,
-				ClusterID:     env.DefaultClusterID,
-				Slug:          naming.DefaultDeploymentSlug,
-				Name:          defaultDeploymentDisplayName,
-				AddressSuffix: suffix,
-				Status:        AppDeploymentActive,
-				Revision:      1,
-				CreatedAt:     app.CreatedAt,
-				UpdatedAt:     app.UpdatedAt,
-			}
-			rows = append([]appDeploymentRecord{synthetic}, rows...)
 		}
 
 		enriched, err := enrichAppDeployments(tx, workspaceID, applicationID, app.Name, ws.Slug, env, rows)
@@ -398,38 +372,10 @@ func (s *Service) CreateDeployment(ctx context.Context, p authorization.Principa
 			return authorization.ErrNotFound
 		}
 
-		var appEnv appEnvironmentRecord
-		err = tx.Where("application_id = ? AND environment_id = ?", applicationID, env.ID).Take(&appEnv).Error
-		switch {
-		case err == nil:
-			if appEnv.Status == AppEnvironmentDisabled {
-				return fmt.Errorf("%w: 目标环境已停用，请先启用环境", authorization.ErrInvalid)
-			}
-			if env.IsDefault && env.DefaultClusterID != "" {
-				if _, err := ensureDefaultDeployment(tx, workspaceID, applicationID, env.ID, env.DefaultClusterID, appEnv.AddressSuffix, current.UserID); err != nil {
-					return err
-				}
-			}
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			if !env.IsDefault {
+		if _, err := inventory.ResolveDeployment(tx, workspaceID, applicationID, env.ID, naming.DefaultDeploymentSlug, true); err != nil {
+			if errors.Is(err, authorization.ErrNotFound) {
 				return fmt.Errorf("%w: 请先为应用启用目标部署环境", authorization.ErrInvalid)
 			}
-			appEnv = appEnvironmentRecord{
-				WorkspaceID:   workspaceID,
-				ApplicationID: applicationID,
-				EnvironmentID: env.ID,
-				AddressSuffix: app.AddressSuffix,
-				Status:        AppEnvironmentActive,
-			}
-			if err := tx.Create(&appEnv).Error; err != nil {
-				return err
-			}
-			if env.DefaultClusterID != "" {
-				if _, err := ensureDefaultDeployment(tx, workspaceID, applicationID, env.ID, env.DefaultClusterID, appEnv.AddressSuffix, current.UserID); err != nil {
-					return err
-				}
-			}
-		default:
 			return err
 		}
 
@@ -566,6 +512,10 @@ func (s *Service) UpdateDeployment(ctx context.Context, p authorization.Principa
 			return authorization.ErrNotFound
 		}
 
+		if _, err := inventory.ResolveDeployment(tx, workspaceID, applicationID, env.ID, slug, true); err != nil {
+			return err
+		}
+
 		var row appDeploymentRecord
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND slug = ?", workspaceID, applicationID, env.ID, slug).
@@ -661,9 +611,12 @@ func (s *Service) DeleteDeployment(ctx context.Context, p authorization.Principa
 			return err
 		}
 
+		if err := checkDatabaseTasks(tx, applicationID, row.ID); err != nil {
+			return err
+		}
 		var activeOpCount int64
 		if err := tx.Table("deployment_operations").
-			Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ? AND active = ?", workspaceID, applicationID, env.ID, slug, true).
+			Where("workspace_id = ? AND application_id = ? AND deployment_id = ? AND state IN ?", workspaceID, applicationID, row.ID, model.ActiveDeploymentStates()).
 			Count(&activeOpCount).Error; err != nil {
 			return err
 		}
@@ -678,7 +631,7 @@ func (s *Service) DeleteDeployment(ctx context.Context, p authorization.Principa
 		var st slotRuntimeState
 		stateErr := tx.Table("application_runtime_states").
 			Select("observed_state, cluster_uid").
-			Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", workspaceID, applicationID, env.ID, slug).
+			Where("workspace_id = ? AND application_id = ? AND deployment_id = ?", workspaceID, applicationID, row.ID).
 			Take(&st).Error
 		hasState := stateErr == nil
 		if stateErr != nil && !errors.Is(stateErr, gorm.ErrRecordNotFound) {
@@ -690,16 +643,7 @@ func (s *Service) DeleteDeployment(ctx context.Context, p authorization.Principa
 
 		needsCleanup := hasState && (st.ClusterUID != "" || st.ObservedState == "STOPPED")
 		if !needsCleanup {
-			if err := tx.Exec("DELETE FROM application_domain_claims WHERE workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", workspaceID, applicationID, env.ID, slug).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec("DELETE FROM runtime_config_revisions WHERE workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", workspaceID, applicationID, env.ID, slug).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec("DELETE FROM application_runtime_states WHERE workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", workspaceID, applicationID, env.ID, slug).Error; err != nil {
-				return err
-			}
-			if err := tx.Delete(&row).Error; err != nil {
+			if err := removeDeployment(tx, row); err != nil {
 				return err
 			}
 			state = CleanupDeleted
@@ -722,13 +666,13 @@ func (s *Service) DeleteDeployment(ctx context.Context, p authorization.Principa
 				return err
 			}
 		}
-		if err := tx.Exec("DELETE FROM application_domain_claims WHERE workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", workspaceID, applicationID, env.ID, slug).Error; err != nil {
+		if err := tx.Exec("DELETE FROM application_domain_claims WHERE workspace_id = ? AND application_id = ? AND deployment_id = ?", workspaceID, applicationID, row.ID).Error; err != nil {
 			return err
 		}
 
 		var job cleanupJob
 		jobErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("workspace_id = ? AND application_id = ? AND deployment_name = ?", workspaceID, applicationID, slug).
+			Where("workspace_id = ? AND application_id = ? AND deployment_id = ?", workspaceID, applicationID, row.ID).
 			Take(&job).Error
 		if jobErr != nil && !errors.Is(jobErr, gorm.ErrRecordNotFound) {
 			return jobErr
@@ -736,8 +680,13 @@ func (s *Service) DeleteDeployment(ctx context.Context, p authorization.Principa
 		if job.ID != "" {
 			switch {
 			case job.State == CleanupPending:
+				if deleteVolumes && !job.DeleteVolumes {
+					return authorization.ErrConflict
+				}
 				state = CleanupPending
 				return nil
+			case job.State == CleanupFailed && job.DeleteVolumes != deleteVolumes:
+				return authorization.ErrConflict
 			case (job.State == CleanupWaitingVolumes && deleteVolumes) || job.State == CleanupFailed:
 				if err := tx.Model(&job).Updates(map[string]any{
 					"state":            CleanupPending,
@@ -756,15 +705,15 @@ func (s *Service) DeleteDeployment(ctx context.Context, p authorization.Principa
 			}
 		} else {
 			job = cleanupJob{
-				WorkspaceID:    workspaceID,
-				ApplicationID:  applicationID,
-				DeploymentName: slug,
-				ClusterID:      row.ClusterID,
-				ClusterUID:     st.ClusterUID,
-				DeleteVolumes:  deleteVolumes,
-				State:          CleanupPending,
-				CreatedBy:      current.UserID,
-				UpdatedBy:      current.UserID,
+				WorkspaceID:   workspaceID,
+				ApplicationID: applicationID,
+				DeploymentID:  &row.ID,
+				ClusterID:     row.ClusterID,
+				ClusterUID:    st.ClusterUID,
+				DeleteVolumes: deleteVolumes,
+				State:         CleanupPending,
+				CreatedBy:     current.UserID,
+				UpdatedBy:     current.UserID,
 			}
 			if err := tx.Create(&job).Error; err != nil {
 				return err
@@ -782,4 +731,31 @@ func (s *Service) DeleteDeployment(ctx context.Context, p authorization.Principa
 		})
 	})
 	return state, err
+}
+
+func removeDeployment(tx *gorm.DB, dep appDeploymentRecord) error {
+	for _, table := range []string{"application_domain_claims", "application_runtime_states", "runtime_config_revisions", "database_backup_policies"} {
+		if err := tx.Exec("DELETE FROM "+table+" WHERE workspace_id = ? AND application_id = ? AND deployment_id = ?", dep.WorkspaceID, dep.ApplicationID, dep.ID).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Delete(&dep).Error
+}
+
+// The caller holds the application lock shared with backup and restore admission.
+func checkDatabaseTasks(tx *gorm.DB, app, slot string) error {
+	for _, table := range []string{"database_backups", "database_restores"} {
+		q := tx.Table(table).Where("application_id = ? AND state IN ('QUEUED','RUNNING')", app)
+		if slot != "" {
+			q = q.Where("deployment_id = ?", slot)
+		}
+		var n int64
+		if err := q.Count(&n).Error; err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: 存在进行中的备份或恢复任务", authorization.ErrConflict)
+		}
+	}
+	return nil
 }

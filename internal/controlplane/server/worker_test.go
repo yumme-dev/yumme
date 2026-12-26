@@ -154,8 +154,7 @@ func TestWorkerRegistrationAndGatewayOnProductServer(t *testing.T) {
 	if err != nil || welcome.GetWelcome() == nil {
 		t.Fatalf("mTLS 握手: %+v %v", welcome, err)
 	}
-	// 错误 nonce 的自报必须拒绝且不落库：nonce 是网关在 Welcome 下发的挑战值，
-	// 30 表基线没有资格审批记录，信任基只到 mTLS 证书加挑战应答为止。
+	// Reject reports that do not match the gateway challenge before persisting them.
 	q := &platformv1.WorkerQualification{Nonce: "wrong-nonce", ClusterNodeUid: "self-declared", Os: "linux", Arch: "amd64", Build: true, Runtime: true}
 	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Qualification{Qualification: q}}); err != nil {
 		t.Fatal(err)

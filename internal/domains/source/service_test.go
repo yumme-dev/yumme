@@ -56,9 +56,9 @@ func setup(t *testing.T) *environment {
 		&model.Workspace{ID: sourceOtherSpaceID, Name: "其他", Slug: "other"},
 		&model.WorkspaceMember{WorkspaceID: sourceSpaceID, UserID: sourceDeveloperID, Role: "member"},
 		&model.WorkspaceMember{WorkspaceID: sourceSpaceID, UserID: sourceViewerID, Role: "member"},
-		&model.Application{ID: sourceAppID, WorkspaceID: sourceSpaceID, Name: "app", AddressSuffix: "app301"},
-		&model.Application{ID: sourceSecondAppID, WorkspaceID: sourceSpaceID, Name: "app-two", AddressSuffix: "app302"},
-		&model.Application{ID: sourceOtherAppID, WorkspaceID: sourceOtherSpaceID, Name: "other-app", AddressSuffix: "app303"},
+		&model.Application{ID: sourceAppID, WorkspaceID: sourceSpaceID, Name: "app"},
+		&model.Application{ID: sourceSecondAppID, WorkspaceID: sourceSpaceID, Name: "app-two"},
+		&model.Application{ID: sourceOtherAppID, WorkspaceID: sourceOtherSpaceID, Name: "other-app"},
 		&model.ApplicationMember{ApplicationID: sourceAppID, WorkspaceID: sourceSpaceID, UserID: sourceDeveloperID, Role: "developer"},
 		&model.ApplicationMember{ApplicationID: sourceAppID, WorkspaceID: sourceSpaceID, UserID: sourceViewerID, Role: "viewer"},
 	}

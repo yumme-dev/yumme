@@ -143,8 +143,8 @@ const templates = [
 
 export function RuntimePage() {
   const app = useApplication();
-  const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
-  const { activeDeploymentName } = useApplicationDeployment();
+  const { activeEnvironment, activeEnvironmentId, loading: loadingEnv } = useApplicationEnvironment();
+  const { activeDeployment, activeDeploymentName, loading: loadingDeployment } = useApplicationDeployment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const query = useRPC(
     RuntimeConfigService.method.getRuntimeConfig,
@@ -154,21 +154,26 @@ export function RuntimePage() {
       environmentId: activeEnvironmentId,
       deploymentName: activeDeploymentName,
     },
-    { enabled: can(app, "config:read") },
+    { enabled: can(app, "config:read") && Boolean(activeDeployment) },
   );
   if (!can(app, "config:read")) return <Notice>当前账户没有查看此应用配置的权限。</Notice>;
   return (
     <div className="stack">
       {deploySubNav(app, workspaceSlug, "config", contextSearchParams(activeEnvironment, activeDeploymentName))}
-      <QueryState query={query} empty={!query.data?.config}>
+      {!activeDeployment && !loadingEnv && !loadingDeployment ? (
+        <section className="stack">
+          <h2 className="text-lg font-semibold">运行配置</h2>
+          <Notice>请先在「管理部署与环境」中启用部署环境。若暂无可选环境，请联系全局管理员配置环境与集群。</Notice>
+        </section>
+      ) : <QueryState query={query} empty={!query.data?.config}>
         {query.data?.config && (
           <RuntimeEditor
-            key={`${app.id}:${activeEnvironmentId}:${activeDeploymentName}:${query.data.config.revision}`}
+            key={`${app.id}:${activeDeployment?.id}:${query.data.config.revision}`}
             config={query.data.config}
             workspaceSlug={workspaceSlug}
           />
         )}
-      </QueryState>
+      </QueryState>}
     </div>
   );
 }

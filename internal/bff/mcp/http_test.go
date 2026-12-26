@@ -30,6 +30,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
+	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
@@ -371,7 +372,7 @@ func (f *fakeInventory) ResolveBuildForEnv(_ context.Context, _ authorization.Pr
 	if slug == "" {
 		slug = "prod"
 	}
-	return inventory.ExecutionSummary{PolicyRevision: 5, Platform: inventory.Platform, Ready: true, EnvironmentID: "env_" + slug, EnvironmentSlug: slug}, nil
+	return inventory.ExecutionSummary{PolicyRevision: 5, Platform: platform.Default, Ready: true, EnvironmentID: "env_" + slug, EnvironmentSlug: slug}, nil
 }
 func (f *fakeInventory) ResolveRuntime(ctx context.Context, p authorization.Principal, ws, app string, rev int64) (inventory.ExecutionSummary, error) {
 	return f.ResolveRuntimeForSlot(ctx, p, ws, app, "", naming.DefaultDeploymentSlug, rev)
@@ -384,7 +385,7 @@ func (f *fakeInventory) ResolveRuntimeForSlot(_ context.Context, _ authorization
 	if slug == "" {
 		slug = "prod"
 	}
-	return inventory.ExecutionSummary{PolicyRevision: 5, Platform: inventory.Platform, Ready: true, EnvironmentID: "env_" + slug, EnvironmentSlug: slug, DeploymentName: deploy}, nil
+	return inventory.ExecutionSummary{PolicyRevision: 5, Platform: platform.Default, Ready: true, EnvironmentID: "env_" + slug, EnvironmentSlug: slug, DeploymentName: deploy}, nil
 }
 func (*fakeInventory) ListEnvironments(context.Context, authorization.Principal) ([]inventory.EnvironmentView, error) {
 	return []inventory.EnvironmentView{
@@ -598,21 +599,18 @@ func (*fakeInventory) GetSetting(_ context.Context, p authorization.Principal, g
 		return inventory.SettingView{}, authorization.ErrDenied
 	}
 	switch groupKey {
-	case "general", "security", "retention", "object_store", "notifications":
-		return inventory.SettingView{GroupKey: groupKey, Value: map[string]any{"workspaceSelfCreate": true}, Revision: 3}, nil
+	case "retention":
+		return inventory.SettingView{GroupKey: groupKey, Value: map[string]any{"days": 30}, Revision: 3}, nil
 	default:
 		return inventory.SettingView{}, authorization.ErrInvalid
 	}
 }
-func (*fakeInventory) UpdateSetting(_ context.Context, p authorization.Principal, groupKey string, value map[string]any, _ map[string]string, clearSecrets bool, expectedRevision int64) (inventory.SettingView, error) {
+func (*fakeInventory) UpdateSetting(_ context.Context, p authorization.Principal, groupKey string, value map[string]any, expectedRevision int64) (inventory.SettingView, error) {
 	if !p.InstanceAdmin {
 		return inventory.SettingView{}, authorization.ErrDenied
 	}
-	if clearSecrets && expectedRevision > 100 {
-		return inventory.SettingView{}, authorization.ErrInvalid
-	}
 	switch groupKey {
-	case "general", "security", "retention", "object_store", "notifications":
+	case "retention":
 		if value == nil {
 			value = map[string]any{}
 		}
@@ -1012,7 +1010,7 @@ func TestSDKModularToolsSecurityAndParity(t *testing.T) {
 		args map[string]any
 	}{
 		{"user_create", map[string]any{"username": "eve"}},
-		{"runtime_setting_update", map[string]any{"groupKey": "general", "expectedRevision": 3}},
+		{"runtime_setting_update", map[string]any{"groupKey": "retention", "expectedRevision": 3}},
 		{"oidc_provider_create", map[string]any{"name": "corp", "issuer": "https://idp.example", "clientId": "c1"}},
 		{"oidc_provider_delete", map[string]any{"providerId": "1"}},
 		{"workspace_member_add", map[string]any{"workspaceId": "ws_a", "username": "alice", "role": "member"}},
@@ -1065,11 +1063,11 @@ func TestMCPNewDomainCapabilities(t *testing.T) {
 	}
 
 	// 4. runtime_setting_get/update：分组读取与乐观锁写入；execution_policy 已移除。
-	setting := call(t, s, "runtime_setting_get", map[string]any{"groupKey": "general"})
-	if setting.IsError || !strings.Contains(contentJSON(t, setting), `"workspaceSelfCreate":true`) {
+	setting := call(t, s, "runtime_setting_get", map[string]any{"groupKey": "retention"})
+	if setting.IsError || !strings.Contains(contentJSON(t, setting), `"days":30`) {
 		t.Fatalf("runtime_setting_get 异常: %s", contentJSON(t, setting))
 	}
-	updatedSetting := call(t, s, "runtime_setting_update", map[string]any{"groupKey": "general", "value": map[string]any{"workspaceSelfCreate": false}, "expectedRevision": 3})
+	updatedSetting := call(t, s, "runtime_setting_update", map[string]any{"groupKey": "retention", "value": map[string]any{"days": 60}, "expectedRevision": 3})
 	if updatedSetting.IsError || !strings.Contains(contentJSON(t, updatedSetting), `"revision":4`) {
 		t.Fatalf("runtime_setting_update 异常: %s", contentJSON(t, updatedSetting))
 	}

@@ -220,14 +220,13 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		_ = store.Close(db)
 		return nil, err
 	}
-	// 数据密钥环：工作空间数据密钥与实例级数据密钥共用。账号联系方式用实例级的 accounts 密钥，
-	// 在启动阶段保证它存在，运行期序列化器回调里只读不建。
-	workspaceKeys := store.NewWorkspaceKeyring(db, box)
-	if err := workspaceKeys.EnsureInstanceKey(ctx, model.InstanceKeyAccounts); err != nil {
+	// Derive the accounts key before accepting requests.
+	instanceKeys := store.NewInstanceKeyring(box)
+	if err := instanceKeys.EnsureInstanceKey(ctx, model.InstanceKeyAccounts); err != nil {
 		_ = store.Close(db)
 		return nil, err
 	}
-	identityService.EnableContacts(workspaceKeys)
+	identityService.EnableContacts(instanceKeys)
 	// VictoriaLogs/VictoriaMetrics 抽象：任一外部地址配置即用同一客户端承载日志与
 	// 指标（未配置一侧的操作返回 ErrNotConfigured）；两者皆缺省时回退共享内存存储。
 	var logStore victoria.LogStore
@@ -396,7 +395,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	mount(transport.NewIdentityHandlerWithSystemStatus(identityService, sessions, log, config.DisableSystemStatus, rpcOptions...))
 	// 工作空间服务共用前面创建的数据密钥环：按空间加载数据密钥并缓存派生加密器，
 	// 供空间内可搜索加密字段与等值查询使用。
-	workspaceService := workspace.NewService(db, access, workspaceKeys)
+	workspaceService := workspace.NewService(db, access)
 	workspaceService.ApplicationCleanup = applicationService
 	appSummaries := bffconsole.NewAppSummaryProvider(configService, deploymentService, inventoryService, workspaceSlugReader{db: db}).WithCatalog(catalogService)
 	mount(transport.NewWorkspaceHandler(workspaceService, log, rpcOptions...))

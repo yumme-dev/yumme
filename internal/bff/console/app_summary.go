@@ -47,7 +47,7 @@ type AppSummaryProvider struct {
 	Inventory   DomainBaseReader
 	// Slugs 为可选依赖；未注入时不推导应用内网域名。
 	Slugs WorkspaceSlugReader
-	// Catalog is optional; when nil, backup capability falls back to the built-in template registry.
+	// Catalog is optional; when nil, backup_supported stays false.
 	Catalog TemplateReader
 }
 
@@ -91,19 +91,15 @@ func (p *AppSummaryProvider) EnrichApplications(ctx context.Context, workspaceID
 		backupSupport = make(map[string]bool, len(templateIDs))
 		err           error
 	)
-	for templateID := range templateIDs {
-		var spec catalog.Template
-		var found bool
-		if p.Catalog != nil {
-			entry, ok, lookupErr := p.Catalog.Lookup(ctx, templateID)
-			if lookupErr != nil {
-				return nil, lookupErr
+	if p.Catalog != nil {
+		for templateID := range templateIDs {
+			entry, found, err := p.Catalog.Lookup(ctx, templateID)
+			if err != nil {
+				return nil, err
 			}
-			spec, found = entry.Spec, ok
-		} else {
-			spec, found = catalog.Get(templateID)
+			spec := entry.Spec
+			backupSupport[templateID] = found && spec.Backup != nil && spec.Backup.Engine != ""
 		}
-		backupSupport[templateID] = found && spec.Backup != nil && spec.Backup.Engine != ""
 	}
 	if len(configIDs) > 0 && p.Configs != nil {
 		configs, err = p.Configs.LatestSummaries(ctx, workspaceID, configIDs)
@@ -146,7 +142,7 @@ func (p *AppSummaryProvider) EnrichApplications(ctx context.Context, workspaceID
 				// HTTP 与 TCP 应用补充内网服务端口与附加内部端口。
 				if cfg.Type == "HTTP" || cfg.Type == "TCP" {
 					if spaceSlug != "" {
-						summary.InternalHost = catalog.InternalHost(app.Name, spaceSlug)
+						summary.InternalHost = catalog.InternalHostForEnv(app.Name, app.EnvironmentSlug, spaceSlug)
 					}
 					summary.ServicePort = cfg.Port
 					for _, extra := range cfg.ExtraPorts {
@@ -156,8 +152,11 @@ func (p *AppSummaryProvider) EnrichApplications(ctx context.Context, workspaceID
 			}
 			// 仅 HTTP 或尚未确定形态（默认 HTTP）的应用拼接平台默认地址；
 			// TCP 与 WORKER 应用没有业务 HTTP 入口，不得出现默认域名。
-			if baseDomain != "" && app.AddressSuffix != "" && summary.RuntimeType != "WORKER" && summary.RuntimeType != "TCP" {
-				summary.DefaultDomain = app.Name + "-" + app.AddressSuffix + "." + baseDomain
+			if (app.DefaultDomain != "" || (baseDomain != "" && app.AddressSuffix != "")) && summary.RuntimeType != "WORKER" && summary.RuntimeType != "TCP" {
+				summary.DefaultDomain = app.DefaultDomain
+				if summary.DefaultDomain == "" {
+					summary.DefaultDomain = app.Name + "-" + app.AddressSuffix + "." + baseDomain
+				}
 			}
 		}
 		if canRuntime {

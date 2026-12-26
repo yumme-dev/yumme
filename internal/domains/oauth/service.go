@@ -65,7 +65,7 @@ type Service struct {
 	base          string
 	allowLoopback bool
 	box           *security.SecretBox
-	keys          *store.WorkspaceKeyring
+	keys          *store.InstanceKeyring
 	ephemeral     *ephemeralStore
 	oidcCache     *oidcDiscoveryCache
 }
@@ -87,7 +87,7 @@ func NewService(db *gorm.DB, access *authorization.Access, identityService *iden
 		// The instance accounts data key encrypts optional JIT-provisioned
 		// emails; the server already ensures it exists, this keeps standalone
 		// constructions (tests) self-sufficient. Idempotent.
-		service.keys = store.NewWorkspaceKeyring(db, config.Box)
+		service.keys = store.NewInstanceKeyring(config.Box)
 		if err := service.keys.EnsureInstanceKey(context.Background(), model.InstanceKeyAccounts); err != nil {
 			return nil, err
 		}

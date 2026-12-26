@@ -12,6 +12,8 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/application"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/domains/catalog"
+	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"gorm.io/gorm"
@@ -26,43 +28,6 @@ const (
 	spaceBID       = "202"
 )
 
-// runtimeGuardStub 以 30 表基线语义实现应用域声明的 RuntimeGuard：放置字段
-// （cluster_id/worker_id/cluster_uid）冻结在 application_runtime_states 行内，
-// 归档检查与清理定位只读运行状态行。部署域尚未迁移到新基线，测试改用消费方桩，
-// 应用域本身只依赖该接口，控制面装配仍接真实实现。
-type runtimeGuardStub struct{}
-
-func (runtimeGuardStub) StoppedForArchive(tx *gorm.DB, workspaceID, applicationID string) (bool, error) {
-	var runtime struct {
-		DesiredState      string
-		ObservedState     string
-		ActiveOperationID *string
-	}
-	err := tx.Table("application_runtime_states").Select("desired_state, observed_state, active_operation_id").Where("workspace_id = ? AND application_id = ?", workspaceID, applicationID).Take(&runtime).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return runtime.DesiredState == "STOP" && runtime.ObservedState == "STOPPED" && runtime.ActiveOperationID == nil, nil
-}
-
-func (runtimeGuardStub) CleanupPlacement(tx *gorm.DB, workspaceID, applicationID string) (clusterID, clusterUID string, err error) {
-	var row struct {
-		ClusterID  *string
-		ClusterUID string
-	}
-	err = tx.Table("application_runtime_states").Select("cluster_id, cluster_uid").Where("workspace_id = ? AND application_id = ?", workspaceID, applicationID).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", "", nil
-	}
-	if err != nil || row.ClusterID == nil {
-		return "", "", err
-	}
-	return *row.ClusterID, row.ClusterUID, nil
-}
-
 func fixture(t *testing.T) (*gorm.DB, *application.Service, authorization.Principal, authorization.Principal) {
 	t.Helper()
 	db := testkit.OpenDatabase(t)
@@ -76,9 +41,7 @@ func fixture(t *testing.T) (*gorm.DB, *application.Service, authorization.Princi
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 归档前置校验与清理定位接消费方桩（见 runtimeGuardStub）：应用域只依赖
-	// 其声明的 RuntimeGuard 接口，不耦合部署域的迁移进度。
-	return db, application.NewService(db, access, runtimeGuardStub{}, build.NewService(db, access, nil, nil)), authorization.Principal{UserID: rootUserID, AuthVersion: 1}, authorization.Principal{UserID: aliceUserID, AuthVersion: 1}
+	return db, application.NewService(db, access, deployment.NewService(db, access, nil, nil, nil), build.NewService(db, access, nil, nil)), authorization.Principal{UserID: rootUserID, AuthVersion: 1}, authorization.Principal{UserID: aliceUserID, AuthVersion: 1}
 }
 
 func TestCreateApplicationIsNameOnlyIdempotentAndAuditedOnce(t *testing.T) {
@@ -382,7 +345,7 @@ func TestArchiveRequiresStoppedRuntime(t *testing.T) {
 		t.Helper()
 		return db.Exec("UPDATE application_runtime_states SET "+query, args...).Error
 	}
-	insert := "INSERT INTO application_runtime_states(workspace_id, application_id, generation, desired_state, observed_state) VALUES (?, ?, 1, 'RUN', 'PENDING')"
+	insert := "INSERT INTO application_runtime_states (workspace_id, application_id, generation, desired_state, observed_state, environment_id, deployment_id) VALUES (?, ?, 1, 'RUN', 'PENDING', 10, 1)"
 	if err := db.Exec(insert, spaceAID, app.ID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +434,7 @@ func TestDeleteReleasesDomainClaimsForNewApps(t *testing.T) {
 	// Seed a global domain claim owned by the app (claims are written by the
 	// deployment domain at release acceptance; the row shape mirrors the
 	// application_domain_claims baseline columns).
-	if err := db.Exec("INSERT INTO application_domain_claims (domain, workspace_id, application_id) VALUES (?, ?, ?)", domain, spaceAID, app.ID).Error; err != nil {
+	if err := db.Exec("INSERT INTO application_domain_claims (domain, workspace_id, application_id, environment_id, deployment_id) VALUES (?, ?, ?, 10, 1)", domain, spaceAID, app.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := service.Archive(ctx, root, spaceAID, app.ID, 1); err != nil {
@@ -494,7 +457,7 @@ func TestDeleteReleasesDomainClaimsForNewApps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("INSERT INTO application_domain_claims (domain, workspace_id, application_id) VALUES (?, ?, ?)", domain, spaceAID, other.ID).Error; err != nil {
+	if err := db.Exec("INSERT INTO application_domain_claims (domain, workspace_id, application_id, environment_id, deployment_id) VALUES (?, ?, ?, 10, 1)", domain, spaceAID, other.ID).Error; err != nil {
 		t.Fatalf("新应用应能认领已删除应用的域名: %v", err)
 	}
 }
@@ -528,6 +491,9 @@ func TestCreateApplicationDeployModes(t *testing.T) {
 	image, err := service.Create(ctx, root, spaceAID, application.CreateInput{Name: "img-app", IdempotencyKey: "img", DeployMode: "IMAGE"})
 	if err != nil || image.DeployMode != model.DeployModeImage || image.TemplateID != "" {
 		t.Fatalf("镜像部署=%#v,%v", image, err)
+	}
+	if err := catalog.NewService(service.DB, service.Access).SeedBuiltins(ctx); err != nil {
+		t.Fatal(err)
 	}
 	tmpl, err := service.Create(ctx, root, spaceAID, application.CreateInput{Name: "tpl-app", IdempotencyKey: "tpl", DeployMode: "TEMPLATE", TemplateID: "postgres"})
 	if err != nil || tmpl.DeployMode != model.DeployModeTemplate || tmpl.TemplateID != "postgres" {

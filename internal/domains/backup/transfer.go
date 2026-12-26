@@ -11,11 +11,11 @@ import (
 	"io"
 	"time"
 
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-
+	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // clauseLocking is the row lock shared by every claim-time transition.
@@ -63,7 +63,7 @@ func (s *Service) verifyTransferToken(token string) (transferClaims, error) {
 		return invalid("令牌已过期")
 	}
 	if claims.RecordID == "" || !store.ValidID(claims.RecordID) ||
-		claims.WorkspaceID == "" || claims.ApplicationID == "" {
+		claims.WorkspaceID == "" || claims.DeploymentID == "" || claims.ApplicationID == "" {
 		return invalid("令牌坐标不完整")
 	}
 	return claims, nil
@@ -128,7 +128,7 @@ func (s *Service) UploadTransfer(ctx context.Context, token string, body io.Read
 		if err != nil {
 			return err
 		}
-		if row.WorkspaceID != claims.WorkspaceID || row.ApplicationID != claims.ApplicationID || row.ObjectKey != claims.ObjectKey {
+		if row.WorkspaceID != claims.WorkspaceID || row.DeploymentID != claims.DeploymentID || row.ApplicationID != claims.ApplicationID || row.ObjectKey != claims.ObjectKey {
 			return fmt.Errorf("%w: 传输授权与备份记录不匹配", authorization.ErrInvalid)
 		}
 		if row.State != StateRunning {
@@ -197,13 +197,13 @@ func (s *Service) OpenDownloadTransfer(ctx context.Context, token string) (io.Re
 		if err != nil {
 			return err
 		}
-		if restore.WorkspaceID != claims.WorkspaceID || restore.ApplicationID != claims.ApplicationID {
+		if restore.WorkspaceID != claims.WorkspaceID || restore.DeploymentID != claims.DeploymentID || restore.ApplicationID != claims.ApplicationID {
 			return fmt.Errorf("%w: 传输授权与恢复任务不匹配", authorization.ErrInvalid)
 		}
 		if restore.State != StateRunning {
 			return fmt.Errorf("%w: 恢复任务不在执行中", authorization.ErrInvalid)
 		}
-		err = tx.First(&backup, "id = ? AND workspace_id = ? AND application_id = ? AND environment_id = ?", restore.BackupID, restore.WorkspaceID, restore.ApplicationID, restore.EnvironmentID).Error
+		err = tx.First(&backup, "id = ? AND workspace_id = ? AND application_id = ? AND deployment_id = ?", restore.BackupID, restore.WorkspaceID, restore.ApplicationID, restore.DeploymentID).Error
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return fmt.Errorf("%w: 备份不存在或尚未完成，无法恢复", authorization.ErrInvalid)
@@ -227,16 +227,19 @@ func (s *Service) OpenDownloadTransfer(ctx context.Context, token string) (io.Re
 
 // OpenUserDownload streams a succeeded backup to an authorized workspace
 // member. Requires runtime:read; the caller closes the returned reader.
-func (s *Service) OpenUserDownload(ctx context.Context, p authorization.Principal, workspaceID, applicationID, backupID string) (io.ReadCloser, BackupView, error) {
-	if !store.ValidID(backupID) {
-		return nil, BackupView{}, authorization.ErrInvalid
-	}
+func (s *Service) OpenUserDownload(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID, backupID string) (io.ReadCloser, BackupView, error) {
 	var backup backupRecord
 	err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeRead); err != nil {
 			return err
 		}
-		err := tx.First(&backup, "id = ? AND workspace_id = ? AND application_id = ?", backupID, workspaceID, applicationID).Error
+		if s.store == nil {
+			return ErrUnavailable
+		}
+		if !store.ValidID(deploymentID) || !store.ValidID(backupID) {
+			return authorization.ErrInvalid
+		}
+		err := tx.First(&backup, "id = ? AND workspace_id = ? AND application_id = ? AND deployment_id = ?", backupID, workspaceID, applicationID, deploymentID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return authorization.ErrNotFound
 		}
@@ -246,13 +249,10 @@ func (s *Service) OpenUserDownload(ctx context.Context, p authorization.Principa
 		if backup.State != StateSucceeded || backup.ObjectKey == "" {
 			return fmt.Errorf("%w: 备份尚未完成，无法下载", authorization.ErrInvalid)
 		}
-		return nil
+		return audit.RecordWithMetadata(tx, current.UserID, "application.backup.download", "database_backup", backupID, &workspaceID, &applicationID, map[string]any{"deployment_id": deploymentID})
 	})
 	if err != nil {
 		return nil, BackupView{}, err
-	}
-	if s.store == nil {
-		return nil, BackupView{}, ErrUnavailable
 	}
 	reader, _, err := s.store.Open(ctx, backup.ObjectKey)
 	if err != nil {

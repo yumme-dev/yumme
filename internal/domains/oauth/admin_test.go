@@ -158,7 +158,7 @@ func TestSetClientActiveViewRevokesGrantsAndLists(t *testing.T) {
 	}
 	// 停用即撤销既有授权并停用协议会话；令牌立即失效。
 	var grants []grantRecord
-	if err := e.db.Where("client_id = (SELECT id FROM oauth_clients WHERE client_id = ?)", CLIClientID).Find(&grants).Error; err != nil {
+	if err := e.db.Where("oauth_client_id = (SELECT id FROM oauth_clients WHERE client_id = ?)", CLIClientID).Find(&grants).Error; err != nil {
 		t.Fatal(err)
 	}
 	if len(grants) != 1 || grants[0].RevokedAt == nil {

@@ -2,17 +2,15 @@ package inventory
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"gorm.io/gorm"
-
-	"github.com/yumme-dev/yumme/internal/infra/store/model"
 )
 
 // ResolveBuild previews the frozen execution digest for a build in the default
@@ -92,50 +90,19 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		resourceLimits := env.ResourceLimits
 		autoRecoveryEnabled := env.AutoRecoveryEnabled
 		domainEnv := env
-		addressSuffix := appRow.AddressSuffix
-
-		// Prefer the environment-specific address suffix when bound.
-		var appEnv struct {
-			AddressSuffix string `gorm:"column:address_suffix"`
-		}
-		if err := tx.Table("application_environments").
-			Select("address_suffix").
-			Where("application_id = ? AND environment_id = ?", applicationID, env.ID).
-			Take(&appEnv).Error; err == nil && appEnv.AddressSuffix != "" {
-			addressSuffix = appEnv.AddressSuffix
-		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
+		var addressSuffix string
 		if runtime {
-			// The deployment slot's immutable binding decides cluster and
-			// address suffix; a missing built-in default slot falls back to
-			// the environment defaults so apps without seeded deployments
-			// still resolve cleanly.
-			var slot struct {
-				ClusterID     string `gorm:"column:cluster_id"`
-				AddressSuffix string `gorm:"column:address_suffix"`
-			}
-			err := tx.Table("application_deployments").
-				Select("cluster_id, address_suffix").
-				Where("application_id = ? AND environment_id = ? AND slug = ?", applicationID, env.ID, deploymentSlug).
-				Take(&slot).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				if deploymentSlug != naming.DefaultDeploymentSlug {
-					return authorization.ErrNotFound
-				}
-			} else if err != nil {
+			slot, err := ResolveDeployment(tx, workspaceID, applicationID, env.ID, deploymentSlug, true)
+			if err != nil {
 				return err
-			} else {
-				clusterID = slot.ClusterID
-				addressSuffix = slot.AddressSuffix
 			}
+			clusterID, addressSuffix = slot.ClusterID, slot.AddressSuffix
 		}
-
 		if expected == 0 {
 			expected = revision
 		}
 		result.PolicyRevision = revision
-		result.Platform = Platform
+		result.Platform = platform.Default
 		if expected < 1 {
 			return notReady(&result, "实例尚未配置部署环境")
 		}
@@ -213,4 +180,37 @@ func (s *Service) CurrentBaseDomain(ctx context.Context) (string, error) {
 		return "", nil
 	}
 	return env.BaseDomain, nil
+}
+
+// DeploymentSlot identifies one lifetime of a deployment. Mutating callers
+// hold the application lock while resolving and using this binding.
+type DeploymentSlot struct {
+	ID, ClusterID, AddressSuffix, Slug, Status, BindingStatus string
+}
+
+func ResolveDeployment(tx *gorm.DB, ws, app, env, slug string, requireEnabled bool) (DeploymentSlot, error) {
+	var slot DeploymentSlot
+	query := tx.Table("application_deployments d").
+		Select("d.id,d.slug,d.cluster_id,d.address_suffix,d.status,b.status AS binding_status").
+		Joins("JOIN application_environments b ON b.workspace_id = d.workspace_id AND b.application_id = d.application_id AND b.environment_id = d.environment_id").
+		Where("d.workspace_id = ? AND d.application_id = ? AND d.environment_id = ? AND d.slug = ?", ws, app, env, naming.NormalizeDeploymentSlug(slug))
+	if err := query.Take(&slot).Error; err != nil {
+		return slot, missing(err)
+	}
+	if requireEnabled {
+		if slot.Status != "ACTIVE" {
+			return slot, invalid("目标部署正在删除中，无法执行此操作")
+		}
+		if slot.BindingStatus != "ACTIVE" {
+			return slot, invalid("该应用已停用目标部署环境")
+		}
+		bound, err := EnvironmentHasCluster(tx, env, slot.ClusterID)
+		if err != nil {
+			return slot, err
+		}
+		if !bound {
+			return slot, invalid("目标部署绑定的集群不属于目标环境")
+		}
+	}
+	return slot, nil
 }

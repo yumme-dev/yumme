@@ -3,12 +3,14 @@ package application
 import "time"
 
 type View struct {
-	ID            string `json:"id"`
-	WorkspaceID   string `json:"workspaceId"`
-	Name          string `json:"name"`
-	AddressSuffix string `json:"-"`
-	Description   string `json:"description"`
-	Status        string `json:"status"`
+	ID              string `json:"id"`
+	WorkspaceID     string `json:"workspaceId"`
+	Name            string `json:"name"`
+	AddressSuffix   string `json:"-"`
+	DefaultDomain   string `json:"-"`
+	EnvironmentSlug string `json:"-"`
+	Description     string `json:"description"`
+	Status          string `json:"status"`
 	// DeployMode is the unified deployment mode (SOURCE, IMAGE or TEMPLATE);
 	// only TEMPLATE applications reference a non-empty TemplateID.
 	DeployMode      string    `json:"deployMode"`

@@ -296,6 +296,7 @@ const auditActionMap: Record<string, string> = {
   "application.build-secret.replace": "替换构建密钥",
   "application.build-secret.deactivate": "停用构建密钥",
   "application.backup.policy.save": "保存备份策略",
+  "application.backup.download": "授权下载数据库备份",
   "application.backup.create": "创建数据库备份",
   "application.backup.delete": "删除数据库备份",
   "application.backup.restore": "恢复数据库备份",

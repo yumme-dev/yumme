@@ -43,7 +43,7 @@ func lockBuildApplication(tx *gorm.DB, applicationID string) error {
 func lockDispatchableBuildsForCluster(tx *gorm.DB, clusterID string, limit int) ([]buildRecord, error) {
 	var records []buildRecord
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-		Where("cluster_id = ? AND state NOT IN ('SUCCEEDED','FAILED','CANCELED','TIMED_OUT') AND EXISTS (SELECT 1 FROM build_attempts a WHERE a.build_id = builds.id AND a.occupied AND a.next_dispatch_at <= NOW())", clusterID).
+		Where("cluster_id = ? AND state NOT IN ('SUCCEEDED','FAILED','CANCELED','TIMED_OUT') AND EXISTS (SELECT 1 FROM build_attempts a WHERE a.build_id = builds.id AND a.stopped_at IS NULL AND a.next_dispatch_at <= NOW())", clusterID).
 		Order("created_at, id").Limit(limit).Find(&records).Error
 	return records, err
 }

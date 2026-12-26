@@ -368,8 +368,7 @@ func TestDeployPlainCommandLeavesIngressWithoutTLS(t *testing.T) {
 	waitObservationOrDone(t, 2*time.Second, done, emitter, client)
 }
 
-// 观察恢复命令（Action=RECONCILE）不携带任何仓库凭据也不动集群资源，
-// 凭据版本号已随 30 表基线移除；恢复只重建观察循环与运行采集器。
+// Reconcile resumes observation without applying resources or using registry credentials.
 func TestDeployReconcileActionResumesObservationWithoutRegistryOrApply(t *testing.T) {
 	executor, client, _, emitter := newExecutorFixture(t)
 	deployCmd := deployCommand("DEPLOY", "operation-1", 1, true)

@@ -1,9 +1,11 @@
 package deployment
 
 import (
+	"slices"
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
@@ -15,9 +17,11 @@ import (
 // actor_id column; the removed credential_version column is replaced by
 // dispatch-time credential materialization against the registry row.
 type releaseRecord struct {
-	ID                            string `gorm:"column:id;primaryKey;autoIncrement"`
-	WorkspaceID, ApplicationID    string
-	EnvironmentID                 string  `gorm:"column:environment_id;default:0"`
+	ID                         string `gorm:"column:id;primaryKey;autoIncrement"`
+	WorkspaceID, ApplicationID string
+
+	EnvironmentID                 string  `gorm:"column:environment_id"`
+	DeploymentID                  string  `gorm:"column:deployment_id"`
 	DeploymentName                string  `gorm:"column:deployment_name;default:default"`
 	BuildID                       *string `gorm:"column:build_id"`
 	RuntimeConfigRevision         int64
@@ -32,6 +36,8 @@ type releaseRecord struct {
 	AutoRecoveryEnabled           bool
 	CreatedBy                     string `gorm:"column:created_by;default:null"`
 	CreatedAt                     time.Time
+	UpdatedAt                     time.Time `gorm:"column:updated_at"`
+	UpdatedBy                     *string   `gorm:"column:updated_by;default:null"`
 }
 
 func (releaseRecord) TableName() string { return "application_releases" }
@@ -43,24 +49,25 @@ func (releaseRecord) TableName() string { return "application_releases" }
 type operationRecord struct {
 	ID                                    string `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID, ApplicationID, ReleaseID string
-	EnvironmentID                         string `gorm:"column:environment_id;default:0"`
-	DeploymentName                        string `gorm:"column:deployment_name;default:default"`
-	Generation                            int64
-	Action, State                         string
-	Active                                bool
-	ErrorCode                             string
-	RecoveryOf                            *string
-	EventSeq                              int64
-	LastEventHash                         string `gorm:"column:last_event_hash"`
-	DeploymentUID, PodUID                 string
-	KubernetesReady                       bool
-	LastObservedAt                        *time.Time
-	NextDispatchAt                        time.Time
-	NextObservationAt                     time.Time
-	DispatchCount                         int
-	CreatedAt                             time.Time
-	CreatedBy                             string `gorm:"column:created_by;default:null"`
-	FinishedAt                            *time.Time
+
+	EnvironmentID  string `gorm:"column:environment_id"`
+	DeploymentID   string `gorm:"column:deployment_id"`
+	DeploymentName string `gorm:"column:deployment_name;default:default"`
+	Generation     int64
+	Action, State  string
+	ErrorCode      string
+	RecoveryOf     *string
+	EventSeq       int64
+	LastEventHash  string `gorm:"column:last_event_hash"`
+	DeploymentUID  string
+	LastObservedAt *time.Time
+	NextDispatchAt time.Time
+	DispatchCount  int
+	CreatedAt      time.Time
+	CreatedBy      string `gorm:"column:created_by;default:null"`
+	FinishedAt     *time.Time
+	UpdatedAt      time.Time `gorm:"column:updated_at"`
+	UpdatedBy      *string   `gorm:"column:updated_by;default:null"`
 }
 
 func (operationRecord) TableName() string { return "deployment_operations" }
@@ -70,10 +77,12 @@ func (operationRecord) TableName() string { return "deployment_operations" }
 // it, exactly one of the two shapes allowed by
 // application_runtime_states_placement_check).
 type stateRecord struct {
-	ID             string `gorm:"column:id;primaryKey;autoIncrement"`
-	WorkspaceID    string `gorm:"column:workspace_id"`
-	ApplicationID  string `gorm:"column:application_id"`
-	EnvironmentID  string `gorm:"column:environment_id;default:0"`
+	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
+	WorkspaceID   string `gorm:"column:workspace_id"`
+	ApplicationID string `gorm:"column:application_id"`
+
+	EnvironmentID  string `gorm:"column:environment_id"`
+	DeploymentID   string `gorm:"column:deployment_id"`
 	DeploymentName string `gorm:"column:deployment_name;default:default"`
 	// Placement fields frozen upon first deployment; NULL/empty before it.
 	ClusterID                                             *string `gorm:"column:cluster_id"`
@@ -86,7 +95,7 @@ type stateRecord struct {
 	DesiredState                                          string
 	DesiredReleaseID, ServingReleaseID, ActiveOperationID *string
 	ServingGeneration, ObservedGeneration                 int64
-	ObservedState, DeploymentUID, PodUID                  string
+	ObservedState                                         string
 	DesiredReplicas                                       int32 `gorm:"column:desired_replicas"`
 	ReadyReplicas                                         int32 `gorm:"column:ready_replicas"`
 	LastObservedAt                                        *time.Time
@@ -109,11 +118,13 @@ func placementFrozen(state stateRecord) bool {
 // domainRecord maps application_domain_claims: the global domain reservation
 // with its instance-level TLS binding.
 type domainRecord struct {
-	ID             string `gorm:"column:id;primaryKey;autoIncrement"`
-	Domain         string `gorm:"column:domain"`
-	WorkspaceID    string `gorm:"column:workspace_id"`
-	ApplicationID  string `gorm:"column:application_id"`
-	EnvironmentID  string `gorm:"column:environment_id;default:0"`
+	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
+	Domain        string `gorm:"column:domain"`
+	WorkspaceID   string `gorm:"column:workspace_id"`
+	ApplicationID string `gorm:"column:application_id"`
+
+	EnvironmentID  string `gorm:"column:environment_id"`
+	DeploymentID   string `gorm:"column:deployment_id"`
 	DeploymentName string `gorm:"column:deployment_name;default:default"`
 	IsDefault      bool
 	// TLSSecretName is the instance-level ingress certificate secret preset by
@@ -121,6 +132,9 @@ type domainRecord struct {
 	// the current value at acceptance time and never freezes it into the release.
 	TLSSecretName string `gorm:"column:tls_secret_name"`
 	CreatedAt     time.Time
+	UpdatedAt     time.Time `gorm:"column:updated_at"`
+	CreatedBy     string    `gorm:"column:created_by;default:null"`
+	UpdatedBy     *string   `gorm:"column:updated_by;default:null"`
 }
 
 func (domainRecord) TableName() string { return "application_domain_claims" }
@@ -141,7 +155,7 @@ type certificateRecord struct {
 	CreatedAt                                      time.Time `gorm:"column:created_at"`
 	UpdatedAt                                      time.Time `gorm:"column:updated_at"`
 	CreatedBy                                      string    `gorm:"column:created_by;default:null"`
-	UpdatedBy                                      string    `gorm:"column:updated_by;default:null"`
+	UpdatedBy                                      *string   `gorm:"column:updated_by;default:null"`
 }
 
 func (certificateRecord) TableName() string { return "worker_certificates" }
@@ -181,5 +195,5 @@ func operationView(v operationRecord) Operation {
 }
 
 func operationViewWithSlug(v operationRecord, envSlug string) Operation {
-	return Operation{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: naming.NormalizeDeploymentSlug(v.DeploymentName), ReleaseID: v.ReleaseID, Generation: v.Generation, Action: v.Action, State: v.State, Active: v.Active, ActorID: v.CreatedBy, ErrorCode: v.ErrorCode, RecoveryOf: text(v.RecoveryOf), CreatedAt: v.CreatedAt, FinishedAt: v.FinishedAt}
+	return Operation{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: naming.NormalizeDeploymentSlug(v.DeploymentName), ReleaseID: v.ReleaseID, Generation: v.Generation, Action: v.Action, State: v.State, Active: slices.Contains(model.ActiveDeploymentStates(), v.State), ActorID: v.CreatedBy, ErrorCode: v.ErrorCode, RecoveryOf: text(v.RecoveryOf), CreatedAt: v.CreatedAt, FinishedAt: v.FinishedAt}
 }

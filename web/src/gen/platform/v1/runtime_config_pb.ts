@@ -411,7 +411,7 @@ export type RuntimeConfig = Message<"platform.v1.RuntimeConfig"> & {
   replicas: number;
 
   /**
-   * Deployment environment the config belongs to; "" means the built-in default.
+   * An empty environment selector resolves to the current default.
    *
    * @generated from field: string environment_id = 18;
    */

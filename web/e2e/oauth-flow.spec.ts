@@ -251,9 +251,13 @@ test("准备真实数据：工作空间、应用与允许 offline_access 的预�
   await adminPage.getByLabel("客户端标识（client_id）").fill(clientId);
   await adminPage.getByLabel("客户端名称").fill(clientName);
   await adminPage.getByLabel("回调地址（每行一个）").fill(redirectURI);
-  await adminPage.getByLabel("授权范围（空格或逗号分隔，可留空）").fill(scopesWithOffline);
+  for (const scope of scopesWithOffline.split(" ")) {
+    const checkbox = adminPage.getByRole("checkbox", { name: `授权范围 ${scope}`, exact: true });
+    if (!(await checkbox.isChecked())) await checkbox.click();
+  }
   await adminPage.getByLabel("目标资源（每行一个）").fill(apiResource);
   await adminPage.getByRole("button", { name: "登记客户端" }).click();
+  await expect(adminPage.getByRole("dialog")).toBeHidden({ timeout: 10000 });
   const row = await findClientRow(adminPage, new RegExp(clientId), "预注册客户端");
   await expect(row.getByText("已启用")).toBeVisible();
 });

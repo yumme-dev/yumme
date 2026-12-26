@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// AuthType values stored in application_git_sources.auth_type.
+// AuthType values derived from the stored credential.
 const (
 	AuthTypeNone  = "NONE"
 	AuthTypeToken = "TOKEN"
@@ -91,7 +91,6 @@ type record struct {
 	ApplicationID          string     `gorm:"column:application_id"`
 	RepoURL                string     `gorm:"column:repo_url"`
 	Branch                 string     `gorm:"column:branch"`
-	AuthType               string     `gorm:"column:auth_type"`
 	Username               string     `gorm:"column:username"`
 	EncryptedToken         *string    `gorm:"column:encrypted_token"`
 	AutoDeploy             bool       `gorm:"column:auto_deploy"`

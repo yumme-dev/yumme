@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"gorm.io/gorm"
-
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
@@ -23,6 +21,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/lib/security"
+	"gorm.io/gorm"
 )
 
 // environment wires one isolated real-PostgreSQL schema with the backup
@@ -48,7 +47,8 @@ func mustExec(t *testing.T, db *gorm.DB, query string, args ...any) {
 
 func defaultEnvID(t *testing.T, db *gorm.DB) string {
 	t.Helper()
-	id, _, _, err := resolveEnv(db, "")
+	var id string
+	err := db.Table("environments").Select("id").Where("is_default").Take(&id).Error
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,11 +63,11 @@ func setup(t *testing.T) environment {
 		&model.User{ID: "103", Username: "viewer", PasswordHash: "hash"},
 		&model.Workspace{ID: "201", Name: "空间", Slug: "space"},
 		&model.WorkspaceMember{WorkspaceID: "201", UserID: "103", Role: "member"},
-		&model.Application{ID: "301", WorkspaceID: "201", Name: "one", AddressSuffix: "axk101", DeployMode: "TEMPLATE", TemplateID: "postgres"},
-		&model.Application{ID: "302", WorkspaceID: "201", Name: "plain", AddressSuffix: "bxk202"},
-		&model.Application{ID: "303", WorkspaceID: "201", Name: "three", AddressSuffix: "cxk303", DeployMode: "TEMPLATE", TemplateID: "redis"},
-		&model.Application{ID: "304", WorkspaceID: "201", Name: "four", AddressSuffix: "dxk304", DeployMode: "TEMPLATE", TemplateID: "postgres"},
-		&model.Application{ID: "306", WorkspaceID: "201", Name: "six", AddressSuffix: "fxk306", DeployMode: "TEMPLATE", TemplateID: "postgres"},
+		&model.Application{ID: "301", WorkspaceID: "201", Name: "one", DeployMode: "TEMPLATE", TemplateID: "postgres"},
+		&model.Application{ID: "302", WorkspaceID: "201", Name: "plain"},
+		&model.Application{ID: "303", WorkspaceID: "201", Name: "three", DeployMode: "TEMPLATE", TemplateID: "redis"},
+		&model.Application{ID: "304", WorkspaceID: "201", Name: "four", DeployMode: "TEMPLATE", TemplateID: "postgres"},
+		&model.Application{ID: "306", WorkspaceID: "201", Name: "six", DeployMode: "TEMPLATE", TemplateID: "postgres"},
 		&model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "103", Role: "viewer"},
 	} {
 		if err := db.Create(row).Error; err != nil {
@@ -123,6 +123,7 @@ func setup(t *testing.T) environment {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	testkit.SeedDeployments(t, db)
 	input := runtimeconfig.DefaultInput()
 	input.Type = runtimeconfig.TypeTCP
 	input.Port = 5432
@@ -136,13 +137,16 @@ func setup(t *testing.T) environment {
 	if _, err := configs.Save(ctx, env.root, "201", "301", input); err != nil {
 		t.Fatal(err)
 	}
+	for _, app := range []string{"301", "303", "304"} {
+		testkit.SeedServingDatabase(t, db, testkit.DeploymentID(t, db, app, "", "default"))
+	}
 	return env
 }
 
 // queueBackup runs CreateBackup and asserts the queued bookkeeping.
 func queueBackup(t *testing.T, env environment, applicationID string) BackupView {
 	t.Helper()
-	view, err := env.service.CreateBackup(context.Background(), env.root, "201", applicationID)
+	view, err := env.service.CreateBackup(context.Background(), env.root, "201", applicationID, testkit.DeploymentID(t, env.db, applicationID, "", "default"))
 	if err != nil {
 		t.Fatalf("CreateBackup: %v", err)
 	}
@@ -186,7 +190,7 @@ func runBackup(t *testing.T, env environment, applicationID string, content []by
 // savePolicyFor wraps SavePolicy with the workspace coordinates.
 func savePolicyFor(t *testing.T, env environment, applicationID string, input SavePolicyInput) PolicyView {
 	t.Helper()
-	view, err := env.service.SavePolicy(context.Background(), env.root, "201", applicationID, input)
+	view, err := env.service.SavePolicy(context.Background(), env.root, "201", applicationID, testkit.DeploymentID(t, env.db, applicationID, "", "default"), input)
 	if err != nil {
 		t.Fatalf("SavePolicy(%s): %v", applicationID, err)
 	}
@@ -198,19 +202,19 @@ func TestPolicyLifecycle(t *testing.T) {
 	ctx := context.Background()
 
 	// Unsupported template: plain SOURCE application without a template.
-	support, err := env.service.GetPolicy(ctx, env.root, "201", "302")
+	support, err := env.service.GetPolicy(ctx, env.root, "201", "302", testkit.DeploymentID(t, env.db, "302", "", "default"))
 	if err != nil {
 		t.Fatalf("GetPolicy: %v", err)
 	}
 	if support.Supported || support.Policy != nil || support.Engine != "" || support.UnsupportedReason == "" {
 		t.Fatalf("unsupported support = %+v", support)
 	}
-	if _, err := env.service.SavePolicy(ctx, env.root, "201", "302", SavePolicyInput{Enabled: true, CronExpr: DefaultCronExpr, RetentionCount: DefaultRetentionCount}); !errors.Is(err, ErrUnsupported) {
+	if _, err := env.service.SavePolicy(ctx, env.root, "201", "302", testkit.DeploymentID(t, env.db, "302", "", "default"), SavePolicyInput{Enabled: true, CronExpr: DefaultCronExpr, RetentionCount: DefaultRetentionCount}); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("SavePolicy on unsupported app = %v", err)
 	}
 
 	// Supported template without a configured policy.
-	support, err = env.service.GetPolicy(ctx, env.root, "201", "301")
+	support, err = env.service.GetPolicy(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"))
 	if err != nil {
 		t.Fatalf("GetPolicy: %v", err)
 	}
@@ -226,7 +230,7 @@ func TestPolicyLifecycle(t *testing.T) {
 		{Enabled: true, CronExpr: DefaultCronExpr, RetentionCount: 7, ExpectedRevision: 5}, // create requires revision 0
 	}
 	for i, input := range invalid {
-		if _, err := env.service.SavePolicy(ctx, env.root, "201", "301", input); !errors.Is(err, authorization.ErrInvalid) && !errors.Is(err, authorization.ErrConflict) {
+		if _, err := env.service.SavePolicy(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), input); !errors.Is(err, authorization.ErrInvalid) && !errors.Is(err, authorization.ErrConflict) {
 			t.Fatalf("invalid input #%d accepted: %v", i, err)
 		}
 	}
@@ -241,7 +245,7 @@ func TestPolicyLifecycle(t *testing.T) {
 		t.Fatalf("updated policy = %+v", updated)
 	}
 
-	if _, err := env.service.SavePolicy(ctx, env.root, "201", "301", SavePolicyInput{Enabled: true, CronExpr: DefaultCronExpr, RetentionCount: 7, ExpectedRevision: 1}); !errors.Is(err, authorization.ErrConflict) {
+	if _, err := env.service.SavePolicy(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), SavePolicyInput{Enabled: true, CronExpr: DefaultCronExpr, RetentionCount: 7, ExpectedRevision: 1}); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("stale revision accepted: %v", err)
 	}
 
@@ -250,7 +254,7 @@ func TestPolicyLifecycle(t *testing.T) {
 		t.Fatalf("disabled policy = %+v", disabled)
 	}
 
-	support, err = env.service.GetPolicy(ctx, env.root, "201", "301")
+	support, err = env.service.GetPolicy(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"))
 	if err != nil {
 		t.Fatalf("GetPolicy: %v", err)
 	}
@@ -267,7 +271,7 @@ func TestPolicyLifecycle(t *testing.T) {
 	}
 
 	// Viewer lacks runtime:write; unrelated user lacks workspace access.
-	if _, err := env.service.SavePolicy(ctx, env.viewer, "201", "301", SavePolicyInput{Enabled: true, CronExpr: DefaultCronExpr, RetentionCount: 7, ExpectedRevision: 3}); !errors.Is(err, authorization.ErrNotFound) {
+	if _, err := env.service.SavePolicy(ctx, env.viewer, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), SavePolicyInput{Enabled: true, CronExpr: DefaultCronExpr, RetentionCount: 7, ExpectedRevision: 3}); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("viewer save accepted: %v", err)
 	}
 }
@@ -276,10 +280,10 @@ func TestManualBackupTransferAndRetention(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
 
-	if _, err := env.service.CreateBackup(ctx, env.root, "201", "302"); !errors.Is(err, ErrUnsupported) {
+	if _, err := env.service.CreateBackup(ctx, env.root, "201", "302", testkit.DeploymentID(t, env.db, "302", "", "default")); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("unsupported CreateBackup = %v", err)
 	}
-	if _, err := env.noStore.CreateBackup(ctx, env.root, "201", "301"); !errors.Is(err, ErrUnavailable) {
+	if _, err := env.noStore.CreateBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default")); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("no-store CreateBackup = %v", err)
 	}
 
@@ -287,7 +291,7 @@ func TestManualBackupTransferAndRetention(t *testing.T) {
 	if !strings.HasPrefix(first.ObjectKey, "backups/201/301/") || !strings.HasSuffix(first.ObjectKey, ".dump") {
 		t.Fatalf("object key = %s", first.ObjectKey)
 	}
-	if _, err := env.service.CreateBackup(ctx, env.root, "201", "301"); !errors.Is(err, ErrBusy) {
+	if _, err := env.service.CreateBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default")); !errors.Is(err, ErrBusy) {
 		t.Fatalf("second CreateBackup = %v", err)
 	}
 
@@ -320,8 +324,7 @@ func TestManualBackupTransferAndRetention(t *testing.T) {
 		t.Fatalf("server-side size not adopted: %+v", firstDone)
 	}
 
-	// Release image_ref overrides the template default on later dispatches.
-	mustExec(t, env.db, `INSERT INTO application_releases(workspace_id, application_id, environment_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source) VALUES ('201','301',?,1,'registry.example.com/tenant/one:v9','linux/amd64','{}','[]','DEPLOY')`, defaultEnvID(t, env.db))
+	mustExec(t, env.db, "UPDATE application_releases SET image_ref='registry.example.com/tenant/one:v9' WHERE application_id=301")
 	secondDispatch, _, secondDone := runBackup(t, env, "301", []byte("second payload"))
 	if secondDispatch.ImageRef != "registry.example.com/tenant/one:v9" {
 		t.Fatalf("release image not used: %+v", secondDispatch)
@@ -358,7 +361,7 @@ func TestManualBackupTransferAndRetention(t *testing.T) {
 	}
 
 	// ListBackups excludes DELETED rows and paginates id DESC.
-	page, err := env.service.ListBackups(ctx, env.root, "201", "301", 20, "")
+	page, err := env.service.ListBackups(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), 20, "")
 	if err != nil {
 		t.Fatalf("ListBackups: %v", err)
 	}
@@ -367,10 +370,10 @@ func TestManualBackupTransferAndRetention(t *testing.T) {
 	}
 
 	// Viewer can list; foreign user cannot.
-	if _, err := env.service.ListBackups(ctx, env.viewer, "201", "301", 20, ""); err != nil {
+	if _, err := env.service.ListBackups(ctx, env.viewer, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), 20, ""); err != nil {
 		t.Fatalf("viewer list: %v", err)
 	}
-	if _, err := env.service.ListBackups(ctx, env.root, "202", "301", 20, ""); !errors.Is(err, authorization.ErrNotFound) {
+	if _, err := env.service.ListBackups(ctx, env.root, "202", "301", "1", 20, ""); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("foreign workspace list = %v", err)
 	}
 
@@ -418,21 +421,21 @@ func TestRestoreFlowAndDownloads(t *testing.T) {
 	content := []byte("restore-me-payload")
 	_, upload, backup := runBackup(t, env, "301", content)
 
-	if _, err := env.service.CreateRestore(ctx, env.root, "201", "301", backup.ID, " wrong "); !errors.Is(err, authorization.ErrInvalid) {
+	if _, err := env.service.CreateRestore(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), backup.ID, " wrong "); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("wrong confirmation = %v", err)
 	}
-	if _, err := env.service.CreateRestore(ctx, env.root, "201", "301", "99999", "one"); !errors.Is(err, authorization.ErrInvalid) {
+	if _, err := env.service.CreateRestore(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), "99999", "one"); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("missing backup restore = %v", err)
 	}
 
-	restore, err := env.service.CreateRestore(ctx, env.root, "201", "301", backup.ID, " one ")
+	restore, err := env.service.CreateRestore(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), backup.ID, " one ")
 	if err != nil {
 		t.Fatalf("CreateRestore: %v", err)
 	}
 	if restore.State != StateQueued || restore.Engine != backup.Engine || restore.BackupID != backup.ID {
 		t.Fatalf("restore view = %+v", restore)
 	}
-	if _, err := env.service.CreateRestore(ctx, env.root, "201", "301", backup.ID, "one"); !errors.Is(err, ErrBusy) {
+	if _, err := env.service.CreateRestore(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), backup.ID, "one"); !errors.Is(err, ErrBusy) {
 		t.Fatalf("second CreateRestore = %v", err)
 	}
 
@@ -471,7 +474,7 @@ func TestRestoreFlowAndDownloads(t *testing.T) {
 	if err := env.service.CompleteTask(ctx, env.cluster.ID, TaskCompletion{RecordID: restore.ID, Action: ActionRestore, OK: true}); err != nil {
 		t.Fatalf("idempotent CompleteTask(restore): %v", err)
 	}
-	page, err := env.service.ListRestores(ctx, env.root, "201", "301", 20, "")
+	page, err := env.service.ListRestores(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), 20, "")
 	if err != nil {
 		t.Fatalf("ListRestores: %v", err)
 	}
@@ -501,7 +504,7 @@ func TestRestoreFlowAndDownloads(t *testing.T) {
 	}
 
 	// User download: authorized members stream the exact bytes.
-	userReader, userView, err := env.service.OpenUserDownload(ctx, env.viewer, "201", "301", backup.ID)
+	userReader, userView, err := env.service.OpenUserDownload(ctx, env.viewer, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), backup.ID)
 	if err != nil {
 		t.Fatalf("OpenUserDownload(viewer): %v", err)
 	}
@@ -513,13 +516,13 @@ func TestRestoreFlowAndDownloads(t *testing.T) {
 	if !bytes.Equal(userBytes, content) || userView.ID != backup.ID {
 		t.Fatalf("user download = %q", userBytes)
 	}
-	if _, _, err := env.service.OpenUserDownload(ctx, env.viewer, "201", "301", "12345"); !errors.Is(err, authorization.ErrNotFound) {
+	if _, _, err := env.service.OpenUserDownload(ctx, env.viewer, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), "12345"); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("unknown backup download = %v", err)
 	}
 
 	// Failed restore completion stores a bounded message (the slot is free
 	// again after the earlier restore succeeded).
-	second, err := env.service.CreateRestore(ctx, env.root, "201", "301", backup.ID, "one")
+	second, err := env.service.CreateRestore(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), backup.ID, "one")
 	if err != nil {
 		t.Fatalf("second CreateRestore: %v", err)
 	}
@@ -543,7 +546,7 @@ func TestRestoreFlowAndDownloads(t *testing.T) {
 		t.Fatalf("foreign node completion = %v", err)
 	}
 	// Nothing is active any more: a fresh backup can be queued.
-	if _, err := env.service.CreateBackup(ctx, env.root, "201", "301"); err != nil {
+	if _, err := env.service.CreateBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default")); err != nil {
 		t.Fatalf("CreateBackup after tests: %v", err)
 	}
 }
@@ -570,14 +573,14 @@ func TestScheduleDueSkipsAndAdvances(t *testing.T) {
 	if err := env.db.Where("application_id = '301'").Order("id DESC").First(&queued).Error; err != nil {
 		t.Fatal(err)
 	}
-	if queued.TriggerType != TriggerScheduled || queued.State != StateQueued || queued.ObjectKey == "" || queued.PolicyID == nil || *queued.PolicyID == "" {
+	if backupView(queued).TriggerType != TriggerScheduled || queued.State != StateQueued || queued.ObjectKey == "" || queued.PolicyID == nil || *queued.PolicyID == "" {
 		t.Fatalf("scheduled backup = %+v", queued)
 	}
 	var policy policyRecord
 	if err := env.db.First(&policy, "application_id = '301'").Error; err != nil {
 		t.Fatal(err)
 	}
-	if policy.LastRunAt == nil || policy.NextRunAt == nil || !policy.NextRunAt.After(now) {
+	if policy.LastEvaluatedAt == nil || policy.NextRunAt == nil || !policy.NextRunAt.After(now) {
 		t.Fatalf("advanced policy = %+v", policy)
 	}
 
@@ -598,7 +601,7 @@ func TestScheduleDueSkipsAndAdvances(t *testing.T) {
 		if err := env.db.First(&row, "application_id = ?", applicationID).Error; err != nil {
 			t.Fatal(err)
 		}
-		if row.LastRunAt == nil || row.NextRunAt == nil || !row.NextRunAt.After(now.Add(time.Minute)) {
+		if row.LastEvaluatedAt == nil || row.NextRunAt == nil || !row.NextRunAt.After(now.Add(time.Minute)) {
 			t.Fatalf("policy %s not advanced: %+v", applicationID, row.NextRunAt)
 		}
 	}
@@ -619,21 +622,21 @@ func TestDeleteBackupLifecycle(t *testing.T) {
 	_, _, backup := runBackup(t, env, "301", []byte("delete me"))
 
 	queued := queueBackup(t, env, "301")
-	if err := env.service.DeleteBackup(ctx, env.root, "201", "301", queued.ID); !errors.Is(err, ErrBusy) {
+	if err := env.service.DeleteBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), queued.ID); !errors.Is(err, ErrBusy) {
 		t.Fatalf("delete of QUEUED backup = %v", err)
 	}
 	if _, err := env.service.ClaimPending(ctx, env.cluster.ID, 10); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.service.DeleteBackup(ctx, env.root, "201", "301", queued.ID); !errors.Is(err, ErrBusy) {
+	if err := env.service.DeleteBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), queued.ID); !errors.Is(err, ErrBusy) {
 		t.Fatalf("delete of RUNNING backup = %v", err)
 	}
 
-	if err := env.service.DeleteBackup(ctx, env.root, "201", "301", "424242"); !errors.Is(err, authorization.ErrNotFound) {
+	if err := env.service.DeleteBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), "424242"); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("delete unknown backup = %v", err)
 	}
 
-	if err := env.service.DeleteBackup(ctx, env.root, "201", "301", backup.ID); err != nil {
+	if err := env.service.DeleteBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), backup.ID); err != nil {
 		t.Fatalf("DeleteBackup: %v", err)
 	}
 	var row backupRecord
@@ -646,10 +649,10 @@ func TestDeleteBackupLifecycle(t *testing.T) {
 	if _, ok := env.memory.Data(backup.ObjectKey); ok {
 		t.Fatalf("object survived deletion")
 	}
-	if err := env.service.DeleteBackup(ctx, env.root, "201", "301", backup.ID); err != nil {
+	if err := env.service.DeleteBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), backup.ID); err != nil {
 		t.Fatalf("idempotent DeleteBackup: %v", err)
 	}
-	page, err := env.service.ListBackups(ctx, env.root, "201", "301", 20, "")
+	page, err := env.service.ListBackups(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), 20, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -673,7 +676,7 @@ func TestReconcileStaleTimeouts(t *testing.T) {
 	now := time.Now().UTC()
 
 	_, _, backup := runBackup(t, env, "301", []byte("payload"))
-	restore, err := env.service.CreateRestore(ctx, env.root, "201", "301", backup.ID, "one")
+	restore, err := env.service.CreateRestore(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"), backup.ID, "one")
 	if err != nil {
 		t.Fatalf("CreateRestore: %v", err)
 	}
@@ -687,7 +690,7 @@ func TestReconcileStaleTimeouts(t *testing.T) {
 	// The single-task-per-app guard forbids one backup and one restore at the
 	// same time through the API, so the paired RUNNING backup row is seeded
 	// directly to exercise the reconcile sweep across both tables.
-	mustExec(t, env.db, `INSERT INTO database_backups(workspace_id, application_id, environment_id, cluster_id, trigger_type, engine, state, object_key, started_at) VALUES ('201','301',?,?,'MANUAL','POSTGRES','RUNNING','backups/201/301/fake.dump',?)`, defaultEnvID(t, env.db), env.cluster.ID, now)
+	mustExec(t, env.db, `INSERT INTO database_backups(workspace_id, application_id, environment_id,deployment_id,cluster_id, engine, state, object_key, started_at) VALUES ('201','301',?,?,?,'POSTGRES','RUNNING','backups/201/301/fake.dump',?)`, defaultEnvID(t, env.db), testkit.DeploymentID(t, env.db, "301", "", "default"), env.cluster.ID, now)
 
 	marked, err := env.service.ReconcileStale(ctx, now)
 	if err != nil {
@@ -696,7 +699,7 @@ func TestReconcileStaleTimeouts(t *testing.T) {
 	if marked != 0 {
 		t.Fatalf("fresh tasks marked stale = %d", marked)
 	}
-	if _, err := env.service.CreateBackup(ctx, env.root, "201", "301"); !errors.Is(err, ErrBusy) {
+	if _, err := env.service.CreateBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default")); !errors.Is(err, ErrBusy) {
 		t.Fatalf("CreateBackup while running = %v", err)
 	}
 
@@ -726,7 +729,7 @@ func TestReconcileStaleTimeouts(t *testing.T) {
 	}
 
 	// A stale-failed task frees the slot for new work.
-	if _, err := env.service.CreateBackup(ctx, env.root, "201", "301"); err != nil {
+	if _, err := env.service.CreateBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default")); err != nil {
 		t.Fatalf("CreateBackup after reconcile: %v", err)
 	}
 }
@@ -766,8 +769,9 @@ func TestClaimPendingMaterializeFailures(t *testing.T) {
 	if _, err := env.configs.Save(ctx, env.root, "201", "306", input); err != nil {
 		t.Fatal(err)
 	}
-	// TCP runtime states keep default_domain empty per placement_check.
-	mustExec(t, env.db, "INSERT INTO application_runtime_states(workspace_id, application_id, environment_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain) VALUES ('201','306',?,'888','worker-one','uid-1',1,'TCP','')", defaultEnvID(t, env.db))
+	mustExec(t, env.db, "INSERT INTO environment_clusters(environment_id,cluster_id) VALUES(?,888)", defaultEnvID(t, env.db))
+	mustExec(t, env.db, "UPDATE application_deployments SET cluster_id=888 WHERE application_id=306")
+	testkit.SeedServingDatabase(t, env.db, testkit.DeploymentID(t, env.db, "306", "", "default"))
 	sixth := queueBackup(t, env, "306")
 	dispatches, err = env.service.ClaimPending(ctx, "888", 10)
 	if err != nil {
@@ -788,7 +792,7 @@ func TestTransferTokenRejection(t *testing.T) {
 
 	expired, err := env.service.signTransferToken(transferClaims{
 		Action: ActionBackup, RecordID: view.ID, WorkspaceID: "201", ApplicationID: "301",
-		ObjectKey: view.ObjectKey, ExpiresUnix: time.Now().Add(-time.Minute).Unix(),
+		DeploymentID: view.DeploymentID, ObjectKey: view.ObjectKey, ExpiresUnix: time.Now().Add(-time.Minute).Unix(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -804,7 +808,7 @@ func TestTransferTokenRejection(t *testing.T) {
 
 	restoreScoped, err := env.service.signTransferToken(transferClaims{
 		Action: ActionRestore, RecordID: view.ID, WorkspaceID: "201", ApplicationID: "301",
-		ObjectKey: view.ObjectKey, ExpiresUnix: time.Now().Add(time.Minute).Unix(),
+		DeploymentID: view.DeploymentID, ObjectKey: view.ObjectKey, ExpiresUnix: time.Now().Add(time.Minute).Unix(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -816,7 +820,7 @@ func TestTransferTokenRejection(t *testing.T) {
 	// A valid BACKUP token is rejected while the row is still QUEUED.
 	queued, err := env.service.signTransferToken(transferClaims{
 		Action: ActionBackup, RecordID: view.ID, WorkspaceID: "201", ApplicationID: "301",
-		ObjectKey: view.ObjectKey, ExpiresUnix: time.Now().Add(time.Minute).Unix(),
+		DeploymentID: view.DeploymentID, ObjectKey: view.ObjectKey, ExpiresUnix: time.Now().Add(time.Minute).Unix(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -853,7 +857,7 @@ func TestConcurrentCreateBackupBusy(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := env.service.CreateBackup(context.Background(), env.root, "201", "301")
+			_, err := env.service.CreateBackup(context.Background(), env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"))
 			errs <- err
 		}()
 	}
@@ -897,6 +901,10 @@ func TestMultiEnvironmentBackupIsolation(t *testing.T) {
 		       (20, ?, TRUE)
 	`, env.cluster.ID, devCluster.ID)
 
+	testkit.SeedDeployments(t, env.db)
+	for _, slug := range []string{"prod", "dev"} {
+		testkit.SeedServingDatabase(t, env.db, testkit.DeploymentID(t, env.db, "301", slug, "default"))
+	}
 	// Save distinct confirmed runtime configs for app 301 in prod and dev.
 	for _, cfg := range []struct {
 		envSlug string
@@ -922,48 +930,48 @@ func TestMultiEnvironmentBackupIsolation(t *testing.T) {
 	}
 
 	// Unknown environment fails with ErrNotFound.
-	if _, err := env.service.GetPolicyForEnv(ctx, env.root, "201", "301", "unknown"); !errors.Is(err, authorization.ErrNotFound) {
+	if _, err := env.service.GetPolicy(ctx, env.root, "201", "301", "unknown"); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("GetPolicyForEnv(unknown) = %v, want ErrNotFound", err)
 	}
 
 	// Independent policies per environment.
-	prodPolicy, err := env.service.SavePolicyForEnv(ctx, env.root, "201", "301", "prod", SavePolicyInput{
+	prodPolicy, err := env.service.SavePolicy(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "prod", "default"), SavePolicyInput{
 		Enabled: true, CronExpr: "0 2 * * *", RetentionCount: 1,
 	})
 	if err != nil || prodPolicy.EnvironmentID != "10" || prodPolicy.Revision != 1 {
 		t.Fatalf("prod policy = (%+v, %v)", prodPolicy, err)
 	}
-	devPolicy, err := env.service.SavePolicyForEnv(ctx, env.root, "201", "301", "dev", SavePolicyInput{
+	devPolicy, err := env.service.SavePolicy(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "dev", "default"), SavePolicyInput{
 		Enabled: true, CronExpr: "0 3 * * *", RetentionCount: 2,
 	})
 	if err != nil || devPolicy.EnvironmentID != "20" || devPolicy.Revision != 1 {
 		t.Fatalf("dev policy = (%+v, %v)", devPolicy, err)
 	}
-	gotDefault, err := env.service.GetPolicy(ctx, env.root, "201", "301")
+	gotDefault, err := env.service.GetPolicy(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"))
 	if err != nil || gotDefault.Policy == nil || gotDefault.Policy.EnvironmentID != "10" || gotDefault.Policy.RetentionCount != 1 {
 		t.Fatalf("GetPolicy(default) = (%+v, %v)", gotDefault, err)
 	}
-	gotDev, err := env.service.GetPolicyForEnv(ctx, env.root, "201", "301", "20")
+	gotDev, err := env.service.GetPolicy(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "20", "default"))
 	if err != nil || gotDev.Policy == nil || gotDev.Policy.EnvironmentID != "20" || gotDev.Policy.RetentionCount != 2 {
 		t.Fatalf("GetPolicyForEnv(20) = (%+v, %v)", gotDev, err)
 	}
 
 	// Independent busy locks, node routing, and object keys.
-	prodBackup1, err := env.service.CreateBackupForEnv(ctx, env.root, "201", "301", "prod")
+	prodBackup1, err := env.service.CreateBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "prod", "default"))
 	if err != nil {
 		t.Fatalf("CreateBackupForEnv(prod): %v", err)
 	}
-	if prodBackup1.EnvironmentID != "10" || prodBackup1.ClusterID != env.cluster.ID || !strings.HasPrefix(prodBackup1.ObjectKey, "backups/201/301/10/") {
+	if prodBackup1.EnvironmentID != "10" || prodBackup1.ClusterID != env.cluster.ID || !strings.HasPrefix(prodBackup1.ObjectKey, "backups/201/301/"+prodBackup1.DeploymentID+"/") {
 		t.Fatalf("prodBackup1 = %+v", prodBackup1)
 	}
-	if _, err := env.service.CreateBackupForEnv(ctx, env.root, "201", "301", "prod"); !errors.Is(err, ErrBusy) {
+	if _, err := env.service.CreateBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "prod", "default")); !errors.Is(err, ErrBusy) {
 		t.Fatalf("second concurrent prod backup = %v, want ErrBusy", err)
 	}
-	devBackup1, err := env.service.CreateBackupForEnv(ctx, env.root, "201", "301", "dev")
+	devBackup1, err := env.service.CreateBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "dev", "default"))
 	if err != nil {
 		t.Fatalf("CreateBackupForEnv(dev) while prod busy: %v", err)
 	}
-	if devBackup1.EnvironmentID != "20" || devBackup1.ClusterID != devCluster.ID || !strings.HasPrefix(devBackup1.ObjectKey, "backups/201/301/20/") {
+	if devBackup1.EnvironmentID != "20" || devBackup1.ClusterID != devCluster.ID || !strings.HasPrefix(devBackup1.ObjectKey, "backups/201/301/"+devBackup1.DeploymentID+"/") {
 		t.Fatalf("devBackup1 = %+v", devBackup1)
 	}
 
@@ -1001,7 +1009,7 @@ func TestMultiEnvironmentBackupIsolation(t *testing.T) {
 	// Create 1 more backup in prod (retention=1 -> keeps 1) and 2 more in dev (retention=2 -> keeps 2).
 	runEnvBackup := func(envSlug, nodeID string, payload []byte) BackupView {
 		t.Helper()
-		b, err := env.service.CreateBackupForEnv(ctx, env.root, "201", "301", envSlug)
+		b, err := env.service.CreateBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", envSlug, "default"))
 		if err != nil {
 			t.Fatalf("CreateBackupForEnv(%s): %v", envSlug, err)
 		}
@@ -1016,25 +1024,25 @@ func TestMultiEnvironmentBackupIsolation(t *testing.T) {
 	devBackup2 := runEnvBackup("dev", devCluster.ID, []byte("dev-dump-2"))
 	devBackup3 := runEnvBackup("dev", devCluster.ID, []byte("dev-dump-3"))
 
-	prodPage, err := env.service.ListBackupsForEnv(ctx, env.root, "201", "301", "prod", 20, "")
+	prodPage, err := env.service.ListBackups(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "prod", "default"), 20, "")
 	if err != nil || len(prodPage.Items) != 1 || prodPage.Items[0].ID != prodBackup2.ID {
 		t.Fatalf("prod backups after retention = (%+v, %v)", prodPage, err)
 	}
-	devPage, err := env.service.ListBackupsForEnv(ctx, env.root, "201", "301", "dev", 20, "")
+	devPage, err := env.service.ListBackups(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "dev", "default"), 20, "")
 	if err != nil || len(devPage.Items) != 2 || devPage.Items[0].ID != devBackup3.ID || devPage.Items[1].ID != devBackup2.ID {
 		t.Fatalf("dev backups after retention = (%+v, %v)", devPage, err)
 	}
 
 	// Cross-environment delete and restore must fail cleanly.
-	if err := env.service.DeleteBackupForEnv(ctx, env.root, "201", "301", "prod", devBackup3.ID); !errors.Is(err, authorization.ErrNotFound) {
+	if err := env.service.DeleteBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "prod", "default"), devBackup3.ID); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("cross-env DeleteBackupForEnv = %v, want ErrNotFound", err)
 	}
-	if _, err := env.service.CreateRestoreForEnv(ctx, env.root, "201", "301", "prod", devBackup3.ID, "one"); !errors.Is(err, authorization.ErrInvalid) {
+	if _, err := env.service.CreateRestore(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "prod", "default"), devBackup3.ID, "one"); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("cross-env CreateRestoreForEnv = %v, want ErrInvalid", err)
 	}
 
 	// Same-environment restore dispatches with dev's slug, node, and credentials.
-	devRestore, err := env.service.CreateRestoreForEnv(ctx, env.root, "201", "301", "dev", devBackup3.ID, "one")
+	devRestore, err := env.service.CreateRestore(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "dev", "default"), devBackup3.ID, "one")
 	if err != nil || devRestore.EnvironmentID != "20" || devRestore.ClusterID != devCluster.ID {
 		t.Fatalf("CreateRestoreForEnv(dev) = (%+v, %v)", devRestore, err)
 	}
@@ -1049,11 +1057,11 @@ func TestMultiEnvironmentBackupIsolation(t *testing.T) {
 	if err := env.service.CompleteTask(ctx, devCluster.ID, TaskCompletion{RecordID: devRestore.ID, Action: ActionRestore, OK: true}); err != nil {
 		t.Fatalf("CompleteTask(dev restore): %v", err)
 	}
-	devRestores, err := env.service.ListRestoresForEnv(ctx, env.root, "201", "301", "dev", 20, "")
+	devRestores, err := env.service.ListRestores(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "dev", "default"), 20, "")
 	if err != nil || len(devRestores.Items) != 1 || devRestores.Items[0].ID != devRestore.ID {
 		t.Fatalf("ListRestoresForEnv(dev) = (%+v, %v)", devRestores, err)
 	}
-	prodRestores, err := env.service.ListRestoresForEnv(ctx, env.root, "201", "301", "prod", 20, "")
+	prodRestores, err := env.service.ListRestores(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "prod", "default"), 20, "")
 	if err != nil || len(prodRestores.Items) != 0 {
 		t.Fatalf("ListRestoresForEnv(prod) = (%+v, %v)", prodRestores, err)
 	}
@@ -1072,5 +1080,148 @@ func TestMultiEnvironmentBackupIsolation(t *testing.T) {
 	devDue, err := env.service.ClaimPending(ctx, devCluster.ID, 10)
 	if err != nil || len(devDue) != 1 || devDue[0].EnvironmentSlug != "dev" {
 		t.Fatalf("scheduled dev dispatch = (%+v, %v)", devDue, err)
+	}
+}
+
+func TestSameEnvironmentDispatchUsesServingDeployment(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	base := testkit.DeploymentID(t, e.db, "301", "", "default")
+	mustExec(t, e.db, `INSERT INTO application_deployments(workspace_id,application_id,environment_id,cluster_id,slug,name,address_suffix)
+ SELECT workspace_id,application_id,environment_id,cluster_id,'canary','Canary','abc123' FROM application_deployments WHERE id=?`, base)
+	id := testkit.DeploymentID(t, e.db, "301", "", "canary")
+	input := runtimeconfig.DefaultInput()
+	input.Type = runtimeconfig.TypeTCP
+	input.Port = 5432
+	input.Probe = runtimeconfig.Probe{}
+	input.Confirmed = true
+	input.Variables = []runtimeconfig.VariableInput{{Name: "POSTGRES_USER", Value: "canary"}, {Name: "POSTGRES_DB", Value: "preview"}, {Name: "POSTGRES_PASSWORD", Value: "serving", Sensitive: true}}
+	if _, _, err := e.configs.SaveForSlot(ctx, e.root, "201", "301", "", "canary", input); err != nil {
+		t.Fatal(err)
+	}
+	testkit.SeedServingDatabase(t, e.db, id)
+	mustExec(t, e.db, "UPDATE application_releases SET image_ref='postgres:17' WHERE deployment_id=?", id)
+	input.ExpectedRevision = 1
+	input.Variables[2].Value = "draft"
+	if _, _, err := e.configs.SaveForSlot(ctx, e.root, "201", "301", "", "canary", input); err != nil {
+		t.Fatal(err)
+	}
+	for _, dep := range []string{base, id} {
+		if _, err := e.service.CreateBackup(ctx, e.root, "201", "301", dep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs, err := e.service.ClaimPending(ctx, e.cluster.ID, 10)
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("dispatch count %d: %v", len(jobs), err)
+	}
+	var source string
+	for _, job := range jobs {
+		if job.DeploymentID == id {
+			if job.ImageRef != "postgres:17" || job.TargetHost != "one-canary" || string(job.DBPassword) != "serving" || job.DBUsername != "canary" {
+				t.Fatal("canary did not use its serving release")
+			}
+			source = job.RecordID
+		} else if job.DeploymentID != base || job.TargetHost != "one-default" || job.DBUsername != "yumme" || job.ImageRef == "postgres:17" {
+			t.Fatal("default deployment used canary material")
+		}
+		if _, err := e.service.UploadTransfer(ctx, job.TransferToken, strings.NewReader("dump")); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.service.CompleteTask(ctx, e.cluster.ID, TaskCompletion{RecordID: job.RecordID, Action: ActionBackup, OK: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.service.CreateRestore(ctx, e.root, "201", "301", base, source, "one"); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("cross-deployment restore: %v", err)
+	}
+	if _, err := e.service.CreateRestore(ctx, e.root, "201", "301", id, source, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.service.DeleteBackup(ctx, e.root, "201", "301", id, source); !errors.Is(err, ErrBusy) {
+		t.Fatalf("delete during restore: %v", err)
+	}
+	restores, err := e.service.ClaimPending(ctx, e.cluster.ID, 10)
+	if err != nil || len(restores) != 1 || restores[0].TargetHost != "one-canary" || restores[0].ImageRef != "postgres:17" || string(restores[0].DBPassword) != "serving" {
+		t.Fatalf("wrong restore target: %v", err)
+	}
+}
+
+func TestRestoreRejectsInvalidDeploymentIDWithoutSyntaxError(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	for _, bad := range []string{"", "prod", "dep-1"} {
+		if _, err := e.service.CreateRestore(ctx, e.root, "201", "301", bad, "1", "one"); !errors.Is(err, authorization.ErrNotFound) {
+			t.Fatalf("CreateRestore(%q) = %v, want ErrNotFound", bad, err)
+		}
+	}
+}
+
+func TestScheduleDueSkipsLockedApplication(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	dep := testkit.DeploymentID(t, e.db, "301", "", "default")
+	if _, err := e.service.SavePolicy(ctx, e.root, "201", "301", dep, SavePolicyInput{
+		Enabled: true, CronExpr: "*/15 * * * *", RetentionCount: 7,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Exec(`UPDATE database_backup_policies SET next_run_at = NOW() - INTERVAL '1 minute'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Hold an exclusive row lock on the application to verify SKIP LOCKED returns cleanly.
+	tx := e.db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	if err := tx.Exec(`SELECT id FROM applications WHERE id = 301 FOR UPDATE`).Error; err != nil {
+		t.Fatal(err)
+	}
+	created, err := e.service.ScheduleDue(ctx, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("ScheduleDue must skip locked applications, got: %v", err)
+	}
+	if created != 0 {
+		t.Fatalf("expected 0 backups while application is locked, got %d", created)
+	}
+}
+
+func TestPruneRetentionThreePhaseCleanup(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	dep := testkit.DeploymentID(t, e.db, "301", "", "default")
+	if _, err := e.service.SavePolicy(ctx, e.root, "201", "301", dep, SavePolicyInput{
+		Enabled: true, CronExpr: "0 2 * * *", RetentionCount: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for range 2 {
+		b, err := e.service.CreateBackup(ctx, e.root, "201", "301", dep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs, err := e.service.ClaimPending(ctx, e.cluster.ID, 10)
+		if err != nil || len(jobs) != 1 {
+			t.Fatalf("ClaimPending = %d, %v", len(jobs), err)
+		}
+		if _, err := e.service.UploadTransfer(ctx, jobs[0].TransferToken, strings.NewReader("dump")); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.service.CompleteTask(ctx, e.cluster.ID, TaskCompletion{RecordID: b.ID, Action: ActionBackup, OK: true}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, b.ID)
+	}
+	var state0, state1 string
+	if err := e.db.Raw(`SELECT state FROM database_backups WHERE id = ?`, ids[0]).Scan(&state0).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Raw(`SELECT state FROM database_backups WHERE id = ?`, ids[1]).Scan(&state1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if state0 != StateDeleted || state1 != StateSucceeded {
+		t.Fatalf("retention states = (%s, %s), want (DELETED, SUCCEEDED)", state0, state1)
 	}
 }

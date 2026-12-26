@@ -1,3 +1,4 @@
+import { defaultDeploymentFixture } from "./deployment-fixture";
 import { create } from "@bufbuild/protobuf";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
@@ -242,7 +243,7 @@ describe("正式页面权限与作用域", () => {
   it("运行配置保留敏感旧值且不发送掩码", async () => {
     vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
       const values = method.name === "GetWorkspace" ? { workspace: { id: "w1", slug: "w1", name: "空间", capabilities: ["workspace:read"] } } : method.name === "ListWorkspaces" ? { workspaces: [] } : method.name === "GetApplication" ? { application: { id: "a1", workspaceId: "w1", name: "app", capabilities: ["config:read", "config:write"] } } : { config: { workspaceId: "w1", applicationId: "a1", revision: 2n, type: "HTTP", port: 8080, variables: [{ name: "API_KEY", sensitive: true, configured: true }], files: [{ path: "/app/secret", sensitive: true, configured: true }] } };
-      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
+      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, defaultDeploymentFixture(method.name) ?? values) };
     });
     const save = vi.spyOn(platform.runtime, "saveRuntimeConfig").mockResolvedValue(create(SaveRuntimeConfigResponseSchema, { config: { revision: 3n } }));
     mount("/w/w1/apps/a1/deployments/runtime-config");
@@ -262,7 +263,7 @@ describe("正式页面权限与作用域", () => {
           : method.name === "GetRuntimeConfig"
             ? { config: { revision: 1n, type: "HTTP", port: 8080, variables: [{ name: "TOKEN", sensitive: true, configured: true }] } }
             : {};
-      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
+      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, defaultDeploymentFixture(method.name) ?? values) };
     });
     const save = vi.spyOn(platform.runtime, "saveRuntimeConfig").mockResolvedValue(create(SaveRuntimeConfigResponseSchema, { config: { revision: 2n } }));
     mount("/w/w1/apps/app1/deployments/runtime-config");
@@ -284,7 +285,7 @@ describe("正式页面权限与作用域", () => {
   it("首次进入运行配置提供语言模板与必填标注", async () => {
     vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
       const values = method.name === "GetWorkspace" ? { workspace: { id: "w1", slug: "w1", name: "空间", capabilities: ["workspace:read"] } } : method.name === "ListWorkspaces" ? { workspaces: [] } : method.name === "GetApplication" ? { application: { id: "a1", workspaceId: "w1", name: "app", capabilities: ["config:read", "config:write"] } } : method.name === "ResolveExecution" ? { summary: { policyRevision: 1n, ready: true, platform: "linux/amd64" } } : { config: { workspaceId: "w1", applicationId: "a1", revision: 0n, type: "HTTP", port: 8080 } };
-      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
+      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, defaultDeploymentFixture(method.name) ?? values) };
     });
     mount("/w/w1/apps/a1/deployments/runtime-config");
     const user = userEvent.setup();
@@ -306,7 +307,7 @@ describe("正式页面权限与作用域", () => {
           : method.name === "GetApplication"
             ? { application: { id: "a1", workspaceId: "w1", name: "app", capabilities: ["config:read", "config:write"] } }
             : { config: { workspaceId: "w1", applicationId: "a1", revision: 1n, type: "HTTP", port: 8080, probe: { path: "/health", periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3 } } };
-      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
+      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, defaultDeploymentFixture(method.name) ?? values) };
     });
     const save = vi.spyOn(platform.runtime, "saveRuntimeConfig").mockResolvedValue(create(SaveRuntimeConfigResponseSchema, { config: { revision: 2n } }));
     mount("/w/w1/apps/a1/deployments/runtime-config");
@@ -507,44 +508,28 @@ describe("正式页面权限与作用域", () => {
     const reads: string[] = [];
     vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
       if (method.name === "GetRuntimeSetting") reads.push("read");
-      const group = reads.length === 1 ? "general" : reads.length === 2 ? "security" : "retention";
       const values = method.name === "GetRuntimeSetting"
-        ? {
-            setting: group === "retention"
-              ? { groupKey: "retention", valueJson: '{"days":30}', revision: 4n, hasSecrets: false, updatedAt: "2026-11-01T08:00:00Z" }
-              : group === "security"
-                ? { groupKey: "security", valueJson: "{}", revision: 2n, hasSecrets: true, updatedAt: "2026-11-01T08:00:00Z" }
-                : { groupKey: "general", valueJson: "", revision: 0n, hasSecrets: false, updatedAt: "" },
-          }
+        ? { setting: { groupKey: "retention", valueJson: '{"days":30}', revision: 4n, updatedAt: "2026-11-01T08:00:00Z" } }
         : {};
       return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
     });
     const updateRuntimeSetting = vi.spyOn(platform.inventory, "updateRuntimeSetting").mockResolvedValue(
       create(UpdateRuntimeSettingResponseSchema, {
-        setting: { groupKey: "retention", valueJson: '{"days":60}', revision: 5n, hasSecrets: false, updatedAt: "2026-11-01T09:00:00Z" },
+        setting: { groupKey: "retention", valueJson: '{"days":60}', revision: 5n, updatedAt: "2026-11-01T09:00:00Z" },
       }),
     );
     mount("/platform/settings", true);
-    await screen.findByRole("region", { name: "常规设置" });
-    await screen.findByRole("region", { name: "安全设置" });
     const retentionEditor = await screen.findByRole("region", { name: "保留策略" });
-    expect(reads).toEqual(["read", "read", "read"]);
+    expect(reads).toEqual(["read"]);
     expect(within(retentionEditor).getByText("修订 v4")).toBeTruthy();
-    expect(within(screen.getByRole("region", { name: "安全设置" })).getByText("已存密钥")).toBeTruthy();
-    await userEvent.click(within(retentionEditor).getByRole("button", { name: "高级 JSON 视图" }));
-    const textarea = within(retentionEditor).getByLabelText("设置内容（JSON 对象）") as HTMLTextAreaElement;
-    expect(textarea.value).toBe('{\n  "days": 30\n}');
-    // userEvent.type 会把花括号当作按键语法，JSON 文本改用 paste 写入。
-    await userEvent.click(textarea);
-    await userEvent.clear(textarea);
-    await userEvent.paste('{"days":60}');
+    const input = within(retentionEditor).getByLabelText("审计事件保留天数");
+    await userEvent.clear(input);
+    await userEvent.type(input, "60");
     await userEvent.click(within(retentionEditor).getByRole("button", { name: "保存保留策略" }));
     await waitFor(() => expect(updateRuntimeSetting).toHaveBeenCalledTimes(1));
     expect(updateRuntimeSetting.mock.calls[0][0]).toEqual({
       groupKey: "retention",
       valueJson: '{"days":60}',
-      secrets: {},
-      clearSecrets: false,
       expectedRevision: 4n,
     });
   });
@@ -564,7 +549,7 @@ describe("运行配置副本数", () => {
               : method.name === "ResolveExecution"
                 ? { summary: { policyRevision: 1n, ready: true, platform: "linux/amd64" } }
                 : { config: { workspaceId: "w1", applicationId: "a1", revision: 1n, type: "HTTP", port: 8080, ...config } };
-      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
+      return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, defaultDeploymentFixture(method.name) ?? values) };
     });
   }
 

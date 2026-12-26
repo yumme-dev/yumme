@@ -61,7 +61,7 @@ type UserContact struct {
 
 func (UserContact) TableName() string { return "users" }
 
-// EncryptedFieldInstance 声明联系方式字段使用实例数据密钥，而不是某个工作空间的密钥。
+// EncryptedFieldInstance declares that searchable contact fields use an instance data key.
 func (UserContact) EncryptedFieldInstance() string { return InstanceKeyAccounts }
 
 // OneTimeToken is the unified single-use token store for user activation,
@@ -93,49 +93,32 @@ type OneTimeToken struct {
 
 func (OneTimeToken) TableName() string { return "one_time_tokens" }
 
-// InstanceSetting is one runtime-editable instance configuration group
-// (instance_settings), hot-reloaded without a server restart. Plaintext
-// secrets are forbidden inside Value; secret maps go into EncryptedSecrets as
-// ENC(v1.…) ciphertext.
-const (
-	SettingGroupSecurity  = "security"
-	SettingGroupRetention = "retention"
-	SettingGroupGeneral   = "general"
-)
+const SettingGroupRetention = "retention"
 
 type InstanceSetting struct {
-	ID       string `gorm:"column:id;primaryKey;autoIncrement"`
-	GroupKey string `gorm:"column:group_key"`
-	// Value holds the group's plaintext configuration object. The nil map
-	// omits the column on insert so the database default '{}' applies; the
-	// JSONB CHECK requires an object and rejects JSON null.
-	Value            map[string]any `gorm:"column:value;type:jsonb;serializer:json;default:'{}'"`
-	EncryptedSecrets string         `gorm:"column:encrypted_secrets;default:null" json:"-"`
-	Revision         int64          `gorm:"column:revision;default:1"`
-	CreatedAt        time.Time      `gorm:"column:created_at"`
-	UpdatedAt        time.Time      `gorm:"column:updated_at"`
-	CreatedBy        string         `gorm:"column:created_by;default:null"`
-	UpdatedBy        string         `gorm:"column:updated_by;default:null"`
+	ID        string         `gorm:"column:id;primaryKey;autoIncrement"`
+	GroupKey  string         `gorm:"column:group_key"`
+	Value     map[string]any `gorm:"column:value;type:jsonb;serializer:json"`
+	Revision  int64          `gorm:"column:revision;default:1"`
+	CreatedAt time.Time      `gorm:"column:created_at"`
+	UpdatedAt time.Time      `gorm:"column:updated_at"`
+	CreatedBy string         `gorm:"column:created_by;default:null"`
+	UpdatedBy string         `gorm:"column:updated_by;default:null"`
 }
 
 func (InstanceSetting) TableName() string { return "instance_settings" }
 
 type Workspace struct {
-	ID          string `gorm:"column:id;primaryKey;autoIncrement"`
-	Name        string `gorm:"column:name"`
-	Slug        string `gorm:"column:slug"`
-	Description string `gorm:"column:description"`
-	// EncryptedDataKey 工作空间数据密钥的主密钥封装密文（ENC(v1.…))。
-	// 空间内可搜索加密字段（ENC(v2.…)) 与等值索引子密钥由该密钥派生。
-	// 封装身份含空间 ID，只能在行插入后回填，所以列允许为空：创建空间的事务先插入
-	// 空值（default:null，零值不写空串，否则违反格式 CHECK），再在同事务更新为密文。
-	EncryptedDataKey string    `gorm:"column:encrypted_data_key;default:null" json:"-"`
-	Status           string    `gorm:"column:status;default:ACTIVE"`
-	Revision         int64     `gorm:"column:revision;default:1"`
-	CreatedAt        time.Time `gorm:"column:created_at"`
-	UpdatedAt        time.Time `gorm:"column:updated_at"`
-	CreatedBy        string    `gorm:"column:created_by;default:null"`
-	UpdatedBy        string    `gorm:"column:updated_by;default:null"`
+	ID          string    `gorm:"column:id;primaryKey;autoIncrement"`
+	Name        string    `gorm:"column:name"`
+	Slug        string    `gorm:"column:slug"`
+	Description string    `gorm:"column:description"`
+	Status      string    `gorm:"column:status;default:ACTIVE"`
+	Revision    int64     `gorm:"column:revision;default:1"`
+	CreatedAt   time.Time `gorm:"column:created_at"`
+	UpdatedAt   time.Time `gorm:"column:updated_at"`
+	CreatedBy   string    `gorm:"column:created_by;default:null"`
+	UpdatedBy   string    `gorm:"column:updated_by;default:null"`
 }
 
 func (Workspace) TableName() string { return "workspaces" }
@@ -157,15 +140,12 @@ type Application struct {
 	ID          string `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID string `gorm:"column:workspace_id"`
 	Name        string `gorm:"column:name"`
-	// AddressSuffix 默认地址后缀（创建时生成且不变）：默认地址为
-	// <应用名>-<后缀>.<应用根域名>（2026-10-26 设计）。
-	AddressSuffix string `gorm:"column:address_suffix"`
-	Description   string `gorm:"column:description"`
-	Status        string `gorm:"column:status;default:ACTIVE"`
+	Description string `gorm:"column:description"`
+	Status      string `gorm:"column:status;default:ACTIVE"`
 	// DeployMode is the unified application deployment mode (SOURCE, IMAGE or
 	// TEMPLATE); only TEMPLATE applications reference a non-empty TemplateID.
 	DeployMode string    `gorm:"column:deploy_mode;default:SOURCE;not null"`
-	TemplateID string    `gorm:"column:template_id;default:'';not null"`
+	TemplateID string    `gorm:"column:template_slug;default:'';not null"`
 	Revision   int64     `gorm:"column:revision;default:1"`
 	CreatedAt  time.Time `gorm:"column:created_at"`
 	UpdatedAt  time.Time `gorm:"column:updated_at"`
@@ -250,3 +230,7 @@ type IdempotencyKey struct {
 }
 
 func (IdempotencyKey) TableName() string { return "idempotency_keys" }
+
+func ActiveDeploymentStates() []string {
+	return []string{"QUEUED", "APPLYING", "WAITING_READY", "RECONCILING"}
+}

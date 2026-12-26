@@ -180,8 +180,7 @@ func TestBaselineRollsBackOnExistingTable(t *testing.T) {
 	}
 }
 
-// createFixture 建立两个工作空间、各一个同名应用，供约束与事务测试复用。
-// address_suffix 有格式 CHECK（6 位小写字母数字），每个应用必须带一个合法值。
+// createFixture seeds two workspaces with one application each for constraint and transaction tests.
 func createFixture(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	for _, value := range []any{
@@ -189,8 +188,8 @@ func createFixture(t *testing.T, db *gorm.DB) {
 		&model.Workspace{ID: "201", Name: "空间甲", Slug: "space-a", Status: "ACTIVE", Revision: 1},
 		&model.Workspace{ID: "202", Name: "空间乙", Slug: "space-b", Status: "ACTIVE", Revision: 1},
 		&model.WorkspaceMember{WorkspaceID: "201", UserID: "101", Role: "admin"},
-		&model.Application{ID: "301", WorkspaceID: "201", Name: "gateway", AddressSuffix: "a1b2c3", Status: "ACTIVE", Revision: 1},
-		&model.Application{ID: "302", WorkspaceID: "202", Name: "gateway", AddressSuffix: "d4e5f6", Status: "ACTIVE", Revision: 1},
+		&model.Application{ID: "301", WorkspaceID: "201", Name: "gateway", Status: "ACTIVE", Revision: 1},
+		&model.Application{ID: "302", WorkspaceID: "202", Name: "gateway", Status: "ACTIVE", Revision: 1},
 	} {
 		if err := db.Create(value).Error; err != nil {
 			t.Fatal(err)
@@ -209,7 +208,7 @@ func requirePostgresCode(t *testing.T, err error, code string) {
 func TestBusinessConstraintsRemainEnforced(t *testing.T) {
 	db := openIsolatedStore(t)
 	createFixture(t, db)
-	requirePostgresCode(t, db.Create(&model.Application{WorkspaceID: "201", Name: "gateway", AddressSuffix: "z9z9z9"}).Error, "23505")
+	requirePostgresCode(t, db.Create(&model.Application{WorkspaceID: "201", Name: "gateway"}).Error, "23505")
 	requirePostgresCode(t, db.Create(&model.User{Username: "ALICE", PasswordHash: "hash"}).Error, "23514")
 	requirePostgresCode(t, db.Create(&model.User{Username: "alice", PasswordHash: "hash"}).Error, "23505")
 }
@@ -286,8 +285,7 @@ func TestConditionalOneTimeTokenConsumptionHasOneWinner(t *testing.T) {
 	}
 }
 
-// TestOneTimeTokenConstraints 验证 30 表基线的一次性令牌约束：摘要唯一、用途
-// 受 CHECK 限制、终态互斥（consumed 与 revoked 不能同时成立）。
+// TestOneTimeTokenConstraints covers unique digests, token purposes, expiry, and mutually exclusive terminal states.
 func TestOneTimeTokenConstraints(t *testing.T) {
 	db := openIsolatedStore(t)
 	createFixture(t, db)
@@ -401,42 +399,21 @@ func TestAuditEventWritesNullActorAndObjectMetadata(t *testing.T) {
 	}
 }
 
-// TestInstanceSettingRoundTrip 验证分组实例配置的契约：value JSONB 对象回读、
-// encrypted_secrets 空串落 NULL、group_key 唯一、revision 默认 1、nil value 落 '{}'。
 func TestInstanceSettingRoundTrip(t *testing.T) {
 	db := openIsolatedStore(t)
-	setting := model.InstanceSetting{ID: "801", GroupKey: model.SettingGroupSecurity, Value: map[string]any{"max_parallel": "4"}}
+	setting := model.InstanceSetting{ID: "801", GroupKey: model.SettingGroupRetention, Value: map[string]any{"days": 4}}
 	if err := db.Create(&setting).Error; err != nil {
 		t.Fatal(err)
-	}
-	var encryptedSecrets *string
-	var valueText string
-	if err := db.Raw("SELECT encrypted_secrets, value::text FROM instance_settings WHERE id = ?", "801").Row().Scan(&encryptedSecrets, &valueText); err != nil {
-		t.Fatal(err)
-	}
-	if encryptedSecrets != nil {
-		t.Fatalf("空串 encrypted_secrets 必须落库为 NULL: %v", *encryptedSecrets)
 	}
 	var got model.InstanceSetting
 	if err := db.First(&got, "id = ?", "801").Error; err != nil {
 		t.Fatal(err)
 	}
-	if got.Revision != 1 || got.Value["max_parallel"] != "4" {
+	if got.Revision != 1 || got.Value["days"] != float64(4) {
 		t.Fatalf("实例配置回读错误: revision=%d value=%#v", got.Revision, got.Value)
 	}
 
 	// group_key 唯一；同组重复插入必须被拒绝。
-	requirePostgresCode(t, db.Create(&model.InstanceSetting{ID: "802", GroupKey: model.SettingGroupSecurity, Value: map[string]any{}}).Error, "23505")
+	requirePostgresCode(t, db.Create(&model.InstanceSetting{ID: "802", GroupKey: model.SettingGroupRetention, Value: map[string]any{"days": 30}}).Error, "23505")
 
-	// nil value 必须落库为 '{}' 对象（default tag 省略列，数据库默认值生效）。
-	empty := model.InstanceSetting{ID: "803", GroupKey: model.SettingGroupRetention}
-	if err := db.Create(&empty).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Raw("SELECT value::text FROM instance_settings WHERE id = ?", "803").Row().Scan(&valueText); err != nil {
-		t.Fatal(err)
-	}
-	if valueText != "{}" {
-		t.Fatalf("nil value 必须落库为 {} 对象: %s", valueText)
-	}
 }

@@ -54,8 +54,8 @@ func backupTestSetup(t *testing.T) backupTestEnv {
 		&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true},
 		&model.User{ID: "103", Username: "stranger", PasswordHash: "hash"},
 		&model.Workspace{ID: "201", Name: "空间", Slug: "space"},
-		&model.Application{ID: "301", WorkspaceID: "201", Name: "one", AddressSuffix: "axk101", DeployMode: "TEMPLATE", TemplateID: "postgres"},
-		&model.Application{ID: "302", WorkspaceID: "201", Name: "plain", AddressSuffix: "bxk202"},
+		&model.Application{ID: "301", WorkspaceID: "201", Name: "one", DeployMode: "TEMPLATE", TemplateID: "postgres"},
+		&model.Application{ID: "302", WorkspaceID: "201", Name: "plain"},
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -106,6 +106,7 @@ func backupTestSetup(t *testing.T) backupTestEnv {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	testkit.SeedDeployments(t, db)
 	input := runtimeconfig.DefaultInput()
 	input.Type = runtimeconfig.TypeTCP
 	input.Port = 5432
@@ -136,6 +137,7 @@ func backupTestSetup(t *testing.T) backupTestEnv {
 	t.Cleanup(grantServer.Close)
 	env.grantURL, env.grantHTTP = grantServer.URL, grantServer.Client()
 	env.userHandle = UserBackupDownloadHandler(service, zap.NewNop())
+	testkit.SeedServingDatabase(t, db, testkit.DeploymentID(t, db, "301", "", "default"))
 	return env
 }
 
@@ -178,7 +180,7 @@ func uploadThroughGrantHandler(t *testing.T, env backupTestEnv, token string, pa
 func succeedBackup(t *testing.T, env backupTestEnv, payload []byte) backup.BackupView {
 	t.Helper()
 	ctx := context.Background()
-	view, err := env.service.CreateBackup(ctx, env.root, "201", "301")
+	view, err := env.service.CreateBackup(ctx, env.root, "201", "301", testkit.DeploymentID(t, env.db, "301", "", "default"))
 	if err != nil {
 		t.Fatalf("CreateBackup: %v", err)
 	}
@@ -196,25 +198,25 @@ func succeedBackup(t *testing.T, env backupTestEnv, payload []byte) backup.Backu
 func TestBackupHandlerPolicyLifecycle(t *testing.T) {
 	env := backupTestSetup(t)
 	ctx := context.Background()
-	supported, err := env.client.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "301"}))
+	supported, err := env.client.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default")}))
 	if err != nil || !supported.Msg.Supported || supported.Msg.Engine != "POSTGRES" || supported.Msg.Policy != nil {
 		t.Fatalf("postgres 模板支持读取: %v %+v", err, supported.Msg)
 	}
-	unsupported, err := env.client.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "302"}))
+	unsupported, err := env.client.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "302", DeploymentId: testkit.DeploymentID(t, env.db, "302", "", "default")}))
 	if err != nil || unsupported.Msg.Supported || unsupported.Msg.UnsupportedReason == "" {
 		t.Fatalf("非数据库模板应返回不支持: %v %+v", err, unsupported.Msg)
 	}
-	saved, err := env.client.SaveBackupPolicy(ctx, connect.NewRequest(&platformv1.SaveBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "301", Enabled: true, CronExpr: backup.DefaultCronExpr, RetentionCount: 7}))
+	saved, err := env.client.SaveBackupPolicy(ctx, connect.NewRequest(&platformv1.SaveBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default"), Enabled: true, CronExpr: backup.DefaultCronExpr, RetentionCount: 7}))
 	if err != nil || saved.Msg.Policy.Revision != 1 || !saved.Msg.Policy.Enabled || saved.Msg.Policy.NextRunAt == "" {
 		t.Fatalf("策略创建: %v %+v", err, saved.Msg.GetPolicy())
 	}
-	if _, err := env.client.SaveBackupPolicy(ctx, connect.NewRequest(&platformv1.SaveBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "301", Enabled: true, CronExpr: backup.DefaultCronExpr, RetentionCount: 7, ExpectedRevision: 99})); connect.CodeOf(err) != connect.CodeAborted {
+	if _, err := env.client.SaveBackupPolicy(ctx, connect.NewRequest(&platformv1.SaveBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default"), Enabled: true, CronExpr: backup.DefaultCronExpr, RetentionCount: 7, ExpectedRevision: 99})); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("版本冲突未按 aborted 拒绝: %v", err)
 	}
-	if _, err := env.client.SaveBackupPolicy(ctx, connect.NewRequest(&platformv1.SaveBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "301", Enabled: true, CronExpr: "not-a-cron", RetentionCount: 7, ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	if _, err := env.client.SaveBackupPolicy(ctx, connect.NewRequest(&platformv1.SaveBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default"), Enabled: true, CronExpr: "not-a-cron", RetentionCount: 7, ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("非法 cron 未按 invalid 拒绝: %v", err)
 	}
-	policy, err := env.client.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "301"}))
+	policy, err := env.client.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default")}))
 	if err != nil || policy.Msg.Policy == nil || policy.Msg.Policy.CronExpr != backup.DefaultCronExpr || policy.Msg.Policy.RetentionCount != 7 {
 		t.Fatalf("策略回读: %v %+v", err, policy.Msg.GetPolicy())
 	}
@@ -224,17 +226,17 @@ func TestBackupHandlerBackupAndRestoreLifecycle(t *testing.T) {
 	env := backupTestSetup(t)
 	ctx := context.Background()
 	payload := bytes.Repeat([]byte("backup-payload-"), 200)
-	queued, err := env.client.CreateBackup(ctx, connect.NewRequest(&platformv1.CreateBackupRequest{WorkspaceId: "201", ApplicationId: "301"}))
+	queued, err := env.client.CreateBackup(ctx, connect.NewRequest(&platformv1.CreateBackupRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default")}))
 	if err != nil || queued.Msg.Backup.State != backup.StateQueued || queued.Msg.Backup.TriggerType != backup.TriggerManual || queued.Msg.Backup.Engine != "POSTGRES" || queued.Msg.Backup.DownloadPath != "" {
 		t.Fatalf("受理备份: %v %+v", err, queued.Msg.GetBackup())
 	}
-	if _, err := env.client.CreateBackup(ctx, connect.NewRequest(&platformv1.CreateBackupRequest{WorkspaceId: "201", ApplicationId: "301"})); connect.CodeOf(err) != connect.CodeAborted {
+	if _, err := env.client.CreateBackup(ctx, connect.NewRequest(&platformv1.CreateBackupRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default")})); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("并发任务未按 aborted 拒绝: %v", err)
 	}
-	if _, err := env.client.CreateBackup(ctx, connect.NewRequest(&platformv1.CreateBackupRequest{WorkspaceId: "201", ApplicationId: "302"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if _, err := env.client.CreateBackup(ctx, connect.NewRequest(&platformv1.CreateBackupRequest{WorkspaceId: "201", ApplicationId: "302", DeploymentId: testkit.DeploymentID(t, env.db, "302", "", "default")})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("不支持模板未按 precondition 拒绝: %v", err)
 	}
-	if _, err := env.dryClient.CreateBackup(ctx, connect.NewRequest(&platformv1.CreateBackupRequest{WorkspaceId: "201", ApplicationId: "301"})); connect.CodeOf(err) != connect.CodeUnavailable {
+	if _, err := env.dryClient.CreateBackup(ctx, connect.NewRequest(&platformv1.CreateBackupRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default")})); connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Fatalf("无对象存储未按 unavailable 拒绝: %v", err)
 	}
 	dispatches, err := env.service.ClaimPending(ctx, env.cluster.ID, 4)
@@ -247,22 +249,22 @@ func TestBackupHandlerBackupAndRestoreLifecycle(t *testing.T) {
 	if err := env.service.CompleteTask(ctx, env.cluster.ID, backup.TaskCompletion{RecordID: dispatches[0].RecordID, Action: backup.ActionBackup, OK: true}); err != nil {
 		t.Fatalf("完成备份: %v", err)
 	}
-	listed, err := env.client.ListBackups(ctx, connect.NewRequest(&platformv1.ListBackupsRequest{WorkspaceId: "201", ApplicationId: "301"}))
+	listed, err := env.client.ListBackups(ctx, connect.NewRequest(&platformv1.ListBackupsRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default")}))
 	if err != nil || len(listed.Msg.Backups) != 1 || listed.Msg.Backups[0].State != backup.StateSucceeded {
 		t.Fatalf("备份列表: %v %+v", err, listed.Msg.GetBackups())
 	}
-	downloadPath := "/transfer/w/201/apps/301/backups/" + listed.Msg.Backups[0].Id
+	downloadPath := "/transfer/w/201/apps/301/deployments/" + testkit.DeploymentID(t, env.db, "301", "", "default") + "/backups/" + listed.Msg.Backups[0].Id
 	if listed.Msg.Backups[0].DownloadPath != downloadPath || listed.Msg.Backups[0].Sha256 == "" {
 		t.Fatalf("成功备份未携带下载路径: %+v", listed.Msg.Backups[0])
 	}
-	if _, err := env.client.CreateRestore(ctx, connect.NewRequest(&platformv1.CreateRestoreRequest{WorkspaceId: "201", ApplicationId: "301", BackupId: listed.Msg.Backups[0].Id, Confirmation: "wrong-name"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	if _, err := env.client.CreateRestore(ctx, connect.NewRequest(&platformv1.CreateRestoreRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default"), BackupId: listed.Msg.Backups[0].Id, Confirmation: "wrong-name"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("错误确认名未按 invalid 拒绝: %v", err)
 	}
-	restored, err := env.client.CreateRestore(ctx, connect.NewRequest(&platformv1.CreateRestoreRequest{WorkspaceId: "201", ApplicationId: "301", BackupId: listed.Msg.Backups[0].Id, Confirmation: "one"}))
+	restored, err := env.client.CreateRestore(ctx, connect.NewRequest(&platformv1.CreateRestoreRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default"), BackupId: listed.Msg.Backups[0].Id, Confirmation: "one"}))
 	if err != nil || restored.Msg.Restore.State != backup.StateQueued || restored.Msg.Restore.BackupId != listed.Msg.Backups[0].Id {
 		t.Fatalf("受理恢复: %v %+v", err, restored.Msg.GetRestore())
 	}
-	restores, err := env.client.ListRestores(ctx, connect.NewRequest(&platformv1.ListRestoresRequest{WorkspaceId: "201", ApplicationId: "301"}))
+	restores, err := env.client.ListRestores(ctx, connect.NewRequest(&platformv1.ListRestoresRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default")}))
 	if err != nil || len(restores.Msg.Restores) != 1 {
 		t.Fatalf("恢复列表: %v %+v", err, restores.Msg.GetRestores())
 	}
@@ -299,10 +301,10 @@ func TestBackupHandlerBackupAndRestoreLifecycle(t *testing.T) {
 	if err := env.service.CompleteTask(ctx, env.cluster.ID, backup.TaskCompletion{RecordID: restoreDispatches[0].RecordID, Action: backup.ActionRestore, OK: true}); err != nil {
 		t.Fatalf("完成恢复: %v", err)
 	}
-	if _, err := env.client.DeleteBackup(ctx, connect.NewRequest(&platformv1.DeleteBackupRequest{WorkspaceId: "201", ApplicationId: "301", BackupId: listed.Msg.Backups[0].Id})); err != nil {
+	if _, err := env.client.DeleteBackup(ctx, connect.NewRequest(&platformv1.DeleteBackupRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default"), BackupId: listed.Msg.Backups[0].Id})); err != nil {
 		t.Fatalf("删除备份: %v", err)
 	}
-	after, err := env.client.ListBackups(ctx, connect.NewRequest(&platformv1.ListBackupsRequest{WorkspaceId: "201", ApplicationId: "301"}))
+	after, err := env.client.ListBackups(ctx, connect.NewRequest(&platformv1.ListBackupsRequest{WorkspaceId: "201", ApplicationId: "301", DeploymentId: testkit.DeploymentID(t, env.db, "301", "", "default")}))
 	if err != nil || len(after.Msg.Backups) != 0 {
 		t.Fatalf("删除后备份应从列表消失: %v %+v", err, after.Msg.GetBackups())
 	}
@@ -390,7 +392,7 @@ func TestUserBackupDownloadHandler(t *testing.T) {
 		}
 		return response
 	}
-	response := get(servers["root"], "/transfer/w/201/apps/301/backups/"+view.ID, http.MethodGet)
+	response := get(servers["root"], "/transfer/w/201/apps/301/deployments/"+testkit.DeploymentID(t, env.db, "301", "", "default")+"/backups/"+view.ID, http.MethodGet)
 	body, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	if err != nil {
@@ -406,22 +408,22 @@ func TestUserBackupDownloadHandler(t *testing.T) {
 	if response.Header.Get("Content-Disposition") != disposition || response.Header.Get("X-Backup-SHA256") == "" {
 		t.Fatalf("下载头不完整: %+v", response.Header)
 	}
-	strangerResponse := get(servers["stranger"], "/transfer/w/201/apps/301/backups/"+view.ID, http.MethodGet)
+	strangerResponse := get(servers["stranger"], "/transfer/w/201/apps/301/deployments/"+testkit.DeploymentID(t, env.db, "301", "", "default")+"/backups/"+view.ID, http.MethodGet)
 	_ = strangerResponse.Body.Close()
 	if strangerResponse.StatusCode != http.StatusNotFound {
 		t.Fatalf("非成员读取未按掩盖拒绝: %d", strangerResponse.StatusCode)
 	}
-	anonResponse := get(servers["anon"], "/transfer/w/201/apps/301/backups/"+view.ID, http.MethodGet)
+	anonResponse := get(servers["anon"], "/transfer/w/201/apps/301/deployments/"+testkit.DeploymentID(t, env.db, "301", "", "default")+"/backups/"+view.ID, http.MethodGet)
 	_ = anonResponse.Body.Close()
 	if anonResponse.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("未认证读取未拒绝: %d", anonResponse.StatusCode)
 	}
-	unknownResponse := get(servers["root"], "/transfer/w/201/apps/301/backups/999999", http.MethodGet)
+	unknownResponse := get(servers["root"], "/transfer/w/201/apps/301/deployments/"+testkit.DeploymentID(t, env.db, "301", "", "default")+"/backups/999999", http.MethodGet)
 	_ = unknownResponse.Body.Close()
 	if unknownResponse.StatusCode != http.StatusNotFound {
 		t.Fatalf("未知备份未按 not_found 拒绝: %d", unknownResponse.StatusCode)
 	}
-	methodResponse := get(servers["root"], "/transfer/w/201/apps/301/backups/"+view.ID, http.MethodPost)
+	methodResponse := get(servers["root"], "/transfer/w/201/apps/301/deployments/"+testkit.DeploymentID(t, env.db, "301", "", "default")+"/backups/"+view.ID, http.MethodPost)
 	_ = methodResponse.Body.Close()
 	if methodResponse.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("非 GET 未拒绝: %d", methodResponse.StatusCode)

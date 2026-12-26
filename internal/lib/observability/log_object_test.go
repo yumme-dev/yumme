@@ -142,18 +142,21 @@ func TestLogObjectSearchableCiphertextUsesFieldName(t *testing.T) {
 	if baseline["alternate"] == nil || baseline["alternate"] == ciphertext {
 		t.Fatal("不同字段名的密文必须隔离")
 	}
-	// 数据库字段使用工作空间数据密钥，与日志密钥天然隔离。
-	dataKey, err := security.GenerateWorkspaceDataKey()
+	// Log keys and database field keys are independent under the same master key.
+	dataKey, err := box.DeriveInstanceDataKey("accounts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	dbCipher, err := security.NewWorkspaceCipher(dataKey)
+	dbCipher, err := security.NewFieldCipher(dataKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dbCiphertext, err := dbCipher.EncryptField([]byte(reference), "reference")
 	if err != nil || dbCiphertext == ciphertext {
 		t.Fatalf("日志和数据库须使用各自的密钥与上下文: %v", err)
+	}
+	if _, err := dbCipher.DecryptField(ciphertext, "reference"); err == nil {
+		t.Fatal("log ciphertext must not decrypt under database field cipher")
 	}
 }
 

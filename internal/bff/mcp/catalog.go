@@ -17,8 +17,8 @@ import (
 
 // catalog_list_templates / catalog_deploy_template / app_connection_get adapt
 // the template catalog onto MCP. Template specs resolve through the DB-backed
-// catalog domain service (falling back to the builtin registry only when it
-// is not wired), and a disabled template can never be newly deployed.
+// catalog domain service (skipped when not wired), and a disabled template can
+// never be newly deployed.
 // Connection reads stay non-sensitive: plaintext credentials only ever
 // surface through the audited web reveal flow, never through MCP tools.
 
@@ -141,19 +141,6 @@ func derivedIdempotencyKey(key, suffix string) string {
 	return hex.EncodeToString(sum[:16]) + suffix
 }
 
-func templateMessage(t catalog.Template) catalogTemplateView {
-	return entryMessage(catalogEntry(t))
-}
-
-// catalogEntry wraps a registry template into the catalog entry view; used
-// only when the DB-backed catalog service is not wired (isolated tests).
-// Registry templates are validated at startup, so marshalling the canonical
-// spec JSON cannot fail.
-func catalogEntry(t catalog.Template) catalogdomain.Entry {
-	data, _ := catalog.MarshalSpecJSON(t)
-	return catalogdomain.Entry{ID: t.ID, Slug: t.ID, Source: catalogdomain.SourceBuiltin, Enabled: true, Revision: 1, Spec: t, SpecJSON: string(data)}
-}
-
 func entryMessage(item catalogdomain.Entry) catalogTemplateView {
 	t := item.Spec
 	view := catalogTemplateView{ID: t.ID, Name: t.Name, Category: t.Category, Summary: t.Summary, Description: t.Description, DefaultVersion: t.DefaultVersion, Versions: t.Versions, RuntimeType: t.RuntimeType, Port: t.Port, ResourceNote: t.ResourceNote, Source: item.Source, Enabled: item.Enabled, Revision: item.Revision, Variables: make([]catalogVariableView, 0, len(t.Variables))}
@@ -170,6 +157,9 @@ func entryMessage(item catalogdomain.Entry) catalogTemplateView {
 }
 
 func registerCatalogTools(server *sdk.Server, s scope) {
+	if s.services.Catalog == nil {
+		return
+	}
 	if s.services.Inventory == nil {
 		return
 	}
@@ -182,24 +172,13 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		default:
 			return nil, toolError("INVALID_ARGUMENT", "分类只支持 DATABASE、MQ、STORAGE 或 APP")
 		}
-		if s.services.Catalog != nil {
-			// 数据库目录域负责按主体过滤停用模板并保持稳定排序。
-			entries, err := s.services.Catalog.List(ctx, s.caller(ctx), in.Category, false)
-			if err != nil {
-				return nil, failure(err)
-			}
-			out := make([]catalogTemplateView, 0, len(entries))
-			for _, item := range entries {
-				out = append(out, entryMessage(item))
-			}
-			return struct {
-				Templates []catalogTemplateView `json:"templates"`
-			}{out}, nil
+		entries, err := s.services.Catalog.List(ctx, s.caller(ctx), in.Category, false)
+		if err != nil {
+			return nil, failure(err)
 		}
-		templates := catalog.List(in.Category)
-		out := make([]catalogTemplateView, 0, len(templates))
-		for _, template := range templates {
-			out = append(out, templateMessage(template))
+		out := make([]catalogTemplateView, 0, len(entries))
+		for _, item := range entries {
+			out = append(out, entryMessage(item))
 		}
 		return struct {
 			Templates []catalogTemplateView `json:"templates"`
@@ -215,23 +194,14 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		// Template specs live in the DB-backed catalog; a disabled template
 		// cannot be newly deployed by anyone (deployed applications keep
 		// rendering their snapshot through app_connection_get).
-		var template catalog.Template
-		if s.services.Catalog != nil {
-			item, found, err := s.services.Catalog.Lookup(ctx, in.TemplateID)
-			if err != nil {
-				return nil, failure(err)
-			}
-			if !found || !item.Enabled {
-				return nil, toolError("INVALID_ARGUMENT", "模板不存在或已停用，请先通过 catalog_list_templates 查询")
-			}
-			template = item.Spec
-		} else {
-			resolved, ok := catalog.Get(in.TemplateID)
-			if !ok {
-				return nil, toolError("INVALID_ARGUMENT", "模板不存在，请先通过 catalog_list_templates 查询")
-			}
-			template = resolved
+		item, found, err := s.services.Catalog.Lookup(ctx, in.TemplateID)
+		if err != nil {
+			return nil, failure(err)
 		}
+		if !found || !item.Enabled {
+			return nil, toolError("INVALID_ARGUMENT", "模板不存在或已停用，请先通过 catalog_list_templates 查询")
+		}
+		template := item.Spec
 		workspace, err := s.services.Workspaces.Get(ctx, s.caller(ctx), in.WorkspaceID, "")
 		if err != nil {
 			return nil, failure(err)
@@ -247,10 +217,13 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		if err != nil {
 			return nil, failure(err)
 		}
-		internalHost := catalog.InternalHost(app.Name, workspace.Slug)
+		internalHost := catalog.InternalHostForEnv(app.Name, app.EnvironmentSlug, workspace.Slug)
 		defaultDomain := ""
-		if template.RuntimeType == runtimeconfig.TypeHTTP && baseDomain != "" && app.AddressSuffix != "" {
-			defaultDomain = app.Name + "-" + app.AddressSuffix + "." + baseDomain
+		if template.RuntimeType == runtimeconfig.TypeHTTP && (app.DefaultDomain != "" || (baseDomain != "" && app.AddressSuffix != "")) {
+			defaultDomain = app.DefaultDomain
+			if defaultDomain == "" {
+				defaultDomain = app.Name + "-" + app.AddressSuffix + "." + baseDomain
+			}
 		}
 		// BuildDeployConfig is deterministic for image ref, volumes and
 		// resources; freshly generated secrets are only persisted on the first
@@ -320,9 +293,12 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		if err != nil {
 			return nil, failure(err)
 		}
-		view := appConnectionView{WorkspaceID: app.WorkspaceID, ApplicationID: app.ID, TemplateID: app.TemplateID, RuntimeType: config.Type, InternalHost: catalog.InternalHost(app.Name, workspace.Slug), ShortHost: catalog.ShortHost(app.Name), ServicePort: config.Port}
-		if baseDomain != "" && app.AddressSuffix != "" && config.Type == runtimeconfig.TypeHTTP {
-			view.DefaultDomain = app.Name + "-" + app.AddressSuffix + "." + baseDomain
+		view := appConnectionView{WorkspaceID: app.WorkspaceID, ApplicationID: app.ID, TemplateID: app.TemplateID, RuntimeType: config.Type, InternalHost: catalog.InternalHostForEnv(app.Name, app.EnvironmentSlug, workspace.Slug), ShortHost: catalog.ShortHost(app.Name), ServicePort: config.Port}
+		if (app.DefaultDomain != "" || (baseDomain != "" && app.AddressSuffix != "")) && config.Type == runtimeconfig.TypeHTTP {
+			view.DefaultDomain = app.DefaultDomain
+			if view.DefaultDomain == "" {
+				view.DefaultDomain = app.Name + "-" + app.AddressSuffix + "." + baseDomain
+			}
 		}
 		for _, extra := range config.ExtraPorts {
 			view.ExtraPorts = append(view.ExtraPorts, catalogRuntimePort{Name: extra.Name, Port: extra.Port})
@@ -333,16 +309,9 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 			view.ConnectionURL = "https://" + view.DefaultDomain
 		}
 		if app.TemplateID != "" {
-			var item catalogdomain.Entry
-			var found bool
-			if s.services.Catalog != nil {
-				resolved, lookupFound, lookupErr := s.services.Catalog.Lookup(ctx, app.TemplateID)
-				if lookupErr != nil {
-					return nil, failure(lookupErr)
-				}
-				item, found = resolved, lookupFound
-			} else if template, ok := catalog.Get(app.TemplateID); ok {
-				item, found = catalogEntry(template), true
+			item, found, err := s.services.Catalog.Lookup(ctx, app.TemplateID)
+			if err != nil {
+				return nil, failure(err)
 			}
 			if found {
 				view.TemplateName = item.Spec.Name
@@ -363,11 +332,6 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 
 	// The four admin tools below manage the catalog itself; instance-admin
 	// authorization and optimistic revision checks live in the domain service.
-	// They require the DB-backed catalog, so isolated fixtures without one do
-	// not expose fake capabilities.
-	if s.services.Catalog == nil {
-		return
-	}
 	typedTool(server, "catalog_template_create", "创建自定义应用模板（实例管理员）：声明式 spec 支持 JSON 或 YAML，写入前做完整校验（含可部署性）。", annotations(false, false, false, false), func(ctx context.Context, in catalogTemplateCreateInput) (any, *sdk.CallToolResult) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err

@@ -15,7 +15,7 @@ const workspaceName = `e2e 源码空间 ${run}`;
 const slug = `e2e-src-${run}`;
 const appName = `e2e-src-app-${run}`;
 // 执行节点未注册、平台执行策略未配置时，控制面对执行资格查询返回的具体前置文案。
-const executionNotReady = "实例尚未配置执行策略";
+const executionNotReady = "实例尚未配置部署环境";
 // YUMME_E2E_CLUSTER_READY=1 targets a live bootstrapped cluster (worker,
 // verified registry, and execution policy already active), where build
 // qualification must pass instead of showing the not-ready notice.
@@ -150,7 +150,7 @@ test("源码安全上传、快照核对与恶意包真实拒绝", async ({ page 
   await upload(page, legal, `e2e-src-${run}.tar.gz`, "Dockerfile");
   const readyNotice = page.getByRole("status").filter({ hasText: "已校验就绪" });
   await expect(readyNotice).toBeVisible({ timeout: 15000 });
-  const snapshotId = (await readyNotice.locator("code").first().textContent())!.trim();
+  const snapshotId = (await readyNotice.locator("code").first().textContent())!.trim().replace(/^快照 #/, "");
   expect(snapshotId).toMatch(/^[1-9][0-9]*$/);
 
   // 核对真实 ListSourceSnapshots 返回的行与「文件清单」弹窗内的校验摘要和条目。
@@ -160,7 +160,7 @@ test("源码安全上传、快照核对与恶意包真实拒绝", async ({ page 
   await expect(legalRow.getByText("Dockerfile")).toBeVisible();
   await legalRow.getByRole("button", { name: "文件清单" }).click();
   const detailDialog = page.getByRole("dialog");
-  await expect(detailDialog.getByText(snapshotId, { exact: true })).toBeVisible({ timeout: 10000 });
+  await expect(detailDialog.getByText(`快照 #${snapshotId}`, { exact: true })).toBeVisible({ timeout: 10000 });
   await expect(detailDialog.getByText(legal.sha256)).toBeVisible();
   await expect(detailDialog.getByRole("row", { name: /Dockerfile/ })).toBeVisible();
   await expect(detailDialog.getByRole("row", { name: /main\.py/ })).toBeVisible();

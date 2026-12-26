@@ -12,6 +12,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
@@ -88,7 +89,7 @@ func setupEnvironments(t *testing.T, db *gorm.DB, root authorization.Principal) 
 	return prod, dev, staging
 }
 
-func TestCreateAutoBindsDefaultEnvironmentAndListSynthesis(t *testing.T) {
+func TestCreateAutoBindsDefaultEnvironmentAndExplicitEnablement(t *testing.T) {
 	db, service, root, _ := fixture(t)
 	ctx := context.Background()
 
@@ -105,14 +106,19 @@ func TestCreateAutoBindsDefaultEnvironmentAndListSynthesis(t *testing.T) {
 	// Now configure prod (default), dev, and staging environments.
 	prod, _, _ := setupEnvironments(t, db, root)
 
-	// Pre-policy app synthesizes the default prod environment entry so callers
-	// always see at least the default environment.
+	if list, err := service.ListEnvironments(ctx, root, spaceAID, preApp.ID); err != nil || len(list) != 0 {
+		t.Fatal(list, err)
+	}
+	slot, err := service.EnableEnvironment(ctx, root, spaceAID, preApp.ID, prod.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	envs, err = service.ListEnvironments(ctx, root, spaceAID, preApp.ID)
 	if err != nil || len(envs) != 1 {
-		t.Fatalf("synthesized ListEnvironments = %#v, %v", envs, err)
+		t.Fatalf("enabled ListEnvironments = %#v, %v", envs, err)
 	}
-	if envs[0].EnvironmentID != prod.ID || envs[0].EnvironmentSlug != "prod" || !envs[0].IsDefault || envs[0].Status != application.AppEnvironmentActive || envs[0].AddressSuffix != preApp.AddressSuffix || envs[0].DefaultDomain != "legacy-app-"+preApp.AddressSuffix+".apps.example.com" || envs[0].InternalHost != "legacy-app-default.prod-space-a.svc.cluster.local" || envs[0].ObservedState != "NOT_DEPLOYED" {
-		t.Fatalf("unexpected synthesized default env = %#v", envs[0])
+	if envs[0].EnvironmentID != prod.ID || envs[0].EnvironmentSlug != "prod" || !envs[0].IsDefault || envs[0].Status != application.AppEnvironmentActive || envs[0].AddressSuffix != slot.AddressSuffix || envs[0].DefaultDomain != "legacy-app-"+slot.AddressSuffix+".apps.example.com" || envs[0].InternalHost != "legacy-app-default.prod-space-a.svc.cluster.local" || envs[0].ObservedState != "NOT_DEPLOYED" {
+		t.Fatalf("unexpected enabled default env = %#v", envs[0])
 	}
 
 	// App created AFTER default environment exists automatically gets a persisted binding row.
@@ -187,16 +193,16 @@ func TestEnableDisableAndEnrichedListEnvironments(t *testing.T) {
 	}
 
 	// Seed runtime state, multiple config revisions, and active operation for dev.
-	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, revision, confirmed, spec) VALUES (?, ?, ?, 1, false, '{}'::jsonb), (?, ?, ?, 2, true, '{}'::jsonb)`, spaceAID, app.ID, dev.ID, spaceAID, app.ID, dev.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, revision, confirmed, spec, deployment_id) VALUES (?, ?, ?, 1, false, '{}'::jsonb, ?), (?, ?, ?, 2, true, '{}'::jsonb, ?)`, spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "default"), spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "default")).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO application_releases (id, workspace_id, application_id, environment_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source) VALUES (801, ?, ?, ?, 2, 'nginx:alpine', 'linux/amd64', '{}'::jsonb, '[]'::jsonb, 'DEPLOY')`, spaceAID, app.ID, dev.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO application_releases (id, workspace_id, application_id, environment_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, deployment_id) VALUES (801, ?, ?, ?, 2, 'nginx:alpine', 'linux/amd64', '{}'::jsonb, '[]'::jsonb, 'DEPLOY', ?)`, spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "default")).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, serving_release_id, observed_state, desired_replicas, ready_replicas) VALUES (?, ?, ?, 801, 'RUNNING', 3, 2)`, spaceAID, app.ID, dev.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, serving_release_id, observed_state, desired_replicas, ready_replicas, deployment_id) VALUES (?, ?, ?, 801, 'RUNNING', 3, 2, ?)`, spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "default")).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO deployment_operations (workspace_id, application_id, environment_id, release_id, generation, action, state, active) VALUES (?, ?, ?, 801, 1, 'DEPLOY', 'APPLYING', true)`, spaceAID, app.ID, dev.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO deployment_operations (workspace_id, application_id, environment_id, release_id, generation, action, state, deployment_id) VALUES (?, ?, ?, 801, 1, 'DEPLOY', 'APPLYING', ?)`, spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "default")).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -235,7 +241,7 @@ func TestEnableDisableAndEnrichedListEnvironments(t *testing.T) {
 	}
 
 	// Once operation finishes and state is STOPPED, DisableEnvironment succeeds.
-	if err := db.Exec(`UPDATE deployment_operations SET state = 'SUCCEEDED', active = false WHERE application_id = ? AND environment_id = ?`, app.ID, dev.ID).Error; err != nil {
+	if err := db.Exec(`UPDATE deployment_operations SET state = 'SUCCEEDED' WHERE application_id = ? AND environment_id = ?`, app.ID, dev.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := service.DisableEnvironment(ctx, bob, spaceAID, app.ID, "dev"); err != nil {
@@ -281,13 +287,10 @@ func TestListEnvironmentsOmitsDefaultDomainForTCPAndWorker(t *testing.T) {
 	if _, err := service.EnableEnvironment(ctx, root, spaceAID, app.ID, staging.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, confirmed, spec) VALUES
-		(?, ?, ?, 'default', 1, true, '{"type":"TCP"}'::jsonb),
-		(?, ?, ?, 'default', 1, true, '{"type":"WORKER"}'::jsonb),
-		(?, ?, ?, 'default', 1, true, '{"type":"HTTP"}'::jsonb)`,
-		spaceAID, app.ID, prod.ID,
-		spaceAID, app.ID, dev.ID,
-		spaceAID, app.ID, staging.ID,
+	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, confirmed, spec, deployment_id) VALUES (?, ?, ?, 'default', 1, true, '{"type":"TCP"}'::jsonb, ?), (?, ?, ?, 'default', 1, true, '{"type":"WORKER"}'::jsonb, ?), (?, ?, ?, 'default', 1, true, '{"type":"HTTP"}'::jsonb, ?)`,
+		spaceAID, app.ID, prod.ID, testkit.DeploymentID(t, db, app.ID, prod.ID, "default"),
+		spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "default"),
+		spaceAID, app.ID, staging.ID, testkit.DeploymentID(t, db, app.ID, staging.ID, "default"),
 	).Error; err != nil {
 		t.Fatal(err)
 	}

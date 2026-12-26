@@ -39,7 +39,7 @@ type ContactView struct {
 
 // EnableContacts 注入联系方式加密所需的密钥环。邮箱和手机号用实例数据密钥（用途 accounts）
 // 加密，该密钥须已由 keys.EnsureInstanceKey 创建。
-func (s *Service) EnableContacts(keys *store.WorkspaceKeyring) { s.keys = keys }
+func (s *Service) EnableContacts(keys *store.InstanceKeyring) { s.keys = keys }
 
 // normalizeEmail 去掉首尾空白并转小写，空串表示清除。写入与等值查询必须使用同一规范化，
 // 否则同一个邮箱会产生不同密文，唯一约束和等值匹配都会失效。

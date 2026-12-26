@@ -8,7 +8,6 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
-	"github.com/yumme-dev/yumme/internal/lib/platform"
 )
 
 const (
@@ -22,11 +21,6 @@ const (
 	Canceled    = "CANCELED"
 	TimedOut    = "TIMED_OUT"
 	Lost        = "LOST"
-	// Platform is the historical default build platform kept for backward
-	// compatibility with existing references; internal/lib/platform holds the
-	// full supported set (linux/amd64 and linux/arm64) and each build freezes
-	// the platform resolved from its assigned node.
-	Platform = platform.Default
 	// 与 worker 执行内核 internal/infra/workerexec 的 maxLogChunk 保持一致（同一协议上限的两端）。
 	MaxLogChunk = 16 << 10
 )
@@ -131,8 +125,7 @@ type Preview struct {
 	RuntimeConfigRevision *int64                     `json:"runtimeConfigRevision,omitempty"`
 }
 type Artifact struct {
-	// ID equals the owning builds.id: artifact facts live directly on the
-	// build row in the 30-table baseline (no build_artifacts table).
+	// Artifact facts and identity belong to the build row.
 	ID         string     `json:"id"`
 	RegistryID string     `json:"registryId"`
 	Repository string     `json:"repository"`

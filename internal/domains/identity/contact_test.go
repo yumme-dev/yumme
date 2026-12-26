@@ -15,13 +15,13 @@ import (
 )
 
 // enableContacts 给夹具里的服务注入联系方式加密所需的密钥环，并创建实例数据密钥。
-func enableContacts(t *testing.T, f fixture) *store.WorkspaceKeyring {
+func enableContacts(t *testing.T, f fixture) *store.InstanceKeyring {
 	t.Helper()
 	box, err := security.NewSecretBox(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := store.NewWorkspaceKeyring(f.db, box)
+	keys := store.NewInstanceKeyring(box)
 	if err := keys.EnsureInstanceKey(context.Background(), model.InstanceKeyAccounts); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestContactReadFailsClosedWithForeignMasterKey(t *testing.T) {
 	}
 	// 换用不同主密钥的密钥环：实例数据密钥由主密钥 HKDF 派生，密钥不匹配时
 	// 解密必须失败，不能静默返回空值或明文。
-	f.service.EnableContacts(store.NewWorkspaceKeyring(f.db, foreignBox))
+	f.service.EnableContacts(store.NewInstanceKeyring(foreignBox))
 	view, err := f.service.GetContact(ctx, f.viewer)
 	if err == nil {
 		t.Fatalf("主密钥不匹配时读取必须失败: %+v", view)

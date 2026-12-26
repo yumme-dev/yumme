@@ -109,7 +109,7 @@ func (s *Service) CompareForSlot(ctx context.Context, p authorization.Principal,
 				delete(left, value.Name)
 				same := old.Sensitive == value.Sensitive && old.Value == value.Value
 				if same && value.Sensitive {
-					same, err = s.compareSecret(workspaceID, applicationID, deploymentSlug, fields.kind, baseRevision, targetRevision, old, value)
+					same, err = s.compareSecret(workspaceID, applicationID, base.DeploymentID, fields.kind, baseRevision, targetRevision, old, value)
 					if err != nil {
 						return err
 					}
@@ -143,13 +143,13 @@ func probeOverrideEqual(a, b *runtimeconfig.ProbeOverride) bool {
 	return *a == *b
 }
 
-func (s *Service) compareSecret(ws, app, deploymentName, kind string, base, target int64, a, b secretValue) (bool, error) {
-	left, err := s.box.Decrypt(a.Ciphertext, secretIdentity(ws, app, deploymentName, kind, a.Name, base))
+func (s *Service) compareSecret(ws, app, deploymentID, kind string, base, target int64, a, b secretValue) (bool, error) {
+	left, err := s.box.Decrypt(a.Ciphertext, secretIdentity(ws, app, deploymentID, kind, a.Name, base))
 	if err != nil {
 		return false, err
 	}
 	defer clear(left)
-	right, err := s.box.Decrypt(b.Ciphertext, secretIdentity(ws, app, deploymentName, kind, b.Name, target))
+	right, err := s.box.Decrypt(b.Ciphertext, secretIdentity(ws, app, deploymentID, kind, b.Name, target))
 	if err != nil {
 		return false, err
 	}

@@ -136,3 +136,16 @@ func TestEnrichApplicationsBackupSupported(t *testing.T) {
 		}
 	}
 }
+
+func TestEnrichApplicationsNilCatalogSafe(t *testing.T) {
+	provider := NewAppSummaryProvider(stubConfigs{}, stubDeployments{}, stubDomain("apps.example.com"), stubSlugs("wiring"))
+	got, err := provider.EnrichApplications(context.Background(), "10", []application.View{
+		{ID: "1", WorkspaceID: "10", Name: "pg", DeployMode: "TEMPLATE", TemplateID: "postgres", Capabilities: []string{"runtime:read"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["1"] == nil || got["1"].BackupSupported {
+		t.Fatalf("expected BackupSupported=false when Catalog is nil, got %+v", got["1"])
+	}
+}

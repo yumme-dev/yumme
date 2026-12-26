@@ -38,10 +38,10 @@ type snapshotRecord struct {
 	Dockerfile      string
 	Entries         []sourcearchive.Entry `gorm:"serializer:json;type:jsonb"`
 	ExpiresAt       time.Time
-	UploadedAt      *time.Time
 	CompletedAt     *time.Time
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	UpdatedBy       string `gorm:"column:updated_by;default:null"`
 }
 
 func (snapshotRecord) TableName() string { return "source_snapshots" }

@@ -14,8 +14,11 @@ import (
 
 type buildCluster string
 
-func (c buildCluster) CleanupBuildCluster(*gorm.DB, string, string) (string, error) {
-	return string(c), nil
+func (c buildCluster) CleanupBuildClusters(*gorm.DB, string, string) ([]string, error) {
+	if c == "" {
+		return nil, nil
+	}
+	return []string{string(c)}, nil
 }
 
 func TestApplicationCleanupRequiresSeparateVolumeConfirmationAndCurrentLease(t *testing.T) {
@@ -37,7 +40,7 @@ func TestApplicationCleanupRequiresSeparateVolumeConfirmationAndCurrentLease(t *
 	if state, err := svc.Delete(ctx, root, space, app.ID, 2); state != application.CleanupPending || err != nil {
 		t.Fatalf("删除没有进入队列：%q %v", state, err)
 	}
-	spaces := workspace.NewService(db, svc.Access, nil)
+	spaces := workspace.NewService(db, svc.Access)
 	spaces.ApplicationCleanup = svc
 	if err := spaces.Archive(ctx, root, space, 1); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("有待清理应用时允许归档空间：%v", err)

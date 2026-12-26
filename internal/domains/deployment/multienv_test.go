@@ -11,6 +11,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
@@ -123,8 +124,8 @@ func seedEnvConfig(t *testing.T, db *gorm.DB, ws, app, envID string, rev int64, 
 		t.Fatal(err)
 	}
 	mustExec(t, db,
-		`INSERT INTO runtime_config_revisions(workspace_id, application_id, environment_id, revision, confirmed, spec, created_by) VALUES (?, ?, ?, ?, ?, ?::jsonb, '101')`,
-		ws, app, envID, rev, confirmed, string(raw),
+		`INSERT INTO runtime_config_revisions(workspace_id, application_id, environment_id,deployment_id, revision, confirmed, spec, created_by) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, '101')`,
+		ws, app, envID, testkit.DeploymentID(t, db, app, envID, "default"), rev, confirmed, string(raw),
 	)
 }
 
@@ -141,7 +142,7 @@ func setupMultiEnv(t *testing.T) multiEnvFixture {
 		t.Fatal(err)
 	}
 	mustExec(t, e.db, "UPDATE clusters SET cluster_uid='cluster-b-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", nodeB.ID)
-	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (602,'b1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", nodeB.ID, nodeB.WorkerID, strings.Repeat("3", 64), strings.Repeat("4", 64))
+	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES (602,'b1',?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", nodeB.ID, nodeB.WorkerID, strings.Repeat("3", 64))
 
 	// Cluster C = arm64 node (worker-c) for platform mismatch test.
 	nodeC, err := e.inventory.CreateCluster(ctx, e.root, inventory.ClusterInput{Name: "Cluster-C-ARM", WorkerID: "worker-c", Capacity: 2})
@@ -149,11 +150,13 @@ func setupMultiEnv(t *testing.T) multiEnvFixture {
 		t.Fatal(err)
 	}
 	mustExec(t, e.db, "UPDATE clusters SET cluster_uid='cluster-c-uid',os='linux',arch='arm64',last_seen=NOW(),build_ready=TRUE,runtime_ready=TRUE,ingress_ready=TRUE,metrics_ready=TRUE WHERE id=?", nodeC.ID)
-	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (603,'c1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", nodeC.ID, nodeC.WorkerID, strings.Repeat("5", 64), strings.Repeat("6", 64))
+	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES (603,'c1',?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", nodeC.ID, nodeC.WorkerID, strings.Repeat("5", 64))
 
 	// Seed environments: prod (default, Cluster A), dev (Cluster B), arm-prod (Cluster C).
 	// The default runtime cluster lives in the environment_clusters M:N join;
 	// environments.build_cluster_id stays a dedicated optional build cluster.
+	mustExec(t, e.db, `DELETE FROM application_deployments`)
+	mustExec(t, e.db, `DELETE FROM application_environments`)
 	mustExec(t, e.db, `DELETE FROM environments`)
 	mustExec(t, e.db, `DELETE FROM environment_clusters`)
 	mustExec(t, e.db,
@@ -172,14 +175,11 @@ func setupMultiEnv(t *testing.T) multiEnvFixture {
 		e.cluster.ID, nodeB.ID, nodeC.ID,
 	)
 
-	// Bind application_environments for app 301 (dev uses custom suffix dev111).
-	mustExec(t, e.db,
-		`INSERT INTO application_environments(workspace_id, application_id, environment_id, address_suffix, status)
-		 VALUES ('201', '301', 10, 'axk101', 'ACTIVE'),
-		        ('201', '301', 20, 'dev111', 'ACTIVE'),
-		        ('201', '301', 30, 'arm111', 'ACTIVE')`,
-	)
-
+	testkit.SeedDeployments(t, e.db)
+	mustExec(t, e.db, `UPDATE application_deployments SET address_suffix = CASE
+    WHEN environment_id=20 THEN 'dev111'
+    WHEN application_id=302 THEN 'bxk202'
+    ELSE 'axk101' END WHERE environment_id IN (10,20)`)
 	// Seed isolated confirmed runtime configs for prod (rev 1, replicas 2) and dev (rev 1, replicas 1).
 	for _, app := range []string{"301", "302"} {
 		seedEnvConfig(t, e.db, "201", app, "10", 1, true, 2, "prod")

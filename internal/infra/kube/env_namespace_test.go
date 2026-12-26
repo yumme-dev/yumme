@@ -11,6 +11,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -225,6 +226,20 @@ func TestEnvNamespaceCleanupIsolation(t *testing.T) {
 	if _, err := client.CoreV1().PersistentVolumeClaims("prod-team").Get(ctx, "demo-default-pvc-data", metav1.GetOptions{}); err != nil {
 		t.Fatalf("prod-team PVC must remain untouched: %v", err)
 	}
+	// Whole-application cleanup must visit both runtime namespaces on this cluster.
+	if _, err := client.CoreV1().ConfigMaps("dev-team").Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "demo-config", UID: "config", ResourceVersion: "13", Labels: labelsFor("workspace-1", "app-1", a.config.Node.UID)}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	devTask.EnvironmentSlug = ""
+	if done, volumes, err := a.CleanupApplication(ctx, devTask, noop); err != nil || done || !volumes {
+		t.Fatalf("whole cleanup: %v %v %v", done, volumes, err)
+	}
+	if _, err := client.CoreV1().ConfigMaps("dev-team").Get(ctx, "demo-config", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("dev config survived: %v", err)
+	}
+	if _, err := client.AppsV1().Deployments("prod-team").Get(ctx, DeployedName("demo"), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("prod deployment survived: %v", err)
+	}
 }
 
 func TestRunBackupJobEnvNamespacesAndForbiddenRejection(t *testing.T) {
@@ -307,5 +322,39 @@ func TestMetricsCollectsMultiEnvRuntimeNamespaces(t *testing.T) {
 		if got[forbidden] {
 			t.Fatalf("must not collect metric sample for forbidden namespace pod %s", forbidden)
 		}
+	}
+}
+
+func TestWholeAppCleanupWaitsForNonDefaultSlotEndpointSlices(t *testing.T) {
+	r, client, c, _ := runtimeFixture(t)
+	a := r.adapter
+	c.Release.SpaceSlug = "team"
+	c.Release.AppName = "demo"
+	if err := a.BootstrapRuntimeNamespaceForEnv(ctx, "prod", "team", c.Release.WorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	owner := labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, a.config.Node.UID, "worker")
+	owner[discoveryv1.LabelServiceName] = DeployedNameFor("demo", "worker")
+	if _, err := client.DiscoveryV1().EndpointSlices("prod-team").Create(ctx, &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "demo-worker-slice",
+			Namespace: "prod-team",
+			Labels:    owner,
+		},
+		AddressType: discoveryv1.AddressTypeIPv4,
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	done, _, err := a.CleanupApplication(ctx, CleanupTask{
+		WorkspaceID:   c.Release.WorkspaceID,
+		ApplicationID: c.Release.ApplicationID,
+		SpaceSlug:     "team",
+		AppName:       "demo",
+	}, func(context.Context) error { return nil })
+	if err != nil {
+		t.Fatalf("CleanupApplication error: %v", err)
+	}
+	if done {
+		t.Fatal("whole-app cleanup must wait for non-default slot EndpointSlice removal")
 	}
 }

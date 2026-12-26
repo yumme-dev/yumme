@@ -622,7 +622,7 @@ describe("单应用多部署：切换、创建、管理与作用域", () => {
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("应用最新配置 · api")).toBeTruthy();
     expect(within(dialog).queryByRole("tab", { name: "构建产物" })).toBeNull();
-    expect(within(dialog).getByRole("tab", { name: "沿用当前镜像" })).toBeTruthy();
+    expect(await within(dialog).findByRole("tab", { name: "沿用当前镜像" })).toBeTruthy();
     expect(within(dialog).getByText("victoriametrics/victoria-metrics:v1.100.0")).toBeTruthy();
     // TCP runtime must never leak defaultDomain in the execution policy banner.
     expect(dialog.textContent).toContain("内网地址");

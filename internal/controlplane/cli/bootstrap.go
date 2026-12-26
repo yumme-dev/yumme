@@ -99,7 +99,6 @@ func runBootstrapClusterWithDB(ctx context.Context, db *gorm.DB, in BootstrapClu
 		return BootstrapClusterResult{}, fmt.Errorf("主密钥无效: %w", err)
 	}
 
-	keys := store.NewWorkspaceKeyring(db, box)
 	access, err := authorization.NewAccess(db)
 	if err != nil {
 		return BootstrapClusterResult{}, err
@@ -120,7 +119,7 @@ func runBootstrapClusterWithDB(ctx context.Context, db *gorm.DB, in BootstrapClu
 	if err != nil {
 		return BootstrapClusterResult{}, fmt.Errorf("初始化 worker 登记服务失败: %w", err)
 	}
-	wsSvc := workspace.NewService(db, access, keys)
+	wsSvc := workspace.NewService(db, access)
 
 	result := BootstrapClusterResult{
 		WorkerID: in.WorkerID,

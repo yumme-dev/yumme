@@ -23,17 +23,15 @@ import (
 var slugPattern = regexp.MustCompile(`^[a-z](-?[a-z0-9])*$`)
 
 type Service struct {
-	DB     *gorm.DB
-	Access *authorization.Access
-	// Keys 持有工作空间数据密钥环；创建空间时在同事务生成数据密钥。
-	Keys               *store.WorkspaceKeyring
+	DB                 *gorm.DB
+	Access             *authorization.Access
 	ApplicationCleanup interface {
 		HasPendingCleanup(tx *gorm.DB, workspaceID string) (bool, error)
 	}
 }
 
-func NewService(db *gorm.DB, access *authorization.Access, keys *store.WorkspaceKeyring) *Service {
-	return &Service{DB: db, Access: access, Keys: keys}
+func NewService(db *gorm.DB, access *authorization.Access) *Service {
+	return &Service{DB: db, Access: access}
 }
 
 // validateNameDesc 校验显示名称与说明，创建与更新共用；空间名校验见 validateSlug。
@@ -214,19 +212,6 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, input C
 		if err := tx.Create(&value).Error; err != nil {
 			return conflict(err)
 		}
-		// 数据密钥与空间行同事务写入：拿到自增 ID 后按空间身份封装并回填，
-		// 空间内可搜索加密字段从创建起即有专属密钥，密文无法跨空间替换或关联。
-		if s.Keys == nil {
-			return errors.New("缺少工作空间数据密钥环")
-		}
-		wrapped, cipher, err := store.NewWorkspaceDataKey(s.Keys.Box(), value.ID)
-		if err != nil {
-			return err
-		}
-		if err := tx.Model(&value).Update("encrypted_data_key", wrapped).Error; err != nil {
-			return err
-		}
-		s.Keys.Prime(value.ID, cipher)
 		if err := tx.Create(&model.WorkspaceMember{WorkspaceID: value.ID, UserID: current.UserID, Role: model.WorkspaceAdmin}).Error; err != nil {
 			return err
 		}

@@ -95,7 +95,7 @@ func (s *Service) GetAttempt(ctx context.Context, w WorkerIdentity, id string) (
 			return slugErr
 		}
 		out = dispatch(b, a, slug)
-		if terminal(b.State) && !a.Occupied {
+		if terminal(b.State) && a.StoppedAt != nil {
 			out.Command = "FINISHED"
 		}
 		return nil

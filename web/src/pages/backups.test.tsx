@@ -1,3 +1,4 @@
+import { defaultDeploymentFixture } from "./deployment-fixture";
 import { create } from "@bufbuild/protobuf";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
@@ -12,6 +13,7 @@ import {
   CreateBackupResponseSchema,
   CreateRestoreResponseSchema,
   DeleteBackupResponseSchema,
+  SaveBackupPolicyResponseSchema,
 } from "../gen/platform/v1/backup_pb";
 
 const capabilities = ["application:read", "deployment:read", "runtime:read", "runtime:write"];
@@ -25,7 +27,7 @@ const policyRecord = {
   cronExpr: "0 2 * * *",
   retentionCount: 7,
   nextRunAt: "2026-01-01T02:00:00Z",
-  lastRunAt: "2025-12-31T02:00:00Z",
+  lastEvaluatedAt: "2025-12-31T02:00:00Z",
   revision: 11n,
   updatedAt: "2025-12-30T10:00:00Z",
 };
@@ -64,6 +66,7 @@ function mount(path: string) {
 function transport(overrides?: (methodName: string) => Record<string, unknown> | undefined) {
   return vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
     const values = overrides?.(method.name)
+      ?? defaultDeploymentFixture(method.name)
       ?? (method.name === "GetWorkspace" ? { workspace: { id: "w1", slug: "w1", name: "空间", capabilities: ["workspace:read"] } }
         : method.name === "ListWorkspaces" ? { workspaces: [] }
         : method.name === "GetApplication" ? { application: { id: "a1", workspaceId: "w1", name: "my-app", deployMode: "TEMPLATE", capabilities } }
@@ -99,7 +102,7 @@ describe("数据库备份与恢复", () => {
     expect(await screen.findByRole("region", { name: "定时备份策略" })).toBeTruthy();
     expect(screen.getByText("PostgreSQL")).toBeTruthy();
     expect(screen.getByText("下次执行")).toBeTruthy();
-    expect(screen.getByText("上次执行")).toBeTruthy();
+    expect(screen.getByText("上次检查")).toBeTruthy();
     const user = userEvent.setup();
     await user.click(screen.getByRole("switch", { name: "启用定时备份" }));
     const retention = screen.getByLabelText("保留份数") as HTMLInputElement;
@@ -226,5 +229,29 @@ describe("数据库备份与恢复", () => {
     await user.click(within(dialog).getByRole("button", { name: "继续编辑" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("region", { name: "定时备份策略" })).toBeTruthy();
+  });
+
+  it("无可用部署时展示提示并保留标题", async () => {
+    transport((name) => (name === "ListApplicationDeployments" ? { deployments: [] } : undefined));
+    mount("/w/w1/apps/a1/backups");
+    expect(await screen.findByText("请先启用环境并选择部署。")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "备份与恢复" })).toBeTruthy();
+  });
+
+  it("首次保存支持数据库的备份策略时携带 expectedRevision 0n", async () => {
+    transport((name) => (name === "GetBackupPolicy" ? { supported: true, engine: "POSTGRES" } : undefined));
+    const save = vi.spyOn(platform.backups, "saveBackupPolicy").mockResolvedValue(
+      create(SaveBackupPolicyResponseSchema, { policy: { ...policyRecord, revision: 1n } }),
+    );
+    mount("/w/w1/apps/a1/backups");
+    await screen.findByRole("region", { name: "定时备份策略" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "保存策略" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: "w1",
+      applicationId: "a1",
+      deploymentId: "deployment-prod",
+      expectedRevision: 0n,
+    })));
   });
 });

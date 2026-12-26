@@ -3,19 +3,11 @@ package inventory
 import (
 	"errors"
 	"time"
-
-	"github.com/yumme-dev/yumme/internal/lib/platform"
 )
 
 // ErrNotReady reports that platform execution resources are not usable yet;
 // callers surface ExecutionSummary.Reason to the operator.
 var ErrNotReady = errors.New("平台执行资源尚未就绪")
-
-// Platform is the historical default execution platform kept for backward
-// compatibility with existing external references. The full supported set
-// (linux/amd64 and linux/arm64) lives in internal/lib/platform; resolution
-// derives the actual node platform via platform.FromOSArch.
-const Platform = platform.Default
 
 type Resources struct {
 	CPUMillis int64 `json:"cpuMillis"`
@@ -87,15 +79,11 @@ type RegistryPage struct {
 	NextCursor string         `json:"nextCursor,omitempty"`
 }
 
-// SettingView is one runtime-editable instance setting group. Encrypted
-// secrets are never returned; HasSecrets only reports that a secret map
-// exists so consoles can offer rotation and clearing.
 type SettingView struct {
-	GroupKey   string         `json:"groupKey"`
-	Value      map[string]any `json:"value"`
-	HasSecrets bool           `json:"hasSecrets"`
-	Revision   int64          `json:"revision"`
-	UpdatedAt  time.Time      `json:"updatedAt"`
+	GroupKey  string         `json:"groupKey"`
+	Value     map[string]any `json:"value"`
+	Revision  int64          `json:"revision"`
+	UpdatedAt time.Time      `json:"updatedAt"`
 }
 
 // RegistryCredential is handed to internal worker/build adapters only; it is

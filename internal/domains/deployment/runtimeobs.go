@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
@@ -23,82 +24,34 @@ const (
 	runtimeMetricQueryLimit = 10000
 )
 
-// alignRuntimeObservation 校验 worker 标签与当前期望代际、发布及冻结运行位置一致。
-// 运行日志/采样沿用的授权模型与 ApplyObservation 相同：只有被放置到该应用的已认证
-// worker 可以为它上报；标签必须对齐当前期望代际，旧 Pod 的数据也按当前操作标签上报。
-// Returns the resolved environment_id and deployment_name of the target
-// release/state so Victoria writes carry the exact slot tags.
-func alignRuntimeObservation(tx *gorm.DB, worker WorkerIdentity, ws, app, envID, deploymentName, operationID, releaseID string, generation int64) (string, string, error) {
-	targetEnvID := ""
-	if envID != "" {
-		env, err := resolveEnvironment(tx, envID)
-		if err != nil {
-			return "", "", err
-		}
-		targetEnvID = env.ID
-	}
-	// 部署槽位事实优先取目标 release 冻结的槽位（无论环境如何解析得到）；
-	// release 不可读时回退 worker 标签（归一化，空标签为内置 default 槽位）。
-	targetDeploy := ""
-	if releaseID != "" {
-		var rel releaseRecord
-		if err := tx.Select("environment_id, deployment_name").First(&rel, "workspace_id = ? AND application_id = ? AND id = ?", ws, app, releaseID).Error; err == nil {
-			if targetEnvID == "" {
-				targetEnvID = rel.EnvironmentID
-			}
-			targetDeploy = naming.NormalizeDeploymentSlug(rel.DeploymentName)
-		}
-	}
-	if targetEnvID == "" {
-		env, err := resolveEnvironment(tx, "")
-		if err != nil {
-			return "", "", err
-		}
-		targetEnvID = env.ID
-	}
-	if targetDeploy == "" {
-		targetDeploy = naming.NormalizeDeploymentSlug(deploymentName)
-	}
-	// 非空 worker 标签必须与目标槽位一致：伪造标签不能把日志/采样挂到别的部署。
-	if deploymentName != "" && naming.NormalizeDeploymentSlug(deploymentName) != targetDeploy {
-		return "", "", authorization.ErrDenied
-	}
-	state, err := readState(tx, ws, app, targetEnvID, targetDeploy)
+// Resolve the deployment from the immutable release before accepting a sample.
+func alignRuntimeObservation(tx *gorm.DB, worker WorkerIdentity, in RuntimeMetricInput) (releaseRecord, error) {
+	release, err := readRelease(tx, in.WorkspaceID, in.ApplicationID, in.ReleaseID)
 	if err != nil {
-		return "", "", err
+		return release, err
 	}
-	if state.Generation != generation || text(state.DesiredReleaseID) != releaseID {
-		return "", "", ErrStaleObservation
+	if in.EnvironmentID != "" && in.EnvironmentID != release.EnvironmentID || in.DeploymentName != "" && in.DeploymentName != release.DeploymentName {
+		return release, authorization.ErrDenied
 	}
-	release, err := readRelease(tx, ws, app, releaseID)
+	state, found, err := readStateByDeploymentID(tx, in.WorkspaceID, in.ApplicationID, release.DeploymentID)
 	if err != nil {
-		return "", "", err
+		return release, err
 	}
-	if release.EnvironmentID != targetEnvID || naming.NormalizeDeploymentSlug(release.DeploymentName) != targetDeploy {
-		return "", "", authorization.ErrDenied
+	if !found || state.DeploymentID != release.DeploymentID || state.Generation != in.Generation || text(state.DesiredReleaseID) != release.ID {
+		return release, ErrStaleObservation
 	}
 	placement := release.PlacementSnapshot
 	if placement.ClusterID != worker.ClusterID || placement.WorkerID != worker.WorkerID {
-		return "", "", authorization.ErrDenied
+		return release, authorization.ErrDenied
 	}
 	var cluster clusterRecord
-	if err = tx.First(&cluster, "id = ?", worker.ClusterID).Error; err != nil {
-		return "", "", err
+	if err := tx.First(&cluster, "id = ?", worker.ClusterID).Error; err != nil {
+		return release, err
 	}
 	if cluster.ClusterUID != placement.ClusterUID {
-		return "", "", authorization.ErrDenied
+		return release, authorization.ErrDenied
 	}
-	if operationID == "" {
-		return targetEnvID, targetDeploy, nil
-	}
-	var op operationRecord
-	if err = tx.First(&op, "workspace_id = ? AND application_id = ? AND id = ?", ws, app, operationID).Error; err != nil {
-		return "", "", missing(err)
-	}
-	if op.ReleaseID != releaseID || op.Generation != generation || op.EnvironmentID != targetEnvID || naming.NormalizeDeploymentSlug(op.DeploymentName) != targetDeploy {
-		return "", "", ErrStaleObservation
-	}
-	return targetEnvID, targetDeploy, nil
+	return release, nil
 }
 
 // readApplication verifies the application exists and is active WITHOUT a
@@ -142,7 +95,7 @@ func (s *Service) ApplyRuntimeMetric(ctx context.Context, worker WorkerIdentity,
 	}
 	// Phase 1: short read-only authorization transaction — no FOR UPDATE; the
 	// sample's clock freshness only compares against the database clock.
-	var resolvedEnvID, resolvedDeploy string
+	var deploymentID string
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := authenticateWorker(tx, worker); err != nil {
 			return err
@@ -165,21 +118,20 @@ func (s *Service) ApplyRuntimeMetric(ctx context.Context, worker WorkerIdentity,
 		if window.Expired {
 			return ErrStaleObservation
 		}
-		envID, deploy, err := alignRuntimeObservation(tx, worker, input.WorkspaceID, input.ApplicationID, input.EnvironmentID, input.DeploymentName, "", input.ReleaseID, input.Generation)
+		release, err := alignRuntimeObservation(tx, worker, input)
 		if err != nil {
 			return err
 		}
-		resolvedEnvID = envID
-		resolvedDeploy = deploy
+		input.EnvironmentID = release.EnvironmentID
+		input.DeploymentName = release.DeploymentName
+		deploymentID = release.DeploymentID
 		return nil
 	}); err != nil {
 		return Ack{}, err
 	}
-	input.EnvironmentID = resolvedEnvID
-	input.DeploymentName = resolvedDeploy
 	// Phase 2: dedup decision and the observability write, completely outside
 	// any PG transaction.
-	return s.appendRuntimeMetric(ctx, input)
+	return s.appendRuntimeMetric(ctx, deploymentID, input)
 }
 
 // appendRuntimeMetric decides sample idempotency against the bounded
@@ -188,10 +140,10 @@ func (s *Service) ApplyRuntimeMetric(ctx context.Context, worker WorkerIdentity,
 // the dedup decision. A cold key falls back to the ±1ms window query (the
 // metric store persists millisecond precision) exactly once, then caches the
 // decided facts.
-func (s *Service) appendRuntimeMetric(ctx context.Context, input RuntimeMetricInput) (Ack, error) {
-	key := runtimeMetricKey{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, DeploymentName: input.DeploymentName, PodUID: input.PodUID, CollectedAtMillis: input.CollectedAt.UnixMilli()}
+func (s *Service) appendRuntimeMetric(ctx context.Context, deploymentID string, input RuntimeMetricInput) (Ack, error) {
+	key := runtimeMetricKey{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, DeploymentID: deploymentID, PodUID: input.PodUID, CollectedAtMillis: input.CollectedAt.UnixMilli()}
 	facts := runtimeMetricFacts{ReleaseID: input.ReleaseID, Generation: input.Generation, CPUNanoCores: input.CPUNanoCores, CPUWindowMillis: input.CPUWindowMillis, MemoryWorkingSetBytes: input.MemoryWorkingSetBytes}
-	stripe := &s.metricStripes[observabilityStripeIndex(key.WorkspaceID+"\x00"+key.ApplicationID+"\x00"+key.EnvironmentID+"\x00"+key.DeploymentName+"\x00"+key.PodUID, uint32(key.CollectedAtMillis))]
+	stripe := &s.metricStripes[observabilityStripeIndex(key.WorkspaceID+"\x00"+key.ApplicationID+"\x00"+key.EnvironmentID+"\x00"+key.DeploymentID+"\x00"+key.PodUID, uint32(key.CollectedAtMillis))]
 	stripe.mu.Lock()
 	defer stripe.mu.Unlock()
 	if cached, ok := metricSampleLoad(stripe, key); ok {
@@ -201,7 +153,7 @@ func (s *Service) appendRuntimeMetric(ctx context.Context, input RuntimeMetricIn
 		// ack.Seq 携带采集毫秒时间，与 worker journal 的采样序号对账。
 		return Ack{Seq: key.CollectedAtMillis, Duplicate: true}, nil
 	}
-	previous, err := s.metrics.QueryRuntimeMetrics(ctx, victoria.RuntimeMetricQuery{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, DeploymentName: input.DeploymentName, PodUID: input.PodUID, Since: input.CollectedAt.Add(-time.Millisecond), Until: input.CollectedAt.Add(time.Millisecond), Limit: victoria.MaxQueryLimit})
+	previous, err := s.metrics.QueryRuntimeMetrics(ctx, victoria.RuntimeMetricQuery{WorkspaceID: input.WorkspaceID, ApplicationID: input.ApplicationID, EnvironmentID: input.EnvironmentID, DeploymentID: deploymentID, DeploymentName: input.DeploymentName, PodUID: input.PodUID, Since: input.CollectedAt.Add(-time.Millisecond), Until: input.CollectedAt.Add(time.Millisecond), Limit: victoria.MaxQueryLimit})
 	if err != nil {
 		return Ack{}, err
 	}
@@ -222,10 +174,10 @@ func (s *Service) appendRuntimeMetric(ctx context.Context, input RuntimeMetricIn
 		return Ack{Seq: key.CollectedAtMillis, Duplicate: true}, nil
 	}
 	sample := victoria.RuntimeMetricSample{
-		WorkspaceID:           input.WorkspaceID,
-		ApplicationID:         input.ApplicationID,
-		EnvironmentID:         input.EnvironmentID,
-		DeploymentName:        input.DeploymentName,
+		WorkspaceID:    input.WorkspaceID,
+		ApplicationID:  input.ApplicationID,
+		EnvironmentID:  input.EnvironmentID,
+		DeploymentName: input.DeploymentName, DeploymentID: deploymentID,
 		ReleaseID:             input.ReleaseID,
 		Generation:            input.Generation,
 		PodUID:                input.PodUID,
@@ -296,20 +248,6 @@ func (s *Service) resolveRuntimeTarget(ctx context.Context, p authorization.Prin
 		}
 		clusterID := text(state.ClusterID)
 		if clusterID == "" {
-			if state.ObservedState == "NOT_DEPLOYED" {
-				target.NotDeployed = true
-				return nil
-			}
-			var slot appDeploymentRecord
-			slotErr := tx.Select("cluster_id").Where("application_id = ? AND environment_id = ? AND slug = ?", app, env.ID, deploy).Take(&slot).Error
-			if slotErr != nil && !errors.Is(slotErr, gorm.ErrRecordNotFound) {
-				return slotErr
-			}
-			if slotErr == nil && slot.ClusterID != "" {
-				clusterID = slot.ClusterID
-			}
-		}
-		if clusterID == "" {
 			target.NotDeployed = true
 			return nil
 		}
@@ -322,9 +260,7 @@ func (s *Service) resolveRuntimeTarget(ctx context.Context, p authorization.Prin
 	return target, nil
 }
 
-// ListRuntimeMetrics returns samples in ascending collection order within
-// the given window; zero since/until means unbounded. Preserves legacy
-// unscoped matching for backward compatibility.
+// ListRuntimeMetrics reads the default deployment of the default environment.
 func (s *Service) ListRuntimeMetrics(ctx context.Context, p authorization.Principal, ws, app string, since, until time.Time) ([]RuntimeMetricSample, error) {
 	return s.listRuntimeMetrics(ctx, p, ws, app, "", "", since, until)
 }
@@ -346,28 +282,32 @@ func (s *Service) listRuntimeMetrics(ctx context.Context, p authorization.Princi
 	}
 	// Phase 1: authorization only — Access.mu and the PG transaction are
 	// released before the observability HTTP call.
-	var victoriaEnvID string
+	var victoriaEnvID, deploymentID string
 	if err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, ws, app, authorization.RuntimeRead); err != nil {
 			return err
 		}
-		if envIDOrSlug != "" {
-			env, err := resolveEnvironment(tx, envIDOrSlug)
-			if err != nil {
-				return err
-			}
-			victoriaEnvID = env.ID
+		env, err := resolveEnvironment(tx, envIDOrSlug)
+		if envIDOrSlug == "" && errors.Is(err, authorization.ErrNotFound) {
+			return nil
 		}
+		if err != nil {
+			return err
+		}
+		slot, err := inventory.ResolveDeployment(tx, ws, app, env.ID, deployName, false)
+		if err != nil {
+			return err
+		}
+		victoriaEnvID, deploymentID = env.ID, slot.ID
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	victoriaDeploy := ""
-	if deployName != "" {
-		victoriaDeploy = naming.NormalizeDeploymentSlug(deployName)
+	if deploymentID == "" {
+		return nil, nil
 	}
 	// Phase 2: outside Access.mu and any PG transaction.
-	fetched, err := s.metrics.QueryRuntimeMetrics(ctx, victoria.RuntimeMetricQuery{WorkspaceID: ws, ApplicationID: app, EnvironmentID: victoriaEnvID, DeploymentName: victoriaDeploy, Since: since, Until: until, Limit: victoria.MaxQueryLimit})
+	fetched, err := s.metrics.QueryRuntimeMetrics(ctx, victoria.RuntimeMetricQuery{WorkspaceID: ws, ApplicationID: app, EnvironmentID: victoriaEnvID, DeploymentID: deploymentID, DeploymentName: naming.NormalizeDeploymentSlug(deployName), Since: since, Until: until, Limit: victoria.MaxQueryLimit})
 	if err != nil {
 		return nil, err
 	}
@@ -406,27 +346,35 @@ func (s *Service) ListRuntimeEventsForSlot(ctx context.Context, p authorization.
 	if err != nil {
 		return nil, err
 	}
-	var victoriaEnvID string
+	var victoriaEnvID, deploymentID string
 	if err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, ws, app, authorization.RuntimeRead); err != nil {
 			return err
 		}
-		if envIDOrSlug != "" {
-			env, err := resolveEnvironment(tx, envIDOrSlug)
-			if err != nil {
-				return err
-			}
-			victoriaEnvID = env.ID
+		env, err := resolveEnvironment(tx, envIDOrSlug)
+		if envIDOrSlug == "" && errors.Is(err, authorization.ErrNotFound) {
+			return nil
 		}
+		if err != nil {
+			return err
+		}
+		slot, err := inventory.ResolveDeployment(tx, ws, app, env.ID, deploy, false)
+		if err != nil {
+			return err
+		}
+		victoriaEnvID, deploymentID = env.ID, slot.ID
 		return nil
 	}); err != nil {
 		return nil, err
 	}
+	if deploymentID == "" {
+		return nil, nil
+	}
 	return s.logs.QueryEvents(ctx, victoria.EventQuery{
-		Stream:         victoria.StreamRuntimeObservation,
-		WorkspaceID:    ws,
-		ApplicationID:  app,
-		EnvironmentID:  victoriaEnvID,
+		Stream:        victoria.StreamRuntimeObservation,
+		WorkspaceID:   ws,
+		ApplicationID: app,
+		EnvironmentID: victoriaEnvID, DeploymentID: deploymentID,
 		DeploymentName: deploy,
 		RefID:          operationID,
 		Limit:          limit,

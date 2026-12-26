@@ -17,7 +17,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func setup(t *testing.T) (*Service, *gorm.DB, authorization.Principal) {
+func setupUnbound(t *testing.T) (*Service, *gorm.DB, authorization.Principal) {
 	t.Helper()
 	db := testkit.OpenDatabase(t)
 	access, err := authorization.NewAccess(db)
@@ -28,12 +28,30 @@ func setup(t *testing.T) (*Service, *gorm.DB, authorization.Principal) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []any{&model.User{ID: "101", Username: "admin", PasswordHash: "hash", InstanceAdmin: true, AuthVersion: 1}, &model.Workspace{ID: "201", Name: "空间", Slug: "space"}, &model.Application{ID: "301", WorkspaceID: "201", Name: "gateway", AddressSuffix: "gw301x"}} {
+	for _, v := range []any{&model.User{ID: "101", Username: "admin", PasswordHash: "hash", InstanceAdmin: true, AuthVersion: 1}, &model.Workspace{ID: "201", Name: "空间", Slug: "space"}, &model.Application{ID: "301", WorkspaceID: "201", Name: "gateway"}} {
 		if err := db.Create(v).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
 	return NewService(db, access, box), db, authorization.Principal{UserID: "101", AuthVersion: 1, InstanceAdmin: true}
+}
+func setup(t *testing.T) (*Service, *gorm.DB, authorization.Principal) {
+	s, db, p := setupUnbound(t)
+	for _, q := range []string{
+		"INSERT INTO environments(id,slug,name,registry_id,is_default) VALUES(10,'prod','Production',601,TRUE)",
+		"INSERT INTO environment_clusters(environment_id,cluster_id,is_default) VALUES(10,501,TRUE)",
+	} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	testkit.SeedDeployments(t, db)
+	for _, slug := range []string{"worker", "canary", "spare"} {
+		if err := db.Exec("INSERT INTO application_deployments(workspace_id,application_id,environment_id,cluster_id,slug,name,address_suffix) VALUES (201,301,10,501,?,?,'abc123')", slug, slug).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s, db, p
 }
 func TestSuggestedConfigAndImmutableSecretVersions(t *testing.T) {
 	s, db, p := setup(t)
@@ -494,8 +512,8 @@ func TestReplicasSaveCompareRestoreAndVolumeLimit(t *testing.T) {
 	}
 }
 
-func TestMultiEnvironmentIsolationAndBackfillCompatibility(t *testing.T) {
-	s, db, p := setup(t)
+func TestMultiEnvironmentIsolation(t *testing.T) {
+	s, db, p := setupUnbound(t)
 	ctx := context.Background()
 
 	// Seed two deployment environments: default prod (id=10) and non-default dev (id=20).
@@ -514,6 +532,7 @@ func TestMultiEnvironmentIsolationAndBackfillCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	testkit.SeedDeployments(t, db)
 	// Default resolution maps "" to prod (10); slug and numeric ID both resolve.
 	for _, lookup := range []struct {
 		arg  string
@@ -650,43 +669,19 @@ func TestMultiEnvironmentIsolationAndBackfillCompatibility(t *testing.T) {
 	}
 }
 
-func TestSecretDecryptionSurvivesDefaultEnvironmentBackfill(t *testing.T) {
-	s, db, p := setup(t)
-	ctx := context.Background()
-
-	// Save before any environments row exists (stored with environment_id = 0).
+func TestSaveRequiresRealDeployment(t *testing.T) {
+	s, db, p := setupUnbound(t)
 	input := runtimeconfig.DefaultInput()
-	input.Confirmed = true
-	input.Variables = []runtimeconfig.VariableInput{{Name: "DB_PASS", Value: "legacy-secret", Sensitive: true}}
-	saved, err := s.Save(ctx, p, "201", "301", input)
-	if err != nil || saved.Revision != 1 {
-		t.Fatalf("Save before environments = (%+v, %v)", saved, err)
-	}
-
-	// Simulate creating the default environment and backfilling environment_id 0 -> 10.
-	if err := db.Exec(`
-		INSERT INTO environments (id, slug, name, registry_id, is_default)
-		VALUES (10, 'prod', 'Production', 601, TRUE)
-	`).Error; err != nil {
+	if _, err := s.Save(t.Context(), p, "201", "301", input); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`
-		INSERT INTO environment_clusters (environment_id, cluster_id, is_default) VALUES (10, 501, TRUE)
-	`).Error; err != nil {
+	var count int64
+	if err := db.Model(&record{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatal("orphan config", err)
+	}
+	s, _, p = setup(t)
+	if _, _, err := s.SaveForSlot(t.Context(), p, "201", "301", "", "ghost", input); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatal(err)
-	}
-	if err := db.Exec(`UPDATE runtime_config_revisions SET environment_id = 10 WHERE environment_id = 0`).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	// Existing secret must still decrypt cleanly after backfill.
-	mat, err := s.MaterializeForDeployment(db, "201", "301", 1)
-	if err != nil || mat.Variables["DB_PASS"] != "legacy-secret" {
-		t.Fatalf("MaterializeForDeployment after backfill = (%+v, %v)", mat.Variables, err)
-	}
-	_, vars, err := s.RevealLatestVariables(ctx, p, "201", "301")
-	if err != nil || vars["DB_PASS"] != "legacy-secret" {
-		t.Fatalf("RevealLatestVariables after backfill = (%+v, %v)", vars, err)
 	}
 }
 

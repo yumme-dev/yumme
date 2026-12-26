@@ -22,8 +22,7 @@ service InventoryService {
   // 验证输出仓库当前凭据版本：真实执行网络/认证探测（可选校验指定引用的读取），
   // 全部通过才标记 verified_at/verified_revision，构建与部署以该标记为准；失败关闭不标记。
   rpc VerifyRegistry(VerifyRegistryRequest) returns (VerifyRegistryResponse);
-  // Grouped runtime instance settings: values are JSON documents keyed by
-  // group; readable by any logged-in identity, writable by global admins only.
+  // Instance administrators can read and update the retention group.
   rpc GetRuntimeSetting(GetRuntimeSettingRequest) returns (GetRuntimeSettingResponse);
   rpc UpdateRuntimeSetting(UpdateRuntimeSettingRequest) returns (UpdateRuntimeSettingResponse);
   // 平台自身系统组件只读状态与容器日志（仅全局管理员可读，托管版可通过启动配置关闭）。
@@ -35,9 +34,7 @@ service InventoryService {
   rpc CheckPlatformUpgrade(CheckPlatformUpgradeRequest) returns (CheckPlatformUpgradeResponse);
   // Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
   rpc TriggerPlatformUpgrade(TriggerPlatformUpgradeRequest) returns (TriggerPlatformUpgradeResponse);
-  // Deployment environments: named cluster/build/registry/domain targets an
-  // application can be deployed into. The built-in default environment
-  // (slug "prod") cannot be created or deleted, only updated in place.
+  // An instance may have no environments. The default is selected by is_default.
   rpc ListEnvironments(ListEnvironmentsRequest) returns (ListEnvironmentsResponse);
   rpc CreateEnvironment(CreateEnvironmentRequest) returns (CreateEnvironmentResponse);
   rpc UpdateEnvironment(UpdateEnvironmentRequest) returns (UpdateEnvironmentResponse);
@@ -60,7 +57,7 @@ message ExecutionSummary {
   int64 policy_revision = 1; string platform = 2; string cluster_id = 3; string cluster_name = 4;
   string image_repository = 5; string default_domain = 6; ExecutionResources resource_default = 7;
   ExecutionResources resource_limits = 8; bool auto_recovery_enabled = 9; bool ready = 10; string reason = 11;
-  // Resolved deployment environment; "" resolves to the built-in default.
+  // An empty environment selector resolves to the current default.
   string environment_id = 12; string environment_slug = 13;
   // Resolved deployment slot within the environment; "" resolves to the
   // built-in default deployment.
@@ -97,17 +94,12 @@ message VerifyRegistryResponse {
   bool network_reachable = 5; bool authentication_accepted = 6; bool read_verified = 7;
 }
 
-// One grouped runtime settings entry: group_key selects the settings group
-// (e.g. system status observability), value_json carries the group's fields
-// as a JSON object. has_secrets reports whether the group stores entries in
-// the secrets map; secret values are write-only and never returned.
-message RuntimeSetting { string group_key = 1; string value_json = 2; bool has_secrets = 3; int64 revision = 4; string updated_at = 5; }
+// Runtime retention settings.
+message RuntimeSetting { string group_key = 1; string value_json = 2; int64 revision = 4; string updated_at = 5; }
 message GetRuntimeSettingRequest { string group_key = 1; }
 message GetRuntimeSettingResponse { RuntimeSetting setting = 1; }
 // Optimistic concurrency: expected_revision must match the stored revision.
-// secrets upserts named secret values for the group; clear_secrets removes
-// all stored secrets for the group.
-message UpdateRuntimeSettingRequest { string group_key = 1; string value_json = 2; map<string, string> secrets = 3; bool clear_secrets = 4; int64 expected_revision = 5; }
+message UpdateRuntimeSettingRequest { string group_key = 1; string value_json = 2; int64 expected_revision = 5; }
 message UpdateRuntimeSettingResponse { RuntimeSetting setting = 1; }
 message ClusterMachine {
   string uid = 1; string name = 2; string os = 3; string arch = 4; string kubelet_version = 5;
@@ -216,9 +208,7 @@ message EnvironmentCluster {
   string cluster_name = 2;
   bool is_default = 3;
 }
-// Deployment environment: one or more runtime clusters + optional build cluster
-// + registry + base domain combination applications are deployed into. The
-// built-in default environment carries the former instance-wide execution policy.
+// An environment binds one or more runtime clusters to registry and domain settings.
 message Environment {
   string id = 1;
   string slug = 2;
@@ -264,7 +254,6 @@ message UpdateEnvironmentRequest {
 message UpdateEnvironmentResponse { Environment environment = 1; }
 message DeleteEnvironmentRequest { string environment_id = 1; }
 message DeleteEnvironmentResponse {}
-// Move the built-in default marker to another environment atomically; the
-// previous default keeps serving existing deployments until re-promoted.
+// Switch the default atomically without moving existing deployments.
 message SetDefaultEnvironmentRequest { string environment_id = 1; }
 message SetDefaultEnvironmentResponse { Environment environment = 1; }

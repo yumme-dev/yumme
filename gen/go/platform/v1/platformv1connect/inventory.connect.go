@@ -135,8 +135,7 @@ type InventoryServiceClient interface {
 	// 验证输出仓库当前凭据版本：真实执行网络/认证探测（可选校验指定引用的读取），
 	// 全部通过才标记 verified_at/verified_revision，构建与部署以该标记为准；失败关闭不标记。
 	VerifyRegistry(context.Context, *connect.Request[v1.VerifyRegistryRequest]) (*connect.Response[v1.VerifyRegistryResponse], error)
-	// Grouped runtime instance settings: values are JSON documents keyed by
-	// group; readable by any logged-in identity, writable by global admins only.
+	// Instance administrators can read and update the retention group.
 	GetRuntimeSetting(context.Context, *connect.Request[v1.GetRuntimeSettingRequest]) (*connect.Response[v1.GetRuntimeSettingResponse], error)
 	UpdateRuntimeSetting(context.Context, *connect.Request[v1.UpdateRuntimeSettingRequest]) (*connect.Response[v1.UpdateRuntimeSettingResponse], error)
 	// 平台自身系统组件只读状态与容器日志（仅全局管理员可读，托管版可通过启动配置关闭）。
@@ -148,9 +147,7 @@ type InventoryServiceClient interface {
 	CheckPlatformUpgrade(context.Context, *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error)
 	// Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
 	TriggerPlatformUpgrade(context.Context, *connect.Request[v1.TriggerPlatformUpgradeRequest]) (*connect.Response[v1.TriggerPlatformUpgradeResponse], error)
-	// Deployment environments: named cluster/build/registry/domain targets an
-	// application can be deployed into. The built-in default environment
-	// (slug "prod") cannot be created or deleted, only updated in place.
+	// An instance may have no environments. The default is selected by is_default.
 	ListEnvironments(context.Context, *connect.Request[v1.ListEnvironmentsRequest]) (*connect.Response[v1.ListEnvironmentsResponse], error)
 	CreateEnvironment(context.Context, *connect.Request[v1.CreateEnvironmentRequest]) (*connect.Response[v1.CreateEnvironmentResponse], error)
 	UpdateEnvironment(context.Context, *connect.Request[v1.UpdateEnvironmentRequest]) (*connect.Response[v1.UpdateEnvironmentResponse], error)
@@ -510,8 +507,7 @@ type InventoryServiceHandler interface {
 	// 验证输出仓库当前凭据版本：真实执行网络/认证探测（可选校验指定引用的读取），
 	// 全部通过才标记 verified_at/verified_revision，构建与部署以该标记为准；失败关闭不标记。
 	VerifyRegistry(context.Context, *connect.Request[v1.VerifyRegistryRequest]) (*connect.Response[v1.VerifyRegistryResponse], error)
-	// Grouped runtime instance settings: values are JSON documents keyed by
-	// group; readable by any logged-in identity, writable by global admins only.
+	// Instance administrators can read and update the retention group.
 	GetRuntimeSetting(context.Context, *connect.Request[v1.GetRuntimeSettingRequest]) (*connect.Response[v1.GetRuntimeSettingResponse], error)
 	UpdateRuntimeSetting(context.Context, *connect.Request[v1.UpdateRuntimeSettingRequest]) (*connect.Response[v1.UpdateRuntimeSettingResponse], error)
 	// 平台自身系统组件只读状态与容器日志（仅全局管理员可读，托管版可通过启动配置关闭）。
@@ -523,9 +519,7 @@ type InventoryServiceHandler interface {
 	CheckPlatformUpgrade(context.Context, *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error)
 	// Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
 	TriggerPlatformUpgrade(context.Context, *connect.Request[v1.TriggerPlatformUpgradeRequest]) (*connect.Response[v1.TriggerPlatformUpgradeResponse], error)
-	// Deployment environments: named cluster/build/registry/domain targets an
-	// application can be deployed into. The built-in default environment
-	// (slug "prod") cannot be created or deleted, only updated in place.
+	// An instance may have no environments. The default is selected by is_default.
 	ListEnvironments(context.Context, *connect.Request[v1.ListEnvironmentsRequest]) (*connect.Response[v1.ListEnvironmentsResponse], error)
 	CreateEnvironment(context.Context, *connect.Request[v1.CreateEnvironmentRequest]) (*connect.Response[v1.CreateEnvironmentResponse], error)
 	UpdateEnvironment(context.Context, *connect.Request[v1.UpdateEnvironmentRequest]) (*connect.Response[v1.UpdateEnvironmentResponse], error)

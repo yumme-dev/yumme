@@ -112,6 +112,8 @@ function mockTransport(overrides?: (methodName: string, message: Record<string, 
               }
             : method.name === "ListApplicationEnvironments"
               ? { environments: [prodEnv, stagingEnv] }
+              : method.name === "ListApplicationDeployments"
+                ? { deployments: [{ id: `deployment-${req.environmentId}`, environmentId: req.environmentId, slug: "default", name: "默认部署", status: "ACTIVE" }] }
               : method.name === "GetRuntimeStatus"
                 ? {
                     status: {
@@ -214,6 +216,7 @@ describe("多环境切换、环境作用域与一键晋级", () => {
     });
 
     const user = userEvent.setup();
+    await screen.findByRole("combobox", { name: "切换部署实例" });
     const promoteButton = await screen.findByRole("button", { name: "晋级" });
     // Source PROMOTE badge is visible alongside the action button.
     expect(screen.getAllByText("晋级").length).toBeGreaterThanOrEqual(2);
@@ -396,7 +399,7 @@ describe("多环境切换、环境作用域与一键晋级", () => {
     });
   });
 
-  it("备份页将当前环境 ID 透传到 GetBackupPolicy、ListBackups、ListRestores 与 createBackup", async () => {
+  it("备份页将当前部署 ID 透传到 GetBackupPolicy、ListBackups、ListRestores 与 createBackup", async () => {
     const { calls } = mockTransport((method) => {
       if (method === "GetBackupPolicy") {
         return {
@@ -428,9 +431,9 @@ describe("多环境切换、环境作用域与一键晋级", () => {
     mount("/w/w1/apps/api/backups?env=staging");
 
     await waitFor(() => {
-      expect(calls.GetBackupPolicy?.some((req) => req.environmentId === "env-staging")).toBe(true);
-      expect(calls.ListBackups?.some((req) => req.environmentId === "env-staging")).toBe(true);
-      expect(calls.ListRestores?.some((req) => req.environmentId === "env-staging")).toBe(true);
+      expect(calls.GetBackupPolicy?.some((req) => req.deploymentId === "deployment-env-staging")).toBe(true);
+      expect(calls.ListBackups?.some((req) => req.deploymentId === "deployment-env-staging")).toBe(true);
+      expect(calls.ListRestores?.some((req) => req.deploymentId === "deployment-env-staging")).toBe(true);
     });
 
     const user = userEvent.setup();
@@ -441,7 +444,7 @@ describe("多环境切换、环境作用域与一键晋级", () => {
         expect.objectContaining({
           workspaceId: "w1",
           applicationId: "a1",
-          environmentId: "env-staging",
+          deploymentId: "deployment-env-staging",
         }),
       );
     });

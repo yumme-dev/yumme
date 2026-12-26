@@ -202,12 +202,7 @@ func (s *Service) issue(cluster clusterRecord, request *x509.CertificateRequest,
 		return certificateRecord{}, IssuedCertificate{}, err
 	}
 	certificateHash := sha256.Sum256(der)
-	publicDER, err := x509.MarshalPKIXPublicKey(request.PublicKey)
-	if err != nil {
-		return certificateRecord{}, IssuedCertificate{}, err
-	}
-	publicHash := sha256.Sum256(publicDER)
-	record := certificateRecord{Serial: serial.Text(16), ClusterID: cluster.ID, WorkerID: cluster.WorkerID, CertificateSHA256: hex.EncodeToString(certificateHash[:]), PublicKeySHA256: hex.EncodeToString(publicHash[:]), NotBefore: template.NotBefore, NotAfter: template.NotAfter, RotatedFrom: rotated}
+	record := certificateRecord{Serial: serial.Text(16), ClusterID: cluster.ID, WorkerID: cluster.WorkerID, CertificateSHA256: hex.EncodeToString(certificateHash[:]), NotBefore: template.NotBefore, NotAfter: template.NotAfter, RotatedFrom: rotated}
 	issued := IssuedCertificate{Identity: identity(record), CertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), CACertificatePEM: bytes.Clone(s.caPEM), NotBefore: record.NotBefore, RotateAfter: record.NotAfter.Add(-RotationWindow)}
 	return record, issued, nil
 }

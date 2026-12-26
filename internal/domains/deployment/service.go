@@ -72,8 +72,8 @@ const (
 // runtimeMetricKey is the metric idempotency key: one pod's sample at one
 // millisecond collection instant within one environment deployment slot.
 type runtimeMetricKey struct {
-	WorkspaceID, ApplicationID, EnvironmentID, DeploymentName, PodUID string
-	CollectedAtMillis                                                 int64
+	WorkspaceID, ApplicationID, EnvironmentID, DeploymentID, PodUID string
+	CollectedAtMillis                                               int64
 }
 
 // runtimeMetricFacts are the comparable sample facts of one stored metric
@@ -170,7 +170,7 @@ func fingerprint(value any) string {
 	return hex.EncodeToString(sum[:])
 }
 func validateChange(expected Expected, key string) error {
-	if expected.Generation < 0 || expected.ConfigRevision < 0 || len(key) == 0 || len(key) > 128 || strings.TrimSpace(key) != key || strings.ContainsAny(key, "\x00\r\n") {
+	if expected.Generation < 0 || expected.ConfigRevision < 0 || !store.ValidIdempotencyKey(key) {
 		return authorization.ErrInvalid
 	}
 	return nil
@@ -181,12 +181,25 @@ func lockApplication(tx *gorm.DB, ws, app string) error {
 }
 func readState(tx *gorm.DB, ws, app, envID, deployName string) (stateRecord, error) {
 	deployName = naming.NormalizeDeploymentSlug(deployName)
-	v := stateRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: envID, DeploymentName: deployName, DesiredState: Run, ObservedState: "NOT_DEPLOYED"}
-	err := tx.First(&v, "workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", ws, app, envID, deployName).Error
+	slot, err := inventory.ResolveDeployment(tx, ws, app, envID, deployName, false)
+	if err != nil {
+		return stateRecord{}, err
+	}
+	v := stateRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: envID, DeploymentID: slot.ID, DeploymentName: deployName, DesiredState: Run, ObservedState: "NOT_DEPLOYED"}
+	err = tx.First(&v, "workspace_id = ? AND application_id = ? AND deployment_id = ?", ws, app, slot.ID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return v, nil
 	}
 	return v, err
+}
+
+func readStateByDeploymentID(tx *gorm.DB, ws, app, deploymentID string) (stateRecord, bool, error) {
+	var v stateRecord
+	err := tx.First(&v, "workspace_id = ? AND application_id = ? AND deployment_id = ?", ws, app, deploymentID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return stateRecord{}, false, nil
+	}
+	return v, err == nil, err
 }
 
 // checkExpected 经运行配置域接口核对最新版本（含未确认草稿，语义与原直查一致），
@@ -208,21 +221,16 @@ func readRelease(tx *gorm.DB, ws, app, id string) (releaseRecord, error) {
 }
 func readReleaseInSlot(tx *gorm.DB, ws, app, envID, deployName, id string) (releaseRecord, error) {
 	var v releaseRecord
-	err := tx.First(&v, "workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ? AND id = ?", ws, app, envID, naming.NormalizeDeploymentSlug(deployName), id).Error
+	slot, err := inventory.ResolveDeployment(tx, ws, app, envID, deployName, false)
+	if err != nil {
+		return v, err
+	}
+	err = tx.First(&v, "workspace_id = ? AND application_id = ? AND deployment_id = ? AND id = ?", ws, app, slot.ID, id).Error
 	return v, missing(err)
 }
 
-// idempotencyAction scopes the shared idempotency_keys business key
-// (workspace, actor, action, key) to one application, deployment action,
-// environment and deployment slot, mirroring the per-application key columns
-// this domain used before the unified table: concurrent operations on the
-// "default" and "worker" slots of one environment never collide.
-func idempotencyAction(action, applicationID string, env envSpec, deployName string) string {
-	key := "deployment." + strings.ToLower(action) + ":" + applicationID
-	if !(env.IsDefault || env.ID == "") {
-		key += ":" + env.ID
-	}
-	return key + ":" + naming.NormalizeDeploymentSlug(deployName)
+func idempotencyAction(action, deploymentID string) string {
+	return "deployment." + strings.ToLower(action) + ":" + deploymentID
 }
 
 // deploymentFingerprint freezes the request payload (action, input, rollback
@@ -281,7 +289,7 @@ func (s *Service) latestConfigRevision(tx *gorm.DB, ws, app, envID, deploySlug s
 		return 0, false, ErrNotReady
 	}
 	// The slot-aware runtime config contract is required on the interface;
-	// ""/"0" resolve to the default environment and a blank slug resolves to
+	// "" resolves to the default environment and a blank slug resolves to
 	// the built-in "default" deployment inside the runtime config domain.
 	return s.configs.LatestRevisionForSlot(tx, ws, app, envID, deploySlug)
 }
@@ -316,6 +324,7 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 	var snapshot ArtifactSnapshot
 	var selected releaseRecord
 	var duplicate bool
+	resolvedID := in.DeploymentID
 	read := func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, ws, app, authorization.DeploymentWrite); err != nil {
 			return err
@@ -328,12 +337,15 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if err != nil {
 			return err
 		}
-		// 提前校验部署槽位存在且 ACTIVE：未知槽位报 ErrNotFound、删除中的槽位
-		// 报「正在删除」，而不是深层期望校验的泛化冲突。
-		if err := requireDeploymentSlot(tx, app, env, deploy); err != nil {
+		slot, err := inventory.ResolveDeployment(tx, ws, app, env.ID, deploy, true)
+		if err != nil {
 			return err
 		}
-		idempAction := idempotencyAction(action, app, env, deploy)
+		if resolvedID != "" && resolvedID != slot.ID {
+			return authorization.ErrConflict
+		}
+		resolvedID = slot.ID
+		idempAction := idempotencyAction(action, slot.ID)
 		result, duplicate, err = existing(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash)
 		if err != nil || duplicate {
 			return err
@@ -368,7 +380,15 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if err != nil {
 			return err
 		}
-		idempAction := idempotencyAction(action, app, env, deploy)
+		slot, err := inventory.ResolveDeployment(tx, ws, app, env.ID, deploy, true)
+		if err != nil {
+			return err
+		}
+		if resolvedID != "" && resolvedID != slot.ID {
+			return authorization.ErrConflict
+		}
+		resolvedID = slot.ID
+		idempAction := idempotencyAction(action, slot.ID)
 		result, duplicate, err = existing(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash)
 		if err != nil || duplicate {
 			return err
@@ -430,7 +450,7 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 			state.DefaultDomain = placement.DefaultDomain
 		}
 		domains := releaseDomains(material.View, placement)
-		if err = claimDomains(tx, ws, app, env.ID, deploy, placement.DefaultDomain, domains); err != nil {
+		if err = claimDomains(tx, ws, app, env.ID, slot.ID, deploy, placement.DefaultDomain, domains); err != nil {
 			return err
 		}
 		// Rollback copies the target release's frozen replica count; deploy
@@ -439,7 +459,7 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if action == Rollback {
 			releaseReplicas = runtimeconfig.EffectiveReplicas(selected.Replicas)
 		}
-		release := releaseRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: env.ID, DeploymentName: deploy, BuildID: optional(snapshot.ID), RuntimeConfigRevision: in.RuntimeConfigRevision, RegistryID: optional(snapshot.RegistryID), Repository: snapshot.Repository, Digest: snapshot.Digest, Platform: snapshot.Platform, ImageRef: snapshot.ImageRef, Replicas: releaseReplicas, PlacementSnapshot: placement, Domains: domains, PreviousServingID: state.ServingReleaseID, RollbackOf: optional(target), Source: action, AutoRecoveryEnabled: autoRecovery, CreatedBy: current.UserID}
+		release := releaseRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: env.ID, DeploymentName: deploy, DeploymentID: slot.ID, BuildID: optional(snapshot.ID), RuntimeConfigRevision: in.RuntimeConfigRevision, RegistryID: optional(snapshot.RegistryID), Repository: snapshot.Repository, Digest: snapshot.Digest, Platform: snapshot.Platform, ImageRef: snapshot.ImageRef, Replicas: releaseReplicas, PlacementSnapshot: placement, Domains: domains, PreviousServingID: state.ServingReleaseID, RollbackOf: optional(target), Source: action, AutoRecoveryEnabled: autoRecovery, CreatedBy: current.UserID}
 		if err = tx.Create(&release).Error; err != nil {
 			return err
 		}
@@ -462,42 +482,25 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, deploySlug
 		return out, false, false, "", err
 	}
 	revision := env.Revision
-	policyCluster := env.DefaultClusterID
+
 	baseDomain := env.BaseDomain
 	resourceLimits := env.ResourceLimits
 	autoRecovery := env.AutoRecoveryEnabled
 	if expectedPolicy > 0 && revision != expectedPolicy {
 		return fail(authorization.ErrConflict)
 	}
-	// 应用级后缀与名称先读一次：部署槽位回退链与默认域名计算共用。
-	var appRow struct {
-		Name, AddressSuffix string
-	}
-	if err := tx.Model(&model.Application{}).Select("name", "address_suffix").Where("id = ?", app).Take(&appRow).Error; err != nil {
+	var appRow struct{ Name string }
+	if err := tx.Model(&model.Application{}).Select("name").Where("id = ?", app).Take(&appRow).Error; err != nil {
 		return fail(err)
 	}
-	// 部署槽位决定不可变运行位置：application_deployments 的 (environment_id,
-	// cluster_id) 绑定是权威事实，每个部署槽使用自己绑定的集群与独立地址后缀。
-	slotClusterID, slotSuffix, err := resolveDeploymentSlot(tx, app, env, deploySlug, appRow.AddressSuffix)
+	slot, err := inventory.ResolveDeployment(tx, ws, app, env.ID, deploySlug, true)
 	if err != nil {
 		return fail(err)
 	}
-	if slotClusterID != "" {
-		// 失败关闭：显式绑定的槽位集群必须仍挂在环境的 environment_clusters
-		// 关联上，未绑定的集群不能承接发布。
-		bound, err := inventory.EnvironmentHasCluster(tx, env.ID, slotClusterID)
-		if err != nil {
-			return fail(err)
-		}
-		if !bound {
-			return fail(invalid("目标部署绑定的集群不属于目标环境"))
-		}
-	}
+	slotClusterID, slotSuffix := slot.ClusterID, slot.AddressSuffix
 	frozen := placementFrozen(state)
 	clusterID := slotClusterID
-	if clusterID == "" {
-		clusterID = policyCluster
-	}
+
 	if frozen {
 		// 位置已冻结：资格校验针对冻结集群，策略换集群不迁移既有应用。
 		clusterID = text(state.ClusterID)
@@ -524,10 +527,7 @@ func (s *Service) placement(tx *gorm.DB, ws, app string, env envSpec, deploySlug
 	}
 	out = Placement{WorkspaceID: ws, ApplicationID: app, ClusterID: cluster.ID, WorkerID: cluster.WorkerID, ClusterUID: cluster.ClusterUID, PolicyRevision: revision, RuntimeType: config.Type}
 	if config.Type == runtimeconfig.TypeHTTP {
-		// 默认地址：默认环境为 <应用名>-<地址后缀>.<根域名>；非默认环境为
-		// <应用名>-<环境标识>-<地址后缀>.<根域名>。地址后缀属于部署槽位
-		// （application_deployments 独立后缀，默认槽位回退应用/环境链），
-		// 公共域名不含部署标识。
+		// Only the default environment omits its slug. Each deployment owns its suffix.
 		domain, err := runtimeconfig.CanonicalDomain(inventory.DefaultDomainForEnv(appRow.Name, slotSuffix, inventory.EnvironmentView{Slug: env.Slug, IsDefault: env.IsDefault, BaseDomain: baseDomain}))
 		if err != nil {
 			return fail(ErrNotReady)
@@ -551,14 +551,14 @@ func releaseDomains(config runtimeconfig.View, placement Placement) []string {
 	return slices.Compact(domains)
 }
 
-func claimDomains(tx *gorm.DB, ws, app, envID, deployName, defaultDomain string, domains []string) error {
+func claimDomains(tx *gorm.DB, ws, app, envID, deploymentID, deployName, defaultDomain string, domains []string) error {
 	deployName = naming.NormalizeDeploymentSlug(deployName)
 	for _, domain := range domains {
 		canonical, err := runtimeconfig.CanonicalDomain(domain)
 		if err != nil || canonical != domain {
 			return invalid("发布域名不是规范DNS名称")
 		}
-		v := domainRecord{Domain: domain, WorkspaceID: ws, ApplicationID: app, EnvironmentID: envID, DeploymentName: deployName, IsDefault: domain == defaultDomain}
+		v := domainRecord{Domain: domain, WorkspaceID: ws, ApplicationID: app, EnvironmentID: envID, DeploymentName: deployName, DeploymentID: deploymentID, IsDefault: domain == defaultDomain}
 		if err = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&v).Error; err != nil {
 			return err
 		}
@@ -568,7 +568,7 @@ func claimDomains(tx *gorm.DB, ws, app, envID, deployName, defaultDomain string,
 		if err = tx.First(&occupied, "domain = ?", domain).Error; err != nil {
 			return err
 		}
-		if occupied.WorkspaceID != ws || occupied.ApplicationID != app || occupied.EnvironmentID != envID || occupied.DeploymentName != deployName {
+		if occupied.WorkspaceID != ws || occupied.ApplicationID != app || occupied.DeploymentID != deploymentID {
 			return fmt.Errorf("%w: 域名已被其他应用占用", authorization.ErrConflict)
 		}
 	}
@@ -577,9 +577,12 @@ func claimDomains(tx *gorm.DB, ws, app, envID, deployName, defaultDomain string,
 func newOperation(tx *gorm.DB, state *stateRecord, release releaseRecord, actor, action, idempAction, key, hash string, recoveryOf *string) (operationRecord, error) {
 	// next_dispatch_at 用数据库时钟写入：领取侧以 NOW() 比较，混合宿主机时钟会在
 	// 时钟偏差（如 Docker Desktop 虚拟机漂移）下让到期任务永远不可领取。
+	if state.DeploymentID == "" || state.DeploymentID != release.DeploymentID {
+		return operationRecord{}, authorization.ErrConflict
+	}
 	envID := release.EnvironmentID
 	deployName := naming.NormalizeDeploymentSlug(release.DeploymentName)
-	op := operationRecord{WorkspaceID: release.WorkspaceID, ApplicationID: release.ApplicationID, EnvironmentID: envID, DeploymentName: deployName, ReleaseID: release.ID, Generation: state.Generation + 1, Action: action, State: Queued, Active: true, RecoveryOf: recoveryOf, CreatedBy: actor}
+	op := operationRecord{WorkspaceID: release.WorkspaceID, ApplicationID: release.ApplicationID, EnvironmentID: envID, DeploymentName: deployName, DeploymentID: release.DeploymentID, ReleaseID: release.ID, Generation: state.Generation + 1, Action: action, State: Queued, RecoveryOf: recoveryOf, CreatedBy: actor}
 	if err := tx.Create(&op).Error; err != nil {
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && pg.Code == "23505" {
@@ -591,9 +594,10 @@ func newOperation(tx *gorm.DB, state *stateRecord, release releaseRecord, actor,
 	if err := store.RecordIdempotencyKey(tx, release.WorkspaceID, actor, idempAction, key, hash, op.ID, store.DefaultIdempotencyTTL); err != nil {
 		return op, err
 	}
-	if err := tx.Model(&op).Updates(map[string]any{"next_dispatch_at": gorm.Expr("NOW()"), "next_observation_at": gorm.Expr("NOW()")}).Error; err != nil {
+	if err := tx.Model(&op).Updates(map[string]any{"next_dispatch_at": gorm.Expr("NOW()")}).Error; err != nil {
 		return op, err
 	}
+
 	state.EnvironmentID = envID
 	state.DeploymentName = deployName
 	state.Generation = op.Generation
@@ -644,7 +648,11 @@ func (s *Service) BatchRuntimeStatuses(ctx context.Context, workspaceID string, 
 		return nil, err
 	}
 	var states []stateRecord
-	if err := db.Where("workspace_id = ? AND application_id IN ? AND environment_id = ?", workspaceID, appIDs, defaultEnv.ID).Find(&states).Error; err != nil {
+	if err := db.Table("application_runtime_states AS s").
+		Select("s.*").
+		Joins("JOIN application_deployments d ON d.id = s.deployment_id").
+		Where("d.workspace_id = ? AND d.application_id IN ? AND d.environment_id = ? AND d.slug = ? AND d.status = 'ACTIVE'", workspaceID, appIDs, defaultEnv.ID, naming.DefaultDeploymentSlug).
+		Find(&states).Error; err != nil {
 		return nil, err
 	}
 	releaseIDs := make([]string, 0, len(states))

@@ -3,7 +3,6 @@ package build
 import (
 	"time"
 
-	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 )
 
@@ -12,7 +11,6 @@ type buildRecord struct {
 	WorkspaceID, ApplicationID string
 	ActorID                    string
 	ActorAuthVersion           int64
-	TokenID                    *string
 	// SourceSnapshotID is NULL for GIT builds (source_origin_check constraint).
 	SourceSnapshotID *string
 	SourceSHA256     string
@@ -26,14 +24,14 @@ type buildRecord struct {
 	// ClusterID stays NULL while QUEUED: the execution cluster is bound when a
 	// worker claims the shared queue, so any matching ready cluster in the pool
 	// can pick the build up (late binding).
-	ClusterID                 *string `gorm:"column:cluster_id"`
-	RegistryID                string
-	Repository, Tag, Platform string
-	ExecutionSnapshot         inventory.ExecutionSummary `gorm:"serializer:json;type:jsonb"`
-	AutoDeploy                bool
+	ClusterID            *string `gorm:"column:cluster_id"`
+	RegistryID           string
+	Repository, Platform string
+	ClaimedClusterName   string  `gorm:"column:claimed_cluster_name"`
+	DeploymentID         *string `gorm:"column:deployment_id"`
 	// AutoDeployHandled marks the build's auto-deploy as consumed so the
-	// candidate scan stops returning it; AutoDeploy stays untouched so build
-	// history preserves whether auto-deploy was requested.
+	// candidate scan stops returning it; RuntimeConfigRevision stays untouched
+	// so build history preserves whether auto-deploy was requested.
 	AutoDeployHandled                                 bool `gorm:"column:auto_deploy_handled"`
 	RuntimeConfigRevision                             *int64
 	ExpectedServingRelease                            *string `gorm:"column:expected_serving_release"`
@@ -42,7 +40,7 @@ type buildRecord struct {
 	State, Stage, DesiredState, StopReason, ErrorCode string
 	QueueReason                                       string
 	Version                                           int64
-	// Artifact facts live directly on the build row in the 30-table baseline
+	// Artifact facts live directly on the build row in the schema
 	// (artifact_digest/artifact_state/artifact_verified_at); there is no
 	// build_artifacts table.
 	ArtifactDigest     string
@@ -51,8 +49,9 @@ type buildRecord struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	DeadlineAt         time.Time
-	StartedAt          *time.Time
 	FinishedAt         *time.Time
+	CreatedBy          *string `gorm:"column:created_by;default:null"`
+	UpdatedBy          *string `gorm:"column:updated_by;default:null"`
 }
 
 func (buildRecord) TableName() string { return "builds" }
@@ -61,13 +60,15 @@ type attemptRecord struct {
 	ID                                    string `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID, ApplicationID, BuildID   string
 	ClusterID, WorkerID, JobName, JobUID  string
-	Occupied                              bool
 	EventSeq                              int64
 	LastEventHash                         string
 	DispatchCount                         int
 	NextDispatchAt                        time.Time
 	LastEventAt, ReconcilingAt, StoppedAt *time.Time
 	CreatedAt                             time.Time
+	UpdatedAt                             time.Time `gorm:"column:updated_at"`
+	CreatedBy                             *string   `gorm:"column:created_by;default:null"`
+	UpdatedBy                             *string   `gorm:"column:updated_by;default:null"`
 }
 
 func (attemptRecord) TableName() string { return "build_attempts" }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 )
 
 func TestEnvironmentCRUDAuthAndAudit(t *testing.T) {
@@ -191,7 +192,7 @@ func TestEnvironmentCRUDAuthAndAudit(t *testing.T) {
 
 	// Unbinding a cluster with an active runtime state must be rejected: the
 	// state row is placed on clusterB with desired_state RUN (default).
-	if err := env.db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain) VALUES (201, 301, ?, ?, 'worker-b', 'uid-worker-b', 1, 'HTTP', 'gateway-k7m2x9.staging.example.com')`, staging.ID, clusterB.ID).Error; err != nil {
+	if err := env.db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, deployment_id) VALUES (201, 301, ?, ?, 'worker-b', 'uid-worker-b', 1, 'HTTP', 'gateway-k7m2x9.staging.example.com', 1)`, staging.ID, clusterB.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	_, unbindErr := env.service.UpdateEnvironment(ctx, env.root, staging.ID, UpdateEnvironmentInput{
@@ -226,7 +227,7 @@ func TestEnvironmentCRUDAuthAndAudit(t *testing.T) {
 	}
 
 	// Cannot delete environment referenced by non-NOT_DEPLOYED runtime state.
-	if err := env.db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, observed_state) VALUES (201, 301, ?, 'RUNNING')`, staging.ID).Error; err != nil {
+	if err := env.db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, observed_state, deployment_id) VALUES (201, 301, ?, 'RUNNING', 1)`, staging.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := env.service.DeleteEnvironment(ctx, env.root, staging.ID); !errors.Is(err, authorization.ErrConflict) {
@@ -237,7 +238,7 @@ func TestEnvironmentCRUDAuthAndAudit(t *testing.T) {
 	}
 
 	// Cannot delete environment still referenced by application_environments.
-	if err := env.db.Exec(`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix, status) VALUES (201, 301, ?, 'abc123', 'ACTIVE')`, staging.ID).Error; err != nil {
+	if err := env.db.Exec(`INSERT INTO application_environments (workspace_id, application_id, environment_id, status) VALUES (201, 301, ?, 'ACTIVE')`, staging.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := env.service.DeleteEnvironment(ctx, env.root, staging.ID); !errors.Is(err, authorization.ErrConflict) {
@@ -341,11 +342,11 @@ func TestDefaultDomainForEnv(t *testing.T) {
 			want:   "gateway-staging-z9y8x7.staging.example.com",
 		},
 		{
-			name:   "prod slug keeps backward-compatible format even if not default",
+			name:   "prod follows non-default domain rules",
 			app:    "gateway",
 			suffix: "k7m2x9",
 			env:    EnvironmentView{Slug: "prod", BaseDomain: "apps.example.com", IsDefault: false},
-			want:   "gateway-k7m2x9.apps.example.com",
+			want:   "gateway-prod-k7m2x9.apps.example.com",
 		},
 		{
 			name:   "empty base domain returns empty",
@@ -470,6 +471,10 @@ func TestResolveForEnvMultiClusterAndSuffixOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	testkit.SeedDeployments(t, env.db)
+	if err := env.db.Exec("UPDATE application_deployments SET address_suffix='k7m2x9' WHERE application_id=301 AND slug='default'").Error; err != nil {
+		t.Fatal(err)
+	}
 	// Default resolution (empty envIDOrSlug) uses prod.
 	prodSummary, err := env.service.ResolveRuntime(ctx, env.viewer, "201", "301", prodEnv.Revision)
 	if err != nil || !prodSummary.Ready {
@@ -511,8 +516,7 @@ func TestResolveForEnvMultiClusterAndSuffixOverride(t *testing.T) {
 		t.Fatalf("prod must not contain clusterStaging = %v, %v", ok, err)
 	}
 
-	// Application-specific address suffix in application_environments overrides applications.address_suffix.
-	if err := env.db.Exec(`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix, status) VALUES (201, 301, ?, 'z9y8x7', 'ACTIVE')`, stagingEnv.ID).Error; err != nil {
+	if err := env.db.Exec("UPDATE application_deployments SET address_suffix='z9y8x7' WHERE environment_id=? AND application_id=301", stagingEnv.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	stgWithBinding, err := env.service.ResolveRuntimeForSlot(ctx, env.viewer, "201", "301", "staging", "", 0)

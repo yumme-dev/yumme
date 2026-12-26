@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
-	"github.com/yumme-dev/yumme/internal/domains/build"
-	"github.com/yumme-dev/yumme/internal/lib/naming"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
+
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
 )
@@ -48,7 +48,7 @@ func (s *Service) prepareRelease(tx *gorm.DB, ws, app string, env envSpec, deplo
 			return selected, snapshot, runtimeconfig.View{}, err
 		}
 		var successful int64
-		if err := tx.Model(&operationRecord{}).Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ? AND release_id = ? AND state = ?", ws, app, env.ID, deploySlug, target, Succeeded).Count(&successful).Error; err != nil {
+		if err := tx.Model(&operationRecord{}).Where("workspace_id = ? AND application_id = ? AND deployment_id = ? AND release_id = ? AND state = ?", ws, app, selected.DeploymentID, target, Succeeded).Count(&successful).Error; err != nil {
 			return selected, snapshot, runtimeconfig.View{}, err
 		}
 		if successful == 0 {
@@ -64,10 +64,8 @@ func (s *Service) prepareRelease(tx *gorm.DB, ws, app string, env envSpec, deplo
 		if err != nil {
 			return selected, snapshot, runtimeconfig.View{}, err
 		}
-		// The platform here is only a placeholder: the runtime node's own
-		// platform (linux/amd64 or linux/arm64) is frozen after placement
-		// resolves in Preview and create.
-		snapshot = ArtifactSnapshot{WorkspaceID: ws, ApplicationID: app, Repository: repo, Digest: digest, Platform: build.Platform, ImageRef: in.ImageRef}
+		// Direct images take their platform from the selected runtime node.
+		snapshot = ArtifactSnapshot{WorkspaceID: ws, ApplicationID: app, Repository: repo, Digest: digest, ImageRef: in.ImageRef}
 		if in.RegistryID != "" {
 			registry, err := resolveDirectImageRegistry(tx, in.RegistryID, repo)
 			if err != nil {
@@ -131,7 +129,7 @@ func (s *Service) Preview(ctx context.Context, p authorization.Principal, ws, ap
 		if err != nil {
 			return err
 		}
-		if err := requireDeploymentSlot(tx, app, env, deploy); err != nil {
+		if _, err := inventory.ResolveDeployment(tx, ws, app, env.ID, deploy, true); err != nil {
 			return err
 		}
 		selected, prepared, config, err := s.prepareRelease(tx, ws, app, env, deploy, &in, target)
@@ -160,7 +158,7 @@ func (s *Service) Preview(ctx context.Context, p authorization.Principal, ws, ap
 		}
 		snapshot = prepared
 		result = PreviewResult{Artifact: prepared, DeploymentName: deploy, RuntimeConfigRevision: in.RuntimeConfigRevision, Domains: releaseDomains(config, placement)}
-		result.TLSStatus, err = previewDomainClaims(tx, ws, app, env.ID, deploy, result.Domains)
+		result.TLSStatus, err = previewDomainClaims(tx, ws, app, state.DeploymentID, result.Domains)
 		return err
 	})
 	if err != nil {
@@ -172,11 +170,11 @@ func (s *Service) Preview(ctx context.Context, p authorization.Principal, ws, ap
 	return result, nil
 }
 
-func previewDomainClaims(tx *gorm.DB, ws, app, envID, deployName string, domains []string) (string, error) {
+func previewDomainClaims(tx *gorm.DB, ws, app, deploymentID string, domains []string) (string, error) {
 	if len(domains) == 0 {
 		return "NOT_APPLICABLE", nil
 	}
-	deployName = naming.NormalizeDeploymentSlug(deployName)
+
 	var claims []domainRecord
 	if err := tx.Where("domain IN ?", domains).Find(&claims).Error; err != nil {
 		return "", err
@@ -187,7 +185,7 @@ func previewDomainClaims(tx *gorm.DB, ws, app, envID, deployName string, domains
 	}
 	secret := ""
 	for _, claim := range claims {
-		if claim.WorkspaceID != ws || claim.ApplicationID != app || claim.EnvironmentID != envID || claim.DeploymentName != deployName {
+		if claim.WorkspaceID != ws || claim.ApplicationID != app || claim.DeploymentID != deploymentID {
 			return "", fmt.Errorf("%w: 域名 %s 已被其他应用占用", authorization.ErrConflict, claim.Domain)
 		}
 		if claim.TLSSecretName == "" || (secret != "" && secret != claim.TLSSecretName) {

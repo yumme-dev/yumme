@@ -10,6 +10,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"gorm.io/gorm"
 )
 
@@ -425,7 +426,7 @@ func TestDeleteDeploymentGuards(t *testing.T) {
 	if _, err := service.DeleteDeployment(ctx, root, spaceAID, app.ID, dev.ID, "ghost", false); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("delete unknown = %v", err)
 	}
-	if err := db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_name, observed_state) VALUES (?, ?, ?, 'worker', 'RUNNING')`, spaceAID, app.ID, dev.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_name, observed_state, deployment_id) VALUES (?, ?, ?, 'worker', 'RUNNING', ?)`, spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "worker")).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.DeleteDeployment(ctx, root, spaceAID, app.ID, dev.ID, "worker", false); !errors.Is(err, authorization.ErrConflict) {
@@ -434,7 +435,7 @@ func TestDeleteDeploymentGuards(t *testing.T) {
 	if err := db.Exec(`UPDATE application_runtime_states SET observed_state = 'NOT_DEPLOYED' WHERE application_id = ? AND deployment_name = 'worker'`, app.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO deployment_operations (workspace_id, application_id, environment_id, deployment_name, release_id, generation, action, state, active) VALUES (?, ?, ?, 'worker', 901, 1, 'DEPLOY', 'APPLYING', true)`, spaceAID, app.ID, dev.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO deployment_operations (workspace_id, application_id, environment_id, deployment_name, release_id, generation, action, state, deployment_id) VALUES (?, ?, ?, 'worker', 901, 1, 'DEPLOY', 'APPLYING', ?)`, spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "worker")).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.DeleteDeployment(ctx, root, spaceAID, app.ID, dev.ID, "worker", false); !errors.Is(err, authorization.ErrConflict) {
@@ -466,10 +467,10 @@ func TestDeleteDeploymentNeverDeployedHardDeleteAndSlugReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Seed claims and config revisions the never-deployed path must release.
-	if err := db.Exec(`INSERT INTO application_domain_claims (domain, workspace_id, application_id, environment_id, deployment_name) VALUES ('worker.example.com', ?, ?, ?, 'worker')`, spaceAID, app.ID, dev.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO application_domain_claims (domain, workspace_id, application_id, environment_id, deployment_name, deployment_id) VALUES ('worker.example.com', ?, ?, ?, 'worker', ?)`, spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "worker")).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, spec) VALUES (?, ?, ?, 'worker', 1, '{}'::jsonb)`, spaceAID, app.ID, dev.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, spec, deployment_id) VALUES (?, ?, ?, 'worker', 1, '{}'::jsonb, ?)`, spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "worker")).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -527,13 +528,13 @@ func TestDeleteDeploymentStoppedSlotRunsPerDeploymentCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate a previously deployed, now stopped slot with frozen placement.
-	if err := db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_name, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, serving_release_id, observed_state, desired_replicas, ready_replicas) VALUES (?, ?, ?, 'worker', ?, 'w-dev', 'uid-dev', 1, 'HTTP', 'api-svc-worker.dev-space-a.svc.cluster.local', 901, 'STOPPED', 2, 0)`, spaceAID, app.ID, dev.ID, worker.ClusterID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_name, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, serving_release_id, observed_state, desired_replicas, ready_replicas, deployment_id) VALUES (?, ?, ?, 'worker', ?, 'w-dev', 'uid-dev', 1, 'HTTP', 'api-svc-worker.dev-space-a.svc.cluster.local', 901, 'STOPPED', 2, 0, ?)`, spaceAID, app.ID, dev.ID, worker.ClusterID, testkit.DeploymentID(t, db, app.ID, dev.ID, "worker")).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, spec) VALUES (?, ?, ?, 'worker', 1, '{}'::jsonb)`, spaceAID, app.ID, dev.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, spec, deployment_id) VALUES (?, ?, ?, 'worker', 1, '{}'::jsonb, ?)`, spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "worker")).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO application_domain_claims (domain, workspace_id, application_id, environment_id, deployment_name) VALUES ('worker.example.com', ?, ?, ?, 'worker')`, spaceAID, app.ID, dev.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO application_domain_claims (domain, workspace_id, application_id, environment_id, deployment_name, deployment_id) VALUES ('worker.example.com', ?, ?, ?, 'worker', ?)`, spaceAID, app.ID, dev.ID, testkit.DeploymentID(t, db, app.ID, dev.ID, "worker")).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -554,18 +555,18 @@ func TestDeleteDeploymentStoppedSlotRunsPerDeploymentCleanup(t *testing.T) {
 	}
 	var jobRow struct {
 		State         string `gorm:"column:state"`
-		Deployment    string `gorm:"column:deployment_name"`
+		Deployment    string `gorm:"column:deployment_id"`
 		ClusterID     string `gorm:"column:cluster_id"`
 		ClusterUID    string `gorm:"column:cluster_uid"`
 		DeleteVolumes bool   `gorm:"column:delete_volumes"`
 	}
 	if err := db.Table("application_cleanup_jobs").
-		Select("state, deployment_name, cluster_id, cluster_uid, delete_volumes").
-		Where("workspace_id = ? AND application_id = ? AND deployment_name = 'worker'", spaceAID, app.ID).
+		Select("state, deployment_id, cluster_id, cluster_uid, delete_volumes").
+		Where("workspace_id = ? AND application_id = ? AND deployment_id = ?", spaceAID, app.ID, worker.ID).
 		Take(&jobRow).Error; err != nil {
 		t.Fatal(err)
 	}
-	if jobRow.State != application.CleanupPending || jobRow.Deployment != "worker" || jobRow.ClusterID != worker.ClusterID || jobRow.ClusterUID != "uid-dev" || jobRow.DeleteVolumes {
+	if jobRow.State != application.CleanupPending || jobRow.Deployment != worker.ID || jobRow.ClusterID != worker.ClusterID || jobRow.ClusterUID != "uid-dev" || jobRow.DeleteVolumes {
 		t.Fatalf("unexpected per-deployment cleanup job = %+v", jobRow)
 	}
 	// Re-request while PENDING is idempotent and does not duplicate the job.
@@ -709,11 +710,11 @@ func TestDisableEnvironmentRequiresExtraDeploymentsRemoved(t *testing.T) {
 	}
 }
 
-// TestListDeploymentsOrderingEnrichmentAndSyntheticDefault proves ordering
+// TestListDeploymentsOrderingEnrichmentAndExplicitDefault proves ordering
 // (default first, then id ASC), per-slot enrichment from runtime state /
-// config revisions / active operations, the synthetic default view for apps
+// config revisions / active operations, the enabled default view for apps
 // created before the environment existed, and read authorization.
-func TestListDeploymentsOrderingEnrichmentAndSyntheticDefault(t *testing.T) {
+func TestListDeploymentsOrderingEnrichmentAndExplicitDefault(t *testing.T) {
 	db, service, root, alice := fixture(t)
 	ctx := context.Background()
 
@@ -727,33 +728,40 @@ func TestListDeploymentsOrderingEnrichmentAndSyntheticDefault(t *testing.T) {
 	}
 	prod, _, _ := setupEnvironments(t, db, root)
 
+	if list, err := service.ListDeployments(ctx, root, spaceAID, preApp.ID, "prod"); err != nil || len(list) != 0 {
+		t.Fatal(list, err)
+	}
+	slot, err := service.EnableEnvironment(ctx, root, spaceAID, preApp.ID, prod.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	list, err := service.ListDeployments(ctx, root, spaceAID, preApp.ID, "prod")
 	if err != nil || len(list) != 1 {
-		t.Fatalf("synthetic list = %#v, %v", list, err)
+		t.Fatalf("enabled list = %#v, %v", list, err)
 	}
-	synthetic := list[0]
-	if synthetic.Slug != "default" || synthetic.ClusterID != prod.DefaultClusterID || synthetic.ClusterName != "生产集群" || synthetic.AddressSuffix != preApp.AddressSuffix {
-		t.Fatalf("unexpected synthetic default = %+v", synthetic)
+	enabled := list[0]
+	if enabled.Slug != "default" || enabled.ClusterID != prod.DefaultClusterID || enabled.ClusterName != "生产集群" || enabled.AddressSuffix != slot.AddressSuffix {
+		t.Fatalf("unexpected enabled default = %+v", enabled)
 	}
-	if synthetic.DefaultDomain != "legacy-app-"+preApp.AddressSuffix+".apps.example.com" || synthetic.InternalHost != "legacy-app-default.prod-space-a.svc.cluster.local" {
-		t.Fatalf("synthetic hosts = %q / %q", synthetic.DefaultDomain, synthetic.InternalHost)
+	if enabled.DefaultDomain != "legacy-app-"+slot.AddressSuffix+".apps.example.com" || enabled.InternalHost != "legacy-app-default.prod-space-a.svc.cluster.local" {
+		t.Fatalf("enabled hosts = %q / %q", enabled.DefaultDomain, enabled.InternalHost)
 	}
-	if count := countDeployments(t, db, "application_id = ?", preApp.ID); count != 0 {
-		t.Fatalf("synthetic default must not be persisted, rows = %d", count)
+	if count := countDeployments(t, db, "application_id = ?", preApp.ID); count != 1 {
+		t.Fatalf("default must be persisted, rows = %d", count)
 	}
 
 	// Enrichment: runtime state, latest confirmed config revision, and an
 	// active operation on the default slot.
-	if err := db.Exec(`INSERT INTO application_releases (id, workspace_id, application_id, environment_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source) VALUES (801, ?, ?, ?, 2, 'nginx:alpine', 'linux/amd64', '{}'::jsonb, '[]'::jsonb, 'DEPLOY')`, spaceAID, preApp.ID, prod.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO application_releases (id, workspace_id, application_id, environment_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, deployment_id) VALUES (801, ?, ?, ?, 2, 'nginx:alpine', 'linux/amd64', '{}'::jsonb, '[]'::jsonb, 'DEPLOY', ?)`, spaceAID, preApp.ID, prod.ID, testkit.DeploymentID(t, db, preApp.ID, prod.ID, "default")).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_name, serving_release_id, observed_state, desired_replicas, ready_replicas) VALUES (?, ?, ?, 'default', 801, 'RUNNING', 3, 2)`, spaceAID, preApp.ID, prod.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_name, serving_release_id, observed_state, desired_replicas, ready_replicas, deployment_id) VALUES (?, ?, ?, 'default', 801, 'RUNNING', 3, 2, ?)`, spaceAID, preApp.ID, prod.ID, testkit.DeploymentID(t, db, preApp.ID, prod.ID, "default")).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, confirmed, spec) VALUES (?, ?, ?, 'default', 1, false, '{}'::jsonb), (?, ?, ?, 'default', 2, true, '{}'::jsonb)`, spaceAID, preApp.ID, prod.ID, spaceAID, preApp.ID, prod.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, confirmed, spec, deployment_id) VALUES (?, ?, ?, 'default', 1, false, '{}'::jsonb, ?), (?, ?, ?, 'default', 2, true, '{}'::jsonb, ?)`, spaceAID, preApp.ID, prod.ID, testkit.DeploymentID(t, db, preApp.ID, prod.ID, "default"), spaceAID, preApp.ID, prod.ID, testkit.DeploymentID(t, db, preApp.ID, prod.ID, "default")).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO deployment_operations (workspace_id, application_id, environment_id, deployment_name, release_id, generation, action, state, active) VALUES (?, ?, ?, 'default', 801, 1, 'DEPLOY', 'APPLYING', true)`, spaceAID, preApp.ID, prod.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO deployment_operations (workspace_id, application_id, environment_id, deployment_name, release_id, generation, action, state, deployment_id) VALUES (?, ?, ?, 'default', 801, 1, 'DEPLOY', 'APPLYING', ?)`, spaceAID, preApp.ID, prod.ID, testkit.DeploymentID(t, db, preApp.ID, prod.ID, "default")).Error; err != nil {
 		t.Fatal(err)
 	}
 	list, err = service.ListDeployments(ctx, root, spaceAID, preApp.ID, prod.ID)
@@ -812,14 +820,7 @@ func TestListDeploymentsOmitsDefaultDomainForTCPAndWorker(t *testing.T) {
 	if _, err := service.CreateDeployment(ctx, root, spaceAID, app.ID, application.CreateDeploymentInput{EnvironmentID: prod.ID, Slug: "web", Name: "Web"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, confirmed, spec) VALUES
-		(?, ?, ?, 'default', 1, true, '{"type":"TCP"}'::jsonb),
-		(?, ?, ?, 'worker', 1, true, '{"type":"WORKER"}'::jsonb),
-		(?, ?, ?, 'web', 1, true, '{"type":"HTTP"}'::jsonb)`,
-		spaceAID, app.ID, prod.ID,
-		spaceAID, app.ID, prod.ID,
-		spaceAID, app.ID, prod.ID,
-	).Error; err != nil {
+	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, confirmed, spec, deployment_id) VALUES (?, ?, ?, 'default', 1, true, '{"type":"TCP"}'::jsonb, ?), (?, ?, ?, 'worker', 1, true, '{"type":"WORKER"}'::jsonb, ?), (?, ?, ?, 'web', 1, true, '{"type":"HTTP"}'::jsonb, ?)`, spaceAID, app.ID, prod.ID, testkit.DeploymentID(t, db, app.ID, prod.ID, "default"), spaceAID, app.ID, prod.ID, testkit.DeploymentID(t, db, app.ID, prod.ID, "worker"), spaceAID, app.ID, prod.ID, testkit.DeploymentID(t, db, app.ID, prod.ID, "web")).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -839,5 +840,78 @@ func TestListDeploymentsOmitsDefaultDomainForTCPAndWorker(t *testing.T) {
 	}
 	if bySlug["web"].DefaultDomain == "" {
 		t.Fatalf("HTTP deployment must expose DefaultDomain")
+	}
+}
+
+func TestCleanupSeparatesSameSlugAndWaitsForAllClusters(t *testing.T) {
+	for _, whole := range []bool{false, true} {
+		label := "slot"
+		if whole {
+			label = "application"
+		}
+		t.Run(label, func(t *testing.T) {
+			db, svc, root, _ := fixture(t)
+			ctx := context.Background()
+			prod, dev, _ := setupEnvironments(t, db, root)
+			app, err := svc.Create(ctx, root, spaceAID, application.CreateInput{Name: "shared", IdempotencyKey: "shared"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.EnableEnvironment(ctx, root, spaceAID, app.ID, dev.ID); err != nil {
+				t.Fatal(err)
+			}
+			envs := []inventory.EnvironmentView{prod, dev}
+			for _, env := range envs {
+				slot, err := svc.CreateDeployment(ctx, root, spaceAID, app.ID, application.CreateDeploymentInput{EnvironmentID: env.ID, Slug: "worker", Name: "Worker"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Exec(`INSERT INTO application_runtime_states(workspace_id,application_id,environment_id,deployment_id,deployment_name,cluster_id,worker_id,cluster_uid,policy_revision,runtime_type,desired_state,observed_state)
+ VALUES (?,?,?,?,'worker',?,?,?,1,'HTTP','STOP','STOPPED')`, spaceAID, app.ID, env.ID, slot.ID, slot.ClusterID, "w-"+env.Slug, "uid-"+env.Slug).Error; err != nil {
+					t.Fatal(err)
+				}
+				if !whole {
+					if status, err := svc.DeleteDeployment(ctx, root, spaceAID, app.ID, env.ID, "worker", false); err != nil || status != application.CleanupPending {
+						t.Fatal(status, err)
+					}
+				}
+			}
+			if whole {
+				if err := svc.Archive(ctx, root, spaceAID, app.ID, 1); err != nil {
+					t.Fatal(err)
+				}
+				if status, err := svc.Delete(ctx, root, spaceAID, app.ID, 2); err != nil || status != application.CleanupPending {
+					t.Fatal(status, err)
+				}
+			} else if err := svc.Archive(ctx, root, spaceAID, app.ID, 1); !errors.Is(err, authorization.ErrConflict) {
+				t.Fatal("archive with pending cleanup", err)
+			}
+			for i, env := range envs {
+				w := application.CleanupWorker{ClusterID: env.DefaultClusterID, ClusterUID: "uid-" + env.Slug, ConnectionEpoch: 1}
+				claim, err := svc.ClaimCleanup(ctx, w)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !whole && (claim.EnvironmentSlug != env.Slug || claim.DeploymentName != "worker") {
+					t.Fatal("wrong cleanup target")
+				}
+				if err := svc.CompleteCleanup(ctx, w, claim.Lease, application.CleanupResult{Done: true}); err != nil {
+					t.Fatal(err)
+				}
+				var n int64
+				if err := db.Table("application_cleanup_jobs").Where("application_id=?", app.ID).Count(&n).Error; err != nil || n != int64(1-i) {
+					t.Fatalf("remaining jobs: %d %v", n, err)
+				}
+				if whole {
+					var status string
+					if err := db.Table("applications").Select("status").Where("id=?", app.ID).Take(&status).Error; err != nil || (status == "DELETED") != (i == 1) {
+						t.Fatal(status, err)
+					}
+					if err := db.Table("application_environments").Where("application_id=?", app.ID).Count(&n).Error; err != nil || (n == 0) != (i == 1) {
+						t.Fatal("binding count", n, err)
+					}
+				}
+			}
+		})
 	}
 }

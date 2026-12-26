@@ -1,9 +1,7 @@
 package workspace_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"strings"
 	"sync"
@@ -12,10 +10,8 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
-	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
-	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
 
@@ -26,16 +22,6 @@ const (
 	firstAppID  = "201"
 	secondAppID = "202"
 )
-
-// newTestKeyring 建立工作空间数据密钥环，主密钥为固定测试值。
-func newTestKeyring(t *testing.T, db *gorm.DB) *store.WorkspaceKeyring {
-	t.Helper()
-	box, err := security.NewSecretBox(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return store.NewWorkspaceKeyring(db, box)
-}
 
 func fixture(t *testing.T) (*gorm.DB, *workspace.Service, authorization.Principal, authorization.Principal) {
 	t.Helper()
@@ -49,7 +35,7 @@ func fixture(t *testing.T) (*gorm.DB, *workspace.Service, authorization.Principa
 	if err != nil {
 		t.Fatal(err)
 	}
-	return db, workspace.NewService(db, access, newTestKeyring(t, db)), authorization.Principal{UserID: rootUserID, AuthVersion: 1}, authorization.Principal{UserID: aliceUserID, AuthVersion: 1}
+	return db, workspace.NewService(db, access), authorization.Principal{UserID: rootUserID, AuthVersion: 1}, authorization.Principal{UserID: aliceUserID, AuthVersion: 1}
 }
 
 func TestCreateWorkspaceRequiresInstanceAdminAndUpdatesUseRevision(t *testing.T) {
@@ -71,11 +57,6 @@ func TestCreateWorkspaceRequiresInstanceAdminAndUpdatesUseRevision(t *testing.T)
 	var member model.WorkspaceMember
 	if err := db.First(&member, "workspace_id = ? AND user_id = ?", value.ID, root.UserID).Error; err != nil || member.Role != "admin" {
 		t.Fatalf("创建者管理员=%#v,%v", member, err)
-	}
-	// 创建空间必须同事务写入数据密钥，保存主密钥封装格式。
-	var stored model.Workspace
-	if err := db.First(&stored, "id = ?", value.ID).Error; err != nil || !strings.HasPrefix(stored.EncryptedDataKey, "ENC(v1.") {
-		t.Fatalf("创建空间必须生成数据密钥: %#v, %v", stored.EncryptedDataKey, err)
 	}
 	// 空间名（slug）创建后不可修改：改名请求被拒绝，且不消耗修订号。
 	if _, err := service.Update(ctx, root, value.ID, workspace.UpdateInput{Name: "改名", Slug: "space-b", ExpectedRevision: 1}); !errors.Is(err, authorization.ErrInvalid) {
@@ -120,10 +101,10 @@ func TestWorkspaceListsFilterMembershipBearerScopeAndPagination(t *testing.T) {
 	if err := db.Create(&model.WorkspaceMember{WorkspaceID: first.ID, UserID: alice.UserID, Role: "member"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.Application{ID: firstAppID, WorkspaceID: first.ID, Name: "gateway", AddressSuffix: "gw1002"}).Error; err != nil {
+	if err := db.Create(&model.Application{ID: firstAppID, WorkspaceID: first.ID, Name: "gateway"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.Application{ID: secondAppID, WorkspaceID: second.ID, Name: "gateway", AddressSuffix: "gw1003"}).Error; err != nil {
+	if err := db.Create(&model.Application{ID: secondAppID, WorkspaceID: second.ID, Name: "gateway"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&model.ApplicationMember{WorkspaceID: first.ID, ApplicationID: firstAppID, UserID: alice.UserID, Role: "viewer"}).Error; err != nil {
@@ -176,7 +157,7 @@ func TestMemberRemovalDropsApplicationGrantAndProtectsLastAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []any{&model.WorkspaceMember{WorkspaceID: space.ID, UserID: aliceUserID, Role: "member"}, &model.Application{ID: firstAppID, WorkspaceID: space.ID, Name: "gateway", AddressSuffix: "gw1001"}, &model.ApplicationMember{WorkspaceID: space.ID, ApplicationID: firstAppID, UserID: aliceUserID, Role: "viewer"}} {
+	for _, value := range []any{&model.WorkspaceMember{WorkspaceID: space.ID, UserID: aliceUserID, Role: "member"}, &model.Application{ID: firstAppID, WorkspaceID: space.ID, Name: "gateway"}, &model.ApplicationMember{WorkspaceID: space.ID, ApplicationID: firstAppID, UserID: aliceUserID, Role: "viewer"}} {
 		if err := db.Create(value).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -236,7 +217,7 @@ func TestConcurrentDemotionsCannotRemoveBothAdmins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := workspace.NewService(db, otherAccess, newTestKeyring(t, db))
+	other := workspace.NewService(db, otherAccess)
 	start := make(chan struct{})
 	results := make(chan error, 2)
 	var workers sync.WaitGroup
@@ -391,7 +372,7 @@ func TestArchiveWorkspaceRequiresAllApplicationsArchived(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := model.Application{WorkspaceID: value.ID, Name: "gateway", AddressSuffix: "axk101", Status: model.ResourceActive, Revision: 1}
+	app := model.Application{WorkspaceID: value.ID, Name: "gateway", Status: model.ResourceActive, Revision: 1}
 	if err := db.Create(&app).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -421,9 +402,9 @@ func TestWorkspaceActiveApplicationCounts(t *testing.T) {
 		t.Fatalf("new workspaces must report 0 active apps: empty=%d multi=%d", emptySpace.ActiveApplicationCount, multiSpace.ActiveApplicationCount)
 	}
 	apps := []model.Application{
-		{WorkspaceID: multiSpace.ID, Name: "api", AddressSuffix: "api101", Status: model.ResourceActive, Revision: 1},
-		{WorkspaceID: multiSpace.ID, Name: "web", AddressSuffix: "web102", Status: model.ResourceActive, Revision: 1},
-		{WorkspaceID: multiSpace.ID, Name: "old", AddressSuffix: "old103", Status: model.ResourceArchived, Revision: 1},
+		{WorkspaceID: multiSpace.ID, Name: "api", Status: model.ResourceActive, Revision: 1},
+		{WorkspaceID: multiSpace.ID, Name: "web", Status: model.ResourceActive, Revision: 1},
+		{WorkspaceID: multiSpace.ID, Name: "old", Status: model.ResourceArchived, Revision: 1},
 	}
 	for i := range apps {
 		if err := db.Create(&apps[i]).Error; err != nil {

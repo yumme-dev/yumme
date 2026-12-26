@@ -17,13 +17,12 @@ import (
 // （模拟多个控制面实例）无需数据库协调就得到同一把密钥，EnsureInstanceKey 只是
 // 预热缓存，不产生任何写入。
 func TestInstanceKeyDerivationIsDeterministicAndShared(t *testing.T) {
-	db := openIsolatedStore(t)
-	box, first := newTestKeyring(t, db)
-	second := NewWorkspaceKeyring(db, box)
+	box, first := newTestKeyring(t)
+	second := NewInstanceKeyring(box)
 	ctx := context.Background()
 
 	ciphertexts := map[string]bool{}
-	for _, keyring := range []*WorkspaceKeyring{first, second} {
+	for _, keyring := range []*InstanceKeyring{first, second} {
 		if err := keyring.EnsureInstanceKey(ctx, model.InstanceKeyAccounts); err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +45,7 @@ func TestInstanceKeyDerivationIsDeterministicAndShared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	direct, err := security.NewWorkspaceCipher(dataKey)
+	direct, err := security.NewFieldCipher(dataKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +60,7 @@ func TestInstanceKeyDerivationIsDeterministicAndShared(t *testing.T) {
 	}
 
 	// 派生不依赖数据库：没有 db 句柄的密钥环同样能取到实例密钥。
-	nilDB, err := NewWorkspaceKeyring(nil, box).InstanceCipher(ctx, model.InstanceKeyAccounts)
+	nilDB, err := NewInstanceKeyring(box).InstanceCipher(ctx, model.InstanceKeyAccounts)
 	if err != nil {
 		t.Fatalf("实例密钥派生不应依赖数据库: %v", err)
 	}
@@ -87,14 +86,13 @@ func TestInstanceKeyDerivationIsDeterministicAndShared(t *testing.T) {
 // TestInstanceKeysAreIndependentAcrossPurposesAndMasterKeys 验证不同用途、不同
 // 主密钥派生互相独立；缺主密钥或空用途必须报错。
 func TestInstanceKeysAreIndependentAcrossPurposesAndMasterKeys(t *testing.T) {
-	db := openIsolatedStore(t)
-	_, keys := newTestKeyring(t, db)
+	_, keys := newTestKeyring(t)
 	ctx := context.Background()
 
 	if _, err := keys.InstanceCipher(ctx, ""); err == nil {
 		t.Fatal("用途为空必须报错")
 	}
-	if _, err := NewWorkspaceKeyring(db, nil).InstanceCipher(ctx, model.InstanceKeyAccounts); err == nil {
+	if _, err := NewInstanceKeyring(nil).InstanceCipher(ctx, model.InstanceKeyAccounts); err == nil {
 		t.Fatal("缺少主密钥加密器必须报错")
 	}
 
@@ -117,7 +115,7 @@ func TestInstanceKeysAreIndependentAcrossPurposesAndMasterKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherAccounts, err := NewWorkspaceKeyring(db, otherBox).InstanceCipher(ctx, model.InstanceKeyAccounts)
+	otherAccounts, err := NewInstanceKeyring(otherBox).InstanceCipher(ctx, model.InstanceKeyAccounts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,10 +126,10 @@ func TestInstanceKeysAreIndependentAcrossPurposesAndMasterKeys(t *testing.T) {
 }
 
 // newContactStore 建立带实例数据密钥和两个账号（id 1、2）的隔离库。
-func newContactStore(t *testing.T) (*gorm.DB, *security.SecretBox, *WorkspaceKeyring) {
+func newContactStore(t *testing.T) (*gorm.DB, *security.SecretBox, *InstanceKeyring) {
 	t.Helper()
 	db := openIsolatedStore(t)
-	box, keys := newTestKeyring(t, db)
+	box, keys := newTestKeyring(t)
 	if err := keys.EnsureInstanceKey(context.Background(), model.InstanceKeyAccounts); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +142,7 @@ func newContactStore(t *testing.T) (*gorm.DB, *security.SecretBox, *WorkspaceKey
 	return db, box, keys
 }
 
-func setContact(db *gorm.DB, box *security.SecretBox, keys *WorkspaceKeyring, id string, fields []string, email, phone string) error {
+func setContact(db *gorm.DB, box *security.SecretBox, keys *InstanceKeyring, id string, fields []string, email, phone string) error {
 	contact := model.UserContact{ID: id, Email: email, Phone: phone}
 	return WithFieldEncryption(db, box, keys).Model(&contact).Select(fields).Updates(&contact).Error
 }
@@ -256,7 +254,7 @@ func TestUserContactWriteFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	var broken model.UserContact
-	if err := WithFieldEncryption(db, otherBox, NewWorkspaceKeyring(db, otherBox)).Take(&broken, "id = ?", "1").Error; err == nil {
+	if err := WithFieldEncryption(db, otherBox, NewInstanceKeyring(otherBox)).Take(&broken, "id = ?", "1").Error; err == nil {
 		t.Fatalf("用错误主密钥读取必须失败关闭: %+v", broken)
 	}
 	if after, _ := rawContact(t, db, "1"); after == nil || before == nil || *after != *before {

@@ -17,7 +17,7 @@ import (
 // cluster for the terminal target resolver.
 func insertDeploymentRuntimeStatePlacement(t *testing.T, f wiringFixture, clusterID, deployment string) {
 	t.Helper()
-	if err := f.product.DB.Exec("INSERT INTO application_runtime_states(workspace_id, application_id, environment_id, deployment_name, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain) VALUES (?, ?, (SELECT id FROM environments WHERE slug = 'prod'), ?, ?, ?, 'test-cluster-uid', 1, 'HTTP', 'test.apps.example.com') ON CONFLICT (application_id, environment_id, deployment_name) DO UPDATE SET cluster_id=EXCLUDED.cluster_id, worker_id=EXCLUDED.worker_id, cluster_uid=EXCLUDED.cluster_uid, policy_revision=EXCLUDED.policy_revision, runtime_type=EXCLUDED.runtime_type, default_domain=EXCLUDED.default_domain", f.ws, f.app, deployment, clusterID, "test-worker").Error; err != nil {
+	if err := f.product.DB.Exec("INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_name, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, deployment_id) VALUES (?, ?, (SELECT id FROM environments WHERE slug = 'prod'), ?, ?, ?, 'test-cluster-uid', 1, 'HTTP', 'test.apps.example.com', (SELECT id FROM application_deployments WHERE application_id=? AND slug=?)) ON CONFLICT (deployment_id) DO UPDATE SET cluster_id=EXCLUDED.cluster_id, worker_id=EXCLUDED.worker_id, cluster_uid=EXCLUDED.cluster_uid, policy_revision=EXCLUDED.policy_revision, runtime_type=EXCLUDED.runtime_type, default_domain=EXCLUDED.default_domain", f.ws, f.app, deployment, clusterID, "test-worker", f.app, deployment).Error; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -184,5 +184,20 @@ func TestProductMultiDeploymentCloneAndTerminalWiring(t *testing.T) {
 	}
 	if _, err = resolver.ResolveTerminalTarget(ctx, principal, f.ws, f.app, "", "ghost"); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("未部署槽位应返回 ErrNotFound: %v", err)
+	}
+	if _, err = resolver.ResolveTerminalTarget(ctx, principal, f.ws, f.app, "missing-env", "default"); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("missing environment should return ErrNotFound: %v", err)
+	}
+	if err = f.product.DB.Exec("UPDATE application_deployments SET status='DELETING' WHERE application_id=? AND slug='worker'", f.app).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = resolver.ResolveTerminalTarget(ctx, principal, f.ws, f.app, "", "worker"); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("deleting deployment should reject terminal access: %v", err)
+	}
+	if err = f.product.DB.Exec("UPDATE application_environments SET status='DISABLED' WHERE application_id=?", f.app).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = resolver.ResolveTerminalTarget(ctx, principal, f.ws, f.app, "", "default"); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("disabled environment should reject terminal access: %v", err)
 	}
 }

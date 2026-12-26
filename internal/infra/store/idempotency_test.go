@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,6 +194,31 @@ func TestIdempotencyKeyRejectsInvalidIdentities(t *testing.T) {
 		}
 		if err := RecordIdempotencyKey(db, test.workspaceID, test.actorID, test.action, test.key, test.fingerprint, "901", 0); err == nil {
 			t.Errorf("%s: 登记必须拒绝非法身份", test.name)
+		}
+	}
+}
+
+func TestValidIdempotencyKey(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  string
+		want bool
+	}{
+		{name: "empty", key: "", want: false},
+		{name: "simple", key: "req-1", want: true},
+		{name: "ascii-128-bytes", key: strings.Repeat("a", 128), want: true},
+		{name: "ascii-129-bytes", key: strings.Repeat("a", 129), want: false},
+		{name: "utf8-128-bytes", key: strings.Repeat("界", 42) + "ab", want: true},
+		{name: "utf8-129-bytes", key: strings.Repeat("界", 43), want: false},
+		{name: "leading-space", key: " req-1", want: false},
+		{name: "trailing-space", key: "req-1 ", want: false},
+		{name: "contains-nul", key: "req\x001", want: false},
+		{name: "contains-cr", key: "req\r1", want: false},
+		{name: "contains-lf", key: "req\n1", want: false},
+		{name: "invalid-utf8", key: string([]byte{0xff, 0xfe}), want: false},
+	} {
+		if got := ValidIdempotencyKey(tc.key); got != tc.want {
+			t.Errorf("%s: ValidIdempotencyKey = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

@@ -43,20 +43,20 @@ func BackupError(log *zap.Logger, err error) error {
 }
 
 func backupPolicyMessage(v backup.PolicyView) *platformv1.BackupPolicy {
-	return &platformv1.BackupPolicy{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: v.EnvironmentID, Engine: v.Engine, Enabled: v.Enabled, CronExpr: v.CronExpr, RetentionCount: v.RetentionCount, NextRunAt: optionalTimestamp(v.NextRunAt), LastRunAt: optionalTimestamp(v.LastRunAt), Revision: v.Revision, UpdatedAt: timestamp(v.UpdatedAt)}
+	return &platformv1.BackupPolicy{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: v.EnvironmentID, DeploymentId: v.DeploymentID, Engine: v.Engine, Enabled: v.Enabled, CronExpr: v.CronExpr, RetentionCount: v.RetentionCount, NextRunAt: optionalTimestamp(v.NextRunAt), LastEvaluatedAt: optionalTimestamp(v.LastEvaluatedAt), Revision: v.Revision, UpdatedAt: timestamp(v.UpdatedAt)}
 }
 
 func backupRecordMessage(v backup.BackupView) *platformv1.BackupRecord {
-	message := &platformv1.BackupRecord{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: v.EnvironmentID, PolicyId: v.PolicyID, TriggerType: v.TriggerType, Engine: v.Engine, State: v.State, SizeBytes: v.SizeBytes, Sha256: v.SHA256, ErrorMessage: v.ErrorMessage, CreatedAt: timestamp(v.CreatedAt), StartedAt: optionalTimestamp(v.StartedAt), FinishedAt: optionalTimestamp(v.FinishedAt)}
+	message := &platformv1.BackupRecord{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: v.EnvironmentID, DeploymentId: v.DeploymentID, PolicyId: v.PolicyID, TriggerType: v.TriggerType, Engine: v.Engine, State: v.State, SizeBytes: v.SizeBytes, Sha256: v.SHA256, ErrorMessage: v.ErrorMessage, CreatedAt: timestamp(v.CreatedAt), StartedAt: optionalTimestamp(v.StartedAt), FinishedAt: optionalTimestamp(v.FinishedAt)}
 	// 下载路径只对已成功的备份成立；进行中或已删除的记录没有可下载负载。
 	if v.State == backup.StateSucceeded {
-		message.DownloadPath = fmt.Sprintf("/transfer/w/%s/apps/%s/backups/%s", v.WorkspaceID, v.ApplicationID, v.ID)
+		message.DownloadPath = fmt.Sprintf("/transfer/w/%s/apps/%s/deployments/%s/backups/%s", v.WorkspaceID, v.ApplicationID, v.DeploymentID, v.ID)
 	}
 	return message
 }
 
 func restoreRecordMessage(v backup.RestoreView) *platformv1.RestoreRecord {
-	return &platformv1.RestoreRecord{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: v.EnvironmentID, BackupId: v.BackupID, Engine: v.Engine, State: v.State, ErrorMessage: v.ErrorMessage, CreatedAt: timestamp(v.CreatedAt), StartedAt: optionalTimestamp(v.StartedAt), FinishedAt: optionalTimestamp(v.FinishedAt)}
+	return &platformv1.RestoreRecord{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: v.EnvironmentID, DeploymentId: v.DeploymentID, BackupId: v.BackupID, Engine: v.Engine, State: v.State, ErrorMessage: v.ErrorMessage, CreatedAt: timestamp(v.CreatedAt), StartedAt: optionalTimestamp(v.StartedAt), FinishedAt: optionalTimestamp(v.FinishedAt)}
 }
 
 func (h *BackupHandler) GetBackupPolicy(ctx context.Context, req *connect.Request[platformv1.GetBackupPolicyRequest]) (*connect.Response[platformv1.GetBackupPolicyResponse], error) {
@@ -64,7 +64,7 @@ func (h *BackupHandler) GetBackupPolicy(ctx context.Context, req *connect.Reques
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
-	v, err := h.Service.GetPolicyForEnv(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId)
+	v, err := h.Service.GetPolicy(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.DeploymentId)
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
@@ -80,7 +80,7 @@ func (h *BackupHandler) SaveBackupPolicy(ctx context.Context, req *connect.Reque
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
-	v, err := h.Service.SavePolicyForEnv(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId, backup.SavePolicyInput{Enabled: req.Msg.Enabled, CronExpr: req.Msg.CronExpr, RetentionCount: req.Msg.RetentionCount, ExpectedRevision: req.Msg.ExpectedRevision})
+	v, err := h.Service.SavePolicy(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.DeploymentId, backup.SavePolicyInput{Enabled: req.Msg.Enabled, CronExpr: req.Msg.CronExpr, RetentionCount: req.Msg.RetentionCount, ExpectedRevision: req.Msg.ExpectedRevision})
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
@@ -92,7 +92,7 @@ func (h *BackupHandler) CreateBackup(ctx context.Context, req *connect.Request[p
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
-	v, err := h.Service.CreateBackupForEnv(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId)
+	v, err := h.Service.CreateBackup(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.DeploymentId)
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
@@ -104,7 +104,7 @@ func (h *BackupHandler) ListBackups(ctx context.Context, req *connect.Request[pl
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
-	page, err := h.Service.ListBackupsForEnv(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId, int(req.Msg.Limit), req.Msg.Cursor)
+	page, err := h.Service.ListBackups(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.DeploymentId, int(req.Msg.Limit), req.Msg.Cursor)
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
@@ -120,7 +120,7 @@ func (h *BackupHandler) DeleteBackup(ctx context.Context, req *connect.Request[p
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
-	if err := h.Service.DeleteBackupForEnv(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId, req.Msg.BackupId); err != nil {
+	if err := h.Service.DeleteBackup(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.DeploymentId, req.Msg.BackupId); err != nil {
 		return nil, BackupError(h.Log, err)
 	}
 	return connect.NewResponse(&platformv1.DeleteBackupResponse{}), nil
@@ -131,7 +131,7 @@ func (h *BackupHandler) CreateRestore(ctx context.Context, req *connect.Request[
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
-	v, err := h.Service.CreateRestoreForEnv(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId, req.Msg.BackupId, req.Msg.Confirmation)
+	v, err := h.Service.CreateRestore(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.DeploymentId, req.Msg.BackupId, req.Msg.Confirmation)
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
@@ -143,7 +143,7 @@ func (h *BackupHandler) ListRestores(ctx context.Context, req *connect.Request[p
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
-	page, err := h.Service.ListRestoresForEnv(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId, int(req.Msg.Limit), req.Msg.Cursor)
+	page, err := h.Service.ListRestores(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.DeploymentId, int(req.Msg.Limit), req.Msg.Cursor)
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}

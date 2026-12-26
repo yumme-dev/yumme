@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
@@ -11,23 +12,6 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
-
-// Instance setting groups beyond the shared model constants. All groups are
-// runtime-editable and hot-reloaded without a server restart; plaintext
-// secrets are forbidden inside Value and live in EncryptedSecrets instead.
-const (
-	SettingGroupObjectStore   = "object_store"
-	SettingGroupNotifications = "notifications"
-)
-
-// settingGroups lists every readable and updatable runtime setting group.
-var settingGroups = map[string]bool{
-	model.SettingGroupSecurity:  true,
-	model.SettingGroupRetention: true,
-	model.SettingGroupGeneral:   true,
-	SettingGroupObjectStore:     true,
-	SettingGroupNotifications:   true,
-}
 
 // lockSettingRow locks (but does not create) the row for groupKey under the
 // shared settings advisory lock; exists reports whether the row is present.
@@ -50,15 +34,13 @@ func settingView(row model.InstanceSetting) SettingView {
 	if value == nil {
 		value = map[string]any{}
 	}
-	return SettingView{GroupKey: row.GroupKey, Value: value, HasSecrets: row.EncryptedSecrets != "", Revision: row.Revision, UpdatedAt: row.UpdatedAt}
+	return SettingView{GroupKey: row.GroupKey, Value: value, Revision: row.Revision, UpdatedAt: row.UpdatedAt}
 }
 
-// GetSetting returns one runtime setting group. Groups never configured store
-// no row: the view then reports an empty value with revision 0, which is also
-// the expectedRevision a client passes to create the row. Encrypted secrets
-// are never returned. Instance administrators only.
+// GetSetting returns the retention policy to instance administrators.
+// A missing policy has revision zero for the initial write.
 func (s *Service) GetSetting(ctx context.Context, p authorization.Principal, groupKey string) (SettingView, error) {
-	if !settingGroups[groupKey] {
+	if groupKey != model.SettingGroupRetention {
 		return SettingView{}, authorization.ErrInvalid
 	}
 	var result SettingView
@@ -80,14 +62,8 @@ func (s *Service) GetSetting(ctx context.Context, p authorization.Principal, gro
 	return result, err
 }
 
-// UpdateSetting replaces one runtime setting group's public value and secret
-// map. value==nil keeps the current value (secret-only rotation); secrets
-// encrypt into encrypted_secrets under the group identity; clearSecrets wipes
-// the secret map and conflicts with providing new secrets. expectedRevision
-// is the optimistic lock: 0 creates the row, any other value must match the
-// current revision. Instance administrators only.
-func (s *Service) UpdateSetting(ctx context.Context, p authorization.Principal, groupKey string, value map[string]any, secrets map[string]string, clearSecrets bool, expectedRevision int64) (SettingView, error) {
-	if !settingGroups[groupKey] || expectedRevision < 0 || (clearSecrets && secrets != nil) {
+func (s *Service) UpdateSetting(ctx context.Context, p authorization.Principal, groupKey string, value map[string]any, expectedRevision int64) (SettingView, error) {
+	if groupKey != model.SettingGroupRetention || expectedRevision < 0 {
 		return SettingView{}, authorization.ErrInvalid
 	}
 	var result SettingView
@@ -109,31 +85,17 @@ func (s *Service) UpdateSetting(ctx context.Context, p authorization.Principal, 
 			}
 			row = model.InstanceSetting{GroupKey: groupKey}
 		}
-		if value != nil {
-			row.Value = value
+		days, ok := value["days"].(float64)
+		if !ok || len(value) != 1 || days < 1 || days > 36500 || math.Trunc(days) != days {
+			return authorization.ErrInvalid
 		}
-		switch {
-		case clearSecrets:
-			row.EncryptedSecrets = ""
-		case secrets != nil:
-			raw, err := json.Marshal(secrets)
-			if err != nil {
-				return err
-			}
-			encrypted, err := s.box.EncryptField(raw, settingSecretsIdentity(groupKey))
-			if err != nil {
-				return err
-			}
-			row.EncryptedSecrets = encrypted
-		}
+		row.Value = value
 		if exists {
-			// An emptied secret column must become SQL NULL; the format CHECK
-			// rejects a bare empty string on UPDATE.
-			secretsColumn := any(row.EncryptedSecrets)
-			if row.EncryptedSecrets == "" {
-				secretsColumn = nil
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return err
 			}
-			updated := tx.Model(&model.InstanceSetting{}).Where("group_key = ? AND revision = ?", groupKey, row.Revision).Updates(map[string]any{"value": row.Value, "encrypted_secrets": secretsColumn, "revision": gorm.Expr("revision + 1")})
+			updated := tx.Model(&model.InstanceSetting{}).Where("group_key = ? AND revision = ?", groupKey, row.Revision).Updates(map[string]any{"value": string(raw), "revision": gorm.Expr("revision + 1")})
 			if updated.Error != nil {
 				return conflicting(updated.Error)
 			}

@@ -374,7 +374,7 @@ type ExecutionSummary struct {
 	AutoRecoveryEnabled bool                   `protobuf:"varint,9,opt,name=auto_recovery_enabled,json=autoRecoveryEnabled,proto3" json:"auto_recovery_enabled,omitempty"`
 	Ready               bool                   `protobuf:"varint,10,opt,name=ready,proto3" json:"ready,omitempty"`
 	Reason              string                 `protobuf:"bytes,11,opt,name=reason,proto3" json:"reason,omitempty"`
-	// Resolved deployment environment; "" resolves to the built-in default.
+	// An empty environment selector resolves to the current default.
 	EnvironmentId   string `protobuf:"bytes,12,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	EnvironmentSlug string `protobuf:"bytes,13,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
 	// Resolved deployment slot within the environment; "" resolves to the
@@ -1917,15 +1917,11 @@ func (x *VerifyRegistryResponse) GetReadVerified() bool {
 	return false
 }
 
-// One grouped runtime settings entry: group_key selects the settings group
-// (e.g. system status observability), value_json carries the group's fields
-// as a JSON object. has_secrets reports whether the group stores entries in
-// the secrets map; secret values are write-only and never returned.
+// Runtime retention settings.
 type RuntimeSetting struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	GroupKey      string                 `protobuf:"bytes,1,opt,name=group_key,json=groupKey,proto3" json:"group_key,omitempty"`
 	ValueJson     string                 `protobuf:"bytes,2,opt,name=value_json,json=valueJson,proto3" json:"value_json,omitempty"`
-	HasSecrets    bool                   `protobuf:"varint,3,opt,name=has_secrets,json=hasSecrets,proto3" json:"has_secrets,omitempty"`
 	Revision      int64                  `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
 	UpdatedAt     string                 `protobuf:"bytes,5,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1974,13 +1970,6 @@ func (x *RuntimeSetting) GetValueJson() string {
 		return x.ValueJson
 	}
 	return ""
-}
-
-func (x *RuntimeSetting) GetHasSecrets() bool {
-	if x != nil {
-		return x.HasSecrets
-	}
-	return false
 }
 
 func (x *RuntimeSetting) GetRevision() int64 {
@@ -2086,14 +2075,10 @@ func (x *GetRuntimeSettingResponse) GetSetting() *RuntimeSetting {
 }
 
 // Optimistic concurrency: expected_revision must match the stored revision.
-// secrets upserts named secret values for the group; clear_secrets removes
-// all stored secrets for the group.
 type UpdateRuntimeSettingRequest struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	GroupKey         string                 `protobuf:"bytes,1,opt,name=group_key,json=groupKey,proto3" json:"group_key,omitempty"`
 	ValueJson        string                 `protobuf:"bytes,2,opt,name=value_json,json=valueJson,proto3" json:"value_json,omitempty"`
-	Secrets          map[string]string      `protobuf:"bytes,3,rep,name=secrets,proto3" json:"secrets,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	ClearSecrets     bool                   `protobuf:"varint,4,opt,name=clear_secrets,json=clearSecrets,proto3" json:"clear_secrets,omitempty"`
 	ExpectedRevision int64                  `protobuf:"varint,5,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
@@ -2141,20 +2126,6 @@ func (x *UpdateRuntimeSettingRequest) GetValueJson() string {
 		return x.ValueJson
 	}
 	return ""
-}
-
-func (x *UpdateRuntimeSettingRequest) GetSecrets() map[string]string {
-	if x != nil {
-		return x.Secrets
-	}
-	return nil
-}
-
-func (x *UpdateRuntimeSettingRequest) GetClearSecrets() bool {
-	if x != nil {
-		return x.ClearSecrets
-	}
-	return false
 }
 
 func (x *UpdateRuntimeSettingRequest) GetExpectedRevision() int64 {
@@ -3492,9 +3463,7 @@ func (x *EnvironmentCluster) GetIsDefault() bool {
 	return false
 }
 
-// Deployment environment: one or more runtime clusters + optional build cluster
-// + registry + base domain combination applications are deployed into. The
-// built-in default environment carries the former instance-wide execution policy.
+// An environment binds one or more runtime clusters to registry and domain settings.
 type Environment struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	Id                  string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -4229,8 +4198,7 @@ func (*DeleteEnvironmentResponse) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{60}
 }
 
-// Move the built-in default marker to another environment atomically; the
-// previous default keeps serving existing deployments until re-promoted.
+// Switch the default atomically without moving existing deployments.
 type SetDefaultEnvironmentRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	EnvironmentId string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
@@ -4480,30 +4448,23 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\amessage\x18\x04 \x01(\tR\amessage\x12+\n" +
 	"\x11network_reachable\x18\x05 \x01(\bR\x10networkReachable\x127\n" +
 	"\x17authentication_accepted\x18\x06 \x01(\bR\x16authenticationAccepted\x12#\n" +
-	"\rread_verified\x18\a \x01(\bR\freadVerified\"\xa8\x01\n" +
+	"\rread_verified\x18\a \x01(\bR\freadVerified\"\x87\x01\n" +
 	"\x0eRuntimeSetting\x12\x1b\n" +
 	"\tgroup_key\x18\x01 \x01(\tR\bgroupKey\x12\x1d\n" +
 	"\n" +
-	"value_json\x18\x02 \x01(\tR\tvalueJson\x12\x1f\n" +
-	"\vhas_secrets\x18\x03 \x01(\bR\n" +
-	"hasSecrets\x12\x1a\n" +
+	"value_json\x18\x02 \x01(\tR\tvalueJson\x12\x1a\n" +
 	"\brevision\x18\x04 \x01(\x03R\brevision\x12\x1d\n" +
 	"\n" +
 	"updated_at\x18\x05 \x01(\tR\tupdatedAt\"7\n" +
 	"\x18GetRuntimeSettingRequest\x12\x1b\n" +
 	"\tgroup_key\x18\x01 \x01(\tR\bgroupKey\"R\n" +
 	"\x19GetRuntimeSettingResponse\x125\n" +
-	"\asetting\x18\x01 \x01(\v2\x1b.platform.v1.RuntimeSettingR\asetting\"\xb8\x02\n" +
+	"\asetting\x18\x01 \x01(\v2\x1b.platform.v1.RuntimeSettingR\asetting\"\x86\x01\n" +
 	"\x1bUpdateRuntimeSettingRequest\x12\x1b\n" +
 	"\tgroup_key\x18\x01 \x01(\tR\bgroupKey\x12\x1d\n" +
 	"\n" +
-	"value_json\x18\x02 \x01(\tR\tvalueJson\x12O\n" +
-	"\asecrets\x18\x03 \x03(\v25.platform.v1.UpdateRuntimeSettingRequest.SecretsEntryR\asecrets\x12#\n" +
-	"\rclear_secrets\x18\x04 \x01(\bR\fclearSecrets\x12+\n" +
-	"\x11expected_revision\x18\x05 \x01(\x03R\x10expectedRevision\x1a:\n" +
-	"\fSecretsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"U\n" +
+	"value_json\x18\x02 \x01(\tR\tvalueJson\x12+\n" +
+	"\x11expected_revision\x18\x05 \x01(\x03R\x10expectedRevision\"U\n" +
 	"\x1cUpdateRuntimeSettingResponse\x125\n" +
 	"\asetting\x18\x01 \x01(\v2\x1b.platform.v1.RuntimeSettingR\asetting\"\x92\x05\n" +
 	"\x0eClusterMachine\x12\x10\n" +
@@ -4743,7 +4704,7 @@ func file_platform_v1_inventory_proto_rawDescGZIP() []byte {
 	return file_platform_v1_inventory_proto_rawDescData
 }
 
-var file_platform_v1_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 64)
+var file_platform_v1_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 63)
 var file_platform_v1_inventory_proto_goTypes = []any{
 	(*Cluster)(nil),                              // 0: platform.v1.Cluster
 	(*RegistryConnection)(nil),                   // 1: platform.v1.RegistryConnection
@@ -4808,7 +4769,6 @@ var file_platform_v1_inventory_proto_goTypes = []any{
 	(*DeleteEnvironmentResponse)(nil),            // 60: platform.v1.DeleteEnvironmentResponse
 	(*SetDefaultEnvironmentRequest)(nil),         // 61: platform.v1.SetDefaultEnvironmentRequest
 	(*SetDefaultEnvironmentResponse)(nil),        // 62: platform.v1.SetDefaultEnvironmentResponse
-	nil,                                          // 63: platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
 }
 var file_platform_v1_inventory_proto_depIdxs = []int32{
 	2,  // 0: platform.v1.ExecutionSummary.resource_default:type_name -> platform.v1.ExecutionResources
@@ -4826,80 +4786,79 @@ var file_platform_v1_inventory_proto_depIdxs = []int32{
 	22, // 12: platform.v1.GetDomainTLSSecretResponse.binding:type_name -> platform.v1.DomainTLSSecret
 	1,  // 13: platform.v1.VerifyRegistryResponse.registry:type_name -> platform.v1.RegistryConnection
 	29, // 14: platform.v1.GetRuntimeSettingResponse.setting:type_name -> platform.v1.RuntimeSetting
-	63, // 15: platform.v1.UpdateRuntimeSettingRequest.secrets:type_name -> platform.v1.UpdateRuntimeSettingRequest.SecretsEntry
-	29, // 16: platform.v1.UpdateRuntimeSettingResponse.setting:type_name -> platform.v1.RuntimeSetting
-	34, // 17: platform.v1.ConfigureClusterMachineBuildResponse.machine:type_name -> platform.v1.ClusterMachine
-	34, // 18: platform.v1.ListClusterMachinesResponse.machines:type_name -> platform.v1.ClusterMachine
-	39, // 19: platform.v1.ListSystemComponentsResponse.components:type_name -> platform.v1.SystemComponent
-	45, // 20: platform.v1.PruneBuildCacheResponse.results:type_name -> platform.v1.BuildCachePruneTarget
-	2,  // 21: platform.v1.Environment.resource_default:type_name -> platform.v1.ExecutionResources
-	2,  // 22: platform.v1.Environment.resource_limits:type_name -> platform.v1.ExecutionResources
-	51, // 23: platform.v1.Environment.clusters:type_name -> platform.v1.EnvironmentCluster
-	52, // 24: platform.v1.ListEnvironmentsResponse.environments:type_name -> platform.v1.Environment
-	2,  // 25: platform.v1.CreateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
-	2,  // 26: platform.v1.CreateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
-	52, // 27: platform.v1.CreateEnvironmentResponse.environment:type_name -> platform.v1.Environment
-	2,  // 28: platform.v1.UpdateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
-	2,  // 29: platform.v1.UpdateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
-	52, // 30: platform.v1.UpdateEnvironmentResponse.environment:type_name -> platform.v1.Environment
-	52, // 31: platform.v1.SetDefaultEnvironmentResponse.environment:type_name -> platform.v1.Environment
-	37, // 32: platform.v1.InventoryService.ListClusterMachines:input_type -> platform.v1.ListClusterMachinesRequest
-	35, // 33: platform.v1.InventoryService.ConfigureClusterMachineBuild:input_type -> platform.v1.ConfigureClusterMachineBuildRequest
-	4,  // 34: platform.v1.InventoryService.ListClusters:input_type -> platform.v1.ListClustersRequest
-	6,  // 35: platform.v1.InventoryService.GetCluster:input_type -> platform.v1.GetClusterRequest
-	8,  // 36: platform.v1.InventoryService.CreateCluster:input_type -> platform.v1.CreateClusterRequest
-	10, // 37: platform.v1.InventoryService.UpdateCluster:input_type -> platform.v1.UpdateClusterRequest
-	12, // 38: platform.v1.InventoryService.ListRegistries:input_type -> platform.v1.ListRegistriesRequest
-	14, // 39: platform.v1.InventoryService.GetRegistry:input_type -> platform.v1.GetRegistryRequest
-	16, // 40: platform.v1.InventoryService.CreateRegistry:input_type -> platform.v1.CreateRegistryRequest
-	18, // 41: platform.v1.InventoryService.UpdateRegistry:input_type -> platform.v1.UpdateRegistryRequest
-	20, // 42: platform.v1.InventoryService.ResolveExecution:input_type -> platform.v1.ResolveExecutionRequest
-	23, // 43: platform.v1.InventoryService.SetDomainTLSSecret:input_type -> platform.v1.SetDomainTLSSecretRequest
-	25, // 44: platform.v1.InventoryService.GetDomainTLSSecret:input_type -> platform.v1.GetDomainTLSSecretRequest
-	27, // 45: platform.v1.InventoryService.VerifyRegistry:input_type -> platform.v1.VerifyRegistryRequest
-	30, // 46: platform.v1.InventoryService.GetRuntimeSetting:input_type -> platform.v1.GetRuntimeSettingRequest
-	32, // 47: platform.v1.InventoryService.UpdateRuntimeSetting:input_type -> platform.v1.UpdateRuntimeSettingRequest
-	40, // 48: platform.v1.InventoryService.ListSystemComponents:input_type -> platform.v1.ListSystemComponentsRequest
-	42, // 49: platform.v1.InventoryService.ReadSystemComponentLogs:input_type -> platform.v1.ReadSystemComponentLogsRequest
-	44, // 50: platform.v1.InventoryService.PruneBuildCache:input_type -> platform.v1.PruneBuildCacheRequest
-	47, // 51: platform.v1.InventoryService.CheckPlatformUpgrade:input_type -> platform.v1.CheckPlatformUpgradeRequest
-	49, // 52: platform.v1.InventoryService.TriggerPlatformUpgrade:input_type -> platform.v1.TriggerPlatformUpgradeRequest
-	53, // 53: platform.v1.InventoryService.ListEnvironments:input_type -> platform.v1.ListEnvironmentsRequest
-	55, // 54: platform.v1.InventoryService.CreateEnvironment:input_type -> platform.v1.CreateEnvironmentRequest
-	57, // 55: platform.v1.InventoryService.UpdateEnvironment:input_type -> platform.v1.UpdateEnvironmentRequest
-	59, // 56: platform.v1.InventoryService.DeleteEnvironment:input_type -> platform.v1.DeleteEnvironmentRequest
-	61, // 57: platform.v1.InventoryService.SetDefaultEnvironment:input_type -> platform.v1.SetDefaultEnvironmentRequest
-	38, // 58: platform.v1.InventoryService.ListClusterMachines:output_type -> platform.v1.ListClusterMachinesResponse
-	36, // 59: platform.v1.InventoryService.ConfigureClusterMachineBuild:output_type -> platform.v1.ConfigureClusterMachineBuildResponse
-	5,  // 60: platform.v1.InventoryService.ListClusters:output_type -> platform.v1.ListClustersResponse
-	7,  // 61: platform.v1.InventoryService.GetCluster:output_type -> platform.v1.GetClusterResponse
-	9,  // 62: platform.v1.InventoryService.CreateCluster:output_type -> platform.v1.CreateClusterResponse
-	11, // 63: platform.v1.InventoryService.UpdateCluster:output_type -> platform.v1.UpdateClusterResponse
-	13, // 64: platform.v1.InventoryService.ListRegistries:output_type -> platform.v1.ListRegistriesResponse
-	15, // 65: platform.v1.InventoryService.GetRegistry:output_type -> platform.v1.GetRegistryResponse
-	17, // 66: platform.v1.InventoryService.CreateRegistry:output_type -> platform.v1.CreateRegistryResponse
-	19, // 67: platform.v1.InventoryService.UpdateRegistry:output_type -> platform.v1.UpdateRegistryResponse
-	21, // 68: platform.v1.InventoryService.ResolveExecution:output_type -> platform.v1.ResolveExecutionResponse
-	24, // 69: platform.v1.InventoryService.SetDomainTLSSecret:output_type -> platform.v1.SetDomainTLSSecretResponse
-	26, // 70: platform.v1.InventoryService.GetDomainTLSSecret:output_type -> platform.v1.GetDomainTLSSecretResponse
-	28, // 71: platform.v1.InventoryService.VerifyRegistry:output_type -> platform.v1.VerifyRegistryResponse
-	31, // 72: platform.v1.InventoryService.GetRuntimeSetting:output_type -> platform.v1.GetRuntimeSettingResponse
-	33, // 73: platform.v1.InventoryService.UpdateRuntimeSetting:output_type -> platform.v1.UpdateRuntimeSettingResponse
-	41, // 74: platform.v1.InventoryService.ListSystemComponents:output_type -> platform.v1.ListSystemComponentsResponse
-	43, // 75: platform.v1.InventoryService.ReadSystemComponentLogs:output_type -> platform.v1.ReadSystemComponentLogsResponse
-	46, // 76: platform.v1.InventoryService.PruneBuildCache:output_type -> platform.v1.PruneBuildCacheResponse
-	48, // 77: platform.v1.InventoryService.CheckPlatformUpgrade:output_type -> platform.v1.CheckPlatformUpgradeResponse
-	50, // 78: platform.v1.InventoryService.TriggerPlatformUpgrade:output_type -> platform.v1.TriggerPlatformUpgradeResponse
-	54, // 79: platform.v1.InventoryService.ListEnvironments:output_type -> platform.v1.ListEnvironmentsResponse
-	56, // 80: platform.v1.InventoryService.CreateEnvironment:output_type -> platform.v1.CreateEnvironmentResponse
-	58, // 81: platform.v1.InventoryService.UpdateEnvironment:output_type -> platform.v1.UpdateEnvironmentResponse
-	60, // 82: platform.v1.InventoryService.DeleteEnvironment:output_type -> platform.v1.DeleteEnvironmentResponse
-	62, // 83: platform.v1.InventoryService.SetDefaultEnvironment:output_type -> platform.v1.SetDefaultEnvironmentResponse
-	58, // [58:84] is the sub-list for method output_type
-	32, // [32:58] is the sub-list for method input_type
-	32, // [32:32] is the sub-list for extension type_name
-	32, // [32:32] is the sub-list for extension extendee
-	0,  // [0:32] is the sub-list for field type_name
+	29, // 15: platform.v1.UpdateRuntimeSettingResponse.setting:type_name -> platform.v1.RuntimeSetting
+	34, // 16: platform.v1.ConfigureClusterMachineBuildResponse.machine:type_name -> platform.v1.ClusterMachine
+	34, // 17: platform.v1.ListClusterMachinesResponse.machines:type_name -> platform.v1.ClusterMachine
+	39, // 18: platform.v1.ListSystemComponentsResponse.components:type_name -> platform.v1.SystemComponent
+	45, // 19: platform.v1.PruneBuildCacheResponse.results:type_name -> platform.v1.BuildCachePruneTarget
+	2,  // 20: platform.v1.Environment.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 21: platform.v1.Environment.resource_limits:type_name -> platform.v1.ExecutionResources
+	51, // 22: platform.v1.Environment.clusters:type_name -> platform.v1.EnvironmentCluster
+	52, // 23: platform.v1.ListEnvironmentsResponse.environments:type_name -> platform.v1.Environment
+	2,  // 24: platform.v1.CreateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 25: platform.v1.CreateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
+	52, // 26: platform.v1.CreateEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	2,  // 27: platform.v1.UpdateEnvironmentRequest.resource_default:type_name -> platform.v1.ExecutionResources
+	2,  // 28: platform.v1.UpdateEnvironmentRequest.resource_limits:type_name -> platform.v1.ExecutionResources
+	52, // 29: platform.v1.UpdateEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	52, // 30: platform.v1.SetDefaultEnvironmentResponse.environment:type_name -> platform.v1.Environment
+	37, // 31: platform.v1.InventoryService.ListClusterMachines:input_type -> platform.v1.ListClusterMachinesRequest
+	35, // 32: platform.v1.InventoryService.ConfigureClusterMachineBuild:input_type -> platform.v1.ConfigureClusterMachineBuildRequest
+	4,  // 33: platform.v1.InventoryService.ListClusters:input_type -> platform.v1.ListClustersRequest
+	6,  // 34: platform.v1.InventoryService.GetCluster:input_type -> platform.v1.GetClusterRequest
+	8,  // 35: platform.v1.InventoryService.CreateCluster:input_type -> platform.v1.CreateClusterRequest
+	10, // 36: platform.v1.InventoryService.UpdateCluster:input_type -> platform.v1.UpdateClusterRequest
+	12, // 37: platform.v1.InventoryService.ListRegistries:input_type -> platform.v1.ListRegistriesRequest
+	14, // 38: platform.v1.InventoryService.GetRegistry:input_type -> platform.v1.GetRegistryRequest
+	16, // 39: platform.v1.InventoryService.CreateRegistry:input_type -> platform.v1.CreateRegistryRequest
+	18, // 40: platform.v1.InventoryService.UpdateRegistry:input_type -> platform.v1.UpdateRegistryRequest
+	20, // 41: platform.v1.InventoryService.ResolveExecution:input_type -> platform.v1.ResolveExecutionRequest
+	23, // 42: platform.v1.InventoryService.SetDomainTLSSecret:input_type -> platform.v1.SetDomainTLSSecretRequest
+	25, // 43: platform.v1.InventoryService.GetDomainTLSSecret:input_type -> platform.v1.GetDomainTLSSecretRequest
+	27, // 44: platform.v1.InventoryService.VerifyRegistry:input_type -> platform.v1.VerifyRegistryRequest
+	30, // 45: platform.v1.InventoryService.GetRuntimeSetting:input_type -> platform.v1.GetRuntimeSettingRequest
+	32, // 46: platform.v1.InventoryService.UpdateRuntimeSetting:input_type -> platform.v1.UpdateRuntimeSettingRequest
+	40, // 47: platform.v1.InventoryService.ListSystemComponents:input_type -> platform.v1.ListSystemComponentsRequest
+	42, // 48: platform.v1.InventoryService.ReadSystemComponentLogs:input_type -> platform.v1.ReadSystemComponentLogsRequest
+	44, // 49: platform.v1.InventoryService.PruneBuildCache:input_type -> platform.v1.PruneBuildCacheRequest
+	47, // 50: platform.v1.InventoryService.CheckPlatformUpgrade:input_type -> platform.v1.CheckPlatformUpgradeRequest
+	49, // 51: platform.v1.InventoryService.TriggerPlatformUpgrade:input_type -> platform.v1.TriggerPlatformUpgradeRequest
+	53, // 52: platform.v1.InventoryService.ListEnvironments:input_type -> platform.v1.ListEnvironmentsRequest
+	55, // 53: platform.v1.InventoryService.CreateEnvironment:input_type -> platform.v1.CreateEnvironmentRequest
+	57, // 54: platform.v1.InventoryService.UpdateEnvironment:input_type -> platform.v1.UpdateEnvironmentRequest
+	59, // 55: platform.v1.InventoryService.DeleteEnvironment:input_type -> platform.v1.DeleteEnvironmentRequest
+	61, // 56: platform.v1.InventoryService.SetDefaultEnvironment:input_type -> platform.v1.SetDefaultEnvironmentRequest
+	38, // 57: platform.v1.InventoryService.ListClusterMachines:output_type -> platform.v1.ListClusterMachinesResponse
+	36, // 58: platform.v1.InventoryService.ConfigureClusterMachineBuild:output_type -> platform.v1.ConfigureClusterMachineBuildResponse
+	5,  // 59: platform.v1.InventoryService.ListClusters:output_type -> platform.v1.ListClustersResponse
+	7,  // 60: platform.v1.InventoryService.GetCluster:output_type -> platform.v1.GetClusterResponse
+	9,  // 61: platform.v1.InventoryService.CreateCluster:output_type -> platform.v1.CreateClusterResponse
+	11, // 62: platform.v1.InventoryService.UpdateCluster:output_type -> platform.v1.UpdateClusterResponse
+	13, // 63: platform.v1.InventoryService.ListRegistries:output_type -> platform.v1.ListRegistriesResponse
+	15, // 64: platform.v1.InventoryService.GetRegistry:output_type -> platform.v1.GetRegistryResponse
+	17, // 65: platform.v1.InventoryService.CreateRegistry:output_type -> platform.v1.CreateRegistryResponse
+	19, // 66: platform.v1.InventoryService.UpdateRegistry:output_type -> platform.v1.UpdateRegistryResponse
+	21, // 67: platform.v1.InventoryService.ResolveExecution:output_type -> platform.v1.ResolveExecutionResponse
+	24, // 68: platform.v1.InventoryService.SetDomainTLSSecret:output_type -> platform.v1.SetDomainTLSSecretResponse
+	26, // 69: platform.v1.InventoryService.GetDomainTLSSecret:output_type -> platform.v1.GetDomainTLSSecretResponse
+	28, // 70: platform.v1.InventoryService.VerifyRegistry:output_type -> platform.v1.VerifyRegistryResponse
+	31, // 71: platform.v1.InventoryService.GetRuntimeSetting:output_type -> platform.v1.GetRuntimeSettingResponse
+	33, // 72: platform.v1.InventoryService.UpdateRuntimeSetting:output_type -> platform.v1.UpdateRuntimeSettingResponse
+	41, // 73: platform.v1.InventoryService.ListSystemComponents:output_type -> platform.v1.ListSystemComponentsResponse
+	43, // 74: platform.v1.InventoryService.ReadSystemComponentLogs:output_type -> platform.v1.ReadSystemComponentLogsResponse
+	46, // 75: platform.v1.InventoryService.PruneBuildCache:output_type -> platform.v1.PruneBuildCacheResponse
+	48, // 76: platform.v1.InventoryService.CheckPlatformUpgrade:output_type -> platform.v1.CheckPlatformUpgradeResponse
+	50, // 77: platform.v1.InventoryService.TriggerPlatformUpgrade:output_type -> platform.v1.TriggerPlatformUpgradeResponse
+	54, // 78: platform.v1.InventoryService.ListEnvironments:output_type -> platform.v1.ListEnvironmentsResponse
+	56, // 79: platform.v1.InventoryService.CreateEnvironment:output_type -> platform.v1.CreateEnvironmentResponse
+	58, // 80: platform.v1.InventoryService.UpdateEnvironment:output_type -> platform.v1.UpdateEnvironmentResponse
+	60, // 81: platform.v1.InventoryService.DeleteEnvironment:output_type -> platform.v1.DeleteEnvironmentResponse
+	62, // 82: platform.v1.InventoryService.SetDefaultEnvironment:output_type -> platform.v1.SetDefaultEnvironmentResponse
+	57, // [57:83] is the sub-list for method output_type
+	31, // [31:57] is the sub-list for method input_type
+	31, // [31:31] is the sub-list for extension type_name
+	31, // [31:31] is the sub-list for extension extendee
+	0,  // [0:31] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_inventory_proto_init() }
@@ -4914,7 +4873,7 @@ func file_platform_v1_inventory_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_inventory_proto_rawDesc), len(file_platform_v1_inventory_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   64,
+			NumMessages:   63,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

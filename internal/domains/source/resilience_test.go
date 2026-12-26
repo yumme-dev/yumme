@@ -150,7 +150,7 @@ func TestTxStoreTimeoutAndConcurrencyIsolation(t *testing.T) {
 	}{
 		{"UPDATE clusters SET cluster_uid='cluster-res-uid',os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", []any{node.ID}},
 		{"UPDATE registries SET verified_at=NOW(),verified_revision=revision WHERE id=?", []any{registry.ID}},
-		{"INSERT INTO worker_certificates(serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES ('a1',?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", []any{node.ID, node.WorkerID, strings.Repeat("1", 64), strings.Repeat("2", 64)}},
+		{"INSERT INTO worker_certificates(serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES ('a1',?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", []any{node.ID, node.WorkerID, strings.Repeat("1", 64)}},
 	} {
 		if err := e.db.Exec(item.query, item.args...).Error; err != nil {
 			t.Fatal(err)

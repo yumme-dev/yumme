@@ -4,17 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	backupdomain "github.com/yumme-dev/yumme/internal/domains/backup"
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/domains/oauth"
 	"github.com/yumme-dev/yumme/internal/domains/source"
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/infra/store"
 )
 
 // scope 携带单例服务器的注册期装配：baseURL 与各业务服务。每请求主体经
@@ -81,6 +82,12 @@ func failure(err error) *sdk.CallToolResult {
 		return toolError("INVALID_ARGUMENT", err.Error())
 	case errors.Is(err, sourcearchive.ErrLimit):
 		return toolError("RESOURCE_EXHAUSTED", "源码文件数量或大小超过限制")
+	case errors.Is(err, backupdomain.ErrUnsupported):
+		return toolError("FAILED_PRECONDITION", err.Error())
+	case errors.Is(err, backupdomain.ErrBusy):
+		return toolError("CONFLICT", err.Error())
+	case errors.Is(err, backupdomain.ErrUnavailable):
+		return toolError("UNAVAILABLE", err.Error())
 	case errors.Is(err, source.ErrUnavailable):
 		return toolError("UNAVAILABLE", source.ErrUnavailable.Error())
 	case errors.Is(err, source.ErrExpired), errors.Is(err, build.ErrSourceExpired):
@@ -174,7 +181,8 @@ type appTarget struct {
 func validID(v string) bool          { return resourceIDPattern.MatchString(v) }
 func validOptionalEnv(v string) bool { return v == "" || validID(v) }
 func validKey(v string) bool {
-	return len(v) > 0 && len(v) <= 128 && v == strings.TrimSpace(v) && !strings.ContainsAny(v, "\x00\r\n")
+
+	return store.ValidIdempotencyKey(v)
 }
 func validPage(v pageInput) bool { return v.Limit >= 0 && v.Limit <= 100 && len(v.Cursor) <= 2048 }
 func validApp(v appTarget) bool  { return validID(v.WorkspaceID) && validID(v.ApplicationID) }

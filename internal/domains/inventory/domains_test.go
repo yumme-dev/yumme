@@ -16,7 +16,7 @@ import (
 func claimFixture(t *testing.T, env testEnvironment) {
 	t.Helper()
 	for _, domain := range []string{"app.example.com", "extra.example.com"} {
-		if err := env.db.Exec(`INSERT INTO application_domain_claims (domain, workspace_id, application_id, is_default) VALUES (?, '201','301',FALSE)`, domain).Error; err != nil {
+		if err := env.db.Exec(`INSERT INTO application_domain_claims (domain, workspace_id, application_id, is_default, environment_id, deployment_id) VALUES (?, '201', '301', FALSE, 10, 1)`, domain).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

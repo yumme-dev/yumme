@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"gorm.io/gorm"
@@ -34,11 +36,16 @@ func instanceWorkspaceID(workspaceID string) string {
 	return workspaceID
 }
 
+// ValidIdempotencyKey enforces the byte limit before any request is accepted.
+func ValidIdempotencyKey(key string) bool {
+	return len(key) > 0 && len(key) <= 128 && utf8.ValidString(key) && key == strings.TrimSpace(key) && !strings.ContainsAny(key, "\x00\r\n")
+}
+
 // validateIdempotencyIdentity checks the business-key parts against the
 // column CHECKs so callers get a precise error instead of a database failure:
 // the empty workspace normalizes to the instance-level sentinel "0", other
 // workspaces/actors/result ids must be positive BIGINT decimals, the key must
-// fit key CHECK (1..128 chars), and the fingerprint must be a SHA-256 hex
+// fit key CHECK (1..128 bytes), and the fingerprint must be a SHA-256 hex
 // digest.
 func validateIdempotencyIdentity(workspaceID, actorID, action, key, fingerprint, resultID string) error {
 	if workspaceID != "" && workspaceID != "0" && !ValidID(workspaceID) {
@@ -50,8 +57,8 @@ func validateIdempotencyIdentity(workspaceID, actorID, action, key, fingerprint,
 	if action == "" {
 		return errors.New("idempotency action is required")
 	}
-	if key == "" || len(key) > 128 {
-		return fmt.Errorf("idempotency key %q must be 1..128 characters", key)
+	if !ValidIdempotencyKey(key) {
+		return fmt.Errorf("idempotency key %q must be 1..128 trimmed UTF-8 bytes without control characters", key)
 	}
 	if !idempotencyFingerprintRe.MatchString(fingerprint) {
 		return fmt.Errorf("idempotency fingerprint %q must be a 64-character lowercase hex digest", fingerprint)

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useBlocker } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { Container, KeyRound, Lock, Plus, Server, Trash2 } from "lucide-react";
+import { Container, KeyRound, Plus, Server } from "lucide-react";
+import { toast } from "sonner";
 import { z } from "zod";
 import {
   InventoryService,
@@ -11,14 +12,12 @@ import {
   type RuntimeSetting,
 } from "../gen/platform/v1/inventory_pb";
 import { OAuthAdminService, type OIDCProvider } from "../gen/platform/v1/oauth_admin_pb";
-import { platform } from "../lib/platform";
+import { errorMessage, platform } from "../lib/platform";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import { activeStatusMeta, nodeStatusMeta } from "../lib/status";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
-import { Textarea } from "../components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Switch } from "../components/ui/switch";
 import {
@@ -26,7 +25,6 @@ import {
   DataForm,
   DataTable,
   Empty,
-  Loading,
   Notice,
   Pager,
   QueryState,
@@ -889,524 +887,52 @@ export function OIDCProvidersPage() {
   );
 }
 
-// 防御式 JSON 解析：输入非法时返回原文，保证渲染与提交路径不会因格式异常抛错。
-function safePrettyJson(raw: string | undefined): string {
-  if (!raw) return "";
+function parseRetentionDays(raw: string | undefined): string {
   try {
-    return JSON.stringify(JSON.parse(raw), null, 2);
-  } catch {
-    return raw;
-  }
-}
-function safeCompactJson(raw: string): string {
-  try {
-    return JSON.stringify(JSON.parse(raw));
-  } catch {
-    return raw;
-  }
-}
-
-// Runtime setting groups: value_json stores a plain JSON object; security also supports write-only secrets.
-const settingGroups: { key: string; title: string; description: string; supportsSecrets?: boolean }[] = [
-  {
-    key: "general",
-    title: "常规设置",
-    description: "实例级常规热配置开关，保存后立即生效。",
-  },
-  {
-    key: "security",
-    title: "安全设置",
-    description: "实例级安全配置；敏感值请录入下方分组密钥（只写不回显）。",
-    supportsSecrets: true,
-  },
-  {
-    key: "retention",
-    title: "保留策略",
-    description: "审计、日志与快照等数据的保留时长（例如 days = 30）。",
-  },
-];
-
-type SettingValueKind = "string" | "number" | "boolean";
-type SettingKVRow = { id: string; key: string; kind: SettingValueKind; value: string };
-type SettingSecretRow = { id: string; key: string; value: string };
-
-function parseJsonObjectToRows(raw: string): SettingKVRow[] | null {
-  if (!raw.trim()) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const rows: SettingKVRow[] = [];
-    for (const [key, val] of Object.entries(parsed)) {
-      if (typeof val === "boolean") {
-        rows.push({ id: crypto.randomUUID(), key, kind: "boolean", value: String(val) });
-      } else if (typeof val === "number") {
-        rows.push({ id: crypto.randomUUID(), key, kind: "number", value: String(val) });
-      } else if (typeof val === "string") {
-        rows.push({ id: crypto.randomUUID(), key, kind: "string", value: val });
-      } else {
-        // Nested objects/arrays stay editable in the raw JSON view without silent coercion.
-        return null;
-      }
+    const parsed: unknown = JSON.parse(raw || "{}");
+    if (parsed && typeof parsed === "object" && "days" in parsed) {
+      const value = (parsed as { days?: unknown }).days;
+      if (value != null) return String(value);
     }
-    return rows;
   } catch {
-    return null;
+    // Fall back to the default retention period if stored JSON is malformed.
   }
+  return "90";
 }
 
-function serializeRowsToJson(rows: SettingKVRow[]): { ok: true; json: string } | { ok: false; error: string } {
-  const seen = new Set<string>();
-  const out: Record<string, string | number | boolean> = {};
-  for (const row of rows) {
-    const trimmedKey = row.key.trim();
-    if (!trimmedKey) return { ok: false, error: "配置键名不能为空。" };
-    if (seen.has(trimmedKey)) return { ok: false, error: `配置键名「${trimmedKey}」重复。` };
-    seen.add(trimmedKey);
-    if (row.kind === "boolean") {
-      out[trimmedKey] = row.value === "true";
-    } else if (row.kind === "number") {
-      const num = Number(row.value.trim());
-      if (!row.value.trim() || !Number.isFinite(num)) {
-        return { ok: false, error: `配置项「${trimmedKey}」的数值格式无效。` };
-      }
-      out[trimmedKey] = num;
-    } else {
-      out[trimmedKey] = row.value;
-    }
-  }
-  return { ok: true, json: JSON.stringify(out, null, 2) };
-}
-
-function SettingEditor({
-  group,
-  setting,
-  onDirtyChange,
-}: {
-  group: (typeof settingGroups)[number];
-  setting?: RuntimeSetting;
-  onDirtyChange?: (dirty: boolean) => void;
-}) {
+function RetentionEditor({ setting }: { setting?: RuntimeSetting }) {
   const client = useQueryClient();
-  const initialJson = safePrettyJson(setting?.valueJson);
-  const initialRows = parseJsonObjectToRows(initialJson);
-  const [mode, setMode] = useState<"kv" | "json">(initialRows === null ? "json" : "kv");
-  const [rows, setRows] = useState<SettingKVRow[]>(initialRows ?? []);
-  const [jsonText, setJsonText] = useState(initialJson);
-  const [secretRows, setSecretRows] = useState<SettingSecretRow[]>([]);
-  const [clearSecrets, setClearSecrets] = useState(false);
+  const initial = parseRetentionDays(setting?.valueJson);
+  const [days, setDays] = useState(initial);
   const [saving, setSaving] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
   const [error, setError] = useState("");
-  const [savedNotice, setSavedNotice] = useState("");
-  const [dirty, setDirty] = useState(false);
+  const valid = /^\d+$/.test(days) && Number(days) >= 1 && Number(days) <= 36500;
+  const dirty = !justSaved && days !== initial;
+  const navigation = useBlocker({ shouldBlockFn: () => dirty, enableBeforeUnload: dirty, withResolver: true });
 
-  function markDirty(next: boolean) {
-    setDirty(next);
-    onDirtyChange?.(next);
-    if (next) setSavedNotice("");
-  }
-
-  function switchMode(nextMode: "kv" | "json") {
-    if (nextMode === mode) return;
-    setError("");
-    if (nextMode === "json") {
-      const result = serializeRowsToJson(rows);
-      if (!result.ok) {
-        setError(result.error);
-        return;
-      }
-      setJsonText(result.json);
-      setMode("json");
-    } else {
-      const parsed = parseJsonObjectToRows(jsonText);
-      if (parsed === null) {
-        setError("当前 JSON 含嵌套结构或语法错误，请留在高级 JSON 视图编辑。");
-        return;
-      }
-      setRows(parsed);
-      setMode("kv");
-    }
-  }
-
-  async function handleSave(event: React.FormEvent) {
-    event.preventDefault();
-    if (saving) return;
-    setError("");
-    setSavedNotice("");
-
-    let valueJson = "";
-    if (mode === "kv") {
-      if (rows.length > 0) {
-        const result = serializeRowsToJson(rows);
-        if (!result.ok) {
-          setError(result.error);
-          return;
-        }
-        valueJson = safeCompactJson(result.json);
-      } else if (setting) {
-        valueJson = "{}";
-      }
-    } else {
-      const trimmed = jsonText.trim();
-      if (trimmed) {
-        try {
-          const parsed: unknown = JSON.parse(trimmed);
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            setError("请填写合法的 JSON 对象，或留空保持现有值。");
-            return;
-          }
-          valueJson = safeCompactJson(trimmed);
-        } catch {
-          setError("请填写合法的 JSON 对象，或留空保持现有值。");
-          return;
-        }
-      }
-    }
-
-    const secrets: Record<string, string> = {};
-    if (group.supportsSecrets) {
-      const seenSecretKeys = new Set<string>();
-      for (const secret of secretRows) {
-        const key = secret.key.trim();
-        if (!key && !secret.value) continue;
-        if (!key) {
-          setError("分组密钥名称不能为空。");
-          return;
-        }
-        if (seenSecretKeys.has(key)) {
-          setError(`分组密钥「${key}」重复。`);
-          return;
-        }
-        seenSecretKeys.add(key);
-        secrets[key] = secret.value;
-      }
-    }
-
+  async function save() {
+    if (!valid || saving) return;
     setSaving(true);
+    setError("");
     try {
       await platform.inventory.updateRuntimeSetting({
-        groupKey: group.key,
-        valueJson,
-        secrets,
-        clearSecrets,
+        groupKey: "retention",
+        valueJson: JSON.stringify({ days: Number(days) }),
         expectedRevision: setting?.revision ?? 0n,
       });
-      setClearSecrets(false);
-      setSecretRows([]);
-      markDirty(false);
-      setSavedNotice(`${group.title}已保存。`);
+      setJustSaved(true);
+      toast.success("保留策略已保存。");
       await invalidateMethods(client, ["GetRuntimeSetting", "ListAuditEvents"]);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "保存设置失败，请稍后重试。");
+    } catch (cause) {
+      setError(errorMessage(cause));
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <section className="section space-y-4" aria-label={group.title}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="section-title">{group.title}</h3>
-          <p className="mt-1 text-xs text-muted-foreground">{group.description}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {setting && <StatusBadge label={`修订 v${setting.revision.toString()}`} tone="neutral" />}
-          {setting?.hasSecrets && <StatusBadge label="已存密钥" tone="info" />}
-          {setting?.updatedAt && <RelativeTime value={setting.updatedAt} prefix="更新于 " className="text-xs text-muted-foreground" />}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-7 text-xs"
-            onClick={() => switchMode(mode === "kv" ? "json" : "kv")}
-          >
-            {mode === "kv" ? "高级 JSON 视图" : "切换键值视图"}
-          </Button>
-        </div>
-      </div>
-
-      <form className="space-y-4" noValidate onSubmit={(event) => void handleSave(event)}>
-        {mode === "kv" ? (
-          <div className="space-y-2.5">
-            {rows.length === 0 ? (
-              <p className="rounded-md border border-dashed bg-surface-subtle/40 px-3.5 py-4 text-center text-xs text-muted-foreground">
-                暂无配置项。点击下方「添加配置项」新增键值对，或切换「高级 JSON 视图」粘贴完整 JSON 对象。
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {rows.map((row, index) => (
-                  <div
-                    key={row.id}
-                    className="grid gap-2 rounded-md border bg-surface-subtle/30 p-2.5 sm:grid-cols-[minmax(0,1fr)_100px_minmax(0,1.2fr)_auto] sm:items-center"
-                  >
-                    <Input
-                      aria-label={`${group.title}第 ${index + 1} 项键名`}
-                      value={row.key}
-                      disabled={saving}
-                      placeholder="键名（例如 days）"
-                      className="h-8 font-mono text-xs"
-                      onChange={(event) => {
-                        setRows(rows.map((cur) => (cur.id === row.id ? { ...cur, key: event.target.value } : cur)));
-                        markDirty(true);
-                      }}
-                    />
-                    <Select
-                      value={row.kind}
-                      disabled={saving}
-                      onValueChange={(nextKind) => {
-                        const kind = nextKind as SettingValueKind;
-                        setRows(
-                          rows.map((cur) =>
-                            cur.id === row.id
-                              ? { ...cur, kind, value: kind === "boolean" ? "true" : cur.kind === "boolean" ? "" : cur.value }
-                              : cur,
-                          ),
-                        );
-                        markDirty(true);
-                      }}
-                    >
-                      <SelectTrigger aria-label={`${group.title}第 ${index + 1} 项类型`} className="h-8 text-xs">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="string">字符串</SelectItem>
-                        <SelectItem value="number">数字</SelectItem>
-                        <SelectItem value="boolean">布尔</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    {row.kind === "boolean" ? (
-                      <Select
-                        value={row.value === "true" ? "true" : "false"}
-                        disabled={saving}
-                        onValueChange={(nextVal) => {
-                          setRows(rows.map((cur) => (cur.id === row.id ? { ...cur, value: nextVal } : cur)));
-                          markDirty(true);
-                        }}
-                      >
-                        <SelectTrigger aria-label={`${group.title}第 ${index + 1} 项值`} className="h-8 text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="true">true</SelectItem>
-                          <SelectItem value="false">false</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    ) : (
-                      <Input
-                        aria-label={`${group.title}第 ${index + 1} 项值`}
-                        type={row.kind === "number" ? "number" : "text"}
-                        value={row.value}
-                        disabled={saving}
-                        placeholder={row.kind === "number" ? "输入数字" : "输入值"}
-                        className="h-8 font-mono text-xs"
-                        onChange={(event) => {
-                          setRows(rows.map((cur) => (cur.id === row.id ? { ...cur, value: event.target.value } : cur)));
-                          markDirty(true);
-                        }}
-                      />
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 justify-self-end text-muted-foreground hover:text-destructive"
-                      aria-label={`移除${group.title}第 ${index + 1} 项`}
-                      disabled={saving}
-                      onClick={() => {
-                        setRows(rows.filter((cur) => cur.id !== row.id));
-                        markDirty(true);
-                      }}
-                    >
-                      <Trash2 className="size-3.5" />
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            )}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 gap-1 text-xs"
-              disabled={saving}
-              onClick={() => {
-                setRows([...rows, { id: crypto.randomUUID(), key: "", kind: "string", value: "" }]);
-                markDirty(true);
-              }}
-            >
-              <Plus className="size-3" />
-              添加配置项
-            </Button>
-          </div>
-        ) : (
-          <div className="space-y-1.5">
-            <Label htmlFor={`setting-json-${group.key}`}>设置内容（JSON 对象）</Label>
-            <Textarea
-              id={`setting-json-${group.key}`}
-              rows={5}
-              value={jsonText}
-              disabled={saving}
-              className="font-mono text-xs"
-              onChange={(event) => {
-                setJsonText(event.target.value);
-                markDirty(true);
-              }}
-            />
-            <p className="text-xs text-muted-foreground">
-              {setting ? "留空表示保持现有值不变。" : "留空表示创建空对象配置。"}
-            </p>
-          </div>
-        )}
-
-        {group.supportsSecrets && (
-          <div className="space-y-3 rounded-lg border bg-surface-subtle/30 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-0.5">
-                <p className="flex items-center gap-1.5 text-sm font-medium">
-                  <Lock className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  分组密钥（只写不回显）
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  新增或替换敏感密钥值；保存后不再明文回显。留空不覆盖已有密钥。
-                </p>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 gap-1 text-xs"
-                disabled={saving}
-                onClick={() => {
-                  setSecretRows([...secretRows, { id: crypto.randomUUID(), key: "", value: "" }]);
-                  markDirty(true);
-                }}
-              >
-                <Plus className="size-3" />
-                添加密钥
-              </Button>
-            </div>
-            {secretRows.length > 0 && (
-              <div className="space-y-2">
-                {secretRows.map((row, index) => (
-                  <div key={row.id} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] sm:items-center">
-                    <Input
-                      aria-label={`分组密钥第 ${index + 1} 项名称`}
-                      value={row.key}
-                      disabled={saving}
-                      placeholder="密钥名称（例如 signing_key）"
-                      className="h-8 font-mono text-xs"
-                      onChange={(event) => {
-                        setSecretRows(secretRows.map((cur) => (cur.id === row.id ? { ...cur, key: event.target.value } : cur)));
-                        markDirty(true);
-                      }}
-                    />
-                    <Input
-                      aria-label={`分组密钥第 ${index + 1} 项值`}
-                      type="password"
-                      autoComplete="new-password"
-                      value={row.value}
-                      disabled={saving}
-                      placeholder="输入新密钥值"
-                      className="h-8 font-mono text-xs"
-                      onChange={(event) => {
-                        setSecretRows(secretRows.map((cur) => (cur.id === row.id ? { ...cur, value: event.target.value } : cur)));
-                        markDirty(true);
-                      }}
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 justify-self-end text-muted-foreground hover:text-destructive"
-                      aria-label={`移除分组密钥第 ${index + 1} 项`}
-                      disabled={saving}
-                      onClick={() => {
-                        setSecretRows(secretRows.filter((cur) => cur.id !== row.id));
-                        markDirty(true);
-                      }}
-                    >
-                      <Trash2 className="size-3.5" />
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {setting?.hasSecrets && (
-              <div className="flex items-start justify-between gap-4 border-t pt-3">
-                <div className="space-y-0.5">
-                  <Label htmlFor={`clear-secrets-${group.key}`} className="text-xs font-medium">
-                    同时清除已存密钥
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    勾选后保存会一并清除全部已存密钥，内容不可恢复。
-                  </p>
-                </div>
-                <Switch
-                  id={`clear-secrets-${group.key}`}
-                  aria-label="同时清除已存密钥"
-                  checked={clearSecrets}
-                  onCheckedChange={(checked) => {
-                    setClearSecrets(checked);
-                    markDirty(true);
-                  }}
-                />
-              </div>
-            )}
-          </div>
-        )}
-
-        {error && <Notice tone="error">{error}</Notice>}
-        {savedNotice && <Notice tone="success">{savedNotice}</Notice>}
-
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {dirty && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={saving}
-              onClick={() => {
-                const nextJson = safePrettyJson(setting?.valueJson);
-                const nextRows = parseJsonObjectToRows(nextJson);
-                setJsonText(nextJson);
-                setRows(nextRows ?? []);
-                setMode(nextRows === null ? "json" : "kv");
-                setSecretRows([]);
-                setClearSecrets(false);
-                setError("");
-                markDirty(false);
-              }}
-            >
-              放弃修改
-            </Button>
-          )}
-          <Button type="submit" size="sm" disabled={saving}>
-            {saving ? "正在保存…" : `保存${group.title}`}
-          </Button>
-        </div>
-      </form>
-    </section>
-  );
-}
-
-// Runtime settings editor: three independent CAS-protected groups with KV/JSON editing and write-only secrets.
-export function RuntimeSettingsPage() {
-  const general = useRPC(InventoryService.method.getRuntimeSetting, { groupKey: "general" });
-  const security = useRPC(InventoryService.method.getRuntimeSetting, { groupKey: "security" });
-  const retention = useRPC(InventoryService.method.getRuntimeSetting, { groupKey: "retention" });
-  const queries = [general, security, retention];
-  const [dirtyMap, setDirtyMap] = useState<Record<string, boolean>>({});
-  const anyDirty = Object.values(dirtyMap).some(Boolean);
-  const navigation = useBlocker({ shouldBlockFn: () => anyDirty, enableBeforeUnload: anyDirty, withResolver: true });
-
-  return (
-    <div className="stack max-w-3xl">
-      <div>
-        <h2 className="text-lg font-semibold">运行时设置</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          按分组维护实例运行时热配置；保存立即生效，无需重启控制面。各分组以修订号做并发保护。
-        </p>
-      </div>
+    <section aria-label="保留策略" className="stack rounded-lg border p-4">
       <Dialog open={navigation.status === "blocked"} onOpenChange={(open) => !open && navigation.reset?.()}>
         <DialogContent className="w-[calc(100%-2rem)]">
           <DialogHeader>
@@ -1423,23 +949,38 @@ export function RuntimeSettingsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {queries.map((query, index) => {
-        const group = settingGroups[index];
-        return query.isPending && !query.data ? (
-          <Loading key={group.key} label={`正在读取${group.title}…`} />
-        ) : query.error ? (
-          <QueryState key={group.key} query={query}>
-            {null}
-          </QueryState>
-        ) : (
-          <SettingEditor
-            key={`${group.key}:${query.data?.setting?.revision.toString() ?? "empty"}`}
-            group={group}
-            setting={query.data?.setting}
-            onDirtyChange={(isDirty) => setDirtyMap((prev) => (prev[group.key] === isDirty ? prev : { ...prev, [group.key]: isDirty }))}
-          />
-        );
-      })}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-medium">保留策略</h3>
+        <span className="text-xs text-muted-foreground">修订 v{setting?.revision.toString() ?? "0"}</span>
+      </div>
+      <Label htmlFor="audit-days">审计事件保留天数</Label>
+      <Input id="audit-days" inputMode="numeric" className="max-w-xs" disabled={saving} value={days}
+        aria-invalid={!valid} onChange={(event) => {
+          setJustSaved(false);
+          setDays(event.target.value);
+        }} />
+      <p className="text-sm text-muted-foreground">默认保留 90 天。缩短期限后，定期清理任务会永久删除超期的审计事件。</p>
+      {!valid && <Notice tone="warning">请输入 1 到 36500 之间的整数。</Notice>}
+      {error && <Notice tone="error">{error}</Notice>}
+      <div><Button disabled={!valid || saving || days === initial} onClick={() => void save()}>保存保留策略</Button></div>
+    </section>
+  );
+}
+
+export function RuntimeSettingsPage() {
+  const query = useRPC(InventoryService.method.getRuntimeSetting, { groupKey: "retention" });
+
+  return (
+    <div className="stack max-w-3xl">
+      <div>
+        <h2 className="text-lg font-semibold">运行时设置</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          设置本实例的审计事件保留期限。
+        </p>
+      </div>
+      <QueryState query={query}>
+        {query.data && <RetentionEditor key={query.data.setting?.revision.toString()} setting={query.data.setting} />}
+      </QueryState>
     </div>
   );
 }

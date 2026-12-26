@@ -28,4 +28,4 @@ description: 在 Yumme 中设计、修改或评审后端 API、业务领域、�
 
 - 实例配置按“何时加载、能否运行中修改”分两层，新增配置先归层再落位：
   - **启动时加载且运行中不可变**（数据库连接、加密密钥、监听地址、worker CA 等）：环境变量 / 命令行参数 / 配置文件（viper，`--config` 指定或默认查找 `./config.yaml`、`/etc/yumme/config.yaml`，示例见 `config.example.yaml`），读取优先级为显式命令行参数 > 配置文件 > 环境变量 > 内置默认；改配置等于重启进程；不得放进数据库。
-  - **运行中可修改**（功能开关、平台策略、限额、保留天数与托管集成参数这类）：数据库全局配置表 `instance_settings`（按 `group_key` 分组的 KV 表，含 `value JSONB`、可选 `encrypted_secrets` 与 `revision` 乐观锁），仅全局管理员可写（RPC + 审计），登录身份可读；“谁是管理员”属于成员关系与授权数据，不进配置表。
+  - **运行中可修改的实例设置**。当前仅开放 `instance_settings` 的 `retention.days`，由全局管理员维护，使用 `revision` 校验并发并记录审计。集群、环境、仓库和身份源分别由所属领域管理。新增设置前先核对实际消费者。

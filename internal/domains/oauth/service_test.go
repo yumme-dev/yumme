@@ -97,7 +97,7 @@ func setup(t *testing.T) *environment {
 	for _, value := range []any{
 		&model.User{ID: developerID, Username: "dev", PasswordHash: "hash"}, &model.User{ID: viewerID, Username: "viewer", PasswordHash: "hash"}, &model.User{ID: adminID, Username: "root", PasswordHash: "hash", InstanceAdmin: true},
 		&model.Workspace{ID: workspaceID, Name: "空间", Slug: "space"}, &model.WorkspaceMember{WorkspaceID: workspaceID, UserID: developerID, Role: "member"}, &model.WorkspaceMember{WorkspaceID: workspaceID, UserID: viewerID, Role: "member"},
-		&model.Application{ID: appID, WorkspaceID: workspaceID, Name: "app", AddressSuffix: "aaa001"}, &model.Application{ID: otherAppID, WorkspaceID: workspaceID, Name: "other", AddressSuffix: "bbb002"}, &model.ApplicationMember{WorkspaceID: workspaceID, ApplicationID: appID, UserID: developerID, Role: "developer"}, &model.ApplicationMember{WorkspaceID: workspaceID, ApplicationID: appID, UserID: viewerID, Role: "viewer"},
+		&model.Application{ID: appID, WorkspaceID: workspaceID, Name: "app"}, &model.Application{ID: otherAppID, WorkspaceID: workspaceID, Name: "other"}, &model.ApplicationMember{WorkspaceID: workspaceID, ApplicationID: appID, UserID: developerID, Role: "developer"}, &model.ApplicationMember{WorkspaceID: workspaceID, ApplicationID: appID, UserID: viewerID, Role: "viewer"},
 	} {
 		if err := db.Create(value).Error; err != nil {
 			t.Fatal(err)

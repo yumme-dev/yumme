@@ -31,7 +31,7 @@ func TestMultiDeploymentTransportHandlers(t *testing.T) {
 	for _, row := range []any{
 		&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true},
 		&model.Workspace{ID: "201", Name: "Alpha", Slug: "alpha"},
-		&model.Application{ID: "301", WorkspaceID: "201", Name: "web", AddressSuffix: "axk101", DeployMode: "IMAGE"},
+		&model.Application{ID: "301", WorkspaceID: "201", Name: "web", DeployMode: "IMAGE"},
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -129,11 +129,6 @@ func TestMultiDeploymentTransportHandlers(t *testing.T) {
 	if defaultCfg.GetDeploymentName() != "default" || defaultCfg.GetRevision() != 1 {
 		t.Fatalf("unexpected default slot config: %+v", defaultCfg)
 	}
-	workerCfg := saveSlotConfig("worker", "worker-value", "cfg-slot-worker-1", 0)
-	if workerCfg.GetDeploymentName() != "worker" || workerCfg.GetRevision() != 1 {
-		t.Fatalf("unexpected worker slot config: %+v", workerCfg)
-	}
-
 	// 3. CreateApplicationDeployment binds the worker slot to the second cluster.
 	created, err := appH.CreateApplicationDeployment(rootCtx, connect.NewRequest(&platformv1.CreateApplicationDeploymentRequest{
 		WorkspaceId: "201", ApplicationId: "301", EnvironmentId: prodEnv.Id,
@@ -158,6 +153,11 @@ func TestMultiDeploymentTransportHandlers(t *testing.T) {
 		WorkspaceId: "201", ApplicationId: "301", EnvironmentId: prodEnv.Id, Slug: "Bad_Slug", Name: "Bad",
 	})); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("invalid slug expected InvalidArgument, got %v", err)
+	}
+
+	workerCfg := saveSlotConfig("worker", "worker-value", "cfg-slot-worker-1", 0)
+	if workerCfg.GetDeploymentName() != "worker" || workerCfg.GetRevision() != 1 {
+		t.Fatalf("unexpected worker slot config: %+v", workerCfg)
 	}
 
 	// 4. CreateApplicationDeployment with clone_from_deployment copies the

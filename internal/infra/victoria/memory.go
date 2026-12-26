@@ -16,7 +16,8 @@ const defaultMemoryCap = 10000
 //
 // Writes are deduplicated idempotently on the same keys the domain kernel
 // uses: (attempt_id, seq) for build logs, (stream, ref_id, seq) for events and
-// (pod_uid, collected_at) for metric samples. Re-writing a key replaces the
+// (environment_id, deployment_id, deployment_name, pod_uid, collected_at) for
+// metric samples. Re-writing a key replaces the
 // stored entry in place (identical content stays idempotent, conflicting
 // content is last-writer-wins). When a kind grows beyond its cap, the oldest
 // entries are trimmed.
@@ -60,7 +61,7 @@ func sameEventKey(a, b EventEntry) bool {
 func sameMetricKey(a, b RuntimeMetricSample) bool {
 	// Samples are stored with millisecond precision (see Client), so the
 	// idempotency key uses the same granularity.
-	return a.EnvironmentID == b.EnvironmentID && a.DeploymentName == b.DeploymentName && a.PodUID == b.PodUID && a.CollectedAt.UnixMilli() == b.CollectedAt.UnixMilli()
+	return a.EnvironmentID == b.EnvironmentID && a.DeploymentID == b.DeploymentID && a.DeploymentName == b.DeploymentName && a.PodUID == b.PodUID && a.CollectedAt.UnixMilli() == b.CollectedAt.UnixMilli()
 }
 
 // ---------- LogStore ----------
@@ -171,6 +172,9 @@ func (s *MemoryStore) QueryEvents(_ context.Context, q EventQuery) ([]EventEntry
 		if q.EnvironmentID != "" && e.EnvironmentID != q.EnvironmentID {
 			continue
 		}
+		if q.DeploymentID != "" && q.DeploymentID != e.DeploymentID {
+			continue
+		}
 		if q.DeploymentName != "" && e.DeploymentName != q.DeploymentName {
 			continue
 		}
@@ -252,6 +256,9 @@ func (s *MemoryStore) QueryRuntimeMetrics(_ context.Context, q RuntimeMetricQuer
 			continue
 		}
 		if q.EnvironmentID != "" && sample.EnvironmentID != q.EnvironmentID {
+			continue
+		}
+		if q.DeploymentID != "" && q.DeploymentID != sample.DeploymentID {
 			continue
 		}
 		if q.DeploymentName != "" && sample.DeploymentName != q.DeploymentName {

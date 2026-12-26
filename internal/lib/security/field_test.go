@@ -35,25 +35,25 @@ func TestEncryptedFieldEnvelope(t *testing.T) {
 	}
 }
 
-func newTestWorkspaceCipher(t *testing.T, seed byte) (*WorkspaceCipher, *SecretBox) {
+func newTestFieldCipher(t *testing.T, seed byte) (*FieldCipher, *SecretBox) {
 	t.Helper()
 	box, err := NewSecretBox(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{seed}, 32)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	dataKey, err := GenerateWorkspaceDataKey()
+	dataKey, err := GenerateInstanceDataKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cipher, err := NewWorkspaceCipher(dataKey)
+	cipher, err := NewFieldCipher(dataKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return cipher, box
 }
 
-func TestWorkspaceCipherFieldIsDeterministicPerColumn(t *testing.T) {
-	cipher, _ := newTestWorkspaceCipher(t, 9)
+func TestFieldCipherFieldIsDeterministicPerColumn(t *testing.T) {
+	cipher, _ := newTestFieldCipher(t, 9)
 	plain := []byte("person@example.invalid")
 	const prefix = "ENC(v2."
 	value, err := cipher.EncryptField(plain, "email")
@@ -90,10 +90,10 @@ func TestWorkspaceCipherFieldIsDeterministicPerColumn(t *testing.T) {
 	}
 }
 
-func TestWorkspaceCipherIsolatesWorkspaces(t *testing.T) {
+func TestFieldCipherIsolatesKeys(t *testing.T) {
 	plain := []byte("person@example.invalid")
-	cipherA, _ := newTestWorkspaceCipher(t, 9)
-	cipherB, _ := newTestWorkspaceCipher(t, 10)
+	cipherA, _ := newTestFieldCipher(t, 9)
+	cipherB, _ := newTestFieldCipher(t, 10)
 	valueA, err := cipherA.EncryptField(plain, "email")
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestWorkspaceCipherIsolatesWorkspaces(t *testing.T) {
 }
 
 func TestWorkspaceFieldIndexIsFixedLengthAndPerColumn(t *testing.T) {
-	cipher, _ := newTestWorkspaceCipher(t, 9)
+	cipher, _ := newTestFieldCipher(t, 9)
 	index, err := cipher.FieldIndex("identifier", "匹配值")
 	if err != nil || len(index) != 64 {
 		t.Fatalf("索引长度=%d，错误=%v", len(index), err)
@@ -129,7 +129,7 @@ func TestWorkspaceFieldIndexIsFixedLengthAndPerColumn(t *testing.T) {
 			t.Fatalf("不同列或值必须隔离: %v", err)
 		}
 	}
-	otherCipher, _ := newTestWorkspaceCipher(t, 10)
+	otherCipher, _ := newTestFieldCipher(t, 10)
 	if other, err := otherCipher.FieldIndex("identifier", "匹配值"); err != nil || other == index {
 		t.Fatal("不同工作空间的索引必须隔离")
 	}
@@ -138,33 +138,10 @@ func TestWorkspaceFieldIndexIsFixedLengthAndPerColumn(t *testing.T) {
 	}
 }
 
-func TestWorkspaceDataKeyWrapAndUnwrap(t *testing.T) {
-	_, box := newTestWorkspaceCipher(t, 9)
-	dataKey, err := GenerateWorkspaceDataKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(dataKey) != 32 {
-		t.Fatalf("数据密钥长度=%d，期望 32 字节", len(dataKey))
-	}
-	wrapped, err := box.WrapWorkspaceDataKey("42", dataKey)
-	if err != nil || !strings.HasPrefix(wrapped, "ENC(v1.") {
-		t.Fatalf("数据密钥封装格式错误: %v", err)
-	}
-	restored, err := box.UnwrapWorkspaceDataKey("42", wrapped)
-	if err != nil || !bytes.Equal(restored, dataKey) {
-		t.Fatalf("数据密钥不能按空间身份还原: %v", err)
-	}
-	if _, err := box.UnwrapWorkspaceDataKey("43", wrapped); err == nil {
-		t.Fatal("数据密钥不能跨工作空间解封")
-	}
-	if _, err := box.WrapWorkspaceDataKey("", dataKey); err == nil {
-		t.Fatal("接受了空工作空间身份")
-	}
-	if _, err := box.WrapWorkspaceDataKey("42", dataKey[:16]); err == nil {
-		t.Fatal("接受了错误长度的数据密钥")
-	}
-	if _, err := NewWorkspaceCipher(dataKey[:16]); err == nil {
-		t.Fatal("接受了错误长度的数据密钥")
+func TestNewFieldCipherRejectsInvalidKeyLength(t *testing.T) {
+	for _, key := range [][]byte{nil, {}, make([]byte, 16), make([]byte, 64)} {
+		if _, err := NewFieldCipher(key); err == nil {
+			t.Fatalf("NewFieldCipher accepted invalid key length %d", len(key))
+		}
 	}
 }

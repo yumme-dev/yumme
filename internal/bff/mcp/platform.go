@@ -97,19 +97,14 @@ type registryVerifyInput struct {
 	ReadReference    string `json:"readReference,omitempty"`
 }
 
-// settingUpdateInput carries one grouped instance setting write. A nil Value
-// keeps the stored value (secret-only rotation); Secrets encrypt server-side
-// and never round-trip.
 type settingGetInput struct {
-	GroupKey string `json:"groupKey" jsonschema:"设置分组：general、security、retention、object_store 或 notifications"`
+	GroupKey string `json:"groupKey" jsonschema:"设置分组 retention"`
 }
 
 type settingUpdateInput struct {
-	GroupKey         string            `json:"groupKey" jsonschema:"设置分组：general、security、retention、object_store 或 notifications"`
-	Value            map[string]any    `json:"value,omitempty" jsonschema:"新的公开值对象；留空保持当前值"`
-	Secrets          map[string]string `json:"secrets,omitempty" jsonschema:"新的明文密钥表，服务端加密落库且不再返回"`
-	ClearSecrets     bool              `json:"clearSecrets,omitempty" jsonschema:"清空密钥表；与 secrets 互斥"`
-	ExpectedRevision int64             `json:"expectedRevision" jsonschema:"乐观锁版本号，首建传 0"`
+	GroupKey         string         `json:"groupKey" jsonschema:"设置分组 retention"`
+	Value            map[string]any `json:"value,omitempty" jsonschema:"审计保留天数 days，取值 1 到 36500"`
+	ExpectedRevision int64          `json:"expectedRevision" jsonschema:"乐观锁版本号，首建传 0"`
 }
 
 type domainTLSGetInput struct {
@@ -225,7 +220,7 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			}
 			return out, nil
 		})
-		typedTool(server, "runtime_setting_get", "读取一个分组实例运行期设置（general、security、retention、object_store、notifications）；密钥永不回传，仅报告是否存在（仅全局管理员）。", annotations(true, false, true, false), func(ctx context.Context, in settingGetInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "runtime_setting_get", "读取审计保留天数（仅全局管理员）", annotations(true, false, true, false), func(ctx context.Context, in settingGetInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
@@ -238,14 +233,14 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			}
 			return out, nil
 		})
-		typedTool(server, "runtime_setting_update", "替换一个可更新分组的实例运行期设置值与密钥表（general、security、retention、object_store、notifications）；value 留空保持当前值，仅密钥轮换（仅全局管理员）。", annotations(false, true, true, false), func(ctx context.Context, in settingUpdateInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "runtime_setting_update", "设置审计保留天数（仅全局管理员）", annotations(false, true, true, false), func(ctx context.Context, in settingUpdateInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			if strings.TrimSpace(in.GroupKey) == "" || len(in.GroupKey) > 64 || in.ExpectedRevision < 0 || (in.ClearSecrets && len(in.Secrets) > 0) {
-				return nil, toolError("INVALID_ARGUMENT", "设置分组、版本号或密钥参数无效")
+			if strings.TrimSpace(in.GroupKey) == "" || len(in.GroupKey) > 64 || in.ExpectedRevision < 0 {
+				return nil, toolError("INVALID_ARGUMENT", "设置分组或版本号无效")
 			}
-			out, err := s.services.Inventory.UpdateSetting(ctx, s.caller(ctx), strings.TrimSpace(in.GroupKey), in.Value, in.Secrets, in.ClearSecrets, in.ExpectedRevision)
+			out, err := s.services.Inventory.UpdateSetting(ctx, s.caller(ctx), strings.TrimSpace(in.GroupKey), in.Value, in.ExpectedRevision)
 			if err != nil {
 				return nil, failure(err)
 			}

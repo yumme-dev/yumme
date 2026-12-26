@@ -7,6 +7,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
@@ -64,7 +65,7 @@ func requestStop(tx *gorm.DB, b *buildRecord, reason string) error {
 		return err
 	}
 	// worker 成功后尚在仓库验证阶段，也已经有停止证明；不必等不存在的活动 Job。
-	if !a.Occupied && !terminal(b.State) {
+	if a.StoppedAt != nil && !terminal(b.State) {
 		state := Canceled
 		if reason == "TIMEOUT" {
 			state = TimedOut
@@ -142,7 +143,7 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 		// nothing to claim; reflect the busy state on one waiting build and
 		// return. A later successful claim clears queue_reason again.
 		var clusterCount int64
-		if err := tx.Model(&attemptRecord{}).Where("cluster_id = ? AND occupied", w.ClusterID).Count(&clusterCount).Error; err != nil {
+		if err := tx.Model(&attemptRecord{}).Where("cluster_id = ? AND stopped_at IS NULL", w.ClusterID).Count(&clusterCount).Error; err != nil {
 			return err
 		}
 		if clusterCount >= int64(effectiveClusterCapacity(cluster)) {
@@ -218,7 +219,7 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 				return err
 			}
 			var appOccupied int64
-			if err := tx.Model(&attemptRecord{}).Where("application_id = ? AND occupied", b.ApplicationID).Count(&appOccupied).Error; err != nil {
+			if err := tx.Model(&attemptRecord{}).Where("application_id = ? AND stopped_at IS NULL", b.ApplicationID).Count(&appOccupied).Error; err != nil {
 				return err
 			}
 			if appOccupied > 0 {
@@ -239,15 +240,13 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 			// that actually runs the build.
 			clusterID := w.ClusterID
 			b.ClusterID = &clusterID
-			b.ExecutionSnapshot.ClusterID = cluster.ID
-			b.ExecutionSnapshot.ClusterName = cluster.Name
-			b.ExecutionSnapshot.Platform = clusterPlatform
+			b.ClaimedClusterName = cluster.Name
 			id, err := store.NextID(tx, "build_attempts")
 			if err != nil {
 				return err
 			}
 			claimedAt := time.Now().UTC()
-			a := attemptRecord{ID: id, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, BuildID: b.ID, ClusterID: w.ClusterID, WorkerID: w.WorkerID, JobName: "build-" + hash([]byte(id))[:40], Occupied: true, NextDispatchAt: claimedAt.Add(5 * time.Second), DispatchCount: 1, CreatedAt: claimedAt}
+			a := attemptRecord{ID: id, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, BuildID: b.ID, ClusterID: w.ClusterID, WorkerID: w.WorkerID, JobName: "build-" + hash([]byte(id))[:40], NextDispatchAt: claimedAt.Add(5 * time.Second), DispatchCount: 1, CreatedAt: claimedAt}
 			if err := tx.Create(&a).Error; err != nil {
 				return err
 			}
@@ -258,7 +257,6 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 			b.State = Starting
 			b.Stage = "PREPARING_SOURCE"
 			b.QueueReason = ""
-			b.StartedAt = &claimedAt
 			if err := saveBuild(tx, b); err != nil {
 				return err
 			}
@@ -300,7 +298,7 @@ func dispatch(b buildRecord, a attemptRecord, spaceSlug string) Dispatch {
 	} else if a.JobUID == "" && b.State == Starting {
 		command = "RUN"
 	}
-	return Dispatch{BuildID: b.ID, AttemptID: a.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, SpaceSlug: spaceSlug, ClusterID: a.ClusterID, WorkerID: a.WorkerID, JobName: a.JobName, JobUID: a.JobUID, Command: command, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, Config: b.ConfigSnapshot, RegistryID: b.RegistryID, Repository: b.Repository, Tag: b.Tag, Platform: b.Platform, Execution: b.ExecutionSnapshot, DeadlineAt: b.DeadlineAt, SourceSHA256: b.SourceSHA256, SourceSnapshotID: snapshotID(b)}
+	return Dispatch{BuildID: b.ID, AttemptID: a.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, SpaceSlug: spaceSlug, ClusterID: a.ClusterID, WorkerID: a.WorkerID, JobName: a.JobName, JobUID: a.JobUID, Command: command, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, Config: b.ConfigSnapshot, RegistryID: b.RegistryID, Repository: b.Repository, Tag: b.ID, Platform: b.Platform, Execution: inventory.ExecutionSummary{ClusterID: a.ClusterID, ClusterName: b.ClaimedClusterName, Platform: b.Platform, ImageRepository: b.Repository, PolicyRevision: b.PolicyRevision}, DeadlineAt: b.DeadlineAt, SourceSHA256: b.SourceSHA256, SourceSnapshotID: snapshotID(b)}
 }
 
 // snapshotID dereferences the nullable source_snapshot_id; GIT builds yield "".
@@ -406,7 +404,7 @@ func (s *Service) Reconcile(ctx context.Context, now time.Time) error {
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("build_id = ?", b.ID).Take(&a).Error; err != nil {
 				return err
 			}
-			if !a.Occupied {
+			if a.StoppedAt != nil {
 				continue
 			}
 			var n clusterRecord

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 )
@@ -45,7 +46,7 @@ func TestResolveRuntimeForSlotUsesDeploymentBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	staging, err := env.service.CreateEnvironment(ctx, env.root, CreateEnvironmentInput{
-		Slug: "staging", Name: "预发环境", ClusterIDs: []string{clusterB.ID}, DefaultClusterID: clusterB.ID,
+		Slug: "staging", Name: "预发环境", ClusterIDs: []string{clusterB.ID, clusterA.ID}, DefaultClusterID: clusterB.ID,
 		RegistryID: registry.ID, RepositoryPrefix: "stage", BaseDomain: "staging.example.com",
 	})
 	if err != nil {
@@ -54,6 +55,10 @@ func TestResolveRuntimeForSlotUsesDeploymentBinding(t *testing.T) {
 	qualify(t, env, clusterA, registry)
 	qualify(t, env, clusterB, registry)
 
+	testkit.SeedDeployments(t, env.db)
+	if err := env.db.Exec("UPDATE application_deployments SET address_suffix='k7m2x9' WHERE application_id=301 AND slug='default'").Error; err != nil {
+		t.Fatal(err)
+	}
 	// Seed one non-default slot per environment, each bound to a cluster that
 	// differs from the environment default and carrying its own 6-char suffix.
 	seedDeployment(t, env.db, "201", "301", prod.ID, clusterB.ID, "worker", "zz9w4x")
@@ -87,17 +92,15 @@ func TestResolveRuntimeForSlotUsesDeploymentBinding(t *testing.T) {
 		t.Fatalf("staging slot summary = %#v", stagingSummary)
 	}
 
-	// Blank deployment slug resolves to the built-in default slot; with no
-	// application_deployments row it falls back to the environment defaults.
 	defaultSummary, err := env.service.ResolveRuntimeForSlot(ctx, env.root, "201", "301", prod.ID, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if defaultSummary.DeploymentName != naming.DefaultDeploymentSlug || defaultSummary.ClusterID != prod.DefaultClusterID {
-		t.Fatalf("default slot fallback summary = %#v", defaultSummary)
+		t.Fatalf("default slot summary = %#v", defaultSummary)
 	}
 	if defaultSummary.DefaultDomain != "gateway-k7m2x9.apps.example.com" {
-		t.Fatalf("default slot fallback domain = %q", defaultSummary.DefaultDomain)
+		t.Fatalf("default slot domain = %q", defaultSummary.DefaultDomain)
 	}
 
 	// ResolveRuntime delegates to default-env default-slot resolution.

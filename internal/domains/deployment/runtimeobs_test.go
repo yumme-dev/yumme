@@ -48,7 +48,11 @@ func memoryMetricStore(t *testing.T, e environment) *victoria.MemoryStore {
 func seedRuntimeMetric(t *testing.T, e environment, app, release, pod string, ageSeconds int) time.Time {
 	t.Helper()
 	collected := time.Now().UTC().Add(-time.Duration(ageSeconds) * time.Second)
-	if err := memoryMetricStore(t, e).WriteRuntimeMetric(context.Background(), victoria.RuntimeMetricSample{WorkspaceID: "201", ApplicationID: app, ReleaseID: release, Generation: 1, PodUID: pod, CPUNanoCores: 1, CPUWindowMillis: 1000, MemoryWorkingSetBytes: 1, CollectedAt: collected}); err != nil {
+	var r releaseRecord
+	if err := e.db.Take(&r, "id=?", release).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := memoryMetricStore(t, e).WriteRuntimeMetric(context.Background(), victoria.RuntimeMetricSample{WorkspaceID: "201", ApplicationID: app, EnvironmentID: r.EnvironmentID, DeploymentID: r.DeploymentID, DeploymentName: r.DeploymentName, ReleaseID: release, Generation: 1, PodUID: pod, CPUNanoCores: 1, CPUWindowMillis: 1000, MemoryWorkingSetBytes: 1, CollectedAt: collected}); err != nil {
 		t.Fatal(err)
 	}
 	return collected

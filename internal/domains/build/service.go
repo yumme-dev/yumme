@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/yumme-dev/yumme/internal/infra/store"
 	"path"
 	"regexp"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/platform"
@@ -24,9 +24,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// ConfigFacts 是运行配置域提供给构建域的冻结校验事实（消费方声明）：
-// auto_deploy 构建受理时核对冻结版本是最新且已确认的配置，配置版本事实
-// 只经此依赖，构建域不再直查 runtime_config_revisions。
+// ConfigFacts supplies the latest runtime revision and confirmation status for automatic deployment.
 type ConfigFacts interface {
 	LatestRevision(tx *gorm.DB, workspaceID, applicationID string) (revision int64, confirmed bool, err error)
 }
@@ -182,8 +180,7 @@ func (s *Service) authorizeInput(tx *gorm.DB, p authorization.Principal, ws, app
 	return nil
 }
 
-// latestRevision 经运行配置域接口读取最新版本与确认状态；依赖未装配时失败
-// 关闭（装配必然注入，缺省即视为配置事实不可用，auto_deploy 构建不得受理）。
+// Automatic deployment requires a configured runtime service.
 func (s *Service) latestRevision(tx *gorm.DB, ws, app string) (int64, bool, error) {
 	if s.configs == nil {
 		return 0, false, invalid("运行配置域依赖未装配")
@@ -356,7 +353,7 @@ func (s *Service) CreateBuild(ctx context.Context, p authorization.Principal, ws
 }
 func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app string, in CreateInput, retry *string) (View, error) {
 	var out View
-	if len(in.IdempotencyKey) < 1 || len(in.IdempotencyKey) > 200 || !utf8.ValidString(in.IdempotencyKey) || strings.ContainsRune(in.IdempotencyKey, 0) {
+	if !store.ValidIdempotencyKey(in.IdempotencyKey) {
 		return out, authorization.ErrInvalid
 	}
 	raw, _ := json.Marshal(struct {
@@ -377,7 +374,7 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		// Unified idempotency_keys lookup inside the acceptance transaction:
 		// an identical recorded payload replays the stored build, a different
 		// payload under the same key is rejected as a conflict.
-		resultID, replayed, err := store.LookupIdempotencyKey(tx, ws, current.UserID, idempotencyActionCreate, string(key), fingerprint)
+		resultID, replayed, err := store.LookupIdempotencyKey(tx, ws, current.UserID, idempotencyActionCreate, in.IdempotencyKey, fingerprint)
 		if err != nil {
 			if errors.Is(err, store.ErrIdempotencyConflict) {
 				return authorization.ErrConflict
@@ -395,6 +392,11 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		var application model.Application
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&application, "workspace_id = ? AND id = ? AND status = ?", ws, app, model.ResourceActive).Error; err != nil {
 			return missing(err)
+		}
+		if in.AutoDeploy {
+			if err := lockDefaultEnvironment(tx); err != nil {
+				return err
+			}
 		}
 		preview, policyRevision, registry, err := s.prepare(tx, ws, app, in)
 		if err != nil {
@@ -417,19 +419,20 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		// the one resolved from the execution snapshot's cluster (linux/amd64
 		// default).
 		buildPlatform, _ := platform.Effective(preview.Execution.Platform)
-		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registry.ID, Repository: preview.Execution.ImageRepository, Tag: id, Platform: buildPlatform, ExecutionSnapshot: preview.Execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
+		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registry.ID, Repository: preview.Execution.ImageRepository, Platform: buildPlatform, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
 		if in.ExpectedServingRelease != "" {
 			record.ExpectedServingRelease = &in.ExpectedServingRelease
 		}
 		record.ExpectedRuntimeGeneration = in.ExpectedRuntimeGeneration
-		if current.TokenID != "" {
-			token := current.TokenID
-			record.TokenID = &token
+		if record.RuntimeConfigRevision != nil {
+			if err := freezeAutoDeployment(tx, &record); err != nil {
+				return err
+			}
 		}
 		if err := tx.Create(&record).Error; err != nil {
 			return err
 		}
-		if err := store.RecordIdempotencyKey(tx, ws, current.UserID, idempotencyActionCreate, string(key), fingerprint, id, store.DefaultIdempotencyTTL); err != nil {
+		if err := store.RecordIdempotencyKey(tx, ws, current.UserID, idempotencyActionCreate, in.IdempotencyKey, fingerprint, id, store.DefaultIdempotencyTTL); err != nil {
 			return err
 		}
 		if err := audit.Record(tx, current.UserID, "build.create", "build", id, &ws, &app); err != nil {
@@ -470,7 +473,7 @@ func supersedeQueuedBuilds(tx *gorm.DB, ws, app, actorID string) error {
 }
 
 func (s *Service) view(tx *gorm.DB, b buildRecord) (View, error) {
-	out := View{ID: b.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, ActorID: b.ActorID, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, ConfigRevision: b.ConfigRevision, Config: b.ConfigSnapshot, PolicyRevision: b.PolicyRevision, ClusterID: clusterIDOf(b.ClusterID), Repository: b.Repository, Platform: b.Platform, State: b.State, Stage: b.Stage, DesiredState: b.DesiredState, ErrorCode: b.ErrorCode, StopReason: b.StopReason, QueueReason: b.QueueReason, Version: b.Version, AutoDeploy: b.AutoDeploy, RuntimeConfigRevision: b.RuntimeConfigRevision, RetryOf: b.RetryOf, CreatedAt: b.CreatedAt, FinishedAt: b.FinishedAt}
+	out := View{ID: b.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, ActorID: b.ActorID, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, ConfigRevision: b.ConfigRevision, Config: b.ConfigSnapshot, PolicyRevision: b.PolicyRevision, ClusterID: clusterIDOf(b.ClusterID), Repository: b.Repository, Platform: b.Platform, State: b.State, Stage: b.Stage, DesiredState: b.DesiredState, ErrorCode: b.ErrorCode, StopReason: b.StopReason, QueueReason: b.QueueReason, Version: b.Version, AutoDeploy: b.RuntimeConfigRevision != nil, RuntimeConfigRevision: b.RuntimeConfigRevision, RetryOf: b.RetryOf, CreatedAt: b.CreatedAt, FinishedAt: b.FinishedAt}
 	if b.SourceSnapshotID != nil {
 		out.SourceSnapshotID = *b.SourceSnapshotID
 	}
@@ -478,7 +481,40 @@ func (s *Service) view(tx *gorm.DB, b buildRecord) (View, error) {
 		out.ExpectedServingRelease = *b.ExpectedServingRelease
 	}
 	if b.ArtifactState != "" || b.ArtifactDigest != "" {
-		out.Artifact = &Artifact{ID: b.ID, RegistryID: b.RegistryID, Repository: b.Repository, Tag: b.Tag, Digest: b.ArtifactDigest, Platform: b.Platform, State: b.ArtifactState, VerifiedAt: b.ArtifactVerifiedAt}
+		out.Artifact = &Artifact{ID: b.ID, RegistryID: b.RegistryID, Repository: b.Repository, Tag: b.ID, Digest: b.ArtifactDigest, Platform: b.Platform, State: b.ArtifactState, VerifiedAt: b.ArtifactVerifiedAt}
 	}
 	return out, nil
+}
+
+// Hold the default stable while reading the revision, placement and serving release.
+func lockDefaultEnvironment(tx *gorm.DB) error {
+	var id string
+	return missing(tx.Table("environments").Select("id").Clauses(clause.Locking{Strength: "SHARE"}).Where("is_default").Take(&id).Error)
+}
+
+// Pin the deployment and serving state even if the default environment changes later.
+func freezeAutoDeployment(tx *gorm.DB, b *buildRecord) error {
+	env, err := inventory.ResolveDefaultEnvironment(tx)
+	if err != nil {
+		return err
+	}
+	slot, err := inventory.ResolveDeployment(tx, b.WorkspaceID, b.ApplicationID, env.ID, "", true)
+	if err != nil {
+		return err
+	}
+	var state struct {
+		Generation       int64
+		ServingReleaseID *string
+	}
+	if err := tx.Table("application_runtime_states").Select("generation,serving_release_id").Where("deployment_id = ?", slot.ID).Take(&state).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	b.DeploymentID = &slot.ID
+	if b.ExpectedRuntimeGeneration == nil {
+		b.ExpectedRuntimeGeneration = &state.Generation
+	}
+	if b.ExpectedServingRelease == nil {
+		b.ExpectedServingRelease = state.ServingReleaseID
+	}
+	return nil
 }

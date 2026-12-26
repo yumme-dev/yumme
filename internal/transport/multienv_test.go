@@ -61,8 +61,8 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 		&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true},
 		&model.User{ID: "102", Username: "member", PasswordHash: "hash"},
 		&model.Workspace{ID: "201", Name: "Alpha", Slug: "alpha"},
-		&model.Application{ID: "301", WorkspaceID: "201", Name: "web", AddressSuffix: "axk101", DeployMode: "IMAGE"},
-		&model.Application{ID: "302", WorkspaceID: "201", Name: "pgdb", AddressSuffix: "bxk202", DeployMode: "TEMPLATE", TemplateID: "postgres"},
+		&model.Application{ID: "301", WorkspaceID: "201", Name: "web", DeployMode: "IMAGE"},
+		&model.Application{ID: "302", WorkspaceID: "201", Name: "pgdb", DeployMode: "TEMPLATE", TemplateID: "postgres"},
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -218,17 +218,6 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 		t.Fatalf("DeleteEnvironment(dev): %v", err)
 	}
 
-	// ResolveExecution routes by EnvironmentId and populates EnvironmentId/EnvironmentSlug.
-	resolvedStaging, err := invH.ResolveExecution(rootCtx, connect.NewRequest(&platformv1.ResolveExecutionRequest{
-		WorkspaceId: "201", ApplicationId: "301", Runtime: true, EnvironmentId: stagingEnv.Id,
-	}))
-	if err != nil {
-		t.Fatalf("ResolveExecution(staging): %v", err)
-	}
-	if s := resolvedStaging.Msg.GetSummary(); s.GetEnvironmentId() != stagingEnv.Id || s.GetEnvironmentSlug() != "staging" || s.GetClusterId() != clusterStaging.ID {
-		t.Fatalf("unexpected staging summary: %+v", s)
-	}
-
 	// 2. ApplicationService AppEnvironment RPCs.
 	enabledStaging, err := appH.EnableApplicationEnvironment(rootCtx, connect.NewRequest(&platformv1.EnableApplicationEnvironmentRequest{
 		WorkspaceId: "201", ApplicationId: "301", EnvironmentId: stagingEnv.Id,
@@ -243,6 +232,17 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 	if _, err := invH.DeleteEnvironment(rootCtx, connect.NewRequest(&platformv1.DeleteEnvironmentRequest{EnvironmentId: stagingEnv.Id})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("DeleteEnvironment in use expected FailedPrecondition, got %v", err)
 	}
+	// ResolveExecution routes by EnvironmentId and populates EnvironmentId/EnvironmentSlug.
+	resolvedStaging, err := invH.ResolveExecution(rootCtx, connect.NewRequest(&platformv1.ResolveExecutionRequest{
+		WorkspaceId: "201", ApplicationId: "301", Runtime: true, EnvironmentId: stagingEnv.Id,
+	}))
+	if err != nil {
+		t.Fatalf("ResolveExecution(staging): %v", err)
+	}
+	if s := resolvedStaging.Msg.GetSummary(); s.GetEnvironmentId() != stagingEnv.Id || s.GetEnvironmentSlug() != "staging" || s.GetClusterId() != clusterStaging.ID {
+		t.Fatalf("unexpected staging summary: %+v", s)
+	}
+
 	if _, err := appH.EnableApplicationEnvironment(rootCtx, connect.NewRequest(&platformv1.EnableApplicationEnvironmentRequest{
 		WorkspaceId: "201", ApplicationId: "301", EnvironmentId: prodEnv.Id,
 	})); err != nil {
@@ -389,7 +389,11 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 		t.Fatalf("DisableApplicationEnvironment(302, staging): %v", err)
 	}
 
+	if _, err := appH.EnableApplicationEnvironment(rootCtx, connect.NewRequest(&platformv1.EnableApplicationEnvironmentRequest{WorkspaceId: "201", ApplicationId: "302", EnvironmentId: stagingEnv.Id})); err != nil {
+		t.Fatal(err)
+	}
 	// 5. BackupService environment scoping.
+	testkit.SeedDeployments(t, db)
 	savePGCfg := func(envID string) {
 		t.Helper()
 		in := runtimeconfig.DefaultInput()
@@ -408,34 +412,35 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 	}
 	savePGCfg(prodEnv.Id)
 	savePGCfg(stagingEnv.Id)
+	testkit.SeedServingDatabase(t, db, testkit.DeploymentID(t, db, "302", stagingEnv.Id, "default"))
 
 	savedPol, err := backupH.SaveBackupPolicy(rootCtx, connect.NewRequest(&platformv1.SaveBackupPolicyRequest{
-		WorkspaceId: "201", ApplicationId: "302", EnvironmentId: stagingEnv.Id,
+		WorkspaceId: "201", ApplicationId: "302", DeploymentId: testkit.DeploymentID(t, db, "302", stagingEnv.Id, "default"),
 		Enabled: true, CronExpr: "0 3 * * *", RetentionCount: 5, ExpectedRevision: 0,
 	}))
 	if err != nil || savedPol.Msg.GetPolicy().GetEnvironmentId() != stagingEnv.Id {
 		t.Fatalf("SaveBackupPolicy(staging) mismatch: resp=%+v err=%v", savedPol, err)
 	}
 	prodPol, err := backupH.GetBackupPolicy(rootCtx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{
-		WorkspaceId: "201", ApplicationId: "302", EnvironmentId: prodEnv.Id,
+		WorkspaceId: "201", ApplicationId: "302", DeploymentId: testkit.DeploymentID(t, db, "302", prodEnv.Id, "default"),
 	}))
 	if err != nil || prodPol.Msg.GetPolicy() != nil {
 		t.Fatalf("prod backup policy should stay unset while staging has one: resp=%+v err=%v", prodPol, err)
 	}
 	stgBackup, err := backupH.CreateBackup(rootCtx, connect.NewRequest(&platformv1.CreateBackupRequest{
-		WorkspaceId: "201", ApplicationId: "302", EnvironmentId: stagingEnv.Id,
+		WorkspaceId: "201", ApplicationId: "302", DeploymentId: testkit.DeploymentID(t, db, "302", stagingEnv.Id, "default"),
 	}))
 	if err != nil || stgBackup.Msg.GetBackup().GetEnvironmentId() != stagingEnv.Id {
 		t.Fatalf("CreateBackup(staging) mismatch: resp=%+v err=%v", stgBackup, err)
 	}
 	stgBackups, err := backupH.ListBackups(rootCtx, connect.NewRequest(&platformv1.ListBackupsRequest{
-		WorkspaceId: "201", ApplicationId: "302", EnvironmentId: stagingEnv.Id,
+		WorkspaceId: "201", ApplicationId: "302", DeploymentId: testkit.DeploymentID(t, db, "302", stagingEnv.Id, "default"),
 	}))
 	if err != nil || len(stgBackups.Msg.Backups) != 1 || stgBackups.Msg.Backups[0].GetEnvironmentId() != stagingEnv.Id {
 		t.Fatalf("ListBackups(staging) mismatch: resp=%+v err=%v", stgBackups, err)
 	}
 	prodBackups, err := backupH.ListBackups(rootCtx, connect.NewRequest(&platformv1.ListBackupsRequest{
-		WorkspaceId: "201", ApplicationId: "302", EnvironmentId: prodEnv.Id,
+		WorkspaceId: "201", ApplicationId: "302", DeploymentId: testkit.DeploymentID(t, db, "302", prodEnv.Id, "default"),
 	}))
 	if err != nil || len(prodBackups.Msg.Backups) != 0 {
 		t.Fatalf("ListBackups(prod) should be empty: resp=%+v err=%v", prodBackups, err)

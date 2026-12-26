@@ -50,12 +50,12 @@ func (s *Service) GrantForBuild(tx *gorm.DB, box *security.SecretBox, identity b
 	}
 	var attempt struct {
 		ClusterID, WorkerID string
-		Occupied            bool
+		StoppedAt           *time.Time
 	}
-	if err := tx.Table("build_attempts").Clauses(clause.Locking{Strength: "UPDATE"}).Select("cluster_id,worker_id,occupied").Where("id = ? AND build_id = ? AND workspace_id = ? AND application_id = ?", attemptID, frozen.BuildID, frozen.WorkspaceID, frozen.ApplicationID).Take(&attempt).Error; err != nil {
+	if err := tx.Table("build_attempts").Clauses(clause.Locking{Strength: "UPDATE"}).Select("cluster_id,worker_id,stopped_at").Where("id = ? AND build_id = ? AND workspace_id = ? AND application_id = ?", attemptID, frozen.BuildID, frozen.WorkspaceID, frozen.ApplicationID).Take(&attempt).Error; err != nil {
 		return BuildGrant{}, grantError(err)
 	}
-	if frozen.ClusterID != identity.ClusterID || attempt.ClusterID != identity.ClusterID || attempt.WorkerID != identity.WorkerID || !attempt.Occupied || frozen.State != build.Starting || frozen.DesiredState != "RUN" || !frozen.DeadlineAt.After(time.Now()) {
+	if frozen.ClusterID != identity.ClusterID || attempt.ClusterID != identity.ClusterID || attempt.WorkerID != identity.WorkerID || attempt.StoppedAt != nil || frozen.State != build.Starting || frozen.DesiredState != "RUN" || !frozen.DeadlineAt.After(time.Now()) {
 		return BuildGrant{}, authorization.ErrDenied
 	}
 	// 与停用/轮换统一按 cluster→certificate 的顺序加共享锁，防止发放期间撤权提交。
@@ -115,7 +115,7 @@ func (s *Service) OpenBuildGrant(ctx context.Context, box *security.SecretBox, t
 		// Claims carry no worker id: the attempt is bound to its cluster, and
 		// the certificate/cluster EXISTS clauses below already require a live
 		// certificate for the attempt's own worker on that cluster.
-		if err := tx.Table("build_attempts AS a").Joins("JOIN builds b ON b.id = a.build_id AND b.workspace_id = a.workspace_id AND b.application_id = a.application_id").Where("a.id = ? AND a.build_id = ? AND a.cluster_id = ? AND a.occupied = TRUE AND b.source_snapshot_id = ? AND b.desired_state = 'RUN' AND b.state IN ('STARTING','RUNNING','RECONCILING') AND b.deadline_at > NOW()", claims.AttemptID, claims.BuildID, claims.NodeID, claims.SnapshotID).
+		if err := tx.Table("build_attempts AS a").Joins("JOIN builds b ON b.id = a.build_id AND b.workspace_id = a.workspace_id AND b.application_id = a.application_id").Where("a.id = ? AND a.build_id = ? AND a.cluster_id = ? AND a.stopped_at IS NULL AND b.source_snapshot_id = ? AND b.desired_state = 'RUN' AND b.state IN ('STARTING','RUNNING','RECONCILING') AND b.deadline_at > NOW()", claims.AttemptID, claims.BuildID, claims.NodeID, claims.SnapshotID).
 			Where("EXISTS (SELECT 1 FROM worker_certificates c WHERE c.cluster_id = a.cluster_id AND c.worker_id = a.worker_id AND c.revoked_at IS NULL AND c.not_before <= NOW() AND c.not_after > NOW())").
 			Where("EXISTS (SELECT 1 FROM clusters n WHERE n.id = a.cluster_id AND n.worker_id = a.worker_id AND n.status IN ('ACTIVE','DRAINING'))").
 			Count(&count).Error; err != nil {

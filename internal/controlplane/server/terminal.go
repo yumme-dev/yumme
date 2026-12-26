@@ -33,30 +33,34 @@ func (t terminalTargets) ResolveTerminalTarget(ctx context.Context, principal au
 		if _, _, err := t.access.Application(tx, current, workspaceID, appID, authorization.RuntimeWrite); err != nil {
 			return err
 		}
-		env, _, err := inventory.ResolveEnvironment(tx, envIDOrSlug)
+		env, found, err := inventory.ResolveEnvironment(tx, envIDOrSlug)
 		if err != nil {
 			return err
+		}
+		if !found {
+			return authorization.ErrNotFound
 		}
 		deployName := naming.NormalizeDeploymentSlug(deploymentSlug)
 		if !naming.ValidDeploymentSlug(deployName) {
 			return fmt.Errorf("%w: 部署标识无效", authorization.ErrInvalid)
+		}
+		slot, err := inventory.ResolveDeployment(tx, workspaceID, appID, env.ID, deployName, true)
+		if err != nil {
+			return err
 		}
 		var row struct {
 			ClusterID string
 			Slug      string
 			Name      string
 		}
-		// application_runtime_states carries one row per (application,
-		// environment, deployment): the frozen cluster_id is the owning
-		// cluster of exactly THAT deployment slot; undeployed slots return
-		// not_found to avoid leaking resource existence.
+		// application_runtime_states carries one row per deployment_id: the
+		// frozen cluster_id owns that slot; undeployed slots return not_found
+		// to avoid leaking resource existence.
 		query := tx.Table("application_runtime_states").
 			Select("application_runtime_states.cluster_id AS cluster_id, workspaces.slug AS slug, applications.name AS name").
 			Joins("JOIN workspaces ON workspaces.id = application_runtime_states.workspace_id").
 			Joins("JOIN applications ON applications.id = application_runtime_states.application_id").
-			Where("application_runtime_states.workspace_id = ? AND application_runtime_states.application_id = ? AND application_runtime_states.cluster_id IS NOT NULL", workspaceID, appID).
-			Where("application_runtime_states.environment_id = ?", env.ID).
-			Where("application_runtime_states.deployment_name = ?", deployName)
+			Where("application_runtime_states.workspace_id = ? AND application_runtime_states.application_id = ? AND application_runtime_states.deployment_id = ? AND application_runtime_states.cluster_id IS NOT NULL", workspaceID, appID, slot.ID)
 		err = query.Take(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && row.ClusterID == "") {
 			return authorization.ErrNotFound

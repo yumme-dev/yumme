@@ -11,7 +11,6 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
-	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 )
 
@@ -37,14 +36,7 @@ func publishBackoffKey(buildID string) string {
 	return "yumme:deploy:publish-backoff:" + buildID
 }
 
-// AutoPublish 扫描 auto_deploy=TRUE、state='SUCCEEDED' 且产物已 VERIFIED、尚未产生发布的构建并受理发布。
-// 判重采用双重手段：扫描后过滤已有关联 release 的 artifact（任何路径发布过该产物即算已发布），
-// 受理时再以 idempotency_key='autodeploy:'+build_id 预检并由 create 的幂等约束兜底，
-// 因此并发或重试最多产生一个 release+operation。
-// 单个构建不满足前置（serving 期望不匹配、配置已前移、凭据不可用等）时审计原因后跳过，
-// 返回错误不会中断整轮扫描；只有无法归类的底层错误才向上透出。
-// 永久失效的候选（配置版本被取代、构建者身份失效、产物/凭据永久不可用、数据异常）
-// 在首次跳过时同时关停 auto_deploy 移出重试队列；仓库暂不可用等网络暂态按退避窗口重试。
+// AutoPublish submits verified artifacts to the deployments pinned at acceptance.
 func (s *Service) AutoPublish(ctx context.Context, limit int) (int, error) {
 	if limit < 1 || limit > 100 {
 		return 0, authorization.ErrInvalid
@@ -85,19 +77,18 @@ func (s *Service) autoPublishCandidates(ctx context.Context, limit int) ([]build
 	for _, candidate := range fetched {
 		artifacts = append(artifacts, candidate.Artifact.ID)
 	}
-	var released []struct {
-		BuildID string `gorm:"column:build_id"`
-	}
-	if err := s.db.WithContext(ctx).Table("application_releases").Select("DISTINCT build_id").Where("build_id IN ?", artifacts).Scan(&released).Error; err != nil {
+	type publication struct{ BuildID, DeploymentID string }
+	var released []publication
+	if err := s.db.WithContext(ctx).Table("application_releases").Select("DISTINCT build_id, deployment_id").Where("build_id IN ?", artifacts).Scan(&released).Error; err != nil {
 		return nil, err
 	}
-	publishedArtifacts := make(map[string]bool, len(released))
+	publishedArtifacts := make(map[publication]bool, len(released))
 	for _, row := range released {
-		publishedArtifacts[row.BuildID] = true
+		publishedArtifacts[row] = true
 	}
 	out := make([]build.AutoDeployCandidate, 0, limit)
 	for _, candidate := range fetched {
-		if publishedArtifacts[candidate.Artifact.ID] {
+		if publishedArtifacts[publication{candidate.Artifact.ID, candidate.DeploymentID}] {
 			// Already published through any path: flag the build consumed
 			// (best-effort) so it leaves the scan permanently instead of
 			// filling every fetch window and starving newer candidates.
@@ -117,18 +108,25 @@ func (s *Service) autoPublishCandidates(ctx context.Context, limit int) ([]build
 
 // autoPublishBuild 受理单个候选。返回 (是否新发布, 错误)；跳过情形返回 (false, nil) 并已审计。
 func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDeployCandidate) (bool, error) {
-	// CHECK 约束保证 auto_deploy 构建必有冻结的运行配置版本；异常零值视为数据异常直接跳过。
+
 	if candidate.RuntimeConfigRevision < 1 {
 		return false, s.auditAutoDeploySkip(ctx, candidate, "missing_runtime_config")
 	}
 	key := "autodeploy:" + candidate.BuildID
 	// 以下预读只用于构造期望条件和具体跳过原因；create 会在自己的事务内重验全部条件。
 	db := s.db.WithContext(ctx)
-	defaultEnv, err := resolveEnvironment(db, "")
+	var target struct{ EnvironmentID, Slug string }
+	if err := db.Table("application_deployments").Select("environment_id,slug").Where("workspace_id = ? AND application_id = ? AND id = ?", candidate.WorkspaceID, candidate.ApplicationID, candidate.DeploymentID).Take(&target).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, s.auditAutoDeploySkip(ctx, candidate, "missing_deployment")
+		}
+		return false, err
+	}
+	defaultEnv, err := resolveEnvironment(db, target.EnvironmentID)
 	if err != nil {
 		return false, err
 	}
-	state, err := readState(db, candidate.WorkspaceID, candidate.ApplicationID, defaultEnv.ID, naming.DefaultDeploymentSlug)
+	state, err := readState(db, candidate.WorkspaceID, candidate.ApplicationID, defaultEnv.ID, target.Slug)
 	if err != nil {
 		return false, err
 	}
@@ -139,7 +137,7 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	if text(state.ServingReleaseID) != candidate.ExpectedServingRelease {
 		return false, s.auditAutoDeploySkip(ctx, candidate, "serving_mismatch")
 	}
-	revision, _, err := s.latestConfigRevision(db, candidate.WorkspaceID, candidate.ApplicationID, defaultEnv.ID, naming.DefaultDeploymentSlug)
+	revision, _, err := s.latestConfigRevision(db, candidate.WorkspaceID, candidate.ApplicationID, defaultEnv.ID, target.Slug)
 	if err != nil {
 		return false, err
 	}
@@ -150,7 +148,7 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	policyRevision := defaultEnv.Revision
 	// actor 使用构建提交者身份（含构建时冻结的 AuthVersion）；权限、状态机与凭据校验全部复用 create 路径。
 	principal := authorization.Principal{UserID: candidate.ActorID, AuthVersion: candidate.ActorAuthVersion}
-	input := CreateInput{ArtifactID: candidate.Artifact.ID, DeploymentName: naming.DefaultDeploymentSlug, RuntimeConfigRevision: candidate.RuntimeConfigRevision, ExpectedPolicyRevision: policyRevision, Expected: Expected{Generation: state.Generation, ServingReleaseID: text(state.ServingReleaseID), ConfigRevision: candidate.RuntimeConfigRevision}, IdempotencyKey: key}
+	input := CreateInput{DeploymentID: candidate.DeploymentID, EnvironmentID: target.EnvironmentID, ArtifactID: candidate.Artifact.ID, DeploymentName: target.Slug, RuntimeConfigRevision: candidate.RuntimeConfigRevision, ExpectedPolicyRevision: policyRevision, Expected: Expected{Generation: state.Generation, ServingReleaseID: text(state.ServingReleaseID), ConfigRevision: candidate.RuntimeConfigRevision}, IdempotencyKey: key}
 	// Idempotency pre-check through the shared idempotency_keys store with the
 	// exact acceptance-time fingerprint: an existing key (same-fingerprint
 	// replay or fingerprint-drift conflict) means this build already recorded
@@ -158,7 +156,7 @@ func (s *Service) autoPublishBuild(ctx context.Context, candidate build.AutoDepl
 	// the build is flagged consumed (best-effort) so it leaves the scan for
 	// good instead of starving newer candidates under the fetch limit.
 	hash := deploymentFingerprint(Deploy, input, "")
-	if _, found, err := store.LookupIdempotencyKey(db, candidate.WorkspaceID, candidate.ActorID, idempotencyAction(Deploy, candidate.ApplicationID, defaultEnv, naming.DefaultDeploymentSlug), key, hash); err != nil {
+	if _, found, err := store.LookupIdempotencyKey(db, candidate.WorkspaceID, candidate.ActorID, idempotencyAction(Deploy, candidate.DeploymentID), key, hash); err != nil {
 		if errors.Is(err, store.ErrIdempotencyConflict) {
 			_ = s.builds.MarkAutoDeployHandled(ctx, candidate.BuildID)
 			return false, nil
@@ -208,25 +206,18 @@ func autoDeploySkipReason(err error) (string, bool) {
 	return "", false
 }
 
-// permanentSkipReasons 是构建本身已永久失效的跳过原因：条件不可逆转（冻结配置
-// 版本被新版本取代后永远不再最新、构建者身份/产物/数据事实失效），候选每轮都会
-// 重现；首次跳过时关停构建的 auto_deploy 移出重试队列。serving_mismatch 例外：
-// 期望的 serving 可经回滚/再发布恢复一致，保持候选等待条件解除。
+// A serving mismatch can resolve after a rollback. Superseded generations cannot.
 var permanentSkipReasons = map[string]bool{
-	"missing_runtime_config": true,
-	"stale_config":           true,
-	"stale_generation":       true,
-	"artifact_invalid":       true,
-	"actor_forbidden":        true,
-	"missing":                true,
-	"invalid":                true,
+	"missing_runtime_config": true, "missing_deployment": true,
+	"stale_config":     true,
+	"stale_generation": true,
+	"artifact_invalid": true,
+	"actor_forbidden":  true,
+	"missing":          true,
+	"invalid":          true,
 }
 
-// auditAutoDeploySkip 记录跳过原因。跳过条件每轮都会重现，同一构建同一原因只记录一次，
-// 避免后台循环以发布间隔刷屏审计；瞬时原因（conflict/not_ready 等）条件解除后仍会正常发布。
-// 永久失效的候选在同一事务内关停 auto_deploy：关停以审计已记为前提，保证审计与
-// 移出队列要么同轮发生、要么都不发生；事务提交后再补记消费标记（best-effort），
-// 即使 auto_deploy 之后被重新打开，候选也不会重新进入扫描队列。
+// Consume permanent skips with the audit record, preserving frozen build inputs.
 func (s *Service) auditAutoDeploySkip(ctx context.Context, candidate build.AutoDeployCandidate, reason string) error {
 	action := "application.deployment.autodeploy.skip." + reason
 	permanent := permanentSkipReasons[reason]
@@ -242,27 +233,14 @@ func (s *Service) auditAutoDeploySkip(ctx context.Context, candidate build.AutoD
 			return err
 		}
 		if permanent {
-			// builds 的 CHECK 约束把 auto_deploy 与 runtime_config_revision 同现
-			// 绑定（auto_deploy = (runtime_config_revision IS NOT NULL)）：关停
-			// 标记必须同时释放冻结版本指针，版本事实本身仍在 runtime_config_revisions。
-			if err := tx.Table("builds").Where("id = ? AND auto_deploy = TRUE", candidate.BuildID).Updates(map[string]any{"auto_deploy": false, "runtime_config_revision": nil}).Error; err != nil {
-				return err
-			}
-			// 候选已永久离开扫描队列，退避条目随之回收；瞬时跳过保留退避窗口。
-			s.clearPublishBackoff(candidate.BuildID)
+			return tx.Table("builds").Where("id = ? AND runtime_config_revision IS NOT NULL", candidate.BuildID).Update("auto_deploy_handled", true).Error
 		}
 		return nil
 	})
-	if err != nil {
-		return err
+	if err == nil && permanent {
+		s.clearPublishBackoff(candidate.BuildID)
 	}
-	if permanent {
-		// Post-commit consumption flag (best-effort): the in-transaction
-		// auto_deploy shutdown already removed the candidate; auto_deploy_handled
-		// keeps it out of the scan even if auto_deploy is ever re-enabled.
-		_ = s.builds.MarkAutoDeployHandled(ctx, candidate.BuildID)
-	}
-	return nil
+	return err
 }
 
 // publishDeferred 报告候选是否处于暂态退避窗口内；窗口由 deferPublish 写入。

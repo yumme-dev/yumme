@@ -23,7 +23,7 @@ func secondReadyCluster(t *testing.T, e environment, workerID, serial string) (i
 	}
 	now := time.Now().UTC()
 	mustExec(t, e.db, "UPDATE clusters SET cluster_uid='cluster-uid', os='linux', arch='amd64', last_seen=?, build_ready=TRUE WHERE id=?", now, cluster.ID)
-	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (602,?,?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", serial, cluster.ID, workerID, strings.Repeat("c", 64), strings.Repeat("d", 64))
+	mustExec(t, e.db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES (602,?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", serial, cluster.ID, workerID, strings.Repeat("c", 64))
 	return cluster, WorkerIdentity{ClusterID: cluster.ID, WorkerID: workerID, CertificateSerial: serial}
 }
 
@@ -74,7 +74,7 @@ func TestCreateBuildLeavesClusterUnboundUntilClaim(t *testing.T) {
 func TestPerApplicationExclusivityMarksAppBusy(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
-	first := create(t, e, "appbusy-occupied")
+	first := create(t, e, "appbusy-stopped_at IS NULL")
 	claim(t, e) // first build occupies the node
 	second := create(t, e, "appbusy-queued")
 	if _, err := e.service.Claim(ctx, e.worker); !errors.Is(err, ErrNoCapacity) {
@@ -84,7 +84,7 @@ func TestPerApplicationExclusivityMarksAppBusy(t *testing.T) {
 		t.Fatalf("同应用排队原因=%#v", v)
 	}
 	var occupied int64
-	e.db.Model(&attemptRecord{}).Where("application_id = '301' AND occupied").Count(&occupied)
+	e.db.Model(&attemptRecord{}).Where("application_id = '301' AND stopped_at IS NULL").Count(&occupied)
 	if occupied != 1 {
 		t.Fatalf("同应用occupied数=%d", occupied)
 	}
@@ -139,7 +139,7 @@ func TestGitBuildJoinsSharedQueueAndSupersedesQueued(t *testing.T) {
 func TestClaimSkipsBusyApplicationWithoutHeadOfLineBlocking(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
-	create(t, e, "hol-occupied")
+	create(t, e, "hol-stopped_at IS NULL")
 	claim(t, e)
 	blocked := create(t, e, "hol-blocked") // same app 301: its queue is busy
 	other := createForApp(t, e, "302", "402", "hol-other")
@@ -291,13 +291,6 @@ func TestPrepareExecutionFallsBackToReadyPoolNode(t *testing.T) {
 	if b.ClusterID != "" || b.State != Queued {
 		t.Fatalf("受理预览不得预绑定集群=%#v", b)
 	}
-	var row buildRecord
-	if err := e.db.First(&row, "id=?", b.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if row.ExecutionSnapshot.ClusterID != cluster2.ID || row.ExecutionSnapshot.ClusterName != cluster2.Name {
-		t.Fatalf("冻结执行快照未落到可用集群=%#v", row.ExecutionSnapshot)
-	}
 	// The policy node stays unusable, so only worker 2 can claim the build.
 	if _, err := e.service.Claim(ctx, e.worker); !errors.Is(err, ErrNoCapacity) {
 		t.Fatalf("不可用集群不得领取=%v", err)
@@ -305,6 +298,13 @@ func TestPrepareExecutionFallsBackToReadyPoolNode(t *testing.T) {
 	d, err := e.service.Claim(context.Background(), worker2)
 	if err != nil || d.BuildID != b.ID || d.ClusterID != cluster2.ID {
 		t.Fatalf("池内集群领取=%#v,%v", d, err)
+	}
+	var row buildRecord
+	if err := e.db.First(&row, "id=?", b.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if clusterIDOf(row.ClusterID) != cluster2.ID || row.ClaimedClusterName != cluster2.Name {
+		t.Fatalf("冻结执行快照未落到可用集群=%#v", row.ClaimedClusterName)
 	}
 	// No ready build node anywhere: acceptance fails closed.
 	mustExec(t, e.db, "UPDATE clusters SET build_ready=FALSE WHERE id=?", cluster2.ID)

@@ -23,7 +23,6 @@ type certificateRecord struct {
 	ClusterID         string `gorm:"column:cluster_id"`
 	WorkerID          string
 	CertificateSHA256 string
-	PublicKeySHA256   string
 	NotBefore         time.Time
 	NotAfter          time.Time
 	RevokedAt         *time.Time

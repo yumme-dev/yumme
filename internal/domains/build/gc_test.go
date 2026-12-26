@@ -48,21 +48,16 @@ func gcApplication(t *testing.T, db *gorm.DB, id int64, status string) {
 	if status == "" {
 		status = "ACTIVE"
 	}
-	mustExec(t, db, `INSERT INTO applications (id, workspace_id, name, address_suffix, status) VALUES (?, 201, ?, ?, ?)`,
-		id, fmt.Sprintf("app%d", id), fmt.Sprintf("gc%04d", id), status)
+	mustExec(t, db, `INSERT INTO applications (id, workspace_id, name, status) VALUES (?, 201, ?, ?)`,
+		id, fmt.Sprintf("app%d", id), status)
 }
 
 // gcBuild inserts a minimal terminal GIT-origin build with the given artifact
 // facts; created offsets control the keep-rank ordering (older first).
 func gcBuild(t *testing.T, db *gorm.DB, id, applicationID, registryID int64, digest, state, artifactState string, age time.Duration) {
 	t.Helper()
-	mustExec(t, db, `INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-		source_type, source_snapshot_id, git_repo_url, config_revision, config_snapshot, policy_revision,
-		registry_id, repository, tag, platform, execution_snapshot, state, artifact_digest, artifact_state,
-		deadline_at, created_at, updated_at)
-		VALUES (?, 201, ?, 102, 1, 'GIT', NULL, 'https://example.com/org/repo.git', 0, '{}', 1,
-		?, ?, ?, 'linux/amd64', '{}', ?, ?, ?, now() + interval '1 hour', ?, ?)`,
-		id, applicationID, registryID, fmt.Sprintf("reg.example.com/app%d", applicationID), fmt.Sprintf("%d", id), state, digest, artifactState,
+	mustExec(t, db, `INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_type, source_snapshot_id, git_repo_url, config_revision, config_snapshot, policy_revision, registry_id, repository, platform, state, artifact_digest, artifact_state, deadline_at, created_at, updated_at) VALUES (?, 201, ?, 102, 1, 'GIT', NULL, 'https://example.com/org/repo.git', 0, '{}', 1, ?, ?, 'linux/amd64', ?, ?, ?, now() + interval '1 hour', ?, ?)`,
+		id, applicationID, registryID, fmt.Sprintf("reg.example.com/app%d", applicationID), state, digest, artifactState,
 		time.Now().Add(-time.Hour+age).UTC(), time.Now().Add(-time.Hour+age).UTC())
 }
 
@@ -70,9 +65,7 @@ func gcBuild(t *testing.T, db *gorm.DB, id, applicationID, registryID int64, dig
 // (build-backed) or by the (registry, repository, digest) tuple (direct image).
 func gcRelease(t *testing.T, db *gorm.DB, id int64, buildID, registryID int64, repository, digest string) {
 	t.Helper()
-	mustExec(t, db, `INSERT INTO application_releases (workspace_id, application_id, build_id,
-		runtime_config_revision, registry_id, repository, digest, image_ref, platform, placement_snapshot, domains, source)
-		VALUES (?, 301, ?, 1, ?, ?, ?, ?, 'linux/amd64', '{}', '[]', 'DEPLOY')`,
+	mustExec(t, db, `INSERT INTO application_releases (workspace_id, application_id, build_id, runtime_config_revision, registry_id, repository, digest, image_ref, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (?, 301, ?, 1, ?, ?, ?, ?, 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 1)`,
 		id, buildID, registryID, repository, digest, fmt.Sprintf("direct-%d", id))
 }
 

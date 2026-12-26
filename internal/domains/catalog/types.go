@@ -49,8 +49,6 @@ type templateRecord struct {
 	Slug      string    `gorm:"column:slug"`
 	Source    string    `gorm:"column:source"`
 	Category  string    `gorm:"column:category"`
-	Name      string    `gorm:"column:name"`
-	Summary   string    `gorm:"column:summary"`
 	Enabled   bool      `gorm:"column:enabled"`
 	SortOrder int32     `gorm:"column:sort_order"`
 	Spec      []byte    `gorm:"type:jsonb"`

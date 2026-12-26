@@ -95,7 +95,7 @@ type BuildSecrets interface {
 	Create(context.Context, authorization.Principal, string, string, buildsecret.CreateInput) (buildsecret.View, error)
 	Replace(context.Context, authorization.Principal, string, string, string, buildsecret.ReplaceInput) (buildsecret.View, error)
 	// Deactivate flips the single current-value row to INACTIVE; no version
-	// argument exists in the 30-table baseline.
+	// argument exists in the schema.
 	Deactivate(context.Context, authorization.Principal, string, string, string) error
 }
 
@@ -183,12 +183,8 @@ type Inventory interface {
 	CreateRegistry(context.Context, authorization.Principal, inventory.RegistryInput) (inventory.RegistryView, error)
 	UpdateRegistry(context.Context, authorization.Principal, string, inventory.UpdateRegistryInput) (inventory.RegistryView, error)
 	VerifyRegistry(context.Context, authorization.Principal, string, int64, string) (inventory.RegistryView, inventory.RegistryProbeView, bool, error)
-	// GetSetting reads one grouped instance setting (general, security,
-	// retention, object_store, notifications); instance administrators only.
 	GetSetting(context.Context, authorization.Principal, string) (inventory.SettingView, error)
-	// UpdateSetting replaces one updatable group's value and secret map with
-	// an optimistic revision lock.
-	UpdateSetting(context.Context, authorization.Principal, string, map[string]any, map[string]string, bool, int64) (inventory.SettingView, error)
+	UpdateSetting(context.Context, authorization.Principal, string, map[string]any, int64) (inventory.SettingView, error)
 	GetDomainTLSSecret(context.Context, authorization.Principal, string) (inventory.DomainTLSView, error)
 	SetDomainTLSSecret(context.Context, authorization.Principal, string, string) (inventory.DomainTLSView, error)
 }
@@ -224,9 +220,9 @@ type RuntimeLogReader interface {
 	ReadRuntimeLogs(context.Context, string, *platformv1.WorkerRuntimeLogRequest) (*platformv1.WorkerRuntimeLogResponse, error)
 }
 
-// Services 为已装配的业务服务；业务服务必须在每次操作内重查实时权限。
-// 未配置的服务不会暴露为可成功调用的假能力。Catalog 与 Backups 是具体域
-// 服务指针：目录工具在 nil 时回退内置模板注册表，备份工具在 nil 时整体不注册。
+// Services wires the domain services; each operation re-checks live permissions.
+// Unwired services are not registered as fake tools. Catalog and Backups tools
+// are skipped when their pointers are nil.
 type Services struct {
 	Identity       Identity
 	Workspaces     Workspaces

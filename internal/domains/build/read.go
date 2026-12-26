@@ -15,27 +15,24 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// CleanupBuildCluster 确认构建均已收尾，返回曾执行该应用的集群。没有执行尝试则无构建资源。
-func (s *Service) CleanupBuildCluster(tx *gorm.DB, ws, app string) (string, error) {
+// CleanupBuildClusters lists execution clusters once all builds have finished.
+func (s *Service) CleanupBuildClusters(tx *gorm.DB, ws, app string) ([]string, error) {
 	var pending int64
 	if err := tx.Model(&buildRecord{}).Where("workspace_id = ? AND application_id = ? AND state NOT IN ?", ws, app, []string{Succeeded, Failed, Canceled, TimedOut, Lost}).Count(&pending).Error; err != nil {
-		return "", err
+		return nil, err
 	}
 	if pending != 0 {
-		return "", fmt.Errorf("%w: 等待应用构建结束", authorization.ErrConflict)
+		return nil, fmt.Errorf("%w: 等待应用构建结束", authorization.ErrConflict)
 	}
-	if err := tx.Model(&attemptRecord{}).Where("workspace_id = ? AND application_id = ? AND occupied = TRUE", ws, app).Count(&pending).Error; err != nil {
-		return "", err
+	if err := tx.Model(&attemptRecord{}).Where("workspace_id = ? AND application_id = ? AND stopped_at IS NULL", ws, app).Count(&pending).Error; err != nil {
+		return nil, err
 	}
 	if pending != 0 {
-		return "", fmt.Errorf("%w: 等待 worker 确认构建退出", authorization.ErrConflict)
+		return nil, fmt.Errorf("%w: 等待 worker 确认构建退出", authorization.ErrConflict)
 	}
-	var attempt attemptRecord
-	err := tx.Select("cluster_id").Where("workspace_id = ? AND application_id = ?", ws, app).Order("created_at DESC, id DESC").Take(&attempt).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", nil
-	}
-	return attempt.ClusterID, err
+	var clusters []string
+	err := tx.Model(&attemptRecord{}).Where("workspace_id = ? AND application_id = ?", ws, app).Distinct().Pluck("cluster_id", &clusters).Error
+	return clusters, err
 }
 
 func (s *Service) Get(ctx context.Context, p authorization.Principal, ws, app, id string) (View, error) {
@@ -191,7 +188,7 @@ func (s *Service) Retry(ctx context.Context, p authorization.Principal, ws, app,
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
-			if a.Occupied {
+			if err == nil && a.StoppedAt == nil {
 				return fmt.Errorf("%w: 失联任务尚未确认停止", authorization.ErrConflict)
 			}
 		}

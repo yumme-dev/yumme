@@ -15,10 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
-	"gorm.io/gorm"
-
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/migrations"
+	"gorm.io/gorm"
 )
 
 func TestSchemaUsesBigintIdentityAndNoForeignKeys(t *testing.T) {
@@ -259,10 +258,10 @@ func TestEncryptedColumnsUseTextNotBytea(t *testing.T) {
 		WHERE table_schema = current_schema() AND column_name LIKE 'encrypted%'`).Scan(&total).Error; err != nil {
 		t.Fatal(err)
 	}
-	// oidc_providers, instance_settings, workspaces, registries,
+	// oidc_providers, registries,
 	// application_git_sources (x2), application_build_secrets.
-	if total < 7 {
-		t.Errorf("encrypted_* column count = %d, want at least 7", total)
+	if total != 5 {
+		t.Errorf("encrypted_* column count = %d, want 5", total)
 	}
 }
 
@@ -413,56 +412,66 @@ func TestCheckConstraintsOidcProvidersAndInstanceSettings(t *testing.T) {
 		`INSERT INTO oidc_providers (name, display_name, issuer, client_id, encrypted_client_secret)
 		 VALUES ('corp-two', 'Corp SSO Two', 'https://idp.example.com', 'client-dup', ?)`, encV1Fixture())
 
-	// Grouped instance settings: object JSONB by default, optional ENC(v1) secret map.
-	expectAccepted(t, db, "instance setting without secrets",
-		`INSERT INTO instance_settings (group_key, value) VALUES ('execution_policy', '{"max_builds": 3}'::jsonb)`)
-	expectAccepted(t, db, "instance setting with an encrypted secret map",
-		`INSERT INTO instance_settings (group_key, value, encrypted_secrets) VALUES ('object_store', '{}'::jsonb, ?)`, encV1Fixture())
-	expectRejected(t, db, codeCheckViolation, "array-valued instance setting",
-		`INSERT INTO instance_settings (group_key, value) VALUES ('retention', '[]'::jsonb)`)
-	expectRejected(t, db, codeCheckViolation, "invalid group key",
-		`INSERT INTO instance_settings (group_key) VALUES ('Execution Policy')`)
-	expectRejected(t, db, codeCheckViolation, "plaintext encrypted secrets",
-		`INSERT INTO instance_settings (group_key, encrypted_secrets) VALUES ('security', 'password123')`)
-	expectRejected(t, db, codeUniqueViolation, "duplicate group key",
-		`INSERT INTO instance_settings (group_key) VALUES ('execution_policy')`)
+	expectAccepted(t, db, "retention days min", `INSERT INTO instance_settings(group_key,value) VALUES ('retention','{"days":1}')`)
+	expectRejected(t, db, codeUniqueViolation, "duplicate group", `INSERT INTO instance_settings(group_key,value) VALUES ('retention','{"days":31}')`)
+	expectRejected(t, db, codeCheckViolation, "invalid group", `INSERT INTO instance_settings(group_key,value) VALUES ('unknown','{"days":30}')`)
+	if err := db.Exec(`DELETE FROM instance_settings WHERE group_key = 'retention'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	expectAccepted(t, db, "retention days max", `INSERT INTO instance_settings(group_key,value) VALUES ('retention','{"days":36500}')`)
+	if err := db.Exec(`DELETE FROM instance_settings WHERE group_key = 'retention'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		label string
+		value string
+	}{
+		{"array value", `[]`},
+		{"empty object", `{}`},
+		{"json null", `null`},
+		{"string days", `{"days":"30"}`},
+		{"non-numeric string days", `{"days":"abc"}`},
+		{"zero days", `{"days":0}`},
+		{"over max days", `{"days":36501}`},
+		{"fractional days", `{"days":30.5}`},
+		{"extra field", `{"days":30,"extra":1}`},
+	} {
+		expectRejected(t, db, codeCheckViolation, tc.label, `INSERT INTO instance_settings(group_key,value) VALUES ('retention', ?::jsonb)`, tc.value)
+	}
+
 }
 
 func TestCheckConstraintsApplicationsAndRegistries(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 
-	// deploy_mode / template_id pairing.
+	// deploy_mode / template_slug pairing.
 	expectAccepted(t, db, "SOURCE application without a template id",
-		`INSERT INTO applications (workspace_id, name, address_suffix) VALUES (1, 'svc-source', 'aaa001')`)
+		`INSERT INTO applications (workspace_id, name) VALUES (1, 'svc-source')`)
 	expectAccepted(t, db, "IMAGE application without a template id",
-		`INSERT INTO applications (workspace_id, name, address_suffix, deploy_mode) VALUES (1, 'svc-image', 'aaa002', 'IMAGE')`)
+		`INSERT INTO applications (workspace_id, name, deploy_mode) VALUES (1, 'svc-image', 'IMAGE')`)
 	expectAccepted(t, db, "TEMPLATE application with a template id",
-		`INSERT INTO applications (workspace_id, name, address_suffix, deploy_mode, template_id)
-		 VALUES (1, 'svc-template', 'aaa003', 'TEMPLATE', 'postgres')`)
+		`INSERT INTO applications (workspace_id, name, deploy_mode, template_slug) VALUES (1, 'svc-template', 'TEMPLATE', 'postgres')`)
 	expectRejected(t, db, codeCheckViolation, "TEMPLATE application without a template id",
-		`INSERT INTO applications (workspace_id, name, address_suffix, deploy_mode)
-		 VALUES (1, 'svc-no-template', 'aaa004', 'TEMPLATE')`)
+		`INSERT INTO applications (workspace_id, name, deploy_mode) VALUES (1, 'svc-no-template', 'TEMPLATE')`)
 	expectRejected(t, db, codeCheckViolation, "SOURCE application with a template id",
-		`INSERT INTO applications (workspace_id, name, address_suffix, deploy_mode, template_id)
-		 VALUES (1, 'svc-bad-source', 'aaa005', 'SOURCE', 'postgres')`)
+		`INSERT INTO applications (workspace_id, name, deploy_mode, template_slug) VALUES (1, 'svc-bad-source', 'SOURCE', 'postgres')`)
 	expectRejected(t, db, codeCheckViolation, "IMAGE application with a template id",
-		`INSERT INTO applications (workspace_id, name, address_suffix, deploy_mode, template_id)
-		 VALUES (1, 'svc-bad-image', 'aaa006', 'IMAGE', 'postgres')`)
+		`INSERT INTO applications (workspace_id, name, deploy_mode, template_slug) VALUES (1, 'svc-bad-image', 'IMAGE', 'postgres')`)
 	expectRejected(t, db, codeCheckViolation, "application name with uppercase characters",
-		`INSERT INTO applications (workspace_id, name, address_suffix) VALUES (1, 'WebApp', 'aaa007')`)
+		`INSERT INTO applications (workspace_id, name) VALUES (1, 'WebApp')`)
 	expectRejected(t, db, codeCheckViolation, "application name with a trailing dash",
-		`INSERT INTO applications (workspace_id, name, address_suffix) VALUES (1, 'svc-', 'aaa008')`)
-	expectRejected(t, db, codeCheckViolation, "address suffix not six lowercase alphanumerics",
-		`INSERT INTO applications (workspace_id, name, address_suffix) VALUES (1, 'svc-suffix', 'ABC123')`)
+		`INSERT INTO applications (workspace_id, name) VALUES (1, 'svc-')`)
+	expectRejected(t, db, codeCheckViolation, "consecutive hyphens",
+		`INSERT INTO applications (workspace_id, name) VALUES (1, 'svc--suffix')`)
 
 	// The reserved-name unique index covers ACTIVE and ARCHIVED, is scoped per
 	// workspace, and frees DELETED names.
 	expectRejected(t, db, codeUniqueViolation, "archived name still reserved in the same workspace",
-		`INSERT INTO applications (workspace_id, name, address_suffix, status) VALUES (1, 'svc-source', 'aaa009', 'ARCHIVED')`)
+		`INSERT INTO applications (workspace_id, name, status) VALUES (1, 'svc-source', 'ARCHIVED')`)
 	expectAccepted(t, db, "same name in another workspace",
-		`INSERT INTO applications (workspace_id, name, address_suffix) VALUES (2, 'svc-source', 'aaa010')`)
+		`INSERT INTO applications (workspace_id, name) VALUES (2, 'svc-source')`)
 	expectAccepted(t, db, "deleted name freed for reuse",
-		`INSERT INTO applications (workspace_id, name, address_suffix, status) VALUES (1, 'svc-source', 'aaa011', 'DELETED')`)
+		`INSERT INTO applications (workspace_id, name, status) VALUES (1, 'svc-source', 'DELETED')`)
 
 	// Registries: http(s) URLs, optional ENC(v1) password, verified pair consistency.
 	expectAccepted(t, db, "registry without credentials",
@@ -542,19 +551,12 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 
 	snapshotBuild := func(id int, extra string) string {
-		return fmt.Sprintf(`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at%s)
-			VALUES (%d, 1, 1, 1, 1, 5, '%s', 0, '{}', 1, 1, 1, 'registry.example/app', '%d', 'linux/amd64', '{}', now() + interval '1 hour'%s)`,
-			extra, id, hexOf(id, 64), id, extra)
+		return fmt.Sprintf(`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at%s) VALUES (%d, 1, 1, 1, 1, 5, '%s', 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour'%s)`,
+			extra, id, hexOf(id, 64), extra)
 	}
 	gitBuild := func(id int, extra string) string {
-		return fmt.Sprintf(`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_type, source_snapshot_id, git_repo_url, git_branch, git_commit_sha, config_revision, config_snapshot,
-			policy_revision, cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at%s)
-			VALUES (%d, 1, 1, 1, 1, 'GIT', NULL, 'https://example.com/org/repo.git', 'main', '1a2b3c4', 0, '{}', 1, 1, 1,
-			'registry.example/app', '%d', 'linux/amd64', '{}', now() + interval '1 hour'%s)`,
-			extra, id, id, extra)
+		return fmt.Sprintf(`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_type, source_snapshot_id, git_repo_url, git_branch, git_commit_sha, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at%s) VALUES (%d, 1, 1, 1, 1, 'GIT', NULL, 'https://example.com/org/repo.git', 'main', '1a2b3c4', 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour'%s)`,
+			extra, id, extra)
 	}
 
 	// Snapshot and Git origins are both accepted.
@@ -563,94 +565,56 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 
 	// Origin pairing rules.
 	expectRejected(t, db, codeCheckViolation, "snapshot build without a snapshot id",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
-		 VALUES (103, 1, 1, 1, 1, NULL, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '103', 'linux/amd64', '{}', now() + interval '1 hour')`,
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at) VALUES (103, 1, 1, 1, 1, NULL, ?, 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour')`,
 		hexOf(103, 64))
 	expectRejected(t, db, codeCheckViolation, "git build without a repo url",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_type, source_snapshot_id, git_repo_url, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
-		 VALUES (104, 1, 1, 1, 1, 'GIT', NULL, '', 0, '{}', 1, 1, 1, 'registry.example/app', '104', 'linux/amd64', '{}', now() + interval '1 hour')`)
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_type, source_snapshot_id, git_repo_url, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at) VALUES (104, 1, 1, 1, 1, 'GIT', NULL, '', 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour')`)
 
-	// tag must equal the database-assigned id; platform must be non-empty and bounded.
-	expectRejected(t, db, codeCheckViolation, "tag not matching the id",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
-		 VALUES (105, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '999', 'linux/amd64', '{}', now() + interval '1 hour')`,
-		hexOf(105, 64))
 	expectRejected(t, db, codeCheckViolation, "empty platform",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
-		 VALUES (106, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '106', '', '{}', now() + interval '1 hour')`,
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at) VALUES (106, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '', now() + interval '1 hour')`,
 		hexOf(106, 64))
 	expectRejected(t, db, codeCheckViolation, "overlong platform",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
-		 VALUES (107, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '107', ?, '{}', now() + interval '1 hour')`,
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at) VALUES (107, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', ?, now() + interval '1 hour')`,
 		hexOf(107, 64), strings.Repeat("a", 65))
 	// The widened platform rule accepts multi-segment forms.
 	expectAccepted(t, db, "multi-segment platform",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at)
-		 VALUES (108, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '108', 'linux/arm64/v8', '{}', now() + interval '1 hour')`,
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at) VALUES (108, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/arm64/v8', now() + interval '1 hour')`,
 		hexOf(108, 64))
 
 	// Artifact metadata pairing.
 	expectAccepted(t, db, "verified build artifact",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at,
-			artifact_digest, artifact_state, artifact_verified_at)
-		 VALUES (109, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '109', 'linux/amd64', '{}', now() + interval '1 hour',
-			?, 'VERIFIED', now())`,
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at, artifact_digest, artifact_state, artifact_verified_at) VALUES (109, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour', ?, 'VERIFIED', now())`,
 		hexOf(109, 64), "sha256:"+hexOf(109, 64))
 	// PRUNED is the manifest GC state: the build history row stays while the
 	// registry manifest was garbage collected.
 	expectAccepted(t, db, "pruned build artifact",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at,
-			artifact_digest, artifact_state)
-		 VALUES (116, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '116', 'linux/amd64', '{}', now() + interval '1 hour',
-			?, 'PRUNED')`,
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at, artifact_digest, artifact_state) VALUES (116, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour', ?, 'PRUNED')`,
 		hexOf(116, 64), "sha256:"+hexOf(116, 64))
 	expectRejected(t, db, codeCheckViolation, "malformed artifact digest",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, artifact_digest)
-		 VALUES (110, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '110', 'linux/amd64', '{}', now() + interval '1 hour', 'deadbeef')`,
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at, artifact_digest) VALUES (110, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour', 'deadbeef')`,
 		hexOf(110, 64))
 	expectRejected(t, db, codeCheckViolation, "unknown artifact state",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, artifact_state)
-		 VALUES (111, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '111', 'linux/amd64', '{}', now() + interval '1 hour', 'GOLDEN')`,
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at, artifact_state) VALUES (111, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour', 'GOLDEN')`,
 		hexOf(111, 64))
 
-	// auto_deploy requires a runtime config revision.
+	// runtime_config_revision and deployment_id must be set together.
 	expectRejected(t, db, codeCheckViolation, "auto deploy without a runtime config revision",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, auto_deploy)
-		 VALUES (112, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '112', 'linux/amd64', '{}', now() + interval '1 hour', true)`,
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at, deployment_id) VALUES (112, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour', 1)`,
 		hexOf(112, 64))
+	expectRejected(t, db, codeCheckViolation, "runtime config revision without deployment id",
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at, runtime_config_revision) VALUES (116, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour', 1)`,
+		hexOf(116, 64))
+	expectRejected(t, db, codeCheckViolation, "non-positive deployment id",
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at, runtime_config_revision, deployment_id) VALUES (117, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour', 1, 0)`,
+		hexOf(117, 64))
 
 	// State allowlist.
 	expectRejected(t, db, codeCheckViolation, "unknown build state",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, state)
-		 VALUES (113, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '113', 'linux/amd64', '{}', now() + interval '1 hour', 'BROKEN')`,
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at, state) VALUES (113, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour', 'BROKEN')`,
 		hexOf(113, 64))
 
 	// auto_deploy_handled defaults to false and flips independently of
-	// auto_deploy so build history preserves whether auto-deploy was requested.
+	// runtime_config_revision/deployment_id so history preserves the request.
 	var autoDeployHandled bool
 	if err := db.Raw(`SELECT auto_deploy_handled FROM builds WHERE id = 101`).Row().Scan(&autoDeployHandled); err != nil {
 		t.Fatal(err)
@@ -659,10 +623,7 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 		t.Errorf("auto_deploy_handled must default to false")
 	}
 	expectAccepted(t, db, "handled flag on a non-auto build",
-		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version,
-			source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision,
-			cluster_id, registry_id, repository, tag, platform, execution_snapshot, deadline_at, auto_deploy_handled)
-		 VALUES (115, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', '115', 'linux/amd64', '{}', now() + interval '1 hour', true)`,
+		`INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, deadline_at, auto_deploy_handled) VALUES (115, 1, 1, 1, 1, 5, ?, 0, '{}', 1, 1, 1, 'registry.example/app', 'linux/amd64', now() + interval '1 hour', true)`,
 		hexOf(115, 64))
 }
 
@@ -671,93 +632,59 @@ func TestCheckConstraintsReleasesAndRuntimeStates(t *testing.T) {
 
 	// Build-backed release with a verified digest.
 	expectAccepted(t, db, "build-backed release",
-		`INSERT INTO application_releases (workspace_id, application_id, build_id, runtime_config_revision,
-			registry_id, repository, digest, platform, placement_snapshot, domains, source)
-		 VALUES (1, 1, 11, 1, 1, 'registry.example/app', ?, 'linux/amd64', '{}', '[]', 'DEPLOY')`,
+		`INSERT INTO application_releases (workspace_id, application_id, build_id, runtime_config_revision, registry_id, repository, digest, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 1, 11, 1, 1, 'registry.example/app', ?, 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 1)`,
 		"sha256:"+hexOf(1, 64))
 	// Direct image release without a build.
 	expectAccepted(t, db, "direct image release",
-		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
-			image_ref, platform, placement_snapshot, domains, source)
-		 VALUES (1, 2, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY')`)
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 2, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 2)`)
 
 	expectRejected(t, db, codeCheckViolation, "release with neither a build artifact nor an image ref",
-		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
-			platform, placement_snapshot, domains, source)
-		 VALUES (1, 3, 1, 'linux/amd64', '{}', '[]', 'DEPLOY')`)
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 3, 1, 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 3)`)
 	expectRejected(t, db, codeCheckViolation, "build-backed release with a malformed digest",
-		`INSERT INTO application_releases (workspace_id, application_id, build_id, runtime_config_revision,
-			repository, digest, platform, placement_snapshot, domains, source)
-		 VALUES (1, 3, 12, 1, 'registry.example/app', 'deadbeef', 'linux/amd64', '{}', '[]', 'DEPLOY')`)
+		`INSERT INTO application_releases (workspace_id, application_id, build_id, runtime_config_revision, repository, digest, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 3, 12, 1, 'registry.example/app', 'deadbeef', 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 3)`)
 	expectRejected(t, db, codeCheckViolation, "overlong image ref",
-		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
-			image_ref, platform, placement_snapshot, domains, source)
-		 VALUES (1, 3, 1, ?, 'linux/amd64', '{}', '[]', 'DEPLOY')`, strings.Repeat("i", 513))
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 3, 1, ?, 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 3)`, strings.Repeat("i", 513))
 	expectRejected(t, db, codeCheckViolation, "unknown release source",
-		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
-			image_ref, platform, placement_snapshot, domains, source)
-		 VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'MIGRATE')`)
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'MIGRATE', 10, 3)`)
 	// PROMOTE is the Phase 4 cross-environment promotion source.
 	expectAccepted(t, db, "promoted release",
-		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
-			image_ref, platform, placement_snapshot, domains, source)
-		 VALUES (1, 5, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'PROMOTE')`)
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 5, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'PROMOTE', 10, 5)`)
 	expectRejected(t, db, codeCheckViolation, "array placement snapshot",
-		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
-			image_ref, platform, placement_snapshot, domains, source)
-		 VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '[]', '[]', 'DEPLOY')`)
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '[]', '[]', 'DEPLOY', 10, 3)`)
 
 	// Release replicas must stay within 1..16 (ck_application_releases_replicas);
 	// omitted replicas default to 1 in the accepted inserts above.
 	expectAccepted(t, db, "release at the replica upper bound",
-		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
-			image_ref, platform, placement_snapshot, domains, source, replicas)
-		 VALUES (1, 4, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 16)`)
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, replicas, environment_id, deployment_id) VALUES (1, 4, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 16, 10, 4)`)
 	expectRejected(t, db, codeCheckViolation, "release with zero replicas",
-		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
-			image_ref, platform, placement_snapshot, domains, source, replicas)
-		 VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 0)`)
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, replicas, environment_id, deployment_id) VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 0, 10, 3)`)
 	expectRejected(t, db, codeCheckViolation, "release above the replica upper bound",
-		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
-			image_ref, platform, placement_snapshot, domains, source, replicas)
-		 VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 17)`)
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, replicas, environment_id, deployment_id) VALUES (1, 3, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 17, 10, 3)`)
 
 	// Runtime states: all-empty placement before the first deployment.
 	expectAccepted(t, db, "not-deployed runtime state",
-		`INSERT INTO application_runtime_states (workspace_id, application_id) VALUES (1, 1)`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_id) VALUES (1, 1, 10, 1)`)
 	// Desired/ready replica counts persist on the runtime state row.
 	expectAccepted(t, db, "runtime state with replica counts",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
-			policy_revision, runtime_type, default_domain, desired_replicas, ready_replicas)
-		 VALUES (1, 9, 7, 'worker-f', 'cluster-uid-f', 1, 'HTTP', 'f.example.com', 4, 2)`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, desired_replicas, ready_replicas, environment_id, deployment_id) VALUES (1, 9, 7, 'worker-f', 'cluster-uid-f', 1, 'HTTP', 'f.example.com', 4, 2, 10, 9)`)
 	// HTTP placement freezes the default domain.
 	expectAccepted(t, db, "http placement with a default domain",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
-			policy_revision, runtime_type, default_domain, generation, serving_generation, observed_generation, observed_state)
-		 VALUES (1, 2, 7, 'worker-a', 'cluster-uid-a', 1, 'HTTP', 'app.example.com', 3, 3, 2, 'RUNNING')`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, generation, serving_generation, observed_generation, observed_state, environment_id, deployment_id) VALUES (1, 2, 7, 'worker-a', 'cluster-uid-a', 1, 'HTTP', 'app.example.com', 3, 3, 2, 'RUNNING', 10, 2)`)
 	// TCP placement must not carry a default domain.
 	expectAccepted(t, db, "tcp placement without a default domain",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
-			policy_revision, runtime_type, default_domain)
-		 VALUES (1, 3, 7, 'worker-b', 'cluster-uid-b', 1, 'TCP', '')`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, environment_id, deployment_id) VALUES (1, 3, 7, 'worker-b', 'cluster-uid-b', 1, 'TCP', '', 10, 3)`)
 	expectRejected(t, db, codeCheckViolation, "tcp placement with a default domain",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
-			policy_revision, runtime_type, default_domain)
-		 VALUES (1, 4, 7, 'worker-c', 'cluster-uid-c', 1, 'TCP', 'tcp.example.com')`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, environment_id, deployment_id) VALUES (1, 4, 7, 'worker-c', 'cluster-uid-c', 1, 'TCP', 'tcp.example.com', 10, 4)`)
 	// Partial placement is rejected.
 	expectRejected(t, db, codeCheckViolation, "placement missing the worker id",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
-			policy_revision, runtime_type, default_domain)
-		 VALUES (1, 5, 7, '', 'cluster-uid-d', 1, 'HTTP', 'd.example.com')`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, environment_id, deployment_id) VALUES (1, 5, 7, '', 'cluster-uid-d', 1, 'HTTP', 'd.example.com', 10, 5)`)
 	// Generation monotonicity.
 	expectRejected(t, db, codeCheckViolation, "serving generation ahead of the desired generation",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid,
-			policy_revision, runtime_type, default_domain, generation, serving_generation)
-		 VALUES (1, 6, 7, 'worker-e', 'cluster-uid-e', 1, 'HTTP', 'e.example.com', 2, 3)`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, generation, serving_generation, environment_id, deployment_id) VALUES (1, 6, 7, 'worker-e', 'cluster-uid-e', 1, 'HTTP', 'e.example.com', 2, 3, 10, 6)`)
 	expectRejected(t, db, codeCheckViolation, "unknown desired state",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, desired_state) VALUES (1, 7, 'PAUSE')`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, desired_state, environment_id, deployment_id) VALUES (1, 7, 'PAUSE', 10, 7)`)
 	expectRejected(t, db, codeCheckViolation, "unknown observed state",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, observed_state) VALUES (1, 8, 'FLYING')`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, observed_state, environment_id, deployment_id) VALUES (1, 8, 'FLYING', 10, 8)`)
 }
 
 func TestCheckConstraintsCatalogTemplates(t *testing.T) {
@@ -768,8 +695,8 @@ func TestCheckConstraintsCatalogTemplates(t *testing.T) {
 	var enabled bool
 	var sortOrder int32
 	var revision int64
-	if err := db.Raw(`INSERT INTO catalog_templates (slug, category, name, summary, spec)
-		VALUES ('demo-cache', 'APP', 'Demo Cache', 'A demo template', '{"id":"demo-cache"}'::jsonb)
+	if err := db.Raw(`INSERT INTO catalog_templates (slug, category, spec)
+		VALUES ('demo-cache', 'APP', '{"id":"demo-cache"}'::jsonb || jsonb_build_object('category', 'APP', 'name', 'Demo Cache', 'summary', 'A demo template'::text))
 		RETURNING source, enabled, sort_order, revision`).Row().Scan(&source, &enabled, &sortOrder, &revision); err != nil {
 		t.Fatalf("valid catalog template must be accepted: %v", err)
 	}
@@ -779,53 +706,53 @@ func TestCheckConstraintsCatalogTemplates(t *testing.T) {
 	}
 	// Seeded builtin rows use the BUILTIN source.
 	expectAccepted(t, db, "builtin-sourced row",
-		`INSERT INTO catalog_templates (slug, source, category, name, summary, spec)
-		 VALUES ('demo-db', 'BUILTIN', 'DATABASE', 'Demo DB', 'Seeded builtin', '{"id":"demo-db"}'::jsonb)`)
+		`INSERT INTO catalog_templates (slug, source, category, spec)
+		VALUES ('demo-db', 'BUILTIN', 'DATABASE', '{"id":"demo-db"}'::jsonb || jsonb_build_object('category', 'DATABASE', 'name', 'Demo DB', 'summary', 'Seeded builtin'::text))`)
 
 	// Slug is unique.
 	expectRejected(t, db, codeUniqueViolation, "duplicate slug",
-		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
-		 VALUES ('demo-cache', 'APP', 'Another', 'Another demo', '{"id":"demo-cache"}'::jsonb)`)
+		`INSERT INTO catalog_templates (slug, category, spec)
+		VALUES ('demo-cache', 'APP', '{"id":"demo-cache"}'::jsonb || jsonb_build_object('category', 'APP', 'name', 'Another', 'summary', 'Another demo'::text))`)
 
 	// Source and category allowlists.
 	expectRejected(t, db, codeCheckViolation, "unknown source",
-		`INSERT INTO catalog_templates (slug, source, category, name, summary, spec)
-		 VALUES ('demo-src', 'SEED', 'APP', 'Bad Source', 'Bad source', '{"id":"demo-src"}'::jsonb)`)
+		`INSERT INTO catalog_templates (slug, source, category, spec)
+		VALUES ('demo-src', 'SEED', 'APP', '{"id":"demo-src"}'::jsonb || jsonb_build_object('category', 'APP', 'name', 'Bad Source', 'summary', 'Bad source'::text))`)
 	expectRejected(t, db, codeCheckViolation, "unknown category",
-		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
-		 VALUES ('demo-cat', 'CACHE', 'Bad Category', 'Bad category', '{"id":"demo-cat"}'::jsonb)`)
+		`INSERT INTO catalog_templates (slug, category, spec)
+		VALUES ('demo-cat', 'CACHE', '{"id":"demo-cat"}'::jsonb || jsonb_build_object('category', 'CACHE', 'name', 'Bad Category', 'summary', 'Bad category'::text))`)
 
 	// Slug format mirrors the workspace/application naming rule.
 	expectRejected(t, db, codeCheckViolation, "slug with consecutive hyphens",
-		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
-		 VALUES ('demo--cache', 'APP', 'Demo Cache', 'Bad slug', '{"id":"demo--cache"}'::jsonb)`)
+		`INSERT INTO catalog_templates (slug, category, spec)
+		VALUES ('demo--cache', 'APP', '{"id":"demo--cache"}'::jsonb || jsonb_build_object('category', 'APP', 'name', 'Demo Cache', 'summary', 'Bad slug'::text))`)
 	expectRejected(t, db, codeCheckViolation, "uppercase slug",
-		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
-		 VALUES ('DemoCache', 'APP', 'Demo Cache', 'Bad slug', '{"id":"democache"}'::jsonb)`)
+		`INSERT INTO catalog_templates (slug, category, spec)
+		VALUES ('DemoCache', 'APP', '{"id":"democache"}'::jsonb || jsonb_build_object('category', 'APP', 'name', 'Demo Cache', 'summary', 'Bad slug'::text))`)
 	expectRejected(t, db, codeCheckViolation, "slug with trailing hyphen",
-		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
-		 VALUES ('demo-', 'APP', 'Demo Cache', 'Bad slug', '{"id":"demo"}'::jsonb)`)
+		`INSERT INTO catalog_templates (slug, category, spec)
+		VALUES ('demo-', 'APP', '{"id":"demo"}'::jsonb || jsonb_build_object('category', 'APP', 'name', 'Demo Cache', 'summary', 'Bad slug'::text))`)
 	expectRejected(t, db, codeCheckViolation, "overlong slug",
-		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
-		 VALUES (?, 'APP', 'Demo Cache', 'Bad slug', '{"id":"long"}'::jsonb)`, strings.Repeat("a", 31))
+		`INSERT INTO catalog_templates (slug, category, spec)
+		VALUES (?, 'APP', '{"id":"long"}'::jsonb || jsonb_build_object('category', 'APP', 'name', 'Demo Cache', 'summary', 'Bad slug'::text))`, strings.Repeat("a", 31))
 
 	// Display field bounds.
 	expectRejected(t, db, codeCheckViolation, "blank name",
-		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
-		 VALUES ('demo-name', 'APP', '   ', 'Blank name', '{"id":"demo-name"}'::jsonb)`)
+		`INSERT INTO catalog_templates (slug, category, spec)
+		VALUES ('demo-name', 'APP', '{"id":"demo-name"}'::jsonb || jsonb_build_object('category', 'APP', 'name', '   ', 'summary', 'Blank name'::text))`)
 	expectRejected(t, db, codeCheckViolation, "overlong summary",
-		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
-		 VALUES ('demo-summary', 'APP', 'Demo Cache', ?, '{"id":"demo-summary"}'::jsonb)`, strings.Repeat("s", 201))
+		`INSERT INTO catalog_templates (slug, category, spec)
+		VALUES ('demo-summary', 'APP', '{"id":"demo-summary"}'::jsonb || jsonb_build_object('category', 'APP', 'name', 'Demo Cache', 'summary', ?::text))`, strings.Repeat("s", 201))
 
 	// Spec must be a JSON object.
 	expectRejected(t, db, codeCheckViolation, "array-valued spec",
-		`INSERT INTO catalog_templates (slug, category, name, summary, spec)
-		 VALUES ('demo-spec', 'APP', 'Demo Cache', 'Bad spec', '[]'::jsonb)`)
+		`INSERT INTO catalog_templates (slug, category, spec)
+		VALUES ('demo-spec', 'APP', '[]'::jsonb)`)
 
 	// Optimistic-lock revision stays positive.
 	expectRejected(t, db, codeCheckViolation, "revision below one",
-		`INSERT INTO catalog_templates (slug, category, name, summary, spec, revision)
-		 VALUES ('demo-rev', 'APP', 'Demo Cache', 'Bad revision', '{"id":"demo-rev"}'::jsonb, 0)`)
+		`INSERT INTO catalog_templates (slug, category, spec, revision)
+		VALUES ('demo-rev', 'APP', '{"id":"demo-rev"}'::jsonb || jsonb_build_object('category', 'APP', 'name', 'Demo Cache', 'summary', 'Bad revision'::text), 0)`)
 }
 
 func TestCheckConstraintsDatabaseBackupPolicies(t *testing.T) {
@@ -835,8 +762,7 @@ func TestCheckConstraintsDatabaseBackupPolicies(t *testing.T) {
 	var enabled bool
 	var retention int32
 	var revision int64
-	if err := db.Raw(`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
-		VALUES (1, 1, 'POSTGRES', '0 2 * * *') RETURNING enabled, retention_count, revision`).Row().Scan(&enabled, &retention, &revision); err != nil {
+	if err := db.Raw(`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, environment_id, deployment_id) VALUES (1, 1, 'POSTGRES', '0 2 * * *', 10, 1) RETURNING enabled, retention_count, revision`).Row().Scan(&enabled, &retention, &revision); err != nil {
 		t.Fatalf("valid backup policy must be accepted: %v", err)
 	}
 	if enabled || retention != 7 || revision != 1 {
@@ -844,34 +770,25 @@ func TestCheckConstraintsDatabaseBackupPolicies(t *testing.T) {
 	}
 	// All three engines are accepted and the schedule stays optional metadata.
 	expectAccepted(t, db, "MYSQL policy",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
-		 VALUES (1, 2, 'MYSQL', '0 */6 * * *')`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, environment_id, deployment_id) VALUES (1, 2, 'MYSQL', '0 */6 * * *', 10, 2)`)
 	expectAccepted(t, db, "REDIS policy",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
-		 VALUES (1, 3, 'REDIS', '*/15 * * * *')`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, environment_id, deployment_id) VALUES (1, 3, 'REDIS', '*/15 * * * *', 10, 3)`)
 	expectAccepted(t, db, "enabled policy with schedule metadata",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, enabled, next_run_at, last_run_at)
-		 VALUES (1, 4, 'POSTGRES', '30 4 1-5 * *', TRUE, now() + interval '1 hour', now() - interval '1 day')`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, enabled, next_run_at, last_evaluated_at, environment_id, deployment_id) VALUES (1, 4, 'POSTGRES', '30 4 1-5 * *', TRUE, now() + interval '1 hour', now() - interval '1 day', 10, 4)`)
 	expectAccepted(t, db, "policy at the retention upper bound",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, retention_count)
-		 VALUES (1, 5, 'POSTGRES', '0 2 * * *', 90)`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, retention_count, environment_id, deployment_id) VALUES (1, 5, 'POSTGRES', '0 2 * * *', 90, 10, 5)`)
 
 	expectRejected(t, db, codeCheckViolation, "unknown engine",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
-		 VALUES (1, 6, 'MONGODB', '0 2 * * *')`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, environment_id, deployment_id) VALUES (1, 6, 'MONGODB', '0 2 * * *', 10, 6)`)
 	expectRejected(t, db, codeCheckViolation, "retention below one",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, retention_count)
-		 VALUES (1, 7, 'POSTGRES', '0 2 * * *', 0)`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, retention_count, environment_id, deployment_id) VALUES (1, 7, 'POSTGRES', '0 2 * * *', 0, 10, 7)`)
 	expectRejected(t, db, codeCheckViolation, "retention above the upper bound",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, retention_count)
-		 VALUES (1, 8, 'POSTGRES', '0 2 * * *', 91)`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, retention_count, environment_id, deployment_id) VALUES (1, 8, 'POSTGRES', '0 2 * * *', 91, 10, 8)`)
 	expectRejected(t, db, codeCheckViolation, "revision below one",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, revision)
-		 VALUES (1, 9, 'POSTGRES', '0 2 * * *', 0)`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, revision, environment_id, deployment_id) VALUES (1, 9, 'POSTGRES', '0 2 * * *', 0, 10, 9)`)
 	// One policy per application.
 	expectRejected(t, db, codeUniqueViolation, "second policy for the same application",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
-		 VALUES (1, 1, 'MYSQL', '0 3 * * *')`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, environment_id, deployment_id) VALUES (1, 1, 'MYSQL', '0 3 * * *', 10, 1)`)
 }
 
 func TestCheckConstraintsDatabaseBackups(t *testing.T) {
@@ -880,8 +797,7 @@ func TestCheckConstraintsDatabaseBackups(t *testing.T) {
 	// A queued backup is accepted and gets the documented payload defaults.
 	var objectKey, sha256, errorMessage string
 	var sizeBytes int64
-	if err := db.Raw(`INSERT INTO database_backups (workspace_id, application_id, policy_id, cluster_id, trigger_type, engine, state)
-		VALUES (1, 1, 1, 1, 'SCHEDULED', 'POSTGRES', 'QUEUED')
+	if err := db.Raw(`INSERT INTO database_backups (workspace_id, application_id, policy_id, cluster_id, engine, state, environment_id, deployment_id) VALUES (1, 1, 1, 1, 'POSTGRES', 'QUEUED', 10, 1)
 		RETURNING object_key, size_bytes, sha256, error_message`).Row().Scan(&objectKey, &sizeBytes, &sha256, &errorMessage); err != nil {
 		t.Fatalf("queued backup must be accepted: %v", err)
 	}
@@ -891,45 +807,32 @@ func TestCheckConstraintsDatabaseBackups(t *testing.T) {
 	}
 	// A succeeded manual backup carries the full result payload.
 	expectAccepted(t, db, "succeeded manual backup",
-		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state,
-			object_key, size_bytes, sha256, started_at, finished_at)
-		 VALUES (1, 1, 2, 'MANUAL', 'MYSQL', 'SUCCEEDED', 'backups/2026/01/demo.tar.zst', 4096, ?, now(), now())`,
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, object_key, size_bytes, sha256, started_at, finished_at, environment_id, deployment_id) VALUES (1, 1, 2, 'MYSQL', 'SUCCEEDED', 'backups/2026/01/demo.tar.zst', 4096, ?, now(), now(), 10, 1)`,
 		hexOf(2, 64))
 	// DELETED is the retention tombstone: the history row stays without content.
 	expectAccepted(t, db, "deleted backup tombstone",
-		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state, finished_at)
-		 VALUES (1, 1, 2, 'SCHEDULED', 'REDIS', 'DELETED', now())`)
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, finished_at, environment_id, deployment_id) VALUES (1, 1, 2, 'REDIS', 'DELETED', now(), 10, 1)`)
 
-	expectRejected(t, db, codeCheckViolation, "unknown trigger type",
-		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state)
-		 VALUES (1, 1, 3, 'RETRY', 'POSTGRES', 'QUEUED')`)
 	expectRejected(t, db, codeCheckViolation, "unknown engine",
-		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state)
-		 VALUES (1, 1, 3, 'SCHEDULED', 'MONGODB', 'QUEUED')`)
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, environment_id, deployment_id) VALUES (1, 1, 3, 'MONGODB', 'QUEUED', 10, 1)`)
 	expectRejected(t, db, codeCheckViolation, "unknown state",
-		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state)
-		 VALUES (1, 1, 3, 'SCHEDULED', 'POSTGRES', 'ARCHIVED')`)
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, environment_id, deployment_id) VALUES (1, 1, 3, 'POSTGRES', 'ARCHIVED', 10, 1)`)
 	expectRejected(t, db, codeCheckViolation, "negative size",
-		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, trigger_type, engine, state, size_bytes)
-		 VALUES (1, 1, 3, 'SCHEDULED', 'POSTGRES', 'SUCCEEDED', -1)`)
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, size_bytes, environment_id, deployment_id) VALUES (1, 1, 3, 'POSTGRES', 'SUCCEEDED', -1, 10, 1)`)
 }
 
 func TestCheckConstraintsDatabaseRestores(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 
 	expectAccepted(t, db, "queued restore",
-		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state)
-		 VALUES (1, 1, 1, 1, 'POSTGRES', 'QUEUED')`)
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state, environment_id, deployment_id) VALUES (1, 1, 1, 1, 'POSTGRES', 'QUEUED', 10, 1)`)
 	expectAccepted(t, db, "succeeded restore",
-		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state, started_at, finished_at)
-		 VALUES (1, 1, 1, 2, 'MYSQL', 'SUCCEEDED', now(), now())`)
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state, started_at, finished_at, environment_id, deployment_id) VALUES (1, 1, 1, 2, 'MYSQL', 'SUCCEEDED', now(), now(), 10, 1)`)
 
 	expectRejected(t, db, codeCheckViolation, "unknown engine",
-		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state)
-		 VALUES (1, 1, 1, 3, 'MONGODB', 'QUEUED')`)
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state, environment_id, deployment_id) VALUES (1, 1, 1, 3, 'MONGODB', 'QUEUED', 10, 1)`)
 	expectRejected(t, db, codeCheckViolation, "unknown state",
-		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state)
-		 VALUES (1, 1, 1, 3, 'POSTGRES', 'CANCELLED')`)
+		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state, environment_id, deployment_id) VALUES (1, 1, 1, 3, 'POSTGRES', 'CANCELLED', 10, 1)`)
 }
 
 func TestCheckConstraintsClusters(t *testing.T) {
@@ -1072,8 +975,7 @@ func TestCheckConstraintsApplicationEnvironments(t *testing.T) {
 
 	// An enabled pair is accepted and defaults to ACTIVE.
 	var status string
-	if err := db.Raw(`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
-		VALUES (1, 1, 1, 'abc123') RETURNING status`).Row().Scan(&status); err != nil {
+	if err := db.Raw(`INSERT INTO application_environments (workspace_id, application_id, environment_id) VALUES (1, 1, 1) RETURNING status`).Row().Scan(&status); err != nil {
 		t.Fatalf("valid application environment must be accepted: %v", err)
 	}
 	if status != "ACTIVE" {
@@ -1081,32 +983,17 @@ func TestCheckConstraintsApplicationEnvironments(t *testing.T) {
 	}
 	// The same application may enable another environment.
 	expectAccepted(t, db, "second environment for the same application",
-		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
-		 VALUES (1, 1, 2, 'def456')`)
+		`INSERT INTO application_environments (workspace_id, application_id, environment_id) VALUES (1, 1, 2)`)
 
 	// One row per (application, environment).
 	expectRejected(t, db, codeUniqueViolation, "duplicate application environment",
-		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
-		 VALUES (1, 1, 1, 'ghi789')`)
-
-	// Address suffix stays six lowercase alphanumeric characters.
-	expectRejected(t, db, codeCheckViolation, "uppercase address suffix",
-		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
-		 VALUES (1, 2, 1, 'ABC123')`)
-	expectRejected(t, db, codeCheckViolation, "short address suffix",
-		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
-		 VALUES (1, 2, 1, 'abc12')`)
-	expectRejected(t, db, codeCheckViolation, "overlong address suffix",
-		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix)
-		 VALUES (1, 2, 1, 'abc1234')`)
+		`INSERT INTO application_environments (workspace_id, application_id, environment_id) VALUES (1, 1, 1)`)
 
 	// Status allowlist; DISABLED keeps the row without serving traffic.
 	expectAccepted(t, db, "disabled application environment",
-		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix, status)
-		 VALUES (1, 3, 1, 'aaa111', 'DISABLED')`)
+		`INSERT INTO application_environments (workspace_id, application_id, environment_id, status) VALUES (1, 3, 1, 'DISABLED')`)
 	expectRejected(t, db, codeCheckViolation, "unknown status",
-		`INSERT INTO application_environments (workspace_id, application_id, environment_id, address_suffix, status)
-		 VALUES (1, 4, 1, 'bbb222', 'PAUSED')`)
+		`INSERT INTO application_environments (workspace_id, application_id, environment_id, status) VALUES (1, 4, 1, 'PAUSED')`)
 }
 
 // TestCheckConstraintsApplicationDeployments verifies the deployment-slot
@@ -1117,7 +1004,7 @@ func TestCheckConstraintsApplicationDeployments(t *testing.T) {
 
 	insertBase := `INSERT INTO application_deployments
 		(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix)
-		VALUES (1, 1, 0, 1, '%s', '%s', 'a1b2c3')`
+		VALUES (1, 1, 10, 1, '%s', '%s', 'a1b2c3')`
 	expectAccepted(t, db, "built-in default deployment",
 		fmt.Sprintf(insertBase, "default", "Default"))
 	expectAccepted(t, db, "second deployment slot on the same application and environment",
@@ -1134,37 +1021,37 @@ func TestCheckConstraintsApplicationDeployments(t *testing.T) {
 		expectRejected(t, db, codeCheckViolation, fmt.Sprintf("invalid deployment slug %q", slug),
 			`INSERT INTO application_deployments
 				(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix)
-				VALUES (1, 2, 0, 1, ?, 'Broken', 'a1b2c3')`, slug)
+				VALUES (1, 2, 10, 1, ?, 'Broken', 'a1b2c3')`, slug)
 	}
 	// Display name must be non-blank and at most 64 characters.
 	expectRejected(t, db, codeCheckViolation, "blank deployment name",
 		`INSERT INTO application_deployments
 			(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix)
-			VALUES (1, 2, 0, 1, 'worker', '   ', 'a1b2c3')`)
+			VALUES (1, 2, 10, 1, 'worker', '   ', 'a1b2c3')`)
 	expectRejected(t, db, codeCheckViolation, "overlong deployment name",
 		`INSERT INTO application_deployments
 			(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix)
-			VALUES (1, 2, 0, 1, 'worker', ?, 'a1b2c3')`, strings.Repeat("n", 65))
+			VALUES (1, 2, 10, 1, 'worker', ?, 'a1b2c3')`, strings.Repeat("n", 65))
 	// Address suffix stays six lowercase alphanumeric characters.
 	expectRejected(t, db, codeCheckViolation, "uppercase address suffix",
 		`INSERT INTO application_deployments
 			(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix)
-			VALUES (1, 2, 0, 1, 'worker', 'Worker', 'ABC123')`)
+			VALUES (1, 2, 10, 1, 'worker', 'Worker', 'ABC123')`)
 	// Status allowlist and revision floor.
 	expectRejected(t, db, codeCheckViolation, "unknown deployment status",
 		`INSERT INTO application_deployments
 			(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix, status)
-			VALUES (1, 2, 0, 1, 'worker', 'Worker', 'a1b2c3', 'DISABLED')`)
+			VALUES (1, 2, 10, 1, 'worker', 'Worker', 'a1b2c3', 'DISABLED')`)
 	expectRejected(t, db, codeCheckViolation, "revision below one",
 		`INSERT INTO application_deployments
 			(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix, revision)
-			VALUES (1, 2, 0, 1, 'worker', 'Worker', 'a1b2c3', 0)`)
+			VALUES (1, 2, 10, 1, 'worker', 'Worker', 'a1b2c3', 0)`)
 
 	// Column defaults: ACTIVE status, revision 1, empty description.
 	var status, description string
 	var revision int64
 	if err := db.Raw(`SELECT status, description, revision FROM application_deployments
-		WHERE application_id = 1 AND environment_id = 0 AND slug = 'default'`).Row().Scan(&status, &description, &revision); err != nil {
+		WHERE application_id = 1 AND environment_id = 10 AND slug = 'default'`).Row().Scan(&status, &description, &revision); err != nil {
 		t.Fatal(err)
 	}
 	if status != "ACTIVE" || description != "" || revision != 1 {
@@ -1183,72 +1070,65 @@ func TestMultiDeploymentUniqueKeys(t *testing.T) {
 
 	// runtime_config_revisions: revision numbering restarts per deployment slot.
 	expectAccepted(t, db, "revision 1 of the default deployment",
-		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec) VALUES (1, 1, 1, '{}')`)
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec, environment_id, deployment_id) VALUES (1, 1, 1, '{}', 10, 1)`)
 	expectRejected(t, db, codeUniqueViolation, "duplicate revision 1 of the default deployment",
-		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec) VALUES (1, 1, 1, '{}')`)
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec, environment_id, deployment_id) VALUES (1, 1, 1, '{}', 10, 1)`)
 	expectAccepted(t, db, "revision 1 of another deployment on the same environment",
-		`INSERT INTO runtime_config_revisions (workspace_id, application_id, deployment_name, revision, spec) VALUES (1, 1, 'canary', 1, '{}')`)
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, deployment_name, revision, spec, environment_id, deployment_id) VALUES (1, 1, 'canary', 1, '{}', 10, 21)`)
 
 	// deployment_operations: one active operation per (application, environment, deployment).
 	expectAccepted(t, db, "active operation of the default deployment",
-		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
-		 VALUES (1, 1, 1, 1, 'DEPLOY', 'QUEUED')`)
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state, environment_id, deployment_id) VALUES (1, 1, 1, 1, 'DEPLOY', 'QUEUED', 10, 1)`)
 	expectRejected(t, db, codeCheckViolation, "removed VERIFYING_INGRESS operation state",
-		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
-		 VALUES (1, 99, 1, 1, 'DEPLOY', 'VERIFYING_INGRESS')`)
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state, environment_id, deployment_id) VALUES (1, 99, 1, 1, 'DEPLOY', 'VERIFYING_INGRESS', 10, 99)`)
 	expectRejected(t, db, codeUniqueViolation, "second active operation of the default deployment",
-		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
-		 VALUES (1, 1, 2, 2, 'DEPLOY', 'QUEUED')`)
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state, environment_id, deployment_id) VALUES (1, 1, 2, 2, 'DEPLOY', 'QUEUED', 10, 1)`)
 	expectAccepted(t, db, "active operation of another deployment on the same environment",
-		`INSERT INTO deployment_operations (workspace_id, application_id, deployment_name, release_id, generation, action, state)
-		 VALUES (1, 1, 'canary', 3, 1, 'DEPLOY', 'QUEUED')`)
+		`INSERT INTO deployment_operations (workspace_id, application_id, deployment_name, release_id, generation, action, state, environment_id, deployment_id) VALUES (1, 1, 'canary', 3, 1, 'DEPLOY', 'QUEUED', 10, 21)`)
 	expectRejected(t, db, codeUniqueViolation, "second active operation of the canary deployment",
-		`INSERT INTO deployment_operations (workspace_id, application_id, deployment_name, release_id, generation, action, state)
-		 VALUES (1, 1, 'canary', 4, 2, 'DEPLOY', 'QUEUED')`)
+		`INSERT INTO deployment_operations (workspace_id, application_id, deployment_name, release_id, generation, action, state, environment_id, deployment_id) VALUES (1, 1, 'canary', 4, 2, 'DEPLOY', 'QUEUED', 10, 21)`)
 
 	// application_runtime_states: one runtime state per (application, environment, deployment).
 	expectAccepted(t, db, "runtime state of the default deployment",
-		`INSERT INTO application_runtime_states (workspace_id, application_id) VALUES (1, 1)`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_id) VALUES (1, 1, 10, 1)`)
 	expectRejected(t, db, codeUniqueViolation, "duplicate runtime state of the default deployment",
-		`INSERT INTO application_runtime_states (workspace_id, application_id) VALUES (1, 1)`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_id) VALUES (1, 1, 10, 1)`)
 	expectAccepted(t, db, "runtime state of another deployment on the same environment",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, deployment_name) VALUES (1, 1, 'canary')`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, deployment_name, environment_id, deployment_id) VALUES (1, 1, 'canary', 10, 21)`)
 
 	// application_domain_claims: one default-domain claim per (application, environment, deployment).
 	expectAccepted(t, db, "default-domain claim of the default deployment",
-		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, is_default)
-		 VALUES ('app.example.com', 1, 1, true)`)
+		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, is_default, environment_id, deployment_id) VALUES ('app.example.com', 1, 1, true, 10, 1)`)
 	expectAccepted(t, db, "default-domain claim of another deployment on the same environment",
-		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, deployment_name, is_default)
-		 VALUES ('canary.example.com', 1, 1, 'canary', true)`)
+		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, deployment_name, is_default, environment_id, deployment_id) VALUES ('canary.example.com', 1, 1, 'canary', true, 10, 21)`)
 	expectRejected(t, db, codeUniqueViolation, "second default-domain claim of the default deployment",
-		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, is_default)
-		 VALUES ('other.example.com', 1, 1, true)`)
+		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, is_default, environment_id, deployment_id) VALUES ('other.example.com', 1, 1, true, 10, 1)`)
 	expectRejected(t, db, codeCheckViolation, "invalid deployment name on a domain claim",
-		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, deployment_name)
-		 VALUES ('bad.example.com', 1, 1, 'Bad Name')`)
+		`INSERT INTO application_domain_claims (domain, workspace_id, application_id, deployment_name, environment_id, deployment_id) VALUES ('bad.example.com', 1, 1, 'Bad Name', 10, 21)`)
 
-	// application_cleanup_jobs: one open cleanup per (application, deployment_name);
-	// '' targets the whole application and must not block a per-deployment cleanup.
+	// application_cleanup_jobs: NULL deployment_id is unique per (application, cluster)
+	// and non-NULL deployment_id is unique per deployment without blocking whole-app jobs.
 	expectAccepted(t, db, "whole-application cleanup job",
 		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, cluster_id) VALUES (1, 1, 1)`)
+	expectAccepted(t, db, "whole-application cleanup job on second cluster",
+		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, cluster_id) VALUES (1, 1, 2)`)
 	expectAccepted(t, db, "deployment-scoped cleanup job",
-		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, deployment_name, cluster_id) VALUES (1, 1, 'canary', 1)`)
-	expectRejected(t, db, codeUniqueViolation, "second whole-application cleanup job",
+		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, cluster_id, deployment_id) VALUES (1, 1, 1, 2)`)
+	expectRejected(t, db, codeUniqueViolation, "second whole-application cleanup job on same cluster",
 		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, cluster_id) VALUES (1, 1, 1)`)
-	expectRejected(t, db, codeCheckViolation, "invalid deployment name on a cleanup job",
-		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, deployment_name, cluster_id) VALUES (1, 2, 'Canary', 1)`)
+	expectRejected(t, db, codeUniqueViolation, "duplicate deployment cleanup",
+		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, cluster_id, deployment_id) VALUES (1, 2, 1, 2)`)
+	expectRejected(t, db, codeCheckViolation, "non-positive deployment id on cleanup job",
+		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, cluster_id, deployment_id) VALUES (1, 1, 1, 0)`)
+	expectRejected(t, db, codeCheckViolation, "removed DELETED state on cleanup job",
+		`INSERT INTO application_cleanup_jobs (workspace_id, application_id, cluster_id, state) VALUES (1, 1, 3, 'DELETED')`)
 
 	// application_releases keeps history per deployment slot without a unique
 	// key on the slot; both deployments accept independent release rows.
 	expectAccepted(t, db, "release row of the default deployment",
-		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision,
-			image_ref, platform, placement_snapshot, domains, source)
-			VALUES (1, 1, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY')`)
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 1, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 1)`)
 	expectAccepted(t, db, "release row of another deployment on the same environment",
-		`INSERT INTO application_releases (workspace_id, application_id, deployment_name, runtime_config_revision,
-			image_ref, platform, placement_snapshot, domains, source)
-			VALUES (1, 1, 'canary', 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY')`)
+		`INSERT INTO application_releases (workspace_id, application_id, deployment_name, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 1, 'canary', 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 21)`)
 }
 
 // TestMultiEnvironmentUniqueKeys verifies the environment-scoped unique keys
@@ -1260,44 +1140,35 @@ func TestMultiEnvironmentUniqueKeys(t *testing.T) {
 
 	// runtime_config_revisions: revision numbering restarts per environment.
 	expectAccepted(t, db, "first revision of the default environment",
-		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec)
-		 VALUES (1, 1, 1, '{}')`)
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec, environment_id, deployment_id) VALUES (1, 1, 1, '{}', 10, 1)`)
 	expectRejected(t, db, codeUniqueViolation, "duplicate revision of the default environment",
-		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec)
-		 VALUES (1, 1, 1, '{}')`)
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, revision, spec, environment_id, deployment_id) VALUES (1, 1, 1, '{}', 10, 1)`)
 	expectAccepted(t, db, "same revision on another environment",
-		`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, revision, spec)
-		 VALUES (1, 1, 1, 1, '{}')`)
+		`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, revision, spec, deployment_id) VALUES (1, 1, 1, 1, '{}', 20)`)
 
 	// deployment_operations: one active operation per (application, environment).
 	expectAccepted(t, db, "active operation on the default environment",
-		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
-		 VALUES (1, 1, 1, 1, 'DEPLOY', 'QUEUED')`)
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state, environment_id, deployment_id) VALUES (1, 1, 1, 1, 'DEPLOY', 'QUEUED', 10, 1)`)
 	expectRejected(t, db, codeUniqueViolation, "second active operation on the default environment",
-		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state)
-		 VALUES (1, 1, 2, 2, 'DEPLOY', 'QUEUED')`)
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state, environment_id, deployment_id) VALUES (1, 1, 2, 2, 'DEPLOY', 'QUEUED', 10, 1)`)
 	expectAccepted(t, db, "active operation on another environment",
-		`INSERT INTO deployment_operations (workspace_id, application_id, environment_id, release_id, generation, action, state)
-		 VALUES (1, 1, 1, 3, 1, 'DEPLOY', 'QUEUED')`)
+		`INSERT INTO deployment_operations (workspace_id, application_id, environment_id, release_id, generation, action, state, deployment_id) VALUES (1, 1, 1, 3, 1, 'DEPLOY', 'QUEUED', 20)`)
 
 	// application_runtime_states: one runtime state per (application, environment).
 	expectAccepted(t, db, "runtime state of the default environment",
-		`INSERT INTO application_runtime_states (workspace_id, application_id) VALUES (1, 1)`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_id) VALUES (1, 1, 10, 1)`)
 	expectRejected(t, db, codeUniqueViolation, "duplicate runtime state of the default environment",
-		`INSERT INTO application_runtime_states (workspace_id, application_id) VALUES (1, 1)`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_id) VALUES (1, 1, 10, 1)`)
 	expectAccepted(t, db, "runtime state of another environment",
-		`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id) VALUES (1, 1, 1)`)
+		`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_id) VALUES (1, 1, 1, 20)`)
 
 	// database_backup_policies: one policy per (application, environment).
 	expectAccepted(t, db, "backup policy on the default environment",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
-		 VALUES (1, 1, 'POSTGRES', '0 2 * * *')`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, environment_id, deployment_id) VALUES (1, 1, 'POSTGRES', '0 2 * * *', 10, 1)`)
 	expectAccepted(t, db, "backup policy on another environment",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, environment_id, engine, cron_expr)
-		 VALUES (1, 1, 1, 'POSTGRES', '0 2 * * *')`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, environment_id, engine, cron_expr, deployment_id) VALUES (1, 1, 1, 'POSTGRES', '0 2 * * *', 20)`)
 	expectRejected(t, db, codeUniqueViolation, "duplicate backup policy on the default environment",
-		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr)
-		 VALUES (1, 1, 'MYSQL', '0 3 * * *')`)
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, environment_id, deployment_id) VALUES (1, 1, 'MYSQL', '0 3 * * *', 10, 1)`)
 }
 
 func TestIsolatedSchemasMigrateConcurrently(t *testing.T) {
@@ -1411,4 +1282,22 @@ func requirePgCode(t *testing.T, err error, code, scenario string) {
 	if !errors.As(err, &pgError) || pgError.Code != code {
 		t.Errorf("%s: error = %v, want PostgreSQL %s", scenario, err, code)
 	}
+}
+
+// Exercise the empty-database contract against PostgreSQL, including NULL-valued JSON expressions.
+func TestCompactSchema(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+	var columns int64
+	if err := db.Raw("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name <> 'goose_db_version'").Scan(&columns).Error; err != nil || columns != 553 {
+		t.Fatalf("business columns: %d, %v", columns, err)
+	}
+	for _, spec := range []string{`{"id":"demo","category":"APP","name":"Demo"}`, `{"id":"demo","category":"APP","name":true,"summary":"Demo"}`, `{"id":"demo","category":"APP","name":"Demo","summary":null}`, `{"id":"other","category":"APP","name":"Demo","summary":"Demo"}`, `{"id":"demo","category":"DATABASE","name":"Demo","summary":"Demo"}`} {
+		expectRejected(t, db, codeCheckViolation, "invalid catalog identity or display text", "INSERT INTO catalog_templates(slug,category,spec) VALUES ('demo','APP',?::jsonb)", spec)
+	}
+	for _, name := range []string{"invalid--slug", strings.Repeat("s", 31)} {
+		expectRejected(t, db, codeCheckViolation, "invalid application name", "INSERT INTO applications(workspace_id,name) VALUES (1,?)", name)
+		expectRejected(t, db, codeCheckViolation, "invalid workspace slug", "INSERT INTO workspaces(name,slug) VALUES ('Demo',?)", name)
+	}
+	expectRejected(t, db, codeCheckViolation, "unbound environment", "INSERT INTO runtime_config_revisions(workspace_id,application_id,environment_id,deployment_id,revision,spec) VALUES(1,1,0,1,1,'{}')")
+	expectRejected(t, db, codeCheckViolation, "oversized UTF-8 key", "INSERT INTO idempotency_keys(actor_id, action, key, fingerprint, result_id,expires_at) VALUES(1,'create',?,repeat('a',64),1,now()+interval '1 hour')", strings.Repeat("界", 43))
 }

@@ -1,6 +1,8 @@
 package deployment
 
 import (
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -33,12 +35,12 @@ func FrozenDeploymentForDispatch(tx *gorm.DB, dispatch Dispatch, worker WorkerId
 	var frozen FrozenDeployment
 	query := tx.Table("application_runtime_states AS s").
 		Select("COALESCE(CAST(r.registry_id AS TEXT), '') AS registry_id, r.repository, r.digest, r.platform, o.action").
-		Joins("JOIN deployment_operations o ON o.id = s.active_operation_id AND o.workspace_id = s.workspace_id AND o.application_id = s.application_id AND o.environment_id = s.environment_id AND o.deployment_name = s.deployment_name").
-		Joins("JOIN application_releases r ON r.id = o.release_id AND r.workspace_id = s.workspace_id AND r.application_id = s.application_id AND r.environment_id = s.environment_id AND r.deployment_name = s.deployment_name").
+		Joins("JOIN deployment_operations o ON o.id = s.active_operation_id AND o.workspace_id = s.workspace_id AND o.application_id = s.application_id AND o.deployment_id = s.deployment_id").
+		Joins("JOIN application_releases r ON r.id = o.release_id AND r.workspace_id = s.workspace_id AND r.application_id = s.application_id AND r.deployment_id = s.deployment_id").
 		Joins("JOIN clusters n ON n.id = s.cluster_id AND n.worker_id = s.worker_id").
 		Joins("JOIN worker_certificates c ON c.cluster_id = n.id AND c.worker_id = n.worker_id").
-		Where("s.workspace_id = ? AND s.application_id = ? AND s.generation = ? AND s.desired_release_id = ? AND o.id = ? AND o.active = TRUE AND o.generation = s.generation AND o.action <> 'STOP' AND s.cluster_id = ? AND s.worker_id = ? AND s.cluster_uid = ? AND n.cluster_uid = s.cluster_uid AND n.status IN ('ACTIVE','DRAINING') AND c.serial = ? AND c.certificate_sha256 = ? AND c.revoked_at IS NULL AND c.not_before <= NOW() AND c.not_after > NOW()",
-			dispatch.WorkspaceID, dispatch.ApplicationID, dispatch.Generation, dispatch.ReleaseID, dispatch.OperationID,
+		Where("s.workspace_id = ? AND s.application_id = ? AND s.generation = ? AND s.desired_release_id = ? AND o.id = ? AND o.state IN ? AND o.generation = s.generation AND o.action <> 'STOP' AND s.cluster_id = ? AND s.worker_id = ? AND s.cluster_uid = ? AND n.cluster_uid = s.cluster_uid AND n.status IN ('ACTIVE','DRAINING') AND c.serial = ? AND c.certificate_sha256 = ? AND c.revoked_at IS NULL AND c.not_before <= NOW() AND c.not_after > NOW()",
+			dispatch.WorkspaceID, dispatch.ApplicationID, dispatch.Generation, dispatch.ReleaseID, dispatch.OperationID, model.ActiveDeploymentStates(),
 			worker.ClusterID, worker.WorkerID, dispatch.Placement.ClusterUID,
 			worker.CertificateSerial, certificateSHA256)
 	if dispatch.EnvironmentID != "" {

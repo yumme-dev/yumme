@@ -225,6 +225,9 @@ func eventFields(e EventEntry) (map[string]any, error) {
 	if e.EnvironmentID != "" {
 		fields["environment_id"] = e.EnvironmentID
 	}
+	if e.DeploymentID != "" {
+		fields["deployment_id"] = e.DeploymentID
+	}
 	if e.DeploymentName != "" {
 		fields["deployment_name"] = e.DeploymentName
 	}
@@ -377,6 +380,9 @@ func buildEventsQuery(q EventQuery) string {
 	if q.EnvironmentID != "" {
 		filters = append(filters, exactField("environment_id", q.EnvironmentID))
 	}
+	if q.DeploymentID != "" {
+		filters = append(filters, exactField("deployment_id", q.DeploymentID))
+	}
 	if q.DeploymentName != "" {
 		filters = append(filters, exactField("deployment_name", q.DeploymentName))
 	}
@@ -463,12 +469,13 @@ func (c *Client) QueryEvents(ctx context.Context, q EventQuery) ([]EventEntry, e
 			WorkspaceID:    fieldString(rec, "workspace_id"),
 			ApplicationID:  fieldString(rec, "application_id"),
 			EnvironmentID:  fieldString(rec, "environment_id"),
+			DeploymentID:   fieldString(rec, "deployment_id"),
 			DeploymentName: fieldString(rec, "deployment_name"),
-			RefID:          fieldString(rec, "ref_id"),
-			Seq:            fieldInt64(rec, "seq"),
-			Kind:           fieldString(rec, "kind"),
-			Payload:        fieldPayload(rec),
-			Timestamp:      ts,
+			RefID:     fieldString(rec, "ref_id"),
+			Seq:       fieldInt64(rec, "seq"),
+			Kind:      fieldString(rec, "kind"),
+			Payload:   fieldPayload(rec),
+			Timestamp: ts,
 		})
 	}
 	sortEvents(entries)
@@ -713,6 +720,10 @@ func metricLabels(s RuntimeMetricSample) string {
 		b.WriteString(",environment_id=")
 		b.WriteString(quotePromString(s.EnvironmentID))
 	}
+	if s.DeploymentID != "" {
+		b.WriteString(",deployment_id=")
+		b.WriteString(quotePromString(s.DeploymentID))
+	}
 	if s.DeploymentName != "" {
 		b.WriteString(",deployment_name=")
 		b.WriteString(quotePromString(s.DeploymentName))
@@ -800,6 +811,9 @@ func runtimeMetricSelector(q RuntimeMetricQuery) string {
 	if q.EnvironmentID != "" {
 		matchers = append(matchers, "environment_id="+quotePromString(q.EnvironmentID))
 	}
+	if q.DeploymentID != "" {
+		matchers = append(matchers, "deployment_id="+quotePromString(q.DeploymentID))
+	}
 	if q.DeploymentName != "" {
 		matchers = append(matchers, "deployment_name="+quotePromString(q.DeploymentName))
 	}
@@ -877,10 +891,10 @@ func (c *Client) QueryRuntimeMetrics(ctx context.Context, q RuntimeMetricQuery) 
 }
 
 type sampleKey struct {
-	environmentID  string
-	deploymentName string
-	podUID         string
-	collectedMs    int64
+	environmentID                string
+	deploymentID, deploymentName string
+	podUID                       string
+	collectedMs                  int64
 }
 
 type sampleAccum struct {
@@ -923,6 +937,7 @@ func parseMetricExport(data []byte) ([]RuntimeMetricSample, error) {
 		}
 		podUID := fieldString(series.Metric, "pod_uid")
 		envID := fieldString(series.Metric, "environment_id")
+		deploymentID := fieldString(series.Metric, "deployment_id")
 		deployName := fieldString(series.Metric, "deployment_name")
 		for i := range series.Values {
 			value, err := parseExportValue(series.Values[i])
@@ -933,19 +948,20 @@ func parseMetricExport(data []byte) ([]RuntimeMetricSample, error) {
 			if err != nil {
 				return nil, fmt.Errorf("victoria: metric export series %s: %w", name, err)
 			}
-			key := sampleKey{environmentID: envID, deploymentName: deployName, podUID: podUID, collectedMs: tsMillis}
+			key := sampleKey{environmentID: envID, deploymentID: deploymentID, deploymentName: deployName, podUID: podUID, collectedMs: tsMillis}
 			acc, ok := accums[key]
 			if !ok {
 				acc = &sampleAccum{collectedMs: tsMillis}
 				acc.sample = RuntimeMetricSample{
-					WorkspaceID:    fieldString(series.Metric, "workspace_id"),
-					ApplicationID:  fieldString(series.Metric, "application_id"),
+					WorkspaceID:   fieldString(series.Metric, "workspace_id"),
+					ApplicationID: fieldString(series.Metric, "application_id"),
 					EnvironmentID:  envID,
+					DeploymentID:   deploymentID,
 					DeploymentName: deployName,
-					ReleaseID:      fieldString(series.Metric, "release_id"),
-					Generation:     fieldInt64(series.Metric, "generation"),
-					PodUID:         podUID,
-					CollectedAt:    time.UnixMilli(tsMillis),
+					ReleaseID:   fieldString(series.Metric, "release_id"),
+					Generation:  fieldInt64(series.Metric, "generation"),
+					PodUID:      podUID,
+					CollectedAt: time.UnixMilli(tsMillis),
 				}
 				accums[key] = acc
 			}

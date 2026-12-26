@@ -7,13 +7,12 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-	"sigs.k8s.io/yaml"
-
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"sigs.k8s.io/yaml"
 )
 
 // Service manages the catalog_templates table: idempotent builtin seeding on
@@ -59,7 +58,7 @@ func (s *Service) SeedBuiltins(ctx context.Context) error {
 		}
 		records = append(records, templateRecord{
 			Slug: builtin.ID, Source: SourceBuiltin, Category: builtin.Category,
-			Name: builtin.Name, Summary: builtin.Summary, Enabled: true,
+			Enabled:   true,
 			SortOrder: int32((i + 1) * 10), Spec: spec, Revision: 1,
 		})
 	}
@@ -215,7 +214,7 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, specTex
 		actor := actorID(current.UserID)
 		record := templateRecord{
 			Slug: template.ID, Source: SourceCustom, Category: template.Category,
-			Name: template.Name, Summary: template.Summary, Enabled: enabled,
+			Enabled:   enabled,
 			SortOrder: sortOrder, Spec: canonical, Revision: 1,
 			CreatedBy: actor, UpdatedBy: actor,
 		}
@@ -263,8 +262,8 @@ func (s *Service) Update(ctx context.Context, p authorization.Principal, slug, s
 			return authorization.ErrConflict
 		}
 		updates := map[string]any{
-			"category": template.Category, "name": template.Name, "summary": template.Summary,
-			"spec": canonical, "revision": record.Revision + 1, "updated_by": actorID(current.UserID),
+			"category": template.Category,
+			"spec":     canonical, "revision": record.Revision + 1, "updated_by": actorID(current.UserID),
 		}
 		if sortOrder > 0 {
 			updates["sort_order"] = sortOrder
@@ -335,6 +334,13 @@ func (s *Service) Delete(ctx context.Context, p authorization.Principal, slug st
 		if record.Source == SourceBuiltin {
 			return fmt.Errorf("%w: 内置模板不可删除，请停用或重置", authorization.ErrInvalid)
 		}
+		var used int64
+		if err := tx.Table("applications").Where("template_slug = ? AND status <> 'DELETED'", slug).Count(&used).Error; err != nil {
+			return err
+		}
+		if used > 0 {
+			return fmt.Errorf("%w: 模板仍被应用引用", authorization.ErrConflict)
+		}
 		if err := tx.Delete(record).Error; err != nil {
 			return mapError(err)
 		}
@@ -366,7 +372,7 @@ func (s *Service) ResetBuiltin(ctx context.Context, p authorization.Principal, s
 			actor := actorID(current.UserID)
 			record = &templateRecord{
 				Slug: slug, Source: SourceBuiltin, Category: builtin.Category,
-				Name: builtin.Name, Summary: builtin.Summary, Enabled: true,
+				Enabled:   true,
 				SortOrder: 100, Spec: canonical, Revision: 1,
 				CreatedBy: actor, UpdatedBy: actor,
 			}
@@ -382,8 +388,8 @@ func (s *Service) ResetBuiltin(ctx context.Context, p authorization.Principal, s
 			return err
 		}
 		updates := map[string]any{
-			"category": builtin.Category, "name": builtin.Name, "summary": builtin.Summary,
-			"spec": canonical, "enabled": true, "revision": record.Revision + 1, "updated_by": actorID(current.UserID),
+			"category": builtin.Category,
+			"spec":     canonical, "enabled": true, "revision": record.Revision + 1, "updated_by": actorID(current.UserID),
 		}
 		if err := tx.Model(record).Updates(updates).Error; err != nil {
 			return mapError(err)

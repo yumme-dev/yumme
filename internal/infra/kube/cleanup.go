@@ -127,20 +127,41 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 	if err := a.checkNodeIdentity(ctx, a.config.Node); err != nil {
 		return false, false, err
 	}
-	build, runtimeNS := BuildNamespaceFor(t.SpaceSlug), RuntimeNamespaceForEnv(t.EnvironmentSlug, t.SpaceSlug)
+	build := BuildNamespaceFor(t.SpaceSlug)
 	wholeApplication := t.DeploymentName == ""
-	var buildExists, runtimeExists bool
+	var buildExists bool
 	if wholeApplication {
 		buildExists, err = a.cleanupNamespace(ctx, build, t.WorkspaceID, "build")
 		if err != nil {
 			return false, false, err
 		}
 	}
-	runtimeExists, err = a.cleanupNamespace(ctx, runtimeNS, t.WorkspaceID, "runtime")
-	if err != nil {
-		return false, false, err
+	var namespaces []string
+	if wholeApplication && t.EnvironmentSlug == "" {
+		// An application can occupy multiple environment namespaces on the same cluster.
+		selector := labels.Set{LabelManaged: "worker", LabelWorkspace: t.WorkspaceID, "yumme.dev/role": "runtime"}
+		list, err := a.client.CoreV1().Namespaces().List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+		if err != nil {
+			return false, false, err
+		}
+		for i := range list.Items {
+			ns := &list.Items[i]
+			env := ns.Labels["yumme.dev/env"]
+			if !naming.ValidEnvironmentSlug(env) || ns.Name != RuntimeNamespaceForEnv(env, t.SpaceSlug) || owns(ns, selector, "") != nil {
+				return false, false, ErrOwnership
+			}
+			namespaces = append(namespaces, ns.Name)
+		}
+	} else {
+		name := RuntimeNamespaceForEnv(t.EnvironmentSlug, t.SpaceSlug)
+		exists, err := a.cleanupNamespace(ctx, name, t.WorkspaceID, "runtime")
+		if err != nil {
+			return false, false, err
+		}
+		if exists {
+			namespaces = append(namespaces, name)
+		}
 	}
-
 	core := a.client.CoreV1()
 	var workload, volumes []cleanupTarget
 	pendingEndpoints := false
@@ -152,7 +173,7 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 			return false, false, err
 		}
 	}
-	if runtimeExists {
+	for _, runtimeNS := range namespaces {
 		apps := a.client.AppsV1()
 		deployments, replicas, pods := apps.Deployments(runtimeNS), apps.ReplicaSets(runtimeNS), core.Pods(runtimeNS)
 		ingresses, services := a.client.NetworkingV1().Ingresses(runtimeNS), core.Services(runtimeNS)
@@ -188,6 +209,12 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 				}
 				pendingEndpoints = pendingEndpoints || len(slices.Items) != 0
 			}
+			// Check owned EndpointSlices so non-default deployment slots also block early name release.
+			ownedSlices, err := a.client.DiscoveryV1().EndpointSlices(runtimeNS).List(ctx, metav1.ListOptions{LabelSelector: labels.Set(owner).String()})
+			if err != nil {
+				return false, false, err
+			}
+			pendingEndpoints = pendingEndpoints || len(ownedSlices.Items) != 0
 		} else {
 			name := DeployedNameFor(t.AppName, t.DeploymentName)
 			if err := checkCleanupName(ctx, name, owner, deployments.Get); err != nil {
@@ -215,10 +242,11 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 		}
 		workload = append(workload, runtime...)
 		claims := core.PersistentVolumeClaims(runtimeNS)
-		volumes, err = collectCleanup(ctx, owner, cleanupKind(claims.List, claims.Delete))
+		pvcs, err := collectCleanup(ctx, owner, cleanupKind(claims.List, claims.Delete))
 		if err != nil {
 			return false, false, err
 		}
+		volumes = append(volumes, pvcs...)
 	}
 
 	hasVolumes = len(volumes) > 0

@@ -18,7 +18,6 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
-	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -31,11 +30,11 @@ var namePattern = regexp.MustCompile(`^[a-z](-?[a-z0-9])*$`)
 // 应用已停止且无在途部署，应用域不直查运行状态表。
 type RuntimeGuard interface {
 	StoppedForArchive(tx *gorm.DB, workspaceID, applicationID string) (bool, error)
-	CleanupPlacement(tx *gorm.DB, workspaceID, applicationID string) (clusterID, clusterUID string, err error)
+	CleanupPlacements(tx *gorm.DB, workspaceID, applicationID string) (map[string]string, error)
 }
 
 type BuildHistory interface {
-	CleanupBuildCluster(tx *gorm.DB, workspaceID, applicationID string) (string, error)
+	CleanupBuildClusters(tx *gorm.DB, workspaceID, applicationID string) ([]string, error)
 }
 
 // ConfigCloner copies a source deployment's latest runtime config revision
@@ -90,17 +89,15 @@ func normalizeDeployMode(mode, templateID string) (string, error) {
 		if templateID == "" {
 			return "", fmt.Errorf("%w: 模板部署必须指定模板", authorization.ErrInvalid)
 		}
-		if _, ok := catalog.Get(templateID); !ok {
-			return "", fmt.Errorf("%w: 模板不存在", authorization.ErrInvalid)
-		}
 		return model.DeployModeTemplate, nil
 	default:
 		return "", fmt.Errorf("%w: 部署方式必须为SOURCE、IMAGE或TEMPLATE", authorization.ErrInvalid)
 	}
 }
 func (s *Service) view(value model.Application, role string, p authorization.Principal) View {
-	return View{ID: value.ID, WorkspaceID: value.WorkspaceID, Name: value.Name, AddressSuffix: value.AddressSuffix, Description: value.Description, Status: value.Status, DeployMode: value.DeployMode, TemplateID: value.TemplateID, Revision: value.Revision, Capabilities: s.Access.Policy.Capabilities(role, p, value.ID), CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt}
+	return View{ID: value.ID, WorkspaceID: value.WorkspaceID, Name: value.Name, Description: value.Description, Status: value.Status, DeployMode: value.DeployMode, TemplateID: value.TemplateID, Revision: value.Revision, Capabilities: s.Access.Policy.Capabilities(role, p, value.ID), CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt}
 }
+
 // ErrNameExists wraps ErrConflict so callers checking errors.Is(err, authorization.ErrConflict)
 // keep working while transport handlers can map duplicate application names to CodeAlreadyExists.
 var ErrNameExists = fmt.Errorf("%w: 当前空间已有同名应用", authorization.ErrConflict)
@@ -143,7 +140,11 @@ func (s *Service) List(ctx context.Context, p authorization.Principal, workspace
 			}
 			result.Items = append(result.Items, s.view(value, role, current))
 		}
-		return nil
+		views := make([]*View, len(result.Items))
+		for i := range result.Items {
+			views[i] = &result.Items[i]
+		}
+		return loadDefaultAddresses(tx, views...)
 	})
 	return result, err
 }
@@ -173,7 +174,7 @@ func (s *Service) Get(ctx context.Context, p authorization.Principal, workspaceI
 			return err
 		}
 		result = s.view(value, role, current)
-		return nil
+		return loadDefaultAddresses(tx, &result)
 	})
 	return result, err
 }
@@ -188,7 +189,7 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, workspa
 		return View{}, err
 	}
 	templateID := strings.TrimSpace(input.TemplateID)
-	if input.IdempotencyKey == "" || input.IdempotencyKey != strings.TrimSpace(input.IdempotencyKey) || len(input.IdempotencyKey) > 128 || !utf8.ValidString(input.IdempotencyKey) {
+	if !store.ValidIdempotencyKey(input.IdempotencyKey) {
 		return View{}, fmt.Errorf("%w: 必须提供1～128字节的幂等键", authorization.ErrInvalid)
 	}
 	payload, _ := json.Marshal(struct {
@@ -229,15 +230,19 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, workspa
 				return err
 			}
 			result = s.view(value, role, current)
-			return nil
+			return loadDefaultAddresses(tx, &result)
 		}
-		// Default address suffix: generated once at creation time (6 lowercase
-		// alphanumeric characters starting with a letter) and never mutated.
-		suffix, err := generateAddressSuffix()
-		if err != nil {
-			return err
+		if templateID != "" {
+			var slug string
+			err := tx.Table("catalog_templates").Clauses(clause.Locking{Strength: "SHARE"}).Select("slug").Where("slug = ? AND enabled", templateID).Take(&slug).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("%w: 模板不存在或已停用", authorization.ErrInvalid)
+			}
+			if err != nil {
+				return err
+			}
 		}
-		value := model.Application{WorkspaceID: workspaceID, Name: name, AddressSuffix: suffix, Status: model.ResourceActive, DeployMode: deployMode, TemplateID: templateID, Revision: 1}
+		value := model.Application{WorkspaceID: workspaceID, Name: name, Status: model.ResourceActive, DeployMode: deployMode, TemplateID: templateID, Revision: 1}
 		if err := tx.Create(&value).Error; err != nil {
 			return conflict(err)
 		}
@@ -247,21 +252,18 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, workspa
 		if err != nil {
 			return err
 		}
-		if envFound {
+		if envFound && defaultEnv.DefaultClusterID != "" {
 			binding := appEnvironmentRecord{
 				WorkspaceID:   workspaceID,
 				ApplicationID: value.ID,
 				EnvironmentID: defaultEnv.ID,
-				AddressSuffix: value.AddressSuffix,
 				Status:        AppEnvironmentActive,
 			}
 			if err := tx.Create(&binding).Error; err != nil {
 				return err
 			}
-			if defaultEnv.DefaultClusterID != "" {
-				if _, err := ensureDefaultDeployment(tx, workspaceID, value.ID, defaultEnv.ID, defaultEnv.DefaultClusterID, value.AddressSuffix, current.UserID); err != nil {
-					return err
-				}
+			if _, err := ensureDefaultDeployment(tx, workspaceID, value.ID, defaultEnv.ID, defaultEnv.DefaultClusterID, current.UserID); err != nil {
+				return err
 			}
 		}
 		if err := store.RecordIdempotencyKey(tx, workspaceID, current.UserID, action, input.IdempotencyKey, fingerprint, value.ID, store.DefaultIdempotencyTTL); err != nil {
@@ -275,7 +277,7 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, workspa
 			return err
 		}
 		result = s.view(value, role, current)
-		return nil
+		return loadDefaultAddresses(tx, &result)
 	})
 	return result, err
 }
@@ -311,7 +313,7 @@ func (s *Service) Update(ctx context.Context, p authorization.Principal, workspa
 			return err
 		}
 		result = s.view(value, role, current)
-		return nil
+		return loadDefaultAddresses(tx, &result)
 	})
 	return result, err
 }
@@ -339,6 +341,16 @@ func (s *Service) Archive(ctx context.Context, p authorization.Principal, worksp
 		// 归档前置运行校验（经部署域显式接口，不直查运行状态表）：仍在运行
 		// 或有在途部署时拒绝——归档后停止接口因活跃状态校验拒绝，工作负载
 		// 将失控运行。
+		var pending int64
+		if err := tx.Model(&cleanupJob{}).Where("application_id = ? AND deployment_id IS NOT NULL", id).Count(&pending).Error; err != nil {
+			return err
+		}
+		if pending > 0 {
+			return fmt.Errorf("%w: 部署清理尚未完成", authorization.ErrConflict)
+		}
+		if err := checkDatabaseTasks(tx, id, ""); err != nil {
+			return err
+		}
 		stopped, err := s.Runtimes.StoppedForArchive(tx, workspaceID, id)
 		if err != nil {
 			return err
@@ -355,4 +367,31 @@ func (s *Service) Archive(ctx context.Context, p authorization.Principal, worksp
 		}
 		return audit.Record(tx, current.UserID, "application.archive", "application", id, &workspaceID, &id)
 	})
+}
+
+func loadDefaultAddresses(tx *gorm.DB, views ...*View) error {
+	if len(views) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(views))
+	byID := make(map[string]*View, len(views))
+	for _, v := range views {
+		ids = append(ids, v.ID)
+		byID[v.ID] = v
+	}
+	var rows []struct{ ApplicationID, AddressSuffix, DefaultDomain, EnvironmentSlug string }
+	if err := tx.Table("application_deployments d").
+		Select("d.application_id,d.address_suffix,COALESCE(s.default_domain, '') AS default_domain,e.slug AS environment_slug").
+		Joins("JOIN environments e ON e.id=d.environment_id AND e.is_default").
+		Joins("LEFT JOIN application_runtime_states s ON s.deployment_id=d.id").
+		Where("d.application_id IN ? AND d.slug = ?", ids, naming.DefaultDeploymentSlug).Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, r := range rows {
+		v := byID[r.ApplicationID]
+		v.AddressSuffix = r.AddressSuffix
+		v.DefaultDomain = r.DefaultDomain
+		v.EnvironmentSlug = r.EnvironmentSlug
+	}
+	return nil
 }

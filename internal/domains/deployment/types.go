@@ -77,6 +77,7 @@ type Expected struct {
 }
 
 type CreateInput struct {
+	DeploymentID  string `json:"deploymentId,omitempty"`
 	EnvironmentID string `json:"environmentId,omitempty"`
 	// DeploymentName selects the deployment slot (normalized slug, "default"
 	// for the built-in slot); empty resolves to "default".
@@ -353,13 +354,13 @@ type Ack struct {
 	State     string
 }
 
-// RuntimeMetricInput 是一次 CPU/内存采样；CollectedAt 由 worker 上报，
-// 窗口校验只与数据库时钟比较，幂等键为 (environment_id, pod_uid, collected_at)。
+// RuntimeMetricInput is one CPU/memory sample reported by a worker; freshness
+// is validated against the database clock and the metric idempotency key is
+// scoped by (deployment_id, pod_uid, collected_at).
 type RuntimeMetricInput struct {
 	WorkspaceID, ApplicationID, EnvironmentID, ReleaseID string
-	// DeploymentName 是采样来源 Pod 所属的部署槽位标签；受理时与目标 release
-	// 的冻结槽位核对，并参与幂等键 (environment_id, deployment_name, pod_uid,
-	// collected_at)。
+	// DeploymentName labels the pod's deployment slot and is checked against
+	// the release's frozen slot on ingestion.
 	DeploymentName                string
 	Generation                    int64
 	PodUID                        string

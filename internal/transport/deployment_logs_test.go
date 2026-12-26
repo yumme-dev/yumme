@@ -39,7 +39,7 @@ func TestDeploymentHandlerGetRuntimeLogs(t *testing.T) {
 	for _, row := range []any{
 		&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true},
 		&model.Workspace{ID: "201", Name: "Alpha", Slug: "alpha"},
-		&model.Application{ID: "301", WorkspaceID: "201", Name: "web", AddressSuffix: "axk101", DeployMode: "IMAGE"},
+		&model.Application{ID: "301", WorkspaceID: "201", Name: "web", DeployMode: "IMAGE"},
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -106,8 +106,7 @@ func TestDeploymentHandlerGetRuntimeLogs(t *testing.T) {
 		t.Fatalf("enabled undeployed app -> got %+v req=%+v err=%v", stillEmpty, reader.lastReq, err)
 	}
 	// Mark the slot deployed with frozen placement fields.
-	if err := db.Exec(`INSERT INTO application_runtime_states(workspace_id, application_id, environment_id, deployment_name, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, observed_state)
-		VALUES(201, 301, ?, 'default', ?, 'w1', 'cluster-uid-1', 1, 'HTTP', 'web-axk101.prod.example.com', 'RUNNING')`, envResp.Msg.GetEnvironment().Id, cluster.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_name, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, observed_state, deployment_id) VALUES (201, 301, ?, 'default', ?, 'w1', 'cluster-uid-1', 1, 'HTTP', 'web-axk101.prod.example.com', 'RUNNING', 1)`, envResp.Msg.GetEnvironment().Id, cluster.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 

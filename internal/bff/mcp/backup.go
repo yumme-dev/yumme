@@ -11,12 +11,12 @@ import (
 // MCP 只在参数层面要求非空并把原值透传。
 type backupPolicyGetInput struct {
 	appTarget
-	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentID string `json:"deploymentId" jsonschema:"目标部署 ID"`
 }
 
 type backupPolicySaveInput struct {
 	appTarget
-	EnvironmentID    string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentID     string `json:"deploymentId" jsonschema:"目标部署 ID"`
 	Enabled          bool   `json:"enabled" jsonschema:"是否启用定时备份"`
 	CronExpr         string `json:"cronExpr" jsonschema:"UTC cron 表达式；两次触发间隔至少 15 分钟"`
 	RetentionCount   int32  `json:"retentionCount" jsonschema:"保留的成功备份数量（1-90）"`
@@ -25,26 +25,26 @@ type backupPolicySaveInput struct {
 
 type backupCreateInput struct {
 	appTarget
-	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentID string `json:"deploymentId" jsonschema:"目标部署 ID"`
 }
 
 type backupListInput struct {
 	appTarget
 	pageInput
-	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentID string `json:"deploymentId" jsonschema:"目标部署 ID"`
 }
 
 type backupDeleteInput struct {
 	appTarget
-	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
-	BackupID      string `json:"backupId" jsonschema:"备份 ID"`
+	DeploymentID string `json:"deploymentId" jsonschema:"目标部署 ID"`
+	BackupID     string `json:"backupId" jsonschema:"备份 ID"`
 }
 
 type backupRestoreInput struct {
 	appTarget
-	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
-	BackupID      string `json:"backupId" jsonschema:"备份 ID"`
-	Confirmation  string `json:"confirmation" jsonschema:"须与应用名称完全一致以确认覆盖恢复"`
+	DeploymentID string `json:"deploymentId" jsonschema:"目标部署 ID"`
+	BackupID     string `json:"backupId" jsonschema:"备份 ID"`
+	Confirmation string `json:"confirmation" jsonschema:"须与应用名称完全一致以确认覆盖恢复"`
 }
 
 // registerBackupTools 把数据库备份/恢复域暴露为 6 个 MCP 工具；服务未装配
@@ -57,10 +57,10 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")
+		if !validApp(in.appTarget) || !validID(in.DeploymentID) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位或部署 ID 无效")
 		}
-		out, err := s.services.Backups.GetPolicyForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID)
+		out, err := s.services.Backups.GetPolicy(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -70,23 +70,23 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.RetentionCount < 1 || in.CronExpr == "" || in.ExpectedRevision < 0 {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识、cron 表达式或保留份数无效")
+		if !validApp(in.appTarget) || !validID(in.DeploymentID) || in.RetentionCount < 1 || in.CronExpr == "" || in.ExpectedRevision < 0 {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、部署 ID、cron 表达式或保留份数无效")
 		}
-		out, err := s.services.Backups.SavePolicyForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, backupdomain.SavePolicyInput{Enabled: in.Enabled, CronExpr: in.CronExpr, RetentionCount: in.RetentionCount, ExpectedRevision: in.ExpectedRevision})
+		out, err := s.services.Backups.SavePolicy(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID, backupdomain.SavePolicyInput{Enabled: in.Enabled, CronExpr: in.CronExpr, RetentionCount: in.RetentionCount, ExpectedRevision: in.ExpectedRevision})
 		if err != nil {
 			return nil, failure(err)
 		}
 		return out, nil
 	})
-	typedTool(server, "backup_create", "为应用受理一次手动数据库备份；同一应用同时只允许一个进行中的备份或恢复任务。", annotations(false, false, false, false), func(ctx context.Context, in backupCreateInput) (any, *sdk.CallToolResult) {
+	typedTool(server, "backup_create", "为应用受理一次手动数据库备份；同一部署同时只允许一个进行中的备份或恢复任务。", annotations(false, false, false, false), func(ctx context.Context, in backupCreateInput) (any, *sdk.CallToolResult) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")
+		if !validApp(in.appTarget) || !validID(in.DeploymentID) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位或部署 ID 无效")
 		}
-		out, err := s.services.Backups.CreateBackupForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID)
+		out, err := s.services.Backups.CreateBackup(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -96,10 +96,10 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validPage(in.pageInput) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或分页参数无效")
+		if !validApp(in.appTarget) || !validID(in.DeploymentID) || !validPage(in.pageInput) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、部署 ID 或分页参数无效")
 		}
-		out, err := s.services.Backups.ListBackupsForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.Limit, in.Cursor)
+		out, err := s.services.Backups.ListBackups(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID, in.Limit, in.Cursor)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -109,10 +109,10 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validID(in.BackupID) {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或备份 ID 无效")
+		if !validApp(in.appTarget) || !validID(in.DeploymentID) || !validID(in.BackupID) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、部署 ID 或备份 ID 无效")
 		}
-		if err := s.services.Backups.DeleteBackupForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.BackupID); err != nil {
+		if err := s.services.Backups.DeleteBackup(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID, in.BackupID); err != nil {
 			return nil, failure(err)
 		}
 		return map[string]any{"deleted": true, "backupId": in.BackupID}, nil
@@ -121,10 +121,10 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validID(in.BackupID) || in.Confirmation == "" {
-			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识、备份 ID 或确认名无效")
+		if !validApp(in.appTarget) || !validID(in.DeploymentID) || !validID(in.BackupID) || in.Confirmation == "" {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、部署 ID、备份 ID 或确认名无效")
 		}
-		out, err := s.services.Backups.CreateRestoreForEnv(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.BackupID, in.Confirmation)
+		out, err := s.services.Backups.CreateRestore(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID, in.BackupID, in.Confirmation)
 		if err != nil {
 			return nil, failure(err)
 		}

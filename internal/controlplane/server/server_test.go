@@ -280,6 +280,7 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	}
 	// Save the confirmed runtime config only after the default prod environment
 	// exists so the config binds to it for builds and deployments to resolve.
+	testkit.SeedDeployments(t, db)
 	suggested, err := configs.GetRuntimeConfig(context.Background(), connect.NewRequest(&platformv1.GetRuntimeConfigRequest{WorkspaceId: ws, ApplicationId: app}))
 	if err != nil || suggested.Msg.Config.Revision != 0 {
 		t.Fatalf("建议配置: %v", err)
@@ -324,7 +325,7 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	if err != nil || queued.Msg.Build.State != "QUEUED" {
 		t.Fatalf("排队: %v", err)
 	}
-	if err := db.Exec("INSERT INTO worker_certificates(serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES ('a1',?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", cluster.Msg.Cluster.Id, cluster.Msg.Cluster.WorkerId, strings.Repeat("1", 64), strings.Repeat("2", 64)).Error; err != nil {
+	if err := db.Exec("INSERT INTO worker_certificates(serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES ('a1',?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", cluster.Msg.Cluster.Id, cluster.Msg.Cluster.WorkerId, strings.Repeat("1", 64)).Error; err != nil {
 		t.Fatal(err)
 	}
 	worker := build.WorkerIdentity{ClusterID: cluster.Msg.Cluster.Id, WorkerID: cluster.Msg.Cluster.WorkerId, CertificateSerial: "a1"}
@@ -628,6 +629,7 @@ func seedExecutionFixture(t *testing.T, f wiringFixture, runtimeReady bool) stri
 	// Save the confirmed runtime config only after the default prod environment
 	// exists so the config binds to it for builds and deployments to resolve.
 	configs := platformv1connect.NewRuntimeConfigServiceClient(f.client, f.base+"/api", f.csrf)
+	testkit.SeedDeployments(t, f.product.DB)
 	suggested, err := configs.GetRuntimeConfig(ctx, connect.NewRequest(&platformv1.GetRuntimeConfigRequest{WorkspaceId: f.ws, ApplicationId: f.app}))
 	if err != nil {
 		t.Fatal(err)
@@ -657,7 +659,7 @@ func seedExecutionFixture(t *testing.T, f wiringFixture, runtimeReady bool) stri
 // default deployment slot.
 func insertRuntimeStatePlacement(t *testing.T, f wiringFixture, clusterID string) {
 	t.Helper()
-	if err := f.product.DB.Exec("INSERT INTO application_runtime_states(workspace_id, application_id, environment_id, deployment_name, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain) VALUES (?, ?, (SELECT id FROM environments WHERE slug = 'prod'), 'default', ?, ?, 'test-cluster-uid', 1, 'HTTP', 'test.apps.example.com') ON CONFLICT (application_id, environment_id, deployment_name) DO UPDATE SET cluster_id=EXCLUDED.cluster_id, worker_id=EXCLUDED.worker_id, cluster_uid=EXCLUDED.cluster_uid, policy_revision=EXCLUDED.policy_revision, runtime_type=EXCLUDED.runtime_type, default_domain=EXCLUDED.default_domain", f.ws, f.app, clusterID, "wiring-worker").Error; err != nil {
+	if err := f.product.DB.Exec("INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_name, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, deployment_id) VALUES (?, ?, (SELECT id FROM environments WHERE slug = 'prod'), 'default', ?, ?, 'test-cluster-uid', 1, 'HTTP', 'test.apps.example.com', (SELECT id FROM application_deployments WHERE slug='default' ORDER BY id LIMIT 1)) ON CONFLICT (deployment_id) DO UPDATE SET cluster_id=EXCLUDED.cluster_id, worker_id=EXCLUDED.worker_id, cluster_uid=EXCLUDED.cluster_uid, policy_revision=EXCLUDED.policy_revision, runtime_type=EXCLUDED.runtime_type, default_domain=EXCLUDED.default_domain", f.ws, f.app, clusterID, "wiring-worker").Error; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -667,7 +669,7 @@ func insertWorkerCertificateFixture(t *testing.T, f wiringFixture, clusterID str
 	t.Helper()
 	fakeCertificate := &x509.Certificate{SerialNumber: big.NewInt(0xa1), Raw: []byte("test-certificate")}
 	certificateHash := sha256.Sum256(fakeCertificate.Raw)
-	if err := f.product.DB.Exec("INSERT INTO worker_certificates(serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES ('a1',?,?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", clusterID, "wiring-worker", hex.EncodeToString(certificateHash[:]), strings.Repeat("2", 64)).Error; err != nil {
+	if err := f.product.DB.Exec("INSERT INTO worker_certificates(serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES ('a1',?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", clusterID, "wiring-worker", hex.EncodeToString(certificateHash[:])).Error; err != nil {
 		t.Fatal(err)
 	}
 	return hex.EncodeToString(certificateHash[:]), fakeCertificate
@@ -910,7 +912,8 @@ func TestProductCatalogServiceWiring(t *testing.T) {
 	}
 	viewerName := fmt.Sprintf("viewer-%x", suffix)
 	identity := platformv1connect.NewIdentityServiceClient(f.client, f.base+"/api", f.csrf)
-	// 30 表基线：邀请流程已移除。全局管理员直接建号并返回一次性激活令牌，
+
+	// Account creation returns a single-use activation token.
 	// 新账号凭令牌自设密码，再由管理员按用户名直接加入空间。
 	createdViewer, err := identity.CreateUser(ctx, connect.NewRequest(&platformv1.CreateUserRequest{Username: viewerName}))
 	if err != nil || createdViewer.Msg.ActivationToken == "" || createdViewer.Msg.User.Id == "" {
@@ -984,8 +987,11 @@ func TestProductCatalogServiceWiring(t *testing.T) {
 	if err != nil || !reset.Msg.Template.Enabled || reset.Msg.Template.Revision != 3 { // seed 1 → 停用 2 → 重置 3
 		t.Fatalf("重置内置模板: %v %+v", err, reset.Msg.GetTemplate())
 	}
-	if _, err = catalogs.DeployTemplate(ctx, connect.NewRequest(&platformv1.DeployTemplateRequest{WorkspaceId: f.ws, Name: "blocked-cache", TemplateId: "wiring-cache", IdempotencyKey: "deploy-cache"})); err == nil {
-		t.Fatal("无节点资格的部署不应成功")
+	if _, err = catalogs.DeployTemplate(ctx, connect.NewRequest(&platformv1.DeployTemplateRequest{WorkspaceId: f.ws, Name: "blocked-cache", TemplateId: "wiring-cache", IdempotencyKey: "deploy-cache"})); err != nil {
+		t.Fatalf("custom template deployment: %v", err)
+	}
+	if _, err = catalogs.DeleteTemplate(ctx, connect.NewRequest(&platformv1.DeleteTemplateRequest{TemplateId: "wiring-cache", ExpectedRevision: created.Msg.Template.Revision})); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatalf("deleting a referenced template: %v", err)
 	}
 	var catalogAudits int64
 	if err = f.product.DB.Table("audit_events").Where("object_type = ?", "catalog_template").Count(&catalogAudits).Error; err != nil || catalogAudits < 3 {
@@ -1564,20 +1570,20 @@ func TestProductBackupServiceWiring(t *testing.T) {
 		t.Fatalf("postgres 模板部署: %v", err)
 	}
 	backups := platformv1connect.NewBackupServiceClient(f.client, f.base+"/api", f.csrf)
-	supported, err := backups.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: deployed.Msg.Application.Id}))
+	supported, err := backups.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: deployed.Msg.Application.Id, DeploymentId: testkit.DeploymentID(t, f.product.DB, deployed.Msg.Application.Id, "", "default")}))
 	if err != nil || !supported.Msg.Supported || supported.Msg.Engine != "POSTGRES" || supported.Msg.Policy != nil {
 		t.Fatalf("备份策略支持读取: %v %+v", err, supported.Msg)
 	}
-	saved, err := backups.SaveBackupPolicy(ctx, connect.NewRequest(&platformv1.SaveBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: deployed.Msg.Application.Id, Enabled: true, CronExpr: "0 2 * * *", RetentionCount: 7}))
+	saved, err := backups.SaveBackupPolicy(ctx, connect.NewRequest(&platformv1.SaveBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: deployed.Msg.Application.Id, DeploymentId: testkit.DeploymentID(t, f.product.DB, deployed.Msg.Application.Id, "", "default"), Enabled: true, CronExpr: "0 2 * * *", RetentionCount: 7}))
 	if err != nil || saved.Msg.Policy == nil || saved.Msg.Policy.Revision != 1 || !saved.Msg.Policy.Enabled || saved.Msg.Policy.Engine != "POSTGRES" || saved.Msg.Policy.NextRunAt == "" {
 		t.Fatalf("备份策略保存: %v %+v", err, saved.Msg.GetPolicy())
 	}
-	reread, err := backups.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: deployed.Msg.Application.Id}))
+	reread, err := backups.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: deployed.Msg.Application.Id, DeploymentId: testkit.DeploymentID(t, f.product.DB, deployed.Msg.Application.Id, "", "default")}))
 	if err != nil || reread.Msg.Policy == nil || reread.Msg.Policy.CronExpr != "0 2 * * *" || reread.Msg.Policy.RetentionCount != 7 {
 		t.Fatalf("备份策略回读: %v %+v", err, reread.Msg.GetPolicy())
 	}
 	// 非数据库模板应用仍如实返回不支持；传输授权路由常量与派发路径必须一致。
-	plain, err := backups.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: f.app}))
+	plain, err := backups.GetBackupPolicy(ctx, connect.NewRequest(&platformv1.GetBackupPolicyRequest{WorkspaceId: f.ws, ApplicationId: f.app, DeploymentId: testkit.DeploymentID(t, f.product.DB, f.app, "", "default")}))
 	if err != nil || plain.Msg.Supported || plain.Msg.UnsupportedReason == "" {
 		t.Fatalf("非数据库模板应返回不支持: %v %+v", err, plain.Msg)
 	}

@@ -140,7 +140,7 @@ func (s *Service) view(value record) GitSource {
 		ApplicationID:   value.ApplicationID,
 		RepoURL:         value.RepoURL,
 		Branch:          value.Branch,
-		AuthType:        value.AuthType,
+		AuthType:        tokenAuthType(value.EncryptedToken),
 		Username:        value.Username,
 		HasToken:        value.EncryptedToken != nil && *value.EncryptedToken != "",
 		AutoDeploy:      value.AutoDeploy,
@@ -290,7 +290,6 @@ func (s *Service) Save(ctx context.Context, p authorization.Principal, workspace
 				ApplicationID:          appID,
 				RepoURL:                in.RepoURL,
 				Branch:                 in.Branch,
-				AuthType:               in.AuthType,
 				Username:               in.Username,
 				EncryptedToken:         encryptedToken,
 				AutoDeploy:             in.AutoDeploy,
@@ -309,9 +308,11 @@ func (s *Service) Save(ctx context.Context, p authorization.Principal, workspace
 		} else {
 			// Updates keep the webhook token and secret; only the credential
 			// and repository settings change.
+			if value.RepoURL != in.RepoURL && in.AuthType == AuthTypeToken && token == nil {
+				return invalid("修改仓库地址后请重新输入访问令牌")
+			}
 			value.RepoURL = in.RepoURL
 			value.Branch = in.Branch
-			value.AuthType = in.AuthType
 			value.Username = in.Username
 			value.AutoDeploy = in.AutoDeploy
 			value.WebhookEnabled = in.WebhookEnabled
@@ -461,7 +462,7 @@ func (s *Service) ResolveForBuild(ctx context.Context, workspaceID, appID string
 		return BuildCredentials{}, err
 	}
 	username := value.Username
-	if value.AuthType == AuthTypeToken && username == "" {
+	if value.EncryptedToken != nil && username == "" {
 		username = DefaultGitUsername
 	}
 	return BuildCredentials{RepoURL: value.RepoURL, Branch: value.Branch, Username: username, Token: token}, nil
@@ -507,3 +508,10 @@ type modelApplication struct {
 }
 
 func (modelApplication) TableName() string { return "applications" }
+
+func tokenAuthType(token *string) string {
+	if token != nil {
+		return AuthTypeToken
+	}
+	return AuthTypeNone
+}

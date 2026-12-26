@@ -12,7 +12,7 @@ import { Label } from "../components/ui/label";
 import { Switch } from "../components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
-import { ConfirmAction, DataTable, Empty, Heading, Notice, QueryState } from "../components/console-kit";
+import { ConfirmAction, DataTable, Empty, Heading, Loading, Notice, QueryState } from "../components/console-kit";
 import { RelativeTime } from "../components/relative-time";
 import { StatusBadge } from "../components/status-badge";
 import { TableSkeleton } from "../components/skeletons";
@@ -20,7 +20,7 @@ import type { StatusTone } from "../lib/status";
 import { formatBytes, shortValue } from "../lib/format";
 import { can, errorMessage, platform } from "../lib/platform";
 import { invalidateMethods, useRPC } from "../lib/queries";
-import { useApplication, useApplicationEnvironment, useWorkspace } from "./workspaces";
+import { useApplication, useApplicationDeployment, useApplicationEnvironment, useWorkspace } from "./workspaces";
 
 // Backup engines are fixed by the template catalog (catalog.BackupSpec): POSTGRES / MYSQL / REDIS.
 const engineLabels: Record<string, string> = { POSTGRES: "PostgreSQL", MYSQL: "MySQL", REDIS: "Redis" };
@@ -62,11 +62,13 @@ export function BackupsPage() {
   const workspace = useWorkspace();
   const app = useApplication();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
-  const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
+  const { activeEnvironment, loading: loadingEnv } = useApplicationEnvironment();
+  const { activeDeployment, loading: loadingDeployment } = useApplicationDeployment();
+  const activeDeploymentId = activeDeployment?.id ?? "";
   const policyQuery = useRPC(
     BackupService.method.getBackupPolicy,
-    { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId },
-    { enabled: can(app, "runtime:read") },
+    { workspaceId: app.workspaceId, applicationId: app.id, deploymentId: activeDeploymentId },
+    { enabled: Boolean(activeDeploymentId) && can(app, "runtime:read") },
   );
 
   if (!can(app, "runtime:read")) return <Notice>没有查看备份与恢复的权限。</Notice>;
@@ -74,14 +76,19 @@ export function BackupsPage() {
   // The record sections below mount only for supported applications, which
   // also gates their list queries.
   const policy = policyQuery.data?.policy;
-  const supported = policyQuery.data?.supported === true && policy !== undefined;
+  const supported = policyQuery.data?.supported === true;
 
   return (
     <div className="stack">
       <Heading
         title="备份与恢复"
-        description={`管理应用 ${app.name}（空间 ${workspace.name}${activeEnvironment ? ` · 环境 ${activeEnvironment.environmentName}` : ""}）的数据库定时备份、备份下载与数据恢复。`}
+        description={`管理应用 ${app.name}（空间 ${workspace.name}${activeEnvironment ? ` · 环境 ${activeEnvironment.environmentName}` : ""}${activeDeployment ? ` · 部署 ${activeDeployment.slug}` : ""}）的数据库定时备份、备份下载与数据恢复。`}
       />
+      {loadingEnv || loadingDeployment ? (
+        <Loading />
+      ) : !activeDeploymentId ? (
+        <Notice>请先启用环境并选择部署。</Notice>
+      ) : (
       <QueryState query={policyQuery}>
         {policyQuery.data && !policyQuery.data.supported ? (
           <div className="space-y-3">
@@ -105,47 +112,47 @@ export function BackupsPage() {
             </div>
           </div>
         ) : (
-          supported &&
-          policy && (
+          supported && (
             <>
               <PolicyCard
-                key={`${activeEnvironmentId}:${policy.revision.toString()}`}
+                key={`${activeDeploymentId}:${policy?.revision.toString() ?? "new"}`}
                 application={app}
-                environmentId={activeEnvironmentId}
-                policy={policy}
+                deploymentId={activeDeploymentId}
+                policy={policy} engine={policyQuery.data?.engine ?? ""}
               />
-              <BackupRecordsSection application={app} environmentId={activeEnvironmentId} />
-              <RestoreRecordsSection application={app} environmentId={activeEnvironmentId} />
+              <BackupRecordsSection key={activeDeploymentId} application={app} deploymentId={activeDeploymentId} />
+              <RestoreRecordsSection key={activeDeploymentId} application={app} deploymentId={activeDeploymentId} />
             </>
           )
         )}
       </QueryState>
+      )}
     </div>
   );
 }
 
-// Draft form for the schedule policy. Keyed by environment and server revision in the parent so
-// switching environments or refetching a changed policy resets local edits.
+// Draft form for the schedule policy. Keyed by deployment and server revision in the parent so
+// switching deployments or refetching a changed policy resets local edits.
 function PolicyCard({
   application,
-  environmentId,
-  policy,
+  deploymentId,
+  policy, engine,
 }: {
   application: Application;
-  environmentId: string;
-  policy: BackupPolicy;
+  deploymentId: string;
+  policy?: BackupPolicy; engine: string;
 }) {
   const client = useQueryClient();
-  const initialCron = policy.cronExpr || cronPresets[0].value;
-  const initialRetention = String(policy.retentionCount > 0 ? policy.retentionCount : 7);
-  const [enabled, setEnabled] = useState(policy.enabled);
+  const initialCron = policy?.cronExpr || cronPresets[0].value;
+  const initialRetention = String((policy?.retentionCount ?? 0) > 0 ? policy?.retentionCount : 7);
+  const [enabled, setEnabled] = useState((policy?.enabled ?? false));
   const [cron, setCron] = useState(initialCron);
   const [retention, setRetention] = useState(initialRetention);
   const [saving, setSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<{ cron?: string; retention?: string }>({});
-  const dirty = !justSaved && (enabled !== policy.enabled || cron !== initialCron || retention !== initialRetention);
+  const dirty = !justSaved && (enabled !== (policy?.enabled ?? false) || cron !== initialCron || retention !== initialRetention);
   const navigation = useBlocker({ shouldBlockFn: () => dirty, enableBeforeUnload: dirty, withResolver: true });
 
   function validateCron(value: string): string | undefined {
@@ -190,11 +197,11 @@ function PolicyCard({
       await platform.backups.saveBackupPolicy({
         workspaceId: application.workspaceId,
         applicationId: application.id,
-        environmentId,
+        deploymentId,
         enabled,
         cronExpr: cron.trim(),
         retentionCount,
-        expectedRevision: policy.revision,
+        expectedRevision: policy?.revision ?? 0n,
       });
       setJustSaved(true);
       toast.success("备份策略已保存。");
@@ -210,7 +217,7 @@ function PolicyCard({
     <section className="space-y-4 rounded-lg border bg-card p-5" aria-label="定时备份策略">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="section-title">定时备份策略</h2>
-        <Badge variant="secondary">{engineLabel(policy.engine)}</Badge>
+        <Badge variant="secondary">{engineLabel(policy?.engine || engine)}</Badge>
       </div>
       <div className="flex flex-wrap items-center gap-3">
         <Switch
@@ -313,10 +320,10 @@ function PolicyCard({
       </div>
       <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted-foreground">
         <span>
-          下次执行 <RelativeTime value={policy.nextRunAt} />
+          下次执行 <RelativeTime value={policy?.nextRunAt} />
         </span>
         <span>
-          上次执行 <RelativeTime value={policy.lastRunAt} />
+          上次检查 <RelativeTime value={policy?.lastEvaluatedAt} />
         </span>
       </div>
       {error && <Notice tone="error">{error}</Notice>}
@@ -351,7 +358,7 @@ function PolicyCard({
   );
 }
 
-function BackupRecordsSection({ application, environmentId }: { application: Application; environmentId: string }) {
+function BackupRecordsSection({ application, deploymentId }: { application: Application; deploymentId: string }) {
   const client = useQueryClient();
   const [creating, setCreating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -361,7 +368,7 @@ function BackupRecordsSection({ application, environmentId }: { application: App
   const [polling, setPolling] = useState(false);
   const query = useRPC(
     BackupService.method.listBackups,
-    { workspaceId: application.workspaceId, applicationId: application.id, environmentId, limit: 20 },
+    { workspaceId: application.workspaceId, applicationId: application.id, deploymentId, limit: 20 },
     { refetchInterval: polling ? ACTIVE_POLL_MS : false },
   );
   const backups = query.data?.backups ?? [];
@@ -375,7 +382,7 @@ function BackupRecordsSection({ application, environmentId }: { application: App
   async function createBackup() {
     setCreating(true);
     try {
-      await platform.backups.createBackup({ workspaceId: application.workspaceId, applicationId: application.id, environmentId });
+      await platform.backups.createBackup({ workspaceId: application.workspaceId, applicationId: application.id, deploymentId });
       toast.success("已创建备份任务，请稍候查看执行结果。");
       await invalidateMethods(client, ["ListBackups"]);
     } catch (reason) {
@@ -389,7 +396,7 @@ function BackupRecordsSection({ application, environmentId }: { application: App
     await platform.backups.deleteBackup({
       workspaceId: application.workspaceId,
       applicationId: application.id,
-      environmentId,
+      deploymentId,
       backupId: backup.id,
     });
     toast.success("备份已删除。");
@@ -515,7 +522,7 @@ function BackupRecordsSection({ application, environmentId }: { application: App
       {restoreTarget && (
         <RestoreDialog
           application={application}
-          environmentId={environmentId}
+          deploymentId={deploymentId}
           backup={restoreTarget}
           onClose={() => setRestoreTarget(null)}
         />
@@ -524,11 +531,11 @@ function BackupRecordsSection({ application, environmentId }: { application: App
   );
 }
 
-function RestoreRecordsSection({ application, environmentId }: { application: Application; environmentId: string }) {
+function RestoreRecordsSection({ application, deploymentId }: { application: Application; deploymentId: string }) {
   const [polling, setPolling] = useState(false);
   const query = useRPC(
     BackupService.method.listRestores,
-    { workspaceId: application.workspaceId, applicationId: application.id, environmentId, limit: 20 },
+    { workspaceId: application.workspaceId, applicationId: application.id, deploymentId, limit: 20 },
     { refetchInterval: polling ? ACTIVE_POLL_MS : false },
   );
   const restores = query.data?.restores ?? [];
@@ -601,16 +608,18 @@ function RestoreRecordsSection({ application, environmentId }: { application: Ap
 // High-risk restore confirmation: requires typing the exact application name.
 function RestoreDialog({
   application,
-  environmentId,
+  deploymentId,
   backup,
   onClose,
 }: {
   application: Application;
-  environmentId: string;
+  deploymentId: string;
   backup: BackupRecord;
   onClose: () => void;
 }) {
   const client = useQueryClient();
+  const { activeEnvironment } = useApplicationEnvironment();
+  const { activeDeployment } = useApplicationDeployment();
   const [confirmation, setConfirmation] = useState("");
   const [confirmationError, setConfirmationError] = useState("");
   const [pending, setPending] = useState(false);
@@ -631,7 +640,7 @@ function RestoreDialog({
       await platform.backups.createRestore({
         workspaceId: application.workspaceId,
         applicationId: application.id,
-        environmentId,
+        deploymentId,
         backupId: backup.id,
         confirmation: confirmation.trim(),
       });
@@ -654,7 +663,7 @@ function RestoreDialog({
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>恢复数据库</DialogTitle>
-          <DialogDescription>将所选备份写回当前数据库，覆盖现有数据。</DialogDescription>
+          <DialogDescription>将备份写回环境「{activeEnvironment?.environmentName}」的部署「{activeDeployment?.slug}」，覆盖现有数据。</DialogDescription>
         </DialogHeader>
         <Notice tone="warning">恢复操作将清空并覆盖当前数据库中的数据，且不可撤销。请先确认已完成必要备份。</Notice>
         <div className="space-y-1.5 rounded-lg border bg-surface-subtle/50 p-3 text-sm">

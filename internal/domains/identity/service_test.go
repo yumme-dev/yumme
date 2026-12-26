@@ -42,7 +42,7 @@ func setup(t *testing.T) fixture {
 		&model.Workspace{ID: "201", Name: "测试空间", Slug: "space", Status: model.ResourceActive, Revision: 1},
 		&model.WorkspaceMember{WorkspaceID: "201", UserID: admin.ID, Role: model.WorkspaceAdmin},
 		&model.WorkspaceMember{WorkspaceID: "201", UserID: "103", Role: model.WorkspaceMemberRole},
-		&model.Application{ID: "301", WorkspaceID: "201", Name: "gateway", AddressSuffix: "idn301", Status: model.ResourceActive, Revision: 1},
+		&model.Application{ID: "301", WorkspaceID: "201", Name: "gateway", Status: model.ResourceActive, Revision: 1},
 		&model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "103", Role: model.ApplicationViewer},
 	} {
 		if err := db.Create(value).Error; err != nil {

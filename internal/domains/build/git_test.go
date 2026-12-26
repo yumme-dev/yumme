@@ -3,9 +3,11 @@ package build
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 )
 
 func gitInput(key string) GitBuildInput {
@@ -83,7 +85,7 @@ func TestCreateGitBuildConfigMethodFreezing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Config.Method != MethodDockerfile || b.Config.Dockerfile != "Dockerfile" {
+	if b.ConfigRevision != revision || b.Config.Method != MethodDockerfile || b.Config.Dockerfile != "Dockerfile" {
 		t.Fatal(b.Config)
 	}
 	// A second application without saved config keeps the empty method.
@@ -107,11 +109,14 @@ func TestCreateGitBuildAutoDeployRevisionResolution(t *testing.T) {
 	}
 	// Unconfirmed latest revision is rejected.
 	envID := defaultEnvID(t, e)
-	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,environment_id,revision,confirmed,spec,created_by) VALUES ('601','201','301',?,1,FALSE,'{}','102')", envID)
+	target := testkit.DeploymentID(t, e.db, "301", envID, "default")
+	mustExec(t, e.db, "INSERT INTO runtime_config_revisions (id, workspace_id, application_id, environment_id, revision, confirmed, spec, created_by, deployment_id) VALUES ('601', '201', '301', ?, 1, FALSE, '{}', '102', ?)", envID, target)
 	if _, err := e.service.CreateGitBuild(ctx, e.admin, "201", "301", in); err == nil {
 		t.Fatal("unconfirmed runtime config accepted")
 	}
 	mustExec(t, e.db, "UPDATE runtime_config_revisions SET confirmed=TRUE WHERE id='601'")
+	testkit.SeedServingDatabase(t, e.db, target)
+	mustExec(t, e.db, "UPDATE application_runtime_states SET generation=4 WHERE deployment_id=?", target)
 	// RuntimeConfigRevision 0 auto-resolves to the latest confirmed revision.
 	b, err := e.service.CreateGitBuild(ctx, e.admin, "201", "301", in)
 	if err != nil {
@@ -119,6 +124,14 @@ func TestCreateGitBuildAutoDeployRevisionResolution(t *testing.T) {
 	}
 	if b.RuntimeConfigRevision == nil || *b.RuntimeConfigRevision != 1 {
 		t.Fatal(b)
+	}
+	var pinned buildRecord
+	if err := e.db.Take(&pinned, "id=?", b.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if pinned.DeploymentID == nil || *pinned.DeploymentID != target || pinned.ExpectedServingRelease == nil ||
+		pinned.ExpectedRuntimeGeneration == nil || *pinned.ExpectedRuntimeGeneration != 4 {
+		t.Fatal("auto-deploy did not pin the deployment, serving release and generation")
 	}
 	// An explicit stale revision conflicts.
 	stale := in
@@ -220,5 +233,25 @@ func TestSnapshotBuildsKeepWorkingWithNullableSnapshot(t *testing.T) {
 	}
 	if row.SourceType != "SNAPSHOT" || row.SourceSnapshotID == nil || *row.SourceSnapshotID != "401" {
 		t.Fatal(row)
+	}
+}
+
+func TestGitBuildIdempotencyByteLimit(t *testing.T) {
+	e := setup(t)
+	create := func(key string) (View, error) {
+		return e.service.CreateGitBuild(context.Background(), e.admin, "201", "301", gitInput(key))
+	}
+	for _, key := range []string{strings.Repeat("a", 128), strings.Repeat("界", 42) + "ab"} {
+		b, err := create(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replay, err := create(key)
+		if err != nil || replay.ID != b.ID {
+			t.Fatalf("replay failed: %v", err)
+		}
+		if _, err := create(key + "c"); !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("129-byte key: %v", err)
+		}
 	}
 }

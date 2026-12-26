@@ -1,3 +1,4 @@
+import { defaultDeploymentFixture } from "./deployment-fixture";
 import { create } from "@bufbuild/protobuf";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
@@ -47,10 +48,12 @@ const postgresTemplate = {
 
 function mockTransport(overrides: Record<string, Record<string, unknown>> = {}) {
   return vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
-    const values = overrides[method.name] ?? (method.name === "GetWorkspace" ? { workspace: { id: "w1", slug: "w1", name: "空间", capabilities: ["workspace:read", "application:create"] } }
-      : method.name === "ListWorkspaces" ? { workspaces: [] }
-      : method.name === "ListApplications" ? { applications: [] }
-      : {});
+    const values = overrides[method.name]
+      ?? defaultDeploymentFixture(method.name)
+      ?? (method.name === "GetWorkspace" ? { workspace: { id: "w1", slug: "w1", name: "空间", capabilities: ["workspace:read", "application:create"] } }
+        : method.name === "ListWorkspaces" ? { workspaces: [] }
+        : method.name === "ListApplications" ? { applications: [] }
+        : {});
     return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
   });
 }

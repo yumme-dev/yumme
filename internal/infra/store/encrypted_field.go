@@ -13,7 +13,7 @@ import (
 
 type fieldEncryption struct {
 	box  *security.SecretBox
-	keys *WorkspaceKeyring
+	keys *InstanceKeyring
 }
 
 type fieldEncryptionKey struct{}
@@ -23,12 +23,6 @@ type EncryptedFieldIdentity interface {
 	EncryptionIdentity(column string) string
 }
 
-// EncryptedFieldWorkspace 由可搜索加密模型的值接收者实现，返回行所属工作空间 ID，
-// 缺少归属时返回空串。读取时该列必须先于密文列完成扫描。
-type EncryptedFieldWorkspace interface {
-	EncryptedFieldWorkspace() string
-}
-
 // EncryptedFieldInstance 由不属于任何工作空间的可搜索加密模型（如账号）的值接收者实现，
 // 返回实例数据密钥的用途（如 model.InstanceKeyAccounts）。实现了它的模型只用实例数据密钥，
 // 不再按工作空间取密钥。
@@ -36,10 +30,10 @@ type EncryptedFieldInstance interface {
 	EncryptedFieldInstance() string
 }
 
-// WithFieldEncryption 注入主密钥加密器与可选的工作空间密钥环，保留原事务和请求上下文。
-// keys 仅供 encrypted_siv 可搜索字段使用；只有 encrypted 随机加密字段时可以省略。
-func WithFieldEncryption(tx *gorm.DB, box *security.SecretBox, keys ...*WorkspaceKeyring) *gorm.DB {
-	var keyring *WorkspaceKeyring
+// WithFieldEncryption preserves the transaction and attaches the master key box.
+// Searchable fields also require the instance keyring.
+func WithFieldEncryption(tx *gorm.DB, box *security.SecretBox, keys ...*InstanceKeyring) *gorm.DB {
+	var keyring *InstanceKeyring
 	if len(keys) > 0 {
 		keyring = keys[0]
 	}
@@ -68,11 +62,9 @@ func (s encryptedSerializer) failedValue() any {
 	return nil
 }
 
-// searchableCipher 按模型声明的密钥归属取字段加密器：实现了 EncryptedFieldInstance 的模型用
-// 实例数据密钥，否则按 EncryptedFieldWorkspace 返回的工作空间取密钥。
-func searchableCipher(ctx context.Context, cfg fieldEncryption, record reflect.Value) (*security.WorkspaceCipher, error) {
+func searchableCipher(ctx context.Context, cfg fieldEncryption, record reflect.Value) (*security.FieldCipher, error) {
 	if cfg.keys == nil {
-		return nil, errors.New("缺少工作空间密钥环或模型空间身份")
+		return nil, errors.New("缺少实例密钥环")
 	}
 	if instance, ok := record.Interface().(EncryptedFieldInstance); ok {
 		purpose := instance.EncryptedFieldInstance()
@@ -81,20 +73,13 @@ func searchableCipher(ctx context.Context, cfg fieldEncryption, record reflect.V
 		}
 		return cfg.keys.InstanceCipher(ctx, purpose)
 	}
-	owner, _ := record.Interface().(EncryptedFieldWorkspace)
-	if owner == nil {
-		return nil, errors.New("缺少工作空间密钥环或模型空间身份")
-	}
-	workspaceID := owner.EncryptedFieldWorkspace()
-	if workspaceID == "" {
-		return nil, errors.New("缺少可搜索字段的工作空间身份")
-	}
-	return cfg.keys.Cipher(ctx, workspaceID)
+	return nil, errors.New("缺少实例密钥用途")
 }
 
-// fieldContext 解析当前记录的加密上下文：随机加密返回主密钥加密器与资源身份，
-// 可搜索加密返回工作空间字段加密器。
-func (s encryptedSerializer) fieldContext(ctx context.Context, field *schema.Field, record reflect.Value) (*security.SecretBox, *security.WorkspaceCipher, string, error) {
+// fieldContext resolves the encryption context for the current record: random
+// encryption uses the master key box and resource identity; searchable columns
+// use a purpose-specific field cipher.
+func (s encryptedSerializer) fieldContext(ctx context.Context, field *schema.Field, record reflect.Value) (*security.SecretBox, *security.FieldCipher, string, error) {
 	cfg, _ := ctx.Value(fieldEncryptionKey{}).(fieldEncryption)
 	if !record.CanInterface() {
 		return nil, nil, "", errors.New("缺少加密字段的模型记录")
@@ -234,30 +219,9 @@ func setPlainValue(ctx context.Context, field *schema.Field, record reflect.Valu
 	return nil
 }
 
-// WhereSearchableField 用工作空间密钥添加同一加密列的等值查询，并为结果模型注入解密上下文。
-// 调用方仍须应用业务权限条件。
-func WhereSearchableField(tx *gorm.DB, keys *WorkspaceKeyring, workspaceID, column string, plaintexts ...string) (*gorm.DB, error) {
-	if keys == nil || workspaceID == "" || column == "" {
-		return nil, errors.New("缺少工作空间密钥环、空间身份或列名")
-	}
-	cipher, err := keys.Cipher(tx.Statement.Context, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	values := make([]any, len(plaintexts))
-	for i, plaintext := range plaintexts {
-		value, err := cipher.EncryptField([]byte(plaintext), column)
-		if err != nil {
-			return nil, err
-		}
-		values[i] = value
-	}
-	return WithFieldEncryption(tx, keys.Box(), keys).Where(clause.IN{Column: clause.Column{Name: column}, Values: values}), nil
-}
-
 // WhereInstanceSearchableField 用实例数据密钥添加同一加密列的等值查询，并为结果模型注入解密上下文，
 // 供不属于任何工作空间的模型（如账号）使用。写入与查询须使用相同的规范化规则，调用方仍须应用业务权限条件。
-func WhereInstanceSearchableField(tx *gorm.DB, keys *WorkspaceKeyring, purpose, column string, plaintexts ...string) (*gorm.DB, error) {
+func WhereInstanceSearchableField(tx *gorm.DB, keys *InstanceKeyring, purpose, column string, plaintexts ...string) (*gorm.DB, error) {
 	if keys == nil || purpose == "" || column == "" {
 		return nil, errors.New("缺少密钥环、实例密钥用途或列名")
 	}
@@ -276,13 +240,13 @@ func WhereInstanceSearchableField(tx *gorm.DB, keys *WorkspaceKeyring, purpose, 
 	return WithFieldEncryption(tx, keys.Box(), keys).Where(clause.IN{Column: clause.Column{Name: column}, Values: values}), nil
 }
 
-// EncryptedFieldIndex 绑定等值查询索引列，索引值由工作空间数据密钥派生的 HMAC 生成。
+// EncryptedFieldIndex binds an equality lookup to its column and instance cipher.
 type EncryptedFieldIndex struct {
-	cipher *security.WorkspaceCipher
+	cipher *security.FieldCipher
 	column clause.Column
 }
 
-func NewEncryptedFieldIndex(cipher *security.WorkspaceCipher, column string) EncryptedFieldIndex {
+func NewEncryptedFieldIndex(cipher *security.FieldCipher, column string) EncryptedFieldIndex {
 	return EncryptedFieldIndex{cipher: cipher, column: clause.Column{Name: column}}
 }
 

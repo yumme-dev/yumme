@@ -41,8 +41,8 @@ func setup(t *testing.T) environment {
 		&model.Workspace{ID: "201", Name: "空间", Slug: "space"},
 		&model.WorkspaceMember{WorkspaceID: "201", UserID: "102", Role: "admin"},
 		&model.WorkspaceMember{WorkspaceID: "201", UserID: "103", Role: "member"},
-		&model.Application{ID: "301", WorkspaceID: "201", Name: "one", AddressSuffix: "app301"},
-		&model.Application{ID: "302", WorkspaceID: "201", Name: "two", AddressSuffix: "app302"},
+		&model.Application{ID: "301", WorkspaceID: "201", Name: "one"},
+		&model.Application{ID: "302", WorkspaceID: "201", Name: "two"},
 		&model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "103", Role: "viewer"},
 	} {
 		if err := db.Create(v).Error; err != nil {
@@ -87,8 +87,9 @@ func setup(t *testing.T) environment {
 	// 只有测试显式写入 ready/verified 事实；不声称本机执行了 Linux BuildKit 或仓库验证。
 	mustExec(t, db, "UPDATE clusters SET cluster_uid='cluster-uid', os='linux',arch='amd64',last_seen=NOW(),build_ready=TRUE WHERE id=?", e.cluster.ID)
 	mustExec(t, db, "UPDATE registries SET verified_at=NOW(),verified_revision=revision WHERE id=?", e.registry.ID)
-	mustExec(t, db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,public_key_sha256,not_before,not_after) VALUES (601,'a1',?,?,?, ?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", e.cluster.ID, e.cluster.WorkerID, strings.Repeat("1", 64), strings.Repeat("2", 64))
+	mustExec(t, db, "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES (601,'a1',?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", e.cluster.ID, e.cluster.WorkerID, strings.Repeat("1", 64))
 	e.worker = WorkerIdentity{ClusterID: e.cluster.ID, WorkerID: e.cluster.WorkerID, CertificateSerial: "a1"}
+	testkit.SeedDeployments(t, db)
 	fixtureSource(t, e, "301", "401", time.Now().Add(time.Hour))
 	fixtureSource(t, e, "302", "402", time.Now().Add(time.Hour))
 	return e
@@ -111,7 +112,7 @@ func fixtureSource(t *testing.T, e environment, app, id string, expiry time.Time
 	t.Helper()
 	key := hash([]byte(id))[:32]
 	digest := strings.Repeat("a", 64)
-	// 30-table baseline: uploads and snapshots share source_snapshots; a READY
+	// schema: uploads and snapshots share source_snapshots; a READY
 	// row freezes its facts and carries the snapshot_ logical storage key.
 	mustExec(t, e.db, `INSERT INTO source_snapshots(id,workspace_id,application_id,created_by,state,storage_key,sha256,compressed_bytes,expanded_bytes,file_bytes,entry_count,dockerfile,entries,completed_at,created_at,expires_at) VALUES (?,'201',?,'102','READY',?,?,1,1024,1,1,'Dockerfile','[{"Path":"Dockerfile","Size":1,"Directory":false}]',?,?,?)`, id, app, "snapshot_"+key+".tar.gz", digest, expiry.Add(-2*time.Hour), expiry.Add(-2*time.Hour), expiry)
 }
@@ -263,7 +264,7 @@ func TestClaimCapacityAcrossConcurrentScannersAndRestart(t *testing.T) {
 		t.Fatalf("并发占用=%d", count)
 	}
 	var occupancy int64
-	e.db.Model(&attemptRecord{}).Where("occupied").Count(&occupancy)
+	e.db.Model(&attemptRecord{}).Where("stopped_at IS NULL").Count(&occupancy)
 	if occupancy != 2 {
 		t.Fatal(occupancy)
 	}
@@ -289,7 +290,7 @@ func TestClaimCapacityAcrossConcurrentScannersAndRestart(t *testing.T) {
 }
 func addApplication(t *testing.T, e environment, id, name, snapshotID string) {
 	t.Helper()
-	if err := e.db.Create(&model.Application{ID: id, WorkspaceID: "201", Name: name, AddressSuffix: "sfx" + id}).Error; err != nil {
+	if err := e.db.Create(&model.Application{ID: id, WorkspaceID: "201", Name: name}).Error; err != nil {
 		t.Fatal(err)
 	}
 	fixtureSource(t, e, id, snapshotID, time.Now().Add(time.Hour))
@@ -432,7 +433,7 @@ func TestLostKeepsOccupancyAndLateStopNeverRewritesTerminal(t *testing.T) {
 	}
 	var a attemptRecord
 	e.db.First(&a, "id=?", d.AttemptID)
-	if !a.Occupied {
+	if a.StoppedAt != nil {
 		t.Fatal("LOST错误释放占用")
 	}
 	mustExec(t, e.db, "UPDATE clusters SET last_seen=NOW()")
@@ -448,7 +449,7 @@ func TestLostKeepsOccupancyAndLateStopNeverRewritesTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.db.First(&a, "id=?", d.AttemptID)
-	if a.Occupied {
+	if a.StoppedAt == nil {
 		t.Fatal("确认停止后未释放")
 	}
 	if v := get(t, e, b.ID); v.State != Lost {
@@ -530,7 +531,7 @@ func TestRuntimeBindingAndOnlyBuildDoesNotRequireConfirmation(t *testing.T) {
 		t.Fatal("缺失运行配置接受")
 	}
 	envID := defaultEnvID(t, e)
-	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,environment_id,revision,confirmed,spec,created_by) VALUES ('601','201','301',?,1,FALSE,'{}','102')", envID)
+	mustExec(t, e.db, "INSERT INTO runtime_config_revisions (id, workspace_id, application_id, environment_id, revision, confirmed, spec, created_by, deployment_id) VALUES ('601', '201', '301', ?, 1, FALSE, '{}', '102', 1)", envID)
 	if _, err := e.service.CreateBuild(ctx, e.admin, "201", "301", in); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatal(err)
 	}
@@ -539,7 +540,7 @@ func TestRuntimeBindingAndOnlyBuildDoesNotRequireConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,environment_id,revision,confirmed,spec,created_by) VALUES ('602','201','301',?,2,TRUE,'{}','102')", envID)
+	mustExec(t, e.db, "INSERT INTO runtime_config_revisions (id, workspace_id, application_id, environment_id, revision, confirmed, spec, created_by, deployment_id) VALUES ('602', '201', '301', ?, 2, TRUE, '{}', '102', 1)", envID)
 	if v := get(t, e, b.ID); v.RuntimeConfigRevision == nil || *v.RuntimeConfigRevision != 1 {
 		t.Fatal(v)
 	}
@@ -656,7 +657,7 @@ func TestAutoDeployCandidatesStopAfterHandledMarking(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	envID := defaultEnvID(t, e)
-	mustExec(t, e.db, "INSERT INTO runtime_config_revisions(id,workspace_id,application_id,environment_id,revision,confirmed,spec,created_by) VALUES ('601','201','301',?,1,TRUE,'{}','102')", envID)
+	mustExec(t, e.db, "INSERT INTO runtime_config_revisions (id, workspace_id, application_id, environment_id, revision, confirmed, spec, created_by, deployment_id) VALUES ('601', '201', '301', ?, 1, TRUE, '{}', '102', 1)", envID)
 	in := input("autodeploy")
 	in.AutoDeploy = true
 	in.RuntimeConfigRevision = 1
@@ -669,13 +670,12 @@ func TestAutoDeployCandidatesStopAfterHandledMarking(t *testing.T) {
 	if err := e.service.VerifyArtifact(ctx, b.ID, verifier(goodVerifier)); err != nil {
 		t.Fatal(err)
 	}
-	// SUCCEEDED + VERIFIED + auto_deploy 的候选进入扫描结果。
+	// Verified successful builds with a target revision are eligible.
 	candidates, err := e.service.AutoDeployCandidates(ctx, 10)
 	if err != nil || len(candidates) != 1 || candidates[0].BuildID != b.ID {
 		t.Fatalf("自动发布候选=%#v,%v", candidates, err)
 	}
-	// 标记已处理后退出候选扫描；auto_deploy 本身保留，构建历史仍记录它
-	// 是否请求过自动发布。
+	// Processing removes the candidate but preserves the requested revision.
 	if err := e.service.MarkAutoDeployHandled(ctx, b.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -687,8 +687,8 @@ func TestAutoDeployCandidatesStopAfterHandledMarking(t *testing.T) {
 	if err := e.db.First(&row, "id=?", b.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !row.AutoDeployHandled || !row.AutoDeploy {
-		t.Fatalf("handled/auto_deploy 标记=%v/%v", row.AutoDeployHandled, row.AutoDeploy)
+	if !row.AutoDeployHandled || row.RuntimeConfigRevision == nil {
+		t.Fatalf("handled/hasRevision 标记=%v/%v", row.AutoDeployHandled, row.RuntimeConfigRevision != nil)
 	}
 	// 未知构建标记返回 ErrNotFound。
 	if err := e.service.MarkAutoDeployHandled(ctx, "999999"); !errors.Is(err, authorization.ErrNotFound) {

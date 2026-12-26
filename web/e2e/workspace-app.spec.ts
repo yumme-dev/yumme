@@ -11,7 +11,7 @@ const slug = `e2e-ws-${run}`;
 const appName = `e2e-app-${run}`;
 const tokenName = `e2e-token-${run}`;
 // 执行节点未注册、平台执行策略未配置时，控制面对执行资格查询返回的具体前置文案。
-const executionNotReady = "实例尚未配置执行策略";
+const executionNotReady = "实例尚未配置部署环境";
 // YUMME_E2E_CLUSTER_READY=1 targets a live bootstrapped cluster (worker,
 // verified registry, and execution policy already active), where build
 // qualification must pass instead of showing the not-ready notice.
@@ -97,25 +97,21 @@ test("工作空间、应用、运行配置、构建前置与个人令牌的真�
   await expect(page.getByRole("heading", { name: appName })).toBeVisible({ timeout: 10000 });
   await expect(page.getByRole("heading", { name: "运行配置" })).toBeVisible();
 
-  // 保存与部署生效分离：保存前给出明确文案。
-  await expect(page.getByText("当前为系统建议值，尚未保存。保存仅创建配置版本，不会自动构建或部署。")).toBeVisible();
-  // 执行资格前置：平台策略/节点未就绪时如实展示控制面错误，而不是暗示可以部署。
   if (clusterReady) {
-    // Live cluster: the policy is configured, so the not-ready notice is
-    // gone and a platform policy revision (e.g. v3) is shown instead.
+    await expect(page.getByText("当前为系统建议值，尚未保存。保存仅创建配置版本，不会自动构建或部署。")).toBeVisible();
     await expect(page.getByText(executionNotReady)).toHaveCount(0);
-    await expect(page.getByText(/v\d+/).first()).toBeVisible();
+    await page.getByRole("button", { name: "保存并确认配置" }).click();
+    await expect(page.getByText(/最新已保存配置 v1。保存配置与部署生效相互独立/)).toBeVisible({ timeout: 10000 });
+    await page.reload();
+    await expect(page.getByText(/最新已保存配置 v1。保存配置与部署生效相互独立/)).toBeVisible({ timeout: 10000 });
   } else {
-    await expect(page.getByText(executionNotReady)).toBeVisible();
+    await expect(page.getByText(/请先在「管理部署与环境」中启用部署环境/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "保存并确认配置" })).toHaveCount(0);
+    await page.getByRole("button", { name: "管理部署与环境" }).click();
+    await expect(page.getByRole("menuitem", { name: "新建部署" })).toBeDisabled();
+    await expect(page.getByRole("menuitem", { name: "启用环境" })).toBeEnabled();
+    await page.keyboard.press("Escape");
   }
-
-  await page.getByRole("button", { name: "保存并确认配置" }).click();
-  await expect(page.getByText(/最新已保存配置 v1。保存配置与部署生效相互独立/)).toBeVisible({ timeout: 10000 });
-
-  // 刷新复核：运行配置 v1 已真实持久化，且仍不表示正在运行。
-  await page.reload();
-  await expect(page.getByRole("heading", { name: "运行配置" })).toBeVisible({ timeout: 10000 });
-  await expect(page.getByText(/最新已保存配置 v1。保存配置与部署生效相互独立/)).toBeVisible();
 
   // 构建页真实空态；创建构建页如实展示执行资格前置错误，不出现“当前构建资格通过”。
   await page.getByRole("link", { name: "构建", exact: true }).click();

@@ -7,6 +7,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
 )
@@ -49,6 +50,7 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		sourceRelID    string
 		resolvedSrcID  string
 		resolvedTgtID  string
+		resolvedTarget string
 		resolvedSrcSl  string
 		resolvedTgtSlg string
 		hash           string
@@ -105,16 +107,19 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		if sourceEnv.ID == targetEnv.ID && srcDeploy == tgtDeploy {
 			return invalid("源部署与目标部署不能相同")
 		}
-		// 目标槽位必须存在且 ACTIVE：未知槽位报 ErrNotFound、删除中的槽位报
-		// 「正在删除」，提前于期望校验给出正确语义。
-		if err := requireDeploymentSlot(tx, applicationID, targetEnv, tgtDeploy); err != nil {
-			return err
-		}
 		resolvedSrcID = sourceEnv.ID
 		resolvedTgtID = targetEnv.ID
 		resolvedSrcSl = srcDeploy
 		resolvedTgtSlg = tgtDeploy
-		idempAction := idempotencyAction(Promote, applicationID, targetEnv, tgtDeploy)
+		slot, err := inventory.ResolveDeployment(tx, workspaceID, applicationID, targetEnv.ID, tgtDeploy, true)
+		if err != nil {
+			return err
+		}
+		if resolvedTarget != "" && resolvedTarget != slot.ID {
+			return authorization.ErrConflict
+		}
+		resolvedTarget = slot.ID
+		idempAction := idempotencyAction(Promote, slot.ID)
 		hash = deploymentFingerprint(Promote, input, sourceEnv.ID+":"+srcDeploy+"->"+targetEnv.ID+":"+tgtDeploy)
 		result, duplicate, err = existing(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash)
 		if err != nil || duplicate {
@@ -221,7 +226,15 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		if sourceEnv.ID != resolvedSrcID || targetEnv.ID != resolvedTgtID || srcDeploy != resolvedSrcSl || tgtDeploy != resolvedTgtSlg {
 			return authorization.ErrConflict
 		}
-		idempAction := idempotencyAction(Promote, applicationID, targetEnv, tgtDeploy)
+		slot, err := inventory.ResolveDeployment(tx, workspaceID, applicationID, targetEnv.ID, tgtDeploy, true)
+		if err != nil {
+			return err
+		}
+		if resolvedTarget != "" && resolvedTarget != slot.ID {
+			return authorization.ErrConflict
+		}
+		resolvedTarget = slot.ID
+		idempAction := idempotencyAction(Promote, slot.ID)
 		result, duplicate, err = existing(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash)
 		if err != nil || duplicate {
 			if duplicate {
@@ -283,14 +296,14 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			targetState.DefaultDomain = placement.DefaultDomain
 		}
 		domains := releaseDomains(material.View, placement)
-		if err = claimDomains(tx, workspaceID, applicationID, targetEnv.ID, tgtDeploy, placement.DefaultDomain, domains); err != nil {
+		if err = claimDomains(tx, workspaceID, applicationID, targetEnv.ID, slot.ID, tgtDeploy, placement.DefaultDomain, domains); err != nil {
 			return err
 		}
 		release := releaseRecord{
-			WorkspaceID:           workspaceID,
-			ApplicationID:         applicationID,
-			EnvironmentID:         targetEnv.ID,
-			DeploymentName:        tgtDeploy,
+			WorkspaceID:    workspaceID,
+			ApplicationID:  applicationID,
+			EnvironmentID:  targetEnv.ID,
+			DeploymentName: tgtDeploy, DeploymentID: slot.ID,
 			BuildID:               sourceRelease.BuildID,
 			RuntimeConfigRevision: targetConfigRev,
 			RegistryID:            sourceRelease.RegistryID,

@@ -27,7 +27,7 @@ type testEnvironment struct {
 func setup(t *testing.T) testEnvironment {
 	t.Helper()
 	db := testkit.OpenDatabase(t)
-	for _, value := range []any{&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true}, &model.User{ID: "102", Username: "admin", PasswordHash: "hash"}, &model.User{ID: "103", Username: "viewer", PasswordHash: "hash"}, &model.Workspace{ID: "201", Name: "空间", Slug: "space"}, &model.WorkspaceMember{WorkspaceID: "201", UserID: "102", Role: "admin"}, &model.WorkspaceMember{WorkspaceID: "201", UserID: "103", Role: "member"}, &model.Application{ID: "301", WorkspaceID: "201", Name: "gateway", AddressSuffix: "k7m2x9"}, &model.Application{ID: "302", WorkspaceID: "201", Name: "worker", AddressSuffix: "a1b2c3"}, &model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "103", Role: "viewer"}} {
+	for _, value := range []any{&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true}, &model.User{ID: "102", Username: "admin", PasswordHash: "hash"}, &model.User{ID: "103", Username: "viewer", PasswordHash: "hash"}, &model.Workspace{ID: "201", Name: "空间", Slug: "space"}, &model.WorkspaceMember{WorkspaceID: "201", UserID: "102", Role: "admin"}, &model.WorkspaceMember{WorkspaceID: "201", UserID: "103", Role: "member"}, &model.Application{ID: "301", WorkspaceID: "201", Name: "gateway"}, &model.Application{ID: "302", WorkspaceID: "201", Name: "worker"}, &model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "103", Role: "viewer"}} {
 		if err := db.Create(value).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -69,6 +69,7 @@ func configure(t *testing.T, env testEnvironment) (ClusterView, RegistryView, En
 	if err != nil {
 		t.Fatal(err)
 	}
+	testkit.SeedDeployments(t, env.db)
 	return cluster, registry, defaultEnv
 }
 
@@ -103,7 +104,7 @@ func TestInstanceManagementRejectsWorkspaceAdminAndAllowsPAT(t *testing.T) {
 	if _, err := env.service.CreateCluster(ctx, env.admin, ClusterInput{Name: "集群", WorkerID: "cluster", Capacity: 1}); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("空间管理员修改实例=%v", err)
 	}
-	if _, err := env.service.GetSetting(ctx, env.admin, model.SettingGroupGeneral); !errors.Is(err, authorization.ErrDenied) {
+	if _, err := env.service.GetSetting(ctx, env.admin, model.SettingGroupRetention); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("空间管理员读取运行时设置=%v", err)
 	}
 	token := model.AccessToken{ID: "501", UserID: "101", Name: "管理员凭证", TokenHash: strings.Repeat("ab", 32), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
@@ -223,7 +224,7 @@ func TestResolveRequiresRealReadinessAndPreservesImmutableApplicationIdentity(t 
 	if err != nil || !summary.Ready || summary.Platform != "linux/amd64" {
 		t.Fatalf("构建摘要=%#v,%v", summary, err)
 	}
-	if summary.ImageRepository != "registry.example.com/tenant/apps/301" || summary.DefaultDomain != "gateway-k7m2x9.apps.example.com" {
+	if summary.ImageRepository != "registry.example.com/tenant/apps/301" || summary.DefaultDomain != "" {
 		t.Fatalf("系统身份=%#v", summary)
 	}
 	// Workspace allocations are gone: the policy limits pass through unclamped.

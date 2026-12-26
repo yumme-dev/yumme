@@ -411,7 +411,7 @@ func TestBearerDatabaseFailureIsUnavailableNotInvalidCredentials(t *testing.T) {
 	if err := f.manager.access.DB.Create(&model.WorkspaceMember{WorkspaceID: "201", UserID: f.user.UserID, Role: model.WorkspaceAdmin}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := f.manager.access.DB.Create(&model.Application{ID: "301", WorkspaceID: "201", Name: "pat-app", AddressSuffix: "ccc003"}).Error; err != nil {
+	if err := f.manager.access.DB.Create(&model.Application{ID: "301", WorkspaceID: "201", Name: "pat-app"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	token, err := f.manager.identity.CreateToken(context.Background(), f.user, identity.CreateTokenInput{Name: "test"})

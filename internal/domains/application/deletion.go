@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
@@ -41,14 +43,14 @@ func (s *Service) ListArchived(ctx context.Context, p authorization.Principal, w
 		for _, row := range rows {
 			value := s.view(row, "", current)
 			var job cleanupJob
-			err := tx.Where("workspace_id = ? AND application_id = ? AND deployment_name = ''", ws, row.ID).Take(&job).Error
+			err := tx.Where("workspace_id = ? AND application_id = ? AND deployment_id IS NULL", ws, row.ID).Order("CASE WHEN state = 'FAILED' THEN 1 WHEN state = 'WAITING_VOLUMES' THEN 2 ELSE 3 END, id").Take(&job).Error
 			switch {
 			case err == nil:
 				value.DeletionState = job.State
 				value.DeletionError = job.ErrorCode
 				value.DeletingVolumes = job.DeleteVolumes
 			case errors.Is(err, gorm.ErrRecordNotFound):
-				_, _, targetErr := s.cleanupTarget(tx, ws, row.ID)
+				_, targetErr := s.cleanupTargets(tx, ws, row.ID)
 				if errors.Is(targetErr, authorization.ErrConflict) {
 					value.DeletionState = CleanupWaitingBuilds
 				} else if targetErr != nil {
@@ -66,16 +68,24 @@ func (s *Service) ListArchived(ctx context.Context, p authorization.Principal, w
 	return result, err
 }
 
-func (s *Service) cleanupTarget(tx *gorm.DB, ws, id string) (string, string, error) {
-	buildCluster, err := s.Builds.CleanupBuildCluster(tx, ws, id)
+func (s *Service) cleanupTargets(tx *gorm.DB, ws, id string) (map[string]string, error) {
+	clusters, err := s.Builds.CleanupBuildClusters(tx, ws, id)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	cluster, uid, err := s.Runtimes.CleanupPlacement(tx, ws, id)
-	if cluster != "" || err != nil {
-		return cluster, uid, err
+	targets, err := s.Runtimes.CleanupPlacements(tx, ws, id)
+	if err != nil {
+		return nil, err
 	}
-	return buildCluster, "", nil
+	if targets == nil {
+		targets = make(map[string]string)
+	}
+	for _, cluster := range clusters {
+		if _, ok := targets[cluster]; !ok {
+			targets[cluster] = ""
+		}
+	}
+	return targets, nil
 }
 
 // Delete 直接删除无需资源清理的应用，或受理保留持久卷的清理任务。
@@ -121,46 +131,65 @@ func (s *Service) requestDeletion(ctx context.Context, p authorization.Principal
 		if row.Status != model.ResourceArchived || row.Revision != expectedRevision {
 			return authorization.ErrConflict
 		}
-		var job cleanupJob
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id = ? AND application_id = ? AND deployment_name = ''", ws, id).Take(&job).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		var jobs []cleanupJob
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id = ? AND application_id = ?", ws, id).Order("id").Find(&jobs).Error; err != nil {
 			return err
 		}
-		if job.ID != "" {
-			state = job.State
-			if volumes {
-				if job.State == CleanupPending && job.DeleteVolumes {
-					return nil
-				}
-				if job.State != CleanupWaitingVolumes && !(job.State == CleanupFailed && job.DeleteVolumes) {
+		if len(jobs) > 0 {
+			state = CleanupPending
+			matched := false
+			for _, job := range jobs {
+				if job.DeploymentID != nil {
 					return authorization.ErrConflict
 				}
-			} else if job.State != CleanupFailed || job.DeleteVolumes {
-				return nil
+				if job.State == CleanupPending && job.DeleteVolumes == volumes {
+					matched = true
+				}
+				retry := job.State == CleanupFailed && job.DeleteVolumes == volumes
+				if !retry && !(volumes && job.State == CleanupWaitingVolumes) {
+					if job.State == CleanupFailed {
+						state = CleanupFailed
+					} else if job.State == CleanupWaitingVolumes && state != CleanupFailed {
+						state = CleanupWaitingVolumes
+					}
+					continue
+				}
+				matched = true
+				if err := tx.Model(&job).Updates(map[string]any{"state": CleanupPending, "delete_volumes": volumes, "updated_by": current.UserID, "error_code": "", "connection_epoch": 0, "lease_until": gorm.Expr("CURRENT_TIMESTAMP")}).Error; err != nil {
+					return err
+				}
+				if err := recordCleanupRequest(tx, job, current.UserID, volumes); err != nil {
+					return err
+				}
 			}
-			state = CleanupPending
-			if err := tx.Model(&job).Updates(map[string]any{"state": CleanupPending, "delete_volumes": volumes, "updated_by": current.UserID, "error_code": "", "connection_epoch": 0, "lease_until": gorm.Expr("CURRENT_TIMESTAMP")}).Error; err != nil {
-				return err
+			if volumes && !matched {
+				return authorization.ErrConflict
 			}
-			return recordCleanupRequest(tx, job, current.UserID, volumes)
+			return nil
 		}
 		if volumes {
 			return authorization.ErrConflict
 		}
-		cluster, uid, err := s.cleanupTarget(tx, ws, id)
+		targets, err := s.cleanupTargets(tx, ws, id)
 		if err != nil {
 			return err
 		}
-		if cluster == "" {
+		if len(targets) == 0 {
 			state = CleanupDeleted
 			return markDeleted(tx, row, current.UserID)
 		}
-		job = cleanupJob{WorkspaceID: ws, ApplicationID: id, DeploymentName: "", ClusterID: cluster, ClusterUID: uid, CreatedBy: current.UserID, State: CleanupPending}
-		if err := tx.Create(&job).Error; err != nil {
-			return err
+		for _, cluster := range slices.Sorted(maps.Keys(targets)) {
+			uid := targets[cluster]
+			job := cleanupJob{WorkspaceID: ws, ApplicationID: id, ClusterID: cluster, ClusterUID: uid, CreatedBy: current.UserID, State: CleanupPending}
+			if err := tx.Create(&job).Error; err != nil {
+				return err
+			}
+			if err := recordCleanupRequest(tx, job, current.UserID, false); err != nil {
+				return err
+			}
 		}
 		state = CleanupPending
-		return recordCleanupRequest(tx, job, current.UserID, false)
+		return nil
 	})
 	return state, err
 }
@@ -177,17 +206,10 @@ func markDeleted(tx *gorm.DB, row model.Application, actor string) error {
 	if err := tx.Model(&row).Updates(map[string]any{"status": model.ApplicationDeleted, "revision": row.Revision + 1}).Error; err != nil {
 		return err
 	}
-	// Release the application's global custom-domain reservations in the same
-	// transaction so the domains become claimable by other applications
-	// immediately (uk_application_domain_claims_domain is instance-global).
-	// The claims table belongs to the deployment domain on the shared 30-table
-	// baseline; the delete runs by (workspace_id, application_id) ownership
-	// scope only, without touching claim columns this domain does not own.
-	if err := tx.Exec("DELETE FROM application_domain_claims WHERE workspace_id = ? AND application_id = ?", row.WorkspaceID, row.ID).Error; err != nil {
-		return err
-	}
-	if err := tx.Exec("DELETE FROM application_deployments WHERE workspace_id = ? AND application_id = ?", row.WorkspaceID, row.ID).Error; err != nil {
-		return err
+	for _, table := range []string{"application_domain_claims", "application_runtime_states", "runtime_config_revisions", "database_backup_policies", "application_deployments", "application_environments"} {
+		if err := tx.Exec("DELETE FROM "+table+" WHERE workspace_id = ? AND application_id = ?", row.WorkspaceID, row.ID).Error; err != nil {
+			return err
+		}
 	}
 	return audit.Record(tx, actor, "application.delete", "application", row.ID, &row.WorkspaceID, &row.ID)
 }

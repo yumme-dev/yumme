@@ -156,13 +156,11 @@ func backupFileExtension(engine string) string {
 	}
 }
 
-// UserBackupDownloadHandler 服务登录用户对已成功备份的下载（GET
-// /transfer/w/{workspace}/apps/{application}/backups/{backup}）。挂载在
-// sessions.TransferMiddleware 内，与源码快照下载同一会话适配：Cookie/CSRF
-// 或纯 Bearer 都走同一身份，资源归属由领域服务按 runtime:read 复查。
+// UserBackupDownloadHandler serves successful backups through TransferMiddleware.
+// The domain service checks runtime:read and deployment ownership for each request.
 func UserBackupDownloadHandler(service *backup.Service, log *zap.Logger) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /transfer/w/{workspace}/apps/{application}/backups/{backup}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /transfer/w/{workspace}/apps/{application}/deployments/{deployment}/backups/{backup}", func(w http.ResponseWriter, r *http.Request) {
 		p, err := authorization.FromContext(r.Context())
 		if err != nil {
 			writeUserBackupError(w, log, err)
@@ -173,7 +171,7 @@ func UserBackupDownloadHandler(service *backup.Service, log *zap.Logger) http.Ha
 			writeUserBackupError(w, log, backup.ErrUnavailable)
 			return
 		}
-		reader, view, err := service.OpenUserDownload(r.Context(), p, r.PathValue("workspace"), r.PathValue("application"), r.PathValue("backup"))
+		reader, view, err := service.OpenUserDownload(r.Context(), p, r.PathValue("workspace"), r.PathValue("application"), r.PathValue("deployment"), r.PathValue("backup"))
 		if err != nil {
 			writeUserBackupError(w, log, err)
 			return

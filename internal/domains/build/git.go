@@ -56,7 +56,7 @@ func validateGitBuildInput(in GitBuildInput) error {
 	if in.CommitSHA != "" && !gitCommitRE.MatchString(in.CommitSHA) {
 		return authorization.ErrInvalid
 	}
-	if in.ExpectedPolicyRevision < 1 || (!in.AutoDeploy && in.RuntimeConfigRevision != 0) || len(in.IdempotencyKey) < 1 || len(in.IdempotencyKey) > 200 || !utf8.ValidString(in.IdempotencyKey) || strings.ContainsRune(in.IdempotencyKey, 0) {
+	if in.ExpectedPolicyRevision < 1 || (!in.AutoDeploy && in.RuntimeConfigRevision != 0) || !store.ValidIdempotencyKey(in.IdempotencyKey) {
 		return authorization.ErrInvalid
 	}
 	return nil
@@ -64,16 +64,16 @@ func validateGitBuildInput(in GitBuildInput) error {
 
 // latestGitConfig reads the newest saved build config revision; applications
 // without any saved config build with the default context.
-func latestGitConfig(tx *gorm.DB, ws, app string) (Config, error) {
+func latestGitConfig(tx *gorm.DB, ws, app string) (Config, int64, error) {
 	var record configRecord
 	err := tx.Where("workspace_id = ? AND application_id = ?", ws, app).Order("revision DESC").Take(&record).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return Config{Context: "."}, nil
+		return Config{Context: "."}, 0, nil
 	}
 	if err != nil {
-		return Config{}, err
+		return Config{}, 0, err
 	}
-	return record.Spec, nil
+	return record.Spec, record.Revision, nil
 }
 
 // resolveGitMethod freezes the build method for a Git build: an explicitly
@@ -144,7 +144,7 @@ func (s *Service) CreateGitBuild(ctx context.Context, p authorization.Principal,
 		if err := lockIdempotencyKey(tx, string(key)); err != nil {
 			return err
 		}
-		resultID, replayed, err := store.LookupIdempotencyKey(tx, ws, current.UserID, idempotencyActionCreateGit, string(key), fingerprint)
+		resultID, replayed, err := store.LookupIdempotencyKey(tx, ws, current.UserID, idempotencyActionCreateGit, in.IdempotencyKey, fingerprint)
 		if err != nil {
 			if errors.Is(err, store.ErrIdempotencyConflict) {
 				return authorization.ErrConflict
@@ -163,7 +163,12 @@ func (s *Service) CreateGitBuild(ctx context.Context, p authorization.Principal,
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&application, "workspace_id = ? AND id = ? AND status = ?", ws, app, model.ResourceActive).Error; err != nil {
 			return missing(err)
 		}
-		config, err := latestGitConfig(tx, ws, app)
+		if in.AutoDeploy {
+			if err := lockDefaultEnvironment(tx); err != nil {
+				return err
+			}
+		}
+		config, configRev, err := latestGitConfig(tx, ws, app)
 		if err != nil {
 			return err
 		}
@@ -205,15 +210,16 @@ func (s *Service) CreateGitBuild(ctx context.Context, p authorization.Principal,
 		// when a ready worker claims the shared queue. The frozen platform is
 		// the one resolved from the execution snapshot's cluster, never the
 		// amd64 default.
-		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeGit, SourceSnapshotID: nil, SourceSHA256: "", GitRepoURL: in.RepoURL, GitBranch: in.Branch, GitCommitSHA: in.CommitSHA, ConfigRevision: 0, ConfigSnapshot: config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registry.ID, Repository: execution.ImageRepository, Tag: id, Platform: execution.Platform, ExecutionSnapshot: execution, AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: runtimeRevision, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
-		if current.TokenID != "" {
-			token := current.TokenID
-			record.TokenID = &token
+		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeGit, SourceSnapshotID: nil, SourceSHA256: "", GitRepoURL: in.RepoURL, GitBranch: in.Branch, GitCommitSHA: in.CommitSHA, ConfigRevision: configRev, ConfigSnapshot: config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registry.ID, Repository: execution.ImageRepository, Platform: execution.Platform, RuntimeConfigRevision: runtimeRevision, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
+		if record.RuntimeConfigRevision != nil {
+			if err := freezeAutoDeployment(tx, &record); err != nil {
+				return err
+			}
 		}
 		if err := tx.Create(&record).Error; err != nil {
 			return err
 		}
-		if err := store.RecordIdempotencyKey(tx, ws, current.UserID, idempotencyActionCreateGit, string(key), fingerprint, id, store.DefaultIdempotencyTTL); err != nil {
+		if err := store.RecordIdempotencyKey(tx, ws, current.UserID, idempotencyActionCreateGit, in.IdempotencyKey, fingerprint, id, store.DefaultIdempotencyTTL); err != nil {
 			return err
 		}
 		if err := audit.Record(tx, current.UserID, "build.create_git", "build", id, &ws, &app); err != nil {

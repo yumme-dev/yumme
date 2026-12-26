@@ -24,9 +24,7 @@ type Page struct {
 	NextCursor string `json:"nextCursor,omitempty"`
 }
 
-// Ref 是不可变构建输入，Name由服务端从SecretID解析，不允许客户端覆盖挂载名称。
-// The 30-table baseline stores one current value per secret, so a Ref carries
-// no version: resolution always freezes the single ACTIVE row.
+// Ref captures the ID and server-resolved name. Dispatch reads the current value.
 type Ref struct {
 	SecretID string `json:"secretId"`
 	Name     string `json:"name"`

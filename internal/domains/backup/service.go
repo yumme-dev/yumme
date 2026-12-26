@@ -8,9 +8,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
@@ -21,13 +18,14 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"github.com/yumme-dev/yumme/internal/lib/cronexpr"
-	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/security"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Config wires the backup domain to its collaborators. Store may be nil in
 // deployments without object storage (backup operations then fail with
-// ErrUnavailable); Catalog nil falls back to the built-in template registry.
+// ErrUnavailable); Catalog is required.
 type Config struct {
 	DB             *gorm.DB
 	Access         *authorization.Access
@@ -51,6 +49,9 @@ type Service struct {
 // service. The SecretBox is mandatory: every dispatch carries a signed
 // transfer grant.
 func NewService(cfg Config) (*Service, error) {
+	if cfg.Catalog == nil {
+		return nil, errors.New("backup service requires the catalog")
+	}
 	if cfg.DB == nil {
 		return nil, errors.New("backup service requires a database handle")
 	}
@@ -74,26 +75,12 @@ func NewService(cfg Config) (*Service, error) {
 // declaration.
 const unsupportedReason = "当前应用不是受支持的数据库模板（仅支持 PostgreSQL / MySQL / Redis）"
 
-// lookupTemplate resolves the application's template spec through the catalog
-// domain, falling back to the built-in registry when the catalog service is
-// not wired. found=false covers unknown slugs.
-func (s *Service) lookupTemplate(ctx context.Context, templateID string) (catalog.Template, bool, error) {
-	templateID = strings.TrimSpace(templateID)
-	if templateID == "" {
+func (s *Service) lookupTemplate(ctx context.Context, slug string) (catalog.Template, bool, error) {
+	if slug == "" {
 		return catalog.Template{}, false, nil
 	}
-	if s.catalog != nil {
-		entry, found, err := s.catalog.Lookup(ctx, templateID)
-		if err != nil {
-			return catalog.Template{}, false, err
-		}
-		if found {
-			return entry.Spec, true, nil
-		}
-		return catalog.Template{}, false, nil
-	}
-	tmpl, found := catalog.Get(templateID)
-	return tmpl, found, nil
+	entry, found, err := s.catalog.Lookup(ctx, slug)
+	return entry.Spec, found, err
 }
 
 // backupSpecOf extracts the BackupSpec of a supported template.
@@ -119,78 +106,84 @@ func engineExtension(engine string) string {
 	}
 }
 
-// resolveEnv resolves an environment identifier (numeric ID or slug) against
-// the environments table, returning (id, slug, defaultClusterID) where the
-// default cluster comes from the M:N environment_clusters join table. An empty
-// string or "0" resolves the built-in default environment, falling back to
-// ("0", naming.DefaultEnvironmentSlug, "") when no environment row exists yet.
-func resolveEnv(tx *gorm.DB, envIDOrSlug string) (id, slug, defaultClusterID string, err error) {
-	envIDOrSlug = strings.TrimSpace(envIDOrSlug)
-	var row struct {
-		ID               string `gorm:"column:id"`
-		Slug             string `gorm:"column:slug"`
-		DefaultClusterID string `gorm:"column:default_cluster_id"`
-	}
-	if envIDOrSlug == "" || envIDOrSlug == "0" {
-		err = tx.Table("environments e").
-			Select("e.id, e.slug, ec.cluster_id AS default_cluster_id").
-			Joins("LEFT JOIN environment_clusters ec ON ec.environment_id = e.id AND ec.is_default = TRUE").
-			Where("e.is_default = ?", true).Limit(1).Take(&row).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "0", naming.DefaultEnvironmentSlug, "", nil
-		}
-		if err != nil {
-			return "", "", "", err
-		}
-		return row.ID, row.Slug, row.DefaultClusterID, nil
-	}
-	query := tx.Table("environments e").
-		Select("e.id, e.slug, ec.cluster_id AS default_cluster_id").
-		Joins("LEFT JOIN environment_clusters ec ON ec.environment_id = e.id AND ec.is_default = TRUE")
-	if store.ValidID(envIDOrSlug) {
-		query = query.Where("e.id = ?", envIDOrSlug)
-	} else {
-		query = query.Where("e.slug = ?", envIDOrSlug)
-	}
-	err = query.Limit(1).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", "", "", authorization.ErrNotFound
-	}
-	if err != nil {
-		return "", "", "", err
-	}
-	return row.ID, row.Slug, row.DefaultClusterID, nil
+type target struct {
+	ID, EnvironmentID, EnvironmentSlug, Slug, ClusterID, ImageRef string
+	RuntimeConfigRevision                                         int64
 }
 
-// objectKeyFor builds the object-store key of one backup payload. Non-default
-// environments embed environment_id so backups across environments never collide.
-func objectKeyFor(workspaceID, applicationID, environmentID, recordID, engine string) string {
-	if environmentID != "" && environmentID != "0" {
-		return fmt.Sprintf("backups/%s/%s/%s/%s.%s", workspaceID, applicationID, environmentID, recordID, engineExtension(engine))
+func resolveTarget(tx *gorm.DB, ws, app, id string, enabled bool) (target, error) {
+	var t target
+	if !store.ValidID(id) {
+		return t, authorization.ErrNotFound
 	}
-	return fmt.Sprintf("backups/%s/%s/%s.%s", workspaceID, applicationID, recordID, engineExtension(engine))
+	err := tx.Table("application_deployments d").Select("d.id,d.slug,d.environment_id,e.slug AS environment_slug,d.cluster_id").
+		Joins("JOIN environments e ON e.id=d.environment_id").
+		Where("d.workspace_id = ? AND d.application_id = ? AND d.id = ?", ws, app, id).Take(&t).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return t, authorization.ErrNotFound
+	}
+	if err != nil {
+		return t, err
+	}
+	if enabled {
+		slot, err := inventory.ResolveDeployment(tx, ws, app, t.EnvironmentID, t.Slug, true)
+		if err != nil {
+			return t, err
+		}
+		if slot.ID != id {
+			return t, authorization.ErrConflict
+		}
+	}
+	return t, nil
+}
+
+// A backup utility must use the same image, credentials and cluster as the
+// serving release. A newer failed rollout or a draft must never supply them.
+func servingTarget(tx *gorm.DB, ws, app, id string) (target, error) {
+	t, err := resolveTarget(tx, ws, app, id, true)
+	if err != nil {
+		return t, err
+	}
+	var release struct {
+		ImageRef              string
+		RuntimeConfigRevision int64
+	}
+	err = tx.Table("application_runtime_states s").Select("r.image_ref,r.runtime_config_revision").
+		Joins("JOIN application_releases r ON r.id=s.serving_release_id AND r.deployment_id=s.deployment_id AND r.application_id=s.application_id AND r.workspace_id=s.workspace_id AND r.environment_id=s.environment_id").
+		Where("s.workspace_id=? AND s.application_id=? AND s.deployment_id=? AND s.environment_id=? AND s.cluster_id=? AND s.desired_state='RUN' AND s.active_operation_id IS NULL AND r.image_ref<>''", ws, app, id, t.EnvironmentID, t.ClusterID).Take(&release).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return t, fmt.Errorf("%w: 目标部署没有可用的服务版本", authorization.ErrInvalid)
+	}
+	t.ImageRef, t.RuntimeConfigRevision = release.ImageRef, release.RuntimeConfigRevision
+	return t, err
+}
+
+func objectKeyFor(ws, app, deploymentID, recordID, engine string) string {
+	return fmt.Sprintf("backups/%s/%s/%s/%s.%s", ws, app, deploymentID, recordID, engineExtension(engine))
 }
 
 // policyView projects a policy row onto its public view.
 func policyView(row policyRecord) PolicyView {
 	return PolicyView{
 		ID: row.ID, WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID,
-		EnvironmentID: row.EnvironmentID, Engine: row.Engine, Enabled: row.Enabled,
+		EnvironmentID: row.EnvironmentID, DeploymentID: row.DeploymentID, Engine: row.Engine, Enabled: row.Enabled,
 		CronExpr: row.CronExpr, RetentionCount: row.RetentionCount, NextRunAt: row.NextRunAt,
-		LastRunAt: row.LastRunAt, Revision: row.Revision, UpdatedAt: row.UpdatedAt,
+		LastEvaluatedAt: row.LastEvaluatedAt, Revision: row.Revision, UpdatedAt: row.UpdatedAt,
 	}
 }
 
 // backupView projects a backup row onto its public view.
 func backupView(row backupRecord) BackupView {
 	var policyID string
+	trigger := TriggerManual
 	if row.PolicyID != nil {
 		policyID = *row.PolicyID
+		trigger = TriggerScheduled
 	}
 	return BackupView{
 		ID: row.ID, WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID,
-		EnvironmentID: row.EnvironmentID, PolicyID: policyID, ClusterID: row.ClusterID,
-		TriggerType: row.TriggerType, Engine: row.Engine, State: row.State,
+		EnvironmentID: row.EnvironmentID, DeploymentID: row.DeploymentID, PolicyID: policyID, ClusterID: row.ClusterID,
+		TriggerType: trigger, Engine: row.Engine, State: row.State,
 		ObjectKey: row.ObjectKey, SHA256: row.SHA256, ErrorMessage: row.ErrorMessage,
 		SizeBytes: row.SizeBytes, CreatedAt: row.CreatedAt, StartedAt: row.StartedAt,
 		FinishedAt: row.FinishedAt,
@@ -201,7 +194,7 @@ func backupView(row backupRecord) BackupView {
 func restoreView(row restoreRecord) RestoreView {
 	return RestoreView{
 		ID: row.ID, WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID,
-		EnvironmentID: row.EnvironmentID, BackupID: row.BackupID, ClusterID: row.ClusterID,
+		EnvironmentID: row.EnvironmentID, DeploymentID: row.DeploymentID, BackupID: row.BackupID, ClusterID: row.ClusterID,
 		Engine: row.Engine, State: row.State, ErrorMessage: row.ErrorMessage,
 		CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt,
 	}
@@ -218,34 +211,23 @@ func truncateMessage(message string, limit int) string {
 }
 
 // rejectIfBusy fails with ErrBusy while any backup or restore of the
-// application in the target environment is still QUEUED or RUNNING. Callers
+// application in the target deployment is still QUEUED or RUNNING. Callers
 // must already serialize concurrent mutations on the applications row lock.
-func rejectIfBusy(tx *gorm.DB, applicationID, envID string) error {
+func rejectIfBusy(tx *gorm.DB, applicationID, deploymentID string) error {
 	var active int64
-	if err := tx.Model(&backupRecord{}).Where("application_id = ? AND environment_id = ? AND state IN ('QUEUED','RUNNING')", applicationID, envID).Count(&active).Error; err != nil {
+	if err := tx.Model(&backupRecord{}).Where("application_id = ? AND deployment_id = ? AND state IN ('QUEUED','RUNNING')", applicationID, deploymentID).Count(&active).Error; err != nil {
 		return err
 	}
 	if active > 0 {
 		return ErrBusy
 	}
-	if err := tx.Model(&restoreRecord{}).Where("application_id = ? AND environment_id = ? AND state IN ('QUEUED','RUNNING')", applicationID, envID).Count(&active).Error; err != nil {
+	if err := tx.Model(&restoreRecord{}).Where("application_id = ? AND deployment_id = ? AND state IN ('QUEUED','RUNNING')", applicationID, deploymentID).Count(&active).Error; err != nil {
 		return err
 	}
 	if active > 0 {
 		return ErrBusy
 	}
 	return nil
-}
-
-// placementSnapshot is the minimal placement_snapshot projection used to
-// recover the frozen cluster of the latest release. The JSON key matches the
-// deployment domain's Placement.ClusterID serialization.
-type placementSnapshot struct {
-	ClusterID string `json:"clusterId"`
-}
-
-type releasePlacementRow struct {
-	Placement placementSnapshot `gorm:"column:placement_snapshot;type:jsonb;serializer:json"`
 }
 
 // lockApplication locks the applications row FOR UPDATE so concurrent
@@ -261,65 +243,17 @@ func lockApplication(tx *gorm.DB, workspaceID, applicationID string) (model.Appl
 	return application, err
 }
 
-// resolveClusterID finds where the application runs in the target environment:
-// the frozen runtime-state cluster for (application_id, environment_id) first,
-// then the latest release's placement snapshot in that environment, then the
-// environment's default cluster from environment_clusters, and finally the
-// default environment's default cluster when no environment row matched.
-// authorization.ErrInvalid means no runtime cluster has ever been configured.
-func resolveClusterID(tx *gorm.DB, workspaceID, applicationID, envID, envDefaultClusterID string) (string, error) {
-	var state struct {
-		ClusterID *string `gorm:"column:cluster_id"`
-	}
-	err := tx.Table("application_runtime_states").Select("cluster_id").
-		Where("workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, envID).Take(&state).Error
-	if err == nil && state.ClusterID != nil && *state.ClusterID != "" {
-		return *state.ClusterID, nil
-	}
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", err
-	}
-	var release releasePlacementRow
-	err = tx.Table("application_releases").Select("placement_snapshot").
-		Where("workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, envID).
-		Order("id DESC").Limit(1).Take(&release).Error
-	if err == nil && release.Placement.ClusterID != "" {
-		return release.Placement.ClusterID, nil
-	}
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", err
-	}
-	if envDefaultClusterID != "" && envDefaultClusterID != "0" {
-		return envDefaultClusterID, nil
-	}
-	env, err := inventory.ResolveDefaultEnvironment(tx)
-	if errors.Is(err, authorization.ErrNotFound) || (err == nil && env.DefaultClusterID == "") {
-		return "", fmt.Errorf("%w: 尚未配置运行集群，无法执行数据库备份任务", authorization.ErrInvalid)
-	}
-	if err != nil {
-		return "", err
-	}
-	return env.DefaultClusterID, nil
-}
-
-// GetPolicy reports backup support for the application's template and the
-// currently configured policy in the default environment. Requires runtime:read.
-func (s *Service) GetPolicy(ctx context.Context, p authorization.Principal, workspaceID, applicationID string) (PolicySupport, error) {
-	return s.GetPolicyForEnv(ctx, p, workspaceID, applicationID, "")
-}
-
-// GetPolicyForEnv reports backup support for the application's template and
-// the currently configured policy in the specified environment. Requires
+// GetPolicy reports backup support for the application's template and
+// the currently configured policy in the specified deployment. Requires
 // runtime:read.
-func (s *Service) GetPolicyForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string) (PolicySupport, error) {
+func (s *Service) GetPolicy(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID string) (PolicySupport, error) {
 	var out PolicySupport
 	err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
 		application, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeRead)
 		if err != nil {
 			return err
 		}
-		envID, _, _, err := resolveEnv(tx, envIDOrSlug)
-		if err != nil {
+		if _, err := resolveTarget(tx, workspaceID, applicationID, deploymentID, false); err != nil {
 			return err
 		}
 		tmpl, found, err := s.lookupTemplate(ctx, application.TemplateID)
@@ -333,7 +267,7 @@ func (s *Service) GetPolicyForEnv(ctx context.Context, p authorization.Principal
 		}
 		out = PolicySupport{Supported: true, Engine: spec.Engine}
 		var row policyRecord
-		err = tx.First(&row, "workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, envID).Error
+		err = tx.First(&row, "workspace_id = ? AND application_id = ? AND deployment_id = ?", workspaceID, applicationID, deploymentID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
@@ -361,22 +295,19 @@ func nextRunAfter(expr string, now time.Time) (*time.Time, error) {
 	return &next, nil
 }
 
-// SavePolicy creates or updates the application's backup policy in the default
-// environment with an optimistic revision lock. Requires runtime:write.
-func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, input SavePolicyInput) (PolicyView, error) {
-	return s.SavePolicyForEnv(ctx, p, workspaceID, applicationID, "", input)
-}
-
-// SavePolicyForEnv creates or updates the application's backup policy in the
-// specified environment with an optimistic revision lock. Requires runtime:write.
-func (s *Service) SavePolicyForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, input SavePolicyInput) (PolicyView, error) {
+// SavePolicy creates or updates the application's backup policy in the
+// specified deployment with an optimistic revision lock. Requires runtime:write.
+func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID string, input SavePolicyInput) (PolicyView, error) {
 	var out PolicyView
 	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
 		application, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeWrite)
 		if err != nil {
 			return err
 		}
-		envID, _, _, err := resolveEnv(tx, envIDOrSlug)
+		if _, err := lockApplication(tx, workspaceID, applicationID); err != nil {
+			return err
+		}
+		slot, err := resolveTarget(tx, workspaceID, applicationID, deploymentID, input.Enabled)
 		if err != nil {
 			return err
 		}
@@ -401,7 +332,7 @@ func (s *Service) SavePolicyForEnv(ctx context.Context, p authorization.Principa
 			}
 		}
 		var row policyRecord
-		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, envID).Error
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "workspace_id = ? AND application_id = ? AND deployment_id = ?", workspaceID, applicationID, deploymentID).Error
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
 			if input.ExpectedRevision != 0 {
@@ -413,7 +344,7 @@ func (s *Service) SavePolicyForEnv(ctx context.Context, p authorization.Principa
 			}
 			row = policyRecord{
 				ID: id, WorkspaceID: workspaceID, ApplicationID: applicationID,
-				EnvironmentID: envID, Engine: spec.Engine, Enabled: input.Enabled,
+				EnvironmentID: slot.EnvironmentID, DeploymentID: deploymentID, Engine: spec.Engine, Enabled: input.Enabled,
 				CronExpr: input.CronExpr, RetentionCount: input.RetentionCount,
 				NextRunAt: next, Revision: 1,
 			}
@@ -436,7 +367,7 @@ func (s *Service) SavePolicyForEnv(ctx context.Context, p authorization.Principa
 				return err
 			}
 		}
-		if err := audit.Record(tx, current.UserID, "application.backup.policy.save", "database_backup_policy", row.ID, &workspaceID, &applicationID); err != nil {
+		if err := audit.RecordWithMetadata(tx, current.UserID, "application.backup.policy.save", "database_backup_policy", row.ID, &workspaceID, &applicationID, map[string]any{"deployment_id": deploymentID}); err != nil {
 			return err
 		}
 		out = policyView(row)
@@ -445,26 +376,17 @@ func (s *Service) SavePolicyForEnv(ctx context.Context, p authorization.Principa
 	return out, err
 }
 
-// CreateBackup queues one manual backup for the application in the default
-// environment. Requires runtime:write and a configured object store.
-func (s *Service) CreateBackup(ctx context.Context, p authorization.Principal, workspaceID, applicationID string) (BackupView, error) {
-	return s.CreateBackupForEnv(ctx, p, workspaceID, applicationID, "")
-}
-
-// CreateBackupForEnv queues one manual backup for the application in the
-// specified environment. Requires runtime:write and a configured object store;
-// at most one backup or restore may be active per (application, environment).
-func (s *Service) CreateBackupForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string) (BackupView, error) {
+// CreateBackup queues one manual backup for the application in the
+// specified deployment. Requires runtime:write and a configured object store;
+// at most one backup or restore may be active per deployment.
+func (s *Service) CreateBackup(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID string) (BackupView, error) {
 	var out BackupView
 	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
 		application, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeWrite)
 		if err != nil {
 			return err
 		}
-		envID, _, envDefaultClusterID, err := resolveEnv(tx, envIDOrSlug)
-		if err != nil {
-			return err
-		}
+
 		tmpl, found, err := s.lookupTemplate(ctx, application.TemplateID)
 		if err != nil {
 			return err
@@ -479,11 +401,11 @@ func (s *Service) CreateBackupForEnv(ctx context.Context, p authorization.Princi
 		if _, err := lockApplication(tx, workspaceID, applicationID); err != nil {
 			return err
 		}
-		clusterID, err := resolveClusterID(tx, workspaceID, applicationID, envID, envDefaultClusterID)
+		slot, err := servingTarget(tx, workspaceID, applicationID, deploymentID)
 		if err != nil {
 			return err
 		}
-		if err := rejectIfBusy(tx, applicationID, envID); err != nil {
+		if err := rejectIfBusy(tx, applicationID, deploymentID); err != nil {
 			return err
 		}
 		// The object key embeds the record id, so the id is reserved from the
@@ -494,13 +416,13 @@ func (s *Service) CreateBackupForEnv(ctx context.Context, p authorization.Princi
 		}
 		row := backupRecord{
 			ID: id, WorkspaceID: workspaceID, ApplicationID: applicationID,
-			EnvironmentID: envID, ClusterID: clusterID, TriggerType: TriggerManual, Engine: spec.Engine,
-			State: StateQueued, ObjectKey: objectKeyFor(workspaceID, applicationID, envID, id, spec.Engine),
+			EnvironmentID: slot.EnvironmentID, DeploymentID: deploymentID, ClusterID: slot.ClusterID, Engine: spec.Engine,
+			State: StateQueued, ObjectKey: objectKeyFor(workspaceID, applicationID, deploymentID, id, spec.Engine),
 		}
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
-		if err := audit.Record(tx, current.UserID, "application.backup.create", "database_backup", row.ID, &workspaceID, &applicationID); err != nil {
+		if err := audit.RecordWithMetadata(tx, current.UserID, "application.backup.create", "database_backup", row.ID, &workspaceID, &applicationID, map[string]any{"deployment_id": deploymentID}); err != nil {
 			return err
 		}
 		out = backupView(row)
@@ -509,31 +431,24 @@ func (s *Service) CreateBackupForEnv(ctx context.Context, p authorization.Princi
 	return out, err
 }
 
-// ListBackups returns the application's backups in the default environment
-// (newest first), excluding rows already removed by retention or deletion.
-func (s *Service) ListBackups(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, limit int, cursor string) (BackupPage, error) {
-	return s.ListBackupsForEnv(ctx, p, workspaceID, applicationID, "", limit, cursor)
-}
-
-// ListBackupsForEnv returns the application's backups in the specified
-// environment (newest first), excluding DELETED rows. Requires runtime:read.
-func (s *Service) ListBackupsForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, limit int, cursor string) (BackupPage, error) {
+// ListBackups returns the application's backups in the specified
+// deployment (newest first), excluding DELETED rows. Requires runtime:read.
+func (s *Service) ListBackups(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID string, limit int, cursor string) (BackupPage, error) {
 	result := BackupPage{Items: []BackupView{}}
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeRead); err != nil {
 			return err
 		}
-		envID, _, _, err := resolveEnv(tx, envIDOrSlug)
-		if err != nil {
+		if _, err := resolveTarget(tx, workspaceID, applicationID, deploymentID, false); err != nil {
 			return err
 		}
-		scope := "database-backups:" + workspaceID + ":" + applicationID + ":" + envID
+		scope := "database-backups:" + workspaceID + ":" + applicationID + ":" + deploymentID
 		bound, after, err := store.ParseIDPage(limit, cursor, scope)
 		if err != nil {
 			return authorization.ErrInvalid
 		}
 		query := tx.Model(&backupRecord{}).
-			Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND state <> ?", workspaceID, applicationID, envID, StateDeleted)
+			Where("workspace_id = ? AND application_id = ? AND deployment_id = ? AND state <> ?", workspaceID, applicationID, deploymentID, StateDeleted)
 		if after != "" {
 			// Descending cursor: the next page continues strictly below the
 			// last returned id (no offset scans).
@@ -555,32 +470,28 @@ func (s *Service) ListBackupsForEnv(ctx context.Context, p authorization.Princip
 	return result, err
 }
 
-// DeleteBackup removes one backup payload in the default environment from the
-// object store and marks the row DELETED. Requires runtime:write.
-func (s *Service) DeleteBackup(ctx context.Context, p authorization.Principal, workspaceID, applicationID, backupID string) error {
-	return s.DeleteBackupForEnv(ctx, p, workspaceID, applicationID, "", backupID)
-}
-
-// DeleteBackupForEnv removes one backup payload in the specified environment
+// DeleteBackup removes one backup payload in the specified deployment
 // from the object store and marks the row DELETED. Active tasks are refused;
 // repeated deletion is idempotent. Requires runtime:write.
-func (s *Service) DeleteBackupForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug, backupID string) error {
+func (s *Service) DeleteBackup(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID, backupID string) error {
 	if !store.ValidID(backupID) {
 		return authorization.ErrInvalid
 	}
 	var objectKey string
 	var actorID string
-	err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
+	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeWrite); err != nil {
 			return err
 		}
-		envID, _, _, err := resolveEnv(tx, envIDOrSlug)
-		if err != nil {
+		if _, err := lockApplication(tx, workspaceID, applicationID); err != nil {
+			return err
+		}
+		if _, err := resolveTarget(tx, workspaceID, applicationID, deploymentID, false); err != nil {
 			return err
 		}
 		var row backupRecord
-		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			First(&row, "id = ? AND workspace_id = ? AND application_id = ? AND environment_id = ?", backupID, workspaceID, applicationID, envID).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			First(&row, "id = ? AND workspace_id = ? AND application_id = ? AND deployment_id = ?", backupID, workspaceID, applicationID, deploymentID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return authorization.ErrNotFound
 		}
@@ -591,6 +502,13 @@ func (s *Service) DeleteBackupForEnv(ctx context.Context, p authorization.Princi
 			return nil
 		}
 		if row.State == StateQueued || row.State == StateRunning {
+			return ErrBusy
+		}
+		var active int64
+		if err := tx.Model(&restoreRecord{}).Where("backup_id=? AND state IN ('QUEUED','RUNNING')", backupID).Count(&active).Error; err != nil {
+			return err
+		}
+		if active > 0 {
 			return ErrBusy
 		}
 		objectKey = row.ObjectKey
@@ -617,20 +535,14 @@ func (s *Service) DeleteBackupForEnv(ctx context.Context, p authorization.Princi
 		if result.RowsAffected == 0 {
 			return nil // another deletion path already finalized the row
 		}
-		return audit.Record(tx, actorID, "application.backup.delete", "database_backup", backupID, &workspaceID, &applicationID)
+		return audit.RecordWithMetadata(tx, actorID, "application.backup.delete", "database_backup", backupID, &workspaceID, &applicationID, map[string]any{"deployment_id": deploymentID})
 	})
 }
 
-// CreateRestore queues a one-click restore of a succeeded backup in the
-// default environment after confirming the application name. Requires runtime:write.
-func (s *Service) CreateRestore(ctx context.Context, p authorization.Principal, workspaceID, applicationID, backupID, confirmation string) (RestoreView, error) {
-	return s.CreateRestoreForEnv(ctx, p, workspaceID, applicationID, "", backupID, confirmation)
-}
-
-// CreateRestoreForEnv queues a one-click restore of a succeeded backup within
-// the specified environment after the user typed the application name as
+// CreateRestore queues a one-click restore of a succeeded backup within
+// the specified deployment after the user typed the application name as
 // confirmation. Requires runtime:write.
-func (s *Service) CreateRestoreForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug, backupID, confirmation string) (RestoreView, error) {
+func (s *Service) CreateRestore(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID, backupID, confirmation string) (RestoreView, error) {
 	if !store.ValidID(backupID) {
 		return RestoreView{}, fmt.Errorf("%w: 备份不存在或不可恢复", authorization.ErrInvalid)
 	}
@@ -640,32 +552,36 @@ func (s *Service) CreateRestoreForEnv(ctx context.Context, p authorization.Princ
 		if err != nil {
 			return err
 		}
-		envID, _, envDefaultClusterID, err := resolveEnv(tx, envIDOrSlug)
-		if err != nil {
-			return err
-		}
+
 		if strings.TrimSpace(confirmation) != application.Name {
 			return fmt.Errorf("%w: 恢复确认失败：请输入准确的应用名称以确认覆盖当前数据", authorization.ErrInvalid)
 		}
+		if s.store == nil {
+			return ErrUnavailable
+		}
+		if !store.ValidID(deploymentID) {
+			return authorization.ErrNotFound
+		}
+		if _, err := lockApplication(tx, workspaceID, applicationID); err != nil {
+			return err
+		}
 		var backup backupRecord
-		err = tx.First(&backup, "id = ? AND workspace_id = ? AND application_id = ? AND environment_id = ?", backupID, workspaceID, applicationID, envID).Error
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&backup, "id = ? AND workspace_id = ? AND application_id = ? AND deployment_id = ?", backupID, workspaceID, applicationID, deploymentID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && (backup.State != StateSucceeded || backup.ObjectKey == "" || backup.SHA256 == "")) {
 			return fmt.Errorf("%w: 备份不存在或尚未完成，无法恢复", authorization.ErrInvalid)
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := lockApplication(tx, workspaceID, applicationID); err != nil {
+		if err := rejectIfBusy(tx, applicationID, deploymentID); err != nil {
 			return err
 		}
-		if err := rejectIfBusy(tx, applicationID, envID); err != nil {
+		slot, err := servingTarget(tx, workspaceID, applicationID, deploymentID)
+		if err != nil {
 			return err
 		}
-		clusterID := backup.ClusterID
-		if clusterID == "" {
-			if clusterID, err = resolveClusterID(tx, workspaceID, applicationID, envID, envDefaultClusterID); err != nil {
-				return err
-			}
+		if slot.ClusterID != backup.ClusterID || slot.EnvironmentID != backup.EnvironmentID {
+			return authorization.ErrConflict
 		}
 		id, err := store.NextID(tx, "database_restores")
 		if err != nil {
@@ -673,13 +589,13 @@ func (s *Service) CreateRestoreForEnv(ctx context.Context, p authorization.Princ
 		}
 		row := restoreRecord{
 			ID: id, WorkspaceID: workspaceID, ApplicationID: applicationID,
-			EnvironmentID: envID, BackupID: backup.ID, ClusterID: clusterID,
+			EnvironmentID: slot.EnvironmentID, DeploymentID: deploymentID, BackupID: backup.ID, ClusterID: slot.ClusterID,
 			Engine: backup.Engine, State: StateQueued,
 		}
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
-		if err := audit.RecordWithMetadata(tx, current.UserID, "application.backup.restore", "database_restore", row.ID, &workspaceID, &applicationID, map[string]any{"backup_id": backup.ID}); err != nil {
+		if err := audit.RecordWithMetadata(tx, current.UserID, "application.backup.restore", "database_restore", row.ID, &workspaceID, &applicationID, map[string]any{"backup_id": backup.ID, "deployment_id": deploymentID}); err != nil {
 			return err
 		}
 		out = restoreView(row)
@@ -688,31 +604,24 @@ func (s *Service) CreateRestoreForEnv(ctx context.Context, p authorization.Princ
 	return out, err
 }
 
-// ListRestores returns the application's restore history in the default
-// environment (newest first). Requires runtime:read.
-func (s *Service) ListRestores(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, limit int, cursor string) (RestorePage, error) {
-	return s.ListRestoresForEnv(ctx, p, workspaceID, applicationID, "", limit, cursor)
-}
-
-// ListRestoresForEnv returns the application's restore history in the
-// specified environment (newest first). Requires runtime:read.
-func (s *Service) ListRestoresForEnv(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug string, limit int, cursor string) (RestorePage, error) {
+// ListRestores returns the application's restore history in the
+// specified deployment (newest first). Requires runtime:read.
+func (s *Service) ListRestores(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID string, limit int, cursor string) (RestorePage, error) {
 	result := RestorePage{Items: []RestoreView{}}
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeRead); err != nil {
 			return err
 		}
-		envID, _, _, err := resolveEnv(tx, envIDOrSlug)
-		if err != nil {
+		if _, err := resolveTarget(tx, workspaceID, applicationID, deploymentID, false); err != nil {
 			return err
 		}
-		scope := "database-restores:" + workspaceID + ":" + applicationID + ":" + envID
+		scope := "database-restores:" + workspaceID + ":" + applicationID + ":" + deploymentID
 		bound, after, err := store.ParseIDPage(limit, cursor, scope)
 		if err != nil {
 			return authorization.ErrInvalid
 		}
 		query := tx.Model(&restoreRecord{}).
-			Where("workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, envID)
+			Where("workspace_id = ? AND application_id = ? AND deployment_id = ?", workspaceID, applicationID, deploymentID)
 		if after != "" {
 			query = query.Where("id < ?", after)
 		}
@@ -748,7 +657,7 @@ func (s *Service) ScheduleDue(ctx context.Context, now time.Time, limit int) (in
 	}
 	created := 0
 	for _, candidate := range candidates {
-		n, err := s.scheduleOne(ctx, candidate.ID, now.UTC())
+		n, err := s.scheduleOne(ctx, candidate, now.UTC())
 		if err != nil {
 			return created, err
 		}
@@ -760,11 +669,18 @@ func (s *Service) ScheduleDue(ctx context.Context, now time.Time, limit int) (in
 // scheduleOne locks one due policy (SKIP LOCKED so concurrent sweepers never
 // duplicate work), advances its schedule and queues the backup when the
 // application can accept one.
-func (s *Service) scheduleOne(ctx context.Context, policyID string, now time.Time) (int, error) {
+func (s *Service) scheduleOne(ctx context.Context, candidate policyRecord, now time.Time) (int, error) {
 	created := 0
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var app model.Application
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Take(&app, "workspace_id=? AND id=?", candidate.WorkspaceID, candidate.ApplicationID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
 		var row policyRecord
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).First(&row, "id = ?", policyID).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).First(&row, "id = ? AND application_id = ?", candidate.ID, candidate.ApplicationID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil // deleted between the scan and the lock
 		}
@@ -785,33 +701,23 @@ func (s *Service) scheduleOne(ctx context.Context, policyID string, now time.Tim
 			return nil
 		}
 		if err := tx.Model(&policyRecord{}).Where("id = ?", row.ID).
-			Updates(map[string]any{"last_run_at": now, "next_run_at": next}).Error; err != nil {
+			Updates(map[string]any{"last_evaluated_at": now, "next_run_at": next}).Error; err != nil {
 			return err
 		}
-		if _, err := lockApplication(tx, row.WorkspaceID, row.ApplicationID); err != nil {
-			if errors.Is(err, authorization.ErrNotFound) {
-				return nil // application deleted; the schedule still advanced
-			}
-			return err
+		if app.Status != model.ResourceActive || s.store == nil {
+			return nil
 		}
-		envID, _, envDefaultClusterID, err := resolveEnv(tx, row.EnvironmentID)
-		if err != nil {
-			if errors.Is(err, authorization.ErrNotFound) {
-				return nil // environment deleted; the schedule still advanced
-			}
-			return err
-		}
-		if err := rejectIfBusy(tx, row.ApplicationID, envID); err != nil {
+		if err := rejectIfBusy(tx, row.ApplicationID, row.DeploymentID); err != nil {
 			if errors.Is(err, ErrBusy) {
 				return nil
 			}
 			return err
 		}
-		clusterID, err := resolveClusterID(tx, row.WorkspaceID, row.ApplicationID, envID, envDefaultClusterID)
+		slot, err := servingTarget(tx, row.WorkspaceID, row.ApplicationID, row.DeploymentID)
 		if err != nil {
-			// No runtime cluster configured: skip creation instead of failing
-			// the whole sweep; the next due run retries.
-			if errors.Is(err, authorization.ErrInvalid) {
+			// Skip when the deployment cannot currently run a backup so the sweep
+			// keeps advancing; the next due run retries.
+			if errors.Is(err, authorization.ErrInvalid) || errors.Is(err, authorization.ErrNotFound) || errors.Is(err, authorization.ErrConflict) {
 				return nil
 			}
 			return err
@@ -823,15 +729,15 @@ func (s *Service) scheduleOne(ctx context.Context, policyID string, now time.Tim
 		policyID := row.ID
 		backup := backupRecord{
 			ID: id, WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID,
-			EnvironmentID: envID, PolicyID: &policyID, ClusterID: clusterID, TriggerType: TriggerScheduled,
+			EnvironmentID: slot.EnvironmentID, DeploymentID: row.DeploymentID, PolicyID: &policyID, ClusterID: slot.ClusterID,
 			Engine: row.Engine, State: StateQueued,
-			ObjectKey: objectKeyFor(row.WorkspaceID, row.ApplicationID, envID, id, row.Engine),
+			ObjectKey: objectKeyFor(row.WorkspaceID, row.ApplicationID, row.DeploymentID, id, row.Engine),
 		}
 		if err := tx.Create(&backup).Error; err != nil {
 			return err
 		}
 		created = 1
-		return nil
+		return audit.RecordWithMetadata(tx, "", "application.backup.create", "database_backup", backup.ID, &row.WorkspaceID, &row.ApplicationID, map[string]any{"deployment_id": row.DeploymentID, "policy_id": row.ID})
 	})
 	return created, err
 }
@@ -909,77 +815,35 @@ func (s *Service) ClaimPending(ctx context.Context, clusterID string, limit int)
 }
 
 // taskIdentity returns the common coordinates of a claimed task.
-func (t claimedTask) taskIdentity() (recordID, workspaceID, applicationID, environmentID, engine, clusterID string) {
+func (t claimedTask) taskIdentity() (recordID, workspaceID, applicationID, deploymentID, engine, clusterID string) {
 	if t.action == ActionBackup {
 		row := *t.backup
-		return row.ID, row.WorkspaceID, row.ApplicationID, row.EnvironmentID, row.Engine, row.ClusterID
+		return row.ID, row.WorkspaceID, row.ApplicationID, row.DeploymentID, row.Engine, row.ClusterID
 	}
 	row := *t.restore
-	return row.ID, row.WorkspaceID, row.ApplicationID, row.EnvironmentID, row.Engine, row.ClusterID
+	return row.ID, row.WorkspaceID, row.ApplicationID, row.DeploymentID, row.Engine, row.ClusterID
 }
 
-// engineDefaults are the fallback image references when neither the latest
-// release nor the template provides one.
-var engineDefaults = map[string]string{
-	catalog.BackupEnginePostgres: "docker.io/library/postgres:18-alpine",
-	catalog.BackupEngineMySQL:    "docker.io/library/mysql:8.4",
-	catalog.BackupEngineRedis:    "docker.io/library/redis:8-alpine",
-}
-
-// templateImageRef renders the template's image ({{version}} substituted with
-// the default version) and falls back to the engine default.
-func templateImageRef(tmpl catalog.Template, engine string) string {
-	version := tmpl.DefaultVersion
-	if tmpl.ImageTemplate != "" && version != "" {
-		return strings.ReplaceAll(tmpl.ImageTemplate, "{{version}}", version)
-	}
-	if ref, ok := engineDefaults[engine]; ok {
-		return ref
-	}
-	return ""
-}
-
-// latestReleaseImageRef returns the application's newest release image in the
-// target environment when one exists and carries an image_ref.
-func latestReleaseImageRef(tx *gorm.DB, workspaceID, applicationID, envID string) (string, error) {
-	var row struct {
-		ImageRef string `gorm:"column:image_ref"`
-	}
-	err := tx.Table("application_releases").Select("image_ref").
-		Where("workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, envID).
-		Order("id DESC").Limit(1).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return row.ImageRef, nil
-}
-
-// buildDispatch materializes one claimed task into a worker dispatch,
-// including the signed transfer grant and the database credentials from the
-// latest confirmed runtime configuration in the task's environment.
 func (s *Service) buildDispatch(ctx context.Context, task claimedTask, now time.Time) (WorkerDispatch, error) {
-	recordID, workspaceID, applicationID, taskEnvID, engine, _ := task.taskIdentity()
+	recordID, workspaceID, applicationID, deploymentID, engine, clusterID := task.taskIdentity()
 	taskID, err := security.NewID("dbtask")
 	if err != nil {
 		return WorkerDispatch{}, err
 	}
 	var objectKey, expectedSHA256 string
-	switch task.action {
-	case ActionBackup:
-		objectKey = task.backup.ObjectKey
-	case ActionRestore:
-		var backup backupRecord
-		err := s.db.WithContext(ctx).First(&backup, "id = ?", task.restore.BackupID).Error
-		if err != nil {
-			return WorkerDispatch{}, fmt.Errorf("加载备份记录失败: %w", err)
-		}
-		objectKey, expectedSHA256 = backup.ObjectKey, backup.SHA256
-	}
 	var dispatch WorkerDispatch
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		switch task.action {
+		case ActionBackup:
+			objectKey = task.backup.ObjectKey
+		case ActionRestore:
+			var backup backupRecord
+			err := tx.First(&backup, "id = ? AND workspace_id = ? AND application_id = ? AND deployment_id = ? AND state = ?", task.restore.BackupID, workspaceID, applicationID, deploymentID, StateSucceeded).Error
+			if err != nil {
+				return fmt.Errorf("加载备份记录失败: %w", err)
+			}
+			objectKey, expectedSHA256 = backup.ObjectKey, backup.SHA256
+		}
 		var workspace model.Workspace
 		if err := tx.First(&workspace, "id = ?", workspaceID).Error; err != nil {
 			return fmt.Errorf("加载工作空间失败: %w", err)
@@ -991,7 +855,7 @@ func (s *Service) buildDispatch(ctx context.Context, task claimedTask, now time.
 			}
 			return err
 		}
-		envID, envSlug, _, err := resolveEnv(tx, taskEnvID)
+		slot, err := servingTarget(tx, workspaceID, applicationID, deploymentID)
 		if err != nil {
 			return fmt.Errorf("加载部署环境失败: %w", err)
 		}
@@ -1009,31 +873,20 @@ func (s *Service) buildDispatch(ctx context.Context, task claimedTask, now time.
 		if s.runtimeConfigs == nil {
 			return errors.New("运行配置服务不可用")
 		}
-		revision, confirmed, err := s.runtimeConfigs.LatestRevisionForSlot(tx, workspaceID, applicationID, envID, "")
-		if err != nil {
-			return fmt.Errorf("加载运行配置失败: %w", err)
+		if slot.ClusterID != clusterID || spec.Engine != engine {
+			return authorization.ErrConflict
 		}
-		if !confirmed || revision <= 0 {
-			return errors.New("运行配置尚未确认，无法执行数据库备份任务")
-		}
-		materialized, err := s.runtimeConfigs.MaterializeForDeploymentSlot(tx, workspaceID, applicationID, envID, "", revision)
+		materialized, err := s.runtimeConfigs.MaterializeForDeploymentSlot(tx, workspaceID, applicationID, slot.EnvironmentID, slot.Slug, slot.RuntimeConfigRevision)
 		if err != nil {
 			return fmt.Errorf("物化运行配置失败: %w", err)
-		}
-		imageRef, err := latestReleaseImageRef(tx, workspaceID, applicationID, envID)
-		if err != nil {
-			return err
-		}
-		if imageRef == "" {
-			imageRef = templateImageRef(tmpl, engine)
 		}
 		token, err := s.signTransferToken(transferClaims{
 			Action:        task.action,
 			RecordID:      recordID,
 			WorkspaceID:   workspaceID,
-			ApplicationID: applicationID,
-			ObjectKey:     objectKey,
-			ExpiresUnix:   now.Add(TransferTokenLifetime).Unix(),
+			ApplicationID: applicationID, DeploymentID: deploymentID,
+			ObjectKey:   objectKey,
+			ExpiresUnix: now.Add(TransferTokenLifetime).Unix(),
 		})
 		if err != nil {
 			return err
@@ -1043,18 +896,18 @@ func (s *Service) buildDispatch(ctx context.Context, task claimedTask, now time.
 			transferPath = TransferDownloadPath
 		}
 		dispatch = WorkerDispatch{
-			TaskID:          taskID,
-			RecordID:        recordID,
-			Action:          task.action,
-			WorkspaceID:     workspaceID,
-			ApplicationID:   applicationID,
-			EnvironmentID:   envID,
-			EnvironmentSlug: envSlug,
+			TaskID:        taskID,
+			RecordID:      recordID,
+			Action:        task.action,
+			WorkspaceID:   workspaceID,
+			ApplicationID: applicationID,
+			EnvironmentID: slot.EnvironmentID, DeploymentID: deploymentID,
+			EnvironmentSlug: slot.EnvironmentSlug,
 			SpaceSlug:       workspace.Slug,
 			AppName:         application.Name,
 			Engine:          engine,
-			ImageRef:        imageRef,
-			TargetHost:      application.Name + "-default",
+			ImageRef:        slot.ImageRef,
+			TargetHost:      application.Name + "-" + slot.Slug,
 			TargetPort:      spec.Port,
 			DBUsername:      materialized.Variables[spec.UsernameVar],
 			DBPassword:      []byte(materialized.Variables[spec.PasswordVar]),
@@ -1104,7 +957,7 @@ func (s *Service) CompleteTask(ctx context.Context, clusterID string, completion
 	if !store.ValidID(completion.RecordID) {
 		return authorization.ErrInvalid
 	}
-	pruneWorkspace, pruneApplication, pruneEnvID := "", "", ""
+	pruneWorkspace, pruneApplication, pruneDeploymentID := "", "", ""
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := time.Now().UTC()
 		switch completion.Action {
@@ -1147,7 +1000,7 @@ func (s *Service) CompleteTask(ctx context.Context, clusterID string, completion
 					}).Error; err != nil {
 					return err
 				}
-				pruneWorkspace, pruneApplication, pruneEnvID = row.WorkspaceID, row.ApplicationID, row.EnvironmentID
+				pruneWorkspace, pruneApplication, pruneDeploymentID = row.WorkspaceID, row.ApplicationID, row.DeploymentID
 				return nil
 			}
 			return tx.Model(&backupRecord{}).Where("id = ?", row.ID).
@@ -1189,24 +1042,35 @@ func (s *Service) CompleteTask(ctx context.Context, clusterID string, completion
 	}
 	if pruneWorkspace != "" {
 		// Retention is a background nicety: never fail the completion over it.
-		s.pruneRetention(ctx, pruneWorkspace, pruneApplication, pruneEnvID)
+		s.pruneRetention(ctx, pruneWorkspace, pruneApplication, pruneDeploymentID)
 	}
 	return nil
 }
 
 // pruneRetention keeps the newest RetentionCount SUCCEEDED backups of the
-// application within the target environment and removes older ones (object plus
+// application within the target deployment and removes older ones (object plus
 // row bookkeeping). Best-effort: called after a successful backup completion,
 // errors are swallowed and repaired by the next completion.
-func (s *Service) pruneRetention(ctx context.Context, workspaceID, applicationID, environmentID string) {
-	_ = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+func (s *Service) pruneRetention(ctx context.Context, workspaceID, applicationID, deploymentID string) {
+	type staleItem struct {
+		id  string
+		key string
+	}
+	var staleItems []staleItem
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := lockApplication(tx, workspaceID, applicationID); err != nil {
+			return err
+		}
+		if err := rejectIfBusy(tx, applicationID, deploymentID); err != nil {
+			return err
+		}
 		var policy policyRecord
-		err := tx.First(&policy, "workspace_id = ? AND application_id = ? AND environment_id = ?", workspaceID, applicationID, environmentID).Error
+		err := tx.First(&policy, "workspace_id = ? AND application_id = ? AND deployment_id = ?", workspaceID, applicationID, deploymentID).Error
 		if err != nil {
 			return err // no policy, nothing to enforce
 		}
 		var rows []backupRecord
-		if err := tx.Where("workspace_id = ? AND application_id = ? AND environment_id = ? AND state = ?", workspaceID, applicationID, environmentID, StateSucceeded).
+		if err := tx.Where("workspace_id = ? AND application_id = ? AND deployment_id = ? AND state = ?", workspaceID, applicationID, deploymentID, StateSucceeded).
 			Order("id DESC").Find(&rows).Error; err != nil {
 			return err
 		}
@@ -1214,17 +1078,32 @@ func (s *Service) pruneRetention(ctx context.Context, workspaceID, applicationID
 		if keep < 1 || len(rows) <= keep {
 			return nil
 		}
+		ids := make([]string, 0, len(rows)-keep)
+		staleItems = make([]staleItem, 0, len(rows)-keep)
 		for _, stale := range rows[keep:] {
-			if stale.ObjectKey != "" && s.store != nil {
-				_ = s.store.Delete(ctx, stale.ObjectKey)
-			}
-			if err := tx.Model(&backupRecord{}).Where("id = ? AND state = ?", stale.ID, StateSucceeded).
-				Updates(map[string]any{"state": StateDeleted, "size_bytes": 0}).Error; err != nil {
-				return err
+			ids = append(ids, stale.ID)
+			staleItems = append(staleItems, staleItem{id: stale.ID, key: stale.ObjectKey})
+		}
+		return tx.Model(&backupRecord{}).Where("id IN ? AND state = ?", ids, StateSucceeded).
+			Updates(map[string]any{"state": StateDeleting}).Error
+	}); err != nil || len(staleItems) == 0 {
+		return
+	}
+	deletedIDs := make([]string, 0, len(staleItems))
+	for _, stale := range staleItems {
+		if stale.key != "" && s.store != nil {
+			if err := s.store.Delete(ctx, stale.key); err != nil {
+				continue
 			}
 		}
-		return nil
-	})
+		deletedIDs = append(deletedIDs, stale.id)
+	}
+	if len(deletedIDs) == 0 {
+		return
+	}
+	_ = s.db.WithContext(ctx).Model(&backupRecord{}).
+		Where("id IN ? AND state = ?", deletedIDs, StateDeleting).
+		Updates(map[string]any{"state": StateDeleted, "size_bytes": 0}).Error
 }
 
 // ReconcileStale fails every RUNNING backup or restore that has been running

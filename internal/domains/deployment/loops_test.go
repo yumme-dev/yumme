@@ -10,14 +10,14 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
-	"github.com/yumme-dev/yumme/internal/lib/naming"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
-// markAutoDeploy 直接把测试构建改成自动发布形态；CHECK 约束要求 auto_deploy 与 runtime_config_revision 同现。
+// markAutoDeploy pins the default deployment and a confirmed revision.
 func markAutoDeploy(t *testing.T, e environment, app, expectedServing string) {
 	t.Helper()
-	mustExec(t, e.db, "UPDATE builds SET auto_deploy=TRUE, runtime_config_revision=1, expected_serving_release=NULLIF(?::text, '')::bigint WHERE application_id=?", expectedServing, app)
+	mustExec(t, e.db, "UPDATE builds SET deployment_id=(SELECT id FROM application_deployments WHERE application_id=builds.application_id AND slug='default' ORDER BY id LIMIT 1), runtime_config_revision=1, expected_serving_release=NULLIF(?::text, '')::bigint WHERE application_id=?", expectedServing, app)
 }
 
 func countRows(t *testing.T, e environment, model any, query string, args ...any) int64 {
@@ -76,11 +76,11 @@ func TestAutoPublishCreatesReleaseAndOperationThenIdempotent(t *testing.T) {
 	if err := e.db.First(&op, "application_id = '302'").Error; err != nil {
 		t.Fatal(err)
 	}
-	if op.Action != Deploy || op.State != Queued || !op.Active || op.CreatedBy != "101" {
+	if op.Action != Deploy || op.State != Queued || op.DeploymentID == "" || op.CreatedBy != "101" {
 		t.Fatalf("operation 受理错误:%#v", op)
 	}
 	// 请求幂等键已迁到共享 idempotency_keys 表（动作作用域限定本应用与默认槽位）。
-	if count := countRows(t, e, &model.IdempotencyKey{}, "action = ? AND key = ?", idempotencyAction(Deploy, "302", envSpec{IsDefault: true}, naming.DefaultDeploymentSlug), "autodeploy:"+build.ID); count != 1 {
+	if count := countRows(t, e, &model.IdempotencyKey{}, "action = ? AND key = ?", idempotencyAction(Deploy, op.DeploymentID), "autodeploy:"+build.ID); count != 1 {
 		t.Fatalf("幂等键未落库:%d", count)
 	}
 	// 重复扫描幂等：不再产生第二个 release/operation，也不再计数。
@@ -120,13 +120,12 @@ func TestAutoPublishConcurrentRunsProduceSingleRelease(t *testing.T) {
 	}
 }
 
-// insertAutoDeployBuild 为指定应用注入第二个成功构建（产物事实直接落在 builds
-// 行上，30 表基线没有独立产物表），用于构造“产物从未发布但 serving 期望不匹配”的场景。
+// insertAutoDeployBuild adds a second verified artifact for the target application.
 func insertAutoDeployBuild(t *testing.T, e environment, app, expectedServing string) string {
 	t.Helper()
 	buildID := "1" + app
-	mustExec(t, e.db, `INSERT INTO builds(id,workspace_id,application_id,actor_id,actor_auth_version,source_snapshot_id,source_sha256,config_revision,config_snapshot,policy_revision,cluster_id,registry_id,repository,tag,platform,execution_snapshot,auto_deploy,runtime_config_revision,expected_serving_release,state,artifact_state,artifact_verified_at,artifact_digest,desired_state,deadline_at) VALUES (?,'201',?,'101',1,?,?,0,'{}'::jsonb,1,?,?,?,?,'linux/amd64','{}'::jsonb,TRUE,1,NULLIF(?::text, '')::bigint,'SUCCEEDED','VERIFIED',NOW(),?,'RUN',NOW()+INTERVAL '1 hour')`,
-		buildID, app, app, strings.Repeat("c", 64), e.cluster.ID, e.registry.ID, "registry.example.com/tenant/"+app+"-extra", buildID, expectedServing, "sha256:"+strings.Repeat("e", 64))
+	mustExec(t, e.db, `INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, runtime_config_revision, expected_serving_release, state, artifact_state, artifact_verified_at, artifact_digest, desired_state, deadline_at, deployment_id) VALUES (?, '201', ?, '101', 1, ?, ?, 0, '{}'::jsonb, 1, ?, ?, ?, 'linux/amd64', 1, NULLIF(?::text, '')::bigint, 'SUCCEEDED', 'VERIFIED', NOW(), ?, 'RUN', NOW()+INTERVAL '1 hour', ?)`,
+		buildID, app, app, strings.Repeat("c", 64), e.cluster.ID, e.registry.ID, "registry.example.com/tenant/"+app+"-extra", expectedServing, "sha256:"+strings.Repeat("e", 64), testkit.DeploymentID(t, e.db, app, "", "default"))
 	return buildID
 }
 
@@ -149,7 +148,7 @@ func TestAutoPublishExpectedServingMismatchSkipsWithoutRollback(t *testing.T) {
 	}
 	// serving 期望可经回滚/再发布恢复一致，候选保持重试不关停。
 	var deployed bool
-	if err := e.db.Table("builds").Select("auto_deploy").Where("id = '1301'").Take(&deployed).Error; err != nil {
+	if err := e.db.Table("builds").Select("runtime_config_revision IS NOT NULL AND NOT auto_deploy_handled").Where("id = '1301'").Take(&deployed).Error; err != nil {
 		t.Fatal(err)
 	}
 	if !deployed {
@@ -220,7 +219,7 @@ func TestAutoPublishSkipsWhenFrozenConfigSuperseded(t *testing.T) {
 	}
 	// 配置被取代是永久失效：候选关停 auto_deploy 移出重试队列，不再占满批次。
 	var deployed bool
-	if err := e.db.Table("builds").Select("auto_deploy").Where("application_id = '302'").Take(&deployed).Error; err != nil {
+	if err := e.db.Table("builds").Select("runtime_config_revision IS NOT NULL AND NOT auto_deploy_handled").Where("application_id = '302'").Take(&deployed).Error; err != nil {
 		t.Fatal(err)
 	}
 	if deployed {
@@ -363,7 +362,7 @@ func TestAutoPublishDisablesArtifactInvalidCandidates(t *testing.T) {
 		t.Fatal("未审计产物永久失效")
 	}
 	var deployed bool
-	if err := e.db.Table("builds").Select("auto_deploy").Where("application_id = '302'").Take(&deployed).Error; err != nil || deployed {
+	if err := e.db.Table("builds").Select("runtime_config_revision IS NOT NULL AND NOT auto_deploy_handled").Where("application_id = '302'").Take(&deployed).Error; err != nil || deployed {
 		t.Fatalf("产物永久失效候选未关停: %v %v", deployed, err)
 	}
 }

@@ -109,9 +109,3 @@ func validateRegistry(input RegistryInput) (RegistryInput, error) {
 func registryCredentialIdentity(registryID string) string {
 	return "registry/" + registryID + "/password"
 }
-
-// settingSecretsIdentity binds instance setting secret ciphertext to the
-// setting group identity so ciphertext cannot be swapped between groups.
-func settingSecretsIdentity(groupKey string) string {
-	return "instance-setting/" + groupKey + "/secrets"
-}

@@ -111,11 +111,10 @@ type EventEntry struct {
 	Stream        string
 	WorkspaceID   string
 	ApplicationID string
-	// EnvironmentID optionally scopes runtime observation events to one
-	// deployment environment; empty means legacy/unscoped.
+
 	EnvironmentID string
-	// DeploymentName optionally scopes runtime observation events to one
-	// deployment slot; empty means legacy/unscoped.
+	// DeploymentID uniquely identifies one deployment lifetime.
+	DeploymentID   string
 	DeploymentName string
 	RefID          string
 	Seq            int64
@@ -132,6 +131,7 @@ type EventQuery struct {
 	WorkspaceID    string
 	ApplicationID  string
 	EnvironmentID  string
+	DeploymentID   string
 	DeploymentName string
 	RefID          string
 	Limit          int
@@ -139,16 +139,15 @@ type EventQuery struct {
 
 // RuntimeMetricSample is one runtime CPU/memory observation collected on a pod
 // and reported by a worker. The idempotency key is (EnvironmentID,
-// DeploymentName, PodUID, CollectedAt): the same key always denotes the same
-// sample, matching the worker journal reconciliation contract.
+// DeploymentID, DeploymentName, PodUID, CollectedAt): the same key always
+// denotes the same sample, matching the worker journal reconciliation contract.
 type RuntimeMetricSample struct {
 	WorkspaceID   string
 	ApplicationID string
-	// EnvironmentID optionally scopes the sample to one deployment environment;
-	// empty means legacy/unscoped.
+
 	EnvironmentID string
-	// DeploymentName optionally scopes the sample to one deployment slot;
-	// empty means legacy/unscoped.
+	// DeploymentID uniquely identifies one deployment lifetime.
+	DeploymentID          string
 	DeploymentName        string
 	ReleaseID             string
 	Generation            int64
@@ -174,11 +173,10 @@ type RuntimeMetricSample struct {
 type RuntimeMetricQuery struct {
 	WorkspaceID   string
 	ApplicationID string
-	// EnvironmentID optionally filters samples to one deployment environment;
-	// empty matches all samples (including legacy samples without environment_id).
+
 	EnvironmentID string
-	// DeploymentName optionally filters samples to one deployment slot;
-	// empty matches all samples (including legacy samples without deployment_name).
+	// DeploymentID uniquely identifies one deployment lifetime.
+	DeploymentID   string
 	DeploymentName string
 	ReleaseID      string
 	PodUID         string

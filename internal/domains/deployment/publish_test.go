@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	goredis "github.com/redis/go-redis/v9"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
 )
 
 // starvationBuildCount exceeds the old fetch-window starvation point: with the
@@ -30,8 +31,8 @@ func insertStarvationBuilds(t *testing.T, e environment, count int) []string {
 	for i := 1; i <= count; i++ {
 		id := fmt.Sprintf("9%03d", i)
 		ids = append(ids, id)
-		mustExec(t, e.db, `INSERT INTO builds(id,workspace_id,application_id,actor_id,actor_auth_version,source_snapshot_id,source_sha256,config_revision,config_snapshot,policy_revision,cluster_id,registry_id,repository,tag,platform,execution_snapshot,auto_deploy,runtime_config_revision,expected_serving_release,state,artifact_state,artifact_verified_at,artifact_digest,desired_state,deadline_at) VALUES (?,'201','302','101',1,?,?,0,'{}'::jsonb,1,?,?,?,?,'linux/amd64','{}'::jsonb,TRUE,1,NULL,'SUCCEEDED','VERIFIED',NOW(),?,'RUN',NOW()+INTERVAL '1 hour')`,
-			id, "302", strings.Repeat("c", 64), e.cluster.ID, e.registry.ID, "registry.example.com/tenant/302-starve-"+id, id, "sha256:"+strings.Repeat("e", 64))
+		mustExec(t, e.db, `INSERT INTO builds (id, workspace_id, application_id, actor_id, actor_auth_version, source_snapshot_id, source_sha256, config_revision, config_snapshot, policy_revision, cluster_id, registry_id, repository, platform, runtime_config_revision, expected_serving_release, state, artifact_state, artifact_verified_at, artifact_digest, desired_state, deadline_at, deployment_id) VALUES (?, '201', '302', '101', 1, ?, ?, 0, '{}'::jsonb, 1, ?, ?, ?, 'linux/amd64', 1, NULL, 'SUCCEEDED', 'VERIFIED', NOW(), ?, 'RUN', NOW()+INTERVAL '1 hour', ?)`,
+			id, "302", strings.Repeat("c", 64), e.cluster.ID, e.registry.ID, "registry.example.com/tenant/302-starve-"+id, "sha256:"+strings.Repeat("e", 64), testkit.DeploymentID(t, e.db, "302", "", "default"))
 	}
 	return ids
 }
@@ -43,7 +44,7 @@ func insertStarvationBuilds(t *testing.T, e environment, count int) []string {
 // every build's empty serving expectation satisfiable.
 func completeStarvationOperations(t *testing.T, e environment) {
 	t.Helper()
-	mustExec(t, e.db, "UPDATE deployment_operations SET active=FALSE, state='SUCCEEDED', finished_at=NOW() WHERE application_id='302' AND active=TRUE")
+	mustExec(t, e.db, "UPDATE deployment_operations SET state='SUCCEEDED', finished_at=NOW() WHERE application_id='302' AND state IN ('QUEUED','APPLYING','WAITING_READY','RECONCILING')")
 	mustExec(t, e.db, "UPDATE application_runtime_states SET active_operation_id=NULL WHERE application_id='302'")
 }
 

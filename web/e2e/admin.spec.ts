@@ -84,25 +84,21 @@ test("实例管理员经账户菜单进入全局管理并切换全部页签", as
       await expect(editDialog.getByRole("switch", { name: "启用账户" })).toBeVisible();
       await page.keyboard.press("Escape");
     }],
-    ["执行节点", () => expectTabShowsEmptyOrTable(page, "尚未登记节点", "实例执行节点")],
+    ["集群管理", () => expectTabShowsEmptyOrTable(page, "尚未登记集群", "实例集群")],
     ["输出仓库", () => expectTabShowsEmptyOrTable(page, "尚未配置输出仓库", "实例输出仓库")],
     ["系统状态", async () => {
       await expect(page.getByRole("heading", { name: "系统组件状态" })).toBeVisible();
       await expect(
         page.getByRole("table", { name: "系统组件运行状态列表" })
           .or(page.getByRole("heading", { name: "未发现平台系统组件" }))
-          .or(page.getByText(/请先配置平台运行节点|控制面尚未启用 worker 网关|等待策略运行节点的 worker 上报/)),
+          .or(page.getByText(/请先接入集群并完成注册|控制面尚未启用 worker 网关|等待.*worker 上报/)),
       ).toBeVisible();
     }],
-    ["平台策略", async () => {
-      await expect(page.getByRole("heading", { name: "平台执行策略" })).toBeVisible();
-      await expect(page.getByText(/统一控制构建节点、首次运行节点、输出仓库|实例尚未配置执行策略/)).toBeVisible();
-    }],
+    ["环境与集群", () => expectTabShowsEmptyOrTable(page, "尚无部署环境", "部署环境与集群列表")],
     ["OIDC 身份源", () => expectTabShowsEmptyOrTable(page, "尚未配置 OIDC 身份源", "OIDC 身份源")],
     ["运行时设置", async () => {
       await expect(page.getByRole("heading", { name: "运行时设置" })).toBeVisible();
-      await expect(page.getByRole("region", { name: "常规设置" })).toBeVisible();
-      await expect(page.getByRole("region", { name: "安全设置" })).toBeVisible();
+      await expect(page.getByLabel("审计事件保留天数")).toBeVisible();
       await expect(page.getByRole("region", { name: "保留策略" })).toBeVisible();
     }],
     ["OAuth 客户端", async () => {
@@ -126,7 +122,8 @@ test("实例管理员经账户菜单进入全局管理并切换全部页签", as
   await page.setViewportSize({ width: 768, height: 900 });
   const mobileNav = page.getByRole("navigation", { name: "全局管理导航（移动导航）" });
   await expect(mobileNav).toBeVisible();
-  for (const label of ["工作空间", "用户与安全", "OIDC 身份源", "OAuth 客户端", "执行节点", "输出仓库", "平台策略", "运行时设置", "全局审计"]) {
+  await mobileNav.getByRole("button", { name: /工作空间/ }).click();
+  for (const label of ["工作空间", "用户与安全", "OIDC 身份源", "OAuth 客户端", "集群管理", "输出仓库", "环境与集群", "应用模板", "系统状态", "运行时设置", "全局审计"]) {
     const link = mobileNav.getByRole("link", { name: label, exact: true });
     await expect(link).toBeVisible();
     const box = await link.boundingBox();
@@ -149,9 +146,11 @@ test("OAuth 客户端注册、停用、重新启用、再次停用均真实持�
   await page.getByLabel("客户端标识（client_id）").fill(clientId);
   await page.getByLabel("客户端名称").fill(clientName);
   await page.getByLabel("回调地址（每行一个）").fill("https://127.0.0.1/callback");
-  await page.getByLabel("授权范围（空格或逗号分隔，可留空）").fill("access");
+  const access = page.getByRole("checkbox", { name: "授权范围 access", exact: true });
+  if (!(await access.isChecked())) await access.click();
   await page.getByLabel("目标资源（每行一个）").fill(`${origin}/api`);
   await page.getByRole("button", { name: "登记客户端" }).click();
+  await expect(page.getByRole("dialog")).toBeHidden({ timeout: 10000 });
 
   const row = await findRow(page, new RegExp(clientId), "本用例注册的客户端");
   await expect(row).toBeVisible({ timeout: 10000 });
@@ -173,6 +172,7 @@ test("OAuth 客户端注册、停用、重新启用、再次停用均真实持�
     await expect(page.getByRole("dialog")).toBeVisible();
     await expect(page.getByRole("dialog").getByText(clientName)).toBeVisible();
     await page.getByRole("dialog").getByRole("button", { name: "确认" }).click();
+    await expect(page.getByRole("dialog")).toBeHidden({ timeout: 10000 });
     await expect((await findRow(page, new RegExp(clientId), "本用例注册的客户端")).getByText(expectBadge)).toBeVisible({ timeout: 10000 });
   }
 

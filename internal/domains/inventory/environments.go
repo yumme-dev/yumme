@@ -245,14 +245,14 @@ func ResolveEnvironment(tx *gorm.DB, envIDOrSlug string) (EnvironmentView, bool,
 }
 
 // DefaultDomainForEnv computes the application's default HTTP domain in env.
-// The default environment (or slug "prod") keeps the historical
+// The default environment uses the shorter
 // <app>-<suffix>.<baseDomain> format; non-default environments include the
 // environment slug: <app>-<envSlug>-<suffix>.<baseDomain>.
 func DefaultDomainForEnv(appName, addressSuffix string, env EnvironmentView) string {
 	if env.BaseDomain == "" || appName == "" || addressSuffix == "" {
 		return ""
 	}
-	if env.IsDefault || env.Slug == "" || env.Slug == naming.DefaultEnvironmentSlug {
+	if env.IsDefault {
 		return appName + "-" + addressSuffix + "." + env.BaseDomain
 	}
 	return appName + "-" + env.Slug + "-" + addressSuffix + "." + env.BaseDomain

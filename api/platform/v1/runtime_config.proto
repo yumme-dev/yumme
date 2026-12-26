@@ -47,7 +47,7 @@ message RuntimeConfig {
   repeated string domains = 13; RuntimeResources resources = 14; string created_at = 15;
   repeated RuntimePort extra_ports = 16;
   int32 replicas = 17;
-  // Deployment environment the config belongs to; "" means the built-in default.
+  // An empty environment selector resolves to the current default.
   string environment_id = 18;
   // Deployment slot the config belongs to; "" means the built-in default deployment.
   string deployment_name = 19;

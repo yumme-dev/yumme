@@ -42,7 +42,7 @@ func (s *Service) ListConnections(ctx context.Context, p authorization.Principal
 	}
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		var grants []connectionRecord
-		if err := tx.Table("oauth_grants AS g").Select("g.*, c.client_id AS client_protocol_id").Joins("JOIN oauth_clients c ON c.id = g.client_id").Where("g.user_id = ?", current.UserID).Order("g.created_at DESC, g.id").Limit(100).Find(&grants).Error; err != nil {
+		if err := tx.Table("oauth_grants AS g").Select("g.*, c.client_id AS client_protocol_id").Joins("JOIN oauth_clients c ON c.id = g.oauth_client_id").Where("g.user_id = ?", current.UserID).Order("g.created_at DESC, g.id").Limit(100).Find(&grants).Error; err != nil {
 			return err
 		}
 		for _, row := range grants {
@@ -90,10 +90,10 @@ func (s *Service) SetClientActive(ctx context.Context, p authorization.Principal
 		}
 		if !active {
 			now := time.Now().UTC()
-			if err := tx.Model(&grantRecord{}).Where("client_id = ? AND revoked_at IS NULL", client.ID).Update("revoked_at", now).Error; err != nil {
+			if err := tx.Model(&grantRecord{}).Where("oauth_client_id = ? AND revoked_at IS NULL", client.ID).Update("revoked_at", now).Error; err != nil {
 				return err
 			}
-			if err := tx.Model(&protocolRecord{}).Where("grant_id IN (SELECT id FROM oauth_grants WHERE client_id = ?)", client.ID).Update("active", false).Error; err != nil {
+			if err := tx.Model(&protocolRecord{}).Where("grant_id IN (SELECT id FROM oauth_grants WHERE oauth_client_id = ?)", client.ID).Update("active", false).Error; err != nil {
 				return err
 			}
 		}
@@ -134,7 +134,7 @@ func (s *Service) CleanupExpiredRequests(ctx context.Context, limit int) (int64,
 		Where("source = ?", clientSourceCIMD).
 		Where("active = TRUE").
 		Where("created_at < ?", store.NowPlusSeconds(db, -int(cimdClientRetention.Seconds()))).
-		Where("id NOT IN (?)", db.Model(&grantRecord{}).Select("client_id")).
+		Where("id NOT IN (?)", db.Model(&grantRecord{}).Select("oauth_client_id")).
 		Order("created_at, id").Limit(limit)
 	result := db.Where("id IN (?)", ungranted).Delete(&clientRecord{})
 	removed := result.RowsAffected

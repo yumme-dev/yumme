@@ -44,27 +44,27 @@ func TestInventoryRuntimeSettingHandlers(t *testing.T) {
 		t.Fatal(err)
 	}
 	setting := initial.Msg.GetSetting()
-	if setting == nil || setting.GroupKey != model.SettingGroupRetention || setting.ValueJson == "" || setting.Revision != 0 || setting.HasSecrets {
+	if setting == nil || setting.GroupKey != model.SettingGroupRetention || setting.ValueJson == "" || setting.Revision != 0 {
 		t.Fatalf("未配置组读取=%#v", setting)
 	}
 
-	created, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `{"retainDays":14}`, ExpectedRevision: 0}))
+	created, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `{"days":14}`, ExpectedRevision: 0}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.Msg.GetSetting().GetRevision() != 1 || created.Msg.GetSetting().GetValueJson() != `{"retainDays":14}` {
+	if created.Msg.GetSetting().GetRevision() != 1 || created.Msg.GetSetting().GetValueJson() != `{"days":14}` {
 		t.Fatalf("创建响应=%#v", created.Msg.GetSetting())
 	}
 
 	// Non-admin writes are denied even though reads would be allowed by the
 	// RPC shape; the domain enforces instance admin on both.
 	regular := authorization.WithPrincipal(context.Background(), authorization.Principal{UserID: "102", AuthVersion: 1})
-	if _, err := h.UpdateRuntimeSetting(regular, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `{"retainDays":7}`, ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err := h.UpdateRuntimeSetting(regular, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `{"days":7}`, ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("非管理员写入=%v", err)
 	}
 
 	// Stale optimistic revision aborts; malformed JSON is invalid argument.
-	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `{"retainDays":30}`, ExpectedRevision: 0})); connect.CodeOf(err) != connect.CodeAborted {
+	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `{"days":30}`, ExpectedRevision: 0})); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("过期修订=%v", err)
 	}
 	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `not-json`, ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodeInvalidArgument {
@@ -72,22 +72,6 @@ func TestInventoryRuntimeSettingHandlers(t *testing.T) {
 	}
 	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: "execution_policy", ValueJson: `{}`, ExpectedRevision: 0})); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("已移除的 execution_policy 分组应被拒绝=%v", err)
-	}
-
-	// Secret upsert marks has_secrets without echoing values; clearing flips it back.
-	withSecret, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, Secrets: map[string]string{"token": "s3cret"}, ExpectedRevision: 1}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !withSecret.Msg.GetSetting().GetHasSecrets() {
-		t.Fatalf("写入密钥后has_secrets应为真=%#v", withSecret.Msg.GetSetting())
-	}
-	cleared, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ClearSecrets: true, ExpectedRevision: 2}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cleared.Msg.GetSetting().GetHasSecrets() {
-		t.Fatalf("清除密钥后has_secrets应为假=%#v", cleared.Msg.GetSetting())
 	}
 
 	// Unknown group keys are invalid arguments.

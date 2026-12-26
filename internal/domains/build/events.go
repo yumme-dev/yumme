@@ -48,7 +48,6 @@ func validateEvent(e Event) error {
 }
 
 func releaseAttempt(a *attemptRecord, now time.Time) {
-	a.Occupied = false
 	a.StoppedAt = &now
 	a.ReconcilingAt = nil
 }
@@ -337,7 +336,7 @@ func (s *Service) VerifyArtifact(ctx context.Context, id string, v ArtifactVerif
 	if b.ArtifactState != "VERIFYING" {
 		return nil
 	}
-	req := VerificationRequest{BuildID: b.ID, RegistryID: b.RegistryID, Repository: b.Repository, Tag: b.Tag, Digest: b.ArtifactDigest, Platform: b.Platform}
+	req := VerificationRequest{BuildID: b.ID, RegistryID: b.RegistryID, Repository: b.Repository, Tag: b.ID, Digest: b.ArtifactDigest, Platform: b.Platform}
 	result, verifyErr := v.Verify(ctx, req)
 	if verifyErr != nil && !errors.Is(verifyErr, ErrVerification) {
 		return verifyErr

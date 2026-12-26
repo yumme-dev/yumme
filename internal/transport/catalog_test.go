@@ -195,9 +195,7 @@ func TestCatalogAdminRPCRoundTrip(t *testing.T) {
 	}
 }
 
-// Without the DB-backed catalog wired (isolated handler tests), list/get fall
-// back to the builtin registry and admin mutations are unavailable.
-func TestCatalogFallbackWithoutCatalogService(t *testing.T) {
+func TestMissingCatalogServiceIsUnavailable(t *testing.T) {
 	_, handler := NewCatalogHandler(CatalogDeps{}, zap.NewNop())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(authorization.WithPrincipal(r.Context(), authorization.Principal{UserID: "101", AuthVersion: 1})))
@@ -205,15 +203,13 @@ func TestCatalogFallbackWithoutCatalogService(t *testing.T) {
 	defer server.Close()
 	client := platformv1connect.NewCatalogServiceClient(server.Client(), server.URL)
 	ctx := context.Background()
-	listed, err := client.ListTemplates(ctx, connect.NewRequest(&platformv1.ListTemplatesRequest{}))
-	if err != nil || len(listed.Msg.Templates) != 9 {
-		t.Fatalf("回退列表: %v %d", err, len(listed.Msg.GetTemplates()))
+	if _, err := client.ListTemplates(ctx, connect.NewRequest(&platformv1.ListTemplatesRequest{})); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("missing catalog: %v", err)
 	}
-	got, err := client.GetTemplate(ctx, connect.NewRequest(&platformv1.GetTemplateRequest{TemplateId: "postgres"}))
-	if err != nil || got.Msg.Template.Id != "postgres" || got.Msg.Template.Source != "BUILTIN" || got.Msg.Template.SpecJson == "" {
-		t.Fatalf("回退读取: %v %+v", err, got.Msg.GetTemplate())
+	if _, err := client.GetTemplate(ctx, connect.NewRequest(&platformv1.GetTemplateRequest{TemplateId: "postgres"})); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("missing catalog: %v", err)
 	}
-	if _, err = client.CreateTemplate(ctx, connect.NewRequest(&platformv1.CreateTemplateRequest{SpecText: "{}"})); connect.CodeOf(err) != connect.CodeUnavailable {
+	if _, err := client.CreateTemplate(ctx, connect.NewRequest(&platformv1.CreateTemplateRequest{SpecText: "{}"})); connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Fatalf("未装配目录服务应不可用: %v", err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/objectstore"
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 )
 
@@ -109,7 +110,7 @@ func (s *Service) PutUpload(ctx context.Context, principal authorization.Princip
 	} else if err := s.store.Copy(ctx, temporary, finalKey); err != nil {
 		return result, ErrUnavailable
 	}
-	tx := s.db.WithContext(ctx).Begin()
+	tx := s.db.WithContext(store.WithActor(ctx, principal.UserID)).Begin()
 	if tx.Error != nil {
 		return result, tx.Error
 	}
@@ -136,8 +137,7 @@ func (s *Service) PutUpload(ctx context.Context, principal authorization.Princip
 	if !session.ExpiresAt.After(time.Now()) {
 		return result, ErrExpired
 	}
-	now := time.Now().UTC()
-	if err := tx.Model(&session).Updates(map[string]any{"state": StateUploaded, "uploaded_at": now}).Error; err != nil {
+	if err := tx.Model(&session).Update("state", StateUploaded).Error; err != nil {
 		return result, err
 	}
 	if err := audit.Record(tx, principal.UserID, "source.upload.receive", "source_snapshot", session.ID, &workspaceID, &applicationID); err != nil {
@@ -219,7 +219,7 @@ func (s *Service) CompleteUpload(ctx context.Context, principal authorization.Pr
 	if inspected.CompressedBytes != session.CompressedBytes {
 		return result, ErrContent
 	}
-	tx := s.db.WithContext(ctx).Begin()
+	tx := s.db.WithContext(store.WithActor(ctx, principal.UserID)).Begin()
 	if tx.Error != nil {
 		return result, tx.Error
 	}
@@ -245,7 +245,7 @@ func (s *Service) CompleteUpload(ctx context.Context, principal authorization.Pr
 	// Struct + Select keeps the JSONB entries serializer active and writes the
 	// full READY projection in one UPDATE on the SAME row.
 	ready := snapshotRecord{State: StateReady, StorageKey: snapshotKey(session), ExpandedBytes: inspected.ExpandedBytes, FileBytes: inspected.FileBytes, EntryCount: int64(len(inspected.Entries)), Dockerfile: inspected.Dockerfile, Entries: inspected.Entries, CompletedAt: &now, ExpiresAt: now.Add(SnapshotRetention)}
-	if err := tx.Model(&session).Select("state", "storage_key", "expanded_bytes", "file_bytes", "entry_count", "dockerfile", "entries", "completed_at", "expires_at").Updates(ready).Error; err != nil {
+	if err := tx.Model(&session).Select("state", "storage_key", "expanded_bytes", "file_bytes", "entry_count", "dockerfile", "entries", "completed_at", "expires_at", "updated_by").Updates(ready).Error; err != nil {
 		return result, err
 	}
 	if err := audit.Record(tx, principal.UserID, "source.snapshot.complete", "source_snapshot", session.ID, &workspaceID, &applicationID); err != nil {

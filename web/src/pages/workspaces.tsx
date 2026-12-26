@@ -105,7 +105,7 @@ export type ApplicationEnvironmentContextValue = {
 const defaultApplicationEnvironment: ApplicationEnvironmentContextValue = {
   environments: [],
   activeEnvironmentId: "",
-  activeEnvironmentSlug: "prod",
+  activeEnvironmentSlug: "",
   setEnvironmentSlug: () => {},
   loading: false,
 };
@@ -1666,7 +1666,7 @@ export function ApplicationLayout() {
       activeEnvironment,
       environments,
       activeEnvironmentId: activeEnvironment?.environmentId ?? "",
-      activeEnvironmentSlug: activeEnvironment?.environmentSlug || requestedSlug || "prod",
+      activeEnvironmentSlug: activeEnvironment?.environmentSlug || requestedSlug || "",
       setEnvironmentSlug,
       loading: envQuery.isPending,
     }),
@@ -1681,7 +1681,7 @@ export function ApplicationLayout() {
       applicationId: application?.id ?? "",
       environmentId: activeEnvironment?.environmentId ?? "",
     },
-    { enabled: Boolean(application?.id) },
+    { enabled: Boolean(application?.id && activeEnvironment?.environmentId) },
   );
 
   const [selectedDeploymentByApp, setSelectedDeploymentByApp] = useState<{ appId: string; slug: string }>({ appId: "", slug: "" });
@@ -1727,9 +1727,9 @@ export function ApplicationLayout() {
       deployments,
       activeDeploymentName: activeDeployment?.slug || requestedDeploy || "default",
       setDeploymentName,
-      loading: deployQuery.isPending,
+      loading: Boolean(activeEnvironment) && deployQuery.isPending,
     }),
-    [activeDeployment, deployments, requestedDeploy, setDeploymentName, deployQuery.isPending],
+    [activeDeployment, activeEnvironment, deployments, requestedDeploy, setDeploymentName, deployQuery.isPending],
   );
 
   const activeDeploymentName = deployContextValue.activeDeploymentName;
@@ -2058,7 +2058,7 @@ function AppIdentityHeader({
                       <DropdownMenuSeparator />
                     </>
                   )}
-                  <DropdownMenuItem onSelect={() => setCreateOpen(true)}>
+                  <DropdownMenuItem disabled={!activeEnvironment} onSelect={() => setCreateOpen(true)}>
                     <Plus className="size-3.5" />
                     新建部署
                   </DropdownMenuItem>

@@ -27,7 +27,7 @@ type Service struct {
 	Access    *authorization.Access
 	dummyHash string
 	// keys 是联系方式加密使用的密钥环，由 EnableContacts 注入；未注入时联系方式方法一律拒绝。
-	keys *store.WorkspaceKeyring
+	keys *store.InstanceKeyring
 }
 
 func NewService(db *gorm.DB, access *authorization.Access) (*Service, error) {

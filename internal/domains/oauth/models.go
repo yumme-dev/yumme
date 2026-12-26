@@ -19,6 +19,9 @@ type clientRecord struct {
 	Resources    []string `gorm:"serializer:json;type:jsonb"`
 	Active       bool
 	CreatedAt    time.Time
+	UpdatedAt    time.Time `gorm:"column:updated_at"`
+	CreatedBy    string    `gorm:"column:created_by;default:null"`
+	UpdatedBy    string    `gorm:"column:updated_by;default:null"`
 }
 
 func (clientRecord) TableName() string { return "oauth_clients" }
@@ -29,13 +32,16 @@ func (c clientRecord) fositeClient() fosite.Client {
 type grantRecord struct {
 	ID          int64 `gorm:"column:id;primaryKey;autoIncrement"`
 	UserID      int64
-	ClientID    int64
+	ClientID    int64 `gorm:"column:oauth_client_id"`
 	Resource    string
 	Scopes      []string `gorm:"serializer:json;type:jsonb"`
 	AuthVersion int64
 	ExpiresAt   time.Time
 	RevokedAt   *time.Time
 	CreatedAt   time.Time
+	UpdatedAt   time.Time `gorm:"column:updated_at"`
+	CreatedBy   string    `gorm:"column:created_by;default:null"`
+	UpdatedBy   string    `gorm:"column:updated_by;default:null"`
 }
 
 func (grantRecord) TableName() string { return "oauth_grants" }
@@ -80,7 +86,7 @@ func (oidcProviderRecord) TableName() string { return "oidc_providers" }
 
 type oidcBindingRecord struct {
 	ID         int64  `gorm:"column:id;primaryKey;autoIncrement"`
-	ProviderID *int64 `gorm:"column:provider_id"`
+	ProviderID *int64 `gorm:"column:bound_provider_id"`
 	Issuer     string `gorm:"column:issuer"`
 	Subject    string `gorm:"column:subject"`
 	UserID     int64  `gorm:"column:user_id"`

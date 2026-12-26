@@ -156,7 +156,7 @@ func TestTimeoutRequiresStopAndDisabledActorNeverStarts(t *testing.T) {
 	}
 	var a attemptRecord
 	e.db.First(&a, "id=?", d.AttemptID)
-	if !a.Occupied {
+	if a.StoppedAt != nil {
 		t.Fatal("超时无停止证明即释放")
 	}
 	if _, err := e.service.ApplyEvent(ctx, e.worker, Event{AttemptID: d.AttemptID, Seq: 1, Kind: "STOPPED"}); err != nil {

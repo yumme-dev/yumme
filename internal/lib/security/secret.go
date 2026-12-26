@@ -57,8 +57,9 @@ type SecretBox struct {
 	siv       *subtle.AESSIV
 }
 
-// NewSecretBox 接收独立配置的 32 字节主密钥，不从数据库口令或开发证书派生。
-// siv 仅供可搜索日志字段使用；工作空间字段加密使用各空间的数据密钥（见 workspace.go）。
+// NewSecretBox takes an independent 32-byte base64-encoded master key.
+// siv is reserved for searchable log fields; searchable database fields use
+// purpose-specific derived data keys (see searchable_field.go).
 func NewSecretBox(encodedKey string) (*SecretBox, error) {
 	key, err := base64.StdEncoding.DecodeString(encodedKey)
 	if err != nil || len(key) != secretKeySize {

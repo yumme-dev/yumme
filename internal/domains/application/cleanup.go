@@ -23,10 +23,11 @@ const (
 )
 
 type cleanupJob struct {
-	ID              string    `gorm:"column:id;primaryKey;autoIncrement"`
-	WorkspaceID     string    `gorm:"column:workspace_id"`
-	ApplicationID   string    `gorm:"column:application_id"`
-	DeploymentName  string    `gorm:"column:deployment_name;default:''"`
+	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
+	WorkspaceID   string `gorm:"column:workspace_id"`
+	ApplicationID string `gorm:"column:application_id"`
+
+	DeploymentID    *string   `gorm:"column:deployment_id"`
 	ClusterID       string    `gorm:"column:cluster_id"`
 	ClusterUID      string    `gorm:"column:cluster_uid"`
 	DeleteVolumes   bool      `gorm:"column:delete_volumes"`
@@ -68,7 +69,7 @@ type CleanupResult struct {
 // HasPendingCleanup 供工作空间归档使用，防止归档后无法继续确认删卷或重试。
 func (s *Service) HasPendingCleanup(tx *gorm.DB, workspaceID string) (bool, error) {
 	var count int64
-	err := tx.Model(&cleanupJob{}).Where("workspace_id = ? AND state <> ?", workspaceID, CleanupDeleted).Count(&count).Error
+	err := tx.Model(&cleanupJob{}).Where("workspace_id = ?", workspaceID).Count(&count).Error
 	return count > 0, err
 }
 
@@ -90,8 +91,8 @@ func (s *Service) ClaimCleanup(ctx context.Context, w CleanupWorker) (CleanupDis
 			return err
 		}
 		var row model.Application
-		var envSlug string
-		if job.DeploymentName == "" {
+		var envSlug, deploySlug string
+		if job.DeploymentID == nil {
 			if err := tx.Where("workspace_id = ? AND id = ? AND status = ?", job.WorkspaceID, job.ApplicationID, model.ResourceArchived).Take(&row).Error; err != nil {
 				return err
 			}
@@ -100,9 +101,10 @@ func (s *Service) ClaimCleanup(ctx context.Context, w CleanupWorker) (CleanupDis
 				return err
 			}
 			var dep appDeploymentRecord
-			if err := tx.Where("application_id = ? AND slug = ? AND cluster_id = ? AND status = ?", job.ApplicationID, job.DeploymentName, job.ClusterID, AppDeploymentDeleting).Take(&dep).Error; err != nil {
+			if err := tx.Where("application_id = ? AND id = ? AND cluster_id = ? AND status = ?", job.ApplicationID, *job.DeploymentID, job.ClusterID, AppDeploymentDeleting).Take(&dep).Error; err != nil {
 				return err
 			}
+			deploySlug = dep.Slug
 			if err := tx.Table("environments").Select("slug").Where("id = ?", dep.EnvironmentID).Take(&envSlug).Error; err != nil {
 				return err
 			}
@@ -121,7 +123,7 @@ func (s *Service) ClaimCleanup(ctx context.Context, w CleanupWorker) (CleanupDis
 			ApplicationID:   row.ID,
 			SpaceSlug:       ws.Slug,
 			AppName:         row.Name,
-			DeploymentName:  job.DeploymentName,
+			DeploymentName:  deploySlug,
 			EnvironmentSlug: envSlug,
 			DeleteVolumes:   job.DeleteVolumes,
 		}
@@ -160,7 +162,7 @@ func (s *Service) CompleteCleanup(ctx context.Context, w CleanupWorker, lease Cl
 		}
 		// 与管理员重试保持应用行、任务行的加锁顺序，并在持锁后再核对租约。
 		var row model.Application
-		if job.DeploymentName == "" {
+		if job.DeploymentID == nil {
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&row, "workspace_id = ? AND id = ? AND status = ?", job.WorkspaceID, job.ApplicationID, model.ResourceArchived).Error; err != nil {
 				return cleanupLeaseError(err)
 			}
@@ -176,14 +178,14 @@ func (s *Service) CompleteCleanup(ctx context.Context, w CleanupWorker, lease Cl
 		switch {
 		case result.ErrorCode != "":
 			updates["state"], updates["error_code"] = CleanupFailed, result.ErrorCode
-			if job.DeploymentName == "" {
+			if job.DeploymentID == nil {
 				if err := audit.Record(tx, job.CreatedBy, "application.cleanup.failed", "application_cleanup_job", job.ID, &job.WorkspaceID, &job.ApplicationID); err != nil {
 					return err
 				}
 			} else {
 				if err := audit.RecordWithMetadata(tx, job.CreatedBy, "application.deployment.cleanup.failed", "application_cleanup_job", job.ID, &job.WorkspaceID, &job.ApplicationID, map[string]any{
-					"deployment_slug": job.DeploymentName,
-					"error_code":      result.ErrorCode,
+					"deployment_id": *job.DeploymentID,
+					"error_code":    result.ErrorCode,
 				}); err != nil {
 					return err
 				}
@@ -194,32 +196,24 @@ func (s *Service) CompleteCleanup(ctx context.Context, w CleanupWorker, lease Cl
 			}
 			updates["state"] = CleanupWaitingVolumes
 		case result.Done:
-			if job.DeploymentName == "" {
-				// Terminal completion: mark the application DELETED, record the
-				// audit fact, then drop the finished job row in the same
-				// transaction — audit_events keeps the history while the jobs
-				// table only tracks in-flight cleanup work (requested_by is gone;
-				// created_by identifies the originating administrator).
-				if err := markDeleted(tx, row, job.CreatedBy); err != nil {
+			if job.DeploymentID == nil {
+				var remaining int64
+				if err := tx.Model(&cleanupJob{}).Where("application_id = ? AND id <> ?", row.ID, job.ID).Count(&remaining).Error; err != nil {
 					return err
+				}
+				if remaining == 0 {
+					if err := markDeleted(tx, row, job.CreatedBy); err != nil {
+						return err
+					}
 				}
 			} else {
 				var dep appDeploymentRecord
 				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-					Where("application_id = ? AND slug = ? AND cluster_id = ? AND status = ?", job.ApplicationID, job.DeploymentName, job.ClusterID, AppDeploymentDeleting).
+					Where("application_id = ? AND id = ? AND cluster_id = ? AND status = ?", job.ApplicationID, *job.DeploymentID, job.ClusterID, AppDeploymentDeleting).
 					Take(&dep).Error; err != nil {
 					return cleanupLeaseError(err)
 				}
-				if err := tx.Exec("DELETE FROM application_runtime_states WHERE workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", dep.WorkspaceID, dep.ApplicationID, dep.EnvironmentID, dep.Slug).Error; err != nil {
-					return err
-				}
-				if err := tx.Exec("DELETE FROM application_domain_claims WHERE workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", dep.WorkspaceID, dep.ApplicationID, dep.EnvironmentID, dep.Slug).Error; err != nil {
-					return err
-				}
-				if err := tx.Exec("DELETE FROM runtime_config_revisions WHERE workspace_id = ? AND application_id = ? AND environment_id = ? AND deployment_name = ?", dep.WorkspaceID, dep.ApplicationID, dep.EnvironmentID, dep.Slug).Error; err != nil {
-					return err
-				}
-				if err := tx.Delete(&dep).Error; err != nil {
+				if err := removeDeployment(tx, dep); err != nil {
 					return err
 				}
 				if err := audit.RecordWithMetadata(tx, job.CreatedBy, "application.deployment.deleted", "application_deployment", dep.ID, &job.WorkspaceID, &job.ApplicationID, map[string]any{

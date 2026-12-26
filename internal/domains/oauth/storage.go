@@ -173,7 +173,7 @@ func (s *storage) create(ctx context.Context, kind, signature string, req fosite
 	}
 	db := s.database(ctx)
 	var grant grantRecord
-	err = db.Select("oauth_grants.id").Joins("JOIN oauth_clients ON oauth_clients.id = oauth_grants.client_id").
+	err = db.Select("oauth_grants.id").Joins("JOIN oauth_clients ON oauth_clients.id = oauth_grants.oauth_client_id").
 		Where("oauth_grants.id = ? AND oauth_grants.user_id = ? AND oauth_clients.client_id = ? AND oauth_grants.revoked_at IS NULL AND oauth_clients.active = TRUE", grantID, userID, req.GetClient().GetID()).Take(&grant).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return fosite.ErrNotFound
