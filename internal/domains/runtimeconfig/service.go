@@ -680,6 +680,7 @@ func (s *Service) RevealLatestVariablesForSlot(ctx context.Context, p authorizat
 			vars[v.Name] = plain
 		}
 		if err := audit.RecordWithMetadata(tx, current.UserID, "application.connection.reveal", "application", applicationID, &workspaceID, &applicationID, map[string]any{
+			"environment_id":  envID,
 			"deployment_name": deploymentSlug,
 		}); err != nil {
 			return err

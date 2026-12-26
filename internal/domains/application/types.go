@@ -101,6 +101,12 @@ type AppDeploymentView struct {
 	UpdatedAt             time.Time `json:"updatedAt"`
 }
 
+// HasDeployment includes an accepted first rollout before a replica is ready.
+func (slot AppDeploymentView) HasDeployment() bool {
+	return slot.ServingReleaseID != "" || slot.ActiveOperationState != "" || slot.ReadyReplicas > 0 ||
+		(slot.ObservedState != "" && slot.ObservedState != "NOT_DEPLOYED")
+}
+
 type CreateDeploymentInput struct {
 	EnvironmentID       string
 	ClusterID           string

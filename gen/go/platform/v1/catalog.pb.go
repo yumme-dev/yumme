@@ -1328,22 +1328,31 @@ func (x *ConnectionCredential) GetSensitive() bool {
 }
 
 type ApplicationConnection struct {
-	state           protoimpl.MessageState  `protogen:"open.v1"`
-	WorkspaceId     string                  `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId   string                  `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	TemplateId      string                  `protobuf:"bytes,3,opt,name=template_id,json=templateId,proto3" json:"template_id,omitempty"`
-	TemplateName    string                  `protobuf:"bytes,4,opt,name=template_name,json=templateName,proto3" json:"template_name,omitempty"`
-	RuntimeType     string                  `protobuf:"bytes,5,opt,name=runtime_type,json=runtimeType,proto3" json:"runtime_type,omitempty"`
-	InternalHost    string                  `protobuf:"bytes,6,opt,name=internal_host,json=internalHost,proto3" json:"internal_host,omitempty"`
-	ShortHost       string                  `protobuf:"bytes,7,opt,name=short_host,json=shortHost,proto3" json:"short_host,omitempty"`
-	ServicePort     int32                   `protobuf:"varint,8,opt,name=service_port,json=servicePort,proto3" json:"service_port,omitempty"`
-	ExtraPorts      []*RuntimePort          `protobuf:"bytes,9,rep,name=extra_ports,json=extraPorts,proto3" json:"extra_ports,omitempty"`
-	DefaultDomain   string                  `protobuf:"bytes,10,opt,name=default_domain,json=defaultDomain,proto3" json:"default_domain,omitempty"`
-	ConnectionUrl   string                  `protobuf:"bytes,11,opt,name=connection_url,json=connectionUrl,proto3" json:"connection_url,omitempty"`
-	SecretsRevealed bool                    `protobuf:"varint,12,opt,name=secrets_revealed,json=secretsRevealed,proto3" json:"secrets_revealed,omitempty"`
-	Fields          []*ConnectionCredential `protobuf:"bytes,13,rep,name=fields,proto3" json:"fields,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state                  protoimpl.MessageState  `protogen:"open.v1"`
+	WorkspaceId            string                  `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId          string                  `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	TemplateId             string                  `protobuf:"bytes,3,opt,name=template_id,json=templateId,proto3" json:"template_id,omitempty"`
+	TemplateName           string                  `protobuf:"bytes,4,opt,name=template_name,json=templateName,proto3" json:"template_name,omitempty"`
+	RuntimeType            string                  `protobuf:"bytes,5,opt,name=runtime_type,json=runtimeType,proto3" json:"runtime_type,omitempty"`
+	InternalHost           string                  `protobuf:"bytes,6,opt,name=internal_host,json=internalHost,proto3" json:"internal_host,omitempty"`
+	ShortHost              string                  `protobuf:"bytes,7,opt,name=short_host,json=shortHost,proto3" json:"short_host,omitempty"`
+	ServicePort            int32                   `protobuf:"varint,8,opt,name=service_port,json=servicePort,proto3" json:"service_port,omitempty"`
+	ExtraPorts             []*RuntimePort          `protobuf:"bytes,9,rep,name=extra_ports,json=extraPorts,proto3" json:"extra_ports,omitempty"`
+	DefaultDomain          string                  `protobuf:"bytes,10,opt,name=default_domain,json=defaultDomain,proto3" json:"default_domain,omitempty"`
+	ConnectionUrl          string                  `protobuf:"bytes,11,opt,name=connection_url,json=connectionUrl,proto3" json:"connection_url,omitempty"`
+	SecretsRevealed        bool                    `protobuf:"varint,12,opt,name=secrets_revealed,json=secretsRevealed,proto3" json:"secrets_revealed,omitempty"`
+	Fields                 []*ConnectionCredential `protobuf:"bytes,13,rep,name=fields,proto3" json:"fields,omitempty"`
+	EnvironmentId          string                  `protobuf:"bytes,14,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName         string                  `protobuf:"bytes,15,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	ConfigRevision         int64                   `protobuf:"varint,16,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`
+	ConfigConfirmed        bool                    `protobuf:"varint,17,opt,name=config_confirmed,json=configConfirmed,proto3" json:"config_confirmed,omitempty"`
+	Deployed               bool                    `protobuf:"varint,18,opt,name=deployed,proto3" json:"deployed,omitempty"`
+	ObservedState          string                  `protobuf:"bytes,19,opt,name=observed_state,json=observedState,proto3" json:"observed_state,omitempty"`
+	TemplateImageTemplate  string                  `protobuf:"bytes,20,opt,name=template_image_template,json=templateImageTemplate,proto3" json:"template_image_template,omitempty"`
+	TemplateDefaultVersion string                  `protobuf:"bytes,21,opt,name=template_default_version,json=templateDefaultVersion,proto3" json:"template_default_version,omitempty"`
+	TemplateVersions       []string                `protobuf:"bytes,22,rep,name=template_versions,json=templateVersions,proto3" json:"template_versions,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *ApplicationConnection) Reset() {
@@ -1467,12 +1476,77 @@ func (x *ApplicationConnection) GetFields() []*ConnectionCredential {
 	return nil
 }
 
+func (x *ApplicationConnection) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *ApplicationConnection) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
+func (x *ApplicationConnection) GetConfigRevision() int64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
+}
+
+func (x *ApplicationConnection) GetConfigConfirmed() bool {
+	if x != nil {
+		return x.ConfigConfirmed
+	}
+	return false
+}
+
+func (x *ApplicationConnection) GetDeployed() bool {
+	if x != nil {
+		return x.Deployed
+	}
+	return false
+}
+
+func (x *ApplicationConnection) GetObservedState() string {
+	if x != nil {
+		return x.ObservedState
+	}
+	return ""
+}
+
+func (x *ApplicationConnection) GetTemplateImageTemplate() string {
+	if x != nil {
+		return x.TemplateImageTemplate
+	}
+	return ""
+}
+
+func (x *ApplicationConnection) GetTemplateDefaultVersion() string {
+	if x != nil {
+		return x.TemplateDefaultVersion
+	}
+	return ""
+}
+
+func (x *ApplicationConnection) GetTemplateVersions() []string {
+	if x != nil {
+		return x.TemplateVersions
+	}
+	return nil
+}
+
 type GetApplicationConnectionRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId  string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId  string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName string                 `protobuf:"bytes,4,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GetApplicationConnectionRequest) Reset() {
@@ -1515,6 +1589,20 @@ func (x *GetApplicationConnectionRequest) GetWorkspaceId() string {
 func (x *GetApplicationConnectionRequest) GetApplicationId() string {
 	if x != nil {
 		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *GetApplicationConnectionRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *GetApplicationConnectionRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
 	}
 	return ""
 }
@@ -1564,11 +1652,13 @@ func (x *GetApplicationConnectionResponse) GetConnection() *ApplicationConnectio
 }
 
 type RevealApplicationConnectionRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId  string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId  string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName string                 `protobuf:"bytes,4,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RevealApplicationConnectionRequest) Reset() {
@@ -1611,6 +1701,20 @@ func (x *RevealApplicationConnectionRequest) GetWorkspaceId() string {
 func (x *RevealApplicationConnectionRequest) GetApplicationId() string {
 	if x != nil {
 		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *RevealApplicationConnectionRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *RevealApplicationConnectionRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
 	}
 	return ""
 }
@@ -1772,7 +1876,7 @@ const file_platform_v1_catalog_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x14\n" +
 	"\x05value\x18\x03 \x01(\tR\x05value\x12\x1c\n" +
-	"\tsensitive\x18\x04 \x01(\bR\tsensitive\"\xa0\x04\n" +
+	"\tsensitive\x18\x04 \x01(\bR\tsensitive\"\xa6\a\n" +
 	"\x15ApplicationConnection\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1f\n" +
@@ -1790,17 +1894,30 @@ const file_platform_v1_catalog_proto_rawDesc = "" +
 	" \x01(\tR\rdefaultDomain\x12%\n" +
 	"\x0econnection_url\x18\v \x01(\tR\rconnectionUrl\x12)\n" +
 	"\x10secrets_revealed\x18\f \x01(\bR\x0fsecretsRevealed\x129\n" +
-	"\x06fields\x18\r \x03(\v2!.platform.v1.ConnectionCredentialR\x06fields\"k\n" +
+	"\x06fields\x18\r \x03(\v2!.platform.v1.ConnectionCredentialR\x06fields\x12%\n" +
+	"\x0eenvironment_id\x18\x0e \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x0f \x01(\tR\x0edeploymentName\x12'\n" +
+	"\x0fconfig_revision\x18\x10 \x01(\x03R\x0econfigRevision\x12)\n" +
+	"\x10config_confirmed\x18\x11 \x01(\bR\x0fconfigConfirmed\x12\x1a\n" +
+	"\bdeployed\x18\x12 \x01(\bR\bdeployed\x12%\n" +
+	"\x0eobserved_state\x18\x13 \x01(\tR\robservedState\x126\n" +
+	"\x17template_image_template\x18\x14 \x01(\tR\x15templateImageTemplate\x128\n" +
+	"\x18template_default_version\x18\x15 \x01(\tR\x16templateDefaultVersion\x12+\n" +
+	"\x11template_versions\x18\x16 \x03(\tR\x10templateVersions\"\xbb\x01\n" +
 	"\x1fGetApplicationConnectionRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
-	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\"f\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x04 \x01(\tR\x0edeploymentName\"f\n" +
 	" GetApplicationConnectionResponse\x12B\n" +
 	"\n" +
 	"connection\x18\x01 \x01(\v2\".platform.v1.ApplicationConnectionR\n" +
-	"connection\"n\n" +
+	"connection\"\xbe\x01\n" +
 	"\"RevealApplicationConnectionRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
-	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\"i\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x04 \x01(\tR\x0edeploymentName\"i\n" +
 	"#RevealApplicationConnectionResponse\x12B\n" +
 	"\n" +
 	"connection\x18\x01 \x01(\v2\".platform.v1.ApplicationConnectionR\n" +

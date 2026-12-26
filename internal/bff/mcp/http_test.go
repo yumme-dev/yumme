@@ -89,7 +89,7 @@ func (*fakeApplications) List(context.Context, authorization.Principal, string, 
 func (*fakeApplications) ListArchived(context.Context, authorization.Principal, string, int, string) (application.Page, error) {
 	return application.Page{}, nil
 }
-func (f *fakeApplications) Get(_ context.Context, _ authorization.Principal, ws, app, _ string) (application.View, error) {
+func (f *fakeApplications) Get(_ context.Context, p authorization.Principal, ws, app, _ string) (application.View, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lastApp = app
@@ -97,7 +97,11 @@ func (f *fakeApplications) Get(_ context.Context, _ authorization.Principal, ws,
 	if f.revoked || app != "app_a" || ws != "ws_a" {
 		return application.View{}, authorization.ErrNotFound
 	}
-	return application.View{ID: app, WorkspaceID: ws, Name: "test", Capabilities: []string{"application:read"}}, nil
+	caps := []string{"application:read"}
+	if p.InstanceAdmin {
+		caps = append(caps, "runtime:read")
+	}
+	return application.View{ID: app, WorkspaceID: ws, Name: "test", Capabilities: caps}, nil
 }
 func (*fakeApplications) Create(_ context.Context, p authorization.Principal, ws string, in application.CreateInput) (application.View, error) {
 	if !p.InstanceAdmin {

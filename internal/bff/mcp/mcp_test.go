@@ -645,3 +645,47 @@ func TestMCPDeploymentSlotToolsAndForwarding(t *testing.T) {
 		t.Fatalf("member deployment_promote must be denied: %s", contentJSON(t, deniedPromote))
 	}
 }
+
+func TestMCPAppConnectionGetScopesDeploymentAndUnpublishedState(t *testing.T) {
+	f := openCatalogFixture(t)
+	admin := connectClient(t, f.server.URL+ResourcePath, "ym_pat_admin")
+
+	member := connectClient(t, f.server.URL+ResourcePath, "ym_pat_member")
+	denied := call(t, member, "app_connection_get", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a",
+	})
+	if !denied.IsError || !strings.Contains(contentJSON(t, denied), "PERMISSION_DENIED") {
+		t.Fatalf("connection without runtime:read must be denied: %s", contentJSON(t, denied))
+	}
+
+	// Default slot in staging has ReadyReplicas=1 in fakeApplications.
+	defaultRes := call(t, admin, "app_connection_get", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging", "deploymentName": "default",
+	})
+	defaultBody := contentJSON(t, defaultRes)
+	if defaultRes.IsError ||
+		!strings.Contains(defaultBody, `"environmentId":"env_staging"`) ||
+		!strings.Contains(defaultBody, `"deploymentName":"default"`) ||
+		!strings.Contains(defaultBody, `"internalHost":"test-default.staging-alpha.svc.cluster.local"`) ||
+		!strings.Contains(defaultBody, `"shortHost":"test-default"`) ||
+		!strings.Contains(defaultBody, `"deployed":true`) {
+		t.Fatalf("app_connection_get(default) failed: %s", defaultBody)
+	}
+
+	// Worker slot in staging is unpublished (no serving release / replicas).
+	workerRes := call(t, admin, "app_connection_get", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "staging", "deploymentName": "worker",
+	})
+	workerBody := contentJSON(t, workerRes)
+	if workerRes.IsError ||
+		!strings.Contains(workerBody, `"environmentId":"env_staging"`) ||
+		!strings.Contains(workerBody, `"deploymentName":"worker"`) ||
+		!strings.Contains(workerBody, `"internalHost":"test-worker.staging-alpha.svc.cluster.local"`) ||
+		!strings.Contains(workerBody, `"shortHost":"test-worker"`) ||
+		!strings.Contains(workerBody, `"deployed":false`) ||
+		!strings.Contains(workerBody, `"observedState":"NOT_DEPLOYED"`) ||
+		strings.Contains(workerBody, `"connectionUrl"`) ||
+		strings.Contains(workerBody, `"fields"`) {
+		t.Fatalf("app_connection_get(worker) failed: %s", workerBody)
+	}
+}

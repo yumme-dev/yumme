@@ -23,6 +23,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"go.uber.org/zap"
 )
@@ -130,26 +131,70 @@ func catalogRuntimePorts(ports []runtimeconfig.ExtraPort) []*platformv1.RuntimeP
 	return out
 }
 
-// connectionMessage assembles the connection card from the runtime config view
-// and (for template applications) the rendered template connection template.
-// Connection cards use the stored template even after it has been disabled.
-// When reveal is false, sensitive values stay masked; when reveal is true the
-// caller must have obtained the plaintext values through the audited reveal.
-func connectionMessage(ctx context.Context, catalogService *catalogdomain.Service, app application.View, ws workspace.View, cfg runtimeconfig.View, baseDomain string, reveal bool, vars map[string]string) (*platformv1.ApplicationConnection, error) {
-	message := &platformv1.ApplicationConnection{WorkspaceId: app.WorkspaceID, ApplicationId: app.ID, TemplateId: app.TemplateID, RuntimeType: cfg.Type, InternalHost: catalog.InternalHostForEnv(app.Name, app.EnvironmentSlug, ws.Slug), ShortHost: catalog.ShortHost(app.Name), ServicePort: cfg.Port, SecretsRevealed: reveal}
-	if (app.DefaultDomain != "" || (baseDomain != "" && app.AddressSuffix != "")) && cfg.Type == runtimeconfig.TypeHTTP {
-		message.DefaultDomain = app.DefaultDomain
-		if message.DefaultDomain == "" {
-			message.DefaultDomain = app.Name + "-" + app.AddressSuffix + "." + baseDomain
+func (h *CatalogHandler) findDeploymentSlot(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug, deploymentSlug string) (application.AppDeploymentView, error) {
+	normalized := naming.NormalizeDeploymentSlug(deploymentSlug)
+	if !naming.ValidDeploymentSlug(normalized) {
+		return application.AppDeploymentView{}, fmt.Errorf("%w: 部署标识无效", authorization.ErrInvalid)
+	}
+	slots, err := h.deps.Applications.ListDeployments(ctx, p, workspaceID, applicationID, envIDOrSlug)
+	if err != nil {
+		return application.AppDeploymentView{}, err
+	}
+	for _, slot := range slots {
+		if slot.Slug == normalized {
+			return slot, nil
 		}
 	}
-	message.ExtraPorts = catalogRuntimePorts(cfg.ExtraPorts)
-	switch cfg.Type {
-	case runtimeconfig.TypeTCP:
-		message.ConnectionUrl = fmt.Sprintf("%s:%d", message.InternalHost, cfg.Port)
-	case runtimeconfig.TypeHTTP:
-		if message.DefaultDomain != "" {
-			message.ConnectionUrl = "https://" + message.DefaultDomain
+	return application.AppDeploymentView{}, authorization.ErrNotFound
+}
+
+// connectionMessage assembles the connection card from the deployment slot,
+// its runtime config view and (for template applications) the template catalog
+// entry. Connection cards keep rendering template metadata even after the
+// template has been disabled. Unpublished or unconfigured slots never return
+// live connection URLs or credential fields; sensitive values stay masked
+// unless reveal is true (audited upstream).
+func connectionMessage(ctx context.Context, catalogService *catalogdomain.Service, app application.View, ws workspace.View, slot application.AppDeploymentView, cfg runtimeconfig.View, reveal bool, vars map[string]string) (*platformv1.ApplicationConnection, error) {
+	internalHost := slot.InternalHost
+	if internalHost == "" {
+		internalHost = catalog.InternalHostFor(app.Name, slot.Slug, slot.EnvironmentSlug, ws.Slug)
+	}
+	shortHost := catalog.ShortHostFor(app.Name, slot.Slug)
+	observedState := slot.ObservedState
+	if observedState == "" {
+		observedState = "NOT_DEPLOYED"
+	}
+	deployed := slot.HasDeployment()
+	message := &platformv1.ApplicationConnection{
+		WorkspaceId:     app.WorkspaceID,
+		ApplicationId:   app.ID,
+		EnvironmentId:   slot.EnvironmentID,
+		DeploymentName:  slot.Slug,
+		TemplateId:      app.TemplateID,
+		InternalHost:    internalHost,
+		ShortHost:       shortHost,
+		ConfigRevision:  cfg.Revision,
+		ConfigConfirmed: cfg.Confirmed,
+		Deployed:        deployed,
+		ObservedState:   observedState,
+		SecretsRevealed: false,
+	}
+	if cfg.Revision > 0 {
+		message.RuntimeType = cfg.Type
+		message.ServicePort = cfg.Port
+		message.ExtraPorts = catalogRuntimePorts(cfg.ExtraPorts)
+		if cfg.Type == runtimeconfig.TypeHTTP {
+			message.DefaultDomain = slot.DefaultDomain
+		}
+	}
+	if deployed && cfg.Revision > 0 {
+		switch cfg.Type {
+		case runtimeconfig.TypeTCP:
+			message.ConnectionUrl = fmt.Sprintf("%s:%d", message.InternalHost, cfg.Port)
+		case runtimeconfig.TypeHTTP:
+			if message.DefaultDomain != "" {
+				message.ConnectionUrl = "https://" + message.DefaultDomain
+			}
 		}
 	}
 	if app.TemplateID != "" {
@@ -159,45 +204,28 @@ func connectionMessage(ctx context.Context, catalogService *catalogdomain.Servic
 		}
 		if found {
 			message.TemplateName = item.Spec.Name
-			info := catalog.RenderConnection(item.Spec, message.InternalHost, cfg.Port, message.DefaultDomain, vars, reveal)
-			message.ConnectionUrl = info.ConnectionURL
-			message.SecretsRevealed = info.SecretsRevealed
-			for _, field := range info.Fields {
-				message.Fields = append(message.Fields, &platformv1.ConnectionCredential{Name: field.Name, Label: field.Label, Value: field.Value, Sensitive: field.Sensitive})
+			message.TemplateImageTemplate = item.Spec.ImageTemplate
+			message.TemplateDefaultVersion = item.Spec.DefaultVersion
+			message.TemplateVersions = slices.Clone(item.Spec.Versions)
+			if deployed && cfg.Revision > 0 {
+				info := catalog.RenderConnection(item.Spec, message.InternalHost, cfg.Port, message.DefaultDomain, vars, reveal)
+				message.ConnectionUrl = info.ConnectionURL
+				message.SecretsRevealed = info.SecretsRevealed
+				for _, field := range info.Fields {
+					message.Fields = append(message.Fields, &platformv1.ConnectionCredential{Name: field.Name, Label: field.Label, Value: field.Value, Sensitive: field.Sensitive})
+				}
 			}
 		}
-	} else if reveal {
+	} else if deployed && cfg.Revision > 0 && reveal {
 		// Non-template applications have no template connection card; revealed
 		// runtime variables are surfaced as credential fields so operators can
 		// still read the configured values after the audited reveal.
+		message.SecretsRevealed = true
 		for _, variable := range cfg.Variables {
 			message.Fields = append(message.Fields, &platformv1.ConnectionCredential{Name: variable.Name, Label: variable.Name, Value: vars[variable.Name], Sensitive: variable.Sensitive})
 		}
 	}
 	return message, nil
-}
-
-// resolveConnection loads the app, workspace, latest runtime config and base
-// domain, then renders the connection card. GetApplicationConnection passes the
-// masked config variables (sensitive values empty); the reveal path passes the
-// decrypted values and requires config:write plus the audit event upstream.
-func (h *CatalogHandler) resolveConnection(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, reveal bool, vars map[string]string, cfg runtimeconfig.View) (*platformv1.ApplicationConnection, error) {
-	app, err := h.deps.Applications.Get(ctx, p, workspaceID, applicationID, "")
-	if err != nil {
-		return nil, err
-	}
-	if !slices.Contains(app.Capabilities, "runtime:read") {
-		return nil, authorization.ErrDenied
-	}
-	ws, err := h.deps.Workspaces.Get(ctx, p, workspaceID, "")
-	if err != nil {
-		return nil, err
-	}
-	baseDomain, err := h.deps.Inventory.CurrentBaseDomain(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return connectionMessage(ctx, h.deps.Catalog, app, ws, cfg, baseDomain, reveal, vars)
 }
 
 func (h *CatalogHandler) ListTemplates(ctx context.Context, req *connect.Request[platformv1.ListTemplatesRequest]) (*connect.Response[platformv1.ListTemplatesResponse], error) {
@@ -326,8 +354,23 @@ func (h *CatalogHandler) GetApplicationConnection(ctx context.Context, req *conn
 	if err != nil {
 		return nil, err
 	}
-	// RuntimeConfigs.Get enforces config:read; sensitive variables stay masked.
-	cfg, err := h.deps.RuntimeConfigs.Get(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId)
+	// RuntimeConfigs.GetForSlot enforces config:read; sensitive variables stay masked.
+	cfg, envID, err := h.deps.RuntimeConfigs.GetForSlot(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId, req.Msg.DeploymentName)
+	if err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	app, err := h.deps.Applications.Get(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, "")
+	if err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	if !slices.Contains(app.Capabilities, "runtime:read") {
+		return nil, catalogError(h.Log, authorization.ErrDenied)
+	}
+	ws, err := h.deps.Workspaces.Get(ctx, p, req.Msg.WorkspaceId, "")
+	if err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	slot, err := h.findDeploymentSlot(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, envID, req.Msg.DeploymentName)
 	if err != nil {
 		return nil, catalogError(h.Log, err)
 	}
@@ -335,7 +378,7 @@ func (h *CatalogHandler) GetApplicationConnection(ctx context.Context, req *conn
 	for _, variable := range cfg.Variables {
 		vars[variable.Name] = variable.Value
 	}
-	connection, err := h.resolveConnection(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, false, vars, cfg)
+	connection, err := connectionMessage(ctx, h.deps.Catalog, app, ws, slot, cfg, false, vars)
 	if err != nil {
 		return nil, catalogError(h.Log, err)
 	}
@@ -347,13 +390,35 @@ func (h *CatalogHandler) RevealApplicationConnection(ctx context.Context, req *c
 	if err != nil {
 		return nil, err
 	}
-	// RevealLatestVariables enforces config:write and records the
-	// application.connection.reveal audit event before any plaintext returns.
-	cfg, vars, err := h.deps.RuntimeConfigs.RevealLatestVariables(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId)
+	deploymentSlug := naming.NormalizeDeploymentSlug(req.Msg.DeploymentName)
+	if !naming.ValidDeploymentSlug(deploymentSlug) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("部署标识无效"))
+	}
+	app, err := h.deps.Applications.Get(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, "")
 	if err != nil {
 		return nil, catalogError(h.Log, err)
 	}
-	connection, err := h.resolveConnection(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, true, vars, cfg)
+	if !slices.Contains(app.Capabilities, "config:write") || !slices.Contains(app.Capabilities, "runtime:read") {
+		return nil, catalogError(h.Log, authorization.ErrDenied)
+	}
+	slot, err := h.findDeploymentSlot(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId, deploymentSlug)
+	if err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	if !slot.HasDeployment() {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("当前部署尚未发布，暂无生效的连接凭据"))
+	}
+	// RevealLatestVariablesForSlot enforces config:write and records the
+	// application.connection.reveal audit event before any plaintext returns.
+	cfg, vars, err := h.deps.RuntimeConfigs.RevealLatestVariablesForSlot(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, slot.EnvironmentID, slot.Slug)
+	if err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	ws, err := h.deps.Workspaces.Get(ctx, p, req.Msg.WorkspaceId, "")
+	if err != nil {
+		return nil, catalogError(h.Log, err)
+	}
+	connection, err := connectionMessage(ctx, h.deps.Catalog, app, ws, slot, cfg, true, vars)
 	if err != nil {
 		return nil, catalogError(h.Log, err)
 	}

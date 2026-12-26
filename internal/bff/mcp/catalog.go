@@ -5,13 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/yumme-dev/yumme/internal/domains/application"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
@@ -76,8 +79,10 @@ type catalogDeployTemplateInput struct {
 }
 
 type appConnectionGetInput struct {
-	WorkspaceID   string `json:"workspaceId" jsonschema:"工作空间 ID"`
-	ApplicationID string `json:"applicationId" jsonschema:"应用 ID"`
+	WorkspaceID    string `json:"workspaceId" jsonschema:"工作空间 ID"`
+	ApplicationID  string `json:"applicationId" jsonschema:"应用 ID"`
+	EnvironmentID  string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识；省略使用默认环境"`
+	DeploymentName string `json:"deploymentName,omitempty" jsonschema:"可选部署标识；省略使用默认部署 default"`
 }
 
 type catalogTemplateCreateInput struct {
@@ -115,19 +120,28 @@ type connectionFieldView struct {
 // appConnectionView is the non-sensitive connection card; sensitive variable
 // values stay masked (empty) because MCP never reveals plaintext credentials.
 type appConnectionView struct {
-	WorkspaceID     string                `json:"workspaceId"`
-	ApplicationID   string                `json:"applicationId"`
-	TemplateID      string                `json:"templateId,omitempty"`
-	TemplateName    string                `json:"templateName,omitempty"`
-	RuntimeType     string                `json:"runtimeType"`
-	InternalHost    string                `json:"internalHost"`
-	ShortHost       string                `json:"shortHost"`
-	ServicePort     int32                 `json:"servicePort"`
-	ExtraPorts      []catalogRuntimePort  `json:"extraPorts,omitempty"`
-	DefaultDomain   string                `json:"defaultDomain,omitempty"`
-	ConnectionURL   string                `json:"connectionUrl,omitempty"`
-	SecretsRevealed bool                  `json:"secretsRevealed"`
-	Fields          []connectionFieldView `json:"fields,omitempty"`
+	WorkspaceID            string                `json:"workspaceId"`
+	ApplicationID          string                `json:"applicationId"`
+	EnvironmentID          string                `json:"environmentId,omitempty"`
+	DeploymentName         string                `json:"deploymentName,omitempty"`
+	TemplateID             string                `json:"templateId,omitempty"`
+	TemplateName           string                `json:"templateName,omitempty"`
+	TemplateImageTemplate  string                `json:"templateImageTemplate,omitempty"`
+	TemplateDefaultVersion string                `json:"templateDefaultVersion,omitempty"`
+	TemplateVersions       []string              `json:"templateVersions,omitempty"`
+	RuntimeType            string                `json:"runtimeType,omitempty"`
+	InternalHost           string                `json:"internalHost"`
+	ShortHost              string                `json:"shortHost"`
+	ServicePort            int32                 `json:"servicePort,omitempty"`
+	ExtraPorts             []catalogRuntimePort  `json:"extraPorts,omitempty"`
+	DefaultDomain          string                `json:"defaultDomain,omitempty"`
+	ConnectionURL          string                `json:"connectionUrl,omitempty"`
+	ConfigRevision         int64                 `json:"configRevision"`
+	ConfigConfirmed        bool                  `json:"configConfirmed"`
+	Deployed               bool                  `json:"deployed"`
+	ObservedState          string                `json:"observedState"`
+	SecretsRevealed        bool                  `json:"secretsRevealed"`
+	Fields                 []connectionFieldView `json:"fields,omitempty"`
 }
 
 // derivedIdempotencyKey appends a stage suffix to the deploy idempotency key,
@@ -274,56 +288,106 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		if err := s.checkAuth(ctx); err != nil {
 			return nil, err
 		}
-		if !validApp(appTarget(in)) {
+		if !validApp(appTarget{WorkspaceID: in.WorkspaceID, ApplicationID: in.ApplicationID}) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位无效")
+		}
+		deploymentSlug := naming.NormalizeDeploymentSlug(in.DeploymentName)
+		if !naming.ValidDeploymentSlug(deploymentSlug) {
+			return nil, toolError("INVALID_ARGUMENT", "部署标识无效")
+		}
+		config, envID, err := s.services.RuntimeConfigs.GetForSlot(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, deploymentSlug)
+		if err != nil {
+			return nil, failure(err)
 		}
 		app, err := s.services.Applications.Get(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, "")
 		if err != nil {
 			return nil, failure(err)
 		}
+		if !slices.Contains(app.Capabilities, "runtime:read") {
+			return nil, failure(authorization.ErrDenied)
+		}
 		workspace, err := s.services.Workspaces.Get(ctx, s.caller(ctx), in.WorkspaceID, "")
 		if err != nil {
 			return nil, failure(err)
 		}
-		config, err := s.services.RuntimeConfigs.Get(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID)
+		slots, err := s.services.Applications.ListDeployments(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, envID)
 		if err != nil {
 			return nil, failure(err)
 		}
-		baseDomain, err := s.services.Inventory.CurrentBaseDomain(ctx)
-		if err != nil {
-			return nil, failure(err)
-		}
-		view := appConnectionView{WorkspaceID: app.WorkspaceID, ApplicationID: app.ID, TemplateID: app.TemplateID, RuntimeType: config.Type, InternalHost: catalog.InternalHostForEnv(app.Name, app.EnvironmentSlug, workspace.Slug), ShortHost: catalog.ShortHost(app.Name), ServicePort: config.Port}
-		if (app.DefaultDomain != "" || (baseDomain != "" && app.AddressSuffix != "")) && config.Type == runtimeconfig.TypeHTTP {
-			view.DefaultDomain = app.DefaultDomain
-			if view.DefaultDomain == "" {
-				view.DefaultDomain = app.Name + "-" + app.AddressSuffix + "." + baseDomain
+		var (
+			slot  application.AppDeploymentView
+			found bool
+		)
+		for _, candidate := range slots {
+			if candidate.Slug == deploymentSlug {
+				slot = candidate
+				found = true
+				break
 			}
 		}
-		for _, extra := range config.ExtraPorts {
-			view.ExtraPorts = append(view.ExtraPorts, catalogRuntimePort{Name: extra.Name, Port: extra.Port})
+		if !found {
+			return nil, failure(authorization.ErrNotFound)
 		}
-		if config.Type == runtimeconfig.TypeTCP {
-			view.ConnectionURL = fmt.Sprintf("%s:%d", view.InternalHost, config.Port)
-		} else if config.Type == runtimeconfig.TypeHTTP && view.DefaultDomain != "" {
-			view.ConnectionURL = "https://" + view.DefaultDomain
+		internalHost := slot.InternalHost
+		if internalHost == "" {
+			internalHost = catalog.InternalHostFor(app.Name, slot.Slug, slot.EnvironmentSlug, workspace.Slug)
+		}
+		observedState := slot.ObservedState
+		if observedState == "" {
+			observedState = "NOT_DEPLOYED"
+		}
+		deployed := slot.HasDeployment()
+		view := appConnectionView{
+			WorkspaceID:     app.WorkspaceID,
+			ApplicationID:   app.ID,
+			EnvironmentID:   slot.EnvironmentID,
+			DeploymentName:  slot.Slug,
+			TemplateID:      app.TemplateID,
+			InternalHost:    internalHost,
+			ShortHost:       catalog.ShortHostFor(app.Name, slot.Slug),
+			ConfigRevision:  config.Revision,
+			ConfigConfirmed: config.Confirmed,
+			Deployed:        deployed,
+			ObservedState:   observedState,
+		}
+		if config.Revision > 0 {
+			view.RuntimeType = config.Type
+			view.ServicePort = config.Port
+			for _, extra := range config.ExtraPorts {
+				view.ExtraPorts = append(view.ExtraPorts, catalogRuntimePort{Name: extra.Name, Port: extra.Port})
+			}
+			if config.Type == runtimeconfig.TypeHTTP {
+				view.DefaultDomain = slot.DefaultDomain
+			}
+		}
+		if deployed && config.Revision > 0 {
+			if config.Type == runtimeconfig.TypeTCP {
+				view.ConnectionURL = fmt.Sprintf("%s:%d", view.InternalHost, config.Port)
+			} else if config.Type == runtimeconfig.TypeHTTP && view.DefaultDomain != "" {
+				view.ConnectionURL = "https://" + view.DefaultDomain
+			}
 		}
 		if app.TemplateID != "" {
-			item, found, err := s.services.Catalog.Lookup(ctx, app.TemplateID)
+			item, tplFound, err := s.services.Catalog.Lookup(ctx, app.TemplateID)
 			if err != nil {
 				return nil, failure(err)
 			}
-			if found {
+			if tplFound {
 				view.TemplateName = item.Spec.Name
-				vars := make(map[string]string, len(config.Variables))
-				for _, variable := range config.Variables {
-					vars[variable.Name] = variable.Value
-				}
-				info := catalog.RenderConnection(item.Spec, view.InternalHost, config.Port, view.DefaultDomain, vars, false)
-				view.ConnectionURL = info.ConnectionURL
-				view.SecretsRevealed = info.SecretsRevealed
-				for _, field := range info.Fields {
-					view.Fields = append(view.Fields, connectionFieldView{Name: field.Name, Label: field.Label, Value: field.Value, Sensitive: field.Sensitive})
+				view.TemplateImageTemplate = item.Spec.ImageTemplate
+				view.TemplateDefaultVersion = item.Spec.DefaultVersion
+				view.TemplateVersions = slices.Clone(item.Spec.Versions)
+				if deployed && config.Revision > 0 {
+					vars := make(map[string]string, len(config.Variables))
+					for _, variable := range config.Variables {
+						vars[variable.Name] = variable.Value
+					}
+					info := catalog.RenderConnection(item.Spec, view.InternalHost, config.Port, view.DefaultDomain, vars, false)
+					view.ConnectionURL = info.ConnectionURL
+					view.SecretsRevealed = info.SecretsRevealed
+					for _, field := range info.Fields {
+						view.Fields = append(view.Fields, connectionFieldView{Name: field.Name, Label: field.Label, Value: field.Value, Sensitive: field.Sensitive})
+					}
 				}
 			}
 		}

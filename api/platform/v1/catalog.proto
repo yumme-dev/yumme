@@ -160,11 +160,22 @@ message ApplicationConnection {
   string connection_url = 11;
   bool secrets_revealed = 12;
   repeated ConnectionCredential fields = 13;
+  string environment_id = 14;
+  string deployment_name = 15;
+  int64 config_revision = 16;
+  bool config_confirmed = 17;
+  bool deployed = 18;
+  string observed_state = 19;
+  string template_image_template = 20;
+  string template_default_version = 21;
+  repeated string template_versions = 22;
 }
 
 message GetApplicationConnectionRequest {
   string workspace_id = 1;
   string application_id = 2;
+  string environment_id = 3;
+  string deployment_name = 4;
 }
 message GetApplicationConnectionResponse {
   ApplicationConnection connection = 1;
@@ -173,6 +184,8 @@ message GetApplicationConnectionResponse {
 message RevealApplicationConnectionRequest {
   string workspace_id = 1;
   string application_id = 2;
+  string environment_id = 3;
+  string deployment_name = 4;
 }
 message RevealApplicationConnectionResponse {
   ApplicationConnection connection = 1;

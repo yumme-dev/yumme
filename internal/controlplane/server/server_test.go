@@ -876,6 +876,9 @@ func TestProductCatalogServiceWiring(t *testing.T) {
 	if card.DefaultDomain != "" || card.InternalHost != "orders-redis-default.prod-wiring.svc.cluster.local" || card.ShortHost != "orders-redis-default" || card.ServicePort != 6379 || card.SecretsRevealed {
 		t.Fatalf("TCP 连接卡片不完整: %+v", card)
 	}
+	if !card.Deployed || card.DeploymentName != "default" || card.TemplateImageTemplate != "docker.io/library/redis:{{version}}" || card.TemplateDefaultVersion != "8-alpine" || len(card.TemplateVersions) == 0 {
+		t.Fatalf("TCP 连接卡片部署态或模板元数据不完整: %+v", card)
+	}
 	if card.TemplateName != "Redis" || card.ConnectionUrl != "redis://:********@orders-redis-default.prod-wiring.svc.cluster.local:6379/0" {
 		t.Fatalf("模板连接串掩码不正确: %+v", card)
 	}
@@ -996,6 +999,136 @@ func TestProductCatalogServiceWiring(t *testing.T) {
 	var catalogAudits int64
 	if err = f.product.DB.Table("audit_events").Where("object_type = ?", "catalog_template").Count(&catalogAudits).Error; err != nil || catalogAudits < 3 {
 		t.Fatalf("目录审计缺失: %v %d", err, catalogAudits)
+	}
+	envsResp, err := applications.ListApplicationEnvironments(ctx, connect.NewRequest(&platformv1.ListApplicationEnvironmentsRequest{WorkspaceId: f.ws, ApplicationId: app.Id}))
+	if err != nil || len(envsResp.Msg.Environments) == 0 {
+		t.Fatalf("获取应用环境列表失败: %v %+v", err, envsResp.Msg.GetEnvironments())
+	}
+	prodEnvID := envsResp.Msg.Environments[0].EnvironmentId
+	// An empty slot exposes template metadata without default credentials.
+	if _, err = applications.CreateApplicationDeployment(ctx, connect.NewRequest(&platformv1.CreateApplicationDeploymentRequest{
+		WorkspaceId: f.ws, ApplicationId: app.Id, EnvironmentId: prodEnvID, Slug: "readonly", Name: "只读部署",
+	})); err != nil {
+		t.Fatalf("创建 readonly 部署失败: %v", err)
+	}
+	readonlyResp, err := catalogs.GetApplicationConnection(ctx, connect.NewRequest(&platformv1.GetApplicationConnectionRequest{
+		WorkspaceId: f.ws, ApplicationId: app.Id, EnvironmentId: prodEnvID, DeploymentName: "readonly",
+	}))
+	if err != nil {
+		t.Fatalf("读取 readonly 连接信息失败: %v", err)
+	}
+	readonlyCard := readonlyResp.Msg.Connection
+	if readonlyCard.DeploymentName != "readonly" ||
+		readonlyCard.InternalHost != "orders-redis-readonly.prod-wiring.svc.cluster.local" ||
+		readonlyCard.ShortHost != "orders-redis-readonly" ||
+		readonlyCard.Deployed || readonlyCard.ObservedState != "NOT_DEPLOYED" ||
+		readonlyCard.ConfigRevision != 0 || readonlyCard.ServicePort != 0 || readonlyCard.RuntimeType != "" ||
+		readonlyCard.ConnectionUrl != "" || len(readonlyCard.Fields) != 0 ||
+		readonlyCard.TemplateImageTemplate == "" || readonlyCard.TemplateDefaultVersion == "" || len(readonlyCard.TemplateVersions) == 0 {
+		t.Fatalf("未配置未发布 readonly 连接卡片不正确: %+v", readonlyCard)
+	}
+	var revealAuditBefore int64
+	if err = f.product.DB.Table("audit_events").Where("action = ? AND object_id = ?", "application.connection.reveal", app.Id).Count(&revealAuditBefore).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = catalogs.RevealApplicationConnection(ctx, connect.NewRequest(&platformv1.RevealApplicationConnectionRequest{
+		WorkspaceId: f.ws, ApplicationId: app.Id, EnvironmentId: prodEnvID, DeploymentName: "readonly",
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("未发布 readonly 揭示凭据应返回 FailedPrecondition: %v", err)
+	}
+	var revealAuditAfter int64
+	if err = f.product.DB.Table("audit_events").Where("action = ? AND object_id = ?", "application.connection.reveal", app.Id).Count(&revealAuditAfter).Error; err != nil || revealAuditAfter != revealAuditBefore {
+		t.Fatalf("未发布揭示不应写入审计: before=%d after=%d err=%v", revealAuditBefore, revealAuditAfter, err)
+	}
+	// Cloning a config does not publish the slot.
+	if _, err = applications.CreateApplicationDeployment(ctx, connect.NewRequest(&platformv1.CreateApplicationDeploymentRequest{
+		WorkspaceId: f.ws, ApplicationId: app.Id, EnvironmentId: prodEnvID, Slug: "canary", Name: "灰度部署", CloneFromDeployment: "default",
+	})); err != nil {
+		t.Fatalf("创建 canary 部署失败: %v", err)
+	}
+	canaryDraftResp, err := catalogs.GetApplicationConnection(ctx, connect.NewRequest(&platformv1.GetApplicationConnectionRequest{
+		WorkspaceId: f.ws, ApplicationId: app.Id, EnvironmentId: prodEnvID, DeploymentName: "canary",
+	}))
+	if err != nil {
+		t.Fatalf("读取 canary 草稿连接信息失败: %v", err)
+	}
+	canaryDraft := canaryDraftResp.Msg.Connection
+	if canaryDraft.DeploymentName != "canary" ||
+		canaryDraft.InternalHost != "orders-redis-canary.prod-wiring.svc.cluster.local" ||
+		canaryDraft.ShortHost != "orders-redis-canary" ||
+		canaryDraft.ConfigRevision != 1 || canaryDraft.ConfigConfirmed ||
+		canaryDraft.ServicePort != 6379 || canaryDraft.RuntimeType != "TCP" ||
+		canaryDraft.Deployed || canaryDraft.ObservedState != "NOT_DEPLOYED" ||
+		canaryDraft.ConnectionUrl != "" || len(canaryDraft.Fields) != 0 {
+		t.Fatalf("已克隆未发布 canary 连接卡片不正确: %+v", canaryDraft)
+	}
+	if _, err = catalogs.RevealApplicationConnection(ctx, connect.NewRequest(&platformv1.RevealApplicationConnectionRequest{
+		WorkspaceId: f.ws, ApplicationId: app.Id, EnvironmentId: prodEnvID, DeploymentName: "canary",
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("已克隆未发布 canary 揭示凭据应返回 FailedPrecondition: %v", err)
+	}
+	// Verify independent credentials and audit metadata after publication.
+	const canarySecret = "canary-distinct-secret24"
+	if _, err = configs.SaveRuntimeConfig(ctx, connect.NewRequest(&platformv1.SaveRuntimeConfigRequest{
+		WorkspaceId: f.ws, ApplicationId: app.Id, EnvironmentId: prodEnvID, DeploymentName: "canary",
+		ExpectedRevision: 1, Confirmed: true, IdempotencyKey: "cfg-canary-confirm",
+		Type: "TCP", Port: 6379, Replicas: 1,
+		Command:   []string{"sh", "-c"},
+		Args:      []string{`exec redis-server --appendonly yes --requirepass "$REDIS_PASSWORD"`},
+		Volumes:   []*platformv1.RuntimeVolume{{Name: "data", MountPath: "/data", SizeGib: 1}},
+		Resources: &platformv1.RuntimeResources{CpuRequestMilli: 100, CpuLimitMilli: 500, MemoryRequestMib: 128, MemoryLimitMib: 256},
+		Variables: []*platformv1.RuntimeVariableInput{{Name: "REDIS_PASSWORD", Value: canarySecret, Sensitive: true}},
+	})); err != nil {
+		t.Fatalf("保存 canary 运行配置失败: %v", err)
+	}
+	invClient := platformv1connect.NewInventoryServiceClient(f.client, f.base+"/api", f.csrf)
+	execSummary, err := invClient.ResolveExecution(ctx, connect.NewRequest(&platformv1.ResolveExecutionRequest{
+		WorkspaceId: f.ws, ApplicationId: app.Id, EnvironmentId: prodEnvID, DeploymentName: "canary", Runtime: true,
+	}))
+	if err != nil {
+		t.Fatalf("解析 canary 执行策略失败: %v", err)
+	}
+	depClient := platformv1connect.NewDeploymentServiceClient(f.client, f.base+"/api", f.csrf)
+	if _, err = depClient.CreateDeployment(ctx, connect.NewRequest(&platformv1.CreateDeploymentRequest{
+		WorkspaceId: f.ws, ApplicationId: app.Id, EnvironmentId: prodEnvID, DeploymentName: "canary",
+		ImageRef: "docker.io/library/redis:8-alpine", RuntimeConfigRevision: 2,
+		ExpectedPolicyRevision: execSummary.Msg.Summary.PolicyRevision,
+		Expected:               &platformv1.ExpectedRuntime{Generation: 0, ConfigRevision: 2},
+		IdempotencyKey:         "deploy-redis-canary",
+	})); err != nil {
+		t.Fatalf("部署 canary 失败: %v", err)
+	}
+	canaryLiveResp, err := catalogs.GetApplicationConnection(ctx, connect.NewRequest(&platformv1.GetApplicationConnectionRequest{
+		WorkspaceId: f.ws, ApplicationId: app.Id, EnvironmentId: prodEnvID, DeploymentName: "canary",
+	}))
+	if err != nil {
+		t.Fatalf("读取已发布 canary 连接信息失败: %v", err)
+	}
+	canaryLive := canaryLiveResp.Msg.Connection
+	if !canaryLive.Deployed || canaryLive.ConnectionUrl != "redis://:********@orders-redis-canary.prod-wiring.svc.cluster.local:6379/0" {
+		t.Fatalf("已发布 canary 连接卡片不正确: %+v", canaryLive)
+	}
+	canaryRevealResp, err := catalogs.RevealApplicationConnection(ctx, connect.NewRequest(&platformv1.RevealApplicationConnectionRequest{
+		WorkspaceId: f.ws, ApplicationId: app.Id, EnvironmentId: prodEnvID, DeploymentName: "canary",
+	}))
+	if err != nil || !canaryRevealResp.Msg.Connection.SecretsRevealed {
+		t.Fatalf("揭示 canary 连接凭据失败: %v", err)
+	}
+	var revealedCanarySecret string
+	for _, field := range canaryRevealResp.Msg.Connection.Fields {
+		if field.Name == "REDIS_PASSWORD" {
+			revealedCanarySecret = field.Value
+		}
+	}
+	if revealedCanarySecret != canarySecret || revealedCanarySecret == password {
+		t.Fatalf("canary 揭示密码未隔离: got=%q default=%q", revealedCanarySecret, password)
+	}
+	var canaryRevealEvents []model.AuditEvent
+	if err = f.product.DB.Where("action = ? AND object_id = ?", "application.connection.reveal", app.Id).Order("id DESC").Find(&canaryRevealEvents).Error; err != nil || len(canaryRevealEvents) == 0 {
+		t.Fatalf("canary 揭示审计缺失: %v %d", err, len(canaryRevealEvents))
+	}
+	if canaryRevealEvents[0].Metadata["deployment_name"] != "canary" || canaryRevealEvents[0].Metadata["environment_id"] != prodEnvID {
+		t.Fatalf("canary 揭示审计元数据不正确: %+v", canaryRevealEvents[0].Metadata)
 	}
 }
 
