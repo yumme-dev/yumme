@@ -2265,7 +2265,7 @@ function DeleteDeploymentDialog({
         deploymentName: deployment.slug,
         deleteVolumes,
       });
-      await invalidateMethods(client, ["ListApplicationDeployments", "ListAuditEvents"]);
+      await invalidateMethods(client, ["ListApplicationDeployments", "GetApplicationConnection", "ListAuditEvents"]);
       toast.success(`已受理删除部署实例「${deployment.name}」，集群资源将异步清理`);
       if (activeDeploymentName === deployment.slug) setDeploymentName("default");
       onClose();
@@ -2620,7 +2620,12 @@ export function CreateDeploymentDialog({
         description,
         cloneFromDeployment: cloneFrom === CLONE_NONE_VALUE ? "" : cloneFrom,
       });
-      await invalidateMethods(client, ["ListApplicationDeployments", "ListApplicationEnvironments", "GetApplication"]);
+      await invalidateMethods(client, [
+        "ListApplicationDeployments",
+        "ListApplicationEnvironments",
+        "GetApplication",
+        "GetApplicationConnection",
+      ]);
       toast.success(`已创建部署实例「${response.deployment?.name ?? trimmedName}」`);
       onOpenChange(false);
       onCreated?.(response.deployment?.slug || trimmedSlug);

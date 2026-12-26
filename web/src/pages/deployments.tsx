@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { BuildService } from "../gen/platform/v1/build_pb";
+import { CatalogService } from "../gen/platform/v1/catalog_pb";
 import {
   DeploymentService,
   type ExpectedRuntime,
@@ -764,9 +765,29 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
 // Sentinel for selecting public images without attaching a private registry credential.
 const PUBLIC_REGISTRY_VALUE = "__public__";
 
-type DeploySourceMode = "reuse" | "artifact" | "image";
+// Mirrors the backend ociTagPattern for template version tags.
+const templateVersionPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-// Focused deploy modal with current-image reuse, artifact/registry selectors, debounced auto-preflight, and config diff.
+function renderTemplateImage(imageTemplate: string, version: string): string {
+  if (!imageTemplate) return "";
+  if (!imageTemplate.includes("{{version}}")) return imageTemplate;
+  const trimmed = version.trim();
+  if (!trimmed) return "";
+  return imageTemplate.replaceAll("{{version}}", trimmed);
+}
+
+function extractTemplateVersion(imageTemplate: string, imageRef: string): string {
+  if (!imageTemplate || !imageRef || !imageTemplate.includes("{{version}}")) return "";
+  const [prefix, suffix = ""] = imageTemplate.split("{{version}}", 2);
+  if (!imageRef.startsWith(prefix) || (suffix && !imageRef.endsWith(suffix))) return "";
+  const end = suffix ? imageRef.length - suffix.length : imageRef.length;
+  if (end <= prefix.length) return "";
+  return imageRef.slice(prefix.length, end);
+}
+
+type DeploySourceMode = "reuse" | "artifact" | "template" | "image";
+
+// Focused deploy modal with current-image reuse, template version picker, artifact/registry selectors, debounced auto-preflight, and config diff.
 function DeployModal({
   open,
   onOpenChange,
@@ -782,15 +803,26 @@ function DeployModal({
 }) {
   const user = useUser();
   const app = useApplication();
-  const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
-  const { activeDeploymentName } = useApplicationDeployment();
+  const { activeEnvironment, activeEnvironmentId, loading: envLoading } = useApplicationEnvironment();
+  const { activeDeployment, activeDeploymentName, loading: deployLoading } = useApplicationDeployment();
   const client = useQueryClient();
   const navigate = useNavigate();
-  const hideArtifactTab = app.deployMode === "IMAGE" || app.deployMode === "TEMPLATE";
+  const isTemplateApp = app.deployMode === "TEMPLATE";
+  const hideArtifactTab = app.deployMode === "IMAGE" || isTemplateApp;
   const builds = useRPC(
     BuildService.method.listBuilds,
     { workspaceId: app.workspaceId, applicationId: app.id, limit: 24 },
     { enabled: open && !hideArtifactTab && can(app, "build:read") },
+  );
+  const connectionQuery = useRPC(
+    CatalogService.method.getApplicationConnection,
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+    },
+    { enabled: open && isTemplateApp && Boolean(app.templateId) && can(app, "runtime:read") && !envLoading && !deployLoading },
   );
   const runtime = useRPC(
     RuntimeConfigService.method.getRuntimeConfig,
@@ -856,27 +888,38 @@ function DeployModal({
   const reusableArtifact = servingRelease?.artifact;
   const canReuse = Boolean(reusableArtifact && (reusableArtifact.id || reusableArtifact.imageRef));
 
+  const templateConn = connectionQuery.data?.connection;
+  const templateImageTemplate = templateConn?.templateImageTemplate ?? "";
+  const templateDefaultVersion = templateConn?.templateDefaultVersion ?? "";
+  const templateVersions = useMemo(() => templateConn?.templateVersions ?? [], [templateConn?.templateVersions]);
+  const templateName = templateConn?.templateName || app.templateId;
+  const hasTemplateMode = isTemplateApp && Boolean(templateImageTemplate);
+  const templateNeedsVersion = templateImageTemplate.includes("{{version}}");
+
   const config = runtime.data?.config;
   const servingConfigRev = statusQuery.data?.status?.servingConfigRevision ?? 0n;
   const hasPendingConfigUpdate = Boolean(
     config && config.confirmed && servingConfigRev > 0n && config.revision > servingConfigRev,
   );
-  const preferReuse = canReuse && (deployIntent === "config" || hasPendingConfigUpdate || app.deployMode === "TEMPLATE");
+  const preferReuse = canReuse && (deployIntent === "config" || hasPendingConfigUpdate || isTemplateApp);
   const computeDefaultMode = (): DeploySourceMode => {
     if (initialArtifactId && !hideArtifactTab) return "artifact";
     if (preferReuse) return "reuse";
-    if (hideArtifactTab) return canReuse && app.deployMode === "TEMPLATE" ? "reuse" : "image";
+    if (hasTemplateMode) return "template";
+    if (hideArtifactTab) return canReuse && isTemplateApp ? "reuse" : "image";
     return "artifact";
   };
 
   const [manualMode, setManualMode] = useState(false);
   const [manualRegistryMode, setManualRegistryMode] = useState(false);
+  const [manualTemplateVersion, setManualTemplateVersion] = useState(false);
   const [artifactId, setArtifactId] = useState(initialArtifactId ?? "");
+  const [selectedVersion, setTemplateVersion] = useState<string>();
   const [sourceMode, setSourceMode] = useState<DeploySourceMode>(computeDefaultMode);
   const [imageRef, setImageRef] = useState("");
   const [registryId, setRegistryId] = useState("");
-  const [fieldErrors, setFieldErrors] = useState<{ artifactId?: string; imageRef?: string }>({});
-  const [touched, setTouched] = useState<{ artifactId?: boolean; imageRef?: boolean }>({});
+  const [fieldErrors, setFieldErrors] = useState<{ artifactId?: string; templateVersion?: string; imageRef?: string }>({});
+  const [touched, setTouched] = useState<{ artifactId?: boolean; templateVersion?: boolean; imageRef?: boolean }>({});
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -888,6 +931,7 @@ function DeployModal({
   const autoTimer = useRef<number | undefined>(undefined);
   const userPickedMode = useRef(false);
   const wasOpen = useRef(false);
+  const lastSlotKey = useRef("");
 
   // Only global admins can list platform registry connections; other roles fall back to manual ID input.
   const registries = useRPC(
@@ -901,6 +945,15 @@ function DeployModal({
     if (!value.trim()) return "请填写本应用已验证的 Artifact ID，或切换到最近构建下拉选择。";
     return undefined;
   };
+  const validateTemplateVersion = (value: string): string | undefined => {
+    if (!templateNeedsVersion) return undefined;
+    const trimmed = value.trim();
+    if (!trimmed) return "请选择或填写模板版本标签（例如 8.4）。";
+    if (!templateVersionPattern.test(trimmed)) {
+      return "版本标签需以字母或数字开头，仅含字母、数字、点、下划线和中划线（1～64 位）。";
+    }
+    return undefined;
+  };
   const validateImageRef = (value: string): string | undefined => {
     const trimmed = value.trim();
     if (!trimmed) return "请填写要部署的镜像引用，例如 nginx:alpine 或 ghcr.io/org/app:v1.2.3。";
@@ -908,14 +961,32 @@ function DeployModal({
     return undefined;
   };
 
+  const currentVersion = extractTemplateVersion(templateImageTemplate, reusableArtifact?.imageRef ?? "");
+  const recommendedVersion = templateVersions.includes(templateDefaultVersion) ? templateDefaultVersion : templateVersions[0];
+  const templateVersion = selectedVersion ?? (currentVersion || recommendedVersion || templateDefaultVersion);
+  const renderedTemplateImage = renderTemplateImage(templateImageTemplate, templateVersion);
+
+  // Ignore a late preview for a different deployment, source or image.
   useEffect(() => {
+    preflightSeq.current++;
+    setChecking(false);
+    setRequest(undefined);
+    setPreflight(undefined);
+    setComparison(undefined);
+    setError("");
+  }, [open, app.id, activeEnvironmentId, activeDeploymentName, sourceMode, renderedTemplateImage, artifactId, imageRef, registryId]);
+
+  useEffect(() => {
+    const slotKey = `${activeEnvironmentId}:${activeDeploymentName}`;
     if (!open) {
       wasOpen.current = false;
       userPickedMode.current = false;
+      lastSlotKey.current = "";
       return;
     }
-    if (!wasOpen.current) {
+    if (!wasOpen.current || lastSlotKey.current !== slotKey) {
       wasOpen.current = true;
+      lastSlotKey.current = slotKey;
       userPickedMode.current = false;
       setError("");
       setFieldErrors({});
@@ -925,6 +996,8 @@ function DeployModal({
       setComparison(undefined);
       setImageRef("");
       setRegistryId("");
+      setTemplateVersion(undefined);
+      setManualTemplateVersion(false);
       setManualRegistryMode(false);
       setSourceMode(computeDefaultMode());
     }
@@ -934,24 +1007,32 @@ function DeployModal({
       setArtifactId((prev) => prev || verifiedBuilds[0].artifact!.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialArtifactId, verifiedBuilds]);
+  }, [open, activeEnvironmentId, activeDeploymentName, initialArtifactId, verifiedBuilds]);
 
-  // Switch into reuse mode automatically once async status/releases arrive, unless the user picked a tab manually.
+  // Switch default source mode automatically once async status/releases/template arrive, unless the user picked a tab manually.
   useEffect(() => {
     if (!open || userPickedMode.current) return;
     if (initialArtifactId && !hideArtifactTab) return;
+    let nextMode: DeploySourceMode | undefined;
     if (preferReuse && sourceMode !== "reuse") {
-      setSourceMode("reuse");
+      nextMode = "reuse";
+    } else if (!canReuse && hasTemplateMode && sourceMode !== "template") {
+      nextMode = "template";
+    } else if (!canReuse && !hasTemplateMode && sourceMode === "reuse") {
+      nextMode = hideArtifactTab ? "image" : "artifact";
+    } else if (!hasTemplateMode && sourceMode === "template") {
+      nextMode = canReuse ? "reuse" : hideArtifactTab ? "image" : "artifact";
+    }
+    if (nextMode) {
+      setSourceMode(nextMode);
       setRequest(undefined);
       setPreflight(undefined);
       setComparison(undefined);
       setError("");
       setFieldErrors({});
       setTouched({});
-    } else if (!canReuse && sourceMode === "reuse") {
-      setSourceMode(hideArtifactTab ? "image" : "artifact");
     }
-  }, [open, initialArtifactId, hideArtifactTab, preferReuse, canReuse, sourceMode]);
+  }, [open, initialArtifactId, hideArtifactTab, preferReuse, canReuse, hasTemplateMode, sourceMode]);
 
   // Prefetch pending config diff in reuse mode so operators see what changes before deploying.
   const previewBaseRevision = sourceMode === "reuse" && servingConfigRev > 0n && config && config.revision > servingConfigRev
@@ -988,6 +1069,18 @@ function DeployModal({
       if (nextErr) {
         setFieldErrors((prev) => ({ ...prev, artifactId: nextErr }));
         setError("请修正标红的镜像产物字段后重试。");
+        return;
+      }
+    }
+    if (sourceMode === "template") {
+      const nextErr = validateTemplateVersion(templateVersion);
+      if (nextErr) {
+        setFieldErrors((prev) => ({ ...prev, templateVersion: nextErr }));
+        setError("请修正标红的模板版本字段后重试。");
+        return;
+      }
+      if (!renderedTemplateImage) {
+        setError("当前模板缺少可用的镜像模板，请切换到自定义镜像部署。");
         return;
       }
     }
@@ -1063,9 +1156,11 @@ function DeployModal({
         imageRef:
           sourceMode === "reuse"
             ? reuseImageRef
-            : sourceMode === "image"
-              ? trimmedImage
-              : "",
+            : sourceMode === "template"
+              ? renderedTemplateImage
+              : sourceMode === "image"
+                ? trimmedImage
+                : "",
         registryId:
           sourceMode === "reuse"
             ? reuseImageRef
@@ -1119,11 +1214,13 @@ function DeployModal({
     const hasTarget =
       sourceMode === "reuse"
         ? canReuse
-        : sourceMode === "artifact"
-          ? Boolean(artifactId.trim())
-          : Boolean(imageRef.trim()) && !validateImageRef(imageRef);
+        : sourceMode === "template"
+          ? Boolean(renderedTemplateImage) && !validateTemplateVersion(templateVersion)
+          : sourceMode === "artifact"
+            ? Boolean(artifactId.trim())
+            : Boolean(imageRef.trim()) && !validateImageRef(imageRef);
     if (!readyConfig || !readyPolicy || !hasTarget) return;
-    const delay = sourceMode === "reuse" ? 150 : 600;
+    const delay = sourceMode === "reuse" || (sourceMode === "template" && !manualTemplateVersion) ? 150 : 600;
     autoTimer.current = window.setTimeout(() => {
       autoTimer.current = undefined;
       void runPreflight();
@@ -1135,7 +1232,7 @@ function DeployModal({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, sourceMode, canReuse, artifactId, imageRef, registryId, runtime.data?.config?.confirmed, runtime.data?.config?.revision, policy.data?.summary?.ready, request, checking, error]);
+  }, [open, sourceMode, canReuse, artifactId, renderedTemplateImage, templateVersion, manualTemplateVersion, imageRef, registryId, runtime.data?.config?.confirmed, runtime.data?.config?.revision, policy.data?.summary?.ready, request, checking, error]);
 
   async function submitDeploy() {
     if (!request || submitting) return;
@@ -1150,6 +1247,7 @@ function DeployModal({
         "GetRuntimeStatus",
         "ListDeployments",
         "GetApplication",
+        "GetApplicationConnection",
         "ListApplicationEnvironments",
         "ListApplicationDeployments",
       ]);
@@ -1162,6 +1260,7 @@ function DeployModal({
           applicationSlug: app.name,
           operationId: response.deployment.operation.id,
         },
+        search: contextSearchParams(activeEnvironment, activeDeploymentName) as never,
       });
     } catch (reason) {
       setError(errorMessage(reason));
@@ -1179,9 +1278,13 @@ function DeployModal({
     const nextMode = value as DeploySourceMode;
     userPickedMode.current = true;
     setSourceMode(nextMode);
-    if (nextMode === "image" && !imageRef && reusableArtifact?.imageRef) {
-      setImageRef(reusableArtifact.imageRef);
-      setRegistryId(reusableArtifact.registryId ?? "");
+    if (nextMode === "image" && !imageRef) {
+      if (reusableArtifact?.imageRef) {
+        setImageRef(reusableArtifact.imageRef);
+        setRegistryId(reusableArtifact.registryId ?? "");
+      } else if (renderedTemplateImage) {
+        setImageRef(renderedTemplateImage);
+      }
     }
     setRequest(undefined);
     setPreflight(undefined);
@@ -1199,9 +1302,11 @@ function DeployModal({
           <DialogDescription>
             {isReuseMode
               ? `沿用当前正在运行的镜像，仅应用最新已确认运行配置（v${config?.revision?.toString() ?? "0"}），无需填写 Artifact ID 或重新构建。`
-              : hideArtifactTab
-                ? `填写或调整 OCI 镜像引用，并绑定最新已确认运行配置（v${config?.revision?.toString() ?? "0"}）执行发布预检。`
-                : `选择本应用已验证的镜像产物，或直接填写外部镜像引用，并绑定最新已确认运行配置（v${config?.revision?.toString() ?? "0"}）执行发布预检。`}
+              : sourceMode === "template"
+                ? `选择「${templateName}」模板版本，并绑定最新已确认运行配置（v${config?.revision?.toString() ?? "0"}）执行发布预检。`
+                : hideArtifactTab
+                  ? `填写或调整 OCI 镜像引用，并绑定最新已确认运行配置（v${config?.revision?.toString() ?? "0"}）执行发布预检。`
+                  : `选择本应用已验证的镜像产物，或直接填写外部镜像引用，并绑定最新已确认运行配置（v${config?.revision?.toString() ?? "0"}）执行发布预检。`}
           </DialogDescription>
         </DialogHeader>
 
@@ -1220,7 +1325,7 @@ function DeployModal({
               )}
               {runtimeType === "TCP" && (
                 <span className="mt-0.5 block font-mono text-xs">
-                  内网地址：{activeEnvironment?.internalHost || "仅集群内访问（无公网域名）"}
+                  内网地址：{activeDeployment?.internalHost || (activeDeploymentName === "default" && activeEnvironment?.internalHost) || "仅集群内访问（无公网域名）"}
                 </span>
               )}
               {!policy.data.summary.ready && user.instanceAdmin && (
@@ -1242,6 +1347,7 @@ function DeployModal({
                 className="text-link ml-1 font-medium"
                 to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
                 params={{ workspaceSlug, applicationSlug: app.name }}
+                search={contextSearchParams(activeEnvironment, activeDeploymentName) as never}
                 onClick={() => onOpenChange(false)}
               >
                 前往确认配置 →
@@ -1252,9 +1358,120 @@ function DeployModal({
           <Tabs value={sourceMode} onValueChange={handleModeChange}>
             <TabsList aria-label="部署来源">
               {canReuse && <TabsTrigger value="reuse">沿用当前镜像</TabsTrigger>}
+              {hasTemplateMode && <TabsTrigger value="template">模板版本</TabsTrigger>}
               {!hideArtifactTab && <TabsTrigger value="artifact">构建产物</TabsTrigger>}
-              <TabsTrigger value="image">{hideArtifactTab && canReuse ? "更换镜像" : "直接部署镜像"}</TabsTrigger>
+              <TabsTrigger value="image">
+                {hasTemplateMode ? "自定义镜像" : hideArtifactTab && canReuse ? "更换镜像" : "直接部署镜像"}
+              </TabsTrigger>
             </TabsList>
+
+            {hasTemplateMode && (
+              <TabsContent value="template" className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-surface-subtle/50 px-3.5 py-2.5 text-xs">
+                  <span className="text-muted-foreground">模板</span>
+                  <span className="font-medium text-foreground">{templateName}</span>
+                  {app.templateId && app.templateId !== templateName && (
+                    <Badge variant="secondary" className="font-mono">
+                      {app.templateId}
+                    </Badge>
+                  )}
+                </div>
+                {templateNeedsVersion && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center">
+                        <Label htmlFor="deploy-template-version">模板版本</Label>
+                        <span aria-hidden="true" className="ml-0.5 text-destructive">
+                          *
+                        </span>
+                      </div>
+                      {templateVersions.length > 0 && (
+                        <button
+                          type="button"
+                          className="text-link text-xs"
+                          onClick={() => {
+                            if (manualTemplateVersion && !templateVersions.includes(templateVersion)) {
+                              setTemplateVersion(recommendedVersion);
+                            }
+                            setManualTemplateVersion((prev) => !prev);
+                            setRequest(undefined);
+                            setPreflight(undefined);
+                            setFieldErrors((prev) => ({ ...prev, templateVersion: undefined }));
+                          }}
+                        >
+                          {manualTemplateVersion ? "从推荐版本选择" : "手动输入版本标签"}
+                        </button>
+                      )}
+                    </div>
+                    {!manualTemplateVersion && templateVersions.length > 0 ? (
+                      <Select
+                        value={templateVersion}
+                        onValueChange={(nextValue) => {
+                          setTemplateVersion(nextValue);
+                          setRequest(undefined);
+                          setPreflight(undefined);
+                          setFieldErrors((prev) => ({ ...prev, templateVersion: undefined }));
+                        }}
+                      >
+                        <SelectTrigger
+                          id="deploy-template-version"
+                          aria-label="模板版本"
+                          aria-invalid={Boolean(fieldErrors.templateVersion)}
+                          aria-describedby={fieldErrors.templateVersion ? "deploy-template-version-error" : undefined}
+                        >
+                          <SelectValue placeholder="请选择模板版本…" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {templateVersion && !templateVersions.includes(templateVersion) && (
+                            <SelectItem value={templateVersion}>{templateVersion}</SelectItem>
+                          )}
+                          {templateVersions.map((item) => (
+                            <SelectItem key={item} value={item}>
+                              {item === templateDefaultVersion ? `${item}（默认）` : item}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Input
+                        id="deploy-template-version"
+                        aria-required="true"
+                        aria-invalid={Boolean(fieldErrors.templateVersion)}
+                        aria-describedby={fieldErrors.templateVersion ? "deploy-template-version-error" : undefined}
+                        value={templateVersion}
+                        placeholder={templateDefaultVersion ? `例如：${templateDefaultVersion}` : "输入镜像版本标签"}
+                        className={`font-mono text-xs ${fieldErrors.templateVersion ? "border-destructive focus-visible:ring-destructive" : ""}`}
+                        onChange={(event) => {
+                          const next = event.target.value;
+                          setTemplateVersion(next);
+                          setRequest(undefined);
+                          setPreflight(undefined);
+                          if (touched.templateVersion || fieldErrors.templateVersion) {
+                            setFieldErrors((prev) => ({ ...prev, templateVersion: validateTemplateVersion(next) }));
+                          }
+                        }}
+                        onBlur={() => {
+                          setTouched((prev) => ({ ...prev, templateVersion: true }));
+                          setFieldErrors((prev) => ({
+                            ...prev,
+                            templateVersion: validateTemplateVersion(templateVersion),
+                          }));
+                        }}
+                      />
+                    )}
+                    {fieldErrors.templateVersion && (
+                      <p id="deploy-template-version-error" role="alert" className="text-xs text-destructive">
+                        {fieldErrors.templateVersion}
+                      </p>
+                    )}
+                  </div>
+                )}
+                <div className="space-y-1 rounded-lg border bg-surface-subtle/50 p-3.5 text-xs">
+                  <p className="text-muted-foreground">目标镜像</p>
+                  <code className="block break-all font-mono text-foreground">{renderedTemplateImage || "—"}</code>
+                </div>
+              </TabsContent>
+            )}
 
             {canReuse && reusableArtifact && (
               <TabsContent value="reuse" className="space-y-3">
@@ -1492,9 +1709,11 @@ function DeployModal({
                 checking ||
                 (sourceMode === "reuse"
                   ? !canReuse
-                  : sourceMode === "artifact"
-                    ? !artifactId.trim()
-                    : !imageRef.trim())
+                  : sourceMode === "template"
+                    ? !renderedTemplateImage || Boolean(validateTemplateVersion(templateVersion))
+                    : sourceMode === "artifact"
+                      ? !artifactId.trim()
+                      : !imageRef.trim())
               }
               onClick={() => void runPreflight()}
             >

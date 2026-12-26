@@ -181,7 +181,7 @@ export function RuntimePage() {
 function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; workspaceSlug: string }) {
   const app = useApplication();
   const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
-  const { activeDeploymentName } = useApplicationDeployment();
+  const { activeDeployment, activeDeploymentName } = useApplicationDeployment();
   const client = useQueryClient();
   const navigate = useNavigate();
   const readOnly = !can(app, "config:write");
@@ -717,6 +717,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
       await invalidateMethods(client, [
         "GetRuntimeConfig",
         "GetApplication",
+        "GetApplicationConnection",
         "ListApplications",
         "ListApplicationEnvironments",
         "ListApplicationDeployments",
@@ -881,7 +882,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                     </dt>
                     <dd className="mt-0.5 break-all font-mono font-medium">
                       {type === "TCP"
-                        ? activeEnvironment?.internalHost || "仅集群内访问"
+                        ? activeDeployment?.internalHost || (activeDeploymentName === "default" && activeEnvironment?.internalHost) || "仅集群内访问"
                         : type === "WORKER"
                           ? "无（后台进程）"
                           : execution.data.summary.defaultDomain || "尚未配置"}
@@ -2031,7 +2032,7 @@ function SavedChanges({ config, canRestore }: { config: RuntimeConfig; canRestor
                 expectedRevision: targetRevision,
                 idempotencyKey: retry.current.key,
               });
-              await invalidateMethods(client, ["GetRuntimeConfig", "ListAuditEvents"]);
+              await invalidateMethods(client, ["GetRuntimeConfig", "GetApplicationConnection", "ListAuditEvents"]);
             }}
           />
         )}

@@ -17,10 +17,19 @@ import { errorMessage } from "./lib/platform";
 const search = (raw: Record<string, unknown>): { cursor?: string } => ({
   cursor: typeof raw.cursor === "string" ? raw.cursor : undefined,
 });
-const deploySearch = (raw: Record<string, unknown>): { cursor?: string; artifactId?: string; deploy?: string } => ({
+const deploySearch = (
+  raw: Record<string, unknown>,
+): { cursor?: string; artifactId?: string; deploy?: string; env?: string; deployment?: string } => ({
   ...search(raw),
   artifactId: typeof raw.artifactId === "string" ? raw.artifactId : undefined,
-  deploy: typeof raw.deploy === "string" ? raw.deploy : undefined,
+  deploy:
+    typeof raw.deploy === "string"
+      ? raw.deploy
+      : typeof raw.deploy === "number"
+        ? String(raw.deploy)
+        : undefined,
+  env: typeof raw.env === "string" ? raw.env : undefined,
+  deployment: typeof raw.deployment === "string" ? raw.deployment : undefined,
 });
 
 const root = createRootRoute({

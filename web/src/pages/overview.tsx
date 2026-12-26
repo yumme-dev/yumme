@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useParams } from "@tanstack/react-router";
 import { Activity, ArrowRight, Eye, Hammer, LoaderCircle, Rocket, SlidersHorizontal, Terminal, UploadCloud } from "lucide-react";
-import type { Application } from "../gen/platform/v1/resources_pb";
+import type { Application, ApplicationDeployment, ApplicationEnvironment } from "../gen/platform/v1/resources_pb";
 import { CatalogService, type ApplicationConnection } from "../gen/platform/v1/catalog_pb";
 import { BuildService } from "../gen/platform/v1/build_pb";
 import { DeploymentService } from "../gen/platform/v1/deployment_pb";
@@ -35,13 +35,12 @@ function prefixedIdDisplay(prefix: string, id: string): string | undefined {
 
 export function ApplicationOverview() {
   const app = useApplication();
-  const { activeEnvironment, activeEnvironmentId, activeEnvironmentSlug } = useApplicationEnvironment();
-  const { activeDeployment, activeDeploymentName, deployments } = useApplicationDeployment();
+  const { activeEnvironment, activeEnvironmentId, loading: envLoading } = useApplicationEnvironment();
+  const { activeDeployment, activeDeploymentName, deployments, loading: deployLoading } = useApplicationDeployment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const params = { workspaceSlug, applicationSlug: app.name };
   const showBuildCard = app.deployMode !== "IMAGE" && app.deployMode !== "TEMPLATE";
-  const showConnection =
-    app.deployMode === "TEMPLATE" || app.summary?.runtimeType === "TCP" || (app.summary?.extraPorts?.length ?? 0) > 0;
+  const showConnection = can(app, "runtime:read") && can(app, "config:read");
   const builds = useRPC(
     BuildService.method.listBuilds,
     { workspaceId: app.workspaceId, applicationId: app.id, limit: 1 },
@@ -73,9 +72,20 @@ export function ApplicationOverview() {
   const latestRelease = releases.data?.deployments[0];
   const status = runtime.data?.status;
   const summary = app.summary;
-  const servingConfigRev = activeEnvironment ? (status?.servingConfigRevision ?? 0n) : (summary?.servingConfigRevision ?? 0n);
-  const latestConfigRev = activeEnvironment ? activeEnvironment.latestConfigRevision : (summary?.latestConfigRevision ?? 0n);
-  const latestConfigConfirmed = activeEnvironment ? activeEnvironment.latestConfigConfirmed : (summary?.latestConfigConfirmed ?? true);
+  const servingConfigRev =
+    activeDeployment || activeEnvironment
+      ? (status?.servingConfigRevision ?? 0n)
+      : (summary?.servingConfigRevision ?? 0n);
+  const latestConfigRev = activeDeployment
+    ? activeDeployment.latestConfigRevision
+    : activeEnvironment
+      ? activeEnvironment.latestConfigRevision
+      : (summary?.latestConfigRevision ?? 0n);
+  const latestConfigConfirmed = activeDeployment
+    ? activeDeployment.latestConfigConfirmed
+    : activeEnvironment
+      ? activeEnvironment.latestConfigConfirmed
+      : (summary?.latestConfigConfirmed ?? true);
   const hasPendingConfig = servingConfigRev > 0n && latestConfigRev > servingConfigRev;
   const envBadgeLabel = activeEnvironment
     ? `${activeEnvironment.environmentName} (${activeEnvironment.environmentSlug})`
@@ -327,7 +337,20 @@ export function ApplicationOverview() {
         </section>
       </div>
 
-      {showConnection && <ConnectionCard app={app} />}
+      {showConnection && (
+        <ConnectionCard
+          key={`${app.id}:${activeEnvironmentId}:${activeDeploymentName}`}
+          app={app}
+          activeEnvironment={activeEnvironment}
+          activeEnvironmentId={activeEnvironmentId}
+          activeDeployment={activeDeployment}
+          activeDeploymentName={activeDeploymentName}
+          envLoading={envLoading}
+          deployLoading={deployLoading}
+          params={params}
+          contextSearch={contextSearch}
+        />
+      )}
 
       {/* 底部双栏：左 2/3 快速交付/观测引导，右 1/3 应用元信息 */}
       <div className="grid items-start gap-4 lg:grid-cols-3">
@@ -379,37 +402,105 @@ export function ApplicationOverview() {
                 </div>
               </div>
             ) : isTemplateApp ? (
-              <div className="space-y-4">
-                <p className="text-sm text-muted-foreground">
-                  模板已生成运行配置并提交部署。可在「部署与运行」中跟踪启动状态、日志与健康检查，并在上方连接信息卡查看访问凭据。
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {can(app, "config:read") && (
-                    <Button variant="outline" size="sm" asChild>
-                      <Link
-                        to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
-                        params={params}
-                        search={contextSearch as never}
-                      >
-                        <SlidersHorizontal className="size-3.5" />
-                        查看运行配置
-                      </Link>
-                    </Button>
-                  )}
-                  {(can(app, "deployment:read") || can(app, "runtime:read")) && (
-                    <Button size="sm" asChild>
-                      <Link
-                        to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
-                        params={params}
-                        search={contextSearch as never}
-                      >
-                        <Activity className="size-3.5" />
-                        查看部署与日志
-                      </Link>
-                    </Button>
-                  )}
+              status?.observedState === "NOT_DEPLOYED" && !latestRelease ? (
+                latestConfigRev === 0n || !latestConfigConfirmed ? (
+                  <div className="space-y-4">
+                    <p className="text-sm text-muted-foreground">
+                      当前部署实例尚未发布且运行配置尚未确认。请先保存并确认运行配置，再点击「部署新版本」选择模板版本完成首次部署。
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {can(app, "config:read") && (
+                        <Button size="sm" asChild>
+                          <Link
+                            to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                            params={params}
+                            search={contextSearch as never}
+                          >
+                            <SlidersHorizontal className="size-3.5" />
+                            前往确认运行配置
+                          </Link>
+                        </Button>
+                      )}
+                      {(can(app, "deployment:read") || can(app, "runtime:read")) && (
+                        <Button variant="outline" size="sm" asChild>
+                          <Link
+                            to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                            params={params}
+                            search={contextSearch as never}
+                          >
+                            <Activity className="size-3.5" />
+                            查看部署与运行
+                          </Link>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <p className="text-sm text-muted-foreground">
+                      当前部署实例已确认运行配置（v{latestConfigRev.toString()}），尚未发布。点击「部署新版本」可直接选择模板版本完成首次部署。
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {can(app, "config:read") && (
+                        <Button variant="outline" size="sm" asChild>
+                          <Link
+                            to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                            params={params}
+                            search={contextSearch as never}
+                          >
+                            <SlidersHorizontal className="size-3.5" />
+                            查看运行配置
+                          </Link>
+                        </Button>
+                      )}
+                      {can(app, "deployment:write") && (
+                        <Button size="sm" asChild>
+                          <Link
+                            to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                            params={params}
+                            search={{ deploy: "open", ...contextSearch } as never}
+                          >
+                            <Rocket className="size-3.5" />
+                            部署新版本
+                          </Link>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )
+              ) : (
+                <div className="space-y-4">
+                  <p className="text-sm text-muted-foreground">
+                    模板已生成运行配置并提交部署。可在「部署与运行」中跟踪启动状态、日志与健康检查，并在上方连接信息卡查看访问凭据。
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {can(app, "config:read") && (
+                      <Button variant="outline" size="sm" asChild>
+                        <Link
+                          to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                          params={params}
+                          search={contextSearch as never}
+                        >
+                          <SlidersHorizontal className="size-3.5" />
+                          查看运行配置
+                        </Link>
+                      </Button>
+                    )}
+                    {(can(app, "deployment:read") || can(app, "runtime:read")) && (
+                      <Button size="sm" asChild>
+                        <Link
+                          to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                          params={params}
+                          search={contextSearch as never}
+                        >
+                          <Activity className="size-3.5" />
+                          查看部署与日志
+                        </Link>
+                      </Button>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )
             ) : (
               <div className="space-y-4">
                 <p className="text-sm text-muted-foreground">
@@ -546,26 +637,41 @@ export function ApplicationOverview() {
   );
 }
 
-// Audited credential reveal dialog: fetches plaintext on open and clears secrets from state on close.
-function RevealCredentialsDialog({ app }: { app: Application }) {
+// Audited credential reveal dialog: fetches plaintext on open and clears secrets from state on close or slot change.
+function RevealCredentialsDialog({
+  app,
+  environmentId,
+  deploymentName,
+  slotLabel,
+}: {
+  app: Application;
+  environmentId: string;
+  deploymentName: string;
+  slotLabel: string;
+}) {
   const [open, setOpen] = useState(false);
   const [revealed, setRevealed] = useState<ApplicationConnection>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
+  const revealSeq = useRef(0);
+
   async function reveal() {
+    const seq = ++revealSeq.current;
     setPending(true);
     setError("");
     try {
       const response = await platform.catalog.revealApplicationConnection({
         workspaceId: app.workspaceId,
         applicationId: app.id,
+        environmentId,
+        deploymentName,
       });
-      setRevealed(response.connection);
+      if (seq === revealSeq.current) setRevealed(response.connection);
     } catch (reason) {
-      setError(errorMessage(reason));
+      if (seq === revealSeq.current) setError(errorMessage(reason));
     } finally {
-      setPending(false);
+      if (seq === revealSeq.current) setPending(false);
     }
   }
 
@@ -577,6 +683,7 @@ function RevealCredentialsDialog({ app }: { app: Application }) {
         if (next) void reveal();
         // Clear revealed secrets from state as soon as the dialog closes.
         else {
+          revealSeq.current++;
           setRevealed(undefined);
           setError("");
           setPending(false);
@@ -592,7 +699,9 @@ function RevealCredentialsDialog({ app }: { app: Application }) {
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>「{app.name}」的连接凭据</DialogTitle>
-          <DialogDescription>以下为明文凭据，请勿外泄；本次查看已记录到空间审计日志。</DialogDescription>
+          <DialogDescription>
+            目标部署：{slotLabel}。以下为明文凭据，请勿外泄；本次查看已记录到空间审计日志。
+          </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           {error && <Notice tone="error">{error}</Notice>}
@@ -636,104 +745,226 @@ function RevealCredentialsDialog({ app }: { app: Application }) {
   );
 }
 
-// Connection & access info for template/TCP apps; sensitive credentials stay masked until explicitly revealed.
-function ConnectionCard({ app }: { app: Application }) {
+// Connection & access info scoped to the active environment and deployment; unpublished slots show planned addresses only.
+function ConnectionCard({
+  app,
+  activeEnvironment,
+  activeEnvironmentId,
+  activeDeployment,
+  activeDeploymentName,
+  envLoading,
+  deployLoading,
+  params,
+  contextSearch,
+}: {
+  app: Application;
+  activeEnvironment?: ApplicationEnvironment;
+  activeEnvironmentId: string;
+  activeDeployment?: ApplicationDeployment;
+  activeDeploymentName: string;
+  envLoading: boolean;
+  deployLoading: boolean;
+  params: { workspaceSlug: string; applicationSlug: string };
+  contextSearch: { env?: string; deployment?: string };
+}) {
   const connection = useRPC(
     CatalogService.method.getApplicationConnection,
-    { workspaceId: app.workspaceId, applicationId: app.id },
-    { enabled: can(app, "runtime:read") },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+    },
+    { enabled: can(app, "runtime:read") && !envLoading && !deployLoading },
   );
   const conn = connection.data?.connection;
-  if (!can(app, "runtime:read") || !conn) return null;
+  if (envLoading || deployLoading || !conn) return null;
+  if (app.deployMode !== "TEMPLATE" && conn.runtimeType !== "TCP" && !conn.extraPorts.length) return null;
 
-  const isHttpRuntime = app.summary?.runtimeType !== "TCP" && app.summary?.runtimeType !== "WORKER";
-  const canReveal = can(app, "config:write") && conn.fields.some((field) => field.sensitive);
-  const internal = conn.internalHost && (conn.servicePort ?? 0) > 0 ? `${conn.internalHost}:${conn.servicePort}` : "";
-  const short = conn.shortHost && (conn.servicePort ?? 0) > 0 ? `${conn.shortHost}:${conn.servicePort}` : "";
+  const isHttpRuntime = conn.runtimeType === "HTTP";
+  const slotBadge = activeDeployment?.name || conn.deploymentName || activeDeploymentName;
+  const slotLabel = activeDeployment
+    ? `${activeDeployment.name} (${activeDeployment.slug})`
+    : conn.deploymentName || activeDeploymentName;
+  const envBadgeLabel = activeEnvironment
+    ? `${activeEnvironment.environmentName} (${activeEnvironment.environmentSlug})`
+    : "";
+  const isNotDeployed = !conn.deployed;
+  const canReveal = !isNotDeployed && can(app, "config:write") && conn.fields.some((field) => field.sensitive);
+  const internal = conn.internalHost ? ((conn.servicePort ?? 0) > 0 ? `${conn.internalHost}:${conn.servicePort}` : conn.internalHost) : "";
+  const short = conn.shortHost ? ((conn.servicePort ?? 0) > 0 ? `${conn.shortHost}:${conn.servicePort}` : conn.shortHost) : "";
+  const needsConfigConfirm = conn.configRevision === 0n || !conn.configConfirmed;
 
   return (
     <section className="section space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="section-title">连接与访问信息</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="section-title">连接与访问信息</h2>
+          {envBadgeLabel && (
+            <Badge variant="outline" className="font-mono text-xs">
+              {envBadgeLabel}
+            </Badge>
+          )}
+          <Badge variant="outline" className="font-mono text-xs">
+            {slotBadge}
+          </Badge>
+          {isNotDeployed && <Badge variant="secondary">尚未部署</Badge>}
+        </div>
         <HelpTip content="集群内地址仅本空间内应用可访问；凭据默认脱敏展示，查看明文会记录到审计日志。" />
       </div>
-      <dl className="grid gap-3 text-sm sm:grid-cols-2">
-        {internal && (
-          <div className="space-y-1">
-            <dt className="text-xs text-muted-foreground">集群内网地址</dt>
-            <dd className="flex items-center gap-1">
-              <code className="inline-code">{internal}</code>
-              <CopyButton value={internal} label="集群内网地址" />
-            </dd>
-          </div>
-        )}
-        {short && (
-          <div className="space-y-1">
-            <dt className="text-xs text-muted-foreground">同空间短域名</dt>
-            <dd className="flex items-center gap-1">
-              <code className="inline-code">{short}</code>
-              <CopyButton value={short} label="同空间短域名" />
-            </dd>
-          </div>
-        )}
-        {isHttpRuntime && conn.defaultDomain && (
-          <div className="space-y-1">
-            <dt className="text-xs text-muted-foreground">默认访问地址</dt>
-            <dd className="flex items-center gap-1">
-              <code className="inline-code">{conn.defaultDomain}</code>
-              <CopyButton value={`https://${conn.defaultDomain}`} label="默认访问地址" />
-            </dd>
-          </div>
-        )}
-        {conn.extraPorts.length > 0 && (
-          <div className="space-y-1">
-            <dt className="text-xs text-muted-foreground">附加内网端口</dt>
-            <dd className="flex flex-wrap gap-1.5">
-              {conn.extraPorts.map((port) => (
-                <Badge key={port.name} variant="outline" className="font-mono">
-                  {port.name}: {port.port}
-                </Badge>
-              ))}
-            </dd>
-          </div>
-        )}
-      </dl>
-      {conn.connectionUrl && (
-        <div className="space-y-1.5">
-          <p className="text-xs text-muted-foreground">
-            {canReveal ? "连接串（凭据已脱敏，查看并复制明文请点击右侧按钮）" : "连接串（凭据已脱敏）"}
+      {isNotDeployed ? (
+        <div className="space-y-3 rounded-lg border border-dashed bg-surface-subtle/40 p-4">
+          <p className="text-sm text-muted-foreground">
+            {conn.configRevision === 0n
+              ? `当前部署实例「${slotLabel}」尚未保存运行配置且尚未发布，暂未生成可用的连接地址与凭据。`
+              : !conn.configConfirmed
+                ? `当前部署实例「${slotLabel}」尚未发布（当前运行配置 v${conn.configRevision.toString()} 为未确认草稿），首次发布后将生成可用的连接地址、连接串与凭据。`
+                : `当前部署实例「${slotLabel}」已完成运行配置（v${conn.configRevision.toString()}）但尚未发布，首次发布后将生成可用的连接地址、连接串与凭据。`}
           </p>
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-surface-subtle/60 px-3 py-2">
-            <code className="min-w-0 break-all text-xs">{conn.connectionUrl}</code>
-            {canReveal && <RevealCredentialsDialog app={app} />}
-          </div>
-        </div>
-      )}
-      {conn.fields.filter((field) => !field.sensitive).length > 0 && (
-        <dl className="grid gap-2 sm:grid-cols-2">
-          {conn.fields
-            .filter((field) => !field.sensitive)
-            .map((field) => (
-              <div
-                key={field.name}
-                className="flex items-center justify-between gap-2 rounded-md border bg-surface-subtle/60 px-3 py-2"
-              >
-                <div className="min-w-0">
-                  <dt className="text-xs text-muted-foreground">{field.label || field.name}</dt>
-                  <dd className="mt-0.5 min-w-0 break-all font-mono text-xs">{field.value}</dd>
+          {(internal || short || (isHttpRuntime && conn.defaultDomain)) && (
+            <dl className="grid gap-3 text-sm sm:grid-cols-2">
+              {internal && (
+                <div className="space-y-1">
+                  <dt className="text-xs text-muted-foreground">预计集群内网地址</dt>
+                  <dd className="break-all font-mono text-xs text-muted-foreground">{internal}</dd>
                 </div>
-                {field.value && <CopyButton value={field.value} label={field.label || field.name} />}
-              </div>
-            ))}
-        </dl>
-      )}
-      {canReveal && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-          <p className="text-xs text-muted-foreground">
-            密码等敏感凭据已脱敏；查看并复制明文连接串会记录到空间审计日志。
-          </p>
-          {!conn.connectionUrl && <RevealCredentialsDialog app={app} />}
+              )}
+              {short && (
+                <div className="space-y-1">
+                  <dt className="text-xs text-muted-foreground">预计同空间短域名</dt>
+                  <dd className="break-all font-mono text-xs text-muted-foreground">{short}</dd>
+                </div>
+              )}
+              {isHttpRuntime && conn.defaultDomain && (
+                <div className="space-y-1">
+                  <dt className="text-xs text-muted-foreground">预计默认访问地址</dt>
+                  <dd className="break-all font-mono text-xs text-muted-foreground">{conn.defaultDomain}</dd>
+                </div>
+              )}
+            </dl>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {needsConfigConfirm && can(app, "config:read") && (
+              <Button size="sm" asChild>
+                <Link
+                  to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                  params={params}
+                  search={contextSearch as never}
+                >
+                  <SlidersHorizontal className="size-3.5" />
+                  前往确认运行配置
+                </Link>
+              </Button>
+            )}
+            {!needsConfigConfirm && can(app, "deployment:write") && (
+              <Button size="sm" asChild>
+                <Link
+                  to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                  params={params}
+                  search={{ deploy: "open", ...contextSearch } as never}
+                >
+                  <Rocket className="size-3.5" />
+                  前往部署此实例
+                </Link>
+              </Button>
+            )}
+          </div>
         </div>
+      ) : (
+        <>
+          <dl className="grid gap-3 text-sm sm:grid-cols-2">
+            {internal && (conn.servicePort ?? 0) > 0 && (
+              <div className="space-y-1">
+                <dt className="text-xs text-muted-foreground">集群内网地址</dt>
+                <dd className="flex items-center gap-1">
+                  <code className="inline-code">{internal}</code>
+                  <CopyButton value={internal} label="集群内网地址" />
+                </dd>
+              </div>
+            )}
+            {short && (conn.servicePort ?? 0) > 0 && (
+              <div className="space-y-1">
+                <dt className="text-xs text-muted-foreground">同空间短域名</dt>
+                <dd className="flex items-center gap-1">
+                  <code className="inline-code">{short}</code>
+                  <CopyButton value={short} label="同空间短域名" />
+                </dd>
+              </div>
+            )}
+            {isHttpRuntime && conn.defaultDomain && (
+              <div className="space-y-1">
+                <dt className="text-xs text-muted-foreground">默认访问地址</dt>
+                <dd className="flex items-center gap-1">
+                  <code className="inline-code">{conn.defaultDomain}</code>
+                  <CopyButton value={`https://${conn.defaultDomain}`} label="默认访问地址" />
+                </dd>
+              </div>
+            )}
+            {conn.extraPorts.length > 0 && (
+              <div className="space-y-1">
+                <dt className="text-xs text-muted-foreground">附加内网端口</dt>
+                <dd className="flex flex-wrap gap-1.5">
+                  {conn.extraPorts.map((port) => (
+                    <Badge key={port.name} variant="outline" className="font-mono">
+                      {port.name}: {port.port}
+                    </Badge>
+                  ))}
+                </dd>
+              </div>
+            )}
+          </dl>
+          {conn.connectionUrl && (
+            <div className="space-y-1.5">
+              <p className="text-xs text-muted-foreground">
+                {canReveal ? "连接串（凭据已脱敏，查看并复制明文请点击右侧按钮）" : "连接串（凭据已脱敏）"}
+              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-surface-subtle/60 px-3 py-2">
+                <code className="min-w-0 break-all text-xs">{conn.connectionUrl}</code>
+                {canReveal && (
+                  <RevealCredentialsDialog
+                    app={app}
+                    environmentId={activeEnvironmentId}
+                    deploymentName={activeDeploymentName}
+                    slotLabel={slotLabel}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+          {conn.fields.filter((field) => !field.sensitive).length > 0 && (
+            <dl className="grid gap-2 sm:grid-cols-2">
+              {conn.fields
+                .filter((field) => !field.sensitive)
+                .map((field) => (
+                  <div
+                    key={field.name}
+                    className="flex items-center justify-between gap-2 rounded-md border bg-surface-subtle/60 px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <dt className="text-xs text-muted-foreground">{field.label || field.name}</dt>
+                      <dd className="mt-0.5 min-w-0 break-all font-mono text-xs">{field.value}</dd>
+                    </div>
+                    {field.value && <CopyButton value={field.value} label={field.label || field.name} />}
+                  </div>
+                ))}
+            </dl>
+          )}
+          {canReveal && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+              <p className="text-xs text-muted-foreground">
+                密码等敏感凭据已脱敏；查看并复制明文连接串会记录到空间审计日志。
+              </p>
+              {!conn.connectionUrl && (
+                <RevealCredentialsDialog
+                  app={app}
+                  environmentId={activeEnvironmentId}
+                  deploymentName={activeDeploymentName}
+                  slotLabel={slotLabel}
+                />
+              )}
+            </div>
+          )}
+        </>
       )}
     </section>
   );

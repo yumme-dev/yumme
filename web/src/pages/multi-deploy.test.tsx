@@ -703,6 +703,14 @@ describe("单应用多部署：切换、创建、管理与作用域", () => {
           environments: [{ ...prodEnv, latestConfigRevision: 5n, latestConfigConfirmed: confirmed }],
         };
       }
+      if (method === "ListApplicationDeployments") {
+        return {
+          deployments: [
+            { ...defaultDeployment, latestConfigRevision: 5n, latestConfigConfirmed: confirmed },
+            workerDeployment,
+          ],
+        };
+      }
       return undefined;
     });
 
@@ -717,5 +725,187 @@ describe("单应用多部署：切换、创建、管理与作用域", () => {
     expect(await screen.findByText(/存在未确认的运行配置草稿/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "前往确认配置" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "应用最新配置" })).toBeNull();
+  });
+
+  it("TEMPLATE 应用新部署槽位默认进入「模板版本」选择，TCP 地址显示当前部署且支持切换自定义镜像", async () => {
+    const previewSpy = vi.spyOn(platform.deployments, "previewDeployment").mockResolvedValue(
+      create(PreviewDeploymentResponseSchema, {
+        imageRef: "docker.io/library/mysql:8.4",
+        platform: "linux/amd64",
+        runtimeConfigRevision: 2n,
+      }),
+    );
+    const readonlyDeployment = {
+      ...defaultDeployment,
+      id: "dep-readonly",
+      slug: "readonly",
+      name: "只读部署",
+      internalHost: "mysql-readonly.prod-w1.svc.cluster.local",
+      observedState: "NOT_DEPLOYED",
+      servingReleaseId: "",
+      desiredReplicas: 0,
+      readyReplicas: 0,
+      latestConfigRevision: 2n,
+      latestConfigConfirmed: true,
+    };
+    mockTransport((method) => {
+      if (method === "GetApplication") {
+        return {
+          application: {
+            id: "a1",
+            workspaceId: "w1",
+            name: "mysql",
+            deployMode: "TEMPLATE",
+            templateId: "mysql",
+            capabilities: fullCapabilities,
+          },
+        };
+      }
+      if (method === "ListApplicationDeployments") {
+        return { deployments: [defaultDeployment, readonlyDeployment] };
+      }
+      if (method === "GetRuntimeStatus") {
+        return {
+          status: {
+            workspaceId: "w1",
+            applicationId: "a1",
+            environmentId: "env-prod",
+            deploymentName: "readonly",
+            generation: 0n,
+            desiredState: "RUN",
+            observedState: "NOT_DEPLOYED",
+            servingReleaseId: "",
+            servingConfigRevision: 0n,
+          },
+        };
+      }
+      if (method === "ListDeployments") {
+        return { deployments: [] };
+      }
+      if (method === "GetRuntimeConfig") {
+        return {
+          config: {
+            workspaceId: "w1",
+            applicationId: "a1",
+            environmentId: "env-prod",
+            deploymentName: "readonly",
+            revision: 2n,
+            confirmed: true,
+            type: "TCP",
+            port: 3306,
+            replicas: 1,
+            resources: { cpuRequestMilli: 250n, cpuLimitMilli: 1000n, memoryRequestMib: 512n, memoryLimitMib: 1024n },
+          },
+        };
+      }
+      if (method === "GetApplicationConnection") {
+        return {
+          connection: {
+            workspaceId: "w1",
+            applicationId: "a1",
+            environmentId: "env-prod",
+            deploymentName: "readonly",
+            templateId: "mysql",
+            templateName: "MySQL",
+            templateImageTemplate: "docker.io/library/mysql:{{version}}",
+            templateDefaultVersion: "8.4",
+            templateVersions: ["8.4", "8.0"],
+            runtimeType: "TCP",
+            internalHost: "mysql-readonly.prod-w1.svc.cluster.local",
+            shortHost: "mysql-readonly",
+            servicePort: 3306,
+            configRevision: 2n,
+            configConfirmed: true,
+            deployed: false,
+            observedState: "NOT_DEPLOYED",
+          },
+        };
+      }
+      return undefined;
+    });
+
+    mount("/w/w1/apps/mysql/deployments?deployment=readonly&deploy=1");
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("tab", { name: "模板版本" })).toBeTruthy();
+    expect(within(dialog).getByRole("tab", { name: "模板版本" }).getAttribute("aria-selected")).toBe("true");
+    expect(dialog.textContent).toContain("内网地址：mysql-readonly.prod-w1.svc.cluster.local");
+    expect(dialog.textContent).not.toContain("api-default.prod-w1.svc.cluster.local");
+    expect(await within(dialog).findByText("docker.io/library/mysql:8.4")).toBeTruthy();
+
+    await waitFor(() => {
+      expect(previewSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deploymentName: "readonly",
+          artifactId: "",
+          imageRef: "docker.io/library/mysql:8.4",
+          registryId: "",
+        }),
+      );
+    });
+
+    // Switch template version to 8.0 and verify preview updates.
+    const versionCombo = within(dialog).getByRole("combobox", { name: "模板版本" });
+    await selectOption(versionCombo, "8.0");
+    expect(await within(dialog).findByText("docker.io/library/mysql:8.0")).toBeTruthy();
+    await waitFor(() => {
+      expect(previewSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          imageRef: "docker.io/library/mysql:8.0",
+        }),
+      );
+    });
+
+    const user = userEvent.setup();
+    await user.click(within(dialog).getByRole("button", { name: "手动输入版本标签" }));
+    const versionInput = within(dialog).getByRole("textbox", { name: "模板版本" }) as HTMLInputElement;
+    await user.clear(versionInput);
+    await user.tab();
+    expect(versionInput.value).toBe("");
+    expect(versionInput.getAttribute("aria-invalid")).toBe("true");
+    await user.type(versionInput, "8.0");
+    expect(versionInput.getAttribute("aria-invalid")).toBe("false");
+
+    // The custom image tab starts with the rendered template image.
+    await user.click(within(dialog).getByRole("tab", { name: "自定义镜像" }));
+    const imageInput = (await within(dialog).findByLabelText("镜像引用")) as HTMLInputElement;
+    expect(imageInput.value).toBe("docker.io/library/mysql:8.0");
+  });
+
+  it("运行配置摘要栏在附加部署上显示当前部署的内网地址", async () => {
+    const readonlyDeployment = {
+      ...defaultDeployment,
+      id: "dep-readonly",
+      slug: "readonly",
+      name: "只读部署",
+      internalHost: "mysql-readonly.prod-w1.svc.cluster.local",
+      observedState: "NOT_DEPLOYED",
+      servingReleaseId: "",
+    };
+    mockTransport((method) => {
+      if (method === "ListApplicationDeployments") {
+        return { deployments: [defaultDeployment, readonlyDeployment] };
+      }
+      if (method === "GetRuntimeConfig") {
+        return {
+          config: {
+            workspaceId: "w1",
+            applicationId: "a1",
+            environmentId: "env-prod",
+            deploymentName: "readonly",
+            revision: 2n,
+            confirmed: true,
+            type: "TCP",
+            port: 3306,
+            replicas: 1,
+            resources: { cpuRequestMilli: 250n, cpuLimitMilli: 1000n, memoryRequestMib: 512n, memoryLimitMib: 1024n },
+          },
+        };
+      }
+      return undefined;
+    });
+
+    mount("/w/w1/apps/api/deployments/runtime-config?deployment=readonly");
+    expect(await screen.findByText("mysql-readonly.prod-w1.svc.cluster.local")).toBeTruthy();
+    expect(screen.queryByText("api-default.prod-w1.svc.cluster.local")).toBeNull();
   });
 });

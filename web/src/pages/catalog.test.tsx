@@ -253,12 +253,18 @@ describe("概览连接信息卡片", () => {
   const connection = {
     workspaceId: "w1",
     applicationId: "a1",
+    environmentId: "env-prod",
+    deploymentName: "default",
     templateId: "postgres",
     internalHost: "pg-default.prod-w1.svc.cluster.local",
     shortHost: "pg-default",
     servicePort: 5432,
     extraPorts: [{ name: "console", port: 9001 }],
     connectionUrl: "postgresql://app:••••••@pg-default:5432/app",
+    configRevision: 1n,
+    configConfirmed: true,
+    deployed: true,
+    observedState: "RUNNING",
     fields: [
       { name: "username", label: "用户名", value: "app" },
       { name: "password", label: "密码", value: "••••••", sensitive: true },
@@ -275,14 +281,37 @@ describe("概览连接信息卡片", () => {
 
   function mockOverview(overrides: Record<string, Record<string, unknown>> = {}) {
     return mockTransport({
-      GetApplication: { application: { id: "a1", workspaceId: "w1", name: "pg", deployMode: "TEMPLATE", templateId: "postgres", capabilities: ["runtime:read", "config:write", "deployment:read"] } },
+      GetApplication: { application: { id: "a1", workspaceId: "w1", name: "pg", deployMode: "TEMPLATE", templateId: "postgres", capabilities: ["runtime:read", "config:read", "config:write", "deployment:read", "deployment:write"] } },
       GetApplicationConnection: { connection },
       ListDeployments: { deployments: [] },
-      GetRuntimeStatus: { status: {} },
+      GetRuntimeStatus: { status: { observedState: "RUNNING", servingReleaseId: "rel-1" } },
       ListBuilds: { builds: [] },
       ...overrides,
     });
   }
+
+  it("镜像应用按当前部署的 TCP 配置展示连接卡片", async () => {
+    mockOverview({
+      GetApplication: {
+        application: {
+          id: "a1", workspaceId: "w1", name: "pg", deployMode: "IMAGE",
+          capabilities: ["runtime:read", "config:read"], summary: { runtimeType: "HTTP" },
+        },
+      },
+      GetApplicationConnection: {
+        connection: { ...connection, runtimeType: "TCP", templateId: "", fields: [], extraPorts: [] },
+      },
+    });
+    mount("/w/w1/apps/pg");
+    expect(await screen.findByText("连接与访问信息")).toBeTruthy();
+    expect(screen.getByText("pg-default:5432")).toBeTruthy();
+  });
+
+  it("首次发布已受理时不因观测状态滞后隐藏凭据入口", async () => {
+    mockOverview({ GetApplicationConnection: { connection: { ...connection, observedState: "NOT_DEPLOYED" } } });
+    mount("/w/w1/apps/pg");
+    expect(await screen.findByRole("button", { name: "查看连接凭据" })).toBeTruthy();
+  });
 
   it("展示脱敏连接串、附加端口与非敏感字段，明文密码不出现", async () => {
     mockOverview();
@@ -308,11 +337,136 @@ describe("概览连接信息卡片", () => {
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("postgresql://app:real-secret@pg-default:5432/app")).toBeTruthy();
     expect(within(dialog).getByText("real-secret")).toBeTruthy();
-    expect(reveal).toHaveBeenCalledWith({ workspaceId: "w1", applicationId: "a1" });
+    expect(reveal).toHaveBeenCalledWith({
+      workspaceId: "w1",
+      applicationId: "a1",
+      environmentId: "env-prod",
+      deploymentName: "default",
+    });
     // Close: the revealed plaintext must be removed from the DOM and component state.
     await user.click(within(dialog).getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(screen.queryByText("postgresql://app:real-secret@pg-default:5432/app")).toBeNull());
     expect(screen.queryByText("real-secret")).toBeNull();
+  });
+
+  it("未发布的附加部署显示尚未部署待发布态与预计地址，不展示 default 连接串或揭示入口", async () => {
+    mockOverview({
+      ListApplicationDeployments: {
+        deployments: [
+          {
+            id: "dep-default",
+            environmentId: "env-prod",
+            slug: "default",
+            name: "默认部署",
+            status: "ACTIVE",
+            observedState: "RUNNING",
+            internalHost: "pg-default.prod-w1.svc.cluster.local",
+          },
+          {
+            id: "dep-readonly",
+            environmentId: "env-prod",
+            slug: "readonly",
+            name: "只读部署",
+            status: "ACTIVE",
+            observedState: "NOT_DEPLOYED",
+            internalHost: "pg-readonly.prod-w1.svc.cluster.local",
+            latestConfigRevision: 1n,
+            latestConfigConfirmed: false,
+          },
+        ],
+      },
+      GetApplicationConnection: {
+        connection: {
+          workspaceId: "w1",
+          applicationId: "a1",
+          environmentId: "env-prod",
+          deploymentName: "readonly",
+          templateId: "postgres",
+          runtimeType: "TCP",
+          internalHost: "pg-readonly.prod-w1.svc.cluster.local",
+          shortHost: "pg-readonly",
+          servicePort: 5432,
+          configRevision: 1n,
+          configConfirmed: false,
+          deployed: false,
+          observedState: "NOT_DEPLOYED",
+        },
+      },
+      GetRuntimeStatus: { status: { observedState: "NOT_DEPLOYED" } },
+    });
+    mount("/w/w1/apps/pg?deployment=readonly");
+    expect(await screen.findByText("连接与访问信息")).toBeTruthy();
+    const section = screen.getByText("连接与访问信息").closest("section") as HTMLElement;
+    expect(within(section).getByText("尚未部署")).toBeTruthy();
+    expect(within(section).getByText("预计集群内网地址")).toBeTruthy();
+    expect(within(section).getByText("pg-readonly.prod-w1.svc.cluster.local:5432")).toBeTruthy();
+    expect(within(section).getByText("pg-readonly:5432")).toBeTruthy();
+    expect(within(section).queryByText(/pg-default/)).toBeNull();
+    expect(within(section).queryByRole("button", { name: "查看连接凭据" })).toBeNull();
+    const confirmLink = within(section).getByRole("link", { name: "前往确认运行配置" });
+    expect(confirmLink.getAttribute("href")).toContain("deployment=readonly");
+  });
+
+  it("已发布的附加部署按 deploymentName 读取并揭示该部署凭据", async () => {
+    const readonlyConnection = {
+      ...connection,
+      deploymentName: "readonly",
+      internalHost: "pg-readonly.prod-w1.svc.cluster.local",
+      shortHost: "pg-readonly",
+      connectionUrl: "postgresql://app:••••••@pg-readonly:5432/app",
+    };
+    const readonlyRevealed = {
+      ...readonlyConnection,
+      connectionUrl: "postgresql://app:readonly-secret@pg-readonly:5432/app",
+      fields: [
+        { name: "username", label: "用户名", value: "app" },
+        { name: "password", label: "密码", value: "readonly-secret", sensitive: true },
+      ],
+    };
+    const spy = mockOverview({
+      ListApplicationDeployments: {
+        deployments: [
+          {
+            id: "dep-default",
+            environmentId: "env-prod",
+            slug: "default",
+            name: "默认部署",
+            status: "ACTIVE",
+            observedState: "RUNNING",
+          },
+          {
+            id: "dep-readonly",
+            environmentId: "env-prod",
+            slug: "readonly",
+            name: "只读部署",
+            status: "ACTIVE",
+            observedState: "RUNNING",
+            internalHost: "pg-readonly.prod-w1.svc.cluster.local",
+          },
+        ],
+      },
+      GetApplicationConnection: { connection: readonlyConnection },
+    });
+    const reveal = vi.spyOn(platform.catalog, "revealApplicationConnection").mockResolvedValue(
+      create(RevealApplicationConnectionResponseSchema, { connection: readonlyRevealed }),
+    );
+    mount("/w/w1/apps/pg?deployment=readonly");
+    expect(await screen.findByText("pg-readonly.prod-w1.svc.cluster.local:5432")).toBeTruthy();
+    expect(spy.mock.calls.some(([method, , , , message]) => {
+      if (method.name !== "GetApplicationConnection") return false;
+      const req = message as { deploymentName?: string; environmentId?: string };
+      return req.deploymentName === "readonly" && req.environmentId === "env-prod";
+    })).toBe(true);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "查看连接凭据" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("readonly-secret")).toBeTruthy();
+    expect(reveal).toHaveBeenCalledWith({
+      workspaceId: "w1",
+      applicationId: "a1",
+      environmentId: "env-prod",
+      deploymentName: "readonly",
+    });
   });
 });
 
