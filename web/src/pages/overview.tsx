@@ -20,6 +20,7 @@ import { contextSearchParams, useApplication, useApplicationDeployment, useAppli
 import { buildMethodName, buildMethodOf, buildStage } from "./builds";
 import { Notice, QueryState } from "../components/console-kit";
 import { CopyButton, CopyableValue } from "../components/copyable-value";
+import { CliInstallCommandBlock, cliLoginCommand } from "../components/cli-install-hint";
 import { RelativeTime } from "../components/relative-time";
 import { HelpTip, StatusFromMeta } from "../components/status-badge";
 import { Button } from "../components/ui/button";
@@ -83,6 +84,8 @@ export function ApplicationOverview() {
   const isDeployed = !!status?.servingReleaseId || (status?.observedState && status.observedState !== "NOT_DEPLOYED");
   const isImageApp = app.deployMode === "IMAGE";
   const isTemplateApp = app.deployMode === "TEMPLATE";
+  const cliOrigin = typeof window !== "undefined" ? window.location.origin : "";
+  const cliLogin = cliLoginCommand(cliOrigin);
   const cliUse = `yumme use ${workspaceSlug}/${app.name}`;
 
   return (
@@ -412,18 +415,31 @@ export function ApplicationOverview() {
                 <p className="text-sm text-muted-foreground">
                   推荐使用 CLI 从本地代码目录一键打包构建并部署，也可以直接在控制台上传源码压缩包。
                 </p>
-                <div className="space-y-2 rounded-lg border bg-surface-subtle/60 p-3.5">
+                <div className="space-y-3 rounded-lg border bg-surface-subtle/60 p-3.5">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                     <Terminal className="size-3.5" aria-hidden="true" />
                     命令行快速部署
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
-                    <code className="break-all text-xs">{cliUse}</code>
-                    <CopyButton value={cliUse} label="CLI 绑定命令" />
+                  <CliInstallCommandBlock />
+                  <div className="space-y-1.5">
+                    <div className="text-xs text-muted-foreground">
+                      登录当前实例（也可在「账户 → 访问令牌」创建 PAT 后用 <code>yumme auth token --token-stdin</code>）
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
+                      <code className="min-w-0 flex-1 break-all text-xs">{cliLogin}</code>
+                      <CopyButton value={cliLogin} label="CLI 登录命令" />
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
-                    <code className="break-all text-xs">yumme deploy --dry-run &amp;&amp; yumme deploy</code>
-                    <CopyButton value="yumme deploy --dry-run && yumme deploy" label="CLI 部署命令" />
+                  <div className="space-y-1.5">
+                    <div className="text-xs text-muted-foreground">绑定并部署当前目录</div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
+                      <code className="min-w-0 flex-1 break-all text-xs">{cliUse}</code>
+                      <CopyButton value={cliUse} label="CLI 绑定命令" />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
+                      <code className="min-w-0 flex-1 break-all text-xs">yumme deploy --dry-run &amp;&amp; yumme deploy</code>
+                      <CopyButton value="yumme deploy --dry-run && yumme deploy" label="CLI 部署命令" />
+                    </div>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">

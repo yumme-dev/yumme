@@ -6,6 +6,7 @@ import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { ConfirmAction, Empty, Heading, Notice, QueryState } from "../components/console-kit";
 import { CopyButton, CopyableValue } from "../components/copyable-value";
+import { CliInstallCommandBlock, cliLoginCommand } from "../components/cli-install-hint";
 import { RelativeTime } from "../components/relative-time";
 import { TableSkeleton } from "../components/skeletons";
 import { StatusBadge } from "../components/status-badge";
@@ -34,7 +35,7 @@ export function ConnectionsPage() {
   const query = useQuery({ queryKey: key, queryFn: ({ signal }) => platform.listConnections(signal), retry: false });
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const mcpURL = `${origin}/mcp`;
-  const cliSnippet = `yumme login --server ${origin || "https://your-yumme-host"}`;
+  const cliSnippet = cliLoginCommand(origin);
   const mcpSnippet = JSON.stringify({ mcpServers: { yumme: { url: mcpURL } } }, null, 2);
 
   return (
@@ -59,10 +60,16 @@ export function ConnectionsPage() {
               <TabsTrigger value="cli">CLI 登录</TabsTrigger>
               <TabsTrigger value="mcp">MCP 客户端配置</TabsTrigger>
             </TabsList>
-            <TabsContent value="cli" className="mt-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-surface-subtle/60 px-3.5 py-2.5">
-                <code className="break-all text-xs">{cliSnippet}</code>
-                <CopyButton value={cliSnippet} text="复制命令" label="CLI 登录命令" />
+            <TabsContent value="cli" className="mt-2 space-y-3">
+              <div className="rounded-md border bg-surface-subtle/60 p-3.5">
+                <CliInstallCommandBlock />
+              </div>
+              <div className="space-y-1.5">
+                <div className="text-xs text-muted-foreground">浏览器 OAuth 登录当前实例</div>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-surface-subtle/60 px-3.5 py-2.5">
+                  <code className="min-w-0 flex-1 break-all text-xs">{cliSnippet}</code>
+                  <CopyButton value={cliSnippet} text="复制命令" label="CLI 登录命令" />
+                </div>
               </div>
             </TabsContent>
             <TabsContent value="mcp" className="mt-2">
