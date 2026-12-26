@@ -141,14 +141,14 @@ CLI 解析用户授权的本地根路径、构建上下文与忽略规则，预�
 
 应用交付方式 `applications.deploy_mode` 为 `SOURCE`、`IMAGE` 或 `TEMPLATE`。只有模板应用填写 `template_slug`，协议中的 `templateId` 是该 slug。创建时以共享锁校验数据库目录并确认模板已启用。内置定义只用于首次播种和恢复出厂设置。名称与摘要从 `catalog_templates.spec` 读取，校验非空字符串及长度，并校验 JSON 的 id、分类与索引列一致。仍有未删除应用引用时，自定义模板不可删除。
 
-**模板目录**：`internal/lib/catalog` 内置 9 个单容器模板，分 4 类（内置模板与运营者自定义模板统一以声明式规范持久化在 `catalog_templates` 数据表，见下文「声明式模板库」）：
+**模板目录**：`internal/lib/catalog` 内置 10 个单容器模板，分 4 类（内置模板与运营者自定义模板统一以声明式规范持久化在 `catalog_templates` 数据表，见下文「声明式模板库」）：
 
 | 类别 | 模板（默认版本） | 运行类型与端口 |
 | --- | --- | --- |
 | 数据库 | PostgreSQL（`18-alpine`）、Redis（`8-alpine`）、MySQL（`8.4`） | `TCP`：5432 / 6379 / 3306 |
 | 消息队列 | Apache Kafka（`3.9.0`，KRaft 单节点）、Apache Pulsar（`4.0.4`，Standalone，基于 JVM 建议节点预留 ≥ 1 GiB 可用内存） | `TCP`：9092；Pulsar 6650 + 附加端口 `admin` 8080 |
 | 对象存储 | RustFS | `HTTP`：9000（`/health` 探针）+ 附加端口 `console` 9001 |
-| 开源与可观测应用 | Grafana（`11.6.0`）、VictoriaMetrics（`v1.115.0`）、VictoriaLogs | `HTTP`：3000（`/api/health`）/ 8428、9428（`/health`） |
+| 开源与可观测应用 | Grafana（`11.6.0`）、VictoriaMetrics（`v1.115.0`）、VictoriaLogs、Gitea（`1.25.4-rootless`，内置 SQLite、仅 HTTPS、启动自动迁移并初始化管理员） | `HTTP`：3000（`/api/health`）/ 8428、9428（`/health`）/ 3000（`/api/healthz`） |
 
 每个模板声明默认与可选版本、镜像模板、持久卷（挂载点与默认容量）、资源默认值、探针、启动命令/参数与变量。`BuildDeployConfig` 校验版本、存储（1–100 GiB）与资源上限，替换 `{{host}}`/`{{default_domain}}` 占位符，为 `AutoGenerate` 敏感变量生成 24 位随机值（`crypto/rand`），最终经 `runtimeconfig.Validate` 输出可直接部署的运行配置；敏感变量以加密变量（`ENC(v1.…)`）落库，普通查询不返回明文。内置数据库模板（PostgreSQL / Redis / MySQL）的声明式规范额外携带 `BackupSpec` 备份元数据（引擎 `POSTGRES` / `REDIS` / `MYSQL`，声明备份账号变量与端口），为后续数据库备份与恢复能力做数据准备（当前不执行备份）。
 

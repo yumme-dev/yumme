@@ -94,7 +94,7 @@ func TestCatalogAdminRPCRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	// List: seeded builtins carry the full row state in the proto message.
 	listed, err := admin.ListTemplates(ctx, connect.NewRequest(&platformv1.ListTemplatesRequest{IncludeDisabled: true}))
-	if err != nil || len(listed.Msg.Templates) != 9 {
+	if err != nil || len(listed.Msg.Templates) != 10 {
 		t.Fatalf("管理员列表: %v %d", err, len(listed.Msg.GetTemplates()))
 	}
 	var redisTemplate *platformv1.CatalogTemplate
@@ -153,11 +153,11 @@ func TestCatalogAdminRPCRoundTrip(t *testing.T) {
 		t.Fatalf("停用: %v %+v", err, disabled.Msg.GetTemplate())
 	}
 	memberList, err := member.ListTemplates(ctx, connect.NewRequest(&platformv1.ListTemplatesRequest{IncludeDisabled: true}))
-	if err != nil || len(memberList.Msg.Templates) != 9 {
+	if err != nil || len(memberList.Msg.Templates) != 10 {
 		t.Fatalf("成员列表=%d, %v", len(memberList.Msg.GetTemplates()), err)
 	}
 	adminList, err := admin.ListTemplates(ctx, connect.NewRequest(&platformv1.ListTemplatesRequest{IncludeDisabled: true}))
-	if err != nil || len(adminList.Msg.Templates) != 11 {
+	if err != nil || len(adminList.Msg.Templates) != 12 {
 		t.Fatalf("管理员全量列表=%d, %v", len(adminList.Msg.GetTemplates()), err)
 	}
 	// Deploy: disabled and unknown templates cannot be newly deployed.

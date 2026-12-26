@@ -830,9 +830,9 @@ func TestProductCatalogServiceWiring(t *testing.T) {
 	seedExecutionFixture(t, f, true)
 	ctx := context.Background()
 	catalogs := platformv1connect.NewCatalogServiceClient(f.client, f.base+"/api", f.csrf)
-	// 目录：9 个内置模板，redis 模板字段完整；未知分类拒绝。
+	// Check the built-in catalog, Redis fields and invalid categories.
 	listed, err := catalogs.ListTemplates(ctx, connect.NewRequest(&platformv1.ListTemplatesRequest{}))
-	if err != nil || len(listed.Msg.Templates) != 9 {
+	if err != nil || len(listed.Msg.Templates) != 10 {
 		t.Fatalf("模板目录: %v %d", err, len(listed.Msg.GetTemplates()))
 	}
 	var redis *platformv1.CatalogTemplate
@@ -969,7 +969,7 @@ func TestProductCatalogServiceWiring(t *testing.T) {
 		t.Fatalf("自定义模板创建: %v %+v", err, created.Msg.GetTemplate())
 	}
 	listed, err = catalogs.ListTemplates(ctx, connect.NewRequest(&platformv1.ListTemplatesRequest{IncludeDisabled: true}))
-	if err != nil || len(listed.Msg.Templates) != 10 {
+	if err != nil || len(listed.Msg.Templates) != 11 {
 		t.Fatalf("含自定义模板列表: %v %d", err, len(listed.Msg.GetTemplates()))
 	}
 	if _, err = catalogs.SetTemplateEnabled(ctx, connect.NewRequest(&platformv1.SetTemplateEnabledRequest{TemplateId: "redis", Enabled: false, ExpectedRevision: 1})); err != nil {

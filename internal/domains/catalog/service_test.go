@@ -105,7 +105,7 @@ func auditActions(t *testing.T, env environment) map[string]int64 {
 	return counts
 }
 
-// SeedBuiltins must insert all nine builtins once and never overwrite
+// SeedBuiltins must insert all ten builtins once and never overwrite
 // operator edits, disables or resets on repeat calls.
 func TestSeedBuiltinsIdempotentPreservingOperatorEdits(t *testing.T) {
 	env := setup(t)
@@ -113,18 +113,18 @@ func TestSeedBuiltinsIdempotentPreservingOperatorEdits(t *testing.T) {
 	if err := env.service.SeedBuiltins(ctx); err != nil {
 		t.Fatalf("首次播种: %v", err)
 	}
-	if total := countTemplates(t, env); total != 9 {
-		t.Fatalf("内置模板数量=%d, want 9", total)
+	if total := countTemplates(t, env); total != 10 {
+		t.Fatalf("内置模板数量=%d, want 10", total)
 	}
 	entries, err := env.service.List(ctx, env.admin, "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 9 {
+	if len(entries) != 10 {
 		t.Fatalf("管理员列表=%d", len(entries))
 	}
 	// Stable display order: sort_order = (i+1)*10, first is postgres.
-	if entries[0].Slug != "postgres" || entries[0].SortOrder != 10 || entries[len(entries)-1].Slug != "victorialogs" || entries[len(entries)-1].SortOrder != 90 {
+	if entries[0].Slug != "postgres" || entries[0].SortOrder != 10 || entries[len(entries)-1].Slug != "gitea" || entries[len(entries)-1].SortOrder != 100 {
 		t.Fatalf("播种顺序不对: first=%+v last=%+v", entries[0], entries[len(entries)-1])
 	}
 	for _, item := range entries {
@@ -155,7 +155,7 @@ func TestSeedBuiltinsIdempotentPreservingOperatorEdits(t *testing.T) {
 	if err = env.service.SeedBuiltins(ctx); err != nil {
 		t.Fatalf("重复播种: %v", err)
 	}
-	if total := countTemplates(t, env); total != 9 {
+	if total := countTemplates(t, env); total != 10 {
 		t.Fatalf("重复播种不应新增行: %d", total)
 	}
 	still, err := env.service.Get(ctx, env.admin, "redis")
@@ -280,15 +280,15 @@ func TestCatalogCRUDClosureWithAudit(t *testing.T) {
 			t.Fatalf("非管理员列表泄露停用模板: %s", item.Slug)
 		}
 	}
-	if len(listed) != 10 { // 9 enabled builtins + team-cache; team-queue disabled
+	if len(listed) != 11 { // 10 enabled builtins + team-cache; team-queue disabled
 		t.Fatalf("成员列表=%d", len(listed))
 	}
 	adminList, err := env.service.List(ctx, env.admin, "", true)
-	if err != nil || len(adminList) != 11 {
+	if err != nil || len(adminList) != 12 {
 		t.Fatalf("管理员全量列表=%d, %v", len(adminList), err)
 	}
 	enabledOnly, err := env.service.List(ctx, env.admin, "", false)
-	if err != nil || len(enabledOnly) != 10 {
+	if err != nil || len(enabledOnly) != 11 {
 		t.Fatalf("管理员启用列表=%d, %v", len(enabledOnly), err)
 	}
 	// Category filter (DATABASE builtins: postgres, redis, mysql).

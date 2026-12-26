@@ -15,7 +15,7 @@ import (
 )
 
 func allIDs() []string {
-	return []string{"postgres", "redis", "mysql", "kafka", "pulsar", "rustfs", "grafana", "victoriametrics", "victorialogs"}
+	return []string{"postgres", "redis", "mysql", "kafka", "pulsar", "rustfs", "grafana", "victoriametrics", "victorialogs", "gitea"}
 }
 
 func categoryCounts() map[string]int {
@@ -23,14 +23,14 @@ func categoryCounts() map[string]int {
 		CategoryDatabase: 3, // postgres, redis, mysql
 		CategoryMQ:       2, // kafka, pulsar
 		CategoryStorage:  1, // rustfs
-		CategoryApp:      3, // grafana, victoriametrics, victorialogs
+		CategoryApp:      4, // grafana, victoriametrics, victorialogs, gitea
 	}
 }
 
 func TestRegistryCompleteness(t *testing.T) {
 	list := List("")
-	if len(list) != 9 {
-		t.Fatalf("expected 9 built-in templates, got %d", len(list))
+	if len(list) != 10 {
+		t.Fatalf("expected 10 built-in templates, got %d", len(list))
 	}
 	seen := make(map[string]bool, len(list))
 	for i, tmpl := range list {
@@ -68,8 +68,8 @@ func TestRegistryCompleteness(t *testing.T) {
 }
 
 func TestListFiltersByCategory(t *testing.T) {
-	if got := len(List("")); got != 9 {
-		t.Fatalf("List(\"\") = %d templates, want 9", got)
+	if got := len(List("")); got != 10 {
+		t.Fatalf("List(\"\") = %d templates, want 10", got)
 	}
 	for category, want := range categoryCounts() {
 		if got := len(List(category)); got != want {
@@ -561,6 +561,73 @@ func TestRenderConnectionDefaultDomainAndVars(t *testing.T) {
 	}
 }
 
+func TestBuildDeployConfigAndConnectionGitea(t *testing.T) {
+	tmpl, ok := Get("gitea")
+	if !ok {
+		t.Fatal("gitea template missing")
+	}
+	built, err := BuildDeployConfig(tmpl, DeployOptions{
+		InternalHost:  InternalHost("git-app", "team-a"),
+		DefaultDomain: "git-abc123.apps.example.com",
+		Overrides: map[string]string{
+			"GITEA_ADMIN_USER":  "owner",
+			"GITEA_ADMIN_EMAIL": "owner@example.com",
+		},
+	}, func() (string, error) { return "gitea-generated-secret-24", nil })
+	if err != nil {
+		t.Fatalf("BuildDeployConfig(gitea) error: %v", err)
+	}
+	if built.ImageRef != "docker.io/gitea/gitea:1.25.4-rootless" {
+		t.Fatalf("gitea ImageRef = %q", built.ImageRef)
+	}
+	if built.RuntimeInput.Type != runtimeconfig.TypeHTTP || built.RuntimeInput.Port != 3000 || built.RuntimeInput.Probe.Path != "/api/healthz" {
+		t.Fatalf("gitea runtime/probe = %s/%d %+v", built.RuntimeInput.Type, built.RuntimeInput.Port, built.RuntimeInput.Probe)
+	}
+	if len(built.RuntimeInput.Volumes) != 1 || built.RuntimeInput.Volumes[0].MountPath != "/var/lib/gitea" || built.RuntimeInput.Volumes[0].SizeGiB != 5 {
+		t.Fatalf("gitea volumes = %+v", built.RuntimeInput.Volumes)
+	}
+	values := variableValues(built.RuntimeInput.Variables)
+	for key, want := range map[string]string{
+		"GITEA_ADMIN_USER":                     "owner",
+		"GITEA_ADMIN_EMAIL":                    "owner@example.com",
+		"GITEA_ADMIN_PASSWORD":                 "gitea-generated-secret-24",
+		"GITEA__server__DOMAIN":                "git-abc123.apps.example.com",
+		"GITEA__server__ROOT_URL":              "https://git-abc123.apps.example.com/",
+		"GITEA__server__DISABLE_SSH":           "true",
+		"GITEA__security__INSTALL_LOCK":        "true",
+		"GITEA__database__DB_TYPE":             "sqlite3",
+		"GITEA__service__DISABLE_REGISTRATION": "true",
+	} {
+		if values[key] != want {
+			t.Fatalf("gitea %s = %q, want %q", key, values[key], want)
+		}
+	}
+	if _, err := BuildDeployConfig(tmpl, DeployOptions{Overrides: map[string]string{"GITEA_APP_INI": "/tmp/app.ini"}}, nil); err == nil {
+		t.Fatal("non-editable GITEA_APP_INI override should be rejected")
+	}
+
+	hidden := RenderConnection(tmpl, "git-app-default", 3000, "git-abc123.apps.example.com", values, false)
+	if hidden.ConnectionURL != "https://git-abc123.apps.example.com" || hidden.SecretsRevealed {
+		t.Fatalf("gitea masked connection = %+v", hidden)
+	}
+	if len(hidden.Fields) != 3 {
+		t.Fatalf("gitea connection fields count = %d, want 3: %+v", len(hidden.Fields), hidden.Fields)
+	}
+	byName := connectionFields(hidden.Fields)
+	if byName["GITEA_ADMIN_USER"].Value != "owner" || byName["GITEA_ADMIN_EMAIL"].Value != "owner@example.com" || byName["GITEA_ADMIN_PASSWORD"].Value != "" || !byName["GITEA_ADMIN_PASSWORD"].Sensitive {
+		t.Fatalf("gitea masked fields = %+v", byName)
+	}
+
+	revealed := RenderConnection(tmpl, "git-app-default", 3000, "git-abc123.apps.example.com", values, true)
+	if !revealed.SecretsRevealed || revealed.ConnectionURL != "https://git-abc123.apps.example.com" {
+		t.Fatalf("gitea revealed connection = %+v", revealed)
+	}
+	revealedFields := connectionFields(revealed.Fields)
+	if revealedFields["GITEA_ADMIN_PASSWORD"].Value != "gitea-generated-secret-24" {
+		t.Fatalf("gitea revealed password = %+v", revealedFields["GITEA_ADMIN_PASSWORD"])
+	}
+}
+
 func connectionFields(fields []ConnectionField) map[string]ConnectionField {
 	out := make(map[string]ConnectionField, len(fields))
 	for _, f := range fields {
@@ -575,8 +642,8 @@ func connectionFields(fields []ConnectionField) map[string]ConnectionField {
 
 func TestBuiltinsAndBuiltinByID(t *testing.T) {
 	builtins := Builtins()
-	if len(builtins) != 9 {
-		t.Fatalf("Builtins() = %d templates, want 9", len(builtins))
+	if len(builtins) != 10 {
+		t.Fatalf("Builtins() = %d templates, want 10", len(builtins))
 	}
 	// Stable order identical to List("").
 	all := List("")

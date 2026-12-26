@@ -2,7 +2,7 @@ package catalog
 
 import "github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 
-// registry holds the 9 curated built-in templates in stable display order.
+// registry holds the 10 curated built-in templates in stable display order.
 // Every entry must render a deployment-ready runtimeconfig.Input through
 // BuildDeployConfig without further adjustment; this invariant is asserted by
 // the package tests for each template individually.
@@ -238,5 +238,82 @@ var registry = []Template{
 		},
 		Variables:          []VariableSpec{},
 		ConnectionTemplate: "http://{{host}}:{{port}}",
+	},
+	{
+		ID:             "gitea",
+		Name:           "Gitea",
+		Category:       CategoryApp,
+		Summary:        "轻量级自托管 Git 代码托管服务，内置 SQLite 与 HTTPS 访问。",
+		Description:    "单实例 Gitea（rootless 镜像 + 内置 SQLite），启动时自动初始化配置、数据库迁移与初始管理员账号，仅通过 HTTPS 访问并关闭内置 SSH。",
+		DefaultVersion: "1.25.4-rootless",
+		Versions:       []string{"1.25.4-rootless", "1.24.6-rootless"},
+		ImageTemplate:  "docker.io/gitea/gitea:{{version}}",
+		RuntimeType:    runtimeconfig.TypeHTTP,
+		Port:           3000,
+		Probe:          runtimeconfig.Probe{Path: "/api/healthz", InitialDelaySeconds: 15, PeriodSeconds: 10, TimeoutSeconds: 3, FailureThreshold: 3},
+		Command:        []string{"sh", "-ec"},
+		Args: []string{`mkdir -p "$(dirname "$GITEA_APP_INI")" /var/lib/gitea/data /var/lib/gitea/git/repositories /var/lib/gitea/log
+if [ ! -f "$GITEA_APP_INI" ]; then
+  touch "$GITEA_APP_INI"
+  chmod 600 "$GITEA_APP_INI"
+fi
+if [ -z "${GITEA__security__SECRET_KEY:-}" ] && ! grep -Eq '^[[:space:]]*SECRET_KEY[[:space:]]*=' "$GITEA_APP_INI"; then
+  v="$(gitea generate secret SECRET_KEY)"
+  export GITEA__security__SECRET_KEY="$v"
+fi
+if [ -z "${GITEA__security__INTERNAL_TOKEN:-}" ] && ! grep -Eq '^[[:space:]]*INTERNAL_TOKEN[[:space:]]*=' "$GITEA_APP_INI"; then
+  v="$(gitea generate secret INTERNAL_TOKEN)"
+  export GITEA__security__INTERNAL_TOKEN="$v"
+fi
+if [ -z "${GITEA__oauth2__JWT_SECRET:-}" ] && ! grep -Eq '^[[:space:]]*JWT_SECRET[[:space:]]*=' "$GITEA_APP_INI"; then
+  v="$(gitea generate secret JWT_SECRET)"
+  export GITEA__oauth2__JWT_SECRET="$v"
+fi
+if [ -z "${GITEA__server__LFS_JWT_SECRET:-}" ] && ! grep -Eq '^[[:space:]]*LFS_JWT_SECRET[[:space:]]*=' "$GITEA_APP_INI"; then
+  v="$(gitea generate secret LFS_JWT_SECRET)"
+  export GITEA__server__LFS_JWT_SECRET="$v"
+fi
+if command -v environment-to-ini >/dev/null 2>&1; then
+  environment-to-ini -o "$GITEA_APP_INI"
+else
+  /usr/local/bin/docker-setup.sh
+fi
+gitea -c "$GITEA_APP_INI" migrate
+if [ ! -f /var/lib/gitea/data/.yumme-admin-initialized ]; then
+  out="$(gitea -c "$GITEA_APP_INI" admin user create --username="$GITEA_ADMIN_USER" --password="$GITEA_ADMIN_PASSWORD" --email="$GITEA_ADMIN_EMAIL" --admin --must-change-password=false 2>&1)" || {
+    case "$out" in
+      *"already exists"*) ;;
+      *) printf '%s\n' "$out" >&2; exit 1 ;;
+    esac
+  }
+  touch /var/lib/gitea/data/.yumme-admin-initialized
+fi
+if command -v dumb-init >/dev/null 2>&1; then
+  exec dumb-init -- gitea -c "$GITEA_APP_INI" web
+fi
+exec gitea -c "$GITEA_APP_INI" web`},
+		Volumes: []VolumeSpec{{Name: "data", MountPath: "/var/lib/gitea", DefaultSizeGiB: 5}},
+		DefaultResources: runtimeconfig.Resources{
+			CPURequestMilli: 200, CPULimitMilli: 1000, MemoryRequestMiB: 256, MemoryLimitMiB: 512,
+		},
+		Variables: []VariableSpec{
+			{Name: "GITEA_ADMIN_USER", Label: "管理员用户名", DefaultValue: "gitea-admin", Editable: true, Description: "首次启动自动创建的初始管理员账号（不可使用 Gitea 保留名如 admin）。"},
+			{Name: "GITEA_ADMIN_EMAIL", Label: "管理员邮箱", DefaultValue: "admin@example.com", Editable: true, Description: "初始管理员账号使用的邮箱地址（须符合标准域名格式）。"},
+			{Name: "GITEA_ADMIN_PASSWORD", Label: "管理员密码", Sensitive: true, AutoGenerate: true, Description: "部署时自动生成的 24 位随机密码，用于初始管理员登录。"},
+			{Name: "GITEA_WORK_DIR", Label: "工作目录", DefaultValue: "/var/lib/gitea", Description: "Gitea 数据与仓库持久化根目录。"},
+			{Name: "GITEA_CUSTOM", Label: "自定义目录", DefaultValue: "/var/lib/gitea/custom", Description: "固定指向持久卷内子目录。"},
+			{Name: "GITEA_APP_INI", Label: "配置文件路径", DefaultValue: "/var/lib/gitea/custom/conf/app.ini", Description: "将 app.ini 持久化到数据卷，重启或升级后保留密钥与配置。"},
+			{Name: "GITEA__database__DB_TYPE", Label: "数据库类型", DefaultValue: "sqlite3", Description: "单实例默认使用内置 SQLite 数据库。"},
+			{Name: "GITEA__database__PATH", Label: "SQLite 路径", DefaultValue: "/var/lib/gitea/data/gitea.db", Description: "SQLite 数据库文件保存在持久卷内。"},
+			{Name: "GITEA__repository__ROOT", Label: "仓库根目录", DefaultValue: "/var/lib/gitea/git/repositories", Description: "Git 仓库数据保存在持久卷内。"},
+			{Name: "GITEA__server__DOMAIN", Label: "站点域名", DefaultValue: "{{default_domain}}", Description: "部署时替换为应用默认域名。"},
+			{Name: "GITEA__server__ROOT_URL", Label: "站点根地址", DefaultValue: "https://{{default_domain}}/", Description: "部署时替换为应用默认 HTTPS 根地址。"},
+			{Name: "GITEA__server__HTTP_PORT", Label: "HTTP 端口", DefaultValue: "3000", Description: "容器内 Web 服务监听端口。"},
+			{Name: "GITEA__server__DISABLE_SSH", Label: "关闭内置 SSH", DefaultValue: "true", Description: "仅通过 HTTPS 入口访问，关闭内置 SSH 服务。"},
+			{Name: "GITEA__security__INSTALL_LOCK", Label: "锁定安装向导", DefaultValue: "true", Description: "跳过首次 Web 安装页，启动即用。"},
+			{Name: "GITEA__service__DISABLE_REGISTRATION", Label: "关闭自助注册", DefaultValue: "true", Description: "默认关闭公网自助注册，仅管理员创建用户；如需开放可在运行配置中改为 false。"},
+		},
+		ConnectionTemplate: "https://{{default_domain}}",
+		ResourceNote:       "使用官方 rootless 镜像与内置 SQLite，仅启用 HTTPS 访问并关闭内置 SSH；大仓库或多人并发推送建议调高内存与存储配额。",
 	},
 }
