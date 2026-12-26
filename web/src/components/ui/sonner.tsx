@@ -9,6 +9,8 @@ export function Toaster(props: ToasterProps) {
     <Sonner
       theme={resolved}
       position="top-right"
+      offset={{ top: 64 }}
+      mobileOffset={{ top: 64 }}
       closeButton
       toastOptions={{
         classNames: {

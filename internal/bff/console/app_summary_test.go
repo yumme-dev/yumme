@@ -6,8 +6,10 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/application"
+	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	runtimeconfiglib "github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
@@ -42,6 +44,16 @@ func (s stubDomain) CurrentBaseDomain(_ context.Context) (string, error) { retur
 type stubSlugs string
 
 func (s stubSlugs) WorkspaceSlug(_ context.Context, _ string) (string, error) { return string(s), nil }
+
+type stubCatalog map[string]catalog.Template
+
+func (s stubCatalog) Lookup(_ context.Context, slug string) (catalogdomain.Entry, bool, error) {
+	spec, ok := s[slug]
+	if !ok {
+		return catalogdomain.Entry{}, false, nil
+	}
+	return catalogdomain.Entry{ID: slug, Spec: spec}, true, nil
+}
 
 func TestEnrichApplicationsCapabilityClipping(t *testing.T) {
 	now := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)
@@ -90,5 +102,37 @@ func TestEnrichApplicationsCapabilityClipping(t *testing.T) {
 	}
 	if s4.InternalHost != "redis-default.prod-wiring.svc.cluster.local" || s4.ServicePort != 6379 || len(s4.ExtraPorts) != 1 || s4.ExtraPorts[0].Name != "admin" || s4.ExtraPorts[0].Port != 8080 {
 		t.Fatalf("TCP 应用连接信息不完整: %+v", s4)
+	}
+}
+
+func TestEnrichApplicationsBackupSupported(t *testing.T) {
+	provider := NewAppSummaryProvider(
+		stubConfigs{},
+		stubDeployments{},
+		stubDomain("apps.example.com"),
+		stubSlugs("wiring"),
+	).WithCatalog(stubCatalog{
+		"postgres":    {ID: "postgres", Backup: &catalog.BackupSpec{Engine: catalog.BackupEnginePostgres}},
+		"grafana":     {ID: "grafana"},
+		"custom-db":   {ID: "custom-db", Backup: &catalog.BackupSpec{Engine: catalog.BackupEngineMySQL}},
+		"empty-claim": {ID: "empty-claim", Backup: &catalog.BackupSpec{}},
+	})
+	apps := []application.View{
+		{ID: "1", WorkspaceID: "10", Name: "pg", DeployMode: "TEMPLATE", TemplateID: "postgres", Capabilities: []string{"runtime:read"}},
+		{ID: "2", WorkspaceID: "10", Name: "gf", DeployMode: "TEMPLATE", TemplateID: "grafana", Capabilities: []string{"runtime:read"}},
+		{ID: "3", WorkspaceID: "10", Name: "cdb", DeployMode: "TEMPLATE", TemplateID: "custom-db", Capabilities: []string{"config:read"}},
+		{ID: "4", WorkspaceID: "10", Name: "src", DeployMode: "SOURCE", TemplateID: "postgres", Capabilities: []string{"runtime:read"}},
+		{ID: "5", WorkspaceID: "10", Name: "img", DeployMode: "IMAGE", Capabilities: []string{"runtime:read"}},
+		{ID: "6", WorkspaceID: "10", Name: "no-engine", DeployMode: "TEMPLATE", TemplateID: "empty-claim", Capabilities: []string{"runtime:read"}},
+	}
+	got, err := provider.EnrichApplications(context.Background(), "10", apps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"1": true, "2": false, "3": true, "4": false, "5": false, "6": false}
+	for id, expect := range want {
+		if got[id] == nil || got[id].BackupSupported != expect {
+			t.Fatalf("app %s BackupSupported = %v, want %v", id, got[id], expect)
+		}
 	}
 }

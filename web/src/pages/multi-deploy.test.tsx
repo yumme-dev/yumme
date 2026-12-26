@@ -276,23 +276,22 @@ describe("单应用多部署：切换、创建、管理与作用域", () => {
     const { calls } = mockTransport();
     const { router: instance } = mount("/w/w1/apps/api/deployments");
 
-    // Active slot defaults to "default": its immutable cluster badge is rendered in the switcher bar.
+    // Active slot defaults to "default": cluster names appear in slot options (deduplicated from the switcher bar)
+    // and every GetRuntimeStatus call is scoped with deploymentName "default".
     const switcher = await screen.findByRole("combobox", { name: "切换部署实例" });
     const switcherBar = screen.getByRole("region", { name: "部署环境与部署实例切换" });
-    expect(within(switcherBar).getByText("prod-k3s")).toBeTruthy();
+    expect(within(switcherBar).getByRole("option", { name: /默认部署 \(default\) · prod-k3s/ })).toBeTruthy();
+    expect(within(switcherBar).getByRole("option", { name: /后台队列 Worker \(worker\) · worker-k3s/ })).toBeTruthy();
     await waitFor(() => {
       expect(calls.GetRuntimeStatus?.every((req) => req.deploymentName === "default")).toBe(true);
     });
 
     await selectOption(switcher, /后台队列 Worker \(worker\)/);
 
-    // The active slot switched: worker's immutable cluster badge replaces the default one
-    // and every GetRuntimeStatus call is scoped with deploymentName "worker".
+    // Every GetRuntimeStatus call after switching is scoped with deploymentName "worker".
     await waitFor(() => {
       expect(calls.GetRuntimeStatus?.some((req) => req.deploymentName === "worker")).toBe(true);
     });
-    expect(within(switcherBar).getByText("worker-k3s")).toBeTruthy();
-    expect(within(switcherBar).queryByText("prod-k3s")).toBeNull();
     expect((instance.state.location.search as { deployment?: string }).deployment).toBe("worker");
     expect(calls.GetRuntimeStatus?.filter((req) => req.deploymentName === "default").length).toBeGreaterThan(0);
   });
@@ -357,7 +356,9 @@ describe("单应用多部署：切换、创建、管理与作用域", () => {
 
     const { router: instance } = mount("/w/w1/apps/api");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "新建部署" }));
+    // Single environment with only the default slot collapses create/enable actions into one menu.
+    await user.click(await screen.findByRole("button", { name: "管理部署与环境" }));
+    await user.click(await screen.findByRole("menuitem", { name: "新建部署" }));
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("新建部署实例")).toBeTruthy();

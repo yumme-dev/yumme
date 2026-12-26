@@ -9,10 +9,11 @@ type View struct {
 	Description  string    `json:"description"`
 	Status       string    `json:"status"`
 	Revision     int64     `json:"revision"`
-	Role         string    `json:"role"`
-	Capabilities []string  `json:"capabilities"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	Role                   string    `json:"role"`
+	Capabilities           []string  `json:"capabilities"`
+	ActiveApplicationCount int32     `json:"activeApplicationCount"`
+	CreatedAt              time.Time `json:"createdAt"`
+	UpdatedAt              time.Time `json:"updatedAt"`
 }
 
 type Page struct {

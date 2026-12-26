@@ -101,10 +101,14 @@ func normalizeDeployMode(mode, templateID string) (string, error) {
 func (s *Service) view(value model.Application, role string, p authorization.Principal) View {
 	return View{ID: value.ID, WorkspaceID: value.WorkspaceID, Name: value.Name, AddressSuffix: value.AddressSuffix, Description: value.Description, Status: value.Status, DeployMode: value.DeployMode, TemplateID: value.TemplateID, Revision: value.Revision, Capabilities: s.Access.Policy.Capabilities(role, p, value.ID), CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt}
 }
+// ErrNameExists wraps ErrConflict so callers checking errors.Is(err, authorization.ErrConflict)
+// keep working while transport handlers can map duplicate application names to CodeAlreadyExists.
+var ErrNameExists = fmt.Errorf("%w: 当前空间已有同名应用", authorization.ErrConflict)
+
 func conflict(err error) error {
 	var pgError *pgconn.PgError
 	if errors.As(err, &pgError) && pgError.Code == "23505" {
-		return fmt.Errorf("%w: 当前空间已有同名应用", authorization.ErrConflict)
+		return ErrNameExists
 	}
 	return err
 }

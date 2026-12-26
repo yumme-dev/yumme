@@ -1,7 +1,7 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { Link, useBlocker, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -44,7 +44,8 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { ConfirmAction, DataForm, DataTable, Empty, Notice, Pager, QueryState, required } from "../components/console-kit";
 import { CopyableValue } from "../components/copyable-value";
 import { KVEditor, type KVItem } from "../components/kv-editor";
@@ -124,15 +125,93 @@ export function buildSubNav(
   );
 }
 
+function isNonSourceApp(app: ReturnType<typeof useApplication>): boolean {
+  return app.deployMode === "IMAGE" || app.deployMode === "TEMPLATE";
+}
+
+function NonSourceBuildNotice({
+  app,
+  workspaceSlug,
+}: {
+  app: ReturnType<typeof useApplication>;
+  workspaceSlug: string;
+}) {
+  const modeLabel = app.deployMode === "IMAGE" ? "镜像直部署" : "模板部署";
+  return (
+    <Empty
+      icon={<Hammer className="size-5" />}
+      title={`当前${modeLabel}应用不使用源码构建`}
+      description={
+        app.deployMode === "IMAGE"
+          ? "镜像直部署应用直接拉取指定 OCI 镜像上线，无需上传源码或执行构建。"
+          : "模板部署应用使用平台内置镜像模板交付，无需上传源码或执行构建。"
+      }
+    >
+      <Button size="sm" asChild>
+        <Link
+          to="/w/$workspaceSlug/apps/$applicationSlug"
+          params={{ workspaceSlug, applicationSlug: app.name }}
+        >
+          返回应用概览
+        </Link>
+      </Button>
+    </Empty>
+  );
+}
+
+function buildIdDisplay(id: string): string | undefined {
+  if (!id) return undefined;
+  return /^\d+$/.test(id) ? `构建 #${id}` : undefined;
+}
+
+function snapshotIdDisplay(id: string): string | undefined {
+  if (!id) return undefined;
+  return /^\d+$/.test(id) ? `快照 #${id}` : undefined;
+}
+
+// Confirmation modal when leaving a dirty build/git settings form.
+function UnsavedChangesDialog({
+  navigation,
+}: {
+  navigation: ReturnType<typeof useBlocker>;
+}) {
+  if (navigation.status !== "blocked") return null;
+  return (
+    <Dialog open onOpenChange={(open) => !open && navigation.reset?.()}>
+      <DialogContent className="w-[calc(100%-2rem)] sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>存在未保存的更改</DialogTitle>
+          <DialogDescription>当前表单修改尚未保存，离开后这些更改将会丢失。</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => navigation.reset?.()}>
+            继续编辑
+          </Button>
+          <Button type="button" variant="destructive" onClick={() => navigation.proceed?.()}>
+            放弃改动并离开
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function BuildsPage() {
   const app = useApplication();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const { cursor, onPage } = useCursor();
+  const blocked = isNonSourceApp(app);
+  const [poll, setPoll] = useState(false);
   const query = useRPC(
     BuildService.method.listBuilds,
     { workspaceId: app.workspaceId, applicationId: app.id, limit: 24, cursor },
-    { enabled: can(app, "build:read"), refetchInterval: 5000 },
+    { enabled: !blocked && can(app, "build:read"), refetchInterval: poll ? 5000 : false },
   );
+  useEffect(() => {
+    const list = query.data?.builds ?? [];
+    setPoll(list.some((item) => !terminal.has(item.state)));
+  }, [query.data?.builds]);
+  if (blocked) return <NonSourceBuildNotice app={app} workspaceSlug={workspaceSlug} />;
   if (!can(app, "build:read")) return <Notice>没有读取构建记录的权限。</Notice>;
 
   return (
@@ -160,7 +239,7 @@ export function BuildsPage() {
                       to="/w/$workspaceSlug/apps/$applicationSlug/builds/$buildId"
                       params={{ workspaceSlug, applicationSlug: app.name, buildId: build.id }}
                     >
-                      {shortValue(build.id, 14, 6)}
+                      {buildIdDisplay(build.id) ?? shortValue(build.id, 14, 6)}
                     </Link>
                   ),
                 },
@@ -199,7 +278,13 @@ export function BuildsPage() {
                           )}
                         </div>
                       ) : (
-                        <CopyableValue value={build.sourceSnapshotId} label="快照 ID" head={10} tail={4} />
+                        <CopyableValue
+                          value={build.sourceSnapshotId}
+                          display={snapshotIdDisplay(build.sourceSnapshotId)}
+                          label="快照 ID"
+                          head={10}
+                          tail={4}
+                        />
                       )}
                     </div>
                   ),
@@ -269,25 +354,26 @@ export function NewBuildPage() {
   const client = useQueryClient();
   const search = useSearch({ strict: false }) as { snapshotId?: string; retryOf?: string };
 
+  const blocked = isNonSourceApp(app);
   const config = useRPC(
     BuildService.method.getBuildConfig,
     { workspaceId: app.workspaceId, applicationId: app.id },
-    { enabled: can(app, "build:write") && can(app, "config:read") },
+    { enabled: !blocked && can(app, "build:write") && can(app, "config:read") },
   );
   const runtime = useRPC(
     RuntimeConfigService.method.getRuntimeConfig,
     { workspaceId: app.workspaceId, applicationId: app.id },
-    { enabled: can(app, "config:read") },
+    { enabled: !blocked && can(app, "config:read") },
   );
   const policy = useRPC(
     InventoryService.method.resolveExecution,
     { workspaceId: app.workspaceId, applicationId: app.id, expectedPolicyRevision: 0n, runtime: false },
-    { enabled: can(app, "build:write") },
+    { enabled: !blocked && can(app, "build:write") },
   );
   const snapshots = useRPC(
     SourceService.method.listSourceSnapshots,
     { workspaceId: app.workspaceId, applicationId: app.id, limit: 24, readyOnly: true },
-    { enabled: can(app, "source:read") },
+    { enabled: !blocked && can(app, "source:read") },
   );
 
   const readySnapshots = snapshots.data?.snapshots ?? [];
@@ -297,12 +383,20 @@ export function NewBuildPage() {
   const [contextDir, setContextDir] = useState("");
   const [target, setTarget] = useState("");
   const [autoDeploy, setAutoDeploy] = useState(can(app, "deployment:write"));
+  const autoDeployTouched = useRef(false);
   const [previewing, setPreviewing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [preview, setPreview] = useState<BuildPreview>();
   const [input, setInput] = useState<MessageInitShape<typeof BuildInputSchema>>();
   const [error, setError] = useState("");
   const requestKey = useRef({ fingerprint: "", key: "" });
+
+  // Default auto-deploy off when runtime config has not been confirmed yet so first builds do not fail preview.
+  useEffect(() => {
+    if (autoDeployTouched.current || !runtime.isSuccess) return;
+    const confirmed = Boolean(runtime.data?.config?.revision && runtime.data.config.confirmed);
+    if (!confirmed) setAutoDeploy(false);
+  }, [runtime.isSuccess, runtime.data?.config?.revision, runtime.data?.config?.confirmed]);
 
   useEffect(() => {
     if (search.snapshotId) {
@@ -318,8 +412,12 @@ export function NewBuildPage() {
     setError("");
   }
 
-  async function runPreview(event: React.FormEvent) {
-    event.preventDefault();
+  // Auto-preview when selecting a snapshot from the dropdown (debounced); manual ID entry still uses the button.
+  const autoPreviewKey = useRef("");
+  const runPreviewRef = useRef<(event?: React.FormEvent) => Promise<void>>(async () => {});
+
+  async function runPreview(event?: React.FormEvent) {
+    event?.preventDefault();
     if (!snapshotId.trim()) {
       setError("请选择或输入有效的 READY 源码快照 ID。");
       return;
@@ -409,6 +507,39 @@ export function NewBuildPage() {
     }
   }
 
+  useEffect(() => {
+    runPreviewRef.current = runPreview;
+  });
+
+  useEffect(() => {
+    if (blocked || manualSnapshot || !readySnapshots.length || !snapshotId.trim()) return;
+    if (!config.isSuccess || !runtime.isSuccess || !policy.data?.summary?.ready) return;
+    const confirmed = Boolean(runtime.data?.config?.revision && runtime.data.config.confirmed);
+    if (autoDeploy && !confirmed) return;
+    const fingerprint = `${snapshotId.trim()}|${dockerfile.trim()}|${contextDir.trim()}|${target.trim()}|${autoDeploy}`;
+    if (autoPreviewKey.current === fingerprint) return;
+    const timer = window.setTimeout(() => {
+      autoPreviewKey.current = fingerprint;
+      void runPreviewRef.current();
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [
+    blocked,
+    manualSnapshot,
+    readySnapshots.length,
+    snapshotId,
+    dockerfile,
+    contextDir,
+    target,
+    autoDeploy,
+    config.isSuccess,
+    runtime.isSuccess,
+    runtime.data?.config?.revision,
+    runtime.data?.config?.confirmed,
+    policy.data?.summary?.ready,
+  ]);
+
+  if (blocked) return <NonSourceBuildNotice app={app} workspaceSlug={workspaceSlug} />;
   if (!can(app, "build:write") || !can(app, "source:read")) {
     return <Notice>没有创建构建或读取当前应用源码的权限。</Notice>;
   }
@@ -479,8 +610,8 @@ export function NewBuildPage() {
                   <SelectContent>
                     {readySnapshots.map((snap) => (
                       <SelectItem key={snap.id} value={snap.id}>
-                        {formatRelativeTime(snap.createdAt)} · {formatBytes(snap.compressedBytes)} ·{" "}
-                        {snap.dockerfile || "自动识别"}（{shortValue(snap.id, 8, 4)}）
+                        {snapshotIdDisplay(snap.id) ?? shortValue(snap.id, 8, 4)} · {formatRelativeTime(snap.createdAt)} ·{" "}
+                        {formatBytes(snap.compressedBytes)} · {snap.dockerfile || "自动识别"}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -556,6 +687,18 @@ export function NewBuildPage() {
                   {runtime.data?.config
                     ? `绑定运行配置 v${runtime.data.config.revision.toString()}（${runtime.data.config.confirmed ? "已确认" : "未确认草稿"}）`
                     : "正在读取运行配置…"}
+                  {runtime.isSuccess && !(runtime.data?.config?.revision && runtime.data.config.confirmed) && (
+                    <>
+                      {" "}
+                      <Link
+                        className="text-link inline-flex items-center gap-0.5"
+                        to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                        params={params}
+                      >
+                        前往运行配置确认 →
+                      </Link>
+                    </>
+                  )}
                 </p>
               </div>
               <Switch
@@ -563,6 +706,7 @@ export function NewBuildPage() {
                 disabled={!can(app, "deployment:write")}
                 checked={autoDeploy}
                 onCheckedChange={(checked) => {
+                  autoDeployTouched.current = true;
                   setAutoDeploy(checked);
                   clearPreview();
                 }}
@@ -573,12 +717,14 @@ export function NewBuildPage() {
               <Link className="text-link text-xs" to="/w/$workspaceSlug/apps/$applicationSlug/builds/settings" params={params}>
                 修改应用默认构建设置 →
               </Link>
-              <Button type="submit" disabled={previewing || !snapshotId.trim()}>
+              <Button type="submit" variant={preview ? "outline" : "default"} disabled={previewing || !snapshotId.trim()}>
                 {previewing ? (
                   <>
                     <LoaderCircle className="animate-spin" />
                     正在预览…
                   </>
+                ) : preview ? (
+                  "重新预检"
                 ) : (
                   "预览冻结输入"
                 )}
@@ -687,12 +833,18 @@ export function BuildDetailPage() {
   const app = useApplication();
   const { workspaceSlug, buildId } = useParams({ strict: false }) as { workspaceSlug: string; buildId: string };
   const client = useQueryClient();
+  const blocked = isNonSourceApp(app);
+  const [poll, setPoll] = useState(false);
   const query = useRPC(
     BuildService.method.getBuild,
     { workspaceId: app.workspaceId, applicationId: app.id, buildId },
-    { enabled: can(app, "build:read"), refetchInterval: 4000 },
+    { enabled: !blocked && can(app, "build:read"), refetchInterval: poll ? 4000 : false },
   );
   const build = query.data?.build;
+  useEffect(() => {
+    setPoll(Boolean(build && !terminal.has(build.state)));
+  }, [build]);
+  if (blocked) return <NonSourceBuildNotice app={app} workspaceSlug={workspaceSlug} />;
   if (!can(app, "build:read")) return <Notice>没有读取此构建的权限。</Notice>;
 
   const params = { workspaceSlug, applicationSlug: app.name };
@@ -759,7 +911,13 @@ export function BuildDetailPage() {
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <CopyableValue value={build.id} label="构建 ID" head={14} tail={6} />
+                    <CopyableValue
+                      value={build.id}
+                      display={buildIdDisplay(build.id)}
+                      label="构建 ID"
+                      head={14}
+                      tail={6}
+                    />
                     <span>·</span>
                     <RelativeTime value={build.createdAt} prefix="创建于 " />
                   </div>
@@ -813,7 +971,13 @@ export function BuildDetailPage() {
                   <div>
                     <dt>源码快照</dt>
                     <dd>
-                      <CopyableValue value={build.sourceSnapshotId} label="快照 ID" head={12} tail={6} />
+                      <CopyableValue
+                        value={build.sourceSnapshotId}
+                        display={snapshotIdDisplay(build.sourceSnapshotId)}
+                        label="快照 ID"
+                        head={12}
+                        tail={6}
+                      />
                     </dd>
                   </div>
                 )}
@@ -1073,34 +1237,54 @@ function BuildLogs({ buildId, active }: { buildId: string; active: boolean }) {
 export function BuildSettingsPage() {
   const app = useApplication();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
+  const [activeTab, setActiveTab] = useState("config");
+  const blocked = isNonSourceApp(app);
+  const canManageSecrets = can(app, "secret:write");
   const query = useRPC(
     BuildService.method.getBuildConfig,
     { workspaceId: app.workspaceId, applicationId: app.id },
-    { enabled: can(app, "config:read") },
+    { enabled: !blocked && can(app, "config:read") },
   );
   const secretsQuery = useRPC(
     BuildSecretService.method.listBuildSecrets,
     { workspaceId: app.workspaceId, applicationId: app.id, limit: 100 },
-    { enabled: can(app, "config:read") && can(app, "secret:write") },
+    { enabled: !blocked && can(app, "config:read") && canManageSecrets },
   );
 
+  if (blocked) return <NonSourceBuildNotice app={app} workspaceSlug={workspaceSlug} />;
   if (!can(app, "config:read")) return <Notice>没有读取构建配置的权限。</Notice>;
 
   return (
     <div className="stack">
       {buildSubNav(app, workspaceSlug, "settings")}
-      <QueryState query={query}>
-        {query.data && (
-          <BuildConfigEditor
-            key={query.data.revision.toString()}
-            revision={query.data.revision}
-            config={query.data.config}
-            availableSecrets={secretsQuery.data?.secrets ?? []}
-          />
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+        <TabsList className="w-fit flex-wrap">
+          <TabsTrigger value="config">构建配置</TabsTrigger>
+          <TabsTrigger value="git">Git 仓库与自动部署</TabsTrigger>
+          {canManageSecrets && <TabsTrigger value="secrets">本应用构建密钥</TabsTrigger>}
+        </TabsList>
+        <TabsContent value="config" className="mt-0">
+          <QueryState query={query}>
+            {query.data && (
+              <BuildConfigEditor
+                key={query.data.revision.toString()}
+                revision={query.data.revision}
+                config={query.data.config}
+                availableSecrets={secretsQuery.data?.secrets ?? []}
+                onManageSecrets={canManageSecrets ? () => setActiveTab("secrets") : undefined}
+              />
+            )}
+          </QueryState>
+        </TabsContent>
+        <TabsContent value="git" className="mt-0">
+          <GitSourcePanel />
+        </TabsContent>
+        {canManageSecrets && (
+          <TabsContent value="secrets" className="mt-0">
+            <BuildSecrets />
+          </TabsContent>
         )}
-      </QueryState>
-      {can(app, "config:read") && <GitSourcePanel />}
-      {can(app, "secret:write") && <BuildSecrets />}
+      </Tabs>
     </div>
   );
 }
@@ -1209,6 +1393,12 @@ function GitSourceEditor({
   const [rotating, setRotating] = useState(false);
   const [triggering, setTriggering] = useState(false);
   const [error, setError] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const navigation = useBlocker({ shouldBlockFn: () => dirty, enableBeforeUnload: dirty, withResolver: true });
+
+  function markDirty() {
+    if (!readOnly && !dirty) setDirty(true);
+  }
 
   async function save(event?: React.FormEvent) {
     event?.preventDefault();
@@ -1242,6 +1432,7 @@ function GitSourceEditor({
         webhookEnabled,
       });
       await invalidateMethods(client, ["GetGitSource"]);
+      setDirty(false);
       if (response.webhookSecret) {
         onSecretRevealed({ secret: response.webhookSecret, url: response.source?.webhookUrl || source?.webhookUrl || "" });
       } else {
@@ -1340,7 +1531,10 @@ function GitSourceEditor({
               disabled={readOnly}
               placeholder="https://github.com/org/repo.git"
               className="font-mono text-xs"
-              onChange={(event) => setRepoUrl(event.target.value)}
+              onChange={(event) => {
+                setRepoUrl(event.target.value);
+                markDirty();
+              }}
             />
             <p className="text-[11px] text-muted-foreground">仅支持 HTTPS 协议的 Git 仓库地址。</p>
           </div>
@@ -1352,12 +1546,22 @@ function GitSourceEditor({
               disabled={readOnly}
               placeholder="main"
               className="font-mono text-xs"
-              onChange={(event) => setBranch(event.target.value)}
+              onChange={(event) => {
+                setBranch(event.target.value);
+                markDirty();
+              }}
             />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="git-auth-type">认证方式</Label>
-            <Select value={authType} onValueChange={(next) => setAuthType(next)} disabled={readOnly}>
+            <Select
+              value={authType}
+              onValueChange={(next) => {
+                setAuthType(next);
+                markDirty();
+              }}
+              disabled={readOnly}
+            >
               <SelectTrigger id="git-auth-type">
                 <SelectValue placeholder="选择认证方式…" />
               </SelectTrigger>
@@ -1378,7 +1582,10 @@ function GitSourceEditor({
                   placeholder="例如 git 或平台用户名"
                   className="font-mono text-xs"
                   autoComplete="off"
-                  onChange={(event) => setUsername(event.target.value)}
+                  onChange={(event) => {
+                    setUsername(event.target.value);
+                    markDirty();
+                  }}
                 />
               </div>
               <div className="space-y-1.5">
@@ -1391,7 +1598,10 @@ function GitSourceEditor({
                   autoComplete="new-password"
                   placeholder={source?.hasToken ? "留空保持已保存令牌不变" : "输入仓库访问令牌"}
                   className="font-mono text-xs"
-                  onChange={(event) => setToken(event.target.value)}
+                  onChange={(event) => {
+                    setToken(event.target.value);
+                    markDirty();
+                  }}
                 />
                 {source?.hasToken && <p className="text-[11px] text-muted-foreground">已保存令牌，留空保持不变。</p>}
               </div>
@@ -1407,7 +1617,15 @@ function GitSourceEditor({
               </Label>
               <p className="mt-0.5 text-xs text-muted-foreground">Webhook 构建成功后自动发布到最新已确认运行配置。</p>
             </div>
-            <Switch id="git-auto-deploy" disabled={readOnly} checked={autoDeploy} onCheckedChange={setAutoDeploy} />
+            <Switch
+              id="git-auto-deploy"
+              disabled={readOnly}
+              checked={autoDeploy}
+              onCheckedChange={(checked) => {
+                setAutoDeploy(checked);
+                markDirty();
+              }}
+            />
           </div>
           <div className="flex items-center justify-between gap-4 rounded-lg border bg-surface-subtle/60 p-3.5 text-sm">
             <div className="min-w-0">
@@ -1420,7 +1638,10 @@ function GitSourceEditor({
               id="git-webhook-enabled"
               disabled={readOnly}
               checked={webhookEnabled}
-              onCheckedChange={setWebhookEnabled}
+              onCheckedChange={(checked) => {
+                setWebhookEnabled(checked);
+                markDirty();
+              }}
             />
           </div>
         </div>
@@ -1453,18 +1674,6 @@ function GitSourceEditor({
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
         <div className="flex flex-wrap items-center gap-2">
-          {!readOnly && (
-            <Button type="submit" form="git-source-form" disabled={saving}>
-              {saving ? (
-                <>
-                  <LoaderCircle className="animate-spin" />
-                  保存中…
-                </>
-              ) : (
-                "保存 Git 配置"
-              )}
-            </Button>
-          )}
           {source && !readOnly && (
             <Button type="button" variant="outline" disabled={rotating} onClick={() => void rotateSecret()}>
               {rotating ? (
@@ -1495,21 +1704,34 @@ function GitSourceEditor({
               )}
             </Button>
           )}
+          {source && !readOnly && (
+            <ConfirmAction
+              label="移除 Git 配置"
+              destructive
+              confirmationText={app.name}
+              description={`移除后 Webhook 立即失效，自动部署停止；已产生的构建与发布记录会保留。需输入应用名「${app.name}」确认。`}
+              successToast="已移除 Git 仓库配置"
+              onConfirm={async () => {
+                await gitSourceClient.deleteGitSource({ workspaceId: app.workspaceId, applicationId: app.id });
+                await invalidateMethods(client, ["GetGitSource"]);
+              }}
+            />
+          )}
         </div>
-        {source && !readOnly && (
-          <ConfirmAction
-            label="移除 Git 配置"
-            destructive
-            confirmationText={app.name}
-            description={`移除后 Webhook 立即失效，自动部署停止；已产生的构建与发布记录会保留。需输入应用名「${app.name}」确认。`}
-            successToast="已移除 Git 仓库配置"
-            onConfirm={async () => {
-              await gitSourceClient.deleteGitSource({ workspaceId: app.workspaceId, applicationId: app.id });
-              await invalidateMethods(client, ["GetGitSource"]);
-            }}
-          />
+        {!readOnly && (
+          <Button type="submit" form="git-source-form" disabled={saving}>
+            {saving ? (
+              <>
+                <LoaderCircle className="animate-spin" />
+                保存中…
+              </>
+            ) : (
+              "保存 Git 配置"
+            )}
+          </Button>
         )}
       </div>
+      <UnsavedChangesDialog navigation={navigation} />
     </div>
   );
 }
@@ -1520,10 +1742,12 @@ function BuildConfigEditor({
   revision,
   config,
   availableSecrets,
+  onManageSecrets,
 }: {
   revision: bigint;
   config?: { dockerfile: string; context: string; target: string; args: Record<string, string>; secretRefs: { secretId: string; name: string }[] };
   availableSecrets: BuildSecret[];
+  onManageSecrets?: () => void;
 }) {
   const app = useApplication();
   const client = useQueryClient();
@@ -1543,7 +1767,13 @@ function BuildConfigEditor({
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const navigation = useBlocker({ shouldBlockFn: () => dirty, enableBeforeUnload: dirty, withResolver: true });
   const activeSecrets = availableSecrets.filter((s) => s.status === "ACTIVE");
+
+  function markDirty() {
+    if (!readOnly && !dirty) setDirty(true);
+  }
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -1578,6 +1808,7 @@ function BuildConfigEditor({
         },
       });
       await invalidateMethods(client, ["GetBuildConfig"]);
+      setDirty(false);
       toast.success("构建配置已保存（不会自动创建构建）");
     } catch (reason) {
       setError(errorMessage(reason));
@@ -1604,7 +1835,10 @@ function BuildConfigEditor({
               disabled={readOnly}
               placeholder="留空自动选择"
               className="font-mono text-xs"
-              onChange={(e) => setDockerfile(e.target.value)}
+              onChange={(e) => {
+                setDockerfile(e.target.value);
+                markDirty();
+              }}
             />
             <p className="text-[11px] text-muted-foreground">
               留空时自动识别：含 Dockerfile 用 BuildKit 构建，没有则由 Railpack 识别源码构建。
@@ -1624,7 +1858,10 @@ function BuildConfigEditor({
               disabled={readOnly}
               placeholder="."
               className="font-mono text-xs"
-              onChange={(e) => setContextDir(e.target.value)}
+              onChange={(e) => {
+                setContextDir(e.target.value);
+                markDirty();
+              }}
             />
           </div>
           <div className="space-y-1.5">
@@ -1635,7 +1872,10 @@ function BuildConfigEditor({
               disabled={readOnly}
               placeholder="仅 Dockerfile 适用"
               className="font-mono text-xs"
-              onChange={(e) => setTarget(e.target.value)}
+              onChange={(e) => {
+                setTarget(e.target.value);
+                markDirty();
+              }}
             />
           </div>
         </div>
@@ -1649,7 +1889,10 @@ function BuildConfigEditor({
           </div>
           <KVEditor
             items={args}
-            onChange={setArgs}
+            onChange={(next) => {
+              setArgs(next);
+              markDirty();
+            }}
             readOnly={readOnly}
             addLabel="添加构建参数"
             emptyText="尚未配置构建参数。"
@@ -1670,15 +1913,17 @@ function BuildConfigEditor({
               type="button"
               variant="outline"
               size="sm"
-              disabled={readOnly}
+              disabled={readOnly || activeSecrets.length === 0}
               onClick={() => {
                 const first = activeSecrets[0];
+                if (!first) return;
+                markDirty();
                 setSecretRefs([
                   ...secretRefs,
                   {
                     key: crypto.randomUUID(),
-                    secretId: first?.id ?? "",
-                    name: first?.name ?? "",
+                    secretId: first.id,
+                    name: first.name,
                   },
                 ]);
               }}
@@ -1689,8 +1934,14 @@ function BuildConfigEditor({
           </div>
 
           {secretRefs.length === 0 ? (
-            <div className="rounded-md border border-dashed bg-surface-subtle/40 px-4 py-5 text-center text-xs text-muted-foreground">
-              尚未引用构建密钥。
+            <div className="flex flex-col items-center gap-2 rounded-md border border-dashed bg-surface-subtle/40 px-4 py-5 text-center text-xs text-muted-foreground">
+              <p>{activeSecrets.length === 0 ? "本应用尚无可用构建密钥，请先创建后再引用。" : "尚未引用构建密钥。"}</p>
+              {activeSecrets.length === 0 && onManageSecrets && (
+                <Button type="button" variant="outline" size="sm" onClick={onManageSecrets}>
+                  <KeyRound className="size-3.5" />
+                  前往创建构建密钥
+                </Button>
+              )}
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -1705,6 +1956,7 @@ function BuildConfigEditor({
                       value={ref.secretId}
                       onValueChange={(nextSecretID) => {
                         const found = activeSecrets.find((s) => s.id === nextSecretID);
+                        markDirty();
                         setSecretRefs(
                           secretRefs.map((item) =>
                             item.key === ref.key
@@ -1726,16 +1978,12 @@ function BuildConfigEditor({
                       </SelectContent>
                     </Select>
                   ) : (
-                    <Input
-                      aria-label={`密钥 ID ${index + 1}`}
-                      value={ref.secretId}
-                      disabled={readOnly}
-                      placeholder="密钥 ID"
-                      className="font-mono text-xs"
-                      onChange={(e) =>
-                        setSecretRefs(secretRefs.map((item) => (item.key === ref.key ? { ...item, secretId: e.target.value } : item)))
-                      }
-                    />
+                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <Badge variant="outline" className="font-mono">
+                        {ref.name || "未命名引用"}
+                      </Badge>
+                      <span>对应密钥已停用或不可用</span>
+                    </div>
                   )}
                   <Input
                     aria-label={`挂载名 ${index + 1}`}
@@ -1743,9 +1991,10 @@ function BuildConfigEditor({
                     disabled={readOnly}
                     placeholder="挂载名（如 NPM_TOKEN）"
                     className="font-mono text-xs"
-                    onChange={(e) =>
-                      setSecretRefs(secretRefs.map((item) => (item.key === ref.key ? { ...item, name: e.target.value } : item)))
-                    }
+                    onChange={(e) => {
+                      markDirty();
+                      setSecretRefs(secretRefs.map((item) => (item.key === ref.key ? { ...item, name: e.target.value } : item)));
+                    }}
                   />
                   <Button
                     type="button"
@@ -1754,7 +2003,10 @@ function BuildConfigEditor({
                     className="size-8 text-muted-foreground hover:text-destructive"
                     aria-label={`移除引用 ${index + 1}`}
                     disabled={readOnly}
-                    onClick={() => setSecretRefs(secretRefs.filter((item) => item.key !== ref.key))}
+                    onClick={() => {
+                      markDirty();
+                      setSecretRefs(secretRefs.filter((item) => item.key !== ref.key));
+                    }}
                   >
                     <Trash2 className="size-4" />
                   </Button>
@@ -1780,6 +2032,7 @@ function BuildConfigEditor({
           </div>
         )}
       </form>
+      <UnsavedChangesDialog navigation={navigation} />
     </section>
   );
 }

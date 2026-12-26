@@ -16,6 +16,7 @@ import {
 import { TooltipProvider } from "./components/ui/tooltip";
 import { Toaster } from "./components/ui/sonner";
 import { Button } from "./components/ui/button";
+import { Input } from "./components/ui/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,7 +29,7 @@ import { BrandLogo } from "./components/brand-logo";
 import { CommandPalette } from "./components/command-palette";
 import { Loading, Notice, QueryState } from "./components/console-kit";
 import { ThemeToggle } from "./components/theme-toggle";
-import { ApplicationService, WorkspaceService } from "./gen/platform/v1/resources_pb";
+import { ApplicationService, WorkspaceService, type Application } from "./gen/platform/v1/resources_pb";
 import { entityInitial } from "./lib/format";
 import { platform, errorMessage } from "./lib/platform";
 import { ScopeContext, SessionContext, useRPC, useUser } from "./lib/queries";
@@ -90,21 +91,21 @@ export function AuthenticatedShell() {
 
   useEffect(() => {
     const identity = query.data?.user ? `${query.data.user.id}:${query.data.user.authVersion}` : "";
-    const key = `${identity}:${scope}`;
-    if (previous.current && previous.current !== key) {
-      const oldScope = {
+    if (previous.current && previous.current !== identity) {
+      // Only wipe cached scope queries when the signed-in user or authVersion changes;
+      // keeping the cache across home/workspace/platform navigation avoids jarring refetches.
+      const staleUserQueries = {
         predicate: (cached: { queryKey: readonly unknown[] }) =>
           cached.queryKey[0] === "scope" &&
           (cached.queryKey[1] !== query.data?.user?.id ||
-            cached.queryKey[2] !== query.data?.user?.authVersion.toString() ||
-            cached.queryKey[3] !== scope),
+            cached.queryKey[2] !== query.data?.user?.authVersion.toString()),
       };
-      void client.cancelQueries(oldScope);
-      client.removeQueries(oldScope);
+      void client.cancelQueries(staleUserQueries);
+      client.removeQueries(staleUserQueries);
       client.getMutationCache().clear();
     }
-    previous.current = key;
-  }, [scope, query.data?.user?.id, query.data?.user?.authVersion, client]);
+    previous.current = identity;
+  }, [query.data?.user?.id, query.data?.user?.authVersion, client]);
 
   if (query.isPending) return <Loading label="正在确认安全会话…" />;
   if (query.error) {
@@ -145,6 +146,14 @@ export function AuthenticatedShell() {
                       <span aria-hidden="true" className="select-none text-border-strong">
                         /
                       </span>
+                      <Link
+                        to="/w/$workspaceSlug/apps"
+                        params={{ workspaceSlug }}
+                        aria-label="返回工作空间应用列表"
+                        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:hidden"
+                      >
+                        <ArrowLeft className="size-3.5" aria-hidden="true" />
+                      </Link>
                       <ApplicationSwitcher workspaceSlug={workspaceSlug} applicationSlug={applicationSlug} />
                     </>
                   )}
@@ -261,7 +270,7 @@ export function AuthenticatedShell() {
           </div>
         )}
 
-        <main id="main-content" key={`${user.id}:${user.authVersion}:${scope}`} className="min-h-[calc(100dvh-3.25rem)]">
+        <main id="main-content" key={`${user.id}:${user.authVersion}`} className="min-h-[calc(100dvh-3.25rem)]">
           <Outlet />
         </main>
 
@@ -276,15 +285,52 @@ export function AuthenticatedShell() {
   );
 }
 
+// Computes a compatible sub-route when switching applications so users stay in context.
+function compatibleAppSubPath(pathname: string, workspaceSlug: string, currentAppSlug: string, target: Application): string {
+  const prefix = `/w/${workspaceSlug}/apps/${currentAppSlug}`;
+  if (!pathname.startsWith(prefix)) return "";
+  const rest = pathname.slice(prefix.length);
+  if (!rest || rest === "/") return "";
+
+  const isSourceTarget = target.deployMode !== "IMAGE" && target.deployMode !== "TEMPLATE";
+  if (rest.startsWith("/builds")) {
+    if (!isSourceTarget) return "";
+    if (rest.startsWith("/builds/source") || rest.startsWith("/builds/new") || rest.startsWith("/builds/settings")) {
+      return rest;
+    }
+    return "/builds";
+  }
+  if (rest.startsWith("/backups")) {
+    return target.deployMode === "TEMPLATE" && target.summary?.backupSupported === true ? "/backups" : "";
+  }
+  if (rest.startsWith("/deployments")) {
+    if (rest.startsWith("/deployments/runtime-config") || rest.startsWith("/deployments/releases")) {
+      return rest;
+    }
+    return "/deployments";
+  }
+  if (rest.startsWith("/settings/basic") || rest.startsWith("/settings/access")) {
+    return rest;
+  }
+  return "";
+}
+
 // 统一交互式面包屑切换器：单触发按钮 + 实体首字母微徽章 + Check 激活态。
 function WorkspaceSwitcher({ workspaceSlug }: { workspaceSlug: string }) {
   const [cursor, setCursor] = useState("");
+  const [filter, setFilter] = useState("");
   const query = useRPC(WorkspaceService.method.listWorkspaces, { limit: 24, cursor });
   const current = useRPC(WorkspaceService.method.getWorkspace, { slug: workspaceSlug });
   const name = current.data?.workspace?.name ?? workspaceSlug;
   useUser();
+  const workspaces = query.data?.workspaces ?? [];
+  const showFilter = workspaces.length > 6 || filter.trim().length > 0;
+  const term = filter.trim().toLocaleLowerCase();
+  const visibleWorkspaces = term
+    ? workspaces.filter((ws) => `${ws.name} ${ws.slug}`.toLocaleLowerCase().includes(term))
+    : workspaces;
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => !open && setFilter("")}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
@@ -301,6 +347,17 @@ function WorkspaceSwitcher({ workspaceSlug }: { workspaceSlug: string }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64 max-w-[90vw]">
         <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">工作空间</DropdownMenuLabel>
+        {showFilter && (
+          <div className="px-2 pb-1.5" onKeyDown={(event) => event.stopPropagation()}>
+            <Input
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              placeholder="筛选工作空间…"
+              aria-label="筛选切换工作空间"
+              className="h-7 text-xs"
+            />
+          </div>
+        )}
         <DropdownMenuSeparator />
         {query.isPending ? (
           <DropdownMenuItem disabled>正在加载…</DropdownMenuItem>
@@ -313,8 +370,8 @@ function WorkspaceSwitcher({ workspaceSlug }: { workspaceSlug: string }) {
           >
             加载失败，点击重试
           </DropdownMenuItem>
-        ) : query.data?.workspaces.length ? (
-          query.data.workspaces.map((workspace) => (
+        ) : visibleWorkspaces.length ? (
+          visibleWorkspaces.map((workspace) => (
             <DropdownMenuItem key={workspace.id} asChild>
               <Link
                 to="/w/$workspaceSlug/apps"
@@ -326,6 +383,8 @@ function WorkspaceSwitcher({ workspaceSlug }: { workspaceSlug: string }) {
               </Link>
             </DropdownMenuItem>
           ))
+        ) : workspaces.length ? (
+          <DropdownMenuItem disabled>无匹配工作空间</DropdownMenuItem>
         ) : (
           <DropdownMenuItem disabled>没有可访问空间</DropdownMenuItem>
         )}
@@ -373,16 +432,24 @@ function WorkspaceSwitcher({ workspaceSlug }: { workspaceSlug: string }) {
 
 function ApplicationSwitcher({ workspaceSlug, applicationSlug }: { workspaceSlug: string; applicationSlug: string }) {
   const [cursor, setCursor] = useState("");
+  const [filter, setFilter] = useState("");
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
   const workspace = useRPC(WorkspaceService.method.getWorkspace, { slug: workspaceSlug });
   const query = useRPC(
     ApplicationService.method.listApplications,
     { workspaceId: workspace.data?.workspace?.id ?? "", limit: 24, cursor },
     { enabled: !!workspace.data?.workspace?.id },
   );
-  const current = query.data?.applications.find((application) => application.name === applicationSlug);
+  const applications = query.data?.applications ?? [];
+  const current = applications.find((application) => application.name === applicationSlug);
   const displayName = current?.name ?? applicationSlug;
+  const showFilter = applications.length > 6 || filter.trim().length > 0;
+  const term = filter.trim().toLocaleLowerCase();
+  const visibleApps = term
+    ? applications.filter((app) => `${app.name} ${app.description}`.toLocaleLowerCase().includes(term))
+    : applications;
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => !open && setFilter("")}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
@@ -401,6 +468,17 @@ function ApplicationSwitcher({ workspaceSlug, applicationSlug }: { workspaceSlug
         <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">
           {workspace.data?.workspace?.name ?? workspaceSlug} · 应用
         </DropdownMenuLabel>
+        {showFilter && (
+          <div className="px-2 pb-1.5" onKeyDown={(event) => event.stopPropagation()}>
+            <Input
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              placeholder="筛选应用…"
+              aria-label="筛选切换应用"
+              className="h-7 text-xs"
+            />
+          </div>
+        )}
         <DropdownMenuSeparator />
         {!workspace.data ? (
           <DropdownMenuItem disabled>正在加载…</DropdownMenuItem>
@@ -413,19 +491,23 @@ function ApplicationSwitcher({ workspaceSlug, applicationSlug }: { workspaceSlug
           >
             加载失败，点击重试
           </DropdownMenuItem>
-        ) : query.data?.applications.length ? (
-          query.data.applications.map((application) => (
-            <DropdownMenuItem key={application.id} asChild>
-              <Link
-                to="/w/$workspaceSlug/apps/$applicationSlug"
-                params={{ workspaceSlug, applicationSlug: application.name }}
-                className="flex items-center justify-between gap-2"
-              >
-                <span className="truncate">{application.name}</span>
-                {application.name === applicationSlug && <Check className="size-4 shrink-0 text-foreground" />}
-              </Link>
-            </DropdownMenuItem>
-          ))
+        ) : visibleApps.length ? (
+          visibleApps.map((application) => {
+            const subPath = compatibleAppSubPath(pathname, workspaceSlug, applicationSlug, application);
+            return (
+              <DropdownMenuItem key={application.id} asChild>
+                <Link
+                  to={`/w/${workspaceSlug}/apps/${application.name}${subPath}` as never}
+                  className="flex items-center justify-between gap-2"
+                >
+                  <span className="truncate">{application.name}</span>
+                  {application.name === applicationSlug && <Check className="size-4 shrink-0 text-foreground" />}
+                </Link>
+              </DropdownMenuItem>
+            );
+          })
+        ) : applications.length ? (
+          <DropdownMenuItem disabled>无匹配应用</DropdownMenuItem>
         ) : (
           <DropdownMenuItem disabled>本空间尚无应用</DropdownMenuItem>
         )}

@@ -58,9 +58,12 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
   const [previous, setPrevious] = useState(false);
   const [showTime, setShowTime] = useState(true);
   const [wrapLines, setWrapLines] = useState(true);
+  const [levelFilter, setLevelFilter] = useState<"ALL" | "ERROR" | "WARN">("ALL");
   const [search, setSearch] = useState("");
   const [follow, setFollow] = useState(false);
+  const [followPaused, setFollowPaused] = useState(false);
   const following = allowFollow && follow;
+  const activeAutoScroll = following && !followPaused;
 
   const query = useRuntimeLogs(
     {
@@ -84,24 +87,44 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
     [query.data?.content],
   );
   const searchTerm = search.trim().toLocaleLowerCase();
-  const visibleLines = useMemo(
-    () => (searchTerm ? lines.filter((line) => line.text.toLocaleLowerCase().includes(searchTerm)) : lines),
-    [lines, searchTerm],
-  );
+  const visibleLines = useMemo(() => {
+    const levelPattern =
+      levelFilter === "ERROR"
+        ? /\b(error|err|fatal|panic|crit|critical)\b/i
+        : levelFilter === "WARN"
+          ? /\b(warn|warning)\b/i
+          : null;
+    return lines.filter((line) => {
+      if (levelPattern && !levelPattern.test(line.text)) return false;
+      if (searchTerm && !line.text.toLocaleLowerCase().includes(searchTerm)) return false;
+      return true;
+    });
+  }, [lines, searchTerm, levelFilter]);
 
   const viewport = useRef<HTMLDivElement>(null);
   const reduced = usePrefersReducedMotion();
   const lastLineKey = `${lines.length}:${lines.at(-1)?.timestamp ?? ""}:${lines.at(-1)?.text ?? ""}`;
 
   useEffect(() => {
-    if (following && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
-  }, [following, lastLineKey]);
+    if (activeAutoScroll && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
+  }, [activeAutoScroll, lastLineKey]);
+
+  function handleViewportScroll() {
+    if (!following) return;
+    const el = viewport.current;
+    if (!el) return;
+    // Pause auto-scroll once the operator scrolls away from the bottom to inspect older lines.
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setFollowPaused(distanceFromBottom > 48);
+  }
 
   function scrollToBottom() {
     const el = viewport.current;
-    if (!el) return;
-    if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "auto" : "smooth" });
-    else el.scrollTop = el.scrollHeight;
+    if (el) {
+      if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "auto" : "smooth" });
+      else el.scrollTop = el.scrollHeight;
+    }
+    if (followPaused) setFollowPaused(false);
   }
 
   async function copyLogs() {
@@ -119,8 +142,8 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
 
   return (
     <section className="section space-y-4" aria-label="运行日志">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
           <h3 className="section-title">运行日志</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">实时直连集群读取运行中容器的 stdout/stderr 日志（K8s pods/log）。</p>
         </div>
@@ -130,18 +153,23 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
               type="button"
               variant={following ? "default" : "outline"}
               size="sm"
-              className="h-8 gap-1.5"
-              onClick={() => setFollow((v) => !v)}
+              className="h-7 gap-1 px-2.5 text-xs"
+              onClick={() => {
+                setFollow((v) => {
+                  if (v) setFollowPaused(false);
+                  return !v;
+                });
+              }}
             >
-              <Radio className={`size-3.5 ${following ? "motion-safe:animate-pulse" : ""}`} />
-              {following ? "正在跟随（停止）" : "跟随日志"}
+              <Radio className={`size-3.5 ${following && !followPaused ? "motion-safe:animate-pulse" : ""}`} />
+              {following ? (followPaused ? "跟随已暂停（停止）" : "正在跟随（停止）") : "跟随日志"}
             </Button>
           )}
           <Button
             type="button"
             variant={previous ? "secondary" : "outline"}
             size="sm"
-            className="h-8 gap-1.5"
+            className="h-7 gap-1 px-2.5 text-xs"
             aria-pressed={previous}
             onClick={() => setPrevious((v) => !v)}
           >
@@ -152,7 +180,7 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
             type="button"
             variant="outline"
             size="sm"
-            className="h-8 gap-1.5"
+            className="h-7 gap-1 px-2.5 text-xs"
             disabled={query.isFetching}
             onClick={() => void query.refetch()}
           >
@@ -163,7 +191,7 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
             type="button"
             variant={showTime ? "secondary" : "outline"}
             size="sm"
-            className="h-8 gap-1.5"
+            className="h-7 gap-1 px-2.5 text-xs"
             aria-pressed={showTime}
             onClick={() => setShowTime((v) => !v)}
           >
@@ -174,7 +202,7 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
             type="button"
             variant={wrapLines ? "secondary" : "outline"}
             size="sm"
-            className="h-8 gap-1.5"
+            className="h-7 gap-1 px-2.5 text-xs"
             aria-pressed={wrapLines}
             onClick={() => setWrapLines((v) => !v)}
           >
@@ -185,7 +213,7 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
             type="button"
             variant="outline"
             size="sm"
-            className="h-8 gap-1.5"
+            className="h-7 gap-1 px-2.5 text-xs"
             disabled={visibleLines.length === 0}
             onClick={() => void copyLogs()}
           >
@@ -195,7 +223,7 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
         </div>
       </div>
 
-      {/* Compact single-row filter toolbar */}
+      {/* Compact filter toolbar: search, level chips, pod selector, and tail-line selector */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-0 flex-1 sm:max-w-xs">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -217,6 +245,40 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
               <X className="size-3.5" />
             </button>
           )}
+        </div>
+        <div
+          role="group"
+          aria-label="日志级别过滤"
+          className="inline-flex h-8 items-center gap-0.5 rounded-md border bg-muted p-0.5 text-xs"
+        >
+          {(
+            [
+              { value: "ALL", label: "全部" },
+              { value: "ERROR", label: "Error" },
+              { value: "WARN", label: "Warn" },
+            ] as const
+          ).map((item) => {
+            const active = levelFilter === item.value;
+            return (
+              <button
+                key={item.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setLevelFilter(item.value)}
+                className={`h-full rounded-[5px] px-2.5 font-medium transition-colors ${
+                  active
+                    ? item.value === "ERROR"
+                      ? "bg-card text-destructive shadow-xs"
+                      : item.value === "WARN"
+                        ? "bg-card text-warning shadow-xs"
+                        : "bg-card text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
         </div>
         {pods.length > 0 && (
           <Select value={activePodName} onValueChange={setPodName}>
@@ -274,13 +336,38 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
           />
         ) : (
           <>
-            {searchTerm && visibleLines.length === 0 && (
-              <p className="mb-3 text-sm text-muted-foreground">当前日志中没有匹配内容。</p>
+            {(searchTerm || levelFilter !== "ALL") && visibleLines.length === 0 && (
+              <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                <span>当前已加载 {lines.length} 行中没有匹配内容。</span>
+                {tailLines < 1000 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-xs"
+                    onClick={() => setTailLines(tailLines < 500 ? 500 : 1000)}
+                  >
+                    扩大到 {tailLines < 500 ? "500" : "1000"} 行
+                  </Button>
+                )}
+                {levelFilter !== "ALL" && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 text-xs"
+                    onClick={() => setLevelFilter("ALL")}
+                  >
+                    重置级别
+                  </Button>
+                )}
+              </div>
             )}
             <div
               ref={viewport}
               role="log"
               aria-label="应用运行日志"
+              onScroll={handleViewportScroll}
               className="max-h-[480px] min-h-[260px] overflow-auto rounded-lg border bg-log-surface p-3.5 font-mono text-xs leading-relaxed"
             >
               {visibleLines.map((line, index) => (
@@ -303,13 +390,19 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span className="tabular-nums">
                 已显示 {visibleLines.length} 行
-                {searchTerm ? `（共 ${lines.length} 行）` : ""}
+                {searchTerm || levelFilter !== "ALL" ? `（共 ${lines.length} 行）` : ""}
                 {query.data?.podName ? ` · Pod: ${query.data.podName}` : ""}
                 {query.data?.container ? ` · 容器: ${query.data.container}` : ""}
               </span>
-              <Button type="button" variant="outline" size="sm" aria-label="滚动到日志底部" onClick={scrollToBottom}>
+              <Button
+                type="button"
+                variant={followPaused ? "default" : "outline"}
+                size="sm"
+                aria-label={followPaused ? "回到底部并恢复跟随" : "滚动到日志底部"}
+                onClick={scrollToBottom}
+              >
                 <ArrowDownToLine />
-                滚动到底部
+                {followPaused ? "回到底部并恢复跟随" : "滚动到底部"}
               </Button>
             </div>
           </>

@@ -7,7 +7,7 @@ import { DeploymentService } from "../gen/platform/v1/deployment_pb";
 import { InventoryService } from "../gen/platform/v1/inventory_pb";
 import { RuntimeConfigService, type RuntimeConfig } from "../gen/platform/v1/runtime_config_pb";
 import { invalidateMethods, useRPC } from "../lib/queries";
-import { Link, useBlocker, useParams } from "@tanstack/react-router";
+import { Link, useBlocker, useNavigate, useParams } from "@tanstack/react-router";
 import { can, errorMessage, platform } from "../lib/platform";
 import {
   contextSearchParams,
@@ -104,11 +104,22 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
   const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
   const { activeDeploymentName } = useApplicationDeployment();
   const client = useQueryClient();
+  const navigate = useNavigate();
   const readOnly = !can(app, "config:write");
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const navigation = useBlocker({ shouldBlockFn: () => dirty, enableBeforeUnload: dirty, withResolver: true });
+
+  function clearFieldError(fieldId: string) {
+    setFieldErrors((prev) => {
+      if (!(fieldId in prev)) return prev;
+      const next = { ...prev };
+      delete next[fieldId];
+      return next;
+    });
+  }
 
   const [type, setType] = useState(config.type || "HTTP");
   const [port, setPort] = useState(String(config.port || 8080));
@@ -214,83 +225,134 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
     setExtraPorts(config.extraPorts.map((port) => ({ name: port.name, port: String(port.port), key: crypto.randomUUID() })));
     setActiveTemplate("");
     setFormError("");
+    setFieldErrors({});
     setDirty(false);
   }
 
   async function save(confirmConfig: boolean) {
     if (readOnly || saving) return;
     setFormError("");
+    setFieldErrors({});
     try {
+      const errors: Record<string, string> = {};
       if (type === "HTTP" || type === "TCP") {
         const portResult = integer(1, 65535).safeParse(port.trim());
-        if (!portResult.success) throw new Error(`监听端口：${portResult.error.issues[0]?.message}`);
+        if (!portResult.success) errors["runtime-port"] = `监听端口：${portResult.error.issues[0]?.message}`;
       }
       if (type === "HTTP") {
+        const badDomain = domains
+          .split("\n")
+          .map((item) => item.trim())
+          .find((item) => item && (/\s/.test(item) || item.includes("://") || item.includes("/")));
+        if (badDomain) {
+          errors["runtime-domains"] = `自定义域名「${badDomain}」格式无效，请填写不含协议、路径或空格的裸域名。`;
+        }
         const probeResult = probePathSchema.safeParse(probePath);
-        if (!probeResult.success) throw new Error(`健康探针路径：${probeResult.error.issues[0]?.message}`);
+        if (!probeResult.success) errors["runtime-probe-path"] = `健康探针路径：${probeResult.error.issues[0]?.message}`;
       }
       if (type === "TCP") {
-        const timings: [string, string, number, number][] = [
-          ["初始延迟", probe.initialDelay, 0, 3600],
-          ["探测间隔", probe.period, 1, 3600],
-          ["单次超时", probe.timeout, 1, 3600],
-          ["失败阈值", probe.failureThreshold, 1, 100],
+        const timings: [string, string, string, number, number][] = [
+          ["probe-initialDelay", "初始延迟", probe.initialDelay, 0, 3600],
+          ["probe-period", "探测间隔", probe.period, 1, 3600],
+          ["probe-timeout", "单次超时", probe.timeout, 1, 3600],
+          ["probe-failureThreshold", "失败阈值", probe.failureThreshold, 1, 100],
         ];
-        for (const [label, value, min, max] of timings) {
+        for (const [fieldId, label, value, min, max] of timings) {
           const result = integer(min, max).safeParse(value.trim());
-          if (!result.success) throw new Error(`TCP 探测${label}：${result.error.issues[0]?.message}`);
+          if (!result.success) errors[fieldId] = `TCP 探测${label}：${result.error.issues[0]?.message}`;
         }
       }
       if (type === "HTTP" || type === "TCP") {
         // Mirrors the server contract: unique lowercase names (excluding reserved ones), ports in range and distinct from the primary port.
-        if (extraPorts.length > 8) throw new Error("附加内网端口最多 8 个。");
-        const seenNames = new Set<string>();
-        const seenPorts = new Set<number>();
-        const primaryPort = Number(port);
-        for (const item of extraPorts) {
-          const name = item.name.trim();
-          if (!/^[a-z][a-z0-9-]{0,14}$/.test(name)) {
-            throw new Error(`附加端口「${name || "（未命名）"}」名称不符合要求：小写字母开头，仅含小写字母、数字与中划线，最长 15 位。`);
+        if (extraPorts.length > 8) {
+          errors["sec-extra-ports"] = "附加内网端口最多 8 个。";
+        } else {
+          const seenNames = new Set<string>();
+          const seenPorts = new Set<number>();
+          const primaryPort = Number(port);
+          for (const item of extraPorts) {
+            const name = item.name.trim();
+            if (!/^[a-z][a-z0-9-]{0,14}$/.test(name)) {
+              errors["sec-extra-ports"] = `附加端口「${name || "（未命名）"}」名称不符合要求：小写字母开头，仅含小写字母、数字与中划线，最长 15 位。`;
+              break;
+            }
+            if (name === "http" || name === "tcp") {
+              errors["sec-extra-ports"] = `附加端口名称不能使用保留名「${name}」。`;
+              break;
+            }
+            if (seenNames.has(name)) {
+              errors["sec-extra-ports"] = `附加端口名称「${name}」重复，请修改后重试。`;
+              break;
+            }
+            seenNames.add(name);
+            const portResult = integer(1, 65535).safeParse(item.port.trim());
+            if (!portResult.success) {
+              errors["sec-extra-ports"] = `附加端口「${name}」端口号：${portResult.error.issues[0]?.message}`;
+              break;
+            }
+            const portValue = Number(item.port);
+            if (portValue === primaryPort) {
+              errors["sec-extra-ports"] = `附加端口「${name}」的端口不能与主监听端口相同。`;
+              break;
+            }
+            if (seenPorts.has(portValue)) {
+              errors["sec-extra-ports"] = `附加端口「${name}」的端口号与其他附加端口重复。`;
+              break;
+            }
+            seenPorts.add(portValue);
           }
-          if (name === "http" || name === "tcp") {
-            throw new Error(`附加端口名称不能使用保留名「${name}」。`);
-          }
-          if (seenNames.has(name)) throw new Error(`附加端口名称「${name}」重复，请修改后重试。`);
-          seenNames.add(name);
-          const portResult = integer(1, 65535).safeParse(item.port.trim());
-          if (!portResult.success) throw new Error(`附加端口「${name}」端口号：${portResult.error.issues[0]?.message}`);
-          const portValue = Number(item.port);
-          if (portValue === primaryPort) throw new Error(`附加端口「${name}」的端口不能与主监听端口相同。`);
-          if (seenPorts.has(portValue)) throw new Error(`附加端口「${name}」的端口号与其他附加端口重复。`);
-          seenPorts.add(portValue);
         }
       }
       const cmdResult = stringListSchema.safeParse(command);
-      if (!cmdResult.success) throw new Error(`启动命令：${cmdResult.error.issues[0]?.message}`);
+      if (!cmdResult.success) errors["runtime-command"] = `启动命令：${cmdResult.error.issues[0]?.message}`;
       const argsResult = stringListSchema.safeParse(args);
-      if (!argsResult.success) throw new Error(`启动参数：${argsResult.error.issues[0]?.message}`);
-      if (
-        Number(resource.cpuRequest) > Number(resource.cpuLimit) ||
-        Number(resource.memoryRequest) > Number(resource.memoryLimit)
-      ) {
-        throw new Error("资源请求不能超过相应限制。");
+      if (!argsResult.success) errors["runtime-args"] = `启动参数：${argsResult.error.issues[0]?.message}`;
+      if (Number(resource.cpuRequest) > Number(resource.cpuLimit)) {
+        errors["runtime-cpu-request"] = "CPU 请求不能超过 CPU 限制。";
+      }
+      if (Number(resource.memoryRequest) > Number(resource.memoryLimit)) {
+        errors["runtime-memory-request"] = "内存请求不能超过内存限制。";
       }
       // Volume-backed apps always submit 1 replica (RWO guard); otherwise enforce the 1..16 integer range.
       const parsedReplicas = hasVolumes ? 1 : Number(replicas);
       if (!Number.isInteger(parsedReplicas) || parsedReplicas < 1 || parsedReplicas > 16) {
-        throw new Error("副本数必须为 1～16 的整数");
+        errors["runtime-replicas"] = "副本数必须为 1～16 的整数";
       }
       const variableNames = new Set<string>();
       for (const item of variables) {
         if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(item.name) || variableNames.has(item.name)) {
-          throw new Error("环境变量名称格式错误或存在重复，请检查变量列表。");
+          errors["sec-env"] = "环境变量名称格式错误或存在重复，请检查变量列表。";
+          break;
         }
         variableNames.add(item.name);
       }
       for (const volume of volumes) {
         if (!/^\d+$/.test(volume.sizeGiB) || Number(volume.sizeGiB) < 1 || Number(volume.sizeGiB) > 100) {
-          throw new Error("持久卷容量必须为 1～100 GiB 的整数。");
+          errors["sec-volumes"] = "持久卷容量必须为 1～100 GiB 的整数。";
+          break;
         }
+      }
+
+      const errorEntries = Object.entries(errors);
+      if (errorEntries.length > 0) {
+        setFieldErrors(errors);
+        setFormError(
+          errorEntries.length === 1
+            ? "请修正表单中标红的配置项后重试。"
+            : `共 ${errorEntries.length} 项配置需要修正，请查看各字段下方提示。`,
+        );
+        // Scroll and focus the first invalid field so operators do not have to hunt through the long form.
+        const firstId = errorEntries[0]![0];
+        const target = document.getElementById(firstId);
+        if (target) {
+          if (typeof target.scrollIntoView === "function") {
+            target.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+          if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+            target.focus();
+          }
+        }
+        return;
       }
 
       const trimmedProbe = probePath.trim();
@@ -382,13 +444,25 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
         throw new Error("服务端未返回保存结果，请重新加载以确认版本，不要直接重复提交。");
       }
       setDirty(false);
+      setFieldErrors({});
       setVariables((items) => items.map((item) => (item.sensitive ? { ...item, value: "", keepExisting: true } : item)));
       setFiles((items) => items.map((item) => (item.sensitive ? { ...item, content: "", keepExisting: true } : item)));
-      toast.success(
-        confirmConfig
-          ? `已保存并确认运行配置 v${response.config.revision.toString()}（部署后生效）`
-          : `已保存为未确认草稿 v${response.config.revision.toString()}`,
-      );
+      if (confirmConfig) {
+        toast.success(`已保存并确认运行配置 v${response.config.revision.toString()}（部署后生效）`, {
+          action: {
+            label: "前往部署",
+            onClick: () => {
+              void navigate({
+                to: "/w/$workspaceSlug/apps/$applicationSlug/deployments",
+                params: { workspaceSlug, applicationSlug: app.name },
+                search: contextSearchParams(activeEnvironment, activeDeploymentName) as never,
+              });
+            },
+          },
+        });
+      } else {
+        toast.success(`已保存为未确认草稿 v${response.config.revision.toString()}`);
+      }
       await invalidateMethods(client, ["GetRuntimeConfig", "GetApplication", "ListApplications", "ListApplicationEnvironments"]);
     } catch (reason) {
       setFormError(errorMessage(reason));
@@ -432,16 +506,27 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
               : `最新已保存配置 v${config.revision}。保存配置与部署生效相互独立，修改后需在部署页发布生效。`}
           </p>
         </div>
-        {config.revision > 0n && can(app, "build:read") && (
-          <Button variant="outline" size="sm" asChild>
-            <Link
-              to="/w/$workspaceSlug/apps/$applicationSlug/builds/source"
-              params={{ workspaceSlug, applicationSlug: app.name }}
-            >
-              前往上传源码 →
-            </Link>
-          </Button>
-        )}
+        {config.revision > 0n &&
+          (app.deployMode !== "IMAGE" && app.deployMode !== "TEMPLATE" && can(app, "build:read") ? (
+            <Button variant="outline" size="sm" asChild>
+              <Link
+                to="/w/$workspaceSlug/apps/$applicationSlug/builds/source"
+                params={{ workspaceSlug, applicationSlug: app.name }}
+              >
+                前往上传源码 →
+              </Link>
+            </Button>
+          ) : can(app, "deployment:read") ? (
+            <Button variant="outline" size="sm" asChild>
+              <Link
+                to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                params={{ workspaceSlug, applicationSlug: app.name }}
+                search={contextSearchParams(activeEnvironment, activeDeploymentName) as never}
+              >
+                前往部署运行 →
+              </Link>
+            </Button>
+          ) : null)}
       </div>
 
       {readOnly && <Notice>当前账户仅有查看权限，敏感内容不回显。</Notice>}
@@ -475,7 +560,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
               <span className="text-xs text-muted-foreground">点击即可预填端口与探针，可随时切换对比</span>
             </div>
           </div>
-          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
             {templates.map((item) => {
               const selected = activeTemplate === item.id;
               return (
@@ -518,7 +603,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
         </aside>
 
         <div
-          className="stack"
+          className={`stack ${readOnly ? "" : "pb-24"}`}
           onChangeCapture={(event) => {
             if (event.currentTarget.contains(event.target as Node)) setDirty(true);
           }}
@@ -602,10 +687,20 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                     id="runtime-port"
                     type="number"
                     aria-required="true"
+                    aria-invalid={Boolean(fieldErrors["runtime-port"])}
+                    className={fieldErrors["runtime-port"] ? "border-destructive focus-visible:ring-destructive" : undefined}
                     value={port}
                     disabled={readOnly}
-                    onChange={(event) => setPort(event.target.value)}
+                    onChange={(event) => {
+                      setPort(event.target.value);
+                      clearFieldError("runtime-port");
+                    }}
                   />
+                  {fieldErrors["runtime-port"] && (
+                    <p role="alert" className="text-xs text-destructive">
+                      {fieldErrors["runtime-port"]}
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -615,11 +710,21 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                 <Textarea
                   id="runtime-domains"
                   rows={2}
+                  aria-invalid={Boolean(fieldErrors["runtime-domains"])}
+                  className={fieldErrors["runtime-domains"] ? "border-destructive focus-visible:ring-destructive" : undefined}
                   value={domains}
                   disabled={readOnly}
                   placeholder="每行一个完整域名，例如 api.example.com（不含协议或路径）"
-                  onChange={(event) => setDomains(event.target.value)}
+                  onChange={(event) => {
+                    setDomains(event.target.value);
+                    clearFieldError("runtime-domains");
+                  }}
                 />
+                {fieldErrors["runtime-domains"] && (
+                  <p role="alert" className="text-xs text-destructive">
+                    {fieldErrors["runtime-domains"]}
+                  </p>
+                )}
                 <p className="text-xs text-muted-foreground">
                   仅保存域名声明，不自动创建 DNS 或证书；需由安装方配置 DNS 与入口 TLS。
                 </p>
@@ -645,18 +750,27 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                     id="runtime-probe-path"
                     value={probePath}
                     disabled={readOnly}
+                    aria-invalid={Boolean(fieldErrors["runtime-probe-path"])}
                     placeholder="/health"
-                    className="font-mono text-sm"
-                    onChange={(event) => setProbePath(event.target.value)}
+                    className={`font-mono text-sm ${fieldErrors["runtime-probe-path"] ? "border-destructive focus-visible:ring-destructive" : ""}`}
+                    onChange={(event) => {
+                      setProbePath(event.target.value);
+                      clearFieldError("runtime-probe-path");
+                    }}
                   />
+                  {fieldErrors["runtime-probe-path"] && (
+                    <p role="alert" className="text-xs text-destructive">
+                      {fieldErrors["runtime-probe-path"]}
+                    </p>
+                  )}
                 </div>
               )}
               {type === "TCP" && (
                 <div className="grid gap-3 rounded-lg border bg-surface-subtle/40 px-3.5 pb-3.5 pt-3 sm:grid-cols-2">
-                  <EditorInput label="初始延迟（秒）" type="number" value={probe.initialDelay} disabled={readOnly} onChange={(initialDelay) => setProbe({ ...probe, initialDelay })} />
-                  <EditorInput label="探测间隔（秒）" type="number" value={probe.period} disabled={readOnly} onChange={(period) => setProbe({ ...probe, period })} />
-                  <EditorInput label="单次超时（秒）" type="number" value={probe.timeout} disabled={readOnly} onChange={(timeout) => setProbe({ ...probe, timeout })} />
-                  <EditorInput label="连续失败阈值" type="number" value={probe.failureThreshold} disabled={readOnly} onChange={(failureThreshold) => setProbe({ ...probe, failureThreshold })} />
+                  <EditorInput id="probe-initialDelay" label="初始延迟（秒）" type="number" value={probe.initialDelay} disabled={readOnly} error={fieldErrors["probe-initialDelay"]} onChange={(initialDelay) => { setProbe({ ...probe, initialDelay }); clearFieldError("probe-initialDelay"); }} />
+                  <EditorInput id="probe-period" label="探测间隔（秒）" type="number" value={probe.period} disabled={readOnly} error={fieldErrors["probe-period"]} onChange={(period) => { setProbe({ ...probe, period }); clearFieldError("probe-period"); }} />
+                  <EditorInput id="probe-timeout" label="单次超时（秒）" type="number" value={probe.timeout} disabled={readOnly} error={fieldErrors["probe-timeout"]} onChange={(timeout) => { setProbe({ ...probe, timeout }); clearFieldError("probe-timeout"); }} />
+                  <EditorInput id="probe-failureThreshold" label="连续失败阈值" type="number" value={probe.failureThreshold} disabled={readOnly} error={fieldErrors["probe-failureThreshold"]} onChange={(failureThreshold) => { setProbe({ ...probe, failureThreshold }); clearFieldError("probe-failureThreshold"); }} />
                 </div>
               )}
               {type === "HTTP" && (
@@ -751,44 +865,55 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                   ))}
                 </div>
               )}
+              {fieldErrors["sec-extra-ports"] && <Notice tone="error">{fieldErrors["sec-extra-ports"]}</Notice>}
             </section>
           )}
 
-          {/* 3. 启动方式 */}
+          {/* 3. Startup command / args visual list editor with optional JSON paste mode */}
           <section id="sec-startup" className="section scroll-mt-28 space-y-4">
             <div>
               <h3 className="section-title">启动方式（选填）</h3>
               <p className="mt-1 text-xs text-muted-foreground">
-                两项留空（保持 <code className="inline-code">[]</code>）则完全继承镜像默认 ENTRYPOINT / CMD；不经过 Shell 解析。
+                两项留空则完全继承镜像默认 ENTRYPOINT / CMD；逐项执行，不经过 Shell 解析。
               </p>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="runtime-command">启动命令（JSON 数组）</Label>
-                <Input
-                  id="runtime-command"
-                  value={command}
-                  disabled={readOnly}
-                  placeholder='["/app/server"]'
-                  className="font-mono text-xs"
-                  onChange={(event) => setCommand(event.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="runtime-args">启动参数（JSON 数组）</Label>
-                <Input
-                  id="runtime-args"
-                  value={args}
-                  disabled={readOnly}
-                  placeholder='["--port", "8080"]'
-                  className="font-mono text-xs"
-                  onChange={(event) => setArgs(event.target.value)}
-                />
-              </div>
+              <StringListEditor
+                id="runtime-command"
+                label="启动命令"
+                value={command}
+                disabled={readOnly}
+                placeholder="/app/server"
+                jsonPlaceholder='["/app/server"]'
+                emptyHint="留空以继承镜像默认 ENTRYPOINT"
+                addLabel="添加命令项"
+                error={fieldErrors["runtime-command"]}
+                onChange={(next) => {
+                  setCommand(next);
+                  setDirty(true);
+                  clearFieldError("runtime-command");
+                }}
+              />
+              <StringListEditor
+                id="runtime-args"
+                label="启动参数"
+                value={args}
+                disabled={readOnly}
+                placeholder="--port"
+                jsonPlaceholder='["--port", "8080"]'
+                emptyHint="留空以继承镜像默认 CMD"
+                addLabel="添加参数项"
+                error={fieldErrors["runtime-args"]}
+                onChange={(next) => {
+                  setArgs(next);
+                  setDirty(true);
+                  clearFieldError("runtime-args");
+                }}
+              />
             </div>
           </section>
 
-          {/* 4. 资源限额 */}
+          {/* 4. Resource limits */}
           <section id="sec-resources" className="section scroll-mt-28 space-y-4">
             <div>
               <h3 className="section-title">资源限额</h3>
@@ -796,28 +921,42 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                 默认 CPU 100～500 毫核、内存 128～512 MiB；请求不能高于对应限制，且受平台策略上限约束。
               </p>
             </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <EditorInput label="CPU 请求（毫核）" type="number" value={resource.cpuRequest} disabled={readOnly} onChange={(cpuRequest) => setResource({ ...resource, cpuRequest })} />
-              <EditorInput label="CPU 限制（毫核）" type="number" value={resource.cpuLimit} disabled={readOnly} onChange={(cpuLimit) => setResource({ ...resource, cpuLimit })} />
-              <EditorInput label="内存请求（MiB）" type="number" value={resource.memoryRequest} disabled={readOnly} onChange={(memoryRequest) => setResource({ ...resource, memoryRequest })} />
-              <EditorInput label="内存限制（MiB）" type="number" value={resource.memoryLimit} disabled={readOnly} onChange={(memoryLimit) => setResource({ ...resource, memoryLimit })} />
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <EditorInput id="runtime-cpu-request" label="CPU 请求（毫核）" type="number" value={resource.cpuRequest} disabled={readOnly} error={fieldErrors["runtime-cpu-request"]} onChange={(cpuRequest) => { setResource({ ...resource, cpuRequest }); clearFieldError("runtime-cpu-request"); }} />
+              <EditorInput id="runtime-cpu-limit" label="CPU 限制（毫核）" type="number" value={resource.cpuLimit} disabled={readOnly} onChange={(cpuLimit) => { setResource({ ...resource, cpuLimit }); clearFieldError("runtime-cpu-request"); }} />
+              <EditorInput id="runtime-memory-request" label="内存请求（MiB）" type="number" value={resource.memoryRequest} disabled={readOnly} error={fieldErrors["runtime-memory-request"]} onChange={(memoryRequest) => { setResource({ ...resource, memoryRequest }); clearFieldError("runtime-memory-request"); }} />
+              <EditorInput id="runtime-memory-limit" label="内存限制（MiB）" type="number" value={resource.memoryLimit} disabled={readOnly} onChange={(memoryLimit) => { setResource({ ...resource, memoryLimit }); clearFieldError("runtime-memory-request"); }} />
             </div>
-            <div className="max-w-md space-y-1.5">
-              <Label htmlFor="runtime-replicas">副本数（1～16）</Label>
-              <Input
-                id="runtime-replicas"
-                type="number"
-                min={1}
-                max={16}
-                value={hasVolumes ? "1" : replicas}
-                disabled={readOnly || hasVolumes}
-                onChange={(event) => setReplicas(event.target.value)}
-              />
-              <p className="text-xs text-muted-foreground">
-                {hasVolumes
-                  ? "挂载持久卷的应用暂仅支持 1 副本，避免 RWO 卷多节点挂载冲突"
-                  : "无状态应用支持 1～16 副本；超过 1 副本时默认采用零停机滚动更新（RollingUpdate）"}
-              </p>
+            <div className="flex flex-col gap-3 rounded-lg border bg-surface-subtle/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 space-y-0.5">
+                <Label htmlFor="runtime-replicas">副本数（1～16）</Label>
+                <p className="text-xs text-muted-foreground">
+                  {hasVolumes
+                    ? "挂载持久卷的应用暂仅支持 1 副本，避免 RWO 卷多节点挂载冲突"
+                    : "无状态应用支持 1～16 副本；超过 1 副本时默认采用零停机滚动更新（RollingUpdate）"}
+                </p>
+              </div>
+              <div className="w-full shrink-0 space-y-1 sm:w-28">
+                <Input
+                  id="runtime-replicas"
+                  type="number"
+                  min={1}
+                  max={16}
+                  aria-invalid={Boolean(fieldErrors["runtime-replicas"])}
+                  className={fieldErrors["runtime-replicas"] ? "border-destructive focus-visible:ring-destructive" : undefined}
+                  value={hasVolumes ? "1" : replicas}
+                  disabled={readOnly || hasVolumes}
+                  onChange={(event) => {
+                    setReplicas(event.target.value);
+                    clearFieldError("runtime-replicas");
+                  }}
+                />
+                {fieldErrors["runtime-replicas"] && (
+                  <p role="alert" className="text-xs text-destructive">
+                    {fieldErrors["runtime-replicas"]}
+                  </p>
+                )}
+              </div>
             </div>
           </section>
 
@@ -834,6 +973,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
               onChange={(next) => {
                 setVariables(next);
                 setDirty(true);
+                clearFieldError("sec-env");
               }}
               readOnly={readOnly}
               allowSensitive
@@ -869,6 +1009,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                 )
               }
             />
+            {fieldErrors["sec-env"] && <Notice tone="error">{fieldErrors["sec-env"]}</Notice>}
           </section>
 
           {/* 6. 配置文件 */}
@@ -1039,43 +1180,44 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                 ))}
               </div>
             )}
+            {fieldErrors["sec-volumes"] && <Notice tone="error">{fieldErrors["sec-volumes"]}</Notice>}
           </section>
 
-          {formError && <Notice tone="error">{formError}</Notice>}
-
-          {/* 常驻底部主保存区（首访未改默认值时也可直接保存并确认） */}
-          {!readOnly && (
-            <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-5 py-4">
-              <p className="text-xs text-muted-foreground">
-                保存为已确认配置后即可用于部署预检；无论是否确认，保存均不会自动触发构建或部署。
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <Button variant="outline" size="sm" disabled={saving} onClick={() => void save(false)}>
-                  存为草稿
-                </Button>
-                <Button size="sm" disabled={saving} onClick={() => void save(true)}>
-                  {saving ? (
-                    <>
-                      <LoaderCircle className="animate-spin" />
-                      正在保存…
-                    </>
-                  ) : (
-                    "保存并确认配置"
-                  )}
-                </Button>
+          {formError &&
+            (Object.keys(fieldErrors).length > 0 ? (
+              <div
+                role="status"
+                className="flex items-start gap-2.5 rounded-lg border border-danger-border bg-danger-surface px-4 py-3 text-sm text-destructive"
+              >
+                <span>{formError}</span>
               </div>
-            </section>
-          )}
+            ) : (
+              <Notice tone="error">{formError}</Notice>
+            ))}
 
-          {/* 脏表单粘性浮动条：改完顶部字段无需再滚两屏 */}
+          {/* Unified sticky save bar prevents overlapping footer buttons and keeps actions reachable while scrolling. */}
           <StickySaveBar
-            visible={!readOnly && dirty}
-            message="运行配置有未保存的更改"
-            hint="保存将生成新配置版本，需在部署页发布后生效。"
+            visible={!readOnly}
+            message={
+              dirty
+                ? "运行配置有未保存的更改"
+                : config.revision === 0n
+                  ? "当前为系统建议值（尚未保存）"
+                  : config.confirmed
+                    ? `当前配置 v${config.revision.toString()} 已确认`
+                    : `当前配置 v${config.revision.toString()} 为未确认草稿`
+            }
+            hint={
+              dirty
+                ? "保存将生成新配置版本，需在部署页发布后生效。"
+                : "保存为已确认配置后即可用于部署预检；保存不会自动触发构建或部署。"
+            }
           >
-            <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={resetDraft}>
-              放弃修改
-            </Button>
+            {dirty && (
+              <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={resetDraft}>
+                放弃修改
+              </Button>
+            )}
             <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void save(false)}>
               存为草稿
             </Button>
@@ -1083,10 +1225,10 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
               {saving ? (
                 <>
                   <LoaderCircle className="animate-spin" />
-                  保存中…
+                  正在保存…
                 </>
               ) : (
-                "保存并确认"
+                "保存并确认配置"
               )}
             </Button>
           </StickySaveBar>
@@ -1159,7 +1301,129 @@ function SavedChanges({ config, canRestore }: { config: RuntimeConfig; canRestor
   );
 }
 
+// Visual string-array editor backed by a JSON string so existing validation and payload serialization stay intact.
+function StringListEditor({
+  id,
+  label,
+  value,
+  onChange,
+  disabled,
+  placeholder,
+  jsonPlaceholder,
+  emptyHint,
+  addLabel,
+  error,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (nextJson: string) => void;
+  disabled?: boolean;
+  placeholder: string;
+  jsonPlaceholder: string;
+  emptyHint: string;
+  addLabel: string;
+  error?: string;
+}) {
+  const [jsonMode, setJsonMode] = useState(false);
+  let parsed: string[] | null = null;
+  try {
+    const candidate = JSON.parse(value || "[]");
+    if (Array.isArray(candidate) && candidate.every((item) => typeof item === "string")) {
+      parsed = candidate;
+    }
+  } catch {
+    parsed = null;
+  }
+  const showJson = jsonMode || parsed === null;
+  const items = parsed ?? [];
+
+  function updateItems(next: string[]) {
+    onChange(JSON.stringify(next));
+  }
+
+  return (
+    <div className="min-w-0 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Label htmlFor={id}>{showJson ? `${label}（JSON 数组）` : label}</Label>
+        <button
+          type="button"
+          className="text-link text-xs"
+          onClick={() => setJsonMode((prev) => !prev)}
+          disabled={parsed === null && showJson}
+        >
+          {showJson ? "切回逐项编辑" : "JSON 编辑"}
+        </button>
+      </div>
+      {showJson ? (
+        <Input
+          id={id}
+          value={value}
+          disabled={disabled}
+          aria-invalid={Boolean(error)}
+          placeholder={jsonPlaceholder}
+          className={`font-mono text-xs ${error ? "border-destructive focus-visible:ring-destructive" : ""}`}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      ) : (
+        <div className="space-y-2">
+          {items.length === 0 ? (
+            <p className="rounded-md border border-dashed bg-surface-subtle/40 px-3 py-2 text-xs text-muted-foreground">
+              {emptyHint}
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {items.map((entry, index) => (
+                <div key={`${id}-${index}`} className="flex items-center gap-1.5">
+                  <Input
+                    id={index === 0 ? id : undefined}
+                    aria-label={`${label}第 ${index + 1} 项`}
+                    value={entry}
+                    disabled={disabled}
+                    placeholder={placeholder}
+                    className="h-8 font-mono text-xs"
+                    onChange={(event) => updateItems(items.map((cur, i) => (i === index ? event.target.value : cur)))}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8 shrink-0 text-muted-foreground hover:text-destructive"
+                    aria-label={`移除${label}第 ${index + 1} 项`}
+                    disabled={disabled}
+                    onClick={() => updateItems(items.filter((_, i) => i !== index))}
+                  >
+                    <Trash2 className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            id={items.length === 0 ? id : undefined}
+            className="h-7 gap-1 text-xs"
+            disabled={disabled}
+            onClick={() => updateItems([...items, ""])}
+          >
+            <Plus className="size-3" />
+            {addLabel}
+          </Button>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function EditorInput({
+  id: providedId,
   label,
   value,
   onChange,
@@ -1167,7 +1431,9 @@ function EditorInput({
   type = "text",
   placeholder,
   textarea,
+  error,
 }: {
+  id?: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
@@ -1175,8 +1441,11 @@ function EditorInput({
   type?: string;
   placeholder?: string;
   textarea?: boolean;
+  error?: string;
 }) {
-  const id = useId();
+  const generatedId = useId();
+  const id = providedId ?? generatedId;
+  const errorClass = error ? "border-destructive focus-visible:ring-destructive" : undefined;
   return (
     <div className="min-w-0 space-y-1.5">
       <Label htmlFor={id}>{label}</Label>
@@ -1185,6 +1454,8 @@ function EditorInput({
           id={id}
           value={value}
           disabled={disabled}
+          aria-invalid={Boolean(error)}
+          className={errorClass}
           rows={4}
           placeholder={placeholder}
           autoComplete="off"
@@ -1195,11 +1466,18 @@ function EditorInput({
           id={id}
           value={value}
           disabled={disabled}
+          aria-invalid={Boolean(error)}
+          className={errorClass}
           type={type}
           placeholder={placeholder}
           autoComplete="off"
           onChange={(event) => onChange(event.target.value)}
         />
+      )}
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
       )}
     </div>
   );

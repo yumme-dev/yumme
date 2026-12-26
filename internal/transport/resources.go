@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"connectrpc.com/connect"
@@ -35,7 +36,7 @@ func NewApplicationHandler(service *application.Service, summaries ApplicationSu
 	return platformv1connect.NewApplicationServiceHandler(&ApplicationHandler{Service: service, Summaries: summaries, Log: log}, append(opts, connect.WithCodec(StrictJSONCodec{}), connect.WithReadMaxBytes(128<<10), connect.WithInterceptors(ValidationInterceptor()))...)
 }
 func workspaceMessage(v workspace.View) *platformv1.Workspace {
-	return &platformv1.Workspace{Id: v.ID, Name: v.Name, Slug: v.Slug, Description: v.Description, Status: v.Status, Revision: v.Revision, Role: v.Role, Capabilities: v.Capabilities, CreatedAt: timestamp(v.CreatedAt), UpdatedAt: timestamp(v.UpdatedAt)}
+	return &platformv1.Workspace{Id: v.ID, Name: v.Name, Slug: v.Slug, Description: v.Description, Status: v.Status, Revision: v.Revision, Role: v.Role, Capabilities: v.Capabilities, ActiveApplicationCount: v.ActiveApplicationCount, CreatedAt: timestamp(v.CreatedAt), UpdatedAt: timestamp(v.UpdatedAt)}
 }
 func applicationMessage(v application.View) *platformv1.Application {
 	return &platformv1.Application{Id: v.ID, WorkspaceId: v.WorkspaceID, Name: v.Name, Description: v.Description, Status: v.Status, DeployMode: v.DeployMode, TemplateId: v.TemplateID, Revision: v.Revision, Capabilities: v.Capabilities, CreatedAt: timestamp(v.CreatedAt), UpdatedAt: timestamp(v.UpdatedAt), DeletionReady: v.DeletionReady, DeletionState: v.DeletionState, DeletionError: v.DeletionError, DeletingVolumes: v.DeletingVolumes}
@@ -229,6 +230,9 @@ func (h *ApplicationHandler) CreateApplication(ctx context.Context, req *connect
 	}
 	v, err := h.Service.Create(ctx, p, req.Msg.WorkspaceId, application.CreateInput{Name: req.Msg.Name, IdempotencyKey: req.Msg.IdempotencyKey, DeployMode: req.Msg.DeployMode, TemplateID: req.Msg.TemplateId})
 	if err != nil {
+		if errors.Is(err, application.ErrNameExists) {
+			return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("当前空间已有同名应用"))
+		}
 		return nil, RPCError(h.Log, err)
 	}
 	return connect.NewResponse(&platformv1.CreateApplicationResponse{Application: applicationMessage(v), ConfigurationPath: "/w/" + v.WorkspaceID + "/apps/" + v.ID + "/settings/runtime"}), nil

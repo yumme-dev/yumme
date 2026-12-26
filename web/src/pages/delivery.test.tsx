@@ -166,6 +166,23 @@ describe("构建与发布冻结交互", () => {
     expect(dockerfile.value).toBe("");
     expect(dockerfile.placeholder).toContain("留空时自动检测");
   });
+  it("非源码应用直达构建页展示边界提示与返回概览入口", async () => {
+    transport({
+      GetApplication: { application: { id: "a-img", workspaceId: "w1", name: "img-app", deployMode: "IMAGE", capabilities } },
+    });
+    mount("/w/w1/apps/img-app/builds");
+    expect(await screen.findByText("当前镜像直部署应用不使用源码构建")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "返回应用概览" })).toBeTruthy();
+  });
+  it("运行配置未确认时，新建构建默认关闭自动部署并提供配置跳转", async () => {
+    transport({
+      GetRuntimeConfig: { config: { revision: 0n, confirmed: false, type: "HTTP", port: 8080 } },
+    });
+    mount("/w/w1/apps/a1/builds/new");
+    const toggle = await screen.findByRole("switch", { name: "构建成功后尝试自动部署" });
+    await waitFor(() => expect(toggle.getAttribute("data-state")).toBe("unchecked"));
+    expect(screen.getByRole("link", { name: /前往运行配置确认/ })).toBeTruthy();
+  });
 });
 
 describe("直接镜像部署与 Git 自动部署", () => {
@@ -232,6 +249,7 @@ describe("直接镜像部署与 Git 自动部署", () => {
       TriggerGitBuild: { build: { id: "b-git", workspaceId: "w1", applicationId: "a1", state: "PENDING", sourceType: "GIT", gitBranch: "main", gitCommitSha: "abcdef123456" } },
     });
     mount("/w/w1/apps/a1/builds/settings"); const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Git 仓库与自动部署" }));
     const repoInput = (await screen.findByLabelText("仓库地址")) as HTMLInputElement;
     expect(repoInput.value).toBe("https://github.com/org/repo.git");
     expect(screen.getByText("Webhook 回调地址")).toBeTruthy();
@@ -262,6 +280,7 @@ describe("直接镜像部署与 Git 自动部署", () => {
   it("无 Git 配置时展示空表单，缺少令牌时阻止保存", async () => {
     const unary = transport({ GetGitSource: {}, ListBuildSecrets: { secrets: [] } });
     mount("/w/w1/apps/a1/builds/settings"); const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Git 仓库与自动部署" }));
     const repoInput = (await screen.findByLabelText("仓库地址")) as HTMLInputElement;
     expect(repoInput.value).toBe("");
     expect(screen.queryByText("Webhook 回调地址")).toBeNull();
@@ -271,5 +290,14 @@ describe("直接镜像部署与 Git 自动部署", () => {
     await user.click(screen.getByRole("button", { name: "保存 Git 配置" }));
     expect((await screen.findByRole("alert")).textContent).toContain("访问令牌认证需要填写令牌");
     expect(unary.mock.calls.some(([method]) => method.name === "SaveGitSource")).toBe(false);
+  });
+  it("无构建密钥时禁用添加密钥引用并引导前往密钥页签，不暴露原始密钥 ID 输入", async () => {
+    transport({ ListBuildSecrets: { secrets: [] } });
+    mount("/w/w1/apps/a1/builds/settings"); const user = userEvent.setup();
+    const addBtn = await screen.findByRole("button", { name: "添加密钥引用" });
+    expect((addBtn as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByPlaceholderText("密钥 ID")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "前往创建构建密钥" }));
+    expect(await screen.findByRole("heading", { name: "本应用构建密钥" })).toBeTruthy();
   });
 });

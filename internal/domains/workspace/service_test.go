@@ -405,3 +405,52 @@ func TestArchiveWorkspaceRequiresAllApplicationsArchived(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWorkspaceActiveApplicationCounts(t *testing.T) {
+	db, service, root, _ := fixture(t)
+	ctx := context.Background()
+	emptySpace, err := service.Create(ctx, root, workspace.CreateInput{Name: "空空间", Slug: "empty-ws"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	multiSpace, err := service.Create(ctx, root, workspace.CreateInput{Name: "多应用空间", Slug: "multi-ws"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptySpace.ActiveApplicationCount != 0 || multiSpace.ActiveApplicationCount != 0 {
+		t.Fatalf("new workspaces must report 0 active apps: empty=%d multi=%d", emptySpace.ActiveApplicationCount, multiSpace.ActiveApplicationCount)
+	}
+	apps := []model.Application{
+		{WorkspaceID: multiSpace.ID, Name: "api", AddressSuffix: "api101", Status: model.ResourceActive, Revision: 1},
+		{WorkspaceID: multiSpace.ID, Name: "web", AddressSuffix: "web102", Status: model.ResourceActive, Revision: 1},
+		{WorkspaceID: multiSpace.ID, Name: "old", AddressSuffix: "old103", Status: model.ResourceArchived, Revision: 1},
+	}
+	for i := range apps {
+		if err := db.Create(&apps[i]).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := service.List(ctx, root, 20, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := make(map[string]int32, len(page.Items))
+	for _, item := range page.Items {
+		counts[item.ID] = item.ActiveApplicationCount
+	}
+	if counts[emptySpace.ID] != 0 || counts[multiSpace.ID] != 2 {
+		t.Fatalf("unexpected List activeApplicationCount map: %+v", counts)
+	}
+	gotEmpty, err := service.Get(ctx, root, emptySpace.ID, "")
+	if err != nil || gotEmpty.ActiveApplicationCount != 0 {
+		t.Fatalf("Get(empty)=%d err=%v", gotEmpty.ActiveApplicationCount, err)
+	}
+	gotMulti, err := service.Get(ctx, root, multiSpace.ID, "")
+	if err != nil || gotMulti.ActiveApplicationCount != 2 {
+		t.Fatalf("Get(multi)=%d err=%v", gotMulti.ActiveApplicationCount, err)
+	}
+	updated, err := service.Update(ctx, root, multiSpace.ID, workspace.UpdateInput{Name: "已更新", ExpectedRevision: 1})
+	if err != nil || updated.ActiveApplicationCount != 2 {
+		t.Fatalf("Update(multi)=%d err=%v", updated.ActiveApplicationCount, err)
+	}
+}

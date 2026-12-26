@@ -398,7 +398,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	// 供空间内可搜索加密字段与等值查询使用。
 	workspaceService := workspace.NewService(db, access, workspaceKeys)
 	workspaceService.ApplicationCleanup = applicationService
-	appSummaries := bffconsole.NewAppSummaryProvider(configService, deploymentService, inventoryService, workspaceSlugReader{db: db})
+	appSummaries := bffconsole.NewAppSummaryProvider(configService, deploymentService, inventoryService, workspaceSlugReader{db: db}).WithCatalog(catalogService)
 	mount(transport.NewWorkspaceHandler(workspaceService, log, rpcOptions...))
 	mount(transport.NewApplicationHandler(applicationService, appSummaries, log, rpcOptions...))
 	auditService := audit.NewService(access)

@@ -264,7 +264,7 @@ describe("全局管理 · 应用模板目录", () => {
     await waitFor(() => expect(calls.ListTemplates!.length).toBeGreaterThan(1));
   });
 
-  it("切换启用开关提交 SetTemplateEnabled 并携带 expectedRevision 刷新列表", async () => {
+  it("停用模板需二次确认，启用开关直接提交 SetTemplateEnabled 并刷新列表", async () => {
     const user = userEvent.setup();
     const calls = mountTemplatesPage({
       ListTemplates: () => ({ templates: [builtinPostgres, customWhoami] }),
@@ -273,12 +273,16 @@ describe("全局管理 · 应用模板目录", () => {
 
     await screen.findByText("Whoami");
     await user.click(screen.getByRole("switch", { name: "停用模板 PostgreSQL" }));
+    const confirmDialog = await screen.findByRole("dialog");
+    expect(calls.SetTemplateEnabled).toBeUndefined();
+    await user.click(within(confirmDialog).getByRole("button", { name: "确认停用" }));
     await waitFor(() => expect(calls.SetTemplateEnabled).toHaveLength(1));
     expect(calls.SetTemplateEnabled![0]).toMatchObject({
       templateId: "postgres",
       enabled: false,
       expectedRevision: 3n,
     });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     await user.click(screen.getByRole("switch", { name: "启用模板 Whoami" }));
     await waitFor(() => expect(calls.SetTemplateEnabled).toHaveLength(2));

@@ -52,33 +52,36 @@ describe("BrandLogo", () => {
 });
 
 describe("ThemeToggle", () => {
-  it("starts in dark mode with an accessible label and does not persist until clicked", () => {
+  it("starts in dark mode with an accessible label and does not persist until selected", () => {
     render(<ThemeToggle />);
     expect(screen.getByRole("button", { name: "切换主题（当前：深色）" })).toBeTruthy();
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();
   });
 
-  it("cycles dark -> light -> auto -> dark, syncing storage and <html data-theme>", async () => {
+  it("opens a 3-item menu to switch dark / light / auto and syncs storage + <html data-theme>", async () => {
     const user = userEvent.setup();
     render(<ThemeToggle />);
     const toggle = () => screen.getByRole("button", { name: /切换主题/ });
 
-    // dark -> light: Sun icon, resolved light mirrored onto <html> and storage.
+    // Select light: Sun icon, resolved light mirrored onto <html> and storage.
     await user.click(toggle());
+    await user.click(await screen.findByRole("menuitem", { name: "浅色" }));
     expect(toggle().getAttribute("aria-label")).toBe("切换主题（当前：浅色）");
     expect(toggle().querySelector("svg.lucide-sun")).not.toBeNull();
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
     expect(document.documentElement.dataset.theme).toBe("light");
 
-    // light -> auto: Monitor icon; jsdom has no matchMedia, so auto resolves dark.
+    // Select auto: Monitor icon; jsdom has no matchMedia, so auto resolves dark.
     await user.click(toggle());
+    await user.click(await screen.findByRole("menuitem", { name: "跟随系统" }));
     expect(toggle().getAttribute("aria-label")).toBe("切换主题（当前：跟随系统）");
     expect(toggle().querySelector("svg.lucide-monitor")).not.toBeNull();
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("auto");
     expect(document.documentElement.dataset.theme).toBe("dark");
 
-    // auto -> dark: back to Moon and the dark palette.
+    // Select dark: back to Moon and the dark palette.
     await user.click(toggle());
+    await user.click(await screen.findByRole("menuitem", { name: "深色" }));
     expect(toggle().getAttribute("aria-label")).toBe("切换主题（当前：深色）");
     expect(toggle().querySelector("svg.lucide-moon")).not.toBeNull();
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");

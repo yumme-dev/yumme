@@ -157,7 +157,7 @@ func (h *InventoryHandler) CheckPlatformUpgrade(ctx context.Context, r *connect.
 	runtimeClusterID, policyErr := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
 	switch {
 	case errors.Is(policyErr, authorization.ErrNotFound):
-		result.WorkerReason = "请先配置平台运行节点。"
+		result.WorkerReason = "请先接入集群并完成注册。"
 	case policyErr != nil:
 		return nil, inventoryError(h.Log, policyErr)
 	case h.Observer.ReadSystemComponents == nil:

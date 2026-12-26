@@ -94,6 +94,8 @@ export function TemplatesPage() {
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<CatalogTemplate>();
+  const [confirmDisable, setConfirmDisable] = useState<CatalogTemplate>();
+  const [disableError, setDisableError] = useState("");
   const [togglingId, setTogglingId] = useState<string>();
   const client = useQueryClient();
   const query = useRPC(CatalogService.method.listTemplates, {
@@ -102,7 +104,7 @@ export function TemplatesPage() {
   });
   const templates = query.data?.templates ?? [];
 
-  async function toggleEnabled(template: CatalogTemplate, enabled: boolean) {
+  async function toggleEnabled(template: CatalogTemplate, enabled: boolean): Promise<boolean> {
     setTogglingId(template.id);
     try {
       await platform.catalog.setTemplateEnabled({
@@ -112,9 +114,12 @@ export function TemplatesPage() {
       });
       toast.success(`已${enabled ? "启用" : "停用"}模板「${template.name}」`);
       await invalidateMethods(client, ["ListTemplates"]);
+      return true;
     } catch (reason) {
       const message = errorMessage(reason);
+      if (!enabled) setDisableError(message);
       toast.error(message);
+      return false;
     } finally {
       setTogglingId(undefined);
     }
@@ -123,7 +128,7 @@ export function TemplatesPage() {
   return (
     <div className="stack">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0 max-w-2xl">
           <h2 className="text-lg font-semibold">应用模板</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             以 JSON/YAML 声明式规范维护平台应用模板，集中存储在控制面数据库并对全部工作空间可见；工作空间从模板一键部署应用，停用的模板不再出现在部署列表。
@@ -160,23 +165,25 @@ export function TemplatesPage() {
                   id: "template",
                   title: "模板",
                   cell: (template) => (
-                    <div className="min-w-0 space-y-0.5">
+                    <div className="min-w-[10rem] space-y-0.5">
                       <p className="font-medium">{template.name}</p>
                       <code className="inline-code text-[11px] text-muted-foreground">{template.id}</code>
-                      <p className="max-w-xs break-words text-xs text-muted-foreground">{template.summary}</p>
+                      <p className="max-w-[14rem] break-words text-xs text-muted-foreground">{template.summary}</p>
                     </div>
                   ),
                 },
                 {
                   id: "category",
                   title: "分类",
-                  cell: (template) => <Badge variant="outline">{categoryLabel(template.category)}</Badge>,
+                  className: "whitespace-nowrap",
+                  cell: (template) => <Badge variant="outline" className="whitespace-nowrap">{categoryLabel(template.category)}</Badge>,
                 },
                 {
                   id: "source",
                   title: "来源",
+                  className: "whitespace-nowrap",
                   cell: (template) => (
-                    <Badge variant={template.source === "BUILTIN" ? "secondary" : "outline"}>
+                    <Badge variant={template.source === "BUILTIN" ? "secondary" : "outline"} className="whitespace-nowrap">
                       {template.source === "BUILTIN" ? "内置" : "自定义"}
                     </Badge>
                   ),
@@ -188,12 +195,12 @@ export function TemplatesPage() {
                     <div className="min-w-0 space-y-1">
                       <p className="text-sm tabular-nums">{template.defaultVersion || "—"}</p>
                       {template.imageTemplate && (
-                        <code className="block max-w-[16rem] truncate text-xs text-muted-foreground" title={template.imageTemplate}>
+                        <code className="block max-w-[13rem] truncate text-xs text-muted-foreground" title={template.imageTemplate}>
                           {template.imageTemplate}
                         </code>
                       )}
                       {template.backupEngine && (
-                        <Badge variant="outline" className="font-normal">
+                        <Badge variant="outline" className="font-normal whitespace-nowrap">
                           备份: {template.backupEngine}
                         </Badge>
                       )}
@@ -203,15 +210,23 @@ export function TemplatesPage() {
                 {
                   id: "status",
                   title: "状态",
+                  className: "whitespace-nowrap",
                   cell: (template) => (
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 whitespace-nowrap">
                       <Switch
                         checked={template.enabled}
                         disabled={togglingId === template.id}
                         aria-label={`${template.enabled ? "停用" : "启用"}模板 ${template.name}`}
-                        onCheckedChange={(next) => void toggleEnabled(template, next)}
+                        onCheckedChange={(next) => {
+                          if (!next) {
+                            setDisableError("");
+                            setConfirmDisable(template);
+                            return;
+                          }
+                          void toggleEnabled(template, true);
+                        }}
                       />
-                      <span className={template.enabled ? "text-sm" : "text-sm text-muted-foreground"}>
+                      <span className={template.enabled ? "text-sm whitespace-nowrap" : "text-sm whitespace-nowrap text-muted-foreground"}>
                         {template.enabled ? "已启用" : "已停用"}
                       </span>
                     </div>
@@ -220,8 +235,9 @@ export function TemplatesPage() {
                 {
                   id: "actions",
                   title: "操作",
+                  className: "whitespace-nowrap",
                   cell: (template) => (
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-nowrap items-center gap-2">
                       <Button variant="outline" size="sm" onClick={() => setEditing(template)}>
                         <Pencil className="size-3.5" aria-hidden="true" />
                         编辑
@@ -274,6 +290,59 @@ export function TemplatesPage() {
 
       <CreateTemplateDialog open={createOpen} onOpenChange={setCreateOpen} />
       <EditTemplateDialog template={editing} onClose={() => setEditing(undefined)} />
+      <Dialog
+        open={!!confirmDisable}
+        onOpenChange={(next) => {
+          if (!next && togglingId !== confirmDisable?.id) {
+            setConfirmDisable(undefined);
+            setDisableError("");
+          }
+        }}
+      >
+        <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!confirmDisable || togglingId === confirmDisable.id) return;
+              void toggleEnabled(confirmDisable, false).then((ok) => {
+                if (ok) {
+                  setConfirmDisable(undefined);
+                  setDisableError("");
+                }
+              });
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>停用模板「{confirmDisable?.name}」</DialogTitle>
+              <DialogDescription>
+                停用后，该模板将不再出现在所有工作空间的部署列表中；已部署的应用不受影响。
+              </DialogDescription>
+            </DialogHeader>
+            {disableError && <Notice tone="error">{disableError}</Notice>}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!!confirmDisable && togglingId === confirmDisable.id}
+                onClick={() => {
+                  setConfirmDisable(undefined);
+                  setDisableError("");
+                }}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={!!confirmDisable && togglingId === confirmDisable.id}
+              >
+                {confirmDisable && togglingId === confirmDisable.id ? "正在停用…" : "确认停用"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

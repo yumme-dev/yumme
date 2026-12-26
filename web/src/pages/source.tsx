@@ -23,6 +23,12 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 
 const uploadSteps = ["计算 SHA-256", "申请上传会话", "传输归档包", "校验归档内容"] as const;
 
+// Prefix bare numeric snapshot IDs with semantic context.
+function snapshotIdDisplay(id: string): string | undefined {
+  if (!id) return undefined;
+  return /^\d+$/.test(id) ? `快照 #${id}` : undefined;
+}
+
 export function SourcePage() {
   const app = useApplication();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
@@ -243,6 +249,9 @@ export function SourcePage() {
                 )}
               </Button>
             </div>
+            {!file && stepIndex < 0 && (
+              <p className="text-xs text-muted-foreground">请先选择或拖入 .tar.gz / .tgz 源码包，即可开始上传与校验。</p>
+            )}
 
             {stepIndex >= 0 && (
               <div className="space-y-3 rounded-lg border bg-surface-subtle/60 p-4">
@@ -284,8 +293,11 @@ export function SourcePage() {
             <Notice tone="success">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span>
-                  源码快照 <code className="inline-code">{freshSnapshot.id}</code> 已校验就绪（
-                  {formatBytes(freshSnapshot.compressedBytes)}，共 {freshSnapshot.entryCount.toString()} 项）。
+                  源码{" "}
+                  <code className="inline-code">
+                    {snapshotIdDisplay(freshSnapshot.id) ?? freshSnapshot.id}
+                  </code>{" "}
+                  已校验就绪（{formatBytes(freshSnapshot.compressedBytes)}，共 {freshSnapshot.entryCount.toString()} 项）。
                 </span>
                 {freshSnapshot.state === "READY" && can(app, "build:write") && (
                   <Button size="sm" asChild>
@@ -325,7 +337,13 @@ export function SourcePage() {
                       title: "快照 / SHA-256",
                       cell: (snap) => (
                         <div className="space-y-1">
-                          <CopyableValue value={snap.id} label="快照 ID" head={12} tail={6} />
+                          <CopyableValue
+                            value={snap.id}
+                            display={snapshotIdDisplay(snap.id)}
+                            label="快照 ID"
+                            head={12}
+                            tail={6}
+                          />
                           <p className="font-mono text-[11px] text-muted-foreground">
                             sha256:{snap.sha256.slice(0, 12)}
                           </p>
@@ -440,7 +458,12 @@ function SnapshotDetailDialog({ snapshotId, onClose }: { snapshotId: string; onC
                 <div>
                   <dt>快照 ID</dt>
                   <dd>
-                    <CopyableValue value={snapshot.id} label="快照 ID" truncate={false} />
+                    <CopyableValue
+                      value={snapshot.id}
+                      display={snapshotIdDisplay(snapshot.id)}
+                      label="快照 ID"
+                      truncate={false}
+                    />
                   </dd>
                 </div>
                 <div>

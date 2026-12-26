@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link, useBlocker, useParams } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { Download, LoaderCircle, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
@@ -60,6 +61,7 @@ const ACTIVE_POLL_MS = 10_000;
 export function BackupsPage() {
   const workspace = useWorkspace();
   const app = useApplication();
+  const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
   const policyQuery = useRPC(
     BackupService.method.getBackupPolicy,
@@ -82,10 +84,26 @@ export function BackupsPage() {
       />
       <QueryState query={policyQuery}>
         {policyQuery.data && !policyQuery.data.supported ? (
-          <Notice>
-            当前应用不支持自动备份与恢复：仅 PostgreSQL、MySQL、Redis 数据库模板支持。
-            {policyQuery.data.unsupportedReason ? ` 控制面返回原因：${policyQuery.data.unsupportedReason}` : ""}
-          </Notice>
+          <div className="space-y-3">
+            <Notice>
+              {(() => {
+                const reason = policyQuery.data.unsupportedReason?.trim() ?? "";
+                if (!reason) return "当前应用不支持自动备份与恢复，仅 PostgreSQL、MySQL、Redis 数据库模板支持。";
+                if (/PostgreSQL|MySQL|Redis/i.test(reason)) return `当前应用不支持自动备份与恢复：${reason}`;
+                return `当前应用不支持自动备份与恢复，仅 PostgreSQL、MySQL、Redis 数据库模板支持（${reason}）。`;
+              })()}
+            </Notice>
+            <div>
+              <Button variant="outline" size="sm" asChild>
+                <Link
+                  to="/w/$workspaceSlug/apps/$applicationSlug"
+                  params={{ workspaceSlug, applicationSlug: app.name }}
+                >
+                  返回应用概览
+                </Link>
+              </Button>
+            </div>
+          </div>
         ) : (
           supported &&
           policy && (
@@ -118,11 +136,16 @@ function PolicyCard({
   policy: BackupPolicy;
 }) {
   const client = useQueryClient();
+  const initialCron = policy.cronExpr || cronPresets[0].value;
+  const initialRetention = String(policy.retentionCount > 0 ? policy.retentionCount : 7);
   const [enabled, setEnabled] = useState(policy.enabled);
-  const [cron, setCron] = useState(policy.cronExpr || cronPresets[0].value);
-  const [retention, setRetention] = useState(String(policy.retentionCount > 0 ? policy.retentionCount : 7));
+  const [cron, setCron] = useState(initialCron);
+  const [retention, setRetention] = useState(initialRetention);
   const [saving, setSaving] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
   const [error, setError] = useState("");
+  const dirty = !justSaved && (enabled !== policy.enabled || cron !== initialCron || retention !== initialRetention);
+  const navigation = useBlocker({ shouldBlockFn: () => dirty, enableBeforeUnload: dirty, withResolver: true });
 
   const cronFields = cron.trim().split(/\s+/);
   const cronValid = cronFields.length === 5 && cronFields.every((field) => field.length > 0);
@@ -143,6 +166,7 @@ function PolicyCard({
         retentionCount,
         expectedRevision: policy.revision,
       });
+      setJustSaved(true);
       toast.success("备份策略已保存。");
       await invalidateMethods(client, ["GetBackupPolicy"]);
     } catch (reason) {
@@ -159,13 +183,29 @@ function PolicyCard({
         <Badge variant="secondary">{engineLabel(policy.engine)}</Badge>
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <Switch id="backup-policy-enabled" checked={enabled} onCheckedChange={setEnabled} disabled={saving} />
+        <Switch
+          id="backup-policy-enabled"
+          checked={enabled}
+          onCheckedChange={(checked) => {
+            setJustSaved(false);
+            setEnabled(checked);
+          }}
+          disabled={saving}
+        />
         <Label htmlFor="backup-policy-enabled">启用定时备份</Label>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
           <Label htmlFor="backup-cron-preset">备份频率</Label>
-          <Select value={preset} onValueChange={(next) => { if (next !== "custom") setCron(next); }}>
+          <Select
+            value={preset}
+            onValueChange={(next) => {
+              if (next !== "custom") {
+                setJustSaved(false);
+                setCron(next);
+              }
+            }}
+          >
             <SelectTrigger id="backup-cron-preset">
               <SelectValue />
             </SelectTrigger>
@@ -180,7 +220,15 @@ function PolicyCard({
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="backup-cron">Cron 表达式</Label>
-          <Input id="backup-cron" value={cron} onChange={(event) => setCron(event.target.value)} autoComplete="off" />
+          <Input
+            id="backup-cron"
+            value={cron}
+            onChange={(event) => {
+              setJustSaved(false);
+              setCron(event.target.value);
+            }}
+            autoComplete="off"
+          />
           <p className="text-xs text-muted-foreground">5 段格式：分 时 日 月 周（UTC）。</p>
         </div>
         <div className="space-y-1.5">
@@ -191,7 +239,10 @@ function PolicyCard({
             min={1}
             max={90}
             value={retention}
-            onChange={(event) => setRetention(event.target.value)}
+            onChange={(event) => {
+              setJustSaved(false);
+              setRetention(event.target.value);
+            }}
           />
           <p className="text-xs text-muted-foreground">保留最近 1～90 份备份，超出上限自动清理。</p>
         </div>
@@ -216,6 +267,24 @@ function PolicyCard({
           保存策略
         </Button>
       </div>
+      {navigation.status === "blocked" && (
+        <Dialog open onOpenChange={(open) => !open && navigation.reset?.()}>
+          <DialogContent className="w-[calc(100%-2rem)] sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>存在未保存的更改</DialogTitle>
+              <DialogDescription>当前定时备份策略修改尚未保存，离开后这些更改将会丢失。</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => navigation.reset?.()}>
+                继续编辑
+              </Button>
+              <Button type="button" variant="destructive" onClick={() => navigation.proceed?.()}>
+                放弃改动并离开
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </section>
   );
 }
@@ -274,8 +343,16 @@ function BackupRecordsSection({ application, environmentId }: { application: App
             {creating ? <LoaderCircle className="animate-spin" /> : <Plus />}
             立即备份
           </Button>
-          <Button variant="outline" size="sm" disabled={refreshing} onClick={() => void query.refetch().finally(() => setRefreshing(false))}>
-            <RefreshCw />
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={refreshing}
+            onClick={() => {
+              setRefreshing(true);
+              void query.refetch().finally(() => setRefreshing(false));
+            }}
+          >
+            <RefreshCw className={refreshing ? "animate-spin" : undefined} />
             刷新
           </Button>
         </div>

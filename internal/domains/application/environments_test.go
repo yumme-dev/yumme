@@ -265,3 +265,48 @@ func TestEnableDisableAndEnrichedListEnvironments(t *testing.T) {
 		t.Fatalf("unexpected audit counts: enable=%d disable=%d", enableCount, disableCount)
 	}
 }
+
+func TestListEnvironmentsOmitsDefaultDomainForTCPAndWorker(t *testing.T) {
+	db, service, root, _ := fixture(t)
+	ctx := context.Background()
+	prod, dev, staging := setupEnvironments(t, db, root)
+
+	app, err := service.Create(ctx, root, spaceAID, application.CreateInput{Name: "db-svc", IdempotencyKey: "db-env-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.EnableEnvironment(ctx, root, spaceAID, app.ID, dev.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.EnableEnvironment(ctx, root, spaceAID, app.ID, staging.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, confirmed, spec) VALUES
+		(?, ?, ?, 'default', 1, true, '{"type":"TCP"}'::jsonb),
+		(?, ?, ?, 'default', 1, true, '{"type":"WORKER"}'::jsonb),
+		(?, ?, ?, 'default', 1, true, '{"type":"HTTP"}'::jsonb)`,
+		spaceAID, app.ID, prod.ID,
+		spaceAID, app.ID, dev.ID,
+		spaceAID, app.ID, staging.ID,
+	).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := service.ListEnvironments(ctx, root, spaceAID, app.ID)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("ListEnvironments = %#v, %v", list, err)
+	}
+	bySlug := make(map[string]application.AppEnvironmentView, len(list))
+	for _, env := range list {
+		bySlug[env.EnvironmentSlug] = env
+	}
+	if bySlug["prod"].DefaultDomain != "" {
+		t.Fatalf("TCP environment must not expose DefaultDomain, got %q", bySlug["prod"].DefaultDomain)
+	}
+	if bySlug["dev"].DefaultDomain != "" {
+		t.Fatalf("WORKER environment must not expose DefaultDomain, got %q", bySlug["dev"].DefaultDomain)
+	}
+	if bySlug["staging"].DefaultDomain == "" {
+		t.Fatalf("HTTP environment must expose DefaultDomain")
+	}
+}

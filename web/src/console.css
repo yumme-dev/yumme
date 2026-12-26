@@ -41,7 +41,7 @@
   --warning-surface: rgba(245, 158, 11, 0.12);
   --warning-border: rgba(245, 158, 11, 0.30);
   --destructive: #f87171;
-  --destructive-foreground: #ffffff;
+  --destructive-foreground: #1a0505;
   --danger-surface: rgba(248, 113, 113, 0.12);
   --danger-border: rgba(248, 113, 113, 0.30);
 
@@ -63,7 +63,7 @@
   --popover: #ffffff;
   --popover-foreground: var(--foreground);
   --surface-subtle: #edf0f4;
-  --primary: #059669;
+  --primary: #047857;
   --primary-foreground: #ffffff;
   --secondary: #e4e8ef;
   --secondary-foreground: var(--foreground);

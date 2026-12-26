@@ -1,8 +1,9 @@
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useForm } from "@tanstack/react-form";
+import { useBlocker } from "@tanstack/react-router";
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { z } from "zod";
-import { AlertCircle, AlertTriangle, ArrowRight, Check, CheckCircle2, Copy, Info, LoaderCircle } from "lucide-react";
+import { AlertCircle, AlertTriangle, ArrowRight, Check, CheckCircle2, Copy, Eye, EyeOff, Info, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -176,6 +177,9 @@ export function DataForm({
   hideSubmit = false,
   formId,
   onValuesChange,
+  onCancel,
+  cancelLabel = "取消",
+  warnOnDirty = false,
 }: {
   fields?: FieldDefinition[];
   groups?: FieldGroup[];
@@ -190,23 +194,39 @@ export function DataForm({
   hideSubmit?: boolean;
   formId?: string;
   onValuesChange?: (name: string, value: string) => void;
+  onCancel?: () => void;
+  cancelLabel?: string;
+  warnOnDirty?: boolean;
 }) {
   const id = useId();
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
   const allFields = useMemo(() => (groups?.length ? groups.flatMap((group) => group.fields) : fields ?? []), [fields, groups]);
   const values = useMemo(() => Object.fromEntries(allFields.map((f) => [f.name, f.value ?? ""])), [allFields]);
-  const schema = z.record(z.string(), z.string()).superRefine((vals, context) => {
-    for (const field of allFields) {
-      const result = (field.schema ?? z.string()).safeParse(vals[field.name]);
-      if (!result.success) {
-        for (const issue of result.error.issues) {
-          context.addIssue({ code: "custom", path: [field.name], message: issue.message });
+  const validateValues = (vals: Record<string, string>) => {
+    const schema = z.record(z.string(), z.string()).superRefine((next, context) => {
+      for (const field of allFields) {
+        const result = (field.schema ?? z.string()).safeParse(next[field.name]);
+        if (!result.success) {
+          for (const issue of result.error.issues) {
+            context.addIssue({ code: "custom", path: [field.name], message: issue.message });
+          }
         }
       }
-    }
-    if (vals.confirm !== undefined && vals.confirm !== (vals.newPassword ?? vals.password)) {
-      context.addIssue({ code: "custom", path: ["confirm"], message: "两次输入的密码不一致" });
+      if (next.confirm !== undefined && next.confirm !== (next.newPassword ?? next.password)) {
+        context.addIssue({ code: "custom", path: ["confirm"], message: "两次输入的密码不一致" });
+      }
+    });
+    return schema.safeParse(vals);
+  };
+  const schema = z.record(z.string(), z.string()).superRefine((vals, context) => {
+    const result = validateValues(vals);
+    if (!result.success) {
+      for (const issue of result.error.issues) {
+        context.addIssue({ code: "custom", path: issue.path, message: issue.message });
+      }
     }
   });
   const form = useForm({
@@ -218,6 +238,7 @@ export function DataForm({
       try {
         await onSubmit(value);
         for (const field of allFields) if (field.type === "password") form.setFieldValue(field.name, "");
+        setIsDirty(false);
         setSuccess(true);
         if (toastSuccess) toast.success(toastSuccess);
       } catch (reason) {
@@ -225,6 +246,27 @@ export function DataForm({
       }
     },
   });
+  const shouldWarn = warnOnDirty && isDirty;
+  const isPasswordVisible = (name: string) => visiblePasswords[name] === true;
+  const validateSingleField = (name: string, nextValue: string) => {
+    const def = allFields.find((item) => item.name === name);
+    if (!def) return undefined;
+    if (name === "confirm") {
+      const target = form.getFieldValue("newPassword") ?? form.getFieldValue("password");
+      if (target !== undefined && nextValue !== target) return "两次输入的密码不一致";
+    }
+    if (!def.schema) return undefined;
+    const parsed = def.schema.safeParse(nextValue);
+    return parsed.success ? undefined : parsed.error.issues.map((issue) => issue.message).join("；");
+  };
+  const syncDirty = (changedName: string, nextValue: string) => {
+    if (!warnOnDirty) return;
+    const changed = allFields.some((item) => {
+      const current = item.name === changedName ? nextValue : form.getFieldValue(item.name);
+      return (current ?? "") !== (item.value ?? "");
+    });
+    setIsDirty(changed);
+  };
   return (
     <form
       id={formId}
@@ -244,10 +286,17 @@ export function DataForm({
     >
       {(() => {
         const renderField = (definition: FieldDefinition) => (
-          <form.Field key={definition.name} name={definition.name}>
+          <form.Field
+            key={definition.name}
+            name={definition.name}
+            validators={{
+              onBlur: ({ value }) => validateSingleField(definition.name, value),
+            }}
+          >
             {(field) => {
               const invalid = field.state.meta.errors.length > 0;
               const fieldID = `${id}-${definition.name}`;
+              const isPassword = definition.type === "password";
               const props = {
                 id: fieldID,
                 name: definition.name,
@@ -258,6 +307,7 @@ export function DataForm({
                 onChange: (event: { target: { value: string } }) => {
                   field.handleChange(event.target.value);
                   setSuccess(false);
+                  syncDirty(definition.name, event.target.value);
                   onValuesChange?.(definition.name, event.target.value);
                 },
                 "aria-invalid": invalid,
@@ -282,10 +332,12 @@ export function DataForm({
                       return (
                         <Select
                           value={field.state.value}
+                          disabled={disabled || definition.readOnly}
                           onValueChange={(nextValue) => {
                             field.handleChange(nextValue);
                             field.handleBlur();
                             setSuccess(false);
+                            syncDirty(definition.name, nextValue);
                             onValuesChange?.(definition.name, nextValue);
                           }}
                         >
@@ -310,6 +362,32 @@ export function DataForm({
                     })()
                   ) : definition.type === "textarea" ? (
                     <Textarea {...props} rows={3} />
+                  ) : isPassword ? (
+                    <div className="relative">
+                      <Input
+                        {...props}
+                        type={isPasswordVisible(definition.name) ? "text" : "password"}
+                        autoComplete={definition.autoComplete ?? "off"}
+                        className="pr-10"
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        disabled={disabled || definition.readOnly}
+                        className="absolute right-0.5 top-1/2 size-8 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                        aria-label={`${isPasswordVisible(definition.name) ? "隐藏" : "显示"}${definition.label}`}
+                        onClick={() =>
+                          setVisiblePasswords((prev) => ({ ...prev, [definition.name]: !prev[definition.name] }))
+                        }
+                      >
+                        {isPasswordVisible(definition.name) ? (
+                          <EyeOff className="size-4" aria-hidden="true" />
+                        ) : (
+                          <Eye className="size-4" aria-hidden="true" />
+                        )}
+                      </Button>
+                    </div>
                   ) : (
                     <Input
                       {...props}
@@ -353,7 +431,18 @@ export function DataForm({
       {error && <Notice tone="error">{error}</Notice>}
       {success && successMessage && <Notice tone="success">{successMessage}</Notice>}
       {!hideSubmit && (
-        <div className={cn("flex flex-wrap items-center gap-3 pt-1", submitFullWidth && "flex-col items-stretch")}>
+        <div
+          className={cn(
+            "flex flex-wrap items-center gap-3 pt-1",
+            submitFullWidth && "flex-col items-stretch",
+            !submitFullWidth && onCancel && "justify-end",
+          )}
+        >
+          {onCancel && (
+            <Button type="button" variant="outline" disabled={disabled} onClick={onCancel}>
+              {cancelLabel}
+            </Button>
+          )}
           <form.Subscribe selector={(state) => state.isSubmitting}>
             {(pending) => (
               <Button disabled={disabled || pending} type="submit" className={cn(submitFullWidth && "w-full")}>
@@ -371,7 +460,36 @@ export function DataForm({
           {footer}
         </div>
       )}
+      {warnOnDirty && <DirtyNavigationBlocker when={shouldWarn} />}
     </form>
+  );
+}
+
+// Mounted only when warnOnDirty is opted in so isolated forms without a RouterProvider keep working.
+function DirtyNavigationBlocker({ when }: { when: boolean }) {
+  const navigationBlocker = useBlocker({
+    shouldBlockFn: () => when,
+    enableBeforeUnload: when,
+    withResolver: true,
+  });
+  if (navigationBlocker.status !== "blocked") return null;
+  return (
+    <Dialog open onOpenChange={(open) => !open && navigationBlocker.reset?.()}>
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>离开当前页面？</DialogTitle>
+          <DialogDescription>当前表单存在未保存的修改，离开后将丢失这些变更。</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => navigationBlocker.reset?.()}>
+            留在此页
+          </Button>
+          <Button type="button" variant="destructive" onClick={() => navigationBlocker.proceed?.()}>
+            放弃修改并离开
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -400,10 +518,12 @@ export function ConfirmAction({
   confirmationLabel?: string;
   successToast?: string;
 }) {
+  const confirmInputId = useId();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [confirmation, setConfirmation] = useState("");
+  const [copiedWord, setCopiedWord] = useState(false);
   return (
     <Dialog
       open={open}
@@ -421,32 +541,12 @@ export function ConfirmAction({
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{title ?? label}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
-        </DialogHeader>
-        {confirmationText && (
-          <label className="block space-y-2 text-sm">
-            <span>
-              {confirmationLabel}（<code className="inline-code">{confirmationText}</code>）
-            </span>
-            <Input
-              value={confirmation}
-              onChange={(event) => setConfirmation(event.target.value)}
-              autoComplete="off"
-              disabled={pending}
-            />
-          </label>
-        )}
-        {error && <Notice tone="error">{error}</Notice>}
-        <DialogFooter>
-          <Button variant="outline" disabled={pending} onClick={() => setOpen(false)}>
-            取消
-          </Button>
-          <Button
-            variant={destructive ? "destructive" : "default"}
-            disabled={pending || (confirmationText !== undefined && confirmation !== confirmationText)}
-            onClick={async () => {
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (pending || (confirmationText !== undefined && confirmation !== confirmationText)) return;
+            void (async () => {
               setPending(true);
               setError("");
               try {
@@ -458,18 +558,67 @@ export function ConfirmAction({
               } finally {
                 setPending(false);
               }
-            }}
-          >
-            {pending ? (
-              <>
-                <LoaderCircle className="animate-spin" />
-                正在处理…
-              </>
-            ) : (
-              "确认"
-            )}
-          </Button>
-        </DialogFooter>
+            })();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{title ?? label}</DialogTitle>
+            <DialogDescription>{description}</DialogDescription>
+          </DialogHeader>
+          {confirmationText && (
+            <div className="space-y-2 text-sm">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Label htmlFor={confirmInputId}>
+                  {confirmationLabel}（<code className="inline-code font-semibold text-foreground">{confirmationText}</code>）
+                </Label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+                  aria-label="复制确认词"
+                  title="复制确认词"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(confirmationText).then(() => {
+                      setCopiedWord(true);
+                      toast.success("已复制确认词");
+                      window.setTimeout(() => setCopiedWord(false), 1500);
+                    }).catch(() => {});
+                  }}
+                >
+                  {copiedWord ? <Check className="size-3.5 text-success" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+                </Button>
+              </div>
+              <Input
+                id={confirmInputId}
+                value={confirmation}
+                onChange={(event) => setConfirmation(event.target.value)}
+                autoComplete="off"
+                disabled={pending}
+              />
+            </div>
+          )}
+          {error && <Notice tone="error">{error}</Notice>}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={pending} onClick={() => setOpen(false)}>
+              取消
+            </Button>
+            <Button
+              type="submit"
+              variant={destructive ? "destructive" : "default"}
+              disabled={pending || (confirmationText !== undefined && confirmation !== confirmationText)}
+            >
+              {pending ? (
+                <>
+                  <LoaderCircle className="animate-spin" />
+                  正在处理…
+                </>
+              ) : (
+                "确认"
+              )}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -479,12 +628,17 @@ export function SecretOnce({
   value,
   title = "请立即保存",
   onDismiss,
+  copySnippet,
+  copySnippetLabel = "复制环境变量",
 }: {
   value: string;
   title?: string;
   onDismiss: () => void;
+  copySnippet?: string;
+  copySnippetLabel?: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
   const [copyError, setCopyError] = useState(false);
   return (
     <section
@@ -513,6 +667,24 @@ export function SecretOnce({
           {copied ? <Check className="text-success" /> : <Copy />}
           {copied ? "已复制" : "复制"}
         </Button>
+        {copySnippet && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(copySnippet);
+                setCopiedSnippet(true);
+                toast.success("已复制环境变量命令");
+              } catch {
+                setCopyError(true);
+              }
+            }}
+          >
+            {copiedSnippet ? <Check className="text-success" /> : <Copy />}
+            {copiedSnippet ? "已复制" : copySnippetLabel}
+          </Button>
+        )}
         <Button variant="ghost" size="sm" onClick={onDismiss}>
           已保存，关闭
         </Button>
@@ -579,32 +751,69 @@ export function DataTable<T extends object>({
     );
   }, [columns]);
   const table = useTable({ features, columns: definitions, data: rows });
+  const scrollWrapRef = useRef<HTMLDivElement>(null);
+  const [scrollEdges, setScrollEdges] = useState({ left: false, right: false });
+
+  useEffect(() => {
+    const scroller = scrollWrapRef.current?.firstElementChild as HTMLElement | null;
+    if (!scroller) return;
+    const update = () => {
+      const left = scroller.scrollLeft > 2;
+      const right = scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 2;
+      setScrollEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+    };
+    update();
+    scroller.addEventListener("scroll", update, { passive: true });
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : undefined;
+    observer?.observe(scroller);
+    window.addEventListener("resize", update);
+    return () => {
+      scroller.removeEventListener("scroll", update);
+      observer?.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [rows.length, columns.length]);
+
   return (
-    <div className="min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
-      <Table aria-label={label}>
-        <TableHeader>
-          {table.getHeaderGroups().map((group) => (
-            <TableRow key={group.id} className="hover:bg-transparent">
-              {group.headers.map((header) => (
-                <TableHead key={header.id} className="h-9 whitespace-nowrap px-4 text-xs font-medium">
-                  <table.FlexRender header={header} />
-                </TableHead>
-              ))}
-            </TableRow>
-          ))}
-        </TableHeader>
-        <TableBody>
-          {table.getRowModel().rows.map((row) => (
-            <TableRow key={row.id}>
-              {row.getAllCells().map((cell, index) => (
-                <TableCell className={cn("px-4 py-3 align-middle", columns[index]?.className)} key={cell.id}>
-                  <table.FlexRender cell={cell} />
-                </TableCell>
-              ))}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+    <div className="relative min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+      {scrollEdges.left && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-card to-transparent"
+        />
+      )}
+      {scrollEdges.right && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-card to-transparent"
+        />
+      )}
+      <div ref={scrollWrapRef} className="min-w-0">
+        <Table aria-label={label}>
+          <TableHeader>
+            {table.getHeaderGroups().map((group) => (
+              <TableRow key={group.id} className="hover:bg-transparent">
+                {group.headers.map((header) => (
+                  <TableHead key={header.id} className="h-9 whitespace-nowrap px-4 text-xs font-medium">
+                    <table.FlexRender header={header} />
+                  </TableHead>
+                ))}
+              </TableRow>
+            ))}
+          </TableHeader>
+          <TableBody>
+            {table.getRowModel().rows.map((row) => (
+              <TableRow key={row.id}>
+                {row.getAllCells().map((cell, index) => (
+                  <TableCell className={cn("px-4 py-3 align-middle", columns[index]?.className)} key={cell.id}>
+                    <table.FlexRender cell={cell} />
+                  </TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
     </div>
   );
 }

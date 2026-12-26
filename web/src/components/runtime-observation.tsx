@@ -24,7 +24,10 @@ export function RuntimeObservation({ status, statusPending }: { status?: Runtime
       <section className="section space-y-2" aria-label="运行日志与基础监控">
         <h3 className="section-title">运行日志与基础监控</h3>
         <p className="text-sm text-muted-foreground">
-          应用当前状态为「{runtimeStateLabel(status)}」，尚无运行中的实例。完成构建并部署上线后，此处将实时呈现容器日志与 CPU/内存监控曲线。
+          应用当前状态为「{runtimeStateLabel(status)}」，尚无运行中的实例。
+          {app.deployMode === "IMAGE" || app.deployMode === "TEMPLATE"
+            ? "完成部署上线后，此处将实时呈现容器日志与 CPU/内存监控曲线。"
+            : "完成构建并部署上线后，此处将实时呈现容器日志与 CPU/内存监控曲线。"}
         </p>
       </section>
     );

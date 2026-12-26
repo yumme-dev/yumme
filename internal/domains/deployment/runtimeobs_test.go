@@ -92,6 +92,12 @@ func TestResolveRuntimeLogTarget(t *testing.T) {
 	if got, err := e.service.ResolveRuntimeLogTarget(ctx, viewer, "201", "301", "", ""); err != nil || got.ClusterID != e.cluster.ID {
 		t.Fatalf("viewer on app 301 = %+v %v", got, err)
 	}
+	if got, err := e.service.ResolveRuntimePodTarget(ctx, viewer, "201", "301", "", ""); err != nil || got.ClusterID != e.cluster.ID {
+		t.Fatalf("viewer pod target on app 301 = %+v %v", got, err)
+	}
+	if _, err := e.service.ResolveRuntimePodTarget(ctx, viewer, "201", "302", "", ""); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("viewer pod target on app 302 = %v, want ErrNotFound", err)
+	}
 	if _, err := e.service.ResolveRuntimeLogTarget(ctx, viewer, "201", "302", "", ""); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("viewer on app 302 = %v, want ErrNotFound", err)
 	}

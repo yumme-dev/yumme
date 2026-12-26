@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,11 +12,13 @@ import {
   LoaderCircle,
   Pencil,
   Plus,
+  Search,
   Server,
   Settings2,
   ShieldCheck,
   UserPlus,
   Users as UsersIcon,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -25,8 +27,12 @@ import { OAuthAdminService, type OAuthClient } from "../gen/platform/v1/oauth_ad
 import { WorkspaceService } from "../gen/platform/v1/resources_pb";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
+import { Checkbox } from "../components/ui/checkbox";
+import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
 import {
   ConfirmAction,
@@ -166,100 +172,178 @@ function GlobalAudit() {
 function Workspaces() {
   const { cursor, onPage } = useCursor();
   const [createOpen, setCreateOpen] = useState(false);
+  const [search, setSearch] = useState("");
   const query = useRPC(WorkspaceService.method.listWorkspaces, { limit: 24, cursor });
+  const allWorkspaces = query.data?.workspaces ?? [];
+  const trimmedSearch = search.trim().toLowerCase();
+  const filteredWorkspaces = useMemo(() => {
+    if (!trimmedSearch) return allWorkspaces;
+    return allWorkspaces.filter(
+      (ws) =>
+        ws.name.toLowerCase().includes(trimmedSearch) ||
+        ws.slug.toLowerCase().includes(trimmedSearch) ||
+        ws.description.toLowerCase().includes(trimmedSearch),
+    );
+  }, [allWorkspaces, trimmedSearch]);
 
   return (
     <div className="stack">
       <PlatformSetup
-        workspaces={query.data?.workspaces ?? []}
+        workspaces={allWorkspaces}
         workspaceQuery={query}
         onCreateWorkspace={() => setCreateOpen(true)}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
+        <div className="min-w-0 max-w-2xl">
           <h2 className="text-lg font-semibold">全部工作空间</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">全局管理员自动具备所有空间的业务管理能力。</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            全局管理员自动具备所有空间的业务管理能力。当前仅展示活跃工作空间，归档空间请从空间管理内处理。
+          </p>
         </div>
-        <CreateWorkspaceDialog
-          open={createOpen}
-          onOpenChange={setCreateOpen}
-          trigger={
-            <Button size="sm">
-              <Plus />
-              创建空间
-            </Button>
-          }
-        />
+        {allWorkspaces.length > 0 && (
+          <CreateWorkspaceDialog
+            open={createOpen}
+            onOpenChange={setCreateOpen}
+            trigger={
+              <Button size="sm">
+                <Plus />
+                创建空间
+              </Button>
+            }
+          />
+        )}
       </div>
 
-      <QueryState query={query} fallback={<TableSkeleton rows={3} cols={4} />}>
-        {query.data?.workspaces.length ? (
-          <>
-            <DataTable
-              label="全部工作空间"
-              rows={query.data.workspaces}
-              columns={[
-                {
-                  id: "name",
-                  title: "工作空间",
-                  cell: (workspace) => (
-                    <div className="flex items-center gap-2.5">
-                      <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-surface-subtle text-xs font-semibold">
-                        {entityInitial(workspace.name)}
-                      </span>
-                      <div className="min-w-0">
-                        <Link
-                          className="text-link block truncate font-medium"
-                          to="/w/$workspaceSlug/apps"
-                          params={{ workspaceSlug: workspace.slug }}
-                        >
-                          {workspace.name}
-                        </Link>
-                        <code className="text-xs text-muted-foreground">{workspace.slug}</code>
-                      </div>
-                    </div>
-                  ),
-                },
-                {
-                  id: "description",
-                  title: "说明",
-                  cell: (workspace) => (
-                    <p className="max-w-md break-words text-sm text-muted-foreground">
-                      {workspace.description || "—"}
-                    </p>
-                  ),
-                },
-                {
-                  id: "role",
-                  title: "业务权限",
-                  cell: (workspace) => <Badge variant="outline">{roleLabel(workspace.role)}</Badge>,
-                },
-                {
-                  id: "actions",
-                  title: "管理",
-                  cell: (workspace) => (
-                    <Button asChild variant="outline" size="sm">
-                      <Link to="/w/$workspaceSlug/manage/settings" params={{ workspaceSlug: workspace.slug }}>
-                        空间管理
-                      </Link>
-                    </Button>
-                  ),
-                },
-              ]}
+      {allWorkspaces.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full max-w-sm">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="按名称、标识或说明筛选工作空间…"
+              aria-label="筛选工作空间"
+              className="pl-8 pr-8"
             />
-            <Pager cursor={cursor} nextCursor={query.data.nextCursor} onPage={onPage} />
-          </>
+            {search && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="清空空间筛选"
+                className="absolute right-1 top-1/2 size-6 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                onClick={() => setSearch("")}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+          {trimmedSearch && query.data?.nextCursor && (
+            <span className="text-xs text-muted-foreground">当前仅筛选已加载页</span>
+          )}
+        </div>
+      )}
+
+      <QueryState query={query} fallback={<TableSkeleton rows={3} cols={5} />}>
+        {allWorkspaces.length ? (
+          filteredWorkspaces.length ? (
+            <>
+              <DataTable
+                label="全部工作空间"
+                rows={filteredWorkspaces}
+                columns={[
+                  {
+                    id: "name",
+                    title: "工作空间",
+                    className: "min-w-[160px]",
+                    cell: (workspace) => (
+                      <div className="flex items-center gap-2.5">
+                        <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-surface-subtle text-xs font-semibold">
+                          {entityInitial(workspace.name)}
+                        </span>
+                        <div className="min-w-0">
+                          <Link
+                            className="text-link block truncate font-medium"
+                            to="/w/$workspaceSlug/apps"
+                            params={{ workspaceSlug: workspace.slug }}
+                          >
+                            {workspace.name}
+                          </Link>
+                          <code className="text-xs text-muted-foreground">{workspace.slug}</code>
+                        </div>
+                      </div>
+                    ),
+                  },
+                  {
+                    id: "description",
+                    title: "说明",
+                    className: "min-w-[140px]",
+                    cell: (workspace) => (
+                      <p className="max-w-md break-words text-sm text-muted-foreground">
+                        {workspace.description || "—"}
+                      </p>
+                    ),
+                  },
+                  {
+                    id: "apps",
+                    title: "活跃应用",
+                    className: "whitespace-nowrap",
+                    cell: (workspace) => (
+                      <span className="text-sm tabular-nums text-muted-foreground">
+                        {workspace.activeApplicationCount}
+                      </span>
+                    ),
+                  },
+                  {
+                    id: "role",
+                    title: "业务权限",
+                    className: "whitespace-nowrap",
+                    cell: (workspace) => <Badge variant="outline">{roleLabel(workspace.role)}</Badge>,
+                  },
+                  {
+                    id: "actions",
+                    title: "管理",
+                    className: "whitespace-nowrap",
+                    cell: (workspace) => (
+                      <Button asChild variant="outline" size="sm">
+                        <Link to="/w/$workspaceSlug/manage/settings" params={{ workspaceSlug: workspace.slug }}>
+                          空间管理
+                        </Link>
+                      </Button>
+                    ),
+                  },
+                ]}
+              />
+              <Pager cursor={cursor} nextCursor={query.data?.nextCursor} onPage={onPage} />
+            </>
+          ) : (
+            <Empty
+              icon={<Search className="size-5" />}
+              title="没有匹配的工作空间"
+              description="当前筛选条件下未找到工作空间，可清空关键词后重试。"
+            >
+              <Button size="sm" variant="outline" onClick={() => setSearch("")}>
+                清空筛选
+              </Button>
+            </Empty>
+          )
         ) : (
           <Empty
             icon={<FolderKanban className="size-5" />}
             title="尚无工作空间"
             description="创建工作空间后即可邀请成员并在其中创建与部署应用。"
           >
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus />
-              创建空间
-            </Button>
+            <CreateWorkspaceDialog
+              open={createOpen}
+              onOpenChange={setCreateOpen}
+              trigger={
+                <Button size="sm">
+                  <Plus />
+                  创建空间
+                </Button>
+              }
+            />
           </Empty>
         )}
       </QueryState>
@@ -275,6 +359,9 @@ function Users() {
   const [draftActive, setDraftActive] = useState(true);
   const [editError, setEditError] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("ALL");
+  const [statusFilter, setStatusFilter] = useState("ALL");
   const query = useRPC(IdentityService.method.listUsers, {});
   const current = useUser();
   const client = useQueryClient();
@@ -282,7 +369,23 @@ function Users() {
   const [secret, setSecret] = useState("");
   const refresh = () =>
     invalidateMethods(client, ["ListUsers", "ListWorkspaceMembers", "ListApplicationMembers", "ListAuditEvents"]);
-  const activeAdminCount = (query.data?.users ?? []).filter((u) => u.instanceAdmin && u.status === "ACTIVE").length;
+  const allUsers = query.data?.users ?? [];
+  const activeAdminCount = allUsers.filter((u) => u.instanceAdmin && u.status === "ACTIVE").length;
+  const trimmedSearch = search.trim().toLowerCase();
+  const filteredUsers = useMemo(
+    () =>
+      allUsers.filter((u) => {
+        if (trimmedSearch && !u.username.toLowerCase().includes(trimmedSearch) && !u.id.toLowerCase().includes(trimmedSearch)) {
+          return false;
+        }
+        if (roleFilter === "ADMIN" && !u.instanceAdmin) return false;
+        if (roleFilter === "USER" && u.instanceAdmin) return false;
+        if (statusFilter !== "ALL" && u.status !== statusFilter) return false;
+        return true;
+      }),
+    [allUsers, trimmedSearch, roleFilter, statusFilter],
+  );
+  const hasUserFilter = Boolean(trimmedSearch || roleFilter !== "ALL" || statusFilter !== "ALL");
   const openEdit = (user: User) => {
     setEditingUser(user);
     setDraftAdmin(user.instanceAdmin);
@@ -337,7 +440,7 @@ function Users() {
   return (
     <div className="stack">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0 max-w-2xl">
           <h2 className="text-lg font-semibold">用户与安全</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             管理实例用户的全局管理员身份、账户状态与密码重置。身份变更实时生效；停用账户或重置密码会立即使该用户既有会话与个人访问令牌失效；管理员不可查看或操作他人的个人 PAT。
@@ -353,6 +456,67 @@ function Users() {
           }
         />
       </div>
+
+      {allUsers.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full max-w-xs">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="按用户名或 ID 筛选…"
+              aria-label="筛选用户"
+              className="pl-8 pr-8"
+            />
+            {search && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="清空用户筛选"
+                className="absolute right-1 top-1/2 size-6 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                onClick={() => setSearch("")}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+          <Select value={roleFilter} onValueChange={setRoleFilter}>
+            <SelectTrigger className="w-36" aria-label="按实例身份筛选">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">全部身份</SelectItem>
+              <SelectItem value="ADMIN">全局管理员</SelectItem>
+              <SelectItem value="USER">普通用户</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger className="w-32" aria-label="按账户状态筛选">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">全部状态</SelectItem>
+              <SelectItem value="ACTIVE">正常</SelectItem>
+              <SelectItem value="DISABLED">已停用</SelectItem>
+            </SelectContent>
+          </Select>
+          {hasUserFilter && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setSearch("");
+                setRoleFilter("ALL");
+                setStatusFilter("ALL");
+              }}
+            >
+              清空筛选
+            </Button>
+          )}
+        </div>
+      )}
 
       <Dialog
         open={!!editingUser}
@@ -392,7 +556,7 @@ function Users() {
                   </label>
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     {draftAdmin
-                      ? "拥有全部工作空间及全局管理权限（节点、仓库、策略、用户与全局审计）。"
+                      ? "拥有全部工作空间及全局管理权限（集群、仓库、策略、用户与全局审计）。"
                       : "仅可访问已被加入的工作空间及已授权的应用。"}
                   </p>
                 </div>
@@ -480,6 +644,7 @@ function Users() {
               fields={[{ name: "subject", label: "外部身份 subject", required: true, schema: required.max(1024) }]}
               submitLabel="确认绑定团队身份"
               toastSuccess="团队身份已绑定"
+              onCancel={() => setBindingUser(undefined)}
               onSubmit={async ({ subject }) => {
                 await platform.oauthAdmin.bindExternalIdentity({ userId: bindingUser.id, subject: subject.trim() });
                 setBindingUser(undefined);
@@ -493,100 +658,139 @@ function Users() {
       {secret && <SecretOnce value={secret} title="密码重置链接已生成" onDismiss={() => setSecret("")} />}
 
       <QueryState query={query} fallback={<TableSkeleton rows={4} cols={4} />}>
-        {query.data?.users.length ? (
-          <DataTable
-            label="实例用户"
-            rows={query.data.users}
-            columns={[
-              {
-                id: "name",
-                title: "用户",
-                cell: (user) => (
-                  <div className="flex items-center gap-2.5">
-                    <span className="flex size-7 shrink-0 items-center justify-center rounded-full border bg-surface-subtle text-xs font-semibold">
-                      {entityInitial(user.username)}
-                    </span>
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2 font-medium">
-                        <span>{user.username}</span>
-                        {user.id === current.id && <Badge variant="secondary">当前账户</Badge>}
+        {allUsers.length ? (
+          filteredUsers.length ? (
+            <DataTable
+              label="实例用户"
+              rows={filteredUsers}
+              columns={[
+                {
+                  id: "name",
+                  title: "用户",
+                  className: "min-w-[160px]",
+                  cell: (user) => (
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex size-7 shrink-0 items-center justify-center rounded-full border bg-surface-subtle text-xs font-semibold">
+                        {entityInitial(user.username)}
+                      </span>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2 font-medium">
+                          <span>{user.username}</span>
+                          {user.id === current.id && <Badge variant="secondary">当前账户</Badge>}
+                        </div>
+                        <p className="font-mono text-[11px] text-muted-foreground">ID #{user.id}</p>
                       </div>
-                      <p className="font-mono text-[11px] text-muted-foreground">ID #{user.id}</p>
                     </div>
-                  </div>
-                ),
-              },
-              {
-                id: "role",
-                title: "实例身份",
-                cell: (user) => (
-                  <Badge variant={user.instanceAdmin ? "default" : "outline"}>
-                    {user.instanceAdmin ? "全局管理员" : "普通用户"}
-                  </Badge>
-                ),
-              },
-              {
-                id: "status",
-                title: "账户状态",
-                cell: (user) => <StatusFromMeta meta={activeStatusMeta(user.status)} />,
-              },
-              {
-                id: "actions",
-                title: "安全操作",
-                cell: (user) => (
-                  <div className="flex flex-wrap gap-2">
-                    <Button variant="outline" size="sm" onClick={() => openEdit(user)}>
-                      <Pencil className="size-3.5" aria-hidden="true" />
-                      编辑
-                    </Button>
-                    <ConfirmAction
-                      label={user.status === "ACTIVE" ? "停用" : "启用"}
-                      destructive={user.status === "ACTIVE"}
-                      successToast={user.status === "ACTIVE" ? `已停用 ${user.username}` : `已重新启用 ${user.username}`}
-                      description={
-                        user.status === "ACTIVE"
-                          ? `停用 ${user.username} 将立即终止其身份访问。最后一位全局管理员不能被停用。`
-                          : `重新启用 ${user.username}，此前失效的会话及 PAT 不会恢复。`
-                      }
-                      onConfirm={async () => {
-                        await platform.identity.setUserStatus({
-                          userId: user.id,
-                          status: user.status === "ACTIVE" ? "DISABLED" : "ACTIVE",
-                        });
-                        if (user.id === current.id) {
-                          await client.cancelQueries();
-                          client.clear();
-                          window.location.assign("/login");
-                        } else {
-                          await refresh();
-                        }
-                      }}
-                    />
-                    {externalLogin.data && user.status === "ACTIVE" && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setBindingUser({ id: user.id, username: user.username })}
-                      >
-                        绑定团队身份
-                      </Button>
-                    )}
-                    <ConfirmAction
-                      label="重置密码"
-                      disabled={user.status !== "ACTIVE"}
-                      description={`为 ${user.username} 生成一次性密码重置链接，原有会话及 PAT 将立即失效。请通过安全渠道发送链接。`}
-                      onConfirm={async () => {
-                        const response = await platform.identity.createPasswordReset({ userId: user.id });
-                        if (!response.token) throw new Error("服务端未返回重置令牌");
-                        setSecret(`${window.location.origin}/reset-password#token=${encodeURIComponent(response.token)}`);
-                        if (user.id === current.id) await client.cancelQueries();
-                      }}
-                    />
-                  </div>
-                ),
-              },
-            ]}
-          />
+                  ),
+                },
+                {
+                  id: "role",
+                  title: "实例身份",
+                  className: "whitespace-nowrap",
+                  cell: (user) => (
+                    <Badge variant={user.instanceAdmin ? "default" : "outline"}>
+                      {user.instanceAdmin ? "全局管理员" : "普通用户"}
+                    </Badge>
+                  ),
+                },
+                {
+                  id: "status",
+                  title: "账户状态",
+                  className: "whitespace-nowrap",
+                  cell: (user) => <StatusFromMeta meta={activeStatusMeta(user.status)} />,
+                },
+                {
+                  id: "actions",
+                  title: "安全操作",
+                  cell: (user) => {
+                    const guardDisable = user.instanceAdmin && user.status === "ACTIVE" && activeAdminCount <= 1;
+                    return (
+                      <div className="flex flex-wrap gap-2">
+                        <Button variant="outline" size="sm" onClick={() => openEdit(user)}>
+                          <Pencil className="size-3.5" aria-hidden="true" />
+                          编辑
+                        </Button>
+                        {guardDisable ? (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span tabIndex={0} className="inline-flex">
+                                <Button variant="outline" size="sm" disabled>
+                                  停用
+                                </Button>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>当前为实例最后一位正常状态的全局管理员，不能停用。</TooltipContent>
+                          </Tooltip>
+                        ) : (
+                          <ConfirmAction
+                            label={user.status === "ACTIVE" ? "停用" : "启用"}
+                            destructive={user.status === "ACTIVE"}
+                            successToast={user.status === "ACTIVE" ? `已停用 ${user.username}` : `已重新启用 ${user.username}`}
+                            description={
+                              user.status === "ACTIVE"
+                                ? `停用 ${user.username} 将立即终止其身份访问。最后一位全局管理员不能被停用。`
+                                : `重新启用 ${user.username}，此前失效的会话及 PAT 不会恢复。`
+                            }
+                            onConfirm={async () => {
+                              await platform.identity.setUserStatus({
+                                userId: user.id,
+                                status: user.status === "ACTIVE" ? "DISABLED" : "ACTIVE",
+                              });
+                              if (user.id === current.id) {
+                                await client.cancelQueries();
+                                client.clear();
+                                window.location.assign("/login");
+                              } else {
+                                await refresh();
+                              }
+                            }}
+                          />
+                        )}
+                        {externalLogin.data && user.status === "ACTIVE" && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setBindingUser({ id: user.id, username: user.username })}
+                          >
+                            绑定团队身份
+                          </Button>
+                        )}
+                        <ConfirmAction
+                          label="重置密码"
+                          disabled={user.status !== "ACTIVE"}
+                          description={`为 ${user.username} 生成一次性密码重置链接，原有会话及 PAT 将立即失效。请通过安全渠道发送链接。`}
+                          onConfirm={async () => {
+                            const response = await platform.identity.createPasswordReset({ userId: user.id });
+                            if (!response.token) throw new Error("服务端未返回重置令牌");
+                            setSecret(`${window.location.origin}/reset-password#token=${encodeURIComponent(response.token)}`);
+                            if (user.id === current.id) await client.cancelQueries();
+                          }}
+                        />
+                      </div>
+                    );
+                  },
+                },
+              ]}
+            />
+          ) : (
+            <Empty
+              icon={<Search className="size-5" />}
+              title="没有匹配的用户"
+              description="当前筛选条件下未找到用户，可清空筛选后重试。"
+            >
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setSearch("");
+                  setRoleFilter("ALL");
+                  setStatusFilter("ALL");
+                }}
+              >
+                清空筛选
+              </Button>
+            </Empty>
+          )
         ) : (
           <Empty icon={<UsersIcon className="size-5" />} title="没有用户" description="当前没有可显示的实例用户。" />
         )}
@@ -656,6 +860,7 @@ function CreateUserDialog({
               key="create-user"
               submitLabel="创建用户"
               toastSuccess="用户已创建"
+              onCancel={() => setOpen(false)}
               fields={[
                 {
                   name: "username",
@@ -706,15 +911,9 @@ function CreateUserDialog({
 }
 
 const splitLines = (value: string) =>
-
   value
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter(Boolean);
-const splitTokens = (value: string) =>
-  value
-    .split(/[\s,]+/)
-    .map((token) => token.trim())
     .filter(Boolean);
 const advisoryRedirect = (raw: string) => {
   try {
@@ -741,9 +940,6 @@ const redirectUrisField = z
     (value) => splitLines(value).every(advisoryRedirect),
     "每个回调地址必须是 https，或 http 环回地址（127.x / [::1]），且不含账号信息或片段",
   );
-const scopesField = z
-  .string()
-  .refine((value) => splitTokens(value).every((scope) => oauthScopes.includes(scope)), "仅支持 access 与 offline_access");
 const resourcesField = z.string().trim().min(1, "请至少填写一个资源标识");
 const sourceLabel = (source: string) =>
   source === "MANUAL" || source === "pre-registered"
@@ -760,71 +956,154 @@ function OAuthClientsPage() {
   const { cursor, onPage } = useCursor();
   const [createOpen, setCreateOpen] = useState(false);
   const [inspecting, setInspecting] = useState<OAuthClient>();
+  const [clientIdInput, setClientIdInput] = useState("");
+  const [nameInput, setNameInput] = useState("");
+  const [redirectUrisInput, setRedirectUrisInput] = useState("");
+  const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
+  const [resourceInput, setResourceInput] = useState("");
+  const [formKey, setFormKey] = useState(0);
   const client = useQueryClient();
   const query = useRPC(OAuthAdminService.method.listOAuthClients, { limit: 24, cursor });
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const suggestedResources = origin ? [`${origin}/api`, `${origin}/mcp`] : [];
+
+  const resetCreateState = () => {
+    setClientIdInput("");
+    setNameInput("");
+    setRedirectUrisInput("");
+    setSelectedScopes([]);
+    setResourceInput("");
+    setFormKey((k) => k + 1);
+  };
+
+  const toggleScope = (scope: string, checked: boolean) => {
+    setSelectedScopes((prev) => {
+      if (checked) return prev.includes(scope) ? prev : [...prev, scope];
+      return prev.filter((item) => item !== scope);
+    });
+  };
+
+  const appendResource = (url: string) => {
+    setResourceInput((prev) => {
+      const lines = splitLines(prev);
+      if (lines.includes(url)) return prev;
+      return [...lines, url].join("\n");
+    });
+    setFormKey((k) => k + 1);
+  };
 
   return (
     <div className="stack">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0 max-w-2xl">
           <h2 className="text-lg font-semibold">OAuth 客户端</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            管理预登记与 CIMD 自动登记的公共客户端；停用客户端将立即撤销其全部既有授权。
+            管理预登记与 CIMD 自动登记的公共客户端；停用客户端将立即撤销其全部既有授权。当前不支持在线编辑或物理删除已登记客户端。
           </p>
         </div>
-        <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-          <DialogTrigger asChild>
-            <Button size="sm">
-              <Plus />
-              注册客户端
-            </Button>
-          </DialogTrigger>
+        <Dialog
+          open={createOpen}
+          onOpenChange={(next) => {
+            setCreateOpen(next);
+            if (!next) resetCreateState();
+          }}
+        >
+          {(query.data?.clients.length ?? 0) > 0 && (
+            <DialogTrigger asChild>
+              <Button size="sm">
+                <Plus />
+                注册客户端
+              </Button>
+            </DialogTrigger>
+          )}
           <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>注册 OAuth 公共客户端</DialogTitle>
               <DialogDescription>登记无密钥公共客户端；client_id 重复会返回冲突，不做覆盖。</DialogDescription>
             </DialogHeader>
             <DataForm
+              key={formKey}
               submitLabel="登记客户端"
               toastSuccess="已注册 OAuth 客户端"
+              onCancel={() => {
+                setCreateOpen(false);
+                resetCreateState();
+              }}
               fields={[
-                { name: "clientId", label: "客户端标识（client_id）", required: true, schema: required.max(2048) },
-                { name: "name", label: "客户端名称", required: true, schema: required.max(200) },
+                { name: "clientId", label: "客户端标识（client_id）", value: clientIdInput, required: true, schema: required.max(2048) },
+                { name: "name", label: "客户端名称", value: nameInput, required: true, schema: required.max(200) },
                 {
                   name: "redirectUris",
                   label: "回调地址（每行一个）",
                   type: "textarea",
+                  value: redirectUrisInput,
                   required: true,
                   schema: redirectUrisField,
                   hint: "https 或 http 环回地址（127.x / [::1]）。",
                 },
                 {
-                  name: "scopes",
-                  label: "授权范围（空格或逗号分隔，可留空）",
-                  schema: scopesField,
-                  hint: "仅支持 access 与 offline_access。",
-                },
-                {
                   name: "resources",
                   label: "目标资源（每行一个）",
                   type: "textarea",
+                  value: resourceInput,
                   required: true,
                   schema: resourcesField,
                   hint: "本实例 API（/api）或远程 MCP（/mcp）规范地址。",
                 },
               ]}
+              onValuesChange={(name, value) => {
+                if (name === "clientId") setClientIdInput(value);
+                else if (name === "name") setNameInput(value);
+                else if (name === "redirectUris") setRedirectUrisInput(value);
+                else if (name === "resources") setResourceInput(value);
+              }}
               onSubmit={async (value) => {
                 await platform.oauthAdmin.registerOAuthClient({
                   clientId: value.clientId,
                   name: value.name,
                   redirectUris: splitLines(value.redirectUris),
-                  scopes: splitTokens(value.scopes),
+                  scopes: selectedScopes.filter((scope) => oauthScopes.includes(scope)),
                   resources: splitLines(value.resources),
                 });
                 setCreateOpen(false);
+                resetCreateState();
                 await invalidateMethods(client, ["ListOAuthClients"]);
               }}
-            />
+            >
+              <div className="space-y-2 rounded-lg border p-3.5">
+                <p className="text-sm font-medium">授权范围（可留空）</p>
+                <p className="text-xs text-muted-foreground">按需勾选客户端可请求的权限范围。</p>
+                <div className="flex flex-wrap gap-4 pt-1">
+                  {oauthScopes.map((scope) => (
+                    <label key={scope} className="flex cursor-pointer items-center gap-2 text-sm">
+                      <Checkbox
+                        aria-label={`授权范围 ${scope}`}
+                        checked={selectedScopes.includes(scope)}
+                        onChange={(event) => toggleScope(scope, event.target.checked)}
+                      />
+                      <code className="inline-code text-xs">{scope}</code>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              {suggestedResources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span>快捷填入本实例资源：</span>
+                  {suggestedResources.map((url) => (
+                    <Button
+                      key={url}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 font-mono text-[11px]"
+                      onClick={() => appendResource(url)}
+                    >
+                      + {url.endsWith("/mcp") ? "/mcp" : "/api"}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </DataForm>
           </DialogContent>
         </Dialog>
       </div>

@@ -111,7 +111,7 @@ describe("容器终端", () => {
   it("缺少执行权限时展示提示且不建立连接", async () => {
     render(<RuntimeTerminal workspaceId="ws-1" applicationId="app-1" canExec={false} running={true} />);
     expect(
-      await screen.findByText("需要应用维护者或工作空间管理员权限才能打开容器终端。"),
+      await screen.findByText("需要应用管理员或空间管理员权限才能打开容器终端。"),
     ).toBeTruthy();
     expect(MockWebSocket.instances).toHaveLength(0);
     expect(terminalInstances).toHaveLength(0);

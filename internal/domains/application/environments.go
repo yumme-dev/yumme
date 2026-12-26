@@ -88,10 +88,11 @@ func enrichAppEnvironments(tx *gorm.DB, workspaceID, applicationID, appName, spa
 		EnvironmentID string `gorm:"column:environment_id"`
 		Revision      int64  `gorm:"column:revision"`
 		Confirmed     bool   `gorm:"column:confirmed"`
+		RuntimeType   string `gorm:"column:runtime_type"`
 	}
 	var configRows []latestConfigRow
 	if err := tx.Raw(`
-		SELECT r.environment_id, r.revision, r.confirmed
+		SELECT r.environment_id, r.revision, r.confirmed, COALESCE(r.spec->>'type', '') AS runtime_type
 		FROM runtime_config_revisions r
 		INNER JOIN (
 			SELECT environment_id, MAX(revision) AS max_rev
@@ -126,6 +127,12 @@ func enrichAppEnvironments(tx *gorm.DB, workspaceID, applicationID, appName, spa
 
 	for _, seed := range seeds {
 		env := seed.Env
+		cfg, hasCfg := configsByEnv[env.ID]
+		// Only HTTP or unconfigured (default HTTP) environments expose a public default domain.
+		defaultDomain := ""
+		if !hasCfg || (cfg.RuntimeType != "TCP" && cfg.RuntimeType != "WORKER") {
+			defaultDomain = inventory.DefaultDomainForEnv(appName, seed.AddressSuffix, env)
+		}
 		view := AppEnvironmentView{
 			EnvironmentID:   env.ID,
 			EnvironmentSlug: env.Slug,
@@ -133,7 +140,7 @@ func enrichAppEnvironments(tx *gorm.DB, workspaceID, applicationID, appName, spa
 			ClusterID:       env.DefaultClusterID,
 			ClusterName:     env.DefaultClusterName,
 			AddressSuffix:   seed.AddressSuffix,
-			DefaultDomain:   inventory.DefaultDomainForEnv(appName, seed.AddressSuffix, env),
+			DefaultDomain:   defaultDomain,
 			InternalHost:    catalog.InternalHostForEnv(appName, env.Slug, spaceSlug),
 			Status:          seed.Status,
 			ObservedState:   "NOT_DEPLOYED",
@@ -149,7 +156,7 @@ func enrichAppEnvironments(tx *gorm.DB, workspaceID, applicationID, appName, spa
 			view.ReadyReplicas = st.ReadyReplicas
 		}
 
-		if cfg, ok := configsByEnv[env.ID]; ok {
+		if hasCfg {
 			view.LatestConfigRevision = cfg.Revision
 			view.LatestConfigConfirmed = cfg.Confirmed
 		}

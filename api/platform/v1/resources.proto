@@ -47,6 +47,7 @@ message Workspace {
   string id = 1; string name = 2; string slug = 3; string description = 4;
   string status = 5; int64 revision = 6; string role = 7; repeated string capabilities = 8;
   string created_at = 9; string updated_at = 10;
+  int32 active_application_count = 11;
 }
 message ApplicationRuntimeSummary {
   string runtime_type = 1;
@@ -63,6 +64,7 @@ message ApplicationRuntimeSummary {
   string internal_host = 12;
   int32 service_port = 13;
   repeated RuntimePort extra_ports = 14;
+  bool backup_supported = 15;
 }
 message Application {
   string id = 1; string workspace_id = 2; string name = 3; string description = 4;

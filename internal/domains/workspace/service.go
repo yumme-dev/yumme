@@ -86,6 +86,31 @@ func conflict(err error) error {
 	return err
 }
 
+// activeApplicationCounts returns active application counts per workspace in a
+// single grouped query so List avoids N+1 database round trips.
+func activeApplicationCounts(tx *gorm.DB, workspaceIDs []string) (map[string]int32, error) {
+	counts := make(map[string]int32, len(workspaceIDs))
+	if len(workspaceIDs) == 0 {
+		return counts, nil
+	}
+	var rows []struct {
+		WorkspaceID string `gorm:"column:workspace_id"`
+		Count       int32  `gorm:"column:count"`
+	}
+	err := tx.Model(&model.Application{}).
+		Select("workspace_id, COUNT(*) AS count").
+		Where("workspace_id IN ? AND status = ?", workspaceIDs, model.ResourceActive).
+		Group("workspace_id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		counts[row.WorkspaceID] = row.Count
+	}
+	return counts, nil
+}
+
 func (s *Service) List(ctx context.Context, supplied authorization.Principal, limit int, cursor string) (Page, error) {
 	result := Page{Items: make([]View, 0)}
 	scope := "workspaces:" + supplied.UserID + ":" + supplied.TokenID
@@ -109,12 +134,22 @@ func (s *Service) List(ctx context.Context, supplied authorization.Principal, li
 			result.NextCursor = store.NextCursor(scope, values[limit-1].ID)
 			values = values[:limit]
 		}
+		ids := make([]string, len(values))
+		for i, value := range values {
+			ids[i] = value.ID
+		}
+		counts, err := activeApplicationCounts(tx, ids)
+		if err != nil {
+			return err
+		}
 		for _, value := range values {
 			role, err := s.Access.WorkspaceRole(tx, p, value.ID)
 			if err != nil {
 				return err
 			}
-			result.Items = append(result.Items, view(value, role, p))
+			item := view(value, role, p)
+			item.ActiveApplicationCount = counts[value.ID]
+			result.Items = append(result.Items, item)
 		}
 		return nil
 	})
@@ -150,7 +185,12 @@ func (s *Service) Get(ctx context.Context, p authorization.Principal, id, slug s
 		if err := tx.First(&value, "id = ?", locator).Error; err != nil {
 			return err
 		}
+		counts, err := activeApplicationCounts(tx, []string{value.ID})
+		if err != nil {
+			return err
+		}
 		result = view(value, role, current)
+		result.ActiveApplicationCount = counts[value.ID]
 		return nil
 	})
 	return result, err
@@ -243,7 +283,12 @@ func (s *Service) Update(ctx context.Context, p authorization.Principal, id stri
 		if err != nil {
 			return err
 		}
+		counts, err := activeApplicationCounts(tx, []string{value.ID})
+		if err != nil {
+			return err
+		}
 		result = view(value, role, current)
+		result.ActiveApplicationCount = counts[value.ID]
 		return nil
 	})
 	return result, err

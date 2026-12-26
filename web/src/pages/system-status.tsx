@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, Copy, RefreshCw, Rocket, ScrollText, Search } from "lucide-react";
 import { toast } from "sonner";
@@ -50,7 +51,10 @@ function componentStatusMeta(item: SystemComponent): { label: string; tone: Stat
   return { label: item.phase || "异常", tone: "danger" };
 }
 
-// Trims a git commit to the conventional 7-character short hash for display.
+// Normalize legacy control-plane "platform runtime node" wording to the current "cluster" term.
+function normalizeClusterReason(reason: string): string {
+  return reason.replace(/平台运行节点/g, "集群").replace("请先配置集群。", "请先接入集群并完成注册。");
+}
 function shortCommit(commit: string): string {
   return commit.slice(0, 7);
 }
@@ -207,7 +211,14 @@ export function SystemStatusPage() {
                   <span>暂无版本检查结果</span>
                 )}
                 {upgrade && !upgrade.workerReady && (
-                  <span>升级通道未就绪：{upgrade.workerReason || "worker 尚未接入，暂无法执行自升级"}</span>
+                  <span className="inline-flex flex-wrap items-center gap-1.5">
+                    <span>
+                      升级通道未就绪：{normalizeClusterReason(upgrade.workerReason || "集群 worker 尚未接入，暂无法执行自升级")}
+                    </span>
+                    <Link className="text-link font-medium" to="/platform/clusters">
+                      前往集群管理 →
+                    </Link>
+                  </span>
                 )}
               </div>
             </div>
@@ -259,12 +270,23 @@ export function SystemStatusPage() {
 
         <QueryState query={query} fallback={<TableSkeleton rows={6} cols={6} />}>
           {query.data?.reason ? (
-            <Notice>{query.data.reason}</Notice>
+            <div className="space-y-3">
+              <Notice>{normalizeClusterReason(query.data.reason)}</Notice>
+              <div>
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/platform/clusters">前往集群管理 →</Link>
+                </Button>
+              </div>
+            </div>
           ) : components.length === 0 ? (
             <Empty
               title="未发现平台系统组件"
               description="当前执行集群的 yumme-system 命名空间暂无运行中的 Pod（控制面外迁或尚未容器化部署时属正常情况）。"
-            />
+            >
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/platform/clusters">前往集群管理 →</Link>
+              </Button>
+            </Empty>
           ) : (
             <>
               {query.data?.truncated && (

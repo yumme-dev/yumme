@@ -34,7 +34,15 @@ func (h *AuditHandler) ListAuditEvents(ctx context.Context, req *connect.Request
 	if err != nil {
 		return nil, RPCError(h.log, err)
 	}
-	page, err := h.service.List(ctx, principal, req.Msg.WorkspaceId, int(req.Msg.Limit), req.Msg.Cursor)
+	page, err := h.service.ListFiltered(ctx, principal, audit.ListFilter{
+		WorkspaceID: req.Msg.WorkspaceId,
+		Limit:       int(req.Msg.Limit),
+		Cursor:      req.Msg.Cursor,
+		Action:      req.Msg.Action,
+		Result:      req.Msg.Result,
+		Actor:       req.Msg.Actor,
+		TraceID:     req.Msg.TraceId,
+	})
 	if err != nil {
 		return nil, RPCError(h.log, err)
 	}

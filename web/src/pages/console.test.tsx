@@ -350,9 +350,10 @@ describe("正式页面权限与作用域", () => {
     mount("/platform/users", true);
     const user = userEvent.setup();
 
-    // 最后一位正常全局管理员不可直接取消或停用。
+    // Guard the last active instance admin from being demoted or disabled in both the table row and edit dialog.
     const table = await screen.findByRole("table", { name: "实例用户" });
     const adminRow = within(table).getByRole("row", { name: /user-current/ });
+    expect((within(adminRow).getByRole("button", { name: "停用" }) as HTMLButtonElement).disabled).toBe(true);
     await user.click(within(adminRow).getByRole("button", { name: "编辑" }));
     const adminDialog = await screen.findByRole("dialog");
     expect((within(adminDialog).getByRole("switch", { name: "全局管理员" }) as HTMLButtonElement).disabled).toBe(true);
@@ -368,6 +369,49 @@ describe("正式页面权限与作用域", () => {
     await user.click(adminSwitch);
     await user.click(within(memberDialog).getByRole("button", { name: "保存更改" }));
     expect(setAdmin).toHaveBeenCalledWith({ userId: "user-member", instanceAdmin: true });
+  });
+  it("全局管理用户与工作空间列表支持按关键词筛选和清空", async () => {
+    vi.spyOn(platform, "externalLoginEnabled").mockResolvedValue(false);
+    vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => ({
+      stream: false,
+      service: method.parent,
+      method,
+      header: new Headers(),
+      trailer: new Headers(),
+      message: create(
+        method.output,
+        method.name === "ListUsers"
+          ? {
+              users: [
+                { id: "u1", username: "admin", status: "ACTIVE", instanceAdmin: true, authVersion: 1n },
+                { id: "u2", username: "alice", status: "DISABLED", instanceAdmin: false, authVersion: 1n },
+              ],
+            }
+          : method.name === "ListWorkspaces"
+            ? {
+                workspaces: [
+                  { id: "w1", slug: "core-apps", name: "核心业务", description: "在线服务", role: "instance_admin", activeApplicationCount: 3 },
+                ],
+              }
+            : {},
+      ),
+    }));
+    const user = userEvent.setup();
+    mount("/platform/users", true);
+    expect(await screen.findByText("alice")).toBeTruthy();
+    await user.type(screen.getByLabelText("筛选用户"), "no-such-user");
+    expect(await screen.findByText("没有匹配的用户")).toBeTruthy();
+    await user.click(screen.getAllByRole("button", { name: "清空筛选" })[0]);
+    expect(await screen.findByText("alice")).toBeTruthy();
+
+    cleanup();
+    mount("/platform/workspaces", true);
+    expect(await screen.findByText("核心业务")).toBeTruthy();
+    expect(screen.getByText("3")).toBeTruthy();
+    await user.type(screen.getByLabelText("筛选工作空间"), "zzz");
+    expect(await screen.findByText("没有匹配的工作空间")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "清空筛选" }));
+    expect(await screen.findByText("核心业务")).toBeTruthy();
   });
   it("应用成员与权限支持行内编辑显式成员角色并提交新角色", async () => {
     vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
@@ -486,6 +530,7 @@ describe("正式页面权限与作用域", () => {
     expect(reads).toEqual(["read", "read", "read"]);
     expect(within(retentionEditor).getByText("修订 v4")).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "安全设置" })).getByText("已存密钥")).toBeTruthy();
+    await userEvent.click(within(retentionEditor).getByRole("button", { name: "高级 JSON 视图" }));
     const textarea = within(retentionEditor).getByLabelText("设置内容（JSON 对象）") as HTMLTextAreaElement;
     expect(textarea.value).toBe('{\n  "days": 30\n}');
     // userEvent.type 会把花括号当作按键语法，JSON 文本改用 paste 写入。
@@ -572,5 +617,29 @@ describe("运行配置副本数", () => {
     expect(locked.disabled).toBe(true);
     expect(locked.value).toBe("1");
     expect(screen.getByText("挂载持久卷的应用暂仅支持 1 副本，避免 RWO 卷多节点挂载冲突")).toBeTruthy();
+  });
+
+  it("OIDC 添加身份源弹窗把启用与自动建户开关放在提交按钮之前", async () => {
+    vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => ({
+      stream: false,
+      service: method.parent,
+      method,
+      header: new Headers(),
+      trailer: new Headers(),
+      message: create(method.output, method.name === "ListOIDCProviders" ? { providers: [] } : {}),
+    }));
+    mount("/platform/oidc", true);
+    const user = userEvent.setup();
+    await screen.findByText("尚未配置 OIDC 身份源");
+    await user.click(screen.getByRole("button", { name: "添加身份源" }));
+    const dialog = await screen.findByRole("dialog");
+    const submit = within(dialog).getByRole("button", { name: "添加身份源" });
+    const enabledSwitch = within(dialog).getByRole("switch", { name: "启用该身份源" });
+    const autoProvisionSwitch = within(dialog).getByRole("switch", { name: "首次登录自动建户" });
+    expect(submit.closest("form")).toBeTruthy();
+    expect(enabledSwitch.closest("form")).toBe(submit.closest("form"));
+    expect(autoProvisionSwitch.closest("form")).toBe(submit.closest("form"));
+    expect(Boolean(enabledSwitch.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(autoProvisionSwitch.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 });

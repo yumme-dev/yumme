@@ -139,6 +139,7 @@ function TokensPage() {
         <DataForm
           submitLabel="创建令牌"
           toastSuccess="个人访问令牌已创建，请立即保存"
+          onCancel={() => setOpen(false)}
           fields={[
             { name: "name", label: "令牌名称", placeholder: "例如 laptop-cli", schema: required.max(100, "最多 100 字符") },
             {
@@ -171,16 +172,24 @@ function TokensPage() {
   return (
     <div className="stack">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0 max-w-2xl">
           <h2 className="text-lg font-semibold">个人访问令牌</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             适用于 API、CLI 与远程 MCP（/mcp），权限随账户角色变更实时生效。
           </p>
         </div>
-        {createDialog}
+        {(tokens.data?.tokens.length ?? 0) > 0 && createDialog}
       </div>
 
-      {secret && <SecretOnce value={secret} title="个人访问令牌已创建" onDismiss={() => setSecret("")} />}
+      {secret && (
+        <SecretOnce
+          value={secret}
+          title="个人访问令牌已创建"
+          copySnippet={`export YUMME_TOKEN='${secret.replaceAll("'", "'\\''")}'`}
+          copySnippetLabel="复制 export 命令"
+          onDismiss={() => setSecret("")}
+        />
+      )}
 
       <QueryState query={tokens} fallback={<TableSkeleton rows={3} cols={4} />}>
         {tokens.data?.tokens.length ? (
@@ -255,10 +264,7 @@ function TokensPage() {
             title="还没有个人访问令牌"
             description="创建个人访问令牌后，可直接用于 API、CLI 或远程 MCP（Bearer 认证）。"
           >
-            <Button size="sm" onClick={() => setOpen(true)}>
-              <Plus />
-              创建第一个令牌
-            </Button>
+            {createDialog}
           </Empty>
         )}
       </QueryState>

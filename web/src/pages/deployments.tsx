@@ -33,7 +33,7 @@ import {
 import { InventoryService } from "../gen/platform/v1/inventory_pb";
 import { RuntimeConfigService, type RuntimeConfigChange } from "../gen/platform/v1/runtime_config_pb";
 import { ApplicationService, type ApplicationDeployment } from "../gen/platform/v1/resources_pb";
-import { invalidateMethods, useRPC } from "../lib/queries";
+import { invalidateMethods, useRPC, useUser } from "../lib/queries";
 import { can, errorMessage, platform } from "../lib/platform";
 import { formatRelativeTime, shortValue } from "../lib/format";
 import {
@@ -127,15 +127,21 @@ export function deploySubNav(
   );
 }
 
+const TERMINAL_OP_STATES = new Set(["SUCCEEDED", "FAILED", "CANCELLED"]);
+const isOpActive = (state?: string) => Boolean(state && !TERMINAL_OP_STATES.has(state));
+
 // 默认进入「运行观测」视图：紧凑运行控制条 + 运行日志 + 基础监控；部署新版本通过聚焦 Modal 承接。
 export function DeploymentsPage() {
   const app = useApplication();
   const { activeEnvironment, activeEnvironmentId, activeEnvironmentSlug } = useApplicationEnvironment();
-  const { activeDeployment, activeDeploymentName, deployments, setDeploymentName } = useApplicationDeployment();
+  const { activeDeploymentName, deployments } = useApplicationDeployment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const search = useSearch({ strict: false }) as { artifactId?: string; deploy?: string };
   const navigate = useNavigate();
   const [deployOpen, setDeployOpen] = useState(Boolean(search.artifactId || search.deploy));
+  // Mount the lazy xterm.js terminal only after first activation, then keep it alive across tab switches.
+  const [terminalVisited, setTerminalVisited] = useState(false);
+  const [pollingStatus, setPollingStatus] = useState(false);
   const status = useRPC(
     DeploymentService.method.getRuntimeStatus,
     {
@@ -144,11 +150,28 @@ export function DeploymentsPage() {
       environmentId: activeEnvironmentId,
       deploymentName: activeDeploymentName,
     },
-    { enabled: can(app, "runtime:read"), refetchInterval: 5000 },
+    { enabled: can(app, "runtime:read"), refetchInterval: pollingStatus ? 5000 : false },
   );
   const statusData = status.data?.status;
-  // Discover live K8s pod instances from the same react-query cache entry the observation log
-  // card uses (identical default filters), so terminal pod selection adds no extra RPC.
+  const shouldPollStatus = Boolean(
+    statusData &&
+      (statusData.observedGeneration !== statusData.generation ||
+        (statusData.observedState !== "NOT_DEPLOYED" && statusData.observedState !== "STOPPED")),
+  );
+  useEffect(() => {
+    setPollingStatus(shouldPollStatus);
+  }, [shouldPollStatus]);
+  // Fetch live pods independently of logs:read once the terminal tab is opened; fall back to cached log pods.
+  const runtimePods = useRPC(
+    DeploymentService.method.listRuntimePods,
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+    },
+    { enabled: terminalVisited && can(app, "runtime:read") && isRuntimeActive(statusData) },
+  );
   const runtimeLogs = useRuntimeLogs(
     {
       workspaceId: app.workspaceId,
@@ -163,10 +186,11 @@ export function DeploymentsPage() {
     },
     { enabled: can(app, "logs:read") && isRuntimeActive(statusData) },
   );
-  const discoveredPods = useMemo(
-    () => [...new Set(runtimeLogs.data?.pods.map((p) => p.name).filter(Boolean) ?? [])],
-    [runtimeLogs.data],
-  );
+  const discoveredPods = useMemo(() => {
+    const primary = runtimePods.data?.pods.map((p) => p.name).filter(Boolean) ?? [];
+    if (primary.length > 0) return [...new Set(primary)];
+    return [...new Set(runtimeLogs.data?.pods.map((p) => p.name).filter(Boolean) ?? [])];
+  }, [runtimePods.data, runtimeLogs.data]);
 
   useEffect(() => {
     if (search.artifactId || search.deploy) setDeployOpen(true);
@@ -198,7 +222,13 @@ export function DeploymentsPage() {
           <QueryState query={status}>
             {statusData && <RuntimeControlBar status={statusData} />}
           </QueryState>
-          <Tabs defaultValue="telemetry" className="space-y-4">
+          <Tabs
+            defaultValue="telemetry"
+            className="space-y-4"
+            onValueChange={(value) => {
+              if (value === "terminal") setTerminalVisited(true);
+            }}
+          >
             <TabsList>
               <TabsTrigger value="telemetry">
                 <Activity className="size-3.5" aria-hidden="true" />
@@ -216,21 +246,23 @@ export function DeploymentsPage() {
                 statusPending={status.isPending}
               />
             </TabsContent>
-            <TabsContent value="terminal" className="mt-0">
-              <Suspense fallback={<Notice tone="info">正在加载容器终端…</Notice>}>
-                <LazyRuntimeTerminal
-                  key={`${activeEnvironmentId}:${activeDeploymentName}`}
-                  workspaceId={app.workspaceId}
-                  applicationId={app.id}
-                  environmentId={activeEnvironmentId}
-                  environmentSlug={activeEnvironmentSlug}
-                  deploymentName={activeDeploymentName}
-                  canExec={can(app, "runtime:write")}
-                  running={isRuntimeActive(statusData)}
-                  desiredReplicas={statusData?.desiredReplicas}
-                  pods={discoveredPods}
-                />
-              </Suspense>
+            <TabsContent value="terminal" forceMount className="mt-0 data-[state=inactive]:hidden">
+              {terminalVisited && (
+                <Suspense fallback={<Notice tone="info">正在加载容器终端…</Notice>}>
+                  <LazyRuntimeTerminal
+                    key={`${activeEnvironmentId}:${activeDeploymentName}`}
+                    workspaceId={app.workspaceId}
+                    applicationId={app.id}
+                    environmentId={activeEnvironmentId}
+                    environmentSlug={activeEnvironmentSlug}
+                    deploymentName={activeDeploymentName}
+                    canExec={can(app, "runtime:write")}
+                    running={isRuntimeActive(statusData)}
+                    desiredReplicas={statusData?.desiredReplicas}
+                    pods={discoveredPods}
+                  />
+                </Suspense>
+              )}
             </TabsContent>
           </Tabs>
         </>
@@ -238,7 +270,7 @@ export function DeploymentsPage() {
         <Notice>当前账户无运行观察权限，可切换上方「发布记录」查看历史发布。</Notice>
       )}
 
-      {deployments.length > 0 && <DeploymentsManagementSection />}
+      {deployments.length > 0 && <DeploymentsManagementSection runtimeType={app.summary?.runtimeType} />}
 
       {can(app, "deployment:write") && (
         <DeployModal
@@ -253,7 +285,7 @@ export function DeploymentsPage() {
 }
 
 // 本环境部署实例列表：切换、编辑与删除部署实例；数据来自部署上下文，不额外请求。
-function DeploymentsManagementSection() {
+function DeploymentsManagementSection({ runtimeType }: { runtimeType?: string }) {
   const app = useApplication();
   const workspace = useWorkspace();
   const { activeEnvironment } = useApplicationEnvironment();
@@ -332,11 +364,16 @@ function DeploymentsManagementSection() {
           {
             id: "address",
             title: "访问地址",
-            cell: (deployment) => (
-              <span className="break-all font-mono text-xs text-muted-foreground">
-                {deployment.defaultDomain || deployment.internalHost || "—"}
-              </span>
-            ),
+            cell: (deployment) => {
+              const normalizedType = runtimeType?.toUpperCase();
+              const address =
+                normalizedType === "WORKER"
+                  ? "—"
+                  : normalizedType === "TCP"
+                    ? deployment.internalHost || "—"
+                    : deployment.defaultDomain || deployment.internalHost || "—";
+              return <span className="break-all font-mono text-xs text-muted-foreground">{address}</span>;
+            },
           },
           ...(canManage
             ? [
@@ -617,6 +654,7 @@ export function DeploymentReleasesPage() {
   const [promoteTarget, setPromoteTarget] = useState<Release | null>(null);
   // Promote across environments or across deployment slots within the same environment.
   const canPromote = (environments.length > 1 || deployments.length > 1) && can(app, "deployment:write");
+  const [pollingReleases, setPollingReleases] = useState(false);
   const query = useRPC(
     DeploymentService.method.listDeployments,
     {
@@ -627,8 +665,12 @@ export function DeploymentReleasesPage() {
       limit: 24,
       cursor,
     },
-    { enabled: can(app, "deployment:read"), refetchInterval: 5000 },
+    { enabled: can(app, "deployment:read"), refetchInterval: pollingReleases ? 5000 : false },
   );
+  const hasActiveReleaseOp = Boolean(query.data?.deployments.some((item) => isOpActive(item.operation?.state)));
+  useEffect(() => {
+    setPollingReleases(hasActiveReleaseOp);
+  }, [hasActiveReleaseOp]);
 
   if (!can(app, "deployment:read")) return <Notice>没有读取发布记录的权限。</Notice>;
 
@@ -664,11 +706,13 @@ export function DeploymentReleasesPage() {
                           operationId: deployment.operation?.id ?? "",
                         }}
                       >
-                        {shortValue(deployment.operation?.id ?? "", 14, 6)}
+                        {shortValue(deployment.operation?.id ?? "", 14, 6)
+                          ? `操作 #${shortValue(deployment.operation?.id ?? "", 14, 6)}`
+                          : "—"}
                       </Link>
                       {deployment.release?.id && (
                         <div className="text-[11px] text-muted-foreground">
-                          <CopyableValue value={deployment.release.id} label="Release ID" head={10} tail={4} />
+                          <CopyableValue value={deployment.release.id} label="发布 ID" head={10} tail={4} />
                         </div>
                       )}
                     </div>
@@ -759,10 +803,16 @@ export function DeploymentReleasesPage() {
           <Empty
             icon={<History className="size-5" />}
             title="尚无发布记录"
-            description="完成镜像构建与产物校验后，即可绑定已确认的运行配置部署新版本。"
+            description={
+              app.deployMode === "IMAGE"
+                ? "填写外部 OCI 镜像引用并绑定已确认的运行配置，即可部署上线。"
+                : app.deployMode === "TEMPLATE"
+                  ? "确认运行配置后即可发起部署，系统将记录每次发布快照。"
+                  : "完成镜像构建与产物校验后，即可绑定已确认的运行配置部署新版本。"
+            }
           >
             <div className="flex flex-wrap justify-center gap-2">
-              {can(app, "build:read") && (
+              {app.deployMode !== "IMAGE" && app.deployMode !== "TEMPLATE" && can(app, "build:read") && (
                 <Button variant="outline" size="sm" asChild>
                   <Link
                     to="/w/$workspaceSlug/apps/$applicationSlug/builds"
@@ -814,6 +864,26 @@ function RuntimeControlBar({ status }: { status: RuntimeStatus }) {
     hasServing &&
     status.observedState !== "STOPPED" &&
     status.observedState !== "NOT_DEPLOYED";
+  const syncLabel = !hasServing
+    ? "尚未部署"
+    : status.observedGeneration === status.generation
+      ? "配置已同步"
+      : "同步中（等待 worker 上报）";
+  const startReason = !hasServing
+    ? "尚未部署，请先部署新版本"
+    : status.observedState !== "STOPPED"
+      ? "应用未处于停止状态，无需启动"
+      : undefined;
+  const restartReason = !hasServing
+    ? "尚未部署，请先部署新版本"
+    : status.observedState === "STOPPED"
+      ? "应用已停止，请先启动"
+      : undefined;
+  const stopReason = !hasServing
+    ? "尚未部署，无运行中的实例可停止"
+    : status.observedState === "STOPPED"
+      ? "应用已处于停止状态"
+      : undefined;
 
   return (
     <section className="section space-y-4">
@@ -846,8 +916,8 @@ function RuntimeControlBar({ status }: { status: RuntimeStatus }) {
               )}
             </span>
             {status.servingConfigRevision > 0n && <span>生效配置 v{status.servingConfigRevision.toString()}</span>}
-            <span>
-              代次 {status.observedGeneration.toString()} / {status.generation.toString()}
+            <span title={`观测代次 ${status.observedGeneration.toString()} / 期望代次 ${status.generation.toString()}`}>
+              同步状态：{syncLabel}
             </span>
             <span>
               最后观测：<RelativeTime value={status.lastObservedAt} fallback="尚无样本" />
@@ -858,22 +928,64 @@ function RuntimeControlBar({ status }: { status: RuntimeStatus }) {
         {(can(app, "runtime:write") || can(app, "deployment:write")) && (
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             {can(app, "runtime:write") && (
-              <Button variant="outline" size="sm" disabled={!canStart} onClick={() => setPendingAction("START")}>
-                <Play className="size-3.5" />
-                启动
-              </Button>
+              canStart ? (
+                <Button variant="outline" size="sm" onClick={() => setPendingAction("START")}>
+                  <Play className="size-3.5" />
+                  启动
+                </Button>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0}>
+                      <Button variant="outline" size="sm" disabled>
+                        <Play className="size-3.5" />
+                        启动
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{startReason}</TooltipContent>
+                </Tooltip>
+              )
             )}
             {can(app, "deployment:write") && (
-              <Button variant="outline" size="sm" disabled={!canRestart} onClick={() => setPendingAction("RESTART")}>
-                <RotateCcw className="size-3.5" />
-                重启
-              </Button>
+              canRestart ? (
+                <Button variant="outline" size="sm" onClick={() => setPendingAction("RESTART")}>
+                  <RotateCcw className="size-3.5" />
+                  重启
+                </Button>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0}>
+                      <Button variant="outline" size="sm" disabled>
+                        <RotateCcw className="size-3.5" />
+                        重启
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{restartReason}</TooltipContent>
+                </Tooltip>
+              )
             )}
             {can(app, "runtime:write") && (
-              <Button variant="destructive" size="sm" disabled={!canStop} onClick={() => setPendingAction("STOP")}>
-                <Square className="size-3.5" />
-                停止
-              </Button>
+              canStop ? (
+                <Button variant="destructive" size="sm" onClick={() => setPendingAction("STOP")}>
+                  <Square className="size-3.5" />
+                  停止
+                </Button>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0}>
+                      <Button variant="outline" size="sm" disabled>
+                        <Square className="size-3.5" />
+                        停止
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{stopReason}</TooltipContent>
+                </Tooltip>
+              )
             )}
           </div>
         )}
@@ -1016,7 +1128,10 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
   );
 }
 
-// 聚焦「部署新版本」Modal：自动下拉列出本应用已验证构建产物 + 自动预检与彩色配置 Diff。
+// Sentinel for selecting public images without attaching a private registry credential.
+const PUBLIC_REGISTRY_VALUE = "__public__";
+
+// Focused deploy modal with artifact/registry selectors, debounced auto-preflight, and config diff.
 function DeployModal({
   open,
   onOpenChange,
@@ -1028,6 +1143,7 @@ function DeployModal({
   initialArtifactId?: string;
   workspaceSlug: string;
 }) {
+  const user = useUser();
   const app = useApplication();
   const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
   const { activeDeploymentName } = useApplicationDeployment();
@@ -1067,8 +1183,11 @@ function DeployModal({
   );
 
   const [manualMode, setManualMode] = useState(false);
+  const [manualRegistryMode, setManualRegistryMode] = useState(false);
   const [artifactId, setArtifactId] = useState(initialArtifactId ?? "");
-  const [sourceMode, setSourceMode] = useState<"artifact" | "image">("artifact");
+  const defaultSourceMode: "artifact" | "image" =
+    initialArtifactId ? "artifact" : app.deployMode === "IMAGE" ? "image" : "artifact";
+  const [sourceMode, setSourceMode] = useState<"artifact" | "image">(defaultSourceMode);
   const [imageRef, setImageRef] = useState("");
   const [registryId, setRegistryId] = useState("");
   const [checking, setChecking] = useState(false);
@@ -1078,6 +1197,16 @@ function DeployModal({
   const [preflight, setPreflight] = useState<PreviewDeploymentResponse>();
   const [comparison, setComparison] = useState<{ revision: bigint; changes: RuntimeConfigChange[] }>();
   const idempotency = useRef({ fingerprint: "", key: "" });
+  const preflightSeq = useRef(0);
+  const autoTimer = useRef<number | undefined>(undefined);
+
+  // Only global admins can list platform registry connections; other roles fall back to manual ID input.
+  const registries = useRPC(
+    InventoryService.method.listRegistries,
+    { limit: 50, cursor: "" },
+    { enabled: open && sourceMode === "image" && user.instanceAdmin },
+  );
+  const availableRegistries = registries.data?.registries ?? [];
 
   useEffect(() => {
     if (!open) return;
@@ -1087,14 +1216,21 @@ function DeployModal({
     setComparison(undefined);
     setImageRef("");
     setRegistryId("");
+    setManualRegistryMode(false);
+    setSourceMode(defaultSourceMode);
     if (initialArtifactId) {
       setArtifactId(initialArtifactId);
     } else if (verifiedBuilds[0]?.artifact?.id) {
       setArtifactId((prev) => prev || verifiedBuilds[0].artifact!.id);
     }
-  }, [open, initialArtifactId, verifiedBuilds]);
+  }, [open, initialArtifactId, verifiedBuilds, defaultSourceMode]);
 
   async function runPreflight() {
+    if (autoTimer.current !== undefined) {
+      window.clearTimeout(autoTimer.current);
+      autoTimer.current = undefined;
+    }
+    const seq = ++preflightSeq.current;
     const trimmedArtifact = artifactId.trim();
     const trimmedImage = imageRef.trim();
     const trimmedRegistry = registryId.trim();
@@ -1134,6 +1270,7 @@ function DeployModal({
           runtime: true,
         }),
       ]);
+      if (seq !== preflightSeq.current) return;
       if (!status.status || !config.config || !execution.summary) {
         throw new Error("缺少最新运行状态、配置或平台策略，无法安全提交。");
       }
@@ -1186,15 +1323,36 @@ function DeployModal({
             })
           : undefined,
       ]);
+      if (seq !== preflightSeq.current) return;
       setPreflight(checked);
       setComparison(compared && { revision: baseRevision, changes: compared.changes });
       setRequest({ ...payload, idempotencyKey: idempotency.current.key });
     } catch (reason) {
-      setError(errorMessage(reason));
+      if (seq === preflightSeq.current) setError(errorMessage(reason));
     } finally {
-      setChecking(false);
+      if (seq === preflightSeq.current) setChecking(false);
     }
   }
+
+  // Debounced auto-preflight once inputs, confirmed config, and execution policy are all ready.
+  useEffect(() => {
+    if (!open || request || checking || error) return;
+    const readyConfig = Boolean(runtime.data?.config?.confirmed && (runtime.data.config.revision ?? 0n) > 0n);
+    const readyPolicy = Boolean(policy.data?.summary?.ready);
+    const hasTarget = sourceMode === "artifact" ? Boolean(artifactId.trim()) : Boolean(imageRef.trim());
+    if (!readyConfig || !readyPolicy || !hasTarget) return;
+    autoTimer.current = window.setTimeout(() => {
+      autoTimer.current = undefined;
+      void runPreflight();
+    }, 600);
+    return () => {
+      if (autoTimer.current !== undefined) {
+        window.clearTimeout(autoTimer.current);
+        autoTimer.current = undefined;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, sourceMode, artifactId, imageRef, registryId, runtime.data?.config?.confirmed, runtime.data?.config?.revision, policy.data?.summary?.ready, request, checking, error]);
 
   async function submitDeploy() {
     if (!request || submitting) return;
@@ -1248,6 +1406,15 @@ function DeployModal({
                 .join(" · ")}
               {policy.data.summary.defaultDomain && (
                 <span className="mt-0.5 block font-mono text-xs">默认地址：{policy.data.summary.defaultDomain}</span>
+              )}
+              {!policy.data.summary.ready && user.instanceAdmin && (
+                <Link
+                  className="text-link mt-1 inline-block text-xs font-medium"
+                  to="/platform/environments"
+                  onClick={() => onOpenChange(false)}
+                >
+                  前往全局环境与集群配置 →
+                </Link>
               )}
             </Notice>
           )}
@@ -1360,19 +1527,59 @@ function DeployModal({
                 </p>
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="deploy-registry-id">私有镜像仓库 ID（可选）</Label>
-                <Input
-                  id="deploy-registry-id"
-                  value={registryId}
-                  placeholder="留空使用公共镜像"
-                  className="font-mono text-xs"
-                  onChange={(event) => {
-                    setRegistryId(event.target.value);
-                    setRequest(undefined);
-                    setPreflight(undefined);
-                  }}
-                />
-                <p className="text-xs text-muted-foreground">公共镜像留空即可；私有镜像可选填已配置仓库 ID。</p>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="deploy-registry-id">
+                    {!manualRegistryMode && availableRegistries.length > 0 ? "私有镜像仓库（可选）" : "私有镜像仓库 ID（可选）"}
+                  </Label>
+                  {availableRegistries.length > 0 && (
+                    <button
+                      type="button"
+                      className="text-link text-xs"
+                      onClick={() => {
+                        setManualRegistryMode((prev) => !prev);
+                        setRequest(undefined);
+                        setPreflight(undefined);
+                      }}
+                    >
+                      {manualRegistryMode ? "从已配置仓库选择" : "手动输入仓库 ID"}
+                    </button>
+                  )}
+                </div>
+                {!manualRegistryMode && availableRegistries.length > 0 ? (
+                  <Select
+                    value={registryId || PUBLIC_REGISTRY_VALUE}
+                    onValueChange={(nextValue) => {
+                      setRegistryId(nextValue === PUBLIC_REGISTRY_VALUE ? "" : nextValue);
+                      setRequest(undefined);
+                      setPreflight(undefined);
+                    }}
+                  >
+                    <SelectTrigger id="deploy-registry-id">
+                      <SelectValue placeholder="公共镜像（不使用私有仓库）" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={PUBLIC_REGISTRY_VALUE}>公共镜像（不使用私有仓库）</SelectItem>
+                      {availableRegistries.map((reg) => (
+                        <SelectItem key={reg.id} value={reg.id}>
+                          {reg.name} ({reg.url})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Input
+                    id="deploy-registry-id"
+                    value={registryId}
+                    placeholder="留空使用公共镜像"
+                    className="font-mono text-xs"
+                    onChange={(event) => {
+                      setRegistryId(event.target.value);
+                      setRequest(undefined);
+                      setPreflight(undefined);
+                    }}
+                  />
+                )}
+                <p className="text-xs text-muted-foreground">公共镜像留空即可；私有镜像请选择或填写已配置仓库。</p>
               </div>
             </TabsContent>
           </Tabs>
@@ -1380,7 +1587,7 @@ function DeployModal({
           <div className="flex items-center gap-2">
             <Button
               type="button"
-              variant={request ? "outline" : "default"}
+              variant="outline"
               size="sm"
               disabled={checking || (sourceMode === "artifact" ? !artifactId.trim() : !imageRef.trim())}
               onClick={() => void runPreflight()}
@@ -1442,11 +1649,16 @@ export function DeploymentDetailPage() {
   const { activeEnvironment, environments } = useApplicationEnvironment();
   const { activeDeploymentName, deployments } = useApplicationDeployment();
   const { workspaceSlug, operationId } = useParams({ strict: false }) as { workspaceSlug: string; operationId: string };
+  const [pollingDetail, setPollingDetail] = useState(false);
   const query = useRPC(
     DeploymentService.method.getDeployment,
     { workspaceId: app.workspaceId, applicationId: app.id, operationId },
-    { enabled: can(app, "deployment:read"), refetchInterval: 4000 },
+    { enabled: can(app, "deployment:read"), refetchInterval: pollingDetail ? 4000 : false },
   );
+  const detailOpState = query.data?.deployment?.operation?.state;
+  useEffect(() => {
+    setPollingDetail(isOpActive(detailOpState));
+  }, [detailOpState]);
   const [rollbackOpen, setRollbackOpen] = useState(false);
   const [promoteOpen, setPromoteOpen] = useState(false);
   const deployment = query.data?.deployment;

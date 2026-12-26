@@ -138,3 +138,71 @@ func TestListAuditEventsScopeAndPagination(t *testing.T) {
 		}
 	}
 }
+
+func TestListAuditEventsFiltered(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+	at := time.Now().UTC().Truncate(time.Second)
+	space := "201"
+	fixtures := []any{
+		&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true},
+		&model.User{ID: "102", Username: "alice", PasswordHash: "hash"},
+		&model.Workspace{ID: space, Slug: "space-a", Name: "space-a"},
+		&model.WorkspaceMember{WorkspaceID: space, UserID: "102", Role: model.WorkspaceAdmin},
+		&model.AuditEvent{ID: "701", WorkspaceID: &space, Action: "workspace.update", ObjectType: "workspace", ObjectID: space, ActorID: "101", Result: "SUCCESS", TraceID: "trace-a", CreatedAt: at},
+		&model.AuditEvent{ID: "702", WorkspaceID: &space, Action: "application.terminal", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "DENIED", TraceID: "trace-b", CreatedAt: at},
+		&model.AuditEvent{ID: "703", WorkspaceID: &space, Action: "application.terminal", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "SUCCESS", TraceID: "trace-b", CreatedAt: at},
+		&model.AuditEvent{ID: "704", WorkspaceID: &space, Action: "instance.allocation.set", ObjectType: "allocation", ObjectID: "1", ActorID: "101", Result: "SUCCESS", TraceID: "trace-c", CreatedAt: at},
+	}
+	for _, row := range fixtures {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	access, err := authorization.NewAccess(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := audit.NewService(access)
+	ctx := context.Background()
+	root := authorization.Principal{UserID: "101", AuthVersion: 1}
+	alice := authorization.Principal{UserID: "102", AuthVersion: 1}
+
+	byAction, err := service.ListFiltered(ctx, root, audit.ListFilter{Action: "application.terminal", Limit: 10})
+	if err != nil || len(byAction.Events) != 2 || byAction.Events[0].ID != "703" || byAction.Events[1].ID != "702" {
+		t.Fatalf("action filter mismatch: %#v, %v", byAction, err)
+	}
+	byResult, err := service.ListFiltered(ctx, alice, audit.ListFilter{WorkspaceID: space, Result: "DENIED", Limit: 10})
+	if err != nil || len(byResult.Events) != 1 || byResult.Events[0].ID != "702" {
+		t.Fatalf("result filter mismatch: %#v, %v", byResult, err)
+	}
+	byActorID, err := service.ListFiltered(ctx, root, audit.ListFilter{Actor: "101", Limit: 10})
+	if err != nil || len(byActorID.Events) != 2 {
+		t.Fatalf("actor id filter mismatch: %#v, %v", byActorID, err)
+	}
+	byActorName, err := service.ListFiltered(ctx, root, audit.ListFilter{Actor: "ALICE", Limit: 10})
+	if err != nil || len(byActorName.Events) != 2 {
+		t.Fatalf("actor username filter mismatch: %#v, %v", byActorName, err)
+	}
+	byUnknownActor, err := service.ListFiltered(ctx, root, audit.ListFilter{Actor: "nobody", Limit: 10})
+	if err != nil || len(byUnknownActor.Events) != 0 {
+		t.Fatalf("unknown actor should return empty page without SQL cast error: %#v, %v", byUnknownActor, err)
+	}
+	byTrace, err := service.ListFiltered(ctx, root, audit.ListFilter{TraceID: "trace-b", Result: "SUCCESS", Limit: 10})
+	if err != nil || len(byTrace.Events) != 1 || byTrace.Events[0].ID != "703" {
+		t.Fatalf("combined trace+result filter mismatch: %#v, %v", byTrace, err)
+	}
+	// Workspace scope still blocks instance.* events even when explicitly filtered.
+	blocked, err := service.ListFiltered(ctx, alice, audit.ListFilter{WorkspaceID: space, Action: "instance.allocation.set", Limit: 10})
+	if err != nil || len(blocked.Events) != 0 {
+		t.Fatalf("workspace action filter must not leak instance events: %#v, %v", blocked, err)
+	}
+	// Cursor from outside the filtered set is rejected.
+	if _, err := service.ListFiltered(ctx, root, audit.ListFilter{Action: "workspace.update", Cursor: "702", Limit: 10}); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("out-of-filter cursor must be rejected: %v", err)
+	}
+	// Empty filter strings equal unfiltered scope.
+	all, err := service.ListFiltered(ctx, root, audit.ListFilter{Action: " ", Result: "", Actor: "", TraceID: "", Limit: 10})
+	if err != nil || len(all.Events) != 4 {
+		t.Fatalf("empty filters must return all events: %#v, %v", all, err)
+	}
+}

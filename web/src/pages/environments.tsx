@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Layers, Pencil, Plus, Star } from "lucide-react";
@@ -197,10 +198,12 @@ export function EnvironmentsPage() {
             管理部署环境与关联集群（支持多选，含一个默认集群）、构建集群、输出镜像仓库及默认根域名的绑定关系；默认环境作为应用初始部署目标，不可直接删除。
           </p>
         </div>
-        <Button size="sm" onClick={() => setCreateOpen(true)}>
-          <Plus />
-          新建环境
-        </Button>
+        {!(environmentsQuery.data && environments.length === 0) && (
+          <Button size="sm" onClick={() => setCreateOpen(true)}>
+            <Plus />
+            新建环境
+          </Button>
+        )}
       </div>
 
       <QueryState query={environmentsQuery} fallback={<TableSkeleton rows={3} cols={6} />}>
@@ -412,7 +415,13 @@ function EnvironmentFormFields({
       <div className="space-y-1.5">
         <Label>关联集群</Label>
         {clusters.length === 0 ? (
-          <p className="text-xs text-muted-foreground">暂无已登记集群，请先在集群管理中登记集群。</p>
+          <p className="text-xs text-muted-foreground">
+            暂无已登记集群，请先前往{" "}
+            <Link to="/platform/clusters" className="text-link font-medium">
+              集群管理
+            </Link>{" "}
+            登记并接入集群。
+          </p>
         ) : (
           <div className="grid gap-2 rounded-md border p-3 sm:grid-cols-2">
             {clusters.map((cluster) => (

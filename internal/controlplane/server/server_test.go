@@ -170,6 +170,9 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	if err != nil || duplicate.Msg.Application.Id != app {
 		t.Fatalf("应用幂等: %v", err)
 	}
+	if _, err := applications.CreateApplication(context.Background(), connect.NewRequest(&platformv1.CreateApplicationRequest{WorkspaceId: ws, Name: "gateway", IdempotencyKey: "create-gateway-dup"})); connect.CodeOf(err) != connect.CodeAlreadyExists {
+		t.Fatalf("duplicate application name expected AlreadyExists, got %v", err)
+	}
 	audit := platformv1connect.NewAuditServiceClient(client, base+"/api", csrf)
 	events, err := audit.ListAuditEvents(context.Background(), connect.NewRequest(&platformv1.ListAuditEventsRequest{WorkspaceId: ws}))
 	if err != nil {
@@ -1522,7 +1525,7 @@ func TestPlatformOpsRoutesWiredAndAdminGated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("管理员版本检查=%v", err)
 	}
-	if checked.Msg.LatestVersion != "v9.9.9" || checked.Msg.CheckError != "" || checked.Msg.WorkerReady || checked.Msg.WorkerReason != "请先配置平台运行节点。" {
+	if checked.Msg.LatestVersion != "v9.9.9" || checked.Msg.CheckError != "" || checked.Msg.WorkerReady || checked.Msg.WorkerReason != "请先接入集群并完成注册。" {
 		t.Fatalf("版本检查=%#v", checked.Msg)
 	}
 	if _, err = admin.PruneBuildCache(context.Background(), connect.NewRequest(&platformv1.PruneBuildCacheRequest{MachineName: "node-1"})); connect.CodeOf(err) != connect.CodeNotFound {

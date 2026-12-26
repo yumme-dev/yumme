@@ -287,6 +287,62 @@ describe("多环境切换、环境作用域与一键晋级", () => {
     });
   });
 
+  it("实例 0 环境冷启动时，启用环境弹窗提示先接入集群并创建环境", async () => {
+    mockTransport((method) => {
+      if (method === "ListApplicationEnvironments") return { environments: [] };
+      if (method === "ListEnvironments") return { environments: [] };
+      return undefined;
+    });
+    mount("/w/w1/apps/api");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "启用环境" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(/当前实例尚未配置任何集群或部署环境/)).toBeTruthy();
+    expect(within(dialog).getByRole("link", { name: "前往集群管理" })).toBeTruthy();
+    expect(within(dialog).getByRole("link", { name: "前往环境管理" })).toBeTruthy();
+  });
+
+  it("单环境单默认部署实例时收紧操作为下拉菜单，且不重复显示同名模板徽章", async () => {
+    mockTransport((method) => {
+      if (method === "GetApplication") {
+        return {
+          application: {
+            id: "a-pg",
+            workspaceId: "w1",
+            name: "postgres",
+            deployMode: "TEMPLATE",
+            templateId: "postgres",
+            capabilities: fullCapabilities,
+          },
+        };
+      }
+      if (method === "ListApplicationEnvironments") return { environments: [prodEnv] };
+      if (method === "ListApplicationDeployments") {
+        return {
+          deployments: [
+            {
+              id: "dep-1",
+              slug: "default",
+              name: "默认",
+              environmentId: "env-prod",
+              clusterName: "prod-k3s",
+            },
+          ],
+        };
+      }
+      return undefined;
+    });
+    mount("/w/w1/apps/postgres");
+    const manageBtn = await screen.findByRole("button", { name: "管理部署与环境" });
+    expect(screen.queryByRole("button", { name: "新建部署" })).toBeNull();
+    // Template badge with identical text to the app name should be suppressed.
+    expect(screen.getAllByText("postgres").length).toBeLessThanOrEqual(2); // breadcrumb + h1 only
+    const user = userEvent.setup();
+    await user.click(manageBtn);
+    expect(await screen.findByRole("menuitem", { name: "新建部署" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "启用环境" })).toBeTruthy();
+  });
+
   it("运行配置页将 URL 选中的环境 ID 透传到 GetRuntimeConfig、ResolveExecution 与 saveRuntimeConfig", async () => {
     const { calls } = mockTransport((method, req) => {
       if (method === "GetRuntimeConfig") {

@@ -213,6 +213,17 @@ func (s *Service) appendRuntimeMetric(ctx context.Context, input RuntimeMetricIn
 // the target cluster, Kubernetes namespace, and workload name required to fetch
 // runtime container logs on demand from a connected worker.
 func (s *Service) ResolveRuntimeLogTarget(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string) (RuntimeLogTarget, error) {
+	return s.resolveRuntimeTarget(ctx, p, ws, app, envIDOrSlug, deploymentSlug, authorization.LogsRead)
+}
+
+// ResolveRuntimePodTarget authorizes RuntimeRead on the application and
+// resolves the target cluster, Kubernetes namespace, and workload name required
+// to list live runtime pods without demanding logs:read.
+func (s *Service) ResolveRuntimePodTarget(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string) (RuntimeLogTarget, error) {
+	return s.resolveRuntimeTarget(ctx, p, ws, app, envIDOrSlug, deploymentSlug, authorization.RuntimeRead)
+}
+
+func (s *Service) resolveRuntimeTarget(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string, action authorization.Action) (RuntimeLogTarget, error) {
 	deploy, err := normalizeDeployment(deploymentSlug)
 	if err != nil {
 		return RuntimeLogTarget{}, err
@@ -223,7 +234,7 @@ func (s *Service) ResolveRuntimeLogTarget(ctx context.Context, p authorization.P
 		DeploymentName: deploy,
 	}
 	err = s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
-		appRow, _, err := s.access.Application(tx, current, ws, app, authorization.LogsRead)
+		appRow, _, err := s.access.Application(tx, current, ws, app, action)
 		if err != nil {
 			return err
 		}

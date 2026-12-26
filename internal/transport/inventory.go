@@ -116,7 +116,7 @@ func (h *InventoryHandler) ListClusterMachines(ctx context.Context, _ *connect.R
 	runtimeClusterID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, principal)
 	result := &platformv1.ListClusterMachinesResponse{}
 	if errors.Is(err, authorization.ErrNotFound) {
-		result.Reason = "请先配置平台运行节点。"
+		result.Reason = "请先接入集群并完成注册。"
 		return connect.NewResponse(result), nil
 	}
 	if err != nil {
@@ -473,7 +473,7 @@ func (h *InventoryHandler) ListSystemComponents(ctx context.Context, _ *connect.
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("当前实例已关闭系统组件观测"))
 	}
 	if errors.Is(err, authorization.ErrNotFound) {
-		result.Reason = "请先配置平台运行节点。"
+		result.Reason = "请先接入集群并完成注册。"
 		return connect.NewResponse(result), nil
 	}
 	if err != nil {
@@ -508,7 +508,7 @@ func (h *InventoryHandler) ReadSystemComponentLogs(ctx context.Context, r *conne
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("当前实例已关闭系统组件观测"))
 	}
 	if errors.Is(err, authorization.ErrNotFound) {
-		return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{Reason: "请先配置平台运行节点。"}), nil
+		return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{Reason: "请先接入集群并完成注册。"}), nil
 	}
 	if err != nil {
 		return nil, inventoryError(h.Log, err)

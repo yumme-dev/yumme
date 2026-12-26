@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file platform/v1/audit.proto.
  */
 export const file_platform_v1_audit: GenFile = /*@__PURE__*/
-  fileDesc("ChdwbGF0Zm9ybS92MS9hdWRpdC5wcm90bxILcGxhdGZvcm0udjEiTQoWTGlzdEF1ZGl0RXZlbnRzUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSDQoFbGltaXQYAiABKAUSDgoGY3Vyc29yGAMgASgJIvUBCgpBdWRpdEV2ZW50EgoKAmlkGAEgASgJEhQKDHdvcmtzcGFjZV9pZBgCIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgDIAEoCRIQCghhY3Rvcl9pZBgEIAEoCRIOCgZhY3Rpb24YBSABKAkSEwoLb2JqZWN0X3R5cGUYBiABKAkSEQoJb2JqZWN0X2lkGAcgASgJEg4KBnJlc3VsdBgIIAEoCRIQCgh0cmFjZV9pZBgJIAEoCRISCgpjcmVhdGVkX2F0GAogASgJEhYKDmFjdG9yX3VzZXJuYW1lGAsgASgJEhUKDW1ldGFkYXRhX2pzb24YDCABKAkiVwoXTGlzdEF1ZGl0RXZlbnRzUmVzcG9uc2USJwoGZXZlbnRzGAEgAygLMhcucGxhdGZvcm0udjEuQXVkaXRFdmVudBITCgtuZXh0X2N1cnNvchgCIAEoCTJsCgxBdWRpdFNlcnZpY2USXAoPTGlzdEF1ZGl0RXZlbnRzEiMucGxhdGZvcm0udjEuTGlzdEF1ZGl0RXZlbnRzUmVxdWVzdBokLnBsYXRmb3JtLnYxLkxpc3RBdWRpdEV2ZW50c1Jlc3BvbnNlQjpaOGdpdGh1Yi5jb20veXVtbWUtZGV2L3l1bW1lL2dlbi9nby9wbGF0Zm9ybS92MTtwbGF0Zm9ybXYxYgZwcm90bzM");
+  fileDesc("ChdwbGF0Zm9ybS92MS9hdWRpdC5wcm90bxILcGxhdGZvcm0udjEijgEKFkxpc3RBdWRpdEV2ZW50c1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEg0KBWxpbWl0GAIgASgFEg4KBmN1cnNvchgDIAEoCRIOCgZhY3Rpb24YBCABKAkSDgoGcmVzdWx0GAUgASgJEg0KBWFjdG9yGAYgASgJEhAKCHRyYWNlX2lkGAcgASgJIvUBCgpBdWRpdEV2ZW50EgoKAmlkGAEgASgJEhQKDHdvcmtzcGFjZV9pZBgCIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgDIAEoCRIQCghhY3Rvcl9pZBgEIAEoCRIOCgZhY3Rpb24YBSABKAkSEwoLb2JqZWN0X3R5cGUYBiABKAkSEQoJb2JqZWN0X2lkGAcgASgJEg4KBnJlc3VsdBgIIAEoCRIQCgh0cmFjZV9pZBgJIAEoCRISCgpjcmVhdGVkX2F0GAogASgJEhYKDmFjdG9yX3VzZXJuYW1lGAsgASgJEhUKDW1ldGFkYXRhX2pzb24YDCABKAkiVwoXTGlzdEF1ZGl0RXZlbnRzUmVzcG9uc2USJwoGZXZlbnRzGAEgAygLMhcucGxhdGZvcm0udjEuQXVkaXRFdmVudBITCgtuZXh0X2N1cnNvchgCIAEoCTJsCgxBdWRpdFNlcnZpY2USXAoPTGlzdEF1ZGl0RXZlbnRzEiMucGxhdGZvcm0udjEuTGlzdEF1ZGl0RXZlbnRzUmVxdWVzdBokLnBsYXRmb3JtLnYxLkxpc3RBdWRpdEV2ZW50c1Jlc3BvbnNlQjpaOGdpdGh1Yi5jb20veXVtbWUtZGV2L3l1bW1lL2dlbi9nby9wbGF0Zm9ybS92MTtwbGF0Zm9ybXYxYgZwcm90bzM");
 
 /**
  * @generated from message platform.v1.ListAuditEventsRequest
@@ -32,6 +32,30 @@ export type ListAuditEventsRequest = Message<"platform.v1.ListAuditEventsRequest
    * @generated from field: string cursor = 3;
    */
   cursor: string;
+
+  /**
+   * Optional exact-match filters; empty values are ignored.
+   *
+   * @generated from field: string action = 4;
+   */
+  action: string;
+
+  /**
+   * @generated from field: string result = 5;
+   */
+  result: string;
+
+  /**
+   * Matches either actor_id (when numeric ID) or resolved username.
+   *
+   * @generated from field: string actor = 6;
+   */
+  actor: string;
+
+  /**
+   * @generated from field: string trace_id = 7;
+   */
+  traceId: string;
 };
 
 /**

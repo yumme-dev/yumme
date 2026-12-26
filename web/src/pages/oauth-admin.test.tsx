@@ -107,7 +107,7 @@ describe("全局管理 OAuth 客户端", () => {
     await screen.findByText("partner-app");
     await user.click(screen.getByRole("button", { name: "注册客户端" }));
     await fillRegistration(user, "http://127.0.0.1:9/redirect");
-    await user.type(screen.getByLabelText("授权范围（空格或逗号分隔，可留空）"), "access");
+    await user.click(screen.getByRole("checkbox", { name: "授权范围 access" }));
     await user.click(screen.getByRole("button", { name: "登记客户端" }));
     expect(await screen.findByText("CLI 客户端")).toBeTruthy();
     expect(calls.ListOAuthClients.length).toBeGreaterThan(1);

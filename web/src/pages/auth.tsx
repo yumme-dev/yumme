@@ -259,6 +259,8 @@ function LoginForm({ onSuccess }: { onSuccess: () => Promise<void> }) {
           id={`${id}-username`}
           name="username"
           value={username}
+          placeholder="输入用户名"
+          autoFocus
           onChange={(event) => setUsername(event.target.value)}
           autoComplete="username"
           disabled={pending}
@@ -272,6 +274,7 @@ function LoginForm({ onSuccess }: { onSuccess: () => Promise<void> }) {
             name="password"
             type={showPassword ? "text" : "password"}
             value={password}
+            placeholder="输入密码"
             onChange={(event) => setPassword(event.target.value)}
             autoComplete="current-password"
             disabled={pending}

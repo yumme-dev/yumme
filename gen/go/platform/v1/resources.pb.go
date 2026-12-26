@@ -22,19 +22,20 @@ const (
 )
 
 type Workspace struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Slug          string                 `protobuf:"bytes,3,opt,name=slug,proto3" json:"slug,omitempty"`
-	Description   string                 `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
-	Status        string                 `protobuf:"bytes,5,opt,name=status,proto3" json:"status,omitempty"`
-	Revision      int64                  `protobuf:"varint,6,opt,name=revision,proto3" json:"revision,omitempty"`
-	Role          string                 `protobuf:"bytes,7,opt,name=role,proto3" json:"role,omitempty"`
-	Capabilities  []string               `protobuf:"bytes,8,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
-	CreatedAt     string                 `protobuf:"bytes,9,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	UpdatedAt     string                 `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	Id                     string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name                   string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Slug                   string                 `protobuf:"bytes,3,opt,name=slug,proto3" json:"slug,omitempty"`
+	Description            string                 `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
+	Status                 string                 `protobuf:"bytes,5,opt,name=status,proto3" json:"status,omitempty"`
+	Revision               int64                  `protobuf:"varint,6,opt,name=revision,proto3" json:"revision,omitempty"`
+	Role                   string                 `protobuf:"bytes,7,opt,name=role,proto3" json:"role,omitempty"`
+	Capabilities           []string               `protobuf:"bytes,8,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	CreatedAt              string                 `protobuf:"bytes,9,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt              string                 `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	ActiveApplicationCount int32                  `protobuf:"varint,11,opt,name=active_application_count,json=activeApplicationCount,proto3" json:"active_application_count,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *Workspace) Reset() {
@@ -137,6 +138,13 @@ func (x *Workspace) GetUpdatedAt() string {
 	return ""
 }
 
+func (x *Workspace) GetActiveApplicationCount() int32 {
+	if x != nil {
+		return x.ActiveApplicationCount
+	}
+	return 0
+}
+
 type ApplicationRuntimeSummary struct {
 	state                 protoimpl.MessageState `protogen:"open.v1"`
 	RuntimeType           string                 `protobuf:"bytes,1,opt,name=runtime_type,json=runtimeType,proto3" json:"runtime_type,omitempty"`
@@ -153,6 +161,7 @@ type ApplicationRuntimeSummary struct {
 	InternalHost          string                 `protobuf:"bytes,12,opt,name=internal_host,json=internalHost,proto3" json:"internal_host,omitempty"`
 	ServicePort           int32                  `protobuf:"varint,13,opt,name=service_port,json=servicePort,proto3" json:"service_port,omitempty"`
 	ExtraPorts            []*RuntimePort         `protobuf:"bytes,14,rep,name=extra_ports,json=extraPorts,proto3" json:"extra_ports,omitempty"`
+	BackupSupported       bool                   `protobuf:"varint,15,opt,name=backup_supported,json=backupSupported,proto3" json:"backup_supported,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -283,6 +292,13 @@ func (x *ApplicationRuntimeSummary) GetExtraPorts() []*RuntimePort {
 		return x.ExtraPorts
 	}
 	return nil
+}
+
+func (x *ApplicationRuntimeSummary) GetBackupSupported() bool {
+	if x != nil {
+		return x.BackupSupported
+	}
+	return false
 }
 
 type Application struct {
@@ -3921,7 +3937,7 @@ var File_platform_v1_resources_proto protoreflect.FileDescriptor
 
 const file_platform_v1_resources_proto_rawDesc = "" +
 	"\n" +
-	"\x1bplatform/v1/resources.proto\x12\vplatform.v1\x1a platform/v1/runtime_config.proto\"\x8f\x02\n" +
+	"\x1bplatform/v1/resources.proto\x12\vplatform.v1\x1a platform/v1/runtime_config.proto\"\xc9\x02\n" +
 	"\tWorkspace\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
@@ -3935,7 +3951,8 @@ const file_platform_v1_resources_proto_rawDesc = "" +
 	"created_at\x18\t \x01(\tR\tcreatedAt\x12\x1d\n" +
 	"\n" +
 	"updated_at\x18\n" +
-	" \x01(\tR\tupdatedAt\"\x83\x05\n" +
+	" \x01(\tR\tupdatedAt\x128\n" +
+	"\x18active_application_count\x18\v \x01(\x05R\x16activeApplicationCount\"\xae\x05\n" +
 	"\x19ApplicationRuntimeSummary\x12!\n" +
 	"\fruntime_type\x18\x01 \x01(\tR\vruntimeType\x12%\n" +
 	"\x0edefault_domain\x18\x02 \x01(\tR\rdefaultDomain\x12%\n" +
@@ -3954,7 +3971,8 @@ const file_platform_v1_resources_proto_rawDesc = "" +
 	"\rinternal_host\x18\f \x01(\tR\finternalHost\x12!\n" +
 	"\fservice_port\x18\r \x01(\x05R\vservicePort\x129\n" +
 	"\vextra_ports\x18\x0e \x03(\v2\x18.platform.v1.RuntimePortR\n" +
-	"extraPorts\"\xb0\x04\n" +
+	"extraPorts\x12)\n" +
+	"\x10backup_supported\x18\x0f \x01(\bR\x0fbackupSupported\"\xb0\x04\n" +
 	"\vApplication\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12\x12\n" +

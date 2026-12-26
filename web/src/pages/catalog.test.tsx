@@ -96,8 +96,10 @@ describe("统一创建应用（三模式）", () => {
     await user.click(await screen.findByRole("button", { name: "创建应用" }));
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("tab", { name: "模板部署" }));
-    // Template grid shows the template with a runtime badge; the sensitive auto-generated variable has no input.
+    // Template step 1 switches to step 2 config view once PostgreSQL is selected.
     await user.click(await within(dialog).findByRole("button", { name: /PostgreSQL/ }));
+    expect(await within(dialog).findByRole("button", { name: "更换模板" })).toBeTruthy();
+    expect(within(dialog).queryByRole("group", { name: "模板分类" })).toBeNull();
     const nameInput = (await within(dialog).findByLabelText("应用名称")) as HTMLInputElement;
     expect(nameInput.value).toBe("postgres");
     const dbInput = within(dialog).getByLabelText("默认数据库") as HTMLInputElement;
@@ -140,6 +142,20 @@ describe("统一创建应用（三模式）", () => {
     await user.click(within(dialog).getByRole("button", { name: "全部" }));
     expect(within(dialog).getByText("PostgreSQL")).toBeTruthy();
   });
+
+  it("源码与镜像页签使用独立名称状态，互不携带非法输入", async () => {
+    mockTransport();
+    mount("/w/w1/apps"); const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "创建应用" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("应用名称"), "Bad_Name");
+    await user.click(within(dialog).getByRole("tab", { name: "镜像直部署" }));
+    expect((within(dialog).getByLabelText("应用名称") as HTMLInputElement).value).toBe("");
+    await user.type(within(dialog).getByLabelText("应用名称"), "img-svc");
+    await user.click(within(dialog).getByRole("tab", { name: "源码部署" }));
+    expect((within(dialog).getByLabelText("应用名称") as HTMLInputElement).value).toBe("Bad_Name");
+    expect(within(dialog).getByRole("button", { name: "取消" })).toBeTruthy();
+  });
 });
 
 describe("空间应用列表与导航", () => {
@@ -165,20 +181,68 @@ describe("空间应用列表与导航", () => {
     expect(screen.queryByText("tcp-app")).toBeNull();
   });
 
-  it("模板与镜像应用隐藏「构建」导航，源码应用保留", async () => {
+  it("模板与镜像应用隐藏「构建」导航与头部「创建构建」按钮，源码应用保留", async () => {
     mockTransport({
-      GetApplication: { application: { id: "a1", workspaceId: "w1", name: "tpl-app", deployMode: "TEMPLATE", templateId: "redis", capabilities: ["build:read", "deployment:read", "config:read"] } },
+      GetApplication: { application: { id: "a1", workspaceId: "w1", name: "tpl-app", deployMode: "TEMPLATE", templateId: "redis", capabilities: ["build:read", "build:write", "deployment:read", "config:read", "runtime:read"], summary: { backupSupported: true } } },
     });
     mount("/w/w1/apps/tpl-app");
     expect(await screen.findByRole("link", { name: "部署与运行" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "构建" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "创建构建" })).toBeNull();
+    expect(screen.getByRole("link", { name: "备份与恢复" })).toBeTruthy();
     cleanup();
     vi.restoreAllMocks();
     mockTransport({
-      GetApplication: { application: { id: "a2", workspaceId: "w1", name: "src-app", deployMode: "SOURCE", capabilities: ["build:read", "deployment:read", "config:read"] } },
+      GetApplication: { application: { id: "a3", workspaceId: "w1", name: "grafana", deployMode: "TEMPLATE", templateId: "grafana", capabilities: ["build:read", "build:write", "deployment:read", "config:read", "runtime:read"], summary: { backupSupported: false } } },
+    });
+    mount("/w/w1/apps/grafana");
+    expect(await screen.findByRole("link", { name: "部署与运行" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "备份与恢复" })).toBeNull();
+    cleanup();
+    vi.restoreAllMocks();
+    mockTransport({
+      GetApplication: { application: { id: "a4", workspaceId: "w1", name: "img-app", deployMode: "IMAGE", capabilities: ["build:read", "build:write", "deployment:read", "deployment:write", "config:read", "runtime:read"] } },
+    });
+    mount("/w/w1/apps/img-app");
+    expect(await screen.findByText("快速上手：部署 OCI 镜像到此应用")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "创建构建" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "网页上传源码" })).toBeNull();
+    expect(screen.getByRole("link", { name: "部署镜像" })).toBeTruthy();
+    cleanup();
+    vi.restoreAllMocks();
+    mockTransport({
+      GetApplication: { application: { id: "a2", workspaceId: "w1", name: "src-app", deployMode: "SOURCE", capabilities: ["build:read", "build:write", "deployment:read", "config:read"] } },
     });
     mount("/w/w1/apps/src-app");
     expect(await screen.findByRole("link", { name: "构建" })).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "创建构建" }).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("TCP 内网服务头部隐藏公网域名与「访问应用」，改展内网地址", async () => {
+    mockTransport({
+      GetApplication: {
+        application: {
+          id: "a-tcp",
+          workspaceId: "w1",
+          name: "pg",
+          deployMode: "TEMPLATE",
+          templateId: "postgres",
+          capabilities: ["runtime:read", "deployment:read"],
+          summary: {
+            runtimeType: "TCP",
+            defaultDomain: "pg.apps.example.com",
+            internalHost: "pg-default.prod-w1.svc.cluster.local",
+            servicePort: 5432,
+            observedState: "RUNNING",
+          },
+        },
+      },
+    });
+    mount("/w/w1/apps/pg");
+    expect(await screen.findByText("pg-default.prod-w1.svc.cluster.local:5432")).toBeTruthy();
+    expect(screen.queryByText("pg.apps.example.com")).toBeNull();
+    expect(screen.queryByRole("link", { name: "访问应用" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "在新窗口打开应用地址" })).toBeNull();
   });
 });
 
@@ -227,6 +291,7 @@ describe("概览连接信息卡片", () => {
     expect(screen.getByText("console: 9001")).toBeTruthy();
     expect(screen.getByText("app", { selector: "dd" })).toBeTruthy();
     expect(screen.queryByText("real-secret")).toBeNull();
+    expect(screen.queryByRole("button", { name: "复制脱敏连接串" })).toBeNull();
     expect(screen.getByRole("button", { name: "查看连接凭据" })).toBeTruthy();
   });
 
@@ -245,6 +310,67 @@ describe("概览连接信息卡片", () => {
     await user.click(within(dialog).getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(screen.queryByText("postgresql://app:real-secret@pg-default:5432/app")).toBeNull());
     expect(screen.queryByText("real-secret")).toBeNull();
+  });
+});
+
+describe("首页与应用列表浏览效率", () => {
+  it("工作空间首页展示活跃应用数、支持列表切换与清空筛选", async () => {
+    mockTransport({
+      ListWorkspaces: {
+        workspaces: [
+          { id: "w1", slug: "core-apps", name: "核心业务", description: "核心服务", role: "admin", activeApplicationCount: 3 },
+        ],
+      },
+    });
+    mount("/"); const user = userEvent.setup();
+    expect(await screen.findByText("3 个应用")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "列表视图" }));
+    expect(screen.getByRole("table", { name: "工作空间列表" })).toBeTruthy();
+    await user.type(screen.getByLabelText("筛选工作空间"), "no-match");
+    expect(await screen.findByText("没有匹配的工作空间")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "清空筛选" }));
+    expect(await screen.findByText("核心业务")).toBeTruthy();
+  });
+
+  it("空间设置存在活跃应用时前置归档提示，成员管理支持按用户名搜索与清空筛选", async () => {
+    mockTransport({
+      GetWorkspace: {
+        workspace: { id: "w1", slug: "core-apps", name: "核心业务", role: "admin", revision: 1n, activeApplicationCount: 2, capabilities: ["workspace:read", "workspace:write"] },
+      },
+      ListWorkspaceMembers: {
+        members: [
+          { userId: "u1", username: "admin-user", userStatus: "ACTIVE", role: "admin", inheritsAllApplications: true },
+          { userId: "u2", username: "alice", userStatus: "ACTIVE", role: "member", applications: [] },
+        ],
+      },
+    });
+    mount("/w/core-apps/manage/settings");
+    expect(await screen.findByText("当前仍有 2 个活跃应用，请先归档全部应用后再归档工作空间。")).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getAllByRole("link", { name: "成员与授权" })[0]);
+    expect(await screen.findByText("alice")).toBeTruthy();
+    await user.type(screen.getByLabelText("筛选空间成员"), "alice");
+    expect(screen.queryByText("admin-user")).toBeNull();
+    expect(screen.getByText("alice")).toBeTruthy();
+    await user.type(screen.getByLabelText("筛选空间成员"), "-missing");
+    expect(await screen.findByText("没有匹配的空间成员")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "清空筛选" }));
+    expect(await screen.findByText("admin-user")).toBeTruthy();
+  });
+
+  it("应用设置导航单份 DOM 链接渲染，成员与权限页为继承成员提供空间管理直链", async () => {
+    mockTransport({
+      GetWorkspace: { workspace: { id: "w1", slug: "core-apps", name: "核心业务", capabilities: ["workspace:read", "workspace:write"] } },
+      GetApplication: { application: { id: "a1", workspaceId: "w1", name: "svc", deployMode: "SOURCE", capabilities: ["member:write", "config:write"] } },
+      ListApplicationMembers: {
+        members: [{ userId: "u1", username: "admin-user", userStatus: "ACTIVE", role: "admin", inherited: true }],
+      },
+    });
+    mount("/w/core-apps/apps/svc/settings/access");
+    const nav = await screen.findByRole("navigation", { name: "应用设置导航" });
+    expect(within(nav).getAllByRole("link", { name: "基本信息" })).toHaveLength(1);
+    expect(within(nav).getAllByRole("link", { name: "成员与权限" })).toHaveLength(1);
+    expect((await screen.findByRole("link", { name: "前往空间成员管理" })).getAttribute("href")).toBe("/w/core-apps/manage/members");
   });
 });
 

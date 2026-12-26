@@ -165,6 +165,30 @@ describe("全局管理 · 系统组件只读观测与日志", () => {
     );
     expect(await screen.findByText("此页面仅供全局管理员使用。")).toBeTruthy();
   });
+
+  it("未接入集群时规范化旧提示并提供前往集群管理直链", async () => {
+    mountSystemPage({
+      ListSystemComponents: () => ({ components: [], reason: "请先配置平台运行节点。" }),
+      CheckPlatformUpgrade: () => ({
+        currentVersion: "v0.3.0",
+        currentCommit: "",
+        latestVersion: "v0.3.0",
+        releaseUrl: "",
+        publishedAt: "",
+        upgradeAvailable: false,
+        checkDisabled: false,
+        checkError: "",
+        imagePrefix: "ghcr.io/yumme-dev",
+        workerReady: false,
+        workerReason: "请先配置平台运行节点。",
+      }),
+    });
+    expect(await screen.findByText("请先接入集群并完成注册。")).toBeTruthy();
+    expect(screen.queryByText(/平台运行节点/)).toBeNull();
+    const links = screen.getAllByRole("link", { name: /前往集群管理/ });
+    expect(links.length).toBeGreaterThanOrEqual(2);
+    expect(links[0]!.getAttribute("href")).toBe("/platform/clusters");
+  });
 });
 
 describe("全局管理 · 平台版本与一键自升级", () => {

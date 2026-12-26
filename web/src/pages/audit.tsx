@@ -1,16 +1,20 @@
-import { FileClock } from "lucide-react";
+import { FileClock, X } from "lucide-react";
 import { useState } from "react";
-import { DataTable, Empty, Notice, Pager, QueryState } from "../components/console-kit";
+import { DataTable, Empty, Pager, QueryState } from "../components/console-kit";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
+import { Input } from "../components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { CopyableValue } from "../components/copyable-value";
 import { RelativeTime } from "../components/relative-time";
 import { TableSkeleton } from "../components/skeletons";
 import { StatusFromMeta } from "../components/status-badge";
 import { AuditService } from "../gen/platform/v1/audit_pb";
 import { useRPC } from "../lib/queries";
-import { auditActionLabel, auditObjectTypeLabel, auditResultMeta } from "../lib/status";
+import { auditActionLabel, auditActionOptions, auditObjectTypeLabel, auditResultMeta } from "../lib/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
+
+const ALL_FILTER_VALUE = "__all__";
 
 // 空对象或空串视为无元数据；解析失败时仍按原文展示。
 function hasMetadata(metadataJson: string): boolean {
@@ -62,7 +66,36 @@ export function AuditEvents({
   cursor: string;
   onPage: (cursor: string) => void;
 }) {
-  const query = useRPC(AuditService.method.listAuditEvents, { workspaceId, limit: 24, cursor });
+  const [actor, setActor] = useState("");
+  const [action, setAction] = useState("");
+  const [result, setResult] = useState("");
+  const [traceId, setTraceId] = useState("");
+
+  const trimmedActor = actor.trim();
+  const trimmedTraceId = traceId.trim();
+  const hasFilters = Boolean(trimmedActor || action || result || trimmedTraceId);
+
+  const resetCursor = () => {
+    if (cursor) onPage("");
+  };
+
+  const clearFilters = () => {
+    setActor("");
+    setAction("");
+    setResult("");
+    setTraceId("");
+    resetCursor();
+  };
+
+  const query = useRPC(AuditService.method.listAuditEvents, {
+    workspaceId,
+    limit: 24,
+    cursor,
+    actor: trimmedActor,
+    action,
+    result,
+    traceId: trimmedTraceId,
+  });
   const title = workspaceId ? "空间审计" : "全局审计";
   return (
     <div className="stack">
@@ -71,6 +104,70 @@ export function AuditEvents({
         <p className="mt-1 text-sm text-muted-foreground">
           {workspaceId ? "仅记录本空间内的业务与成员授权操作。" : "记录实例全量管理、身份安全与业务变更审计事实。"}
         </p>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center" aria-label="审计筛选">
+        <Input
+          aria-label="按操作者筛选"
+          placeholder="操作者（用户名或 ID）"
+          value={actor}
+          onChange={(event) => {
+            setActor(event.target.value);
+            resetCursor();
+          }}
+          className="h-9 lg:w-48"
+        />
+        <Select
+          value={action || ALL_FILTER_VALUE}
+          onValueChange={(value) => {
+            setAction(value === ALL_FILTER_VALUE ? "" : value);
+            resetCursor();
+          }}
+        >
+          <SelectTrigger aria-label="按操作筛选" className="h-9 lg:w-52">
+            <SelectValue placeholder="全部操作" />
+          </SelectTrigger>
+          <SelectContent className="max-h-72">
+            <SelectItem value={ALL_FILTER_VALUE}>全部操作</SelectItem>
+            {auditActionOptions.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          value={result || ALL_FILTER_VALUE}
+          onValueChange={(value) => {
+            setResult(value === ALL_FILTER_VALUE ? "" : value);
+            resetCursor();
+          }}
+        >
+          <SelectTrigger aria-label="按结果筛选" className="h-9 lg:w-32">
+            <SelectValue placeholder="全部结果" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL_FILTER_VALUE}>全部结果</SelectItem>
+            <SelectItem value="SUCCESS">成功</SelectItem>
+            <SelectItem value="DENIED">已拒绝</SelectItem>
+            <SelectItem value="FAILED">失败</SelectItem>
+          </SelectContent>
+        </Select>
+        <Input
+          aria-label="按追踪 ID 筛选"
+          placeholder="追踪 ID"
+          value={traceId}
+          onChange={(event) => {
+            setTraceId(event.target.value);
+            resetCursor();
+          }}
+          className="h-9 font-mono text-xs lg:w-52"
+        />
+        {hasFilters && (
+          <Button type="button" variant="outline" size="sm" onClick={clearFilters} className="h-9 justify-center lg:w-auto">
+            <X className="size-3.5" aria-hidden="true" />
+            清空筛选
+          </Button>
+        )}
       </div>
       <QueryState query={query} fallback={<TableSkeleton rows={5} cols={5} />}>
         {query.data?.events.length ? (
@@ -153,9 +250,15 @@ export function AuditEvents({
         ) : (
           <Empty
             icon={<FileClock className="size-5" />}
-            title="暂无审计记录"
-            description="关键管理与业务变更操作产生后会在这里实时留痕。"
-          />
+            title={hasFilters ? "未找到符合条件的审计记录" : "暂无审计记录"}
+            description={hasFilters ? "请调整筛选条件或清空筛选后重试。" : "关键管理与业务变更操作产生后会在这里实时留痕。"}
+          >
+            {hasFilters && (
+              <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
+                清空筛选
+              </Button>
+            )}
+          </Empty>
         )}
       </QueryState>
     </div>

@@ -84,6 +84,8 @@ describe("数据库备份与恢复", () => {
     const notice = await screen.findByText(/当前应用不支持自动备份与恢复/);
     expect(notice.textContent).toContain("模板未声明数据库备份能力");
     expect(notice.textContent).toContain("PostgreSQL");
+    expect(notice.textContent).not.toContain("控制面返回原因");
+    expect(screen.getByRole("link", { name: "返回应用概览" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "定时备份策略" })).toBeNull();
     expect(screen.queryByRole("button", { name: "立即备份" })).toBeNull();
     expect(screen.queryByRole("button", { name: "保存策略" })).toBeNull();
@@ -170,5 +172,19 @@ describe("数据库备份与恢复", () => {
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认" }));
     expect(remove).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "w1", applicationId: "a1", backupId: "bk-1" }));
     expect(await screen.findByText("还没有备份记录")).toBeTruthy();
+  });
+
+  it("修改定时备份策略未保存时离开触发确认弹窗", async () => {
+    transport();
+    mount("/w/w1/apps/a1/backups");
+    await screen.findByRole("region", { name: "定时备份策略" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: "启用定时备份" }));
+    await user.click(screen.getByRole("link", { name: "概览" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("存在未保存的更改")).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "继续编辑" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("region", { name: "定时备份策略" })).toBeTruthy();
   });
 });

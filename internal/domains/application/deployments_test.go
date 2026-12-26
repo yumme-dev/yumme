@@ -796,3 +796,48 @@ func TestListDeploymentsOrderingEnrichmentAndSyntheticDefault(t *testing.T) {
 		t.Fatalf("outsider list = %v", err)
 	}
 }
+
+func TestListDeploymentsOmitsDefaultDomainForTCPAndWorker(t *testing.T) {
+	db, service, root, _ := fixture(t)
+	ctx := context.Background()
+	prod, _, _ := setupEnvironments(t, db, root)
+
+	app, err := service.Create(ctx, root, spaceAID, application.CreateInput{Name: "slots-svc", IdempotencyKey: "slots-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateDeployment(ctx, root, spaceAID, app.ID, application.CreateDeploymentInput{EnvironmentID: prod.ID, Slug: "worker", Name: "Worker"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateDeployment(ctx, root, spaceAID, app.ID, application.CreateDeploymentInput{EnvironmentID: prod.ID, Slug: "web", Name: "Web"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO runtime_config_revisions (workspace_id, application_id, environment_id, deployment_name, revision, confirmed, spec) VALUES
+		(?, ?, ?, 'default', 1, true, '{"type":"TCP"}'::jsonb),
+		(?, ?, ?, 'worker', 1, true, '{"type":"WORKER"}'::jsonb),
+		(?, ?, ?, 'web', 1, true, '{"type":"HTTP"}'::jsonb)`,
+		spaceAID, app.ID, prod.ID,
+		spaceAID, app.ID, prod.ID,
+		spaceAID, app.ID, prod.ID,
+	).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := service.ListDeployments(ctx, root, spaceAID, app.ID, prod.ID)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("ListDeployments = %#v, %v", list, err)
+	}
+	bySlug := make(map[string]application.AppDeploymentView, len(list))
+	for _, slot := range list {
+		bySlug[slot.Slug] = slot
+	}
+	if bySlug["default"].DefaultDomain != "" {
+		t.Fatalf("TCP deployment must not expose DefaultDomain, got %q", bySlug["default"].DefaultDomain)
+	}
+	if bySlug["worker"].DefaultDomain != "" {
+		t.Fatalf("WORKER deployment must not expose DefaultDomain, got %q", bySlug["worker"].DefaultDomain)
+	}
+	if bySlug["web"].DefaultDomain == "" {
+		t.Fatalf("HTTP deployment must expose DefaultDomain")
+	}
+}

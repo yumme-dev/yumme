@@ -178,7 +178,9 @@ export function ClusterMachines() {
       </div>
       <QueryState query={query} fallback={<TableSkeleton rows={2} cols={6} />}>
         {query.data?.reason ? (
-          <Notice>{query.data.reason}</Notice>
+          <Notice>
+            {query.data.reason.replace(/平台运行节点/g, "集群").replace("请先配置集群。", "请先在上方登记集群并完成 worker 注册连接。")}
+          </Notice>
         ) : (
           <>
             {query.data?.truncated && <Notice tone="warning">集群节点超过单次上报上限，当前显示前 256 台。</Notice>}

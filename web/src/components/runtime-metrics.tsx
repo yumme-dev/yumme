@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, RefreshCw } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ReferenceLine, XAxis, YAxis } from "recharts";
 import { RuntimeConfigService } from "../gen/platform/v1/runtime_config_pb";
 import { useApplication, useApplicationDeployment, useApplicationEnvironment } from "../pages/workspaces";
@@ -73,19 +73,33 @@ export function RuntimeMetricsCard() {
             {series && series.podCount > 1 ? `；当前 ${series.podCount} 个 Pod 按秒对齐求和` : ""}，不补零造点。
           </p>
         </div>
-        <Tabs value={String(windowMinutes)} onValueChange={(value) => setWindowMinutes(Number(value))}>
-          <TabsList aria-label="监控时间窗口" className="h-auto max-w-full flex-wrap">
-            {metricWindows.map((option) => (
-              <TabsTrigger
-                key={option.minutes}
-                value={String(option.minutes)}
-                className="whitespace-nowrap px-2.5 text-xs"
-              >
-                {option.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
+        <div className="flex flex-wrap items-center gap-2">
+          <Tabs value={String(windowMinutes)} onValueChange={(value) => setWindowMinutes(Number(value))}>
+            <TabsList aria-label="监控时间窗口" className="h-auto max-w-full flex-wrap">
+              {metricWindows.map((option) => (
+                <TabsTrigger
+                  key={option.minutes}
+                  value={String(option.minutes)}
+                  className="whitespace-nowrap px-2.5 text-xs"
+                >
+                  {option.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label="刷新监控数据"
+            className="h-8 gap-1.5"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            <RefreshCw className={`size-3.5 ${query.isFetching && !query.isPending ? "motion-safe:animate-spin" : ""}`} />
+            刷新
+          </Button>
+        </div>
       </div>
 
       <div>
@@ -117,7 +131,9 @@ export function RuntimeMetricsCard() {
                 <div>
                   <h4 className="text-sm font-semibold">CPU</h4>
                   <p className="text-[11px] text-muted-foreground">
-                    {cpuLimit > 0 ? `配额上限 ${formatMilliCores(cpuLimit)}` : "窗口内纳秒消耗换算毫核"}
+                    {cpuLimit > 0
+                      ? `配额上限 ${formatMilliCores(cpuLimit)}${latest ? ` · 当前 ${Math.round((latest.cpu / cpuLimit) * 100)}%` : ""}`
+                      : "窗口内纳秒消耗换算毫核"}
                   </p>
                 </div>
                 {latest && (
@@ -197,7 +213,9 @@ export function RuntimeMetricsCard() {
                 <div>
                   <h4 className="text-sm font-semibold">内存</h4>
                   <p className="text-[11px] text-muted-foreground">
-                    {memLimit > 0 ? `配额上限 ${formatMib(memLimit)}` : "工作集（MiB）"}
+                    {memLimit > 0
+                      ? `配额上限 ${formatMib(memLimit)}${latest ? ` · 当前 ${Math.round((latest.memory / memLimit) * 100)}%` : ""}`
+                      : "工作集（MiB）"}
                   </p>
                 </div>
                 {latest && (

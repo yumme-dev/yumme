@@ -16,7 +16,7 @@ import {
   runtimeStateMeta,
   runtimeTypeLabel,
 } from "../lib/status";
-import { useApplication, useApplicationDeployment, useApplicationEnvironment } from "./workspaces";
+import { contextSearchParams, useApplication, useApplicationDeployment, useApplicationEnvironment } from "./workspaces";
 import { buildMethodName, buildMethodOf, buildStage } from "./builds";
 import { Notice, QueryState } from "../components/console-kit";
 import { CopyButton, CopyableValue } from "../components/copyable-value";
@@ -25,6 +25,12 @@ import { HelpTip, StatusFromMeta } from "../components/status-badge";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
+
+// Adds a semantic label prefix only for bare numeric IDs so users do not see isolated digits.
+function prefixedIdDisplay(prefix: string, id: string): string | undefined {
+  if (!id) return undefined;
+  return /^\d+$/.test(id) ? `${prefix} #${id}` : undefined;
+}
 
 export function ApplicationOverview() {
   const app = useApplication();
@@ -71,8 +77,11 @@ export function ApplicationOverview() {
   const hasPendingConfig = servingConfigRev > 0n && latestConfigRev > servingConfigRev;
   const envBadgeLabel = activeEnvironment
     ? `${activeEnvironment.environmentName} (${activeEnvironment.environmentSlug})`
-    : activeEnvironmentSlug;
+    : "";
+  const contextSearch = contextSearchParams(activeEnvironment, activeDeploymentName);
   const isDeployed = !!status?.servingReleaseId || (status?.observedState && status.observedState !== "NOT_DEPLOYED");
+  const isImageApp = app.deployMode === "IMAGE";
+  const isTemplateApp = app.deployMode === "TEMPLATE";
   const cliUse = `yumme use ${workspaceSlug}/${app.name}`;
 
   return (
@@ -86,7 +95,11 @@ export function ApplicationOverview() {
             </span>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" asChild>
-                <Link to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config" params={params}>
+                <Link
+                  to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                  params={params}
+                  search={contextSearch as never}
+                >
                   查看差异
                 </Link>
               </Button>
@@ -95,7 +108,7 @@ export function ApplicationOverview() {
                   <Link
                     to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
                     params={params}
-                    search={{ deploy: "1" } as never}
+                    search={{ deploy: "open", ...contextSearch } as never}
                   >
                     立即部署
                   </Link>
@@ -130,7 +143,13 @@ export function ApplicationOverview() {
                         "已记录构建结果"}{" "}
                       · <RelativeTime value={latestBuild.createdAt} />
                     </p>
-                    <CopyableValue value={latestBuild.id} label="构建 ID" head={10} tail={4} />
+                    <CopyableValue
+                      value={latestBuild.id}
+                      display={prefixedIdDisplay("构建", latestBuild.id)}
+                      label="构建 ID"
+                      head={10}
+                      tail={4}
+                    />
                   </div>
                 ) : (
                   <p className="text-sm text-muted-foreground">尚无构建记录。</p>
@@ -178,7 +197,13 @@ export function ApplicationOverview() {
                       <RelativeTime value={latestRelease.operation?.createdAt} />
                     </p>
                     {latestRelease.release?.id && (
-                      <CopyableValue value={latestRelease.release.id} label="Release ID" head={10} tail={4} />
+                      <CopyableValue
+                        value={latestRelease.release.id}
+                        display={prefixedIdDisplay("发布", latestRelease.release.id)}
+                        label="发布 ID"
+                        head={10}
+                        tail={4}
+                      />
                     )}
                   </div>
                 ) : (
@@ -195,6 +220,7 @@ export function ApplicationOverview() {
                 className="text-link inline-flex items-center gap-1 text-xs font-medium"
                 to="/w/$workspaceSlug/apps/$applicationSlug/deployments/releases"
                 params={params}
+                search={contextSearch as never}
               >
                 查看发布记录
                 <ArrowRight className="size-3.5" />
@@ -222,6 +248,7 @@ export function ApplicationOverview() {
                   <Link
                     to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
                     params={params}
+                    search={contextSearch as never}
                     className="inline-flex"
                     aria-label={`查看全部 ${deployments.length} 个部署实例`}
                   >
@@ -242,7 +269,13 @@ export function ApplicationOverview() {
                     <p className="text-xs text-muted-foreground">
                       服务版本：
                       {status.servingReleaseId ? (
-                        <CopyableValue value={status.servingReleaseId} label="服务版本 ID" head={10} tail={4} />
+                        <CopyableValue
+                          value={status.servingReleaseId}
+                          display={prefixedIdDisplay("发布", status.servingReleaseId)}
+                          label="服务版本 ID"
+                          head={10}
+                          tail={4}
+                        />
                       ) : (
                         <span>无已确认版本</span>
                       )}
@@ -265,6 +298,7 @@ export function ApplicationOverview() {
                 className="text-link inline-flex items-center gap-1 text-xs font-medium"
                 to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
                 params={params}
+                search={contextSearch as never}
               >
                 查看日志与监控
                 <ArrowRight className="size-3.5" />
@@ -280,61 +314,140 @@ export function ApplicationOverview() {
       <div className="grid items-start gap-4 lg:grid-cols-3">
         <section className="section space-y-4 lg:col-span-2">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="section-title">{isDeployed ? "快速操作与运行观测" : "快速上手：把源码部署到此应用"}</h2>
+            <h2 className="section-title">
+              {isDeployed
+                ? "快速操作与运行观测"
+                : isImageApp
+                  ? "快速上手：部署 OCI 镜像到此应用"
+                  : isTemplateApp
+                    ? "快速上手：管理模板应用"
+                    : "快速上手：把源码部署到此应用"}
+            </h2>
             {!isDeployed && <Badge variant="secondary">冷启动引导</Badge>}
           </div>
 
           {!isDeployed ? (
-            <div className="space-y-4">
-              <p className="text-sm text-muted-foreground">
-                推荐使用 CLI 从本地代码目录一键打包构建并部署，也可以直接在控制台上传源码压缩包。
-              </p>
-              <div className="space-y-2 rounded-lg border bg-surface-subtle/60 p-3.5">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <Terminal className="size-3.5" aria-hidden="true" />
-                  命令行快速部署
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
-                  <code className="break-all text-xs">{cliUse}</code>
-                  <CopyButton value={cliUse} label="CLI 绑定命令" />
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
-                  <code className="break-all text-xs">yumme deploy --dry-run &amp;&amp; yumme deploy</code>
-                  <CopyButton value="yumme deploy --dry-run && yumme deploy" label="CLI 部署命令" />
+            isImageApp ? (
+              <div className="space-y-4">
+                <p className="text-sm text-muted-foreground">
+                  先在运行配置中确认监听端口、持久卷与环境变量，再直接填写 OCI 镜像地址或选择私有仓库拉取上线，无需源码构建。
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {can(app, "config:read") && (
+                    <Button variant="outline" size="sm" asChild>
+                      <Link
+                        to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                        params={params}
+                        search={contextSearch as never}
+                      >
+                        <SlidersHorizontal className="size-3.5" />
+                        检查运行配置
+                      </Link>
+                    </Button>
+                  )}
+                  {can(app, "deployment:write") && (
+                    <Button size="sm" asChild>
+                      <Link
+                        to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                        params={params}
+                        search={{ deploy: "open", ...contextSearch } as never}
+                      >
+                        <Rocket className="size-3.5" />
+                        部署镜像
+                      </Link>
+                    </Button>
+                  )}
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {can(app, "config:read") && (
-                  <Button variant="outline" size="sm" asChild>
-                    <Link to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config" params={params}>
-                      <SlidersHorizontal className="size-3.5" />
-                      检查运行配置
-                    </Link>
-                  </Button>
-                )}
-                {can(app, "source:upload") && (
-                  <Button variant="outline" size="sm" asChild>
-                    <Link to="/w/$workspaceSlug/apps/$applicationSlug/builds/source" params={params}>
-                      <UploadCloud className="size-3.5" />
-                      网页上传源码
-                    </Link>
-                  </Button>
-                )}
-                {can(app, "build:write") && (
-                  <Button size="sm" asChild>
-                    <Link to="/w/$workspaceSlug/apps/$applicationSlug/builds/new" params={params}>
-                      <Hammer className="size-3.5" />
-                      创建构建
-                    </Link>
-                  </Button>
-                )}
+            ) : isTemplateApp ? (
+              <div className="space-y-4">
+                <p className="text-sm text-muted-foreground">
+                  模板已生成运行配置并提交部署。可在「部署与运行」中跟踪启动状态、日志与健康检查，并在上方连接信息卡查看访问凭据。
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {can(app, "config:read") && (
+                    <Button variant="outline" size="sm" asChild>
+                      <Link
+                        to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                        params={params}
+                        search={contextSearch as never}
+                      >
+                        <SlidersHorizontal className="size-3.5" />
+                        查看运行配置
+                      </Link>
+                    </Button>
+                  )}
+                  {(can(app, "deployment:read") || can(app, "runtime:read")) && (
+                    <Button size="sm" asChild>
+                      <Link
+                        to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                        params={params}
+                        search={contextSearch as never}
+                      >
+                        <Activity className="size-3.5" />
+                        查看部署与日志
+                      </Link>
+                    </Button>
+                  )}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="space-y-4">
+                <p className="text-sm text-muted-foreground">
+                  推荐使用 CLI 从本地代码目录一键打包构建并部署，也可以直接在控制台上传源码压缩包。
+                </p>
+                <div className="space-y-2 rounded-lg border bg-surface-subtle/60 p-3.5">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <Terminal className="size-3.5" aria-hidden="true" />
+                    命令行快速部署
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
+                    <code className="break-all text-xs">{cliUse}</code>
+                    <CopyButton value={cliUse} label="CLI 绑定命令" />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
+                    <code className="break-all text-xs">yumme deploy --dry-run &amp;&amp; yumme deploy</code>
+                    <CopyButton value="yumme deploy --dry-run && yumme deploy" label="CLI 部署命令" />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {can(app, "config:read") && (
+                    <Button variant="outline" size="sm" asChild>
+                      <Link
+                        to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                        params={params}
+                        search={contextSearch as never}
+                      >
+                        <SlidersHorizontal className="size-3.5" />
+                        检查运行配置
+                      </Link>
+                    </Button>
+                  )}
+                  {can(app, "source:upload") && (
+                    <Button variant="outline" size="sm" asChild>
+                      <Link to="/w/$workspaceSlug/apps/$applicationSlug/builds/source" params={params}>
+                        <UploadCloud className="size-3.5" />
+                        网页上传源码
+                      </Link>
+                    </Button>
+                  )}
+                  {can(app, "build:write") && (
+                    <Button size="sm" asChild>
+                      <Link to="/w/$workspaceSlug/apps/$applicationSlug/builds/new" params={params}>
+                        <Hammer className="size-3.5" />
+                        创建构建
+                      </Link>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )
           ) : (
             <div className="grid gap-3 sm:grid-cols-3">
               <Link
                 to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
                 params={params}
+                search={contextSearch as never}
                 className="group rounded-lg border bg-surface-subtle/40 p-4 transition-colors hover:border-border-strong hover:bg-surface-subtle/80"
               >
                 <Activity className="size-4 text-muted-foreground group-hover:text-foreground" />
@@ -344,6 +457,7 @@ export function ApplicationOverview() {
               <Link
                 to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
                 params={params}
+                search={contextSearch as never}
                 className="group rounded-lg border bg-surface-subtle/40 p-4 transition-colors hover:border-border-strong hover:bg-surface-subtle/80"
               >
                 <SlidersHorizontal className="size-4 text-muted-foreground group-hover:text-foreground" />
@@ -353,6 +467,7 @@ export function ApplicationOverview() {
               <Link
                 to="/w/$workspaceSlug/apps/$applicationSlug/deployments/releases"
                 params={params}
+                search={contextSearch as never}
                 className="group rounded-lg border bg-surface-subtle/40 p-4 transition-colors hover:border-border-strong hover:bg-surface-subtle/80"
               >
                 <Rocket className="size-4 text-muted-foreground group-hover:text-foreground" />
@@ -499,6 +614,7 @@ function ConnectionCard({ app }: { app: Application }) {
   const conn = connection.data?.connection;
   if (!can(app, "runtime:read") || !conn) return null;
 
+  const isHttpRuntime = app.summary?.runtimeType !== "TCP" && app.summary?.runtimeType !== "WORKER";
   const canReveal = can(app, "config:write") && conn.fields.some((field) => field.sensitive);
   const internal = conn.internalHost && (conn.servicePort ?? 0) > 0 ? `${conn.internalHost}:${conn.servicePort}` : "";
   const short = conn.shortHost && (conn.servicePort ?? 0) > 0 ? `${conn.shortHost}:${conn.servicePort}` : "";
@@ -528,7 +644,7 @@ function ConnectionCard({ app }: { app: Application }) {
             </dd>
           </div>
         )}
-        {conn.defaultDomain && (
+        {isHttpRuntime && conn.defaultDomain && (
           <div className="space-y-1">
             <dt className="text-xs text-muted-foreground">默认访问地址</dt>
             <dd className="flex items-center gap-1">
@@ -551,11 +667,13 @@ function ConnectionCard({ app }: { app: Application }) {
         )}
       </dl>
       {conn.connectionUrl && (
-        <div className="space-y-1">
-          <p className="text-xs text-muted-foreground">连接串（凭据已脱敏）</p>
+        <div className="space-y-1.5">
+          <p className="text-xs text-muted-foreground">
+            {canReveal ? "连接串（凭据已脱敏，查看并复制明文请点击右侧按钮）" : "连接串（凭据已脱敏）"}
+          </p>
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-surface-subtle/60 px-3 py-2">
             <code className="min-w-0 break-all text-xs">{conn.connectionUrl}</code>
-            <CopyButton value={conn.connectionUrl} label="脱敏连接串" />
+            {canReveal && <RevealCredentialsDialog app={app} />}
           </div>
         </div>
       )}
@@ -579,8 +697,10 @@ function ConnectionCard({ app }: { app: Application }) {
       )}
       {canReveal && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-          <p className="text-xs text-muted-foreground">密码等敏感凭据已脱敏；查看明文将记录到空间审计日志。</p>
-          <RevealCredentialsDialog app={app} />
+          <p className="text-xs text-muted-foreground">
+            密码等敏感凭据已脱敏；查看并复制明文连接串会记录到空间审计日志。
+          </p>
+          {!conn.connectionUrl && <RevealCredentialsDialog app={app} />}
         </div>
       )}
     </section>

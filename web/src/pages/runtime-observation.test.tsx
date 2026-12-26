@@ -13,6 +13,7 @@ import { GetSessionResponseSchema } from "../gen/platform/v1/identity_pb";
 import { GetApplicationResponseSchema, GetWorkspaceResponseSchema, ListWorkspacesResponseSchema } from "../gen/platform/v1/resources_pb";
 import {
   ListDeploymentsResponseSchema,
+  ListRuntimePodsResponseSchema,
   GetRuntimeLogsResponseSchema,
   GetRuntimeMetricsResponseSchema,
   GetRuntimeStatusResponseSchema,
@@ -207,6 +208,40 @@ describe("应用运行日志与基础监控", () => {
     await user.click(screen.getByRole("button", { name: "滚动到日志底部" }));
   });
 
+  it("支持按 Error/Warn 日志级别快速过滤，无匹配时提供扩大行数快捷按钮", async () => {
+    const user = userEvent.setup();
+    const content = encoder.encode(
+      "2026-12-25T12:00:01Z INFO service started\n2026-12-25T12:00:02Z WARN retrying upstream\n2026-12-25T12:00:03Z ERROR request failed\n",
+    );
+    const calls = mount({
+      ...baseHandlers("RUNNING"),
+      GetRuntimeLogs: (message) =>
+        makeLogsResponse({
+          content: message.tailLines === 500 ? encoder.encode("2026-12-25T12:00:04Z ERROR deeper hit\n") : content,
+          podName: "api-pod-1",
+          pods: [makePod("api-pod-1")],
+        }),
+      GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
+    });
+
+    expect(await screen.findByText("INFO service started")).toBeTruthy();
+    const levelGroup = screen.getByRole("group", { name: "日志级别过滤" });
+    await user.click(within(levelGroup).getByRole("button", { name: "Error" }));
+    const logRegion = screen.getByRole("log", { name: "应用运行日志" });
+    expect(logRegion.textContent).toContain("ERROR request failed");
+    expect(logRegion.textContent).not.toContain("INFO service started");
+    expect(logRegion.textContent).not.toContain("WARN retrying upstream");
+
+    await user.click(within(levelGroup).getByRole("button", { name: "Warn" }));
+    expect(logRegion.textContent).toContain("WARN retrying upstream");
+    expect(logRegion.textContent).not.toContain("ERROR request failed");
+
+    await user.click(within(levelGroup).getByRole("button", { name: "全部" }));
+    await user.type(screen.getByRole("searchbox", { name: "查找已加载日志" }), "deeper");
+    await user.click(await screen.findByRole("button", { name: "扩大到 500 行" }));
+    await waitFor(() => expect(calls.GetRuntimeLogs.some((m) => m.tailLines === 500)).toBe(true));
+  });
+
   it("Pod 选择器展示实时 Pod 状态并切换 podName，支持行数与上次重启切换", async () => {
     const user = userEvent.setup();
     const pods = [
@@ -399,6 +434,7 @@ describe("多副本状态与终端副本选择", () => {
           content: new Uint8Array(),
           pods: [makePod("api-live-pod-alpha"), makePod("api-live-pod-beta")],
         }),
+      ListRuntimePods: () => create(ListRuntimePodsResponseSchema, { pods: [] }),
       GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
     });
     expect(await screen.findByText("副本 2 / 3")).toBeTruthy();
@@ -408,5 +444,37 @@ describe("多副本状态与终端副本选择", () => {
     const listbox = await screen.findByRole("listbox");
     expect(within(listbox).getByRole("option", { name: /api-live-pod-alpha/ })).toBeTruthy();
     expect(within(listbox).getByRole("option", { name: /api-live-pod-beta/ })).toBeTruthy();
+  });
+
+  it("无 logs:read 权限时仍可通过 ListRuntimePods 独立获取终端副本列表", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    const calls = mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 2, readyReplicas: 2 }),
+      GetApplication: () =>
+        create(GetApplicationResponseSchema, {
+          application: {
+            id: "a1",
+            workspaceId: "w1",
+            name: "应用",
+            status: "ACTIVE",
+            revision: 3n,
+            capabilities: ["application:read", "deployment:read", "runtime:read", "runtime:write"],
+          },
+        }),
+      ListRuntimePods: () =>
+        create(ListRuntimePodsResponseSchema, {
+          pods: [makePod("svc-pod-0"), makePod("svc-pod-1")],
+        }),
+      GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
+    });
+    await user.click(await screen.findByRole("tab", { name: /容器终端/ }));
+    const podSelect = await screen.findByRole("combobox", { name: "目标副本" });
+    await user.click(podSelect);
+    const listbox = await screen.findByRole("listbox");
+    expect(within(listbox).getByRole("option", { name: /svc-pod-0/ })).toBeTruthy();
+    expect(within(listbox).getByRole("option", { name: /svc-pod-1/ })).toBeTruthy();
+    expect(calls.GetRuntimeLogs).toBeUndefined();
+    expect(calls.ListRuntimePods?.length).toBeGreaterThan(0);
   });
 });

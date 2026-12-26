@@ -10,6 +10,9 @@ service DeploymentService {
   rpc RollbackDeployment(RollbackDeploymentRequest) returns (RollbackDeploymentResponse);
   rpc ChangeRuntime(ChangeRuntimeRequest) returns (ChangeRuntimeResponse);
   rpc GetRuntimeLogs(GetRuntimeLogsRequest) returns (GetRuntimeLogsResponse);
+  // Lists live runtime pods for a deployment slot under runtime:read permission,
+  // allowing terminal pod selection without requiring logs:read.
+  rpc ListRuntimePods(ListRuntimePodsRequest) returns (ListRuntimePodsResponse);
   rpc GetRuntimeMetrics(GetRuntimeMetricsRequest) returns (GetRuntimeMetricsResponse);
   // Cross-environment promotion: copy a source release into the target
   // environment as a new release and start its deployment operation.
@@ -116,6 +119,17 @@ message GetRuntimeLogsResponse {
   string container = 5;
   string release_id = 6;
   repeated RuntimePod pods = 7;
+}
+// Request to list live runtime pods for a deployment slot under runtime:read.
+message ListRuntimePodsRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  string environment_id = 3;
+  string deployment_name = 4;
+}
+// Live runtime pods belonging to the target deployment slot.
+message ListRuntimePodsResponse {
+  repeated RuntimePod pods = 1;
 }
 // 基础监控采样点；since/until 为可选 RFC3339 时间，缺省覆盖全部保留窗口（24 小时）。
 message RuntimeMetricSample {

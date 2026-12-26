@@ -186,10 +186,11 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 		DeploymentName string `gorm:"column:deployment_name"`
 		Revision       int64  `gorm:"column:revision"`
 		Confirmed      bool   `gorm:"column:confirmed"`
+		RuntimeType    string `gorm:"column:runtime_type"`
 	}
 	var configRows []latestConfigRow
 	if err := tx.Raw(`
-		SELECT r.environment_id, r.deployment_name, r.revision, r.confirmed
+		SELECT r.environment_id, r.deployment_name, r.revision, r.confirmed, COALESCE(r.spec->>'type', '') AS runtime_type
 		FROM runtime_config_revisions r
 		INNER JOIN (
 			SELECT environment_id, deployment_name, MAX(revision) AS max_rev
@@ -228,6 +229,12 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 		if clusterName == "" && row.ClusterID == env.DefaultClusterID {
 			clusterName = env.DefaultClusterName
 		}
+		cfg, hasCfg := configsBySlot[row.Slug]
+		// Only HTTP or unconfigured (default HTTP) slots expose a public default domain.
+		defaultDomain := ""
+		if !hasCfg || (cfg.RuntimeType != "TCP" && cfg.RuntimeType != "WORKER") {
+			defaultDomain = inventory.DefaultDomainForEnv(appName, row.AddressSuffix, env)
+		}
 		view := AppDeploymentView{
 			ID:              row.ID,
 			WorkspaceID:     row.WorkspaceID,
@@ -240,7 +247,7 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 			Name:            row.Name,
 			Description:     row.Description,
 			AddressSuffix:   row.AddressSuffix,
-			DefaultDomain:   inventory.DefaultDomainForEnv(appName, row.AddressSuffix, env),
+			DefaultDomain:   defaultDomain,
 			InternalHost:    catalog.InternalHostFor(appName, row.Slug, env.Slug, spaceSlug),
 			Status:          row.Status,
 			ObservedState:   "NOT_DEPLOYED",
@@ -256,7 +263,7 @@ func enrichAppDeployments(tx *gorm.DB, workspaceID, applicationID, appName, spac
 			view.DesiredReplicas = st.DesiredReplicas
 			view.ReadyReplicas = st.ReadyReplicas
 		}
-		if cfg, ok := configsBySlot[row.Slug]; ok {
+		if hasCfg {
 			view.LatestConfigRevision = cfg.Revision
 			view.LatestConfigConfirmed = cfg.Confirmed
 		}

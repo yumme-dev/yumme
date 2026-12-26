@@ -251,7 +251,7 @@ export function RuntimeTerminal({
   if (!canExec) {
     return (
       <section className="section space-y-4" aria-label="容器终端">
-        <Notice>需要应用维护者或工作空间管理员权限才能打开容器终端。</Notice>
+        <Notice>需要应用管理员或空间管理员权限才能打开容器终端。</Notice>
       </section>
     );
   }
@@ -341,7 +341,7 @@ export function RuntimeTerminal({
 
       {desiredReplicas !== undefined && desiredReplicas > 1 && !(pods && pods.length > 1) && (
         <p className="text-xs text-muted-foreground">
-          应用配置了 {desiredReplicas} 个副本；实例列表来自运行日志，加载后可在此选择要连接的目标实例。
+          应用配置了 {desiredReplicas} 个副本；实例列表加载完成后可在此选择要连接的目标实例。
         </p>
       )}
 

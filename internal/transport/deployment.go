@@ -224,6 +224,79 @@ func runtimeObservationTime(value string) (time.Time, error) {
 	return parsed, nil
 }
 
+func runtimePodsFromWorker(items []*platformv1.RuntimePodInfo) []*platformv1.RuntimePod {
+	pods := make([]*platformv1.RuntimePod, 0, len(items))
+	for _, pod := range items {
+		if pod == nil {
+			continue
+		}
+		pods = append(pods, &platformv1.RuntimePod{
+			Name:         pod.Name,
+			Uid:          pod.Uid,
+			Phase:        pod.Phase,
+			Ready:        pod.Ready,
+			RestartCount: pod.RestartCount,
+			Container:    pod.Container,
+			ReleaseId:    pod.ReleaseId,
+			StartedAt:    pod.StartedAt,
+		})
+	}
+	return pods
+}
+
+func workerRuntimeLogError(code string) error {
+	switch code {
+	case "INVALID_ARGUMENT":
+		return connect.NewError(connect.CodeInvalidArgument, errors.New("日志查询参数无效"))
+	case "FORBIDDEN":
+		return connect.NewError(connect.CodePermissionDenied, errors.New("worker 拒绝访问目标 Pod 日志"))
+	case "NOT_FOUND":
+		return connect.NewError(connect.CodeNotFound, errors.New("未找到匹配的目标 Pod 或容器日志"))
+	default:
+		return connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 暂不可用，无法读取运行日志"))
+	}
+}
+
+func (h *DeploymentHandler) ListRuntimePods(ctx context.Context, r *connect.Request[platformv1.ListRuntimePodsRequest]) (*connect.Response[platformv1.ListRuntimePodsResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	target, err := h.Service.ResolveRuntimePodTarget(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.DeploymentName)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	if target.NotDeployed || target.ClusterID == "" {
+		return connect.NewResponse(&platformv1.ListRuntimePodsResponse{}), nil
+	}
+	if h.RuntimeLogs == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 网关未启用"))
+	}
+	// Reuse the existing worker runtime-log call with tailLines=1 so listing
+	// pods requires no breaking worker.proto change and discards log bytes.
+	wireReq := &platformv1.WorkerRuntimeLogRequest{
+		Namespace:      target.Namespace,
+		DeploymentName: target.WorkloadName,
+		WorkspaceId:    target.WorkspaceID,
+		ApplicationId:  target.ApplicationID,
+		DeploymentSlot: target.DeploymentName,
+		TailLines:      1,
+	}
+	resp, err := h.RuntimeLogs.ReadRuntimeLogs(ctx, target.ClusterID, wireReq)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeUnavailable, err)
+	}
+	if resp == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 返回空日志响应"))
+	}
+	if resp.ErrorCode == "" || (resp.ErrorCode == "NOT_FOUND" && len(resp.Pods) > 0) {
+		return connect.NewResponse(&platformv1.ListRuntimePodsResponse{
+			Pods: runtimePodsFromWorker(resp.Pods),
+		}), nil
+	}
+	return nil, workerRuntimeLogError(resp.ErrorCode)
+}
+
 func (h *DeploymentHandler) GetRuntimeLogs(ctx context.Context, r *connect.Request[platformv1.GetRuntimeLogsRequest]) (*connect.Response[platformv1.GetRuntimeLogsResponse], error) {
 	p, err := authorization.FromContext(ctx)
 	if err != nil {
@@ -268,42 +341,18 @@ func (h *DeploymentHandler) GetRuntimeLogs(ctx context.Context, r *connect.Reque
 	if resp == nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 返回空日志响应"))
 	}
-	switch resp.ErrorCode {
-	case "":
-		pods := make([]*platformv1.RuntimePod, 0, len(resp.Pods))
-		for _, pod := range resp.Pods {
-			if pod == nil {
-				continue
-			}
-			pods = append(pods, &platformv1.RuntimePod{
-				Name:         pod.Name,
-				Uid:          pod.Uid,
-				Phase:        pod.Phase,
-				Ready:        pod.Ready,
-				RestartCount: pod.RestartCount,
-				Container:    pod.Container,
-				ReleaseId:    pod.ReleaseId,
-				StartedAt:    pod.StartedAt,
-			})
-		}
-		return connect.NewResponse(&platformv1.GetRuntimeLogsResponse{
-			Content:   resp.Content,
-			Truncated: resp.Truncated,
-			PodName:   resp.PodName,
-			PodUid:    resp.PodUid,
-			Container: resp.Container,
-			ReleaseId: resp.ReleaseId,
-			Pods:      pods,
-		}), nil
-	case "INVALID_ARGUMENT":
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("日志查询参数无效"))
-	case "FORBIDDEN":
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("worker 拒绝访问目标 Pod 日志"))
-	case "NOT_FOUND":
-		return nil, connect.NewError(connect.CodeNotFound, errors.New("未找到匹配的目标 Pod 或容器日志"))
-	default:
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 暂不可用，无法读取运行日志"))
+	if resp.ErrorCode != "" {
+		return nil, workerRuntimeLogError(resp.ErrorCode)
 	}
+	return connect.NewResponse(&platformv1.GetRuntimeLogsResponse{
+		Content:   resp.Content,
+		Truncated: resp.Truncated,
+		PodName:   resp.PodName,
+		PodUid:    resp.PodUid,
+		Container: resp.Container,
+		ReleaseId: resp.ReleaseId,
+		Pods:      runtimePodsFromWorker(resp.Pods),
+	}), nil
 }
 
 func (h *DeploymentHandler) GetRuntimeMetrics(ctx context.Context, r *connect.Request[platformv1.GetRuntimeMetricsRequest]) (*connect.Response[platformv1.GetRuntimeMetricsResponse], error) {

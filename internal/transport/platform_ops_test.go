@@ -212,7 +212,7 @@ func TestCheckPlatformUpgradeFeedCacheAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Msg.WorkerReady || resp.Msg.WorkerReason != "请先配置平台运行节点。" {
+	if resp.Msg.WorkerReady || resp.Msg.WorkerReason != "请先接入集群并完成注册。" {
 		t.Fatalf("未配置策略的worker状态=%#v", resp.Msg)
 	}
 	if resp.Msg.LatestVersion != "v9.9.9" || resp.Msg.CheckError != "" || resp.Msg.CheckDisabled {

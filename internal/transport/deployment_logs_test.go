@@ -182,4 +182,43 @@ func TestDeploymentHandlerGetRuntimeLogs(t *testing.T) {
 	})); connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Fatalf("nil reader -> got %v, want Unavailable", connect.CodeOf(err))
 	}
+
+	// ListRuntimePods returns pods under runtime:read without forwarding log content.
+	reader.resp = &platformv1.WorkerRuntimeLogResponse{
+		Content: []byte("secret log line\n"),
+		Pods: []*platformv1.RuntimePodInfo{
+			{Name: "web-default-0", Uid: "pod-uid-0", Phase: "Running", Ready: true, RestartCount: 0, Container: "app", ReleaseId: "rel-1", StartedAt: "2026-12-25T11:00:00Z"},
+		},
+	}
+	reader.err = nil
+	podsResp, err := h.ListRuntimePods(ctx, connect.NewRequest(&platformv1.ListRuntimePodsRequest{
+		WorkspaceId: "201", ApplicationId: "301",
+	}))
+	if err != nil {
+		t.Fatalf("ListRuntimePods failed: %v", err)
+	}
+	if reader.lastReq.TailLines != 1 || len(podsResp.Msg.Pods) != 1 || podsResp.Msg.Pods[0].Name != "web-default-0" {
+		t.Fatalf("unexpected ListRuntimePods result: req=%+v pods=%+v", reader.lastReq, podsResp.Msg.Pods)
+	}
+
+	// ListRuntimePods still returns discovered pods when worker reports NOT_FOUND while fetching logs.
+	reader.resp = &platformv1.WorkerRuntimeLogResponse{
+		ErrorCode: "NOT_FOUND",
+		Pods: []*platformv1.RuntimePodInfo{
+			{Name: "web-default-1", Uid: "pod-uid-1", Phase: "Pending", Ready: false},
+		},
+	}
+	podsResp, err = h.ListRuntimePods(ctx, connect.NewRequest(&platformv1.ListRuntimePodsRequest{
+		WorkspaceId: "201", ApplicationId: "301",
+	}))
+	if err != nil || len(podsResp.Msg.Pods) != 1 || podsResp.Msg.Pods[0].Name != "web-default-1" {
+		t.Fatalf("ListRuntimePods should keep pods on NOT_FOUND: pods=%+v err=%v", podsResp, err)
+	}
+
+	// Nil reader returns Unavailable for ListRuntimePods as well.
+	if _, err := nilHandler.ListRuntimePods(ctx, connect.NewRequest(&platformv1.ListRuntimePodsRequest{
+		WorkspaceId: "201", ApplicationId: "301",
+	})); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("nil reader ListRuntimePods -> got %v, want Unavailable", connect.CodeOf(err))
+	}
 }

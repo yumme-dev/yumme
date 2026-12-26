@@ -16,15 +16,16 @@ import {
   LayoutGrid,
   List,
   LoaderCircle,
+  MoreHorizontal,
   Pencil,
   Plus,
   Rocket,
   Search,
-  Server,
   Settings2,
   SlidersHorizontal,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -36,7 +37,6 @@ import {
   type ApplicationEnvironment,
   type ApplicationDeployment,
 } from "../gen/platform/v1/resources_pb";
-import { IdentityService } from "../gen/platform/v1/identity_pb";
 import { InventoryService } from "../gen/platform/v1/inventory_pb";
 import { CatalogService, type CatalogTemplate } from "../gen/platform/v1/catalog_pb";
 import { Button } from "../components/ui/button";
@@ -53,6 +53,12 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "../components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "../components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
@@ -77,7 +83,7 @@ import { CardsSkeleton, TableSkeleton } from "../components/skeletons";
 import { StatusBadge, StatusFromMeta } from "../components/status-badge";
 import { entityInitial, suggestSlug } from "../lib/format";
 import { can, errorMessage, platform, roleLabel } from "../lib/platform";
-import { invalidateMethods, useRPC } from "../lib/queries";
+import { invalidateMethods, useRPC, useUser } from "../lib/queries";
 import { activeStatusMeta, catalogCategoryLabel, deployModeLabel, runtimeStateMeta, runtimeTypeLabel } from "../lib/status";
 import { AuditEvents } from "./audit";
 
@@ -224,9 +230,17 @@ export function CreateWorkspaceDialog({
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (pending) return;
+    if (!name.trim()) {
+      setError("请填写工作空间名称");
+      return;
+    }
     const nameCheck = required.max(100, "名称最多 100 字符").safeParse(name);
     if (!nameCheck.success) {
       setError(nameCheck.error.issues[0]?.message ?? "请填写工作空间名称");
+      return;
+    }
+    if (!slug.trim()) {
+      setError("请填写空间标识（小写字母开头，仅含小写字母、数字与中划线）");
       return;
     }
     const slugCheck = resourceName.safeParse(slug);
@@ -317,7 +331,9 @@ export function CreateWorkspaceDialog({
               }}
             />
             <p className="text-xs text-muted-foreground">
-              小写字母开头，支持小写字母、数字与中划线，最长 30 位且全局唯一。
+              {name.trim() && !slugEdited && !suggestSlug(name)
+                ? "当前名称不含可自动转换的英文或数字，请手动输入小写字母开头的英文标识。"
+                : "小写字母开头，支持小写字母、数字与中划线，最长 30 位且全局唯一。"}
             </p>
           </div>
           <div className="space-y-1.5">
@@ -362,11 +378,12 @@ function CreateApplicationDialog({
   const client = useQueryClient();
   const navigate = useNavigate();
   const [mode, setMode] = useState("source");
-  const [name, setName] = useState("");
+  const [sourceName, setSourceName] = useState("");
+  const [imageName, setImageName] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [key, setKey] = useState(() => crypto.randomUUID());
-  const [submittedName, setSubmittedName] = useState("");
+  const [submittedKey, setSubmittedKey] = useState("");
 
   const catalog = useRPC(CatalogService.method.listTemplates, { category: "" }, { enabled: open });
   const [category, setCategory] = useState("");
@@ -378,7 +395,8 @@ function CreateApplicationDialog({
   const idempotency = useRef({ fingerprint: "", key: "" });
 
   function reset() {
-    setName("");
+    setSourceName("");
+    setImageName("");
     setMode("source");
     setError("");
     setCategory("");
@@ -387,13 +405,14 @@ function CreateApplicationDialog({
     setVersion("");
     setStorage("");
     setOverrides({});
-    setSubmittedName("");
+    setSubmittedKey("");
     idempotency.current = { fingerprint: "", key: "" };
   }
 
   async function submitPlain(deployMode: "SOURCE" | "IMAGE") {
     if (pending) return;
-    const nameCheck = resourceName.safeParse(name);
+    const rawName = deployMode === "SOURCE" ? sourceName : imageName;
+    const nameCheck = resourceName.safeParse(rawName);
     if (!nameCheck.success) {
       setError(nameCheck.error.issues[0]?.message ?? "请填写应用名称");
       return;
@@ -401,14 +420,15 @@ function CreateApplicationDialog({
     setPending(true);
     setError("");
     try {
-      // Retrying the same name reuses the idempotency key; renaming generates a fresh one.
-      const same = submittedName === name;
-      const requestKey = !submittedName || same ? key : crypto.randomUUID();
+      // Retrying the same mode and name reuses the idempotency key; changing either generates a fresh one.
+      const fingerprint = `${deployMode}:${rawName}`;
+      const same = submittedKey === fingerprint;
+      const requestKey = !submittedKey || same ? key : crypto.randomUUID();
       setKey(requestKey);
-      setSubmittedName(name);
+      setSubmittedKey(fingerprint);
       const response = await platform.applications.createApplication({
         workspaceId: workspace.id,
-        name: name.trim(),
+        name: rawName.trim(),
         deployMode,
         idempotencyKey: requestKey,
       });
@@ -504,39 +524,55 @@ function CreateApplicationDialog({
   const templates = (catalog.data?.templates ?? []).filter((item) => !category || item.category === category);
   const editableVariables = selected?.variables.filter((variable) => variable.editable) ?? [];
 
-  const plainNameForm = (deployMode: "SOURCE" | "IMAGE") => (
-    <form
-      className="space-y-4"
-      noValidate
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submitPlain(deployMode);
-      }}
-    >
-      <div className="space-y-1.5">
-        <div className="flex items-center gap-1">
-          <Label htmlFor="create-app-name">应用名称</Label>
-          <span aria-hidden="true" className="text-sm leading-none text-destructive">
-            *
-          </span>
+  const plainNameForm = (deployMode: "SOURCE" | "IMAGE") => {
+    const inputId = deployMode === "SOURCE" ? "create-app-name-source" : "create-app-name-image";
+    const value = deployMode === "SOURCE" ? sourceName : imageName;
+    const setValue = deployMode === "SOURCE" ? setSourceName : setImageName;
+    return (
+      <form
+        className="space-y-4"
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submitPlain(deployMode);
+        }}
+      >
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1">
+            <Label htmlFor={inputId}>应用名称</Label>
+            <span aria-hidden="true" className="text-sm leading-none text-destructive">
+              *
+            </span>
+          </div>
+          <Input
+            id={inputId}
+            aria-required="true"
+            value={value}
+            placeholder="例如 my-service"
+            disabled={pending}
+            onChange={(event) => setValue(event.target.value)}
+          />
+          <p className="text-xs text-muted-foreground">小写字母开头，支持小写字母、数字和中划线，最长 30 位，创建后不可修改。</p>
         </div>
-        <Input
-          id="create-app-name"
-          aria-required="true"
-          value={name}
-          placeholder="例如 my-service"
-          disabled={pending}
-          onChange={(event) => setName(event.target.value)}
-        />
-        <p className="text-xs text-muted-foreground">小写字母开头，支持小写字母、数字和中划线，最长 30 位，创建后不可修改。</p>
-      </div>
-      <div className="flex justify-end">
-        <Button type="submit" disabled={pending}>
-          {pending ? "正在创建…" : "创建并配置"}
-        </Button>
-      </div>
-    </form>
-  );
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={pending}
+            onClick={() => {
+              onOpenChange(false);
+              reset();
+            }}
+          >
+            取消
+          </Button>
+          <Button type="submit" disabled={pending}>
+            {pending ? "正在创建…" : "创建并配置"}
+          </Button>
+        </div>
+      </form>
+    );
+  };
 
   return (
     <Dialog
@@ -549,7 +585,9 @@ function CreateApplicationDialog({
       }}
     >
       {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
-      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+      <DialogContent
+        className={`max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto ${mode === "template" ? "sm:max-w-2xl" : "sm:max-w-lg"}`}
+      >
         <DialogHeader>
           <DialogTitle>创建应用</DialogTitle>
           <DialogDescription>
@@ -579,69 +617,72 @@ function CreateApplicationDialog({
             {plainNameForm("IMAGE")}
           </TabsContent>
           <TabsContent value="template" className="mt-4 space-y-4">
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="模板分类">
-              {categories.map((item) => (
-                <button
-                  key={item.value}
-                  type="button"
-                  aria-pressed={category === item.value}
-                  onClick={() => setCategory(item.value)}
-                  className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    category === item.value
-                      ? "border-primary/40 bg-accent text-foreground"
-                      : "bg-surface-subtle/60 text-muted-foreground hover:border-border-strong hover:text-foreground"
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <QueryState query={catalog}>
-              {templates.length ? (
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  {templates.map((template) => {
-                    const active = selected?.id === template.id;
-                    return (
-                      <button
-                        key={template.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => selectTemplate(template)}
-                        className={`rounded-lg border px-3.5 py-2.5 text-left transition-all ${
-                          active
-                            ? "border-primary bg-accent/70 ring-1 ring-primary/20"
-                            : "bg-card hover:border-border-strong hover:bg-surface-subtle/50"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-medium">{template.name}</span>
-                          <Badge variant="outline">{runtimeTypeLabel(template.runtimeType)}</Badge>
-                        </div>
-                        <span className="mt-0.5 block text-xs text-muted-foreground">{template.summary}</span>
-                        {template.resourceNote && <span className="mt-1 block text-xs text-warning">{template.resourceNote}</span>}
-                      </button>
-                    );
-                  })}
+            {!selected ? (
+              <>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="模板分类">
+                  {categories.map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      aria-pressed={category === item.value}
+                      onClick={() => setCategory(item.value)}
+                      className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        category === item.value
+                          ? "border-primary/40 bg-accent text-foreground"
+                          : "bg-surface-subtle/60 text-muted-foreground hover:border-border-strong hover:text-foreground"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
                 </div>
-              ) : (
-                <p className="rounded-md border border-dashed bg-surface-subtle/40 px-4 py-6 text-center text-sm text-muted-foreground">
-                  该分类暂无模板，请更换分类或稍后再试。
-                </p>
-              )}
-            </QueryState>
-            {selected && (
+                <QueryState query={catalog}>
+                  {templates.length ? (
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      {templates.map((template) => (
+                        <button
+                          key={template.id}
+                          type="button"
+                          onClick={() => selectTemplate(template)}
+                          className="rounded-lg border bg-card px-3.5 py-2.5 text-left transition-all hover:border-border-strong hover:bg-surface-subtle/50"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-medium">{template.name}</span>
+                            <Badge variant="outline">{runtimeTypeLabel(template.runtimeType)}</Badge>
+                          </div>
+                          <span className="mt-0.5 block text-xs text-muted-foreground">{template.summary}</span>
+                          {template.resourceNote && (
+                            <span className="mt-1 block text-xs text-warning">{template.resourceNote}</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="rounded-md border border-dashed bg-surface-subtle/40 px-4 py-6 text-center text-sm text-muted-foreground">
+                      该分类暂无模板，请更换分类或稍后再试。
+                    </p>
+                  )}
+                </QueryState>
+              </>
+            ) : (
               <form
-                className="space-y-4 border-t pt-4"
+                className="space-y-4"
                 noValidate
                 onSubmit={(event) => {
                   event.preventDefault();
                   void submitTemplate();
                 }}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm font-medium">配置「{selected.name}」</p>
-                  <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={() => setSelected(undefined)}>
-                    重新选择
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-surface-subtle/60 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold">{selected.name}</span>
+                      <Badge variant="outline">{runtimeTypeLabel(selected.runtimeType)}</Badge>
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{selected.summary}</p>
+                  </div>
+                  <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => setSelected(undefined)}>
+                    更换模板
                   </Button>
                 </div>
                 {selected.resourceNote && <Notice tone="warning">{selected.resourceNote}</Notice>}
@@ -715,7 +756,18 @@ function CreateApplicationDialog({
                     </p>
                   </div>
                 )}
-                <div className="flex justify-end">
+                <div className="flex justify-end gap-2 border-t pt-4">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={pending}
+                    onClick={() => {
+                      onOpenChange(false);
+                      reset();
+                    }}
+                  >
+                    取消
+                  </Button>
                   <Button type="submit" disabled={pending}>
                     {pending ? "正在创建…" : "创建并部署模板"}
                   </Button>
@@ -737,11 +789,11 @@ function CreateApplicationDialog({
 export function WorkspaceHome() {
   const { cursor, onPage } = useCursor();
   const query = useRPC(WorkspaceService.method.listWorkspaces, { limit: 24, cursor });
-  const session = useRPC(IdentityService.method.getSession, {});
-  // 新基线不再有 workspaceSelfCreate 开关：工作空间创建入口仅对全局管理员开放。
-  const canCreate = session.data?.user?.instanceAdmin === true;
+  const user = useUser();
+  const canCreate = user.instanceAdmin === true;
   const [createOpen, setCreateOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
   const workspaces = query.data?.workspaces ?? [];
   const filtered = useMemo(() => {
@@ -763,10 +815,12 @@ export function WorkspaceHome() {
               open={createOpen}
               onOpenChange={setCreateOpen}
               trigger={
-                <Button size="sm">
-                  <Plus />
-                  创建工作空间
-                </Button>
+                workspaces.length > 0 ? (
+                  <Button size="sm">
+                    <Plus />
+                    创建工作空间
+                  </Button>
+                ) : undefined
               }
             />
           )
@@ -775,15 +829,56 @@ export function WorkspaceHome() {
 
       {workspaces.length > 0 && (
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <div className="relative w-full max-w-sm">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="按名称或标识筛选工作空间…"
-              aria-label="筛选工作空间"
-              className="pl-9"
-            />
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative w-full sm:w-80">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="按名称或标识筛选工作空间…"
+                aria-label="筛选工作空间"
+                className={search ? "pl-9 pr-8" : "pl-9"}
+              />
+              {search && (
+                <button
+                  type="button"
+                  aria-label="清空工作空间筛选"
+                  onClick={() => setSearch("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            {search.trim() && query.data?.nextCursor && (
+              <span className="text-xs text-muted-foreground">
+                当前仅筛选已加载的 {workspaces.length} 个空间（还有更多页）
+              </span>
+            )}
+          </div>
+          <div className="inline-flex rounded-lg border bg-surface-subtle p-0.5">
+            <button
+              type="button"
+              aria-label="卡片视图"
+              aria-pressed={viewMode === "grid"}
+              onClick={() => setViewMode("grid")}
+              className={`inline-flex size-7 items-center justify-center rounded-md transition-colors ${
+                viewMode === "grid" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <LayoutGrid className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="列表视图"
+              aria-pressed={viewMode === "list"}
+              onClick={() => setViewMode("list")}
+              className={`inline-flex size-7 items-center justify-center rounded-md transition-colors ${
+                viewMode === "list" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <List className="size-3.5" />
+            </button>
           </div>
         </div>
       )}
@@ -791,43 +886,102 @@ export function WorkspaceHome() {
       <QueryState query={query} fallback={<CardsSkeleton count={3} />}>
         {workspaces.length ? (
           filtered.length ? (
-            <>
-              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                {filtered.map((workspace) => (
-                  <Link
-                    key={workspace.id}
-                    to="/w/$workspaceSlug/apps"
-                    params={{ workspaceSlug: workspace.slug }}
-                    className="group flex min-w-0 flex-col rounded-lg border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.025)] transition-all hover:border-border-strong hover:shadow-xs"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-surface-subtle text-sm font-semibold">
-                          {entityInitial(workspace.name)}
-                        </span>
-                        <div className="min-w-0">
-                          <h2 className="truncate text-base font-semibold tracking-tight group-hover:text-link">
-                            {workspace.name}
-                          </h2>
-                          <p className="truncate font-mono text-xs text-muted-foreground">{workspace.slug}</p>
+            viewMode === "grid" ? (
+              <>
+                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                  {filtered.map((workspace) => (
+                    <Link
+                      key={workspace.id}
+                      to="/w/$workspaceSlug/apps"
+                      params={{ workspaceSlug: workspace.slug }}
+                      className="group flex min-w-0 flex-col rounded-lg border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.025)] transition-all hover:border-border-strong hover:shadow-xs"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-surface-subtle text-sm font-semibold">
+                            {entityInitial(workspace.name)}
+                          </span>
+                          <div className="min-w-0">
+                            <h2 className="truncate text-base font-semibold tracking-tight group-hover:text-link">
+                              {workspace.name}
+                            </h2>
+                            <p className="truncate font-mono text-xs text-muted-foreground">{workspace.slug}</p>
+                          </div>
                         </div>
+                        <ArrowRight className="mt-1 size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
                       </div>
-                      <ArrowRight className="mt-1 size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
-                    </div>
-                    <p className="mt-3.5 line-clamp-2 min-h-10 text-sm text-muted-foreground">
-                      {workspace.description || "在此空间组织应用、交付记录与成员权限。"}
-                    </p>
-                    <div className="mt-4 flex items-center justify-between gap-2 border-t pt-3.5 text-xs text-muted-foreground">
-                      <Badge variant="outline">{roleLabel(workspace.role)}</Badge>
-                      <RelativeTime value={workspace.updatedAt} prefix="更新于 " />
-                    </div>
-                  </Link>
-                ))}
-              </div>
-              <Pager cursor={cursor} nextCursor={query.data?.nextCursor} onPage={onPage} />
-            </>
+                      <p className="mt-3.5 line-clamp-2 min-h-10 text-sm text-muted-foreground">
+                        {workspace.description || "在此空间组织应用、交付记录与成员权限。"}
+                      </p>
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-3.5 text-xs text-muted-foreground">
+                        <div className="flex items-center gap-2">
+                          <Badge variant="outline">{roleLabel(workspace.role)}</Badge>
+                          <span className="tabular-nums">{workspace.activeApplicationCount ?? 0} 个应用</span>
+                        </div>
+                        <RelativeTime value={workspace.updatedAt} prefix="更新于 " />
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+                <Pager cursor={cursor} nextCursor={query.data?.nextCursor} onPage={onPage} />
+              </>
+            ) : (
+              <>
+                <DataTable
+                  label="工作空间列表"
+                  rows={filtered}
+                  columns={[
+                    {
+                      id: "name",
+                      title: "工作空间",
+                      cell: (workspace) => (
+                        <Link
+                          to="/w/$workspaceSlug/apps"
+                          params={{ workspaceSlug: workspace.slug }}
+                          className="group flex items-center gap-2.5"
+                        >
+                          <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-surface-subtle text-xs font-semibold">
+                            {entityInitial(workspace.name)}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate font-medium group-hover:text-link">{workspace.name}</p>
+                            <p className="truncate font-mono text-xs text-muted-foreground">{workspace.slug}</p>
+                          </div>
+                        </Link>
+                      ),
+                    },
+                    {
+                      id: "apps",
+                      title: "活跃应用",
+                      cell: (workspace) => (
+                        <span className="tabular-nums text-xs text-muted-foreground">
+                          {workspace.activeApplicationCount ?? 0} 个应用
+                        </span>
+                      ),
+                    },
+                    {
+                      id: "role",
+                      title: "角色",
+                      cell: (workspace) => <Badge variant="outline">{roleLabel(workspace.role)}</Badge>,
+                    },
+                    {
+                      id: "updated",
+                      title: "更新时间",
+                      cell: (workspace) => (
+                        <RelativeTime value={workspace.updatedAt} className="text-xs text-muted-foreground" />
+                      ),
+                    },
+                  ]}
+                />
+                <Pager cursor={cursor} nextCursor={query.data?.nextCursor} onPage={onPage} />
+              </>
+            )
           ) : (
-            <Empty title="没有匹配的工作空间" description="尝试更换关键词，或清空搜索条件查看全部空间。" />
+            <Empty title="没有匹配的工作空间" description="尝试更换关键词，或清空搜索条件查看全部空间。">
+              <Button variant="outline" size="sm" onClick={() => setSearch("")}>
+                清空筛选
+              </Button>
+            </Empty>
           )
         ) : (
           <Empty
@@ -929,8 +1083,18 @@ export function ApplicationsPage() {
                 onChange={(event) => setSearch(event.target.value)}
                 placeholder="搜索应用名称、说明或域名…"
                 aria-label="搜索应用"
-                className="pl-9"
+                className={search ? "pl-9 pr-8" : "pl-9"}
               />
+              {search && (
+                <button
+                  type="button"
+                  aria-label="清空应用搜索"
+                  onClick={() => setSearch("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
+              )}
             </div>
           )}
           {scopeTab === "active" && apps.length > 0 && (
@@ -955,13 +1119,23 @@ export function ApplicationsPage() {
               ))}
             </div>
           )}
+          {scopeTab === "active" && (search.trim() || modeFilter !== "all") && query.data?.nextCursor && (
+            <span className="text-xs text-muted-foreground">
+              当前仅筛选已加载的 {apps.length} 个应用（还有更多页）
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
           {isAdmin && (
-            <div className="inline-flex rounded-lg border bg-surface-subtle p-0.5 text-xs font-medium">
+            <div className="inline-flex items-center gap-0.5 border-b border-border text-xs font-medium">
               <button
                 type="button"
                 onClick={() => setScopeTab("active")}
-                className={`rounded-md px-3 py-1.5 transition-colors ${
-                  scopeTab === "active" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+                className={`-mb-px border-b-2 px-2.5 py-1.5 transition-colors ${
+                  scopeTab === "active"
+                    ? "border-primary text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
                 }`}
               >
                 活跃应用
@@ -969,42 +1143,43 @@ export function ApplicationsPage() {
               <button
                 type="button"
                 onClick={() => setScopeTab("archived")}
-                className={`rounded-md px-3 py-1.5 transition-colors ${
-                  scopeTab === "archived" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+                className={`-mb-px border-b-2 px-2.5 py-1.5 transition-colors ${
+                  scopeTab === "archived"
+                    ? "border-primary text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
                 }`}
               >
                 已归档应用
               </button>
             </div>
           )}
+          {scopeTab === "active" && apps.length > 0 && (
+            <div className="inline-flex rounded-lg border bg-surface-subtle p-0.5">
+              <button
+                type="button"
+                aria-label="卡片视图"
+                aria-pressed={viewMode === "grid"}
+                onClick={() => setViewMode("grid")}
+                className={`inline-flex size-7 items-center justify-center rounded-md transition-colors ${
+                  viewMode === "grid" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <LayoutGrid className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="列表视图"
+                aria-pressed={viewMode === "list"}
+                onClick={() => setViewMode("list")}
+                className={`inline-flex size-7 items-center justify-center rounded-md transition-colors ${
+                  viewMode === "list" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <List className="size-3.5" />
+              </button>
+            </div>
+          )}
         </div>
-
-        {scopeTab === "active" && apps.length > 0 && (
-          <div className="inline-flex rounded-lg border bg-surface-subtle p-0.5">
-            <button
-              type="button"
-              aria-label="卡片视图"
-              aria-pressed={viewMode === "grid"}
-              onClick={() => setViewMode("grid")}
-              className={`inline-flex size-7 items-center justify-center rounded-md transition-colors ${
-                viewMode === "grid" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <LayoutGrid className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label="列表视图"
-              aria-pressed={viewMode === "list"}
-              onClick={() => setViewMode("list")}
-              className={`inline-flex size-7 items-center justify-center rounded-md transition-colors ${
-                viewMode === "list" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <List className="size-3.5" />
-            </button>
-          </div>
-        )}
       </div>
 
       {scopeTab === "archived" && isAdmin ? (
@@ -1070,7 +1245,9 @@ export function ApplicationsPage() {
                             <p className="text-muted-foreground">
                               {runtimeTypeLabel(application.summary?.runtimeType)}
                             </p>
-                            {application.summary?.defaultDomain ? (
+                            {application.summary?.runtimeType !== "TCP" &&
+                            application.summary?.runtimeType !== "WORKER" &&
+                            application.summary?.defaultDomain ? (
                               <code className="text-foreground">{application.summary.defaultDomain}</code>
                             ) : (
                               application.summary?.internalHost &&
@@ -1096,7 +1273,18 @@ export function ApplicationsPage() {
                 </>
               )
             ) : (
-              <Empty title="没有匹配的应用" description="请尝试调整搜索词，或清空搜索条件查看全部应用。" />
+              <Empty title="没有匹配的应用" description="请尝试调整搜索词，或清空搜索条件查看全部应用。">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSearch("");
+                    setModeFilter("all");
+                  }}
+                >
+                  清空筛选
+                </Button>
+              </Empty>
             )
           ) : (
             <Empty
@@ -1135,52 +1323,81 @@ function ApplicationCard({ workspaceSlug, application }: { workspaceSlug: string
     summary &&
     summary.servingConfigRevision > 0n &&
     summary.latestConfigRevision > summary.servingConfigRevision;
+  const isHttpRuntime = summary?.runtimeType !== "TCP" && summary?.runtimeType !== "WORKER";
 
   return (
-    <Link
-      to="/w/$workspaceSlug/apps/$applicationSlug"
-      params={{ workspaceSlug, applicationSlug: application.name }}
-      className="group flex min-w-0 flex-col rounded-lg border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.025)] transition-all hover:border-border-strong hover:shadow-xs"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-surface-subtle text-sm font-semibold">
-            {entityInitial(application.name)}
-          </span>
-          <div className="min-w-0">
-            <h2 className="truncate text-base font-semibold tracking-tight group-hover:text-link">
-              {application.name}
-            </h2>
-            <div className="mt-0.5 flex items-center gap-1.5">
-              <Badge variant="secondary">{sourceBadgeLabel(application)}</Badge>
-              <p className="min-w-0 truncate text-xs text-muted-foreground">
-                {summary?.runtimeType ? runtimeTypeLabel(summary.runtimeType) : "应用"}
-                {summary?.latestConfigRevision ? ` · 配置 v${summary.latestConfigRevision}` : ""}
-              </p>
+    <div className="group flex min-w-0 flex-col rounded-lg border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.025)] transition-all hover:border-border-strong hover:shadow-xs">
+      <Link
+        to="/w/$workspaceSlug/apps/$applicationSlug"
+        params={{ workspaceSlug, applicationSlug: application.name }}
+        className="flex min-w-0 flex-1 flex-col"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-surface-subtle text-sm font-semibold">
+              {entityInitial(application.name)}
+            </span>
+            <div className="min-w-0">
+              <h2 className="truncate text-base font-semibold tracking-tight group-hover:text-link">
+                {application.name}
+              </h2>
+              <div className="mt-0.5 flex items-center gap-1.5">
+                <Badge variant="secondary">{sourceBadgeLabel(application)}</Badge>
+                <p className="min-w-0 truncate text-xs text-muted-foreground">
+                  {summary?.runtimeType ? runtimeTypeLabel(summary.runtimeType) : "应用"}
+                  {summary?.latestConfigRevision ? ` · 配置 v${summary.latestConfigRevision}` : ""}
+                </p>
+              </div>
             </div>
           </div>
+          {summary?.observedState && <StatusFromMeta meta={runtimeStateMeta(summary.observedState)} />}
         </div>
-        {summary?.observedState && <StatusFromMeta meta={runtimeStateMeta(summary.observedState)} />}
-      </div>
 
-      {(summary?.defaultDomain || (summary?.internalHost && (summary?.servicePort ?? 0) > 0)) && (
-        <p className="mt-3 truncate font-mono text-xs text-muted-foreground">
-          {summary?.defaultDomain || `${summary?.internalHost}:${summary?.servicePort}`}
+        {((isHttpRuntime && summary?.defaultDomain) ||
+          (summary?.internalHost && (summary?.servicePort ?? 0) > 0)) && (
+          <p className="mt-3 truncate font-mono text-xs text-muted-foreground">
+            {isHttpRuntime && summary?.defaultDomain
+              ? summary.defaultDomain
+              : `${summary?.internalHost}:${summary?.servicePort}`}
+          </p>
+        )}
+
+        <p className="mt-2.5 line-clamp-2 min-h-10 text-sm text-muted-foreground">
+          {application.description || "尚未填写应用说明"}
         </p>
-      )}
-
-      <p className="mt-2.5 line-clamp-2 min-h-10 text-sm text-muted-foreground">
-        {application.description || "尚未填写应用说明"}
-      </p>
+      </Link>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-3.5 text-xs text-muted-foreground">
         <div className="flex items-center gap-2">
           <RelativeTime value={application.updatedAt} prefix="更新于 " />
           {hasPendingConfig && <Badge variant="warning">有未部署更改</Badge>}
         </div>
-        <ArrowRight className="size-4 shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+        <div className="flex items-center gap-1">
+          <Link
+            to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+            params={{ workspaceSlug, applicationSlug: application.name }}
+            className="rounded px-1.5 py-0.5 text-xs transition-colors hover:bg-accent hover:text-foreground"
+          >
+            配置
+          </Link>
+          <Link
+            to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+            params={{ workspaceSlug, applicationSlug: application.name }}
+            className="rounded px-1.5 py-0.5 text-xs transition-colors hover:bg-accent hover:text-foreground"
+          >
+            部署
+          </Link>
+          <Link
+            to="/w/$workspaceSlug/apps/$applicationSlug"
+            params={{ workspaceSlug, applicationSlug: application.name }}
+            aria-label={`进入 ${application.name}`}
+            className="inline-flex size-6 items-center justify-center rounded transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <ArrowRight className="size-3.5" />
+          </Link>
+        </div>
       </div>
-    </Link>
+    </div>
   );
 }
 
@@ -1474,7 +1691,9 @@ export function ApplicationLayout() {
                     </Link>
                   )}
                   {/* Backup navigation only exists for template apps with a backup-capable engine. */}
-                  {application.deployMode === "TEMPLATE" && can(application, "runtime:read") && (
+                  {application.deployMode === "TEMPLATE" &&
+                    application.summary?.backupSupported === true &&
+                    can(application, "runtime:read") && (
                     <Link
                       to="/w/$workspaceSlug/apps/$applicationSlug/backups"
                       params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
@@ -1499,7 +1718,12 @@ export function ApplicationLayout() {
             </div>
 
             <div className="page">
-              <AppIdentityHeader workspace={workspace} application={application} envLoaded={envQuery.isSuccess} />
+              <AppIdentityHeader
+                workspace={workspace}
+                application={application}
+                envLoaded={envQuery.isSuccess}
+                showEnvBar={isOverview || inDeployments || inBackups}
+              />
               <div className="mt-6">
                 <Outlet key={application.id} />
               </div>
@@ -1516,18 +1740,24 @@ function AppIdentityHeader({
   workspace,
   application,
   envLoaded,
+  showEnvBar: showEnvBarForPage,
 }: {
   workspace: Workspace;
   application: Application;
   envLoaded: boolean;
+  showEnvBar: boolean;
 }) {
   const { activeEnvironment, environments, setEnvironmentSlug } = useApplicationEnvironment();
   const { activeDeployment, deployments, activeDeploymentName, setDeploymentName } = useApplicationDeployment();
   const [enableOpen, setEnableOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const summary = application.summary;
-  // Deployment slot facts first: the active slot's domain/state/config win over the environment, then the app summary.
-  const domain = activeDeployment?.defaultDomain || activeEnvironment?.defaultDomain || summary?.defaultDomain;
+  const isHttpRuntime = summary?.runtimeType !== "TCP" && summary?.runtimeType !== "WORKER";
+  const isSourceApp = application.deployMode !== "IMAGE" && application.deployMode !== "TEMPLATE";
+  // Deployment slot facts first; public HTTPS domains only apply to HTTP apps, never TCP or WORKER.
+  const domain = isHttpRuntime
+    ? activeDeployment?.defaultDomain || activeEnvironment?.defaultDomain || summary?.defaultDomain
+    : "";
   const internalHost = activeDeployment?.internalHost || activeEnvironment?.internalHost || summary?.internalHost || "";
   const tcpEndpoint = internalHost && (summary?.servicePort ?? 0) > 0 ? `${internalHost}:${summary?.servicePort}` : "";
   const observedState = activeDeployment?.observedState || activeEnvironment?.observedState || summary?.observedState;
@@ -1547,24 +1777,28 @@ function AppIdentityHeader({
     can(application, "application:write") ||
     can(application, "app:write") ||
     can(application, "deploy:write");
-  const showEnvBar = environments.length > 0 || deployments.length > 0 || (envLoaded && canEnableEnv);
+  const showEnvBar = showEnvBarForPage && (environments.length > 0 || deployments.length > 0 || (envLoaded && canEnableEnv));
+
+  const isCompactSingleSlot = environments.length === 1 && deployments.length === 1 && deployments[0].slug === "default";
 
   return (
-    <div className="space-y-4 border-b pb-5">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex min-w-0 items-start gap-3.5">
-          <span className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-lg border bg-card text-base font-semibold shadow-xs">
+    <div className="space-y-3 border-b pb-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border bg-card text-sm font-semibold shadow-xs">
             {entityInitial(application.name)}
           </span>
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0 space-y-0.5">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-xl font-semibold tracking-tight sm:text-2xl">{application.name}</h1>
+              <h1 className="truncate text-xl font-semibold tracking-tight">{application.name}</h1>
               {observedState && <StatusFromMeta meta={runtimeStateMeta(observedState)} />}
               {summary?.runtimeType && <Badge variant="outline">{runtimeTypeLabel(summary.runtimeType)}</Badge>}
               <Badge variant="outline">{deployModeLabel(application.deployMode)}</Badge>
-              {application.deployMode === "TEMPLATE" && application.templateId !== "" && (
-                <Badge variant="secondary" className="font-mono">{application.templateId}</Badge>
-              )}
+              {application.deployMode === "TEMPLATE" &&
+                application.templateId !== "" &&
+                application.templateId !== application.name && (
+                  <Badge variant="secondary" className="font-mono">{application.templateId}</Badge>
+                )}
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
               {domain ? (
@@ -1605,7 +1839,7 @@ function AppIdentityHeader({
               </a>
             </Button>
           )}
-          {can(application, "build:write") && (
+          {isSourceApp && can(application, "build:write") && (
             <Button variant="outline" size="sm" asChild>
               <Link
                 to="/w/$workspaceSlug/apps/$applicationSlug/builds/new"
@@ -1638,77 +1872,91 @@ function AppIdentityHeader({
           aria-label="部署环境与部署实例切换"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <Layers className="size-3.5" aria-hidden="true" />
-              部署环境
-            </span>
-            {environments.length > 0 && (
-              <Select
-                value={activeEnvironment?.environmentSlug ?? environments[0]?.environmentSlug ?? ""}
-                onValueChange={setEnvironmentSlug}
-              >
-                <SelectTrigger aria-label="切换部署环境" className="h-8 w-auto min-w-[160px] max-w-full bg-card text-xs">
-                  <SelectValue placeholder="选择部署环境" />
-                </SelectTrigger>
-                <SelectContent>
-                  {environments.map((env) => (
-                    <SelectItem key={env.environmentId} value={env.environmentSlug}>
-                      {env.environmentName} ({env.environmentSlug}){env.isDefault ? " · 默认" : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-            {activeEnvironment?.isDefault && <Badge variant="secondary">默认</Badge>}
-            {deployments.length > 0 && (
+            {environments.length === 0 && deployments.length === 0 ? (
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                <Layers className="size-3.5" aria-hidden="true" />
+                尚未配置部署环境
+              </span>
+            ) : (
               <>
                 <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <Boxes className="size-3.5" aria-hidden="true" />
-                  部署实例
+                  <Layers className="size-3.5" aria-hidden="true" />
+                  部署环境
                 </span>
-                <Select value={activeDeploymentName} onValueChange={setDeploymentName}>
-                  <SelectTrigger aria-label="切换部署实例" className="h-8 w-auto min-w-[150px] max-w-full bg-card text-xs">
-                    <SelectValue placeholder="选择部署实例" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {deployments.map((deployment) => (
-                      <SelectItem key={deployment.id} value={deployment.slug}>
-                        {deployment.name} ({deployment.slug})
-                        {deployment.clusterName ? ` · ${deployment.clusterName}` : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                {environments.length > 0 && (
+                  <Select
+                    value={activeEnvironment?.environmentSlug ?? environments[0]?.environmentSlug ?? ""}
+                    onValueChange={setEnvironmentSlug}
+                  >
+                    <SelectTrigger aria-label="切换部署环境" className="h-8 w-auto min-w-[160px] max-w-full bg-card text-xs">
+                      <SelectValue placeholder="选择部署环境" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {environments.map((env) => (
+                        <SelectItem key={env.environmentId} value={env.environmentSlug}>
+                          {env.environmentName} ({env.environmentSlug}){env.isDefault ? " · 默认" : ""}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                {deployments.length > 0 && (
+                  <>
+                    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                      <Boxes className="size-3.5" aria-hidden="true" />
+                      部署实例
+                    </span>
+                    <Select value={activeDeploymentName} onValueChange={setDeploymentName}>
+                      <SelectTrigger aria-label="切换部署实例" className="h-8 w-auto min-w-[150px] max-w-full bg-card text-xs">
+                        <SelectValue placeholder="选择部署实例" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {deployments.map((deployment) => (
+                          <SelectItem key={deployment.id} value={deployment.slug}>
+                            {deployment.name} ({deployment.slug})
+                            {deployment.clusterName ? ` · ${deployment.clusterName}` : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </>
+                )}
               </>
-            )}
-            {(activeDeployment?.clusterName || activeEnvironment?.clusterName) && (
-              <Badge variant="outline" className="gap-1 font-mono text-xs">
-                <Server className="size-3" aria-hidden="true" />
-                {activeDeployment?.clusterName || activeEnvironment?.clusterName}
-              </Badge>
-            )}
-            {(activeDeployment?.defaultDomain ||
-              activeDeployment?.internalHost ||
-              activeEnvironment?.defaultDomain ||
-              activeEnvironment?.internalHost) && (
-              <span className="min-w-0 break-all font-mono text-xs text-muted-foreground">
-                {activeDeployment?.defaultDomain ||
-                  activeDeployment?.internalHost ||
-                  activeEnvironment?.defaultDomain ||
-                  activeEnvironment?.internalHost}
-              </span>
             )}
           </div>
           {canEnableEnv && (
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
-                <Plus className="size-3.5" />
-                新建部署
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => setEnableOpen(true)}>
-                <Plus className="size-3.5" />
-                启用环境
-              </Button>
+              {isCompactSingleSlot ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button type="button" variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
+                      <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                      管理部署与环境
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => setCreateOpen(true)}>
+                      <Plus className="size-3.5" />
+                      新建部署
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setEnableOpen(true)}>
+                      <Layers className="size-3.5" />
+                      启用环境
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : (
+                <>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
+                    <Plus className="size-3.5" />
+                    新建部署
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setEnableOpen(true)}>
+                    <Plus className="size-3.5" />
+                    启用环境
+                  </Button>
+                </>
+              )}
               <EnableEnvironmentDialog
                 open={enableOpen}
                 onOpenChange={setEnableOpen}
@@ -1748,18 +1996,20 @@ function EnableEnvironmentDialog({
   onEnabled: (slug: string) => void;
 }) {
   const client = useQueryClient();
+  const user = useUser();
   const listQuery = useRPC(InventoryService.method.listEnvironments, {}, { enabled: open });
   const [selectedEnvId, setSelectedEnvId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
+  const allEnvironments = useMemo(() => listQuery.data?.environments ?? [], [listQuery.data]);
   const enabledIds = useMemo(
     () => new Set(enabledEnvironments.map((env) => env.environmentId)),
     [enabledEnvironments],
   );
   const candidates = useMemo(
-    () => (listQuery.data?.environments ?? []).filter((env) => !enabledIds.has(env.id)),
-    [listQuery.data, enabledIds],
+    () => allEnvironments.filter((env) => !enabledIds.has(env.id)),
+    [allEnvironments, enabledIds],
   );
 
   useEffect(() => {
@@ -1806,7 +2056,27 @@ function EnableEnvironmentDialog({
           </DialogDescription>
         </DialogHeader>
         <QueryState query={listQuery}>
-          {candidates.length === 0 ? (
+          {allEnvironments.length === 0 ? (
+            <div className="space-y-3">
+              <Notice tone="warning">
+                当前实例尚未配置任何集群或部署环境。请先在全局管理中接入集群并创建环境，再为应用启用。
+              </Notice>
+              {user.instanceAdmin && (
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" size="sm" asChild>
+                    <Link to="/platform/clusters" onClick={() => onOpenChange(false)}>
+                      前往集群管理
+                    </Link>
+                  </Button>
+                  <Button variant="outline" size="sm" asChild>
+                    <Link to="/platform/environments" onClick={() => onOpenChange(false)}>
+                      前往环境管理
+                    </Link>
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : candidates.length === 0 ? (
             <Notice>所有实例环境均已为当前应用启用，无需重复绑定。</Notice>
           ) : (
             <div className="space-y-3">
@@ -1889,6 +2159,7 @@ export function CreateDeploymentDialog({
   onCreated?: (slug: string) => void;
 }) {
   const client = useQueryClient();
+  const user = useUser();
   const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
   const { deployments } = useApplicationDeployment();
   const instanceEnvironments = useRPC(InventoryService.method.listEnvironments, {}, { enabled: open });
@@ -1986,9 +2257,32 @@ export function CreateDeploymentDialog({
         <DialogHeader>
           <DialogTitle>新建部署实例</DialogTitle>
           <DialogDescription>
-            在「{activeEnvironment?.environmentName || "当前环境"}」中创建一个独立部署实例：独立的副本、发布记录与访问地址，与已有部署实例互不影响。
+            {activeEnvironment?.environmentName
+              ? `在「${activeEnvironment.environmentName}」中创建一个独立部署实例：独立的副本、发布记录与访问地址，与已有部署实例互不影响。`
+              : "创建一个独立部署实例：拥有独立的副本、发布记录与访问地址，与已有部署实例互不影响。"}
           </DialogDescription>
         </DialogHeader>
+        {!activeEnvironmentId && (
+          <div className="space-y-3">
+            <Notice tone="warning">
+              当前应用尚未绑定可用的部署环境或集群。请先为应用启用环境；若实例尚无环境，请联系全局管理员先接入集群并创建环境。
+            </Notice>
+            {user.instanceAdmin && (
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/platform/clusters" onClick={() => onOpenChange(false)}>
+                    前往集群管理
+                  </Link>
+                </Button>
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/platform/environments" onClick={() => onOpenChange(false)}>
+                    前往环境管理
+                  </Link>
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
         <form className="space-y-4" noValidate onSubmit={(event) => void submit(event)}>
           <div className="space-y-1.5">
             <div className="flex items-center gap-1">
@@ -2091,7 +2385,7 @@ export function CreateDeploymentDialog({
             <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>
               取消
             </Button>
-            <Button type="submit" disabled={submitting}>
+            <Button type="submit" disabled={submitting || !activeEnvironmentId}>
               {submitting ? (
                 <>
                   <LoaderCircle className="animate-spin" />
@@ -2142,14 +2436,7 @@ function ApplicationSettingsShell({
   return (
     <div className="grid items-start gap-6 lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-8">
       <nav aria-label="应用设置导航" className="lg:sticky lg:top-28">
-        <div className="segmented-nav flex w-full lg:hidden">
-          {items.map((item) => (
-            <Link key={item.to} to={item.to as never} params={item.params as never} aria-current={item.active ? "page" : undefined}>
-              {item.label}
-            </Link>
-          ))}
-        </div>
-        <div className="hidden space-y-1 lg:block">
+        <div className="flex w-full flex-wrap gap-1 rounded-lg border bg-surface-subtle p-1 lg:flex-col lg:gap-1 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0">
           {items.map((item) => {
             const Icon = item.icon;
             return (
@@ -2158,12 +2445,14 @@ function ApplicationSettingsShell({
                 to={item.to as never}
                 params={item.params as never}
                 aria-current={item.active ? "page" : undefined}
-                className={`flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
-                  item.active ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                className={`inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors lg:flex lg:gap-2.5 lg:px-2.5 lg:py-2 lg:text-sm ${
+                  item.active
+                    ? "bg-card text-foreground shadow-xs lg:bg-accent lg:shadow-none"
+                    : "text-muted-foreground hover:text-foreground lg:hover:bg-accent/60"
                 }`}
               >
-                <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                {item.label}
+                <Icon className="hidden size-4 shrink-0 text-muted-foreground lg:block" aria-hidden="true" />
+                <span>{item.label}</span>
               </Link>
             );
           })}
@@ -2326,9 +2615,22 @@ export function ApplicationAccess() {
               </DialogHeader>
               <QueryState query={candidates}>
                 {selectableMembers.length === 0 ? (
-                  <Notice>
-                    本空间目前没有可单独授权的普通成员（空间管理员已自动继承所有应用权限）。请先在空间管理中添加成员。
-                  </Notice>
+                  <div className="space-y-3">
+                    <Notice>
+                      本空间目前没有可单独授权的普通成员（空间管理员已自动继承所有应用权限）。请先在空间管理中添加成员。
+                    </Notice>
+                    {can(workspace, "workspace:write") && (
+                      <Button variant="outline" size="sm" asChild>
+                        <Link
+                          to="/w/$workspaceSlug/manage/members"
+                          params={{ workspaceSlug: workspace.slug }}
+                          onClick={() => setGrantOpen(false)}
+                        >
+                          前往空间成员管理
+                        </Link>
+                      </Button>
+                    )}
+                  </div>
                 ) : (
                   <DataForm
                     submitLabel="保存应用授权"
@@ -2445,7 +2747,17 @@ export function ApplicationAccess() {
                     title: "操作",
                     cell: (member) =>
                       member.inherited ? (
-                        <span className="text-xs text-muted-foreground">在所属管理域维护</span>
+                        can(workspace, "workspace:write") ? (
+                          <Link
+                            to="/w/$workspaceSlug/manage/members"
+                            params={{ workspaceSlug: workspace.slug }}
+                            className="text-link text-xs"
+                          >
+                            前往空间成员管理
+                          </Link>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">在所属管理域维护</span>
+                        )
                       ) : (
                         <div className="flex flex-wrap gap-2">
                           <Button
@@ -2563,6 +2875,7 @@ function WorkspaceSettings() {
         </div>
         <DataForm
           key={workspace.revision.toString()}
+          warnOnDirty
           toastSuccess="工作空间资料已保存"
           fields={[
             { name: "name", label: "空间名称", value: workspace.name, required: true, schema: required.max(100, "名称最多 100 字符") },
@@ -2587,6 +2900,11 @@ function WorkspaceSettings() {
         title="归档工作空间"
         description="归档前须先归档本空间的全部应用，并完成已受理的应用清理。归档后保留原空间名称与审计记录。"
       >
+        {(workspace.activeApplicationCount ?? 0) > 0 && (
+          <Notice tone="warning" className="mb-3">
+            当前仍有 {workspace.activeApplicationCount} 个活跃应用，请先归档全部应用后再归档工作空间。
+          </Notice>
+        )}
         <ConfirmAction
           label="归档工作空间"
           destructive
@@ -2608,8 +2926,10 @@ function WorkspaceSettings() {
 
 function WorkspaceMembers() {
   const workspace = useWorkspace();
+  const currentUser = useUser();
   const { cursor, onPage } = useCursor();
   const client = useQueryClient();
+  const [memberSearch, setMemberSearch] = useState("");
   const query = useRPC(WorkspaceService.method.listWorkspaceMembers, { workspaceId: workspace.id, limit: 24, cursor });
   const refresh = () =>
     invalidateMethods(client, [
@@ -2622,6 +2942,10 @@ function WorkspaceMembers() {
     ]);
 
   const members = query.data?.members ?? [];
+  const term = memberSearch.trim().toLocaleLowerCase();
+  const filteredMembers = term
+    ? members.filter((m) => m.username.toLocaleLowerCase().includes(term))
+    : members;
   const adminCount = members.filter((m) => m.role === "admin").length;
 
   return (
@@ -2645,12 +2969,43 @@ function WorkspaceMembers() {
         />
       </div>
 
+      {members.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative w-full sm:w-72">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={memberSearch}
+              onChange={(event) => setMemberSearch(event.target.value)}
+              placeholder="按用户名筛选成员…"
+              aria-label="筛选空间成员"
+              className={memberSearch ? "pl-9 pr-8" : "pl-9"}
+            />
+            {memberSearch && (
+              <button
+                type="button"
+                aria-label="清空成员筛选"
+                onClick={() => setMemberSearch("")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          {term && query.data?.nextCursor && (
+            <span className="text-xs text-muted-foreground">
+              当前仅筛选已加载的 {members.length} 名成员（还有更多页）
+            </span>
+          )}
+        </div>
+      )}
+
       <QueryState query={query} fallback={<TableSkeleton rows={4} cols={4} />}>
         {members.length ? (
+          filteredMembers.length ? (
           <>
             <DataTable
               label="空间成员与应用授权"
-              rows={members}
+              rows={filteredMembers}
               columns={[
                 {
                   id: "user",
@@ -2746,10 +3101,15 @@ function WorkspaceMembers() {
                       </div>
                     );
                     if (!isSoleAdmin) return buttons;
+                    const isSelf = member.userId === currentUser.id;
                     return (
                       <Tooltip>
-                        <TooltipTrigger asChild>{buttons}</TooltipTrigger>
-                        <TooltipContent>最后一位空间管理员不能被降级或移出</TooltipContent>
+                        <TooltipTrigger asChild>
+                          <span className="inline-flex">{buttons}</span>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {isSelf ? "当前账户是最后一位空间管理员，不能被降级或移出" : "最后一位空间管理员不能被降级或移出"}
+                        </TooltipContent>
                       </Tooltip>
                     );
                   },
@@ -2758,6 +3118,13 @@ function WorkspaceMembers() {
             />
             <Pager cursor={cursor} nextCursor={query.data?.nextCursor} onPage={onPage} />
           </>
+          ) : (
+            <Empty title="没有匹配的空间成员" description="尝试更换用户名关键词，或清空筛选查看全部成员。">
+              <Button variant="outline" size="sm" onClick={() => setMemberSearch("")}>
+                清空筛选
+              </Button>
+            </Empty>
+          )
         ) : (
           <Empty
             icon={<Users className="size-5" />}
