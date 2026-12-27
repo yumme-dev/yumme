@@ -1,22 +1,33 @@
 #!/usr/bin/env bash
-# 重置本机 e2e 实例数据：专用库整体重建 + 迁移 + 首位管理员。
-# 仅用于临时 e2e 实例；绝不指向任何有真实数据的库。
-# 用法：scripts/reset-e2e.sh [管理员用户名] [管理员密码]
+# Reset local E2E database: drop/create dedicated DB, run migrations, and init admin.
+# For ephemeral E2E instances only; never point at a database with real data.
+# Usage: scripts/reset-e2e.sh [admin_username] [admin_password]
 set -eu
 
 container=${YUMME_E2E_PG_CONTAINER:-yumme-postgres-1}
+pg_host=${YUMME_E2E_PG_HOST:-localhost}
+pg_port=${YUMME_E2E_PG_PORT:-5432}
 database=${YUMME_E2E_PG_DATABASE:-yumme_e2e}
 dsn_user=${YUMME_E2E_PG_USER:-demo}
+dsn_password=${YUMME_E2E_PG_PASSWORD:-$dsn_user}
 username=${1:-e2eadmin}
 password=${2:-e2e-admin-password}
 binary=${E2E_PLATFORM_BIN:-bin/yumme-server}
 
-test -x "$binary" || { echo "缺少 ${binary}，请先 make build-server" >&2; exit 1; }
+test -x "$binary" || { echo "Missing ${binary}; run make build-server first" >&2; exit 1; }
 
-docker exec "$container" psql -U "$dsn_user" -d postgres -c "DROP DATABASE IF EXISTS $database" >/dev/null
-docker exec "$container" psql -U "$dsn_user" -d postgres -c "CREATE DATABASE $database OWNER $dsn_user" >/dev/null
+run_pg_sql() {
+  if command -v psql >/dev/null 2>&1; then
+    PGPASSWORD="$dsn_password" psql -h "$pg_host" -p "$pg_port" -U "$dsn_user" -d postgres -v ON_ERROR_STOP=1 -c "$1" >/dev/null
+  else
+    docker exec "$container" psql -U "$dsn_user" -d postgres -v ON_ERROR_STOP=1 -c "$1" >/dev/null
+  fi
+}
 
-"$binary" migrate --database-url "postgres://$dsn_user:$dsn_user@localhost:5432/$database?sslmode=disable"
-printf '%s' "$password" | "$binary" admin init --database-url "postgres://$dsn_user:$dsn_user@localhost:5432/$database?sslmode=disable" --username "$username" --password-stdin >/dev/null
-# 注意：$database 后紧跟全角逗号，必须用大括号定界变量名，否则 bash 会把多字节字符首字节并入变量名导致 unbound variable。
-echo "e2e 实例数据已重置（库 ${database}，管理员 ${username}）"
+run_pg_sql "DROP DATABASE IF EXISTS \"$database\" WITH (FORCE)"
+run_pg_sql "CREATE DATABASE \"$database\" OWNER \"$dsn_user\""
+
+dsn="postgres://${dsn_user}:${dsn_password}@${pg_host}:${pg_port}/${database}?sslmode=disable"
+"$binary" migrate --database-url "$dsn"
+printf '%s' "$password" | "$binary" admin init --database-url "$dsn" --username "$username" --password-stdin >/dev/null
+echo "E2E database reset (${database}, admin ${username})"

@@ -17,7 +17,7 @@ jobs:
   verify:
     name: 构建检查、前后端单测与真实存储集成测试
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:18-alpine
@@ -98,6 +98,17 @@ jobs:
 
       - name: 运行真实存储集成测试
         run: make integration-test
+
+      - name: 安装 PostgreSQL 客户端工具
+        run: command -v psql >/dev/null || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+
+      - name: 运行产品与 CLI/MCP 冒烟测试
+        run: make smoke
+
+      - name: 安装 Chromium 并运行 Playwright E2E
+        run: |
+          pnpm --dir web exec playwright install --with-deps chromium
+          make e2e
 
   publish-images:
     name: 构建并推送 main 分支镜像（GHCR）

@@ -10,7 +10,7 @@ LDFLAGS := -s -w -X '$(BUILDINFO_PKG).Version=$(VERSION)' -X '$(BUILDINFO_PKG).C
 export GOPROXY ?= https://goproxy.cn,https://proxy.golang.org,direct
 export GOSUMDB ?= sum.golang.google.cn
 
-.PHONY: install generate web-build build build-server build-cli build-worker check-binary-deps check-web-controls test integration-test smoke dev
+.PHONY: install generate web-build build build-server build-cli build-worker check-binary-deps check-web-controls test integration-test smoke e2e dev
 
 install:
 	pnpm --dir web install --frozen-lockfile
@@ -58,8 +58,7 @@ test: check-binary-deps check-web-controls
 	go test ./... -race -count=1
 	pnpm --dir web test --run
 
-# 真实存储集成测试：需要 compose 起本机 PostgreSQL、Redis 与 RustFS（见 compose.yaml，
-# 其中 rustfs-init 会创建测试桶 yumme-test）。
+# Real-storage integration tests: require local PostgreSQL, Redis, and RustFS (see compose.yaml).
 integration-test:
 	TEST_DATABASE_URL="postgres://demo:demo@localhost:5432/demo?sslmode=disable" \
 	TEST_REDIS_ADDR="localhost:6379" \
@@ -67,11 +66,15 @@ integration-test:
 	TEST_OBJECT_STORE_BUCKET="yumme-test" \
 	TEST_OBJECT_STORE_ACCESS_KEY="yumme-demo" \
 	TEST_OBJECT_STORE_SECRET_KEY="yumme-demo-secret" \
-	go test ./internal/... -count=1
+	go test ./internal/... ./migrations/... -count=1
 
-# 产品冒烟：对 bin/yumme-server 做迁移/管理员/登录/建空间/OAuth 元数据最小真实链路验证。
-smoke: build-server
+# Product smoke: exercises bin/yumme-server, bin/yumme CLI, and remote /mcp on an ephemeral database.
+smoke: build-server build-cli
 	./scripts/smoke-product.sh
+
+# End-to-end Playwright suite against an ephemeral yumme-server, temp Postgres DB, and isolated Redis DB.
+e2e: build-server
+	./scripts/e2e.sh
 
 # 本机开发一键启动：起 PostgreSQL、Redis、RustFS，准备密钥、专用开发库和管理员，
 # 再在前台启动控制面（见 scripts/dev.sh；scripts/dev.sh reset 可丢弃本机开发状态）。
