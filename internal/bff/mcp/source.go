@@ -99,9 +99,6 @@ func toSnapshotView(v source.Snapshot) snapshotView {
 
 func registerSourceTools(server *sdk.Server, s scope) {
 	typedTool(server, "source_snapshot_get", "读取指定应用已上传源码快照的摘要；不读取原始源码或主机文件。", annotations(true, false, true, false), func(ctx context.Context, in snapshotGetInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validID(in.SnapshotID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或快照 ID 无效")
 		}
@@ -113,9 +110,6 @@ func registerSourceTools(server *sdk.Server, s scope) {
 	})
 
 	typedTool(server, "source_upload_create", "为大文件源码归档（.tar.gz）创建上传会话，返回 transferPath/transferUrl；调用方随后使用同一 Bearer 凭证 HTTP PUT 归档内容，再调用 source_upload_complete 生成快照。上传会话 ID 即源码快照 ID。", annotations(false, false, false, false), func(ctx context.Context, in uploadCreateInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || in.Size <= 0 || strings.TrimSpace(in.SHA256) == "" {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、压缩包大小或 SHA-256 无效")
 		}
@@ -149,9 +143,6 @@ func registerSourceTools(server *sdk.Server, s scope) {
 	})
 
 	typedTool(server, "source_upload_complete", "完成已通过 PUT /transfer/... 上传的源码会话，服务端校验归档后生成不可变源码快照。", annotations(false, false, true, false), func(ctx context.Context, in uploadCompleteInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validID(in.UploadID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或上传会话 ID 无效")
 		}
@@ -163,9 +154,6 @@ func registerSourceTools(server *sdk.Server, s scope) {
 	})
 
 	typedTool(server, "source_upload_files", "直接提交小规模源码文件列表（最多 200 个文件、总计 2 MiB，支持 utf8/base64），由服务端在内存中按安全规则打包并生成源码快照，无需本地 CLI；更大项目请使用 CLI 或 source_upload_create + HTTP PUT + source_upload_complete。", annotations(false, false, false, false), func(ctx context.Context, in uploadFilesInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || len(in.Files) == 0 {
 			return nil, toolError("INVALID_ARGUMENT", "必须提供有效应用定位与至少一个文件")
 		}

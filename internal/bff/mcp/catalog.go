@@ -175,9 +175,6 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		return
 	}
 	typedTool(server, "catalog_list_templates", "列出应用模板目录（数据库、消息队列、存储、开源应用，含运营者自定义模板），可按分类过滤；已停用模板不会返回。", annotations(true, false, true, false), func(ctx context.Context, in catalogListTemplatesInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		switch in.Category {
 		case "", catalog.CategoryDatabase, catalog.CategoryMQ, catalog.CategoryStorage, catalog.CategoryApp:
 		default:
@@ -196,9 +193,6 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		}{out}, nil
 	})
 	typedTool(server, "catalog_deploy_template", "按内置模板一键部署应用：创建 TEMPLATE 应用、写入已确认运行配置并受理首次部署；相同幂等键重试折叠为同一次部署。", annotations(false, true, true, true), func(ctx context.Context, in catalogDeployTemplateInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validID(in.WorkspaceID) || in.Name == "" || !validKey(in.IdempotencyKey) {
 			return nil, toolError("INVALID_ARGUMENT", "工作空间 ID、应用名称或幂等键无效")
 		}
@@ -219,9 +213,6 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		return result, nil
 	})
 	typedTool(server, "app_connection_get", "读取应用连接信息（内网域名、服务端口、附加端口与默认域名）；敏感凭据保持掩码，明文只能经控制台审计揭示流程获取。", annotations(true, false, true, false), func(ctx context.Context, in appConnectionGetInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(appTarget{WorkspaceID: in.WorkspaceID, ApplicationID: in.ApplicationID}) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位无效")
 		}
@@ -331,9 +322,6 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 	// The four admin tools below manage the catalog itself; instance-admin
 	// authorization and optimistic revision checks live in the domain service.
 	typedTool(server, "catalog_template_create", "创建自定义应用模板（实例管理员）：声明式 spec 支持 JSON 或 YAML，写入前做完整校验（含可部署性）。", annotations(false, false, false, false), func(ctx context.Context, in catalogTemplateCreateInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		item, err := s.services.Catalog.Create(ctx, s.caller(ctx), in.SpecText, in.Enabled, int32(in.SortOrder))
 		if err != nil {
 			return nil, failure(err)
@@ -341,9 +329,6 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		return entryMessage(item), nil
 	})
 	typedTool(server, "catalog_template_update", "更新模板（实例管理员）：替换声明式 spec 与展示字段，模板 ID 不可修改，需携带 expectedRevision 乐观锁。", annotations(false, false, false, false), func(ctx context.Context, in catalogTemplateUpdateInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		item, err := s.services.Catalog.Update(ctx, s.caller(ctx), in.TemplateID, in.SpecText, int32(in.SortOrder), in.ExpectedRevision)
 		if err != nil {
 			return nil, failure(err)
@@ -351,9 +336,6 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		return entryMessage(item), nil
 	})
 	typedTool(server, "catalog_template_set_enabled", "启用或停用模板（实例管理员）：停用后新部署立即被拒绝，已部署应用不受影响，需携带 expectedRevision。", annotations(false, false, false, false), func(ctx context.Context, in catalogTemplateSetEnabledInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		item, err := s.services.Catalog.SetEnabled(ctx, s.caller(ctx), in.TemplateID, in.Enabled, in.ExpectedRevision)
 		if err != nil {
 			return nil, failure(err)
@@ -361,9 +343,6 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		return entryMessage(item), nil
 	})
 	typedTool(server, "catalog_template_delete", "删除自定义模板（实例管理员）：内置模板不可删除（只能停用或重置），需携带 expectedRevision。", annotations(false, true, false, false), func(ctx context.Context, in catalogTemplateDeleteInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if err := s.services.Catalog.Delete(ctx, s.caller(ctx), in.TemplateID, in.ExpectedRevision); err != nil {
 			return nil, failure(err)
 		}

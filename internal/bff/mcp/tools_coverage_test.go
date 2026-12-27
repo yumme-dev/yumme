@@ -1,0 +1,569 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	backupdomain "github.com/yumme-dev/yumme/internal/domains/backup"
+	"github.com/yumme-dev/yumme/internal/domains/build"
+	"github.com/yumme-dev/yumme/internal/domains/buildsecret"
+	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
+	"github.com/yumme-dev/yumme/internal/domains/deployment"
+	"github.com/yumme-dev/yumme/internal/domains/enrollment"
+	"github.com/yumme-dev/yumme/internal/domains/gitsource"
+	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/domains/oauth"
+	runtimeconfigdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/domains/source"
+	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
+	"github.com/yumme-dev/yumme/internal/lib/security"
+)
+
+type fakeBuildSecrets struct{}
+
+func (*fakeBuildSecrets) List(context.Context, authorization.Principal, string, string, int, string) (buildsecret.Page, error) {
+	return buildsecret.Page{Items: []buildsecret.View{{ID: "sec_1", Name: "NPM_TOKEN", Status: "ACTIVE", Configured: true}}}, nil
+}
+func (*fakeBuildSecrets) Create(_ context.Context, _ authorization.Principal, _, _ string, in buildsecret.CreateInput) (buildsecret.View, error) {
+	return buildsecret.View{ID: "sec_2", Name: in.Name, Purpose: in.Purpose, Status: "ACTIVE", Configured: true}, nil
+}
+func (*fakeBuildSecrets) Replace(_ context.Context, _ authorization.Principal, _, _, id string, _ buildsecret.ReplaceInput) (buildsecret.View, error) {
+	return buildsecret.View{ID: id, Name: "NPM_TOKEN", Status: "ACTIVE", Configured: true}, nil
+}
+func (*fakeBuildSecrets) Deactivate(context.Context, authorization.Principal, string, string, string) error {
+	return nil
+}
+
+type fakeGitSources struct {
+	source    *gitsource.GitSource
+	triggered string
+}
+
+func (f *fakeGitSources) Get(context.Context, authorization.Principal, string, string) (*gitsource.GitSource, error) {
+	return f.source, nil
+}
+func (f *fakeGitSources) Save(context.Context, authorization.Principal, string, string, gitsource.SaveInput) (gitsource.GitSource, string, error) {
+	return gitsource.GitSource{}, "", nil
+}
+func (*fakeGitSources) Delete(context.Context, authorization.Principal, string, string) error {
+	return nil
+}
+func (*fakeGitSources) RotateWebhookSecret(context.Context, authorization.Principal, string, string) (gitsource.GitSource, string, error) {
+	return gitsource.GitSource{}, "", nil
+}
+func (f *fakeGitSources) RecordTrigger(_ context.Context, _, _, sha string) error {
+	f.triggered = sha
+	return nil
+}
+
+type fakeEnrollment struct{}
+
+func (*fakeEnrollment) CreateClusterRegistration(_ context.Context, _ authorization.Principal, clusterID string) (enrollment.RegistrationView, error) {
+	return enrollment.RegistrationView{ID: "reg_1", ClusterID: clusterID, Token: "tok_once", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+func (*fakeEnrollment) RevokeCertificate(context.Context, authorization.Principal, string) error {
+	return nil
+}
+func (*fakeEnrollment) DisableCluster(context.Context, authorization.Principal, string) error {
+	return nil
+}
+func (*fakeEnrollment) EnableCluster(context.Context, authorization.Principal, string) error {
+	return nil
+}
+
+type fakeOAuthAdmin struct{}
+
+func (*fakeOAuthAdmin) ListClients(context.Context, authorization.Principal, int, string) (oauth.ClientPage, error) {
+	return oauth.ClientPage{Items: []oauth.ClientView{{ID: "yumme-cli", Name: "CLI", Active: true}}}, nil
+}
+func (*fakeOAuthAdmin) RegisterClientView(_ context.Context, _ authorization.Principal, in oauth.ClientInput) (oauth.ClientView, error) {
+	return oauth.ClientView{ID: in.ID, Name: in.Name, RedirectURIs: in.RedirectURIs, Active: true}, nil
+}
+func (*fakeOAuthAdmin) SetClientActiveView(_ context.Context, _ authorization.Principal, id string, active bool) (oauth.ClientView, error) {
+	return oauth.ClientView{ID: id, Active: active}, nil
+}
+
+func TestFailureErrorMappingAndHelpers(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"unauthenticated", authorization.ErrUnauthenticated, "UNAUTHENTICATED"},
+		{"scope_denied", authorization.ScopeDeniedError{Required: authscope.ScopeAppDeploy}, "PERMISSION_DENIED"},
+		{"denied", authorization.ErrDenied, "PERMISSION_DENIED"},
+		{"not_found", authorization.ErrNotFound, "NOT_FOUND"},
+		{"conflict", authorization.ErrConflict, "CONFLICT"},
+		{"invalid", authorization.ErrInvalid, "INVALID_ARGUMENT"},
+		{"invalid_scope", authscope.ErrInvalidScope, "INVALID_ARGUMENT"},
+		{"oauth_client", oauth.ErrClient, "INVALID_ARGUMENT"},
+		{"source_content", source.ErrContent, "INVALID_ARGUMENT"},
+		{"archive_path", sourcearchive.ErrInvalidPath, "INVALID_ARGUMENT"},
+		{"archive_limit", sourcearchive.ErrLimit, "RESOURCE_EXHAUSTED"},
+		{"backup_unsupported", backupdomain.ErrUnsupported, "FAILED_PRECONDITION"},
+		{"backup_busy", backupdomain.ErrBusy, "CONFLICT"},
+		{"backup_unavailable", backupdomain.ErrUnavailable, "UNAVAILABLE"},
+		{"source_unavailable", source.ErrUnavailable, "UNAVAILABLE"},
+		{"source_expired", source.ErrExpired, "SOURCE_EXPIRED"},
+		{"build_source_expired", build.ErrSourceExpired, "SOURCE_EXPIRED"},
+		{"source_not_ready", source.ErrNotReady, "SOURCE_NOT_READY"},
+		{"build_source_invalid", build.ErrSourceInvalid, "SOURCE_NOT_READY"},
+		{"inventory_not_ready", inventory.ErrNotReady, "NOT_READY"},
+		{"deployment_not_ready", deployment.ErrNotReady, "NOT_READY"},
+		{"deployment_verification", deployment.ErrVerification, "VERIFICATION_FAILED"},
+		{"build_verification", build.ErrVerification, "VERIFICATION_FAILED"},
+		{"canceled", context.Canceled, "REQUEST_INTERRUPTED"},
+		{"deadline", context.DeadlineExceeded, "REQUEST_INTERRUPTED"},
+		{"internal", errors.New("boom"), "INTERNAL"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := failure(tc.err)
+			if !res.IsError {
+				t.Fatal("expected IsError=true")
+			}
+			body := contentJSON(t, res)
+			if !strings.Contains(body, `"`+tc.code+`"`) {
+				t.Fatalf("failure(%v) = %s, want code %s", tc.err, body, tc.code)
+			}
+		})
+	}
+
+	if parsed, ok := parseOptionalTime(""); !ok || !parsed.IsZero() {
+		t.Fatalf("empty parseOptionalTime = (%v, %v)", parsed, ok)
+	}
+	if parsed, ok := parseOptionalTime("2026-01-02T03:04:05Z"); !ok || parsed.Year() != 2026 {
+		t.Fatalf("valid parseOptionalTime = (%v, %v)", parsed, ok)
+	}
+	if _, ok := parseOptionalTime("not-a-timestamp"); ok {
+		t.Fatal("invalid timestamp must fail parseOptionalTime")
+	}
+}
+
+func TestTypedToolRejectsNonBearerPrincipal(t *testing.T) {
+	cases := []struct {
+		name      string
+		principal *authorization.Principal
+		wantOK    bool
+	}{
+		{name: "missing_principal"},
+		{name: "session_non_bearer", principal: &authorization.Principal{UserID: "u1", AuthVersion: 1}},
+		{name: "empty_user_id", principal: &authorization.Principal{TokenID: "tok_1"}},
+		{name: "valid_bearer", principal: &authorization.Principal{UserID: "u1", AuthVersion: 1, TokenID: "tok_1"}, wantOK: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := sdk.NewServer(&sdk.Implementation{Name: "test", Version: "1"}, nil)
+			if tc.principal != nil {
+				p := *tc.principal
+				srv.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+					return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+						return next(withPrincipal(ctx, p), method, req)
+					}
+				})
+			}
+			called := false
+			typedTool(srv, "probe", "probe", annotations(true, false, true, false), func(context.Context, emptyInput) (any, *sdk.CallToolResult) {
+				called = true
+				return map[string]any{"ok": true}, nil
+			})
+			st, ct := sdk.NewInMemoryTransports()
+			serverSess, err := srv.Connect(context.Background(), st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer serverSess.Close()
+			client := sdk.NewClient(&sdk.Implementation{Name: "c", Version: "1"}, nil)
+			clientSess, err := client.Connect(context.Background(), ct, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer clientSess.Close()
+
+			res, err := clientSess.CallTool(context.Background(), &sdk.CallToolParams{Name: "probe", Arguments: map[string]any{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantOK {
+				if !called || res.IsError {
+					t.Fatalf("expected valid bearer pass-through, called=%v res=%s", called, contentJSON(t, res))
+				}
+				return
+			}
+			if called || !res.IsError || !strings.Contains(contentJSON(t, res), "UNAUTHENTICATED") {
+				t.Fatalf("expected UNAUTHENTICATED without calling callback, called=%v res=%s", called, contentJSON(t, res))
+			}
+		})
+	}
+}
+
+func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+	if err := db.Create(&model.User{ID: "701", Username: "cov-admin", PasswordHash: "hash", InstanceAdmin: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.AccessToken{ID: "711", UserID: "701", Name: "cov-pat", TokenHash: strings.Repeat("d", 64), AuthVersion: 1, Scopes: authscope.AllBusinessScopes(), ExpiresAt: time.Now().Add(time.Hour)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	access, err := authorization.NewAccess(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catSvc := catalogdomain.NewService(db, access)
+	if err := catSvc.SeedBuiltins(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	gitFake := &fakeGitSources{}
+	const baseURL = "https://mcp-cov.example"
+	const resource = baseURL + ResourcePath
+	patAuth := func(_ context.Context, token, res string) (authorization.Principal, error) {
+		if token != "ym_pat_cov" || res != resource {
+			return authorization.Principal{}, authorization.ErrUnauthenticated
+		}
+		return authorization.Principal{UserID: "701", AuthVersion: 1, InstanceAdmin: true, TokenID: "711", Scopes: authscope.AllBusinessScopes(), Audience: resource}, nil
+	}
+	h, err := NewHTTPHandler(Config{PublicBaseURL: baseURL, AuthenticatePAT: patAuth}, Services{
+		Identity:       &fakeIdentity{},
+		Workspaces:     &fakeWorkspaces{},
+		Applications:   &fakeApplications{},
+		BuildSecrets:   &fakeBuildSecrets{},
+		RuntimeConfigs: &fakeConfig{},
+		Sources:        &fakeSources{},
+		Builds:         &fakeBuild{},
+		Deployments:    &fakeDeployments{},
+		RuntimeLogs:    fakeRuntimeLogs{},
+		GitSources:     gitFake,
+		Inventory:      &fakeInventory{},
+		Enrollment:     &fakeEnrollment{},
+		Audit:          &fakeAudit{},
+		OAuthAdmin:     &fakeOAuthAdmin{},
+		OIDCProviders:  &fakeOIDCProviders{},
+		Catalog:        catSvc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	session := connectClient(t, ts.URL+ResourcePath, "ym_pat_cov")
+
+	// 1. Valid calls exercising every previously uncalled tool.
+	okCases := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"workspace_get", map[string]any{"workspaceId": "ws_a"}},
+		{"workspace_get", map[string]any{"slug": "alpha"}},
+		{"workspace_archive", map[string]any{"workspaceId": "ws_a", "expectedRevision": 1}},
+		{"workspace_member_list", map[string]any{"workspaceId": "ws_a"}},
+		{"workspace_member_set_role", map[string]any{"workspaceId": "ws_a", "userId": "user_1", "role": "admin"}},
+		{"workspace_member_remove", map[string]any{"workspaceId": "ws_a", "userId": "user_1"}},
+		{"app_update", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "description": "desc", "expectedRevision": 1}},
+		{"app_archive", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expectedRevision": 1}},
+		{"app_delete", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expectedRevision": 1}},
+		{"app_delete_volumes", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expectedRevision": 1, "confirmationName": "test"}},
+		{"app_member_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}},
+		{"app_member_set", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "userId": "user_1", "role": "maintainer"}},
+		{"app_member_remove", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "userId": "user_1"}},
+		{"build_secret_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}},
+		{"build_secret_create", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "name": "TOKEN", "value": "secret"}},
+		{"build_secret_replace", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "secretId": "sec_1", "value": "new"}},
+		{"build_secret_deactivate", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "secretId": "sec_1"}},
+		{"build_config_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}},
+		{"build_preview", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "sourceSnapshotId": "src_1", "configRevision": 1, "expectedPolicyRevision": 5}},
+		{"build_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "buildId": "bld_1"}},
+		{"build_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}},
+		{"build_artifact_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "buildId": "bld_1"}},
+		{"deployment_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "operationId": "op_1"}},
+		{"runtime_stop", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expected": map[string]any{"generation": 4, "servingReleaseId": "rel_prod", "configRevision": 2}, "idempotencyKey": "stop-1"}},
+		{"runtime_start", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expected": map[string]any{"generation": 4, "servingReleaseId": "rel_prod", "configRevision": 2}, "idempotencyKey": "start-1"}},
+		{"runtime_restart", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expected": map[string]any{"generation": 4, "servingReleaseId": "rel_prod", "configRevision": 2}, "idempotencyKey": "restart-1"}},
+		{"platform_user_list", map[string]any{}},
+		{"platform_user_set_status", map[string]any{"userId": "user_1", "status": "DISABLED"}},
+		{"platform_user_set_admin", map[string]any{"userId": "user_1", "instanceAdmin": true}},
+		{"platform_user_password_reset", map[string]any{"userId": "user_1"}},
+		{"platform_cluster_get", map[string]any{"clusterId": "cluster_1"}},
+		{"platform_cluster_update", map[string]any{"clusterId": "cluster_1", "name": "c1", "status": "ACTIVE", "capacity": 2, "expectedRevision": 1}},
+		{"platform_cluster_registration_create", map[string]any{"clusterId": "cluster_1"}},
+		{"platform_cluster_disable", map[string]any{"clusterId": "cluster_1"}},
+		{"platform_cluster_enable", map[string]any{"clusterId": "cluster_1"}},
+		{"platform_worker_cert_revoke", map[string]any{"serial": "abc123"}},
+		{"platform_registry_list", map[string]any{}},
+		{"platform_registry_get", map[string]any{"registryId": "reg_1"}},
+		{"platform_registry_update", map[string]any{"registryId": "reg_1", "name": "r1", "url": "https://r.example", "status": "ACTIVE", "expectedRevision": 1}},
+		{"platform_registry_verify", map[string]any{"registryId": "reg_1", "expectedRevision": 1}},
+		{"platform_domain_tls_get", map[string]any{"domain": "app.example.com"}},
+		{"platform_domain_tls_set", map[string]any{"domain": "app.example.com", "tlsSecretName": "tls-secret"}},
+		{"platform_oauth_client_list", map[string]any{}},
+		{"platform_oauth_client_register", map[string]any{"clientId": "cli-2", "name": "CLI 2", "redirectUris": []string{"https://cb.example/ok"}, "resources": []string{baseURL + "/api"}}},
+		{"platform_oauth_client_set_active", map[string]any{"clientId": "cli-2", "active": false}},
+		{"git_source_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}},
+	}
+	for _, tc := range okCases {
+		t.Run("ok/"+tc.tool, func(t *testing.T) {
+			res := call(t, session, tc.tool, tc.args)
+			if res.IsError {
+				t.Fatalf("%s unexpectedly failed: %s", tc.tool, contentJSON(t, res))
+			}
+		})
+	}
+
+	// Git build trigger: not configured -> NOT_FOUND, then configured with branch/commitSHA -> success.
+	if res := call(t, session, "git_build_trigger", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expectedPolicyRevision": 1}); !res.IsError || !strings.Contains(contentJSON(t, res), "NOT_FOUND") {
+		t.Fatalf("unconfigured git_build_trigger = %s, want NOT_FOUND", contentJSON(t, res))
+	}
+	gitFake.source = &gitsource.GitSource{RepoURL: "https://git.example/repo.git", Branch: "main"}
+	res := call(t, session, "git_build_trigger", map[string]any{
+		"workspaceId": "ws_a", "applicationId": "app_a",
+		"branch": "release", "commitSha": "0123456789abcdef0123456789abcdef01234567",
+		"autoDeploy": true, "runtimeConfigRevision": 2, "expectedPolicyRevision": 5,
+	})
+	if res.IsError || gitFake.triggered != "0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("configured git_build_trigger failed: triggered=%q res=%s", gitFake.triggered, contentJSON(t, res))
+	}
+	if res := call(t, session, "git_source_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}); res.IsError || !strings.Contains(contentJSON(t, res), "repo.git") {
+		t.Fatalf("configured git_source_get failed: %s", contentJSON(t, res))
+	}
+
+	// catalog_template_update against real DB catalog (create -> update -> stale conflict -> delete).
+	created := call(t, session, "catalog_template_create", map[string]any{"specText": builtinYAMLSpec(t, "cov-tpl"), "enabled": true, "sortOrder": 10})
+	if created.IsError {
+		t.Fatalf("catalog_template_create failed: %s", contentJSON(t, created))
+	}
+	updated := call(t, session, "catalog_template_update", map[string]any{"templateId": "cov-tpl", "specText": builtinYAMLSpec(t, "cov-tpl"), "sortOrder": 20, "expectedRevision": 1})
+	if updated.IsError {
+		t.Fatalf("catalog_template_update failed: %s", contentJSON(t, updated))
+	}
+	if bad := call(t, session, "catalog_template_update", map[string]any{"templateId": "cov-tpl", "specText": builtinYAMLSpec(t, "cov-tpl"), "expectedRevision": 99}); !bad.IsError || !strings.Contains(contentJSON(t, bad), "CONFLICT") {
+		t.Fatalf("stale catalog_template_update = %s, want CONFLICT", contentJSON(t, bad))
+	}
+
+	// 2. Invalid-argument guard coverage across tool handlers.
+	badCases := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"workspace_get", map[string]any{}},
+		{"workspace_get", map[string]any{"workspaceId": "bad id!"}},
+		{"workspace_archive", map[string]any{"workspaceId": "ws_a", "expectedRevision": 0}},
+		{"workspace_member_list", map[string]any{"workspaceId": "bad id!"}},
+		{"workspace_member_set_role", map[string]any{"workspaceId": "ws_a", "userId": "bad id!", "role": "admin"}},
+		{"workspace_member_remove", map[string]any{"workspaceId": "ws_a", "userId": "bad id!"}},
+		{"app_update", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "description": "x", "expectedRevision": 0}},
+		{"app_archive", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expectedRevision": 0}},
+		{"app_delete", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expectedRevision": 0}},
+		{"app_delete_volumes", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expectedRevision": 1, "confirmationName": ""}},
+		{"app_member_list", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a"}},
+		{"app_member_set", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "userId": "bad id!", "role": "viewer"}},
+		{"app_member_remove", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "userId": "bad id!"}},
+		{"build_secret_list", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a"}},
+		{"build_secret_create", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a", "name": "K", "value": "V"}},
+		{"build_secret_replace", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "secretId": "bad id!", "value": "x"}},
+		{"build_secret_deactivate", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "secretId": "bad id!"}},
+		{"build_config_get", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a"}},
+		{"build_preview", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "sourceSnapshotId": "bad id!", "configRevision": 1, "expectedPolicyRevision": 1}},
+		{"build_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "buildId": "bad id!"}},
+		{"build_list", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a"}},
+		{"build_artifact_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "buildId": "bad id!"}},
+		{"build_logs", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "buildId": "bld_1", "limit": 200}},
+		{"git_source_get", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a"}},
+		{"git_build_trigger", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expectedPolicyRevision": 0}},
+		{"git_build_trigger", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "branch": "bad branch!", "expectedPolicyRevision": 1}},
+		{"git_build_trigger", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "commitSha": "not-a-sha", "expectedPolicyRevision": 1}},
+		{"git_build_trigger", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "autoDeploy": true, "expectedPolicyRevision": 1}},
+		{"deployment_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "operationId": "bad id!"}},
+		{"runtime_stop", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "expected": map[string]any{"generation": -1, "servingReleaseId": "", "configRevision": 0}, "idempotencyKey": "k"}},
+		{"deployment_preview", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a", "expectedPolicyRevision": 1, "expected": map[string]any{"generation": 0, "servingReleaseId": "", "configRevision": 0}}},
+		{"deployment_list", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a"}},
+		{"deployment_rollback", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "targetReleaseId": "bad id!", "expectedPolicyRevision": 1, "expected": map[string]any{"generation": 0, "servingReleaseId": "", "configRevision": 0}, "idempotencyKey": "rb-bad"}},
+		{"deployment_promote", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "sourceEnvironmentId": "prod", "targetEnvironmentId": "prod", "idempotencyKey": "pr-bad"}},
+		{"runtime_logs", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a"}},
+		{"runtime_metrics", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "since": "bad-time"}},
+		{"platform_cluster_get", map[string]any{"clusterId": "bad id!"}},
+		{"platform_cluster_update", map[string]any{"clusterId": "cluster_1", "name": "c", "status": "ACTIVE", "capacity": 1, "expectedRevision": 0}},
+		{"platform_cluster_registration_create", map[string]any{"clusterId": "bad id!"}},
+		{"platform_cluster_disable", map[string]any{"clusterId": "bad id!"}},
+		{"platform_cluster_enable", map[string]any{"clusterId": "bad id!"}},
+		{"platform_registry_list", map[string]any{"limit": 999}},
+		{"platform_registry_get", map[string]any{"registryId": "bad id!"}},
+		{"platform_registry_update", map[string]any{"registryId": "reg_1", "name": "r", "url": "https://r", "status": "ACTIVE", "expectedRevision": 0}},
+		{"platform_registry_verify", map[string]any{"registryId": "reg_1", "expectedRevision": 0}},
+		{"platform_user_set_status", map[string]any{"userId": "bad id!", "status": "ACTIVE"}},
+		{"platform_user_set_admin", map[string]any{"userId": "bad id!", "instanceAdmin": true}},
+		{"platform_user_password_reset", map[string]any{"userId": "bad id!"}},
+		{"platform_oauth_client_list", map[string]any{"limit": 999}},
+		{"catalog_template_update", map[string]any{"templateId": "cov-tpl", "specText": "", "expectedRevision": 1}},
+		{"build_config_save", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a", "expectedRevision": 0, "config": map[string]any{"dockerfile": "Dockerfile", "context": "."}}},
+		{"build_create", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "sourceSnapshotId": "src_1", "configRevision": 1, "expectedPolicyRevision": 1, "idempotencyKey": ""}},
+		{"build_retry", map[string]any{"buildId": "bad id!", "input": map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "sourceSnapshotId": "src_1", "configRevision": 1, "expectedPolicyRevision": 1, "idempotencyKey": "rk1"}}},
+		{"build_retry", map[string]any{"buildId": "bld_1", "input": map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "sourceSnapshotId": "src_1", "configRevision": 1, "expectedPolicyRevision": 1, "idempotencyKey": ""}}},
+	}
+	for _, tc := range badCases {
+		t.Run("invalid/"+tc.tool, func(t *testing.T) {
+			res := call(t, session, tc.tool, tc.args)
+			if !res.IsError || !strings.Contains(contentJSON(t, res), "INVALID_ARGUMENT") {
+				t.Fatalf("%s invalid args expected INVALID_ARGUMENT, got %s", tc.tool, contentJSON(t, res))
+			}
+		})
+	}
+	// Exercise validateBase edge cases and MCP HTTP error guards.
+	if _, err := validateBase("http://public.example", false); err == nil {
+		t.Fatal("non-loopback HTTP base URL must be rejected")
+	}
+	if _, err := validateBase("https://public.example/subpath", false); err == nil {
+		t.Fatal("base URL with subpath must be rejected")
+	}
+	if base, err := validateBase("http://127.0.0.1:8080", true); err != nil || base != "http://127.0.0.1:8080" {
+		t.Fatalf("loopback HTTP base URL = (%q, %v)", base, err)
+	}
+	if res := call(t, session, "runtime_config_get", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a"}); !res.IsError || !strings.Contains(contentJSON(t, res), "INVALID_ARGUMENT") {
+		t.Fatalf("runtime_config_get invalid args = %s", contentJSON(t, res))
+	}
+	if res := call(t, session, "runtime_config_compare", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "baseRevision": 0, "targetRevision": 1}); !res.IsError || !strings.Contains(contentJSON(t, res), "INVALID_ARGUMENT") {
+		t.Fatalf("runtime_config_compare invalid args = %s", contentJSON(t, res))
+	}
+	if res := call(t, session, "runtime_config_restore", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "sourceRevision": 0, "expectedRevision": 1, "idempotencyKey": "k"}); !res.IsError || !strings.Contains(contentJSON(t, res), "INVALID_ARGUMENT") {
+		t.Fatalf("runtime_config_restore invalid args = %s", contentJSON(t, res))
+	}
+	// Exercise buildInput.valid autoDeploy & ExpectedRuntimeGeneration branches and safeArtifact non-nil path.
+	gen := int64(2)
+	if (buildInput{appTarget: appTarget{"ws_a", "app_a"}, SourceSnapshotID: "src_1", ConfigRevision: 1, ExpectedPolicyRevision: 1, AutoDeploy: true, RuntimeConfigRevision: 2, ExpectedRuntimeGeneration: &gen}).valid(false) != true {
+		t.Fatal("valid autoDeploy buildInput unexpectedly rejected")
+	}
+	if (buildInput{appTarget: appTarget{"ws_a", "app_a"}, SourceSnapshotID: "src_1", ConfigRevision: 1, ExpectedPolicyRevision: 1, AutoDeploy: false, ExpectedRuntimeGeneration: &gen}).valid(false) != false {
+		t.Fatal("ExpectedRuntimeGeneration without autoDeploy must be rejected")
+	}
+	if (buildInput{appTarget: appTarget{"ws_a", "app_a"}, SourceSnapshotID: "src_1", ConfigRevision: 1, ExpectedPolicyRevision: 1, AutoDeploy: false, RuntimeConfigRevision: 1}).valid(false) != false {
+		t.Fatal("RuntimeConfigRevision without autoDeploy must be rejected")
+	}
+	if art := safeArtifact(&build.Artifact{ID: "art_1", Repository: "repo", Digest: "sha256:abc", Platform: "linux/amd64", State: "VERIFIED"}); art == nil || art.ID != "art_1" {
+		t.Fatalf("safeArtifact = %+v", art)
+	}
+	if validateArtifactOrImage("", "", "") {
+		t.Fatal("validateArtifactOrImage must reject empty artifact and image")
+	}
+	if validateArtifactOrImage("art_1", "img:1", "") {
+		t.Fatal("validateArtifactOrImage must reject both artifact and image")
+	}
+	if validateArtifactOrImage("", "", "reg_1") {
+		t.Fatal("validateArtifactOrImage must reject registry without image")
+	}
+	if !validateArtifactOrImage("", "nginx:1.27", "reg_1") {
+		t.Fatal("validateArtifactOrImage must accept image with valid registry")
+	}
+	if _, ok := parseOptionalTime("2026-12-27T01:02:03.456Z"); !ok {
+		t.Fatal("expected fractional RFC3339 timestamp to parse")
+	}
+}
+
+func TestMCPBackupToolsCoverage(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+	access, err := authorization.NewAccess(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := security.NewSecretBox(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{41}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catSvc := catalogdomain.NewService(db, access)
+	if err := catSvc.SeedBuiltins(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cfgSvc := runtimeconfigdomain.NewService(db, access, box)
+	backupSvc, err := backupdomain.NewService(backupdomain.Config{
+		DB:             db,
+		Access:         access,
+		Catalog:        catSvc,
+		RuntimeConfigs: cfgSvc,
+		Store:          testkit.NewMemoryObjectStore(),
+		Box:            box,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	user := &model.User{ID: "801", Username: "bk-admin", PasswordHash: "hash", InstanceAdmin: true}
+	token := &model.AccessToken{ID: "811", UserID: user.ID, Name: "bk-pat", TokenHash: strings.Repeat("e", 64), AuthVersion: 1, Scopes: authscope.AllBusinessScopes(), ExpiresAt: time.Now().Add(time.Hour)}
+	ws := &model.Workspace{ID: "821", Name: "BK Space", Slug: "bk-space"}
+	app := &model.Application{ID: "831", WorkspaceID: ws.ID, Name: "bk-app", DeployMode: model.DeployModeSource}
+	for _, row := range []any{user, token, ws, app} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const baseURL = "https://mcp-bk.example"
+	const resource = baseURL + ResourcePath
+	patAuth := func(_ context.Context, tok, res string) (authorization.Principal, error) {
+		if tok != "ym_pat_bk" || res != resource {
+			return authorization.Principal{}, authorization.ErrUnauthenticated
+		}
+		return authorization.Principal{UserID: user.ID, AuthVersion: 1, InstanceAdmin: true, TokenID: token.ID, Scopes: authscope.AllBusinessScopes(), Audience: resource}, nil
+	}
+	h, err := NewHTTPHandler(Config{PublicBaseURL: baseURL, AuthenticatePAT: patAuth}, Services{
+		Backups: backupSvc,
+		Catalog: catSvc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	session := connectClient(t, ts.URL+ResourcePath, "ym_pat_bk")
+
+	// Invalid-argument paths across all 6 backup tools.
+	invalid := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"backup_policy_get", map[string]any{"workspaceId": "bad id!", "applicationId": app.ID, "deploymentId": "1"}},
+		{"backup_policy_save", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "1", "enabled": true, "cronExpr": "", "retentionCount": 0}},
+		{"backup_create", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "bad id!"}},
+		{"backup_list", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "1", "limit": 999}},
+		{"backup_delete", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "1", "backupId": "bad id!"}},
+		{"backup_restore", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "1", "backupId": "1", "confirmation": ""}},
+	}
+	for _, tc := range invalid {
+		res := call(t, session, tc.tool, tc.args)
+		if !res.IsError || !strings.Contains(contentJSON(t, res), "INVALID_ARGUMENT") {
+			t.Fatalf("%s invalid args expected INVALID_ARGUMENT, got %s", tc.tool, contentJSON(t, res))
+		}
+	}
+
+	// Real-service calls against an unsupported SOURCE app cleanly surface domain errors.
+	getPol := call(t, session, "backup_policy_get", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "999"})
+	if getPol.IsError {
+		// Depending on deployment lookup, either supported=false or NOT_FOUND is valid.
+		if !strings.Contains(contentJSON(t, getPol), "NOT_FOUND") {
+			t.Fatalf("unexpected backup_policy_get error: %s", contentJSON(t, getPol))
+		}
+	}
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"backup_policy_save", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "999", "enabled": true, "cronExpr": "0 3 * * *", "retentionCount": 7, "expectedRevision": 0}},
+		{"backup_create", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "999"}},
+		{"backup_list", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "999"}},
+		{"backup_delete", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "999", "backupId": "888"}},
+		{"backup_restore", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "999", "backupId": "888", "confirmation": "bk-app"}},
+	} {
+		res := call(t, session, tc.tool, tc.args)
+		if !res.IsError {
+			t.Fatalf("%s expected domain error on missing/unsupported deployment, got %s", tc.tool, contentJSON(t, res))
+		}
+	}
+}

@@ -67,9 +67,6 @@ func registerRuntimeConfigTools(server *sdk.Server, s scope) {
 		return
 	}
 	typedTool(server, "runtime_config_get", "读取应用运行配置（支持指定环境、部署槽位与历史 revision），敏感值只显示已配置状态。", annotations(true, false, true, false), func(ctx context.Context, in runtimeConfigGetInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.Revision < 0 {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或版本号无效")
 		}
@@ -89,9 +86,6 @@ func registerRuntimeConfigTools(server *sdk.Server, s scope) {
 		return safeConfigWithEnv(out, envID), nil
 	})
 	typedTool(server, "runtime_config_save", "保存完整运行配置版本（不自动部署）。相同幂等键只能重试相同请求。", annotations(false, true, true, false), func(ctx context.Context, in runtimeConfigSaveInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validKey(in.Config.IdempotencyKey) || in.Config.ExpectedRevision < 0 {
 			return nil, toolError("INVALID_ARGUMENT", "必须提供有效应用定位、环境标识、幂等键与非负 expectedRevision")
 		}
@@ -102,9 +96,6 @@ func registerRuntimeConfigTools(server *sdk.Server, s scope) {
 		return safeConfigWithEnv(out, envID), nil
 	})
 	typedTool(server, "runtime_config_compare", "对比应用两个运行配置版本之间的差异（不包含敏感值明文）。", annotations(true, false, true, false), func(ctx context.Context, in runtimeConfigCompareInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.BaseRevision < 1 || in.TargetRevision < 1 {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或配置版本号无效")
 		}
@@ -115,9 +106,6 @@ func registerRuntimeConfigTools(server *sdk.Server, s scope) {
 		return map[string]any{"changes": changes}, nil
 	})
 	typedTool(server, "runtime_config_restore", "将历史运行配置版本恢复为新的最新配置版本（不自动部署）。", annotations(false, true, true, false), func(ctx context.Context, in runtimeConfigRestoreInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.SourceRevision < 1 || in.ExpectedRevision < 0 || !validKey(in.IdempotencyKey) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识、版本号或幂等键无效")
 		}

@@ -42,9 +42,8 @@ func principalFromContext(ctx context.Context) (authorization.Principal, bool) {
 	return principal, ok
 }
 
-// caller resolves the per-request principal for one tool invocation; an
-// empty principal means the request never carried one (treated as
-// unauthenticated by checkAuth and the typedTool wrapper).
+// caller resolves the per-request principal for one tool invocation.
+// typedTool enforces bearer authentication before invoking any tool callback.
 func (s scope) caller(ctx context.Context) authorization.Principal {
 	principal, _ := principalFromContext(ctx)
 	return principal
@@ -107,14 +106,6 @@ func failure(err error) *sdk.CallToolResult {
 	default:
 		return toolError("INTERNAL", "服务暂时不可用，请稍后重试")
 	}
-}
-
-func (s scope) checkAuth(ctx context.Context) *sdk.CallToolResult {
-	principal, ok := principalFromContext(ctx)
-	if !ok || principal.UserID == "" || !principal.IsBearer() {
-		return toolError("UNAUTHENTICATED", "缺少有效身份")
-	}
-	return nil
 }
 
 func annotations(readOnly, destructive, idempotent, openWorld bool) *sdk.ToolAnnotations {

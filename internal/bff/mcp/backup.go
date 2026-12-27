@@ -54,9 +54,6 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		return
 	}
 	typedTool(server, "backup_policy_get", "读取应用的数据库备份支持状态与当前定时备份策略（PostgreSQL / MySQL / Redis 模板）。", annotations(true, false, true, false), func(ctx context.Context, in backupPolicyGetInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validID(in.DeploymentID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或部署 ID 无效")
 		}
@@ -67,9 +64,6 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		return out, nil
 	})
 	typedTool(server, "backup_policy_save", "创建或更新应用的定时备份策略（cron 表达式与保留份数，乐观版本锁）。", annotations(false, true, true, false), func(ctx context.Context, in backupPolicySaveInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validID(in.DeploymentID) || in.RetentionCount < 1 || in.CronExpr == "" || in.ExpectedRevision < 0 {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、部署 ID、cron 表达式或保留份数无效")
 		}
@@ -80,9 +74,6 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		return out, nil
 	})
 	typedTool(server, "backup_create", "为应用受理一次手动数据库备份；同一部署同时只允许一个进行中的备份或恢复任务。", annotations(false, false, false, false), func(ctx context.Context, in backupCreateInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validID(in.DeploymentID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或部署 ID 无效")
 		}
@@ -93,9 +84,6 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		return out, nil
 	})
 	typedTool(server, "backup_list", "分页列出应用的备份记录（新到旧，含状态、大小与校验和；已删除的不返回）。", annotations(true, false, true, false), func(ctx context.Context, in backupListInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validID(in.DeploymentID) || !validPage(in.pageInput) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、部署 ID 或分页参数无效")
 		}
@@ -106,9 +94,6 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		return out, nil
 	})
 	typedTool(server, "backup_delete", "删除一条已完成且无在途任务的备份并回收对象存储负载；重复删除幂等。", annotations(false, true, true, false), func(ctx context.Context, in backupDeleteInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validID(in.DeploymentID) || !validID(in.BackupID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、部署 ID 或备份 ID 无效")
 		}
@@ -118,9 +103,6 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		return map[string]any{"deleted": true, "backupId": in.BackupID}, nil
 	})
 	typedTool(server, "backup_restore", "用指定备份覆盖恢复应用数据库；会中断当前数据，confirmation 必须与应用名称完全一致。", annotations(false, true, false, false), func(ctx context.Context, in backupRestoreInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || !validID(in.DeploymentID) || !validID(in.BackupID) || in.Confirmation == "" {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、部署 ID、备份 ID 或确认名无效")
 		}

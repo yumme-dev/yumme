@@ -28,9 +28,6 @@ func registerGitSourceTools(server *sdk.Server, s scope) {
 		return
 	}
 	typedTool(server, "git_source_get", "读取指定应用已保存的 Git 仓库配置与 webhook 地址；令牌永不回传。", annotations(true, false, true, false), func(ctx context.Context, in gitSourceGetInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位无效")
 		}
@@ -44,9 +41,6 @@ func registerGitSourceTools(server *sdk.Server, s scope) {
 		return map[string]any{"configured": true, "source": *v}, nil
 	})
 	typedTool(server, "git_build_trigger", "从已保存的 Git 仓库触发一次构建；worker 在派发时浅克隆仓库，控制面不拉取源码。", annotations(false, false, true, true), func(ctx context.Context, in gitBuildTriggerInput) (any, *sdk.CallToolResult) {
-		if err := s.checkAuth(ctx); err != nil {
-			return nil, err
-		}
 		if !validApp(in.appTarget) || in.ExpectedPolicyRevision < 1 {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或策略版本无效")
 		}
