@@ -1,6 +1,6 @@
 # Yumme 数据模型 ER 图
 
-[空库基线](../migrations/01_init.sql) 包含 **38 张业务表、554 列**。图中连线表示领域服务维护的逻辑关系，数据库不设外键。左端和右端分别标注基数，虚线表示非标识关系。字段、可空性和唯一约束见[数据字典](data-model.md)。
+[空库基线](../migrations/01_init.sql) 包含 **38 张业务表、559 列**。图中连线表示领域服务维护的逻辑关系，数据库不设外键。左端和右端分别标注基数，虚线表示非标识关系。字段、可空性和唯一约束见[数据字典](data-model.md)。
 
 ## 身份、授权与实例设置
 
@@ -16,15 +16,17 @@ erDiagram
     users ||..o{ idempotency_keys : "actor_id"
     users o|..o{ one_time_tokens : "账号激活或密码重置"
     clusters o|..o{ one_time_tokens : "worker 注册"
-    instance_settings {
+    settings {
         bigint id PK
-        text group_key UK
-        jsonb value
+        text scope_type UK
+        bigint scope_id UK
+        text setting_key UK
+        text value
         bigint revision
     }
 ```
 
-OAuth 客户端公开标识为字符串 `client_id`，授权记录关联内部行号。OIDC 通过 `issuer` 与 `subject` 登录，绑定时的身份源 ID 只作来源记录。审计保留期限由 `retention.days` 控制。
+OAuth 客户端公开标识为字符串 `client_id`，授权记录关联内部行号。OIDC 通过 `issuer` 与 `subject` 登录，绑定时的身份源 ID 只作来源记录。`settings` 按 `(scope_type, scope_id, setting_key)` 逐行保存（`INSTANCE` 固定 `scope_id = 0`，`WORKSPACE` 稀疏保存覆盖项），审计保留期限由 `audit.retention_days` 控制。
 
 ## 工作空间、应用与基础设施
 

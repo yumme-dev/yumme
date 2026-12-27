@@ -30,7 +30,7 @@
 ## 2. 控制面安装与启动
 
 配置文件（可选）：`--config /etc/yumme/config.yaml` 承载全部启动参数（数据库、Redis、监听、密钥、
-OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整示例见仓库 `config.example.yaml`。
+worker TLS、可观测性），键名与命令行 flag 一致，完整示例见仓库 `config.example.yaml`。
 读取优先级：显式命令行参数 > 配置文件 > 环境变量 > 内置默认值；未指定 `--config` 时依次查找
 `./config.yaml` 与 `/etc/yumme/config.yaml`。含密钥的文件权限设为 0600；改配置文件需重启进程生效。
 
@@ -38,7 +38,8 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 2. `yumme-server migrate --database-url "postgres://user:pass@host:5432/db?sslmode=disable"`。
 3. 初始化首位全局管理员（无匿名初始化接口）：
    `yumme-server admin init --database-url … --username <管理员> --password-stdin`
-4. 生成三把独立密钥（Base64 32 字节）：`openssl rand -base64 32`，分别作为 session-key / csrf-key / master-key；如需 OAuth 与远程 MCP 再加 oauth-key。
+4. 首次安装时用 `openssl rand -base64 32` 生成实例主密钥，通过 Secret 或 `MASTER_KEY` 注入所有副本。主密钥应与数据库分开保管并成套恢复，重启、扩容和升级时使用原值。
+   已有部署切换时，保留原 `master-key`，删除原先独立的会话、CSRF 和 OAuth 密钥参数。删除原 OAuth 开关、离线天数与 OIDC 引导参数。新库默认启用 OAuth，要求关闭的实例应在开放外部访问前由本地全局管理员关闭。所有副本应同时切换，避免混用两套签名密钥。无需为密钥合并重加密数据库。
 5. 在对象存储里创建桶，并签发只限该桶的访问密钥。控制面启动时会写入、读回并删除一个探针对象，桶不存在或凭据无权限时拒绝启动。
 6. 启动：`yumme-server serve`。控制面启动时自动幂等播种内置应用模板目录（`catalog_templates`，按 slug `ON CONFLICT DO NOTHING`：不覆盖运营者已做的编辑、停用与重置）。关键参数（均有同名环境变量，密钥推荐走环境变量）：
 
@@ -49,8 +50,7 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 | `--public-addr` | HTTP 监听地址（默认 127.0.0.1:8080） |
 | `--admin-addr` | 管理监听：/healthz（存活）、/readyz（就绪）与 /metrics（默认 127.0.0.1:8082，只绑回环，公网不可达，不进反向代理） |
 | `--public-base-url` | 明确的公开站点根 URL，不从请求头推断 |
-| `--session-key` / `--csrf-key` / `--master-key` | 三把独立密钥；master-key 丢失则已加密的源码授权令牌、仓库凭据、构建密钥、所有工作空间的数据密钥与实例数据密钥（含账号联系方式等可搜索字段）不可解密，当前不支持轮换，必须随数据库一同备份 |
-| `--oauth-key` | 留空关闭 OAuth 与远程 MCP |
+| `--master-key` | 32 字节随机主密钥，使用 Base64 编码。主密钥 丢失则已加密的源码授权令牌、仓库凭据、构建密钥、所有工作空间的数据密钥与实例数据密钥（含账号联系方式等可搜索字段）不可解密，当前不支持轮换，必须随数据库一同备份 |
 | `--object-store-endpoint` / `--object-store-bucket` | 对象存储 API 根地址与桶（必填）；端点必须 HTTPS，桶必须预先创建 |
 | `--object-store-access-key` / `--object-store-secret-key` | 对象存储访问密钥（必填，推荐用环境变量 `OBJECT_STORE_ACCESS_KEY`、`OBJECT_STORE_SECRET_KEY`） |
 | `--object-store-region` | 签名区域，默认 `us-east-1`；RustFS 不校验 |
@@ -63,6 +63,8 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 | `--disable-system-status` | 可选关闭「全局管理 → 系统状态」预设只读观测、组件日志入口与平台一键自升级（适用于控制面与客户集群分离的托管控制面形态；开源自部署默认开启） |
 | `--upgrade-image-prefix` | 平台一键自升级的镜像仓库前缀（留空为默认 `ghcr.io/yumme-dev`）；自升级镜像仅从该前缀拼接，杜绝任意镜像注入，见 [§6 升级与备份](#6-升级与备份) |
 | `--disable-upgrade-check` | 关闭平台新版本在线检查（离线部署适用）；不影响手动输入目标版本触发的自升级 |
+
+全局管理员在「全局管理 → 运行时设置」修改 OAuth 与 OIDC 共用开关、离线授权上限和审计保留天数。保存后所有副本在下一次相关操作时使用新值，无需重启。关闭前确认本地管理员能登录，切换后可用本地账号验证登录并检查 OAuth 发现端点是否返回 404。重新开启前可撤销不再需要的授权。
 
 产品冒烟：`make smoke`（临时库自动清理，验证迁移→管理员→启动→登录→建空间→OAuth 元数据）。
 
@@ -110,8 +112,8 @@ OAuth、worker TLS、可观测性），键名与命令行 flag 一致，完整�
 
 ### 身份接入
 
-- 网页默认使用本地账号密码。OIDC 身份源在运行期由全局管理员在「全局管理」增删改（多身份源，免重启即时生效）：在身份提供方注册回调地址 `https://<控制台域名>/auth/oidc/callback`，按身份源开启首次登录自动建号（JIT）或为已有账号绑定返回的 `sub`。启动参数 `oidc-issuer` / `oidc-client-id` / `oidc-client-secret`（依赖 `oauth-key`）仅作为首组身份源的引导种子，完整的多 IdP 配置以数据库 `oidc_providers` 为准。绑定以 issuer 和 `sub` 为键，邮箱变化不影响绑定；账号创建与空间成员资格仍由 Yumme 管理。
-- CLI 可在「个人账户 → 令牌与授权」创建个人访问令牌（PAT，选择名称、访问权限与有效期，默认「只读」，构建/部署/改配置需选「读写」；实际权限与当前账户角色取交集）。使用 `yumme auth token --server <控制台地址> --token-stdin` 交互保存（粘贴 `ym_pat_...` 原文，**不要加 `Bearer`**），或在 CI 中通过 `YUMME_SERVER` 与 `YUMME_TOKEN` 环境变量传入。启用 `oauth-key` 后也可执行 `yumme auth login --server <控制台地址>`，在浏览器授权页选择「只读 / 读写」与离线有效期并确认授权。在同一页面可查看和撤销各次登录授权。
+- 网页默认使用本地账号密码。OIDC 身份源在运行期由全局管理员在「全局管理」增删改（多身份源，免重启即时生效）：在身份提供方注册回调地址 `https://<控制台域名>/auth/oidc/callback`，按身份源开启首次登录自动建号（JIT）或为已有账号绑定返回的 `sub`。身份源只由数据库管理。绑定以 issuer 和 `sub` 为键，邮箱变化不影响绑定；账号创建与空间成员资格仍由 Yumme 管理。
+- CLI 可在「个人账户 → 令牌与授权」创建个人访问令牌（PAT，选择名称、访问权限与有效期，默认「只读」，构建/部署/改配置需选「读写」；实际权限与当前账户角色取交集）。使用 `yumme auth token --server <控制台地址> --token-stdin` 交互保存（粘贴 `ym_pat_...` 原文，**不要加 `Bearer`**），或在 CI 中通过 `YUMME_SERVER` 与 `YUMME_TOKEN` 环境变量传入。启用 OAuth 后也可执行 `yumme auth login --server <控制台地址>`，在浏览器授权页选择「只读 / 读写」与离线有效期并确认授权。在同一页面可查看和撤销各次登录授权。
 - 在本地项目目录执行 `yumme use <空间名>/<应用名>`。可用 `yumme env list` 查看实例已配置的全部部署环境。确认运行配置后，`yumme deploy --dry-run` 预览文件与目标，`yumme deploy` 上传、构建、部署并等待结果；`deploy`、`runtime-config`、`status`、`logs`、`metrics` 均支持 `--env <环境ID或标识>` 指定目标环境（留空使用默认环境，涵盖 `deploy create/rollback/restart/stop/start/preview/list/status`）。`--build-only` 停在构建阶段，`--no-wait` 返回构建 ID。两者可组合，异步且只构建。未加 `--build-only` 的异步发布由控制面在构建成功后受理，配置或运行版本在此期间发生变化时会拒绝覆盖。用 `--timeout` 调整本地等待时限。若镜像已由外部 CI（如 GitHub Actions）构建并推送至 GHCR 等镜像仓库，可直接执行 `yumme deploy --image <镜像引用> [--registry <id>] [--env <环境>]`（通过 `YUMME_SERVER` / `YUMME_TOKEN` / `YUMME_WORKSPACE` / `YUMME_APPLICATION` 环境变量即可运行，无需本地目录绑定），完整模板与 AI Agent 清单见 [GitHub CI/CD 接入指南](github-ci-cd.md)。跨环境零重构建晋级可执行 `yumme promote --from <源环境> --to <目标环境> [--release <发布ID>]`，直接复用源发布已验证的不可变镜像摘要并应用目标环境的已确认运行配置。
 - 已关联的目录可用 `yumme status [--env <环境>]` 查看运行状态、`yumme logs [--env <环境>] [--pod <Pod名>] [--container <容器>] [--tail <行数>] [--since <时间>] [--previous] [--follow]` 按需直连集群读取运行中容器日志、`yumme logs --build <构建 ID>` 查询构建日志，`yumme metrics [--env <环境>]` 查询 CPU 与内存采样。远程 MCP 同样提供 `environment_list`、`app_environments_list`、`app_environment_enable`、`deployment_promote`，以及支持可选 `environmentId` 参数的 `runtime_status`、`runtime_logs`（支持 `podName`/`container`/`tailLines`/`sinceSeconds`/`sinceTime`/`previous`，同步返回实时 `pods` 列表）、`runtime_metrics`（支持 `since`/`until`）、运行配置、部署与数据库备份工具。
 - 远程 MCP 统一地址为 `https://<控制台域名>/mcp`，可从「个人账户 → 令牌与授权 → 接入指南」复制。同时支持 OAuth 浏览器登录与 PAT Bearer（即使未启用 OAuth，仍可用 PAT 接入）：在 JSON `headers` 或原始 HTTP 请求头中填写 `Authorization: Bearer <个人访问令牌>`（注意 `Bearer` 后有空格）；若客户端表单有独立的「Bearer Token」输入框则只粘贴 `ym_pat_...` 原文。HTTP API（`<控制台地址>/api/...`）同样接受 `Authorization: Bearer <个人访问令牌>`。两者默认「只读」，需写操作请使用「读写」凭证，实际权限实时等同于账户角色与凭证权限的交集（不含改密码与个人凭证管理）。MCP 可通过 `source_upload_files` 直接提交小规模源码文件（最多 200 个文件、总计 2 MiB），或通过 `source_upload_create` + `HTTP PUT` + `source_upload_complete` 上传大归档，也可使用 CLI 上传的已有快照，并按模块操作工作空间、应用、配置、构建、发布观测及平台管理。
@@ -147,7 +149,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 - 登录与匿名端点频控：20 次/15 分钟/账号与来源 IP（Redis `yumme:login:*`；`yumme:endpoint:*` 限 `/oauth/authorize`）。来源地址按可信代理配置解析（见 §4），未配置时按直连对端计数。自动化测试连续全量运行前需清理这两个前缀键或等待窗口。
 - OAuth 客户端收敛：CIMD 未验证发布者客户端追加资源前校验为实例规范资源（`/api` 或 `/mcp`），单客户端资源数组上限 100；从未建立授权的激活客户端保留 24 小时，由控制面后台清理循环随过期授权请求一并删除。被停用或有授权记录（含已撤销）的客户端保留——停用是管理员意志，删除会被 CIMD 再登记复活。
 - 源码保留：快照与上传各自有到期时间；控制面后台循环每 10 分钟清理过期上传与无引用快照；被构建引用的快照仅删除对象、保留墓碑行；在途构建引用的对象绝不删除。收包临时对象（`source/part/` 前缀）超过 1 小时仍在，视为进程崩溃遗留并回收。数据库是源码清单的事实源：对象丢失后，对应快照读取返回「源码存储不可用，请重新上传」。
-- 审计事件定期清理：保留窗口读取实例设置（保留分组的 `days` 键，默认 90 天，可配 1–36500）；控制面后台循环按 1,000 行有界批次删除过期事件，单批不满即停，不与业务写事务争撞长锁。
+- 审计事件定期清理：保留窗口读取实例设置（`audit.retention_days`，默认 90 天，可配 1–36500）；控制面后台循环按 1,000 行有界批次删除过期事件，单批不满即停，不与业务写事务争撞长锁。
 - 构建日志与部署事件存储在 VictoriaLogs，指标采样存储在 VictoriaMetrics；保留边界由两者在客户集群侧的保留策略管理，控制面经 worker mTLS 隧道代理查询。未配置 `--victoria-logs-url` / `--victoria-metrics-url` 时使用进程内内存存储（重启即失），生产实例应配置外部观测后端。应用运行容器日志改为由 worker 按需直连集群 Kubernetes `pods/log` 实时读取（单次上限 256 KiB、超时 15 秒），不写入 VictoriaLogs 或控制面内存；历史留存边界由节点 kubelet 日志轮转策略管理，已停止应用无运行中容器。
 - 空间管理员可在「应用 → 已归档应用」发起删除。平台等待正在执行的构建结束，再由 worker 清理集群资源。若仍有持久卷，需输入应用名单独确认。删除 PVC 前按存储回收策略核对备份和底层数据影响。清理需要更新后的 worker 和对应 RBAC，worker 离线或版本未更新时任务等待。完成后释放名称，原应用 ID 与审计、历史数据的关联继续保留。
 
@@ -160,7 +162,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 - 控制面停机排空：`yumme-server` 收到退出信号后先把 `/readyz` 置为 503（负载均衡停止路由新流量），再终结全部容器终端会话（CLOSE 帧经存活的 worker mTLS 流送达），随后关闭 worker 网关并等待流收尾，最后并发 Shutdown 公共、worker 与管理三个 HTTP 监听；进行中的请求先处理完再退出，退出收尾停止后台循环并释放 Redis 租约，把单例循环立即交还存活副本。
 - 备份必须成套：PostgreSQL + master-key。缺任何一个，源码授权/仓库凭据恢复即不完整。对象存储里的源码归档只是上传到构建完成、快照到期之间的缓冲，用户本地仍有源码；建议随数据库同一恢复点备份该桶，但不备份也不阻碍恢复，丢失的快照需要重新上传，已发布的应用不受影响。
 - **应用数据库备份（数据库模板应用）**：PostgreSQL / Redis / MySQL 模板应用的定时备份与手动备份负载同样保存在控制面已配置的对象存储桶内（All-in-One 即 RustFS 的 `yumme-source` 桶），对象键为 `backups/<空间ID>/<应用ID>/<备份ID>.<扩展名>`，不引入任何额外持久卷；worker 与备份任务容器只持控制面签名的短期传输令牌，不接触对象存储凭据。`BACKUP` Job 以并列主容器运行 `dump` 与 `transfer`（经共享 `emptyDir` 标记文件协同），确保 Pod 立即进入 `Phase: Running`，避免 k3s `kube-router` 等 CNI NetworkPolicy 在 Init 阶段将 Pod IP 排除在同命名空间 `podSelector` 之外；`RESTORE` 保持 `InitContainer` 边下载边校验 SHA-256 失败关闭。实例级恢复（重建空库 / 丢失对象存储）会使这些备份对象与记录一并失效，应把该桶与 PostgreSQL 纳入同一恢复点备份。用户在「应用 → 备份与恢复」发起的一键恢复会用所选备份**覆盖**对应环境 `default` 默认部署的应用数据库现有数据（附加部署不在备份恢复范围内），受理时必须输入准确的应用名称确认（详见 [产品文档](product.md#数据库定时备份与一键恢复)）。
-- 会话存于 Redis，可整库丢失重建（用户重新登录）；OAuth 授权族随 oauth-key 丢失失效。
+- 会话存于 Redis，可整库丢失重建（用户重新登录）；首次切换到派生密钥时，旧会话、CSRF Cookie 和 OAuth 令牌失效。客户端需重新登录或授权。
 
 备份恢复应覆盖三个位置：
 

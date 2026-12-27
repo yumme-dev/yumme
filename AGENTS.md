@@ -28,6 +28,7 @@
 
 | 涉及事项 | 技能 |
 | --- | --- |
+| 新增、修改、删除或评审配置项，判断维护方与用户管理员的配置归属 | [yumme-config](.agents/skills/yumme-config/SKILL.md) |
 | 后端 API、领域分层、BFF、进程架构或实例配置 | [yumme-backend](.agents/skills/yumme-backend/SKILL.md) |
 | 表结构、迁移、GORM 模型、数据访问或 SQL 方言 | [db-modeling](.agents/skills/db-modeling/SKILL.md) |
 | Web 页面、组件、交互、文案或原型 | [yumme-frontend](.agents/skills/yumme-frontend/SKILL.md) |

@@ -1,6 +1,6 @@
 # Yumme 数据字典
 
-[Goose 空库基线](../migrations/01_init.sql) 定义 **38 张业务表、554 列**。另有迁移记录表 `goose_db_version`。本页列出每个字段的业务含义、可空性和默认值，表间关联见 [ER 图](data-model-er.md)，读写和生命周期见[技术文档](technical.md)。
+[Goose 空库基线](../migrations/01_init.sql) 定义 **38 张业务表、559 列**。另有迁移记录表 `goose_db_version`。本页列出每个字段的业务含义、可空性和默认值，表间关联见 [ER 图](data-model-er.md)，读写和生命周期见[技术文档](technical.md)。
 
 所有业务表以自增 `BIGINT id` 为主键。领域服务在事务内验证引用、归属、状态和并发条件，数据库不建外键。表内列出主键之外的唯一约束和索引，部分索引的条件限定被索引的行。完整检查约束以空库基线为准。`—` 表示未声明默认值。机器写入允许操作者为空。`audit_events`、`oauth_sessions`、`oidc_identity_bindings` 只有 `id` 和 `created_at` 两个公共字段。
 
@@ -9,7 +9,7 @@
 | 领域 | 业务表 |
 | --- | --- |
 | 身份与授权 | [`users`](#users)、[`access_tokens`](#access_tokens)、[`one_time_tokens`](#one_time_tokens)、[`idempotency_keys`](#idempotency_keys)、[`oauth_clients`](#oauth_clients)、[`oauth_grants`](#oauth_grants)、[`oauth_sessions`](#oauth_sessions)、[`oidc_providers`](#oidc_providers)、[`oidc_identity_bindings`](#oidc_identity_bindings) |
-| 审计与实例设置 | [`audit_events`](#audit_events)、[`instance_settings`](#instance_settings) |
+| 审计与运行时设置 | [`audit_events`](#audit_events)、[`settings`](#settings) |
 | 空间、应用与清理 | [`workspaces`](#workspaces)、[`workspace_members`](#workspace_members)、[`applications`](#applications)、[`application_members`](#application_members)、[`application_cleanup_jobs`](#application_cleanup_jobs) |
 | 集群、仓库与证书 | [`clusters`](#clusters)、[`registries`](#registries)、[`worker_certificates`](#worker_certificates) |
 | 源码与构建 | [`source_snapshots`](#source_snapshots)、[`application_git_sources`](#application_git_sources)、[`build_config_revisions`](#build_config_revisions)、[`application_build_secrets`](#application_build_secrets)、[`builds`](#builds)、[`build_attempts`](#build_attempts) |
@@ -253,16 +253,18 @@
 | `idx_audit_events_created` | `(created_at DESC, id DESC)` |
 | `idx_audit_events_workspace_created` | `(workspace_id, created_at DESC, id) WHERE (workspace_id IS NOT NULL)` |
 
-### instance_settings
+### settings
 
-实例审计留存策略，当前只有一组设置。共 8 列。
+统一运行时设置表，按 `(scope_type, scope_id, setting_key)` 逐行存储。`INSTANCE` 行固定 `scope_id = 0`（当前键：`audit.retention_days`、`auth.oauth_enabled`、`auth.oauth_offline_max_days`）；`WORKSPACE` 行以 `scope_id = workspaces.id` 稀疏存储工作空间覆盖项（删除即恢复跟随全局），避免可空唯一键的方言差异。共 10 列。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
 | --- | --- | --- | --- | --- |
 | `id` | BIGINT | 否 | 自增 | 数据库生成的行主键，唯一定位此记录 |
-| `group_key` | TEXT | 否 | — | 固定为 retention，其他配置由各自领域或启动配置管理 |
-| `value` | JSONB | 否 | — | 审计事件保留天数，唯一允许的键为 days，整数 1～36500 |
-| `revision` | BIGINT | 否 | `1` | 并发修改检测 |
+| `scope_type` | TEXT | 否 | — | 作用域类型：`INSTANCE` 或 `WORKSPACE` |
+| `scope_id` | BIGINT | 否 | `0` | 作用域 ID；`INSTANCE` 固定为 `0`，`WORKSPACE` 为 `workspaces.id`（`> 0`） |
+| `setting_key` | TEXT | 否 | — | 配置键（非空且最长 128 字符），如 `audit.retention_days`（1～36500）、`auth.oauth_enabled`（`true`/`false`）、`auth.oauth_offline_max_days`（1～30） |
+| `value` | TEXT | 否 | — | 配置值文本（最长 4096 字符），由应用层按配置键严格校验并解析 |
+| `revision` | BIGINT | 否 | `1` | 并发修改检测（按作用域维护修订号） |
 | `created_at` | TIMESTAMPTZ | 否 | `now()` | 行建立时间，用于追溯创建时刻 |
 | `updated_at` | TIMESTAMPTZ | 否 | `now()` | 最近变更时间，需由写路径维护 |
 | `created_by` | BIGINT | 是 | — | 创建记录的用户，无人操作时可空 |
@@ -270,7 +272,7 @@
 
 | 约束或索引 | 定义 |
 | --- | --- |
-| `uk_instance_settings_group_key` | `UNIQUE (group_key)` |
+| `uk_settings_scope_key` | `UNIQUE (scope_type, scope_id, setting_key)` |
 
 ## 空间、应用与清理
 
