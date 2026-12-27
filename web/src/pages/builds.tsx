@@ -35,7 +35,7 @@ import { InventoryService } from "../gen/platform/v1/inventory_pb";
 import { SourceService } from "../gen/platform/v1/source_pb";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import { can, errorMessage, platform } from "../lib/platform";
-import { formatBytes, formatRelativeTime, shortValue } from "../lib/format";
+import { formatBytes, formatRelativeTime, shortCommit, shortValue } from "../lib/format";
 import { artifactStateMeta, buildQueueReasonLabel, buildStateMeta, buildStopReasonLabel, secretStatusMeta } from "../lib/status";
 import { useApplication, useCursor } from "./workspaces";
 import { Button } from "../components/ui/button";
@@ -274,17 +274,27 @@ export function BuildsPage() {
                         <div className="flex flex-wrap items-center gap-1.5">
                           {build.gitBranch && <Badge variant="outline" className="font-normal">{build.gitBranch}</Badge>}
                           {build.gitCommitSha && (
-                            <span className="font-mono tabular-nums text-muted-foreground">{build.gitCommitSha.slice(0, 8)}</span>
+                            <span className="font-mono tabular-nums text-muted-foreground">{shortCommit(build.gitCommitSha)}</span>
                           )}
                         </div>
                       ) : (
-                        <CopyableValue
-                          value={build.sourceSnapshotId}
-                          display={snapshotIdDisplay(build.sourceSnapshotId)}
-                          label="快照 ID"
-                          head={10}
-                          tail={4}
-                        />
+                        <div className="space-y-1">
+                          <CopyableValue
+                            value={build.sourceSnapshotId}
+                            display={snapshotIdDisplay(build.sourceSnapshotId)}
+                            label="快照 ID"
+                            head={10}
+                            tail={4}
+                          />
+                          {(build.gitBranch || build.gitCommitSha) && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {build.gitBranch && <Badge variant="outline" className="font-normal">{build.gitBranch}</Badge>}
+                              {build.gitCommitSha && (
+                                <span className="font-mono tabular-nums text-muted-foreground">{shortCommit(build.gitCommitSha)}</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   ),
@@ -933,6 +943,13 @@ export function BuildDetailPage() {
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-success-border bg-success-surface/60 px-4 py-3">
                   <div className="min-w-0 space-y-1">
                     <p className="text-sm font-medium text-success">镜像产物已通过独立验证</p>
+                    {build.artifact.tag && (
+                      <CopyableValue
+                        value={build.artifact.tag}
+                        label="镜像版本"
+                        truncate={false}
+                      />
+                    )}
                     <CopyableValue
                       value={`${build.artifact.repository}@${build.artifact.digest}`}
                       label="镜像 Digest"
@@ -962,24 +979,41 @@ export function BuildDetailPage() {
                     <dd className="flex flex-wrap items-center gap-2">
                       {build.gitBranch && <Badge variant="outline" className="font-normal">{build.gitBranch}</Badge>}
                       {build.gitCommitSha && (
-                        <span className="font-mono text-xs tabular-nums text-muted-foreground">{build.gitCommitSha.slice(0, 8)}</span>
+                        <span className="font-mono text-xs tabular-nums text-muted-foreground">{shortCommit(build.gitCommitSha)}</span>
                       )}
                       {build.gitRepoUrl && <CopyableValue value={build.gitRepoUrl} label="仓库地址" truncate={false} />}
                     </dd>
                   </div>
                 ) : (
-                  <div>
-                    <dt>源码快照</dt>
-                    <dd>
-                      <CopyableValue
-                        value={build.sourceSnapshotId}
-                        display={snapshotIdDisplay(build.sourceSnapshotId)}
-                        label="快照 ID"
-                        head={12}
-                        tail={6}
-                      />
-                    </dd>
-                  </div>
+                  <>
+                    <div>
+                      <dt>源码快照</dt>
+                      <dd>
+                        <CopyableValue
+                          value={build.sourceSnapshotId}
+                          display={snapshotIdDisplay(build.sourceSnapshotId)}
+                          label="快照 ID"
+                          head={12}
+                          tail={6}
+                        />
+                      </dd>
+                    </div>
+                    {(build.gitBranch || build.gitCommitSha) && (
+                      <div>
+                        <dt>Git 分支 / 提交</dt>
+                        <dd className="flex flex-wrap items-center gap-2">
+                          {build.gitBranch && <Badge variant="outline" className="font-normal">{build.gitBranch}</Badge>}
+                          {build.gitCommitSha && (
+                            <CopyableValue
+                              value={build.gitCommitSha}
+                              display={shortCommit(build.gitCommitSha)}
+                              label="Git 提交"
+                            />
+                          )}
+                        </dd>
+                      </div>
+                    )}
+                  </>
                 )}
                 <div>
                   <dt>配置 / 平台策略</dt>
@@ -1030,6 +1064,9 @@ export function BuildDetailPage() {
                   <div className="sm:col-span-2">
                     <dt>产物身份与状态</dt>
                     <dd className="flex flex-wrap items-center gap-2">
+                      {build.artifact.tag && (
+                        <CopyableValue value={build.artifact.tag} label="镜像版本" truncate={false} />
+                      )}
                       <CopyableValue value={build.artifact.id} label="产物 ID" truncate={false} />
                       <StatusFromMeta meta={artifactStateMeta(build.artifact.state)} />
                     </dd>

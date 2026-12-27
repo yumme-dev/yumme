@@ -32,7 +32,7 @@ import { RuntimeConfigService, type RuntimeConfigChange } from "../gen/platform/
 import { ApplicationService } from "../gen/platform/v1/resources_pb";
 import { invalidateMethods, useRPC, useUser } from "../lib/queries";
 import { can, errorMessage, platform } from "../lib/platform";
-import { formatRelativeTime, shortValue } from "../lib/format";
+import { formatGitRef, formatRelativeTime, shortCommit, shortValue } from "../lib/format";
 import {
   deploymentActionLabel,
   deploymentStateMeta,
@@ -281,9 +281,22 @@ export function DeploymentReleasesPage() {
   const { activeEnvironment, environments, activeEnvironmentId } = useApplicationEnvironment();
   const { activeDeploymentName, deployments } = useApplicationDeployment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
+  const navigate = useNavigate();
   const { cursor, onPage } = useCursor();
   const search = useSearch({ strict: false }) as { artifactId?: string; deploy?: string };
   const [deployOpen, setDeployOpen] = useState(Boolean(search.artifactId || search.deploy));
+
+  function handleDeployOpenChange(next: boolean) {
+    setDeployOpen(next);
+    if (!next && (search.artifactId || search.deploy)) {
+      void navigate({
+        to: "/w/$workspaceSlug/apps/$applicationSlug/deployments/releases",
+        params: { workspaceSlug, applicationSlug: app.name },
+        search: ((prev: Record<string, unknown>) => ({ ...prev, deploy: undefined, artifactId: undefined })) as never,
+        replace: true,
+      });
+    }
+  }
   const [promoteTarget, setPromoteTarget] = useState<Release | null>(null);
   // Promote across environments or across deployment slots within the same environment.
   const canPromote = (environments.length > 1 || deployments.length > 1) && can(app, "deployment:write");
@@ -387,12 +400,36 @@ export function DeploymentReleasesPage() {
                           <CopyableValue value={deployment.release.artifact.imageRef} label="镜像引用" head={22} tail={8} />
                         </div>
                       ) : deployment.release?.artifact?.digest ? (
-                        <CopyableValue
-                          value={deployment.release.artifact.digest}
-                          label="镜像 Digest"
-                          head={14}
-                          tail={6}
-                        />
+                        <div className="space-y-1">
+                          {(deployment.release.artifact.tag || deployment.release.artifact.gitBranch || deployment.release.artifact.gitCommitSha) && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {deployment.release.artifact.tag && (
+                                <CopyableValue
+                                  value={deployment.release.artifact.tag}
+                                  label="镜像版本"
+                                  head={24}
+                                  tail={10}
+                                />
+                              )}
+                              {deployment.release.artifact.gitBranch && (
+                                <Badge variant="outline" className="max-w-full truncate font-normal">
+                                  {deployment.release.artifact.gitBranch}
+                                </Badge>
+                              )}
+                              {deployment.release.artifact.gitCommitSha && (
+                                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                  {shortCommit(deployment.release.artifact.gitCommitSha)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          <CopyableValue
+                            value={deployment.release.artifact.digest}
+                            label="镜像 Digest"
+                            head={14}
+                            tail={6}
+                          />
+                        </div>
                       ) : (
                         <span className="text-muted-foreground">无镜像摘要</span>
                       )}
@@ -472,7 +509,7 @@ export function DeploymentReleasesPage() {
       {can(app, "deployment:write") && (
         <DeployModal
           open={deployOpen}
-          onOpenChange={setDeployOpen}
+          onOpenChange={handleDeployOpenChange}
           initialArtifactId={search.artifactId}
           deployIntent={search.deploy}
           workspaceSlug={workspaceSlug}
@@ -811,7 +848,7 @@ function DeployModal({
   const hideArtifactTab = app.deployMode === "IMAGE" || isTemplateApp;
   const builds = useRPC(
     BuildService.method.listBuilds,
-    { workspaceId: app.workspaceId, applicationId: app.id, limit: 24 },
+    { workspaceId: app.workspaceId, applicationId: app.id, limit: 50 },
     { enabled: open && !hideArtifactTab && can(app, "build:read") },
   );
   const connectionQuery = useRPC(
@@ -873,6 +910,32 @@ function DeployModal({
     () => (builds.data?.builds ?? []).filter((b) => b.state === "SUCCEEDED" && b.artifact?.state === "VERIFIED" && b.artifact.id),
     [builds.data],
   );
+  const initialBuildQuery = useRPC(
+    BuildService.method.getBuild,
+    { workspaceId: app.workspaceId, applicationId: app.id, buildId: initialArtifactId ?? "" },
+    {
+      enabled:
+        open &&
+        !hideArtifactTab &&
+        Boolean(initialArtifactId) &&
+        !verifiedBuilds.some((b) => b.artifact?.id === initialArtifactId) &&
+        can(app, "build:read"),
+    },
+  );
+  const selectableBuilds = useMemo(() => {
+    const extra = initialBuildQuery.data?.build;
+    if (
+      initialArtifactId &&
+      extra &&
+      extra.state === "SUCCEEDED" &&
+      extra.artifact?.state === "VERIFIED" &&
+      extra.artifact.id === initialArtifactId &&
+      !verifiedBuilds.some((b) => b.artifact?.id === initialArtifactId)
+    ) {
+      return [extra, ...verifiedBuilds];
+    }
+    return verifiedBuilds;
+  }, [initialArtifactId, initialBuildQuery.data, verifiedBuilds]);
 
   const servingRelease = useMemo(() => {
     const items = releasesQuery.data?.deployments ?? [];
@@ -910,7 +973,6 @@ function DeployModal({
     return "artifact";
   };
 
-  const [manualMode, setManualMode] = useState(false);
   const [manualRegistryMode, setManualRegistryMode] = useState(false);
   const [manualTemplateVersion, setManualTemplateVersion] = useState(false);
   const [artifactId, setArtifactId] = useState(initialArtifactId ?? "");
@@ -918,8 +980,8 @@ function DeployModal({
   const [sourceMode, setSourceMode] = useState<DeploySourceMode>(computeDefaultMode);
   const [imageRef, setImageRef] = useState("");
   const [registryId, setRegistryId] = useState("");
-  const [fieldErrors, setFieldErrors] = useState<{ artifactId?: string; templateVersion?: string; imageRef?: string }>({});
-  const [touched, setTouched] = useState<{ artifactId?: boolean; templateVersion?: boolean; imageRef?: boolean }>({});
+  const [fieldErrors, setFieldErrors] = useState<{ templateVersion?: string; imageRef?: string }>({});
+  const [touched, setTouched] = useState<{ templateVersion?: boolean; imageRef?: boolean }>({});
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -941,10 +1003,6 @@ function DeployModal({
   );
   const availableRegistries = registries.data?.registries ?? [];
 
-  const validateArtifactId = (value: string): string | undefined => {
-    if (!value.trim()) return "请填写本应用已验证的 Artifact ID，或切换到最近构建下拉选择。";
-    return undefined;
-  };
   const validateTemplateVersion = (value: string): string | undefined => {
     if (!templateNeedsVersion) return undefined;
     const trimmed = value.trim();
@@ -1000,11 +1058,9 @@ function DeployModal({
       setManualTemplateVersion(false);
       setManualRegistryMode(false);
       setSourceMode(computeDefaultMode());
-    }
-    if (initialArtifactId) {
-      setArtifactId(initialArtifactId);
-    } else if (verifiedBuilds[0]?.artifact?.id) {
-      setArtifactId((prev) => prev || verifiedBuilds[0].artifact!.id);
+      setArtifactId(initialArtifactId || verifiedBuilds[0]?.artifact?.id || "");
+    } else if (!artifactId && verifiedBuilds[0]?.artifact?.id) {
+      setArtifactId(verifiedBuilds[0].artifact!.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, activeEnvironmentId, activeDeploymentName, initialArtifactId, verifiedBuilds]);
@@ -1064,13 +1120,9 @@ function DeployModal({
       setError("当前部署槽位尚无可供沿用的生效镜像，请先切换为指定镜像或构建产物。");
       return;
     }
-    if (sourceMode === "artifact") {
-      const nextErr = validateArtifactId(artifactId);
-      if (nextErr) {
-        setFieldErrors((prev) => ({ ...prev, artifactId: nextErr }));
-        setError("请修正标红的镜像产物字段后重试。");
-        return;
-      }
+    if (sourceMode === "artifact" && !trimmedArtifact) {
+      setError("请先从最近已验证构建中选择镜像产物。");
+      return;
     }
     if (sourceMode === "template") {
       const nextErr = validateTemplateVersion(templateVersion);
@@ -1301,7 +1353,7 @@ function DeployModal({
           <DialogTitle>{isReuseMode ? `应用最新配置 · ${app.name}` : `部署新版本 · ${app.name}`}</DialogTitle>
           <DialogDescription>
             {isReuseMode
-              ? `沿用当前正在运行的镜像，仅应用最新已确认运行配置（v${config?.revision?.toString() ?? "0"}），无需填写 Artifact ID 或重新构建。`
+              ? `沿用当前正在运行的镜像，仅应用最新已确认运行配置（v${config?.revision?.toString() ?? "0"}），无需重新构建或重新选择构建产物。`
               : sourceMode === "template"
                 ? `选择「${templateName}」模板版本，并绑定最新已确认运行配置（v${config?.revision?.toString() ?? "0"}）执行发布预检。`
                 : hideArtifactTab
@@ -1488,10 +1540,20 @@ function DeployModal({
                         <>
                           <Badge variant="secondary">构建产物</Badge>
                           <CopyableValue
-                            value={reusableArtifact.id}
-                            display={`产物 #${shortValue(reusableArtifact.id, 10, 4)}`}
-                            label="当前产物 ID"
+                            value={reusableArtifact.tag || reusableArtifact.id}
+                            display={reusableArtifact.tag || `构建 #${shortValue(reusableArtifact.id, 10, 4)}`}
+                            label={reusableArtifact.tag ? "镜像版本" : "构建 ID"}
                           />
+                          {reusableArtifact.gitBranch && (
+                            <Badge variant="outline" className="max-w-full truncate font-normal">
+                              {reusableArtifact.gitBranch}
+                            </Badge>
+                          )}
+                          {reusableArtifact.gitCommitSha && (
+                            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                              {shortCommit(reusableArtifact.gitCommitSha)}
+                            </span>
+                          )}
                         </>
                       )}
                     </div>
@@ -1524,81 +1586,75 @@ function DeployModal({
 
             {!hideArtifactTab && (
               <TabsContent value="artifact" className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center">
-                    <Label htmlFor="deploy-artifact">镜像版本（已验证构建产物）</Label>
-                    <span className="ml-0.5 text-destructive" aria-hidden="true">
-                      *
-                    </span>
-                  </div>
-                  {verifiedBuilds.length > 0 && (
-                    <button
-                      type="button"
-                      className="text-link text-xs"
-                      onClick={() => {
-                        setManualMode((v) => !v);
-                        setRequest(undefined);
-                        setFieldErrors((prev) => ({ ...prev, artifactId: undefined }));
-                      }}
-                    >
-                      {manualMode ? "从最近构建中选择" : "手动输入产物 ID"}
-                    </button>
-                  )}
+                <div className="flex items-center">
+                  <Label htmlFor="deploy-artifact">镜像版本（已验证构建产物）</Label>
+                  <span className="ml-0.5 text-destructive" aria-hidden="true">
+                    *
+                  </span>
                 </div>
 
-                {!manualMode && verifiedBuilds.length > 0 ? (
-                  <Select
-                    value={artifactId}
-                    onValueChange={(nextValue) => {
-                      setArtifactId(nextValue);
-                      setRequest(undefined);
-                      setPreflight(undefined);
-                      setFieldErrors((prev) => ({ ...prev, artifactId: undefined }));
-                    }}
-                  >
-                    <SelectTrigger id="deploy-artifact" aria-invalid={Boolean(fieldErrors.artifactId)}>
-                      <SelectValue placeholder="请选择已验证产物…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {verifiedBuilds.map((b) => (
-                        <SelectItem key={b.artifact!.id} value={b.artifact!.id}>
-                          {formatRelativeTime(b.createdAt)} · {shortValue(b.artifact!.digest, 14, 6)}（产物{" "}
-                          {shortValue(b.artifact!.id, 8, 4)}）
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                {selectableBuilds.length > 0 || initialArtifactId ? (
+                  <>
+                    <Select
+                      value={artifactId}
+                      onValueChange={(nextValue) => {
+                        setArtifactId(nextValue);
+                        setRequest(undefined);
+                        setPreflight(undefined);
+                      }}
+                    >
+                      <SelectTrigger id="deploy-artifact">
+                        <SelectValue placeholder="请选择已验证构建产物…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {initialArtifactId && !selectableBuilds.some((b) => b.artifact?.id === initialArtifactId) && (
+                          <SelectItem value={initialArtifactId}>
+                            构建 #{initialArtifactId}（已指定构建产物）
+                          </SelectItem>
+                        )}
+                        {selectableBuilds.map((b) => {
+                          const gitRef = formatGitRef(b.gitBranch, b.gitCommitSha);
+                          const digestShort = shortValue(b.artifact!.digest, 12, 6);
+                          const parts = [
+                            `构建 #${b.id}`,
+                            gitRef,
+                            formatRelativeTime(b.createdAt),
+                            digestShort,
+                          ].filter(Boolean);
+                          return (
+                            <SelectItem key={b.artifact!.id} value={b.artifact!.id}>
+                              {parts.join(" · ")}
+                            </SelectItem>
+                          );
+                        })}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">
+                      仅展示本应用构建并通过平台校验的镜像版本；配置、变量、文件与卷将在本次发布中一并生效。如需部署更早的构建，请从对应构建详情页点击「使用此产物部署」。
+                    </p>
+                  </>
+                ) : builds.isLoading ? (
+                  <p className="flex items-center gap-2 rounded-lg border bg-surface-subtle/40 px-3.5 py-2.5 text-xs text-muted-foreground">
+                    <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+                    正在加载已验证构建产物…
+                  </p>
                 ) : (
-                  <Input
-                    id="deploy-artifact"
-                    aria-required="true"
-                    aria-invalid={Boolean(fieldErrors.artifactId)}
-                    value={artifactId}
-                    placeholder="输入本应用成功构建的 Artifact ID"
-                    className={`font-mono text-xs ${fieldErrors.artifactId ? "border-destructive focus-visible:ring-destructive" : ""}`}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      setArtifactId(next);
-                      setRequest(undefined);
-                      setPreflight(undefined);
-                      if (touched.artifactId || fieldErrors.artifactId) {
-                        setFieldErrors((prev) => ({ ...prev, artifactId: validateArtifactId(next) }));
+                  <Notice tone="info">
+                    当前应用暂无通过校验的构建产物。请先
+                    <Link
+                      className="text-link mx-1 font-medium"
+                      to={
+                        can(app, "build:write")
+                          ? "/w/$workspaceSlug/apps/$applicationSlug/builds/new"
+                          : "/w/$workspaceSlug/apps/$applicationSlug/builds"
                       }
-                    }}
-                    onBlur={() => {
-                      setTouched((prev) => ({ ...prev, artifactId: true }));
-                      setFieldErrors((prev) => ({ ...prev, artifactId: validateArtifactId(artifactId) }));
-                    }}
-                  />
-                )}
-                {fieldErrors.artifactId ? (
-                  <p role="alert" className="text-xs text-destructive">
-                    {fieldErrors.artifactId}
-                  </p>
-                ) : (
-                  <p className="text-xs text-muted-foreground">
-                    仅支持本应用构建并通过平台校验的镜像产物；配置、变量、文件与卷将在本次发布中一并生效。
-                  </p>
+                      params={{ workspaceSlug, applicationSlug: app.name }}
+                      onClick={() => onOpenChange(false)}
+                    >
+                      前往构建源码 →
+                    </Link>
+                    ，或切换到上方的「直接部署镜像」页签。
+                  </Notice>
                 )}
               </TabsContent>
             )}
@@ -1889,11 +1945,32 @@ export function DeploymentDetailPage() {
                         <CopyableValue value={deployment.release.artifact.imageRef} label="镜像引用" truncate={false} />
                       </>
                     ) : deployment.release?.artifact ? (
-                      <CopyableValue
-                        value={`${deployment.release.artifact.repository}@${deployment.release.artifact.digest}`}
-                        label="镜像 Digest"
-                        truncate={false}
-                      />
+                      <>
+                        {deployment.release.artifact.tag && (
+                          <CopyableValue
+                            value={deployment.release.artifact.tag}
+                            label="镜像版本"
+                            truncate={false}
+                          />
+                        )}
+                        {deployment.release.artifact.gitBranch && (
+                          <Badge variant="outline" className="font-normal">
+                            {deployment.release.artifact.gitBranch}
+                          </Badge>
+                        )}
+                        {deployment.release.artifact.gitCommitSha && (
+                          <CopyableValue
+                            value={deployment.release.artifact.gitCommitSha}
+                            display={shortCommit(deployment.release.artifact.gitCommitSha)}
+                            label="Git 提交"
+                          />
+                        )}
+                        <CopyableValue
+                          value={`${deployment.release.artifact.repository}@${deployment.release.artifact.digest}`}
+                          label="镜像 Digest"
+                          truncate={false}
+                        />
+                      </>
                     ) : (
                       "—"
                     )}
@@ -2061,6 +2138,27 @@ function PromoteDialog({ release, onClose }: { release: Release; onClose: () => 
               <dt className="text-muted-foreground">源发布版本</dt>
               <dd className="font-mono">{shortValue(release.id, 12, 6)}</dd>
             </div>
+            {release.artifact?.tag && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <dt className="text-muted-foreground">镜像版本</dt>
+                <dd className="min-w-0 break-all font-mono">{release.artifact.tag}</dd>
+              </div>
+            )}
+            {(release.artifact?.gitBranch || release.artifact?.gitCommitSha) && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <dt className="text-muted-foreground">Git 分支 / 提交</dt>
+                <dd className="flex flex-wrap items-center gap-1.5">
+                  {release.artifact.gitBranch && (
+                    <Badge variant="outline" className="font-normal">
+                      {release.artifact.gitBranch}
+                    </Badge>
+                  )}
+                  {release.artifact.gitCommitSha && (
+                    <span className="font-mono tabular-nums">{shortCommit(release.artifact.gitCommitSha)}</span>
+                  )}
+                </dd>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <dt className="text-muted-foreground">不可变镜像摘要</dt>
               <dd className="min-w-0 break-all font-mono">{imageSummary}</dd>
@@ -2334,6 +2432,29 @@ function DeploymentPreflight({ preview }: { preview: PreviewDeploymentResponse }
             <dd className="flex flex-wrap items-center gap-2">
               <Badge variant="secondary">直接镜像</Badge>
               <CopyableValue value={preview.imageRef} label="镜像引用" truncate={false} />
+            </dd>
+          </div>
+        )}
+        {preview.artifactTag && (
+          <div className="sm:col-span-2">
+            <dt>镜像版本</dt>
+            <dd>
+              <CopyableValue value={preview.artifactTag} label="镜像版本" truncate={false} />
+            </dd>
+          </div>
+        )}
+        {(preview.gitBranch || preview.gitCommitSha) && (
+          <div className="sm:col-span-2">
+            <dt>Git 分支 / 提交</dt>
+            <dd className="flex flex-wrap items-center gap-2">
+              {preview.gitBranch && <Badge variant="outline" className="font-normal">{preview.gitBranch}</Badge>}
+              {preview.gitCommitSha && (
+                <CopyableValue
+                  value={preview.gitCommitSha}
+                  display={shortCommit(preview.gitCommitSha)}
+                  label="Git 提交"
+                />
+              )}
             </dd>
           </div>
         )}

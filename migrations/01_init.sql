@@ -880,6 +880,9 @@ CREATE TABLE application_releases (
     registry_id BIGINT,
     repository TEXT DEFAULT ''::text NOT NULL,
     digest TEXT DEFAULT ''::text NOT NULL,
+    artifact_tag TEXT DEFAULT ''::text NOT NULL,
+    git_branch TEXT DEFAULT ''::text NOT NULL,
+    git_commit_sha TEXT DEFAULT ''::text NOT NULL,
     image_ref TEXT DEFAULT ''::text NOT NULL,
     platform TEXT NOT NULL,
     placement_snapshot JSONB NOT NULL,
@@ -900,6 +903,9 @@ CREATE TABLE application_releases (
         (build_id IS NOT NULL AND repository <> ''::text AND digest ~ '^sha256:[0-9a-f]{64}$')
         OR (build_id IS NULL AND image_ref <> ''::text)
     ),
+    CONSTRAINT application_releases_artifact_tag_check CHECK (char_length(artifact_tag) <= 128),
+    CONSTRAINT application_releases_git_branch_check CHECK (char_length(git_branch) <= 255),
+    CONSTRAINT application_releases_git_commit_sha_check CHECK (git_commit_sha = ''::text OR git_commit_sha ~ '^[0-9a-f]{7,64}$'),
     CONSTRAINT application_releases_image_ref_check CHECK (char_length(image_ref) <= 512),
     CONSTRAINT application_releases_platform_check CHECK (platform <> ''::text AND char_length(platform) <= 64),
     CONSTRAINT application_releases_placement_snapshot_check CHECK (jsonb_typeof(placement_snapshot) = 'object'::text),

@@ -630,10 +630,19 @@ func TestCheckConstraintsBuilds(t *testing.T) {
 func TestCheckConstraintsReleasesAndRuntimeStates(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 
-	// Build-backed release with a verified digest.
+	// Build-backed release with a verified digest and Git provenance.
 	expectAccepted(t, db, "build-backed release",
-		`INSERT INTO application_releases (workspace_id, application_id, build_id, runtime_config_revision, registry_id, repository, digest, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 1, 11, 1, 1, 'registry.example/app', ?, 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 1)`,
+		`INSERT INTO application_releases (workspace_id, application_id, build_id, runtime_config_revision, registry_id, repository, digest, artifact_tag, git_branch, git_commit_sha, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 1, 11, 1, 1, 'registry.example/app', ?, 'main-1a2b3c4-b11', 'main', '1a2b3c4', 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 1)`,
 		"sha256:"+hexOf(1, 64))
+	expectRejected(t, db, codeCheckViolation, "overlong artifact tag",
+		`INSERT INTO application_releases (workspace_id, application_id, build_id, runtime_config_revision, registry_id, repository, digest, artifact_tag, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 3, 13, 1, 1, 'registry.example/app', ?, ?, 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 3)`,
+		"sha256:"+hexOf(13, 64), strings.Repeat("t", 129))
+	expectRejected(t, db, codeCheckViolation, "overlong release git branch",
+		`INSERT INTO application_releases (workspace_id, application_id, build_id, runtime_config_revision, registry_id, repository, digest, git_branch, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 3, 14, 1, 1, 'registry.example/app', ?, ?, 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 3)`,
+		"sha256:"+hexOf(14, 64), strings.Repeat("b", 256))
+	expectRejected(t, db, codeCheckViolation, "invalid release git commit sha",
+		`INSERT INTO application_releases (workspace_id, application_id, build_id, runtime_config_revision, registry_id, repository, digest, git_commit_sha, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 3, 15, 1, 1, 'registry.example/app', ?, 'NOT-HEX', 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 3)`,
+		"sha256:"+hexOf(15, 64))
 	// Direct image release without a build.
 	expectAccepted(t, db, "direct image release",
 		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, environment_id, deployment_id) VALUES (1, 2, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 2)`)

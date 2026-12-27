@@ -39,6 +39,18 @@ type GitBuildInput struct {
 	IdempotencyKey         string `json:"idempotencyKey"`
 }
 
+// validateOptionalGitProvenance validates optional Git branch and commit SHA
+// metadata attached to snapshot builds.
+func validateOptionalGitProvenance(branch, commitSHA string) error {
+	if branch != "" && (len(branch) > maxGitBranchBytes || !utf8.ValidString(branch) || strings.ContainsAny(branch, " \t\r\n\x00") || strings.Contains(branch, "..") || strings.HasPrefix(branch, "-")) {
+		return authorization.ErrInvalid
+	}
+	if commitSHA != "" && !gitCommitRE.MatchString(commitSHA) {
+		return authorization.ErrInvalid
+	}
+	return nil
+}
+
 // validateGitBuildInput enforces GitBuildInput invariants before any database
 // work: an http(s) repo URL without embedded credentials, a safe branch name,
 // an optional commit SHA, and the usual idempotency/policy revision bounds.
@@ -50,11 +62,11 @@ func validateGitBuildInput(in GitBuildInput) error {
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || strings.Contains(parsed.Host, "@") {
 		return authorization.ErrInvalid
 	}
-	if in.Branch == "" || len(in.Branch) > maxGitBranchBytes || !utf8.ValidString(in.Branch) || strings.ContainsAny(in.Branch, " \t\r\n\x00") || strings.Contains(in.Branch, "..") || strings.HasPrefix(in.Branch, "-") {
+	if in.Branch == "" {
 		return authorization.ErrInvalid
 	}
-	if in.CommitSHA != "" && !gitCommitRE.MatchString(in.CommitSHA) {
-		return authorization.ErrInvalid
+	if err := validateOptionalGitProvenance(in.Branch, in.CommitSHA); err != nil {
+		return err
 	}
 	if in.ExpectedPolicyRevision < 1 || (!in.AutoDeploy && in.RuntimeConfigRevision != 0) || !store.ValidIdempotencyKey(in.IdempotencyKey) {
 		return authorization.ErrInvalid

@@ -27,6 +27,9 @@ type releaseRecord struct {
 	RuntimeConfigRevision         int64
 	RegistryID                    *string
 	Repository, Digest, Platform  string
+	ArtifactTag                   string    `gorm:"column:artifact_tag"`
+	GitBranch                     string    `gorm:"column:git_branch"`
+	GitCommitSHA                  string    `gorm:"column:git_commit_sha"`
 	ImageRef                      string    `gorm:"column:image_ref"`
 	Replicas                      int32     `gorm:"column:replicas"`
 	PlacementSnapshot             Placement `gorm:"serializer:json;type:jsonb"`
@@ -176,8 +179,19 @@ func text(value *string) string {
 // verifiedArtifactSnapshot maps the build domain's verified artifact facts
 // into the comparable release snapshot frozen at acceptance time.
 func verifiedArtifactSnapshot(v build.VerifiedArtifact) ArtifactSnapshot {
-	return ArtifactSnapshot{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: v.RegistryID, Repository: v.Repository, Digest: v.Digest, Platform: v.Platform}
+	return ArtifactSnapshot{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: v.RegistryID, Repository: v.Repository, Tag: v.Tag, GitBranch: v.GitBranch, GitCommitSHA: v.GitCommitSHA, Digest: v.Digest, Platform: v.Platform}
 }
+
+func effectiveArtifactTag(v releaseRecord) string {
+	if v.ArtifactTag != "" {
+		return v.ArtifactTag
+	}
+	if buildID := text(v.BuildID); buildID != "" {
+		return naming.ArtifactTag(buildID, v.GitBranch, v.GitCommitSHA)
+	}
+	return ""
+}
+
 func releaseView(v releaseRecord) ReleaseView {
 	return releaseViewWithSlug(v, "")
 }
@@ -187,7 +201,7 @@ func releaseViewWithSlug(v releaseRecord, envSlug string) ReleaseView {
 	// identity; the public DTO only exposes the business-visible cluster summary.
 	placement := v.PlacementSnapshot
 	placement.WorkerID, placement.ClusterUID = "", ""
-	return ReleaseView{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: naming.NormalizeDeploymentSlug(v.DeploymentName), Artifact: ArtifactSnapshot{ID: text(v.BuildID), WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: text(v.RegistryID), Repository: v.Repository, Digest: v.Digest, Platform: v.Platform, ImageRef: v.ImageRef}, RuntimeConfigRevision: v.RuntimeConfigRevision, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Placement: placement, Domains: v.Domains, PreviousServingID: text(v.PreviousServingID), RollbackOf: text(v.RollbackOf), Source: v.Source, ActorID: v.CreatedBy, CreatedAt: v.CreatedAt}
+	return ReleaseView{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: naming.NormalizeDeploymentSlug(v.DeploymentName), Artifact: ArtifactSnapshot{ID: text(v.BuildID), WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, RegistryID: text(v.RegistryID), Repository: v.Repository, Tag: effectiveArtifactTag(v), GitBranch: v.GitBranch, GitCommitSHA: v.GitCommitSHA, Digest: v.Digest, Platform: v.Platform, ImageRef: v.ImageRef}, RuntimeConfigRevision: v.RuntimeConfigRevision, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Placement: placement, Domains: v.Domains, PreviousServingID: text(v.PreviousServingID), RollbackOf: text(v.RollbackOf), Source: v.Source, ActorID: v.CreatedBy, CreatedAt: v.CreatedAt}
 }
 
 func operationView(v operationRecord) Operation {

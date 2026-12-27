@@ -165,6 +165,9 @@ type ReleaseArtifact struct {
 	Digest        string                 `protobuf:"bytes,4,opt,name=digest,proto3" json:"digest,omitempty"`
 	Platform      string                 `protobuf:"bytes,5,opt,name=platform,proto3" json:"platform,omitempty"`
 	ImageRef      string                 `protobuf:"bytes,6,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
+	Tag           string                 `protobuf:"bytes,7,opt,name=tag,proto3" json:"tag,omitempty"`
+	GitBranch     string                 `protobuf:"bytes,8,opt,name=git_branch,json=gitBranch,proto3" json:"git_branch,omitempty"`
+	GitCommitSha  string                 `protobuf:"bytes,9,opt,name=git_commit_sha,json=gitCommitSha,proto3" json:"git_commit_sha,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -237,6 +240,27 @@ func (x *ReleaseArtifact) GetPlatform() string {
 func (x *ReleaseArtifact) GetImageRef() string {
 	if x != nil {
 		return x.ImageRef
+	}
+	return ""
+}
+
+func (x *ReleaseArtifact) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+func (x *ReleaseArtifact) GetGitBranch() string {
+	if x != nil {
+		return x.GitBranch
+	}
+	return ""
+}
+
+func (x *ReleaseArtifact) GetGitCommitSha() string {
+	if x != nil {
+		return x.GitCommitSha
 	}
 	return ""
 }
@@ -932,6 +956,9 @@ type PreviewDeploymentResponse struct {
 	TlsStatus             string                 `protobuf:"bytes,5,opt,name=tls_status,json=tlsStatus,proto3" json:"tls_status,omitempty"`
 	// Resolved image reference when the preview targets an externally provided image.
 	ImageRef      string `protobuf:"bytes,6,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
+	ArtifactTag   string `protobuf:"bytes,7,opt,name=artifact_tag,json=artifactTag,proto3" json:"artifact_tag,omitempty"`
+	GitBranch     string `protobuf:"bytes,8,opt,name=git_branch,json=gitBranch,proto3" json:"git_branch,omitempty"`
+	GitCommitSha  string `protobuf:"bytes,9,opt,name=git_commit_sha,json=gitCommitSha,proto3" json:"git_commit_sha,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1004,6 +1031,27 @@ func (x *PreviewDeploymentResponse) GetTlsStatus() string {
 func (x *PreviewDeploymentResponse) GetImageRef() string {
 	if x != nil {
 		return x.ImageRef
+	}
+	return ""
+}
+
+func (x *PreviewDeploymentResponse) GetArtifactTag() string {
+	if x != nil {
+		return x.ArtifactTag
+	}
+	return ""
+}
+
+func (x *PreviewDeploymentResponse) GetGitBranch() string {
+	if x != nil {
+		return x.GitBranch
+	}
+	return ""
+}
+
+func (x *PreviewDeploymentResponse) GetGitCommitSha() string {
+	if x != nil {
+		return x.GitCommitSha
 	}
 	return ""
 }
@@ -2725,7 +2773,7 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\fruntime_type\x18\x03 \x01(\tR\vruntimeType\x12%\n" +
 	"\x0edefault_domain\x18\x04 \x01(\tR\rdefaultDomain\x12\x1d\n" +
 	"\n" +
-	"created_at\x18\x05 \x01(\tR\tcreatedAt\"\xb3\x01\n" +
+	"created_at\x18\x05 \x01(\tR\tcreatedAt\"\x8a\x02\n" +
 	"\x0fReleaseArtifact\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vregistry_id\x18\x02 \x01(\tR\n" +
@@ -2735,7 +2783,11 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"repository\x12\x16\n" +
 	"\x06digest\x18\x04 \x01(\tR\x06digest\x12\x1a\n" +
 	"\bplatform\x18\x05 \x01(\tR\bplatform\x12\x1b\n" +
-	"\timage_ref\x18\x06 \x01(\tR\bimageRef\"\xdf\x04\n" +
+	"\timage_ref\x18\x06 \x01(\tR\bimageRef\x12\x10\n" +
+	"\x03tag\x18\a \x01(\tR\x03tag\x12\x1d\n" +
+	"\n" +
+	"git_branch\x18\b \x01(\tR\tgitBranch\x12$\n" +
+	"\x0egit_commit_sha\x18\t \x01(\tR\fgitCommitSha\"\xdf\x04\n" +
 	"\aRelease\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -2820,7 +2872,7 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"registryId\x12%\n" +
 	"\x0eenvironment_id\x18\n" +
 	" \x01(\tR\renvironmentId\x12'\n" +
-	"\x0fdeployment_name\x18\v \x01(\tR\x0edeploymentName\"\xee\x01\n" +
+	"\x0fdeployment_name\x18\v \x01(\tR\x0edeploymentName\"\xd6\x02\n" +
 	"\x19PreviewDeploymentResponse\x12'\n" +
 	"\x0fartifact_digest\x18\x01 \x01(\tR\x0eartifactDigest\x12\x1a\n" +
 	"\bplatform\x18\x02 \x01(\tR\bplatform\x126\n" +
@@ -2828,7 +2880,11 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\adomains\x18\x04 \x03(\tR\adomains\x12\x1d\n" +
 	"\n" +
 	"tls_status\x18\x05 \x01(\tR\ttlsStatus\x12\x1b\n" +
-	"\timage_ref\x18\x06 \x01(\tR\bimageRef\"\xe7\x03\n" +
+	"\timage_ref\x18\x06 \x01(\tR\bimageRef\x12!\n" +
+	"\fartifact_tag\x18\a \x01(\tR\vartifactTag\x12\x1d\n" +
+	"\n" +
+	"git_branch\x18\b \x01(\tR\tgitBranch\x12$\n" +
+	"\x0egit_commit_sha\x18\t \x01(\tR\fgitCommitSha\"\xe7\x03\n" +
 	"\x17CreateDeploymentRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1f\n" +

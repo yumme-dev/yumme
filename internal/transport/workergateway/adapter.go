@@ -76,7 +76,7 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		if value == nil {
 			return workerprotocol.ErrProtocol
 		}
-		ack, err := g.config.Builds.ApplyEvent(ctx, buildIdentity(s.identity), build.Event{AttemptID: value.AttemptId, Seq: value.Seq, Kind: value.Kind, JobUID: value.JobUid, Stage: value.Stage, Digest: value.Digest, ErrorCode: value.ErrorCode})
+		ack, err := g.config.Builds.ApplyEvent(ctx, buildIdentity(s.identity), build.Event{AttemptID: value.AttemptId, Seq: value.Seq, Kind: value.Kind, JobUID: value.JobUid, Stage: value.Stage, Digest: value.Digest, ErrorCode: value.ErrorCode, GitCommitSHA: value.GitCommitSha})
 		if err != nil {
 			return g.reject(s, "build-event", value.AttemptId, value.Seq, err)
 		}

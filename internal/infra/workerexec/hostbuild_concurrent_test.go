@@ -150,10 +150,12 @@ func fakeBuildctlScript(t *testing.T, eventsPath string) string {
 events=%q
 meta=""
 context=""
+output=""
 for arg in "$@"; do
   case "$arg" in
     --metadata-file=*) meta="${arg#--metadata-file=}" ;;
     --local=context=*) context="${arg#--local=context=}" ;;
+    --output=*) output="${arg#--output=}" ;;
   esac
 done
 if [ -z "$meta" ] || [ -z "$context" ]; then
@@ -161,7 +163,7 @@ if [ -z "$meta" ] || [ -z "$context" ]; then
   exit 4
 fi
 attempt=$(basename "$(dirname "$meta")")
-printf 'start %%s\n' "$attempt" >> "$events"
+printf 'start %%s %%s\n' "$attempt" "$output" >> "$events"
 if [ ! -f "$context/Dockerfile" ]; then
   printf 'missing-source %%s\n' "$context" >> "$events"
   exit 3
@@ -267,6 +269,9 @@ func TestHostBuildRunsTwoBuildsConcurrentlyInIsolatedAttempts(t *testing.T) {
 		if terminal.Kind != "SUCCEEDED" || terminal.Digest == "" {
 			t.Fatalf("构建 %d 应成功并携带 digest: %+v", i+1, terminal)
 		}
+		if len(terminal.GitCommitSha) < 7 {
+			t.Fatalf("构建 %d 终态事件应携带解析后的 GitCommitSha: %+v", i+1, terminal)
+		}
 	}
 
 	// Overlap proof: both "start" records precede the first "end". A serialized
@@ -278,6 +283,14 @@ func TestHostBuildRunsTwoBuildsConcurrentlyInIsolatedAttempts(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("事件序列应恰好 4 条（两次 start/end）: %v", lines)
+	}
+	for _, line := range lines {
+		if strings.HasPrefix(line, "start ") {
+			short := results[0].emitter.buildEvents()[len(results[0].emitter.buildEvents())-1].GitCommitSha[:7]
+			if !strings.Contains(line, "main-"+short+"-build-") {
+				t.Fatalf("buildctl --output 应携带分支与短提交标签: %q", line)
+			}
+		}
 	}
 	secondStart, firstEnd := -1, -1
 	for i, line := range lines {
@@ -312,10 +325,11 @@ func TestHostBuildRunsTwoBuildsConcurrentlyInIsolatedAttempts(t *testing.T) {
 	// Each attempt must appear exactly once as a start and once as an end.
 	starts, ends := map[string]int{}, map[string]int{}
 	for _, line := range lines {
-		kind, attempt, ok := strings.Cut(line, " ")
-		if !ok {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
 			t.Fatalf("事件条目异常: %s", line)
 		}
+		kind, attempt := fields[0], fields[1]
 		switch kind {
 		case "start":
 			starts[attempt]++

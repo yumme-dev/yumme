@@ -19,6 +19,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -197,6 +198,9 @@ func (s *Service) prepare(tx *gorm.DB, ws, app string, in CreateInput) (Preview,
 	}
 	if in.ExpectedRuntimeGeneration != nil && (!in.AutoDeploy || *in.ExpectedRuntimeGeneration < 0) {
 		return fail(authorization.ErrInvalid)
+	}
+	if err := validateOptionalGitProvenance(in.GitBranch, in.GitCommitSHA); err != nil {
+		return fail(err)
 	}
 	if !store.ValidID(in.SourceSnapshotID) {
 		return fail(authorization.ErrNotFound)
@@ -419,7 +423,7 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		// the one resolved from the execution snapshot's cluster (linux/amd64
 		// default).
 		buildPlatform, _ := platform.Effective(preview.Execution.Platform)
-		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registry.ID, Repository: preview.Execution.ImageRepository, Platform: buildPlatform, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
+		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, GitBranch: in.GitBranch, GitCommitSHA: in.GitCommitSHA, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registry.ID, Repository: preview.Execution.ImageRepository, Platform: buildPlatform, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
 		if in.ExpectedServingRelease != "" {
 			record.ExpectedServingRelease = &in.ExpectedServingRelease
 		}
@@ -481,7 +485,7 @@ func (s *Service) view(tx *gorm.DB, b buildRecord) (View, error) {
 		out.ExpectedServingRelease = *b.ExpectedServingRelease
 	}
 	if b.ArtifactState != "" || b.ArtifactDigest != "" {
-		out.Artifact = &Artifact{ID: b.ID, RegistryID: b.RegistryID, Repository: b.Repository, Tag: b.ID, Digest: b.ArtifactDigest, Platform: b.Platform, State: b.ArtifactState, VerifiedAt: b.ArtifactVerifiedAt}
+		out.Artifact = &Artifact{ID: b.ID, RegistryID: b.RegistryID, Repository: b.Repository, Tag: naming.ArtifactTag(b.ID, b.GitBranch, b.GitCommitSHA), Digest: b.ArtifactDigest, Platform: b.Platform, State: b.ArtifactState, VerifiedAt: b.ArtifactVerifiedAt}
 	}
 	return out, nil
 }

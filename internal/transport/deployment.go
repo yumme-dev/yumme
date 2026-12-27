@@ -44,7 +44,7 @@ func deploymentMessage(v deployment.Result) *platformv1.Deployment {
 		Release: &platformv1.Release{
 			Id: r.ID, WorkspaceId: r.WorkspaceID, ApplicationId: r.ApplicationID,
 			EnvironmentId: r.EnvironmentID, EnvironmentSlug: r.EnvironmentSlug, DeploymentName: r.DeploymentName,
-			Artifact:              &platformv1.ReleaseArtifact{Id: r.Artifact.ID, RegistryId: r.Artifact.RegistryID, Repository: r.Artifact.Repository, Digest: r.Artifact.Digest, Platform: r.Artifact.Platform, ImageRef: r.Artifact.ImageRef},
+			Artifact:              &platformv1.ReleaseArtifact{Id: r.Artifact.ID, RegistryId: r.Artifact.RegistryID, Repository: r.Artifact.Repository, Digest: r.Artifact.Digest, Platform: r.Artifact.Platform, ImageRef: r.Artifact.ImageRef, Tag: r.Artifact.Tag, GitBranch: r.Artifact.GitBranch, GitCommitSha: r.Artifact.GitCommitSHA},
 			RuntimeConfigRevision: r.RuntimeConfigRevision, Replicas: r.Replicas,
 			Placement: &platformv1.Placement{ClusterId: r.Placement.ClusterID, PolicyRevision: r.Placement.PolicyRevision, RuntimeType: r.Placement.RuntimeType, DefaultDomain: r.Placement.DefaultDomain},
 			Domains:   r.Domains, PreviousServingId: r.PreviousServingID, RollbackOf: r.RollbackOf, Source: r.Source, ActorId: r.ActorID, CreatedAt: timestamp(r.CreatedAt),
@@ -79,6 +79,7 @@ func (h *DeploymentHandler) PreviewDeployment(ctx context.Context, r *connect.Re
 	return connect.NewResponse(&platformv1.PreviewDeploymentResponse{
 		ArtifactDigest: preview.Artifact.Digest, Platform: preview.Artifact.Platform, RuntimeConfigRevision: preview.RuntimeConfigRevision,
 		Domains: preview.Domains, TlsStatus: preview.TLSStatus, ImageRef: preview.Artifact.ImageRef,
+		ArtifactTag: preview.Artifact.Tag, GitBranch: preview.Artifact.GitBranch, GitCommitSha: preview.Artifact.GitCommitSHA,
 	}), nil
 }
 

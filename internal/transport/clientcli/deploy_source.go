@@ -3,12 +3,51 @@ package clientcli
 import (
 	"context"
 	"fmt"
+	"os/exec"
+	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 )
+
+var cliGitCommitRE = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+
+// detectLocalGitInfo reads the current branch and HEAD commit SHA from root on
+// a best-effort basis so CLI snapshot deployments carry Git provenance onto the
+// resulting image version. Non-Git directories or missing git binaries return
+// empty strings without failing the deploy.
+func detectLocalGitInfo(ctx context.Context, root string) (branch, commitSHA string) {
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	run := func(args ...string) (string, bool) {
+		cmd := exec.CommandContext(probeCtx, "git", append([]string{"-C", root}, args...)...)
+		out, err := cmd.Output()
+		if err != nil {
+			return "", false
+		}
+		return strings.TrimSpace(string(out)), true
+	}
+	inside, ok := run("rev-parse", "--is-inside-work-tree")
+	if !ok || inside != "true" {
+		return "", ""
+	}
+	if sha, ok := run("rev-parse", "HEAD"); ok {
+		lower := strings.ToLower(sha)
+		if cliGitCommitRE.MatchString(lower) {
+			commitSHA = lower
+		}
+	}
+	if rawBranch, ok := run("rev-parse", "--abbrev-ref", "HEAD"); ok && rawBranch != "" && rawBranch != "HEAD" {
+		if len(rawBranch) <= 255 && utf8.ValidString(rawBranch) && !strings.ContainsAny(rawBranch, " \t\r\n\x00") && !strings.Contains(rawBranch, "..") && !strings.HasPrefix(rawBranch, "-") {
+			branch = rawBranch
+		}
+	}
+	return branch, commitSHA
+}
 
 type deploySourceOptions struct {
 	dryRun, buildOnly, noWait bool
@@ -20,6 +59,8 @@ type deploySourceOptions struct {
 type deploySourcePreview struct {
 	WorkspaceID   string                       `json:"workspace_id"`
 	ApplicationID string                       `json:"application_id"`
+	GitBranch     string                       `json:"git_branch,omitempty"`
+	GitCommitSHA  string                       `json:"git_commit_sha,omitempty"`
 	Execution     *platformv1.ExecutionSummary `json:"execution"`
 	sourcePreview
 }
@@ -172,6 +213,7 @@ func (a *clientApp) deploySource(cmd *cobra.Command, root string, options deploy
 	if execution == nil {
 		return fail("INVALID_RESPONSE", 1, false, "未返回构建执行策略")
 	}
+	gitBranch, gitCommit := detectLocalGitInfo(ctx, root)
 	archiveOptions := sourcearchive.Options{Root: root, AllowRoots: []string{root}, Context: config.GetContext(), Dockerfile: config.GetDockerfile()}
 	if options.dryRun {
 		preview, err := sourcearchive.Preview(ctx, archiveOptions)
@@ -183,7 +225,7 @@ func (a *clientApp) deploySource(cmd *cobra.Command, root string, options deploy
 				return err
 			}
 		}
-		return output(cmd, deploySourcePreview{WorkspaceID: ws, ApplicationID: app, Execution: execution, sourcePreview: sourcePreview{BuildMethod: previewBuildMethod(preview), Result: preview}})
+		return output(cmd, deploySourcePreview{WorkspaceID: ws, ApplicationID: app, GitBranch: gitBranch, GitCommitSHA: gitCommit, Execution: execution, sourcePreview: sourcePreview{BuildMethod: previewBuildMethod(preview), Result: preview}})
 	}
 	if !execution.GetReady() || execution.GetPolicyRevision() < 1 {
 		return fail("BUILD_NOT_READY", 6, false, "构建条件未就绪。"+execution.GetReason())
@@ -191,6 +233,7 @@ func (a *clientApp) deploySource(cmd *cobra.Command, root string, options deploy
 
 	input := &platformv1.BuildInput{
 		ConfigRevision: configResponse.Msg.GetRevision(), ExpectedPolicyRevision: execution.GetPolicyRevision(),
+		GitBranch: gitBranch, GitCommitSha: gitCommit,
 	}
 	var expected *platformv1.ExpectedRuntime
 	if !options.buildOnly {

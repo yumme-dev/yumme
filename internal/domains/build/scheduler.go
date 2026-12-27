@@ -11,6 +11,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -298,7 +299,7 @@ func dispatch(b buildRecord, a attemptRecord, spaceSlug string) Dispatch {
 	} else if a.JobUID == "" && b.State == Starting {
 		command = "RUN"
 	}
-	return Dispatch{BuildID: b.ID, AttemptID: a.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, SpaceSlug: spaceSlug, ClusterID: a.ClusterID, WorkerID: a.WorkerID, JobName: a.JobName, JobUID: a.JobUID, Command: command, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, Config: b.ConfigSnapshot, RegistryID: b.RegistryID, Repository: b.Repository, Tag: b.ID, Platform: b.Platform, Execution: inventory.ExecutionSummary{ClusterID: a.ClusterID, ClusterName: b.ClaimedClusterName, Platform: b.Platform, ImageRepository: b.Repository, PolicyRevision: b.PolicyRevision}, DeadlineAt: b.DeadlineAt, SourceSHA256: b.SourceSHA256, SourceSnapshotID: snapshotID(b)}
+	return Dispatch{BuildID: b.ID, AttemptID: a.ID, WorkspaceID: b.WorkspaceID, ApplicationID: b.ApplicationID, SpaceSlug: spaceSlug, ClusterID: a.ClusterID, WorkerID: a.WorkerID, JobName: a.JobName, JobUID: a.JobUID, Command: command, SourceType: b.SourceType, GitRepoURL: b.GitRepoURL, GitBranch: b.GitBranch, GitCommitSHA: b.GitCommitSHA, Config: b.ConfigSnapshot, RegistryID: b.RegistryID, Repository: b.Repository, Tag: naming.ArtifactTag(b.ID, b.GitBranch, b.GitCommitSHA), Platform: b.Platform, Execution: inventory.ExecutionSummary{ClusterID: a.ClusterID, ClusterName: b.ClaimedClusterName, Platform: b.Platform, ImageRepository: b.Repository, PolicyRevision: b.PolicyRevision}, DeadlineAt: b.DeadlineAt, SourceSHA256: b.SourceSHA256, SourceSnapshotID: snapshotID(b)}
 }
 
 // snapshotID dereferences the nullable source_snapshot_id; GIT builds yield "".

@@ -36,6 +36,19 @@ export function shortValue(value: string, head = 12, tail = 6): string {
   return `${value.slice(0, head)}…${value.slice(-tail)}`;
 }
 
+export function shortCommit(sha?: string): string {
+  const trimmed = (sha ?? "").trim();
+  if (!trimmed) return "";
+  return trimmed.slice(0, 7);
+}
+
+export function formatGitRef(branch?: string, commitSha?: string): string {
+  const b = (branch ?? "").trim();
+  const c = shortCommit(commitSha);
+  if (b && c) return `${b}@${c}`;
+  return b || c;
+}
+
 // 从用户输入的工作空间显示名推导合规的 slug 建议（小写字母开头，最长 30 位，无连续 --）。
 export function suggestSlug(name: string): string {
   const cleaned = name

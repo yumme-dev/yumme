@@ -114,6 +114,8 @@ type CreateInput struct {
 	RuntimeConfigRevision     int64     `json:"runtimeConfigRevision"`
 	ExpectedServingRelease    string    `json:"expectedServingRelease"`
 	ExpectedRuntimeGeneration *int64    `json:"expectedRuntimeGeneration,omitempty"`
+	GitBranch                 string    `json:"gitBranch,omitempty"`
+	GitCommitSHA              string    `json:"gitCommitSha,omitempty"`
 }
 type Preview struct {
 	SourceSnapshotID      string                     `json:"sourceSnapshotId"`
@@ -193,13 +195,14 @@ type Dispatch struct {
 	DeadlineAt                time.Time
 }
 type Event struct {
-	AttemptID string `json:"attemptId"`
-	Seq       int64  `json:"seq"`
-	Kind      string `json:"kind"`
-	JobUID    string `json:"jobUid"`
-	Stage     string `json:"stage,omitempty"`
-	Digest    string `json:"digest,omitempty"`
-	ErrorCode string `json:"errorCode,omitempty"`
+	AttemptID    string `json:"attemptId"`
+	Seq          int64  `json:"seq"`
+	Kind         string `json:"kind"`
+	JobUID       string `json:"jobUid"`
+	Stage        string `json:"stage,omitempty"`
+	Digest       string `json:"digest,omitempty"`
+	ErrorCode    string `json:"errorCode,omitempty"`
+	GitCommitSHA string `json:"gitCommitSha,omitempty"`
 }
 type Ack struct {
 	Seq       int64

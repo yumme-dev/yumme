@@ -21,7 +21,12 @@ const deploySearch = (
   raw: Record<string, unknown>,
 ): { cursor?: string; artifactId?: string; deploy?: string; env?: string; deployment?: string } => ({
   ...search(raw),
-  artifactId: typeof raw.artifactId === "string" ? raw.artifactId : undefined,
+  artifactId:
+    typeof raw.artifactId === "string"
+      ? raw.artifactId
+      : typeof raw.artifactId === "number"
+        ? String(raw.artifactId)
+        : undefined,
   deploy:
     typeof raw.deploy === "string"
       ? raw.deploy

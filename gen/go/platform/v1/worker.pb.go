@@ -2388,6 +2388,7 @@ type WorkerBuildEvent struct {
 	Stage         string                 `protobuf:"bytes,5,opt,name=stage,proto3" json:"stage,omitempty"`
 	Digest        string                 `protobuf:"bytes,6,opt,name=digest,proto3" json:"digest,omitempty"`
 	ErrorCode     string                 `protobuf:"bytes,7,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	GitCommitSha  string                 `protobuf:"bytes,8,opt,name=git_commit_sha,json=gitCommitSha,proto3" json:"git_commit_sha,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2467,6 +2468,13 @@ func (x *WorkerBuildEvent) GetDigest() string {
 func (x *WorkerBuildEvent) GetErrorCode() string {
 	if x != nil {
 		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *WorkerBuildEvent) GetGitCommitSha() string {
+	if x != nil {
+		return x.GitCommitSha
 	}
 	return ""
 }
@@ -4525,7 +4533,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1aD\n" +
 	"\x16MaterializedFilesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbd\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe3\x01\n" +
 	"\x10WorkerBuildEvent\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x10\n" +
@@ -4535,7 +4543,8 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x05stage\x18\x05 \x01(\tR\x05stage\x12\x16\n" +
 	"\x06digest\x18\x06 \x01(\tR\x06digest\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\a \x01(\tR\terrorCode\"y\n" +
+	"error_code\x18\a \x01(\tR\terrorCode\x12$\n" +
+	"\x0egit_commit_sha\x18\b \x01(\tR\fgitCommitSha\"y\n" +
 	"\x0eWorkerBuildLog\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x10\n" +

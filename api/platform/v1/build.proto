@@ -39,6 +39,9 @@ message BuildInput {
   BuildOverrides overrides = 4; string idempotency_key = 5; bool auto_deploy = 6; int64 runtime_config_revision = 7;
   string expected_serving_release = 8;
   optional int64 expected_runtime_generation = 9;
+  // Optional Git provenance recorded alongside snapshot builds (e.g. CLI auto-detection).
+  string git_branch = 10;
+  string git_commit_sha = 11;
 }
 message GetBuildConfigRequest { string workspace_id = 1; string application_id = 2; }
 message GetBuildConfigResponse { BuildConfig config = 1; int64 revision = 2; }

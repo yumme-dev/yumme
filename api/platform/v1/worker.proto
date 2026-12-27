@@ -189,7 +189,7 @@ message WorkerDeploymentCommand {
   // "" resolves to the built-in default deployment.
   string deployment_name = 26;
 }
-message WorkerBuildEvent { string attempt_id = 1; int64 seq = 2; string kind = 3; string job_uid = 4; string stage = 5; string digest = 6; string error_code = 7; }
+message WorkerBuildEvent { string attempt_id = 1; int64 seq = 2; string kind = 3; string job_uid = 4; string stage = 5; string digest = 6; string error_code = 7; string git_commit_sha = 8; }
 message WorkerBuildLog { string attempt_id = 1; int64 seq = 2; bytes content = 3; bool truncated = 4; }
 message WorkerDeploymentObservation {
   string workspace_id = 1; string application_id = 2; string operation_id = 3; string release_id = 4;

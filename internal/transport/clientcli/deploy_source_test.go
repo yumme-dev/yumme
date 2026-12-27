@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -543,5 +544,102 @@ func TestDeployImageDeploymentSlotFlag(t *testing.T) {
 	}
 	if got := slotByRPC["ResolveExecution"]; got != "worker" {
 		t.Errorf("source resolve expected deploymentName=worker, got %q", got)
+	}
+}
+
+func TestDetectLocalGitInfo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary unavailable")
+	}
+	ctx := context.Background()
+
+	// Non-git directory returns empty values without error.
+	plain := t.TempDir()
+	if branch, sha := detectLocalGitInfo(ctx, plain); branch != "" || sha != "" {
+		t.Fatalf("non-git dir got branch=%q sha=%q", branch, sha)
+	}
+
+	// Regular branch repository reports branch and full commit SHA.
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-b", "feature/tag-test")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "app.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "app.txt")
+	runGit("commit", "-m", "initial")
+
+	branch, sha := detectLocalGitInfo(ctx, repo)
+	if branch != "feature/tag-test" || !cliGitCommitRE.MatchString(sha) {
+		t.Fatalf("branch repo got branch=%q sha=%q", branch, sha)
+	}
+
+	// Detached HEAD keeps commit SHA and clears branch name.
+	runGit("checkout", "--detach", sha)
+	detachedBranch, detachedSHA := detectLocalGitInfo(ctx, repo)
+	if detachedBranch != "" || detachedSHA != sha {
+		t.Fatalf("detached HEAD got branch=%q sha=%q, want ''/%q", detachedBranch, detachedSHA, sha)
+	}
+
+	// Verify CLI deploy sends detected gitBranch/gitCommitSha in BuildInput.
+	runGit("checkout", "feature/tag-test")
+	if err := os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM scratch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var gotBranch, gotSHA string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/transfer/") {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		name, body, respond := rpcFixture(t, w, r)
+		if respond == nil {
+			return
+		}
+		switch name {
+		case "ResolveExecution":
+			respond(`{"summary":{"policyRevision":"8","platform":"linux/amd64","ready":true}}`)
+		case "GetBuildConfig":
+			respond(`{"revision":"2","config":{"context":".","dockerfile":"Dockerfile"}}`)
+		case "CreateSourceUpload":
+			respond(`{"upload":{"id":"up1"},"transferPath":"/transfer/up1"}`)
+		case "CompleteSourceUpload":
+			respond(`{"snapshot":{"id":"src1","dockerfile":"Dockerfile"}}`)
+		case "PreviewBuild":
+			respond(`{"preview":{"execution":{"policyRevision":"8","ready":true}}}`)
+		case "CreateBuild":
+			if input, ok := body["input"].(map[string]any); ok {
+				mu.Lock()
+				gotBranch, _ = input["gitBranch"].(string)
+				gotSHA, _ = input["gitCommitSha"].(string)
+				mu.Unlock()
+			}
+			respond(`{"build":{"id":"b1","state":"QUEUED"}}`)
+		default:
+			t.Errorf("unexpected RPC %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("YUMME_TOKEN", "test-git-provenance")
+	t.Setenv("YUMME_WORKSPACE", "w1")
+	t.Setenv("YUMME_APPLICATION", "a1")
+	if _, _, err := runCLI(ctx, configDir(t), server.URL, "deploy", repo, "--build-only", "--no-wait"); err != nil {
+		t.Fatalf("deploy --build-only --no-wait failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gotBranch != "feature/tag-test" || gotSHA != sha {
+		t.Fatalf("BuildInput git provenance = (%q, %q), want (%q, %q)", gotBranch, gotSHA, "feature/tag-test", sha)
 	}
 }

@@ -556,3 +556,86 @@ func TestPromoteDeploymentBuildDirectImageAndGuards(t *testing.T) {
 		t.Fatalf("direct-image promoted placement mismatch: %+v", directPromoted.Release.Placement)
 	}
 }
+
+func TestDeploymentFreezesAndPromotesGitArtifactProvenance(t *testing.T) {
+	f := setupMultiEnv(t)
+	ctx := context.Background()
+	const commit = "3e1e042abcdef1234567890abcdef1234567890a"
+	const wantTag = "feature-login-3e1e042-b301"
+
+	mustExec(t, f.db, `UPDATE builds SET git_branch='feature/login', git_commit_sha=? WHERE id='301'`, commit)
+
+	preview, err := f.service.Preview(ctx, f.root, "201", "301", CreateInput{
+		EnvironmentID:          "dev",
+		ArtifactID:             "301",
+		RuntimeConfigRevision:  1,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+	}, "")
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if preview.Artifact.Tag != wantTag || preview.Artifact.GitBranch != "feature/login" || preview.Artifact.GitCommitSHA != commit {
+		t.Fatalf("preview artifact provenance mismatch: %+v", preview.Artifact)
+	}
+
+	devRes, err := f.service.CreateDeployment(ctx, f.root, "201", "301", CreateInput{
+		EnvironmentID:          "dev",
+		ArtifactID:             "301",
+		RuntimeConfigRevision:  1,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+		IdempotencyKey:         "prov-dev-1",
+	})
+	if err != nil {
+		t.Fatalf("CreateDeployment(dev): %v", err)
+	}
+	if devRes.Release.Artifact.Tag != wantTag || devRes.Release.Artifact.GitBranch != "feature/login" || devRes.Release.Artifact.GitCommitSHA != commit {
+		t.Fatalf("dev release artifact provenance mismatch: %+v", devRes.Release.Artifact)
+	}
+	finishMultiEnvHTTP(t, f.service, f.workerB, "cluster-b-uid", devRes, 1, "pod-prov-dev")
+
+	promoted, err := f.service.PromoteDeployment(ctx, f.root, "201", "301", PromoteInput{
+		SourceEnvironmentID:    "dev",
+		TargetEnvironmentID:    "prod",
+		SourceReleaseID:        devRes.Release.ID,
+		RuntimeConfigRevision:  1,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: 1},
+		IdempotencyKey:         "prov-promote-1",
+	})
+	if err != nil {
+		t.Fatalf("PromoteDeployment: %v", err)
+	}
+	if promoted.Release.Artifact.Tag != wantTag || promoted.Release.Artifact.GitBranch != "feature/login" || promoted.Release.Artifact.GitCommitSHA != commit {
+		t.Fatalf("promoted release artifact provenance mismatch: %+v", promoted.Release.Artifact)
+	}
+
+	// Rollback preserves the frozen tag and Git provenance on the new release.
+	devV2, err := f.service.CreateDeployment(ctx, f.root, "201", "301", CreateInput{
+		EnvironmentID:          "dev",
+		ArtifactID:             "301",
+		RuntimeConfigRevision:  1,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{Generation: devRes.Operation.Generation, ServingReleaseID: devRes.Release.ID, ConfigRevision: 1},
+		IdempotencyKey:         "prov-dev-2",
+	})
+	if err != nil {
+		t.Fatalf("CreateDeployment(dev v2): %v", err)
+	}
+	finishMultiEnvHTTP(t, f.service, f.workerB, "cluster-b-uid", devV2, 1, "pod-prov-dev-2")
+
+	rolled, err := f.service.Rollback(ctx, f.root, "201", "301", RollbackInput{
+		EnvironmentID:          "dev",
+		TargetReleaseID:        devRes.Release.ID,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{Generation: devV2.Operation.Generation, ServingReleaseID: devV2.Release.ID, ConfigRevision: 1},
+		IdempotencyKey:         "prov-rollback-1",
+	})
+	if err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if rolled.Release.Artifact.Tag != wantTag || rolled.Release.Artifact.GitBranch != "feature/login" || rolled.Release.Artifact.GitCommitSHA != commit {
+		t.Fatalf("rollback release artifact provenance mismatch: %+v", rolled.Release.Artifact)
+	}
+}

@@ -20,7 +20,7 @@ service DeploymentService {
 }
 message ExpectedRuntime { int64 generation = 1; string serving_release_id = 2; int64 config_revision = 3; }
 message Placement { string cluster_id = 1; int64 policy_revision = 2; string runtime_type = 3; string default_domain = 4; string created_at = 5; }
-message ReleaseArtifact { string id = 1; string registry_id = 2; string repository = 3; string digest = 4; string platform = 5; string image_ref = 6; }
+message ReleaseArtifact { string id = 1; string registry_id = 2; string repository = 3; string digest = 4; string platform = 5; string image_ref = 6; string tag = 7; string git_branch = 8; string git_commit_sha = 9; }
 message Release {
   string id = 1; string workspace_id = 2; string application_id = 3; ReleaseArtifact artifact = 4;
   int64 runtime_config_revision = 5; Placement placement = 6; repeated string domains = 7;
@@ -64,6 +64,9 @@ message PreviewDeploymentResponse {
   repeated string domains = 4; string tls_status = 5;
   // Resolved image reference when the preview targets an externally provided image.
   string image_ref = 6;
+  string artifact_tag = 7;
+  string git_branch = 8;
+  string git_commit_sha = 9;
 }
 message CreateDeploymentRequest {
   string workspace_id = 1; string application_id = 2; string artifact_id = 3; int64 runtime_config_revision = 4;

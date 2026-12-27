@@ -26,6 +26,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
 	"github.com/yumme-dev/yumme/internal/infra/gitclone"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 )
 
 // hostJobUIDPrefix 标记宿主构建的稳定 UID：同一 attempt 的 RECONCILE 复用同值，
@@ -400,13 +401,15 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 	if err := os.RemoveAll(attemptSourceDir); err != nil {
 		return err
 	}
+	var resolvedCommit string
 	if command.GitSource != nil {
 		// GIT build: shallow clone via ephemeral GIT_ASKPASS so credentials never appear
 		// in repository URLs, command arguments, or build logs.
 		if err := os.MkdirAll(attemptSourceAuthDir, 0700); err != nil {
 			return err
 		}
-		if _, err := gitclone.Clone(ctx, gitclone.Options{
+		var err error
+		resolvedCommit, err = gitclone.Clone(ctx, gitclone.Options{
 			RepoURL:   command.GitSource.RepoUrl,
 			Branch:    command.GitSource.Branch,
 			CommitSHA: command.GitSource.CommitSha,
@@ -414,8 +417,14 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 			Token:     string(command.GitSource.Token),
 			DestDir:   attemptSourceDir,
 			AuthDir:   attemptSourceAuthDir,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		// Refresh the pushed image tag with the resolved commit SHA so manual Git
+		// builds carry the actual commit provenance on the OCI image version.
+		if resolvedCommit != "" {
+			task.ImageTag = command.Repository + ":" + naming.ArtifactTag(command.BuildId, command.GitSource.Branch, resolvedCommit)
 		}
 		if command.BuildMethod == "" {
 			// Auto-detect Dockerfile vs Railpack against the cloned tree, matching
@@ -552,7 +561,7 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 			}
 			_, _ = fmt.Fprintf(redactor, "Railpack 识别失败：%v\n", planErr)
 			_ = redactor.Close()
-			return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: code})
+			return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: code, GitCommitSha: resolvedCommit})
 		}
 		_, _ = fmt.Fprintln(redactor, buildrunner.PlanSummary(result))
 		if err := e.hostStage(command, jobUID, emitter, "BUILDING"); err != nil {
@@ -591,19 +600,19 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: "BUILD_EXEC_FAILED"})
+		return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: "BUILD_EXEC_FAILED", GitCommitSha: resolvedCommit})
 	}
 
 	// 摘要：只取守护写入 attempt metadata 的可信 digest，绝不由日志文本推断。
 	data, err := os.ReadFile(attemptMetadataPath)
 	if err != nil {
-		return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: "ARTIFACT_METADATA_MISSING"})
+		return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: "ARTIFACT_METADATA_MISSING", GitCommitSha: resolvedCommit})
 	}
 	digest, err := buildrunner.HostBuildDigest(data)
 	if err != nil {
-		return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: "ARTIFACT_METADATA_MISSING"})
+		return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: "ARTIFACT_METADATA_MISSING", GitCommitSha: resolvedCommit})
 	}
-	return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "SUCCEEDED", JobUid: jobUID, Digest: digest})
+	return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "SUCCEEDED", JobUid: jobUID, Digest: digest, GitCommitSha: resolvedCommit})
 }
 
 // cancelHostBuild 取消在飞执行并等待源码准备、规划、构建和清理全部退出后才发射 STOPPED。

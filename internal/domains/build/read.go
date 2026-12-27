@@ -197,5 +197,9 @@ func (s *Service) Retry(ctx context.Context, p authorization.Principal, ws, app,
 	if err != nil {
 		return View{}, err
 	}
+	if in.GitBranch == "" && in.GitCommitSHA == "" && previous.SourceSnapshotID != nil && *previous.SourceSnapshotID == in.SourceSnapshotID {
+		in.GitBranch = previous.GitBranch
+		in.GitCommitSHA = previous.GitCommitSHA
+	}
 	return s.create(ctx, p, ws, app, in, &id)
 }

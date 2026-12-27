@@ -13,6 +13,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -43,6 +44,9 @@ func validateEvent(e Event) error {
 	}
 	if e.Stage != "" && stages[e.Stage] == 0 {
 		return invalid("未知构建阶段")
+	}
+	if e.GitCommitSHA != "" && !gitCommitRE.MatchString(e.GitCommitSHA) {
+		return invalid("Git 提交 SHA 非法")
 	}
 	return nil
 }
@@ -173,6 +177,16 @@ func (s *Service) ApplyEvent(ctx context.Context, w WorkerIdentity, e Event) (Ac
 				return err
 			}
 		} else {
+			if e.GitCommitSHA != "" {
+				if b.SourceType != SourceTypeGit {
+					return authorization.ErrConflict
+				}
+				if b.GitCommitSHA == "" || strings.HasPrefix(e.GitCommitSHA, b.GitCommitSHA) {
+					b.GitCommitSHA = e.GitCommitSHA
+				} else {
+					return authorization.ErrConflict
+				}
+			}
 			switch e.Kind {
 			case "ACCEPTED":
 				if b.State == Reconciling && b.DesiredState == "RUN" {
@@ -336,7 +350,7 @@ func (s *Service) VerifyArtifact(ctx context.Context, id string, v ArtifactVerif
 	if b.ArtifactState != "VERIFYING" {
 		return nil
 	}
-	req := VerificationRequest{BuildID: b.ID, RegistryID: b.RegistryID, Repository: b.Repository, Tag: b.ID, Digest: b.ArtifactDigest, Platform: b.Platform}
+	req := VerificationRequest{BuildID: b.ID, RegistryID: b.RegistryID, Repository: b.Repository, Tag: naming.ArtifactTag(b.ID, b.GitBranch, b.GitCommitSHA), Digest: b.ArtifactDigest, Platform: b.Platform}
 	result, verifyErr := v.Verify(ctx, req)
 	if verifyErr != nil && !errors.Is(verifyErr, ErrVerification) {
 		return verifyErr

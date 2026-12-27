@@ -165,6 +165,9 @@ type ArtifactSnapshot struct {
 	ApplicationID string `json:"applicationId"`
 	RegistryID    string `json:"registryId"`
 	Repository    string `json:"repository"`
+	Tag           string `json:"tag,omitempty"`
+	GitBranch     string `json:"gitBranch,omitempty"`
+	GitCommitSHA  string `json:"gitCommitSha,omitempty"`
 	Digest        string `json:"digest"`
 	Platform      string `json:"platform"`
 	// ImageRef is the normalized user-supplied reference for direct image

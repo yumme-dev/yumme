@@ -8,6 +8,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"gorm.io/gorm"
 )
 
 func gitInput(key string) GitBuildInput {
@@ -253,5 +254,76 @@ func TestGitBuildIdempotencyByteLimit(t *testing.T) {
 		if _, err := create(key + "c"); !errors.Is(err, authorization.ErrInvalid) {
 			t.Fatalf("129-byte key: %v", err)
 		}
+	}
+}
+
+func TestGitProvenanceArtifactTagsAndWorkerCommitResolution(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+
+	// 1. Manual Git build starts without commit SHA; worker reports resolved SHA on event.
+	in := gitInput("git-manual-no-sha")
+	in.Branch = "feature/login"
+	in.CommitSHA = ""
+	b, err := e.service.CreateGitBuild(ctx, e.admin, "201", "301", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := claim(t, e)
+	wantInitialTag := "feature-login-b" + b.ID
+	if d.Tag != wantInitialTag {
+		t.Fatalf("dispatch tag = %q, want %q", d.Tag, wantInitialTag)
+	}
+
+	resolvedSHA := "abcdef1234567890abcdef1234567890abcdef12"
+	if _, err := e.service.ApplyEvent(ctx, e.worker, Event{AttemptID: d.AttemptID, Seq: 1, Kind: "ACCEPTED", JobUID: "job-git-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.service.ApplyEvent(ctx, e.worker, Event{AttemptID: d.AttemptID, Seq: 2, Kind: "SUCCEEDED", JobUID: "job-git-1", Digest: "sha256:" + strings.Repeat("c", 64), GitCommitSHA: resolvedSHA}); err != nil {
+		t.Fatal(err)
+	}
+	got := get(t, e, b.ID)
+	wantResolvedTag := "feature-login-abcdef1-b" + b.ID
+	if got.GitCommitSHA != resolvedSHA || got.Artifact == nil || got.Artifact.Tag != wantResolvedTag {
+		t.Fatalf("resolved git build = %+v, artifact = %+v, want tag %q", got, got.Artifact, wantResolvedTag)
+	}
+	// Conflicting commit SHA on a subsequent non-terminal event must be rejected.
+	if _, err := e.service.ApplyEvent(ctx, e.worker, Event{AttemptID: d.AttemptID, Seq: 3, Kind: "RUNNING", JobUID: "job-git-1", GitCommitSHA: "0000000000000000000000000000000000000000"}); !errors.Is(err, authorization.ErrConflict) {
+		t.Fatalf("expected conflict on mismatched commit SHA, got: %v", err)
+	}
+	if err := e.service.VerifyArtifact(ctx, b.ID, verifier(func(_ context.Context, req VerificationRequest) (VerificationResult, error) {
+		if req.Tag != wantResolvedTag {
+			t.Fatalf("verify tag = %q, want %q", req.Tag, wantResolvedTag)
+		}
+		return VerificationResult{Repository: req.Repository, Digest: req.Digest, Platform: req.Platform}, nil
+	})); err != nil {
+		t.Fatal(err)
+	}
+	var verified VerifiedArtifact
+	if err := e.db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		verified, err = e.service.VerifiedArtifact(tx, "201", "301", b.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if verified.Tag != wantResolvedTag || verified.GitBranch != "feature/login" || verified.GitCommitSHA != resolvedSHA {
+		t.Fatalf("verified artifact = %+v", verified)
+	}
+
+	// 2. Snapshot build accepts optional Git provenance and rejects invalid SHA or worker SHA override.
+	snapIn := input("snapshot-with-git")
+	snapIn.GitBranch = "release/v1"
+	snapIn.GitCommitSHA = "1234567abcdef0"
+	sb, err := e.service.CreateBuild(ctx, e.admin, "201", "301", snapIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd := claim(t, e)
+	if sd.Tag != "release-v1-1234567-b"+sb.ID {
+		t.Fatalf("snapshot dispatch tag = %q", sd.Tag)
+	}
+	if _, err := e.service.ApplyEvent(ctx, e.worker, Event{AttemptID: sd.AttemptID, Seq: 1, Kind: "ACCEPTED", JobUID: "job-snap-1", GitCommitSHA: "fedcba98765432"}); !errors.Is(err, authorization.ErrConflict) {
+		t.Fatalf("expected conflict setting git commit SHA on SNAPSHOT build, got %v", err)
 	}
 }

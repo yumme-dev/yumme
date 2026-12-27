@@ -702,8 +702,11 @@ type BuildInput struct {
 	RuntimeConfigRevision     int64                  `protobuf:"varint,7,opt,name=runtime_config_revision,json=runtimeConfigRevision,proto3" json:"runtime_config_revision,omitempty"`
 	ExpectedServingRelease    string                 `protobuf:"bytes,8,opt,name=expected_serving_release,json=expectedServingRelease,proto3" json:"expected_serving_release,omitempty"`
 	ExpectedRuntimeGeneration *int64                 `protobuf:"varint,9,opt,name=expected_runtime_generation,json=expectedRuntimeGeneration,proto3,oneof" json:"expected_runtime_generation,omitempty"`
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	// Optional Git provenance recorded alongside snapshot builds (e.g. CLI auto-detection).
+	GitBranch     string `protobuf:"bytes,10,opt,name=git_branch,json=gitBranch,proto3" json:"git_branch,omitempty"`
+	GitCommitSha  string `protobuf:"bytes,11,opt,name=git_commit_sha,json=gitCommitSha,proto3" json:"git_commit_sha,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BuildInput) Reset() {
@@ -797,6 +800,20 @@ func (x *BuildInput) GetExpectedRuntimeGeneration() int64 {
 		return *x.ExpectedRuntimeGeneration
 	}
 	return 0
+}
+
+func (x *BuildInput) GetGitBranch() string {
+	if x != nil {
+		return x.GitBranch
+	}
+	return ""
+}
+
+func (x *BuildInput) GetGitCommitSha() string {
+	if x != nil {
+		return x.GitCommitSha
+	}
+	return ""
 }
 
 type GetBuildConfigRequest struct {
@@ -1984,7 +2001,7 @@ const file_platform_v1_build_proto_rawDesc = "" +
 	"\vauto_deploy\x18\x06 \x01(\bR\n" +
 	"autoDeploy\x12;\n" +
 	"\x17runtime_config_revision\x18\a \x01(\x03H\x00R\x15runtimeConfigRevision\x88\x01\x01B\x1a\n" +
-	"\x18_runtime_config_revision\"\xf9\x03\n" +
+	"\x18_runtime_config_revision\"\xbe\x04\n" +
 	"\n" +
 	"BuildInput\x12,\n" +
 	"\x12source_snapshot_id\x18\x01 \x01(\tR\x10sourceSnapshotId\x12'\n" +
@@ -1996,7 +2013,11 @@ const file_platform_v1_build_proto_rawDesc = "" +
 	"autoDeploy\x126\n" +
 	"\x17runtime_config_revision\x18\a \x01(\x03R\x15runtimeConfigRevision\x128\n" +
 	"\x18expected_serving_release\x18\b \x01(\tR\x16expectedServingRelease\x12C\n" +
-	"\x1bexpected_runtime_generation\x18\t \x01(\x03H\x00R\x19expectedRuntimeGeneration\x88\x01\x01B\x1e\n" +
+	"\x1bexpected_runtime_generation\x18\t \x01(\x03H\x00R\x19expectedRuntimeGeneration\x88\x01\x01\x12\x1d\n" +
+	"\n" +
+	"git_branch\x18\n" +
+	" \x01(\tR\tgitBranch\x12$\n" +
+	"\x0egit_commit_sha\x18\v \x01(\tR\fgitCommitShaB\x1e\n" +
 	"\x1c_expected_runtime_generation\"a\n" +
 	"\x15GetBuildConfigRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +

@@ -459,7 +459,7 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if action == Rollback {
 			releaseReplicas = runtimeconfig.EffectiveReplicas(selected.Replicas)
 		}
-		release := releaseRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: env.ID, DeploymentName: deploy, DeploymentID: slot.ID, BuildID: optional(snapshot.ID), RuntimeConfigRevision: in.RuntimeConfigRevision, RegistryID: optional(snapshot.RegistryID), Repository: snapshot.Repository, Digest: snapshot.Digest, Platform: snapshot.Platform, ImageRef: snapshot.ImageRef, Replicas: releaseReplicas, PlacementSnapshot: placement, Domains: domains, PreviousServingID: state.ServingReleaseID, RollbackOf: optional(target), Source: action, AutoRecoveryEnabled: autoRecovery, CreatedBy: current.UserID}
+		release := releaseRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: env.ID, DeploymentName: deploy, DeploymentID: slot.ID, BuildID: optional(snapshot.ID), RuntimeConfigRevision: in.RuntimeConfigRevision, RegistryID: optional(snapshot.RegistryID), Repository: snapshot.Repository, Digest: snapshot.Digest, ArtifactTag: snapshot.Tag, GitBranch: snapshot.GitBranch, GitCommitSHA: snapshot.GitCommitSHA, Platform: snapshot.Platform, ImageRef: snapshot.ImageRef, Replicas: releaseReplicas, PlacementSnapshot: placement, Domains: domains, PreviousServingID: state.ServingReleaseID, RollbackOf: optional(target), Source: action, AutoRecoveryEnabled: autoRecovery, CreatedBy: current.UserID}
 		if err = tx.Create(&release).Error; err != nil {
 			return err
 		}

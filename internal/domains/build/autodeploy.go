@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 )
 
@@ -15,6 +16,9 @@ type VerifiedArtifact struct {
 	ApplicationID string
 	RegistryID    string
 	Repository    string
+	Tag           string
+	GitBranch     string
+	GitCommitSHA  string
 	Digest        string
 	Platform      string
 }
@@ -50,11 +54,13 @@ func (s *Service) AutoDeployCandidates(ctx context.Context, limit int) ([]AutoDe
 		ExpectedRuntimeGeneration *int64 `gorm:"column:expected_runtime_generation"`
 		RegistryID                string `gorm:"column:registry_id"`
 		Repository                string
+		GitBranch                 string `gorm:"column:git_branch"`
+		GitCommitSHA              string `gorm:"column:git_commit_sha"`
 		Digest                    string
 		Platform                  string
 	}
 	err := s.db.WithContext(ctx).Table("builds").
-		Select("id AS build_id, workspace_id, application_id, deployment_id, actor_id, actor_auth_version, runtime_config_revision, expected_serving_release, expected_runtime_generation, registry_id, repository, artifact_digest AS digest, platform").
+		Select("id AS build_id, workspace_id, application_id, deployment_id, actor_id, actor_auth_version, runtime_config_revision, expected_serving_release, expected_runtime_generation, registry_id, repository, git_branch, git_commit_sha, artifact_digest AS digest, platform").
 		Where("runtime_config_revision IS NOT NULL AND auto_deploy_handled = FALSE AND state = ? AND artifact_state = 'VERIFIED' AND artifact_verified_at IS NOT NULL", Succeeded).
 		Order("created_at, id").
 		Limit(limit).
@@ -79,6 +85,9 @@ func (s *Service) AutoDeployCandidates(ctx context.Context, limit int) ([]AutoDe
 				ApplicationID: row.ApplicationID,
 				RegistryID:    row.RegistryID,
 				Repository:    row.Repository,
+				Tag:           naming.ArtifactTag(row.BuildID, row.GitBranch, row.GitCommitSHA),
+				GitBranch:     row.GitBranch,
+				GitCommitSHA:  row.GitCommitSHA,
 				Digest:        row.Digest,
 				Platform:      row.Platform,
 			},
@@ -97,11 +106,13 @@ func (s *Service) VerifiedArtifact(tx *gorm.DB, workspaceID, applicationID, buil
 		ApplicationID string
 		RegistryID    string `gorm:"column:registry_id"`
 		Repository    string
+		GitBranch     string `gorm:"column:git_branch"`
+		GitCommitSHA  string `gorm:"column:git_commit_sha"`
 		Digest        string
 		Platform      string
 	}
 	err := tx.Table("builds").
-		Select("id, workspace_id, application_id, registry_id, repository, artifact_digest AS digest, platform").
+		Select("id, workspace_id, application_id, registry_id, repository, git_branch, git_commit_sha, artifact_digest AS digest, platform").
 		Where("workspace_id = ? AND application_id = ? AND id = ? AND state = ? AND artifact_state = 'VERIFIED' AND artifact_verified_at IS NOT NULL", workspaceID, applicationID, buildID, Succeeded).
 		Take(&row).Error
 	if err != nil {
@@ -113,6 +124,9 @@ func (s *Service) VerifiedArtifact(tx *gorm.DB, workspaceID, applicationID, buil
 		ApplicationID: row.ApplicationID,
 		RegistryID:    row.RegistryID,
 		Repository:    row.Repository,
+		Tag:           naming.ArtifactTag(row.ID, row.GitBranch, row.GitCommitSHA),
+		GitBranch:     row.GitBranch,
+		GitCommitSHA:  row.GitCommitSHA,
 		Digest:        row.Digest,
 		Platform:      row.Platform,
 	}, nil

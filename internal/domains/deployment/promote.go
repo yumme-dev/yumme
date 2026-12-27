@@ -170,16 +170,7 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		if sourceRelease.Platform != nodePlatform {
 			return fmt.Errorf("%w: 源发布平台 %s 与目标环境运行节点平台 %s 不一致", ErrArtifactInvalid, sourceRelease.Platform, nodePlatform)
 		}
-		snapshot = ArtifactSnapshot{
-			ID:            text(sourceRelease.BuildID),
-			WorkspaceID:   workspaceID,
-			ApplicationID: applicationID,
-			RegistryID:    text(sourceRelease.RegistryID),
-			Repository:    sourceRelease.Repository,
-			Digest:        sourceRelease.Digest,
-			Platform:      sourceRelease.Platform,
-			ImageRef:      sourceRelease.ImageRef,
-		}
+		snapshot = releaseView(sourceRelease).Artifact
 		if snapshot.ImageRef == "" {
 			if _, err := s.builds.VerifiedArtifact(tx, workspaceID, applicationID, snapshot.ID); err != nil {
 				return err
@@ -309,6 +300,9 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			RegistryID:            sourceRelease.RegistryID,
 			Repository:            sourceRelease.Repository,
 			Digest:                sourceRelease.Digest,
+			ArtifactTag:           sourceRelease.ArtifactTag,
+			GitBranch:             sourceRelease.GitBranch,
+			GitCommitSHA:          sourceRelease.GitCommitSHA,
 			Platform:              sourceRelease.Platform,
 			ImageRef:              sourceRelease.ImageRef,
 			Replicas:              runtimeconfig.EffectiveReplicas(material.View.Replicas),

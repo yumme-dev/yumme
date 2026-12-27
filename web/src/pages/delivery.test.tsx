@@ -236,7 +236,7 @@ describe("直接镜像部署与 Git 自动部署", () => {
     mount("/w/w1/apps/a1/builds");
     expect(await screen.findByText("GIT")).toBeTruthy();
     expect(screen.getByText("main")).toBeTruthy();
-    expect(screen.getByText("deadbeef")).toBeTruthy();
+    expect(screen.getByText("deadbee")).toBeTruthy();
   });
   it("Git 仓库配置保存仓库/分支/令牌，一次性展示 Webhook 密钥，支持轮换与从 Git 构建", async () => {
     const webhookUrl = "https://yumme.example.com/webhooks/git/wt-abc";
@@ -317,5 +317,128 @@ describe("直接镜像部署与 Git 自动部署", () => {
     await user.clear(imageInput);
     await user.type(imageInput, "nginx:alpine");
     expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("部署弹窗移除手动输入产物 ID，无构建时给出构建引导并支持展示 Git 分支与镜像版本", async () => {
+    transport({ ListBuilds: { builds: [], nextCursor: "" } });
+    mount("/w/w1/apps/a1/deployments?deploy=open");
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("button", { name: "手动输入产物 ID" })).toBeNull();
+    expect(within(dialog).queryByPlaceholderText("输入本应用成功构建的 Artifact ID")).toBeNull();
+    expect(await within(dialog).findByText(/当前应用暂无通过校验的构建产物/)).toBeTruthy();
+    expect(within(dialog).getByRole("link", { name: /前往构建源码/ })).toBeTruthy();
+  });
+
+  it("部署弹窗下拉与预检展示 Git 分支/提交和镜像版本，深链旧构建经 GetBuild 补全", async () => {
+    transport({
+      ListBuilds: {
+        builds: [
+          {
+            id: "12",
+            workspaceId: "w1",
+            applicationId: "a1",
+            state: "SUCCEEDED",
+            sourceType: "GIT",
+            gitBranch: "main",
+            gitCommitSha: "3e1e042abcdef1234",
+            createdAt: new Date().toISOString(),
+            artifact: {
+              id: "12",
+              repository: "registry.example.com/a1",
+              tag: "main-3e1e042-b12",
+              digest: "sha256:11111111111111112222222222222222",
+              platform: "linux/amd64",
+              state: "VERIFIED",
+            },
+          },
+        ],
+        nextCursor: "",
+      },
+      GetBuild: {
+        build: {
+          id: "2",
+          workspaceId: "w1",
+          applicationId: "a1",
+          state: "SUCCEEDED",
+          sourceType: "SNAPSHOT",
+          gitBranch: "release/v1",
+          gitCommitSha: "abcdef0123456789",
+          createdAt: new Date().toISOString(),
+          artifact: {
+            id: "2",
+            repository: "registry.example.com/a1",
+            tag: "release-v1-abcdef0-b2",
+            digest: "sha256:aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb",
+            platform: "linux/amd64",
+            state: "VERIFIED",
+          },
+        },
+      },
+    });
+    const preview = vi.spyOn(platform.deployments, "previewDeployment").mockResolvedValue(
+      create(PreviewDeploymentResponseSchema, {
+        artifactDigest: "sha256:aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb",
+        artifactTag: "release-v1-abcdef0-b2",
+        gitBranch: "release/v1",
+        gitCommitSha: "abcdef0123456789",
+        platform: "linux/amd64",
+        runtimeConfigRevision: 5n,
+        tlsStatus: "PENDING",
+      }),
+    );
+    mount("/w/w1/apps/a1/deployments/releases?artifactId=2");
+    const user = userEvent.setup();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("button", { name: "手动输入产物 ID" })).toBeNull();
+    expect(await within(dialog).findByText(/构建 #2 · release\/v1@abcdef0/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "检查部署更改" }));
+    expect(await within(dialog).findByText("release-v1-abcdef0-b2")).toBeTruthy();
+    expect(within(dialog).getByText("release/v1")).toBeTruthy();
+    expect(within(dialog).getByText("abcdef0")).toBeTruthy();
+
+    // Closing and reopening without artifactId resets to the newest verified build (#12) instead of keeping stale #2.
+    await user.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(screen.getByRole("button", { name: "部署新版本" }));
+    const reopened = await screen.findByRole("dialog");
+    expect(await within(reopened).findByText(/构建 #12 · main@3e1e042/)).toBeTruthy();
+    await user.click(within(reopened).getByRole("button", { name: "检查部署更改" }));
+    await waitFor(() => expect(preview.mock.calls.at(-1)?.[0]?.artifactId).toBe("12"));
+  });
+
+  it("发布记录与发布详情展示构建镜像版本、Git 分支与短提交", async () => {
+    const release = {
+      id: "r-git",
+      workspaceId: "w1",
+      applicationId: "a1",
+      runtimeConfigRevision: 5n,
+      placement: { clusterId: "c1", policyRevision: 7n, runtimeType: "HTTP" },
+      artifact: {
+        id: "12",
+        repository: "registry.example.com/a1",
+        tag: "main-3e1e042-b12",
+        gitBranch: "main",
+        gitCommitSha: "3e1e042abcdef1234",
+        digest: "sha256:11111111111111112222222222222222",
+        platform: "linux/amd64",
+      },
+    };
+    transport({
+      ListDeployments: {
+        deployments: [{ operation: { id: "op-git", state: "SUCCEEDED", action: "DEPLOY", createdAt: "2025-01-01T00:00:00Z" }, release }],
+      },
+      GetDeployment: {
+        deployment: { operation: { id: "op-git", releaseId: "r-git", state: "SUCCEEDED", action: "DEPLOY", createdAt: "2025-01-01T00:00:00Z" }, release },
+      },
+    });
+    mount("/w/w1/apps/a1/deployments/releases");
+    expect(await screen.findByText("main-3e1e042-b12")).toBeTruthy();
+    expect(screen.getByText("main")).toBeTruthy();
+    expect(screen.getByText("3e1e042")).toBeTruthy();
+    cleanup();
+    mount("/w/w1/apps/a1/deployments/op-git");
+    expect(await screen.findByText("main-3e1e042-b12")).toBeTruthy();
+    expect(screen.getByText("main")).toBeTruthy();
+    expect(screen.getByText("3e1e042")).toBeTruthy();
   });
 });

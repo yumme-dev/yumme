@@ -808,7 +808,7 @@
 
 ### application_releases
 
-每次受理发布的不可变内容一行。共 24 列。
+每次受理发布的不可变内容一行。共 27 列。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
 | --- | --- | --- | --- | --- |
@@ -823,6 +823,9 @@
 | `registry_id` | BIGINT | 是 | — | 镜像仓库关联，可空 |
 | `repository` | TEXT | 否 | `''` | 冻结镜像路径 |
 | `digest` | TEXT | 否 | `''` | 冻结构建镜像摘要 |
+| `artifact_tag` | TEXT | 否 | `''` | 冻结构建镜像标签（含 Git 分支/提交或构建 ID，最长 128 字符） |
+| `git_branch` | TEXT | 否 | `''` | 冻结构建来源 Git 分支（最长 255 字符） |
+| `git_commit_sha` | TEXT | 否 | `''` | 冻结构建来源 Git 提交 SHA（7～64 位小写十六进制，可空串） |
 | `image_ref` | TEXT | 否 | `''` | 直部署镜像引用 |
 | `platform` | TEXT | 否 | — | 发布目标架构 |
 | `placement_snapshot` | JSONB | 否 | — | 冻结位置、集群身份、运行类型和默认域名 |
