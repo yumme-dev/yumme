@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
-	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ResolveBuild previews the frozen execution digest for a build in the default
@@ -55,115 +55,131 @@ func (s *Service) resolve(ctx context.Context, p authorization.Principal, worksp
 		if runtime {
 			action = authorization.ConfigRead
 		}
-		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, action); err != nil {
-			return err
-		}
-		// The default address needs the application name and its immutable
-		// address suffix.
-		var appRow model.Application
-		if err := tx.First(&appRow, "workspace_id = ? AND id = ?", workspaceID, applicationID).Error; err != nil {
+		app, _, err := s.access.Application(tx, current, workspaceID, applicationID, action)
+		if err != nil {
 			return err
 		}
 		env, envFound, err := ResolveEnvironment(tx, envIDOrSlug)
 		if err != nil {
 			return err
 		}
-		deploymentName := ""
-		if runtime {
-			deploymentName = deploymentSlug
-			result.DeploymentName = deploymentName
-		}
+		result.DeploymentName = deploymentSlug
 		if !envFound {
 			return notReady(&result, "实例尚未配置部署环境")
 		}
-		result.EnvironmentID = env.ID
-		result.EnvironmentSlug = env.Slug
-
-		revision := env.Revision
-		clusterID := env.DefaultClusterID
-		if !runtime && env.BuildClusterID != "" {
-			clusterID = env.BuildClusterID
-		}
-		registryID := env.RegistryID
-		repoPrefix := env.RepositoryPrefix
-		resourceDefault := env.ResourceDefault
-		resourceLimits := env.ResourceLimits
-		autoRecoveryEnabled := env.AutoRecoveryEnabled
-		domainEnv := env
-		var addressSuffix string
 		if runtime {
+			// Runtime placement is immutable. Only builds can fall back to another cluster.
 			slot, err := ResolveDeployment(tx, workspaceID, applicationID, env.ID, deploymentSlug, true)
 			if err != nil {
 				return err
 			}
-			clusterID, addressSuffix = slot.ClusterID, slot.AddressSuffix
+			result.ClusterID = slot.ClusterID
+			result.DefaultDomain = DefaultDomainForEnv(app.Name, slot.AddressSuffix, env)
 		}
-		if expected == 0 {
-			expected = revision
-		}
-		result.PolicyRevision = revision
-		result.Platform = platform.Default
-		if expected < 1 {
-			return notReady(&result, "实例尚未配置部署环境")
-		}
-		if revision != expected {
-			return authorization.ErrConflict
-		}
-		var cluster clusterRecord
-		if err := tx.First(&cluster, "id = ?", clusterID).Error; err != nil {
-			return missing(err)
-		}
-		// The cluster's own OS/arch decides the frozen platform: an arm64
-		// cluster resolves linux/arm64 instead of failing or defaulting to amd64.
-		resolvedPlatform, platformOK := platform.FromOSArch(cluster.OS, cluster.Arch)
-		var registry registryRecord
-		if err := tx.First(&registry, "id = ?", registryID).Error; err != nil {
-			return missing(err)
-		}
-		prefix := strings.Trim(strings.Join([]string{registry.RepositoryPrefix, repoPrefix}, "/"), "/")
-		repository := strings.TrimPrefix(registry.URL, "https://") + "/"
-		if prefix != "" {
-			repository += prefix + "/"
-		}
-		repository += applicationID
-		result = ExecutionSummary{
-			PolicyRevision:      revision,
-			Platform:            resolvedPlatform,
-			ClusterID:           cluster.ID,
-			ClusterName:         cluster.Name,
-			ImageRepository:     repository,
-			DefaultDomain:       DefaultDomainForEnv(appRow.Name, addressSuffix, domainEnv),
-			ResourceDefault:     resourceDefault,
-			ResourceLimits:      resourceLimits,
-			AutoRecoveryEnabled: autoRecoveryEnabled,
-			EnvironmentID:       env.ID,
-			EnvironmentSlug:     env.Slug,
-			DeploymentName:      deploymentName,
-		}
-		if cluster.Status != "ACTIVE" {
-			return notReady(&result, "目标集群已停用或正在排空")
-		}
-		if !platformOK || cluster.ClusterUID == "" {
-			return notReady(&result, "目标集群尚未通过Linux(amd64/arm64)身份检查")
-		}
-		if cluster.LastSeen == nil || time.Since(*cluster.LastSeen) > 90*time.Second || cluster.LastSeen.After(time.Now().Add(30*time.Second)) {
-			return notReady(&result, "目标集群连接状态已过期")
-		}
-		if runtime {
-			if !cluster.RuntimeReady || !cluster.IngressReady || !cluster.MetricsReady {
-				return notReady(&result, "集群运行、入口或监控能力未就绪")
-			}
-		} else if !cluster.BuildReady {
-			return notReady(&result, "集群构建能力未就绪")
-		}
-		if registry.Status != "ACTIVE" || registry.VerifiedAt == nil || registry.VerifiedRevision == nil || *registry.VerifiedRevision != registry.Revision {
-			return notReady(&result, "输出仓库尚未验证当前配置的推送与读取权限")
-		}
-		result.Ready = true
-		return nil
+		return resolveExecution(tx, &result, env, applicationID, expected, runtime)
 	})
 	return result, err
 }
+
+// ResolveBuildInTx rechecks placement under the caller's transaction. The
+// scheduler binds a worker later, so the preferred cluster is only a hint.
+func ResolveBuildInTx(tx *gorm.DB, app string, env EnvironmentView, expected int64) (ExecutionSummary, error) {
+	var result ExecutionSummary
+	if expected != env.Revision {
+		return result, authorization.ErrConflict
+	}
+	locked := tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+	err := resolveExecution(locked, &result, env, app, expected, false)
+	return result, err
+}
+
+func resolveExecution(tx *gorm.DB, result *ExecutionSummary, env EnvironmentView, applicationID string, expected int64, runtime bool) error {
+	result.EnvironmentID, result.EnvironmentSlug = env.ID, env.Slug
+	revision := env.Revision
+	clusterID := result.ClusterID
+	if !runtime {
+		clusterID = env.BuildClusterID
+		if clusterID == "" {
+			clusterID = env.DefaultClusterID
+		}
+	}
+	if expected == 0 {
+		expected = revision
+	}
+	result.PolicyRevision = revision
+	result.Platform = platform.Default
+	if expected < 1 {
+		return notReady(result, "实例尚未配置部署环境")
+	}
+	if revision != expected {
+		return authorization.ErrConflict
+	}
+	var cluster clusterRecord
+	if err := tx.First(&cluster, "id = ?", clusterID).Error; err != nil {
+		return missing(err)
+	}
+	// Use the same ordered fallback for public previews and locked acceptance.
+	if !runtime {
+		now := time.Now()
+		if !buildReady(cluster, now) {
+			var pool []clusterRecord
+			if err := tx.Where("id <> ? AND status = ? AND build_ready = ?", clusterID, "ACTIVE", true).Order("id").Find(&pool).Error; err != nil {
+				return err
+			}
+			for _, candidate := range pool {
+				if buildReady(candidate, now) {
+					cluster = candidate
+					break
+				}
+			}
+		}
+	}
+	// The cluster's own OS/arch decides the frozen platform: an arm64
+	// cluster resolves linux/arm64 instead of failing or defaulting to amd64.
+	resolvedPlatform, platformOK := platform.FromOSArch(cluster.OS, cluster.Arch)
+	var registry registryRecord
+	if err := tx.First(&registry, "id = ?", env.RegistryID).Error; err != nil {
+		return missing(err)
+	}
+	prefix := strings.Trim(strings.Join([]string{registry.RepositoryPrefix, env.RepositoryPrefix}, "/"), "/")
+	repository := strings.TrimPrefix(registry.URL, "https://") + "/"
+	if prefix != "" {
+		repository += prefix + "/"
+	}
+	repository += applicationID
+	result.Platform = resolvedPlatform
+	result.ClusterID, result.ClusterName = cluster.ID, cluster.Name
+	result.ImageRepository = repository
+	result.ResourceDefault, result.ResourceLimits = env.ResourceDefault, env.ResourceLimits
+	result.AutoRecoveryEnabled = env.AutoRecoveryEnabled
+	if cluster.Status != "ACTIVE" {
+		return notReady(result, "目标集群已停用或正在排空")
+	}
+	if !platformOK || cluster.ClusterUID == "" {
+		return notReady(result, "目标集群尚未通过Linux(amd64/arm64)身份检查")
+	}
+	if cluster.LastSeen == nil || time.Since(*cluster.LastSeen) > 90*time.Second || cluster.LastSeen.After(time.Now().Add(30*time.Second)) {
+		return notReady(result, "目标集群连接状态已过期")
+	}
+	if runtime {
+		if !cluster.RuntimeReady || !cluster.IngressReady || !cluster.MetricsReady {
+			return notReady(result, "集群运行、入口或监控能力未就绪")
+		}
+	} else if !cluster.BuildReady {
+		return notReady(result, "集群构建能力未就绪")
+	}
+	if registry.Status != "ACTIVE" || registry.VerifiedAt == nil || registry.VerifiedRevision == nil || *registry.VerifiedRevision != registry.Revision {
+		return notReady(result, "输出仓库尚未验证当前配置的推送与读取权限")
+	}
+	result.Ready = true
+	return nil
+}
+
+func buildReady(c clusterRecord, now time.Time) bool {
+	_, ok := platform.FromOSArch(c.OS, c.Arch)
+	return ok && c.Status == "ACTIVE" && c.BuildReady && c.ClusterUID != "" && c.LastSeen != nil && now.Sub(*c.LastSeen) <= 90*time.Second && !c.LastSeen.After(now.Add(30*time.Second))
+}
+
 func notReady(result *ExecutionSummary, reason string) error {
 	result.Reason = reason
 	return fmt.Errorf("%w: %s", ErrNotReady, reason)

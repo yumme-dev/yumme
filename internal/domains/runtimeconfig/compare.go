@@ -7,7 +7,6 @@ import (
 	"sort"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
-	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
 )
@@ -16,10 +15,6 @@ type Change struct {
 	Field     string
 	Name      string
 	Operation string
-}
-
-func (s *Service) Compare(ctx context.Context, p authorization.Principal, ws, app string, baseRevision, targetRevision int64) ([]Change, error) {
-	return s.CompareForSlot(ctx, p, ws, app, "", naming.DefaultDeploymentSlug, baseRevision, targetRevision)
 }
 
 // CompareForSlot computes the field-level diff between two revisions of one

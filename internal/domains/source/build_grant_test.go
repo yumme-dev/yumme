@@ -62,7 +62,7 @@ func TestBuildGrantBoundToAttemptAndRevocable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	service := build.NewService(e.db, e.access, inv, nil)
+	service := build.NewService(e.db, e.access, nil)
 	created, err := service.CreateBuild(ctx, e.admin, sourceSpaceID, sourceAppID, build.CreateInput{SourceSnapshotID: snapshot.ID, ExpectedPolicyRevision: 1, IdempotencyKey: "grant-build"})
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +239,7 @@ func TestBuildGrantSurvivesCertificateRotation(t *testing.T) {
 		}
 	}
 	insertCert("a1", strings.Repeat("1", 64), strings.Repeat("2", 64))
-	service := build.NewService(e.db, e.access, inv, nil)
+	service := build.NewService(e.db, e.access, nil)
 	if _, err := service.CreateBuild(ctx, e.admin, sourceSpaceID, sourceAppID, build.CreateInput{SourceSnapshotID: snapshot.ID, ExpectedPolicyRevision: 1, IdempotencyKey: "rotate-build"}); err != nil {
 		t.Fatal(err)
 	}

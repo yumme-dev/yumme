@@ -6,7 +6,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 )
 
@@ -33,10 +32,6 @@ var (
 	ErrVerification  = errors.New("产物独立验证失败")
 )
 
-// BuildResolver 可由 inventory.Service 实现；此预览不能替代受理事务内的重新读取。
-type BuildResolver interface {
-	ResolveBuild(context.Context, authorization.Principal, string, string, int64) (inventory.ExecutionSummary, error)
-}
 type SecretRef struct {
 	SecretID string `json:"secretId"`
 	Name     string `json:"name"`

@@ -102,10 +102,7 @@ type BuildSecrets interface {
 
 type RuntimeConfigs interface {
 	Get(context.Context, authorization.Principal, string, string) (runtimeconfig.View, error)
-	GetRevision(context.Context, authorization.Principal, string, string, int64) (runtimeconfig.View, error)
 	Save(context.Context, authorization.Principal, string, string, runtimeconfig.Input) (runtimeconfig.View, error)
-	Compare(context.Context, authorization.Principal, string, string, int64, int64) ([]runtimeconfigdomain.Change, error)
-	RestoreRevision(context.Context, authorization.Principal, string, string, int64, int64, string) (runtimeconfig.View, error)
 	// Slot-scoped variants; blank env resolves to the default environment and
 	// blank deployment slug resolves to the built-in "default" slot.
 	GetForSlot(context.Context, authorization.Principal, string, string, string, string) (runtimeconfig.View, string, error)

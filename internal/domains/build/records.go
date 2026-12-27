@@ -107,12 +107,3 @@ type clusterRecord struct {
 }
 
 func (clusterRecord) TableName() string { return "clusters" }
-
-type registryRecord struct {
-	ID, URL, RepositoryPrefix, Status string
-	Revision                          int64
-	VerifiedAt                        *time.Time
-	VerifiedRevision                  *int64
-}
-
-func (registryRecord) TableName() string { return "registries" }

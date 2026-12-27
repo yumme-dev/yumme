@@ -284,6 +284,15 @@ func TestPrepareExecutionFallsBackToReadyPoolNode(t *testing.T) {
 	// The policy's build node goes unhealthy: acceptance must still succeed
 	// because another ready build node exists in the pool.
 	mustExec(t, e.db, "UPDATE clusters SET build_ready=FALSE WHERE id=?", e.cluster.ID)
+	in := input("pool-fallback")
+	summary, err := e.inv.ResolveBuild(ctx, e.admin, "201", "301", in.ExpectedPolicyRevision)
+	if err != nil || summary.ClusterID != cluster2.ID {
+		t.Fatalf("inventory fallback: %+v, %v", summary, err)
+	}
+	preview, err := e.service.CreatePreview(ctx, e.admin, "201", "301", in)
+	if err != nil || preview.Execution.ClusterID != summary.ClusterID {
+		t.Fatalf("preview fallback: %+v, %v", preview.Execution, err)
+	}
 	b, err := e.service.CreateBuild(ctx, e.admin, "201", "301", input("pool-fallback"))
 	if err != nil {
 		t.Fatalf("存在可用集群时不得拒绝受理=%v", err)
@@ -310,5 +319,22 @@ func TestPrepareExecutionFallsBackToReadyPoolNode(t *testing.T) {
 	mustExec(t, e.db, "UPDATE clusters SET build_ready=FALSE WHERE id=?", cluster2.ID)
 	if _, err := e.service.CreateBuild(ctx, e.admin, "201", "301", input("pool-empty")); !errors.Is(err, inventory.ErrNotReady) {
 		t.Fatalf("无可用构建集群=%v", err)
+	}
+}
+
+func TestBuildWithoutDefaultEnvironmentReturnsNotReady(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	mustExec(t, e.db, "DELETE FROM environment_clusters")
+	mustExec(t, e.db, "DELETE FROM environments")
+	in := input("missing-env")
+	if _, err := e.inv.ResolveBuild(ctx, e.admin, "201", "301", in.ExpectedPolicyRevision); !errors.Is(err, inventory.ErrNotReady) {
+		t.Fatalf("ResolveBuild without default env = %v, want ErrNotReady", err)
+	}
+	if _, err := e.service.CreatePreview(ctx, e.admin, "201", "301", in); !errors.Is(err, inventory.ErrNotReady) {
+		t.Fatalf("CreatePreview without default env = %v, want ErrNotReady", err)
+	}
+	if _, err := e.service.CreateBuild(ctx, e.admin, "201", "301", in); !errors.Is(err, inventory.ErrNotReady) {
+		t.Fatalf("CreateBuild without default env = %v, want ErrNotReady", err)
 	}
 }

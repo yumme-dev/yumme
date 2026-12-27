@@ -289,10 +289,6 @@ func (f *fakeConfig) GetForSlot(_ context.Context, _ authorization.Principal, _,
 	}
 	return runtimeconfig.View{Revision: rev, Variables: []runtimeconfig.Variable{{Name: "SECRET", Value: "do-not-return", Sensitive: true, Configured: true}}, Files: []runtimeconfig.ConfigFile{{Path: "/app/secret", Content: "do-not-return", Sensitive: true, Configured: true}}}, resolved, nil
 }
-func (f *fakeConfig) GetRevision(ctx context.Context, p authorization.Principal, ws, app string, rev int64) (runtimeconfig.View, error) {
-	v, _, err := f.GetRevisionForSlot(ctx, p, ws, app, "", "", rev)
-	return v, err
-}
 func (f *fakeConfig) GetRevisionForSlot(_ context.Context, _ authorization.Principal, _, _, env, deploy string, rev int64) (runtimeconfig.View, string, error) {
 	return runtimeconfig.View{Revision: rev}, f.recordSlot(env, deploy), nil
 }
@@ -314,16 +310,9 @@ func (f *fakeConfig) SaveForSlot(_ context.Context, _ authorization.Principal, _
 	f.saved[key] = in
 	return runtimeconfig.View{Revision: 1}, resolved, nil
 }
-func (f *fakeConfig) Compare(ctx context.Context, p authorization.Principal, ws, app string, base, target int64) ([]runtimeconfigdomain.Change, error) {
-	return f.CompareForSlot(ctx, p, ws, app, "", "", base, target)
-}
 func (f *fakeConfig) CompareForSlot(_ context.Context, _ authorization.Principal, _, _, env, deploy string, _, _ int64) ([]runtimeconfigdomain.Change, error) {
 	f.recordSlot(env, deploy)
 	return []runtimeconfigdomain.Change{{Field: "port", Operation: "UPDATED"}}, nil
-}
-func (f *fakeConfig) RestoreRevision(ctx context.Context, p authorization.Principal, ws, app string, src, exp int64, key string) (runtimeconfig.View, error) {
-	v, _, err := f.RestoreRevisionForSlot(ctx, p, ws, app, "", "", src, exp, key)
-	return v, err
 }
 func (f *fakeConfig) RestoreRevisionForSlot(_ context.Context, _ authorization.Principal, _, _, env, deploy string, _, _ int64, _ string) (runtimeconfig.View, string, error) {
 	return runtimeconfig.View{Revision: 3}, f.recordSlot(env, deploy), nil

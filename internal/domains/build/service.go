@@ -31,12 +31,11 @@ type ConfigFacts interface {
 }
 
 type Service struct {
-	db       *gorm.DB
-	access   *authorization.Access
-	resolver BuildResolver
-	secrets  SecretResolver
-	configs  ConfigFacts
-	logs     victoria.LogStore
+	db      *gorm.DB
+	access  *authorization.Access
+	secrets SecretResolver
+	configs ConfigFacts
+	logs    victoria.LogStore
 }
 
 // SetSecretResolver 只在装配阶段调用，不得在处理请求时更换依赖。
@@ -53,8 +52,8 @@ func (s *Service) WithLogStore(logs victoria.LogStore) *Service {
 	return s
 }
 
-func NewService(db *gorm.DB, access *authorization.Access, resolver BuildResolver, configs ConfigFacts) *Service {
-	return &Service{db: db, access: access, resolver: resolver, configs: configs, logs: victoria.NewMemoryStore(0)}
+func NewService(db *gorm.DB, access *authorization.Access, configs ConfigFacts) *Service {
+	return &Service{db: db, access: access, configs: configs, logs: victoria.NewMemoryStore(0)}
 }
 func hash(data []byte) string { v := sha256.Sum256(data); return hex.EncodeToString(v[:]) }
 func missing(err error) error {
@@ -188,10 +187,10 @@ func (s *Service) latestRevision(tx *gorm.DB, ws, app string) (int64, bool, erro
 	}
 	return s.configs.LatestRevision(tx, ws, app)
 }
-func (s *Service) prepare(tx *gorm.DB, ws, app string, in CreateInput) (Preview, int64, registryRecord, error) {
+func (s *Service) prepare(tx *gorm.DB, ws, app string, in CreateInput) (Preview, int64, string, error) {
 	var out Preview
-	fail := func(err error) (Preview, int64, registryRecord, error) {
-		return out, 0, registryRecord{}, err
+	fail := func(err error) (Preview, int64, string, error) {
+		return out, 0, "", err
 	}
 	if in.ExpectedPolicyRevision < 1 || in.ConfigRevision < 0 || (!in.AutoDeploy && (in.RuntimeConfigRevision != 0 || in.ExpectedServingRelease != "")) || len(in.SourceSnapshotID) > 128 || strings.ContainsRune(in.SourceSnapshotID, 0) || !utf8.ValidString(in.SourceSnapshotID) || (in.ExpectedServingRelease != "" && !store.ValidID(in.ExpectedServingRelease)) {
 		return fail(authorization.ErrInvalid)
@@ -253,95 +252,33 @@ func (s *Service) prepare(tx *gorm.DB, ws, app string, in CreateInput) (Preview,
 		}
 		out.RuntimeConfigRevision = &revision
 	}
-	policyRevision, registry, execution, err := s.prepareExecution(tx, app, in.ExpectedPolicyRevision)
+	policyRevision, registryID, execution, err := prepareExecution(tx, app, in.ExpectedPolicyRevision)
 	if err != nil {
 		return fail(err)
 	}
 	out.Execution = execution
-	return out, policyRevision, registry, nil
+	return out, policyRevision, registryID, nil
 }
 
-// prepareExecution re-reads and re-verifies the frozen execution facts shared
-// by snapshot and Git build acceptance: the default environment via
-// inventory.ResolveDefaultEnvironment, registry verification, and build node
-// eligibility. expectedPolicyRevision keeps the caller's revision CAS against
-// the current default environment; any mismatch is a conflict, never a silent
-// fallback.
-func (s *Service) prepareExecution(tx *gorm.DB, app string, expectedPolicyRevision int64) (int64, registryRecord, inventory.ExecutionSummary, error) {
-	var registry registryRecord
-	fail := func(err error) (int64, registryRecord, inventory.ExecutionSummary, error) {
-		return 0, registry, inventory.ExecutionSummary{}, err
-	}
-	env, err := inventory.ResolveDefaultEnvironment(tx)
+// Snapshot and Git builds both freeze the registry and policy at acceptance.
+func prepareExecution(tx *gorm.DB, app string, expected int64) (int64, string, inventory.ExecutionSummary, error) {
+	env, found, err := inventory.ResolveEnvironment(tx, "")
 	if err != nil {
-		return fail(err)
+		return 0, "", inventory.ExecutionSummary{}, err
 	}
-	revision := env.Revision
-	if revision != expectedPolicyRevision {
-		return fail(authorization.ErrConflict)
+	if !found {
+		return 0, "", inventory.ExecutionSummary{}, fmt.Errorf("%w: 实例尚未配置部署环境", inventory.ErrNotReady)
 	}
-	buildClusterID := env.BuildClusterID
-	if buildClusterID == "" {
-		buildClusterID = env.DefaultClusterID
-	}
-	var cluster clusterRecord
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&cluster, "id = ?", buildClusterID).Error; err != nil {
-		return fail(err)
-	}
-	now := time.Now()
-	if !clusterReady(cluster, now) {
-		// Multi-worker pool resilience: the environment's build cluster is only a
-		// display hint while queued. When it is not ready, any other ACTIVE,
-		// build-ready linux (amd64 or arm64) cluster in the pool can host the
-		// build; the cluster is bound for real when a worker claims the shared
-		// queue and the platform follows the claiming cluster.
-		var pool []clusterRecord
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id <> ? AND status = ? AND build_ready = ? AND os = ? AND arch IN (?)", buildClusterID, "ACTIVE", true, "linux", []string{"amd64", "arm64"}).Order("id").Find(&pool).Error; err != nil {
-			return fail(err)
-		}
-		fallback := clusterRecord{}
-		for _, candidate := range pool {
-			if clusterReady(candidate, now) {
-				fallback = candidate
-				break
-			}
-		}
-		if fallback.ID == "" {
-			return fail(fmt.Errorf("%w: 构建集群资格未通过 (%s/%s, %s, buildReady=%t)", inventory.ErrNotReady, cluster.OS, cluster.Arch, cluster.Status, cluster.BuildReady))
-		}
-		cluster = fallback
-	}
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&registry, "id = ?", env.RegistryID).Error; err != nil {
-		return fail(err)
-	}
-	if registry.Status != "ACTIVE" || registry.VerifiedAt == nil || registry.VerifiedRevision == nil || *registry.VerifiedRevision != registry.Revision {
-		return fail(fmt.Errorf("%w: 输出仓库当前版本尚未验证", inventory.ErrNotReady))
-	}
-	prefix := strings.Trim(strings.Join([]string{registry.RepositoryPrefix, env.RepositoryPrefix}, "/"), "/")
-	repo := strings.TrimPrefix(registry.URL, "https://") + "/"
-	if prefix != "" {
-		repo += prefix + "/"
-	}
-	repo += app
-	// The frozen platform follows the cluster that will actually host the
-	// build: an arm64 build cluster freezes linux/arm64 instead of the amd64
-	// default.
-	resolvedPlatform, _ := platform.FromOSArch(cluster.OS, cluster.Arch)
-	execution := inventory.ExecutionSummary{PolicyRevision: revision, Platform: resolvedPlatform, ClusterID: cluster.ID, ClusterName: cluster.Name, ImageRepository: repo, ResourceDefault: env.ResourceDefault, ResourceLimits: env.ResourceLimits, AutoRecoveryEnabled: env.AutoRecoveryEnabled, Ready: true}
-	return revision, registry, execution, nil
+	execution, err := inventory.ResolveBuildInTx(tx, app, env, expected)
+	return env.Revision, env.RegistryID, execution, err
 }
+
 func clusterReady(cluster clusterRecord, now time.Time) bool {
 	_, platformOK := platform.FromOSArch(cluster.OS, cluster.Arch)
 	return cluster.Status == "ACTIVE" && cluster.BuildReady && platformOK && cluster.ClusterUID != "" && cluster.LastSeen != nil && now.Sub(*cluster.LastSeen) <= 90*time.Second && !cluster.LastSeen.After(now.Add(30*time.Second))
 }
 func (s *Service) CreatePreview(ctx context.Context, p authorization.Principal, ws, app string, in CreateInput) (Preview, error) {
 	var out Preview
-	// 复用库存的公开解析契约，随后在同一授权事务里重新验证全部冻结事实。
-	if s.resolver != nil {
-		if _, err := s.resolver.ResolveBuild(ctx, p, ws, app, in.ExpectedPolicyRevision); err != nil {
-			return out, err
-		}
-	}
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.authorizeInput(tx, current, ws, app, in); err != nil {
 			return err
@@ -402,7 +339,7 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 				return err
 			}
 		}
-		preview, policyRevision, registry, err := s.prepare(tx, ws, app, in)
+		preview, policyRevision, registryID, err := s.prepare(tx, ws, app, in)
 		if err != nil {
 			return err
 		}
@@ -423,7 +360,7 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		// the one resolved from the execution snapshot's cluster (linux/amd64
 		// default).
 		buildPlatform, _ := platform.Effective(preview.Execution.Platform)
-		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, GitBranch: in.GitBranch, GitCommitSHA: in.GitCommitSHA, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registry.ID, Repository: preview.Execution.ImageRepository, Platform: buildPlatform, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
+		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeSnapshot, SourceSnapshotID: &preview.SourceSnapshotID, SourceSHA256: preview.SourceSHA256, GitBranch: in.GitBranch, GitCommitSHA: in.GitCommitSHA, ConfigRevision: in.ConfigRevision, ConfigSnapshot: preview.Config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registryID, Repository: preview.Execution.ImageRepository, Platform: buildPlatform, RuntimeConfigRevision: preview.RuntimeConfigRevision, RetryOf: retry, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
 		if in.ExpectedServingRelease != "" {
 			record.ExpectedServingRelease = &in.ExpectedServingRelease
 		}

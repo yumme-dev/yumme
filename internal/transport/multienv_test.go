@@ -78,7 +78,7 @@ func TestMultiEnvironmentTransportHandlers(t *testing.T) {
 	}
 	invSvc := inventory.NewService(db, access, box)
 	cfgSvc := runtimeconfigdomain.NewService(db, access, box)
-	buildSvc := build.NewService(db, access, invSvc, cfgSvc)
+	buildSvc := build.NewService(db, access, cfgSvc)
 	deploySvc := deployment.NewService(db, access, cfgSvc, buildSvc, noopDeployVerifier{})
 	appSvc := application.NewService(db, access, deploySvc, buildSvc)
 	catalogSvc := catalogdomain.NewService(db, access)

@@ -63,7 +63,7 @@ func setup(t *testing.T) environment {
 		t.Fatal(err)
 	}
 	e := environment{db: db, inventory: inventory.NewService(db, access, box), configs: runtimeconfigdomain.NewService(db, access, box), root: authorization.Principal{UserID: "101", AuthVersion: 1}}
-	e.builds = build.NewService(db, access, e.inventory, e.configs)
+	e.builds = build.NewService(db, access, e.configs)
 	e.service = NewService(db, access, e.configs, e.builds, verifierFunc(func(context.Context, ArtifactSnapshot) error { return nil }))
 	ctx := context.Background()
 	e.cluster, err = e.inventory.CreateCluster(ctx, e.root, inventory.ClusterInput{Name: "节点", WorkerID: "worker-one", Capacity: 2})

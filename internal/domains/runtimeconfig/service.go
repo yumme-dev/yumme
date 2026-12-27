@@ -204,11 +204,6 @@ func (s *Service) GetForSlot(ctx context.Context, p authorization.Principal, wor
 	return result, resolvedEnvID, err
 }
 
-func (s *Service) GetRevision(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, revision int64) (runtimeconfig.View, error) {
-	view, _, err := s.GetRevisionForSlot(ctx, p, workspaceID, applicationID, "", naming.DefaultDeploymentSlug, revision)
-	return view, err
-}
-
 // GetRevisionForSlot returns a specific runtime config revision for one
 // deployment slot along with the resolved environment ID.
 func (s *Service) GetRevisionForSlot(ctx context.Context, p authorization.Principal, workspaceID, applicationID, envIDOrSlug, deploymentSlug string, revision int64) (runtimeconfig.View, string, error) {
@@ -299,11 +294,6 @@ func (s *Service) SaveForSlot(ctx context.Context, p authorization.Principal, wo
 		return runtimeconfig.View{}, "", invalid(err.Error())
 	}
 	return s.save(ctx, p, workspaceID, applicationID, envIDOrSlug, deploymentSlug, input, 0)
-}
-
-func (s *Service) RestoreRevision(ctx context.Context, p authorization.Principal, workspaceID, applicationID string, sourceRevision, expectedRevision int64, idempotencyKey string) (runtimeconfig.View, error) {
-	view, _, err := s.RestoreRevisionForSlot(ctx, p, workspaceID, applicationID, "", naming.DefaultDeploymentSlug, sourceRevision, expectedRevision, idempotencyKey)
-	return view, err
 }
 
 // RestoreRevisionForSlot creates a new revision in one deployment slot by
@@ -513,12 +503,6 @@ func (s *Service) prepareSecret(workspaceID, applicationID, deploymentID, kind, 
 	return result, nil
 }
 
-// MaterializeForDeployment materializes a frozen confirmed revision in the
-// default environment's default deployment slot for internal dispatch only.
-func (s *Service) MaterializeForDeployment(tx *gorm.DB, workspaceID, applicationID string, revision int64) (runtimeconfig.Materialized, error) {
-	return s.MaterializeForDeploymentSlot(tx, workspaceID, applicationID, "", naming.DefaultDeploymentSlug, revision)
-}
-
 // MaterializeForDeploymentSlot materializes a frozen confirmed revision of one
 // deployment slot for internal deployment/worker dispatch only.
 func (s *Service) MaterializeForDeploymentSlot(tx *gorm.DB, workspaceID, applicationID, envID, deploymentSlug string, revision int64) (runtimeconfig.Materialized, error) {
@@ -632,13 +616,6 @@ func (s *Service) LatestSummariesForSlot(ctx context.Context, workspaceID, envID
 		}
 	}
 	return result, nil
-}
-
-// RevealLatestVariables decrypts the latest runtime config variables in the
-// default environment's default deployment slot for an authorized writer and
-// records an application.connection.reveal audit event.
-func (s *Service) RevealLatestVariables(ctx context.Context, p authorization.Principal, workspaceID, applicationID string) (runtimeconfig.View, map[string]string, error) {
-	return s.RevealLatestVariablesForSlot(ctx, p, workspaceID, applicationID, "", naming.DefaultDeploymentSlug)
 }
 
 // RevealLatestVariablesForSlot decrypts the latest runtime config variables of

@@ -204,7 +204,7 @@ func (s *Service) CreateGitBuild(ctx context.Context, p authorization.Principal,
 			}
 			runtimeRevision = &revision
 		}
-		policyRevision, registry, execution, err := s.prepareExecution(tx, app, in.ExpectedPolicyRevision)
+		policyRevision, registryID, execution, err := prepareExecution(tx, app, in.ExpectedPolicyRevision)
 		if err != nil {
 			return err
 		}
@@ -222,7 +222,7 @@ func (s *Service) CreateGitBuild(ctx context.Context, p authorization.Principal,
 		// when a ready worker claims the shared queue. The frozen platform is
 		// the one resolved from the execution snapshot's cluster, never the
 		// amd64 default.
-		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeGit, SourceSnapshotID: nil, SourceSHA256: "", GitRepoURL: in.RepoURL, GitBranch: in.Branch, GitCommitSHA: in.CommitSHA, ConfigRevision: configRev, ConfigSnapshot: config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registry.ID, Repository: execution.ImageRepository, Platform: execution.Platform, RuntimeConfigRevision: runtimeRevision, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
+		record := buildRecord{ID: id, WorkspaceID: ws, ApplicationID: app, ActorID: current.UserID, ActorAuthVersion: current.AuthVersion, SourceType: SourceTypeGit, SourceSnapshotID: nil, SourceSHA256: "", GitRepoURL: in.RepoURL, GitBranch: in.Branch, GitCommitSHA: in.CommitSHA, ConfigRevision: configRev, ConfigSnapshot: config, PolicyRevision: policyRevision, ClusterID: nil, RegistryID: registryID, Repository: execution.ImageRepository, Platform: execution.Platform, RuntimeConfigRevision: runtimeRevision, State: Queued, DesiredState: "RUN", Version: 1, CreatedAt: now, UpdatedAt: now, DeadlineAt: now.Add(time.Hour)}
 		if record.RuntimeConfigRevision != nil {
 			if err := freezeAutoDeployment(tx, &record); err != nil {
 				return err

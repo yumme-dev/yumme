@@ -89,14 +89,14 @@ func TestSuggestedConfigAndImmutableSecretVersions(t *testing.T) {
 	if err != nil || second.Revision != 2 {
 		t.Fatalf("第二版错误:%v", err)
 	}
-	old, err := s.GetRevision(ctx, p, "201", "301", 1)
+	old, _, err := s.GetRevisionForSlot(ctx, p, "201", "301", "", "default", 1)
 	if err != nil || old.Variables[0].Value != "hello" {
 		t.Fatal("保存覆盖历史版本")
 	}
 	var material runtimeconfig.Materialized
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		material, err = s.MaterializeForDeployment(tx, "201", "301", 2)
+		material, err = s.MaterializeForDeploymentSlot(tx, "201", "301", "", "default", 2)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -175,7 +175,10 @@ func TestConfigPermissionsAndUnconfirmedDeployment(t *testing.T) {
 	if _, err := s.Save(ctx, p, "201", "301", runtimeconfig.DefaultInput()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error { _, err := s.MaterializeForDeployment(tx, "201", "301", 1); return err }); !errors.Is(err, authorization.ErrInvalid) {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := s.MaterializeForDeploymentSlot(tx, "201", "301", "", "default", 1)
+		return err
+	}); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatal("未确认配置可部署")
 	}
 }
@@ -262,27 +265,27 @@ func TestRestoreRevisionKeepsDraftHistoryAndRestoresSensitiveValues(t *testing.T
 	if _, err := s.Save(ctx, p, "201", "301", draft); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RestoreRevision(ctx, p, "201", "301", 1, 3, "stale"); !errors.Is(err, authorization.ErrConflict) {
+	if _, _, err := s.RestoreRevisionForSlot(ctx, p, "201", "301", "", "default", 1, 3, "stale"); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("过期草稿应被拒绝：%v", err)
 	}
-	restored, err := s.RestoreRevision(ctx, p, "201", "301", 1, 2, "restore")
+	restored, _, err := s.RestoreRevisionForSlot(ctx, p, "201", "301", "", "default", 1, 2, "restore")
 	if err != nil || restored.Revision != 3 || len(restored.Variables) != 1 || restored.Variables[0].Value != "" {
 		t.Fatalf("恢复后的公开配置 = %#v, %v", restored, err)
 	}
-	replayed, err := s.RestoreRevision(ctx, p, "201", "301", 1, 2, "restore")
+	replayed, _, err := s.RestoreRevisionForSlot(ctx, p, "201", "301", "", "default", 1, 2, "restore")
 	if err != nil || replayed.Revision != 3 {
 		t.Fatalf("重试生成了不同配置：%#v, %v", replayed, err)
 	}
-	changed, err := s.Compare(ctx, p, "201", "301", 1, 2)
+	changed, err := s.CompareForSlot(ctx, p, "201", "301", "", "default", 1, 2)
 	if err != nil || len(changed) != 1 || changed[0] != (Change{Field: "variable", Name: "TOKEN", Operation: "UPDATED"}) {
 		t.Fatalf("敏感配置差异只应显示名称和变更类型：%#v, %v", changed, err)
 	}
-	unchanged, err := s.Compare(ctx, p, "201", "301", 1, 3)
+	unchanged, err := s.CompareForSlot(ctx, p, "201", "301", "", "default", 1, 3)
 	if err != nil || len(unchanged) != 0 {
 		t.Fatalf("重新加密的同一密钥不应标为有变更：%#v, %v", unchanged, err)
 	}
 	for revision, secret := range map[int64]string{1: "original-secret", 2: "draft-secret", 3: "original-secret"} {
-		value, err := s.MaterializeForDeployment(db, "201", "301", revision)
+		value, err := s.MaterializeForDeploymentSlot(db, "201", "301", "", "default", revision)
 		if err != nil || value.Variables["TOKEN"] != secret {
 			t.Fatalf("配置版本 %d 的密钥与预期不一致：%v", revision, err)
 		}
@@ -336,7 +339,7 @@ func TestTCPConfigLifecycleAndNormalizedProbe(t *testing.T) {
 	var material runtimeconfig.Materialized
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		material, err = s.MaterializeForDeployment(tx, "201", "301", 1)
+		material, err = s.MaterializeForDeploymentSlot(tx, "201", "301", "", "default", 1)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -363,7 +366,7 @@ func TestExtraPortsSaveCompareSummary(t *testing.T) {
 	if _, err := s.Save(ctx, p, "201", "301", updated); err != nil {
 		t.Fatal(err)
 	}
-	changes, err := s.Compare(ctx, p, "201", "301", 1, 2)
+	changes, err := s.CompareForSlot(ctx, p, "201", "301", "", "default", 1, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +388,7 @@ func TestExtraPortsSaveCompareSummary(t *testing.T) {
 	if _, err := s.Save(ctx, p, "201", "301", removed); err != nil {
 		t.Fatal(err)
 	}
-	changes, err = s.Compare(ctx, p, "201", "301", 2, 3)
+	changes, err = s.CompareForSlot(ctx, p, "201", "301", "", "default", 2, 3)
 	if err != nil || len(changes) != 1 || changes[0] != (Change{Field: "extra_port", Name: "console", Operation: "REMOVED"}) {
 		t.Fatalf("附加端口移除差异=%#v,%v", changes, err)
 	}
@@ -409,7 +412,7 @@ func TestExtraPortsSaveCompareSummary(t *testing.T) {
 func TestRevealLatestVariablesAuditsAndControlsAccess(t *testing.T) {
 	s, db, p := setup(t)
 	ctx := context.Background()
-	if _, _, err := s.RevealLatestVariables(ctx, p, "201", "301"); !errors.Is(err, authorization.ErrNotFound) {
+	if _, _, err := s.RevealLatestVariablesForSlot(ctx, p, "201", "301", "", "default"); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("未配置应用应无秘密可揭示:%v", err)
 	}
 	input := runtimeconfig.DefaultInput()
@@ -424,7 +427,7 @@ func TestRevealLatestVariablesAuditsAndControlsAccess(t *testing.T) {
 		}
 	}
 	viewer := authorization.Principal{UserID: "102", AuthVersion: 1}
-	if _, _, err := s.RevealLatestVariables(ctx, viewer, "201", "301"); !errors.Is(err, authorization.ErrNotFound) {
+	if _, _, err := s.RevealLatestVariablesForSlot(ctx, viewer, "201", "301", "", "default"); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("查看者可揭示连接秘密:%v", err)
 	}
 	var reveals int64
@@ -432,7 +435,7 @@ func TestRevealLatestVariablesAuditsAndControlsAccess(t *testing.T) {
 	if reveals != 0 {
 		t.Fatalf("被拒绝的揭示不应记录审计:%d", reveals)
 	}
-	view, vars, err := s.RevealLatestVariables(ctx, p, "201", "301")
+	view, vars, err := s.RevealLatestVariablesForSlot(ctx, p, "201", "301", "", "default")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,12 +488,12 @@ func TestReplicasSaveCompareRestoreAndVolumeLimit(t *testing.T) {
 	if _, err := s.Save(ctx, p, "201", "301", one); err != nil {
 		t.Fatal(err)
 	}
-	changes, err := s.Compare(ctx, p, "201", "301", 1, 2)
+	changes, err := s.CompareForSlot(ctx, p, "201", "301", "", "default", 1, 2)
 	if err != nil || len(changes) != 1 || changes[0] != (Change{Field: "replicas", Operation: "UPDATED"}) {
 		t.Fatalf("副本差异=%#v,%v", changes, err)
 	}
 	// Restoring revision 1 (replicas=3) preserves the frozen replica count.
-	restored, err := s.RestoreRevision(ctx, p, "201", "301", 1, 2, "restore-replicas")
+	restored, _, err := s.RestoreRevisionForSlot(ctx, p, "201", "301", "", "default", 1, 2, "restore-replicas")
 	if err != nil || restored.Replicas != 3 {
 		t.Fatalf("恢复未保留副本数 = %#v, %v", restored, err)
 	}
@@ -709,7 +712,7 @@ func TestProbeOverridesSaveAndCompare(t *testing.T) {
 		t.Fatalf("probe overrides not round-tripped: %+v", saved2.Probe)
 	}
 
-	changes, err := s.Compare(ctx, p, "201", "301", 1, 2)
+	changes, err := s.CompareForSlot(ctx, p, "201", "301", "", "default", 1, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -729,7 +732,7 @@ func TestProbeOverridesSaveAndCompare(t *testing.T) {
 	if _, err := s.Save(ctx, p, "201", "301", third); err != nil {
 		t.Fatal(err)
 	}
-	noChanges, err := s.Compare(ctx, p, "201", "301", 2, 3)
+	noChanges, err := s.CompareForSlot(ctx, p, "201", "301", "", "default", 2, 3)
 	if err != nil || len(noChanges) != 0 {
 		t.Fatalf("identical probe overrides must not diff: %+v err=%v", noChanges, err)
 	}

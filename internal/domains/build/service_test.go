@@ -60,7 +60,7 @@ func setup(t *testing.T) environment {
 	}
 	inv := inventory.NewService(db, access, box)
 	configs := runtimeconfig.NewService(db, access, box)
-	e := environment{db: db, service: NewService(db, access, inv, configs), inv: inv, root: authorization.Principal{UserID: "101", AuthVersion: 1}, admin: authorization.Principal{UserID: "102", AuthVersion: 1}, viewer: authorization.Principal{UserID: "103", AuthVersion: 1}}
+	e := environment{db: db, service: NewService(db, access, configs), inv: inv, root: authorization.Principal{UserID: "101", AuthVersion: 1}, admin: authorization.Principal{UserID: "102", AuthVersion: 1}, viewer: authorization.Principal{UserID: "103", AuthVersion: 1}}
 	ctx := context.Background()
 	e.cluster, err = inv.CreateCluster(ctx, e.root, inventory.ClusterInput{Name: "集群", WorkerID: "worker-one", Capacity: 2})
 	if err != nil {
@@ -274,7 +274,7 @@ func TestClaimCapacityAcrossConcurrentScannersAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restarted := NewService(e.db, access, e.inv, nil)
+	restarted := NewService(e.db, access, nil)
 	items, err := restarted.PendingDispatch(context.Background(), e.worker, 10)
 	if err != nil || len(items) != 2 {
 		t.Fatalf("恢复=%#v %v", items, err)

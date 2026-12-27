@@ -156,7 +156,7 @@ func TestTxStoreTimeoutAndConcurrencyIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	buildSvc := build.NewService(e.db, e.access, inv, nil)
+	buildSvc := build.NewService(e.db, e.access, nil)
 	created, err := buildSvc.CreateBuild(ctx, e.admin, sourceSpaceID, sourceAppID, build.CreateInput{SourceSnapshotID: snapshot.ID, ExpectedPolicyRevision: 1, IdempotencyKey: "resilience-build"})
 	if err != nil {
 		t.Fatal(err)

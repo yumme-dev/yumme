@@ -260,7 +260,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	inventoryService := inventory.NewService(db, access, box)
 	configService := runtimeconfig.NewService(db, access, box)
 	secretService := buildsecret.NewService(db, access, box)
-	buildService := build.NewService(db, access, inventoryService, configService).WithLogStore(logStore)
+	buildService := build.NewService(db, access, configService).WithLogStore(logStore)
 	buildService.SetSecretResolver(secretService)
 	reader := &artifactReader{db: db, inventory: inventoryService, authHosts: config.RegistryAuthHosts, deniedHosts: config.RegistryDeniedHosts}
 	buildVerifier := buildArtifactVerifier{reader: reader}

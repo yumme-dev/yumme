@@ -42,7 +42,7 @@ func fixture(t *testing.T) (*gorm.DB, *application.Service, authorization.Princi
 	if err != nil {
 		t.Fatal(err)
 	}
-	return db, application.NewService(db, access, deployment.NewService(db, access, nil, nil, nil), build.NewService(db, access, nil, nil)), authorization.Principal{UserID: rootUserID, AuthVersion: 1}, authorization.Principal{UserID: aliceUserID, AuthVersion: 1}
+	return db, application.NewService(db, access, deployment.NewService(db, access, nil, nil, nil), build.NewService(db, access, nil)), authorization.Principal{UserID: rootUserID, AuthVersion: 1}, authorization.Principal{UserID: aliceUserID, AuthVersion: 1}
 }
 
 func TestCreateApplicationIsNameOnlyIdempotentAndAuditedOnce(t *testing.T) {
