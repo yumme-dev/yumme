@@ -60,6 +60,10 @@ var (
 
 	// railpackRetryDelay 是暂时性失败的重试间隔，测试中缩短。
 	railpackRetryDelay = 3 * time.Second
+	// railpackAttemptTimeout bounds one railpack prepare invocation so a
+	// stalled upstream lookup fails promptly instead of hanging for the full
+	// build deadline; overridden in unit tests.
+	railpackAttemptTimeout = 2 * time.Minute
 )
 
 // ValidRailpackEnvName 判断名称能否作为 Railpack 构建参数或密钥名称。
@@ -195,23 +199,30 @@ func planRailpack(ctx context.Context, o PlanOptions, p paths) (result PlanResul
 	flags = append(flags, envFlags...)
 	flags = append(flags, sourceDir)
 	for attempt := 1; ; attempt++ {
-		cmd := exec.CommandContext(ctx, o.Binary, flags...)
+		attemptCtx, cancel := context.WithTimeout(ctx, railpackAttemptTimeout)
+		cmd := exec.CommandContext(attemptCtx, o.Binary, flags...)
 		cmd.Dir = work
 		cmd.Env = env
 		cmd.Stdout, cmd.Stderr = out, out
 		if o.DropToUID != 0 {
 			setCredential(cmd, o.DropToUID, o.DropToGID)
 		}
-		runErr := runProcessGroup(ctx, cmd)
+		runErr := runProcessGroup(attemptCtx, cmd)
+		attemptTimedOut := errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		cancel()
 		if runErr == nil {
 			break
 		}
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
+		if attemptTimedOut {
+			fmt.Fprintf(out, "Railpack 识别超时（超过 %s）\n", railpackAttemptTimeout)
+		}
 		var exit *exec.ExitError
-		// 进程未能启动（没有退出码）按暂时性处理；被信号终止（如内存不足）重试不会改变结果。
-		transient := !errors.As(runErr, &exit) || exit.ExitCode() == railpackExitTransient
+		// Process startup failures (no exit code), per-attempt timeouts, and
+		// EX_TEMPFAIL (75) are retried; signal kills without timeout are not.
+		transient := attemptTimedOut || !errors.As(runErr, &exit) || exit.ExitCode() == railpackExitTransient
 		if !transient {
 			return result, fmt.Errorf("%w（退出码 %d）", ErrRailpackPlan, exit.ExitCode())
 		}

@@ -242,6 +242,33 @@ func TestPlanRailpackValidatesOptionsBeforeRunning(t *testing.T) {
 	}
 }
 
+func TestPlanRailpackAttemptTimeoutReturnsTransient(t *testing.T) {
+	oldRetry := railpackRetryDelay
+	oldTimeout := railpackAttemptTimeout
+	railpackRetryDelay = time.Millisecond
+	railpackAttemptTimeout = 100 * time.Millisecond
+	t.Cleanup(func() {
+		railpackRetryDelay = oldRetry
+		railpackAttemptTimeout = oldTimeout
+	})
+
+	p, source := railpackFixture(t)
+	// Use exec so SIGTERM stops the sleep process directly without waiting for SIGKILL grace.
+	binary, record := fakeRailpack(t, `exec sleep 10`)
+	var output bytes.Buffer
+	_, err := planRailpack(context.Background(), PlanOptions{Binary: binary, SourceDir: source, Output: &output}, p)
+	if !errors.Is(err, ErrRailpackTransient) {
+		t.Fatalf("expected ErrRailpackTransient, got %v", err)
+	}
+	recorded, _ := os.ReadFile(record)
+	if n := strings.Count(string(recorded), "\n"); n != railpackMaxAttempts {
+		t.Fatalf("expected %d attempts, got %d", railpackMaxAttempts, n)
+	}
+	if !strings.Contains(output.String(), "Railpack 识别超时") {
+		t.Fatalf("expected timeout message in output, got %q", output.String())
+	}
+}
+
 func TestPlanRailpackEnvironmentIsMinimal(t *testing.T) {
 	t.Setenv("SECRET_FROM_PARENT", "leak-me")
 	p, source := railpackFixture(t)

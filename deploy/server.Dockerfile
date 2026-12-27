@@ -15,6 +15,7 @@ RUN pnpm build
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+ARG GOPROXY=https://proxy.golang.org,direct
 RUN go mod download
 COPY cmd ./cmd
 COPY gen ./gen
