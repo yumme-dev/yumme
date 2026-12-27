@@ -18,5 +18,7 @@ web/test-results
 **/*.tsbuildinfo
 **/*.log
 **/__debug_*
+**/*_test.go
+web/e2e
 internal/controlplane/webui/dist/*
 !internal/controlplane/webui/dist/placeholder.txt

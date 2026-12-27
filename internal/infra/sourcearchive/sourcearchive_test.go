@@ -199,10 +199,14 @@ func TestContentPrivateKeyDetection(t *testing.T) {
 			put(t, root, name, strings.Repeat("x", 32*1024-8)+"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==", 0644)
 			if _, err := Preview(context.Background(), options); !errors.Is(err, ErrSensitive) {
 				t.Fatalf("预览未拒绝私钥: %v", err)
+			} else if !strings.Contains(err.Error(), ".dockerignore") || !strings.Contains(err.Error(), name) {
+				t.Fatalf("敏感文件报错缺少路径或 .dockerignore 提示: %v", err)
 			}
 			var buffer bytes.Buffer
 			if _, err := Archive(context.Background(), &buffer, options); !errors.Is(err, ErrSensitive) {
 				t.Fatalf("打包未拒绝私钥: %v", err)
+			} else if !strings.Contains(err.Error(), ".dockerignore") || !strings.Contains(err.Error(), name) {
+				t.Fatalf("敏感文件报错缺少路径或 .dockerignore 提示: %v", err)
 			}
 		})
 	}

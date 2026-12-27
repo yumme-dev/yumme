@@ -27,7 +27,12 @@ type PathError struct {
 	Kind error
 }
 
-func (e *PathError) Error() string { return fmt.Sprintf("%s: %s", e.Kind, e.Path) }
+func (e *PathError) Error() string {
+	if errors.Is(e.Kind, ErrSensitive) {
+		return fmt.Sprintf("%s: %s（如确属测试样例或非构建必需文件，请在 .dockerignore 中排除）", e.Kind, e.Path)
+	}
+	return fmt.Sprintf("%s: %s", e.Kind, e.Path)
+}
 func (e *PathError) Unwrap() error { return e.Kind }
 
 // Limits 的零字段使用平台默认值；负数不合法。解压上限包含 tar 头、填充和内容。
