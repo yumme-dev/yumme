@@ -12,6 +12,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -297,7 +298,10 @@ func checkEnvironmentAssociations(tx *gorm.DB, clusterIDs []string, buildCluster
 // available deployment targets.
 func (s *Service) ListEnvironments(ctx context.Context, p authorization.Principal) ([]EnvironmentView, error) {
 	result := make([]EnvironmentView, 0)
-	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, _ authorization.Principal) error {
+	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if !current.HasAnyScope(authscope.ScopeWorkspaceRead, authscope.ScopeAppRead, authscope.ScopePlatformRead) {
+			return authorization.ScopeDeniedError{Required: authscope.ScopeWorkspaceRead}
+		}
 		var rows []environmentRecord
 		if err := tx.Order("sort_order ASC, id ASC").Find(&rows).Error; err != nil {
 			return err
@@ -348,7 +352,10 @@ func (s *Service) GetEnvironment(ctx context.Context, p authorization.Principal,
 		return EnvironmentView{}, authorization.ErrInvalid
 	}
 	var result EnvironmentView
-	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, _ authorization.Principal) error {
+	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if !current.HasAnyScope(authscope.ScopeWorkspaceRead, authscope.ScopeAppRead, authscope.ScopePlatformRead) {
+			return authorization.ScopeDeniedError{Required: authscope.ScopeWorkspaceRead}
+		}
 		view, _, err := ResolveEnvironment(tx, idOrSlug)
 		if err != nil {
 			return err

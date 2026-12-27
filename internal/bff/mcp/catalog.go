@@ -13,6 +13,7 @@ import (
 	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
@@ -215,8 +216,14 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		if !found || !item.Enabled {
 			return nil, toolError("INVALID_ARGUMENT", "模板不存在或已停用，请先通过 catalog_list_templates 查询")
 		}
+		caller := s.caller(ctx)
+		for _, required := range []string{authscope.ScopeWorkspaceRead, authscope.ScopeAppManage, authscope.ScopeAppConfig, authscope.ScopeAppDeploy} {
+			if !caller.HasScope(required) {
+				return nil, failure(authorization.ScopeDeniedError{Required: required})
+			}
+		}
 		template := item.Spec
-		workspace, err := s.services.Workspaces.Get(ctx, s.caller(ctx), in.WorkspaceID, "")
+		workspaceSlug, err := s.services.Workspaces.Slug(ctx, s.caller(ctx), in.WorkspaceID)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -231,7 +238,7 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		if err != nil {
 			return nil, failure(err)
 		}
-		internalHost := catalog.InternalHostForEnv(app.Name, app.EnvironmentSlug, workspace.Slug)
+		internalHost := catalog.InternalHostForEnv(app.Name, app.EnvironmentSlug, workspaceSlug)
 		defaultDomain := ""
 		if template.RuntimeType == runtimeconfig.TypeHTTP && (app.DefaultDomain != "" || (baseDomain != "" && app.AddressSuffix != "")) {
 			defaultDomain = app.DefaultDomain
@@ -306,7 +313,7 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		if !slices.Contains(app.Capabilities, "runtime:read") {
 			return nil, failure(authorization.ErrDenied)
 		}
-		workspace, err := s.services.Workspaces.Get(ctx, s.caller(ctx), in.WorkspaceID, "")
+		workspaceSlug, err := s.services.Workspaces.Slug(ctx, s.caller(ctx), in.WorkspaceID)
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -330,7 +337,7 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		}
 		internalHost := slot.InternalHost
 		if internalHost == "" {
-			internalHost = catalog.InternalHostFor(app.Name, slot.Slug, slot.EnvironmentSlug, workspace.Slug)
+			internalHost = catalog.InternalHostFor(app.Name, slot.Slug, slot.EnvironmentSlug, workspaceSlug)
 		}
 		observedState := slot.ObservedState
 		if observedState == "" {

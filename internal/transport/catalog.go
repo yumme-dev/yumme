@@ -22,6 +22,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
@@ -280,6 +281,11 @@ func (h *CatalogHandler) DeployTemplate(ctx context.Context, req *connect.Reques
 	if !found || !item.Enabled {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("模板不存在或已停用"))
 	}
+	for _, required := range []string{authscope.ScopeWorkspaceRead, authscope.ScopeAppManage, authscope.ScopeAppConfig, authscope.ScopeAppDeploy} {
+		if !p.HasScope(required) {
+			return nil, catalogError(h.Log, authorization.ScopeDeniedError{Required: required})
+		}
+	}
 	template := item.Spec
 	ws, err := h.deps.Workspaces.Get(ctx, p, msg.WorkspaceId, "")
 	if err != nil {
@@ -366,7 +372,7 @@ func (h *CatalogHandler) GetApplicationConnection(ctx context.Context, req *conn
 	if !slices.Contains(app.Capabilities, "runtime:read") {
 		return nil, catalogError(h.Log, authorization.ErrDenied)
 	}
-	ws, err := h.deps.Workspaces.Get(ctx, p, req.Msg.WorkspaceId, "")
+	wsSlug, err := h.deps.Workspaces.Slug(ctx, p, req.Msg.WorkspaceId)
 	if err != nil {
 		return nil, catalogError(h.Log, err)
 	}
@@ -378,7 +384,7 @@ func (h *CatalogHandler) GetApplicationConnection(ctx context.Context, req *conn
 	for _, variable := range cfg.Variables {
 		vars[variable.Name] = variable.Value
 	}
-	connection, err := connectionMessage(ctx, h.deps.Catalog, app, ws, slot, cfg, false, vars)
+	connection, err := connectionMessage(ctx, h.deps.Catalog, app, workspace.View{ID: req.Msg.WorkspaceId, Slug: wsSlug}, slot, cfg, false, vars)
 	if err != nil {
 		return nil, catalogError(h.Log, err)
 	}
@@ -398,8 +404,14 @@ func (h *CatalogHandler) RevealApplicationConnection(ctx context.Context, req *c
 	if err != nil {
 		return nil, catalogError(h.Log, err)
 	}
-	if !slices.Contains(app.Capabilities, "config:write") || !slices.Contains(app.Capabilities, "runtime:read") {
+	if !slices.Contains(app.Capabilities, "runtime:read") {
 		return nil, catalogError(h.Log, authorization.ErrDenied)
+	}
+	if p.HasScope(authscope.ScopeAppSecret) && !slices.Contains(app.Capabilities, "secret:write") {
+		return nil, catalogError(h.Log, authorization.ErrDenied)
+	}
+	if !p.HasScope(authscope.ScopeAppSecret) {
+		return nil, catalogError(h.Log, authorization.ScopeDeniedError{Required: authscope.ScopeAppSecret})
 	}
 	slot, err := h.findDeploymentSlot(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.EnvironmentId, deploymentSlug)
 	if err != nil {
@@ -408,17 +420,17 @@ func (h *CatalogHandler) RevealApplicationConnection(ctx context.Context, req *c
 	if !slot.HasDeployment() {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("当前部署尚未发布，暂无生效的连接凭据"))
 	}
-	// RevealLatestVariablesForSlot enforces config:write and records the
-	// application.connection.reveal audit event before any plaintext returns.
+	// RevealLatestVariablesForSlot enforces config:write role + app:secret scope
+	// and records the application.connection.reveal audit event before plaintext returns.
 	cfg, vars, err := h.deps.RuntimeConfigs.RevealLatestVariablesForSlot(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, slot.EnvironmentID, slot.Slug)
 	if err != nil {
 		return nil, catalogError(h.Log, err)
 	}
-	ws, err := h.deps.Workspaces.Get(ctx, p, req.Msg.WorkspaceId, "")
+	wsSlug, err := h.deps.Workspaces.Slug(ctx, p, req.Msg.WorkspaceId)
 	if err != nil {
 		return nil, catalogError(h.Log, err)
 	}
-	connection, err := connectionMessage(ctx, h.deps.Catalog, app, ws, slot, cfg, true, vars)
+	connection, err := connectionMessage(ctx, h.deps.Catalog, app, workspace.View{ID: req.Msg.WorkspaceId, Slug: wsSlug}, slot, cfg, true, vars)
 	if err != nil {
 		return nil, catalogError(h.Log, err)
 	}

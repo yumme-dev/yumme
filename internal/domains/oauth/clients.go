@@ -14,6 +14,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -37,7 +38,7 @@ func (s *Service) RegisterClient(ctx context.Context, p authorization.Principal,
 		}
 	}
 	for _, scope := range input.Scopes {
-		if scope != OfflineAccess && !slices.Contains(authorization.OAuthScopes, scope) {
+		if scope != OfflineAccess && !authscope.IsBusinessScope(scope) {
 			return ErrClient
 		}
 	}
@@ -183,10 +184,10 @@ func parseCIMD(id string, raw []byte) (ClientInput, error) {
 	}
 	scopes := splitScopes(metadata.Scope)
 	if len(scopes) == 0 {
-		scopes = []string{authorization.OAuthAccessScope}
+		scopes = []string{authscope.ScopeWorkspace, authscope.ScopeApp}
 	}
 	for _, scope := range scopes {
-		if scope != OfflineAccess && !slices.Contains(authorization.OAuthScopes, scope) {
+		if scope != OfflineAccess && !authscope.IsBusinessScope(scope) {
 			return ClientInput{}, ErrClient
 		}
 	}

@@ -31,6 +31,25 @@ func (s *Service) RequireAdminForMachineBuildConfig(ctx context.Context, p autho
 	return clusterID, err
 }
 
+// RequireAdminReadCluster verifies the caller is an active global admin with
+// platform:read scope and returns the default environment's default runtime
+// cluster ID for read-only cluster observers.
+func (s *Service) RequireAdminReadCluster(ctx context.Context, p authorization.Principal) (string, error) {
+	var clusterID string
+	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if err := s.access.RequireInstanceRead(current); err != nil {
+			return err
+		}
+		env, err := ResolveDefaultEnvironment(tx)
+		if err != nil {
+			return err
+		}
+		clusterID = env.DefaultClusterID
+		return nil
+	})
+	return clusterID, err
+}
+
 // RequireAdmin verifies the caller is an active global admin without
 // requiring a default environment: authorization.ErrNotFound from
 // RequireAdminForMachineBuildConfig therefore means "default environment not
@@ -39,6 +58,14 @@ func (s *Service) RequireAdminForMachineBuildConfig(ctx context.Context, p autho
 func (s *Service) RequireAdmin(ctx context.Context, p authorization.Principal) error {
 	return s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		return s.access.RequireInstance(current)
+	})
+}
+
+// RequireAdminRead verifies the caller is an active global admin with
+// platform:read scope without requiring a default environment.
+func (s *Service) RequireAdminRead(ctx context.Context, p authorization.Principal) error {
+	return s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		return s.access.RequireInstanceRead(current)
 	})
 }
 

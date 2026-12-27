@@ -35,7 +35,7 @@ message AccessToken {
   string created_at = 4;
   string revoked_at = 5;
   string last_used_at = 6;
-  bool allow_write = 7;
+  repeated string scopes = 7;
 }
 message GetSessionRequest {}
 message GetSessionResponse {
@@ -54,7 +54,7 @@ message CompletePasswordResetRequest { string token = 1; string new_password = 2
 message CompletePasswordResetResponse {}
 message ListAccessTokensRequest {}
 message ListAccessTokensResponse { repeated AccessToken tokens = 1; }
-message CreateAccessTokenRequest { string name = 1; string expires_at = 2; bool allow_write = 3; }
+message CreateAccessTokenRequest { string name = 1; string expires_at = 2; repeated string scopes = 3; }
 // 明文仅在创建成功响应出现一次，不记录在数据库、日志或后续查询中。
 message CreateAccessTokenResponse { AccessToken token = 1; string plaintext = 2; }
 message RevokeAccessTokenRequest { string token_id = 1; }

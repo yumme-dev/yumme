@@ -22,7 +22,7 @@ func (s *Service) ListMembers(ctx context.Context, p authorization.Principal, wo
 		return result, authorization.ErrInvalid
 	}
 	err = s.Access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.Access.RequireWorkspaceAdmin(tx, current, workspaceID); err != nil {
+		if err := s.Access.RequireWorkspaceAdminRead(tx, current, workspaceID); err != nil {
 			return err
 		}
 		query := tx.Table("workspace_members wm").Select("wm.user_id, u.username, u.status AS user_status, wm.role").Joins("JOIN users u ON u.id = wm.user_id").Where("wm.workspace_id = ?", workspaceID)

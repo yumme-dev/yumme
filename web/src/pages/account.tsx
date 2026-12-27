@@ -4,6 +4,7 @@ import { KeyRound, Plus, UserRound } from "lucide-react";
 import { z } from "zod";
 import { IdentityService } from "../gen/platform/v1/identity_pb";
 import { ConnectionGuide } from "../components/connection-guide";
+import { ScopeSelector } from "../components/scope-selector";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
@@ -15,6 +16,7 @@ import { TableSkeleton } from "../components/skeletons";
 import { StatusBadge, StatusFromMeta } from "../components/status-badge";
 import { formatTime, platform } from "../lib/platform";
 import { invalidateMethods, useRPC, useUser } from "../lib/queries";
+import { DEFAULT_READ_ONLY_SCOPES, businessScopes, canonicalizeScopes, isReadOnlyScopes, summarizeScopes } from "../lib/scopes";
 import { activeStatusMeta } from "../lib/status";
 
 function AccountLayout({
@@ -145,6 +147,10 @@ function CredentialsPage() {
     retry: false,
   });
   const [filter, setFilter] = useState<"all" | "pat" | "oauth">("all");
+  const [activeOnly, setActiveOnly] = useState(false);
+  const now = Date.now();
+  const isRecordActive = (record: { revoked: boolean; expiresAt: string }) =>
+    !record.revoked && Date.parse(record.expiresAt) > now;
   const records = [
     ...(tokens.data?.tokens ?? []).map((token) => ({
       ...token, kind: "pat" as const, revoked: Boolean(token.revokedAt),
@@ -152,33 +158,55 @@ function CredentialsPage() {
     ...(connections.data?.connections ?? []).map((connection) => ({
       ...connection, kind: "oauth" as const, name: connection.clientId,
     })),
-  ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  const rows = records.filter((record) => filter === "all" || record.kind === filter);
+  ].sort((a, b) => {
+    const activeDiff = Number(isRecordActive(b)) - Number(isRecordActive(a));
+    if (activeDiff !== 0) return activeDiff;
+    return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+  });
+  const rows = records.filter(
+    (record) => (filter === "all" || record.kind === filter) && (!activeOnly || isRecordActive(record)),
+  );
   const pending = tokens.isPending || connections.isPending;
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [createdToken, setCreatedToken] = useState<{ plaintext: string; allowWrite: boolean } | null>(null);
+  const [selectedScopes, setSelectedScopes] = useState<string[]>(() => [...DEFAULT_READ_ONLY_SCOPES]);
+  const [scopeError, setScopeError] = useState("");
+  const [createdToken, setCreatedToken] = useState<{ plaintext: string; scopes: string[] } | null>(null);
   const refresh = () => invalidateMethods(client, ["ListAccessTokens"]);
 
+  const resetCreateForm = () => {
+    setSelectedScopes([...DEFAULT_READ_ONLY_SCOPES]);
+    setScopeError("");
+  };
+
   const createDialog = (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) resetCreateForm();
+      }}
+    >
       <DialogTrigger asChild>
         <Button size="sm">
           <Plus />
           创建令牌
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>创建个人访问令牌</DialogTitle>
           <DialogDescription>
-            只查看应用、日志和指标时选只读。构建、部署和修改配置需要读写。两种权限都受当前账户角色限制，均不能改密码或管理个人凭证。
+            选择预设权限或展开模块自由勾选子权限；勾选父权限会自动包含其全部子权限。实际权限受当前账户角色限制，均不能改密码或管理个人凭证。
           </DialogDescription>
         </DialogHeader>
         <DataForm
           submitLabel="创建令牌"
           toastSuccess="个人访问令牌已创建，请立即保存"
-          onCancel={() => setOpen(false)}
+          onCancel={() => {
+            setOpen(false);
+            resetCreateForm();
+          }}
           fields={[
             {
               name: "name",
@@ -190,18 +218,6 @@ function CredentialsPage() {
                 .trim()
                 .min(1, "请填写令牌名称（例如 laptop-cli）。")
                 .max(100, "令牌名称不能超过 100 个字符，请精简后重试。"),
-            },
-            {
-              name: "access",
-              label: "访问权限",
-              value: "read",
-              required: true,
-              options: [
-                { value: "read", label: "只读" },
-                { value: "write", label: "读写" },
-              ],
-              hint: "默认只读，遵循最小权限原则；构建、部署或修改配置需选「读写」。权限不会超出当前账户角色，创建后不可修改。",
-              schema: z.enum(["read", "write"]),
             },
             {
               name: "days",
@@ -217,18 +233,39 @@ function CredentialsPage() {
             },
           ]}
           onSubmit={async (value) => {
+            const scopes = canonicalizeScopes(selectedScopes);
+            if (scopes.length === 0) {
+              setScopeError("请至少选择一项权限后再创建令牌。");
+              throw new Error("请至少选择一项权限后再创建令牌。");
+            }
             const response = await platform.identity.createAccessToken({
               name: value.name,
-              allowWrite: value.access === "write",
+              scopes,
               expiresAt: new Date(Date.now() + Number(value.days) * 86400000).toISOString(),
             });
             if (!response.plaintext) throw new Error("服务端没有返回令牌明文，请检查令牌列表后再决定是否重试。");
             setFilter("all");
-            setCreatedToken({ plaintext: response.plaintext, allowWrite: value.access === "write" });
+            setCreatedToken({ plaintext: response.plaintext, scopes: response.token?.scopes ?? scopes });
             setOpen(false);
+            resetCreateForm();
             await refresh();
           }}
-        />
+        >
+          <div className="space-y-2">
+            <p className="text-sm font-medium">
+              权限范围<span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
+            </p>
+            <ScopeSelector
+              value={selectedScopes}
+              onChange={(next) => {
+                setSelectedScopes(next);
+                if (next.length > 0) setScopeError("");
+              }}
+              showPlatform={user.instanceAdmin}
+              error={scopeError}
+            />
+          </div>
+        </DataForm>
       </DialogContent>
     </Dialog>
   );
@@ -242,7 +279,7 @@ function CredentialsPage() {
             CLI、远程 MCP 和 API 都能使用个人令牌。点「接入指南」查看命令和配置。通过浏览器登录 CLI 或 MCP 时，每次确认都会生成一条 OAuth 授权。
           </p>
           <p className="mt-1 text-sm text-muted-foreground">
-            默认只读。部署或修改配置需选读写，实际权限受账户角色限制。如需更改权限，请撤销旧凭证后重新创建或授权。
+            PAT 与 OAuth 共用同一套层级权限（父权限自动包含子权限），实际权限受账户角色限制。如需更改权限，请撤销旧凭证后重新创建或授权。
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -251,54 +288,69 @@ function CredentialsPage() {
         </div>
       </div>
 
-      {createdToken && (
-        <div className="space-y-3">
-          <SecretOnce
-            value={createdToken.plaintext}
-            title="个人访问令牌已创建"
-            copySnippet={`export YUMME_TOKEN=${createdToken.plaintext}`}
-            onDismiss={() => setCreatedToken(null)}
-          />
-          <div className="space-y-2.5 rounded-lg border bg-surface-subtle/60 p-4 text-sm">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={createdToken.allowWrite ? "warning" : "secondary"}>
-                {createdToken.allowWrite ? "读写" : "只读"}
-              </Badge>
-              <span className="text-muted-foreground">
-                {createdToken.allowWrite
-                  ? "可在当前账户角色范围内执行构建、部署和配置修改。"
-                  : "当前为只读令牌，只能查询应用、日志和指标；构建、部署或修改配置需要创建「读写」令牌。"}
-              </span>
+      {createdToken && (() => {
+        const summary = summarizeScopes(createdToken.scopes);
+        const tokenScopes = canonicalizeScopes(businessScopes(createdToken.scopes));
+        return (
+          <div className="space-y-3">
+            <SecretOnce
+              value={createdToken.plaintext}
+              title="个人访问令牌已创建"
+              copySnippet={`export YUMME_TOKEN=${createdToken.plaintext}`}
+              onDismiss={() => setCreatedToken(null)}
+            />
+            <div className="space-y-2.5 rounded-lg border bg-surface-subtle/60 p-4 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={summary.tone}>{summary.label}</Badge>
+                {tokenScopes.map((scope) => (
+                  <code key={scope} className="inline-code text-[11px]">{scope}</code>
+                ))}
+                <span className="text-muted-foreground">
+                  {isReadOnlyScopes(tokenScopes)
+                    ? "当前为只读令牌，只能查询应用、日志和指标；构建、部署或修改配置请创建包含对应权限的令牌。"
+                    : "已按所选权限范围生效，且受当前账户实时角色限制。"}
+                </span>
+              </div>
+              <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-muted-foreground">
+                <li>
+                  <strong className="text-foreground">CLI</strong>：运行 <code className="inline-code break-all">yumme auth token --server {typeof window !== "undefined" ? window.location.origin : "https://your-yumme-host"} --token-stdin</code> 后粘贴令牌原文（不要加 <code className="inline-code">Bearer</code>），或使用上方「复制环境变量」在 CI 中通过 <code className="inline-code">YUMME_TOKEN</code> 传入。
+                </li>
+                <li>
+                  <strong className="text-foreground">远程 MCP</strong>：在 JSON <code className="inline-code">headers</code> 中填 <code className="inline-code">Authorization: Bearer &lt;令牌&gt;</code>；若客户端有独立「Bearer Token」输入框则只粘贴原文。
+                </li>
+                <li>
+                  <strong className="text-foreground">HTTP API</strong>：在请求头添加 <code className="inline-code">Authorization: Bearer &lt;令牌&gt;</code>。
+                </li>
+              </ul>
+              <ConnectionGuide triggerLabel="查看完整接入命令与配置" />
             </div>
-            <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-muted-foreground">
-              <li>
-                <strong className="text-foreground">CLI</strong>：运行 <code className="inline-code break-all">yumme auth token --server {typeof window !== "undefined" ? window.location.origin : "https://your-yumme-host"} --token-stdin</code> 后粘贴令牌原文（不要加 <code className="inline-code">Bearer</code>），或使用上方「复制环境变量」在 CI 中通过 <code className="inline-code">YUMME_TOKEN</code> 传入。
-              </li>
-              <li>
-                <strong className="text-foreground">远程 MCP</strong>：在 JSON <code className="inline-code">headers</code> 中填 <code className="inline-code">Authorization: Bearer &lt;令牌&gt;</code>；若客户端有独立「Bearer Token」输入框则只粘贴原文。
-              </li>
-              <li>
-                <strong className="text-foreground">HTTP API</strong>：在请求头添加 <code className="inline-code">Authorization: Bearer &lt;令牌&gt;</code>。
-              </li>
-            </ul>
-            <ConnectionGuide triggerLabel="查看完整接入命令与配置" />
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <div className="space-y-3">
-        <div role="group" aria-label="按凭证类型筛选" className="flex flex-wrap gap-1">
-          {([["all", "全部"], ["pat", "个人令牌"], ["oauth", "OAuth 授权"]] as const).map(([value, label]) => (
-            <Button
-              key={value}
-              size="sm"
-              variant={filter === value ? "secondary" : "ghost"}
-              aria-pressed={filter === value}
-              onClick={() => setFilter(value)}
-            >
-              {label}
-            </Button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div role="group" aria-label="按凭证类型筛选" className="flex flex-wrap gap-1">
+            {([["all", "全部"], ["pat", "个人令牌"], ["oauth", "OAuth 授权"]] as const).map(([value, label]) => (
+              <Button
+                key={value}
+                size="sm"
+                variant={filter === value ? "secondary" : "ghost"}
+                aria-pressed={filter === value}
+                onClick={() => setFilter(value)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          <Button
+            size="sm"
+            variant={activeOnly ? "secondary" : "outline"}
+            aria-pressed={activeOnly}
+            onClick={() => setActiveOnly((prev) => !prev)}
+          >
+            仅看有效
+          </Button>
         </div>
         {connections.data?.disabled && (
           <Notice>实例未启用 OAuth。可创建个人令牌用于 API、CLI 和远程 MCP。</Notice>
@@ -325,17 +377,26 @@ function CredentialsPage() {
               {
                 id: "source",
                 title: "来源与权限",
-                cell: (record) => (
-                  <div className="min-w-32 max-w-xs space-y-1">
-                    <div className="flex flex-wrap gap-1">
-                      <Badge variant={record.allowWrite ? "warning" : "secondary"}>{record.allowWrite ? "读写" : "只读"}</Badge>
-                      <Badge variant="outline">{record.kind === "pat" ? "个人令牌 · PAT" : "浏览器授权 · OAuth"}</Badge>
+                cell: (record) => {
+                  const summary = summarizeScopes(record.scopes);
+                  const scopes = canonicalizeScopes(businessScopes(record.scopes));
+                  return (
+                    <div className="min-w-32 max-w-xs space-y-1">
+                      <div className="flex flex-wrap gap-1">
+                        <Badge variant={summary.tone}>{summary.label}</Badge>
+                        <Badge variant="outline">{record.kind === "pat" ? "个人令牌 · PAT" : "浏览器授权 · OAuth"}</Badge>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {scopes.map((scope) => (
+                          <code key={scope} className="inline-code text-[11px]">{scope}</code>
+                        ))}
+                      </div>
+                      <p className="break-all text-xs text-muted-foreground">
+                        {record.kind === "pat" ? "API、CLI 与远程 MCP" : record.resource}
+                      </p>
                     </div>
-                    <p className="break-all text-xs text-muted-foreground">
-                      {record.kind === "pat" ? "API、CLI 与远程 MCP" : record.resource}
-                    </p>
-                  </div>
-                ),
+                  );
+                },
               },
               {
                 id: "expires",

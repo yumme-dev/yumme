@@ -18,6 +18,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -118,6 +119,9 @@ func (s *Service) List(ctx context.Context, p authorization.Principal, workspace
 		return result, authorization.ErrInvalid
 	}
 	err = s.Access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if !current.HasScope(authscope.ScopeAppRead) {
+			return authorization.ScopeDeniedError{Required: authscope.ScopeAppRead}
+		}
 		query, err := s.Access.ApplicationQuery(tx, current, workspaceID)
 		if err != nil {
 			return err
@@ -201,7 +205,7 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, workspa
 	fingerprint := hex.EncodeToString(hash[:])
 	var result View
 	err = s.Access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.Access.RequireWorkspaceAdmin(tx, current, workspaceID); err != nil {
+		if err := s.Access.RequireWorkspaceAdminScope(tx, current, workspaceID, authscope.ScopeAppManage); err != nil {
 			return err
 		}
 		// 锁同一空间保证并发首次插入幂等键无需跨事务占位，未来再按测量细化粒度。
@@ -323,7 +327,7 @@ func (s *Service) Archive(ctx context.Context, p authorization.Principal, worksp
 		return authorization.ErrInvalid
 	}
 	return s.Access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.Access.RequireWorkspaceAdmin(tx, current, workspaceID); err != nil {
+		if err := s.Access.RequireWorkspaceAdminScope(tx, current, workspaceID, authscope.ScopeAppManage); err != nil {
 			return err
 		}
 		if _, _, err := s.Access.Application(tx, current, workspaceID, id, authorization.ApplicationWrite); err != nil {

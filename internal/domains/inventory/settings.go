@@ -45,7 +45,7 @@ func (s *Service) GetSetting(ctx context.Context, p authorization.Principal, gro
 	}
 	var result SettingView
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.access.RequireInstance(current); err != nil {
+		if err := s.access.RequireInstanceRead(current); err != nil {
 			return err
 		}
 		var row model.InstanceSetting

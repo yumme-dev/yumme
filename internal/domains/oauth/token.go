@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/ory/fosite"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -46,8 +47,13 @@ func (s *Service) Token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if requested := r.Form.Get("scope"); requested != "" {
-		for _, scope := range slices.Compact(slices.Clone(splitScopes(requested))) {
-			if !slices.Contains(grant.Scopes, scope) {
+		requestedScopes := slices.Compact(slices.Clone(splitScopes(requested)))
+		if len(authscope.BusinessScopes(requestedScopes)) == 0 {
+			s.provider.WriteAccessError(ctx, w, nil, fosite.ErrInvalidScope)
+			return
+		}
+		for _, scope := range requestedScopes {
+			if !authscope.FositeScopeStrategy(grant.Scopes, scope) {
 				s.provider.WriteAccessError(ctx, w, nil, fosite.ErrInvalidScope)
 				return
 			}
@@ -79,7 +85,6 @@ func (s *Service) Token(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(grant.Scopes, OfflineAccess) {
 		response.SetExtra("offline_expires_at", grant.ExpiresAt.UTC())
 	}
-	response.SetExtra("allow_write", grant.AllowWrite)
 	s.provider.WriteAccessResponse(ctx, w, request, response)
 }
 func (s *Service) lockTokenGrant(ctx context.Context, r *http.Request) (grantRecord, error) {

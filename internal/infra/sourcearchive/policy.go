@@ -69,16 +69,31 @@ var privateMarkers = [][]byte{
 	[]byte("-----BEGIN PGP PRIVATE KEY BLOCK-----"),
 }
 
-// Keep only a split marker between writes. A literal header in a program
-// is harmless on its own. Reject payloads even when the footer is missing.
+// Keep only a split marker between writes. A literal header in documentation or
+// source code is harmless on its own; reject when followed by a PEM/PGP
+// payload, an encrypted armor header, or a closing footer after body content.
 type privateScanner struct {
-	tail                    []byte
-	pending, newline, found bool
-	run                     int
+	tail                                        []byte
+	pending, newline, escaped, sawBody, found   bool
+	run, scanned                                int
+	header                                      []byte
+}
+
+func (s *privateScanner) resetPending() {
+	s.pending, s.newline, s.escaped, s.sawBody = false, false, false, false
+	s.run, s.scanned = 0, 0
+	s.header = s.header[:0]
+}
+
+func isPEMArmorHeader(line []byte) bool {
+	return bytes.HasPrefix(line, []byte("Proc-Type:")) ||
+		bytes.HasPrefix(line, []byte("DEK-Info:")) ||
+		bytes.HasPrefix(line, []byte("Version:"))
 }
 
 func (s *privateScanner) Write(p []byte) (int, error) {
 	const prefix = "-----BEGIN "
+	const maxInspect = 512
 	n := len(p)
 	if s.found {
 		return n, nil
@@ -90,22 +105,75 @@ func (s *privateScanner) Write(p []byte) (int, error) {
 	for len(p) > 0 && !s.found {
 		if s.pending {
 			c := p[0]
-			if c == '\\' {
-				// JSON values can contain escaped line breaks.
-				s.run = 0
-			} else if c == '\n' || c == '\r' {
-				s.newline = true
-			} else if c == ' ' || c == '\t' {
-				// Allow indentation and blank lines before the payload.
-			} else if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/' {
-				s.run++
-				// Inline and escaped values need more evidence than a PEM line.
-				s.found = (s.newline && s.run >= 3) || s.run >= 16
-			} else {
-				s.pending = false
+			p = p[1:]
+			s.scanned++
+			if s.scanned > maxInspect {
+				s.resetPending()
 				continue
 			}
-			p = p[1:]
+			if s.escaped {
+				s.escaped = false
+				if c == 'r' || c == 'n' {
+					if s.run > 0 {
+						s.sawBody = true
+					}
+					s.newline = true
+					s.run = 0
+					s.header = s.header[:0]
+					continue
+				}
+				s.resetPending()
+				continue
+			}
+			if c == '\\' {
+				s.escaped = true
+				continue
+			}
+			if c == '\n' || c == '\r' {
+				if s.run > 0 {
+					s.sawBody = true
+				}
+				s.newline = true
+				s.run = 0
+				s.header = s.header[:0]
+				continue
+			}
+			if c == ' ' || c == '\t' {
+				if s.run > 0 {
+					s.sawBody = true
+				}
+				s.run = 0
+				if len(s.header) > 0 {
+					s.header = append(s.header, c)
+				}
+				continue
+			}
+			if s.newline && len(s.header) < 16 {
+				s.header = append(s.header, c)
+				if isPEMArmorHeader(s.header) {
+					s.found = true
+					break
+				}
+				if s.sawBody && bytes.HasPrefix(s.header, []byte("-----END ")) {
+					s.found = true
+					break
+				}
+			}
+			if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' {
+				s.run++
+				if s.run >= 24 {
+					s.found = true
+				}
+				continue
+			}
+			if c == '=' || c == '-' || c == ':' || c == ',' || c == '.' {
+				if c == '=' && s.run > 0 {
+					s.sawBody = true
+				}
+				s.run = 0
+				continue
+			}
+			s.resetPending()
 			continue
 		}
 		i := bytes.Index(p, []byte(prefix))
@@ -117,7 +185,8 @@ func (s *privateScanner) Write(p []byte) (int, error) {
 		for _, marker := range privateMarkers {
 			if bytes.HasPrefix(p, marker) {
 				p = p[len(marker):]
-				s.pending, s.newline, s.run = true, false, 0
+				s.resetPending()
+				s.pending = true
 				break
 			}
 			if bytes.HasPrefix(marker, p) {

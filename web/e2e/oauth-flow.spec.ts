@@ -52,8 +52,8 @@ const clientName = `e2e OAuth 客户端 ${run}`;
 const workspaceName = `e2e OAuth 空间 ${run}`;
 const slug = `e2e-oauth-ws-${run}`;
 const appName = `e2e-oauth-app-${run}`;
-// offline_access 必须显式请求且由用户单独同意，才会签发 refresh token。
-const scopesWithOffline = "access offline_access";
+// offline_access must be explicitly requested and consented by the user to issue a refresh token.
+const scopesWithOffline = "workspace app platform offline_access";
 
 function randomState(): string {
   return randomBytes(32).toString("base64url");
@@ -135,7 +135,7 @@ function armConsentView(page: Page) {
 }
 
 // 真实 consent UI：核对客户端名/ID、资源、统一 access scope 与可选离线访问后，点击真实「允许授权」按钮（multipart 提交）。
-async function approveConsent(page: Page, options: { offline: boolean; allowWrite?: boolean }, viewResponsePromise: Promise<Response>) {
+async function approveConsent(page: Page, options: { offline: boolean; preset?: string }, viewResponsePromise: Promise<Response>) {
   const viewResponse = await viewResponsePromise;
   expect(viewResponse.ok(), await viewResponse.text()).toBeTruthy();
   const view = (await viewResponse.json()) as {
@@ -145,8 +145,11 @@ async function approveConsent(page: Page, options: { offline: boolean; allowWrit
     clientName: string;
     clientId: string;
     resource: string;
-    scopes: string[];
+    requestedScopes: string[];
+    allowedScopes: string[];
+    defaultScopes: string[];
     offlineAccess: boolean;
+    defaultOffline: boolean;
     offlineMaxDays: number;
   };
   expect(view.clientId).toBe(clientId);
@@ -156,13 +159,13 @@ async function approveConsent(page: Page, options: { offline: boolean; allowWrit
   await expect(page.getByText(clientName).first()).toBeVisible();
   await expect(page.getByText(clientId).first()).toBeVisible();
   await expect(page.getByText(apiResource).first()).toBeVisible();
-  await expect(page.getByText("access", { exact: true })).toBeVisible();
-  const accessBox = page.getByRole("combobox", { name: "访问权限" });
-  await expect(accessBox).toContainText("只读");
-  if (options.allowWrite) {
-    await accessBox.click();
-    await page.getByRole("option", { name: "读写", exact: true }).click();
-    await expect(accessBox).toContainText("读写");
+  await expect(page.getByRole("group", { name: "权限范围选择" })).toBeVisible();
+  const wsRead = page.getByRole("checkbox", { name: "查看工作空间（workspace:read）" });
+  const appRead = page.getByRole("checkbox", { name: "查看应用与观测（app:read）" });
+  await expect(wsRead).toBeChecked();
+  await expect(appRead).toBeChecked();
+  if (options.preset) {
+    await page.getByRole("button", { name: options.preset, exact: true }).click();
   }
   await expect(page.getByRole("button", { name: "允许授权" })).toBeVisible();
 
@@ -234,7 +237,7 @@ test("授权服务器与受保护资源元数据发现", async ({ page }) => {
   expect(metadata.grant_types_supported).toEqual(expect.arrayContaining(["authorization_code", "refresh_token"]));
   expect(metadata.code_challenge_methods_supported).toContain("S256");
   expect(metadata.token_endpoint_auth_methods_supported).toContain("none");
-  expect(metadata.scopes_supported).toEqual(expect.arrayContaining(["access", "offline_access"]));
+  expect(metadata.scopes_supported).toEqual(expect.arrayContaining(["workspace", "app:deploy", "platform:write", "offline_access"]));
   expect(metadata.authorization_response_iss_parameter_supported).toBe(true);
 
   const prmResponse = await page.request.get("/.well-known/oauth-protected-resource/mcp");
@@ -242,6 +245,7 @@ test("授权服务器与受保护资源元数据发现", async ({ page }) => {
   const prm = (await prmResponse.json()) as Record<string, unknown>;
   expect(prm.resource).toBe(mcpResource);
   expect(prm.authorization_servers).toEqual([origin]);
+  expect(prm.scopes_supported).toEqual(expect.arrayContaining(["workspace", "app:deploy", "platform:write", "offline_access"]));
 });
 
 test("准备真实数据：工作空间、应用与允许 offline_access 的预注册客户端", async ({ adminPage }) => {
@@ -271,10 +275,9 @@ test("准备真实数据：工作空间、应用与允许 offline_access 的预�
   await adminPage.getByLabel("客户端标识（client_id）").fill(clientId);
   await adminPage.getByLabel("客户端名称").fill(clientName);
   await adminPage.getByLabel("回调地址（每行一个）").fill(redirectURI);
-  for (const scope of scopesWithOffline.split(" ")) {
-    const checkbox = adminPage.getByRole("checkbox", { name: `授权范围 ${scope}`, exact: true });
-    if (!(await checkbox.isChecked())) await checkbox.click();
-  }
+  await adminPage.getByRole("button", { name: "全部权限", exact: true }).click();
+  const offlineScopeBox = adminPage.getByRole("checkbox", { name: "授权范围 offline_access", exact: true });
+  if (!(await offlineScopeBox.isChecked())) await offlineScopeBox.click();
   await adminPage.getByLabel("目标资源（每行一个）").fill(apiResource);
   await adminPage.getByRole("button", { name: "登记客户端" }).click();
   await expect(adminPage.getByRole("dialog")).toBeHidden({ timeout: 10000 });
@@ -315,7 +318,7 @@ test("授权码 + PKCE S256 正向全流：consent UI、state 校验、令牌交
   expect(tokens.token_type).toBe("bearer");
   expect(tokens.access_token).toBeTruthy();
   expect(tokens.refresh_token).toBeTruthy();
-  expect(tokens.scope?.split(" ")).toEqual(expect.arrayContaining(["access", "offline_access"]));
+  expect(tokens.scope?.split(" ")).toEqual(expect.arrayContaining(["workspace:read", "app:read", "offline_access"]));
   expect(tokens.expires_in as number).toBeGreaterThanOrEqual(895);
   expect(tokens.expires_in as number).toBeLessThanOrEqual(900);
   state.tokens = { access: tokens.access_token!, refresh: tokens.refresh_token!, app };
@@ -329,7 +332,7 @@ test("授权码 + PKCE S256 正向全流：consent UI、state 校验、令牌交
   expect(roWriteResp.status()).toBe(403);
   const roWriteBody = (await roWriteResp.json()) as { code?: string; message?: string };
   expect(roWriteBody.code).toBe("permission_denied");
-  expect(roWriteBody.message).toContain("只读");
+  expect(roWriteBody.message).toContain("缺少所需权限");
   const missing = await bearerGetApplication(adminPage, tokens.access_token!, { workspaceId: app.workspaceId, applicationId: "999999999", name: "" });
   expect(missing.status()).toBe(404);
 
@@ -353,7 +356,7 @@ test("负向：code_challenge_method 缺失或 plain 直接重定向错误到回
     );
     let refused = false;
     try {
-      await page.goto(authorizeURL({ scope: "access", state: stateValue, challenge, method }));
+      await page.goto(authorizeURL({ scope: "workspace:read app:read", state: stateValue, challenge, method }));
     } catch (error) {
       refused = String(error).includes("ERR_CONNECTION_REFUSED");
     }
@@ -390,7 +393,7 @@ test("负向：未同意 offline_access 不签发 refresh 且授权码重复交�
   const stateValue = randomState();
   await captureCallback(adminPage);
   const viewPromise = armConsentView(adminPage);
-  await adminPage.goto(authorizeURL({ scope: "access", state: stateValue, challenge, method: "S256" }));
+  await adminPage.goto(authorizeURL({ scope: "workspace:read app:read", state: stateValue, challenge, method: "S256" }));
   await expect(adminPage).toHaveURL(/\/authorize\?request_id=req_/);
   await approveConsent(adminPage, { offline: false }, viewPromise);
   const code = new URL(adminPage.url()).searchParams.get("code") ?? "";
@@ -421,7 +424,7 @@ test("匿名访问 /oauth/authorize 先跳登录，登录后回到授权流并�
   await page.getByLabel("密码", { exact: true }).fill(password!);
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page).toHaveURL(/\/authorize\?request_id=req_/);
-  await approveConsent(page, { offline: true, allowWrite: true }, viewPromise);
+  await approveConsent(page, { offline: true, preset: "全部权限" }, viewPromise);
   const callback = new URL(page.url());
   expect(callback.searchParams.get("state")).toBe(stateValue);
   const tokenResponse = await exchangeCode(page, callback.searchParams.get("code") ?? "", verifier);
@@ -440,13 +443,15 @@ test("匿名访问 /oauth/authorize 先跳登录，登录后回到授权流并�
   await page.getByRole("button", { name: "OAuth 授权", exact: true }).click();
   const rows = page.getByRole("row").filter({ hasText: clientId });
   const latest = rows.first();
-  await expect(latest.getByText("读写", { exact: true })).toBeVisible();
+  await expect(latest.getByText("含平台管理", { exact: true })).toBeVisible();
   await expect(rows.filter({ hasText: "只读" }).first()).toBeVisible();
   await expect(latest.getByText("离线访问 · 可自动刷新")).toBeVisible();
   await expectCleanResponsiveLayout(page);
   await latest.getByRole("button", { name: "撤销" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "确认" }).click();
-  await expect(latest.getByText("已撤销")).toBeVisible();
+  // Active-first sorting moves the revoked grant below active rows.
+  await expect(rows.filter({ hasText: "含平台管理" }).getByText("已撤销")).toBeVisible();
+  await expect(rows.filter({ hasText: "只读" }).first().getByText("有效")).toBeVisible();
   await expectBearerDenied(page, tokens.access_token!, app, "撤销选中的授权后令牌应失效");
   await expectBearerOK(page, state.tokens!.access, app, "同客户端的其他授权仍应有效");
 });
@@ -465,7 +470,7 @@ test("刷新流：refresh 轮换、旧 access 在有效期内可用、重用旧 
   expect(next.access_token).not.toBe(old.access);
   expect(next.refresh_token).toBeTruthy();
   expect(next.refresh_token).not.toBe(old.refresh);
-  expect(next.scope?.split(" ")).toEqual(expect.arrayContaining(["access", "offline_access"]));
+  expect(next.scope?.split(" ")).toEqual(expect.arrayContaining(["workspace:read", "app:read", "offline_access"]));
 
   await expectBearerOK(adminPage, next.access_token!, old.app, "刷新后的新 access token 可用");
   await expectBearerOK(adminPage, old.access, old.app, "旧 access token 在有效期内不被刷新撤销");

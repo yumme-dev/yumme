@@ -15,6 +15,7 @@ import (
 	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -108,8 +109,8 @@ func openCatalogFixture(t *testing.T) catalogFixture {
 	}
 	// 真实目录域会在事务内复核主体与 Bearer 令牌，测试用数字主键令牌行。
 	tokens := []any{
-		&model.AccessToken{ID: "9001", UserID: "101", Name: "管理员凭证", TokenHash: strings.Repeat("a", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)},
-		&model.AccessToken{ID: "9002", UserID: "102", Name: "成员凭证", TokenHash: strings.Repeat("b", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)},
+		&model.AccessToken{ID: "9001", UserID: "101", Name: "管理员凭证", TokenHash: strings.Repeat("a", 64), AuthVersion: 1, Scopes: authscope.AllBusinessScopes(), ExpiresAt: time.Now().Add(time.Hour)},
+		&model.AccessToken{ID: "9002", UserID: "102", Name: "成员凭证", TokenHash: strings.Repeat("b", 64), AuthVersion: 1, Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp}, ExpiresAt: time.Now().Add(time.Hour)},
 	}
 	for _, value := range append(values, tokens...) {
 		if err := db.Create(value).Error; err != nil {
@@ -121,7 +122,11 @@ func openCatalogFixture(t *testing.T) catalogFixture {
 		t.Fatal(err)
 	}
 	principal := func(userID string, admin bool, tokenID string) authorization.Principal {
-		return authorization.Principal{UserID: userID, AuthVersion: 1, InstanceAdmin: admin, TokenID: tokenID, Audience: "https://public.example/mcp"}
+		scopes := []string{"workspace", "app"}
+		if admin {
+			scopes = append(scopes, "platform")
+		}
+		return authorization.Principal{UserID: userID, AuthVersion: 1, InstanceAdmin: admin, TokenID: tokenID, Scopes: scopes, Audience: "https://public.example/mcp"}
 	}
 	patAuth := func(_ context.Context, token, resource string) (authorization.Principal, error) {
 		if resource != "https://public.example/mcp" {

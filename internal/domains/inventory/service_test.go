@@ -13,6 +13,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
@@ -107,7 +108,7 @@ func TestInstanceManagementRejectsWorkspaceAdminAndAllowsPAT(t *testing.T) {
 	if _, err := env.service.GetSetting(ctx, env.admin, model.SettingGroupRetention); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("空间管理员读取运行时设置=%v", err)
 	}
-	token := model.AccessToken{ID: "501", UserID: "101", Name: "管理员凭证", TokenHash: strings.Repeat("ab", 32), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	token := model.AccessToken{ID: "501", UserID: "101", Name: "管理员凭证", TokenHash: strings.Repeat("ab", 32), AuthVersion: 1, Scopes: authscope.AllBusinessScopes(), ExpiresAt: time.Now().Add(time.Hour)}
 	if err := env.db.Create(&token).Error; err != nil {
 		t.Fatal(err)
 	}

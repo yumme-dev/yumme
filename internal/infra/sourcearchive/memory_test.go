@@ -46,7 +46,7 @@ func TestArchiveMemoryRejectsUnsafeOrInvalidInputs(t *testing.T) {
 		{"重复路径", []MemoryFile{{Path: "a.txt", Content: []byte("1")}, {Path: "./a.txt", Content: []byte("2")}}, "", Limits{}, ErrDuplicate},
 		{"文件与目录冲突", []MemoryFile{{Path: "app", Content: []byte("1")}, {Path: "app/main.go", Content: []byte("2")}}, "", Limits{}, ErrInvalidArchive},
 		{"敏感路径 .env", []MemoryFile{{Path: ".env", Content: []byte("SECRET=1")}}, "", Limits{}, ErrSensitive},
-		{"私钥正文", []MemoryFile{{Path: "cert.txt", Content: []byte("-----BEGIN PRIVATE KEY-----\nabc\n")}}, "", Limits{}, ErrSensitive},
+		{"私钥正文", []MemoryFile{{Path: "cert.txt", Content: []byte("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n")}}, "", Limits{}, ErrSensitive},
 		{"显式 Dockerfile 缺失", []MemoryFile{{Path: "main.go", Content: []byte("package main")}}, "docker/Dockerfile", Limits{}, ErrDockerfile},
 		{"超出文件总大小上限", []MemoryFile{{Path: "big.txt", Content: bytes.Repeat([]byte("a"), 2048)}}, "", Limits{MaxCompressedBytes: 1 << 20, MaxExpandedBytes: 1024, MaxEntries: 10}, ErrLimit},
 	}

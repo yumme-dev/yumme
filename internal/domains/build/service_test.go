@@ -17,6 +17,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
@@ -618,7 +619,7 @@ func TestPATRefreshReadScopesCancelQueuedAndStopActor(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	b := create(t, e, "queued")
-	token := model.AccessToken{ID: "501", UserID: "102", Name: "token", TokenHash: strings.Repeat("a", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	token := model.AccessToken{ID: "501", UserID: "102", Name: "token", TokenHash: strings.Repeat("a", 64), AuthVersion: 1, Scopes: authscope.DefaultReadOnlyScopes(), ExpiresAt: time.Now().Add(time.Hour)}
 	if err := e.db.Create(&token).Error; err != nil {
 		t.Fatal(err)
 	}

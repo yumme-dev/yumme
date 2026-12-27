@@ -113,7 +113,7 @@ func (h *InventoryHandler) ListClusterMachines(ctx context.Context, _ *connect.R
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	runtimeClusterID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, principal)
+	runtimeClusterID, err := h.Service.RequireAdminReadCluster(ctx, principal)
 	result := &platformv1.ListClusterMachinesResponse{}
 	if errors.Is(err, authorization.ErrNotFound) {
 		result.Reason = "请先接入集群并完成注册。"
@@ -466,7 +466,7 @@ func (h *InventoryHandler) ListSystemComponents(ctx context.Context, _ *connect.
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	runtimeClusterID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, principal)
+	runtimeClusterID, err := h.Service.RequireAdminReadCluster(ctx, principal)
 	result := &platformv1.ListSystemComponentsResponse{}
 	if !h.Observer.SystemStatusEnabled && (err == nil || errors.Is(err, authorization.ErrNotFound)) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("当前实例已关闭系统组件观测"))
@@ -502,7 +502,7 @@ func (h *InventoryHandler) ReadSystemComponentLogs(ctx context.Context, r *conne
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	runtimeClusterID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, principal)
+	runtimeClusterID, err := h.Service.RequireAdminReadCluster(ctx, principal)
 	if !h.Observer.SystemStatusEnabled && (err == nil || errors.Is(err, authorization.ErrNotFound)) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("当前实例已关闭系统组件观测"))
 	}

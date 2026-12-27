@@ -21,7 +21,7 @@ func convergenceEnv(t *testing.T) (*environment, *Service) {
 
 func seedCIMDClient(t *testing.T, e *environment, clientID string, resources []string, active bool) clientRecord {
 	t.Helper()
-	record := clientRecord{ClientID: clientID, Name: "CIMD 探针", Source: clientSourceCIMD, RedirectURIs: []string{callbackURL}, Scopes: []string{"access"}, Resources: resources, Active: active}
+	record := clientRecord{ClientID: clientID, Name: "CIMD 探针", Source: clientSourceCIMD, RedirectURIs: []string{callbackURL}, Scopes: []string{"app:read"}, Resources: resources, Active: active}
 	if err := e.db.Create(&record).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestCleanupExpiredRequestsConvergesUngrantedCIMDClients(t *testing.T) {
 	oldGranted := seedCIMDClient(t, e, "https://granted.example/client", []string{baseURL + "/mcp"}, true)
 	recent := seedCIMDClient(t, e, "https://recent.example/client", []string{baseURL + "/mcp"}, true)
 	inactive := seedCIMDClient(t, e, "https://inactive.example/client", []string{baseURL + "/mcp"}, false)
-	preRegistered := clientRecord{ClientID: "pre-registered-probe", Name: "预登记", Source: clientSourceManual, RedirectURIs: []string{callbackURL}, Scopes: []string{"access"}, Resources: []string{baseURL + "/api"}, Active: true}
+	preRegistered := clientRecord{ClientID: "pre-registered-probe", Name: "预登记", Source: clientSourceManual, RedirectURIs: []string{callbackURL}, Scopes: []string{"app:read"}, Resources: []string{baseURL + "/api"}, Active: true}
 	if err := e.db.Create(&preRegistered).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestCleanupExpiredRequestsConvergesUngrantedCIMDClients(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	grant := grantRecord{UserID: 11, ClientID: oldGranted.ID, Resource: baseURL + "/mcp", Scopes: []string{"access"}, AuthVersion: 1, ExpiresAt: time.Now().Add(24 * time.Hour), CreatedAt: time.Now()}
+	grant := grantRecord{UserID: 11, ClientID: oldGranted.ID, Resource: baseURL + "/mcp", Scopes: []string{"app:read"}, AuthVersion: 1, ExpiresAt: time.Now().Add(24 * time.Hour), CreatedAt: time.Now()}
 	if err := e.db.Create(&grant).Error; err != nil {
 		t.Fatal(err)
 	}

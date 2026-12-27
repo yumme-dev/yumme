@@ -52,7 +52,9 @@ import { SidebarLayout } from "../components/sidebar-layout";
 import { TableSkeleton } from "../components/skeletons";
 import { StatusBadge, StatusFromMeta } from "../components/status-badge";
 import { entityInitial } from "../lib/format";
+import { ScopeSelector } from "../components/scope-selector";
 import { errorMessage, formatTime, oauthScopes, platform, roleLabel } from "../lib/platform";
+import { OFFLINE_ACCESS_SCOPE, canonicalizeScopes } from "../lib/scopes";
 import { invalidateMethods, useExternalLogin, useRPC, useUser } from "../lib/queries";
 import { activeStatusMeta } from "../lib/status";
 import { sessionOptions } from "../session";
@@ -952,7 +954,8 @@ function OAuthClientsPage() {
   const [clientIdInput, setClientIdInput] = useState("");
   const [nameInput, setNameInput] = useState("");
   const [redirectUrisInput, setRedirectUrisInput] = useState("");
-  const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
+  const [selectedBusinessScopes, setSelectedBusinessScopes] = useState<string[]>([]);
+  const [allowOfflineScope, setAllowOfflineScope] = useState(false);
   const [resourceInput, setResourceInput] = useState("");
   const [formKey, setFormKey] = useState(0);
   const client = useQueryClient();
@@ -964,16 +967,10 @@ function OAuthClientsPage() {
     setClientIdInput("");
     setNameInput("");
     setRedirectUrisInput("");
-    setSelectedScopes([]);
+    setSelectedBusinessScopes([]);
+    setAllowOfflineScope(false);
     setResourceInput("");
     setFormKey((k) => k + 1);
-  };
-
-  const toggleScope = (scope: string, checked: boolean) => {
-    setSelectedScopes((prev) => {
-      if (checked) return prev.includes(scope) ? prev : [...prev, scope];
-      return prev.filter((item) => item !== scope);
-    });
   };
 
   const appendResource = (url: string) => {
@@ -1009,7 +1006,7 @@ function OAuthClientsPage() {
               </Button>
             </DialogTrigger>
           )}
-          <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
+          <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-2xl">
             <DialogHeader>
               <DialogTitle>注册 OAuth 公共客户端</DialogTitle>
               <DialogDescription>登记无密钥公共客户端；client_id 重复会返回冲突，不做覆盖。</DialogDescription>
@@ -1051,11 +1048,16 @@ function OAuthClientsPage() {
                 else if (name === "resources") setResourceInput(value);
               }}
               onSubmit={async (value) => {
+                const business = canonicalizeScopes(selectedBusinessScopes);
+                const submittedScopes = [
+                  ...business,
+                  ...(allowOfflineScope ? [OFFLINE_ACCESS_SCOPE] : []),
+                ].filter((scope) => oauthScopes.includes(scope));
                 await platform.oauthAdmin.registerOAuthClient({
                   clientId: value.clientId,
                   name: value.name,
                   redirectUris: splitLines(value.redirectUris),
-                  scopes: selectedScopes.filter((scope) => oauthScopes.includes(scope)),
+                  scopes: submittedScopes,
                   resources: splitLines(value.resources),
                 });
                 setCreateOpen(false);
@@ -1063,20 +1065,27 @@ function OAuthClientsPage() {
                 await invalidateMethods(client, ["ListOAuthClients"]);
               }}
             >
-              <div className="space-y-2 rounded-lg border p-3.5">
-                <p className="text-sm font-medium">授权范围（可留空）</p>
-                <p className="text-xs text-muted-foreground">按需勾选客户端可请求的权限范围。</p>
-                <div className="flex flex-wrap gap-4 pt-1">
-                  {oauthScopes.map((scope) => (
-                    <label key={scope} className="flex cursor-pointer items-center gap-2 text-sm">
-                      <Checkbox
-                        aria-label={`授权范围 ${scope}`}
-                        checked={selectedScopes.includes(scope)}
-                        onChange={(event) => toggleScope(scope, event.target.checked)}
-                      />
-                      <code className="inline-code text-xs">{scope}</code>
-                    </label>
-                  ))}
+              <div className="space-y-3 rounded-lg border p-3.5">
+                <div>
+                  <p className="text-sm font-medium">授权范围（可留空）</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">勾选客户端可请求的业务权限范围；授权父权限自动涵盖全部子权限。</p>
+                </div>
+                <ScopeSelector
+                  value={selectedBusinessScopes}
+                  onChange={setSelectedBusinessScopes}
+                  showPlatform
+                  allowEmpty
+                />
+                <div className="border-t pt-2.5">
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <Checkbox
+                      aria-label={`授权范围 ${OFFLINE_ACCESS_SCOPE}`}
+                      checked={allowOfflineScope}
+                      onChange={(event) => setAllowOfflineScope(event.target.checked)}
+                    />
+                    <span>允许离线刷新</span>
+                    <code className="inline-code text-xs">{OFFLINE_ACCESS_SCOPE}</code>
+                  </label>
                 </div>
               </div>
               {suggestedResources.length > 0 && (

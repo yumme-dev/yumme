@@ -1747,6 +1747,7 @@ export function ApplicationLayout() {
   const inSettings = pathname.startsWith(`${basePath}/settings`);
   const inBuilds = pathname.startsWith(`${basePath}/builds`);
   const inDeployments = pathname.startsWith(`${basePath}/deployments`);
+  const inRuntimeConfig = pathname.startsWith(`${basePath}/deployments/runtime-config`);
   const inBackups = pathname.startsWith(`${basePath}/backups`);
   const isOverview = pathname === basePath || pathname === `${basePath}/`;
 
@@ -1825,6 +1826,7 @@ export function ApplicationLayout() {
                 application={application}
                 envLoaded={envQuery.isSuccess}
                 showEnvBar={isOverview || inDeployments || inBackups}
+                showConfirmConfigAction={!isOverview && !inRuntimeConfig}
               />
               <div className="mt-6">
                 <Outlet key={application.id} />
@@ -1843,11 +1845,13 @@ function AppIdentityHeader({
   application,
   envLoaded,
   showEnvBar: showEnvBarForPage,
+  showConfirmConfigAction,
 }: {
   workspace: Workspace;
   application: Application;
   envLoaded: boolean;
   showEnvBar: boolean;
+  showConfirmConfigAction: boolean;
 }) {
   const { activeEnvironment, environments, setEnvironmentSlug } = useApplicationEnvironment();
   const { activeDeployment, deployments, activeDeploymentName, setDeploymentName } = useApplicationDeployment();
@@ -1952,6 +1956,21 @@ function AppIdentityHeader({
               </Link>
             </Button>
           )}
+          {showConfirmConfigAction &&
+            application.deployMode !== "TEMPLATE" &&
+            needsFirstConfig(activeDeployment) &&
+            can(application, "config:write") && (
+              <Button size="sm" asChild>
+                <Link
+                  to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                  params={{ workspaceSlug: workspace.slug, applicationSlug: application.name }}
+                  search={contextSearchParams(activeEnvironment, activeDeploymentName) as never}
+                >
+                  <Settings2 className="size-3.5" />
+                  确认运行配置
+                </Link>
+              </Button>
+            )}
           {can(application, "deployment:write") && (application.deployMode === "TEMPLATE" || !needsFirstConfig(activeDeployment)) && (
             <Button size="sm" asChild>
               <Link

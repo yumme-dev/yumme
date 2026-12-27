@@ -11,6 +11,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -25,8 +26,11 @@ func (s *Service) ListArchived(ctx context.Context, p authorization.Principal, w
 	// Read-only listing: a shared (non-exclusive) Access lock avoids queueing
 	// behind exclusive permission mutations; no auth/membership fact changes here.
 	err = s.Access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.Access.RequireWorkspaceAdmin(tx, current, ws); err != nil {
+		if err := s.Access.RequireWorkspaceAdminRead(tx, current, ws); err != nil {
 			return err
+		}
+		if !current.HasScope(authscope.ScopeAppRead) {
+			return authorization.ScopeDeniedError{Required: authscope.ScopeAppRead}
 		}
 		var rows []model.Application
 		query := tx.Where("workspace_id = ? AND status = ?", ws, model.ResourceArchived)
@@ -103,7 +107,7 @@ func (s *Service) requestDeletion(ctx context.Context, p authorization.Principal
 	}
 	var state string
 	err := s.Access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.Access.RequireWorkspaceAdmin(tx, current, ws); err != nil {
+		if err := s.Access.RequireWorkspaceAdminScope(tx, current, ws, authscope.ScopeAppManage); err != nil {
 			return err
 		}
 		// 与空间归档在同一行上串行，防止开始清理后失去人工确认入口。

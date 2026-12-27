@@ -146,8 +146,10 @@ test("OAuth 客户端注册、停用、重新启用、再次停用均真实持�
   await page.getByLabel("客户端标识（client_id）").fill(clientId);
   await page.getByLabel("客户端名称").fill(clientName);
   await page.getByLabel("回调地址（每行一个）").fill("https://127.0.0.1/callback");
-  const access = page.getByRole("checkbox", { name: "授权范围 access", exact: true });
-  if (!(await access.isChecked())) await access.click();
+  const workspaceScope = page.getByRole("checkbox", { name: "工作空间全部权限（workspace）", exact: true });
+  if (!(await workspaceScope.isChecked())) await workspaceScope.click();
+  const appScope = page.getByRole("checkbox", { name: "应用与部署全部权限（app）", exact: true });
+  if (!(await appScope.isChecked())) await appScope.click();
   await page.getByLabel("目标资源（每行一个）").fill(`${origin}/api`);
   await page.getByRole("button", { name: "登记客户端" }).click();
   await expect(page.getByRole("dialog")).toBeHidden({ timeout: 10000 });

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -108,11 +109,14 @@ func (s *Service) List(ctx context.Context, p authorization.Principal, category 
 	}
 	var result []Entry
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if !current.HasAnyScope(authscope.ScopeWorkspaceRead, authscope.ScopeAppRead, authscope.ScopePlatformRead) {
+			return authorization.ScopeDeniedError{Required: authscope.ScopeAppRead}
+		}
 		query := tx.Model(&templateRecord{})
 		if category != "" {
 			query = query.Where("category = ?", category)
 		}
-		if !current.InstanceAdmin || !includeDisabled {
+		if !current.InstanceAdmin || !current.HasScope(authscope.ScopePlatformRead) || !includeDisabled {
 			query = query.Where("enabled = ?", true)
 		}
 		var records []templateRecord
@@ -137,11 +141,14 @@ func (s *Service) List(ctx context.Context, p authorization.Principal, category 
 func (s *Service) Get(ctx context.Context, p authorization.Principal, slug string) (Entry, error) {
 	var result Entry
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if !current.HasAnyScope(authscope.ScopeWorkspaceRead, authscope.ScopeAppRead, authscope.ScopePlatformRead) {
+			return authorization.ScopeDeniedError{Required: authscope.ScopeAppRead}
+		}
 		var record templateRecord
 		if err := tx.First(&record, "slug = ?", slug).Error; err != nil {
 			return mapError(err)
 		}
-		if !record.Enabled && !current.InstanceAdmin {
+		if !record.Enabled && (!current.InstanceAdmin || !current.HasScope(authscope.ScopePlatformRead)) {
 			return authorization.ErrNotFound
 		}
 		item, err := entry(record)
@@ -173,16 +180,6 @@ func (s *Service) Lookup(ctx context.Context, slug string) (Entry, bool, error) 
 	return item, true, nil
 }
 
-// admin returns ErrDenied unless the refreshed principal is an instance
-// administrator; every catalog mutation funnels through it inside the
-// authorization kernel transaction.
-func admin(current authorization.Principal) error {
-	if !current.InstanceAdmin {
-		return authorization.ErrDenied
-	}
-	return nil
-}
-
 // actorID converts a numeric principal UserID string into a nullable BIGINT
 // pointer for created_by / updated_by audit columns.
 func actorID(userID string) *int64 {
@@ -208,7 +205,7 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, specTex
 	}
 	var result Entry
 	err = s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := admin(current); err != nil {
+		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}
 		actor := actorID(current.UserID)
@@ -251,7 +248,7 @@ func (s *Service) Update(ctx context.Context, p authorization.Principal, slug, s
 	}
 	var result Entry
 	err = s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := admin(current); err != nil {
+		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}
 		record, err := lockRow(tx, slug)
@@ -288,7 +285,7 @@ func (s *Service) SetEnabled(ctx context.Context, p authorization.Principal, slu
 	}
 	var result Entry
 	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := admin(current); err != nil {
+		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}
 		record, err := lockRow(tx, slug)
@@ -321,7 +318,7 @@ func (s *Service) Delete(ctx context.Context, p authorization.Principal, slug st
 		return fmt.Errorf("%w: expectedRevision 必须 >= 1", authorization.ErrInvalid)
 	}
 	return s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := admin(current); err != nil {
+		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}
 		record, err := lockRow(tx, slug)
@@ -362,7 +359,7 @@ func (s *Service) ResetBuiltin(ctx context.Context, p authorization.Principal, s
 	}
 	var result Entry
 	err = s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := admin(current); err != nil {
+		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}
 		record, err := lockRow(tx, slug)

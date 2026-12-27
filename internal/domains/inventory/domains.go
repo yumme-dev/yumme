@@ -92,7 +92,7 @@ func (s *Service) GetDomainTLSSecret(ctx context.Context, p authorization.Princi
 	domain = strings.TrimSpace(domain)
 	var result DomainTLSView
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.access.RequireInstance(current); err != nil {
+		if err := s.access.RequireInstanceRead(current); err != nil {
 			return err
 		}
 		var claim domainClaimRecord

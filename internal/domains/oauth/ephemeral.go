@@ -175,10 +175,11 @@ func (s *ephemeralStore) sweepLocked(now time.Time) {
 // consentRequest is the JSON payload of one OAuth consent flow stored under
 // yumme:oauth:req:<sha256(token)>.
 type consentRequest struct {
-	Parameters url.Values `json:"parameters"`
-	UserID     *int64     `json:"user_id,omitempty"`
-	CSRFHash   string     `json:"csrf_hash,omitempty"`
-	ExpiresAt  time.Time  `json:"expires_at"`
+	Parameters    url.Values `json:"parameters"`
+	ScopeExplicit bool       `json:"scope_explicit,omitempty"`
+	UserID        *int64     `json:"user_id,omitempty"`
+	CSRFHash      string     `json:"csrf_hash,omitempty"`
+	ExpiresAt     time.Time  `json:"expires_at"`
 }
 
 // oidcLoginState is the JSON payload of one OIDC login redirect stored under

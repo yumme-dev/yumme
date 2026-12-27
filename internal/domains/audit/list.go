@@ -69,10 +69,10 @@ func (s *Service) ListFiltered(ctx context.Context, p authorization.Principal, f
 	var page Page
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, actor authorization.Principal) error {
 		if filter.WorkspaceID == "" {
-			if err := s.access.RequireInstance(actor); err != nil {
+			if err := s.access.RequireInstanceRead(actor); err != nil {
 				return err
 			}
-		} else if err := s.access.RequireWorkspaceAdmin(tx, actor, filter.WorkspaceID); err != nil {
+		} else if err := s.access.RequireWorkspaceAdminRead(tx, actor, filter.WorkspaceID); err != nil {
 			return err
 		}
 		var actorIDs []string

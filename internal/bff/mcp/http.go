@@ -15,6 +15,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 )
 
 const maxRequestBytes = 4 << 20
@@ -59,7 +60,7 @@ func NewHTTPHandler(config Config, services Services) (http.Handler, error) {
 			sdkauth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
 				Resource:               resource,
 				AuthorizationServers:   []string{base},
-				ScopesSupported:        []string{authorization.OAuthAccessScope, "offline_access"},
+				ScopesSupported:        authscope.OAuthSupportedScopes(),
 				BearerMethodsSupported: []string{"header"},
 			}).ServeHTTP(w, r)
 			return

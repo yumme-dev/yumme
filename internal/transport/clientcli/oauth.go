@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"golang.org/x/oauth2"
 )
 
@@ -83,13 +84,32 @@ func oauthContext(ctx context.Context) context.Context {
 }
 
 func (a *clientApp) oauthLoginCommand() *cobra.Command {
-	var noBrowser, offline, noOffline bool
+	var noBrowser, offline, noOffline, readOnly bool
 	var scopes []string
 	cmd := &cobra.Command{Use: "login", Short: "浏览器授权码 + PKCE 登录", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if noOffline && cmd.Flags().Changed("offline") && offline {
 			return fail("INVALID_ARGUMENT", 2, false, "请勿同时指定 --offline 和 --no-offline")
 		}
-		scopes = loginScopes(scopes, offline && !noOffline)
+		if readOnly && cmd.Flags().Changed("scope") {
+			return fail("INVALID_ARGUMENT", 2, false, "请勿同时指定 --read-only 和 --scope")
+		}
+		if readOnly {
+			scopes = authscope.DefaultReadOnlyScopes()
+		}
+		business := make([]string, 0, len(scopes))
+		for _, raw := range scopes {
+			for _, value := range strings.Fields(raw) {
+				if value == authscope.ScopeOfflineAccess {
+					continue
+				}
+				business = append(business, value)
+			}
+		}
+		canonical, err := authscope.Canonicalize(business)
+		if err != nil {
+			return fail("INVALID_ARGUMENT", 2, false, err.Error())
+		}
+		scopes = loginScopes(canonical, offline && !noOffline)
 		name, p, err := a.config()
 		if err != nil {
 			return err
@@ -195,12 +215,8 @@ func (a *clientApp) oauthLoginCommand() *cobra.Command {
 			return configError(err)
 		}
 		loginResult := map[string]any{"profile": name, "server": p.Server, "credential": "oauth", "expires_at": token.Expiry.UTC(), "offline": token.RefreshToken != ""}
-		if allowWrite, ok := token.Extra("allow_write").(bool); ok {
-			if allowWrite {
-				loginResult["access"] = "write"
-			} else {
-				loginResult["access"] = "read"
-			}
+		if rawScope, ok := token.Extra("scope").(string); ok && strings.TrimSpace(rawScope) != "" {
+			loginResult["scopes"] = strings.Fields(rawScope)
 		}
 		if raw, ok := token.Extra("offline_expires_at").(string); ok && token.RefreshToken != "" {
 			if expiry, err := time.Parse(time.RFC3339, raw); err == nil {
@@ -212,7 +228,8 @@ func (a *clientApp) oauthLoginCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "只输出授权地址，不启动浏览器")
 	cmd.Flags().BoolVar(&offline, "offline", true, "请求离线访问，在浏览器确认授权期限")
 	cmd.Flags().BoolVar(&noOffline, "no-offline", false, "仅临时登录，不请求离线访问或自动刷新")
-	cmd.Flags().StringSliceVar(&scopes, "scope", []string{"access"}, "请求的 OAuth 访问范围，默认为 access（实时等同当前账户权限）")
+	cmd.Flags().BoolVar(&readOnly, "read-only", false, "仅申请只读权限（workspace:read, app:read）")
+	cmd.Flags().StringSliceVar(&scopes, "scope", authscope.DefaultCLIScopes(), "请求的层级权限范围（如 workspace,app 或 app:read,app:deploy）；最终权限受账户实时角色限制")
 	return cmd
 }
 func loginScopes(scopes []string, offline bool) []string {

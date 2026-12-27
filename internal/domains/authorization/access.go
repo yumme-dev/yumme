@@ -8,6 +8,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"gorm.io/gorm"
 )
 
@@ -133,15 +134,36 @@ func (a *Access) Refresh(tx *gorm.DB, supplied Principal) (Principal, error) {
 		if token.RevokedAt != nil || !token.ExpiresAt.After(time.Now()) || token.AuthVersion != user.AuthVersion {
 			return Principal{}, ErrUnauthenticated
 		}
-		current.ReadOnly = !token.AllowWrite
+		scopes, err := authscope.Canonicalize(token.Scopes)
+		if err != nil {
+			return Principal{}, ErrUnauthenticated
+		}
+		current.Scopes = scopes
 		current.TokenID, current.Audience = token.ID, supplied.Audience
 	}
 	return current, nil
 }
 
+// RequireInstance checks global administrator membership and platform:write
+// credential scope (fail-closed default for platform mutations).
 func (a *Access) RequireInstance(principal Principal) error {
+	return a.RequireInstanceScope(principal, authscope.ScopePlatformWrite)
+}
+
+// RequireInstanceRead checks global administrator membership and platform:read
+// credential scope for platform read endpoints.
+func (a *Access) RequireInstanceRead(principal Principal) error {
+	return a.RequireInstanceScope(principal, authscope.ScopePlatformRead)
+}
+
+// RequireInstanceScope checks global administrator membership followed by the
+// required bearer credential scope.
+func (a *Access) RequireInstanceScope(principal Principal, requiredScope string) error {
 	if !principal.InstanceAdmin {
 		return ErrDenied
+	}
+	if !principal.HasScope(requiredScope) {
+		return ScopeDeniedError{Required: requiredScope}
 	}
 	return nil
 }
@@ -173,7 +195,21 @@ func (a *Access) WorkspaceRole(tx *gorm.DB, principal Principal, workspaceID str
 	return "member", nil
 }
 
+// RequireWorkspaceAdmin checks workspace administrator membership and
+// workspace:write credential scope (fail-closed default for mutations).
 func (a *Access) RequireWorkspaceAdmin(tx *gorm.DB, principal Principal, workspaceID string) error {
+	return a.RequireWorkspaceAdminScope(tx, principal, workspaceID, authscope.ScopeWorkspaceWrite)
+}
+
+// RequireWorkspaceAdminRead checks workspace administrator membership and
+// workspace:read credential scope for workspace admin read endpoints.
+func (a *Access) RequireWorkspaceAdminRead(tx *gorm.DB, principal Principal, workspaceID string) error {
+	return a.RequireWorkspaceAdminScope(tx, principal, workspaceID, authscope.ScopeWorkspaceRead)
+}
+
+// RequireWorkspaceAdminScope checks workspace administrator membership
+// followed by the required bearer credential scope.
+func (a *Access) RequireWorkspaceAdminScope(tx *gorm.DB, principal Principal, workspaceID, requiredScope string) error {
 	role, err := a.WorkspaceRole(tx, principal, workspaceID)
 	if err != nil {
 		return err
@@ -181,10 +217,20 @@ func (a *Access) RequireWorkspaceAdmin(tx *gorm.DB, principal Principal, workspa
 	if role != "workspace_admin" && role != "instance_admin" {
 		return ErrDenied
 	}
+	if !principal.HasScope(requiredScope) {
+		return ScopeDeniedError{Required: requiredScope}
+	}
 	return nil
 }
 
 func (a *Access) Application(tx *gorm.DB, principal Principal, workspaceID, applicationID string, action Action) (model.Application, string, error) {
+	return a.ApplicationWithScope(tx, principal, workspaceID, applicationID, action, ScopeForAction(action))
+}
+
+// ApplicationWithScope enforces resource existence, membership, and RBAC role
+// before checking the bearer credential's required scope so unauthorized users
+// continue to receive ErrNotFound while under-scoped credentials get 403.
+func (a *Access) ApplicationWithScope(tx *gorm.DB, principal Principal, workspaceID, applicationID string, action Action, requiredScope string) (model.Application, string, error) {
 	var application model.Application
 	if !store.ValidID(workspaceID) || !store.ValidID(applicationID) {
 		return application, "", ErrNotFound
@@ -209,8 +255,11 @@ func (a *Access) Application(tx *gorm.DB, principal Principal, workspaceID, appl
 		}
 		role = member.Role
 	}
-	if !principal.permits(action) || !a.Policy.Allows(role, action) {
+	if !a.Policy.Allows(role, action) {
 		return application, role, ErrNotFound
+	}
+	if !principal.HasScope(requiredScope) {
+		return application, role, ScopeDeniedError{Required: requiredScope}
 	}
 	return application, role, nil
 }

@@ -52,10 +52,10 @@ func TestCIMDMetadataValidationWithoutCustomResourceExtension(t *testing.T) {
 func TestMCPResourceGrantCannotCrossAPI(t *testing.T) {
 	e := setup(t)
 	resource := baseURL + "/mcp"
-	if err := e.service.RegisterClient(context.Background(), e.root, ClientInput{ID: "mcp-client", Name: "受控MCP", RedirectURIs: []string{callbackURL}, Scopes: []string{"access", "offline_access"}, Resources: []string{resource}}); err != nil {
+	if err := e.service.RegisterClient(context.Background(), e.root, ClientInput{ID: "mcp-client", Name: "受控MCP", RedirectURIs: []string{callbackURL}, Scopes: []string{"workspace", "app", "offline_access"}, Resources: []string{resource}}); err != nil {
 		t.Fatal(err)
 	}
-	query := authorizeQuery(resource, "access offline_access")
+	query := authorizeQuery(resource, "workspace app offline_access")
 	query.Set("client_id", "mcp-client")
 	first := httptest.NewRecorder()
 	e.service.Authorize(first, request(e.p, "GET", baseURL+"/oauth/authorize?"+query.Encode(), nil))
@@ -69,7 +69,7 @@ func TestMCPResourceGrantCannotCrossAPI(t *testing.T) {
 	if err := json.Unmarshal(viewResponse.Body.Bytes(), &view); err != nil {
 		t.Fatal(err)
 	}
-	form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}, "offline_access": {"true"}}
+	form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}, "offline_access": {"true"}, "scope": view.DefaultScopes}
 	approved := httptest.NewRecorder()
 	e.service.Consent(approved, request(e.p, "POST", baseURL+"/oauth/consent", form))
 	callback, _ := url.Parse(approved.Header().Get("Location"))
@@ -92,7 +92,7 @@ func TestMCPResourceGrantCannotCrossAPI(t *testing.T) {
 }
 func TestConsentCSRFOwnerAndTamperedParameters(t *testing.T) {
 	e := setup(t)
-	query := authorizeQuery(baseURL+"/api", "access")
+	query := authorizeQuery(baseURL+"/api", "workspace:read app:read")
 	first := httptest.NewRecorder()
 	e.service.Authorize(first, request(e.p, "GET", baseURL+"/oauth/authorize?"+query.Encode(), nil))
 	response := httptest.NewRecorder()
@@ -114,9 +114,23 @@ func TestConsentCSRFOwnerAndTamperedParameters(t *testing.T) {
 	if denied.Code != 403 {
 		t.Fatalf("其他owner同意:%d", denied.Code)
 	}
+	// Reject missing business scope and scope expansion without consuming consent.
+	form.Set("scope", "offline_access")
+	denied = httptest.NewRecorder()
+	e.service.Consent(denied, request(e.p, "POST", baseURL+"/oauth/consent", form))
+	if denied.Code != 403 {
+		t.Fatalf("missing business scope accepted: %d", denied.Code)
+	}
+	form.Set("scope", "app:deploy")
+	denied = httptest.NewRecorder()
+	e.service.Consent(denied, request(e.p, "POST", baseURL+"/oauth/consent", form))
+	if denied.Code != 403 {
+		t.Fatalf("expanded scope accepted: %d", denied.Code)
+	}
 	form.Set("client_id", "attacker")
 	form.Set("resource", baseURL+"/mcp")
-	form.Set("scope", "offline_access")
+	form["scope"] = []string{"workspace:read", "app:read"}
+	form.Set("offline_access", "true")
 	form.Set("redirect_uri", "https://attacker.example/callback")
 	approved := httptest.NewRecorder()
 	e.service.Consent(approved, request(e.p, "POST", baseURL+"/oauth/consent", form))
@@ -137,7 +151,7 @@ func TestConsentCSRFOwnerAndTamperedParameters(t *testing.T) {
 }
 func TestRevokeRequiresWholeTokenAndClientDisableImmediate(t *testing.T) {
 	e := setup(t)
-	code := e.code(t, e.p, baseURL+"/api", "access offline_access", true)
+	code := e.code(t, e.p, baseURL+"/api", "workspace:read app:read offline_access", true)
 	_, tokens := e.token(t, exchange(code, baseURL+"/api"))
 	// token签名后缀不秘密，伪造随机前段不能触发撤销。
 	parts := strings.Split(tokens.AccessToken, ".")
@@ -155,7 +169,7 @@ func TestRevokeRequiresWholeTokenAndClientDisableImmediate(t *testing.T) {
 	if _, err := e.service.Authenticate(context.Background(), tokens.AccessToken, baseURL+"/api"); !errors.Is(err, authorization.ErrUnauthenticated) {
 		t.Fatalf("合法撤销无效:%v", err)
 	}
-	code = e.code(t, e.p, baseURL+"/api", "access offline_access", true)
+	code = e.code(t, e.p, baseURL+"/api", "workspace:read app:read offline_access", true)
 	_, tokens = e.token(t, exchange(code, baseURL+"/api"))
 	if err := e.service.SetClientActive(context.Background(), e.root, CLIClientID, false); err != nil {
 		t.Fatal(err)
@@ -172,7 +186,7 @@ func TestRevokeRequiresWholeTokenAndClientDisableImmediate(t *testing.T) {
 }
 func TestAuthVersionRevokesAndRefreshAbsoluteLifetime(t *testing.T) {
 	e := setup(t)
-	code := e.code(t, e.p, baseURL+"/api", "access offline_access", true)
+	code := e.code(t, e.p, baseURL+"/api", "workspace:read app:read offline_access", true)
 	_, tokens := e.token(t, exchange(code, baseURL+"/api"))
 	if err := e.db.Model(&model.User{}).Where("id=?", e.p.UserID).Update("auth_version", 2).Error; err != nil {
 		t.Fatal(err)

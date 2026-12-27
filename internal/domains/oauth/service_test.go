@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/identity"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
@@ -157,7 +159,7 @@ func (e *environment) code(t *testing.T, p authorization.Principal, resource, sc
 	if err := json.Unmarshal(viewResponse.Body.Bytes(), &view); err != nil {
 		t.Fatal(err)
 	}
-	form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}}
+	form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}, "scope": view.DefaultScopes}
 	if offline {
 		form.Set("offline_access", "true")
 		if len(days) > 0 {
@@ -183,7 +185,7 @@ type tokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	TokenType    string `json:"token_type"`
-	AllowWrite   *bool  `json:"allow_write"`
+	Scope        string `json:"scope"`
 	Error        string `json:"error"`
 }
 
@@ -206,7 +208,7 @@ func refresh(token, resource string) url.Values {
 
 func TestPKCEAuthorizationPersistenceAndAudience(t *testing.T) {
 	e := setup(t)
-	code := e.code(t, e.p, baseURL+"/api", "access offline_access", true)
+	code := e.code(t, e.p, baseURL+"/api", "workspace app offline_access", true)
 	status, tokens := e.token(t, exchange(code, baseURL+"/api"))
 	if status != 200 || tokens.AccessToken == "" || tokens.RefreshToken == "" {
 		t.Fatalf("token=%d %+v", status, tokens)
@@ -247,7 +249,7 @@ func TestPKCEAndResourceNegativeCases(t *testing.T) {
 	e := setup(t)
 	for _, kind := range []string{"缺失verifier", "错误verifier", "resource", "redirect", "scope"} {
 		t.Run(kind, func(t *testing.T) {
-			code := e.code(t, e.p, baseURL+"/api", "access", false)
+			code := e.code(t, e.p, baseURL+"/api", "workspace:read app:read", false)
 			form := exchange(code, baseURL+"/api")
 			switch kind {
 			case "缺失verifier":
@@ -277,7 +279,7 @@ func TestPKCEAndResourceNegativeCases(t *testing.T) {
 }
 func TestRefreshReuseConcurrentFamilyAndNoExpansion(t *testing.T) {
 	e := setup(t)
-	code := e.code(t, e.p, baseURL+"/api", "access offline_access", true)
+	code := e.code(t, e.p, baseURL+"/api", "workspace app offline_access", true)
 	status, first := e.token(t, exchange(code, baseURL+"/api"))
 	if status != 200 {
 		t.Fatalf("initial %+v", first)
@@ -301,7 +303,7 @@ func TestRefreshReuseConcurrentFamilyAndNoExpansion(t *testing.T) {
 		t.Fatalf("重用未全族吊销: %v", err)
 	}
 	// 新授权的同一刷新并发只能一次成功，重用检测使新值也失效。
-	code = e.code(t, e.p, baseURL+"/api", "access offline_access", true)
+	code = e.code(t, e.p, baseURL+"/api", "workspace:read app:read offline_access", true)
 	_, initial := e.token(t, exchange(code, baseURL+"/api"))
 	start := make(chan struct{})
 	out := make(chan int, 2)
@@ -330,7 +332,7 @@ func TestRefreshReuseConcurrentFamilyAndNoExpansion(t *testing.T) {
 }
 func TestOwnershipRevocationAndCurrentRole(t *testing.T) {
 	e := setup(t)
-	code := e.code(t, e.p, baseURL+"/api", "access", false)
+	code := e.code(t, e.p, baseURL+"/api", "workspace:read app:read", false)
 	_, tokens := e.token(t, exchange(code, baseURL+"/api"))
 	p, err := e.service.Authenticate(context.Background(), tokens.AccessToken, baseURL+"/api")
 	if err != nil {
@@ -363,7 +365,7 @@ func TestOwnershipRevocationAndCurrentRole(t *testing.T) {
 func TestAuthorizeDoesNotTrustHostOrInvalidCallback(t *testing.T) {
 	e := setup(t)
 	for _, kind := range []string{"缺PKCE", "plain", "无state", "回调"} {
-		query := authorizeQuery(baseURL+"/api", "access")
+		query := authorizeQuery(baseURL+"/api", "workspace:read app:read")
 		switch kind {
 		case "缺PKCE":
 			query.Del("code_challenge")
@@ -387,7 +389,7 @@ func TestAuthorizeDoesNotTrustHostOrInvalidCallback(t *testing.T) {
 		t.Fatalf("Host污染元数据:%s", w.Body.String())
 	}
 	anonymous := httptest.NewRecorder()
-	e.service.Authorize(anonymous, request(authorization.Principal{}, "GET", baseURL+"/oauth/authorize?"+authorizeQuery(baseURL+"/api", "access").Encode(), nil))
+	e.service.Authorize(anonymous, request(authorization.Principal{}, "GET", baseURL+"/oauth/authorize?"+authorizeQuery(baseURL+"/api", "workspace:read app:read").Encode(), nil))
 	if !strings.HasPrefix(anonymous.Header().Get("Location"), "/login?return_request=") {
 		t.Fatalf("未保存登录请求:%s", anonymous.Header().Get("Location"))
 	}
@@ -433,7 +435,7 @@ func TestConsentOfflineDeadline(t *testing.T) {
 	}{
 		{true, []string{"7"}, 7 * 24 * time.Hour}, {true, nil, 14 * 24 * time.Hour}, {false, nil, 15 * time.Minute},
 	} {
-		code := e.code(t, e.p, resource, "access offline_access", tc.allow, tc.days...)
+		code := e.code(t, e.p, resource, "workspace:read app:read offline_access", tc.allow, tc.days...)
 		status, tokens := e.token(t, exchange(code, resource))
 		if status != 200 || (tokens.RefreshToken != "") != tc.allow {
 			t.Fatalf("unexpected token response status=%d, offline=%v", status, tc.allow)
@@ -461,10 +463,10 @@ func TestConsentOfflineDeadline(t *testing.T) {
 	}
 }
 
-func (e *environment) codeWithAccess(t *testing.T, p authorization.Principal, resource, scopes string, offline bool, allowWrite string) string {
+func (e *environment) codeWithScopes(t *testing.T, p authorization.Principal, resource, requestedScopes string, grantedScopes []string, offline string) (int, string, ConsentView) {
 	t.Helper()
 	first := httptest.NewRecorder()
-	e.service.Authorize(first, request(p, "GET", baseURL+"/oauth/authorize?"+authorizeQuery(resource, scopes).Encode(), nil))
+	e.service.Authorize(first, request(p, "GET", baseURL+"/oauth/authorize?"+authorizeQuery(resource, requestedScopes).Encode(), nil))
 	if first.Code != http.StatusSeeOther {
 		t.Fatalf("authorize=%d %s", first.Code, first.Body.String())
 	}
@@ -478,91 +480,112 @@ func (e *environment) codeWithAccess(t *testing.T, p authorization.Principal, re
 	if err := json.Unmarshal(viewResponse.Body.Bytes(), &view); err != nil {
 		t.Fatal(err)
 	}
-	form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}}
-	if offline {
-		form.Set("offline_access", "true")
-	}
-	if allowWrite != "" {
-		form.Set("allow_write", allowWrite)
+	form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}, "scope": grantedScopes}
+	if offline != "" {
+		form.Set("offline_access", offline)
 	}
 	consent := httptest.NewRecorder()
 	e.service.Consent(consent, request(p, "POST", baseURL+"/oauth/consent", form))
 	if consent.Code != 302 && consent.Code != 303 {
-		t.Fatalf("consent=%d %s", consent.Code, consent.Body.String())
+		return consent.Code, "", view
 	}
 	redirect, err := url.Parse(consent.Header().Get("Location"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return redirect.Query().Get("code")
+	return consent.Code, redirect.Query().Get("code"), view
 }
 
-func TestOAuthGrantReadOnlyDefaultAndWriteConsent(t *testing.T) {
+func TestOAuthGrantHierarchicalScopesAndConsentRules(t *testing.T) {
 	e := setup(t)
 	resource := baseURL + "/api"
-	for _, tc := range []struct {
-		name       string
-		allowWrite string
-		wantWrite  bool
-		offline    bool
-	}{
-		{name: "default_read_only_offline", allowWrite: "", wantWrite: false, offline: true},
-		{name: "invalid_value_1_fails_closed", allowWrite: "1", wantWrite: false, offline: false},
-		{name: "invalid_value_yes_fails_closed", allowWrite: "yes", wantWrite: false, offline: false},
-		{name: "explicit_write_grant", allowWrite: "true", wantWrite: true, offline: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			code := e.codeWithAccess(t, e.p, resource, "access offline_access", tc.offline, tc.allowWrite)
-			status, tokens := e.token(t, exchange(code, resource))
-			if status != 200 || tokens.AllowWrite == nil || *tokens.AllowWrite != tc.wantWrite {
-				t.Fatalf("token response mismatch: status=%d tokens=%+v wantWrite=%v", status, tokens, tc.wantWrite)
-			}
-			var grant grantRecord
-			if err := e.db.Last(&grant).Error; err != nil {
-				t.Fatal(err)
-			}
-			if grant.AllowWrite != tc.wantWrite {
-				t.Fatalf("grant.AllowWrite=%v want %v", grant.AllowWrite, tc.wantWrite)
-			}
-			wantMeta := "false"
-			if tc.wantWrite {
-				wantMeta = "true"
-			}
-			var auditCount int64
-			if err := e.db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ? AND metadata->>'allowWrite' = ?", "account.oauth.authorize", strconv.FormatInt(grant.ID, 10), wantMeta).Count(&auditCount).Error; err != nil || auditCount != 1 {
-				t.Fatalf("oauth audit mismatch: count=%d err=%v", auditCount, err)
-			}
-			p, err := e.service.Authenticate(context.Background(), tokens.AccessToken, resource)
-			if err != nil || p.ReadOnly == tc.wantWrite {
-				t.Fatalf("principal mismatch: p=%+v err=%v wantWrite=%v", p, err, tc.wantWrite)
-			}
-			connections, err := e.service.ListConnections(context.Background(), e.p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			found := false
-			for _, conn := range connections {
-				if conn.ID == strconv.FormatInt(grant.ID, 10) {
-					found = true
-					if conn.AllowWrite != tc.wantWrite {
-						t.Fatalf("connection AllowWrite=%v want %v", conn.AllowWrite, tc.wantWrite)
-					}
-				}
-			}
-			if !found {
-				t.Fatalf("grant %d missing from ListConnections", grant.ID)
-			}
-			if !tc.offline {
-				return
-			}
-			status, next := e.token(t, refresh(tokens.RefreshToken, resource))
-			if status != 200 || next.AllowWrite == nil || *next.AllowWrite != tc.wantWrite {
-				t.Fatalf("refreshed token response mismatch: status=%d next=%+v wantWrite=%v", status, next, tc.wantWrite)
-			}
-			refreshedPrincipal, err := e.service.Authenticate(context.Background(), next.AccessToken, resource)
-			if err != nil || refreshedPrincipal.ReadOnly == tc.wantWrite {
-				t.Fatalf("refresh changed ReadOnly: p=%+v err=%v wantWrite=%v", refreshedPrincipal, err, tc.wantWrite)
-			}
-		})
+
+	// Non-admin CLI default strips platform and enables offline by default.
+	statusCode, code, view := e.codeWithScopes(t, e.p, resource, "workspace app platform offline_access", []string{authscope.ScopeWorkspaceRead, authscope.ScopeAppRead, authscope.ScopeAppDeploy}, "true")
+	if statusCode != 303 && statusCode != 302 {
+		t.Fatalf("expected redirect, got %d", statusCode)
+	}
+	if !view.DefaultOffline || authscope.HasPlatformScope(view.AllowedScopes) || !slices.Equal(view.DefaultScopes, []string{authscope.ScopeWorkspace, authscope.ScopeApp}) {
+		t.Fatalf("unexpected non-admin consent view: %+v", view)
+	}
+	status, tokens := e.token(t, exchange(code, resource))
+	if status != 200 || tokens.Scope != "workspace:read app:read app:deploy offline_access" {
+		t.Fatalf("token response mismatch: status=%d tokens=%+v", status, tokens)
+	}
+	var grant grantRecord
+	if err := e.db.Last(&grant).Error; err != nil {
+		t.Fatal(err)
+	}
+	wantScopes := []string{authscope.ScopeWorkspaceRead, authscope.ScopeAppRead, authscope.ScopeAppDeploy}
+	if !slices.Equal(authscope.BusinessScopes(grant.Scopes), wantScopes) {
+		t.Fatalf("grant.Scopes=%v want %v", grant.Scopes, wantScopes)
+	}
+	var auditCount int64
+	if err := e.db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ?", "account.oauth.authorize", strconv.FormatInt(grant.ID, 10)).Count(&auditCount).Error; err != nil || auditCount != 1 {
+		t.Fatalf("oauth audit mismatch: count=%d err=%v", auditCount, err)
+	}
+	p, err := e.service.Authenticate(context.Background(), tokens.AccessToken, resource)
+	if err != nil || !p.HasScope(authscope.ScopeAppDeploy) || p.HasScope(authscope.ScopeAppConfig) || p.HasScope(authscope.ScopePlatformRead) {
+		t.Fatalf("principal mismatch: p=%+v err=%v", p, err)
+	}
+	status, next := e.token(t, refresh(tokens.RefreshToken, resource))
+	if status != 200 || next.Scope != tokens.Scope {
+		t.Fatalf("refreshed token mismatch: status=%d next=%+v want=%q", status, next, tokens.Scope)
+	}
+	refreshedPrincipal, err := e.service.Authenticate(context.Background(), next.AccessToken, resource)
+	if err != nil || !slices.Equal(refreshedPrincipal.Scopes, wantScopes) {
+		t.Fatalf("refresh changed scopes: p=%+v err=%v want=%v", refreshedPrincipal, err, wantScopes)
+	}
+
+	// Refreshing with only offline_access (no business scopes) fails without burning the refresh token.
+	zeroBizForm := refresh(next.RefreshToken, resource)
+	zeroBizForm.Set("scope", OfflineAccess)
+	if st, body := e.token(t, zeroBizForm); st != http.StatusBadRequest || body.Error != "invalid_scope" {
+		t.Fatalf("expected invalid_scope for zero business scope refresh, got status=%d body=%+v", st, body)
+	}
+
+	// Refreshing with a scope not granted to this grant fails without burning the refresh token.
+	expandForm := refresh(next.RefreshToken, resource)
+	expandForm.Set("scope", authscope.ScopeAppConfig)
+	if st, body := e.token(t, expandForm); st != http.StatusBadRequest || body.Error != "invalid_scope" {
+		t.Fatalf("expected invalid_scope for expanded refresh scope, got status=%d body=%+v", st, body)
+	}
+
+	// Refreshing with a valid subset succeeds; Principal.Scopes must match the response scope returned by Fosite.
+	subsetForm := refresh(next.RefreshToken, resource)
+	subsetForm.Set("scope", authscope.ScopeAppRead)
+	status, narrowed := e.token(t, subsetForm)
+	if status != http.StatusOK || narrowed.AccessToken == "" {
+		t.Fatalf("subset refresh failed: status=%d body=%+v", status, narrowed)
+	}
+	wantNarrowed, err := authscope.Canonicalize(authscope.BusinessScopes(splitScopes(narrowed.Scope)))
+	if err != nil {
+		t.Fatalf("canonicalize narrowed scope %q: %v", narrowed.Scope, err)
+	}
+	narrowedPrincipal, err := e.service.Authenticate(context.Background(), narrowed.AccessToken, resource)
+	if err != nil || !slices.Equal(narrowedPrincipal.Scopes, wantNarrowed) {
+		t.Fatalf("refresh principal mismatch: p=%+v want=%v err=%v", narrowedPrincipal, wantNarrowed, err)
+	}
+
+	// Non-admin trying to escalate to platform scope is denied.
+	if st, _, _ := e.codeWithScopes(t, e.p, resource, "workspace app", []string{authscope.ScopePlatformRead}, ""); st != 403 {
+		t.Fatalf("expected 403 for platform escalation, got %d", st)
+	}
+
+	// Invalid offline_access values are rejected strictly.
+	for _, badOffline := range []string{"1", "yes"} {
+		if st, _, _ := e.codeWithScopes(t, e.p, resource, "workspace app offline_access", []string{authscope.ScopeAppRead}, badOffline); st != 403 {
+			t.Fatalf("expected 403 for invalid offline_access=%q, got %d", badOffline, st)
+		}
+	}
+
+	// Admin consent retains platform scopes when requested.
+	st, adminCode, adminView := e.codeWithScopes(t, e.root, resource, "workspace app platform", []string{authscope.ScopePlatformRead}, "")
+	if st != 303 && st != 302 || !authscope.HasPlatformScope(adminView.AllowedScopes) {
+		t.Fatalf("admin consent failed: status=%d view=%+v", st, adminView)
+	}
+	status, adminTok := e.token(t, exchange(adminCode, resource))
+	if status != 200 || adminTok.Scope != "platform:read" {
+		t.Fatalf("admin token mismatch: status=%d tok=%+v", status, adminTok)
 	}
 }

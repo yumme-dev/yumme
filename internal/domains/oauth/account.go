@@ -11,6 +11,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"gorm.io/gorm"
 )
 
@@ -21,14 +22,13 @@ import (
 const cimdClientRetention = 24 * time.Hour
 
 type Connection struct {
-	AllowWrite bool      `json:"allowWrite"`
-	ID         string    `json:"id"`
-	ClientID   string    `json:"clientId"`
-	Resource   string    `json:"resource"`
-	Scopes     []string  `json:"scopes"`
-	CreatedAt  time.Time `json:"createdAt"`
-	ExpiresAt  time.Time `json:"expiresAt"`
-	Revoked    bool      `json:"revoked"`
+	ID        string    `json:"id"`
+	ClientID  string    `json:"clientId"`
+	Resource  string    `json:"resource"`
+	Scopes    []string  `json:"scopes"`
+	CreatedAt time.Time `json:"createdAt"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	Revoked   bool      `json:"revoked"`
 }
 
 type connectionRecord struct {
@@ -48,7 +48,7 @@ func (s *Service) ListConnections(ctx context.Context, p authorization.Principal
 		}
 		for _, row := range grants {
 			value := row.Grant
-			result = append(result, Connection{AllowWrite: value.AllowWrite, ID: strconv.FormatInt(value.ID, 10), ClientID: row.ClientProtocol, Resource: value.Resource, Scopes: value.Scopes, CreatedAt: value.CreatedAt, ExpiresAt: value.ExpiresAt, Revoked: value.RevokedAt != nil})
+			result = append(result, Connection{ID: strconv.FormatInt(value.ID, 10), ClientID: row.ClientProtocol, Resource: value.Resource, Scopes: value.Scopes, CreatedAt: value.CreatedAt, ExpiresAt: value.ExpiresAt, Revoked: value.RevokedAt != nil})
 		}
 		return nil
 	})
@@ -104,11 +104,11 @@ func (s *Service) SetClientActive(ctx context.Context, p authorization.Principal
 
 func (s *Service) Metadata(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"issuer": s.base, "authorization_endpoint": s.base + "/oauth/authorize", "token_endpoint": s.base + "/oauth/token", "revocation_endpoint": s.base + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "token_endpoint_auth_methods_supported": []string{"none"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{authorization.OAuthAccessScope, OfflineAccess}, "authorization_response_iss_parameter_supported": true, "client_id_metadata_document_supported": true})
+	_ = json.NewEncoder(w).Encode(map[string]any{"issuer": s.base, "authorization_endpoint": s.base + "/oauth/authorize", "token_endpoint": s.base + "/oauth/token", "revocation_endpoint": s.base + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "token_endpoint_auth_methods_supported": []string{"none"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": authscope.OAuthSupportedScopes(), "authorization_response_iss_parameter_supported": true, "client_id_metadata_document_supported": true})
 }
 func (s *Service) ProtectedResourceMetadata(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"resource": s.base + "/mcp", "authorization_servers": []string{s.base}, "scopes_supported": []string{authorization.OAuthAccessScope, OfflineAccess}, "bearer_methods_supported": []string{"header"}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"resource": s.base + "/mcp", "authorization_servers": []string{s.base}, "scopes_supported": authscope.OAuthSupportedScopes(), "bearer_methods_supported": []string{"header"}})
 }
 func (s *Service) WWWAuthenticate() string {
 	return fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp"`, s.base)

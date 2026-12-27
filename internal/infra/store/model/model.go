@@ -170,12 +170,12 @@ type ApplicationMember struct {
 func (ApplicationMember) TableName() string { return "application_members" }
 
 type AccessToken struct {
-	AllowWrite  bool       `gorm:"column:allow_write"`
 	ID          string     `gorm:"column:id;primaryKey;autoIncrement"`
 	UserID      string     `gorm:"column:user_id"`
 	Name        string     `gorm:"column:name"`
 	TokenHash   string     `gorm:"column:token_hash" json:"-"`
 	AuthVersion int64      `gorm:"column:auth_version"`
+	Scopes      []string   `gorm:"column:scopes;type:jsonb;serializer:json"`
 	ExpiresAt   time.Time  `gorm:"column:expires_at"`
 	RevokedAt   *time.Time `gorm:"column:revoked_at"`
 	CreatedAt   time.Time  `gorm:"column:created_at"`

@@ -196,7 +196,7 @@ func TestContentPrivateKeyDetection(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root, options := fixture(t)
 			// 让标记横跨常用复制块的边界，验证不能只检查每块内部。
-			put(t, root, name, strings.Repeat("x", 32*1024-8)+"-----BEGIN OPENSSH PRIVATE KEY-----\nsecret", 0644)
+			put(t, root, name, strings.Repeat("x", 32*1024-8)+"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==", 0644)
 			if _, err := Preview(context.Background(), options); !errors.Is(err, ErrSensitive) {
 				t.Fatalf("预览未拒绝私钥: %v", err)
 			}
@@ -316,7 +316,7 @@ func TestRejectArchivePathsTypesAndDuplicates(t *testing.T) {
 		{"设备", archiveItem{name: "device", kind: tar.TypeChar}, ErrUnsupported},
 		{"FIFO", archiveItem{name: "fifo", kind: tar.TypeFifo}, ErrUnsupported},
 		{"秘密文件", archiveItem{name: ".env", body: "secret"}, ErrSensitive},
-		{"秘密内容", archiveItem{name: "unknown", body: "-----BEGIN RSA PRIVATE KEY-----\nYWJj"}, ErrSensitive},
+		{"秘密内容", archiveItem{name: "unknown", body: "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAv3J0bW15LXN5bnRoZXRpYy1rZXk="}, ErrSensitive},
 		{"重复Dockerfile", archiveItem{name: "./Dockerfile", body: "FROM scratch"}, ErrDuplicate},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -450,7 +450,7 @@ func TestImplicitDirectoriesConsumeEntryBudget(t *testing.T) {
 
 func TestPrivateMarkerAcrossWrites(t *testing.T) {
 	scanner := &privateScanner{}
-	for _, part := range []string{"prefix-----BEGIN OPEN", "SSH PRIVATE KEY-----\nsecret"} {
+	for _, part := range []string{"prefix-----BEGIN OPEN", "SSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ=="} {
 		if _, err := io.WriteString(scanner, part); err != nil {
 			t.Fatal(err)
 		}
@@ -609,6 +609,7 @@ func TestPrivateMarkerLiterals(t *testing.T) {
 	}
 	put(t, root, "example.go", `const header = "-----BEGIN PRIVATE KEY-----"`, 0644)
 	put(t, root, "marker", "-----BEGIN PRIVATE KEY-----\n", 0644)
+	put(t, root, "README.md", "Do not commit:\n-----BEGIN RSA PRIVATE KEY-----\nyour private key here\n", 0644)
 	data, _ := archive(t, options)
 	if _, err := Inspect(context.Background(), bytes.NewReader(data), ArchiveOptions{}); err != nil {
 		t.Fatal(err)
@@ -617,15 +618,38 @@ func TestPrivateMarkerLiterals(t *testing.T) {
 
 func TestPrivatePayloadAcrossWrites(t *testing.T) {
 	for _, marker := range privateMarkers {
-		for _, body := range []string{"\r\n  ABCDEF", "\nProc-Type: 4,ENCRYPTED", `\n` + strings.Repeat("A", 32), strings.Repeat("B", 32)} {
+		for _, body := range []string{
+			"\r\n  " + strings.Repeat("A", 32),
+			"\nProc-Type: 4,ENCRYPTED",
+			"\nVersion: GnuPG v2",
+			"\nYWJj\n-----END PRIVATE KEY-----",
+			`\n` + strings.Repeat("A", 32),
+			strings.Repeat("B", 32),
+		} {
 			var scanner privateScanner
 			for _, b := range append(bytes.Clone(marker), body...) {
 				_, _ = scanner.Write([]byte{b})
 			}
 			if !scanner.found {
-				t.Fatalf("missed payload after %s", marker)
+				t.Fatalf("missed payload after %s: %q", marker, body)
 			}
 		}
+	}
+}
+
+func TestGitIgnoreEscapes(t *testing.T) {
+	root, options := fixture(t)
+	put(t, root, ".gitignore", "\\#hashfile\n\\!bangfile\ntrail\\ \n", 0644)
+	put(t, root, "#hashfile", "secret", 0644)
+	put(t, root, "!bangfile", "secret", 0644)
+	put(t, root, "trail ", "secret", 0644)
+	put(t, root, "keep.txt", "ok", 0644)
+	result, err := Preview(context.Background(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contains(result, "#hashfile") || contains(result, "!bangfile") || contains(result, "trail ") || !contains(result, "keep.txt") {
+		t.Fatalf("unexpected preview entries: %v", paths(result))
 	}
 }
 

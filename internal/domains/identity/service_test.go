@@ -11,6 +11,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"gorm.io/gorm"
 )
 
@@ -79,7 +80,7 @@ func TestTokenLifecycleRevocationAndOwner(t *testing.T) {
 	if _, err := f.service.CreateToken(ctx, f.admin, CreateTokenInput{Name: "   "}); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("空名称未被拒绝: %v", err)
 	}
-	created, err := f.service.CreateToken(ctx, f.viewer, CreateTokenInput{AllowWrite: true, Name: "viewer-pat"})
+	created, err := f.service.CreateToken(ctx, f.viewer, CreateTokenInput{Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp}, Name: "viewer-pat"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +356,8 @@ func TestSetUserInstanceAdminAndRealtimePermissions(t *testing.T) {
 		t.Fatalf("取消最后一位全局管理员未返回冲突: %v", err)
 	}
 
-	// 普通成员既有 PAT 初始无全局管理员权限；设为全局管理员后无需重新签发即可实时生效。
+	// A PAT minted before promotion carries only non-platform scopes and must
+	// not escalate when the user becomes an instance admin.
 	created, err := f.service.CreateToken(ctx, f.viewer, CreateTokenInput{Name: "member-pat"})
 	if err != nil {
 		t.Fatal(err)
@@ -368,6 +370,15 @@ func TestSetUserInstanceAdminAndRealtimePermissions(t *testing.T) {
 		t.Fatalf("普通成员 PAT 不应具备全局管理权限: %v", err)
 	}
 
+	adminCreated, err := f.service.CreateToken(ctx, f.admin, CreateTokenInput{Name: "admin-platform-read-pat", Scopes: []string{authscope.ScopePlatformRead}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminPAT, err := f.service.AuthenticatePAT(ctx, adminCreated.Plaintext, "https://example.test/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if err := f.service.SetUserInstanceAdmin(ctx, f.admin, f.viewer.UserID, true); err != nil {
 		t.Fatalf("授予全局管理员失败: %v", err)
 	}
@@ -375,9 +386,23 @@ func TestSetUserInstanceAdminAndRealtimePermissions(t *testing.T) {
 	if err := f.service.SetUserInstanceAdmin(ctx, f.admin, f.viewer.UserID, true); err != nil {
 		t.Fatalf("幂等授予失败: %v", err)
 	}
-	users, err := f.service.ListUsers(ctx, memberPAT)
+	if _, err := f.service.ListUsers(ctx, memberPAT); !errors.Is(err, authorization.ErrScopeDenied) {
+		t.Fatalf("提权后既有无 platform:read PAT 不应越权访问全局用户列表: %v", err)
+	}
+	users, err := f.service.ListUsers(ctx, f.viewer)
 	if err != nil || len(users) < 2 {
-		t.Fatalf("提权后既有 PAT 未实时获得全局权限: users=%d err=%v", len(users), err)
+		t.Fatalf("提权后会话未实时获得全局权限: users=%d err=%v", len(users), err)
+	}
+	promotedCreated, err := f.service.CreateToken(ctx, f.viewer, CreateTokenInput{Name: "viewer-platform-read-pat", Scopes: []string{authscope.ScopePlatformRead}})
+	if err != nil {
+		t.Fatalf("提权后签发 platform:read PAT 失败: %v", err)
+	}
+	promotedPAT, err := f.service.AuthenticatePAT(ctx, promotedCreated.Plaintext, "https://example.test/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users, err := f.service.ListUsers(ctx, promotedPAT); err != nil || len(users) < 2 {
+		t.Fatalf("提权后新签发 platform:read PAT 无法访问全局用户列表: users=%d err=%v", len(users), err)
 	}
 	var auditCount int64
 	if err := f.db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ?", "instance.user.admin", f.viewer.UserID).Count(&auditCount).Error; err != nil || auditCount != 1 {
@@ -390,6 +415,9 @@ func TestSetUserInstanceAdminAndRealtimePermissions(t *testing.T) {
 	}
 	if _, err := f.service.ListUsers(ctx, f.admin); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("取消身份后仍可访问全局用户列表: %v", err)
+	}
+	if _, err := f.service.ListUsers(ctx, adminPAT); !errors.Is(err, authorization.ErrDenied) {
+		t.Fatalf("取消身份后原 platform:read PAT 仍可访问全局用户列表: %v", err)
 	}
 	currentAdmin, err := f.service.Current(ctx, f.admin)
 	if err != nil || currentAdmin.InstanceAdmin {
@@ -405,76 +433,95 @@ func TestSetUserInstanceAdminAndRealtimePermissions(t *testing.T) {
 	}
 }
 
-func TestReadOnlyAndReadWritePATBoundaries(t *testing.T) {
+func TestHierarchicalPATBoundaries(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 
-	// Default PAT is read-only even for an instance admin.
+	// Default PAT uses read-only scopes even for an instance admin.
 	roCreated, err := f.service.CreateToken(ctx, f.admin, CreateTokenInput{Name: "admin-ro"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if roCreated.Token.AllowWrite {
+	if len(roCreated.Token.Scopes) != 2 || roCreated.Token.Scopes[0] != authscope.ScopeWorkspaceRead || roCreated.Token.Scopes[1] != authscope.ScopeAppRead {
 		t.Fatalf("expected default PAT to be read-only: %+v", roCreated.Token)
 	}
 	listed, err := f.service.ListTokens(ctx, f.admin)
-	if err != nil || len(listed) != 1 || listed[0].AllowWrite {
-		t.Fatalf("expected ListTokens to preserve AllowWrite=false: %+v %v", listed, err)
+	if err != nil || len(listed) != 1 || len(listed[0].Scopes) != 2 {
+		t.Fatalf("expected ListTokens to preserve scopes: %+v %v", listed, err)
 	}
 	var roAuditCount int64
-	if err := f.db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ? AND metadata->>'allowWrite' = 'false'", "account.token.create", roCreated.Token.ID).Count(&roAuditCount).Error; err != nil || roAuditCount != 1 {
+	if err := f.db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ? AND metadata->'scopes' = '[\"workspace:read\",\"app:read\"]'::jsonb", "account.token.create", roCreated.Token.ID).Count(&roAuditCount).Error; err != nil || roAuditCount != 1 {
 		t.Fatalf("read-only PAT audit mismatch: count=%d err=%v", roAuditCount, err)
 	}
 	roPrincipal, err := f.service.AuthenticatePAT(ctx, roCreated.Plaintext, "https://example.test/api")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !roPrincipal.ReadOnly || !roPrincipal.InstanceAdmin {
+	if !roPrincipal.InstanceAdmin || roPrincipal.HasScope(authscope.ScopeAppDeploy) || roPrincipal.HasScope(authscope.ScopePlatformRead) {
 		t.Fatalf("unexpected read-only principal: %+v", roPrincipal)
 	}
 	if err := f.access.Do(ctx, roPrincipal, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := f.access.Application(tx, current, "201", "301", authorization.BuildRead); err != nil {
 			return err
 		}
-		if _, _, err := f.access.Application(tx, current, "201", "301", authorization.BuildWrite); !errors.Is(err, authorization.ErrNotFound) {
+		if _, _, err := f.access.Application(tx, current, "201", "301", authorization.BuildWrite); !errors.Is(err, authorization.ErrScopeDenied) {
 			t.Fatalf("read-only PAT allowed BuildWrite: %v", err)
 		}
-		if _, _, err := f.access.Application(tx, current, "201", "301", authorization.ConfigWrite); !errors.Is(err, authorization.ErrNotFound) {
+		if _, _, err := f.access.Application(tx, current, "201", "301", authorization.ConfigWrite); !errors.Is(err, authorization.ErrScopeDenied) {
 			t.Fatalf("read-only PAT allowed ConfigWrite: %v", err)
+		}
+		if err := f.access.RequireInstance(current); !errors.Is(err, authorization.ErrScopeDenied) {
+			t.Fatalf("read-only admin PAT allowed RequireInstance: %v", err)
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("read-only PAT BuildRead failed: %v", err)
 	}
 
-	// Admin write PAT enables write actions.
-	rwCreated, err := f.service.CreateToken(ctx, f.admin, CreateTokenInput{Name: "admin-rw", AllowWrite: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !rwCreated.Token.AllowWrite {
-		t.Fatalf("expected write PAT AllowWrite=true: %+v", rwCreated.Token)
-	}
-	var rwAuditCount int64
-	if err := f.db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ? AND metadata->>'allowWrite' = 'true'", "account.token.create", rwCreated.Token.ID).Count(&rwAuditCount).Error; err != nil || rwAuditCount != 1 {
-		t.Fatalf("write PAT audit mismatch: count=%d err=%v", rwAuditCount, err)
-	}
-	rwPrincipal, err := f.service.AuthenticatePAT(ctx, rwCreated.Plaintext, "https://example.test/api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rwPrincipal.ReadOnly {
-		t.Fatalf("expected write PAT ReadOnly=false: %+v", rwPrincipal)
-	}
-	if err := f.access.Do(ctx, rwPrincipal, false, func(tx *gorm.DB, current authorization.Principal) error {
-		_, _, err := f.access.Application(tx, current, "201", "301", authorization.BuildWrite)
-		return err
-	}); err != nil {
-		t.Fatalf("admin write PAT denied BuildWrite: %v", err)
+	// Non-admin cannot mint platform scopes.
+	if _, err := f.service.CreateToken(ctx, f.viewer, CreateTokenInput{Name: "viewer-platform", Scopes: []string{authscope.ScopePlatformRead}}); !errors.Is(err, authorization.ErrDenied) {
+		t.Fatalf("non-admin minted platform PAT: %v", err)
 	}
 
-	// Viewer write PAT cannot exceed the viewer role (intersection semantics).
-	viewerRW, err := f.service.CreateToken(ctx, f.viewer, CreateTokenInput{Name: "viewer-rw", AllowWrite: true})
+	// CI/CD token can deploy but cannot manage app, config, or platform.
+	ciCreated, err := f.service.CreateToken(ctx, f.admin, CreateTokenInput{Name: "admin-ci", Scopes: []string{authscope.ScopeWorkspaceRead, authscope.ScopeAppRead, authscope.ScopeAppDeploy}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciPrincipal, err := f.service.AuthenticatePAT(ctx, ciCreated.Plaintext, "https://example.test/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.access.Do(ctx, ciPrincipal, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if _, _, err := f.access.Application(tx, current, "201", "301", authorization.BuildWrite); err != nil {
+			return err
+		}
+		if _, _, err := f.access.Application(tx, current, "201", "301", authorization.ConfigWrite); !errors.Is(err, authorization.ErrScopeDenied) {
+			t.Fatalf("CI PAT allowed ConfigWrite: %v", err)
+		}
+		if err := f.access.RequireInstance(current); !errors.Is(err, authorization.ErrScopeDenied) {
+			t.Fatalf("CI PAT allowed RequireInstance: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("CI PAT BuildWrite failed: %v", err)
+	}
+
+	// Admin full workspace+app PAT still cannot perform platform:write.
+	devCreated, err := f.service.CreateToken(ctx, f.admin, CreateTokenInput{Name: "admin-ws-app", Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devPrincipal, err := f.service.AuthenticatePAT(ctx, devCreated.Plaintext, "https://example.test/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.access.RequireInstance(devPrincipal); !errors.Is(err, authorization.ErrScopeDenied) {
+		t.Fatalf("workspace+app admin PAT allowed platform:write: %v", err)
+	}
+
+	// Viewer full workspace+app PAT still cannot exceed the viewer role.
+	viewerRW, err := f.service.CreateToken(ctx, f.viewer, CreateTokenInput{Name: "viewer-rw", Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,13 +529,13 @@ func TestReadOnlyAndReadWritePATBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if viewerPrincipal.ReadOnly {
-		t.Fatalf("expected viewer write PAT ReadOnly=false: %+v", viewerPrincipal)
+	if !viewerPrincipal.HasScope(authscope.ScopeAppDeploy) {
+		t.Fatalf("expected viewer PAT to carry app:deploy scope: %+v", viewerPrincipal)
 	}
 	if err := f.access.Do(ctx, viewerPrincipal, false, func(tx *gorm.DB, current authorization.Principal) error {
 		_, _, err := f.access.Application(tx, current, "201", "301", authorization.BuildWrite)
 		return err
-	}); !errors.Is(err, authorization.ErrNotFound) {
-		t.Fatalf("viewer write PAT exceeded role: %v", err)
+	}); !errors.Is(err, authorization.ErrNotFound) || errors.Is(err, authorization.ErrScopeDenied) {
+		t.Fatalf("viewer write PAT should fail role check with ErrNotFound, got %v", err)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/objectstore"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"github.com/yumme-dev/yumme/internal/lib/cronexpr"
 	"github.com/yumme-dev/yumme/internal/lib/security"
@@ -300,7 +301,7 @@ func nextRunAfter(expr string, now time.Time) (*time.Time, error) {
 func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID string, input SavePolicyInput) (PolicyView, error) {
 	var out PolicyView
 	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		application, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeWrite)
+		application, _, err := s.access.ApplicationWithScope(tx, current, workspaceID, applicationID, authorization.RuntimeWrite, authscope.ScopeAppConfig)
 		if err != nil {
 			return err
 		}
@@ -382,7 +383,7 @@ func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, wor
 func (s *Service) CreateBackup(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID string) (BackupView, error) {
 	var out BackupView
 	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		application, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeWrite)
+		application, _, err := s.access.ApplicationWithScope(tx, current, workspaceID, applicationID, authorization.RuntimeWrite, authscope.ScopeAppConfig)
 		if err != nil {
 			return err
 		}
@@ -480,7 +481,7 @@ func (s *Service) DeleteBackup(ctx context.Context, p authorization.Principal, w
 	var objectKey string
 	var actorID string
 	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeWrite); err != nil {
+		if _, _, err := s.access.ApplicationWithScope(tx, current, workspaceID, applicationID, authorization.RuntimeWrite, authscope.ScopeAppConfig); err != nil {
 			return err
 		}
 		if _, err := lockApplication(tx, workspaceID, applicationID); err != nil {
@@ -548,7 +549,7 @@ func (s *Service) CreateRestore(ctx context.Context, p authorization.Principal, 
 	}
 	var out RestoreView
 	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		application, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeWrite)
+		application, _, err := s.access.ApplicationWithScope(tx, current, workspaceID, applicationID, authorization.RuntimeWrite, authscope.ScopeAppConfig)
 		if err != nil {
 			return err
 		}

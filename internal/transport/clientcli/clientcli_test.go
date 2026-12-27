@@ -218,7 +218,7 @@ func testOAuthLogin(t *testing.T, requestOffline, grantOffline bool, flags ...st
 				_, _ = io.WriteString(w, `{"access_token":"oauth-access","token_type":"Bearer","expires_in":900}`)
 				return
 			}
-			_, _ = io.WriteString(w, `{"access_token":"oauth-access","token_type":"Bearer","expires_in":3600,"refresh_token":"oauth-refresh","offline_expires_at":"2030-01-01T00:00:00Z","allow_write":false}`)
+			_, _ = io.WriteString(w, `{"access_token":"oauth-access","token_type":"Bearer","expires_in":3600,"refresh_token":"oauth-refresh","offline_expires_at":"2030-01-01T00:00:00Z","scope":"workspace app offline_access"}`)
 		case "refresh_token":
 			refreshes.Add(1)
 			if r.Form.Get("refresh_token") != "oauth-refresh" {
@@ -255,7 +255,7 @@ func testOAuthLogin(t *testing.T, requestOffline, grantOffline bool, flags ...st
 		t.Fatal(err)
 	}
 	q := authURL.Query()
-	wantScope := "access"
+	wantScope := "workspace app"
 	if requestOffline {
 		wantScope += " offline_access"
 	}
@@ -307,8 +307,8 @@ func testOAuthLogin(t *testing.T, requestOffline, grantOffline bool, flags ...st
 	if strings.Contains(out.String(), "offline_expires_at") != grantOffline {
 		t.Fatal("unexpected offline expiry")
 	}
-	if grantOffline && !strings.Contains(out.String(), `"access":"read"`) {
-		t.Fatalf("expected access=read in login output, got %s", out.String())
+	if grantOffline && !strings.Contains(out.String(), `"scopes":["workspace","app","offline_access"]`) {
+		t.Fatalf("expected scopes in login output, got %s", out.String())
 	}
 	if strings.Contains(out.String(), "oauth-access") || strings.Contains(out.String(), "oauth-refresh") {
 		t.Fatal("token leaked")

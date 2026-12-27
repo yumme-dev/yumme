@@ -19,6 +19,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/identity"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -103,7 +104,7 @@ func NewService(db *gorm.DB, access *authorization.Access, identityService *iden
 		}
 	}
 	service.store = &storage{db: db, ephemeral: service.ephemeral}
-	configuration := &fosite.Config{GlobalSecret: bytes.Clone(config.HMACSecret), AccessTokenLifespan: accessLifetime, AuthorizeCodeLifespan: 5 * time.Minute, RefreshTokenLifespan: MaxOfflineDays * 24 * time.Hour, EnforcePKCE: true, EnforcePKCEForPublicClients: true, RefreshTokenScopes: []string{OfflineAccess}, MinParameterEntropy: 16, ScopeStrategy: fosite.ExactScopeStrategy, AudienceMatchingStrategy: fosite.ExactAudienceMatchingStrategy, SanitationWhiteList: []string{"code_challenge", "code_challenge_method", "redirect_uri", "resource"}, RedirectSecureChecker: func(_ context.Context, u *url.URL) bool {
+	configuration := &fosite.Config{GlobalSecret: bytes.Clone(config.HMACSecret), AccessTokenLifespan: accessLifetime, AuthorizeCodeLifespan: 5 * time.Minute, RefreshTokenLifespan: MaxOfflineDays * 24 * time.Hour, EnforcePKCE: true, EnforcePKCEForPublicClients: true, RefreshTokenScopes: []string{OfflineAccess}, MinParameterEntropy: 16, ScopeStrategy: authscope.FositeScopeStrategy, AudienceMatchingStrategy: fosite.ExactAudienceMatchingStrategy, SanitationWhiteList: []string{"code_challenge", "code_challenge_method", "redirect_uri", "resource"}, RedirectSecureChecker: func(_ context.Context, u *url.URL) bool {
 		return u.Scheme == "https" || u.Scheme == "http" && isLoopback(u.Hostname())
 	}}
 	strategy := compose.NewOAuth2HMACStrategy(configuration)
@@ -112,7 +113,7 @@ func NewService(db *gorm.DB, access *authorization.Access, identityService *iden
 	service.strategy = strategy
 	// The first-party CLI is a public client with no embedded client secret;
 	// Fosite matches the loopback port per RFC8252.
-	client := clientRecord{ClientID: CLIClientID, Name: "Yumme CLI", Source: clientSourceManual, RedirectURIs: []string{"http://127.0.0.1/callback", "http://[::1]/callback"}, Scopes: []string{authorization.OAuthAccessScope, OfflineAccess}, Resources: []string{base + "/api"}, Active: true}
+	client := clientRecord{ClientID: CLIClientID, Name: "Yumme CLI", Source: clientSourceManual, RedirectURIs: []string{"http://127.0.0.1/callback", "http://[::1]/callback"}, Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp, authscope.ScopePlatform, OfflineAccess}, Resources: []string{base + "/api"}, Active: true}
 	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&client).Error; err != nil {
 		return nil, err
 	}
@@ -146,11 +147,11 @@ func (s *Service) checkGrant(tx *gorm.DB, grant grantRecord) error {
 	if !slices.Contains(client.Resources, grant.Resource) {
 		return authorization.ErrUnauthenticated
 	}
-	if !slices.Contains(grant.Scopes, authorization.OAuthAccessScope) {
+	if len(authscope.BusinessScopes(grant.Scopes)) == 0 {
 		return authorization.ErrUnauthenticated
 	}
 	for _, scope := range grant.Scopes {
-		if !slices.Contains(client.Scopes, scope) {
+		if !authscope.FositeScopeStrategy(client.Scopes, scope) {
 			return authorization.ErrUnauthenticated
 		}
 	}
@@ -172,12 +173,20 @@ func (s *Service) VerifyPrincipal(tx *gorm.DB, supplied authorization.Principal)
 	if err := s.checkGrant(tx, grant); err != nil {
 		return authorization.Principal{}, err
 	}
+	grantBusiness, err := authscope.Canonicalize(authscope.BusinessScopes(grant.Scopes))
+	if err != nil {
+		return authorization.Principal{}, authorization.ErrUnauthenticated
+	}
 	ctx := context.WithValue(tx.Statement.Context, txKey{}, &transaction{db: tx})
 	req, err := s.store.GetAccessTokenSession(ctx, supplied.OAuthTokenSignature, &session{})
 	if err != nil || parseResourceID(req.GetID()) != grant.ID || !req.GetSession().GetExpiresAt(fosite.AccessToken).After(time.Now()) {
 		return authorization.Principal{}, authorization.ErrUnauthenticated
 	}
-	return authorization.Principal{AuthKind: "oauth", ReadOnly: !grant.AllowWrite, UserID: strconv.FormatInt(grant.UserID, 10), AuthVersion: grant.AuthVersion, Audience: grant.Resource, OAuthGrantID: strconv.FormatInt(grant.ID, 10), OAuthTokenSignature: supplied.OAuthTokenSignature}, nil
+	tokenScopes, err := authscope.Canonicalize(authscope.BusinessScopes(req.GetGrantedScopes()))
+	if err != nil || !authscope.SatisfiesAll(grantBusiness, tokenScopes) {
+		return authorization.Principal{}, authorization.ErrUnauthenticated
+	}
+	return authorization.Principal{AuthKind: "oauth", Scopes: tokenScopes, UserID: strconv.FormatInt(grant.UserID, 10), AuthVersion: grant.AuthVersion, Audience: grant.Resource, OAuthGrantID: strconv.FormatInt(grant.ID, 10), OAuthTokenSignature: supplied.OAuthTokenSignature}, nil
 }
 func (s *Service) Authenticate(ctx context.Context, bearer, expectedResource string) (authorization.Principal, error) {
 	if len(bearer) > 4096 || bearer == "" {

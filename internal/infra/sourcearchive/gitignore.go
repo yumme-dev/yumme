@@ -33,15 +33,17 @@ func (rules gitIgnore) load(root *os.Root, dir string) (gitIgnore, error) {
 	base := strings.TrimSuffix(name, ".gitignore")
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	for raw := range strings.Lines(string(data)) {
-		line := strings.TrimRight(raw, "\r\n")
-		for strings.HasSuffix(line, " ") && !strings.HasSuffix(line, `\ `) {
-			line = strings.TrimSuffix(line, " ")
-		}
+		line := trimGitTrailingSpaces(strings.TrimRight(raw, "\r\n"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		pattern, negate := strings.CutPrefix(line, "!")
-		pattern, dirOnly := strings.CutSuffix(pattern, "/")
+		negate := false
+		if strings.HasPrefix(line, `\#`) || strings.HasPrefix(line, `\!`) {
+			line = line[1:]
+		} else {
+			line, negate = strings.CutPrefix(line, "!")
+		}
+		pattern, dirOnly := strings.CutSuffix(line, "/")
 		basename := !strings.Contains(pattern, "/")
 		pattern = strings.TrimPrefix(pattern, "/")
 		if pattern == "" {
@@ -55,6 +57,24 @@ func (rules gitIgnore) load(root *os.Root, dir string) (gitIgnore, error) {
 		rules = append(rules, gitRule{base: base, pattern: pattern, dirOnly: dirOnly, basename: basename, negate: negate})
 	}
 	return rules, nil
+}
+
+// trimGitTrailingSpaces removes unescaped trailing spaces and unescapes a
+// trailing "\ " sequence per gitignore semantics.
+func trimGitTrailingSpaces(line string) string {
+	end := len(line)
+	for end > 0 && line[end-1] == ' ' {
+		backslashes := 0
+		for i := end - 2; i >= 0 && line[i] == '\\'; i-- {
+			backslashes++
+		}
+		if backslashes%2 == 1 {
+			// Remove the single escaping backslash before this trailing space.
+			return line[:end-2] + " "
+		}
+		end--
+	}
+	return line[:end]
 }
 
 func (rules gitIgnore) ignored(name string, dir bool) bool {

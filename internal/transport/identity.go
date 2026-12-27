@@ -92,7 +92,7 @@ func optionalTimestamp(value *time.Time) string {
 	return timestamp(*value)
 }
 func tokenMessage(value identity.TokenView) *platformv1.AccessToken {
-	return &platformv1.AccessToken{AllowWrite: value.AllowWrite, Id: value.ID, Name: value.Name, ExpiresAt: timestamp(value.ExpiresAt), CreatedAt: timestamp(value.CreatedAt), RevokedAt: optionalTimestamp(value.RevokedAt), LastUsedAt: optionalTimestamp(value.LastUsedAt)}
+	return &platformv1.AccessToken{Id: value.ID, Name: value.Name, ExpiresAt: timestamp(value.ExpiresAt), CreatedAt: timestamp(value.CreatedAt), RevokedAt: optionalTimestamp(value.RevokedAt), LastUsedAt: optionalTimestamp(value.LastUsedAt), Scopes: value.Scopes}
 }
 
 func RPCError(log *zap.Logger, err error) error {
@@ -100,9 +100,12 @@ func RPCError(log *zap.Logger, err error) error {
 		return nil
 	}
 	var pgError *pgconn.PgError
+	var scopeErr authorization.ScopeDeniedError
 	switch {
 	case errors.Is(err, authorization.ErrUnauthenticated), errors.Is(err, identity.ErrCredentials):
 		return connect.NewError(connect.CodeUnauthenticated, errors.New("账号、密码或登录凭证无效"))
+	case errors.As(err, &scopeErr):
+		return connect.NewError(connect.CodePermissionDenied, scopeErr)
 	case errors.Is(err, authorization.ErrDenied):
 		return connect.NewError(connect.CodePermissionDenied, authorization.ErrDenied)
 	case errors.Is(err, authorization.ErrNotFound):
@@ -227,7 +230,7 @@ func (h *IdentityHandler) CreateAccessToken(ctx context.Context, req *connect.Re
 			return nil, RPCError(h.Log, authorization.ErrInvalid)
 		}
 	}
-	value, err := h.Service.CreateToken(ctx, p, identity.CreateTokenInput{AllowWrite: req.Msg.AllowWrite, Name: req.Msg.Name, ExpiresAt: expires})
+	value, err := h.Service.CreateToken(ctx, p, identity.CreateTokenInput{Scopes: req.Msg.Scopes, Name: req.Msg.Name, ExpiresAt: expires})
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}

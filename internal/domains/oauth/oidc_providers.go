@@ -385,7 +385,7 @@ func (s *Service) DeleteOIDCProvider(ctx context.Context, p authorization.Princi
 func (s *Service) ListOIDCProviders(ctx context.Context, p authorization.Principal) ([]OIDCProviderView, error) {
 	result := []OIDCProviderView{}
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.access.RequireInstance(current); err != nil {
+		if err := s.access.RequireInstanceRead(current); err != nil {
 			return err
 		}
 		var records []oidcProviderRecord

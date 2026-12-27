@@ -8,7 +8,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
-
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
 )
@@ -118,7 +118,7 @@ func (s *Service) Preview(ctx context.Context, p authorization.Principal, ws, ap
 	var snapshot ArtifactSnapshot
 	var result PreviewResult
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if _, _, err := s.access.Application(tx, current, ws, app, authorization.DeploymentWrite); err != nil {
+		if _, _, err := s.access.ApplicationWithScope(tx, current, ws, app, authorization.DeploymentWrite, authscope.ScopeAppRead); err != nil {
 			return err
 		}
 		env, err := resolveEnvironment(tx, in.EnvironmentID)

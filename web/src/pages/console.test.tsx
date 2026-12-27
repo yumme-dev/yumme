@@ -382,7 +382,9 @@ describe("正式页面权限与作用域", () => {
       const values = method.name === "ListAccessTokens" ? { tokens: [] } : {};
       return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
     });
-    const createToken = vi.spyOn(platform.identity, "createAccessToken").mockResolvedValue({ $typeName: "platform.v1.CreateAccessTokenResponse", plaintext: "ym_pat_just-once" });
+    const createToken = vi.spyOn(platform.identity, "createAccessToken")
+      .mockResolvedValueOnce({ $typeName: "platform.v1.CreateAccessTokenResponse", plaintext: "ym_pat_just-once", token: { $typeName: "platform.v1.AccessToken", id: "1", name: "local-cli", scopes: ["workspace:read", "app:read"], createdAt: "", expiresAt: "", revokedAt: "", lastUsedAt: "" } })
+      .mockResolvedValueOnce({ $typeName: "platform.v1.CreateAccessTokenResponse", plaintext: "ym_pat_ci-once", token: { $typeName: "platform.v1.AccessToken", id: "2", name: "deploy-ci", scopes: ["workspace:read", "app:read", "app:deploy"], createdAt: "", expiresAt: "", revokedAt: "", lastUsedAt: "" } });
     vi.spyOn(platform, "listConnections").mockResolvedValue({ connections: [] });
     const client = mount("/account/tokens");
     const user = userEvent.setup();
@@ -393,7 +395,7 @@ describe("正式页面权限与作用域", () => {
     expect(await screen.findByText("ym_pat_just-once")).toBeTruthy();
     expect(screen.getByRole("button", { name: "复制环境变量" })).toBeTruthy();
     expect(screen.getByText(/当前为只读令牌，只能查询应用、日志和指标/)).toBeTruthy();
-    expect(createToken).toHaveBeenCalledWith(expect.objectContaining({ name: "local-cli", allowWrite: false }));
+    expect(createToken).toHaveBeenCalledWith(expect.objectContaining({ name: "local-cli", scopes: ["workspace:read", "app:read"] }));
     expect(JSON.stringify(client.getQueryCache().getAll().map((query) => query.state.data), (_, value) => typeof value === "bigint" ? value.toString() : value)).not.toContain("ym_pat_just-once");
     await user.click(screen.getByRole("button", { name: "已保存，关闭" }));
     expect(screen.queryByText("ym_pat_just-once")).toBeNull();
@@ -401,10 +403,10 @@ describe("正式页面权限与作用域", () => {
     await user.click(screen.getByRole("button", { name: "创建令牌" }));
     const rwDialog = await screen.findByRole("dialog");
     await user.type(within(rwDialog).getByLabelText("令牌名称"), "deploy-ci");
-    await user.click(within(rwDialog).getByRole("option", { name: "读写" }));
+    await user.click(within(rwDialog).getByRole("button", { name: "CI/CD 构建部署" }));
     await user.click(within(rwDialog).getByRole("button", { name: /^创建令牌$/ }));
-    expect(createToken).toHaveBeenLastCalledWith(expect.objectContaining({ name: "deploy-ci", allowWrite: true }));
-    expect(await screen.findByText(/可在当前账户角色范围内执行构建、部署和配置修改/)).toBeTruthy();
+    expect(createToken).toHaveBeenLastCalledWith(expect.objectContaining({ name: "deploy-ci", scopes: ["workspace:read", "app:read", "app:deploy"] }));
+    expect(await screen.findByText(/已按所选权限范围生效，且受当前账户实时角色限制/)).toBeTruthy();
   });
   it("全局管理用户列表支持编辑并将普通用户设为全局管理员，且保护最后一位正常管理员", async () => {
     vi.spyOn(platform, "externalLoginEnabled").mockResolvedValue(false);

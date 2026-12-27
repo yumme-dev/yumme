@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
+import { ScopeSelector } from "../components/scope-selector";
 import { Button } from "../components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Checkbox } from "../components/ui/checkbox";
 import { Heading, Notice, QueryState } from "../components/console-kit";
 import { useUser } from "../lib/queries";
+import { canonicalizeScopes, hasPlatformScopes } from "../lib/scopes";
 
 type Consent = {
   requestId: string;
@@ -15,8 +17,11 @@ type Consent = {
   clientId: string;
   clientSource: string;
   resource: string;
-  scopes: string[];
+  requestedScopes: string[];
+  allowedScopes: string[];
+  defaultScopes: string[];
   offlineAccess: boolean;
+  defaultOffline: boolean;
   offlineMaxDays: number;
 };
 const validRequest = (value: string) => /^req_[A-Za-z0-9_-]{20,100}$/.test(value);
@@ -26,8 +31,7 @@ export function OAuthConsentPage() {
   const search = useSearch({ strict: false }) as { request_id?: string };
   const id = search.request_id ?? "";
   const [choice, setChoice] = useState<{ id: string; enabled: boolean; days: number }>();
-  const [writeRequest, setWriteRequest] = useState("");
-  const allowWrite = writeRequest === id;
+  const [scopeChoice, setScopeChoice] = useState<{ id: string; scopes: string[] }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [finished, setFinished] = useState("");
@@ -49,12 +53,18 @@ export function OAuthConsentPage() {
 
   const maxDays = query.data?.offlineMaxDays ?? 30;
   const selection = choice?.id === id ? choice : undefined;
-  const offline = query.data?.offlineAccess && (selection?.enabled ?? query.data.clientId === "yumme-cli");
+  const offline = Boolean(query.data?.offlineAccess && (selection?.enabled ?? query.data.defaultOffline));
   const days = Math.min(selection?.days ?? maxDays, maxDays);
+  const selectedScopes = scopeChoice?.id === id ? scopeChoice.scopes : (query.data?.defaultScopes ?? []);
+  const canonicalSelected = canonicalizeScopes(selectedScopes);
 
   async function decide(allow: boolean) {
     const view = query.data;
     if (!view || pending) return;
+    if (allow && canonicalSelected.length === 0) {
+      setError("请至少选择一项权限后再允许授权。");
+      return;
+    }
     setPending(true);
     setError("");
     const form = new FormData();
@@ -62,7 +72,11 @@ export function OAuthConsentPage() {
     form.set("csrf_token", view.csrfToken);
     form.set("gorilla.csrf.Token", view.formCsrfToken);
     form.set("decision", allow ? "allow" : "deny");
-    if (allow && allowWrite) form.set("allow_write", "true");
+    if (allow) {
+      for (const scope of canonicalSelected) {
+        form.append("scope", scope);
+      }
+    }
     if (allow && offline) {
       form.set("offline_access", "true");
       form.set("offline_days", String(days));
@@ -106,7 +120,7 @@ export function OAuthConsentPage() {
 
   return (
     <div className="page max-w-2xl">
-      <Heading title="确认 Agent 授权" description="核对客户端与目标资源后再决定是否允许。" />
+      <Heading title="确认 Agent 授权" description="核对客户端、目标资源与权限范围后再决定是否允许。" />
       <QueryState query={query}>
         {finished ? (
           <Notice tone="success">{finished}</Notice>
@@ -142,25 +156,21 @@ export function OAuthConsentPage() {
               </section>
               <section className="section space-y-4">
                 <h2 className="section-title">授权权限</h2>
-                <div className="space-y-2 text-sm">
-                  <label htmlFor="grant-access">访问权限</label>
-                  <Select value={allowWrite ? "write" : "read"} disabled={pending}
-                    onValueChange={(mode) => setWriteRequest(mode === "write" ? id : "")}>
-                    <SelectTrigger id="grant-access" aria-label="访问权限"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="read">只读</SelectItem>
-                      <SelectItem value="write">读写</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  {allowWrite ? (
-                    <Notice tone="warning">已选择读写：客户端可在你的账户权限范围内构建、部署、修改配置或删除资源，请仅授权给可信客户端。</Notice>
-                  ) : (
-                    <p className="text-muted-foreground">当前为只读：可查看工作空间、应用、日志与指标。如需构建、部署或修改配置，请将上方「访问权限」切换为「读写」。</p>
-                  )}
+                <div className="space-y-3 text-sm">
+                  <ScopeSelector
+                    value={selectedScopes}
+                    onChange={(next) => {
+                      setScopeChoice({ id, scopes: next });
+                      if (next.length > 0) setError("");
+                    }}
+                    allowedScopes={query.data.allowedScopes}
+                    showPlatform={user.instanceAdmin && hasPlatformScopes(query.data.allowedScopes)}
+                    disabled={pending}
+                  />
                   <p className="text-muted-foreground">权限受账户当前角色限制，不能改密码或管理个人凭证。授权后可在「令牌与授权」随时撤销。</p>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                    <span>请求范围</span>
-                    {query.data.scopes.map((scope) => (
+                    <span>客户端请求范围</span>
+                    {query.data.requestedScopes.map((scope) => (
                       <code key={scope} className="inline-code">{scope}</code>
                     ))}
                   </div>
@@ -208,7 +218,7 @@ export function OAuthConsentPage() {
               </section>
               {error && <Notice tone="error">{error}</Notice>}
               <div className="flex flex-wrap gap-3">
-                <Button onClick={() => void decide(true)} disabled={pending}>
+                <Button onClick={() => void decide(true)} disabled={pending || canonicalSelected.length === 0}>
                   允许授权
                 </Button>
                 <Button variant="outline" onClick={() => void decide(false)} disabled={pending}>

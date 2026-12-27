@@ -1288,9 +1288,19 @@ func requirePgCode(t *testing.T, err error, code, scenario string) {
 func TestCompactSchema(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 	var columns int64
-	if err := db.Raw("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name <> 'goose_db_version'").Scan(&columns).Error; err != nil || columns != 555 {
+	if err := db.Raw("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name <> 'goose_db_version'").Scan(&columns).Error; err != nil || columns != 554 {
 		t.Fatalf("business columns: %d, %v", columns, err)
 	}
+	expectAccepted(t, db, "access_tokens non-empty scopes array",
+		`INSERT INTO access_tokens(user_id,name,token_hash,auth_version,scopes,expires_at) VALUES (1,'tok',?,1,'["workspace:read","app:read"]'::jsonb,now()+interval '1 hour')`, hexOf(1, 64))
+	for _, bad := range []string{`[]`, `{}`, `null`} {
+		expectRejected(t, db, codeCheckViolation, "access_tokens invalid scopes "+bad,
+			`INSERT INTO access_tokens(user_id,name,token_hash,auth_version,scopes,expires_at) VALUES (1,'bad',?,1,?::jsonb,now()+interval '1 hour')`, hexOf(2, 64), bad)
+		expectRejected(t, db, codeCheckViolation, "oauth_grants invalid scopes "+bad,
+			`INSERT INTO oauth_grants(user_id,oauth_client_id,resource,scopes,auth_version,expires_at) VALUES (1,1,'https://example.test/api',?::jsonb,1,now()+interval '1 hour')`, bad)
+	}
+	expectAccepted(t, db, "oauth_grants non-empty scopes array",
+		`INSERT INTO oauth_grants(user_id,oauth_client_id,resource,scopes,auth_version,expires_at) VALUES (1,1,'https://example.test/api','["workspace:read"]'::jsonb,1,now()+interval '1 hour')`)
 	for _, spec := range []string{`{"id":"demo","category":"APP","name":"Demo"}`, `{"id":"demo","category":"APP","name":true,"summary":"Demo"}`, `{"id":"demo","category":"APP","name":"Demo","summary":null}`, `{"id":"other","category":"APP","name":"Demo","summary":"Demo"}`, `{"id":"demo","category":"DATABASE","name":"Demo","summary":"Demo"}`} {
 		expectRejected(t, db, codeCheckViolation, "invalid catalog identity or display text", "INSERT INTO catalog_templates(slug,category,spec) VALUES ('demo','APP',?::jsonb)", spec)
 	}

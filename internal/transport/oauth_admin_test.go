@@ -44,12 +44,12 @@ func TestOAuthAdminHandlers(t *testing.T) {
 	root := authorization.Principal{UserID: rootUser.ID, AuthVersion: 1}
 	ctx := authorization.WithPrincipal(context.Background(), root)
 	resource := "https://yumme.example/api"
-	registered, err := h.RegisterOAuthClient(ctx, connect.NewRequest(&platformv1.RegisterOAuthClientRequest{ClientId: "web-app", Name: "Web 应用", RedirectUris: []string{"https://web.example/callback"}, Scopes: []string{"access"}, Resources: []string{resource}}))
+	registered, err := h.RegisterOAuthClient(ctx, connect.NewRequest(&platformv1.RegisterOAuthClientRequest{ClientId: "web-app", Name: "Web 应用", RedirectUris: []string{"https://web.example/callback"}, Scopes: []string{"workspace:read", "app:read"}, Resources: []string{resource}}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	client := registered.Msg.GetClient()
-	if client == nil || client.ClientId != "web-app" || client.Name != "Web 应用" || client.Source != "MANUAL" || !client.Active || client.CreatedAt == "" || len(client.RedirectUris) != 1 || client.RedirectUris[0] != "https://web.example/callback" || len(client.Scopes) != 1 {
+	if client == nil || client.ClientId != "web-app" || client.Name != "Web 应用" || client.Source != "MANUAL" || !client.Active || client.CreatedAt == "" || len(client.RedirectUris) != 1 || client.RedirectUris[0] != "https://web.example/callback" || len(client.Scopes) != 2 {
 		t.Fatalf("登记响应=%#v", client)
 	}
 	// 重复 client_id：Aborted；回调非法（http 非回环）：InvalidArgument。

@@ -3,12 +3,14 @@ package identity
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
@@ -20,6 +22,14 @@ func (s *Service) CreateToken(ctx context.Context, supplied authorization.Princi
 	input.Name = strings.TrimSpace(input.Name)
 	if len(input.Name) == 0 || len(input.Name) > 100 {
 		return NewToken{}, authorization.ErrInvalid
+	}
+	rawScopes := input.Scopes
+	if len(rawScopes) == 0 {
+		rawScopes = authscope.DefaultReadOnlyScopes()
+	}
+	canonicalScopes, err := authscope.Canonicalize(rawScopes)
+	if err != nil {
+		return NewToken{}, fmt.Errorf("%w: %v", authorization.ErrInvalid, err)
 	}
 	now := time.Now().UTC()
 	if input.ExpiresAt.IsZero() {
@@ -34,11 +44,14 @@ func (s *Service) CreateToken(ctx context.Context, supplied authorization.Princi
 	}
 	var token model.AccessToken
 	err = s.Access.Do(ctx, supplied, true, func(tx *gorm.DB, p authorization.Principal) error {
-		token = model.AccessToken{AllowWrite: input.AllowWrite, UserID: p.UserID, Name: input.Name, TokenHash: security.Digest(plain), AuthVersion: p.AuthVersion, ExpiresAt: input.ExpiresAt}
+		if !p.InstanceAdmin && authscope.HasPlatformScope(canonicalScopes) {
+			return authorization.ErrDenied
+		}
+		token = model.AccessToken{UserID: p.UserID, Name: input.Name, TokenHash: security.Digest(plain), AuthVersion: p.AuthVersion, Scopes: canonicalScopes, ExpiresAt: input.ExpiresAt}
 		if err := tx.Create(&token).Error; err != nil {
 			return err
 		}
-		return audit.RecordWithMetadata(tx, p.UserID, "account.token.create", "access_token", token.ID, nil, nil, map[string]any{"allowWrite": token.AllowWrite})
+		return audit.RecordWithMetadata(tx, p.UserID, "account.token.create", "access_token", token.ID, nil, nil, map[string]any{"scopes": token.Scopes})
 	})
 	if err != nil {
 		return NewToken{}, err
@@ -47,7 +60,7 @@ func (s *Service) CreateToken(ctx context.Context, supplied authorization.Princi
 }
 
 func tokenView(token model.AccessToken) TokenView {
-	return TokenView{AllowWrite: token.AllowWrite, ID: token.ID, Name: token.Name, ExpiresAt: token.ExpiresAt, CreatedAt: token.CreatedAt, RevokedAt: token.RevokedAt, LastUsedAt: token.LastUsedAt}
+	return TokenView{ID: token.ID, Name: token.Name, Scopes: slices.Clone(token.Scopes), ExpiresAt: token.ExpiresAt, CreatedAt: token.CreatedAt, RevokedAt: token.RevokedAt, LastUsedAt: token.LastUsedAt}
 }
 
 func (s *Service) ListTokens(ctx context.Context, supplied authorization.Principal) ([]TokenView, error) {

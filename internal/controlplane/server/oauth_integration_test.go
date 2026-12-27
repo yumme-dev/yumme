@@ -118,7 +118,7 @@ func TestOAuthHTTPAndMCPWiring(t *testing.T) {
 		if res.StatusCode != http.StatusOK || view.FormCSRFToken == "" || view.CSRFToken == "" {
 			t.Fatalf("同意数据: %d %+v", res.StatusCode, view)
 		}
-		form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}}
+		form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}, "scope": view.DefaultScopes}
 		makeConsent := func(withHeader bool) *http.Response {
 			r, _ := http.NewRequest(http.MethodPost, base+"/oauth/consent", strings.NewReader(form.Encode()))
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -164,7 +164,7 @@ func TestOAuthHTTPAndMCPWiring(t *testing.T) {
 		}
 		return token.Access
 	}
-	token := login("yumme-cli", base+"/api", "access")
+	token := login("yumme-cli", base+"/api", "workspace app platform")
 	bearer := connect.WithInterceptors(connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, r connect.AnyRequest) (connect.AnyResponse, error) {
 			r.Header().Set("Authorization", "Bearer "+token)
@@ -195,10 +195,10 @@ func TestOAuthHTTPAndMCPWiring(t *testing.T) {
 		t.Fatalf("API token 跨资源访问 MCP: %d", res.StatusCode)
 	}
 	principal := authorization.Principal{UserID: admin.ID, AuthVersion: admin.AuthVersion}
-	if err = product.OAuth.RegisterClient(context.Background(), principal, oauth.ClientInput{ID: "mcp-test", Name: "集成 MCP", RedirectURIs: []string{callback}, Scopes: []string{"access"}, Resources: []string{resource}}); err != nil {
+	if err = product.OAuth.RegisterClient(context.Background(), principal, oauth.ClientInput{ID: "mcp-test", Name: "集成 MCP", RedirectURIs: []string{callback}, Scopes: []string{"workspace", "app", "platform"}, Resources: []string{resource}}); err != nil {
 		t.Fatal(err)
 	}
-	mcpToken := login("mcp-test", resource, "access")
+	mcpToken := login("mcp-test", resource, "workspace:read app:read")
 	pat, err := identity.CreateAccessToken(context.Background(), connect.NewRequest(&platformv1.CreateAccessTokenRequest{Name: "mcp-pat"}))
 	if err != nil {
 		t.Fatal(err)
@@ -344,14 +344,14 @@ func TestReadOnlyAndReadWriteCredentialsEndToEnd(t *testing.T) {
 	mcpResource := base + "/mcp"
 	principal := authorization.Principal{UserID: admin.ID, AuthVersion: admin.AuthVersion}
 	if err = product.OAuth.RegisterClient(context.Background(), principal, oauth.ClientInput{
-		ID: "mcp-perm", Name: "Perm MCP", RedirectURIs: []string{callback}, Scopes: []string{"access"}, Resources: []string{mcpResource},
+		ID: "mcp-perm", Name: "Perm MCP", RedirectURIs: []string{callback}, Scopes: []string{"workspace", "app", "platform"}, Resources: []string{mcpResource},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	issueOAuth := func(clientID, resource string, allowWrite bool) string {
+	issueOAuth := func(clientID, resource string, scopes []string) string {
 		t.Helper()
 		query := url.Values{
-			"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {callback}, "scope": {"access"},
+			"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {callback}, "scope": {strings.Join(scopes, " ")},
 			"state": {"perm-state-123456789012345"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(hash[:])},
 			"code_challenge_method": {"S256"}, "resource": {resource},
 		}
@@ -370,10 +370,7 @@ func TestReadOnlyAndReadWriteCredentialsEndToEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = res.Body.Close()
-		form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}}
-		if allowWrite {
-			form.Set("allow_write", "true")
-		}
+		form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}, "scope": scopes}
 		r, _ := http.NewRequest(http.MethodPost, base+"/oauth/consent", strings.NewReader(form.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		r.Header.Set("Origin", base)
@@ -401,11 +398,11 @@ func TestReadOnlyAndReadWriteCredentialsEndToEnd(t *testing.T) {
 		}
 		defer res.Body.Close()
 		var tok struct {
-			Access     string `json:"access_token"`
-			AllowWrite *bool  `json:"allow_write"`
+			Access string `json:"access_token"`
+			Scope  string `json:"scope"`
 		}
-		if err = json.NewDecoder(res.Body).Decode(&tok); err != nil || res.StatusCode != 200 || tok.AllowWrite == nil || *tok.AllowWrite != allowWrite {
-			t.Fatalf("unexpected oauth token: status=%d tok=%+v err=%v", res.StatusCode, tok, err)
+		if err = json.NewDecoder(res.Body).Decode(&tok); err != nil || res.StatusCode != 200 || tok.Scope != strings.Join(scopes, " ") {
+			t.Fatalf("unexpected oauth token: status=%d tok=%+v want=%v err=%v", res.StatusCode, tok, scopes, err)
 		}
 		return tok.Access
 	}
@@ -434,16 +431,20 @@ func TestReadOnlyAndReadWriteCredentialsEndToEnd(t *testing.T) {
 	}
 
 	// Default read-only OAuth tokens for /api and /mcp.
-	roAPIOAuth := issueOAuth("yumme-cli", base+"/api", false)
-	roMCPOAuth := issueOAuth("mcp-perm", mcpResource, false)
+	roAPIOAuth := issueOAuth("yumme-cli", base+"/api", []string{"workspace:read", "app:read"})
+	roMCPOAuth := issueOAuth("mcp-perm", mcpResource, []string{"workspace:read", "app:read"})
 	roOpt := bearerOpt(roAPIOAuth)
 	if _, err = platformv1connect.NewApplicationServiceClient(http.DefaultClient, base+"/api", roOpt).GetApplication(context.Background(), connect.NewRequest(&platformv1.GetApplicationRequest{WorkspaceId: workspaceID, ApplicationId: appID})); err != nil {
 		t.Fatalf("read-only OAuth GetApplication failed: %v", err)
 	}
-	if _, err = platformv1connect.NewIdentityServiceClient(http.DefaultClient, base+"/api", roOpt).ListUsers(context.Background(), connect.NewRequest(&platformv1.ListUsersRequest{})); err != nil {
-		t.Fatalf("read-only OAuth ListUsers failed: %v", err)
+	if _, err = platformv1connect.NewWorkspaceServiceClient(http.DefaultClient, base+"/api", roOpt).ListWorkspaces(context.Background(), connect.NewRequest(&platformv1.ListWorkspacesRequest{})); err != nil {
+		t.Fatalf("read-only OAuth ListWorkspaces failed: %v", err)
 	}
 	for name, err := range map[string]error{
+		"ListUsers": func() error {
+			_, e := platformv1connect.NewIdentityServiceClient(http.DefaultClient, base+"/api", roOpt).ListUsers(context.Background(), connect.NewRequest(&platformv1.ListUsersRequest{}))
+			return e
+		}(),
 		"CreateWorkspace": func() error {
 			_, e := platformv1connect.NewWorkspaceServiceClient(http.DefaultClient, base+"/api", roOpt).CreateWorkspace(context.Background(), connect.NewRequest(&platformv1.CreateWorkspaceRequest{Name: "X", Slug: "ro-denied-ws"}))
 			return e
@@ -457,25 +458,34 @@ func TestReadOnlyAndReadWriteCredentialsEndToEnd(t *testing.T) {
 			return e
 		}(),
 	} {
-		if connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "只读") {
-			t.Fatalf("read-only OAuth %s expected permission_denied with read-only message, got %v", name, err)
+		if connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "缺少所需权限") {
+			t.Fatalf("read-only OAuth %s expected permission_denied with scope message, got %v", name, err)
 		}
 	}
 	if code, body := callMCP(roMCPOAuth, "runtime_logs", map[string]any{"workspaceId": workspaceID, "applicationId": appID}); code != 200 || strings.Contains(body, `"isError":true`) {
 		t.Fatalf("read-only OAuth MCP runtime_logs failed: %d %s", code, body)
 	}
-	if code, body := callMCP(roMCPOAuth, "workspace_create", map[string]any{"name": "Denied", "slug": "ro-mcp-denied"}); code != 200 || !strings.Contains(body, "PERMISSION_DENIED") || !strings.Contains(body, "只读") {
+	if code, body := callMCP(roMCPOAuth, "workspace_create", map[string]any{"name": "Denied", "slug": "ro-mcp-denied"}); code != 200 || !strings.Contains(body, "PERMISSION_DENIED") || !strings.Contains(body, "缺少所需权限") {
 		t.Fatalf("read-only OAuth MCP workspace_create not denied: %d %s", code, body)
 	}
 
-	// Read-write OAuth tokens for /api and /mcp.
-	rwAPIOAuth := issueOAuth("yumme-cli", base+"/api", true)
-	rwMCPOAuth := issueOAuth("mcp-perm", mcpResource, true)
+	// Business-only OAuth token (workspace, app) still cannot call platform:write.
+	devAPIOAuth := issueOAuth("yumme-cli", base+"/api", []string{"workspace", "app"})
+	if _, err = platformv1connect.NewWorkspaceServiceClient(http.DefaultClient, base+"/api", bearerOpt(devAPIOAuth)).CreateWorkspace(context.Background(), connect.NewRequest(&platformv1.CreateWorkspaceRequest{Name: "No Platform", Slug: "dev-denied-ws"})); connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "platform:write") {
+		t.Fatalf("business-only OAuth CreateWorkspace should require platform:write, got %v", err)
+	}
+
+	// Full admin OAuth tokens for /api and /mcp.
+	rwAPIOAuth := issueOAuth("yumme-cli", base+"/api", []string{"workspace", "app", "platform"})
+	rwMCPOAuth := issueOAuth("mcp-perm", mcpResource, []string{"workspace", "app", "platform"})
+	if _, err = platformv1connect.NewIdentityServiceClient(http.DefaultClient, base+"/api", bearerOpt(rwAPIOAuth)).ListUsers(context.Background(), connect.NewRequest(&platformv1.ListUsersRequest{})); err != nil {
+		t.Fatalf("full OAuth ListUsers failed: %v", err)
+	}
 	if _, err = platformv1connect.NewWorkspaceServiceClient(http.DefaultClient, base+"/api", bearerOpt(rwAPIOAuth)).CreateWorkspace(context.Background(), connect.NewRequest(&platformv1.CreateWorkspaceRequest{Name: "RW OAuth API", Slug: "rw-oauth-api"})); err != nil {
-		t.Fatalf("read-write OAuth CreateWorkspace failed: %v", err)
+		t.Fatalf("full OAuth CreateWorkspace failed: %v", err)
 	}
 	if code, body := callMCP(rwMCPOAuth, "workspace_create", map[string]any{"name": "RW OAuth MCP", "slug": "rw-oauth-mcp"}); code != 200 || strings.Contains(body, `"isError":true`) {
-		t.Fatalf("read-write OAuth MCP workspace_create failed: %d %s", code, body)
+		t.Fatalf("full OAuth MCP workspace_create failed: %d %s", code, body)
 	}
 
 	// Default read-only PAT.
@@ -483,32 +493,44 @@ func TestReadOnlyAndReadWriteCredentialsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if roPAT.Msg.Token.AllowWrite {
-		t.Fatalf("default PAT should be read-only")
+	if len(roPAT.Msg.Token.Scopes) != 2 || roPAT.Msg.Token.Scopes[0] != "workspace:read" || roPAT.Msg.Token.Scopes[1] != "app:read" {
+		t.Fatalf("default PAT should be read-only, got %v", roPAT.Msg.Token.Scopes)
 	}
 	roPATOpt := bearerOpt(roPAT.Msg.Plaintext)
 	if _, err = platformv1connect.NewWorkspaceServiceClient(http.DefaultClient, base+"/api", roPATOpt).ListWorkspaces(context.Background(), connect.NewRequest(&platformv1.ListWorkspacesRequest{})); err != nil {
 		t.Fatalf("read-only PAT ListWorkspaces failed: %v", err)
 	}
-	if _, err = platformv1connect.NewWorkspaceServiceClient(http.DefaultClient, base+"/api", roPATOpt).CreateWorkspace(context.Background(), connect.NewRequest(&platformv1.CreateWorkspaceRequest{Name: "PAT Denied", Slug: "ro-pat-denied"})); connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "只读") {
+	if _, err = platformv1connect.NewWorkspaceServiceClient(http.DefaultClient, base+"/api", roPATOpt).CreateWorkspace(context.Background(), connect.NewRequest(&platformv1.CreateWorkspaceRequest{Name: "PAT Denied", Slug: "ro-pat-denied"})); connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "缺少所需权限") {
 		t.Fatalf("read-only PAT CreateWorkspace expected permission_denied, got %v", err)
 	}
 	if code, body := callMCP(roPAT.Msg.Plaintext, "runtime_logs", map[string]any{"workspaceId": workspaceID, "applicationId": appID}); code != 200 || strings.Contains(body, `"isError":true`) {
 		t.Fatalf("read-only PAT MCP runtime_logs failed: %d %s", code, body)
 	}
-	if code, body := callMCP(roPAT.Msg.Plaintext, "workspace_create", map[string]any{"name": "PAT MCP Denied", "slug": "ro-pat-mcp-denied"}); code != 200 || !strings.Contains(body, "PERMISSION_DENIED") || !strings.Contains(body, "只读") {
+	if code, body := callMCP(roPAT.Msg.Plaintext, "workspace_create", map[string]any{"name": "PAT MCP Denied", "slug": "ro-pat-mcp-denied"}); code != 200 || !strings.Contains(body, "PERMISSION_DENIED") || !strings.Contains(body, "缺少所需权限") {
 		t.Fatalf("read-only PAT MCP workspace_create not denied: %d %s", code, body)
 	}
 
-	// Read-write PAT.
-	rwPAT, err := ids.CreateAccessToken(context.Background(), connect.NewRequest(&platformv1.CreateAccessTokenRequest{Name: "rw-pat", AllowWrite: true}))
+	// Business-only PAT still cannot create workspaces or users.
+	devPAT, err := ids.CreateAccessToken(context.Background(), connect.NewRequest(&platformv1.CreateAccessTokenRequest{Name: "dev-pat", Scopes: []string{"workspace", "app"}}))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = platformv1connect.NewIdentityServiceClient(http.DefaultClient, base+"/api", bearerOpt(devPAT.Msg.Plaintext)).CreateUser(context.Background(), connect.NewRequest(&platformv1.CreateUserRequest{Username: "dev-denied-user"})); connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "platform:write") {
+		t.Fatalf("business-only PAT CreateUser should require platform:write, got %v", err)
+	}
+
+	// Full admin PAT.
+	rwPAT, err := ids.CreateAccessToken(context.Background(), connect.NewRequest(&platformv1.CreateAccessTokenRequest{Name: "rw-pat", Scopes: []string{"workspace", "app", "platform"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = platformv1connect.NewIdentityServiceClient(http.DefaultClient, base+"/api", bearerOpt(rwPAT.Msg.Plaintext)).ListUsers(context.Background(), connect.NewRequest(&platformv1.ListUsersRequest{})); err != nil {
+		t.Fatalf("full PAT ListUsers failed: %v", err)
+	}
 	if _, err = platformv1connect.NewWorkspaceServiceClient(http.DefaultClient, base+"/api", bearerOpt(rwPAT.Msg.Plaintext)).CreateWorkspace(context.Background(), connect.NewRequest(&platformv1.CreateWorkspaceRequest{Name: "RW PAT API", Slug: "rw-pat-api"})); err != nil {
-		t.Fatalf("read-write PAT CreateWorkspace failed: %v", err)
+		t.Fatalf("full PAT CreateWorkspace failed: %v", err)
 	}
 	if code, body := callMCP(rwPAT.Msg.Plaintext, "workspace_create", map[string]any{"name": "RW PAT MCP", "slug": "rw-pat-mcp"}); code != 200 || strings.Contains(body, `"isError":true`) {
-		t.Fatalf("read-write PAT MCP workspace_create failed: %d %s", code, body)
+		t.Fatalf("full PAT MCP workspace_create failed: %d %s", code, body)
 	}
 }

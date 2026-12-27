@@ -173,6 +173,8 @@ test("工作空间、应用、运行配置、构建前置与个人令牌的真�
   await expect(tokenRow).toBeVisible();
   await expect(tokenRow.getByText("个人令牌 · PAT")).toBeVisible();
   await expect(tokenRow.getByText("只读", { exact: true })).toBeVisible();
+  await expect(tokenRow.getByText("workspace:read", { exact: true })).toBeVisible();
+  await expect(tokenRow.getByText("app:read", { exact: true })).toBeVisible();
 
   // Default read-only PAT allows listing workspaces and rejects write RPCs with 403.
   const roList = await page.request.post("/api/platform.v1.WorkspaceService/ListWorkspaces", {
@@ -185,15 +187,16 @@ test("工作空间、应用、运行配置、构建前置与个人令牌的真�
     data: { name: "Blocked PAT WS", slug: `e2e-pat-ro-${run}` },
   });
   expect(roWrite.status()).toBe(403);
-  expect(((await roWrite.json()) as { code?: string }).code).toBe("permission_denied");
+  const roWriteBody = (await roWrite.json()) as { code?: string; message?: string };
+  expect(roWriteBody.code).toBe("permission_denied");
+  expect(roWriteBody.message).toContain("缺少所需权限");
 
-  // Create a read-write PAT, verify write RPC succeeds, then revoke both tokens.
+  // Create a full-permission PAT via batch preset, verify write RPC succeeds, then revoke both tokens.
   const writeTokenName = `e2e-token-rw-${run}`;
   await page.getByRole("button", { name: "创建令牌" }).click();
   const rwDialog = page.getByRole("dialog");
   await rwDialog.getByLabel("令牌名称").fill(writeTokenName);
-  await rwDialog.getByLabel("访问权限").click();
-  await page.getByRole("option", { name: "读写", exact: true }).click();
+  await rwDialog.getByRole("button", { name: "全部权限", exact: true }).click();
   await rwDialog.getByRole("button", { name: "创建令牌" }).click();
   await expect(rwDialog).toBeHidden({ timeout: 10000 });
   await expect(secret.locator("code")).not.toHaveText(plaintext);
@@ -201,7 +204,7 @@ test("工作空间、应用、运行配置、构建前置与个人令牌的真�
   expect(writePlaintext).toMatch(/^ym_pat_/);
   expect(writePlaintext).not.toBe(plaintext);
   const writeRow = await findRow(page, new RegExp(writeTokenName), "新建读写令牌");
-  await expect(writeRow.getByText("读写", { exact: true })).toBeVisible();
+  await expect(writeRow.getByText("含平台管理", { exact: true })).toBeVisible();
   const rwWrite = await page.request.post("/api/platform.v1.WorkspaceService/CreateWorkspace", {
     headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", Authorization: `Bearer ${writePlaintext}` },
     data: { name: `e2e PAT 读写空间 ${run}`, slug: `e2e-pat-rw-${run}` },
@@ -222,6 +225,13 @@ test("工作空间、应用、运行配置、构建前置与个人令牌的真�
   await expect(page.getByRole("dialog").getByText(`撤销「${tokenName}」后，使用该凭证的 API、CLI 或 MCP 将无法继续请求。不会自动取消已有任务。`)).toBeVisible();
   await page.getByRole("dialog").getByRole("button", { name: "确认" }).click();
   await expect((await findRow(page, new RegExp(tokenName), "新建访问令牌")).getByText("已撤销")).toBeVisible({ timeout: 10000 });
+
+  // Active-only filter hides revoked tokens and keeps active ones visible.
+  await page.getByRole("button", { name: "仅看有效", exact: true }).click();
+  await expect(page.getByRole("row", { name: new RegExp(tokenName) })).toHaveCount(0);
+  await expect(page.getByRole("row", { name: new RegExp(writeTokenName) })).toBeVisible();
+  await page.getByRole("button", { name: "仅看有效", exact: true }).click();
+
   const targetRwRow = await findRow(page, new RegExp(writeTokenName), "新建读写令牌");
   await targetRwRow.getByRole("button", { name: "撤销", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "确认" }).click();

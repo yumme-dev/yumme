@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -216,7 +217,7 @@ func TestBusinessConstraintsRemainEnforced(t *testing.T) {
 func TestAccessTokenRoundTripAndUniqueness(t *testing.T) {
 	db := openIsolatedStore(t)
 	createFixture(t, db)
-	token := model.AccessToken{ID: "501", UserID: "101", Name: "测试凭证", TokenHash: fingerprint("token-501"), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	token := model.AccessToken{ID: "501", UserID: "101", Name: "测试凭证", TokenHash: fingerprint("token-501"), AuthVersion: 1, Scopes: []string{"workspace:read", "app:read"}, ExpiresAt: time.Now().Add(time.Hour)}
 	if err := db.Create(&token).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -224,10 +225,10 @@ func TestAccessTokenRoundTripAndUniqueness(t *testing.T) {
 	if err := db.First(&got, "id = ?", token.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if got.Name != "测试凭证" || got.AuthVersion != 1 {
+	if got.Name != "测试凭证" || got.AuthVersion != 1 || !slices.Equal(got.Scopes, []string{"workspace:read", "app:read"}) {
 		t.Fatalf("AccessToken 未正确回读: %#v", got)
 	}
-	requirePostgresCode(t, db.Create(&model.AccessToken{ID: "503", UserID: "101", Name: "重复摘要", TokenHash: fingerprint("token-501"), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}).Error, "23505")
+	requirePostgresCode(t, db.Create(&model.AccessToken{ID: "503", UserID: "101", Name: "重复摘要", TokenHash: fingerprint("token-501"), AuthVersion: 1, Scopes: []string{"workspace:read", "app:read"}, ExpiresAt: time.Now().Add(time.Hour)}).Error, "23505")
 }
 
 // TestPlainGORMRoundTripSmoke verifies basic write/read parity through plain

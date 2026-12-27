@@ -13,7 +13,7 @@ import { CatalogService } from "../gen/platform/v1/catalog_pb";
 import { DeploymentService } from "../gen/platform/v1/deployment_pb";
 import { BackupService } from "../gen/platform/v1/backup_pb";
 
-export type OAuthConnection = { allowWrite: boolean; id: string; clientId: string; resource: string; scopes: string[]; createdAt: string; expiresAt: string; revoked: boolean };
+export type OAuthConnection = { id: string; clientId: string; resource: string; scopes: string[]; createdAt: string; expiresAt: string; revoked: boolean };
 
 // CSRF token is kept in memory only; the session lives in an HttpOnly cookie
 // and no secret is ever written to browser storage.
@@ -210,7 +210,9 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "请求未完成，请重试。";
 }
 
-export const oauthScopes = ["access", "offline_access"];
+import { ALL_BUSINESS_SCOPES, OFFLINE_ACCESS_SCOPE } from "./scopes";
+
+export const oauthScopes = [...ALL_BUSINESS_SCOPES, OFFLINE_ACCESS_SCOPE];
 export const can = (resource: { capabilities: string[] } | undefined, capability: string) => resource?.capabilities.includes(capability) ?? false;
 export const formatTime = (value: string) => value && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—";
 export const roleLabel = (value: string) => ({ admin: "空间管理员", member: "普通成员", instance_admin: "全局管理员", workspace_admin: "空间管理员", viewer: "查看者", developer: "开发者", maintainer: "应用管理员" }[value] ?? value);

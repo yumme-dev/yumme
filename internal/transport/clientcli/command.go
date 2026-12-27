@@ -56,7 +56,7 @@ func rpcError(err error) error {
 		return fail("UNAUTHENTICATED", 3, false, "认证失败，请检查实例和凭据")
 	case connect.CodePermissionDenied:
 		var connectErr *connect.Error
-		if errors.As(err, &connectErr) && strings.Contains(connectErr.Message(), "只读") {
+		if errors.As(err, &connectErr) && (strings.Contains(connectErr.Message(), "缺少所需权限") || strings.Contains(connectErr.Message(), "只读")) {
 			return fail("PERMISSION_DENIED", 4, false, connectErr.Message())
 		}
 		return fail("PERMISSION_DENIED", 4, false, "当前凭据无权执行此操作")

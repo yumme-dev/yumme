@@ -470,7 +470,7 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	if _, err = materials.MaterializeDeployment(context.Background(), identityWorker, fakeCertificate, delivery); !errors.Is(err, authorization.ErrUnauthenticated) {
 		t.Fatalf("已撤销证书读取部署凭据: %v", err)
 	}
-	pat, err := identity.CreateAccessToken(context.Background(), connect.NewRequest(&platformv1.CreateAccessTokenRequest{Name: "admin-pat", AllowWrite: true}))
+	pat, err := identity.CreateAccessToken(context.Background(), connect.NewRequest(&platformv1.CreateAccessTokenRequest{Name: "admin-pat", Scopes: []string{"workspace", "app"}}))
 	if err != nil {
 		t.Fatal(err)
 	}

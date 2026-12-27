@@ -12,6 +12,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"gorm.io/gorm"
 )
 
@@ -125,7 +126,7 @@ func TestWorkspaceListsFilterMembershipBearerScopeAndPagination(t *testing.T) {
 	if _, err := service.List(ctx, alice, 1, page.NextCursor); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("跨用户游标=%v", err)
 	}
-	token := model.AccessToken{UserID: root.UserID, Name: "管理员令牌", TokenHash: strings.Repeat("a", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	token := model.AccessToken{UserID: root.UserID, Name: "管理员令牌", TokenHash: strings.Repeat("a", 64), AuthVersion: 1, Scopes: authscope.AllBusinessScopes(), ExpiresAt: time.Now().Add(time.Hour)}
 	if err := db.Create(&token).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +141,7 @@ func TestWorkspaceListsFilterMembershipBearerScopeAndPagination(t *testing.T) {
 	if _, err := service.ListMembers(ctx, bearer, first.ID, 20, ""); err != nil {
 		t.Fatalf("管理员 PAT 空间成员管理=%v", err)
 	}
-	aliceToken := model.AccessToken{UserID: alice.UserID, Name: "普通成员令牌", TokenHash: strings.Repeat("b", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	aliceToken := model.AccessToken{UserID: alice.UserID, Name: "普通成员令牌", TokenHash: strings.Repeat("b", 64), AuthVersion: 1, Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp}, ExpiresAt: time.Now().Add(time.Hour)}
 	if err := db.Create(&aliceToken).Error; err != nil {
 		t.Fatal(err)
 	}

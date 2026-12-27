@@ -14,6 +14,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -117,6 +118,9 @@ func (s *Service) List(ctx context.Context, supplied authorization.Principal, li
 		return result, authorization.ErrInvalid
 	}
 	err = s.Access.Do(ctx, supplied, false, func(tx *gorm.DB, p authorization.Principal) error {
+		if !p.HasScope(authscope.ScopeWorkspaceRead) {
+			return authorization.ScopeDeniedError{Required: authscope.ScopeWorkspaceRead}
+		}
 		query, visible := applyWorkspaceListScope(tx, p)
 		if !visible {
 			return nil
@@ -162,6 +166,9 @@ func (s *Service) Get(ctx context.Context, p authorization.Principal, id, slug s
 	}
 	var result View
 	err := s.Access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if !current.HasScope(authscope.ScopeWorkspaceRead) {
+			return authorization.ScopeDeniedError{Required: authscope.ScopeWorkspaceRead}
+		}
 		locator := id
 		if id == "" {
 			// slug → 资源 ID：授权检查与后续读取仍按 ID 执行；slug 唯一且不可变，
@@ -192,6 +199,28 @@ func (s *Service) Get(ctx context.Context, p authorization.Principal, id, slug s
 		return nil
 	})
 	return result, err
+}
+
+// Slug returns the workspace slug for an active member without requiring the
+// workspace:read bearer scope; callers must have already authorized access to a
+// child resource inside the workspace (for example, application connection reads).
+func (s *Service) Slug(ctx context.Context, p authorization.Principal, id string) (string, error) {
+	if !store.ValidID(id) {
+		return "", authorization.ErrNotFound
+	}
+	var slug string
+	err := s.Access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if _, err := s.Access.WorkspaceRole(tx, current, id); err != nil {
+			return err
+		}
+		var value model.Workspace
+		if err := tx.Select("slug").First(&value, "id = ?", id).Error; err != nil {
+			return err
+		}
+		slug = value.Slug
+		return nil
+	})
+	return slug, err
 }
 
 func (s *Service) Create(ctx context.Context, p authorization.Principal, input CreateInput) (View, error) {

@@ -13,7 +13,7 @@ import (
 )
 
 func adminInput(id string) ClientInput {
-	return ClientInput{ID: id, Name: "测试客户端", RedirectURIs: []string{"https://client.example/callback"}, Scopes: []string{"access"}, Resources: []string{baseURL + "/api"}}
+	return ClientInput{ID: id, Name: "测试客户端", RedirectURIs: []string{"https://client.example/callback"}, Scopes: []string{"workspace:read", "app:read"}, Resources: []string{baseURL + "/api"}}
 }
 
 func auditEvents(t *testing.T, db *gorm.DB, objectID string) []model.AuditEvent {
@@ -58,7 +58,7 @@ func TestRegisterClientViewSuccessRecordsAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.ID != "partner-app" || view.Name != "测试客户端" || view.Source != clientSourceManual || !view.Active || len(view.RedirectURIs) != 1 || view.RedirectURIs[0] != "https://client.example/callback" || len(view.Scopes) != 1 || view.Scopes[0] != "access" || len(view.Resources) != 1 || view.CreatedAt.IsZero() {
+	if view.ID != "partner-app" || view.Name != "测试客户端" || view.Source != clientSourceManual || !view.Active || len(view.RedirectURIs) != 1 || view.RedirectURIs[0] != "https://client.example/callback" || len(view.Scopes) != 2 || view.Scopes[0] != "workspace:read" || len(view.Resources) != 1 || view.CreatedAt.IsZero() {
 		t.Fatalf("登记视图=%+v", view)
 	}
 	events := auditEvents(t, e.db, "partner-app")
@@ -141,7 +141,7 @@ func TestSetClientActiveViewRevokesGrantsAndLists(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	// 通过既有授权流程给第一方 CLI 客户端制造真实授权。
-	code := e.code(t, e.p, baseURL+"/api", "access offline_access", true)
+	code := e.code(t, e.p, baseURL+"/api", "workspace:read app:read offline_access", true)
 	status, tokens := e.token(t, exchange(code, baseURL+"/api"))
 	if status != 200 || tokens.AccessToken == "" {
 		t.Fatalf("token=%d %+v", status, tokens)
@@ -201,7 +201,7 @@ func TestSetClientActiveViewRevokesGrantsAndLists(t *testing.T) {
 func TestCleanupExpiredRequestsBoundsAndRemoves(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	if err := env.db.Create(&clientRecord{ClientID: "cleanup-client", Name: "清理探针", Source: clientSourceManual, RedirectURIs: []string{"https://127.0.0.1/callback"}, Scopes: []string{"access"}, Resources: []string{"http://127.0.0.1:8080/api"}, Active: true}).Error; err != nil {
+	if err := env.db.Create(&clientRecord{ClientID: "cleanup-client", Name: "清理探针", Source: clientSourceManual, RedirectURIs: []string{"https://127.0.0.1/callback"}, Scopes: []string{"app:read"}, Resources: []string{"http://127.0.0.1:8080/api"}, Active: true}).Error; err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()

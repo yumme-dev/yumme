@@ -30,7 +30,6 @@ func (c clientRecord) fositeClient() fosite.Client {
 }
 
 type grantRecord struct {
-	AllowWrite  bool  `gorm:"column:allow_write"`
 	ID          int64 `gorm:"column:id;primaryKey;autoIncrement"`
 	UserID      int64
 	ClientID    int64 `gorm:"column:oauth_client_id"`

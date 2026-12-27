@@ -3,9 +3,11 @@ package authorization
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/casbin/casbin/v2"
 	casbinmodel "github.com/casbin/casbin/v2/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 )
 
 type Action string
@@ -33,23 +35,51 @@ var applicationActions = []Action{
 	LogsRead, DeploymentRead, DeploymentWrite, RuntimeRead, RuntimeWrite, ConfigRead, ConfigWrite, SecretWrite, MemberWrite,
 }
 
-// OAuthAccessScope identifies the resource scope. The grant separately limits writes.
-const OAuthAccessScope = "access"
-
-// OAuthScopes 是 OAuth 协议层支持的业务访问范围集合（不含 offline_access）。
-var OAuthScopes = []string{OAuthAccessScope}
-
 var (
 	ErrUnauthenticated = errors.New("请先登录")
 	ErrDenied          = errors.New("没有执行此操作的权限")
+	ErrScopeDenied     = errors.New("当前凭证缺少所需权限")
 	ErrNotFound        = errors.New("资源不存在或无权访问")
 	ErrConflict        = errors.New("数据已变化，请刷新后重试")
 	ErrInvalid         = errors.New("输入无效")
 )
 
+// ScopeDeniedError reports that a bearer credential passed role checks but does
+// not carry the scope required for the requested operation.
+type ScopeDeniedError struct {
+	Required string
+}
+
+func (e ScopeDeniedError) Error() string {
+	return fmt.Sprintf("当前凭证缺少所需权限（%s）。请在个人账户「令牌与授权」创建包含该权限的令牌，或重新登录授权。", authscope.Label(e.Required))
+}
+
+func (e ScopeDeniedError) Is(target error) bool {
+	return target == ErrScopeDenied || target == ErrDenied
+}
+
+// ScopeForAction maps an application-level RBAC action onto its owning
+// hierarchical credential scope.
+func ScopeForAction(action Action) string {
+	switch action {
+	case ApplicationRead, SourceRead, BuildRead, LogsRead, DeploymentRead, RuntimeRead, ConfigRead:
+		return authscope.ScopeAppRead
+	case SourceUpload, BuildWrite, DeploymentWrite, RuntimeWrite:
+		return authscope.ScopeAppDeploy
+	case ConfigWrite:
+		return authscope.ScopeAppConfig
+	case SecretWrite:
+		return authscope.ScopeAppSecret
+	case ApplicationWrite, MemberWrite:
+		return authscope.ScopeAppManage
+	default:
+		return ""
+	}
+}
+
 // Principal is constructed by authentication. Credential limits come from the database.
 type Principal struct {
-	ReadOnly            bool
+	Scopes              []string
 	UserID              string
 	AuthVersion         int64
 	InstanceAdmin       bool
@@ -61,6 +91,28 @@ type Principal struct {
 }
 
 func (p Principal) IsBearer() bool { return p.TokenID != "" || p.AuthKind == "oauth" }
+
+// HasScope reports whether the principal is allowed to exercise required.
+// Interactive browser sessions carry no bearer scope ceiling.
+func (p Principal) HasScope(required string) bool {
+	if !p.IsBearer() {
+		return true
+	}
+	return authscope.Satisfies(p.Scopes, required)
+}
+
+// HasAnyScope reports whether the principal satisfies at least one of required.
+func (p Principal) HasAnyScope(required ...string) bool {
+	if !p.IsBearer() {
+		return true
+	}
+	for _, scope := range required {
+		if authscope.Satisfies(p.Scopes, scope) {
+			return true
+		}
+	}
+	return false
+}
 
 type principalKey struct{}
 
@@ -127,15 +179,6 @@ func (p *Policy) Capabilities(role string, principal Principal, _ string) []stri
 	return result
 }
 
-const ReadOnlyMessage = "当前凭证为只读。请在个人账户「令牌与授权」创建读写令牌，或重新登录并选择读写。"
-
 func (p Principal) permits(action Action) bool {
-	if !p.ReadOnly {
-		return true
-	}
-	switch action {
-	case ApplicationRead, SourceRead, BuildRead, LogsRead, DeploymentRead, RuntimeRead, ConfigRead:
-		return true
-	}
-	return false
+	return p.HasScope(ScopeForAction(action))
 }

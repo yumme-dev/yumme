@@ -254,7 +254,7 @@ func (s *Service) ChangePassword(ctx context.Context, supplied authorization.Pri
 func (s *Service) ListUsers(ctx context.Context, supplied authorization.Principal) ([]UserView, error) {
 	result := make([]UserView, 0)
 	err := s.Access.Do(ctx, supplied, false, func(tx *gorm.DB, p authorization.Principal) error {
-		if err := s.Access.RequireInstance(p); err != nil {
+		if err := s.Access.RequireInstanceRead(p); err != nil {
 			return err
 		}
 		var users []model.User

@@ -1,6 +1,12 @@
 package authorization
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
+)
 
 func TestFixedRoleMatrix(t *testing.T) {
 	p, err := NewPolicy()
@@ -33,8 +39,8 @@ func TestPrincipalCapabilitiesConsistentAcrossEntrypoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	sessionPrincipal := Principal{UserID: "user", InstanceAdmin: true}
-	patPrincipal := Principal{UserID: "user", TokenID: "pat", InstanceAdmin: true}
-	oauthPrincipal := Principal{UserID: "user", AuthKind: "oauth", OAuthGrantID: "1", InstanceAdmin: true}
+	patPrincipal := Principal{UserID: "user", TokenID: "pat", InstanceAdmin: true, Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp}}
+	oauthPrincipal := Principal{UserID: "user", AuthKind: "oauth", OAuthGrantID: "1", InstanceAdmin: true, Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp}}
 	if !patPrincipal.IsBearer() || !oauthPrincipal.IsBearer() || sessionPrincipal.IsBearer() {
 		t.Fatal("Bearer 判定错误")
 	}
@@ -46,12 +52,12 @@ func TestPrincipalCapabilitiesConsistentAcrossEntrypoints(t *testing.T) {
 	}
 }
 
-func TestReadOnlyPrincipalPermitsOnlyReadActions(t *testing.T) {
+func TestHierarchicalScopePrincipalAndErrors(t *testing.T) {
 	p, err := NewPolicy()
 	if err != nil {
 		t.Fatal(err)
 	}
-	ro := Principal{ReadOnly: true, UserID: "user", TokenID: "pat", InstanceAdmin: true}
+	ro := Principal{Scopes: authscope.DefaultReadOnlyScopes(), UserID: "user", TokenID: "pat", InstanceAdmin: true}
 	readActions := []Action{
 		ApplicationRead, SourceRead, BuildRead, LogsRead, DeploymentRead, RuntimeRead, ConfigRead,
 	}
@@ -72,18 +78,32 @@ func TestReadOnlyPrincipalPermitsOnlyReadActions(t *testing.T) {
 	if len(caps) != len(readActions) {
 		t.Fatalf("unexpected read-only capabilities: %v", caps)
 	}
-	seen := make(map[string]bool, len(caps))
-	for _, cap := range caps {
-		seen[cap] = true
+
+	// CI/CD deploy token permits deploy actions only, not config, secrets, or management.
+	ci := Principal{Scopes: []string{authscope.ScopeAppRead, authscope.ScopeAppDeploy}, UserID: "user", TokenID: "pat", InstanceAdmin: true}
+	if !ci.permits(SourceUpload) || !ci.permits(BuildWrite) || !ci.permits(DeploymentWrite) || !ci.permits(RuntimeWrite) {
+		t.Fatal("CI token must allow deploy actions")
 	}
-	for _, action := range readActions {
-		if !seen[string(action)] {
-			t.Fatalf("missing read capability %s in %v", action, caps)
-		}
+	if ci.permits(ConfigWrite) || ci.permits(SecretWrite) || ci.permits(ApplicationWrite) || ci.permits(MemberWrite) {
+		t.Fatal("CI token must deny config, secret, and manage actions")
 	}
-	for _, action := range writeActions {
-		if seen[string(action)] {
-			t.Fatalf("write capability %s leaked into %v", action, caps)
-		}
+
+	access := &Access{Policy: p}
+	if err := access.RequireInstance(ci); !errors.Is(err, ErrScopeDenied) || !errors.Is(err, ErrDenied) || !strings.Contains(err.Error(), "platform:write") {
+		t.Fatalf("expected ScopeDeniedError for platform:write, got %v", err)
+	}
+	if err := access.RequireInstanceRead(ci); !errors.Is(err, ErrScopeDenied) || !strings.Contains(err.Error(), "platform:read") {
+		t.Fatalf("expected ScopeDeniedError for platform:read, got %v", err)
+	}
+	platRO := Principal{Scopes: []string{authscope.ScopePlatformRead}, UserID: "user", TokenID: "pat", InstanceAdmin: true}
+	if err := access.RequireInstanceRead(platRO); err != nil {
+		t.Fatalf("platform:read should satisfy RequireInstanceRead: %v", err)
+	}
+	if err := access.RequireInstance(platRO); !errors.Is(err, ErrScopeDenied) {
+		t.Fatalf("platform:read must not satisfy RequireInstance: %v", err)
+	}
+	nonAdminFull := Principal{Scopes: []string{authscope.ScopePlatform}, UserID: "user", TokenID: "pat", InstanceAdmin: false}
+	if err := access.RequireInstance(nonAdminFull); !errors.Is(err, ErrDenied) || errors.Is(err, ErrScopeDenied) {
+		t.Fatalf("non-admin must receive ErrDenied, got %v", err)
 	}
 }

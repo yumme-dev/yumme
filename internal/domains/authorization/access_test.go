@@ -9,6 +9,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"gorm.io/gorm"
 )
 
@@ -223,6 +224,7 @@ func TestCommittedRevocationImmediatelyRejectsStalePrincipal(t *testing.T) {
 			Name:        "ci-token",
 			TokenHash:   strings.Repeat("a", 64),
 			AuthVersion: 1,
+			Scopes:      authscope.DefaultReadOnlyScopes(),
 			ExpiresAt:   time.Now().Add(time.Hour),
 		}
 		if err := db.Create(token).Error; err != nil {

@@ -23,6 +23,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/identity"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 )
 
@@ -414,7 +415,7 @@ func TestBearerDatabaseFailureIsUnavailableNotInvalidCredentials(t *testing.T) {
 	if err := f.manager.access.DB.Create(&model.Application{ID: "301", WorkspaceID: "201", Name: "pat-app"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	token, err := f.manager.identity.CreateToken(context.Background(), f.user, identity.CreateTokenInput{AllowWrite: true, Name: "test"})
+	token, err := f.manager.identity.CreateToken(context.Background(), f.user, identity.CreateTokenInput{Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp}, Name: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,7 +778,7 @@ func TestTransferMiddlewareAllowsMCPOAuthOnlyOnUploadPut(t *testing.T) {
 	}
 }
 
-func TestReadOnlyBearerMiddlewareGate(t *testing.T) {
+func TestBearerPrincipalPassesThroughMiddleware(t *testing.T) {
 	base, err := url.Parse("https://yumme.example.com")
 	if err != nil {
 		t.Fatal(err)
@@ -787,88 +788,27 @@ func TestReadOnlyBearerMiddlewareGate(t *testing.T) {
 		csrfKey: []byte("abcdefghijklmnopqrstuvwxzy123456"),
 		secure:  true,
 		oauth: func(_ context.Context, token, audience string) (authorization.Principal, error) {
-			switch token {
-			case "tok_ro":
-				return authorization.Principal{UserID: "1", AuthKind: "oauth", ReadOnly: true, Audience: audience}, nil
-			case "tok_rw":
-				return authorization.Principal{UserID: "1", AuthKind: "oauth", ReadOnly: false, Audience: audience}, nil
-			default:
-				return authorization.Principal{}, authorization.ErrUnauthenticated
+			if token == "tok_scoped" {
+				return authorization.Principal{UserID: "1", AuthKind: "oauth", Scopes: []string{authscope.ScopeAppRead}, Audience: audience}, nil
 			}
+			return authorization.Principal{}, authorization.ErrUnauthenticated
 		},
 	}
-	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	echo := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, err := authorization.FromContext(r.Context())
+		if err != nil || !p.HasScope(authscope.ScopeAppRead) || p.HasScope(authscope.ScopeAppDeploy) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	})
-	apiHandler := mgr.Middleware(okHandler)
-	transferHandler := mgr.TransferMiddleware(okHandler)
-
-	cases := []struct {
-		name     string
-		handler  http.Handler
-		method   string
-		path     string
-		token    string
-		wantCode int
-	}{
-		{"ro list workspaces", apiHandler, http.MethodPost, "/api/platform.v1.WorkspaceService/ListWorkspaces", "tok_ro", http.StatusOK},
-		{"ro get app connection", apiHandler, http.MethodPost, "/api/platform.v1.CatalogService/GetApplicationConnection", "tok_ro", http.StatusOK},
-		{"ro create workspace denied", apiHandler, http.MethodPost, "/api/platform.v1.WorkspaceService/CreateWorkspace", "tok_ro", http.StatusForbidden},
-		{"ro create deployment denied", apiHandler, http.MethodPost, "/api/platform.v1.DeploymentService/CreateDeployment", "tok_ro", http.StatusForbidden},
-		{"ro reveal connection denied", apiHandler, http.MethodPost, "/api/platform.v1.CatalogService/RevealApplicationConnection", "tok_ro", http.StatusForbidden},
-		{"ro create user denied", apiHandler, http.MethodPost, "/api/platform.v1.IdentityService/CreateUser", "tok_ro", http.StatusForbidden},
-		{"ro create source upload denied", apiHandler, http.MethodPost, "/api/platform.v1.SourceService/CreateSourceUpload", "tok_ro", http.StatusForbidden},
-		{"ro terminal ws denied", apiHandler, http.MethodGet, "/ws/workspaces/1/apps/2/terminal", "tok_ro", http.StatusForbidden},
-		{"ro upload put denied", transferHandler, http.MethodPut, "/transfer/w/1/apps/2/uploads/3", "tok_ro", http.StatusForbidden},
-		{"ro snapshot download denied", transferHandler, http.MethodGet, "/transfer/w/1/apps/2/snapshots/3", "tok_ro", http.StatusForbidden},
-		{"ro backup download denied", transferHandler, http.MethodGet, "/transfer/w/1/apps/2/backups/3", "tok_ro", http.StatusForbidden},
-		{"rw create workspace allowed", apiHandler, http.MethodPost, "/api/platform.v1.WorkspaceService/CreateWorkspace", "tok_rw", http.StatusOK},
-		{"rw upload put allowed", transferHandler, http.MethodPut, "/transfer/w/1/apps/2/uploads/3", "tok_rw", http.StatusOK},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, "https://yumme.example.com"+tc.path, nil)
-			req.Host = "yumme.example.com"
-			req.Header.Set("Authorization", "Bearer "+tc.token)
-			rec := httptest.NewRecorder()
-			tc.handler.ServeHTTP(rec, req)
-			if rec.Code != tc.wantCode {
-				t.Fatalf("status=%d want=%d body=%s", rec.Code, tc.wantCode, rec.Body.String())
-			}
-			if tc.wantCode == http.StatusForbidden {
-				body := rec.Body.String()
-				if !strings.Contains(body, `"permission_denied"`) || !strings.Contains(body, authorization.ReadOnlyMessage) {
-					t.Fatalf("expected read-only permission_denied body, got %s", body)
-				}
-			}
-		})
-	}
-}
-
-func TestReadProcedureAllowlistContainsNoMutationsOrSecretReveals(t *testing.T) {
-	forbiddenPrefixes := []string{
-		"Create", "Save", "Update", "Delete", "Archive", "Set", "Revoke",
-		"Trigger", "Deploy", "Promote", "Rollback", "Cancel", "Retry",
-		"Restore", "Change", "Configure", "Prune", "Verify", "Rotate",
-		"Complete", "Enable", "Disable", "Add", "Remove", "Register",
-		"Bind", "Reset", "Replace", "Deactivate", "Reveal", "Login", "Logout",
-	}
-	for procedure, allowed := range readProcedure {
-		if !allowed {
-			continue
-		}
-		if !strings.HasPrefix(procedure, "/api/platform.v1.") {
-			t.Fatalf("unexpected procedure prefix: %s", procedure)
-		}
-		idx := strings.LastIndex(procedure, "/")
-		if idx < 0 || idx+1 >= len(procedure) {
-			t.Fatalf("malformed procedure path: %s", procedure)
-		}
-		method := procedure[idx+1:]
-		for _, prefix := range forbiddenPrefixes {
-			if strings.HasPrefix(method, prefix) {
-				t.Fatalf("readProcedure must not allow mutating or secret-revealing RPC %s (matched prefix %q)", procedure, prefix)
-			}
-		}
+	apiHandler := mgr.Middleware(echo)
+	req := httptest.NewRequest(http.MethodPost, "https://yumme.example.com/api/platform.v1.WorkspaceService/ListWorkspaces", nil)
+	req.Host = "yumme.example.com"
+	req.Header.Set("Authorization", "Bearer tok_scoped")
+	rec := httptest.NewRecorder()
+	apiHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/identity"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/domains/oauth"
 	runtimeconfigdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
@@ -42,7 +43,13 @@ func (*fakeWorkspaces) List(context.Context, authorization.Principal, int, strin
 func (*fakeWorkspaces) Get(context.Context, authorization.Principal, string, string) (workspace.View, error) {
 	return workspace.View{ID: "ws_a", Slug: "alpha", Name: "空间甲"}, nil
 }
-func (*fakeWorkspaces) Create(context.Context, authorization.Principal, workspace.CreateInput) (workspace.View, error) {
+func (*fakeWorkspaces) Slug(context.Context, authorization.Principal, string) (string, error) {
+	return "alpha", nil
+}
+func (*fakeWorkspaces) Create(_ context.Context, p authorization.Principal, _ workspace.CreateInput) (workspace.View, error) {
+	if !p.HasScope(authscope.ScopePlatformWrite) {
+		return workspace.View{}, authorization.ScopeDeniedError{Required: authscope.ScopePlatformWrite}
+	}
 	return workspace.View{ID: "ws_new", Slug: "new-space", Name: "新空间"}, nil
 }
 func (*fakeWorkspaces) Update(context.Context, authorization.Principal, string, workspace.UpdateInput) (workspace.View, error) {
@@ -106,6 +113,9 @@ func (f *fakeApplications) Get(_ context.Context, p authorization.Principal, ws,
 func (*fakeApplications) Create(_ context.Context, p authorization.Principal, ws string, in application.CreateInput) (application.View, error) {
 	if !p.InstanceAdmin {
 		return application.View{}, authorization.ErrDenied
+	}
+	if !p.HasScope(authscope.ScopeAppManage) {
+		return application.View{}, authorization.ScopeDeniedError{Required: authscope.ScopeAppManage}
 	}
 	return application.View{ID: "app_new", WorkspaceID: ws, Name: in.Name}, nil
 }
@@ -659,6 +669,9 @@ func (f *fakeIdentity) CreateUser(_ context.Context, p authorization.Principal, 
 	if !p.InstanceAdmin {
 		return identity.CreatedUser{}, authorization.ErrDenied
 	}
+	if !p.HasScope(authscope.ScopePlatformWrite) {
+		return identity.CreatedUser{}, authorization.ScopeDeniedError{Required: authscope.ScopePlatformWrite}
+	}
 	if username == "taken" {
 		return identity.CreatedUser{}, authorization.ErrConflict
 	}
@@ -721,7 +734,10 @@ type fakeSources struct {
 	snaps   map[string]source.Snapshot
 }
 
-func (f *fakeSources) CreateUpload(_ context.Context, _ authorization.Principal, ws, app string, in source.CreateInput) (source.Upload, error) {
+func (f *fakeSources) CreateUpload(_ context.Context, p authorization.Principal, ws, app string, in source.CreateInput) (source.Upload, error) {
+	if !p.HasScope(authscope.ScopeAppDeploy) {
+		return source.Upload{}, authorization.ScopeDeniedError{Required: authscope.ScopeAppDeploy}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.uploads == nil {
@@ -823,9 +839,9 @@ func fixture(t *testing.T, enableOAuth bool) (*httptest.Server, *fakeApplication
 		}
 		switch token {
 		case "ym_pat_admin":
-			return authorization.Principal{UserID: "admin", InstanceAdmin: true, TokenID: "pat_1", Audience: resource}, nil
+			return authorization.Principal{UserID: "admin", InstanceAdmin: true, TokenID: "pat_1", Audience: resource, Scopes: authscope.AllBusinessScopes()}, nil
 		case "ym_pat_member":
-			return authorization.Principal{UserID: "member", InstanceAdmin: false, TokenID: "pat_2", Audience: resource}, nil
+			return authorization.Principal{UserID: "member", InstanceAdmin: false, TokenID: "pat_2", Audience: resource, Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp}}, nil
 		default:
 			return authorization.Principal{}, authorization.ErrUnauthenticated
 		}
@@ -836,7 +852,7 @@ func fixture(t *testing.T, enableOAuth bool) (*httptest.Server, *fakeApplication
 			if token != "oauth_good" || resource != "https://public.example/mcp" {
 				return authorization.Principal{}, authorization.ErrUnauthenticated
 			}
-			return authorization.Principal{UserID: "admin", InstanceAdmin: true, AuthKind: "oauth", OAuthGrantID: "grant_1", OAuthTokenSignature: "sig_1", Audience: resource}, nil
+			return authorization.Principal{UserID: "admin", InstanceAdmin: true, AuthKind: "oauth", OAuthGrantID: "grant_1", OAuthTokenSignature: "sig_1", Audience: resource, Scopes: authscope.AllBusinessScopes()}, nil
 		}
 	}
 	h, err := NewHTTPHandler(Config{PublicBaseURL: "https://public.example", AuthenticatePAT: patAuth, AuthenticateOAuth: oauthAuth}, Services{
@@ -896,7 +912,7 @@ func TestHTTPAuthenticatePATAndOAuthAndMetadata(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !bytes.Contains(body, []byte(`"resource":"https://public.example/mcp"`)) || !bytes.Contains(body, []byte(`"access"`)) {
+	if resp.StatusCode != 200 || !bytes.Contains(body, []byte(`"resource":"https://public.example/mcp"`)) || !bytes.Contains(body, []byte(`"workspace"`)) || !bytes.Contains(body, []byte(`"app:deploy"`)) || !bytes.Contains(body, []byte(`"offline_access"`)) {
 		t.Fatalf("metadata: %d %s", resp.StatusCode, body)
 	}
 	for _, tc := range []struct {
@@ -1159,7 +1175,7 @@ func TestNewHandlerRejectsInvalidConfiguration(t *testing.T) {
 	}
 }
 
-func TestMCPReadOnlyPrincipalEnforced(t *testing.T) {
+func TestMCPHierarchicalScopesEnforced(t *testing.T) {
 	apps := &fakeApplications{}
 	services := Services{
 		Identity:       &fakeIdentity{},
@@ -1174,16 +1190,18 @@ func TestMCPReadOnlyPrincipalEnforced(t *testing.T) {
 		AuthenticatePAT: func(_ context.Context, token, audience string) (authorization.Principal, error) {
 			switch token {
 			case "ym_pat_ro":
-				return authorization.Principal{UserID: "u1", TokenID: "t1", Audience: audience, InstanceAdmin: true, ReadOnly: true}, nil
+				return authorization.Principal{UserID: "u1", TokenID: "t1", Audience: audience, InstanceAdmin: true, Scopes: authscope.DefaultReadOnlyScopes()}, nil
+			case "ym_pat_ci":
+				return authorization.Principal{UserID: "u1", TokenID: "t3", Audience: audience, InstanceAdmin: true, Scopes: []string{authscope.ScopeWorkspaceRead, authscope.ScopeAppRead, authscope.ScopeAppDeploy}}, nil
 			case "ym_pat_rw":
-				return authorization.Principal{UserID: "u1", TokenID: "t2", Audience: audience, InstanceAdmin: true, ReadOnly: false}, nil
+				return authorization.Principal{UserID: "u1", TokenID: "t2", Audience: audience, InstanceAdmin: true, Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp, authscope.ScopePlatform}}, nil
 			default:
 				return authorization.Principal{}, authorization.ErrUnauthenticated
 			}
 		},
 		AuthenticateOAuth: func(_ context.Context, token, audience string) (authorization.Principal, error) {
 			if token == "oauth_ro" {
-				return authorization.Principal{UserID: "u1", AuthKind: "oauth", OAuthGrantID: "g1", OAuthTokenSignature: "s1", Audience: audience, InstanceAdmin: true, ReadOnly: true}, nil
+				return authorization.Principal{UserID: "u1", AuthKind: "oauth", OAuthGrantID: "g1", OAuthTokenSignature: "s1", Audience: audience, InstanceAdmin: true, Scopes: authscope.DefaultReadOnlyScopes()}, nil
 			}
 			return authorization.Principal{}, authorization.ErrUnauthenticated
 		},
@@ -1217,27 +1235,33 @@ func TestMCPReadOnlyPrincipalEnforced(t *testing.T) {
 				}
 			}
 			for _, writeCall := range []struct {
-				tool string
-				args map[string]any
+				tool      string
+				args      map[string]any
+				wantScope string
 			}{
-				{tool: "workspace_create", args: map[string]any{"name": "Blocked", "slug": "blocked-ws"}},
-				{tool: "app_create", args: map[string]any{"workspaceId": "ws_a", "name": "blocked-app", "idempotencyKey": "k1"}},
-				{tool: "source_upload_files", args: map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "files": []map[string]any{{"path": "Dockerfile", "content": "FROM scratch\n"}}}},
-				{tool: "user_create", args: map[string]any{"username": "blockeduser"}},
+				{tool: "workspace_create", args: map[string]any{"name": "Blocked", "slug": "blocked-ws"}, wantScope: authscope.ScopePlatformWrite},
+				{tool: "app_create", args: map[string]any{"workspaceId": "ws_a", "name": "blocked-app", "idempotencyKey": "k1"}, wantScope: authscope.ScopeAppManage},
+				{tool: "source_upload_files", args: map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "files": []map[string]any{{"path": "Dockerfile", "content": "FROM scratch\n"}}}, wantScope: authscope.ScopeAppDeploy},
+				{tool: "user_create", args: map[string]any{"username": "blockeduser"}, wantScope: authscope.ScopePlatformWrite},
 			} {
 				res := call(t, s, writeCall.tool, writeCall.args)
 				body := contentJSON(t, res)
-				if !res.IsError || !strings.Contains(body, "PERMISSION_DENIED") || !strings.Contains(body, authorization.ReadOnlyMessage) {
-					t.Fatalf("%s was not denied with read-only message for %s: isError=%v body=%s", writeCall.tool, tc.name, res.IsError, body)
+				if !res.IsError || !strings.Contains(body, "PERMISSION_DENIED") || !strings.Contains(body, writeCall.wantScope) {
+					t.Fatalf("%s was not denied with scope %s for %s: isError=%v body=%s", writeCall.tool, writeCall.wantScope, tc.name, res.IsError, body)
 				}
 			}
 		})
 	}
 
+	ciSession := connectClientWithTLS(t, ts.Client(), ts.URL+ResourcePath, "ym_pat_ci")
+	if res := call(t, ciSession, "workspace_create", map[string]any{"name": "Blocked", "slug": "blocked-ws"}); !res.IsError || !strings.Contains(contentJSON(t, res), authscope.ScopePlatformWrite) {
+		t.Fatalf("CI PAT should be denied workspace_create: %s", contentJSON(t, res))
+	}
+
 	rwSession := connectClientWithTLS(t, ts.Client(), ts.URL+ResourcePath, "ym_pat_rw")
 	res := call(t, rwSession, "workspace_create", map[string]any{"name": "Allowed", "slug": "allowed-ws"})
 	if res.IsError {
-		t.Fatalf("read-write PAT denied workspace_create: %s", contentJSON(t, res))
+		t.Fatalf("full PAT denied workspace_create: %s", contentJSON(t, res))
 	}
 }
 

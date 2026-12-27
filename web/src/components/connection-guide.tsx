@@ -54,7 +54,7 @@ export function ConnectionGuide({
         <DialogHeader>
           <DialogTitle>CLI、远程 MCP 与 HTTP API 接入指南</DialogTitle>
           <DialogDescription>
-            CLI、远程 MCP 和 HTTP API 都同时支持个人访问令牌（PAT）与 OAuth 授权。默认「只读」，构建、部署或修改配置需选择「读写」。
+            CLI、远程 MCP 和 HTTP API 都同时支持个人访问令牌（PAT）与 OAuth 授权，并共用同一套层级权限（预设含「只读查看」「CI/CD 构建部署」「日常开发读写」）。
           </DialogDescription>
         </DialogHeader>
         <Tabs defaultValue={defaultTab} className="min-w-0">
@@ -82,7 +82,7 @@ export function ConnectionGuide({
                   <CopyButton value={cliLogin} text="复制命令" label="CLI 登录命令" />
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  浏览器授权页默认「只读」，需要构建或部署时请切换为「读写」，并可选择离线有效期（默认 30 天）。
+                  默认请求 <code>workspace app</code> 并启用离线访问（最长 30 天），在浏览器确认页面可自由勾选或缩减权限。只需查询时可加 <code>--read-only</code>；CI 最小权限也可加 <code>--scope workspace:read,app:read,app:deploy</code>。
                 </p>
               </div>
 
@@ -118,7 +118,7 @@ export function ConnectionGuide({
                 <CopyButton value={cliVerify} text="复制命令" label="CLI 验证命令" />
               </div>
               <p className="text-xs text-muted-foreground">
-                返回工作空间 JSON 即表示接入成功（只读令牌也能运行）；执行部署或改配置需要「读写」权限凭证。
+                返回工作空间 JSON 即表示接入成功（只读令牌也能运行）；执行部署需要 <code>app:deploy</code>，修改配置需要 <code>app:config</code>。
               </p>
             </section>
           </TabsContent>
@@ -136,7 +136,7 @@ export function ConnectionGuide({
                 <CopyButton value={mcpOAuthSnippet} text="复制 JSON 配置" label="MCP OAuth 配置" />
               </div>
               <p className="text-xs text-muted-foreground">
-                首次连接时客户端会自动打开浏览器授权，在页面选择「只读」或「读写」并确认即可。
+                首次连接时客户端会自动打开浏览器授权，在页面使用统一权限树选择「只读查看」「CI/CD 构建部署」「日常开发读写」或细分权限并确认即可。
               </p>
             </section>
 
@@ -155,7 +155,7 @@ export function ConnectionGuide({
             </section>
 
             <p className="text-xs text-muted-foreground">
-              <strong>验证接入</strong>：连接后让 AI 助手调用只读工具 <code>me_get</code> 或 <code>workspace_list</code> 验证连通；需创建构建、部署或改配置时，请使用「读写」凭证。
+              <strong>验证接入</strong>：连接后让 AI 助手调用只读工具 <code>me_get</code> 或 <code>workspace_list</code> 验证连通；需创建构建、部署或改配置时，请授予 <code>app:deploy</code> 或 <code>app:config</code>。
             </p>
           </TabsContent>
 

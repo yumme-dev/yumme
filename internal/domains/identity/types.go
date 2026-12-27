@@ -11,9 +11,9 @@ type UserView struct {
 }
 
 type TokenView struct {
-	AllowWrite bool       `json:"allowWrite"`
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
+	Scopes     []string   `json:"scopes"`
 	ExpiresAt  time.Time  `json:"expiresAt"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	RevokedAt  *time.Time `json:"revokedAt,omitempty"`
@@ -26,9 +26,9 @@ type NewToken struct {
 }
 
 type CreateTokenInput struct {
-	AllowWrite bool
-	Name       string
-	ExpiresAt  time.Time
+	Name      string
+	Scopes    []string
+	ExpiresAt time.Time
 }
 
 // CreatedUser is the result of instance-admin user provisioning: the new

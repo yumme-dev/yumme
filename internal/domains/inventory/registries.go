@@ -114,7 +114,7 @@ func (s *Service) UpdateRegistry(ctx context.Context, p authorization.Principal,
 func (s *Service) GetRegistry(ctx context.Context, p authorization.Principal, id string) (RegistryView, error) {
 	var result RegistryView
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.access.RequireInstance(current); err != nil {
+		if err := s.access.RequireInstanceRead(current); err != nil {
 			return err
 		}
 		var value registryRecord
@@ -134,7 +134,7 @@ func (s *Service) ListRegistries(ctx context.Context, p authorization.Principal,
 		return result, authorization.ErrInvalid
 	}
 	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.access.RequireInstance(current); err != nil {
+		if err := s.access.RequireInstanceRead(current); err != nil {
 			return err
 		}
 		query := tx.Model(&registryRecord{})

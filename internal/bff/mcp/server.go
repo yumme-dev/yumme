@@ -16,6 +16,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/source"
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 	"github.com/yumme-dev/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 )
 
 // scope 携带单例服务器的注册期装配：baseURL 与各业务服务。每请求主体经
@@ -61,16 +62,19 @@ func toolError(code, message string) *sdk.CallToolResult {
 }
 
 func failure(err error) *sdk.CallToolResult {
+	var scopeErr authorization.ScopeDeniedError
 	switch {
 	case errors.Is(err, authorization.ErrUnauthenticated):
 		return toolError("UNAUTHENTICATED", "身份已失效，请重新授权")
+	case errors.As(err, &scopeErr):
+		return toolError("PERMISSION_DENIED", scopeErr.Error())
 	case errors.Is(err, authorization.ErrDenied):
 		return toolError("PERMISSION_DENIED", "没有执行此操作的权限")
 	case errors.Is(err, authorization.ErrNotFound):
 		return toolError("NOT_FOUND", "资源不存在或无权访问")
 	case errors.Is(err, authorization.ErrConflict):
 		return toolError("CONFLICT", "资源版本或幂等键冲突，请重新读取")
-	case errors.Is(err, authorization.ErrInvalid), errors.Is(err, oauth.ErrClient),
+	case errors.Is(err, authorization.ErrInvalid), errors.Is(err, authscope.ErrInvalidScope), errors.Is(err, oauth.ErrClient),
 		errors.Is(err, source.ErrContent),
 		errors.Is(err, sourcearchive.ErrInvalidPath),
 		errors.Is(err, sourcearchive.ErrUnsupported),
@@ -126,9 +130,6 @@ func typedTool[In any](server *sdk.Server, name, description string, ann *sdk.To
 		principal, ok := principalFromContext(ctx)
 		if !ok || principal.UserID == "" || !principal.IsBearer() {
 			return toolError("UNAUTHENTICATED", "缺少有效身份"), nil, nil
-		}
-		if principal.ReadOnly && (ann == nil || !ann.ReadOnlyHint) {
-			return toolError("PERMISSION_DENIED", authorization.ReadOnlyMessage), nil, nil
 		}
 		out, fail := h(withPrincipal(ctx, principal), in)
 		if fail != nil {

@@ -196,7 +196,13 @@ func writeUserBackupError(w http.ResponseWriter, log *zap.Logger, err error) {
 	switch code {
 	case connect.CodeUnauthenticated:
 		status = http.StatusUnauthorized
-	case connect.CodePermissionDenied, connect.CodeNotFound:
+	case connect.CodePermissionDenied:
+		if errors.Is(err, authorization.ErrScopeDenied) {
+			status = http.StatusForbidden
+		} else {
+			status = http.StatusNotFound
+		}
+	case connect.CodeNotFound:
 		status = http.StatusNotFound
 	case connect.CodeInvalidArgument:
 		status = http.StatusBadRequest

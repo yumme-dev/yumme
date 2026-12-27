@@ -9,6 +9,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 )
 
 // claimFixture fixes two occupied application_domain_claims rows, simulating
@@ -37,7 +38,7 @@ func TestDomainTLSSetRequiresInstanceAdmin(t *testing.T) {
 	if _, err := env.service.GetDomainTLSSecret(ctx, env.viewer, "app.example.com"); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("普通成员读取绑定=%v", err)
 	}
-	token := model.AccessToken{ID: "501", UserID: "101", Name: "管理员凭证", TokenHash: strings.Repeat("ab", 32), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	token := model.AccessToken{ID: "501", UserID: "101", Name: "管理员凭证", TokenHash: strings.Repeat("ab", 32), AuthVersion: 1, Scopes: authscope.AllBusinessScopes(), ExpiresAt: time.Now().Add(time.Hour)}
 	if err := env.db.Create(&token).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestDomainTLSSetRequiresInstanceAdmin(t *testing.T) {
 	if _, err := env.service.SetDomainTLSSecret(ctx, bearer, "app.example.com", "pat-secret"); err != nil {
 		t.Fatalf("全局管理员 PAT 绑定证书失败=%v", err)
 	}
-	nonAdminToken := model.AccessToken{ID: "502", UserID: env.admin.UserID, Name: "空间管理员凭证", TokenHash: strings.Repeat("cd", 32), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	nonAdminToken := model.AccessToken{ID: "502", UserID: env.admin.UserID, Name: "空间管理员凭证", TokenHash: strings.Repeat("cd", 32), AuthVersion: 1, Scopes: []string{authscope.ScopeWorkspace, authscope.ScopeApp}, ExpiresAt: time.Now().Add(time.Hour)}
 	if err := env.db.Create(&nonAdminToken).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -230,7 +231,7 @@ func (s *Service) OpenDownloadTransfer(ctx context.Context, token string) (io.Re
 func (s *Service) OpenUserDownload(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID, backupID string) (io.ReadCloser, BackupView, error) {
 	var backup backupRecord
 	err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
-		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.RuntimeRead); err != nil {
+		if _, _, err := s.access.ApplicationWithScope(tx, current, workspaceID, applicationID, authorization.RuntimeRead, authscope.ScopeAppSecret); err != nil {
 			return err
 		}
 		if s.store == nil {

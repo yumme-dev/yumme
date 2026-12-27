@@ -16,6 +16,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	platformsession "github.com/yumme-dev/yumme/internal/domains/session"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -40,10 +41,11 @@ func (s *Service) Authorize(w http.ResponseWriter, r *http.Request) {
 		writeAuthorizeFailure(w, err)
 		return
 	}
-	// scope defaults to the unified access scope; offline refresh must be
-	// explicitly requested by the client and consented by the user.
-	if values.Get("scope") == "" {
-		values.Set("scope", authorization.OAuthAccessScope)
+	// When scope is omitted, default to the least-privilege read-only scopes
+	// and allow the user to adjust within the client's registered scopes.
+	scopeExplicit := values.Get("scope") != ""
+	if !scopeExplicit {
+		values.Set("scope", strings.Join(authscope.DefaultReadOnlyScopes(), " "))
 	}
 	if err := s.ensureClient(r.Context(), values.Get("client_id"), values.Get("resource")); err != nil {
 		writeAuthorizeFailure(w, fosite.ErrInvalidClient)
@@ -67,7 +69,7 @@ func (s *Service) Authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	payload, err := encodeEphemeral(consentRequest{Parameters: values, ExpiresAt: now.Add(consentTTL)})
+	payload, err := encodeEphemeral(consentRequest{Parameters: values, ScopeExplicit: scopeExplicit, ExpiresAt: now.Add(consentTTL)})
 	if err != nil || s.ephemeral.set(r.Context(), consentKey(token), payload, consentTTL) != nil {
 		http.Error(w, "authorization service unavailable", 500)
 		return
@@ -105,16 +107,53 @@ func browserPrincipal(ctx context.Context) (authorization.Principal, error) {
 }
 
 type ConsentView struct {
-	OfflineMaxDays int      `json:"offlineMaxDays"`
-	RequestID      string   `json:"requestId"`
-	CSRFToken      string   `json:"csrfToken"`
-	FormCSRFToken  string   `json:"formCsrfToken"`
-	ClientID       string   `json:"clientId"`
-	ClientName     string   `json:"clientName"`
-	ClientSource   string   `json:"clientSource"`
-	Resource       string   `json:"resource"`
-	Scopes         []string `json:"scopes"`
-	OfflineAccess  bool     `json:"offlineAccess"`
+	OfflineMaxDays  int      `json:"offlineMaxDays"`
+	RequestID       string   `json:"requestId"`
+	CSRFToken       string   `json:"csrfToken"`
+	FormCSRFToken   string   `json:"formCsrfToken"`
+	ClientID        string   `json:"clientId"`
+	ClientName      string   `json:"clientName"`
+	ClientSource    string   `json:"clientSource"`
+	Resource        string   `json:"resource"`
+	RequestedScopes []string `json:"requestedScopes"`
+	AllowedScopes   []string `json:"allowedScopes"`
+	DefaultScopes   []string `json:"defaultScopes"`
+	OfflineAccess   bool     `json:"offlineAccess"`
+	DefaultOffline  bool     `json:"defaultOffline"`
+}
+
+func offlineRequested(form url.Values) (bool, error) {
+	values, present := form["offline_access"]
+	if !present {
+		return false, nil
+	}
+	if len(values) != 1 {
+		return false, authorization.ErrInvalid
+	}
+	switch values[0] {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, authorization.ErrInvalid
+	}
+}
+
+func parseSubmittedScopes(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		for _, part := range strings.FieldsFunc(value, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t' || r == '\r' || r == '\n'
+		}) {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func filterNonPlatform(scopes []string) []string {
+	return slices.DeleteFunc(slices.Clone(scopes), authscope.IsPlatformScope)
 }
 
 func offlineDays(form url.Values, limit int) (int, error) {
@@ -189,8 +228,46 @@ func (s *Service) Consent(w http.ResponseWriter, r *http.Request) {
 		if userID == 0 || stored.UserID == nil || *stored.UserID != userID || !stored.ExpiresAt.After(time.Now()) || subtle.ConstantTimeCompare([]byte(stored.CSRFHash), []byte(security.Digest(r.Form.Get("csrf_token")))) != 1 {
 			return authorization.ErrDenied
 		}
+		var client clientRecord
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&client, "client_id = ? AND active = TRUE", stored.Parameters.Get("client_id")).Error; err != nil {
+			return err
+		}
 		ctx := context.WithValue(tx.Statement.Context, txKey{}, &transaction{db: tx})
-		req := &http.Request{Method: "GET", URL: &url.URL{Scheme: "https", Host: "placeholder", Path: "/oauth/authorize", RawQuery: stored.Parameters.Encode()}, Header: http.Header{}}
+		params := cloneValues(stored.Parameters)
+		var grantedBusiness []string
+		var grantOffline bool
+		if r.Form.Get("decision") == "allow" {
+			submitted := parseSubmittedScopes(r.PostForm["scope"])
+			var err error
+			grantedBusiness, err = authscope.Canonicalize(submitted)
+			if err != nil {
+				return authorization.ErrDenied
+			}
+			if !current.InstanceAdmin && authscope.HasPlatformScope(grantedBusiness) {
+				return authorization.ErrDenied
+			}
+			clientBusiness := authscope.BusinessScopes(client.Scopes)
+			requestedBusiness := authscope.BusinessScopes(splitScopes(stored.Parameters.Get("scope")))
+			allowedScopes := clientBusiness
+			if stored.ScopeExplicit {
+				allowedScopes = requestedBusiness
+			}
+			if !authscope.SatisfiesAll(allowedScopes, grantedBusiness) || !authscope.SatisfiesAll(clientBusiness, grantedBusiness) {
+				return authorization.ErrDenied
+			}
+			wantOffline, err := offlineRequested(r.PostForm)
+			if err != nil {
+				return err
+			}
+			grantOffline = wantOffline && slices.Contains(splitScopes(stored.Parameters.Get("scope")), OfflineAccess)
+			if !stored.ScopeExplicit {
+				params.Set("scope", strings.Join(grantedBusiness, " "))
+				if slices.Contains(splitScopes(stored.Parameters.Get("scope")), OfflineAccess) {
+					params.Set("scope", params.Get("scope")+" "+OfflineAccess)
+				}
+			}
+		}
+		req := &http.Request{Method: "GET", URL: &url.URL{Scheme: "https", Host: "placeholder", Path: "/oauth/authorize", RawQuery: params.Encode()}, Header: http.Header{}}
 		authorize, err = s.provider.NewAuthorizeRequest(ctx, req)
 		if err != nil {
 			return err
@@ -201,24 +278,20 @@ func (s *Service) Consent(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		}
-		scopes := slices.Clone(authorize.GetRequestedScopes())
-		if slices.Contains(scopes, OfflineAccess) && r.PostForm.Get("offline_access") != "true" {
-			scopes = slices.DeleteFunc(scopes, func(value string) bool { return value == OfflineAccess })
+		grantedScopes := slices.Clone(grantedBusiness)
+		if grantOffline {
+			grantedScopes = append(grantedScopes, OfflineAccess)
 		}
-		if err := validateOAuthScopes(scopes); err != nil {
+		if err := validateOAuthScopes(grantedScopes); err != nil {
 			return err
 		}
 		lifetime := accessLifetime
-		if slices.Contains(scopes, OfflineAccess) {
+		if grantOffline {
 			days, err := offlineDays(r.PostForm, s.offlineMaxDays)
 			if err != nil {
 				return err
 			}
 			lifetime = time.Duration(days) * 24 * time.Hour
-		}
-		var client clientRecord
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&client, "client_id = ? AND active = TRUE", authorize.GetClient().GetID()).Error; err != nil {
-			return err
 		}
 		// Atomic single-use consumption: with two concurrent valid consents
 		// only the first sees the value; the loser must restart the flow.
@@ -230,13 +303,13 @@ func (s *Service) Consent(w http.ResponseWriter, r *http.Request) {
 			return authorization.ErrDenied
 		}
 		now := time.Now().UTC()
-		grant := grantRecord{AllowWrite: r.PostForm.Get("allow_write") == "true", UserID: userID, ClientID: client.ID, Resource: stored.Parameters.Get("resource"), Scopes: scopes, AuthVersion: current.AuthVersion, CreatedAt: now, ExpiresAt: now.Add(lifetime)}
+		grant := grantRecord{UserID: userID, ClientID: client.ID, Resource: stored.Parameters.Get("resource"), Scopes: grantedScopes, AuthVersion: current.AuthVersion, CreatedAt: now, ExpiresAt: now.Add(lifetime)}
 		if err := tx.Create(&grant).Error; err != nil {
 			return err
 		}
 		id := strconv.FormatInt(grant.ID, 10)
 		authorize.SetID(id)
-		for _, scope := range scopes {
+		for _, scope := range grantedScopes {
 			authorize.GrantScope(scope)
 		}
 		authorize.GrantAudience(grant.Resource)
@@ -245,7 +318,7 @@ func (s *Service) Consent(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		return audit.RecordWithMetadata(tx, current.UserID, "account.oauth.authorize", "oauth_grant", id, nil, nil, map[string]any{"allowWrite": grant.AllowWrite})
+		return audit.RecordWithMetadata(tx, current.UserID, "account.oauth.authorize", "oauth_grant", id, nil, nil, map[string]any{"scopes": grant.Scopes})
 	})
 	if err != nil {
 		if authorize != nil {
@@ -305,8 +378,53 @@ func (s *Service) consentView(w http.ResponseWriter, r *http.Request, p authoriz
 		if err := s.validateResource(stored.Parameters.Get("resource")); err != nil {
 			return authorization.ErrDenied
 		}
-		scopes := splitScopes(stored.Parameters.Get("scope"))
-		view = ConsentView{OfflineMaxDays: s.offlineMaxDays, RequestID: token, CSRFToken: csrf, ClientID: client.ClientID, ClientName: client.Name, ClientSource: client.Source, Resource: stored.Parameters.Get("resource"), Scopes: scopes, OfflineAccess: slices.Contains(scopes, OfflineAccess), FormCSRFToken: platformsession.CSRFToken(r.Context())}
+		requestedAll := splitScopes(stored.Parameters.Get("scope"))
+		requestedBusiness, err := authscope.Canonicalize(authscope.BusinessScopes(requestedAll))
+		if err != nil {
+			return authorization.ErrDenied
+		}
+		allowedRaw := authscope.BusinessScopes(client.Scopes)
+		if stored.ScopeExplicit {
+			allowedRaw = requestedBusiness
+		}
+		if !current.InstanceAdmin {
+			allowedRaw = filterNonPlatform(allowedRaw)
+		}
+		allowedScopes, err := authscope.Canonicalize(allowedRaw)
+		if err != nil {
+			return authorization.ErrDenied
+		}
+		defaultScopes := authscope.ReadOnlySubset(allowedScopes)
+		if client.ClientID == CLIClientID {
+			filtered := make([]string, 0, len(requestedBusiness))
+			for _, scope := range requestedBusiness {
+				if !current.InstanceAdmin && authscope.IsPlatformScope(scope) {
+					continue
+				}
+				if authscope.Satisfies(allowedScopes, scope) {
+					filtered = append(filtered, scope)
+				}
+			}
+			if canonical, err := authscope.Canonicalize(filtered); err == nil {
+				defaultScopes = canonical
+			}
+		}
+		hasOffline := slices.Contains(requestedAll, OfflineAccess)
+		view = ConsentView{
+			OfflineMaxDays:  s.offlineMaxDays,
+			RequestID:       token,
+			CSRFToken:       csrf,
+			ClientID:        client.ClientID,
+			ClientName:      client.Name,
+			ClientSource:    client.Source,
+			Resource:        stored.Parameters.Get("resource"),
+			RequestedScopes: requestedBusiness,
+			AllowedScopes:   allowedScopes,
+			DefaultScopes:   defaultScopes,
+			OfflineAccess:   hasOffline,
+			DefaultOffline:  client.ClientID == CLIClientID && hasOffline,
+			FormCSRFToken:   platformsession.CSRFToken(r.Context()),
+		}
 		return nil
 	})
 	if err != nil {
@@ -316,14 +434,16 @@ func (s *Service) consentView(w http.ResponseWriter, r *http.Request, p authoriz
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(view)
 }
-func validateOAuthScopes(scopes []string) error {
-	if !slices.Contains(scopes, authorization.OAuthAccessScope) {
-		return authorization.ErrDenied
+func cloneValues(values url.Values) url.Values {
+	out := make(url.Values, len(values))
+	for key, list := range values {
+		out[key] = slices.Clone(list)
 	}
-	for _, scope := range scopes {
-		if scope != OfflineAccess && !slices.Contains(authorization.OAuthScopes, scope) {
-			return authorization.ErrDenied
-		}
+	return out
+}
+func validateOAuthScopes(scopes []string) error {
+	if _, err := authscope.CanonicalizeOAuth(scopes); err != nil {
+		return authorization.ErrDenied
 	}
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -21,10 +22,10 @@ func (s *Service) ListMembers(ctx context.Context, p authorization.Principal, wo
 		return result, authorization.ErrInvalid
 	}
 	err = s.Access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.Access.RequireWorkspaceAdmin(tx, current, workspaceID); err != nil {
+		if err := s.Access.RequireWorkspaceAdminRead(tx, current, workspaceID); err != nil {
 			return err
 		}
-		if _, _, err := s.Access.Application(tx, current, workspaceID, applicationID, authorization.MemberWrite); err != nil {
+		if _, _, err := s.Access.ApplicationWithScope(tx, current, workspaceID, applicationID, authorization.MemberWrite, authscope.ScopeAppRead); err != nil {
 			return err
 		}
 		query := tx.Table("workspace_members wm").Select("wm.user_id, u.username, u.status AS user_status, CASE WHEN wm.role = 'admin' THEN 'workspace_admin' ELSE am.role END AS role, wm.role = 'admin' AS inherited").Joins("JOIN users u ON u.id = wm.user_id").Joins("LEFT JOIN application_members am ON am.workspace_id = wm.workspace_id AND am.user_id = wm.user_id AND am.application_id = ?", applicationID).Where("wm.workspace_id = ? AND (wm.role = 'admin' OR am.user_id IS NOT NULL)", workspaceID)
@@ -45,7 +46,7 @@ func (s *Service) ListMembers(ctx context.Context, p authorization.Principal, wo
 
 func (s *Service) memberTarget(tx *gorm.DB, current authorization.Principal, workspaceID, applicationID, userID string, requireActive bool) (model.WorkspaceMember, error) {
 	var member model.WorkspaceMember
-	if err := s.Access.RequireWorkspaceAdmin(tx, current, workspaceID); err != nil {
+	if err := s.Access.RequireWorkspaceAdminScope(tx, current, workspaceID, authscope.ScopeAppManage); err != nil {
 		return member, err
 	}
 	// 与空间移除/变更角色共用空间锁，避免授权落到已离开的成员上。

@@ -107,12 +107,13 @@ describe("全局管理 OAuth 客户端", () => {
     await screen.findByText("partner-app");
     await user.click(screen.getByRole("button", { name: "注册客户端" }));
     await fillRegistration(user, "http://127.0.0.1:9/redirect");
-    await user.click(screen.getByRole("checkbox", { name: "授权范围 access" }));
+    await user.click(screen.getByRole("button", { name: "CI/CD 构建部署" }));
+    await user.click(screen.getByRole("checkbox", { name: "授权范围 offline_access" }));
     await user.click(screen.getByRole("button", { name: "登记客户端" }));
     expect(await screen.findByText("CLI 客户端")).toBeTruthy();
     expect(calls.ListOAuthClients.length).toBeGreaterThan(1);
     expect(calls.RegisterOAuthClient).toHaveLength(1);
-    expect(calls.RegisterOAuthClient?.[0]).toEqual({ clientId: "cli-agent", name: "CLI 客户端", redirectUris: ["http://127.0.0.1:9/redirect"], scopes: ["access"], resources: ["https://api.example.test/api"] });
+    expect(calls.RegisterOAuthClient?.[0]).toEqual({ clientId: "cli-agent", name: "CLI 客户端", redirectUris: ["http://127.0.0.1:9/redirect"], scopes: ["workspace:read", "app:read", "app:deploy", "offline_access"], resources: ["https://api.example.test/api"] });
   });
 
   it("停用客户端需要二次确认，取消不生效，确认后明确撤销全部授权并刷新", async () => {

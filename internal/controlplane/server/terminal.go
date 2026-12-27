@@ -9,6 +9,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/transport/terminal"
 	"gorm.io/gorm"
@@ -30,7 +31,7 @@ type terminalTargets struct {
 func (t terminalTargets) ResolveTerminalTarget(ctx context.Context, principal authorization.Principal, workspaceID, appID, envIDOrSlug, deploymentSlug string) (terminal.Target, error) {
 	var target terminal.Target
 	err := t.access.Do(ctx, principal, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if _, _, err := t.access.Application(tx, current, workspaceID, appID, authorization.RuntimeWrite); err != nil {
+		if _, _, err := t.access.ApplicationWithScope(tx, current, workspaceID, appID, authorization.RuntimeWrite, authscope.ScopeAppSecret); err != nil {
 			return err
 		}
 		env, found, err := inventory.ResolveEnvironment(tx, envIDOrSlug)

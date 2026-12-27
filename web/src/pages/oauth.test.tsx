@@ -19,33 +19,39 @@ function mount(path: string) {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 it("授权页明确展示客户端、目标资源与权限说明，点击拒绝提交 deny 决定", async () => {
   const fetcher = vi.spyOn(window, "fetch")
-    .mockResolvedValueOnce(new Response(JSON.stringify({ requestId: "req_abcdefghijklmnopqrstuv", csrfToken: "grant-csrf", formCsrfToken: "session-csrf", clientName: "Agent A", clientId: "client-a", clientSource: "pre-registered", resource: "https://example.test/mcp", scopes: ["access", "offline_access"], offlineAccess: true }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({
+      requestId: "req_abcdefghijklmnopqrstuv", csrfToken: "grant-csrf", formCsrfToken: "session-csrf",
+      clientName: "Agent A", clientId: "client-a", clientSource: "pre-registered",
+      resource: "https://example.test/mcp",
+      requestedScopes: ["workspace", "app"], allowedScopes: ["workspace", "app"], defaultScopes: ["workspace:read", "app:read"],
+      offlineAccess: true, defaultOffline: false, offlineMaxDays: 30,
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
     .mockResolvedValueOnce(new Response(JSON.stringify({ redirect: "https://client.example/callback?error=access_denied" }), { status: 200, headers: { "Content-Type": "application/json" } }));
   mount("/authorize?request_id=req_abcdefghijklmnopqrstuv");
   expect(await screen.findByText(/Agent A/)).toBeTruthy();
   expect(screen.getByText("https://example.test/mcp")).toBeTruthy();
-  expect(screen.getByText("access")).toBeTruthy();
+  expect(screen.getByRole("checkbox", { name: /允许离线访问/ }).hasAttribute("checked")).toBe(false);
+  expect(screen.getAllByText("workspace").length).toBeGreaterThanOrEqual(1);
   await userEvent.click(screen.getByRole("button", { name: "拒绝" }));
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 function mockPersonalTokens() {
   vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
     const values = method.name === "ListAccessTokens" ? {
-      tokens: [{ id: "1", name: "build-script", createdAt: "2025-01-01T00:00:00Z", expiresAt: "2099-01-01T00:00:00Z" }],
+      tokens: [{ id: "1", name: "build-script", scopes: ["workspace:read", "app:read"], createdAt: "2025-01-01T00:00:00Z", expiresAt: "2099-01-01T00:00:00Z" }],
     } : {};
     return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
   });
 }
 
-it("令牌与授权按创建时间合并，同 ID 跨类型撤销只影响选中的授权", async () => {
+it("令牌与授权将有效记录排前，支持仅看有效筛选，同 ID 跨类型撤销只影响选中的授权", async () => {
   mockPersonalTokens();
   const record = {
-    allowWrite: true,
-    id: "1", clientId: "agent-a", resource: "https://example.test/mcp", scopes: ["access", "offline_access"],
+    id: "1", clientId: "agent-a", resource: "https://example.test/mcp", scopes: ["workspace", "app", "offline_access"],
     createdAt: "2026-01-01T00:00:00Z", expiresAt: "2099-01-01T00:00:00Z", revoked: false,
   };
   vi.spyOn(platform, "listConnections").mockResolvedValue({
-    connections: [record, { ...record, allowWrite: false, id: "2", clientId: "expired", expiresAt: "2026-01-02T00:00:00Z", scopes: ["access"] }],
+    connections: [record, { ...record, id: "2", clientId: "expired", createdAt: "2027-01-01T00:00:00Z", expiresAt: "2026-01-02T00:00:00Z", scopes: ["workspace:read", "app:read"] }],
   });
   const revoke = vi.spyOn(platform, "revokeConnection").mockResolvedValue();
   const revokeToken = vi.spyOn(platform.identity, "revokeAccessToken");
@@ -53,11 +59,15 @@ it("令牌与授权按创建时间合并，同 ID 跨类型撤销只影响选中
   const user = userEvent.setup();
   await screen.findByText("build-script");
   await screen.findByText("agent-a");
+  // Active agent-a (2026) sorts ahead of expired (2027).
   expect(screen.getAllByRole("row")[1].textContent).toContain("agent-a");
-  expect(screen.getByText("读写")).toBeTruthy();
+  expect(screen.getByText("日常开发读写")).toBeTruthy();
   expect(screen.getAllByText("只读").length).toBeGreaterThanOrEqual(2);
   expect(screen.getByText("已过期")).toBeTruthy();
   expect(screen.getByText("离线访问 · 可自动刷新")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "仅看有效" }));
+  expect(screen.queryByText("expired")).toBeNull();
+  expect(screen.getByText("agent-a")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "个人令牌" }));
   expect(screen.queryByText("agent-a")).toBeNull();
   await user.click(screen.getByRole("button", { name: "OAuth 授权" }));
@@ -78,12 +88,13 @@ it("OAuth 不可用时个人令牌仍可管理", async () => {
   expect(screen.getByRole("button", { name: "撤销" })).toBeTruthy();
 });
 
-it.each([true, false])("CLI 默认开启离线授权，允许改为临时访问（离线 %s）", async (allowOffline) => {
+it.each([true, false])("默认离线勾选由服务端 defaultOffline 驱动（离线 %s）", async (allowOffline) => {
   const requestId = "req_abcdefghijklmnopqrstuv";
   const fetcher = vi.spyOn(window, "fetch")
     .mockResolvedValueOnce(Response.json({
-      requestId, csrfToken: "csrf", formCsrfToken: "form", clientId: "yumme-cli",
-      clientName: "Yumme CLI", scopes: ["access", "offline_access"], offlineAccess: true, offlineMaxDays: 14,
+      requestId, csrfToken: "csrf", formCsrfToken: "form", clientId: "custom-client",
+      clientName: "Custom Client", requestedScopes: ["workspace", "app"], allowedScopes: ["workspace", "app"],
+      defaultScopes: ["workspace", "app"], offlineAccess: true, defaultOffline: true, offlineMaxDays: 14,
     }))
     .mockResolvedValueOnce(new Response("", { status: 403 }));
   mount(`/authorize?request_id=${requestId}`);
@@ -100,26 +111,26 @@ it.each([true, false])("CLI 默认开启离线授权，允许改为临时访问�
   expect(body.get("offline_days")).toBe(allowOffline ? "14" : null);
 });
 
-it.each([false, true])("授权页默认只读，支持切换为读写并提交 allow_write（读写 %s）", async (allowWrite) => {
+it.each(["default", "cicd"] as const)("授权页支持层级权限树选择并提交 scope（%s）", async (mode) => {
   const requestId = "req_abcdefghijklmnopqrstuv";
   const fetcher = vi.spyOn(window, "fetch")
     .mockResolvedValueOnce(Response.json({
-      requestId, csrfToken: "csrf", formCsrfToken: "form", clientId: "yumme-cli",
-      clientName: "Yumme CLI", scopes: ["access"], offlineAccess: false, offlineMaxDays: 30,
+      requestId, csrfToken: "csrf", formCsrfToken: "form", clientId: "third-party",
+      clientName: "Third Party", requestedScopes: ["workspace", "app"], allowedScopes: ["workspace", "app"],
+      defaultScopes: ["workspace:read", "app:read"], offlineAccess: false, defaultOffline: false, offlineMaxDays: 30,
     }))
     .mockResolvedValueOnce(new Response("", { status: 403 }));
   mount(`/authorize?request_id=${requestId}`);
   const user = userEvent.setup();
-  const accessBox = await screen.findByRole("combobox", { name: "访问权限" });
-  expect(accessBox.textContent).toContain("只读");
-  if (allowWrite) {
-    await user.click(accessBox);
-    await user.click(await screen.findByRole("option", { name: "读写" }));
-    expect(screen.getByText(/已选择读写：客户端可在你的账户权限范围内构建、部署、修改配置或删除资源/)).toBeTruthy();
+  await screen.findByRole("group", { name: "权限范围选择" });
+  if (mode === "cicd") {
+    await user.click(screen.getByRole("button", { name: "CI/CD 构建部署" }));
   }
   await user.click(screen.getByRole("button", { name: "允许授权" }));
   const body = fetcher.mock.calls[1][1]?.body as FormData;
-  expect(body.get("allow_write")).toBe(allowWrite ? "true" : null);
+  expect(body.getAll("scope")).toEqual(
+    mode === "cicd" ? ["workspace:read", "app:read", "app:deploy"] : ["workspace:read", "app:read"],
+  );
 });
 
 it("接入指南弹窗提供 CLI、远程 MCP 与 HTTP API 三页签及 PAT Bearer 说明", async () => {

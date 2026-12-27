@@ -231,10 +231,6 @@ func (m *Manager) middleware(next http.Handler, allowMCPUpload bool) http.Handle
 				}
 				return
 			}
-			if p.ReadOnly && (r.Method != http.MethodPost || !readProcedure[r.URL.Path]) {
-				writeAuthError(w, http.StatusForbidden, authorization.ReadOnlyMessage)
-				return
-			}
 			ctx = authorization.WithPrincipal(ctx, p)
 		} else {
 			p, err := m.load(r, w)

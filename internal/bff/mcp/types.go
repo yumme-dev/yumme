@@ -57,6 +57,7 @@ type Identity interface {
 type Workspaces interface {
 	List(context.Context, authorization.Principal, int, string) (workspace.Page, error)
 	Get(context.Context, authorization.Principal, string, string) (workspace.View, error)
+	Slug(context.Context, authorization.Principal, string) (string, error)
 	Create(context.Context, authorization.Principal, workspace.CreateInput) (workspace.View, error)
 	Update(context.Context, authorization.Principal, string, workspace.UpdateInput) (workspace.View, error)
 	Archive(context.Context, authorization.Principal, string, int64) error

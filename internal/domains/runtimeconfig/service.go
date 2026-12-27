@@ -16,6 +16,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/lib/security"
@@ -651,7 +652,7 @@ func (s *Service) RevealLatestVariablesForSlot(ctx context.Context, p authorizat
 	var result runtimeconfig.View
 	var vars map[string]string
 	err = s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
-		if _, _, err := s.access.Application(tx, current, workspaceID, applicationID, authorization.ConfigWrite); err != nil {
+		if _, _, err := s.access.ApplicationWithScope(tx, current, workspaceID, applicationID, authorization.ConfigWrite, authscope.ScopeAppSecret); err != nil {
 			return err
 		}
 		envID, err := resolveEnvironmentID(tx, envIDOrSlug)

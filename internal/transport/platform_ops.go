@@ -142,7 +142,7 @@ func (h *InventoryHandler) CheckPlatformUpgrade(ctx context.Context, r *connect.
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	if err := h.Service.RequireAdmin(ctx, p); err != nil {
+	if err := h.Service.RequireAdminRead(ctx, p); err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
 	if !h.Observer.SystemStatusEnabled {
@@ -154,7 +154,7 @@ func (h *InventoryHandler) CheckPlatformUpgrade(ctx context.Context, r *connect.
 		CurrentCommit:  current.Commit,
 		ImagePrefix:    h.upgradeImagePrefix(),
 	}
-	runtimeClusterID, policyErr := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
+	runtimeClusterID, policyErr := h.Service.RequireAdminReadCluster(ctx, p)
 	switch {
 	case errors.Is(policyErr, authorization.ErrNotFound):
 		result.WorkerReason = "请先接入集群并完成注册。"

@@ -97,7 +97,7 @@ func (s *Service) UpdateCluster(ctx context.Context, p authorization.Principal, 
 func (s *Service) GetCluster(ctx context.Context, p authorization.Principal, id string) (ClusterView, error) {
 	var result ClusterView
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.access.RequireInstance(current); err != nil {
+		if err := s.access.RequireInstanceRead(current); err != nil {
 			return err
 		}
 		var value clusterRecord
@@ -117,7 +117,7 @@ func (s *Service) ListClusters(ctx context.Context, p authorization.Principal, l
 		return result, authorization.ErrInvalid
 	}
 	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-		if err := s.access.RequireInstance(current); err != nil {
+		if err := s.access.RequireInstanceRead(current); err != nil {
 			return err
 		}
 		query := tx.Model(&clusterRecord{})
