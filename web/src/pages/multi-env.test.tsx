@@ -216,7 +216,7 @@ describe("多环境切换、环境作用域与一键晋级", () => {
     });
 
     const user = userEvent.setup();
-    await screen.findByRole("combobox", { name: "切换部署实例" });
+    await screen.findByRole("combobox", { name: "切换部署环境" });
     const promoteButton = await screen.findByRole("button", { name: "晋级" });
     // Source PROMOTE badge is visible alongside the action button.
     expect(screen.getAllByText("晋级").length).toBeGreaterThanOrEqual(2);
@@ -338,6 +338,8 @@ describe("多环境切换、环境作用域与一键晋级", () => {
     });
     mount("/w/w1/apps/postgres");
     const manageBtn = await screen.findByRole("button", { name: "管理部署与环境" });
+    expect(screen.queryByRole("combobox", { name: "切换部署环境" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "切换部署实例" })).toBeNull();
     expect(screen.queryByRole("button", { name: "新建部署" })).toBeNull();
     // Template badge with identical text to the app name should be suppressed.
     expect(screen.getAllByText("postgres").length).toBeLessThanOrEqual(2); // breadcrumb + h1 only

@@ -2000,28 +2000,50 @@ function AppIdentityHeader({
               </span>
             ) : (
               <>
-                <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <Layers className="size-3.5" aria-hidden="true" />
-                  部署环境
-                </span>
-                {environments.length > 0 && (
-                  <Select
-                    value={activeEnvironment?.environmentSlug ?? environments[0]?.environmentSlug ?? ""}
-                    onValueChange={setEnvironmentSlug}
-                  >
-                    <SelectTrigger aria-label="切换部署环境" className="h-8 w-auto min-w-[160px] max-w-full bg-card text-xs">
-                      <SelectValue placeholder="选择部署环境" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {environments.map((env) => (
-                        <SelectItem key={env.environmentId} value={env.environmentSlug}>
-                          {env.environmentName} ({env.environmentSlug}){env.isDefault ? " · 默认" : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                {/* The context already resolves single targets. Keep their identity visible without a one-item picker. */}
+                {environments.length === 1 && (
+                  <span className="inline-flex min-w-0 items-center gap-1.5 break-all text-xs text-muted-foreground">
+                    <Layers className="size-3.5 shrink-0" aria-hidden="true" />
+                    {environments[0].environmentName || environments[0].environmentSlug}
+                  </span>
                 )}
-                {deployments.length > 0 && (
+                {environments.length > 1 && (
+                  <>
+                    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                      <Layers className="size-3.5" aria-hidden="true" />
+                      部署环境
+                    </span>
+                    <Select
+                      value={activeEnvironment?.environmentSlug ?? environments[0]?.environmentSlug ?? ""}
+                      onValueChange={setEnvironmentSlug}
+                    >
+                      <SelectTrigger aria-label="切换部署环境" className="h-8 w-auto min-w-[160px] max-w-full bg-card text-xs">
+                        <SelectValue placeholder="选择部署环境" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {environments.map((env) => (
+                          <SelectItem key={env.environmentId} value={env.environmentSlug}>
+                            {env.environmentName} ({env.environmentSlug}){env.isDefault ? " · 默认" : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </>
+                )}
+                {(() => {
+                  if (deployments.length !== 1) return null;
+                  const meta = [deployments[0].slug !== "default" && deployments[0].name, deployments[0].clusterName]
+                    .filter(Boolean)
+                    .join(" · ");
+                  if (!meta) return null;
+                  return (
+                    <span className="inline-flex min-w-0 items-center gap-1.5 break-all text-xs text-muted-foreground">
+                      {environments.length === 1 && <span aria-hidden="true">·</span>}
+                      {meta}
+                    </span>
+                  );
+                })()}
+                {deployments.length > 1 && (
                   <>
                     <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
                       <Boxes className="size-3.5" aria-hidden="true" />
@@ -2766,39 +2788,45 @@ export function CreateDeploymentDialog({
               onChange={(event) => setDescription(event.target.value)}
             />
           </div>
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-1">
-              <Label htmlFor="create-deploy-cluster">目标集群</Label>
-              <span aria-hidden="true" className="text-sm leading-none text-destructive">
-                *
-              </span>
+          {clusters.length === 1 ? (
+            <p className="break-all text-sm text-muted-foreground">
+              将部署到 {clusters[0].clusterName || clusters[0].clusterId}，创建后不可更改。
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1">
+                <Label htmlFor="create-deploy-cluster">目标集群</Label>
+                <span aria-hidden="true" className="text-sm leading-none text-destructive">
+                  *
+                </span>
+              </div>
+              {clusters.length > 0 ? (
+                <Select value={clusterId} disabled={submitting} onValueChange={setClusterId}>
+                  <SelectTrigger id="create-deploy-cluster" aria-label="目标集群">
+                    <SelectValue placeholder="选择目标集群" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {clusters.map((cluster) => (
+                      <SelectItem key={cluster.clusterId} value={cluster.clusterId}>
+                        {cluster.clusterName || cluster.clusterId}
+                        {cluster.isDefault ? " · 默认" : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Input
+                  id="create-deploy-cluster"
+                  aria-label="目标集群"
+                  readOnly
+                  value={activeEnvironment?.clusterName ?? ""}
+                  placeholder="跟随环境默认集群"
+                  className="font-mono text-sm"
+                />
+              )}
+              <p className="text-xs text-muted-foreground">绑定后不可更改，将在该集群创建独立 Kubernetes Deployment。</p>
             </div>
-            {clusters.length > 0 ? (
-              <Select value={clusterId} disabled={submitting} onValueChange={setClusterId}>
-                <SelectTrigger id="create-deploy-cluster" aria-label="目标集群">
-                  <SelectValue placeholder="选择目标集群" />
-                </SelectTrigger>
-                <SelectContent>
-                  {clusters.map((cluster) => (
-                    <SelectItem key={cluster.clusterId} value={cluster.clusterId}>
-                      {cluster.clusterName || cluster.clusterId}
-                      {cluster.isDefault ? " · 默认" : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : (
-              <Input
-                id="create-deploy-cluster"
-                aria-label="目标集群"
-                readOnly
-                value={activeEnvironment?.clusterName ?? ""}
-                placeholder="跟随环境默认集群"
-                className="font-mono text-sm"
-              />
-            )}
-            <p className="text-xs text-muted-foreground">绑定后不可更改，将在该集群创建独立 Kubernetes Deployment。</p>
-          </div>
+          )}
           <div className="space-y-1.5">
             <Label htmlFor="create-deploy-clone">复制运行配置（可选）</Label>
             <Select value={cloneFrom} disabled={submitting} onValueChange={setCloneFrom}>
