@@ -185,11 +185,11 @@ jobs:
 
 ## 4. Yumme 自身仓库的 CI/CD 工作流说明
 
-- [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)：PR 与 push 到 `main` 执行全量前后端单测、静态检查与真实存储集成测试；push 到 `main` 通过后由 `publish-images` 任务自动构建并推送：
-  - `ghcr.io/yumme-dev/yumme-server:main` 与 `:sha-<7位短SHA>`（`linux/amd64` + `linux/arm64` 双架构）
-  - `ghcr.io/yumme-dev/yumme-worker:main` 与 `:sha-<7位短SHA>`（`linux/amd64` + `linux/arm64` 双架构）
-  - 该任务不推送 `:latest`；镜像使用 GitHub Actions 缓存加速（`cache-from/cache-to: type=gha`）。
-- [`.github/workflows/release.yml`](../.github/workflows/release.yml)：推送 `v*` 标签时（按项目约定先推 `-rc.N` 预发布用于实机验收，确认后再推正式版）自动发布 `yumme` CLI（`linux`/`darwin`、`amd64`/`arm64`）、部署清单包（`yumme-deploy-<tag>.tar.gz` + `SHA256SUMS.txt`）与多架构 GHCR 服务端/worker 镜像（含 `:latest`）；服务端与 worker 均通过容器镜像分发，不再提供裸二进制下载。
+仓库仅保留 [Release 工作流](../.github/workflows/release.yml)。先推送 `vX.Y.Z-rc.N` 标签供实机验收，负责人确认后再推送正式版 `vX.Y.Z` 标签。PR 和分支推送均不触发工作流，GHCR 的 `:main` 和 `:sha-<短 SHA>` 镜像不再更新。
+
+1. `verify` 执行构建、静态检查、单元测试、真实存储集成测试、冒烟测试与 Playwright E2E。检查失败时停止发布。
+2. `release` 创建 GitHub Release，提供 Linux 和 macOS 的 amd64、arm64 CLI、部署包 `yumme-deploy-<tag>.tar.gz` 和 `SHA256SUMS.txt`。
+3. `images` 将服务端（linux/amd64、linux/arm64）与 worker（linux/amd64）镜像推送至 GHCR。正式版和 RC 均更新版本标签与 `:latest`。
 
 ## 5. AI Agent 自动接入检查清单
 

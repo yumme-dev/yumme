@@ -11,7 +11,7 @@ Deploy from source code, OCI images, or one-click templates to HTTPS production 
 
 [![Website](https://img.shields.io/badge/Website-yumme.dev-10b981)](https://yumme.dev)
 [![Release](https://img.shields.io/github/v/release/yumme-dev/yumme?color=10b981&label=Release)](https://github.com/yumme-dev/yumme/releases)
-[![CI](https://github.com/yumme-dev/yumme/actions/workflows/ci.yml/badge.svg)](https://github.com/yumme-dev/yumme/actions/workflows/ci.yml)
+[![Release](https://github.com/yumme-dev/yumme/actions/workflows/release.yml/badge.svg)](https://github.com/yumme-dev/yumme/actions/workflows/release.yml)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/yumme-dev/yumme?color=00ADD8)](go.mod)
 [![Platform](https://img.shields.io/badge/Platform-linux%2Famd64%20%7C%20linux%2Farm64-10b981)](#architecture)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)

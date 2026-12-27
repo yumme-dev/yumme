@@ -24,7 +24,7 @@ make web-build && make test && go vet ./...
 
 涵盖：`web/` 的 `tsc -b && vite build`、内嵌产物同步到 `internal/controlplane/webui/dist/`、`scripts/check-binary-deps.sh`（防止控制面/CLI/worker 依赖越界）、`scripts/check-web-controls.sh`（`make check-web-controls`，拦截裸原生表单控件与隐藏滚动条导航裁切）、Go 全包 `-race -count=1`、Vitest 前端单测与 `go vet ./...`。
 
-> CI 对等门禁：涉及代码或构建改动时，提交前本地必须同时跑通 `make web-build && go vet ./... && make test && make integration-test && make smoke && make e2e`，与 `.github/workflows/ci.yml` 保持一致。
+> CI 对等门禁：涉及代码或构建改动时，提交前本地必须同时跑通 `make web-build && go vet ./... && make test && make integration-test && make smoke && make e2e`，与 `.github/workflows/release.yml` 保持一致。
 
 ## L2 · 真实存储集成与对象存储契约
 
