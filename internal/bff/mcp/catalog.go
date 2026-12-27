@@ -2,18 +2,14 @@ package mcp
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"slices"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/yumme-dev/yumme/internal/bff/templatedeploy"
 	"github.com/yumme-dev/yumme/internal/domains/application"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
-	"github.com/yumme-dev/yumme/internal/domains/deployment"
-	"github.com/yumme-dev/yumme/internal/infra/store/model"
-	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
@@ -80,6 +76,8 @@ type catalogDeployTemplateInput struct {
 	Name           string            `json:"name" jsonschema:"应用名称（小写字母开头，仅小写字母/数字/连字符，最长30字符，创建后不可修改）"`
 	TemplateID     string            `json:"templateId" jsonschema:"模板 ID，来自 catalog_list_templates"`
 	Version        string            `json:"version,omitempty" jsonschema:"可选镜像版本；省略使用模板默认版本"`
+	CpuLimitMilli  int64             `json:"cpuLimitMilli,omitempty" jsonschema:"可选 CPU 上限（10～16000 毫核）"`
+	MemoryLimitMib int64             `json:"memoryLimitMib,omitempty" jsonschema:"可选内存上限（32～32768 MiB）"`
 	StorageSizeGib int64             `json:"storageSizeGib,omitempty" jsonschema:"可选数据卷大小 GiB（1～100）"`
 	Overrides      map[string]string `json:"overrides,omitempty" jsonschema:"可选模板变量覆盖（仅限模板允许编辑的变量）"`
 	IdempotencyKey string            `json:"idempotencyKey" jsonschema:"幂等键（1～128字节），相同键重试折叠为同一次部署"`
@@ -151,17 +149,6 @@ type appConnectionView struct {
 	Fields                 []connectionFieldView `json:"fields,omitempty"`
 }
 
-// derivedIdempotencyKey appends a stage suffix to the deploy idempotency key,
-// keeping the result within the 128-byte limit accepted by the domains; overlong
-// keys collapse to a hash so the suffix always survives.
-func derivedIdempotencyKey(key, suffix string) string {
-	if len(key)+len(suffix) <= 128 {
-		return key + suffix
-	}
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:16]) + suffix
-}
-
 func entryMessage(item catalogdomain.Entry) catalogTemplateView {
 	t := item.Spec
 	view := catalogTemplateView{ID: t.ID, Name: t.Name, Category: t.Category, Summary: t.Summary, Description: t.Description, DefaultVersion: t.DefaultVersion, Versions: t.Versions, RuntimeType: t.RuntimeType, Port: t.Port, ResourceNote: t.ResourceNote, Source: item.Source, Enabled: item.Enabled, Revision: item.Revision, Variables: make([]catalogVariableView, 0, len(t.Variables))}
@@ -215,90 +202,21 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		if !validID(in.WorkspaceID) || in.Name == "" || !validKey(in.IdempotencyKey) {
 			return nil, toolError("INVALID_ARGUMENT", "工作空间 ID、应用名称或幂等键无效")
 		}
-		// Template specs live in the DB-backed catalog; a disabled template
-		// cannot be newly deployed by anyone (deployed applications keep
-		// rendering their snapshot through app_connection_get).
-		item, found, err := s.services.Catalog.Lookup(ctx, in.TemplateID)
-		if err != nil {
-			return nil, failure(err)
+		services := templatedeploy.Services{
+			Catalog:        s.services.Catalog,
+			Workspaces:     s.services.Workspaces,
+			Applications:   s.services.Applications,
+			Inventory:      s.services.Inventory,
+			RuntimeConfigs: s.services.RuntimeConfigs,
+			Deployments:    s.services.Deployments,
 		}
-		if !found || !item.Enabled {
-			return nil, toolError("INVALID_ARGUMENT", "模板不存在或已停用，请先通过 catalog_list_templates 查询")
-		}
-		caller := s.caller(ctx)
-		for _, required := range []string{authscope.ScopeWorkspaceRead, authscope.ScopeAppManage, authscope.ScopeAppConfig, authscope.ScopeAppDeploy} {
-			if !caller.HasScope(required) {
-				return nil, failure(authorization.ScopeDeniedError{Required: required})
-			}
-		}
-		template := item.Spec
-		workspaceSlug, err := s.services.Workspaces.Slug(ctx, s.caller(ctx), in.WorkspaceID)
-		if err != nil {
-			return nil, failure(err)
-		}
-		app, err := s.services.Applications.Create(ctx, s.caller(ctx), in.WorkspaceID, application.CreateInput{
-			Name: in.Name, DeployMode: model.DeployModeTemplate, TemplateID: template.ID,
-			IdempotencyKey: derivedIdempotencyKey(in.IdempotencyKey, ":app"),
+		result, err := services.Deploy(ctx, s.caller(ctx), in.WorkspaceID, in.Name, in.TemplateID, in.IdempotencyKey, catalog.DeployOptions{
+			Version: in.Version, StorageSizeGiB: in.StorageSizeGib, CPULimitMilli: in.CpuLimitMilli, MemoryLimitMiB: in.MemoryLimitMib, Overrides: in.Overrides,
 		})
 		if err != nil {
 			return nil, failure(err)
 		}
-		baseDomain, err := s.services.Inventory.CurrentBaseDomain(ctx)
-		if err != nil {
-			return nil, failure(err)
-		}
-		internalHost := catalog.InternalHostForEnv(app.Name, app.EnvironmentSlug, workspaceSlug)
-		defaultDomain := ""
-		if template.RuntimeType == runtimeconfig.TypeHTTP && (app.DefaultDomain != "" || (baseDomain != "" && app.AddressSuffix != "")) {
-			defaultDomain = app.DefaultDomain
-			if defaultDomain == "" {
-				defaultDomain = app.Name + "-" + app.AddressSuffix + "." + baseDomain
-			}
-		}
-		// BuildDeployConfig is deterministic for image ref, volumes and
-		// resources; freshly generated secrets are only persisted on the first
-		// attempt, so an idempotent retry reuses the stored config verbatim.
-		built, err := catalog.BuildDeployConfig(template, catalog.DeployOptions{
-			Version: in.Version, StorageSizeGiB: in.StorageSizeGib, Overrides: in.Overrides,
-			InternalHost: internalHost, DefaultDomain: defaultDomain,
-		}, nil)
-		if err != nil {
-			return nil, toolError("INVALID_ARGUMENT", err.Error())
-		}
-		config, err := s.services.RuntimeConfigs.Get(ctx, s.caller(ctx), app.WorkspaceID, app.ID)
-		if err != nil {
-			return nil, failure(err)
-		}
-		if config.Revision == 0 {
-			input := built.RuntimeInput
-			input.ExpectedRevision = 0
-			input.IdempotencyKey = derivedIdempotencyKey(in.IdempotencyKey, ":cfg")
-			config, err = s.services.RuntimeConfigs.Save(ctx, s.caller(ctx), app.WorkspaceID, app.ID, input)
-			if err != nil {
-				return nil, failure(err)
-			}
-		}
-		placement, err := s.services.Inventory.ResolveRuntime(ctx, s.caller(ctx), app.WorkspaceID, app.ID, 0)
-		if err != nil {
-			return nil, failure(err)
-		}
-		status, err := s.services.Deployments.GetStatus(ctx, s.caller(ctx), app.WorkspaceID, app.ID)
-		if err != nil {
-			return nil, failure(err)
-		}
-		result, err := s.services.Deployments.CreateDeployment(ctx, s.caller(ctx), app.WorkspaceID, app.ID, deployment.CreateInput{
-			ImageRef: built.ImageRef, RuntimeConfigRevision: config.Revision,
-			ExpectedPolicyRevision: placement.PolicyRevision,
-			Expected:               deployment.Expected{Generation: status.Generation, ServingReleaseID: status.ServingReleaseID, ConfigRevision: config.Revision},
-			IdempotencyKey:         derivedIdempotencyKey(in.IdempotencyKey, ":dep"),
-		})
-		if err != nil {
-			return nil, failure(err)
-		}
-		return struct {
-			Application application.View     `json:"application"`
-			Operation   deployment.Operation `json:"operation"`
-		}{app, result.Operation}, nil
+		return result, nil
 	})
 	typedTool(server, "app_connection_get", "读取应用连接信息（内网域名、服务端口、附加端口与默认域名）；敏感凭据保持掩码，明文只能经控制台审计揭示流程获取。", annotations(true, false, true, false), func(ctx context.Context, in appConnectionGetInput) (any, *sdk.CallToolResult) {
 		if err := s.checkAuth(ctx); err != nil {

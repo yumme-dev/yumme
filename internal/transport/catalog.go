@@ -2,8 +2,6 @@ package transport
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +11,7 @@ import (
 	"connectrpc.com/connect"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
+	"github.com/yumme-dev/yumme/internal/bff/templatedeploy"
 	"github.com/yumme-dev/yumme/internal/domains/application"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
@@ -21,7 +20,6 @@ import (
 	runtimeconfigdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
 	"github.com/yumme-dev/yumme/internal/infra/store"
-	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
@@ -69,18 +67,6 @@ func catalogError(log *zap.Logger, err error) error {
 		return connect.NewError(connect.CodeFailedPrecondition, err)
 	}
 	return RPCError(log, err)
-}
-
-// catalogSubKey appends a stage suffix to the deploy idempotency key so each
-// stage (application create, config save, deployment) owns its own idempotency
-// namespace; overlong keys collapse to a hash so the suffix always survives
-// within the 128-byte limit enforced by the domains.
-func catalogSubKey(key, suffix string) string {
-	if len(key)+len(suffix) <= 128 {
-		return key + suffix
-	}
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:16]) + suffix
 }
 
 // catalogProbeMessage maps a runtimeconfig probe onto the shared proto probe.
@@ -280,87 +266,21 @@ func (h *CatalogHandler) DeployTemplate(ctx context.Context, req *connect.Reques
 	if !store.ValidIdempotencyKey(key) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("必须提供1～128字节的幂等键"))
 	}
-	// Template specs live in the DB-backed catalog; a disabled template cannot
-	// be newly deployed by anyone (deployed applications keep their snapshot).
-	item, found, err := h.deps.Catalog.Lookup(ctx, msg.TemplateId)
+	services := templatedeploy.Services{
+		Catalog:        h.deps.Catalog,
+		Workspaces:     h.deps.Workspaces,
+		Applications:   h.deps.Applications,
+		Inventory:      h.deps.Inventory,
+		RuntimeConfigs: h.deps.RuntimeConfigs,
+		Deployments:    h.deps.Deployments,
+	}
+	result, err := services.Deploy(ctx, p, msg.WorkspaceId, msg.Name, msg.TemplateId, key, catalog.DeployOptions{
+		Version: msg.Version, StorageSizeGiB: msg.StorageSizeGib, CPULimitMilli: msg.CpuLimitMilli, MemoryLimitMiB: msg.MemoryLimitMib, Overrides: msg.Overrides,
+	})
 	if err != nil {
 		return nil, catalogError(h.Log, err)
 	}
-	if !found || !item.Enabled {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("模板不存在或已停用"))
-	}
-	for _, required := range []string{authscope.ScopeWorkspaceRead, authscope.ScopeAppManage, authscope.ScopeAppConfig, authscope.ScopeAppDeploy} {
-		if !p.HasScope(required) {
-			return nil, catalogError(h.Log, authorization.ScopeDeniedError{Required: required})
-		}
-	}
-	template := item.Spec
-	ws, err := h.deps.Workspaces.Get(ctx, p, msg.WorkspaceId, "")
-	if err != nil {
-		return nil, catalogError(h.Log, err)
-	}
-	// Step 1: the unified TEMPLATE application; created idempotently so the
-	// retry path reuses the original application (with its address suffix).
-	app, err := h.deps.Applications.Create(ctx, p, msg.WorkspaceId, application.CreateInput{Name: msg.Name, DeployMode: model.DeployModeTemplate, TemplateID: template.ID, IdempotencyKey: catalogSubKey(key, ":app")})
-	if err != nil {
-		return nil, catalogError(h.Log, err)
-	}
-	baseDomain, err := h.deps.Inventory.CurrentBaseDomain(ctx)
-	if err != nil {
-		return nil, catalogError(h.Log, err)
-	}
-	internalHost := catalog.InternalHostForEnv(app.Name, app.EnvironmentSlug, ws.Slug)
-	defaultDomain := ""
-	if template.RuntimeType == runtimeconfig.TypeHTTP && (app.DefaultDomain != "" || (baseDomain != "" && app.AddressSuffix != "")) {
-		defaultDomain = app.DefaultDomain
-		if defaultDomain == "" {
-			defaultDomain = app.Name + "-" + app.AddressSuffix + "." + baseDomain
-		}
-	}
-	// BuildDeployConfig is deterministic for the image reference, volumes and
-	// resources; freshly generated secrets are only persisted on the first
-	// attempt, so an idempotent retry reuses the stored config verbatim.
-	built, err := catalog.BuildDeployConfig(template, catalog.DeployOptions{Version: msg.Version, StorageSizeGiB: msg.StorageSizeGib, CPULimitMilli: msg.CpuLimitMilli, MemoryLimitMiB: msg.MemoryLimitMib, Overrides: msg.Overrides, InternalHost: internalHost, DefaultDomain: defaultDomain}, nil)
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err)
-	}
-	// Step 2: persist the confirmed runtime config on the first attempt; on a
-	// retry the saved revision (already holding the original secrets) wins.
-	cfg, err := h.deps.RuntimeConfigs.Get(ctx, p, app.WorkspaceID, app.ID)
-	if err != nil {
-		return nil, catalogError(h.Log, err)
-	}
-	if cfg.Revision == 0 {
-		input := built.RuntimeInput
-		input.ExpectedRevision = 0
-		input.IdempotencyKey = catalogSubKey(key, ":cfg")
-		cfg, err = h.deps.RuntimeConfigs.Save(ctx, p, app.WorkspaceID, app.ID, input)
-		if err != nil {
-			return nil, catalogError(h.Log, err)
-		}
-	}
-	// Step 3: preview resolves the frozen placement and fails cleanly (e.g. no
-	// qualified node yet) while the created application and config stay
-	// inspectable; the accepted deployment then revalidates under the app lock.
-	policy, err := h.deps.Inventory.ResolveRuntime(ctx, p, app.WorkspaceID, app.ID, 0)
-	if err != nil {
-		return nil, catalogError(h.Log, err)
-	}
-	status, err := h.deps.Deployments.GetStatus(ctx, p, app.WorkspaceID, app.ID)
-	if err != nil {
-		return nil, catalogError(h.Log, err)
-	}
-	expected := deployment.Expected{Generation: status.Generation, ServingReleaseID: status.ServingReleaseID, ConfigRevision: cfg.Revision}
-	deployInput := deployment.CreateInput{ImageRef: built.ImageRef, RuntimeConfigRevision: cfg.Revision, ExpectedPolicyRevision: policy.PolicyRevision, Expected: expected}
-	if _, err = h.deps.Deployments.Preview(ctx, p, app.WorkspaceID, app.ID, deployInput, ""); err != nil {
-		return nil, catalogError(h.Log, err)
-	}
-	// Step 4: accept the first deployment with its own idempotency key.
-	result, err := h.deps.Deployments.CreateDeployment(ctx, p, app.WorkspaceID, app.ID, deployment.CreateInput{ImageRef: built.ImageRef, RuntimeConfigRevision: cfg.Revision, ExpectedPolicyRevision: policy.PolicyRevision, Expected: expected, IdempotencyKey: catalogSubKey(key, ":dep")})
-	if err != nil {
-		return nil, catalogError(h.Log, err)
-	}
-	return connect.NewResponse(&platformv1.DeployTemplateResponse{Application: applicationMessage(app), Operation: catalogOperationMessage(result.Operation)}), nil
+	return connect.NewResponse(&platformv1.DeployTemplateResponse{Application: applicationMessage(result.Application), Operation: catalogOperationMessage(result.Operation)}), nil
 }
 
 func (h *CatalogHandler) GetApplicationConnection(ctx context.Context, req *connect.Request[platformv1.GetApplicationConnectionRequest]) (*connect.Response[platformv1.GetApplicationConnectionResponse], error) {

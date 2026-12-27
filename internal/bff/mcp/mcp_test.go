@@ -91,7 +91,15 @@ func TestConcurrentRequestsWithDifferentPrincipalsAreIsolated(t *testing.T) {
 
 // catalogFixture 把数据库模板目录域接入共享 MCP 服务器：目录工具经由
 // catalogdomain 服务读写真实 PG schema，管理员工具要求实例管理员主体。
+// A new template deployment has no saved revision before its first call.
+type newTemplateConfig struct{ fakeConfig }
+
+func (*newTemplateConfig) Get(context.Context, authorization.Principal, string, string) (runtimeconfig.View, error) {
+	return runtimeconfig.View{}, nil
+}
+
 type catalogFixture struct {
+	configs *newTemplateConfig
 	server  *httptest.Server
 	service *catalogdomain.Service
 }
@@ -141,11 +149,13 @@ func openCatalogFixture(t *testing.T) catalogFixture {
 			return authorization.Principal{}, authorization.ErrUnauthenticated
 		}
 	}
+	configs := &newTemplateConfig{}
 	h, err := NewHTTPHandler(Config{PublicBaseURL: "https://public.example", AuthenticatePAT: patAuth}, Services{
 		Identity:       &fakeIdentity{},
 		Workspaces:     &fakeWorkspaces{},
 		Applications:   &fakeApplications{},
-		RuntimeConfigs: &fakeConfig{},
+		RuntimeConfigs: configs,
+		Deployments:    &fakeDeployments{},
 		Inventory:      &fakeInventory{},
 		Audit:          &fakeAudit{},
 		Catalog:        service,
@@ -155,7 +165,7 @@ func openCatalogFixture(t *testing.T) catalogFixture {
 	}
 	ts := httptest.NewServer(h)
 	t.Cleanup(ts.Close)
-	return catalogFixture{server: ts, service: service}
+	return catalogFixture{server: ts, service: service, configs: configs}
 }
 
 // 目录工具读取数据库目录：管理员经 catalog_template_create 写入的自定义
@@ -186,6 +196,18 @@ func TestMCPCatalogToolsRoundTripThroughDatabaseCatalog(t *testing.T) {
 		if !strings.Contains(body, `"sortOrder":42`) && !strings.Contains(body, `"revision":1`) {
 			t.Fatalf("列表缺少行状态字段: %s", body)
 		}
+	}
+
+	// Both resource overrides must reach the same staging request as Connect.
+	deployed := call(t, admin, "catalog_deploy_template", map[string]any{"workspaceId": "ws_a", "name": "new-cache", "templateId": "team-cache", "idempotencyKey": "deploy-cache", "cpuLimitMilli": 500, "memoryLimitMib": 512})
+	if deployed.IsError || !strings.Contains(contentJSON(t, deployed), "QUEUED") {
+		t.Fatalf("template deployment failed: %s", contentJSON(t, deployed))
+	}
+	f.configs.mu.Lock()
+	limits := f.configs.saved["env_prod::deploy-cache:cfg"].Resources
+	f.configs.mu.Unlock()
+	if limits.CPULimitMilli != 500 || limits.MemoryLimitMiB != 512 {
+		t.Fatalf("template limits: %+v", limits)
 	}
 
 	// 停用后所有人不可见，部署被拒绝。

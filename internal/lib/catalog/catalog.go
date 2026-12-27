@@ -262,18 +262,66 @@ func GenerateSecret(length int) (string, error) {
 	return string(out), nil
 }
 
+// ValidateDeployOptions rejects invalid user input before an application is
+// created. Host names and generated credentials only exist during rendering.
+func ValidateDeployOptions(tmpl Template, opts DeployOptions) error {
+	version := opts.Version
+	if version == "" {
+		version = tmpl.DefaultVersion
+	}
+	if !slices.Contains(tmpl.Versions, version) && !ociTagPattern.MatchString(version) {
+		return fmt.Errorf("镜像版本 %q 不在模板支持列表内且不是合法镜像标签", version)
+	}
+	if opts.CPULimitMilli != 0 && (opts.CPULimitMilli < 10 || opts.CPULimitMilli > 16000) {
+		return errors.New("CPU限制必须为10～16000 milli-core")
+	}
+	if opts.MemoryLimitMiB != 0 && (opts.MemoryLimitMiB < 32 || opts.MemoryLimitMiB > 32768) {
+		return errors.New("内存限制必须为32～32768 MiB")
+	}
+	if opts.StorageSizeGiB < 0 {
+		return errors.New("存储容量必须在1～100GiB之间")
+	}
+	for _, v := range tmpl.Volumes {
+		size := v.DefaultSizeGiB
+		if opts.StorageSizeGiB != 0 {
+			size = opts.StorageSizeGiB
+		}
+		if size < 1 || size > 100 {
+			return errors.New("存储容量必须在1～100GiB之间")
+		}
+	}
+	totalOverrideBytes := 0
+	for name, value := range opts.Overrides {
+		i := slices.IndexFunc(tmpl.Variables, func(v VariableSpec) bool { return v.Name == name })
+		if i < 0 {
+			return fmt.Errorf("模板 %s 不存在变量 %s", tmpl.ID, name)
+		}
+		if !tmpl.Variables[i].Editable {
+			return fmt.Errorf("变量 %s 不允许在部署时覆盖", name)
+		}
+		if !utf8.ValidString(value) || strings.ContainsRune(value, 0) || len(value) > 65536 {
+			return errors.New("变量值格式无效或超过64KiB")
+		}
+		totalOverrideBytes += len(value)
+	}
+	if totalOverrideBytes > 2<<20 {
+		return errors.New("配置内容总量超过2MiB")
+	}
+	return nil
+}
+
 // BuildDeployConfig renders a template plus deploy options into a confirmed
 // runtimeconfig.Input. It validates the version, sizes, resource limits and
 // variable overrides, substitutes {{host}}/{{default_domain}} placeholders in
 // variable values, generates secrets for AutoGenerate variables and finally
 // runs runtimeconfig.Validate so the result is deployment-ready.
 func BuildDeployConfig(tmpl Template, opts DeployOptions, secretGen func() (string, error)) (BuiltConfig, error) {
+	if err := ValidateDeployOptions(tmpl, opts); err != nil {
+		return BuiltConfig{}, err
+	}
 	version := opts.Version
 	if version == "" {
 		version = tmpl.DefaultVersion
-	}
-	if !slices.Contains(tmpl.Versions, version) && !ociTagPattern.MatchString(version) {
-		return BuiltConfig{}, fmt.Errorf("镜像版本 %q 不在模板支持列表内且不是合法镜像标签", version)
 	}
 	imageRef := strings.ReplaceAll(tmpl.ImageTemplate, "{{version}}", version)
 
@@ -283,26 +331,17 @@ func BuildDeployConfig(tmpl Template, opts DeployOptions, secretGen func() (stri
 		if opts.StorageSizeGiB != 0 {
 			size = opts.StorageSizeGiB
 		}
-		if size < 1 || size > 100 {
-			return BuiltConfig{}, errors.New("存储容量必须在1～100GiB之间")
-		}
 		volumes = append(volumes, runtimeconfig.Volume{Name: spec.Name, MountPath: spec.MountPath, SizeGiB: size})
 	}
 
 	resources := tmpl.DefaultResources
 	if opts.CPULimitMilli > 0 {
-		if opts.CPULimitMilli < 10 || opts.CPULimitMilli > 16000 {
-			return BuiltConfig{}, errors.New("CPU限制必须为10～16000 milli-core")
-		}
 		resources.CPULimitMilli = opts.CPULimitMilli
 		if resources.CPURequestMilli > resources.CPULimitMilli {
 			resources.CPURequestMilli = resources.CPULimitMilli
 		}
 	}
 	if opts.MemoryLimitMiB > 0 {
-		if opts.MemoryLimitMiB < 32 || opts.MemoryLimitMiB > 32768 {
-			return BuiltConfig{}, errors.New("内存限制必须为32～32768 MiB")
-		}
 		resources.MemoryLimitMiB = opts.MemoryLimitMiB
 		if resources.MemoryRequestMiB > resources.MemoryLimitMiB {
 			resources.MemoryRequestMiB = resources.MemoryLimitMiB
@@ -313,9 +352,6 @@ func BuildDeployConfig(tmpl Template, opts DeployOptions, secretGen func() (stri
 	for _, spec := range tmpl.Variables {
 		value := spec.DefaultValue
 		if override, ok := opts.Overrides[spec.Name]; ok {
-			if !spec.Editable {
-				return BuiltConfig{}, fmt.Errorf("变量 %s 不允许在部署时覆盖", spec.Name)
-			}
 			value = override
 		} else if spec.AutoGenerate {
 			generated, err := generateWithFallback(secretGen)
@@ -327,14 +363,6 @@ func BuildDeployConfig(tmpl Template, opts DeployOptions, secretGen func() (stri
 		value = replacePlaceholders(value, opts.InternalHost, tmpl.Port, opts.DefaultDomain)
 		variables = append(variables, runtimeconfig.VariableInput{Name: spec.Name, Value: value, Sensitive: spec.Sensitive})
 	}
-	// Reject overrides for variables unknown to the template so typos do not
-	// silently deploy a misconfigured instance.
-	for name := range opts.Overrides {
-		if !slices.ContainsFunc(tmpl.Variables, func(spec VariableSpec) bool { return spec.Name == name }) {
-			return BuiltConfig{}, fmt.Errorf("模板 %s 不存在变量 %s", tmpl.ID, name)
-		}
-	}
-
 	input := runtimeconfig.Input{
 		Type:       tmpl.RuntimeType,
 		Port:       tmpl.Port,
