@@ -39,6 +39,8 @@ worker-addr: "127.0.0.1:8443"        # worker mTLS 网关
 
 # ---- OAuth（留空关闭 OAuth 与远端 MCP） ----
 # oauth-key: ""
+# 新建 OAuth 离线授权的有效期上限（1～30 天）
+# oauth-offline-max-days: 30
 
 # ---- 外部 OIDC 登录（可选引导种子，依赖 oauth-key） ----
 # 运行期的 OIDC 身份源由全局管理员在控制台增删改：多身份源、存数据库 oidc_providers 表，免重启即时生效。

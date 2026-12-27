@@ -34,11 +34,11 @@ func (s *Service) CreateToken(ctx context.Context, supplied authorization.Princi
 	}
 	var token model.AccessToken
 	err = s.Access.Do(ctx, supplied, true, func(tx *gorm.DB, p authorization.Principal) error {
-		token = model.AccessToken{UserID: p.UserID, Name: input.Name, TokenHash: security.Digest(plain), AuthVersion: p.AuthVersion, ExpiresAt: input.ExpiresAt}
+		token = model.AccessToken{AllowWrite: input.AllowWrite, UserID: p.UserID, Name: input.Name, TokenHash: security.Digest(plain), AuthVersion: p.AuthVersion, ExpiresAt: input.ExpiresAt}
 		if err := tx.Create(&token).Error; err != nil {
 			return err
 		}
-		return audit.Record(tx, p.UserID, "account.token.create", "access_token", token.ID, nil, nil)
+		return audit.RecordWithMetadata(tx, p.UserID, "account.token.create", "access_token", token.ID, nil, nil, map[string]any{"allowWrite": token.AllowWrite})
 	})
 	if err != nil {
 		return NewToken{}, err
@@ -47,7 +47,7 @@ func (s *Service) CreateToken(ctx context.Context, supplied authorization.Princi
 }
 
 func tokenView(token model.AccessToken) TokenView {
-	return TokenView{ID: token.ID, Name: token.Name, ExpiresAt: token.ExpiresAt, CreatedAt: token.CreatedAt, RevokedAt: token.RevokedAt, LastUsedAt: token.LastUsedAt}
+	return TokenView{AllowWrite: token.AllowWrite, ID: token.ID, Name: token.Name, ExpiresAt: token.ExpiresAt, CreatedAt: token.CreatedAt, RevokedAt: token.RevokedAt, LastUsedAt: token.LastUsedAt}
 }
 
 func (s *Service) ListTokens(ctx context.Context, supplied authorization.Principal) ([]TokenView, error) {

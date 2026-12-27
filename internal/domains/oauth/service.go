@@ -26,6 +26,8 @@ import (
 
 const CLIClientID = "yumme-cli"
 const OfflineAccess = "offline_access"
+const MaxOfflineDays = 30
+const accessLifetime = 15 * time.Minute
 
 // oauthClientSources must satisfy the oauth_clients source CHECK
 // (MANUAL / CIMD): first-party and admin-registered clients both map to
@@ -38,6 +40,7 @@ const (
 var ErrClient = errors.New("OAuth client metadata is invalid")
 
 type Config struct {
+	OfflineMaxDays        int
 	PublicBaseURL         string
 	HMACSecret            []byte
 	AllowInsecureLoopback bool
@@ -56,21 +59,28 @@ type Config struct {
 }
 
 type Service struct {
-	db            *gorm.DB
-	access        *authorization.Access
-	identity      *identity.Service
-	store         *storage
-	provider      fosite.OAuth2Provider
-	strategy      oauth2.CoreStrategy
-	base          string
-	allowLoopback bool
-	box           *security.SecretBox
-	keys          *store.InstanceKeyring
-	ephemeral     *ephemeralStore
-	oidcCache     *oidcDiscoveryCache
+	offlineMaxDays int
+	db             *gorm.DB
+	access         *authorization.Access
+	identity       *identity.Service
+	store          *storage
+	provider       fosite.OAuth2Provider
+	strategy       oauth2.CoreStrategy
+	base           string
+	allowLoopback  bool
+	box            *security.SecretBox
+	keys           *store.InstanceKeyring
+	ephemeral      *ephemeralStore
+	oidcCache      *oidcDiscoveryCache
 }
 
 func NewService(db *gorm.DB, access *authorization.Access, identityService *identity.Service, config Config) (*Service, error) {
+	if config.OfflineMaxDays == 0 {
+		config.OfflineMaxDays = MaxOfflineDays
+	}
+	if config.OfflineMaxDays < 1 || config.OfflineMaxDays > MaxOfflineDays {
+		return nil, authorization.ErrInvalid
+	}
 	parsed, err := url.Parse(config.PublicBaseURL)
 	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Path != "" && parsed.Path != "/" || len(config.HMACSecret) < 32 || db == nil || access == nil || identityService == nil {
 		return nil, authorization.ErrInvalid
@@ -82,7 +92,7 @@ func NewService(db *gorm.DB, access *authorization.Access, identityService *iden
 		return nil, errors.New("OIDC bootstrap providers require the field encryption box")
 	}
 	base := strings.TrimRight(config.PublicBaseURL, "/")
-	service := &Service{db: db, access: access, identity: identityService, base: base, allowLoopback: config.AllowInsecureLoopback, box: config.Box, ephemeral: newEphemeralStore(config.Redis), oidcCache: newOIDCDiscoveryCache()}
+	service := &Service{offlineMaxDays: config.OfflineMaxDays, db: db, access: access, identity: identityService, base: base, allowLoopback: config.AllowInsecureLoopback, box: config.Box, ephemeral: newEphemeralStore(config.Redis), oidcCache: newOIDCDiscoveryCache()}
 	if config.Box != nil {
 		// The instance accounts data key encrypts optional JIT-provisioned
 		// emails; the server already ensures it exists, this keeps standalone
@@ -93,7 +103,7 @@ func NewService(db *gorm.DB, access *authorization.Access, identityService *iden
 		}
 	}
 	service.store = &storage{db: db, ephemeral: service.ephemeral}
-	configuration := &fosite.Config{GlobalSecret: bytes.Clone(config.HMACSecret), AccessTokenLifespan: 15 * time.Minute, AuthorizeCodeLifespan: 5 * time.Minute, RefreshTokenLifespan: 30 * 24 * time.Hour, EnforcePKCE: true, EnforcePKCEForPublicClients: true, RefreshTokenScopes: []string{OfflineAccess}, MinParameterEntropy: 16, ScopeStrategy: fosite.ExactScopeStrategy, AudienceMatchingStrategy: fosite.ExactAudienceMatchingStrategy, SanitationWhiteList: []string{"code_challenge", "code_challenge_method", "redirect_uri", "resource"}, RedirectSecureChecker: func(_ context.Context, u *url.URL) bool {
+	configuration := &fosite.Config{GlobalSecret: bytes.Clone(config.HMACSecret), AccessTokenLifespan: accessLifetime, AuthorizeCodeLifespan: 5 * time.Minute, RefreshTokenLifespan: MaxOfflineDays * 24 * time.Hour, EnforcePKCE: true, EnforcePKCEForPublicClients: true, RefreshTokenScopes: []string{OfflineAccess}, MinParameterEntropy: 16, ScopeStrategy: fosite.ExactScopeStrategy, AudienceMatchingStrategy: fosite.ExactAudienceMatchingStrategy, SanitationWhiteList: []string{"code_challenge", "code_challenge_method", "redirect_uri", "resource"}, RedirectSecureChecker: func(_ context.Context, u *url.URL) bool {
 		return u.Scheme == "https" || u.Scheme == "http" && isLoopback(u.Hostname())
 	}}
 	strategy := compose.NewOAuth2HMACStrategy(configuration)
@@ -167,7 +177,7 @@ func (s *Service) VerifyPrincipal(tx *gorm.DB, supplied authorization.Principal)
 	if err != nil || parseResourceID(req.GetID()) != grant.ID || !req.GetSession().GetExpiresAt(fosite.AccessToken).After(time.Now()) {
 		return authorization.Principal{}, authorization.ErrUnauthenticated
 	}
-	return authorization.Principal{AuthKind: "oauth", UserID: strconv.FormatInt(grant.UserID, 10), AuthVersion: grant.AuthVersion, Audience: grant.Resource, OAuthGrantID: strconv.FormatInt(grant.ID, 10), OAuthTokenSignature: supplied.OAuthTokenSignature}, nil
+	return authorization.Principal{AuthKind: "oauth", ReadOnly: !grant.AllowWrite, UserID: strconv.FormatInt(grant.UserID, 10), AuthVersion: grant.AuthVersion, Audience: grant.Resource, OAuthGrantID: strconv.FormatInt(grant.ID, 10), OAuthTokenSignature: supplied.OAuthTokenSignature}, nil
 }
 func (s *Service) Authenticate(ctx context.Context, bearer, expectedResource string) (authorization.Principal, error) {
 	if len(bearer) > 4096 || bearer == "" {

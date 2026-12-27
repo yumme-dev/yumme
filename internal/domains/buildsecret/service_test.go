@@ -164,7 +164,7 @@ func TestResolveIsApplicationBoundAndMaterializeFollowsCurrentRow(t *testing.T) 
 func TestPATMatchesUserRoleForSecretManagement(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	adminToken := model.AccessToken{ID: "501", UserID: "101", Name: "管理员凭证", TokenHash: strings.Repeat("a", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	adminToken := model.AccessToken{AllowWrite: true, ID: "501", UserID: "101", Name: "管理员凭证", TokenHash: strings.Repeat("a", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
 	if err := env.db.Create(&adminToken).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestPATMatchesUserRoleForSecretManagement(t *testing.T) {
 	if page, err := env.service.List(ctx, adminBearer, "201", "301", 20, ""); err != nil || len(page.Items) != 1 {
 		t.Fatalf("管理员 PAT 列出密钥失败=%#v,%v", page, err)
 	}
-	devToken := model.AccessToken{ID: "502", UserID: env.developer.UserID, Name: "开发者凭证", TokenHash: strings.Repeat("b", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	devToken := model.AccessToken{AllowWrite: true, ID: "502", UserID: env.developer.UserID, Name: "开发者凭证", TokenHash: strings.Repeat("b", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
 	if err := env.db.Create(&devToken).Error; err != nil {
 		t.Fatal(err)
 	}

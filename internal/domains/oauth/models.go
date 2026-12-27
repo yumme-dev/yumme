@@ -30,6 +30,7 @@ func (c clientRecord) fositeClient() fosite.Client {
 }
 
 type grantRecord struct {
+	AllowWrite  bool  `gorm:"column:allow_write"`
 	ID          int64 `gorm:"column:id;primaryKey;autoIncrement"`
 	UserID      int64
 	ClientID    int64 `gorm:"column:oauth_client_id"`
@@ -124,9 +125,9 @@ func (s *session) Clone() fosite.Session {
 	return &copy
 }
 
-// Refresh tokens never slide past the authorization-time absolute lifetime.
+// Neither a rotation nor its access token can outlive the original grant.
 func (s *session) SetExpiresAt(kind fosite.TokenType, value time.Time) {
-	if kind == fosite.RefreshToken && !s.ExpiresAtAbsolute.IsZero() && value.After(s.ExpiresAtAbsolute) {
+	if (kind == fosite.RefreshToken || kind == fosite.AccessToken) && !s.ExpiresAtAbsolute.IsZero() && value.After(s.ExpiresAtAbsolute) {
 		value = s.ExpiresAtAbsolute
 	}
 	s.DefaultSession.SetExpiresAt(kind, value)

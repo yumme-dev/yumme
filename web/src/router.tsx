@@ -60,11 +60,11 @@ const reset = createRoute({ getParentRoute: () => root, path: "/reset-password",
 const authenticated = createRoute({ getParentRoute: () => root, id: "authenticated", component: AuthenticatedShell });
 const home = createRoute({ getParentRoute: () => authenticated, path: "/", validateSearch: search, component: WorkspaceHome });
 const account = createRoute({ getParentRoute: () => authenticated, path: "/account", component: () => <AccountPage /> });
-const tokens = createRoute({ getParentRoute: () => authenticated, path: "/account/tokens", component: () => <AccountPage tokens /> });
+const tokens = createRoute({ getParentRoute: () => authenticated, path: "/account/tokens", beforeLoad: () => { throw redirect({ to: "/account/connections", replace: true }); } });
 const connections = createRoute({
   getParentRoute: () => authenticated,
   path: "/account/connections",
-  component: lazyRouteComponent(() => import("./pages/oauth"), "ConnectionsPage"),
+  component: () => <AccountPage credentials />,
 });
 const authorize = createRoute({
   getParentRoute: () => authenticated,

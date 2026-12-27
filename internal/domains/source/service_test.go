@@ -281,7 +281,7 @@ func TestCrossApplicationViewerAndTokenIsolation(t *testing.T) {
 			t.Fatalf("越权未拒绝: %v", err)
 		}
 	}
-	token := model.AccessToken{Name: "开发者令牌", UserID: e.developer.UserID, TokenHash: strings.Repeat("a", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	token := model.AccessToken{AllowWrite: true, Name: "开发者令牌", UserID: e.developer.UserID, TokenHash: strings.Repeat("a", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
 	if err := e.db.Create(&token).Error; err != nil {
 		t.Fatal(err)
 	}

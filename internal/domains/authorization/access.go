@@ -133,6 +133,7 @@ func (a *Access) Refresh(tx *gorm.DB, supplied Principal) (Principal, error) {
 		if token.RevokedAt != nil || !token.ExpiresAt.After(time.Now()) || token.AuthVersion != user.AuthVersion {
 			return Principal{}, ErrUnauthenticated
 		}
+		current.ReadOnly = !token.AllowWrite
 		current.TokenID, current.Audience = token.ID, supplied.Audience
 	}
 	return current, nil
@@ -208,7 +209,7 @@ func (a *Access) Application(tx *gorm.DB, principal Principal, workspaceID, appl
 		}
 		role = member.Role
 	}
-	if !a.Policy.Allows(role, action) {
+	if !principal.permits(action) || !a.Policy.Allows(role, action) {
 		return application, role, ErrNotFound
 	}
 	return application, role, nil

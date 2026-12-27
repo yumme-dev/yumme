@@ -1158,3 +1158,99 @@ func TestNewHandlerRejectsInvalidConfiguration(t *testing.T) {
 		t.Fatal("必须至少提供一种认证器")
 	}
 }
+
+func TestMCPReadOnlyPrincipalEnforced(t *testing.T) {
+	apps := &fakeApplications{}
+	services := Services{
+		Identity:       &fakeIdentity{},
+		Workspaces:     &fakeWorkspaces{},
+		Applications:   apps,
+		Sources:        &fakeSources{},
+		Inventory:      &fakeInventory{},
+		RuntimeConfigs: &fakeConfig{},
+	}
+	handler, err := NewHTTPHandler(Config{
+		PublicBaseURL: "https://public.example",
+		AuthenticatePAT: func(_ context.Context, token, audience string) (authorization.Principal, error) {
+			switch token {
+			case "ym_pat_ro":
+				return authorization.Principal{UserID: "u1", TokenID: "t1", Audience: audience, InstanceAdmin: true, ReadOnly: true}, nil
+			case "ym_pat_rw":
+				return authorization.Principal{UserID: "u1", TokenID: "t2", Audience: audience, InstanceAdmin: true, ReadOnly: false}, nil
+			default:
+				return authorization.Principal{}, authorization.ErrUnauthenticated
+			}
+		},
+		AuthenticateOAuth: func(_ context.Context, token, audience string) (authorization.Principal, error) {
+			if token == "oauth_ro" {
+				return authorization.Principal{UserID: "u1", AuthKind: "oauth", OAuthGrantID: "g1", OAuthTokenSignature: "s1", Audience: audience, InstanceAdmin: true, ReadOnly: true}, nil
+			}
+			return authorization.Principal{}, authorization.ErrUnauthenticated
+		},
+	}, services)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewTLSServer(handler)
+	defer ts.Close()
+
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{name: "read-only PAT", token: "ym_pat_ro"},
+		{name: "read-only OAuth", token: "oauth_ro"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := connectClientWithTLS(t, ts.Client(), ts.URL+ResourcePath, tc.token)
+			for _, readCall := range []struct {
+				tool string
+				args map[string]any
+			}{
+				{tool: "me_get", args: map[string]any{}},
+				{tool: "workspace_list", args: map[string]any{}},
+				{tool: "runtime_config_get", args: map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}},
+			} {
+				res := call(t, s, readCall.tool, readCall.args)
+				if res.IsError {
+					t.Fatalf("%s denied for %s: %s", readCall.tool, tc.name, contentJSON(t, res))
+				}
+			}
+			for _, writeCall := range []struct {
+				tool string
+				args map[string]any
+			}{
+				{tool: "workspace_create", args: map[string]any{"name": "Blocked", "slug": "blocked-ws"}},
+				{tool: "app_create", args: map[string]any{"workspaceId": "ws_a", "name": "blocked-app", "idempotencyKey": "k1"}},
+				{tool: "source_upload_files", args: map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "files": []map[string]any{{"path": "Dockerfile", "content": "FROM scratch\n"}}}},
+				{tool: "user_create", args: map[string]any{"username": "blockeduser"}},
+			} {
+				res := call(t, s, writeCall.tool, writeCall.args)
+				body := contentJSON(t, res)
+				if !res.IsError || !strings.Contains(body, "PERMISSION_DENIED") || !strings.Contains(body, authorization.ReadOnlyMessage) {
+					t.Fatalf("%s was not denied with read-only message for %s: isError=%v body=%s", writeCall.tool, tc.name, res.IsError, body)
+				}
+			}
+		})
+	}
+
+	rwSession := connectClientWithTLS(t, ts.Client(), ts.URL+ResourcePath, "ym_pat_rw")
+	res := call(t, rwSession, "workspace_create", map[string]any{"name": "Allowed", "slug": "allowed-ws"})
+	if res.IsError {
+		t.Fatalf("read-write PAT denied workspace_create: %s", contentJSON(t, res))
+	}
+}
+
+func connectClientWithTLS(t *testing.T, client *http.Client, endpoint, token string) *sdk.ClientSession {
+	t.Helper()
+	httpClient := &http.Client{
+		Transport: authRoundTripper{token, client.Transport},
+	}
+	c := sdk.NewClient(&sdk.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+	session, err := c.Connect(context.Background(), &sdk.StreamableClientTransport{Endpoint: endpoint, HTTPClient: httpClient, DisableStandaloneSSE: true, MaxRetries: -1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}

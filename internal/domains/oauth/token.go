@@ -76,6 +76,10 @@ func (s *Service) Token(w http.ResponseWriter, r *http.Request) {
 		s.provider.WriteAccessError(ctx, w, request, fosite.ErrServerError)
 		return
 	}
+	if slices.Contains(grant.Scopes, OfflineAccess) {
+		response.SetExtra("offline_expires_at", grant.ExpiresAt.UTC())
+	}
+	response.SetExtra("allow_write", grant.AllowWrite)
 	s.provider.WriteAccessResponse(ctx, w, request, response)
 }
 func (s *Service) lockTokenGrant(ctx context.Context, r *http.Request) (grantRecord, error) {

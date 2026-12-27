@@ -762,7 +762,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
             {config.revision === 0n
-              ? "当前为系统建议值，尚未保存。保存仅创建配置版本，不会自动构建或部署。"
+              ? "首次部署前需确认运行配置。核对系统建议值后，点击「保存并确认配置」。保存不会自动构建或部署。"
               : `最新已保存配置 v${config.revision}。保存配置与部署生效相互独立，修改后需在部署页发布生效。`}
           </p>
         </div>

@@ -1,6 +1,6 @@
 # Yumme 数据字典
 
-[Goose 空库基线](../migrations/01_init.sql) 定义 **38 张业务表、553 列**。另有迁移记录表 `goose_db_version`。本页列出每个字段的业务含义、可空性和默认值，表间关联见 [ER 图](data-model-er.md)，读写和生命周期见[技术文档](technical.md)。
+[Goose 空库基线](../migrations/01_init.sql) 定义 **38 张业务表、555 列**。另有迁移记录表 `goose_db_version`。本页列出每个字段的业务含义、可空性和默认值，表间关联见 [ER 图](data-model-er.md)，读写和生命周期见[技术文档](technical.md)。
 
 所有业务表以自增 `BIGINT id` 为主键。领域服务在事务内验证引用、归属、状态和并发条件，数据库不建外键。表内列出主键之外的唯一约束和索引，部分索引的条件限定被索引的行。完整检查约束以空库基线为准。`—` 表示未声明默认值。机器写入允许操作者为空。`audit_events`、`oauth_sessions`、`oidc_identity_bindings` 只有 `id` 和 `created_at` 两个公共字段。
 
@@ -45,7 +45,7 @@
 
 ### access_tokens
 
-每个个人访问令牌一行。共 12 列。
+每个个人访问令牌一行。共 13 列。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
 | --- | --- | --- | --- | --- |
@@ -54,6 +54,7 @@
 | `name` | TEXT | 否 | — | 用户识别令牌的备注名 |
 | `token_hash` | TEXT | 否 | — | 凭据摘要，认证按其查找 |
 | `auth_version` | BIGINT | 否 | — | 签发时账号凭证世代，对照用户当前值 |
+| `allow_write` | BOOLEAN | 否 | `false` | 是否允许写操作；默认只读，实际权限与账户角色取交集 |
 | `expires_at` | TIMESTAMPTZ | 否 | — | 令牌失效时间 |
 | `revoked_at` | TIMESTAMPTZ | 是 | — | 单独撤销时间 |
 | `last_used_at` | TIMESTAMPTZ | 是 | — | 最近使用时间，供个人连接管理 |
@@ -140,7 +141,7 @@
 
 ### oauth_grants
 
-每次用户授权一行。共 12 列。
+每次用户授权一行。共 13 列。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
 | --- | --- | --- | --- | --- |
@@ -150,6 +151,7 @@
 | `resource` | TEXT | 否 | — | 本次授权的具体受众 |
 | `scopes` | JSONB | 否 | — | 实际授予范围 |
 | `auth_version` | BIGINT | 否 | — | 授权时用户凭证世代 |
+| `allow_write` | BOOLEAN | 否 | `false` | 是否允许写操作；默认只读，实际权限与账户角色取交集 |
 | `expires_at` | TIMESTAMPTZ | 否 | — | 授权绝对期限 |
 | `revoked_at` | TIMESTAMPTZ | 是 | — | 用户或管理端撤销时间 |
 | `created_at` | TIMESTAMPTZ | 否 | `now()` | 行建立时间，用于追溯创建时刻 |

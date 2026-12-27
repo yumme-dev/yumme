@@ -56,6 +56,7 @@ type Config struct {
 	CSRFKey                 string
 	MasterKey               string
 	OAuthKey                string
+	OAuthOfflineMaxDays     int
 	OIDCIssuer              string
 	OIDCClientID            string
 	OIDCClientSecret        string
@@ -282,7 +283,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		// ciphertext live in the shared Redis client; single-replica builds
 		// without Redis fall back to the domain's in-process TTL table (same
 		// test semantics).
-		oauthService, err = oauth.NewService(db, access, identityService, oauth.Config{PublicBaseURL: config.PublicBaseURL, HMACSecret: oauthKey, AllowInsecureLoopback: config.AllowLocalHTTP, Redis: sharedRedis, Box: box, OIDCProviders: oidcProviders})
+		oauthService, err = oauth.NewService(db, access, identityService, oauth.Config{OfflineMaxDays: config.OAuthOfflineMaxDays, PublicBaseURL: config.PublicBaseURL, HMACSecret: oauthKey, AllowInsecureLoopback: config.AllowLocalHTTP, Redis: sharedRedis, Box: box, OIDCProviders: oidcProviders})
 		if err != nil {
 			_ = store.Close(db)
 			return nil, err

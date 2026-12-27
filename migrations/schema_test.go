@@ -1288,7 +1288,7 @@ func requirePgCode(t *testing.T, err error, code, scenario string) {
 func TestCompactSchema(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 	var columns int64
-	if err := db.Raw("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name <> 'goose_db_version'").Scan(&columns).Error; err != nil || columns != 553 {
+	if err := db.Raw("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name <> 'goose_db_version'").Scan(&columns).Error; err != nil || columns != 555 {
 		t.Fatalf("business columns: %d, %v", columns, err)
 	}
 	for _, spec := range []string{`{"id":"demo","category":"APP","name":"Demo"}`, `{"id":"demo","category":"APP","name":true,"summary":"Demo"}`, `{"id":"demo","category":"APP","name":"Demo","summary":null}`, `{"id":"other","category":"APP","name":"Demo","summary":"Demo"}`, `{"id":"demo","category":"DATABASE","name":"Demo","summary":"Demo"}`} {

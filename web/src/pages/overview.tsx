@@ -16,7 +16,7 @@ import {
   runtimeStateMeta,
   runtimeTypeLabel,
 } from "../lib/status";
-import { contextSearchParams, useApplication, useApplicationDeployment, useApplicationEnvironment } from "./workspaces";
+import { contextSearchParams, needsFirstConfig, useApplication, useApplicationDeployment, useApplicationEnvironment } from "./workspaces";
 import { buildMethodName, buildMethodOf, buildStage } from "./builds";
 import { Notice, QueryState } from "../components/console-kit";
 import { CopyButton, CopyableValue } from "../components/copyable-value";
@@ -94,12 +94,45 @@ export function ApplicationOverview() {
   const isDeployed = !!status?.servingReleaseId || (status?.observedState && status.observedState !== "NOT_DEPLOYED");
   const isImageApp = app.deployMode === "IMAGE";
   const isTemplateApp = app.deployMode === "TEMPLATE";
+  const needsConfirmation = !isTemplateApp && needsFirstConfig(activeDeployment);
   const cliOrigin = typeof window !== "undefined" ? window.location.origin : "";
   const cliLogin = cliLoginCommand(cliOrigin);
   const cliUse = `yumme use ${workspaceSlug}/${app.name}`;
+  const deployCommand = [
+    "yumme deploy",
+    contextSearch.env && `--env ${contextSearch.env}`,
+    contextSearch.deployment && `--deployment ${contextSearch.deployment}`,
+  ].filter(Boolean).join(" ");
+  const cliDeploy = `${deployCommand} --dry-run && ${deployCommand}`;
 
   return (
     <div className="stack">
+      {needsConfirmation && (
+        <Notice tone="warning">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="font-semibold">首次部署前，请确认运行配置</p>
+              <p>
+                {can(app, "config:write")
+                  ? "核对服务类型和监听端口。配置合适时，直接点击「保存并确认配置」即可。保存不会自动部署。"
+                  : "请联系有运行配置编辑权限的成员保存并确认配置，然后再部署。"}
+              </p>
+            </div>
+            {can(app, "config:write") && (
+              <Button size="sm" asChild>
+                <Link
+                  to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                  params={params}
+                  search={contextSearch as never}
+                >
+                  <SlidersHorizontal className="size-3.5" />
+                  确认运行配置
+                </Link>
+              </Button>
+            )}
+          </div>
+        </Notice>
+      )}
       {hasPendingConfig && (
         <Notice tone="warning">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -387,7 +420,7 @@ export function ApplicationOverview() {
                       </Link>
                     </Button>
                   )}
-                  {can(app, "deployment:write") && (
+                  {!needsConfirmation && can(app, "deployment:write") && (
                     <Button size="sm" asChild>
                       <Link
                         to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
@@ -504,7 +537,9 @@ export function ApplicationOverview() {
             ) : (
               <div className="space-y-4">
                 <p className="text-sm text-muted-foreground">
-                  推荐使用 CLI 从本地代码目录一键打包构建并部署，也可以直接在控制台上传源码压缩包。
+                  {needsConfirmation
+                    ? "确认运行配置后，再执行下方部署命令。仅构建镜像可使用 yumme deploy --build-only。"
+                    : "推荐使用 CLI 从本地代码目录一键打包构建并部署，也可以直接在控制台上传源码压缩包。"}
                 </p>
                 <div className="space-y-3 rounded-lg border bg-surface-subtle/60 p-3.5">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -514,7 +549,7 @@ export function ApplicationOverview() {
                   <CliInstallCommandBlock />
                   <div className="space-y-1.5">
                     <div className="text-xs text-muted-foreground">
-                      登录当前实例（也可在「账户 → 访问令牌」创建 PAT 后用 <code>yumme auth token --token-stdin</code>）
+                      登录时请选择「读写」才能部署。使用个人令牌请查看「个人账户 → 令牌与授权 → 接入指南」。
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
                       <code className="min-w-0 flex-1 break-all text-xs">{cliLogin}</code>
@@ -528,8 +563,8 @@ export function ApplicationOverview() {
                       <CopyButton value={cliUse} label="CLI 绑定命令" />
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
-                      <code className="min-w-0 flex-1 break-all text-xs">yumme deploy --dry-run &amp;&amp; yumme deploy</code>
-                      <CopyButton value="yumme deploy --dry-run && yumme deploy" label="CLI 部署命令" />
+                      <code className="min-w-0 flex-1 break-all text-xs">{cliDeploy}</code>
+                      <CopyButton value={cliDeploy} label="CLI 部署命令" />
                     </div>
                   </div>
                 </div>

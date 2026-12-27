@@ -5,12 +5,72 @@ import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/rea
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import { router } from "../router";
 import { platform } from "../lib/platform";
 import { sessionOptions } from "../session";
 import { CreateUserResponseSchema, GetSessionResponseSchema } from "../gen/platform/v1/identity_pb";
 import { SaveRuntimeConfigResponseSchema } from "../gen/platform/v1/runtime_config_pb";
 import { GetRuntimeSettingResponseSchema, UpdateRegistryResponseSchema, UpdateRuntimeSettingResponseSchema, VerifyRegistryResponseSchema } from "../gen/platform/v1/inventory_pb";
+
+// Radix Select opens a focus-trapped portal that deadlocks jsdom 29's focus
+// event adjustment. Use a plain non-portal stand-in so dialog form state and
+// RPC payloads are exercised deterministically in unit tests.
+vi.mock("../components/ui/select", async () => {
+  const React = await import("react");
+  type SelectState = { value?: string; onValueChange?: (next: string) => void; labels: Map<string, ReactNode> };
+  const SelectContext = React.createContext<SelectState>({ labels: new Map() });
+  const collectLabels = (node: ReactNode, map: Map<string, ReactNode>) => {
+    React.Children.forEach(node, (child) => {
+      if (!React.isValidElement<{ value?: string; children?: ReactNode }>(child)) return;
+      if (typeof child.props.value === "string") {
+        map.set(child.props.value, child.props.children);
+      } else if (child.props.children) {
+        collectLabels(child.props.children, map);
+      }
+    });
+  };
+  const Select = ({
+    value,
+    onValueChange,
+    children,
+  }: {
+    value?: string;
+    onValueChange?: (next: string) => void;
+    children?: ReactNode;
+  }) => {
+    const labels = new Map<string, ReactNode>();
+    collectLabels(children, labels);
+    return React.createElement(
+      SelectContext.Provider,
+      { value: { value, onValueChange, labels } },
+      React.createElement("div", { "data-slot": "select-mock" }, children),
+    );
+  };
+  const SelectTrigger = ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+    React.createElement("button", { type: "button", role: "combobox", ...rest }, children);
+  const SelectValue = ({ placeholder }: { placeholder?: string }) => {
+    const state = React.useContext(SelectContext);
+    const label = state.value !== undefined ? state.labels.get(state.value) : undefined;
+    return React.createElement("span", null, label ?? state.value ?? placeholder ?? "");
+  };
+  const SelectContent = ({ children }: { children?: ReactNode }) =>
+    React.createElement("div", { role: "listbox" }, children);
+  const SelectItem = ({ value, children }: { value: string; children?: ReactNode }) => {
+    const state = React.useContext(SelectContext);
+    return React.createElement(
+      "button",
+      {
+        type: "button",
+        role: "option",
+        "aria-selected": state.value === value,
+        onClick: () => state.onValueChange?.(value),
+      },
+      children,
+    );
+  };
+  return { Select, SelectTrigger, SelectValue, SelectContent, SelectItem };
+});
 
 function mount(path: string, admin = false) {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
@@ -323,6 +383,7 @@ describe("正式页面权限与作用域", () => {
       return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
     });
     const createToken = vi.spyOn(platform.identity, "createAccessToken").mockResolvedValue({ $typeName: "platform.v1.CreateAccessTokenResponse", plaintext: "ym_pat_just-once" });
+    vi.spyOn(platform, "listConnections").mockResolvedValue({ connections: [] });
     const client = mount("/account/tokens");
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "创建令牌" }));
@@ -330,10 +391,20 @@ describe("正式页面权限与作用域", () => {
     await user.type(within(dialog).getByLabelText("令牌名称"), "local-cli");
     await user.click(within(dialog).getByRole("button", { name: /^创建令牌$/ }));
     expect(await screen.findByText("ym_pat_just-once")).toBeTruthy();
-    expect(createToken).toHaveBeenCalledWith(expect.objectContaining({ name: "local-cli" }));
+    expect(screen.getByRole("button", { name: "复制环境变量" })).toBeTruthy();
+    expect(screen.getByText(/当前为只读令牌，只能查询应用、日志和指标/)).toBeTruthy();
+    expect(createToken).toHaveBeenCalledWith(expect.objectContaining({ name: "local-cli", allowWrite: false }));
     expect(JSON.stringify(client.getQueryCache().getAll().map((query) => query.state.data), (_, value) => typeof value === "bigint" ? value.toString() : value)).not.toContain("ym_pat_just-once");
     await user.click(screen.getByRole("button", { name: "已保存，关闭" }));
     expect(screen.queryByText("ym_pat_just-once")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "创建令牌" }));
+    const rwDialog = await screen.findByRole("dialog");
+    await user.type(within(rwDialog).getByLabelText("令牌名称"), "deploy-ci");
+    await user.click(within(rwDialog).getByRole("option", { name: "读写" }));
+    await user.click(within(rwDialog).getByRole("button", { name: /^创建令牌$/ }));
+    expect(createToken).toHaveBeenLastCalledWith(expect.objectContaining({ name: "deploy-ci", allowWrite: true }));
+    expect(await screen.findByText(/可在当前账户角色范围内执行构建、部署和配置修改/)).toBeTruthy();
   });
   it("全局管理用户列表支持编辑并将普通用户设为全局管理员，且保护最后一位正常管理员", async () => {
     vi.spyOn(platform, "externalLoginEnabled").mockResolvedValue(false);

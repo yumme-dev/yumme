@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -139,7 +140,7 @@ func request(p authorization.Principal, method, target string, form url.Values) 
 	}
 	return req
 }
-func (e *environment) code(t *testing.T, p authorization.Principal, resource, scopes string, offline bool) string {
+func (e *environment) code(t *testing.T, p authorization.Principal, resource, scopes string, offline bool, days ...string) string {
 	t.Helper()
 	first := httptest.NewRecorder()
 	e.service.Authorize(first, request(p, "GET", baseURL+"/oauth/authorize?"+authorizeQuery(resource, scopes).Encode(), nil))
@@ -159,6 +160,9 @@ func (e *environment) code(t *testing.T, p authorization.Principal, resource, sc
 	form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}}
 	if offline {
 		form.Set("offline_access", "true")
+		if len(days) > 0 {
+			form["offline_days"] = days
+		}
 	}
 	consent := httptest.NewRecorder()
 	e.service.Consent(consent, request(p, "POST", baseURL+"/oauth/consent", form))
@@ -179,6 +183,7 @@ type tokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	TokenType    string `json:"token_type"`
+	AllowWrite   *bool  `json:"allow_write"`
 	Error        string `json:"error"`
 }
 
@@ -400,5 +405,164 @@ func TestCIMDNetworkRestrictions(t *testing.T) {
 		if publicIP(net.ParseIP(raw)) {
 			t.Fatalf("非公网IP通过:%s", raw)
 		}
+	}
+}
+
+func TestOfflineDaysBounds(t *testing.T) {
+	for _, values := range [][]string{{"0"}, {"-1"}, {"31"}, {"1.5"}, {"1", "30"}, {""}, {"99999999999999999999999999"}} {
+		if _, err := offlineDays(url.Values{"offline_days": values}, 30); err == nil {
+			t.Fatalf("accepted %v", values)
+		}
+	}
+	if _, err := offlineDays(url.Values{"offline_days": {"8"}}, 7); err == nil {
+		t.Fatal("exceeded instance cap")
+	}
+	if n, err := offlineDays(nil, 7); err != nil || n != 7 {
+		t.Fatal("missing duration did not use instance cap")
+	}
+}
+
+func TestConsentOfflineDeadline(t *testing.T) {
+	e := setup(t)
+	resource := baseURL + "/api"
+	e.service.offlineMaxDays = 14
+	for _, tc := range []struct {
+		allow bool
+		days  []string
+		want  time.Duration
+	}{
+		{true, []string{"7"}, 7 * 24 * time.Hour}, {true, nil, 14 * 24 * time.Hour}, {false, nil, 15 * time.Minute},
+	} {
+		code := e.code(t, e.p, resource, "access offline_access", tc.allow, tc.days...)
+		status, tokens := e.token(t, exchange(code, resource))
+		if status != 200 || (tokens.RefreshToken != "") != tc.allow {
+			t.Fatalf("unexpected token response status=%d, offline=%v", status, tc.allow)
+		}
+		var grant grantRecord
+		if err := e.db.Last(&grant).Error; err != nil {
+			t.Fatal(err)
+		}
+		if grant.ExpiresAt.Sub(grant.CreatedAt) != tc.want {
+			t.Fatalf("grant lifetime %v", grant.ExpiresAt.Sub(grant.CreatedAt))
+		}
+		if !tc.allow {
+			continue
+		}
+		if status, next := e.token(t, refresh(tokens.RefreshToken, resource)); status != 200 || next.RefreshToken == "" {
+			t.Fatalf("rotation status %d", status)
+		}
+		var rotated protocolRecord
+		if err := e.db.Where("grant_id = ? AND kind = ? AND active = TRUE", grant.ID, "refresh").Last(&rotated).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !rotated.ExpiresAt.Equal(grant.ExpiresAt) {
+			t.Fatalf("rotation changed expiry %v vs %v", rotated.ExpiresAt, grant.ExpiresAt)
+		}
+	}
+}
+
+func (e *environment) codeWithAccess(t *testing.T, p authorization.Principal, resource, scopes string, offline bool, allowWrite string) string {
+	t.Helper()
+	first := httptest.NewRecorder()
+	e.service.Authorize(first, request(p, "GET", baseURL+"/oauth/authorize?"+authorizeQuery(resource, scopes).Encode(), nil))
+	if first.Code != http.StatusSeeOther {
+		t.Fatalf("authorize=%d %s", first.Code, first.Body.String())
+	}
+	viewResponse := httptest.NewRecorder()
+	viewURL := strings.Replace(first.Header().Get("Location"), "/authorize?", "/oauth/consent?", 1)
+	e.service.Consent(viewResponse, request(p, "GET", baseURL+viewURL, nil))
+	if viewResponse.Code != 200 {
+		t.Fatalf("consent view=%d %s", viewResponse.Code, viewResponse.Body.String())
+	}
+	var view ConsentView
+	if err := json.Unmarshal(viewResponse.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}}
+	if offline {
+		form.Set("offline_access", "true")
+	}
+	if allowWrite != "" {
+		form.Set("allow_write", allowWrite)
+	}
+	consent := httptest.NewRecorder()
+	e.service.Consent(consent, request(p, "POST", baseURL+"/oauth/consent", form))
+	if consent.Code != 302 && consent.Code != 303 {
+		t.Fatalf("consent=%d %s", consent.Code, consent.Body.String())
+	}
+	redirect, err := url.Parse(consent.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return redirect.Query().Get("code")
+}
+
+func TestOAuthGrantReadOnlyDefaultAndWriteConsent(t *testing.T) {
+	e := setup(t)
+	resource := baseURL + "/api"
+	for _, tc := range []struct {
+		name       string
+		allowWrite string
+		wantWrite  bool
+		offline    bool
+	}{
+		{name: "default_read_only_offline", allowWrite: "", wantWrite: false, offline: true},
+		{name: "invalid_value_1_fails_closed", allowWrite: "1", wantWrite: false, offline: false},
+		{name: "invalid_value_yes_fails_closed", allowWrite: "yes", wantWrite: false, offline: false},
+		{name: "explicit_write_grant", allowWrite: "true", wantWrite: true, offline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := e.codeWithAccess(t, e.p, resource, "access offline_access", tc.offline, tc.allowWrite)
+			status, tokens := e.token(t, exchange(code, resource))
+			if status != 200 || tokens.AllowWrite == nil || *tokens.AllowWrite != tc.wantWrite {
+				t.Fatalf("token response mismatch: status=%d tokens=%+v wantWrite=%v", status, tokens, tc.wantWrite)
+			}
+			var grant grantRecord
+			if err := e.db.Last(&grant).Error; err != nil {
+				t.Fatal(err)
+			}
+			if grant.AllowWrite != tc.wantWrite {
+				t.Fatalf("grant.AllowWrite=%v want %v", grant.AllowWrite, tc.wantWrite)
+			}
+			wantMeta := "false"
+			if tc.wantWrite {
+				wantMeta = "true"
+			}
+			var auditCount int64
+			if err := e.db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ? AND metadata->>'allowWrite' = ?", "account.oauth.authorize", strconv.FormatInt(grant.ID, 10), wantMeta).Count(&auditCount).Error; err != nil || auditCount != 1 {
+				t.Fatalf("oauth audit mismatch: count=%d err=%v", auditCount, err)
+			}
+			p, err := e.service.Authenticate(context.Background(), tokens.AccessToken, resource)
+			if err != nil || p.ReadOnly == tc.wantWrite {
+				t.Fatalf("principal mismatch: p=%+v err=%v wantWrite=%v", p, err, tc.wantWrite)
+			}
+			connections, err := e.service.ListConnections(context.Background(), e.p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, conn := range connections {
+				if conn.ID == strconv.FormatInt(grant.ID, 10) {
+					found = true
+					if conn.AllowWrite != tc.wantWrite {
+						t.Fatalf("connection AllowWrite=%v want %v", conn.AllowWrite, tc.wantWrite)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("grant %d missing from ListConnections", grant.ID)
+			}
+			if !tc.offline {
+				return
+			}
+			status, next := e.token(t, refresh(tokens.RefreshToken, resource))
+			if status != 200 || next.AllowWrite == nil || *next.AllowWrite != tc.wantWrite {
+				t.Fatalf("refreshed token response mismatch: status=%d next=%+v wantWrite=%v", status, next, tc.wantWrite)
+			}
+			refreshedPrincipal, err := e.service.Authenticate(context.Background(), next.AccessToken, resource)
+			if err != nil || refreshedPrincipal.ReadOnly == tc.wantWrite {
+				t.Fatalf("refresh changed ReadOnly: p=%+v err=%v wantWrite=%v", refreshedPrincipal, err, tc.wantWrite)
+			}
+		})
 	}
 }

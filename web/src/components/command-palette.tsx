@@ -10,7 +10,6 @@ import {
   KeyRound,
   LayoutDashboard,
   LayoutTemplate,
-  Plug,
   Search,
   Settings2,
   Shield,
@@ -144,8 +143,7 @@ export function CommandPalette({
     list.push(
       { id: "nav-home", group: "导航与账户", label: "全部工作空间", icon: FolderKanban, onSelect: () => go("/") },
       { id: "nav-account", group: "导航与账户", label: "个人账户与密码安全", icon: UserRound, onSelect: () => go("/account") },
-      { id: "nav-tokens", group: "导航与账户", label: "个人访问令牌（PAT）", icon: KeyRound, onSelect: () => go("/account/tokens") },
-      { id: "nav-conn", group: "导航与账户", label: "Agent 连接与远程 MCP", icon: Plug, onSelect: () => go("/account/connections") },
+      { id: "nav-credentials", group: "导航与账户", label: "令牌与授权", keywords: "个人访问令牌 PAT OAuth Agent 连接 CLI MCP", icon: KeyRound, onSelect: () => go("/account/connections") },
     );
 
     if (user.instanceAdmin) {

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,9 +83,13 @@ func oauthContext(ctx context.Context) context.Context {
 }
 
 func (a *clientApp) oauthLoginCommand() *cobra.Command {
-	var noBrowser, offline bool
+	var noBrowser, offline, noOffline bool
 	var scopes []string
 	cmd := &cobra.Command{Use: "login", Short: "浏览器授权码 + PKCE 登录", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if noOffline && cmd.Flags().Changed("offline") && offline {
+			return fail("INVALID_ARGUMENT", 2, false, "请勿同时指定 --offline 和 --no-offline")
+		}
+		scopes = loginScopes(scopes, offline && !noOffline)
 		name, p, err := a.config()
 		if err != nil {
 			return err
@@ -106,9 +111,6 @@ func (a *clientApp) oauthLoginCommand() *cobra.Command {
 			return err
 		}
 		verifier := oauth2.GenerateVerifier()
-		if offline {
-			scopes = append(scopes, "offline_access")
-		}
 		cfg := oauthConfig(p.Server, redirect, scopes)
 		authorizeURL := cfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("resource", p.Server+"/api"))
 		type result struct {
@@ -174,8 +176,8 @@ func (a *clientApp) oauthLoginCommand() *cobra.Command {
 		if err != nil || !validOAuthToken(token) {
 			return fail("OAUTH_EXCHANGE", 3, false, "授权码换取凭据失败")
 		}
-		if offline && token.RefreshToken == "" {
-			return fail("OAUTH_EXCHANGE", 3, false, "未获得用户同意的离线令牌")
+		if !slices.Contains(scopes, "offline_access") {
+			token.RefreshToken = ""
 		}
 		err = a.store.update(name, func(stored *profile) error {
 			if stored.Server != "" && stored.Server != p.Server {
@@ -192,13 +194,42 @@ func (a *clientApp) oauthLoginCommand() *cobra.Command {
 		if err != nil {
 			return configError(err)
 		}
-		return output(cmd, map[string]any{"profile": name, "server": p.Server, "credential": "oauth", "expires_at": token.Expiry.UTC(), "offline": token.RefreshToken != ""})
+		loginResult := map[string]any{"profile": name, "server": p.Server, "credential": "oauth", "expires_at": token.Expiry.UTC(), "offline": token.RefreshToken != ""}
+		if allowWrite, ok := token.Extra("allow_write").(bool); ok {
+			if allowWrite {
+				loginResult["access"] = "write"
+			} else {
+				loginResult["access"] = "read"
+			}
+		}
+		if raw, ok := token.Extra("offline_expires_at").(string); ok && token.RefreshToken != "" {
+			if expiry, err := time.Parse(time.RFC3339, raw); err == nil {
+				loginResult["offline_expires_at"] = expiry.UTC()
+			}
+		}
+		return output(cmd, loginResult)
 	}}
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "只输出授权地址，不启动浏览器")
-	cmd.Flags().BoolVar(&offline, "offline", false, "请求离线访问，需用户明确同意")
+	cmd.Flags().BoolVar(&offline, "offline", true, "请求离线访问，在浏览器确认授权期限")
+	cmd.Flags().BoolVar(&noOffline, "no-offline", false, "仅临时登录，不请求离线访问或自动刷新")
 	cmd.Flags().StringSliceVar(&scopes, "scope", []string{"access"}, "请求的 OAuth 访问范围，默认为 access（实时等同当前账户权限）")
 	return cmd
 }
+func loginScopes(scopes []string, offline bool) []string {
+	result := make([]string, 0, len(scopes)+1)
+	for _, scope := range scopes {
+		for _, value := range strings.Fields(scope) {
+			if value != "offline_access" {
+				result = append(result, value)
+			}
+		}
+	}
+	if offline {
+		result = append(result, "offline_access")
+	}
+	return result
+}
+
 func openBrowser(target string) error {
 	var command string
 	switch runtime.GOOS {
@@ -224,7 +255,7 @@ func (a *clientApp) refreshToken(parent context.Context, name, server string) (p
 			return nil
 		}
 		if stored.RefreshToken == "" {
-			return errors.New("令牌已过期，请重新登录")
+			return fail("OAUTH_EXPIRED", 3, false, "临时登录已到期，请运行 yumme auth login 并在授权页允许离线访问。")
 		}
 		cfg := oauthConfig(server, "", nil)
 		ctxWithHTTP := oauthContext(ctx)
@@ -232,8 +263,18 @@ func (a *clientApp) refreshToken(parent context.Context, name, server string) (p
 		cfg.Endpoint.TokenURL = server + "/oauth/token"
 		ctxWithHTTP = context.WithValue(ctxWithHTTP, oauth2.HTTPClient, &http.Client{Timeout: 35 * time.Second, Transport: &resourceTransport{base: http.DefaultTransport, resource: server + "/api"}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
 		token, err := cfg.TokenSource(ctxWithHTTP, &oauth2.Token{RefreshToken: stored.RefreshToken, Expiry: time.Now().Add(-time.Hour)}).Token()
-		if err != nil || !validOAuthToken(token) || token.RefreshToken == "" || token.RefreshToken == stored.RefreshToken {
-			return errors.New("凭据刷新失败，请重新登录")
+		if err != nil {
+			var response *oauth2.RetrieveError
+			if !errors.As(err, &response) || response.Response == nil || response.Response.StatusCode >= 500 || response.Response.StatusCode == http.StatusTooManyRequests {
+				return fail("OAUTH_REFRESH_UNAVAILABLE", 3, true, "暂时无法刷新登录凭据，请检查网络和授权服务后重试。")
+			}
+			if response.ErrorCode == "invalid_grant" {
+				return fail("OAUTH_GRANT_EXPIRED", 3, false, "离线授权已过期、已撤销或失效，请运行 yumme auth login 重新授权。")
+			}
+			return fail("OAUTH_REFRESH", 3, false, "授权服务拒绝刷新凭据，请运行 yumme auth login 重新授权。")
+		}
+		if !validOAuthToken(token) || token.RefreshToken == "" || token.RefreshToken == stored.RefreshToken {
+			return fail("OAUTH_REFRESH", 3, false, "授权服务未返回有效的新凭据，请运行 yumme auth login 重新授权。")
 		}
 		stored.Token = token.AccessToken
 		stored.RefreshToken = token.RefreshToken
@@ -241,7 +282,11 @@ func (a *clientApp) refreshToken(parent context.Context, name, server string) (p
 		return nil
 	})
 	if err != nil {
-		return profile{}, fail("OAUTH_REFRESH", 3, false, "凭据刷新失败，请重新登录")
+		var failure *Error
+		if errors.As(err, &failure) {
+			return profile{}, failure
+		}
+		return profile{}, fail("CONFIG_ERROR", 2, false, "无法更新本地登录凭据，请检查配置目录权限及当前实例。")
 	}
 	return p, nil
 }

@@ -92,7 +92,7 @@ func optionalTimestamp(value *time.Time) string {
 	return timestamp(*value)
 }
 func tokenMessage(value identity.TokenView) *platformv1.AccessToken {
-	return &platformv1.AccessToken{Id: value.ID, Name: value.Name, ExpiresAt: timestamp(value.ExpiresAt), CreatedAt: timestamp(value.CreatedAt), RevokedAt: optionalTimestamp(value.RevokedAt), LastUsedAt: optionalTimestamp(value.LastUsedAt)}
+	return &platformv1.AccessToken{AllowWrite: value.AllowWrite, Id: value.ID, Name: value.Name, ExpiresAt: timestamp(value.ExpiresAt), CreatedAt: timestamp(value.CreatedAt), RevokedAt: optionalTimestamp(value.RevokedAt), LastUsedAt: optionalTimestamp(value.LastUsedAt)}
 }
 
 func RPCError(log *zap.Logger, err error) error {
@@ -227,7 +227,7 @@ func (h *IdentityHandler) CreateAccessToken(ctx context.Context, req *connect.Re
 			return nil, RPCError(h.Log, authorization.ErrInvalid)
 		}
 	}
-	value, err := h.Service.CreateToken(ctx, p, identity.CreateTokenInput{Name: req.Msg.Name, ExpiresAt: expires})
+	value, err := h.Service.CreateToken(ctx, p, identity.CreateTokenInput{AllowWrite: req.Msg.AllowWrite, Name: req.Msg.Name, ExpiresAt: expires})
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}

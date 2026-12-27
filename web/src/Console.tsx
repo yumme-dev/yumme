@@ -7,7 +7,6 @@ import {
   ChevronsUpDown,
   KeyRound,
   LogOut,
-  Plug,
   Search,
   Settings2,
   Shield,
@@ -211,15 +210,9 @@ export function AuthenticatedShell() {
                     </Link>
                   </DropdownMenuItem>
                   <DropdownMenuItem asChild>
-                    <Link to="/account/tokens">
-                      <KeyRound />
-                      个人访问令牌
-                    </Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
                     <Link to="/account/connections">
-                      <Plug />
-                      Agent 连接
+                      <KeyRound />
+                      令牌与授权
                     </Link>
                   </DropdownMenuItem>
                   {user.instanceAdmin && (

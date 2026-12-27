@@ -2,6 +2,7 @@ package sourcearchive
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/moby/patternmatcher"
@@ -116,6 +118,7 @@ func pack(ctx context.Context, writer io.Writer, options Options) (result Result
 		tarWriter = tar.NewWriter(expanded)
 	}
 	foundDockerfile := false
+	var gitRules gitIgnore
 	var visited int64
 	err = fs.WalkDir(contextRoot.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -125,7 +128,8 @@ func pack(ctx context.Context, writer io.Writer, options Options) (result Result
 			return err
 		}
 		if name == "." {
-			return nil
+			gitRules, err = gitRules.load(contextRoot, name)
+			return err
 		}
 		visited++
 		// 包括被 ignore 的遍历结果也有上限，避免预览排除清单无界增长。
@@ -143,6 +147,40 @@ func pack(ctx context.Context, writer io.Writer, options Options) (result Result
 			}
 			return nil
 		}
+		gitRules = gitRules.forPath(clean)
+		required := clean == dockerfile || clean == ignorePath
+		containsRequired := strings.HasPrefix(dockerfile, clean+"/") || strings.HasPrefix(ignorePath, clean+"/")
+		if !required && gitRules.ignored(clean, entry.IsDir()) {
+			result.Excluded = append(result.Excluded, Exclusion{clean, ".gitignore 规则排除"})
+			if entry.IsDir() {
+				if containsRequired {
+					// Descend only to preserve build inputs, without restoring siblings.
+					gitRules = append(gitRules, gitRule{base: clean + "/", pattern: "**"})
+					return nil
+				}
+				return fs.SkipDir
+			}
+			return nil
+		}
+		ignored, err := matcher.MatchesOrParentMatches(clean)
+		if err != nil {
+			return err
+		}
+		if ignored && !required {
+			result.Excluded = append(result.Excluded, Exclusion{clean, "Docker ignore 规则排除"})
+			if !entry.IsDir() {
+				return nil
+			}
+			if !matcher.Exclusions() && !containsRequired {
+				return fs.SkipDir
+			}
+		}
+		if entry.IsDir() {
+			gitRules, err = gitRules.load(contextRoot, clean)
+			if err != nil || ignored {
+				return err
+			}
+		}
 		info, err := contextRoot.Lstat(filepath.FromSlash(clean))
 		if err != nil {
 			return err
@@ -152,16 +190,6 @@ func pack(ctx context.Context, writer io.Writer, options Options) (result Result
 		}
 		if info.Mode().IsRegular() && hasMultipleLinks(info) {
 			return &PathError{clean, ErrUnsupported}
-		}
-		ignored, err := matcher.MatchesOrParentMatches(clean)
-		if err != nil {
-			return err
-		}
-		// Docker 构建必须获得所选 Dockerfile 与实际使用的 ignore 文件，即使规则排除了它们。
-		if ignored && clean != dockerfile && clean != ignorePath {
-			result.Excluded = append(result.Excluded, Exclusion{clean, "Docker ignore 规则排除"})
-			// 不能跳过目录：后续 ! 规则可能重新包含其中的文件。
-			return nil
 		}
 		if int64(len(result.Entries)) >= limits.MaxEntries {
 			return ErrLimit
@@ -242,55 +270,60 @@ func pack(ctx context.Context, writer io.Writer, options Options) (result Result
 	return result, nil
 }
 
-// loadIgnore 读取 Docker ignore 规则：优先 <Dockerfile>.dockerignore，其次根目录 .dockerignore。
-// 纯源码上传（dockerfile 为空）没有对应的专用文件，只读取根目录 .dockerignore。
 func loadIgnore(root *os.Root, dockerfile string) (*patternmatcher.PatternMatcher, string, error) {
-	ignorePath := ".dockerignore"
-	var info os.FileInfo
-	var err error
+	paths := []string{".dockerignore"}
 	if dockerfile != "" {
-		ignorePath = dockerfile + ".dockerignore"
-		info, err = root.Lstat(filepath.FromSlash(ignorePath))
-		if errors.Is(err, os.ErrNotExist) {
-			ignorePath = ".dockerignore"
-			info, err = root.Lstat(ignorePath)
-		}
-	} else {
-		info, err = root.Lstat(ignorePath)
+		paths = append([]string{dockerfile + ".dockerignore"}, paths...)
 	}
+	for _, name := range paths {
+		data, err := readIgnore(root, name)
+		if err != nil {
+			return nil, "", err
+		}
+		if data == nil {
+			continue
+		}
+		patterns, err := ignorefile.ReadAll(bytes.NewReader(data))
+		if err != nil {
+			return nil, "", err
+		}
+		matcher, err := patternmatcher.New(patterns)
+		return matcher, name, err
+	}
+	matcher, err := patternmatcher.New(nil)
+	return matcher, "", err
+}
+
+// A missing ignore file returns nil, while an empty one still takes precedence.
+func readIgnore(root *os.Root, ignorePath string) ([]byte, error) {
+	info, err := root.Lstat(filepath.FromSlash(ignorePath))
 	if errors.Is(err, os.ErrNotExist) {
-		matcher, err := patternmatcher.New(nil)
-		return matcher, "", err
+		return nil, nil
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if !info.Mode().IsRegular() || hasMultipleLinks(info) {
-		return nil, "", &PathError{ignorePath, ErrUnsupported}
+		return nil, &PathError{ignorePath, ErrUnsupported}
 	}
 	if info.Size() > maxIgnoreBytes {
-		return nil, "", &PathError{ignorePath, ErrLimit}
+		return nil, &PathError{ignorePath, ErrLimit}
 	}
 	if err := checkComponents(root, ignorePath); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	file, err := openLocalFile(root, filepath.FromSlash(ignorePath))
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	defer file.Close()
 	actual, err := file.Stat()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if !actual.Mode().IsRegular() || hasMultipleLinks(actual) || !os.SameFile(info, actual) {
-		return nil, "", &PathError{ignorePath, ErrUnsupported}
+		return nil, &PathError{ignorePath, ErrUnsupported}
 	}
 	bounded := &budgetReader{r: file, limit: maxIgnoreBytes}
-	patterns, err := ignorefile.ReadAll(bounded)
-	if err != nil {
-		return nil, "", err
-	}
-	matcher, err := patternmatcher.New(patterns)
-	return matcher, ignorePath, err
+	return io.ReadAll(bounded)
 }

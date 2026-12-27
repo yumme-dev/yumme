@@ -2,6 +2,7 @@
 // 这些步骤共享同一条真实数据链路（空间/应用/令牌互相依赖），因此保持单个顺序用例；
 // 全部断言基于真实控制面的持久化结果（刷新后复核），凭证只读环境变量，不写死。
 import { expect, type Page, test } from "@playwright/test";
+import { expectCleanResponsiveLayout } from "./layout-checks";
 
 const username = process.env.YUMME_E2E_USERNAME;
 const password = process.env.YUMME_E2E_PASSWORD;
@@ -97,14 +98,23 @@ test("工作空间、应用、运行配置、构建前置与个人令牌的真�
   await expect(page.getByRole("heading", { name: appName })).toBeVisible({ timeout: 10000 });
   await expect(page.getByRole("heading", { name: "运行配置" })).toBeVisible();
 
+  await page.getByRole("link", { name: "概览", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "最近发布" })).toBeVisible();
+  await expectCleanResponsiveLayout(page);
   if (clusterReady) {
-    await expect(page.getByText("当前为系统建议值，尚未保存。保存仅创建配置版本，不会自动构建或部署。")).toBeVisible();
+    await expect(page.getByText("首次部署前，请确认运行配置")).toBeVisible();
+    await page.getByRole("link", { name: "确认运行配置", exact: true }).click();
+    await expect(page.getByText(/首次部署前需确认运行配置/)).toBeVisible();
     await expect(page.getByText(executionNotReady)).toHaveCount(0);
     await page.getByRole("button", { name: "保存并确认配置" }).click();
     await expect(page.getByText(/最新已保存配置 v1。保存配置与部署生效相互独立/)).toBeVisible({ timeout: 10000 });
     await page.reload();
     await expect(page.getByText(/最新已保存配置 v1。保存配置与部署生效相互独立/)).toBeVisible({ timeout: 10000 });
+    await page.getByRole("link", { name: "概览", exact: true }).click();
+    await expect(page.getByRole("link", { name: "部署新版本", exact: true })).toBeVisible();
+    await expect(page.getByText("首次部署前，请确认运行配置")).toHaveCount(0);
   } else {
+    await page.goBack();
     await expect(page.getByText(/请先在「管理部署与环境」中启用部署环境/)).toBeVisible();
     await expect(page.getByRole("button", { name: "保存并确认配置" })).toHaveCount(0);
     await page.getByRole("button", { name: "管理部署与环境" }).click();
@@ -141,7 +151,7 @@ test("工作空间、应用、运行配置、构建前置与个人令牌的真�
   await page.getByRole("menuitem", { name: "个人账户", exact: true }).click();
   await expect(page.getByRole("heading", { name: "个人账户", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "切换工作空间" })).toHaveCount(0);
-  await page.getByRole("link", { name: "个人访问令牌", exact: true }).click();
+  await page.getByRole("link", { name: "令牌与授权", exact: true }).click();
   await expect(page.getByRole("button", { name: "创建令牌" })).toBeVisible();
 
   await page.getByRole("button", { name: "创建令牌" }).click();
@@ -155,18 +165,55 @@ test("工作空间、应用、运行配置、构建前置与个人令牌的真�
   const secret = page.locator("section[aria-label='个人访问令牌已创建']");
   await expect(secret).toBeVisible({ timeout: 10000 });
   await expect(secret.getByText("此内容只显示一次，离开或关闭后无法再次查看。请通过安全渠道保存或分享。")).toBeVisible();
+  await expect(secret.getByRole("button", { name: "复制环境变量" })).toBeVisible();
   const plaintext = (await secret.locator("code").textContent()) ?? "";
   expect(plaintext).toMatch(/^ym_pat_/);
   expect(await page.getByText(plaintext).count(), "令牌明文应只在页面出现一次").toBe(1);
   const tokenRow = await findRow(page, new RegExp(tokenName), "新建访问令牌");
   await expect(tokenRow).toBeVisible();
-  await expect(tokenRow.getByText(/与当前账户角色实时一致/)).toBeVisible();
+  await expect(tokenRow.getByText("个人令牌 · PAT")).toBeVisible();
+  await expect(tokenRow.getByText("只读", { exact: true })).toBeVisible();
+
+  // Default read-only PAT allows listing workspaces and rejects write RPCs with 403.
+  const roList = await page.request.post("/api/platform.v1.WorkspaceService/ListWorkspaces", {
+    headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", Authorization: `Bearer ${plaintext}` },
+    data: {},
+  });
+  expect(roList.status()).toBe(200);
+  const roWrite = await page.request.post("/api/platform.v1.WorkspaceService/CreateWorkspace", {
+    headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", Authorization: `Bearer ${plaintext}` },
+    data: { name: "Blocked PAT WS", slug: `e2e-pat-ro-${run}` },
+  });
+  expect(roWrite.status()).toBe(403);
+  expect(((await roWrite.json()) as { code?: string }).code).toBe("permission_denied");
+
+  // Create a read-write PAT, verify write RPC succeeds, then revoke both tokens.
+  const writeTokenName = `e2e-token-rw-${run}`;
+  await page.getByRole("button", { name: "创建令牌" }).click();
+  const rwDialog = page.getByRole("dialog");
+  await rwDialog.getByLabel("令牌名称").fill(writeTokenName);
+  await rwDialog.getByLabel("访问权限").click();
+  await page.getByRole("option", { name: "读写", exact: true }).click();
+  await rwDialog.getByRole("button", { name: "创建令牌" }).click();
+  await expect(rwDialog).toBeHidden({ timeout: 10000 });
+  await expect(secret.locator("code")).not.toHaveText(plaintext);
+  const writePlaintext = (await secret.locator("code").textContent()) ?? "";
+  expect(writePlaintext).toMatch(/^ym_pat_/);
+  expect(writePlaintext).not.toBe(plaintext);
+  const writeRow = await findRow(page, new RegExp(writeTokenName), "新建读写令牌");
+  await expect(writeRow.getByText("读写", { exact: true })).toBeVisible();
+  const rwWrite = await page.request.post("/api/platform.v1.WorkspaceService/CreateWorkspace", {
+    headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", Authorization: `Bearer ${writePlaintext}` },
+    data: { name: `e2e PAT 读写空间 ${run}`, slug: `e2e-pat-rw-${run}` },
+  });
+  expect(rwWrite.status(), await rwWrite.text()).toBe(200);
 
   // 刷新复核：列表持久化，明文不可再现。
   await page.reload();
-  await expect(page.getByRole("table", { name: "个人访问令牌" })).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole("table", { name: "令牌与授权" })).toBeVisible({ timeout: 10000 });
   await expect(await findRow(page, new RegExp(tokenName), "新建访问令牌")).toBeVisible();
   expect(await page.getByText(plaintext).count(), "刷新后明文不应再次出现").toBe(0);
+  expect(await page.getByText(writePlaintext).count(), "刷新后读写明文不应再次出现").toBe(0);
 
   // 撤销走确认弹窗，撤销后状态真实持久化。
   const targetRow = await findRow(page, new RegExp(tokenName), "新建访问令牌");
@@ -175,10 +222,23 @@ test("工作空间、应用、运行配置、构建前置与个人令牌的真�
   await expect(page.getByRole("dialog").getByText(`撤销「${tokenName}」后，使用该凭证的 API、CLI 或 MCP 将无法继续请求。不会自动取消已有任务。`)).toBeVisible();
   await page.getByRole("dialog").getByRole("button", { name: "确认" }).click();
   await expect((await findRow(page, new RegExp(tokenName), "新建访问令牌")).getByText("已撤销")).toBeVisible({ timeout: 10000 });
+  const targetRwRow = await findRow(page, new RegExp(writeTokenName), "新建读写令牌");
+  await targetRwRow.getByRole("button", { name: "撤销", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认" }).click();
+  await expect((await findRow(page, new RegExp(writeTokenName), "新建读写令牌")).getByText("已撤销")).toBeVisible({ timeout: 10000 });
   await page.reload();
   await expect((await findRow(page, new RegExp(tokenName), "新建访问令牌")).getByText("已撤销")).toBeVisible({ timeout: 10000 });
 
-  // 响应式抽查：375/1440 两档无横向溢出（个人账户页）。
-  await expectNoHorizontalOverflow(page, 375);
-  await expectNoHorizontalOverflow(page, 1440);
+  await expectCleanResponsiveLayout(page);
+  await page.getByRole("button", { name: "接入指南" }).click();
+  const guide = page.getByRole("dialog");
+  await expect(guide.getByText(/--token-stdin/)).toBeVisible();
+  await expect(guide.getByText(/YUMME_TOKEN/).first()).toBeVisible();
+  await page.getByRole("tab", { name: "远程 MCP" }).click();
+  await expect(guide.getByText(/mcpServers/).first()).toBeVisible();
+  await expect(guide.getByText(/Bearer Token/).first()).toBeVisible();
+  await page.getByRole("tab", { name: "HTTP API" }).click();
+  await expect(guide.getByText(/ListWorkspaces/).first()).toBeVisible();
+  await expectCleanResponsiveLayout(page);
+  await page.keyboard.press("Escape");
 });

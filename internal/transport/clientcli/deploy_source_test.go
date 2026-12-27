@@ -94,6 +94,10 @@ func TestDirectoryDeployDryRunAndBuildOnly(t *testing.T) {
 		case "CompleteSourceUpload":
 			respond(`{"snapshot":{"id":"src1","dockerfile":"Build.Dockerfile"}}`)
 		case "GetRuntimeConfig":
+			if mode.Load() == 0 {
+				respond(`{"config":{"revision":"0","confirmed":false}}`)
+				return
+			}
 			respond(`{"config":{"revision":"9","confirmed":true}}`)
 		case "GetRuntimeStatus":
 			if body["workspaceId"] != "w1" || body["applicationId"] != "a1" {
@@ -178,6 +182,12 @@ func TestDirectoryDeployDryRunAndBuildOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(project, ".yumme")); !os.IsNotExist(err) {
 		t.Fatalf("目录关联写入了项目：%v", err)
+	}
+	for _, args := range [][]string{{"deploy", "--dry-run"}, {"deploy"}} {
+		_, _, err := runCLI(ctx, dir, server.URL, args...)
+		if ExitCode(err) != 6 || !strings.Contains(err.Error(), "RUNTIME_CONFIG_UNCONFIRMED") || !strings.Contains(err.Error(), "保存并确认配置") || uploads.Load() != 0 {
+			t.Fatalf("missing runtime config guidance before upload: %v", err)
+		}
 	}
 	out, _, err := runCLI(ctx, dir, server.URL, "deploy", ".", "--dry-run", "--build-only", "--output", "json")
 	if err != nil || !strings.Contains(out, "Build.Dockerfile") || !strings.Contains(out, "data.txt") || strings.Contains(out, "outside.txt") || uploads.Load() != 0 {

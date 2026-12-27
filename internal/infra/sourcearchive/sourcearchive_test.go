@@ -316,7 +316,7 @@ func TestRejectArchivePathsTypesAndDuplicates(t *testing.T) {
 		{"设备", archiveItem{name: "device", kind: tar.TypeChar}, ErrUnsupported},
 		{"FIFO", archiveItem{name: "fifo", kind: tar.TypeFifo}, ErrUnsupported},
 		{"秘密文件", archiveItem{name: ".env", body: "secret"}, ErrSensitive},
-		{"秘密内容", archiveItem{name: "unknown", body: "-----BEGIN RSA PRIVATE KEY-----"}, ErrSensitive},
+		{"秘密内容", archiveItem{name: "unknown", body: "-----BEGIN RSA PRIVATE KEY-----\nYWJj"}, ErrSensitive},
 		{"重复Dockerfile", archiveItem{name: "./Dockerfile", body: "FROM scratch"}, ErrDuplicate},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -450,7 +450,7 @@ func TestImplicitDirectoriesConsumeEntryBudget(t *testing.T) {
 
 func TestPrivateMarkerAcrossWrites(t *testing.T) {
 	scanner := &privateScanner{}
-	for _, part := range []string{"prefix-----BEGIN OPEN", "SSH PRIVATE KEY-----suffix"} {
+	for _, part := range []string{"prefix-----BEGIN OPEN", "SSH PRIVATE KEY-----\nsecret"} {
 		if _, err := io.WriteString(scanner, part); err != nil {
 			t.Fatal(err)
 		}
@@ -569,5 +569,78 @@ func TestImplicitDockerfileThatIsNotRegularFileFails(t *testing.T) {
 	put(t, root, "app.txt", "x", 0644)
 	if _, err := Preview(context.Background(), Options{Root: root, AllowRoots: []string{root}}); !errors.Is(err, ErrDockerfile) {
 		t.Fatalf("目录形态的 Dockerfile 应报错: %v", err)
+	}
+}
+
+func TestGitIgnoreScopes(t *testing.T) {
+	root, options := fixture(t)
+	put(t, root, ".gitignore", "/root.txt\nbin/\n*.log\n!keep.log\nDockerfile\n.dockerignore\n", 0644)
+	put(t, root, ".dockerignore", "docker.txt\n!root.txt\n", 0644)
+	put(t, root, "sub/.gitignore", "!local.log\nonly.txt\n", 0644)
+	want := []string{"sub/root.txt", "keep.log", "sub/local.log", "other/only.txt", "bin"}
+	skip := []string{"root.txt", "sub/bin/app", "sub/drop.log", "other/local.log", "sub/only.txt", "docker.txt"}
+	for _, name := range append(want, skip...) {
+		put(t, root, name, "content", 0644)
+	}
+	result, err := Preview(context.Background(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range append(want, "Dockerfile", ".dockerignore") {
+		if !contains(result, name) {
+			t.Errorf("missing %s", name)
+		}
+	}
+	for _, name := range skip {
+		if contains(result, name) {
+			t.Errorf("unexpected %s", name)
+		}
+	}
+	_, packed := archive(t, options)
+	if !reflect.DeepEqual(paths(result), paths(packed)) {
+		t.Fatal("preview differs from archive")
+	}
+}
+
+func TestPrivateMarkerLiterals(t *testing.T) {
+	root, options := fixture(t)
+	for i, marker := range privateMarkers {
+		put(t, root, string(rune('a'+i)), "prefix\x00"+string(marker)+"\x00suffix", 0644)
+	}
+	put(t, root, "example.go", `const header = "-----BEGIN PRIVATE KEY-----"`, 0644)
+	put(t, root, "marker", "-----BEGIN PRIVATE KEY-----\n", 0644)
+	data, _ := archive(t, options)
+	if _, err := Inspect(context.Background(), bytes.NewReader(data), ArchiveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrivatePayloadAcrossWrites(t *testing.T) {
+	for _, marker := range privateMarkers {
+		for _, body := range []string{"\r\n  ABCDEF", "\nProc-Type: 4,ENCRYPTED", `\n` + strings.Repeat("A", 32), strings.Repeat("B", 32)} {
+			var scanner privateScanner
+			for _, b := range append(bytes.Clone(marker), body...) {
+				_, _ = scanner.Write([]byte{b})
+			}
+			if !scanner.found {
+				t.Fatalf("missed payload after %s", marker)
+			}
+		}
+	}
+}
+
+func TestGitIgnoreRequiredInputs(t *testing.T) {
+	root, options := fixture(t)
+	options.Dockerfile = "build/test.Dockerfile"
+	put(t, root, ".gitignore", "build/\n", 0644)
+	put(t, root, options.Dockerfile, "FROM scratch", 0644)
+	put(t, root, options.Dockerfile+".dockerignore", "tmp\n", 0644)
+	put(t, root, "build/other", "ignored", 0644)
+	result, err := Preview(context.Background(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(result, options.Dockerfile) || !contains(result, options.Dockerfile+".dockerignore") || contains(result, "build/other") {
+		t.Fatal(paths(result))
 	}
 }

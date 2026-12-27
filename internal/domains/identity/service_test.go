@@ -79,7 +79,7 @@ func TestTokenLifecycleRevocationAndOwner(t *testing.T) {
 	if _, err := f.service.CreateToken(ctx, f.admin, CreateTokenInput{Name: "   "}); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("空名称未被拒绝: %v", err)
 	}
-	created, err := f.service.CreateToken(ctx, f.viewer, CreateTokenInput{Name: "viewer-pat"})
+	created, err := f.service.CreateToken(ctx, f.viewer, CreateTokenInput{AllowWrite: true, Name: "viewer-pat"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,5 +402,93 @@ func TestSetUserInstanceAdminAndRealtimePermissions(t *testing.T) {
 	}
 	if err := f.service.SetUserStatus(ctx, f.viewer, f.viewer.UserID, model.UserDisabled); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("新任最后一位全局管理员被停用: %v", err)
+	}
+}
+
+func TestReadOnlyAndReadWritePATBoundaries(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+
+	// Default PAT is read-only even for an instance admin.
+	roCreated, err := f.service.CreateToken(ctx, f.admin, CreateTokenInput{Name: "admin-ro"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if roCreated.Token.AllowWrite {
+		t.Fatalf("expected default PAT to be read-only: %+v", roCreated.Token)
+	}
+	listed, err := f.service.ListTokens(ctx, f.admin)
+	if err != nil || len(listed) != 1 || listed[0].AllowWrite {
+		t.Fatalf("expected ListTokens to preserve AllowWrite=false: %+v %v", listed, err)
+	}
+	var roAuditCount int64
+	if err := f.db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ? AND metadata->>'allowWrite' = 'false'", "account.token.create", roCreated.Token.ID).Count(&roAuditCount).Error; err != nil || roAuditCount != 1 {
+		t.Fatalf("read-only PAT audit mismatch: count=%d err=%v", roAuditCount, err)
+	}
+	roPrincipal, err := f.service.AuthenticatePAT(ctx, roCreated.Plaintext, "https://example.test/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !roPrincipal.ReadOnly || !roPrincipal.InstanceAdmin {
+		t.Fatalf("unexpected read-only principal: %+v", roPrincipal)
+	}
+	if err := f.access.Do(ctx, roPrincipal, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if _, _, err := f.access.Application(tx, current, "201", "301", authorization.BuildRead); err != nil {
+			return err
+		}
+		if _, _, err := f.access.Application(tx, current, "201", "301", authorization.BuildWrite); !errors.Is(err, authorization.ErrNotFound) {
+			t.Fatalf("read-only PAT allowed BuildWrite: %v", err)
+		}
+		if _, _, err := f.access.Application(tx, current, "201", "301", authorization.ConfigWrite); !errors.Is(err, authorization.ErrNotFound) {
+			t.Fatalf("read-only PAT allowed ConfigWrite: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read-only PAT BuildRead failed: %v", err)
+	}
+
+	// Admin write PAT enables write actions.
+	rwCreated, err := f.service.CreateToken(ctx, f.admin, CreateTokenInput{Name: "admin-rw", AllowWrite: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rwCreated.Token.AllowWrite {
+		t.Fatalf("expected write PAT AllowWrite=true: %+v", rwCreated.Token)
+	}
+	var rwAuditCount int64
+	if err := f.db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ? AND metadata->>'allowWrite' = 'true'", "account.token.create", rwCreated.Token.ID).Count(&rwAuditCount).Error; err != nil || rwAuditCount != 1 {
+		t.Fatalf("write PAT audit mismatch: count=%d err=%v", rwAuditCount, err)
+	}
+	rwPrincipal, err := f.service.AuthenticatePAT(ctx, rwCreated.Plaintext, "https://example.test/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rwPrincipal.ReadOnly {
+		t.Fatalf("expected write PAT ReadOnly=false: %+v", rwPrincipal)
+	}
+	if err := f.access.Do(ctx, rwPrincipal, false, func(tx *gorm.DB, current authorization.Principal) error {
+		_, _, err := f.access.Application(tx, current, "201", "301", authorization.BuildWrite)
+		return err
+	}); err != nil {
+		t.Fatalf("admin write PAT denied BuildWrite: %v", err)
+	}
+
+	// Viewer write PAT cannot exceed the viewer role (intersection semantics).
+	viewerRW, err := f.service.CreateToken(ctx, f.viewer, CreateTokenInput{Name: "viewer-rw", AllowWrite: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewerPrincipal, err := f.service.AuthenticatePAT(ctx, viewerRW.Plaintext, "https://example.test/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if viewerPrincipal.ReadOnly {
+		t.Fatalf("expected viewer write PAT ReadOnly=false: %+v", viewerPrincipal)
+	}
+	if err := f.access.Do(ctx, viewerPrincipal, false, func(tx *gorm.DB, current authorization.Principal) error {
+		_, _, err := f.access.Application(tx, current, "201", "301", authorization.BuildWrite)
+		return err
+	}); !errors.Is(err, authorization.ErrNotFound) {
+		t.Fatalf("viewer write PAT exceeded role: %v", err)
 	}
 }

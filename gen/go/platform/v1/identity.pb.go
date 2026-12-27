@@ -105,6 +105,7 @@ type AccessToken struct {
 	CreatedAt     string                 `protobuf:"bytes,4,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	RevokedAt     string                 `protobuf:"bytes,5,opt,name=revoked_at,json=revokedAt,proto3" json:"revoked_at,omitempty"`
 	LastUsedAt    string                 `protobuf:"bytes,6,opt,name=last_used_at,json=lastUsedAt,proto3" json:"last_used_at,omitempty"`
+	AllowWrite    bool                   `protobuf:"varint,7,opt,name=allow_write,json=allowWrite,proto3" json:"allow_write,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -179,6 +180,13 @@ func (x *AccessToken) GetLastUsedAt() string {
 		return x.LastUsedAt
 	}
 	return ""
+}
+
+func (x *AccessToken) GetAllowWrite() bool {
+	if x != nil {
+		return x.AllowWrite
+	}
+	return false
 }
 
 type GetSessionRequest struct {
@@ -706,6 +714,7 @@ type CreateAccessTokenRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	ExpiresAt     string                 `protobuf:"bytes,2,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	AllowWrite    bool                   `protobuf:"varint,3,opt,name=allow_write,json=allowWrite,proto3" json:"allow_write,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -752,6 +761,13 @@ func (x *CreateAccessTokenRequest) GetExpiresAt() string {
 		return x.ExpiresAt
 	}
 	return ""
+}
+
+func (x *CreateAccessTokenRequest) GetAllowWrite() bool {
+	if x != nil {
+		return x.AllowWrite
+	}
+	return false
 }
 
 // 明文仅在创建成功响应出现一次，不记录在数据库、日志或后续查询中。
@@ -1356,7 +1372,7 @@ const file_platform_v1_identity_proto_rawDesc = "" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x16\n" +
 	"\x06status\x18\x03 \x01(\tR\x06status\x12%\n" +
 	"\x0einstance_admin\x18\x04 \x01(\bR\rinstanceAdmin\x12!\n" +
-	"\fauth_version\x18\x05 \x01(\x03R\vauthVersion\"\xb0\x01\n" +
+	"\fauth_version\x18\x05 \x01(\x03R\vauthVersion\"\xd1\x01\n" +
 	"\vAccessToken\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1d\n" +
@@ -1367,7 +1383,9 @@ const file_platform_v1_identity_proto_rawDesc = "" +
 	"\n" +
 	"revoked_at\x18\x05 \x01(\tR\trevokedAt\x12 \n" +
 	"\flast_used_at\x18\x06 \x01(\tR\n" +
-	"lastUsedAt\"\x13\n" +
+	"lastUsedAt\x12\x1f\n" +
+	"\vallow_write\x18\a \x01(\bR\n" +
+	"allowWrite\"\x13\n" +
 	"\x11GetSessionRequest\"\x90\x01\n" +
 	"\x12GetSessionResponse\x12%\n" +
 	"\x04user\x18\x01 \x01(\v2\x11.platform.v1.UserR\x04user\x12\x1d\n" +
@@ -1391,11 +1409,13 @@ const file_platform_v1_identity_proto_rawDesc = "" +
 	"\x1dCompletePasswordResetResponse\"\x19\n" +
 	"\x17ListAccessTokensRequest\"L\n" +
 	"\x18ListAccessTokensResponse\x120\n" +
-	"\x06tokens\x18\x01 \x03(\v2\x18.platform.v1.AccessTokenR\x06tokens\"M\n" +
+	"\x06tokens\x18\x01 \x03(\v2\x18.platform.v1.AccessTokenR\x06tokens\"n\n" +
 	"\x18CreateAccessTokenRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
-	"expires_at\x18\x02 \x01(\tR\texpiresAt\"i\n" +
+	"expires_at\x18\x02 \x01(\tR\texpiresAt\x12\x1f\n" +
+	"\vallow_write\x18\x03 \x01(\bR\n" +
+	"allowWrite\"i\n" +
 	"\x19CreateAccessTokenResponse\x12.\n" +
 	"\x05token\x18\x01 \x01(\v2\x18.platform.v1.AccessTokenR\x05token\x12\x1c\n" +
 	"\tplaintext\x18\x02 \x01(\tR\tplaintext\"5\n" +

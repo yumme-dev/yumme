@@ -105,19 +105,35 @@ func browserPrincipal(ctx context.Context) (authorization.Principal, error) {
 }
 
 type ConsentView struct {
-	RequestID     string   `json:"requestId"`
-	CSRFToken     string   `json:"csrfToken"`
-	FormCSRFToken string   `json:"formCsrfToken"`
-	ClientID      string   `json:"clientId"`
-	ClientName    string   `json:"clientName"`
-	ClientSource  string   `json:"clientSource"`
-	Resource      string   `json:"resource"`
-	Scopes        []string `json:"scopes"`
-	OfflineAccess bool     `json:"offlineAccess"`
+	OfflineMaxDays int      `json:"offlineMaxDays"`
+	RequestID      string   `json:"requestId"`
+	CSRFToken      string   `json:"csrfToken"`
+	FormCSRFToken  string   `json:"formCsrfToken"`
+	ClientID       string   `json:"clientId"`
+	ClientName     string   `json:"clientName"`
+	ClientSource   string   `json:"clientSource"`
+	Resource       string   `json:"resource"`
+	Scopes         []string `json:"scopes"`
+	OfflineAccess  bool     `json:"offlineAccess"`
+}
+
+func offlineDays(form url.Values, limit int) (int, error) {
+	values, present := form["offline_days"]
+	if !present {
+		return limit, nil
+	}
+	if len(values) != 1 {
+		return 0, authorization.ErrInvalid
+	}
+	days, err := strconv.Atoi(values[0])
+	if err != nil || days < 1 || days > limit || strconv.Itoa(days) != values[0] {
+		return 0, authorization.ErrInvalid
+	}
+	return days, nil
 }
 
 // Consent GET returns the review DTO for the real frontend; POST only accepts
-// requestID/CSRF/decision/offlineAccess, client/resource/redirect/scopes are
+// requestID/CSRF/decision/allowWrite/offlineAccess/offlineDays, client/resource/redirect/scopes are
 // restored from the verified request kept in the ephemeral store.
 //
 // The consent record lives in Redis (10m TTL) instead of a PG table. The
@@ -186,11 +202,19 @@ func (s *Service) Consent(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		scopes := slices.Clone(authorize.GetRequestedScopes())
-		if slices.Contains(scopes, OfflineAccess) && r.Form.Get("offline_access") != "true" {
+		if slices.Contains(scopes, OfflineAccess) && r.PostForm.Get("offline_access") != "true" {
 			scopes = slices.DeleteFunc(scopes, func(value string) bool { return value == OfflineAccess })
 		}
 		if err := validateOAuthScopes(scopes); err != nil {
 			return err
+		}
+		lifetime := accessLifetime
+		if slices.Contains(scopes, OfflineAccess) {
+			days, err := offlineDays(r.PostForm, s.offlineMaxDays)
+			if err != nil {
+				return err
+			}
+			lifetime = time.Duration(days) * 24 * time.Hour
 		}
 		var client clientRecord
 		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&client, "client_id = ? AND active = TRUE", authorize.GetClient().GetID()).Error; err != nil {
@@ -206,7 +230,7 @@ func (s *Service) Consent(w http.ResponseWriter, r *http.Request) {
 			return authorization.ErrDenied
 		}
 		now := time.Now().UTC()
-		grant := grantRecord{UserID: userID, ClientID: client.ID, Resource: stored.Parameters.Get("resource"), Scopes: scopes, AuthVersion: current.AuthVersion, CreatedAt: now, ExpiresAt: now.Add(30 * 24 * time.Hour)}
+		grant := grantRecord{AllowWrite: r.PostForm.Get("allow_write") == "true", UserID: userID, ClientID: client.ID, Resource: stored.Parameters.Get("resource"), Scopes: scopes, AuthVersion: current.AuthVersion, CreatedAt: now, ExpiresAt: now.Add(lifetime)}
 		if err := tx.Create(&grant).Error; err != nil {
 			return err
 		}
@@ -221,7 +245,7 @@ func (s *Service) Consent(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		return audit.Record(tx, current.UserID, "account.oauth.authorize", "oauth_grant", id, nil, nil)
+		return audit.RecordWithMetadata(tx, current.UserID, "account.oauth.authorize", "oauth_grant", id, nil, nil, map[string]any{"allowWrite": grant.AllowWrite})
 	})
 	if err != nil {
 		if authorize != nil {
@@ -282,7 +306,7 @@ func (s *Service) consentView(w http.ResponseWriter, r *http.Request, p authoriz
 			return authorization.ErrDenied
 		}
 		scopes := splitScopes(stored.Parameters.Get("scope"))
-		view = ConsentView{RequestID: token, CSRFToken: csrf, ClientID: client.ClientID, ClientName: client.Name, ClientSource: client.Source, Resource: stored.Parameters.Get("resource"), Scopes: scopes, OfflineAccess: slices.Contains(scopes, OfflineAccess), FormCSRFToken: platformsession.CSRFToken(r.Context())}
+		view = ConsentView{OfflineMaxDays: s.offlineMaxDays, RequestID: token, CSRFToken: csrf, ClientID: client.ClientID, ClientName: client.Name, ClientSource: client.Source, Resource: stored.Parameters.Get("resource"), Scopes: scopes, OfflineAccess: slices.Contains(scopes, OfflineAccess), FormCSRFToken: platformsession.CSRFToken(r.Context())}
 		return nil
 	})
 	if err != nil {

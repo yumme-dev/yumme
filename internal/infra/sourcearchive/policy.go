@@ -69,24 +69,66 @@ var privateMarkers = [][]byte{
 	[]byte("-----BEGIN PGP PRIVATE KEY BLOCK-----"),
 }
 
-// privateScanner 在块边界保留足够后缀；不缓存整个源码文件。
+// Keep only a split marker between writes. A literal header in a program
+// is harmless on its own. Reject payloads even when the footer is missing.
 type privateScanner struct {
-	tail  []byte
-	found bool
+	tail                    []byte
+	pending, newline, found bool
+	run                     int
 }
 
 func (s *privateScanner) Write(p []byte) (int, error) {
+	const prefix = "-----BEGIN "
 	n := len(p)
-	b := append(s.tail, p...)
-	for _, marker := range privateMarkers {
-		if bytes.Contains(b, marker) {
-			s.found = true
+	if s.found {
+		return n, nil
+	}
+	if len(s.tail) > 0 {
+		p = append(s.tail, p...)
+		s.tail = s.tail[:0]
+	}
+	for len(p) > 0 && !s.found {
+		if s.pending {
+			c := p[0]
+			if c == '\\' {
+				// JSON values can contain escaped line breaks.
+				s.run = 0
+			} else if c == '\n' || c == '\r' {
+				s.newline = true
+			} else if c == ' ' || c == '\t' {
+				// Allow indentation and blank lines before the payload.
+			} else if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/' {
+				s.run++
+				// Inline and escaped values need more evidence than a PEM line.
+				s.found = (s.newline && s.run >= 3) || s.run >= 16
+			} else {
+				s.pending = false
+				continue
+			}
+			p = p[1:]
+			continue
+		}
+		i := bytes.Index(p, []byte(prefix))
+		if i < 0 {
+			s.tail = append(s.tail, p[max(0, len(p)-len(prefix)+1):]...)
+			break
+		}
+		p = p[i:]
+		for _, marker := range privateMarkers {
+			if bytes.HasPrefix(p, marker) {
+				p = p[len(marker):]
+				s.pending, s.newline, s.run = true, false, 0
+				break
+			}
+			if bytes.HasPrefix(marker, p) {
+				s.tail = append(s.tail, p...)
+				return n, nil
+			}
+		}
+		if !s.pending {
+			p = p[1:]
 		}
 	}
-	if len(b) > 64 {
-		b = b[len(b)-64:]
-	}
-	s.tail = append(s.tail[:0], b...)
 	return n, nil
 }
 

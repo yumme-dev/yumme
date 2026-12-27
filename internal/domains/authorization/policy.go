@@ -33,8 +33,7 @@ var applicationActions = []Action{
 	LogsRead, DeploymentRead, DeploymentWrite, RuntimeRead, RuntimeWrite, ConfigRead, ConfigWrite, SecretWrite, MemberWrite,
 }
 
-// OAuthAccessScope 是 OAuth 客户端访问业务接口与远程 MCP 的统一访问范围；
-// 令牌权限与当前登录用户的实时角色权限一致，不再按应用或细粒度动作拆分。
+// OAuthAccessScope identifies the resource scope. The grant separately limits writes.
 const OAuthAccessScope = "access"
 
 // OAuthScopes 是 OAuth 协议层支持的业务访问范围集合（不含 offline_access）。
@@ -48,10 +47,9 @@ var (
 	ErrInvalid         = errors.New("输入无效")
 )
 
-// Principal 由认证层构造；HTTP/MCP 请求不能直接提交角色或可信身份。
-// PAT 与 OAuth 凭证在业务与平台管理上直接等同于当前用户的实时权限；
-// IsBearer 仅用于将改密码、PAT 与 OAuth 连接管理等账户自举操作限定在浏览器会话。
+// Principal is constructed by authentication. Credential limits come from the database.
 type Principal struct {
+	ReadOnly            bool
 	UserID              string
 	AuthVersion         int64
 	InstanceAdmin       bool
@@ -119,12 +117,25 @@ func (p *Policy) Allows(role string, action Action) bool {
 	return err == nil && allowed
 }
 
-func (p *Policy) Capabilities(role string, _ Principal, _ string) []string {
+func (p *Policy) Capabilities(role string, principal Principal, _ string) []string {
 	result := make([]string, 0)
 	for _, action := range applicationActions {
-		if p.Allows(role, action) {
+		if principal.permits(action) && p.Allows(role, action) {
 			result = append(result, string(action))
 		}
 	}
 	return result
+}
+
+const ReadOnlyMessage = "当前凭证为只读。请在个人账户「令牌与授权」创建读写令牌，或重新登录并选择读写。"
+
+func (p Principal) permits(action Action) bool {
+	if !p.ReadOnly {
+		return true
+	}
+	switch action {
+	case ApplicationRead, SourceRead, BuildRead, LogsRead, DeploymentRead, RuntimeRead, ConfigRead:
+		return true
+	}
+	return false
 }

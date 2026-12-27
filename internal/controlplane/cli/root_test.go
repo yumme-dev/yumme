@@ -34,3 +34,18 @@ func TestServeObjectStoreFlagsAndEnvironment(t *testing.T) {
 		t.Error("--source-root 已移除：源码归档保存在对象存储，控制面不使用本地目录")
 	}
 }
+
+func TestOfflineLimit(t *testing.T) {
+	t.Setenv("OAUTH_OFFLINE_MAX_DAYS", "7")
+	serve, _, err := NewRoot(nil, nil).Find([]string{"serve"})
+	if err != nil || serve.Flags().Lookup("oauth-offline-max-days").DefValue != "7" {
+		t.Fatal("missing offline limit")
+	}
+	for _, value := range []string{"0", "31", "bad"} {
+		cmd := NewRoot(nil, nil)
+		cmd.SetArgs([]string{"serve", "--oauth-offline-max-days", value})
+		if err := cmd.Execute(); err == nil || err.Error() != "oauth-offline-max-days 必须是 1～30 的整数" {
+			t.Fatalf("invalid limit %s: %v", value, err)
+		}
+	}
+}

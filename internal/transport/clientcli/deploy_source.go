@@ -66,7 +66,7 @@ func (a *clientApp) deploySourceCommand() (*cobra.Command, *string, *string) {
 	cmd.PersistentFlags().StringVar(&options.deploymentName, "deployment", "", "目标部署标识（slug）；留空使用默认部署")
 	cmd.Flags().StringVar(&options.imageRef, "image", "", "直接部署的 OCI 镜像引用（如 ghcr.io/owner/app:sha-abc1234），跳过源码上传与构建")
 	cmd.Flags().StringVar(&options.registryID, "registry", "", "托管镜像仓库 ID，为私有镜像提供拉取凭据；仅与 --image 搭配")
-	cmd.Flags().BoolVar(&options.dryRun, "dry-run", false, "预览上传文件、构建方式和目标，不上传")
+	cmd.Flags().BoolVar(&options.dryRun, "dry-run", false, "预览文件、构建方式和目标，部署时检查运行配置，不上传")
 	cmd.Flags().BoolVar(&options.buildOnly, "build-only", false, "构建并验证镜像，不发布")
 	cmd.Flags().BoolVar(&options.noWait, "no-wait", false, "构建受理后返回，由控制面继续处理")
 	cmd.Flags().DurationVar(&options.timeout, "timeout", 75*time.Minute, "客户端等待时限；到期不取消服务端任务")
@@ -178,6 +178,11 @@ func (a *clientApp) deploySource(cmd *cobra.Command, root string, options deploy
 		if err != nil {
 			return configError(err)
 		}
+		if !options.buildOnly {
+			if _, err := c.deploymentExpected(ctx, ws, app, options.envID, options.deploymentName); err != nil {
+				return err
+			}
+		}
 		return output(cmd, deploySourcePreview{WorkspaceID: ws, ApplicationID: app, Execution: execution, sourcePreview: sourcePreview{BuildMethod: previewBuildMethod(preview), Result: preview}})
 	}
 	if !execution.GetReady() || execution.GetPolicyRevision() < 1 {
@@ -249,7 +254,7 @@ func (c *apiClient) deploymentExpected(ctx context.Context, ws, app, envID, depl
 		return nil, rpcError(err)
 	}
 	if config.Msg.GetConfig().GetRevision() < 1 || !config.Msg.GetConfig().GetConfirmed() {
-		return nil, fail("RUNTIME_CONFIG_UNCONFIRMED", 6, false, "请先保存并确认应用运行配置")
+		return nil, fail("RUNTIME_CONFIG_UNCONFIRMED", 6, false, "当前部署实例的运行配置尚未确认。请打开应用 → 部署与运行 → 运行配置，核对服务类型和端口，点击「保存并确认配置」后重试。")
 	}
 	state, err := c.deployment.GetRuntimeStatus(ctx, auth(c.token, &platformv1.GetRuntimeStatusRequest{WorkspaceId: ws, ApplicationId: app, EnvironmentId: envID, DeploymentName: deploymentName}))
 	if err != nil {

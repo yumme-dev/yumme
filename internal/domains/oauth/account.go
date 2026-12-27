@@ -21,13 +21,14 @@ import (
 const cimdClientRetention = 24 * time.Hour
 
 type Connection struct {
-	ID        string    `json:"id"`
-	ClientID  string    `json:"clientId"`
-	Resource  string    `json:"resource"`
-	Scopes    []string  `json:"scopes"`
-	CreatedAt time.Time `json:"createdAt"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	Revoked   bool      `json:"revoked"`
+	AllowWrite bool      `json:"allowWrite"`
+	ID         string    `json:"id"`
+	ClientID   string    `json:"clientId"`
+	Resource   string    `json:"resource"`
+	Scopes     []string  `json:"scopes"`
+	CreatedAt  time.Time `json:"createdAt"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	Revoked    bool      `json:"revoked"`
 }
 
 type connectionRecord struct {
@@ -47,7 +48,7 @@ func (s *Service) ListConnections(ctx context.Context, p authorization.Principal
 		}
 		for _, row := range grants {
 			value := row.Grant
-			result = append(result, Connection{ID: strconv.FormatInt(value.ID, 10), ClientID: row.ClientProtocol, Resource: value.Resource, Scopes: value.Scopes, CreatedAt: value.CreatedAt, ExpiresAt: value.ExpiresAt, Revoked: value.RevokedAt != nil})
+			result = append(result, Connection{AllowWrite: value.AllowWrite, ID: strconv.FormatInt(value.ID, 10), ClientID: row.ClientProtocol, Resource: value.Resource, Scopes: value.Scopes, CreatedAt: value.CreatedAt, ExpiresAt: value.ExpiresAt, Revoked: value.RevokedAt != nil})
 		}
 		return nil
 	})

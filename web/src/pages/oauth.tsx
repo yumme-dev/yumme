@@ -1,19 +1,11 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
-import { Plug } from "lucide-react";
 import { Button } from "../components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Checkbox } from "../components/ui/checkbox";
-import { ConfirmAction, Empty, Heading, Notice, QueryState } from "../components/console-kit";
-import { CopyButton, CopyableValue } from "../components/copyable-value";
-import { CliInstallCommandBlock, cliLoginCommand } from "../components/cli-install-hint";
-import { RelativeTime } from "../components/relative-time";
-import { TableSkeleton } from "../components/skeletons";
-import { StatusBadge } from "../components/status-badge";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
-import { platform } from "../lib/platform";
+import { Heading, Notice, QueryState } from "../components/console-kit";
 import { useUser } from "../lib/queries";
-import { AccountLayout } from "./account";
 
 type Consent = {
   requestId: string;
@@ -25,132 +17,17 @@ type Consent = {
   resource: string;
   scopes: string[];
   offlineAccess: boolean;
+  offlineMaxDays: number;
 };
 const validRequest = (value: string) => /^req_[A-Za-z0-9_-]{20,100}$/.test(value);
-
-export function ConnectionsPage() {
-  const user = useUser();
-  const client = useQueryClient();
-  const key = ["oauth-connections", user.id, user.authVersion.toString()];
-  const query = useQuery({ queryKey: key, queryFn: ({ signal }) => platform.listConnections(signal), retry: false });
-  const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const mcpURL = `${origin}/mcp`;
-  const cliSnippet = cliLoginCommand(origin);
-  const mcpSnippet = JSON.stringify({ mcpServers: { yumme: { url: mcpURL } } }, null, 2);
-
-  return (
-    <AccountLayout
-      active="connections"
-      description="Agent 连接由当前账户拥有；授权后的 API、CLI 与远程 MCP 权限与当前账户实时一致。"
-    >
-      <div className="stack">
-        <section className="section space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="section-title">远程 MCP 与 CLI 接入</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                统一使用实例地址接入远程 MCP，同时支持浏览器 OAuth 登录与个人访问令牌（Bearer）。
-              </p>
-            </div>
-            <CopyableValue value={mcpURL} label="远程 MCP 地址" truncate={false} />
-          </div>
-
-          <Tabs defaultValue="cli" className="w-full">
-            <TabsList>
-              <TabsTrigger value="cli">CLI 登录</TabsTrigger>
-              <TabsTrigger value="mcp">MCP 客户端配置</TabsTrigger>
-            </TabsList>
-            <TabsContent value="cli" className="mt-2 space-y-3">
-              <div className="rounded-md border bg-surface-subtle/60 p-3.5">
-                <CliInstallCommandBlock />
-              </div>
-              <div className="space-y-1.5">
-                <div className="text-xs text-muted-foreground">浏览器 OAuth 登录当前实例</div>
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-surface-subtle/60 px-3.5 py-2.5">
-                  <code className="min-w-0 flex-1 break-all text-xs">{cliSnippet}</code>
-                  <CopyButton value={cliSnippet} text="复制命令" label="CLI 登录命令" />
-                </div>
-              </div>
-            </TabsContent>
-            <TabsContent value="mcp" className="mt-2">
-              <div className="space-y-2.5 rounded-md border bg-surface-subtle/60 p-3.5">
-                <pre className="overflow-x-auto text-xs leading-relaxed">{mcpSnippet}</pre>
-                <CopyButton value={mcpSnippet} text="复制 JSON 配置" label="MCP 配置" />
-              </div>
-            </TabsContent>
-          </Tabs>
-        </section>
-
-        <div className="space-y-3">
-          <div>
-            <h2 className="text-lg font-semibold">OAuth 连接记录</h2>
-            <p className="mt-1 text-sm text-muted-foreground">撤销只阻止后续请求，不会取消已受理的构建或部署。</p>
-          </div>
-          <QueryState query={query} fallback={<TableSkeleton rows={2} cols={3} />}>
-            {query.data?.connections.length ? (
-              <ul className="space-y-3">
-                {query.data.connections.map((connection) => (
-                  <li key={connection.id} className="section space-y-3">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="break-all font-medium">{connection.clientId}</h3>
-                          <StatusBadge
-                            label={connection.revoked ? "已撤销" : "已授权"}
-                            tone={connection.revoked ? "neutral" : "success"}
-                          />
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          创建于 <RelativeTime value={connection.createdAt} /> · 到期{" "}
-                          <RelativeTime value={connection.expiresAt} />
-                        </p>
-                      </div>
-                      {!connection.revoked && (
-                        <ConfirmAction
-                          label="撤销连接"
-                          title="撤销此 Agent 连接？"
-                          description="此客户端后续请求将被拒绝；已开始的构建和部署不会因此取消。"
-                          destructive
-                          successToast="已撤销 Agent 连接"
-                          onConfirm={async () => {
-                            await platform.revokeConnection(connection.id);
-                            await client.invalidateQueries({ queryKey: key });
-                          }}
-                        />
-                      )}
-                    </div>
-                    <dl className="grid gap-2 border-t pt-3 text-xs sm:grid-cols-2">
-                      <div>
-                        <dt className="text-muted-foreground">目标资源</dt>
-                        <dd className="mt-0.5 break-all font-mono">{connection.resource}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-muted-foreground">授权范围</dt>
-                        <dd className="mt-0.5 break-all font-mono">{connection.scopes.join(" · ") || "—"}</dd>
-                      </div>
-                    </dl>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <Empty
-                icon={<Plug className="size-5" />}
-                title="暂无 Agent 连接"
-                description="从支持 OAuth 的 CLI 或 MCP 客户端发起连接，完成授权后会在这里显示。"
-              />
-            )}
-          </QueryState>
-        </div>
-      </div>
-    </AccountLayout>
-  );
-}
 
 export function OAuthConsentPage() {
   const user = useUser();
   const search = useSearch({ strict: false }) as { request_id?: string };
   const id = search.request_id ?? "";
-  const [offline, setOffline] = useState(false);
+  const [choice, setChoice] = useState<{ id: string; enabled: boolean; days: number }>();
+  const [writeRequest, setWriteRequest] = useState("");
+  const allowWrite = writeRequest === id;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [finished, setFinished] = useState("");
@@ -170,6 +47,11 @@ export function OAuthConsentPage() {
     },
   });
 
+  const maxDays = query.data?.offlineMaxDays ?? 30;
+  const selection = choice?.id === id ? choice : undefined;
+  const offline = query.data?.offlineAccess && (selection?.enabled ?? query.data.clientId === "yumme-cli");
+  const days = Math.min(selection?.days ?? maxDays, maxDays);
+
   async function decide(allow: boolean) {
     const view = query.data;
     if (!view || pending) return;
@@ -180,7 +62,11 @@ export function OAuthConsentPage() {
     form.set("csrf_token", view.csrfToken);
     form.set("gorilla.csrf.Token", view.formCsrfToken);
     form.set("decision", allow ? "allow" : "deny");
-    if (allow && offline) form.set("offline_access", "true");
+    if (allow && allowWrite) form.set("allow_write", "true");
+    if (allow && offline) {
+      form.set("offline_access", "true");
+      form.set("offline_days", String(days));
+    }
     try {
       const response = await fetch("/oauth/consent", {
         method: "POST",
@@ -256,33 +142,68 @@ export function OAuthConsentPage() {
               </section>
               <section className="section space-y-4">
                 <h2 className="section-title">授权权限</h2>
-                <p className="text-sm text-muted-foreground">
-                  允许后，该客户端将拥有与你当前账户实时一致的业务与管理权限（不含修改密码、个人访问令牌与 OAuth
-                  连接管理）。你可以随时在「Agent 连接」中撤销。
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {query.data.scopes
-                    .filter((scope) => scope !== "offline_access")
-                    .map((scope) => (
-                      <code key={scope} className="inline-code">
-                        {scope}
-                      </code>
+                <div className="space-y-2 text-sm">
+                  <label htmlFor="grant-access">访问权限</label>
+                  <Select value={allowWrite ? "write" : "read"} disabled={pending}
+                    onValueChange={(mode) => setWriteRequest(mode === "write" ? id : "")}>
+                    <SelectTrigger id="grant-access" aria-label="访问权限"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="read">只读</SelectItem>
+                      <SelectItem value="write">读写</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {allowWrite ? (
+                    <Notice tone="warning">已选择读写：客户端可在你的账户权限范围内构建、部署、修改配置或删除资源，请仅授权给可信客户端。</Notice>
+                  ) : (
+                    <p className="text-muted-foreground">当前为只读：可查看工作空间、应用、日志与指标。如需构建、部署或修改配置，请将上方「访问权限」切换为「读写」。</p>
+                  )}
+                  <p className="text-muted-foreground">权限受账户当前角色限制，不能改密码或管理个人凭证。授权后可在「令牌与授权」随时撤销。</p>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    <span>请求范围</span>
+                    {query.data.scopes.map((scope) => (
+                      <code key={scope} className="inline-code">{scope}</code>
                     ))}
+                  </div>
                 </div>
                 {query.data.offlineAccess && (
-                  <label className="flex cursor-pointer items-start gap-3 rounded-lg border bg-surface-subtle/60 p-3.5 text-sm transition-colors hover:border-border-strong">
-                    <Checkbox
-                      className="mt-0.5"
-                      checked={offline}
-                      onChange={(event) => setOffline(event.target.checked)}
-                    />
-                    <span>
-                      <span className="font-medium">允许离线访问</span>
-                      <span className="mt-0.5 block text-xs text-muted-foreground">
-                        单独同意后客户端可刷新凭证；你可以随时撤销连接。
+                  <div className="space-y-3 rounded-lg border bg-surface-subtle/60 p-3.5 text-sm">
+                    <label className="flex cursor-pointer items-start gap-3">
+                      <Checkbox
+                        className="mt-0.5"
+                        checked={offline}
+                        disabled={pending}
+                        onChange={(event) => setChoice({ id, enabled: event.target.checked, days })}
+                      />
+                      <span>
+                        <span className="font-medium">允许离线访问</span>
+                        <span className="mt-0.5 block text-xs text-muted-foreground">
+                          {offline
+                            ? "客户端可在授权期内自动刷新凭据。你可以随时在「账户 → 令牌与授权」撤销授权。"
+                            : "仅允许临时访问，约 15 分钟后需重新登录。"}
+                        </span>
                       </span>
-                    </span>
-                  </label>
+                    </label>
+                    {offline && (
+                      <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+                        <label htmlFor="offline-days">离线授权有效期</label>
+                        <Select
+                          value={String(days)}
+                          disabled={pending}
+                          onValueChange={(value) => setChoice({ id, enabled: true, days: Number(value) })}
+                        >
+                          <SelectTrigger id="offline-days" className="w-28" aria-label="离线授权有效期">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {Array.from({ length: maxDays }, (_, index) => (
+                              <SelectItem key={index} value={String(index + 1)}>{index + 1} 天</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <span className="text-xs text-muted-foreground">最长 {maxDays} 天，刷新不会延长有效期。</span>
+                      </div>
+                    )}
+                  </div>
                 )}
               </section>
               {error && <Notice tone="error">{error}</Notice>}

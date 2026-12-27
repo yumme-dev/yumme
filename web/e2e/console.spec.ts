@@ -31,7 +31,7 @@ test("真实登录、独立账户域和退出会话", async ({ page }) => {
   await page.getByRole("menuitem", { name: "个人账户", exact: true }).click();
   await expect(page.getByRole("heading", { name: "个人账户", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "切换工作空间" })).toHaveCount(0);
-  await page.getByRole("link", { name: "个人访问令牌", exact: true }).click();
+  await page.getByRole("link", { name: "令牌与授权", exact: true }).click();
   await expect(page.getByRole("button", { name: "创建令牌" })).toBeVisible();
   await expect(page.getByRole("button", { name: "切换工作空间" })).toHaveCount(0);
   await expectCleanResponsiveLayout(page);

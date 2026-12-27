@@ -182,6 +182,15 @@ function readDeploymentFromLocation(search: unknown, searchStr?: string): string
   return "";
 }
 
+export function needsFirstConfig(deployment?: ApplicationDeployment) {
+  return Boolean(
+    deployment &&
+      !deployment.servingReleaseId &&
+      (!deployment.observedState || deployment.observedState === "NOT_DEPLOYED") &&
+      (deployment.latestConfigRevision === 0n || !deployment.latestConfigConfirmed),
+  );
+}
+
 // Builds the shared `{ env, deployment }` search params for app navigation links;
 // default environment and "default" deployment slots are omitted to keep URLs clean.
 export function contextSearchParams(
@@ -678,12 +687,12 @@ function CreateApplicationDialog({
           </TabsList>
           <TabsContent value="source" className="mt-4 space-y-3">
             <p className="text-sm text-muted-foreground">
-              只需填写名称；创建后进入运行配置页，确认端口与卷后再上传源码构建，不会自动触发构建或部署。
+              创建后可直接构建。首次部署前，需在「运行配置」中核对服务类型和端口，点击「保存并确认配置」。
             </p>
             {plainNameForm("SOURCE")}
           </TabsContent>
           <TabsContent value="image" className="mt-4 space-y-3">
-            <Notice tone="info">创建后可先确认端口与卷配置，再直接部署 OCI 镜像，无需源码构建。</Notice>
+            <Notice tone="info">直接部署 OCI 镜像前，需在「运行配置」中核对服务类型和端口，点击「保存并确认配置」。</Notice>
             {plainNameForm("IMAGE")}
           </TabsContent>
           <TabsContent value="template" className="mt-4 space-y-4">
@@ -1943,7 +1952,7 @@ function AppIdentityHeader({
               </Link>
             </Button>
           )}
-          {can(application, "deployment:write") && (
+          {can(application, "deployment:write") && (application.deployMode === "TEMPLATE" || !needsFirstConfig(activeDeployment)) && (
             <Button size="sm" asChild>
               <Link
                 to="/w/$workspaceSlug/apps/$applicationSlug/deployments"

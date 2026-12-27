@@ -13,7 +13,7 @@ import { CatalogService } from "../gen/platform/v1/catalog_pb";
 import { DeploymentService } from "../gen/platform/v1/deployment_pb";
 import { BackupService } from "../gen/platform/v1/backup_pb";
 
-export type OAuthConnection = { id: string; clientId: string; resource: string; scopes: string[]; createdAt: string; expiresAt: string; revoked: boolean };
+export type OAuthConnection = { allowWrite: boolean; id: string; clientId: string; resource: string; scopes: string[]; createdAt: string; expiresAt: string; revoked: boolean };
 
 // CSRF token is kept in memory only; the session lives in an HttpOnly cookie
 // and no secret is ever written to browser storage.
@@ -175,10 +175,11 @@ export function createPlatformConnection(fetcher?: typeof fetch) {
       if (!["http:", "https:"].includes(target.protocol)) throw new Error("外部登录地址无效。");
       window.location.assign(target.href);
     },
-    async listConnections(signal?: AbortSignal): Promise<{ connections: OAuthConnection[] }> {
+    async listConnections(signal?: AbortSignal): Promise<{ connections: OAuthConnection[]; disabled?: boolean }> {
       const response = await doFetch("/oauth/connections", { credentials: "same-origin", cache: "no-store", signal });
-      if (!response.ok) throw new Error(response.status === 404 ? "实例未启用 OAuth 接入。" : "无法读取个人 Agent 连接。");
-      return response.json() as Promise<{ connections: OAuthConnection[] }>;
+      if (response.status === 404) return { connections: [], disabled: true };
+      if (!response.ok) throw new Error("无法读取 OAuth 授权记录。");
+      return response.json() as Promise<{ connections: OAuthConnection[]; disabled?: boolean }>;
     },
     async revokeConnection(id: string) {
       const response = await fetchWithCsrf("/oauth/connections/revoke", (token) => ({ method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": token }, body: JSON.stringify({ id }) }));

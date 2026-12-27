@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -183,6 +184,12 @@ func TestAtomicConcurrentProfileUpdates(t *testing.T) {
 }
 
 func TestOAuthPKCECallbackAndRotation(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testOAuthLogin(t, true, true) })
+	t.Run("temporary", func(t *testing.T) { testOAuthLogin(t, false, false, "--no-offline") })
+	t.Run("unchecked", func(t *testing.T) { testOAuthLogin(t, true, false) })
+}
+
+func testOAuthLogin(t *testing.T, requestOffline, grantOffline bool, flags ...string) {
 	var base string
 	var refreshes atomic.Int64
 	mux := http.NewServeMux()
@@ -207,7 +214,11 @@ func TestOAuthPKCECallbackAndRotation(t *testing.T) {
 				http.Error(w, "pkce", 400)
 				return
 			}
-			_, _ = io.WriteString(w, `{"access_token":"oauth-access","token_type":"Bearer","expires_in":3600,"refresh_token":"oauth-refresh"}`)
+			if !grantOffline {
+				_, _ = io.WriteString(w, `{"access_token":"oauth-access","token_type":"Bearer","expires_in":900}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"access_token":"oauth-access","token_type":"Bearer","expires_in":3600,"refresh_token":"oauth-refresh","offline_expires_at":"2030-01-01T00:00:00Z","allow_write":false}`)
 		case "refresh_token":
 			refreshes.Add(1)
 			if r.Form.Get("refresh_token") != "oauth-refresh" {
@@ -224,7 +235,7 @@ func TestOAuthPKCECallbackAndRotation(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&diagnostics)
 	dir := configDir(t)
-	cmd.SetArgs([]string{"--config-dir", dir, "--server", base, "--allow-local-http", "auth", "login", "--no-browser", "--offline"})
+	cmd.SetArgs(append([]string{"--config-dir", dir, "--server", base, "--allow-local-http", "auth", "login", "--no-browser"}, flags...))
 	// 使用线程安全的管道读取授权 URL，不并发访问 bytes.Buffer。
 	reader, writer := io.Pipe()
 	cmd.SetErr(writer)
@@ -244,6 +255,13 @@ func TestOAuthPKCECallbackAndRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := authURL.Query()
+	wantScope := "access"
+	if requestOffline {
+		wantScope += " offline_access"
+	}
+	if q.Get("scope") != wantScope {
+		t.Fatalf("scope %q", q.Get("scope"))
+	}
 	challenge = q.Get("code_challenge")
 	if q.Get("code_challenge_method") != "S256" || q.Get("resource") != base+"/api" || q.Get("state") == "" {
 		t.Fatalf("bad authorize URL: %s", raw)
@@ -286,6 +304,12 @@ func TestOAuthPKCECallbackAndRotation(t *testing.T) {
 	if err = <-done; err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(out.String(), "offline_expires_at") != grantOffline {
+		t.Fatal("unexpected offline expiry")
+	}
+	if grantOffline && !strings.Contains(out.String(), `"access":"read"`) {
+		t.Fatalf("expected access=read in login output, got %s", out.String())
+	}
 	if strings.Contains(out.String(), "oauth-access") || strings.Contains(out.String(), "oauth-refresh") {
 		t.Fatal("token leaked")
 	}
@@ -295,6 +319,13 @@ func TestOAuthPKCECallbackAndRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &clientApp{store: s}
+	if !grantOffline {
+		_, err := app.refreshToken(context.Background(), "default", base)
+		if err == nil || !strings.Contains(err.Error(), "OAUTH_EXPIRED") || refreshes.Load() != 0 || !strings.Contains(out.String(), `"offline":false`) {
+			t.Fatal("temporary login should require a new authorization")
+		}
+		return
+	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 10)
 	for i := 0; i < 10; i++ {
@@ -737,5 +768,53 @@ func TestDeploymentSlotFlagForwardingAndPromoteSlots(t *testing.T) {
 	mu.Unlock()
 	if got != "" {
 		t.Errorf("blank --deployment must stay blank on the wire, got %q", got)
+	}
+}
+
+func TestOAuthRefreshFailures(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+		retry  bool
+	}{
+		{400, "OAUTH_GRANT_EXPIRED", false},
+		{503, "OAUTH_REFRESH_UNAVAILABLE", true},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"sensitive details"}`)
+			}))
+			defer server.Close()
+			app := &clientApp{store: configStore{dir: configDir(t)}}
+			if err := app.store.update("default", func(p *profile) error {
+				p.Server = server.URL
+				p.TokenExpiry = time.Now().Add(-time.Minute)
+				p.RefreshToken = "test-refresh"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_, err := app.refreshToken(context.Background(), "default", server.URL)
+			failure, ok := err.(*Error)
+			if !ok || failure.Code != tc.code || failure.Retryable != tc.retry || strings.Contains(failure.Message, "sensitive details") {
+				t.Fatal("incorrect refresh error")
+			}
+		})
+	}
+}
+
+func TestRPCErrorPreservesReadOnlyGuidance(t *testing.T) {
+	readOnlyMsg := "当前凭证为只读。请在个人账户「令牌与授权」创建读写令牌，或重新登录并选择读写。"
+	err := rpcError(connect.NewError(connect.CodePermissionDenied, errors.New(readOnlyMsg)))
+	var cliErr *Error
+	if !errors.As(err, &cliErr) || cliErr.Code != "PERMISSION_DENIED" || cliErr.Exit != 4 || cliErr.Message != readOnlyMsg {
+		t.Fatalf("expected read-only message to be preserved, got %#v", cliErr)
+	}
+	generic := rpcError(connect.NewError(connect.CodePermissionDenied, errors.New("forbidden")))
+	cliErr = nil
+	if !errors.As(generic, &cliErr) || cliErr.Code != "PERMISSION_DENIED" || cliErr.Message != "当前凭据无权执行此操作" {
+		t.Fatalf("expected generic permission denied message, got %#v", cliErr)
 	}
 }

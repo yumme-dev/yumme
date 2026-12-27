@@ -198,7 +198,7 @@ func TestApplicationListsAndCapabilitiesRespectMembershipAndTokenScope(t *testin
 	if _, err := service.List(ctx, root, spaceBID, 1, page.NextCursor); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("cross scope cursor=%v", err)
 	}
-	token := model.AccessToken{UserID: rootUserID, Name: "admin-pat", TokenHash: strings.Repeat("a", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	token := model.AccessToken{AllowWrite: true, UserID: rootUserID, Name: "admin-pat", TokenHash: strings.Repeat("a", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
 	if err := db.Create(&token).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestApplicationListsAndCapabilitiesRespectMembershipAndTokenScope(t *testin
 	if _, err := service.Create(ctx, bearer, spaceAID, application.CreateInput{Name: "from-pat", IdempotencyKey: "from-pat"}); err != nil {
 		t.Fatalf("管理员 PAT 创建应用失败=%v", err)
 	}
-	aliceToken := model.AccessToken{UserID: aliceUserID, Name: "alice-pat", TokenHash: strings.Repeat("b", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	aliceToken := model.AccessToken{AllowWrite: true, UserID: aliceUserID, Name: "alice-pat", TokenHash: strings.Repeat("b", 64), AuthVersion: 1, ExpiresAt: time.Now().Add(time.Hour)}
 	if err := db.Create(&aliceToken).Error; err != nil {
 		t.Fatal(err)
 	}

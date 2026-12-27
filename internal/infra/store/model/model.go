@@ -170,6 +170,7 @@ type ApplicationMember struct {
 func (ApplicationMember) TableName() string { return "application_members" }
 
 type AccessToken struct {
+	AllowWrite  bool       `gorm:"column:allow_write"`
 	ID          string     `gorm:"column:id;primaryKey;autoIncrement"`
 	UserID      string     `gorm:"column:user_id"`
 	Name        string     `gorm:"column:name"`

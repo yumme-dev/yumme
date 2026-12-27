@@ -127,6 +127,9 @@ func typedTool[In any](server *sdk.Server, name, description string, ann *sdk.To
 		if !ok || principal.UserID == "" || !principal.IsBearer() {
 			return toolError("UNAUTHENTICATED", "缺少有效身份"), nil, nil
 		}
+		if principal.ReadOnly && (ann == nil || !ann.ReadOnlyHint) {
+			return toolError("PERMISSION_DENIED", authorization.ReadOnlyMessage), nil, nil
+		}
 		out, fail := h(withPrincipal(ctx, principal), in)
 		if fail != nil {
 			return fail, nil, nil

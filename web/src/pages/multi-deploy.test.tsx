@@ -695,6 +695,40 @@ describe("单应用多部署：切换、创建、管理与作用域", () => {
     );
   });
 
+  it.each(["SOURCE", "IMAGE"])("%s 首次部署引导保留目标部署实例，并区分可编辑与只读权限", async (deployMode) => {
+    let writable = true;
+    mockTransport((method) => {
+      if (method === "GetApplication") {
+        const capabilities = fullCapabilities.filter((cap) => writable || cap !== "config:write");
+        return { application: { id: "a1", workspaceId: "w1", name: "api", deployMode, capabilities } };
+      }
+      if (method === "ListApplicationDeployments") {
+        return { deployments: [defaultDeployment, {
+          ...workerDeployment, observedState: "NOT_DEPLOYED", servingReleaseId: "",
+          latestConfigRevision: deployMode === "SOURCE" ? 0n : 1n, latestConfigConfirmed: false,
+        }] };
+      }
+      if (method === "GetRuntimeStatus") return { status: { observedState: "NOT_DEPLOYED" } };
+      return undefined;
+    });
+    const path = "/w/w1/apps/api?deployment=worker";
+    const first = mount(path);
+    expect(await screen.findByText("首次部署前，请确认运行配置")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "确认运行配置" });
+    expect(link.getAttribute("href")).toContain("deployments/runtime-config?deployment=worker");
+    expect(screen.queryByRole("link", { name: "部署新版本" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "部署镜像" })).toBeNull();
+    if (deployMode === "SOURCE") {
+      expect(screen.getByText("yumme deploy --deployment worker --dry-run && yumme deploy --deployment worker")).toBeTruthy();
+    }
+    cleanup();
+    first.client.clear();
+    writable = false;
+    mount(path);
+    expect(await screen.findByText(/请联系有运行配置编辑权限的成员/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "确认运行配置" })).toBeNull();
+  });
+
   it("概览页待部署配置横幅区分已确认配置与未确认草稿", async () => {
     let confirmed = true;
     mockTransport((method) => {

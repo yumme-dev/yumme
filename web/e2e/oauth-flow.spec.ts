@@ -5,6 +5,7 @@
 // 凭证只读环境变量；令牌只在内存中流转，不写入文件。用例按文件顺序执行（serial），
 // 后续用例复用前序用例创建的工作空间、应用、客户端与令牌。
 // 运维注意：控制面登录频控 20 次/15 分钟/账号；连续多轮全量跑前请清理 Redis 频控键（yumme:login:* / yumme:endpoint:*）。
+import { expectCleanResponsiveLayout } from "./layout-checks";
 import { createHash, randomBytes } from "node:crypto";
 import { expect, test as base, type Page, type Response } from "@playwright/test";
 
@@ -134,7 +135,7 @@ function armConsentView(page: Page) {
 }
 
 // 真实 consent UI：核对客户端名/ID、资源、统一 access scope 与可选离线访问后，点击真实「允许授权」按钮（multipart 提交）。
-async function approveConsent(page: Page, options: { offline: boolean }, viewResponsePromise: Promise<Response>) {
+async function approveConsent(page: Page, options: { offline: boolean; allowWrite?: boolean }, viewResponsePromise: Promise<Response>) {
   const viewResponse = await viewResponsePromise;
   expect(viewResponse.ok(), await viewResponse.text()).toBeTruthy();
   const view = (await viewResponse.json()) as {
@@ -146,6 +147,7 @@ async function approveConsent(page: Page, options: { offline: boolean }, viewRes
     resource: string;
     scopes: string[];
     offlineAccess: boolean;
+    offlineMaxDays: number;
   };
   expect(view.clientId).toBe(clientId);
   expect(new URL(page.url()).searchParams.get("request_id")).toBe(view.requestId);
@@ -155,13 +157,30 @@ async function approveConsent(page: Page, options: { offline: boolean }, viewRes
   await expect(page.getByText(clientId).first()).toBeVisible();
   await expect(page.getByText(apiResource).first()).toBeVisible();
   await expect(page.getByText("access", { exact: true })).toBeVisible();
+  const accessBox = page.getByRole("combobox", { name: "访问权限" });
+  await expect(accessBox).toContainText("只读");
+  if (options.allowWrite) {
+    await accessBox.click();
+    await page.getByRole("option", { name: "读写", exact: true }).click();
+    await expect(accessBox).toContainText("读写");
+  }
   await expect(page.getByRole("button", { name: "允许授权" })).toBeVisible();
 
   // offline_access 必须由用户在页面上单独同意。
   const offlineBox = page.getByRole("checkbox", { name: /允许离线访问/ });
   if (options.offline) {
     expect(view.offlineAccess).toBe(true);
+    await expect(offlineBox).not.toBeChecked();
     await offlineBox.check();
+    const duration = page.getByRole("combobox", { name: "离线授权有效期" });
+    expect(view.offlineMaxDays).toBeGreaterThanOrEqual(1);
+    expect(view.offlineMaxDays).toBeLessThanOrEqual(30);
+    await expect(duration).toContainText(`${view.offlineMaxDays} 天`);
+    const days = Math.min(view.offlineMaxDays, 7);
+    await duration.click();
+    await page.getByRole("option", { name: `${days} 天`, exact: true }).click();
+    await expect(duration).toContainText(`${days} 天`);
+    await expectCleanResponsiveLayout(page);
   } else {
     expect(view.offlineAccess).toBe(false);
     await expect(offlineBox).toHaveCount(0);
@@ -171,6 +190,7 @@ async function approveConsent(page: Page, options: { offline: boolean }, viewRes
     page.waitForURL(/127\.0\.0\.1\/callback/, { timeout: 10000 }),
     page.getByRole("button", { name: "允许授权" }).click(),
   ]);
+  return view;
 }
 
 async function exchangeCode(page: Page, code: string, verifier: string) {
@@ -272,7 +292,7 @@ test("授权码 + PKCE S256 正向全流：consent UI、state 校验、令牌交
   const viewPromise = armConsentView(adminPage);
   await adminPage.goto(authorizeURL({ scope: scopesWithOffline, state: stateValue, challenge, method: "S256" }));
   await expect(adminPage).toHaveURL(/\/authorize\?request_id=req_/);
-  await approveConsent(adminPage, { offline: true }, viewPromise);
+  const { offlineMaxDays } = await approveConsent(adminPage, { offline: true }, viewPromise);
   const callback = new URL(adminPage.url());
   const code = callback.searchParams.get("code") ?? "";
   expect(code).toBeTruthy();
@@ -288,7 +308,10 @@ test("授权码 + PKCE S256 正向全流：consent UI、state 校验、令牌交
     token_type?: string;
     scope?: string;
     expires_in?: number;
+    offline_expires_at: string;
   };
+  const remaining = Date.parse(tokens.offline_expires_at) - Date.now();
+  expect(Math.abs(remaining - Math.min(7, offlineMaxDays) * 86400000)).toBeLessThan(60000);
   expect(tokens.token_type).toBe("bearer");
   expect(tokens.access_token).toBeTruthy();
   expect(tokens.refresh_token).toBeTruthy();
@@ -297,8 +320,16 @@ test("授权码 + PKCE S256 正向全流：consent UI、state 校验、令牌交
   expect(tokens.expires_in as number).toBeLessThanOrEqual(900);
   state.tokens = { access: tokens.access_token!, refresh: tokens.refresh_token!, app };
 
-  // 用 access token 调真实受保护资源：业务应用查询成功；不存在资源返回 404。
+  // Default read-only OAuth grant allows reads, rejects writes with 403, and returns 404 for missing apps.
   await expectBearerOK(adminPage, tokens.access_token!, app, "OAuth bearer 应能读取持有人有权访问的应用");
+  const roWriteResp = await adminPage.request.post("/api/platform.v1.WorkspaceService/CreateWorkspace", {
+    headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", Authorization: `Bearer ${tokens.access_token!}` },
+    data: { name: "Blocked RO", slug: `e2e-ro-${run}` },
+  });
+  expect(roWriteResp.status()).toBe(403);
+  const roWriteBody = (await roWriteResp.json()) as { code?: string; message?: string };
+  expect(roWriteBody.code).toBe("permission_denied");
+  expect(roWriteBody.message).toContain("只读");
   const missing = await bearerGetApplication(adminPage, tokens.access_token!, { workspaceId: app.workspaceId, applicationId: "999999999", name: "" });
   expect(missing.status()).toBe(404);
 
@@ -390,13 +421,34 @@ test("匿名访问 /oauth/authorize 先跳登录，登录后回到授权流并�
   await page.getByLabel("密码", { exact: true }).fill(password!);
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page).toHaveURL(/\/authorize\?request_id=req_/);
-  await approveConsent(page, { offline: true }, viewPromise);
+  await approveConsent(page, { offline: true, allowWrite: true }, viewPromise);
   const callback = new URL(page.url());
   expect(callback.searchParams.get("state")).toBe(stateValue);
   const tokenResponse = await exchangeCode(page, callback.searchParams.get("code") ?? "", verifier);
   expect(tokenResponse.status(), await tokenResponse.text()).toBe(200);
   const tokens = (await tokenResponse.json()) as { access_token?: string };
   await expectBearerOK(page, tokens.access_token!, app, "匿名入口完成授权后令牌可用");
+  const rwCreate = await page.request.post("/api/platform.v1.WorkspaceService/CreateWorkspace", {
+    headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", Authorization: `Bearer ${tokens.access_token!}` },
+    data: { name: `e2e OAuth 读写空间 ${run}`, slug: `e2e-oauth-rw-${run}` },
+  });
+  expect(rwCreate.status(), await rwCreate.text()).toBe(200);
+
+  // The most recent authorization is independent of earlier grants for the same client.
+  await page.goto("/account/tokens");
+  await expect(page).toHaveURL(/\/account\/connections$/);
+  await page.getByRole("button", { name: "OAuth 授权", exact: true }).click();
+  const rows = page.getByRole("row").filter({ hasText: clientId });
+  const latest = rows.first();
+  await expect(latest.getByText("读写", { exact: true })).toBeVisible();
+  await expect(rows.filter({ hasText: "只读" }).first()).toBeVisible();
+  await expect(latest.getByText("离线访问 · 可自动刷新")).toBeVisible();
+  await expectCleanResponsiveLayout(page);
+  await latest.getByRole("button", { name: "撤销" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认" }).click();
+  await expect(latest.getByText("已撤销")).toBeVisible();
+  await expectBearerDenied(page, tokens.access_token!, app, "撤销选中的授权后令牌应失效");
+  await expectBearerOK(page, state.tokens!.access, app, "同客户端的其他授权仍应有效");
 });
 
 test("刷新流：refresh 轮换、旧 access 在有效期内可用、重用旧 refresh 撤销整个授权族", async ({ adminPage }) => {
