@@ -236,16 +236,21 @@ func TestPlatformOpsSemaphoreRejection(t *testing.T) {
 		}
 	})
 	t.Run("semaphore is released after completion", func(t *testing.T) {
-		calls := make(chan struct{}, 2)
 		client := platformOpsTestClient(func(context.Context, *platformv1.WorkerBuildCachePruneRequest) *platformv1.WorkerBuildCachePruneResponse {
-			calls <- struct{}{}
 			return &platformv1.WorkerBuildCachePruneResponse{}
 		}, nil)
 		outbound := make(chan *platformv1.WorkerEnvelope, 4)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		client.handleBuildCachePruneRequest(ctx, &platformv1.WorkerBuildCachePruneRequest{RequestId: "req-11"}, outbound)
-		<-calls
+		// Callback entry does not imply completion. Wait for the deferred
+		// release before submitting the next operation.
+		select {
+		case client.buildCachePruneSem <- struct{}{}:
+			<-client.buildCachePruneSem
+		case <-time.After(2 * time.Second):
+			t.Fatal("first cache prune did not release its slot")
+		}
 		client.handleBuildCachePruneRequest(ctx, &platformv1.WorkerBuildCachePruneRequest{RequestId: "req-12"}, outbound)
 		// Drain: req-11's response may still sit in the buffered channel ahead
 		// of req-12's, so keep reading until the second response arrives.
