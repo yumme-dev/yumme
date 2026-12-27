@@ -32,6 +32,7 @@
 - **数据库备份 Job 的 CNI NetworkPolicy 兼容性修复**：`BACKUP` Job 改为将 `dump` 与 `transfer` 作为并列主容器运行（不再使用 `InitContainers`），通过共享卷 `/backup-work/.dump-done` 与 `.dump-failed` 标记文件协同顺序，使 Pod 立即进入 `Phase: Running` 从而被 k3s `kube-router` 等 CNI NetworkPolicy 纳入同命名空间 `podSelector` ipset；同时三引擎数据库客户端增加最长 20 秒就绪等待重试（`pg_isready` / `mysqladmin ping` / `dialRedis`）。`RESTORE` Job 仍将 fail-closed 的 SHA-256 校验下载保留在 `InitContainers`，并在 `restore` 主容器中加入 20 秒数据库就绪等待。
 
 ### 优化
+- **CLI 显式输出源码排除目录与文件清单**：`yumme deploy`、`yumme source upload` 与 `yumme source preview` 在标准错误分组输出全部安全/平台排除项（如 `.git/`、`.env`、私钥文件等）及 `.gitignore` / `.dockerignore` 排除项（目录以 `/` 结尾，忽略规则超过 20 项时给出截断提示），并附敏感数据与缺文件排查提醒，`stdout` 仍保持纯 JSON。
 - **默认路径简化与跨入口规则统一**：单环境、单部署与单集群场景默认自动选择并隐藏冗余选择器；构建预览与受理共用集群回退逻辑；Connect 与远程 MCP 共享模板部署编排（MCP 补齐 CPU/内存上限与前置参数校验）；源码敏感文件拦截提示补充 `.dockerignore` 引导并自动排除常见测试文件。
 - **授权无锁并发化（移除 `authorization` 全局 PostgreSQL 咨询锁）**：`internal/domains/authorization/access.go` 不再使用 `pg_advisory_xact_lock` / `pg_advisory_xact_lock_shared` 跨副本串行化全平台请求；每个请求在普通数据库事务内经 `Refresh` 实时读取最新权限事实，撤销提交后对后续事务即时生效，消除跨空间锁争用与 PG 专属锁方言绑定。
 - **移除控制面阻塞式公网 HTTPS 拨测（`deployment.probe`）**：删除 `deployment.probe` 后台循环（控制面后台循环由 11 个精简为 10 个）、`VERIFYING_INGRESS` 操作状态以及 `application_domain_claims` 表上的 7 个 `last_probe_*` 列；`HTTP` / `TCP` / `WORKER` 三类部署统一以集群侧真实观察就绪证据（副本数、K8s `ReadinessProbe`/`LivenessProbe`、`ReadyReplicas`、`OldPodsGone` 与 HTTP/TCP 的 `ServiceEndpoints`）直接收敛到 `SUCCEEDED` / `RUNNING`，避免内网或 NAT 环回环境假死；应用配置中的 `Probe.Path` 继续作为 Kubernetes 容器探针生效。

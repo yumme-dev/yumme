@@ -141,7 +141,7 @@ func pack(ctx context.Context, writer io.Writer, options Options) (result Result
 			return err
 		}
 		if reason := platformReason(clean, entry.IsDir()); reason != "" {
-			result.Excluded = append(result.Excluded, Exclusion{clean, reason})
+			result.Excluded = append(result.Excluded, Exclusion{Path: clean, Reason: reason, Directory: entry.IsDir()})
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
@@ -151,7 +151,7 @@ func pack(ctx context.Context, writer io.Writer, options Options) (result Result
 		required := clean == dockerfile || clean == ignorePath
 		containsRequired := strings.HasPrefix(dockerfile, clean+"/") || strings.HasPrefix(ignorePath, clean+"/")
 		if !required && gitRules.ignored(clean, entry.IsDir()) {
-			result.Excluded = append(result.Excluded, Exclusion{clean, ".gitignore 规则排除"})
+			result.Excluded = append(result.Excluded, Exclusion{Path: clean, Reason: ".gitignore 规则排除", Directory: entry.IsDir()})
 			if entry.IsDir() {
 				if containsRequired {
 					// Descend only to preserve build inputs, without restoring siblings.
@@ -167,7 +167,7 @@ func pack(ctx context.Context, writer io.Writer, options Options) (result Result
 			return err
 		}
 		if ignored && !required {
-			result.Excluded = append(result.Excluded, Exclusion{clean, "Docker ignore 规则排除"})
+			result.Excluded = append(result.Excluded, Exclusion{Path: clean, Reason: "Docker ignore 规则排除", Directory: entry.IsDir()})
 			if !entry.IsDir() {
 				return nil
 			}

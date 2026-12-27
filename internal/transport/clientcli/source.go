@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -33,6 +34,53 @@ func transferURL(base, relative string) (string, error) {
 type sourcePreview struct {
 	BuildMethod string `json:"buildMethod"`
 	sourcearchive.Result
+}
+
+// maxIgnoreExclusionLines caps how many .gitignore/.dockerignore exclusions
+// are printed verbatim to stderr; platform/security exclusions are always
+// printed in full so users see every sensitive or implicit drop.
+var maxIgnoreExclusionLines = 20
+
+func formatExcludedPath(item sourcearchive.Exclusion) string {
+	if item.Directory && !strings.HasSuffix(item.Path, "/") {
+		return item.Path + "/"
+	}
+	return item.Path
+}
+
+func writeExcludedSummary(w io.Writer, excluded []sourcearchive.Exclusion) {
+	if w == nil || len(excluded) == 0 {
+		return
+	}
+	var platformExcluded, ignoreExcluded []sourcearchive.Exclusion
+	for _, item := range excluded {
+		if strings.HasPrefix(item.Reason, "平台排除") {
+			platformExcluded = append(platformExcluded, item)
+		} else {
+			ignoreExcluded = append(ignoreExcluded, item)
+		}
+	}
+	_, _ = fmt.Fprintf(w, "源码打包已排除 %d 项（目录以 / 结尾，不会上传到构建环境）：\n", len(excluded))
+	if len(platformExcluded) > 0 {
+		_, _ = fmt.Fprintf(w, "  [安全与平台规则 - 共 %d 项，为保护敏感数据已自动排除，无法通过忽略规则取消]\n", len(platformExcluded))
+		for _, item := range platformExcluded {
+			_, _ = fmt.Fprintf(w, "    - %s（%s）\n", formatExcludedPath(item), item.Reason)
+		}
+	}
+	if len(ignoreExcluded) > 0 {
+		_, _ = fmt.Fprintf(w, "  [忽略规则 - 共 %d 项，来自 .gitignore / .dockerignore]\n", len(ignoreExcluded))
+		limit := maxIgnoreExclusionLines
+		if limit <= 0 || limit > len(ignoreExcluded) {
+			limit = len(ignoreExcluded)
+		}
+		for _, item := range ignoreExcluded[:limit] {
+			_, _ = fmt.Fprintf(w, "    - %s（%s）\n", formatExcludedPath(item), item.Reason)
+		}
+		if omitted := len(ignoreExcluded) - limit; omitted > 0 {
+			_, _ = fmt.Fprintf(w, "    ... 其余 %d 项未展开，可执行 yumme deploy --dry-run 或 yumme source preview 查看完整排除清单\n", omitted)
+		}
+	}
+	_, _ = fmt.Fprintln(w, "提示：以上排除的路径不会进入构建环境；若构建报缺少文件或目录，请先核对上述排除清单（敏感数据请勿放入源码目录，改由应用运行配置或构建密钥注入）。")
 }
 
 // previewBuildMethod 与服务端规则一致：有 Dockerfile 使用它，没有则交给 Railpack。
@@ -66,6 +114,7 @@ func (a *clientApp) sourceCommand() *cobra.Command {
 		if err != nil {
 			return configError(err)
 		}
+		writeExcludedSummary(cmd.ErrOrStderr(), r.Excluded)
 		return output(cmd, sourcePreview{BuildMethod: previewBuildMethod(r), Result: r})
 	}}
 	upload := &cobra.Command{Use: "upload", Short: "重新校验并上传快照，不触发构建", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -84,7 +133,7 @@ func (a *clientApp) sourceCommand() *cobra.Command {
 		if _, err = sourcearchive.Preview(cmd.Context(), o); err != nil {
 			return configError(err)
 		}
-		completed, err := c.uploadSource(cmd.Context(), w, id, o)
+		completed, err := c.uploadSource(cmd.Context(), cmd.ErrOrStderr(), w, id, o)
 		if err != nil {
 			return err
 		}
@@ -109,7 +158,7 @@ func (a *clientApp) sourceCommand() *cobra.Command {
 	return root
 }
 
-func (c *apiClient) uploadSource(ctx context.Context, w, id string, o sourcearchive.Options) (*platformv1.CompleteSourceUploadResponse, error) {
+func (c *apiClient) uploadSource(ctx context.Context, stderr io.Writer, w, id string, o sourcearchive.Options) (*platformv1.CompleteSourceUploadResponse, error) {
 	f, err := os.CreateTemp("", "yumme-source-*.tar.gz")
 	if err != nil {
 		return nil, fail("LOCAL_IO", 1, false, "无法创建本机临时文件")
@@ -123,6 +172,7 @@ func (c *apiClient) uploadSource(ctx context.Context, w, id string, o sourcearch
 	if err != nil {
 		return nil, configError(err)
 	}
+	writeExcludedSummary(stderr, result.Excluded)
 	if err = f.Sync(); err != nil {
 		return nil, fail("LOCAL_IO", 1, false, "源码归档写入失败")
 	}

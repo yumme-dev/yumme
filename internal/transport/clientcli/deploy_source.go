@@ -225,6 +225,7 @@ func (a *clientApp) deploySource(cmd *cobra.Command, root string, options deploy
 				return err
 			}
 		}
+		writeExcludedSummary(cmd.ErrOrStderr(), preview.Excluded)
 		return output(cmd, deploySourcePreview{WorkspaceID: ws, ApplicationID: app, GitBranch: gitBranch, GitCommitSHA: gitCommit, Execution: execution, sourcePreview: sourcePreview{BuildMethod: previewBuildMethod(preview), Result: preview}})
 	}
 	if !execution.GetReady() || execution.GetPolicyRevision() < 1 {
@@ -248,7 +249,7 @@ func (a *clientApp) deploySource(cmd *cobra.Command, root string, options deploy
 			input.ExpectedRuntimeGeneration = &expected.Generation
 		}
 	}
-	uploaded, err := c.uploadSource(ctx, ws, app, archiveOptions)
+	uploaded, err := c.uploadSource(ctx, cmd.ErrOrStderr(), ws, app, archiveOptions)
 	if err != nil {
 		return err
 	}

@@ -229,6 +229,27 @@ func TestPlatformExclusionsAllowIdentityDirectoryAndKeepSecretGuards(t *testing.
 			t.Fatalf("Preview failed to exclude %s", name)
 		}
 	}
+	dirFlags := make(map[string]bool, len(preview.Excluded))
+	for _, ex := range preview.Excluded {
+		dirFlags[ex.Path] = ex.Directory
+	}
+	for path, wantDir := range map[string]bool{
+		".git":                  true,
+		".ssh":                  true,
+		".env":                  false,
+		"nested/.env.production": false,
+		"nested/id_rsa":         false,
+		"nested/server.key":     false,
+		"private.pem":           false,
+	} {
+		gotDir, ok := dirFlags[path]
+		if !ok {
+			t.Fatalf("Preview missing exclusion entry for %s", path)
+		}
+		if gotDir != wantDir {
+			t.Fatalf("Exclusion %s Directory = %v, want %v", path, gotDir, wantDir)
+		}
+	}
 
 	packed, archived := archive(t, options)
 	for _, name := range allowed {

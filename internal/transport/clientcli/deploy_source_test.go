@@ -1,8 +1,10 @@
 package clientcli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -641,5 +644,130 @@ func TestDetectLocalGitInfo(t *testing.T) {
 	defer mu.Unlock()
 	if gotBranch != "feature/tag-test" || gotSHA != sha {
 		t.Fatalf("BuildInput git provenance = (%q, %q), want (%q, %q)", gotBranch, gotSHA, "feature/tag-test", sha)
+	}
+}
+
+func TestDeployAndPreviewPrintExcludedFilesToStderr(t *testing.T) {
+	// Unit-check formatting, directory suffixing, platform-first listing, and ignore cap.
+	var empty bytes.Buffer
+	writeExcludedSummary(&empty, nil)
+	if empty.Len() != 0 {
+		t.Fatalf("expected no output for empty exclusions, got %q", empty.String())
+	}
+	items := []sourcearchive.Exclusion{
+		{Path: ".git", Reason: "平台排除版本库或 SSH 目录", Directory: true},
+		{Path: ".env", Reason: "平台排除环境秘密文件", Directory: false},
+	}
+	for i := range 25 {
+		items = append(items, sourcearchive.Exclusion{
+			Path:      fmt.Sprintf("ignored-%02d.log", i),
+			Reason:    ".gitignore 规则排除",
+			Directory: false,
+		})
+	}
+	var buf bytes.Buffer
+	writeExcludedSummary(&buf, items)
+	summary := buf.String()
+	for _, want := range []string{
+		"源码打包已排除 27 项",
+		"[安全与平台规则 - 共 2 项",
+		".git/（平台排除版本库或 SSH 目录）",
+		".env（平台排除环境秘密文件）",
+		"[忽略规则 - 共 25 项",
+		"ignored-00.log",
+		"ignored-19.log",
+		"其余 5 项未展开",
+		"敏感数据请勿放入源码目录",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("summary missing %q:\n%s", want, summary)
+		}
+	}
+	if strings.Contains(summary, "ignored-20.log") {
+		t.Fatalf("summary should cap ignore exclusions at 20:\n%s", summary)
+	}
+
+	// End-to-end CLI check: stdout stays valid JSON and stderr lists excluded dirs and files.
+	proj := t.TempDir()
+	writeFile := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(proj, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("Dockerfile", "FROM scratch\n")
+	writeFile("app.txt", "ok\n")
+	writeFile(".git/config", "[core]\n")
+	writeFile(".env", "SECRET=1\n")
+	writeFile(".gitignore", "ignored_dir/\nignored.log\n")
+	writeFile("ignored_dir/a.txt", "drop\n")
+	writeFile("ignored.log", "drop\n")
+	writeFile(".dockerignore", "skip.tmp\n")
+	writeFile("skip.tmp", "drop\n")
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/transfer/") {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		name, _, respond := rpcFixture(t, w, r)
+		if respond == nil {
+			return
+		}
+		switch name {
+		case "ResolveExecution":
+			respond(`{"summary":{"policyRevision":"8","platform":"linux/amd64","ready":true}}`)
+		case "GetBuildConfig":
+			respond(`{"revision":"2","config":{"context":".","dockerfile":"Dockerfile"}}`)
+		case "CreateSourceUpload":
+			respond(`{"upload":{"id":"up1"},"transferPath":"/transfer/up1"}`)
+		case "CompleteSourceUpload":
+			respond(`{"snapshot":{"id":"src1","dockerfile":"Dockerfile"}}`)
+		case "PreviewBuild":
+			respond(`{"preview":{"execution":{"policyRevision":"8","ready":true}}}`)
+		case "CreateBuild":
+			respond(`{"build":{"id":"b1","state":"QUEUED"}}`)
+		default:
+			t.Errorf("unexpected RPC %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("YUMME_TOKEN", "test-exclusions")
+	t.Setenv("YUMME_WORKSPACE", "w1")
+	t.Setenv("YUMME_APPLICATION", "a1")
+
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"deploy", proj, "--dry-run", "--build-only"},
+		{"deploy", proj, "--build-only", "--no-wait"},
+	} {
+		out, diagnostics, err := runCLI(ctx, configDir(t), server.URL, args...)
+		if err != nil {
+			t.Fatalf("%v failed: %v", args, err)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+			t.Fatalf("%v stdout is not valid JSON: %v\n%s", args, err, out)
+		}
+		for _, want := range []string{
+			"[安全与平台规则",
+			".git/",
+			".env",
+			"[忽略规则",
+			"ignored_dir/",
+			"ignored.log",
+			"skip.tmp",
+			"提示：以上排除的路径不会进入构建环境",
+		} {
+			if !strings.Contains(diagnostics, want) {
+				t.Fatalf("%v stderr missing %q:\n%s", args, want, diagnostics)
+			}
+		}
 	}
 }

@@ -91,8 +91,9 @@ type Entry struct {
 }
 
 type Exclusion struct {
-	Path   string
-	Reason string
+	Path      string
+	Reason    string
+	Directory bool
 }
 
 // Result 中摘要来自本次实际读写的压缩字节；不复用任何先前预览的摘要。
