@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -396,5 +398,289 @@ func TestHostBuildDeadlineExpiredFailsFast(t *testing.T) {
 	err := executor.Build(context.Background(), command, false, emitter)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("过期deadline应快速失败: %v", err)
+	}
+}
+
+// TestBuildOutputObserver covers the buildctl output observer contract: bytes
+// are forwarded verbatim, the first plain-progress push vertex fires PUSHING
+// exactly once, user RUN output never triggers detection, and daemon
+// disconnect markers survive chunk splits and missing trailing newlines.
+func TestBuildOutputObserver(t *testing.T) {
+	pushVertex := "#18 pushing layers"
+	manifestVertex := "#19 pushing manifest 0.4s"
+	realDisconnect := "error: failed to receive status: rpc error: code = Unavailable desc = error reading from server: EOF"
+
+	t.Run("verbatim forwarding and single PUSHING fire", func(t *testing.T) {
+		var got bytes.Buffer
+		pushes := 0
+		observer := newBuildOutputObserver(&got, func() { pushes++ })
+		// Split the vertex line across awkward chunk boundaries.
+		for _, chunk := range []string{"step1 done\n", "#18 pus", "hing layers\n", manifestVertex, "\n"} {
+			if _, err := observer.Write([]byte(chunk)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		observer.Flush()
+		if want := "step1 done\n" + pushVertex + "\n" + manifestVertex + "\n"; got.String() != want {
+			t.Fatalf("observer must forward bytes verbatim: got %q want %q", got.String(), want)
+		}
+		if pushes != 1 {
+			t.Fatalf("PUSHING must fire exactly once (both push and manifest vertices seen), got %d", pushes)
+		}
+		if observer.DaemonDisconnected() {
+			t.Fatal("normal push output must not flag a daemon disconnect")
+		}
+	})
+
+	t.Run("CRLF boundaries and trailing partial line via Flush", func(t *testing.T) {
+		pushes := 0
+		observer := newBuildOutputObserver(&bytes.Buffer{}, func() { pushes++ })
+		if _, err := observer.Write([]byte("building step\n")); err != nil {
+			t.Fatal(err)
+		}
+		if pushes != 0 {
+			t.Fatalf("non-push lines must not fire PUSHING, got %d", pushes)
+		}
+		// A vertex line without any trailing newline is only detected by Flush.
+		if _, err := observer.Write([]byte("#21 pushing layers")); err != nil {
+			t.Fatal(err)
+		}
+		if pushes != 0 {
+			t.Fatalf("partial line must not fire PUSHING before Flush, got %d", pushes)
+		}
+		observer.Flush()
+		if pushes != 1 {
+			t.Fatalf("Flush must fire PUSHING for the trailing partial line, got %d", pushes)
+		}
+		// Later vertices stay silent: onPushing fires at most once per build.
+		if _, err := observer.Write([]byte("#20 pushing manifest 1.2s\r\n")); err != nil {
+			t.Fatal(err)
+		}
+		observer.Flush()
+		if pushes != 1 {
+			t.Fatalf("PUSHING must fire at most once even across Flush, got %d", pushes)
+		}
+	})
+
+	t.Run("user RUN output never triggers PUSHING or disconnect", func(t *testing.T) {
+		pushes := 0
+		observer := newBuildOutputObserver(&bytes.Buffer{}, func() { pushes++ })
+		input := "#25 0.42 pushing layers\n#25 0.42 rpc error: code = Unavailable\n#25 0.43 error reading from server: EOF\n"
+		if _, err := observer.Write([]byte(input)); err != nil {
+			t.Fatal(err)
+		}
+		observer.Flush()
+		if pushes != 0 {
+			t.Fatalf("RUN output carrying a timestamp must not fire PUSHING, got %d", pushes)
+		}
+		if observer.DaemonDisconnected() {
+			t.Fatal("vertex RUN output echoing disconnect text must not flag a disconnect")
+		}
+	})
+
+	t.Run("disconnect markers across chunk boundaries", func(t *testing.T) {
+		for name, line := range map[string]string{
+			"unavailable": realDisconnect,
+			"eof":         "error reading from server: EOF",
+			"transport":   "rpc error: code = Internal desc = transport is closing",
+			"whitespace":  "  " + realDisconnect + "  ",
+		} {
+			t.Run(name, func(t *testing.T) {
+				observer := newBuildOutputObserver(&bytes.Buffer{}, nil)
+				// Split mid-line so the marker spans two Writes.
+				half := len(line) / 2
+				if _, err := observer.Write([]byte(line[:half])); err != nil {
+					t.Fatal(err)
+				}
+				if observer.DaemonDisconnected() {
+					t.Fatalf("partial line %q must not flag a disconnect before its line boundary", line[:half])
+				}
+				if _, err := observer.Write([]byte(line[half:] + "\n")); err != nil {
+					t.Fatal(err)
+				}
+				if !observer.DaemonDisconnected() {
+					t.Fatalf("line %q must flag a daemon disconnect", line)
+				}
+			})
+		}
+	})
+
+	t.Run("oversized line stays bounded and later vertices still fire", func(t *testing.T) {
+		var got bytes.Buffer
+		pushes := 0
+		observer := newBuildOutputObserver(&got, func() { pushes++ })
+		oversized := strings.Repeat("x", maxObservedLineBytes+1024)
+		if _, err := observer.Write([]byte(oversized)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := observer.Write([]byte("\n" + pushVertex + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		observer.Flush()
+		if pushes != 1 {
+			t.Fatalf("push vertex after an oversized line must still fire PUSHING, got %d", pushes)
+		}
+		if !strings.HasPrefix(got.String(), oversized) {
+			t.Fatal("oversized bytes must still be forwarded verbatim")
+		}
+	})
+
+	t.Run("nil onPushing callback does not panic", func(t *testing.T) {
+		var got bytes.Buffer
+		observer := newBuildOutputObserver(&got, nil)
+		// Both a newline-terminated push vertex and a partial one flushed on exit must stay safe with no callback.
+		input := pushVertex + "\n" + manifestVertex
+		if _, err := observer.Write([]byte(input)); err != nil {
+			t.Fatal(err)
+		}
+		observer.Flush()
+		if got.String() != input {
+			t.Fatalf("observer must forward bytes verbatim: got %q want %q", got.String(), input)
+		}
+	})
+}
+
+// fakeStageBuildctlScript writes a POSIX buildctl replacement that prints the
+// given literal lines on stdout, writes a valid digest metadata file when it
+// exits successfully, and exits with exitCode. It drives the host-build
+// event-sequence tests without a real BuildKit daemon.
+func fakeStageBuildctlScript(t *testing.T, lines string, exitCode int) string {
+	t.Helper()
+	script := fmt.Sprintf(`#!/bin/sh
+meta=""
+for arg in "$@"; do
+  case "$arg" in
+    --metadata-file=*) meta="${arg#--metadata-file=}" ;;
+  esac
+done
+cat <<'BUILDCTL-OUTPUT'
+%s
+BUILDCTL-OUTPUT
+if [ -n "$meta" ] && [ %d -eq 0 ]; then
+  mkdir -p "$(dirname "$meta")"
+  printf '{"containerimage.digest":"sha256:%s"}' > "$meta"
+fi
+exit %d
+`, lines, exitCode, strings.Repeat("a", 64), exitCode)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "buildctl")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// runFakeBuildctlHostBuild drives one full GIT host build through
+// executor.Build against a fake buildctl, mirroring the concurrent-test
+// fixture: a real git clone over loopback HTTP followed by the stubbed
+// buildctl run, so no source-grant HTTP mock is needed.
+func runFakeBuildctlHostBuild(t *testing.T, executor *Executor, attempt, action string) *recordingEmitter {
+	t.Helper()
+	server := hostBuildFixtureRepo(t)
+	command := &platformv1.WorkerBuildCommand{
+		BuildId: "build-" + attempt, AttemptId: attempt, WorkspaceId: testWorkspace, ApplicationId: testApplication,
+		NodeId: "node-1", WorkerId: "worker-1", Action: action, StableJobName: kube.JobName(attempt),
+		Repository: "registry.example/app", Tag: "build-1", Platform: kube.Platform, ContextPath: ".",
+		GitSource: &platformv1.WorkerGitSource{RepoUrl: server.URL + "/repo.git", Branch: "main"},
+	}
+	emitter := newRecordingEmitter()
+	if err := executor.Build(context.Background(), command, false, emitter); err != nil {
+		t.Fatalf("host build %s failed: %v", attempt, err)
+	}
+	return emitter
+}
+
+// hostBuildEventKinds renders the recorded event sequence with STAGE values
+// folded in, so event-order assertions stay readable.
+func hostBuildEventKinds(events []*platformv1.WorkerBuildEvent) []string {
+	kinds := make([]string, 0, len(events))
+	for _, event := range events {
+		kind := event.Kind
+		if kind == "STAGE" {
+			kind = "STAGE(" + event.Stage + ")"
+		}
+		kinds = append(kinds, kind)
+	}
+	return kinds
+}
+
+// A successful Dockerfile host build must report BUILDING before buildctl
+// starts and PUSHING when the first plain-progress push vertex appears; the
+// Dockerfile path previously skipped both and stayed on PREPARING_SOURCE.
+func TestHostBuildDockerfileEmitsBuildingAndPushingStages(t *testing.T) {
+	requireHostBuildFixture(t)
+	buildCtl := fakeStageBuildctlScript(t, "#18 pushing layers\n#18 pushing manifest 0.4s\n", 0)
+	executor, _, _, _ := hostBuildExecutor(t, buildCtl, 0)
+	emitter := runFakeBuildctlHostBuild(t, executor, "attempt-stages-ok", "RUN")
+	events := emitter.buildEvents()
+	want := []string{"ACCEPTED", "STAGE(BUILDING)", "STAGE(PUSHING)", "SUCCEEDED"}
+	if got := hostBuildEventKinds(events); !slices.Equal(got, want) {
+		t.Fatalf("event sequence mismatch: got %v want %v", got, want)
+	}
+	if events[len(events)-1].Digest == "" {
+		t.Fatalf("SUCCEEDED must carry the trusted digest: %+v", events[len(events)-1])
+	}
+}
+
+// A normal compile failure stays on BUILDING and reports BUILD_EXEC_FAILED:
+// the attempt must never be left stuck on PREPARING_SOURCE.
+func TestHostBuildDockerfileFailureStaysInBuildingStage(t *testing.T) {
+	requireHostBuildFixture(t)
+	buildCtl := fakeStageBuildctlScript(t, "#5 1.2 ERROR: failed to solve: process \"/bin/sh -c exit 1\" did not complete successfully: exit code: 1\n", 1)
+	executor, _, _, _ := hostBuildExecutor(t, buildCtl, 0)
+	emitter := runFakeBuildctlHostBuild(t, executor, "attempt-stages-fail", "RUN")
+	events := emitter.buildEvents()
+	want := []string{"ACCEPTED", "STAGE(BUILDING)", "FAILED"}
+	if got := hostBuildEventKinds(events); !slices.Equal(got, want) {
+		t.Fatalf("event sequence mismatch (attempt must leave PREPARING_SOURCE): got %v want %v", got, want)
+	}
+	if events[len(events)-1].ErrorCode != "BUILD_EXEC_FAILED" {
+		t.Fatalf("normal build failure must report BUILD_EXEC_FAILED: %+v", events[len(events)-1])
+	}
+}
+
+// When buildctl dies after a BuildKit daemon gRPC disconnect, the build fails
+// with BUILDKIT_DISCONNECTED and the build log carries the actionable Chinese
+// diagnostic hint written before the redactor closes.
+func TestHostBuildDockerfileDisconnectEmitsBuildKitDisconnectedAndHint(t *testing.T) {
+	requireHostBuildFixture(t)
+	buildCtl := fakeStageBuildctlScript(t, "error: failed to receive status: rpc error: code = Unavailable desc = error reading from server: EOF\n", 1)
+	executor, _, _, _ := hostBuildExecutor(t, buildCtl, 0)
+	emitter := runFakeBuildctlHostBuild(t, executor, "attempt-stages-disc", "RUN")
+	events := emitter.buildEvents()
+	want := []string{"ACCEPTED", "STAGE(BUILDING)", "FAILED"}
+	if got := hostBuildEventKinds(events); !slices.Equal(got, want) {
+		t.Fatalf("event sequence mismatch: got %v want %v", got, want)
+	}
+	if events[len(events)-1].ErrorCode != "BUILDKIT_DISCONNECTED" {
+		t.Fatalf("daemon disconnect must report BUILDKIT_DISCONNECTED: %+v", events[len(events)-1])
+	}
+	var logs strings.Builder
+	for _, log := range emitter.buildLogs() {
+		logs.Write(log.Content)
+	}
+	for _, hint := range []string{"BuildKit 连接中断", "OOMKilled"} {
+		if !strings.Contains(logs.String(), hint) {
+			t.Fatalf("build logs must contain the diagnostic hint %q: %q", hint, logs.String())
+		}
+	}
+}
+
+// RECONCILE replays run through buildctl but must stay silent on STAGE
+// events: the control plane validates monotonic stage progression and a late
+// replay could regress it.
+func TestHostBuildReconcileDoesNotEmitStageEvents(t *testing.T) {
+	requireHostBuildFixture(t)
+	buildCtl := fakeStageBuildctlScript(t, "#18 pushing layers\n#18 pushing manifest 0.4s\n", 0)
+	executor, _, _, _ := hostBuildExecutor(t, buildCtl, 0)
+	emitter := runFakeBuildctlHostBuild(t, executor, "attempt-stages-reconcile", "RECONCILE")
+	events := emitter.buildEvents()
+	for _, event := range events {
+		if event.Kind == "STAGE" {
+			t.Fatalf("RECONCILE must not emit STAGE events: %+v", events)
+		}
+	}
+	if len(events) != 1 || events[0].Kind != "SUCCEEDED" {
+		t.Fatalf("RECONCILE replay should only report SUCCEEDED: %+v", events)
 	}
 }

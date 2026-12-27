@@ -12,12 +12,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -349,6 +351,180 @@ func (w hostLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// buildKitDisconnectedHint is appended to the build log when buildctl exits
+// after a BuildKit daemon gRPC disconnect (typically an OOMKilled or restarted
+// daemon on the build node). It gives the operator an actionable first hint
+// without querying Kubernetes from the worker.
+const buildKitDisconnectedHint = "BuildKit 连接中断：构建守护进程可能因内存不足（OOMKilled）或重启而中止，请检查构建节点资源与 BuildKit Pod 状态。"
+
+// buildKitDisconnectMarkers are the lowercase gRPC transport failure
+// signatures buildctl prints when the BuildKit daemon dies or restarts
+// mid-build.
+var buildKitDisconnectMarkers = []string{
+	"rpc error: code = unavailable",
+	"error reading from server: eof",
+	"transport is closing",
+}
+
+// maxObservedLineBytes bounds the line buffer of buildOutputObserver: a
+// BuildKit output line longer than this carries no stage or disconnect
+// signal, so the observer drops it instead of growing without limit.
+const maxObservedLineBytes = 4096
+
+// buildOutputObserver wraps the redacting build-log writer and watches
+// buildctl output without altering it: bytes are always forwarded verbatim.
+// It detects BuildKit plain-progress push vertices (`#18 pushing layers`) to
+// advance the attempt to PUSHING, and daemon gRPC disconnect markers to
+// classify a failed build as BUILDKIT_DISCONNECTED. Vertex lines (`#N ...`)
+// are also where container RUN output lands, so every detector must
+// distinguish plain-progress lines (`#N verb`) from RUN output (`#N time
+// verb`).
+type buildOutputObserver struct {
+	next         io.Writer
+	onPushing    func()
+	mu           sync.Mutex
+	buf          []byte
+	overflowed   bool
+	pushed       bool
+	disconnected bool
+}
+
+// newBuildOutputObserver wires the observer over next; onPushing is invoked
+// at most once, outside the internal lock, when the first push vertex is
+// seen.
+func newBuildOutputObserver(next io.Writer, onPushing func()) *buildOutputObserver {
+	return &buildOutputObserver{next: next, onPushing: onPushing}
+}
+
+// Write forwards bytes verbatim first, then scans the accepted prefix for
+// stage and disconnect signals. Detection never blocks or rewrites the log
+// stream.
+func (o *buildOutputObserver) Write(p []byte) (int, error) {
+	n, err := o.next.Write(p)
+	o.observe(p[:n])
+	return n, err
+}
+
+// Flush processes any buffered partial line left after the command exited:
+// buildctl's final error summary frequently lacks a trailing newline.
+func (o *buildOutputObserver) Flush() {
+	var fire bool
+	o.mu.Lock()
+	line := string(o.buf)
+	o.buf = nil
+	if !o.overflowed && line != "" {
+		if !o.pushed && isBuildKitPushingLine(line) {
+			o.pushed = true
+			fire = true
+		}
+		if isBuildKitDisconnectLine(line) {
+			o.disconnected = true
+		}
+	}
+	o.overflowed = false
+	o.mu.Unlock()
+	if fire && o.onPushing != nil {
+		o.onPushing()
+	}
+}
+
+// DaemonDisconnected reports whether any non-vertex output line carried a
+// BuildKit daemon gRPC disconnect marker.
+func (o *buildOutputObserver) DaemonDisconnected() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.disconnected
+}
+
+// observe scans one forwarded chunk, buffering partial lines across Write
+// calls. Oversized lines (no newline within maxObservedLineBytes) are marked
+// overflowed and dropped until the next line boundary; onPushing fires
+// outside the mutex because it emits a gRPC event.
+func (o *buildOutputObserver) observe(p []byte) {
+	var fire bool
+	o.mu.Lock()
+	for _, b := range p {
+		if b != '\n' && b != '\r' {
+			if o.overflowed {
+				continue
+			}
+			o.buf = append(o.buf, b)
+			if len(o.buf) > maxObservedLineBytes {
+				o.overflowed = true
+				o.buf = nil
+			}
+			continue
+		}
+		line := string(o.buf)
+		o.buf = nil
+		if o.overflowed {
+			// The oversized line just ended: drop its tail without scanning.
+			o.overflowed = false
+			continue
+		}
+		if !o.pushed && isBuildKitPushingLine(line) {
+			o.pushed = true
+			fire = true
+		}
+		if isBuildKitDisconnectLine(line) {
+			o.disconnected = true
+		}
+	}
+	o.mu.Unlock()
+	if fire && o.onPushing != nil {
+		o.onPushing()
+	}
+}
+
+// isBuildKitVertexLine reports whether trimmed is a BuildKit progress vertex
+// line: `#`, at least one ASCII digit and a space (e.g. `#18 2.347 DONE`).
+func isBuildKitVertexLine(trimmed string) bool {
+	if len(trimmed) < 3 || trimmed[0] != '#' || trimmed[1] < '0' || trimmed[1] > '9' {
+		return false
+	}
+	i := 1
+	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	return i < len(trimmed) && trimmed[i] == ' '
+}
+
+// isBuildKitPushingLine reports whether line is a plain-progress vertex that
+// exports the built image (`#18 pushing layers`, `#19 pushing manifest 0.4s`).
+// Container RUN output like `#25 0.42 pushing layers` carries a timestamp
+// after the vertex number, so the exact remainder check rejects it.
+func isBuildKitPushingLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if !isBuildKitVertexLine(trimmed) {
+		return false
+	}
+	i := 1
+	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	rest := trimmed[i+1:]
+	return rest == "pushing layers" || strings.HasPrefix(rest, "pushing layers ") ||
+		rest == "pushing manifest" || strings.HasPrefix(rest, "pushing manifest ")
+}
+
+// isBuildKitDisconnectLine reports whether a non-vertex output line carries a
+// BuildKit daemon gRPC disconnect marker. Vertex lines are user RUN output
+// and never count: a container echoing such text must not fail the build
+// with BUILDKIT_DISCONNECTED.
+func isBuildKitDisconnectLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if isBuildKitVertexLine(trimmed) {
+		return false
+	}
+	lowered := strings.ToLower(trimmed)
+	for _, marker := range buildKitDisconnectMarkers {
+		if strings.Contains(lowered, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerBuildCommand, task kube.BuildTask, jobUID string, emitter Emitter, buildkitAddr string) error {
 	// Fail-closed pre-check for builds already frozen to Railpack before touching
 	// host filesystem paths (GIT auto-detected Railpack is re-checked post-clone).
@@ -564,9 +740,14 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 			return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: code, GitCommitSha: resolvedCommit})
 		}
 		_, _ = fmt.Fprintln(redactor, buildrunner.PlanSummary(result))
-		if err := e.hostStage(command, jobUID, emitter, "BUILDING"); err != nil {
-			return err
-		}
+	}
+
+	// Both Dockerfile and Railpack builds report BUILDING right before buildctl
+	// starts: the Dockerfile path previously skipped the stage entirely and the
+	// control plane kept the attempt stuck on PREPARING_SOURCE for the whole
+	// image build. RECONCILE replays stay silent inside hostStage.
+	if err := e.hostStage(command, jobUID, emitter, "BUILDING"); err != nil {
+		return err
 	}
 
 	// buildctl 提交：构建在 pool 选中的 BuildKit 端点（守护进程侧）执行；stdout/stderr 合流后分块上报。
@@ -587,21 +768,39 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
 	cmd.WaitDelay = 5 * time.Second
-	cmd.Stdout = redactor
-	cmd.Stderr = redactor
+	// The observer watches buildctl output for push vertices and daemon
+	// disconnect markers; bytes are forwarded verbatim to the redactor and
+	// detection never rewrites the log stream. The PUSHING callback emits a
+	// STAGE event, and hostStage is a no-op for RECONCILE replays, keeping the
+	// control plane's monotonic stage validation intact.
+	observer := newBuildOutputObserver(redactor, func() { _ = e.hostStage(command, jobUID, emitter, "PUSHING") })
+	cmd.Stdout = observer
+	cmd.Stderr = observer
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	err = cmd.Wait()
-	// Flush the retained tail before the terminal event so journal replay
-	// keeps log chunks ahead of it.
-	_ = redactor.Close()
+	// Flush the observer's final partial line first, then the redactor's
+	// retained tail, so journal replay keeps log chunks ahead of the terminal
+	// event.
+	observer.Flush()
 	if err != nil {
 		if ctx.Err() != nil {
+			_ = redactor.Close()
 			return ctx.Err()
 		}
-		return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: "BUILD_EXEC_FAILED", GitCommitSha: resolvedCommit})
+		errorCode := "BUILD_EXEC_FAILED"
+		if observer.DaemonDisconnected() {
+			// The BuildKit daemon died mid-build: append the actionable hint
+			// before closing the redactor so it lands in the build log ahead
+			// of the FAILED event.
+			errorCode = "BUILDKIT_DISCONNECTED"
+			_, _ = fmt.Fprintln(redactor, buildKitDisconnectedHint)
+		}
+		_ = redactor.Close()
+		return emitter.BuildEvent(&platformv1.WorkerBuildEvent{AttemptId: command.AttemptId, Kind: "FAILED", JobUid: jobUID, ErrorCode: errorCode, GitCommitSha: resolvedCommit})
 	}
+	_ = redactor.Close()
 
 	// 摘要：只取守护写入 attempt metadata 的可信 digest，绝不由日志文本推断。
 	data, err := os.ReadFile(attemptMetadataPath)

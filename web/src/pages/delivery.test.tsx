@@ -5,6 +5,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { router } from "../router";
+import { buildErrorText } from "./builds";
 import { platform } from "../lib/platform";
 import { sessionOptions } from "../session";
 import { GetSessionResponseSchema } from "../gen/platform/v1/identity_pb";
@@ -38,6 +39,9 @@ function transport(overrides: Record<string, Record<string, unknown>> = {}) {
       : {});
     return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
   });
+}
+function stageItem(stage: string) {
+  return document.querySelector(`ol[aria-label="构建流水线阶段"] li[data-stage="${stage}"]`) as HTMLElement | null;
 }
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 describe("构建与发布冻结交互", () => {
@@ -148,6 +152,46 @@ describe("构建与发布冻结交互", () => {
     expect(screen.getByText("构建方式").nextElementSibling?.textContent).toBe("Railpack");
     expect(screen.getByText("Dockerfile / 上下文").nextElementSibling?.textContent).toBe("无 / .");
   });
+  it("Dockerfile 构建详情展示 4 步流水线，失败阶段与 BUILD_EXEC_FAILED 指引一一对应", async () => {
+    transport({ GetBuild: { build: { id: "b1", workspaceId: "w1", applicationId: "a1", state: "FAILED", stage: "BUILDING", errorCode: "BUILD_EXEC_FAILED", sourceSnapshotId: "src1", configRevision: 2n, policyRevision: 7n, config: { method: "DOCKERFILE", dockerfile: "Dockerfile", context: "." } } } });
+    mount("/w/w1/apps/a1/builds/b1");
+    const notice = (await screen.findByText(/镜像构建或推送失败/)).textContent ?? "";
+    expect(notice).toContain("BUILD_EXEC_FAILED");
+    expect(notice).toContain("构建日志");
+    const pipeline = await screen.findByRole("list", { name: "构建流水线阶段" });
+    expect(within(pipeline).getAllByRole("listitem")).toHaveLength(4);
+    expect(within(pipeline).queryByText("识别源码")).toBeNull();
+    expect(stageItem("PREPARING_SOURCE")?.getAttribute("data-status")).toBe("done");
+    expect(stageItem("BUILDING")?.getAttribute("data-status")).toBe("failed");
+    expect(stageItem("PUSHING")?.getAttribute("data-status")).toBe("pending");
+    expect(stageItem("VERIFYING_ARTIFACT")?.getAttribute("data-status")).toBe("pending");
+  });
+  it("BUILDKIT_DISCONNECTED 提示解释断连原因并给出 OOMKilled 排查指引", async () => {
+    transport({ GetBuild: { build: { id: "b1", workspaceId: "w1", applicationId: "a1", state: "FAILED", stage: "BUILDING", errorCode: "BUILDKIT_DISCONNECTED", sourceSnapshotId: "src1", configRevision: 2n, policyRevision: 7n, config: { method: "DOCKERFILE", dockerfile: "Dockerfile", context: "." } } } });
+    mount("/w/w1/apps/a1/builds/b1");
+    const notice = (await screen.findByText(/BuildKit 构建服务连接中断/)).textContent ?? "";
+    expect(notice).toContain("BUILDKIT_DISCONNECTED");
+    expect(notice).toContain("OOMKilled");
+  });
+  it("Railpack 构建详情保留含识别源码的 5 步流水线并推进到构建镜像", async () => {
+    transport({ GetBuild: { build: { id: "b1", workspaceId: "w1", applicationId: "a1", state: "RUNNING", stage: "BUILDING", sourceSnapshotId: "src1", configRevision: 2n, policyRevision: 7n, config: { method: "RAILPACK", dockerfile: "", context: "." } } } });
+    mount("/w/w1/apps/a1/builds/b1");
+    const pipeline = await screen.findByRole("list", { name: "构建流水线阶段" });
+    expect(within(pipeline).getAllByRole("listitem")).toHaveLength(5);
+    expect(stageItem("PLANNING")?.getAttribute("data-status")).toBe("done");
+    expect(stageItem("BUILDING")?.getAttribute("data-status")).toBe("running");
+    expect(within(pipeline).getByText("识别源码")).toBeTruthy();
+    expect(within(pipeline).getByText("构建镜像")).toBeTruthy();
+  });
+  it("取消的 Dockerfile 构建停在当前阶段为取消态且流水线不再转圈", async () => {
+    transport({ GetBuild: { build: { id: "b1", workspaceId: "w1", applicationId: "a1", state: "CANCELED", stage: "BUILDING", sourceSnapshotId: "src1", configRevision: 2n, policyRevision: 7n, config: { method: "DOCKERFILE", dockerfile: "Dockerfile", context: "." } } } });
+    mount("/w/w1/apps/a1/builds/b1");
+    const pipeline = await screen.findByRole("list", { name: "构建流水线阶段" });
+    expect(stageItem("BUILDING")?.getAttribute("data-status")).toBe("canceled");
+    expect(stageItem("PREPARING_SOURCE")?.getAttribute("data-status")).toBe("done");
+    // A canceled build must not keep any spinning loader inside the pipeline.
+    expect(pipeline.querySelector(".animate-spin")).toBeNull();
+  });
   it("构建配置的 Dockerfile 路径可以留空并原样保存，由受理时自动选择", async () => {
     transport({ GetBuildConfig: { config: { dockerfile: "", context: "." }, revision: 2n } });
     const save = vi.spyOn(platform.builds, "saveBuildConfig").mockResolvedValue(create(SaveBuildConfigResponseSchema, { revision: 3n }));
@@ -182,6 +226,21 @@ describe("构建与发布冻结交互", () => {
     const toggle = await screen.findByRole("switch", { name: "构建成功后尝试自动部署" });
     await waitFor(() => expect(toggle.getAttribute("data-state")).toBe("unchecked"));
     expect(screen.getByRole("link", { name: /前往运行配置确认/ })).toBeTruthy();
+  });
+});
+
+describe("构建错误码文案", () => {
+  it("补齐产物、源码与执行错误码的完整中文说明并保留 Railpack 原文与未知码回退", () => {
+    expect(buildErrorText("BUILD_EXEC_FAILED")).toBe("镜像构建或推送失败（BUILD_EXEC_FAILED）：请查看下方构建日志定位具体报错步骤");
+    expect(buildErrorText("BUILDKIT_DISCONNECTED")).toBe("BuildKit 构建服务连接中断（BUILDKIT_DISCONNECTED）：构建守护进程可能因内存不足（OOMKilled）或重启而中止，请查看下方构建日志并检查构建节点资源与 BuildKit 状态");
+    expect(buildErrorText("ARTIFACT_METADATA_MISSING")).toBe("构建产物摘要缺失（ARTIFACT_METADATA_MISSING）：构建已结束但未生成可信镜像摘要，请查看构建日志后重试");
+    expect(buildErrorText("ARTIFACT_VERIFICATION_FAILED")).toBe("镜像产物校验失败（ARTIFACT_VERIFICATION_FAILED）：推送后的镜像仓库、摘要或目标架构与预期不符，请检查仓库配置后重试");
+    expect(buildErrorText("SOURCE_EXPIRED")).toBe("源码快照已过期（SOURCE_EXPIRED）：请重新上传源码后再创建构建");
+    expect(buildErrorText("EXECUTION_FAILED")).toBe("构建执行异常中止（EXECUTION_FAILED）：请查看下方构建日志后重试");
+    expect(buildErrorText("RAILPACK_PLAN_FAILED")).toBe("Railpack 无法识别源码（RAILPACK_PLAN_FAILED）：请查看构建日志中的原因，补充必要文件或在源码中加入 Dockerfile");
+    expect(buildErrorText("RAILPACK_PLAN_TRANSIENT")).toBe("Railpack 识别时遇到暂时性网络故障（RAILPACK_PLAN_TRANSIENT）：可稍后重试");
+    expect(buildErrorText("RAILPACK_UNAVAILABLE")).toBe("构建节点未配置 Railpack（RAILPACK_UNAVAILABLE）：请在源码中加入 Dockerfile，或联系全局管理员");
+    expect(buildErrorText("SOME_FUTURE_CODE")).toBe("SOME_FUTURE_CODE");
   });
 });
 

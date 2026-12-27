@@ -65,6 +65,8 @@ export const buildStage = (stage: string) =>
   })[stage] ?? stage;
 
 const pipelineStages = ["PREPARING_SOURCE", "PLANNING", "BUILDING", "PUSHING", "VERIFYING_ARTIFACT"] as const;
+// Dockerfile builds skip the Railpack-only PLANNING stage.
+const dockerfilePipelineStages = ["PREPARING_SOURCE", "BUILDING", "PUSHING", "VERIFYING_ARTIFACT"] as const;
 
 export const buildMethodOf = (config?: { method: string; dockerfile: string }) =>
   config?.method || (config?.dockerfile ? "DOCKERFILE" : "");
@@ -76,6 +78,14 @@ export const buildMethodNote = (method: string) =>
   })[method] ?? "";
 export const buildErrorText = (code: string) =>
   ({
+    BUILD_EXEC_FAILED: "镜像构建或推送失败（BUILD_EXEC_FAILED）：请查看下方构建日志定位具体报错步骤",
+    BUILDKIT_DISCONNECTED:
+      "BuildKit 构建服务连接中断（BUILDKIT_DISCONNECTED）：构建守护进程可能因内存不足（OOMKilled）或重启而中止，请查看下方构建日志并检查构建节点资源与 BuildKit 状态",
+    ARTIFACT_METADATA_MISSING: "构建产物摘要缺失（ARTIFACT_METADATA_MISSING）：构建已结束但未生成可信镜像摘要，请查看构建日志后重试",
+    ARTIFACT_VERIFICATION_FAILED:
+      "镜像产物校验失败（ARTIFACT_VERIFICATION_FAILED）：推送后的镜像仓库、摘要或目标架构与预期不符，请检查仓库配置后重试",
+    SOURCE_EXPIRED: "源码快照已过期（SOURCE_EXPIRED）：请重新上传源码后再创建构建",
+    EXECUTION_FAILED: "构建执行异常中止（EXECUTION_FAILED）：请查看下方构建日志后重试",
     RAILPACK_PLAN_FAILED:
       "Railpack 无法识别源码（RAILPACK_PLAN_FAILED）：请查看构建日志中的原因，补充必要文件或在源码中加入 Dockerfile",
     RAILPACK_PLAN_TRANSIENT: "Railpack 识别时遇到暂时性网络故障（RAILPACK_PLAN_TRANSIENT）：可稍后重试",
@@ -934,8 +944,8 @@ export function BuildDetailPage() {
                 </div>
               </div>
 
-              {/* 5 步水平流水线进度条 */}
-              <BuildPipeline stage={build.stage} state={build.state} />
+              {/* Horizontal pipeline: 4 stages for Dockerfile builds, 5 with PLANNING for Railpack. */}
+              <BuildPipeline stage={build.stage} state={build.state} method={buildMethodOf(build.config)} />
 
               {build.errorCode && <Notice tone="error">{buildErrorText(build.errorCode)}</Notice>}
 
@@ -1083,31 +1093,40 @@ export function BuildDetailPage() {
   );
 }
 
-function BuildPipeline({ stage, state }: { stage: string; state: string }) {
-  const currentIdx = pipelineStages.indexOf(stage as (typeof pipelineStages)[number]);
+function BuildPipeline({ stage, state, method }: { stage: string; state: string; method?: string }) {
+  const useDockerfileStages = method === "DOCKERFILE" && stage !== "PLANNING";
+  const stages: readonly string[] = useDockerfileStages ? dockerfilePipelineStages : pipelineStages;
+  const currentIdx = stages.indexOf(stage);
   const succeeded = state === "SUCCEEDED";
   const failed = state === "FAILED" || state === "TIMED_OUT" || state === "LOST";
+  const canceled = state === "CANCELED";
 
   return (
-    <ol aria-label="构建流水线阶段" className="grid gap-2 sm:grid-cols-5">
-      {pipelineStages.map((step, index) => {
+    <ol aria-label="构建流水线阶段" className={`grid gap-2 ${useDockerfileStages ? "sm:grid-cols-4" : "sm:grid-cols-5"}`}>
+      {stages.map((step, index) => {
         const done = succeeded || (currentIdx > index && currentIdx >= 0);
         const isCurrent = !succeeded && currentIdx === index;
         const isFailed = failed && isCurrent;
+        const isCanceled = canceled && isCurrent;
+        const status = isFailed ? "failed" : isCanceled ? "canceled" : done ? "done" : isCurrent ? "running" : "pending";
         return (
           <li
             key={step}
+            data-stage={step}
+            data-status={status}
             className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
               isFailed
                 ? "border-danger-border bg-danger-surface text-destructive"
-                : done
-                  ? "border-success-border bg-success-surface/60 text-success"
-                  : isCurrent
-                    ? "border-info-border bg-info-surface text-info"
-                    : "bg-surface-subtle/40 text-muted-foreground"
+                : isCanceled
+                  ? "border-warning-border bg-warning-surface text-warning"
+                  : done
+                    ? "border-success-border bg-success-surface/60 text-success"
+                    : isCurrent
+                      ? "border-info-border bg-info-surface text-info"
+                      : "bg-surface-subtle/40 text-muted-foreground"
             }`}
           >
-            {isFailed ? (
+            {isFailed || isCanceled ? (
               <XCircle className="size-3.5 shrink-0" />
             ) : done ? (
               <Check className="size-3.5 shrink-0" />

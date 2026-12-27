@@ -265,6 +265,24 @@ func TestHostBuildRunsTwoBuildsConcurrentlyInIsolatedAttempts(t *testing.T) {
 		if len(events) < 2 || events[0].Kind != "ACCEPTED" {
 			t.Fatalf("构建 %d 缺少 ACCEPTED: %+v", i+1, events)
 		}
+		// The Dockerfile path must report BUILDING before the terminal event
+		// (it previously skipped the stage entirely); the fake buildctl prints
+		// no push vertices, so PUSHING must never appear.
+		foundBuilding := false
+		for _, event := range events {
+			if event.Kind != "STAGE" {
+				continue
+			}
+			if event.Stage == "BUILDING" {
+				foundBuilding = true
+			}
+			if event.Stage == "PUSHING" {
+				t.Fatalf("构建 %d 不应出现 PUSHING（fake buildctl 无推送顶点）: %+v", i+1, events)
+			}
+		}
+		if !foundBuilding {
+			t.Fatalf("构建 %d 缺少 STAGE(BUILDING): %+v", i+1, events)
+		}
 		terminal := events[len(events)-1]
 		if terminal.Kind != "SUCCEEDED" || terminal.Digest == "" {
 			t.Fatalf("构建 %d 应成功并携带 digest: %+v", i+1, terminal)
