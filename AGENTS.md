@@ -42,4 +42,7 @@
 - **前端控件与导航规范门禁**：`make check-web-controls`（已纳入 `make test` 与 CI）禁止在 `web/src/components/ui/` 外残留裸 `<select>`、`<textarea>`、`<details>`/`<summary>`、原生复选框/单选框或未隐藏 `file` 输入，并禁止在导航条使用隐藏滚动条的横向裁切（须自动换行）。
 - **响应式防裁切验收**：Playwright E2E 须使用 [layout-checks.ts](web/e2e/layout-checks.ts) 在 `375 / 768 / 1024 / 1440` 四档校验页面无横向溢出，且每个可见 `<nav>` 容器及全部导航项无内部横向裁切或超出容器边界。
 - **角色 × 资源闭环核对**：新增、修改或评审任何管理页与产品工作流前，必须按「创建 / 查看 / 编辑（含角色与状态调整）/ 启停 / 删除或撤销 / 审计」完整闭环核对，不只围绕已有按钮写测试而遗漏核心管理动作。
-- **CI 对等门禁**：涉及后端、权限、数据模型、CI 或前端改动时，提交前必须在本地跑通与 `.github/workflows/ci.yml` 完全一致的 `make web-build && go vet ./... && make test && make integration-test`。
+- **CI 对等门禁**：涉及后端、权限、数据模型、CI 或前端改动时，提交前必须在本地跑通与 `.github/workflows/ci.yml` 完全一致的 `make web-build && go vet ./... && make test && make integration-test && make smoke && make e2e`（`make integration-test` 含 `./migrations/...` 基线校验）。
+- **门禁先行（Gate-First）**：变更完成后先跑通与 CI 对等的全量自动化门禁，依靠自动化验证全量回归，不以全仓人工/AI 复查替代测试。
+- **增量评审四查（Delta-Only Review）**：日常 review 只审 `git diff` 及直接关联调用点，聚焦四类机器难以替代的检查：① 架构、配置归属（`yumme-config`）、无状态与 PG/MySQL 可移植性；② 并发、事务边界、幂等与越权；③ 主文档与公共契约同步；④ 本次变更是否配齐对应层级的自动化测试。
+- **缺陷转测试铁律（Bug-to-Test）**：review 或验收发现的任何缺陷，修复时必须补写能复现它的自动化回归测试，同类问题后续交由门禁自动拦截。

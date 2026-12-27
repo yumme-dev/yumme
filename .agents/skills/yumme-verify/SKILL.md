@@ -24,7 +24,7 @@ make web-build && make test && go vet ./...
 
 涵盖：`web/` 的 `tsc -b && vite build`、内嵌产物同步到 `internal/controlplane/webui/dist/`、`scripts/check-binary-deps.sh`（防止控制面/CLI/worker 依赖越界）、`scripts/check-web-controls.sh`（`make check-web-controls`，拦截裸原生表单控件与隐藏滚动条导航裁切）、Go 全包 `-race -count=1`、Vitest 前端单测与 `go vet ./...`。
 
-> CI 对等门禁：涉及代码或构建改动时，提交前本地必须同时跑通 `make web-build && go vet ./... && make test && make integration-test`，与 `.github/workflows/ci.yml` 保持一致。
+> CI 对等门禁：涉及代码或构建改动时，提交前本地必须同时跑通 `make web-build && go vet ./... && make test && make integration-test && make smoke && make e2e`，与 `.github/workflows/ci.yml` 保持一致。
 
 ## L2 · 真实存储集成与对象存储契约
 
@@ -34,6 +34,8 @@ make web-build && make test && go vet ./...
 docker compose up -d
 make integration-test
 ```
+
+`make integration-test` 覆盖 `./internal/...` 与 `./migrations/...`（确保数据库基线约束、索引和列数断言在 CI 中真正执行，不会因缺少 `TEST_DATABASE_URL` 被静默跳过）。
 
 专项验证对象存储契约或连接池超时隔离：
 
@@ -46,30 +48,35 @@ TEST_OBJECT_STORE_SECRET_KEY="yumme-demo-secret" \
 go test ./internal/infra/objectstore/... -count=1
 ```
 
-## L3 · 产品冒烟
+## L3 · 产品、CLI 与远程 `/mcp` 冒烟
 
 ```bash
 make smoke
 ```
 
-调用 [smoke-product.sh](../../../scripts/smoke-product.sh)，在临时库 `yumme_smoke` 上串行验证：Goose 迁移 -> `admin init` -> 启动控制面 -> `/healthz` -> CSRF Cookie 登录 -> 创建工作空间 -> `/.well-known/oauth-authorization-server` 元数据；退出时自动清库与停服。
+调用 [smoke-product.sh](../../../scripts/smoke-product.sh)（同时构建 `bin/yumme-server` 与 `bin/yumme`，在存在 `psql` 时直连、否则回退 `docker exec`），在临时库 `yumme_smoke` 上串行验证：Goose 迁移 -> `admin init` -> 启动控制面 -> `/healthz` -> CSRF Cookie 登录 -> 创建工作空间 -> `/.well-known/oauth-authorization-server` 元数据 -> 签发临时全权 PAT -> 实测 `bin/yumme` CLI（`workspace list/create`、`app list`）-> 实测远程 `/mcp`（受保护资源元数据、未鉴权 `401`、`initialize`、`tools/list`、`workspace_list`、`runtime_setting_get/update`）-> 撤销 PAT 并确认 `/mcp` 立即返回 `401`；退出时自动清库与停服，绝不打印明文令牌或密钥。
 
-## L4 · 本机浏览器 Playwright E2E（6 组 spec）
+## L4 · 本机与 CI 一键 Playwright E2E（9 组 spec）
 
-Playwright 配置（[playwright.config.ts](../../../web/playwright.config.ts)）只连接外部已启动的真实 `yumme-server`，不自动起服务：
+Playwright 配置（[playwright.config.ts](../../../web/playwright.config.ts)）只连接外部已启动的真实 `yumme-server`，按 3 个顺序依赖 project 运行（`workers: 1`）以避免全局状态互相污染：
+- `chromium`：`console`、`admin`、`member-permission`、`source-upload`、`workspace-app`、`oauth-flow`、`catalog-lifecycle`（假设 `oauth_enabled=true` 且零环境）；
+- `chromium-global-settings`：`admin-settings-oidc`（切换全局 OAuth/OIDC 策略、校验实时 `404`/`200` 与匿名登录页按钮联动、审计筛选，并在 `finally` 中恢复默认）；
+- `chromium-environments`：`environments-deployments`（集群/仓库/环境 CRUD 及多环境/多部署切换与单目标自动隐藏；因默认环境不可删，最后执行）。
 
-1. 构建最新内嵌前端的控制面二进制：`make build-server`
-2. 清理本机 Redis 的登录 / `/oauth/authorize` 频控键（避免 20 次/15 分钟窗口误触发）
-3. 重建专用 E2E 库与管理员：
-   ```bash
-   scripts/reset-e2e.sh e2eadmin e2e-admin-password
-   ```
-4. 在后台启动临时控制面（使用 `--allow-local-http`，数据库指向 `yumme_e2e`，使用临时随机密钥与本机 Redis / `http://127.0.0.1:9000` RustFS `yumme-test` 桶），轮询管理端口 `/healthz` 返回 `{"status":"ok"}`。
-5. 执行全部 6 组 Playwright E2E（`web/e2e/*.spec.ts`，含 `oauth-flow.spec.ts`）；响应式验证必须调用 `web/e2e/layout-checks.ts` 的 `expectCleanResponsiveLayout`，在 `375 / 768 / 1024 / 1440` 四档检查页面无溢出且每个可见 `<nav>` 容器及全部导航项无内部裁切：
-   ```bash
-   YUMME_E2E_BASE_URL="http://127.0.0.1:<port>" pnpm --dir web exec playwright test --reporter=list
-   ```
-6. **清理**：停止临时 `yumme-server` 进程，删除临时输出（如 `web/test-results/`），不留后台进程与测试截图。
+一键执行入口（自动分配空闲回环端口、临时 PG 库 `yumme_e2e_$$`、专用 Redis DB `13` 并在前后清空频控键，退出自动停服删库并清理 `web/test-results/`）：
+
+```bash
+make e2e
+```
+
+也可在调试单个 spec 时通过 `scripts/e2e.sh` 透传 Playwright 参数（需已执行 `make build-server`）。全部响应式验证必须调用 `web/e2e/layout-checks.ts` 的 `expectCleanResponsiveLayout`，在 `375 / 768 / 1024 / 1440` 四档检查页面无溢出且每个可见 `<nav>` 容器及全部导航项无内部裁切。
+
+## 前后端测试分工与增量 Review 闭环
+
+- **前后端测试分工**：Vitest 负责复杂表单校验、纯函数、状态分支与边界提示；Playwright E2E 负责真实 API 契约、React Query 缓存刷新、鉴权跳转、跨端联动与 4 档响应式防裁切，避免在 jsdom mock 中重复堆积伪全链路测试。
+- **门禁先行（Gate-First）**：变更完成后先跑通 `make web-build && go vet ./... && make test && make integration-test && make smoke && make e2e`，再进入 review。
+- **增量评审四查（Delta-Only Review）**：review 只看 `git diff` 及直接关联调用点，聚焦 ① 架构、配置归属（`yumme-config`）、无状态与 PG/MySQL 可移植性；② 并发、事务边界、幂等与越权；③ 主文档与公共契约同步；④ 本次变更是否配齐对应层级的测试。
+- **缺陷转测试铁律（Bug-to-Test）**：review 或验收发现的任何缺陷，修复时必须补写能复现它的自动化回归测试。
 
 ## L4.5 · 产品闭环与交互态走查清单
 
