@@ -23,13 +23,13 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/identity"
-	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/domains/oauth"
 	runtimeconfigdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/domains/source"
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/platform"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
@@ -597,30 +597,20 @@ func (*fakeInventory) UpdateRegistry(context.Context, authorization.Principal, s
 func (*fakeInventory) VerifyRegistry(context.Context, authorization.Principal, string, int64, string) (inventory.RegistryView, inventory.RegistryProbeView, bool, error) {
 	return inventory.RegistryView{}, inventory.RegistryProbeView{}, true, nil
 }
-func (*fakeInventory) GetSetting(_ context.Context, p authorization.Principal, groupKey string) (inventory.SettingView, error) {
+func (*fakeInventory) GetSetting(_ context.Context, p authorization.Principal) (inventory.SettingView, error) {
 	if !p.InstanceAdmin {
 		return inventory.SettingView{}, authorization.ErrDenied
 	}
-	switch groupKey {
-	case "retention":
-		return inventory.SettingView{GroupKey: groupKey, Value: map[string]any{"days": 30}, Revision: 3}, nil
-	default:
-		return inventory.SettingView{}, authorization.ErrInvalid
-	}
+	return inventory.SettingView{OAuthEnabled: true, OAuthOfflineMaxDays: 30, AuditRetentionDays: 30, Revision: 3}, nil
 }
-func (*fakeInventory) UpdateSetting(_ context.Context, p authorization.Principal, groupKey string, value map[string]any, expectedRevision int64) (inventory.SettingView, error) {
+func (*fakeInventory) UpdateSetting(_ context.Context, p authorization.Principal, input inventory.SettingInput, expectedRevision int64) (inventory.SettingView, error) {
 	if !p.InstanceAdmin {
 		return inventory.SettingView{}, authorization.ErrDenied
 	}
-	switch groupKey {
-	case "retention":
-		if value == nil {
-			value = map[string]any{}
-		}
-		return inventory.SettingView{GroupKey: groupKey, Value: value, Revision: expectedRevision + 1}, nil
-	default:
+	if input.OAuthEnabled == nil || input.OAuthOfflineMaxDays < 1 || input.OAuthOfflineMaxDays > 30 || input.AuditRetentionDays < 1 || input.AuditRetentionDays > 36500 {
 		return inventory.SettingView{}, authorization.ErrInvalid
 	}
+	return inventory.SettingView{OAuthEnabled: *input.OAuthEnabled, OAuthOfflineMaxDays: input.OAuthOfflineMaxDays, AuditRetentionDays: input.AuditRetentionDays, Revision: expectedRevision + 1}, nil
 }
 func (*fakeInventory) GetDomainTLSSecret(context.Context, authorization.Principal, string) (inventory.DomainTLSView, error) {
 	return inventory.DomainTLSView{}, nil
@@ -1019,7 +1009,7 @@ func TestSDKModularToolsSecurityAndParity(t *testing.T) {
 		args map[string]any
 	}{
 		{"user_create", map[string]any{"username": "eve"}},
-		{"runtime_setting_update", map[string]any{"groupKey": "retention", "expectedRevision": 3}},
+		{"runtime_setting_update", map[string]any{"oauthEnabled": true, "oauthOfflineMaxDays": 30, "auditRetentionDays": 30, "expectedRevision": 3}},
 		{"oidc_provider_create", map[string]any{"name": "corp", "issuer": "https://idp.example", "clientId": "c1"}},
 		{"oidc_provider_delete", map[string]any{"providerId": "1"}},
 		{"workspace_member_add", map[string]any{"workspaceId": "ws_a", "username": "alice", "role": "member"}},
@@ -1071,23 +1061,23 @@ func TestMCPNewDomainCapabilities(t *testing.T) {
 		t.Fatalf("oidc_provider_delete 未知 ID 未拒绝: %s", contentJSON(t, missing))
 	}
 
-	// 4. runtime_setting_get/update：分组读取与乐观锁写入；execution_policy 已移除。
-	setting := call(t, s, "runtime_setting_get", map[string]any{"groupKey": "retention"})
-	if setting.IsError || !strings.Contains(contentJSON(t, setting), `"days":30`) {
+	// Read the effective policy and update it with optimistic concurrency.
+	setting := call(t, s, "runtime_setting_get", map[string]any{})
+	if setting.IsError || !strings.Contains(contentJSON(t, setting), `"auditRetentionDays":30`) {
 		t.Fatalf("runtime_setting_get 异常: %s", contentJSON(t, setting))
 	}
-	updatedSetting := call(t, s, "runtime_setting_update", map[string]any{"groupKey": "retention", "value": map[string]any{"days": 60}, "expectedRevision": 3})
+	updatedSetting := call(t, s, "runtime_setting_update", map[string]any{"oauthEnabled": true, "oauthOfflineMaxDays": 30, "auditRetentionDays": 60, "expectedRevision": 3})
 	if updatedSetting.IsError || !strings.Contains(contentJSON(t, updatedSetting), `"revision":4`) {
 		t.Fatalf("runtime_setting_update 异常: %s", contentJSON(t, updatedSetting))
 	}
-	if bad := call(t, s, "runtime_setting_get", map[string]any{"groupKey": "execution_policy"}); !bad.IsError || !strings.Contains(contentJSON(t, bad), "INVALID_ARGUMENT") {
-		t.Fatalf("已移除的 execution_policy 分组应被拒绝读取: %s", contentJSON(t, bad))
+	if bad := call(t, s, "runtime_setting_update", map[string]any{"oauthEnabled": true, "oauthOfflineMaxDays": 30, "auditRetentionDays": 36501, "expectedRevision": 4}); !bad.IsError || !strings.Contains(contentJSON(t, bad), "INVALID_ARGUMENT") {
+		t.Fatal("invalid retention accepted")
 	}
-	if bad := call(t, s, "runtime_setting_update", map[string]any{"groupKey": "execution_policy", "expectedRevision": 0}); !bad.IsError || !strings.Contains(contentJSON(t, bad), "INVALID_ARGUMENT") {
-		t.Fatalf("已移除的 execution_policy 分组应被拒绝写入: %s", contentJSON(t, bad))
+	if bad := call(t, s, "runtime_setting_update", map[string]any{"oauthOfflineMaxDays": 30, "auditRetentionDays": 30, "expectedRevision": 4}); !bad.IsError || !strings.Contains(contentJSON(t, bad), "oauthEnabled") {
+		t.Fatalf("missing oauthEnabled: isError=%v body=%s", bad.IsError, contentJSON(t, bad))
 	}
-	if bad := call(t, s, "runtime_setting_get", map[string]any{"groupKey": "unknown_group"}); !bad.IsError || !strings.Contains(contentJSON(t, bad), "INVALID_ARGUMENT") {
-		t.Fatalf("未知分组未拒绝: %s", contentJSON(t, bad))
+	if bad := call(t, s, "runtime_setting_update", map[string]any{"oauthEnabled": true, "oauthOfflineMaxDays": 31, "auditRetentionDays": 30, "expectedRevision": 4}); !bad.IsError || !strings.Contains(contentJSON(t, bad), "INVALID_ARGUMENT") {
+		t.Fatal("invalid oauthOfflineMaxDays accepted")
 	}
 }
 

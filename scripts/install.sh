@@ -798,10 +798,7 @@ if [[ -f "${CRED_FILE}" ]]; then
   # shellcheck source=/dev/null
   source "${CRED_FILE}"
 else
-  SESSION_KEY="$(openssl rand -base64 32)"
-  CSRF_KEY="$(openssl rand -base64 32)"
   MASTER_KEY="$(openssl rand -base64 32)"
-  OAUTH_KEY="$(openssl rand -base64 32)"
   POSTGRES_PASSWORD="$(openssl rand -hex 20)"
   REDIS_PASSWORD="$(openssl rand -hex 20)"
   RUSTFS_ACCESS_KEY="yumme-$(openssl rand -hex 8)"
@@ -811,10 +808,7 @@ else
   ADMIN_PASSWORD="$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | head -c 20)"
   umask 0077
   cat > "${CRED_FILE}" <<EOF
-SESSION_KEY='${SESSION_KEY}'
-CSRF_KEY='${CSRF_KEY}'
 MASTER_KEY='${MASTER_KEY}'
-OAUTH_KEY='${OAUTH_KEY}'
 POSTGRES_PASSWORD='${POSTGRES_PASSWORD}'
 REDIS_PASSWORD='${REDIS_PASSWORD}'
 RUSTFS_ACCESS_KEY='${RUSTFS_ACCESS_KEY}'
@@ -1087,10 +1081,7 @@ REDIS_URL="redis://:${REDIS_PASSWORD}@yumme-redis.yumme-system.svc.cluster.local
 k3s kubectl -n yumme-system create secret generic yumme-server-secrets \
   --from-literal=DATABASE_URL="${DATABASE_URL}" \
   --from-literal=REDIS_ADDR="${REDIS_URL}" \
-  --from-literal=SESSION_KEY="${SESSION_KEY}" \
-  --from-literal=CSRF_KEY="${CSRF_KEY}" \
   --from-literal=MASTER_KEY="${MASTER_KEY}" \
-  --from-literal=OAUTH_KEY="${OAUTH_KEY}" \
   --from-literal=OBJECT_STORE_ACCESS_KEY="${RUSTFS_ACCESS_KEY}" \
   --from-literal=OBJECT_STORE_SECRET_KEY="${RUSTFS_SECRET_KEY}" \
   --dry-run=client -o yaml | k3s kubectl apply -f - >&2

@@ -110,7 +110,7 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	web := httptest.NewUnstartedServer(nil)
 	base := "http://" + web.Listener.Addr().String()
 	key := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
-	product, err := openWithDatabase(context.Background(), db, Config{RedisAddress: redis, PublicBaseURL: base, SessionKey: key(21), CSRFKey: key(22), MasterKey: key(23), SourceStore: testkit.NewMemoryObjectStore(), AllowLocalHTTP: true}, nil)
+	product, err := openWithDatabase(context.Background(), db, Config{RedisAddress: redis, PublicBaseURL: base, MasterKey: key(23), SourceStore: testkit.NewMemoryObjectStore(), AllowLocalHTTP: true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,9 +511,7 @@ type wiringFixture struct {
 	ws, app   string
 }
 
-// openWiringFixture 与正式装配共享完整装配（真实 PG/Redis、内存对象存储），
-// withWorkerCA 时生成自签 worker CA 以装配 mTLS 网关与终端路由，withOAuth 时
-// 配置 OAuthKey 以装配 OAuth 服务与远程 MCP；并完成管理员登录、工作空间与应用创建。
+// openWiringFixture uses the production wiring with optional worker CA and OAuth.
 func openWiringFixture(t *testing.T, withWorkerCA, withOAuth bool) wiringFixture {
 	t.Helper()
 	redis := os.Getenv("TEST_REDIS_ADDR")
@@ -524,9 +522,11 @@ func openWiringFixture(t *testing.T, withWorkerCA, withOAuth bool) wiringFixture
 	web := httptest.NewUnstartedServer(nil)
 	base := "http://" + web.Listener.Addr().String()
 	key := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
-	config := Config{RedisAddress: redis, PublicBaseURL: base, SessionKey: key(41), CSRFKey: key(42), MasterKey: key(43), SourceStore: testkit.NewMemoryObjectStore(), AllowLocalHTTP: true}
-	if withOAuth {
-		config.OAuthKey = key(44)
+	config := Config{RedisAddress: redis, PublicBaseURL: base, MasterKey: key(43), SourceStore: testkit.NewMemoryObjectStore(), AllowLocalHTTP: true}
+	if !withOAuth {
+		if err := db.Exec(`INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'auth.oauth_enabled','false')`).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	if withWorkerCA {
 		caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -558,6 +558,9 @@ func openWiringFixture(t *testing.T, withWorkerCA, withOAuth bool) wiringFixture
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = product.Close() })
+	if enabled, err := product.OAuth.Enabled(context.Background()); err != nil || enabled != withOAuth {
+		t.Fatal("unexpected OAuth policy")
+	}
 	var suffix [4]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		t.Fatal(err)
@@ -848,6 +851,14 @@ func TestProductCatalogServiceWiring(t *testing.T) {
 		t.Fatalf("未知分类未拒绝: %v", err)
 	}
 	// 一键部署：创建 TEMPLATE 应用、写入已确认 TCP 配置并受理直发镜像发布。
+	// A rejected resource override must not reserve the application name.
+	if _, err = catalogs.DeployTemplate(ctx, connect.NewRequest(&platformv1.DeployTemplateRequest{WorkspaceId: f.ws, Name: "orders-redis", TemplateId: "redis", CpuLimitMilli: 1, IdempotencyKey: "bad-limits"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("invalid template CPU: %v", err)
+	}
+	// A rejected override value must also fail before reserving the application name.
+	if _, err = catalogs.DeployTemplate(ctx, connect.NewRequest(&platformv1.DeployTemplateRequest{WorkspaceId: f.ws, Name: "orders-redis", TemplateId: "redis", Overrides: map[string]string{"REDIS_PASSWORD": "bad\x00value"}, IdempotencyKey: "bad-override"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("invalid template override value: %v", err)
+	}
 	deployed, err := catalogs.DeployTemplate(ctx, connect.NewRequest(&platformv1.DeployTemplateRequest{WorkspaceId: f.ws, Name: "orders-redis", TemplateId: "redis", IdempotencyKey: "deploy-redis"}))
 	if err != nil || deployed.Msg.Application.Id == "" || deployed.Msg.Operation.Id == "" {
 		t.Fatalf("模板部署: %v", err)
@@ -1291,8 +1302,7 @@ func TestCompleteSourceUploadMountsWithOwnTimeoutBudget(t *testing.T) {
 	}
 }
 
-// SweepTransient 必须把审计事件清理接进瞬态收敛循环：默认 90 天保留，配置
-// retention.days 后按配置收紧；其他瞬态清理不受审计清理失败影响。
+// SweepTransient applies the configured retention after the initial 90-day default.
 func TestSweepTransientPrunesExpiredAuditEvents(t *testing.T) {
 	f := openWiringFixture(t, true, false)
 	now := time.Now().UTC()
@@ -1324,8 +1334,8 @@ func TestSweepTransientPrunesExpiredAuditEvents(t *testing.T) {
 	if countMarker("default-fresh") != 1 {
 		t.Fatal("保留窗口内的审计行被误删")
 	}
-	// 配置 retention.days=1 后按配置收紧：2 天前行清理，新鲜行保留。
-	if err := f.product.DB.Exec(`INSERT INTO instance_settings(group_key, value, revision) VALUES('retention', '{"days": 1}'::jsonb, 1)`).Error; err != nil {
+	// A one-day policy prunes the older row and keeps fresh events.
+	if err := f.product.DB.Exec(`INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'audit.retention_days','1')`).Error; err != nil {
 		t.Fatal(err)
 	}
 	insertAudit("configured-expired", 2)
@@ -1561,7 +1571,7 @@ func TestPlatformOpsRoutesWiredAndAdminGated(t *testing.T) {
 	web := httptest.NewUnstartedServer(nil)
 	base := "http://" + web.Listener.Addr().String()
 	key := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
-	product, err := openWithDatabase(context.Background(), db, Config{RedisAddress: redis, PublicBaseURL: base, SessionKey: key(51), CSRFKey: key(52), MasterKey: key(53), SourceStore: testkit.NewMemoryObjectStore(), AllowLocalHTTP: true, UpgradeReleasesURL: releases.URL}, nil)
+	product, err := openWithDatabase(context.Background(), db, Config{RedisAddress: redis, PublicBaseURL: base, MasterKey: key(53), SourceStore: testkit.NewMemoryObjectStore(), AllowLocalHTTP: true, UpgradeReleasesURL: releases.URL}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1722,5 +1732,49 @@ func TestProductBackupServiceWiring(t *testing.T) {
 	}
 	if transport.BackupGrantUploadPath != backup.TransferUploadPath || transport.BackupGrantDownloadPath != backup.TransferDownloadPath {
 		t.Fatal("备份授权路由常量与领域派发路径不一致")
+	}
+}
+
+// Exercise updates against already mounted routes, including recovery through
+// the original password session when external login has been disabled.
+func TestRuntimeAuthenticationPolicy(t *testing.T) {
+	f := openWiringFixture(t, false, true)
+	client := platformv1connect.NewInventoryServiceClient(f.client, f.base+"/api", f.csrf)
+	ctx := context.Background()
+	for revision, enabled := range []bool{false, true} {
+		result, err := client.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{
+			AuditRetentionDays: 45, OauthEnabled: &enabled, OauthOfflineMaxDays: 7, ExpectedRevision: int64(revision),
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy := result.Msg.Setting
+		if policy.OauthEnabled != enabled || policy.OauthOfflineMaxDays != 7 || policy.Revision != int64(revision+1) {
+			t.Fatalf("unexpected saved policy: %+v", policy)
+		}
+		for _, path := range []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp"} {
+			response, err := f.client.Get(f.base + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			want := http.StatusNotFound
+			if enabled {
+				want = http.StatusOK
+			}
+			if response.StatusCode != want {
+				t.Fatalf("%s status=%d want=%d", path, response.StatusCode, want)
+			}
+		}
+		response, err := f.client.Get(f.base + "/auth/oidc/status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var status map[string]bool
+		err = json.NewDecoder(response.Body).Decode(&status)
+		response.Body.Close()
+		if err != nil || status["enabled"] != enabled {
+			t.Fatalf("unexpected login status: %v %v", status, err)
+		}
 	}
 }

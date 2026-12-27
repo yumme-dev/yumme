@@ -16,6 +16,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	platformsession "github.com/yumme-dev/yumme/internal/domains/session"
+	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
@@ -24,6 +25,15 @@ import (
 
 func splitScopes(value string) []string { return strings.Fields(value) }
 func (s *Service) Authorize(w http.ResponseWriter, r *http.Request) {
+	enabled, err := s.Enabled(r.Context())
+	if err != nil {
+		http.Error(w, "无法读取授权策略", http.StatusServiceUnavailable)
+		return
+	}
+	if !enabled {
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method != "GET" {
 		http.Error(w, "method not allowed", 405)
 		return
@@ -285,9 +295,18 @@ func (s *Service) Consent(w http.ResponseWriter, r *http.Request) {
 		if err := validateOAuthScopes(grantedScopes); err != nil {
 			return err
 		}
+		// Recheck the live switch for both short-lived and offline grants.
+		policy, err := store.ReadInstancePolicy(tx)
+		if err != nil {
+			return err
+		}
+		if !policy.OAuthEnabled {
+			return authorization.ErrDenied
+		}
 		lifetime := accessLifetime
 		if grantOffline {
-			days, err := offlineDays(r.PostForm, s.offlineMaxDays)
+			// The administrator may have lowered the cap after the consent page opened.
+			days, err := offlineDays(r.PostForm, int(policy.OAuthOfflineMaxDays))
 			if err != nil {
 				return err
 			}
@@ -410,8 +429,15 @@ func (s *Service) consentView(w http.ResponseWriter, r *http.Request, p authoriz
 			}
 		}
 		hasOffline := slices.Contains(requestedAll, OfflineAccess)
+		policy, err := store.ReadInstancePolicy(tx)
+		if err != nil {
+			return err
+		}
+		if !policy.OAuthEnabled {
+			return authorization.ErrDenied
+		}
 		view = ConsentView{
-			OfflineMaxDays:  s.offlineMaxDays,
+			OfflineMaxDays:  int(policy.OAuthOfflineMaxDays),
 			RequestID:       token,
 			CSRFToken:       csrf,
 			ClientID:        client.ClientID,

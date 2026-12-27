@@ -24,8 +24,8 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/identity"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
-	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
@@ -204,6 +204,70 @@ func exchange(code, resource string) url.Values {
 }
 func refresh(token, resource string) url.Values {
 	return url.Values{"grant_type": {"refresh_token"}, "client_id": {CLIClientID}, "refresh_token": {token}, "resource": {resource}}
+}
+
+func TestOAuthSwitchAppliesToIssuedToken(t *testing.T) {
+	e := setup(t)
+	code := e.code(t, e.p, baseURL+"/api", "workspace app offline_access", true)
+	status, tokens := e.token(t, exchange(code, baseURL+"/api"))
+	if status != 200 || tokens.AccessToken == "" {
+		t.Fatalf("token exchange failed: %d", status)
+	}
+	if err := e.db.Exec("INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'auth.oauth_enabled','false')").Error; err != nil {
+		t.Fatal(err)
+	}
+	authenticate := func() error {
+		_, err := e.service.Authenticate(context.Background(), tokens.AccessToken, baseURL+"/api")
+		return err
+	}
+	if err := authenticate(); !errors.Is(err, authorization.ErrUnauthenticated) {
+		t.Fatalf("disabled OAuth: %v", err)
+	}
+	if err := e.db.Exec("UPDATE settings SET value = 'true' WHERE scope_type = 'INSTANCE' AND scope_id = 0 AND setting_key = 'auth.oauth_enabled'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := authenticate(); err != nil {
+		t.Fatalf("re-enabled OAuth: %v", err)
+	}
+}
+
+func TestOAuthSwitchBlocksNonOfflineConsent(t *testing.T) {
+	e := setup(t)
+	first := httptest.NewRecorder()
+	e.service.Authorize(first, request(e.p, "GET", baseURL+"/oauth/authorize?"+authorizeQuery(baseURL+"/api", "workspace:read app:read").Encode(), nil))
+	if first.Code != http.StatusSeeOther {
+		t.Fatalf("authorize=%d %s", first.Code, first.Body.String())
+	}
+	viewResponse := httptest.NewRecorder()
+	viewURL := strings.Replace(first.Header().Get("Location"), "/authorize?", "/oauth/consent?", 1)
+	e.service.Consent(viewResponse, request(e.p, "GET", baseURL+viewURL, nil))
+	if viewResponse.Code != http.StatusOK {
+		t.Fatalf("consent view=%d %s", viewResponse.Code, viewResponse.Body.String())
+	}
+	var view ConsentView
+	if err := json.Unmarshal(viewResponse.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	// Disable OAuth after the consent screen was loaded, before non-offline submission.
+	if err := e.db.Exec("INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'auth.oauth_enabled','false')").Error; err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"request_id": {view.RequestID}, "csrf_token": {view.CSRFToken}, "decision": {"allow"}, "scope": view.DefaultScopes}
+	consent := httptest.NewRecorder()
+	e.service.Consent(consent, request(e.p, "POST", baseURL+"/oauth/consent", form))
+	if consent.Code != http.StatusSeeOther || !strings.Contains(consent.Header().Get("Location"), "error=access_denied") {
+		t.Fatalf("disabled OAuth allowed non-offline consent: code=%d location=%q body=%s", consent.Code, consent.Header().Get("Location"), consent.Body.String())
+	}
+	var grants int64
+	if err := e.db.Model(&grantRecord{}).Count(&grants).Error; err != nil || grants != 0 {
+		t.Fatalf("expected no grants created, got %d (%v)", grants, err)
+	}
+	// Authorize itself also fails closed when OAuth is disabled.
+	blocked := httptest.NewRecorder()
+	e.service.Authorize(blocked, request(e.p, "GET", baseURL+"/oauth/authorize?"+authorizeQuery(baseURL+"/api", "workspace:read app:read").Encode(), nil))
+	if blocked.Code != http.StatusNotFound {
+		t.Fatalf("disabled authorize=%d want=404", blocked.Code)
+	}
 }
 
 func TestPKCEAuthorizationPersistenceAndAudience(t *testing.T) {
@@ -427,7 +491,9 @@ func TestOfflineDaysBounds(t *testing.T) {
 func TestConsentOfflineDeadline(t *testing.T) {
 	e := setup(t)
 	resource := baseURL + "/api"
-	e.service.offlineMaxDays = 14
+	if err := e.db.Exec(`INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'auth.oauth_offline_max_days','14')`).Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		allow bool
 		days  []string

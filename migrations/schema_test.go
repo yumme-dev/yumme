@@ -89,7 +89,7 @@ func TestNewBaselineTableSet(t *testing.T) {
 		"users", "access_tokens", "one_time_tokens", "idempotency_keys",
 		"oauth_clients", "oauth_grants", "oauth_sessions", "oidc_providers", "oidc_identity_bindings",
 		// Audit & Instance Settings (2).
-		"audit_events", "instance_settings",
+		"audit_events", "settings",
 		// Workspaces & Applications (5).
 		"workspaces", "workspace_members", "applications", "application_members", "application_cleanup_jobs",
 		// Clusters & Registries (3).
@@ -214,7 +214,7 @@ func TestIndexAndUniqueNamingConventions(t *testing.T) {
 		"uk_deployment_operations_one_active",
 		"uk_deployment_operations_one_recovery", "uk_application_domain_claims_default",
 		"uk_one_time_tokens_token_hash", "uk_idempotency_keys_business_key",
-		"uk_instance_settings_group_key", "uk_build_attempts_application_occupied",
+		"uk_settings_scope_key", "uk_build_attempts_application_occupied",
 		// Non-unique indexes (idx_).
 		"idx_access_tokens_user_created", "idx_one_time_tokens_target",
 		"idx_one_time_tokens_expiry", "idx_worker_certificates_cluster",
@@ -412,32 +412,21 @@ func TestCheckConstraintsOidcProvidersAndInstanceSettings(t *testing.T) {
 		`INSERT INTO oidc_providers (name, display_name, issuer, client_id, encrypted_client_secret)
 		 VALUES ('corp-two', 'Corp SSO Two', 'https://idp.example.com', 'client-dup', ?)`, encV1Fixture())
 
-	expectAccepted(t, db, "retention days min", `INSERT INTO instance_settings(group_key,value) VALUES ('retention','{"days":1}')`)
-	expectRejected(t, db, codeUniqueViolation, "duplicate group", `INSERT INTO instance_settings(group_key,value) VALUES ('retention','{"days":31}')`)
-	expectRejected(t, db, codeCheckViolation, "invalid group", `INSERT INTO instance_settings(group_key,value) VALUES ('unknown','{"days":30}')`)
-	if err := db.Exec(`DELETE FROM instance_settings WHERE group_key = 'retention'`).Error; err != nil {
-		t.Fatal(err)
-	}
-	expectAccepted(t, db, "retention days max", `INSERT INTO instance_settings(group_key,value) VALUES ('retention','{"days":36500}')`)
-	if err := db.Exec(`DELETE FROM instance_settings WHERE group_key = 'retention'`).Error; err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		label string
-		value string
-	}{
-		{"array value", `[]`},
-		{"empty object", `{}`},
-		{"json null", `null`},
-		{"string days", `{"days":"30"}`},
-		{"non-numeric string days", `{"days":"abc"}`},
-		{"zero days", `{"days":0}`},
-		{"over max days", `{"days":36501}`},
-		{"fractional days", `{"days":30.5}`},
-		{"extra field", `{"days":30,"extra":1}`},
-	} {
-		expectRejected(t, db, codeCheckViolation, tc.label, `INSERT INTO instance_settings(group_key,value) VALUES ('retention', ?::jsonb)`, tc.value)
-	}
+	expectAccepted(t, db, "audit retention row", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'audit.retention_days','90')`)
+	expectAccepted(t, db, "oauth enabled row", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'auth.oauth_enabled','false')`)
+	expectAccepted(t, db, "oauth offline cap row", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'auth.oauth_offline_max_days','14')`)
+	expectAccepted(t, db, "workspace override row 1", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('WORKSPACE',1,'audit.retention_days','30')`)
+	expectAccepted(t, db, "workspace override row 2", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('WORKSPACE',2,'audit.retention_days','14')`)
+	expectRejected(t, db, codeUniqueViolation, "duplicate instance setting key", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'audit.retention_days','31')`)
+	expectRejected(t, db, codeUniqueViolation, "duplicate workspace setting key", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('WORKSPACE',1,'audit.retention_days','7')`)
+	expectRejected(t, db, codeCheckViolation, "invalid scope type", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('GLOBAL',0,'extra.key','1')`)
+	expectRejected(t, db, codeCheckViolation, "instance scope with non-zero id", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',1,'extra.key','1')`)
+	expectRejected(t, db, codeCheckViolation, "workspace scope with zero id", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('WORKSPACE',0,'extra.key','1')`)
+	expectRejected(t, db, codeCheckViolation, "workspace scope with negative id", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('WORKSPACE',-1,'extra.key','1')`)
+	expectRejected(t, db, codeCheckViolation, "empty setting key", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'','30')`)
+	expectRejected(t, db, codeCheckViolation, "overlong setting key", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,repeat('k',129),'30')`)
+	expectRejected(t, db, codeCheckViolation, "overlong setting value", `INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'extra.key',repeat('v',4097))`)
+	expectRejected(t, db, codeCheckViolation, "zero revision", `INSERT INTO settings(scope_type,scope_id,setting_key,value,revision) VALUES ('INSTANCE',0,'extra.rev','1',0)`)
 
 }
 
@@ -1297,7 +1286,7 @@ func requirePgCode(t *testing.T, err error, code, scenario string) {
 func TestCompactSchema(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 	var columns int64
-	if err := db.Raw("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name <> 'goose_db_version'").Scan(&columns).Error; err != nil || columns != 554 {
+	if err := db.Raw("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name <> 'goose_db_version'").Scan(&columns).Error; err != nil || columns != 559 {
 		t.Fatalf("business columns: %d, %v", columns, err)
 	}
 	expectAccepted(t, db, "access_tokens non-empty scopes array",

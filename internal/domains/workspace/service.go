@@ -233,7 +233,7 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, input C
 		// Only global administrators create workspaces; membership for existing
 		// users is granted afterwards via AddMember. The self-service
 		// "workspace_self_create" instance flag is gone along with the SaaS
-		// form, so authorization no longer reads instance_settings.
+		// form, so authorization no longer reads settings.
 		if err := s.Access.RequireInstance(current); err != nil {
 			return err
 		}

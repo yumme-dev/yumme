@@ -27,7 +27,7 @@ import (
 
 const CLIClientID = "yumme-cli"
 const OfflineAccess = "offline_access"
-const MaxOfflineDays = 30
+const MaxOfflineDays = store.MaxOAuthOfflineDays
 const accessLifetime = 15 * time.Minute
 
 // oauthClientSources must satisfy the oauth_clients source CHECK
@@ -41,7 +41,6 @@ const (
 var ErrClient = errors.New("OAuth client metadata is invalid")
 
 type Config struct {
-	OfflineMaxDays        int
 	PublicBaseURL         string
 	HMACSecret            []byte
 	AllowInsecureLoopback bool
@@ -51,37 +50,26 @@ type Config struct {
 	Redis *goredis.Client
 	// Box encrypts oidc_providers.client_secret at rest (ENC(v1.…) with the
 	// provider name as resource identity) and provisions encrypted JIT
-	// account emails. Required when OIDCProviders bootstrap seeds are given.
+	// account emails.
 	Box *security.SecretBox
-	// OIDCProviders optionally seeds the oidc_providers table at startup
-	// (existing rows are never overwritten). Runtime edits go through
-	// CreateOIDCProvider / UpdateOIDCProvider and take effect without restart.
-	OIDCProviders []OIDCProviderConfig
 }
 
 type Service struct {
-	offlineMaxDays int
-	db             *gorm.DB
-	access         *authorization.Access
-	identity       *identity.Service
-	store          *storage
-	provider       fosite.OAuth2Provider
-	strategy       oauth2.CoreStrategy
-	base           string
-	allowLoopback  bool
-	box            *security.SecretBox
-	keys           *store.InstanceKeyring
-	ephemeral      *ephemeralStore
-	oidcCache      *oidcDiscoveryCache
+	db            *gorm.DB
+	access        *authorization.Access
+	identity      *identity.Service
+	store         *storage
+	provider      fosite.OAuth2Provider
+	strategy      oauth2.CoreStrategy
+	base          string
+	allowLoopback bool
+	box           *security.SecretBox
+	keys          *store.InstanceKeyring
+	ephemeral     *ephemeralStore
+	oidcCache     *oidcDiscoveryCache
 }
 
 func NewService(db *gorm.DB, access *authorization.Access, identityService *identity.Service, config Config) (*Service, error) {
-	if config.OfflineMaxDays == 0 {
-		config.OfflineMaxDays = MaxOfflineDays
-	}
-	if config.OfflineMaxDays < 1 || config.OfflineMaxDays > MaxOfflineDays {
-		return nil, authorization.ErrInvalid
-	}
 	parsed, err := url.Parse(config.PublicBaseURL)
 	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Path != "" && parsed.Path != "/" || len(config.HMACSecret) < 32 || db == nil || access == nil || identityService == nil {
 		return nil, authorization.ErrInvalid
@@ -89,11 +77,8 @@ func NewService(db *gorm.DB, access *authorization.Access, identityService *iden
 	if parsed.Scheme != "https" && !(config.AllowInsecureLoopback && parsed.Scheme == "http" && isLoopback(parsed.Hostname())) {
 		return nil, authorization.ErrInvalid
 	}
-	if len(config.OIDCProviders) > 0 && config.Box == nil {
-		return nil, errors.New("OIDC bootstrap providers require the field encryption box")
-	}
 	base := strings.TrimRight(config.PublicBaseURL, "/")
-	service := &Service{offlineMaxDays: config.OfflineMaxDays, db: db, access: access, identity: identityService, base: base, allowLoopback: config.AllowInsecureLoopback, box: config.Box, ephemeral: newEphemeralStore(config.Redis), oidcCache: newOIDCDiscoveryCache()}
+	service := &Service{db: db, access: access, identity: identityService, base: base, allowLoopback: config.AllowInsecureLoopback, box: config.Box, ephemeral: newEphemeralStore(config.Redis), oidcCache: newOIDCDiscoveryCache()}
 	if config.Box != nil {
 		// The instance accounts data key encrypts optional JIT-provisioned
 		// emails; the server already ensures it exists, this keeps standalone
@@ -117,9 +102,6 @@ func NewService(db *gorm.DB, access *authorization.Access, identityService *iden
 	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&client).Error; err != nil {
 		return nil, err
 	}
-	if err := service.seedOIDCProviders(context.Background(), config.OIDCProviders); err != nil {
-		return nil, err
-	}
 	return service, nil
 }
 func isLoopback(host string) bool { ip := net.ParseIP(host); return ip != nil && ip.IsLoopback() }
@@ -129,8 +111,20 @@ func (s *Service) validateResource(resource string) error {
 	}
 	return fosite.ErrInvalidRequest.WithHint("resource must be the canonical API or remote MCP address of this instance")
 }
+
+// Enabled reads the shared policy on demand so every replica sees a committed change.
+func (s *Service) Enabled(ctx context.Context) (bool, error) {
+	policy, err := store.ReadInstancePolicy(s.db.WithContext(ctx))
+	return policy.OAuthEnabled, err
+}
+
 func (s *Service) checkGrant(tx *gorm.DB, grant grantRecord) error {
-	if grant.RevokedAt != nil || !grant.ExpiresAt.After(time.Now()) {
+	// Recheck both API/MCP bearer use and token exchanges, including existing grants.
+	policy, err := store.ReadInstancePolicy(tx)
+	if err != nil {
+		return err
+	}
+	if !policy.OAuthEnabled || grant.RevokedAt != nil || !grant.ExpiresAt.After(time.Now()) {
 		return authorization.ErrUnauthenticated
 	}
 	var user model.User

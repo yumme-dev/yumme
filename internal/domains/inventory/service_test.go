@@ -105,7 +105,7 @@ func TestInstanceManagementRejectsWorkspaceAdminAndAllowsPAT(t *testing.T) {
 	if _, err := env.service.CreateCluster(ctx, env.admin, ClusterInput{Name: "集群", WorkerID: "cluster", Capacity: 1}); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("空间管理员修改实例=%v", err)
 	}
-	if _, err := env.service.GetSetting(ctx, env.admin, model.SettingGroupRetention); !errors.Is(err, authorization.ErrDenied) {
+	if _, err := env.service.GetSetting(ctx, env.admin); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("空间管理员读取运行时设置=%v", err)
 	}
 	token := model.AccessToken{ID: "501", UserID: "101", Name: "管理员凭证", TokenHash: strings.Repeat("ab", 32), AuthVersion: 1, Scopes: authscope.AllBusinessScopes(), ExpiresAt: time.Now().Add(time.Hour)}

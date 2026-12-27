@@ -79,11 +79,18 @@ type RegistryPage struct {
 	NextCursor string         `json:"nextCursor,omitempty"`
 }
 
+// Require explicit switch presence so a partial update cannot disable login.
+type SettingInput struct {
+	AuditRetentionDays  int32
+	OAuthEnabled        *bool
+	OAuthOfflineMaxDays int32
+}
 type SettingView struct {
-	GroupKey  string         `json:"groupKey"`
-	Value     map[string]any `json:"value"`
-	Revision  int64          `json:"revision"`
-	UpdatedAt time.Time      `json:"updatedAt"`
+	OAuthEnabled        bool      `json:"oauthEnabled"`
+	OAuthOfflineMaxDays int32     `json:"oauthOfflineMaxDays"`
+	AuditRetentionDays  int32     `json:"auditRetentionDays"`
+	Revision            int64     `json:"revision"`
+	UpdatedAt           time.Time `json:"updatedAt"`
 }
 
 // RegistryCredential is handed to internal worker/build adapters only; it is

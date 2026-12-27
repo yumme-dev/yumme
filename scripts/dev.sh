@@ -8,7 +8,7 @@
 #
 # 每次运行依次做：
 #   1. 用 docker compose 启动 PostgreSQL、Redis、RustFS，并创建开发桶（可重复执行）；
-#   2. 首次运行生成四把独立密钥，连同本机开发配置写入 var/dev/config.yaml
+#   2. Generate one instance master key in var/dev/config.yaml on first run.
 #      （权限 0600；var/ 已被 .gitignore 忽略，不会入库）；
 #   3. 使用专用数据库 yumme_dev，不碰 compose 的默认库 demo。开发期迁移基线 migrations/*.sql
 #      会原地修改，内容与上次初始化时不同，就丢弃并重建该库，再迁移并创建管理员 admin；
@@ -79,11 +79,8 @@ start_infra() {
 }
 
 write_config() {
-  local session_key csrf_key master_key oauth_key
-  session_key=$(openssl rand -base64 32)
-  csrf_key=$(openssl rand -base64 32)
+  local master_key
   master_key=$(openssl rand -base64 32)
-  oauth_key=$(openssl rand -base64 32)
   (
     umask 077
     cat >"${config_file}" <<EOF
@@ -91,10 +88,7 @@ write_config() {
 # 丢失 master-key 后，专用库里已加密的数据无法解密；删除本文件会同时让专用库在下次启动时重建。
 database-url: "postgres://${pg_user}:${pg_user}@localhost:5432/${database}?sslmode=disable"
 redis-addr: "localhost:6379"
-session-key: "${session_key}"
-csrf-key: "${csrf_key}"
 master-key: "${master_key}"
-oauth-key: "${oauth_key}"
 object-store-endpoint: "http://127.0.0.1:9000"
 object-store-bucket: "yumme-source"
 object-store-access-key: "yumme-demo"

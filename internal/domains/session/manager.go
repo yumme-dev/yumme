@@ -2,8 +2,8 @@
 package session
 
 import (
+	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,8 +46,8 @@ type BearerAuthenticator func(context.Context, string, string) (authorization.Pr
 type Config struct {
 	RedisAddress   string
 	PublicBaseURL  string
-	CookieKey      string
-	CSRFKey        string
+	CookieKey      []byte
+	CSRFKey        []byte
 	AllowLocalHTTP bool
 	// BehindTLSProxy 声明公网入口由可信反向代理终止 HTTPS（docs/operations.md §4 部署形态）。
 	// 仅豁免 gorilla/csrf 的"请求必须为TLS"检查（该检查在此形态下必然误报）；
@@ -93,16 +93,10 @@ func New(config Config, service *identity.Service, access *authorization.Access)
 			return nil, errors.New("生产公开地址必须使用 HTTPS；仅显式开发模式允许本机 HTTP")
 		}
 	}
-	cookieKey, err := base64.StdEncoding.DecodeString(config.CookieKey)
-	if err != nil || len(cookieKey) != 32 {
-		return nil, errors.New("会话密钥必须为 Base64 编码的32字节随机值")
-	}
-	csrfKey, err := base64.StdEncoding.DecodeString(config.CSRFKey)
-	if err != nil || len(csrfKey) != 32 {
-		return nil, errors.New("CSRF密钥必须为 Base64 编码的32字节随机值")
-	}
-	if string(cookieKey) == string(csrfKey) {
-		return nil, errors.New("会话与CSRF密钥必须独立")
+	// Session middleware only receives its own derived keys, never the root.
+	cookieKey, csrfKey := bytes.Clone(config.CookieKey), bytes.Clone(config.CSRFKey)
+	if len(cookieKey) != 32 || len(csrfKey) != 32 || bytes.Equal(cookieKey, csrfKey) {
+		return nil, errors.New("会话与 CSRF 必须使用独立的 32 字节密钥")
 	}
 	redisURL := config.RedisAddress
 	if !strings.Contains(redisURL, "://") {

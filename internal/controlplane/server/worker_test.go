@@ -59,7 +59,7 @@ func TestWorkerRegistrationAndGatewayOnProductServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	secret := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
-	product, err := openWithDatabase(context.Background(), db, Config{RedisAddress: redis, PublicBaseURL: "http://127.0.0.1:8080", SessionKey: secret(51), CSRFKey: secret(52), MasterKey: secret(53), SourceStore: testkit.NewMemoryObjectStore(), WorkerCACertificatePath: caPath, WorkerCAPrivateKeyPath: caKeyPath, AllowLocalHTTP: true}, nil)
+	product, err := openWithDatabase(context.Background(), db, Config{RedisAddress: redis, PublicBaseURL: "http://127.0.0.1:8080", MasterKey: secret(53), SourceStore: testkit.NewMemoryObjectStore(), WorkerCACertificatePath: caPath, WorkerCAPrivateKeyPath: caKeyPath, AllowLocalHTTP: true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

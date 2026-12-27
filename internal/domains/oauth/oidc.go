@@ -104,6 +104,9 @@ func (s *Service) discoverOIDC(ctx context.Context, record *oidcProviderRecord) 
 // web login session — the resulting Principal is handed to the session layer
 // which establishes and rotates cookies.
 func (s *Service) StartOIDC(ctx context.Context, name, browserBinding string) (OIDCStart, error) {
+	if enabled, err := s.Enabled(ctx); err != nil || !enabled {
+		return OIDCStart{}, ErrOIDC
+	}
 	record, err := s.enabledOIDCProvider(ctx, name)
 	if err != nil || len(browserBinding) < 32 || len(browserBinding) > 1024 {
 		return OIDCStart{}, ErrOIDC
@@ -146,6 +149,9 @@ func (s *Service) StartOIDC(ctx context.Context, name, browserBinding string) (O
 // its identity binding; without auto-provisioning only explicitly bound
 // identities can log in.
 func (s *Service) CompleteOIDC(ctx context.Context, name, state, code, browserBinding string) (authorization.Principal, error) {
+	if enabled, err := s.Enabled(ctx); err != nil || !enabled {
+		return authorization.Principal{}, ErrOIDC
+	}
 	if len(state) > 1024 || len(code) == 0 || len(code) > 4096 || len(browserBinding) < 32 || len(browserBinding) > 1024 {
 		return authorization.Principal{}, ErrOIDC
 	}
@@ -209,6 +215,14 @@ func (s *Service) CompleteOIDC(ctx context.Context, name, state, code, browserBi
 	supplied := authorization.Principal{UserID: user.ID, AuthVersion: user.AuthVersion}
 	var result authorization.Principal
 	err = s.access.Do(ctx, supplied, false, func(tx *gorm.DB, current authorization.Principal) error {
+		// Re-check inside the transaction in case OAuth/OIDC was disabled mid-exchange.
+		policy, err := store.ReadInstancePolicy(tx)
+		if err != nil {
+			return err
+		}
+		if !policy.OAuthEnabled {
+			return ErrOIDC
+		}
 		if err := audit.Record(tx, current.UserID, "account.oidc.login", "user", current.UserID, nil, nil); err != nil {
 			return err
 		}
@@ -321,6 +335,14 @@ func (s *Service) provisionOIDCUser(ctx context.Context, provider *oidcProviderR
 func (s *Service) provisionOIDCUserOnce(ctx context.Context, provider *oidcProviderRecord, subject, username, email string) (model.User, error) {
 	var user model.User
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Prevent JIT provisioning if OAuth/OIDC was disabled during the IdP round-trip.
+		policy, err := store.ReadInstancePolicy(tx)
+		if err != nil {
+			return err
+		}
+		if !policy.OAuthEnabled {
+			return ErrOIDC
+		}
 		user = model.User{Username: username, Status: model.UserActive, AuthVersion: 1}
 		if err := tx.Create(&user).Error; err != nil {
 			if isUniqueViolation(err) {

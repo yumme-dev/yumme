@@ -94,12 +94,12 @@ message VerifyRegistryResponse {
   bool network_reachable = 5; bool authentication_accepted = 6; bool read_verified = 7;
 }
 
-// Runtime retention settings.
-message RuntimeSetting { string group_key = 1; string value_json = 2; int64 revision = 4; string updated_at = 5; }
-message GetRuntimeSettingRequest { string group_key = 1; }
+// Global administrators update the complete policy under one revision.
+message RuntimeSetting { int32 audit_retention_days = 1; bool oauth_enabled = 2; int32 oauth_offline_max_days = 3; int64 revision = 4; string updated_at = 5; }
+message GetRuntimeSettingRequest {}
 message GetRuntimeSettingResponse { RuntimeSetting setting = 1; }
 // Optimistic concurrency: expected_revision must match the stored revision.
-message UpdateRuntimeSettingRequest { string group_key = 1; string value_json = 2; int64 expected_revision = 5; }
+message UpdateRuntimeSettingRequest { int32 audit_retention_days = 1; optional bool oauth_enabled = 2; int32 oauth_offline_max_days = 3; int64 expected_revision = 5; }
 message UpdateRuntimeSettingResponse { RuntimeSetting setting = 1; }
 message ClusterMachine {
   string uid = 1; string name = 2; string os = 3; string arch = 4; string kubelet_version = 5;

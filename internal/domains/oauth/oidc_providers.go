@@ -3,7 +3,6 @@ package oauth
 import (
 	"context"
 	"errors"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,11 +42,6 @@ var oidcUsernamePattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,62}$`)
 func oidcProviderSecretIdentity(name string) string {
 	return "oidc-provider/" + name + "/client-secret"
 }
-
-// OIDCProviderConfig is the startup bootstrap seed shape. It remains accepted
-// for server wiring; rows are seeded once into oidc_providers and never
-// overwritten, so runtime edits survive restarts.
-type OIDCProviderConfig struct{ Name, Issuer, ClientID, ClientSecret, RedirectURI string }
 
 type OIDCProviderInput struct {
 	Name          string
@@ -135,42 +129,6 @@ func (c *oidcDiscoveryCache) evict(id int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.entries, id)
-}
-
-// validateOIDCConfig validates the startup bootstrap seed. RedirectURI is
-// accepted for server wiring compatibility but ignored: the redirect is always
-// derived from the public base URL (see oidcCallbackPath).
-func (s *Service) validateOIDCConfig(config OIDCProviderConfig) error {
-	if !providerNamePattern.MatchString(config.Name) || config.ClientID == "" || !s.trustedEndpoint(config.Issuer) {
-		return authorization.ErrInvalid
-	}
-	if config.RedirectURI != "" {
-		redirect, _ := url.Parse(config.RedirectURI)
-		if !strings.HasPrefix(config.RedirectURI, s.base+"/") || redirect.RawQuery != "" || redirect.Fragment != "" {
-			return authorization.ErrInvalid
-		}
-	}
-	return nil
-}
-
-// seedOIDCProviders upserts the bootstrap seed into oidc_providers (existing
-// rows are never overwritten). Startup fails loudly on invalid configuration
-// or when secrets cannot be encrypted.
-func (s *Service) seedOIDCProviders(ctx context.Context, configs []OIDCProviderConfig) error {
-	for _, config := range configs {
-		if err := s.validateOIDCConfig(config); err != nil {
-			return err
-		}
-		encrypted, err := s.encryptOIDCClientSecret(config.Name, config.ClientSecret)
-		if err != nil {
-			return err
-		}
-		record := oidcProviderRecord{Name: config.Name, DisplayName: config.Name, Issuer: config.Issuer, ClientID: config.ClientID, EncryptedClientSecret: encrypted, Scopes: slices.Clone(defaultOIDCScopes), Enabled: true}
-		if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&record).Error; err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (s *Service) validateOIDCProviderInput(input OIDCProviderInput) error {
@@ -403,6 +361,10 @@ func (s *Service) ListOIDCProviders(ctx context.Context, p authorization.Princip
 // ListPublicOIDCProviders is the unauthenticated login-page list: only enabled
 // providers and only display fields.
 func (s *Service) ListPublicOIDCProviders(ctx context.Context) ([]PublicOIDCProviderView, error) {
+	enabled, err := s.Enabled(ctx)
+	if err != nil || !enabled {
+		return nil, err
+	}
 	var records []oidcProviderRecord
 	if err := s.db.WithContext(ctx).Select("name", "display_name").Where("enabled = TRUE").Order("name ASC").Limit(64).Find(&records).Error; err != nil {
 		return nil, err

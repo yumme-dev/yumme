@@ -201,4 +201,19 @@ func TestOAuthAdminOIDCProviderHandlers(t *testing.T) {
 	if _, err := h.BindExternalIdentity(root, bindReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("无可用提供方绑定=%v", err)
 	}
+	// Even while external OAuth/OIDC login is disabled, admins can still bind
+	// identities using the omitted-provider fallback.
+	if _, err := h.CreateOIDCProvider(root, connect.NewRequest(&platformv1.CreateOIDCProviderRequest{Name: "corp-off", DisplayName: "Corp Off", Issuer: "https://off.example", ClientId: "off-client", ClientSecret: "secret", Enabled: true})); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'auth.oauth_enabled','false')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	publicDisabled, err := h.ListPublicOIDCProviders(context.Background(), connect.NewRequest(&platformv1.ListPublicOIDCProvidersRequest{}))
+	if err != nil || len(publicDisabled.Msg.GetProviders()) != 0 {
+		t.Fatalf("禁用登录时公开列表应为空=%#v,%v", publicDisabled.Msg.GetProviders(), err)
+	}
+	if _, err := h.BindExternalIdentity(root, bindReq); err != nil {
+		t.Fatalf("禁用登录时管理员省略提供方绑定应成功=%v", err)
+	}
 }

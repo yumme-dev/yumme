@@ -16,10 +16,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// Direct handler checks for the grouped runtime instance setting RPCs:
-// unconfigured groups read as empty with revision 0, writes create and bump
-// the revision, stale revisions abort, malformed value_json is rejected
-// before the domain, and non-admins are denied.
 func TestInventoryRuntimeSettingHandlers(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 	for _, value := range []any{&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true}, &model.User{ID: "102", Username: "admin", PasswordHash: "hash"}} {
@@ -39,43 +35,36 @@ func TestInventoryRuntimeSettingHandlers(t *testing.T) {
 	root := authorization.Principal{UserID: "101", AuthVersion: 1}
 	ctx := authorization.WithPrincipal(context.Background(), root)
 
-	initial, err := h.GetRuntimeSetting(ctx, connect.NewRequest(&platformv1.GetRuntimeSettingRequest{GroupKey: model.SettingGroupRetention}))
+	initial, err := h.GetRuntimeSetting(ctx, connect.NewRequest(&platformv1.GetRuntimeSettingRequest{}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	setting := initial.Msg.GetSetting()
-	if setting == nil || setting.GroupKey != model.SettingGroupRetention || setting.ValueJson == "" || setting.Revision != 0 {
+	if setting == nil || setting.AuditRetentionDays != 90 || setting.Revision != 0 {
 		t.Fatalf("未配置组读取=%#v", setting)
 	}
 
-	created, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `{"days":14}`, ExpectedRevision: 0}))
+	enabled := true
+	created, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{OauthEnabled: &enabled, OauthOfflineMaxDays: 15, AuditRetentionDays: 14, ExpectedRevision: 0}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.Msg.GetSetting().GetRevision() != 1 || created.Msg.GetSetting().GetValueJson() != `{"days":14}` {
+	if created.Msg.GetSetting().GetRevision() != 1 || created.Msg.GetSetting().GetAuditRetentionDays() != 14 {
 		t.Fatalf("创建响应=%#v", created.Msg.GetSetting())
 	}
 
 	// Non-admin writes are denied even though reads would be allowed by the
 	// RPC shape; the domain enforces instance admin on both.
 	regular := authorization.WithPrincipal(context.Background(), authorization.Principal{UserID: "102", AuthVersion: 1})
-	if _, err := h.UpdateRuntimeSetting(regular, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `{"days":7}`, ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err := h.UpdateRuntimeSetting(regular, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{OauthEnabled: &enabled, OauthOfflineMaxDays: 15, AuditRetentionDays: 7, ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("非管理员写入=%v", err)
 	}
 
-	// Stale optimistic revision aborts; malformed JSON is invalid argument.
-	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `{"days":30}`, ExpectedRevision: 0})); connect.CodeOf(err) != connect.CodeAborted {
+	// Stale optimistic revision aborts; out-of-range retention is invalid argument.
+	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{OauthEnabled: &enabled, OauthOfflineMaxDays: 15, AuditRetentionDays: 30, ExpectedRevision: 0})); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("过期修订=%v", err)
 	}
-	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: model.SettingGroupRetention, ValueJson: `not-json`, ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("非法value_json=%v", err)
-	}
-	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{GroupKey: "execution_policy", ValueJson: `{}`, ExpectedRevision: 0})); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("已移除的 execution_policy 分组应被拒绝=%v", err)
-	}
-
-	// Unknown group keys are invalid arguments.
-	if _, err := h.GetRuntimeSetting(ctx, connect.NewRequest(&platformv1.GetRuntimeSettingRequest{GroupKey: "no-such-group"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("未知组=%v", err)
+	if _, err := h.UpdateRuntimeSetting(ctx, connect.NewRequest(&platformv1.UpdateRuntimeSettingRequest{OauthEnabled: &enabled, OauthOfflineMaxDays: 15, AuditRetentionDays: 36501, ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("超出保留天数范围=%v", err)
 	}
 }

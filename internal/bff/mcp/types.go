@@ -37,6 +37,7 @@ type Config struct {
 	AuthenticatePAT Authenticate
 	// AuthenticateOAuth 验证 OAuth 访问令牌（实例未启用 OAuth 时可为 nil）。
 	AuthenticateOAuth Authenticate
+	OAuthEnabled      func(context.Context) (bool, error)
 	// 仅供显式指定本机 HTTP 的开发环境；生产地址必须使用 HTTPS。
 	AllowInsecureLoopback bool
 	// 请求和工具都有独立超时；超时不隐式取消已经持久化受理的任务。
@@ -181,8 +182,8 @@ type Inventory interface {
 	CreateRegistry(context.Context, authorization.Principal, inventory.RegistryInput) (inventory.RegistryView, error)
 	UpdateRegistry(context.Context, authorization.Principal, string, inventory.UpdateRegistryInput) (inventory.RegistryView, error)
 	VerifyRegistry(context.Context, authorization.Principal, string, int64, string) (inventory.RegistryView, inventory.RegistryProbeView, bool, error)
-	GetSetting(context.Context, authorization.Principal, string) (inventory.SettingView, error)
-	UpdateSetting(context.Context, authorization.Principal, string, map[string]any, int64) (inventory.SettingView, error)
+	GetSetting(context.Context, authorization.Principal) (inventory.SettingView, error)
+	UpdateSetting(context.Context, authorization.Principal, inventory.SettingInput, int64) (inventory.SettingView, error)
 	GetDomainTLSSecret(context.Context, authorization.Principal, string) (inventory.DomainTLSView, error)
 	SetDomainTLSSecret(context.Context, authorization.Principal, string, string) (inventory.DomainTLSView, error)
 }

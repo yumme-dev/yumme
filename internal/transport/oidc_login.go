@@ -34,16 +34,21 @@ type OIDCLogin struct {
 	service  *oauth.Service
 	sessions *session.Manager
 	secure   bool
-	enabled  bool
 }
 
-func NewOIDCLogin(service *oauth.Service, sessions *session.Manager, secure, enabled bool) *OIDCLogin {
-	return &OIDCLogin{service, sessions, secure, enabled}
+func NewOIDCLogin(service *oauth.Service, sessions *session.Manager, secure bool) *OIDCLogin {
+	return &OIDCLogin{service, sessions, secure}
 }
 
-func (h *OIDCLogin) Status(w http.ResponseWriter, _ *http.Request) {
+func (h *OIDCLogin) Status(w http.ResponseWriter, r *http.Request) {
+	enabled, err := h.service.Enabled(r.Context())
+	if err != nil {
+		http.Error(w, "无法读取授权策略", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]bool{"enabled": h.enabled})
+	_ = json.NewEncoder(w).Encode(map[string]bool{"enabled": enabled})
 }
 
 // resolveProvider returns the provider to log in with: an explicit name from
@@ -64,10 +69,6 @@ func (h *OIDCLogin) resolveProvider(r *http.Request, bodyProvider string) string
 }
 
 func (h *OIDCLogin) Start(w http.ResponseWriter, r *http.Request) {
-	if !h.enabled {
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
 	if r.Header.Get("Authorization") != "" {
 		w.WriteHeader(http.StatusForbidden)
 		return
@@ -118,10 +119,6 @@ func (h *OIDCLogin) Start(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *OIDCLogin) Callback(w http.ResponseWriter, r *http.Request) {
-	if !h.enabled {
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
 	if r.Header.Get("Authorization") != "" {
 		w.WriteHeader(http.StatusForbidden)
 		return

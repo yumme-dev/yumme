@@ -99,7 +99,9 @@ test("实例管理员经账户菜单进入全局管理并切换全部页签", as
     ["运行时设置", async () => {
       await expect(page.getByRole("heading", { name: "运行时设置" })).toBeVisible();
       await expect(page.getByLabel("审计事件保留天数")).toBeVisible();
-      await expect(page.getByRole("region", { name: "保留策略" })).toBeVisible();
+      await expect(page.getByRole("region", { name: "实例策略" })).toBeVisible();
+      await expect(page.getByRole("switch", { name: "允许 OAuth 授权与 OIDC 登录" })).toBeVisible();
+      await expect(page.getByLabel("离线授权天数上限")).toBeVisible();
     }],
     ["OAuth 客户端", async () => {
       await expect(page.getByRole("table", { name: "OAuth 客户端" })).toBeVisible();

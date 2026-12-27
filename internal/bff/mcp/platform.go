@@ -97,14 +97,11 @@ type registryVerifyInput struct {
 	ReadReference    string `json:"readReference,omitempty"`
 }
 
-type settingGetInput struct {
-	GroupKey string `json:"groupKey" jsonschema:"设置分组 retention"`
-}
-
 type settingUpdateInput struct {
-	GroupKey         string         `json:"groupKey" jsonschema:"设置分组 retention"`
-	Value            map[string]any `json:"value,omitempty" jsonschema:"审计保留天数 days，取值 1 到 36500"`
-	ExpectedRevision int64          `json:"expectedRevision" jsonschema:"乐观锁版本号，首建传 0"`
+	OAuthEnabled        *bool `json:"oauthEnabled" jsonschema:"是否允许 OAuth 授权与 OIDC 登录"`
+	OAuthOfflineMaxDays int32 `json:"oauthOfflineMaxDays" jsonschema:"新建离线授权天数上限（1～30）"`
+	AuditRetentionDays  int32 `json:"auditRetentionDays" jsonschema:"审计保留天数，取值 1 到 36500"`
+	ExpectedRevision    int64 `json:"expectedRevision" jsonschema:"乐观锁版本号，首建传 0"`
 }
 
 type domainTLSGetInput struct {
@@ -220,27 +217,21 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			}
 			return out, nil
 		})
-		typedTool(server, "runtime_setting_get", "读取审计保留天数（仅全局管理员）", annotations(true, false, true, false), func(ctx context.Context, in settingGetInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "runtime_setting_get", "读取实例审计和授权策略（仅全局管理员）", annotations(true, false, true, false), func(ctx context.Context, _ emptyInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			if strings.TrimSpace(in.GroupKey) == "" || len(in.GroupKey) > 64 {
-				return nil, toolError("INVALID_ARGUMENT", "设置分组无效")
-			}
-			out, err := s.services.Inventory.GetSetting(ctx, s.caller(ctx), strings.TrimSpace(in.GroupKey))
+			out, err := s.services.Inventory.GetSetting(ctx, s.caller(ctx))
 			if err != nil {
 				return nil, failure(err)
 			}
 			return out, nil
 		})
-		typedTool(server, "runtime_setting_update", "设置审计保留天数（仅全局管理员）", annotations(false, true, true, false), func(ctx context.Context, in settingUpdateInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "runtime_setting_update", "设置实例审计和授权策略（仅全局管理员）", annotations(false, true, true, false), func(ctx context.Context, in settingUpdateInput) (any, *sdk.CallToolResult) {
 			if err := s.checkAuth(ctx); err != nil {
 				return nil, err
 			}
-			if strings.TrimSpace(in.GroupKey) == "" || len(in.GroupKey) > 64 || in.ExpectedRevision < 0 {
-				return nil, toolError("INVALID_ARGUMENT", "设置分组或版本号无效")
-			}
-			out, err := s.services.Inventory.UpdateSetting(ctx, s.caller(ctx), strings.TrimSpace(in.GroupKey), in.Value, in.ExpectedRevision)
+			out, err := s.services.Inventory.UpdateSetting(ctx, s.caller(ctx), inventory.SettingInput{AuditRetentionDays: in.AuditRetentionDays, OAuthEnabled: in.OAuthEnabled, OAuthOfflineMaxDays: in.OAuthOfflineMaxDays}, in.ExpectedRevision)
 			if err != nil {
 				return nil, failure(err)
 			}

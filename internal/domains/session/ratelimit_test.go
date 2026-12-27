@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -33,7 +34,7 @@ func newRateLimitManager(t *testing.T, cidrs []string) *Manager {
 	}
 	manager, err := New(Config{
 		RedisAddress: address, PublicBaseURL: "https://yumme.example",
-		CookieKey: base64Key(), CSRFKey: base64CSRFKey(), TrustedProxyCIDRs: cidrs,
+		CookieKey: make([]byte, 32), CSRFKey: bytes.Repeat([]byte{1}, 32), TrustedProxyCIDRs: cidrs,
 	}, service, access)
 	if err != nil {
 		t.Fatal(err)
@@ -41,9 +42,6 @@ func newRateLimitManager(t *testing.T, cidrs []string) *Manager {
 	t.Cleanup(func() { _ = manager.Close() })
 	return manager
 }
-
-func base64Key() string     { return "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=" }
-func base64CSRFKey() string { return "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4enoxMjM0NTY=" }
 
 // randomAddress 返回 prefix 下随机的 IPv6 地址。频控键写在共享的 Redis 里，窗口长 15 分钟，
 // 用随机来源与账号让重复运行和并行的包互不干扰，不需要（也不应该）清空别人的键。

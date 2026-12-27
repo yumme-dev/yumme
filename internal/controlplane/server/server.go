@@ -3,7 +3,6 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -52,14 +51,7 @@ type Config struct {
 	DatabaseURL             string
 	RedisAddress            string
 	PublicBaseURL           string
-	SessionKey              string
-	CSRFKey                 string
 	MasterKey               string
-	OAuthKey                string
-	OAuthOfflineMaxDays     int
-	OIDCIssuer              string
-	OIDCClientID            string
-	OIDCClientSecret        string
 	WorkerCACertificatePath string
 	WorkerCAPrivateKeyPath  string
 	RegistryAuthHosts       map[string][]string
@@ -212,9 +204,10 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		_ = store.Close(db)
 		return nil, err
 	}
-	if config.MasterKey == config.SessionKey || config.MasterKey == config.CSRFKey {
+	authKeys, err := box.DeriveAuthKeys()
+	if err != nil {
 		_ = store.Close(db)
-		return nil, errors.New("主密钥不能与会话或CSRF密钥复用")
+		return nil, err
 	}
 	identityService, err := identity.NewService(db, access)
 	if err != nil {
@@ -243,17 +236,6 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		memory := victoria.NewMemoryStore(0)
 		logStore, metricStore = memory, memory
 	}
-	var oidcProviders []oauth.OIDCProviderConfig
-	if config.OIDCIssuer != "" || config.OIDCClientID != "" || config.OIDCClientSecret != "" {
-		if config.OAuthKey == "" || config.OIDCIssuer == "" || config.OIDCClientID == "" || config.OIDCClientSecret == "" {
-			_ = store.Close(db)
-			return nil, errors.New("启用外部 OIDC 需要提供 OAuth 密钥、Issuer、客户端 ID 和客户端密钥")
-		}
-		oidcProviders = []oauth.OIDCProviderConfig{{
-			Name: transport.ExternalOIDCProvider, Issuer: config.OIDCIssuer, ClientID: config.OIDCClientID, ClientSecret: config.OIDCClientSecret,
-			RedirectURI: strings.TrimRight(config.PublicBaseURL, "/") + transport.OIDCCallbackPath,
-		}}
-	}
 	// OAuth 资源登记校验依赖应用域存在性查询；先把不依赖会话与源码存储的领域
 	// 服务构造完成（均为 db+access+box 的纯构造），oauth.NewService 才能拿到
 	// 完整的 ApplicationLookup 实现。
@@ -271,27 +253,13 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	applicationService := application.NewService(db, access, deploymentService, buildService).WithConfigCloner(configService)
 	// Git 源域：db+access+box 纯构造，webhook URL 以 PUBLIC_BASE_URL 渲染。
 	gitSourceService := gitsource.NewService(db, access, box, strings.TrimRight(config.PublicBaseURL, "/"))
-	var oauthService *oauth.Service
-	var authenticateOAuth session.BearerAuthenticator
-	if config.OAuthKey != "" {
-		oauthKey, decodeErr := base64.StdEncoding.DecodeString(config.OAuthKey)
-		if decodeErr != nil || len(oauthKey) != 32 || config.OAuthKey == config.MasterKey || config.OAuthKey == config.SessionKey || config.OAuthKey == config.CSRFKey {
-			_ = store.Close(db)
-			return nil, errors.New("OAuth 密钥必须是独立的 Base64 编码32字节随机值")
-		}
-		// OAuth/OIDC consent requests, OIDC login state, and oidc_providers
-		// ciphertext live in the shared Redis client; single-replica builds
-		// without Redis fall back to the domain's in-process TTL table (same
-		// test semantics).
-		oauthService, err = oauth.NewService(db, access, identityService, oauth.Config{OfflineMaxDays: config.OAuthOfflineMaxDays, PublicBaseURL: config.PublicBaseURL, HMACSecret: oauthKey, AllowInsecureLoopback: config.AllowLocalHTTP, Redis: sharedRedis, Box: box, OIDCProviders: oidcProviders})
-		if err != nil {
-			_ = store.Close(db)
-			return nil, err
-		}
-		access.SetOAuthVerifier(oauthService.VerifyPrincipal)
-		authenticateOAuth = oauthService.Authenticate
+	oauthService, err := oauth.NewService(db, access, identityService, oauth.Config{PublicBaseURL: config.PublicBaseURL, HMACSecret: authKeys.OAuth, AllowInsecureLoopback: config.AllowLocalHTTP, Redis: sharedRedis, Box: box})
+	if err != nil {
+		_ = store.Close(db)
+		return nil, err
 	}
-	sessions, err := session.New(session.Config{RedisAddress: config.RedisAddress, PublicBaseURL: config.PublicBaseURL, CookieKey: config.SessionKey, CSRFKey: config.CSRFKey, AllowLocalHTTP: config.AllowLocalHTTP, BehindTLSProxy: config.BehindTLSProxy, TrustedProxyCIDRs: config.TrustedProxyCIDRs, OAuth: authenticateOAuth}, identityService, access)
+	access.SetOAuthVerifier(oauthService.VerifyPrincipal)
+	sessions, err := session.New(session.Config{RedisAddress: config.RedisAddress, PublicBaseURL: config.PublicBaseURL, CookieKey: authKeys.Session, CSRFKey: authKeys.CSRF, AllowLocalHTTP: config.AllowLocalHTTP, BehindTLSProxy: config.BehindTLSProxy, TrustedProxyCIDRs: config.TrustedProxyCIDRs, OAuth: oauthService.Authenticate}, identityService, access)
 	if err != nil {
 		_ = store.Close(db)
 		return nil, err
@@ -431,11 +399,9 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	mount(transport.NewBackupHandler(backupService, log, rpcOptions...))
 	mount(transport.NewCatalogHandler(transport.CatalogDeps{Workspaces: workspaceService, Applications: applicationService, RuntimeConfigs: configService, Deployments: deploymentService, Inventory: inventoryService, Catalog: catalogService}, log, rpcOptions...))
 	mount(transport.NewEnrollmentHandler(enrollmentService, log, rpcOptions...))
-	if oauthService != nil {
-		// 全局管理员专用 OAuth 客户端管理；oauthService 未装配（未配置 OAuthKey）时失败关闭不注册。
-		mount(transport.NewOAuthAdminHandler(oauthService, log, rpcOptions...))
-	}
-	oidcLogin := transport.NewOIDCLogin(oauthService, sessions, strings.HasPrefix(config.PublicBaseURL, "https://"), oauthService != nil)
+	// Management and revocation stay available while new sign-ins are suspended.
+	mount(transport.NewOAuthAdminHandler(oauthService, log, rpcOptions...))
+	oidcLogin := transport.NewOIDCLogin(oauthService, sessions, strings.HasPrefix(config.PublicBaseURL, "https://"))
 	// Git webhook 公共入口：token+HMAC 即凭证，运行在 Cookie 会话与 CSRF 之外，
 	// 由入口分流器在受保护路由之前直接接住（见下方 entry handler）。频控来源
 	// 地址与登录端点共用同一可信代理网段配置，代理后面的提供商不会全部挤在代理 IP。
@@ -453,16 +419,30 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	}
 	gitWebhook := transport.NewGitWebhookHandler(gitSourceService, buildService, db, log, webhookClientIPs).WithRedis(sharedRedis)
 	router.GET("/auth/oidc/status", gin.WrapF(oidcLogin.Status))
-	router.POST("/auth/oidc/start", gin.WrapF(oidcLogin.Start))
-	router.GET(transport.OIDCCallbackPath, gin.WrapF(oidcLogin.Callback))
-	if oauthService != nil {
-		router.GET("/.well-known/oauth-authorization-server", gin.WrapF(oauthService.Metadata))
-		router.GET("/oauth/authorize", gin.WrapF(authorizeEntrypoint(oauthService, sessions)))
-		router.GET("/oauth/consent", gin.WrapF(oauthService.Consent))
-		router.POST("/oauth/consent", gin.WrapF(consentHandler(oauthService)))
-		router.GET("/oauth/connections", gin.WrapF(connectionsHandler(oauthService)))
-		router.POST("/oauth/connections/revoke", gin.WrapF(connectionsHandler(oauthService)))
+	// Bind routes once. Check the database before each login or grant request.
+	requireOAuth := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			enabled, err := oauthService.Enabled(r.Context())
+			if err != nil {
+				http.Error(w, "无法读取授权策略", http.StatusServiceUnavailable)
+				return
+			}
+			if !enabled {
+				http.NotFound(w, r)
+				return
+			}
+			next(w, r)
+		}
 	}
+	tokenHandler := requireOAuth(oauthService.Token)
+	router.POST("/auth/oidc/start", gin.WrapF(requireOAuth(oidcLogin.Start)))
+	router.GET(transport.OIDCCallbackPath, gin.WrapF(requireOAuth(oidcLogin.Callback)))
+	router.GET("/.well-known/oauth-authorization-server", gin.WrapF(requireOAuth(oauthService.Metadata)))
+	router.GET("/oauth/authorize", gin.WrapF(requireOAuth(authorizeEntrypoint(oauthService, sessions))))
+	router.GET("/oauth/consent", gin.WrapF(requireOAuth(oauthService.Consent)))
+	router.POST("/oauth/consent", gin.WrapF(requireOAuth(consentHandler(oauthService))))
+	router.GET("/oauth/connections", gin.WrapF(connectionsHandler(oauthService)))
+	router.POST("/oauth/connections/revoke", gin.WrapF(connectionsHandler(oauthService)))
 	mcpServices := mcp.Services{
 		Identity:       identityService,
 		Workspaces:     workspaceService,
@@ -482,20 +462,13 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	if enrollmentService != nil {
 		mcpServices.Enrollment = enrollmentService
 	}
-	if oauthService != nil {
-		mcpServices.OAuthAdmin = oauthService
-		// OIDC 提供商现在持久化在 oidc_providers 表并支持运行期编辑，mcp 侧直接暴露
-		// oauth 服务的 CRUD（每次调用内部重查全局管理员权限）。
-		mcpServices.OIDCProviders = oidcProviderAdmin{service: oauthService}
-	}
-	var mcpOAuth mcp.Authenticate
-	if oauthService != nil {
-		mcpOAuth = oauthService.Authenticate
-	}
+	mcpServices.OAuthAdmin = oauthService
+	mcpServices.OIDCProviders = oidcProviderAdmin{service: oauthService}
 	remoteMCP, err := mcp.NewHTTPHandler(mcp.Config{
 		PublicBaseURL:         config.PublicBaseURL,
 		AuthenticatePAT:       identityService.AuthenticatePAT,
-		AuthenticateOAuth:     mcpOAuth,
+		AuthenticateOAuth:     oauthService.Authenticate,
+		OAuthEnabled:          oauthService.Enabled,
 		AllowInsecureLoopback: config.AllowLocalHTTP,
 	}, mcpServices)
 	if err != nil {
@@ -543,15 +516,13 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 			return
 		}
 		if r.Host == publicHost {
-			if oauthService != nil {
-				switch r.URL.Path {
-				case "/oauth/token":
-					oauthService.Token(w, r)
-					return
-				case "/oauth/revoke":
-					oauthService.Revoke(w, r)
-					return
-				}
+			switch r.URL.Path {
+			case "/oauth/token":
+				tokenHandler(w, r)
+				return
+			case "/oauth/revoke":
+				oauthService.Revoke(w, r)
+				return
 			}
 			if r.URL.Path == mcp.ResourcePath || r.URL.Path == mcp.MetadataPath {
 				remoteMCP.ServeHTTP(w, r)
@@ -749,29 +720,12 @@ func (s *Server) SweepTransient(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// auditRetentionDefault is the audit retention window when the instance has
-// not configured the retention group ("days" key), matching the retention
-// setting documented for the platform (90 days).
-const auditRetentionDefault = 90 * 24 * time.Hour
-
-// auditRetentionCutoff resolves the audit prune cutoff from the instance
-// retention setting; authorization-style "not configured" (no row) falls
-// back to the default window. Out-of-range values fall back to the default
-// as well so a corrupted setting cannot prune everything or nothing.
 func auditRetentionCutoff(ctx context.Context, db *gorm.DB, now time.Time) (time.Time, error) {
-	var row model.InstanceSetting
-	err := db.WithContext(ctx).First(&row, "group_key = ?", model.SettingGroupRetention).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return now.Add(-auditRetentionDefault), nil
-	}
+	setting, err := inventory.ReadSetting(db.WithContext(ctx))
 	if err != nil {
 		return time.Time{}, err
 	}
-	days := int(auditRetentionDefault / (24 * time.Hour))
-	if raw, ok := row.Value["days"].(float64); ok && raw >= 1 && raw <= 36500 {
-		days = int(raw)
-	}
-	return now.AddDate(0, 0, -days), nil
+	return now.AddDate(0, 0, -int(setting.AuditRetentionDays)), nil
 }
 
 // openSourceStore 返回源码归档使用的对象存储。注入的 SourceStore 原样使用；否则按

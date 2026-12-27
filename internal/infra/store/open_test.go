@@ -400,21 +400,148 @@ func TestAuditEventWritesNullActorAndObjectMetadata(t *testing.T) {
 	}
 }
 
-func TestInstanceSettingRoundTrip(t *testing.T) {
+func TestSettingRoundTrip(t *testing.T) {
 	db := openIsolatedStore(t)
-	setting := model.InstanceSetting{ID: "801", GroupKey: model.SettingGroupRetention, Value: map[string]any{"days": 4}}
-	if err := db.Create(&setting).Error; err != nil {
+	inst := model.Setting{ID: "801", ScopeType: model.SettingScopeInstance, ScopeID: 0, SettingKey: model.SettingKeyAuditRetentionDays, Value: "4"}
+	if err := db.Create(&inst).Error; err != nil {
 		t.Fatal(err)
 	}
-	var got model.InstanceSetting
+	var got model.Setting
 	if err := db.First(&got, "id = ?", "801").Error; err != nil {
 		t.Fatal(err)
 	}
-	if got.Revision != 1 || got.Value["days"] != float64(4) {
-		t.Fatalf("实例配置回读错误: revision=%d value=%#v", got.Revision, got.Value)
+	if got.Revision != 1 || got.ScopeType != model.SettingScopeInstance || got.ScopeID != 0 || got.SettingKey != model.SettingKeyAuditRetentionDays || got.Value != "4" {
+		t.Fatalf("unexpected setting round trip: %#v", got)
 	}
 
-	// group_key 唯一；同组重复插入必须被拒绝。
-	requirePostgresCode(t, db.Create(&model.InstanceSetting{ID: "802", GroupKey: model.SettingGroupRetention, Value: map[string]any{"days": 30}}).Error, "23505")
+	// Same key in a distinct WORKSPACE scope is allowed.
+	ws := model.Setting{ID: "802", ScopeType: model.SettingScopeWorkspace, ScopeID: 7, SettingKey: model.SettingKeyAuditRetentionDays, Value: "14"}
+	if err := db.Create(&ws).Error; err != nil {
+		t.Fatal(err)
+	}
 
+	// (scope_type, scope_id, setting_key) is unique; duplicate inserts must be rejected.
+	requirePostgresCode(t, db.Create(&model.Setting{ID: "803", ScopeType: model.SettingScopeInstance, ScopeID: 0, SettingKey: model.SettingKeyAuditRetentionDays, Value: "30"}).Error, "23505")
+}
+
+func TestReadInstancePolicyDefaultsPartialAndFailClosed(t *testing.T) {
+	db := openIsolatedStore(t)
+	defaults, err := ReadInstancePolicy(db)
+	if err != nil || defaults.AuditRetentionDays != 90 || !defaults.OAuthEnabled || defaults.OAuthOfflineMaxDays != 30 || defaults.Revision != 0 {
+		t.Fatalf("unexpected defaults: %+v, %v", defaults, err)
+	}
+	if err := db.Create(&model.Setting{ScopeType: model.SettingScopeInstance, ScopeID: 0, SettingKey: model.SettingKeyOAuthEnabled, Value: "false", Revision: 2}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// A workspace row sharing an instance-only key must never affect ReadInstancePolicy.
+	if err := db.Create(&model.Setting{ScopeType: model.SettingScopeWorkspace, ScopeID: 7, SettingKey: model.SettingKeyOAuthEnabled, Value: "true", Revision: 9}).Error; err != nil {
+		t.Fatal(err)
+	}
+	partial, err := ReadInstancePolicy(db)
+	if err != nil || partial.AuditRetentionDays != 90 || partial.OAuthEnabled || partial.OAuthOfflineMaxDays != 30 || partial.Revision != 2 {
+		t.Fatalf("unexpected partial policy: %+v, %v", partial, err)
+	}
+	if _, err := ParseInstancePolicy([]model.Setting{{ScopeType: model.SettingScopeWorkspace, ScopeID: 7, SettingKey: model.SettingKeyOAuthEnabled, Value: "true", Revision: 1}}); err == nil {
+		t.Fatal("non-instance scope row should be rejected by ParseInstancePolicy")
+	}
+	for _, tc := range []struct {
+		key, val string
+	}{
+		{model.SettingKeyOAuthEnabled, "maybe"},
+		{model.SettingKeyAuditRetentionDays, "0"},
+		{model.SettingKeyAuditRetentionDays, "36501"},
+		{model.SettingKeyOAuthOfflineMaxDays, "0"},
+		{model.SettingKeyOAuthOfflineMaxDays, "31"},
+	} {
+		if _, err := ParseInstancePolicy([]model.Setting{{ScopeType: model.SettingScopeInstance, ScopeID: 0, SettingKey: tc.key, Value: tc.val, Revision: 1}}); err == nil {
+			t.Fatalf("corrupted %s=%q should fail closed", tc.key, tc.val)
+		}
+	}
+}
+
+func TestResolveScopedSettingsInheritanceAndOverride(t *testing.T) {
+	db := openIsolatedStore(t)
+	specs := []SettingSpec{
+		{Key: "auth.oauth_enabled", DefaultValue: "true", MergeRule: SettingMergeInstanceOnly},
+		{Key: "build.timeout_sec", DefaultValue: "600", MergeRule: SettingMergeWorkspaceOverride},
+		{Key: "audit.retention_days", DefaultValue: "90", MergeRule: SettingMergeClampMax},
+	}
+
+	// 1. Defaults when no rows exist.
+	got, err := ResolveScopedSettings(db, 42, specs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range specs {
+		if got[spec.Key].Value != spec.DefaultValue || got[spec.Key].Source != SettingSourceDefault {
+			t.Fatalf("expected default for %s, got %+v", spec.Key, got[spec.Key])
+		}
+	}
+
+	// 2. Instance values override defaults.
+	for _, row := range []model.Setting{
+		{ScopeType: model.SettingScopeInstance, ScopeID: 0, SettingKey: "auth.oauth_enabled", Value: "false", Revision: 2},
+		{ScopeType: model.SettingScopeInstance, ScopeID: 0, SettingKey: "build.timeout_sec", Value: "900", Revision: 2},
+		{ScopeType: model.SettingScopeInstance, ScopeID: 0, SettingKey: "audit.retention_days", Value: "60", Revision: 2},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err = ResolveScopedSettings(db, 42, specs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["build.timeout_sec"].Value != "900" || got["build.timeout_sec"].Source != SettingSourceInstance {
+		t.Fatalf("expected instance value, got %+v", got["build.timeout_sec"])
+	}
+
+	// 3. Workspace sparse rows override or clamp per merge rule; instance-only ignores workspace.
+	wsOverride := model.Setting{ScopeType: model.SettingScopeWorkspace, ScopeID: 42, SettingKey: "build.timeout_sec", Value: "1200", Revision: 3}
+	for _, row := range []model.Setting{
+		{ScopeType: model.SettingScopeWorkspace, ScopeID: 42, SettingKey: "auth.oauth_enabled", Value: "true", Revision: 5},
+		wsOverride,
+		{ScopeType: model.SettingScopeWorkspace, ScopeID: 42, SettingKey: "audit.retention_days", Value: "30", Revision: 4},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err = ResolveScopedSettings(db, 42, specs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["auth.oauth_enabled"].Value != "false" || got["auth.oauth_enabled"].Source != SettingSourceInstance {
+		t.Fatalf("instance-only key must ignore workspace override: %+v", got["auth.oauth_enabled"])
+	}
+	if got["build.timeout_sec"].Value != "1200" || got["build.timeout_sec"].Source != SettingSourceWorkspace || got["build.timeout_sec"].Revision != 3 {
+		t.Fatalf("workspace override failed: %+v", got["build.timeout_sec"])
+	}
+	if got["audit.retention_days"].Value != "30" || got["audit.retention_days"].Source != SettingSourceWorkspace {
+		t.Fatalf("clamp max should pick smaller workspace value: %+v", got["audit.retention_days"])
+	}
+
+	// Larger workspace value cannot exceed the instance ceiling.
+	if err := db.Model(&model.Setting{}).Where("scope_type = ? AND scope_id = ? AND setting_key = ?", model.SettingScopeWorkspace, 42, "audit.retention_days").Update("value", "120").Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err = ResolveScopedSettings(db, 42, specs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["audit.retention_days"].Value != "60" || got["audit.retention_days"].Source != SettingSourceInstance {
+		t.Fatalf("clamp max must cap at instance value: %+v", got["audit.retention_days"])
+	}
+
+	// 4. Deleting the workspace override falls back to the instance value.
+	if err := db.Where("scope_type = ? AND scope_id = ? AND setting_key = ?", model.SettingScopeWorkspace, 42, "build.timeout_sec").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err = ResolveScopedSettings(db, 42, specs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["build.timeout_sec"].Value != "900" || got["build.timeout_sec"].Source != SettingSourceInstance {
+		t.Fatalf("reset to global failed: %+v", got["build.timeout_sec"])
+	}
 }

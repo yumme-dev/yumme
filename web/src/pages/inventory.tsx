@@ -14,6 +14,7 @@ import {
 import { OAuthAdminService, type OIDCProvider } from "../gen/platform/v1/oauth_admin_pb";
 import { errorMessage, platform } from "../lib/platform";
 import { invalidateMethods, useRPC } from "../lib/queries";
+import { publicOIDCProvidersOptions } from "../session";
 import { activeStatusMeta, nodeStatusMeta } from "../lib/status";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -653,7 +654,11 @@ export function OIDCProvidersPage() {
     setEnabled(provider.enabled);
     setEditing(provider);
   };
-  const refresh = () => invalidateMethods(client, ["ListOIDCProviders", "ListPublicOIDCProviders", "ListAuditEvents"]);
+  const refresh = () =>
+    Promise.all([
+      invalidateMethods(client, ["ListOIDCProviders", "ListAuditEvents"]),
+      client.invalidateQueries({ queryKey: publicOIDCProvidersOptions.queryKey }),
+    ]);
 
   return (
     <div className="stack">
@@ -887,43 +892,41 @@ export function OIDCProvidersPage() {
   );
 }
 
-function parseRetentionDays(raw: string | undefined): string {
-  try {
-    const parsed: unknown = JSON.parse(raw || "{}");
-    if (parsed && typeof parsed === "object" && "days" in parsed) {
-      const value = (parsed as { days?: unknown }).days;
-      if (value != null) return String(value);
-    }
-  } catch {
-    // Fall back to the default retention period if stored JSON is malformed.
-  }
-  return "90";
-}
-
-function RetentionEditor({ setting }: { setting?: RuntimeSetting }) {
+function RuntimeSettingsEditor({ setting }: { setting: RuntimeSetting }) {
   const client = useQueryClient();
-  const initial = parseRetentionDays(setting?.valueJson);
-  const [days, setDays] = useState(initial);
+  const [days, setDays] = useState(String(setting.auditRetentionDays));
+  const [enabled, setEnabled] = useState(setting.oauthEnabled);
+  const [offlineDays, setOfflineDays] = useState(String(setting.oauthOfflineMaxDays));
   const [saving, setSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [error, setError] = useState("");
-  const valid = /^\d+$/.test(days) && Number(days) >= 1 && Number(days) <= 36500;
-  const dirty = !justSaved && days !== initial;
+  const auditValid = /^\d+$/.test(days) && Number(days) >= 1 && Number(days) <= 36500;
+  const offlineValid = /^\d+$/.test(offlineDays) && Number(offlineDays) >= 1 && Number(offlineDays) <= 30;
+  const dirty = !justSaved && (
+    days !== String(setting.auditRetentionDays) ||
+    enabled !== setting.oauthEnabled ||
+    offlineDays !== String(setting.oauthOfflineMaxDays)
+  );
   const navigation = useBlocker({ shouldBlockFn: () => dirty, enableBeforeUnload: dirty, withResolver: true });
 
   async function save() {
-    if (!valid || saving) return;
+    if (!auditValid || !offlineValid || !dirty || saving) return;
     setSaving(true);
     setError("");
     try {
       await platform.inventory.updateRuntimeSetting({
-        groupKey: "retention",
-        valueJson: JSON.stringify({ days: Number(days) }),
-        expectedRevision: setting?.revision ?? 0n,
+        auditRetentionDays: Number(days),
+        oauthEnabled: enabled,
+        oauthOfflineMaxDays: Number(offlineDays),
+        expectedRevision: setting.revision,
       });
       setJustSaved(true);
-      toast.success("保留策略已保存。");
-      await invalidateMethods(client, ["GetRuntimeSetting", "ListAuditEvents"]);
+      toast.success("运行时设置已保存。");
+      await Promise.all([
+        invalidateMethods(client, ["GetRuntimeSetting", "ListAuditEvents"]),
+        client.invalidateQueries({ queryKey: ["external-login-enabled"] }),
+        client.invalidateQueries({ queryKey: publicOIDCProvidersOptions.queryKey }),
+      ]);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -932,7 +935,7 @@ function RetentionEditor({ setting }: { setting?: RuntimeSetting }) {
   }
 
   return (
-    <section aria-label="保留策略" className="stack rounded-lg border p-4">
+    <section aria-label="实例策略" className="stack rounded-lg border p-4">
       <Dialog open={navigation.status === "blocked"} onOpenChange={(open) => !open && navigation.reset?.()}>
         <DialogContent className="w-[calc(100%-2rem)]">
           <DialogHeader>
@@ -949,37 +952,72 @@ function RetentionEditor({ setting }: { setting?: RuntimeSetting }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-medium">保留策略</h3>
-        <span className="text-xs text-muted-foreground">修订 v{setting?.revision.toString() ?? "0"}</span>
-      </div>
-      <Label htmlFor="audit-days">审计事件保留天数</Label>
-      <Input id="audit-days" inputMode="numeric" className="max-w-xs" disabled={saving} value={days}
-        aria-invalid={!valid} onChange={(event) => {
-          setJustSaved(false);
-          setDays(event.target.value);
-        }} />
-      <p className="text-sm text-muted-foreground">默认保留 90 天。缩短期限后，定期清理任务会永久删除超期的审计事件。</p>
-      {!valid && <Notice tone="warning">请输入 1 到 36500 之间的整数。</Notice>}
-      {error && <Notice tone="error">{error}</Notice>}
-      <div><Button disabled={!valid || saving || days === initial} onClick={() => void save()}>保存保留策略</Button></div>
+      <form
+        className="stack"
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-medium">登录与授权</h3>
+          <span className="text-xs text-muted-foreground">修订 v{setting.revision.toString()}</span>
+        </div>
+        <div className="flex items-center justify-between gap-3">
+          <Label htmlFor="oauth-enabled">允许 OAuth 授权与 OIDC 登录</Label>
+          <Switch id="oauth-enabled" checked={enabled} disabled={saving}
+            onCheckedChange={(value) => { setEnabled(value); setJustSaved(false); }} />
+        </div>
+        <p className="text-sm text-muted-foreground">
+          关闭后暂停外部登录和 OAuth 令牌访问。本地账号和个人访问令牌（PAT）仍可使用。
+        </p>
+        {!enabled && setting.oauthEnabled && (
+          <Notice tone="warning">保存前请确认有可用的本地管理员账号。重新开启后，未过期且未撤销的授权可继续使用。</Notice>
+        )}
+        <div className="space-y-2">
+          <div className="flex items-center">
+            <Label htmlFor="offline-limit">离线授权天数上限</Label>
+            <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
+          </div>
+          <Input id="offline-limit" inputMode="numeric" className="max-w-xs" disabled={saving} value={offlineDays}
+            aria-invalid={!offlineValid} aria-describedby={offlineValid ? "offline-hint" : "offline-error"}
+            onChange={(event) => { setJustSaved(false); setOfflineDays(event.target.value); }} />
+          {!offlineValid && <p className="text-sm text-destructive" role="alert" id="offline-error">离线授权天数上限请输入 1～30 的整数。</p>}
+          <p id="offline-hint" className="text-sm text-muted-foreground">默认 30 天。新授权按保存后的上限执行，已有授权的到期时间保持不变。</p>
+        </div>
+        <div className="space-y-2 border-t pt-4">
+          <h3 className="font-medium">审计</h3>
+          <div className="flex items-center">
+            <Label htmlFor="audit-days">审计事件保留天数</Label>
+            <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
+          </div>
+          <Input id="audit-days" inputMode="numeric" className="max-w-xs" disabled={saving} value={days}
+            aria-invalid={!auditValid} aria-describedby={auditValid ? "audit-hint" : "audit-error"}
+            onChange={(event) => { setJustSaved(false); setDays(event.target.value); }} />
+          {!auditValid && <p className="text-sm text-destructive" role="alert" id="audit-error">审计事件保留天数请输入 1～36500 的整数。</p>}
+          <p id="audit-hint" className="text-sm text-muted-foreground">默认保留 90 天。缩短期限后，下次清理将永久删除超期事件。</p>
+        </div>
+        {error && <Notice tone="error">{error}</Notice>}
+        <div><Button type="submit" disabled={!auditValid || !offlineValid || saving || !dirty}>保存设置</Button></div>
+      </form>
     </section>
   );
 }
 
 export function RuntimeSettingsPage() {
-  const query = useRPC(InventoryService.method.getRuntimeSetting, { groupKey: "retention" });
+  const query = useRPC(InventoryService.method.getRuntimeSetting, {});
 
   return (
     <div className="stack max-w-3xl">
       <div>
         <h2 className="text-lg font-semibold">运行时设置</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          设置本实例的审计事件保留期限。
+          设置适用于整个实例，保存后无需重启。
         </p>
       </div>
       <QueryState query={query}>
-        {query.data && <RetentionEditor key={query.data.setting?.revision.toString()} setting={query.data.setting} />}
+        {query.data?.setting && <RuntimeSettingsEditor key={query.data.setting.revision.toString()} setting={query.data.setting} />}
       </QueryState>
     </div>
   );

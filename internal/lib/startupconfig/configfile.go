@@ -1,7 +1,7 @@
 // Package startupconfig 负责配置文件加载与优先级归并。同一配置项的读取优先级固定为：
 // 显式命令行参数 > 配置文件 > 环境变量 > 内置默认值。
 // 配置文件承接"启动时加载且运行中不可变"的那一层（AGENTS.md 配置分层），
-// 运行中可修改的参数仍走数据库 instance_settings，本文件不涉及。
+// Runtime-mutable policies live in the database settings table and are not handled here.
 package startupconfig
 
 import (
@@ -71,8 +71,7 @@ func loadConfigSettings(path string) (map[string]any, error) {
 	return settings, nil
 }
 
-// envKeyReplacer 是统一的 viper 环境变量键映射：kebab-case flag 名转大写下划线
-// 环境变量名（session-key → SESSION_KEY）。
+// Map kebab-case flags to environment variables, e.g. master-key to MASTER_KEY.
 func envKeyReplacer() *strings.Replacer {
 	return strings.NewReplacer("-", "_")
 }

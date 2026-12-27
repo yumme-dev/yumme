@@ -145,3 +145,36 @@ func TestInstanceDataKeyDerivesDeterministicFieldCipher(t *testing.T) {
 		t.Fatalf("解密失败: %v", err)
 	}
 }
+
+func TestAuthKeysStableAndSeparated(t *testing.T) {
+	first := newInstanceTestBox(t, 1)
+	restarted := newInstanceTestBox(t, 1)
+	derive := func(b *SecretBox) [][]byte {
+		t.Helper()
+		keys, err := b.DeriveAuthKeys()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return [][]byte{keys.Session, keys.CSRF, keys.OAuth}
+	}
+	// Encrypt before deriving authentication keys to check the storage key remains unchanged.
+	ciphertext, err := first.Encrypt([]byte("payload"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, after, other := derive(first), derive(restarted), derive(newInstanceTestBox(t, 2))
+	for i, k := range keys {
+		if len(k) != 32 || !bytes.Equal(k, after[i]) || bytes.Equal(k, other[i]) || bytes.Equal(k, first.masterKey) {
+			t.Fatalf("unexpected derivation for key %d", i)
+		}
+		for _, prior := range keys[:i] {
+			if bytes.Equal(k, prior) {
+				t.Fatal("authentication purposes share a key")
+			}
+		}
+	}
+	plain, err := restarted.Decrypt(ciphertext, "test")
+	if err != nil || string(plain) != "payload" {
+		t.Fatal("stored ciphertext did not survive restart")
+	}
+}

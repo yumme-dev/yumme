@@ -41,7 +41,7 @@ func TestOIDCLoginResolveProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewOIDCLogin(service, nil, true, true)
+	h := NewOIDCLogin(service, nil, true)
 	empty := httptest.NewRequest("POST", "/auth/oidc/start", nil)
 	if got := h.resolveProvider(empty, ""); got != "" {
 		t.Fatalf("无提供方时应返回空串，得到 %q", got)

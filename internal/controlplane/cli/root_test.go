@@ -35,17 +35,52 @@ func TestServeObjectStoreFlagsAndEnvironment(t *testing.T) {
 	}
 }
 
-func TestOfflineLimit(t *testing.T) {
-	t.Setenv("OAUTH_OFFLINE_MAX_DAYS", "7")
-	serve, _, err := NewRoot(nil, nil).Find([]string{"serve"})
-	if err != nil || serve.Flags().Lookup("oauth-offline-max-days").DefValue != "7" {
-		t.Fatal("missing offline limit")
+func TestServeMaintenanceFlags(t *testing.T) {
+	t.Setenv("MASTER_KEY", "test-environment-value")
+	root, cfg := newRootWithConfig(nil, nil)
+	serve, _, err := root.Find([]string{"serve"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, value := range []string{"0", "31", "bad"} {
-		cmd := NewRoot(nil, nil)
-		cmd.SetArgs([]string{"serve", "--oauth-offline-max-days", value})
-		if err := cmd.Execute(); err == nil || err.Error() != "oauth-offline-max-days 必须是 1～30 的整数" {
-			t.Fatalf("invalid limit %s: %v", value, err)
+	flags := serve.Flags()
+	if flags.Lookup("master-key") == nil || flags.Lookup("master-key").DefValue != "" {
+		t.Fatal("master key must not appear in flag defaults")
+	}
+	if got := cfg.GetString("master-key"); got != "test-environment-value" {
+		t.Fatalf("expected MASTER_KEY from env, got %q", got)
+	}
+	for _, old := range []string{"session-key", "csrf-key", "oauth-key", "oauth-enabled", "oauth-offline-max-days", "oidc-issuer", "oidc-client-id", "oidc-client-secret"} {
+		if flags.Lookup(old) != nil {
+			t.Fatalf("unexpected flag %s", old)
 		}
+	}
+
+	// Config file overrides environment variable.
+	rootFile, cfgFile := newRootWithConfig(nil, map[string]any{"master-key": "from-file"})
+	serveFile, _, err := rootFile.Find([]string{"serve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rootFile.PersistentPreRunE(serveFile, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfgFile.GetString("master-key"); got != "from-file" {
+		t.Fatalf("expected config file to beat env, got %q", got)
+	}
+
+	// Explicit CLI flag overrides both config file and environment variable.
+	rootFlag, cfgFlag := newRootWithConfig(nil, map[string]any{"master-key": "from-file"})
+	serveFlag, _, err := rootFlag.Find([]string{"serve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := serveFlag.Flags().Set("master-key", "from-flag"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rootFlag.PersistentPreRunE(serveFlag, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfgFlag.GetString("master-key"); got != "from-flag" {
+		t.Fatalf("expected CLI flag to beat config file and env, got %q", got)
 	}
 }

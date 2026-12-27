@@ -3,7 +3,7 @@
 # 未显式指定时依次查找 ./config.yaml、/etc/yumme/config.yaml。
 # 优先级：显式命令行参数 > 本配置文件 > 环境变量 > 内置默认值。
 # 键名与命令行 flag 一致（kebab-case，连接符转下划线即为环境变量名）。
-# 含密钥的文件权限建议 0600。运行中可修改的参数不在此文件（走数据库 instance_settings）。
+# 含密钥的文件权限建议 0600。此文件仅供维护方配置，修改后需重启。
 
 # ---- 数据库与缓存（启动时加载，改后需重启） ----
 database-url: "postgres://demo:demo@localhost:5432/demo?sslmode=disable"
@@ -20,9 +20,9 @@ worker-addr: "127.0.0.1:8443"        # worker mTLS 网关
 # 只列反向代理自身的地址（单机写 /32 或 /128），不要写客户端所在的网段；前缀长度 0 会被拒绝。
 # trusted-proxy-cidrs: ["10.0.1.5/32"]
 
-# ---- 密钥（三把必须互相独立，Base64 编码 32 字节；master-key 必须随数据库备份） ----
-# session-key: ""
-# csrf-key: ""
+# ---- 实例主密钥（Base64 编码的 32 字节随机值，推荐通过 MASTER_KEY 注入） ----
+# 所有副本必须使用同一主密钥。请单独安全备份，恢复数据库时必须使用原值。
+# 会话、CSRF 和 OAuth 密钥按用途自动派生。
 # master-key: ""
 
 # ---- 公开站点 ----
@@ -37,18 +37,8 @@ worker-addr: "127.0.0.1:8443"        # worker mTLS 网关
 # object-store-bucket: "yumme-source"
 # object-store-region: "us-east-1"          # 默认值，RustFS 不校验区域
 
-# ---- OAuth（留空关闭 OAuth 与远端 MCP） ----
-# oauth-key: ""
-# 新建 OAuth 离线授权的有效期上限（1～30 天）
-# oauth-offline-max-days: 30
-
-# ---- 外部 OIDC 登录（可选引导种子，依赖 oauth-key） ----
-# 运行期的 OIDC 身份源由全局管理员在控制台增删改：多身份源、存数据库 oidc_providers 表，免重启即时生效。
-# 这组启动参数仅作为首组身份源的引导种子：三者必须同时提供（只配其一会启动失败），供首次部署免进控制台直接启用团队登录。
-# 供应方回调须使用公开站点根地址加 /auth/oidc/callback。
-# oidc-issuer: "https://identity.example.com"
-# oidc-client-id: ""
-# oidc-client-secret: ""
+# 全局管理员在「全局管理 → 运行时设置」调整 OAuth 与 OIDC 开关、离线授权上限和审计保留天数。
+# 身份源在「全局管理」中单独维护。上述配置保存到数据库，各副本无需重启。
 
 # ---- worker 网关 TLS（留空禁用登记） ----
 # worker-ca-cert: "/etc/yumme/worker-ca.crt"
@@ -77,6 +67,10 @@ worker-addr: "127.0.0.1:8443"        # worker mTLS 网关
 # behind-tls-proxy: false
 # 托管控制面版（控制面与客户集群分离）可设为 true 关闭「全局管理 → 系统状态」入口：
 # disable-system-status: false
+# 自升级镜像仓库前缀，留空使用 ghcr.io/yumme-dev。
+# upgrade-image-prefix: ""
+# 离线部署可关闭在线检查，仍允许手动升级。
+# disable-upgrade-check: false
 
 # ---- 仅开发开关（生产禁止开启） ----
 # allow-local-http: false

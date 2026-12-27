@@ -11,16 +11,15 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	"github.com/yumme-dev/yumme/internal/controlplane/server"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/identity"
-	"github.com/yumme-dev/yumme/internal/domains/oauth"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/lib/buildinfo"
 	"github.com/yumme-dev/yumme/internal/lib/observability"
@@ -39,13 +38,17 @@ func Execute(ctx context.Context, args []string, assets fs.FS) error {
 }
 
 func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
+	root, _ := newRootWithConfig(assets, settings)
+	return root
+}
+
+func newRootWithConfig(assets fs.FS, settings map[string]any) (*cobra.Command, *viper.Viper) {
 	root, config := startupconfig.NewCommand("yumme-server", "Yumme 控制面", settings)
 	root.Version = buildinfo.String()
 	config.SetDefault("database-url", "postgres://demo:demo@localhost:5432/demo?sslmode=disable")
 	config.SetDefault("redis-addr", "localhost:6379")
 	config.SetDefault("public-addr", "127.0.0.1:8080")
 	config.SetDefault("admin-addr", "127.0.0.1:8082")
-	config.SetDefault("oauth-offline-max-days", oauth.MaxOfflineDays)
 	config.SetDefault("worker-addr", "127.0.0.1:8443")
 	root.PersistentFlags().String("database-url", config.GetString("database-url"), "PostgreSQL 连接地址")
 	_ = config.BindPFlag("database-url", root.PersistentFlags().Lookup("database-url"))
@@ -90,10 +93,6 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 	_ = initAdmin.MarkFlagRequired("username")
 	admin.AddCommand(initAdmin, newBootstrapClusterCommand(config), newAdminHtpasswdCommand())
 	serve := &cobra.Command{Use: "serve", Short: "启动正式产品控制面", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		maxDays, err := strconv.Atoi(config.GetString("oauth-offline-max-days"))
-		if err != nil || maxDays < 1 || maxDays > oauth.MaxOfflineDays {
-			return errors.New("oauth-offline-max-days 必须是 1～30 的整数")
-		}
 		obs, err := observability.Start(cmd.Context(), observability.Options{ServiceName: "yumme-control-plane", OTLPEndpoint: config.GetString("otel-endpoint"), MetricsPull: config.GetBool("metrics-pull"), LogLevel: config.GetString("log-level")})
 		if err != nil {
 			return err
@@ -105,7 +104,7 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 			defer cancel()
 			_ = obs.Shutdown(shutdownCtx)
 		}()
-		product, err := server.Open(cmd.Context(), server.Config{DatabaseURL: config.GetString("database-url"), RedisAddress: config.GetString("redis-addr"), PublicBaseURL: config.GetString("public-base-url"), SessionKey: config.GetString("session-key"), CSRFKey: config.GetString("csrf-key"), MasterKey: config.GetString("master-key"), OAuthKey: config.GetString("oauth-key"), OAuthOfflineMaxDays: maxDays, OIDCIssuer: config.GetString("oidc-issuer"), OIDCClientID: config.GetString("oidc-client-id"), OIDCClientSecret: config.GetString("oidc-client-secret"), ObjectStoreEndpoint: config.GetString("object-store-endpoint"), ObjectStoreBucket: config.GetString("object-store-bucket"), ObjectStoreRegion: config.GetString("object-store-region"), ObjectStoreAccessKey: config.GetString("object-store-access-key"), ObjectStoreSecretKey: config.GetString("object-store-secret-key"), VictoriaLogsURL: config.GetString("victoria-logs-url"), VictoriaMetricsURL: config.GetString("victoria-metrics-url"), VictoriaToken: config.GetString("victoria-token"), WorkerCACertificatePath: config.GetString("worker-ca-cert"), WorkerCAPrivateKeyPath: config.GetString("worker-ca-key"), AllowLocalHTTP: config.GetBool("allow-local-http"), BehindTLSProxy: config.GetBool("behind-tls-proxy"), DisableSystemStatus: config.GetBool("disable-system-status"), UpgradeImagePrefix: config.GetString("upgrade-image-prefix"), UpgradeCheckDisabled: config.GetBool("disable-upgrade-check"), TrustedProxyCIDRs: config.GetStringSlice("trusted-proxy-cidrs"), Obs: obs}, assets)
+		product, err := server.Open(cmd.Context(), server.Config{DatabaseURL: config.GetString("database-url"), RedisAddress: config.GetString("redis-addr"), PublicBaseURL: config.GetString("public-base-url"), MasterKey: config.GetString("master-key"), ObjectStoreEndpoint: config.GetString("object-store-endpoint"), ObjectStoreBucket: config.GetString("object-store-bucket"), ObjectStoreRegion: config.GetString("object-store-region"), ObjectStoreAccessKey: config.GetString("object-store-access-key"), ObjectStoreSecretKey: config.GetString("object-store-secret-key"), VictoriaLogsURL: config.GetString("victoria-logs-url"), VictoriaMetricsURL: config.GetString("victoria-metrics-url"), VictoriaToken: config.GetString("victoria-token"), WorkerCACertificatePath: config.GetString("worker-ca-cert"), WorkerCAPrivateKeyPath: config.GetString("worker-ca-key"), AllowLocalHTTP: config.GetBool("allow-local-http"), BehindTLSProxy: config.GetBool("behind-tls-proxy"), DisableSystemStatus: config.GetBool("disable-system-status"), UpgradeImagePrefix: config.GetString("upgrade-image-prefix"), UpgradeCheckDisabled: config.GetBool("disable-upgrade-check"), TrustedProxyCIDRs: config.GetStringSlice("trusted-proxy-cidrs"), Obs: obs}, assets)
 		if err != nil {
 			return err
 		}
@@ -191,12 +190,6 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 	}}
 	for _, flag := range []struct{ name, description string }{
 		{"redis-addr", "Redis 地址或 redis(s) URL"}, {"public-addr", "HTTP 监听地址"}, {"public-base-url", "明确的公开站点根 URL，不从请求头推断"},
-		{"session-key", "Base64 编码32字节会话密钥（推荐使用环境变量）"}, {"csrf-key", "独立的Base64编码32字节CSRF密钥（推荐使用环境变量）"},
-		{"master-key", "独立的Base64编码32字节秘密加密主密钥（推荐使用环境变量）"},
-		{"oauth-offline-max-days", "OAuth 离线授权天数上限（1～30）"},
-		{"oauth-key", "独立的Base64编码32字节OAuth密钥，留空时关闭OAuth及远程MCP"},
-		{"oidc-issuer", "团队登录的 OIDC Issuer URL"}, {"oidc-client-id", "外部 OIDC 客户端 ID"},
-		{"oidc-client-secret", "外部 OIDC 客户端密钥（推荐配置文件或环境变量）"},
 		{"object-store-endpoint", "S3 兼容对象存储（默认 RustFS）的 API 根地址，保存源码归档；必须 HTTPS，--allow-local-http 仅放行回环地址"},
 		{"object-store-bucket", "保存源码归档的桶，必须预先创建"},
 		{"object-store-region", "签名区域，默认 us-east-1（RustFS 不校验）"},
@@ -216,6 +209,9 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 		serve.Flags().String(flag.name, config.GetString(flag.name), flag.description)
 		_ = config.BindPFlag(flag.name, serve.Flags().Lookup(flag.name))
 	}
+	// Keep the root out of generated help text even when MASTER_KEY is set.
+	serve.Flags().String("master-key", "", "Base64 编码的 32 字节实例主密钥，推荐使用 MASTER_KEY 环境变量")
+	_ = config.BindPFlag("master-key", serve.Flags().Lookup("master-key"))
 	serve.Flags().Bool("allow-local-http", false, "仅开发时允许回环地址HTTP，生产必须HTTPS")
 	_ = config.BindPFlag("allow-local-http", serve.Flags().Lookup("allow-local-http"))
 	serve.Flags().Bool("metrics-pull", config.GetBool("metrics-pull"), "在管理端口暴露 /metrics 供 Prometheus 抓取（pull 通道）")
@@ -234,7 +230,7 @@ func NewRoot(assets fs.FS, settings map[string]any) *cobra.Command {
 	}}
 	root.AddCommand(migrate, admin, serve, versionCmd)
 	root.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
-	return root
+	return root, config
 }
 
 func readPassword(cmd *cobra.Command, fromStdin bool) (string, error) {

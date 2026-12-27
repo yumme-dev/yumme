@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,8 +22,8 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/identity"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
-	"github.com/yumme-dev/yumme/internal/lib/authscope"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/lib/authscope"
 )
 
 type sessionFixture struct {
@@ -58,8 +57,8 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 	server := httptest.NewUnstartedServer(nil)
 	manager, err := New(Config{
 		RedisAddress: address, PublicBaseURL: "http://" + server.Listener.Addr().String(), AllowLocalHTTP: true,
-		CookieKey: base64.StdEncoding.EncodeToString([]byte("12345678901234567890123456789012")),
-		CSRFKey:   base64.StdEncoding.EncodeToString([]byte("abcdefghijklmnopqrstuvwxzy123456")),
+		CookieKey: []byte("12345678901234567890123456789012"),
+		CSRFKey:   []byte("abcdefghijklmnopqrstuvwxzy123456"),
 	}, service, access)
 	if err != nil {
 		server.Close()
@@ -578,8 +577,8 @@ func newTLSProxyFixture(t *testing.T, behindTLSProxy bool) (*Manager, *httptest.
 	}
 	manager, err := New(Config{
 		RedisAddress: address, PublicBaseURL: "https://console.example.com", BehindTLSProxy: behindTLSProxy,
-		CookieKey: base64.StdEncoding.EncodeToString([]byte("12345678901234567890123456789012")),
-		CSRFKey:   base64.StdEncoding.EncodeToString([]byte("abcdefghijklmnopqrstuvwxzy123456")),
+		CookieKey: []byte("12345678901234567890123456789012"),
+		CSRFKey:   []byte("abcdefghijklmnopqrstuvwxzy123456"),
 	}, service, access)
 	if err != nil {
 		t.Fatal(err)

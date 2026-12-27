@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/gob"
 	"encoding/json"
 	"fmt"
@@ -55,9 +54,8 @@ func TestIdentityHTTPRealRedisCSRFAndSessionLifecycle(t *testing.T) {
 	server := httptest.NewUnstartedServer(nil)
 	base := "http://" + server.Listener.Addr().String()
 	cookieSecret := []byte("12345678901234567890123456789012")
-	cookieKey := base64.StdEncoding.EncodeToString(cookieSecret)
-	csrfKey := base64.StdEncoding.EncodeToString([]byte("abcdefghijklmnopqrstuvwxzy123456"))
-	manager, err := session.New(session.Config{RedisAddress: address, PublicBaseURL: base, CookieKey: cookieKey, CSRFKey: csrfKey, AllowLocalHTTP: true}, service, access)
+	csrfKey := []byte("abcdefghijklmnopqrstuvwxzy123456")
+	manager, err := session.New(session.Config{RedisAddress: address, PublicBaseURL: base, CookieKey: cookieSecret, CSRFKey: csrfKey, AllowLocalHTTP: true}, service, access)
 	if err != nil {
 		t.Fatal(err)
 	}

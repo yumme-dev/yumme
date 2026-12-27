@@ -2,7 +2,7 @@ package transport
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"net/http"
 	"strings"
@@ -409,14 +409,8 @@ func (h *InventoryHandler) VerifyRegistry(ctx context.Context, r *connect.Reques
 	return connect.NewResponse(response), nil
 }
 
-// runtimeSettingMessage projects one grouped runtime setting; value_json is
-// the JSON object form of the domain's map value.
-func runtimeSettingMessage(v inventory.SettingView) (*platformv1.RuntimeSetting, error) {
-	raw, err := json.Marshal(v.Value)
-	if err != nil {
-		return nil, err
-	}
-	return &platformv1.RuntimeSetting{GroupKey: v.GroupKey, ValueJson: string(raw), Revision: v.Revision, UpdatedAt: timestamp(v.UpdatedAt)}, nil
+func runtimeSettingMessage(v inventory.SettingView) *platformv1.RuntimeSetting {
+	return &platformv1.RuntimeSetting{AuditRetentionDays: v.AuditRetentionDays, OauthEnabled: v.OAuthEnabled, OauthOfflineMaxDays: v.OAuthOfflineMaxDays, Revision: v.Revision, UpdatedAt: timestamp(v.UpdatedAt)}
 }
 
 func (h *InventoryHandler) GetRuntimeSetting(ctx context.Context, r *connect.Request[platformv1.GetRuntimeSettingRequest]) (*connect.Response[platformv1.GetRuntimeSettingResponse], error) {
@@ -424,14 +418,11 @@ func (h *InventoryHandler) GetRuntimeSetting(ctx context.Context, r *connect.Req
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	v, e := h.Service.GetSetting(ctx, p, r.Msg.GroupKey)
+	v, e := h.Service.GetSetting(ctx, p)
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	setting, e := runtimeSettingMessage(v)
-	if e != nil {
-		return nil, inventoryError(h.Log, e)
-	}
+	setting := runtimeSettingMessage(v)
 	return connect.NewResponse(&platformv1.GetRuntimeSettingResponse{Setting: setting}), nil
 }
 
@@ -440,24 +431,11 @@ func (h *InventoryHandler) UpdateRuntimeSetting(ctx context.Context, r *connect.
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	var value map[string]any
-	if r.Msg.ValueJson != "" {
-		decoder := json.NewDecoder(strings.NewReader(r.Msg.ValueJson))
-		if e := decoder.Decode(&value); e != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("value_json 必须是 JSON 对象"))
-		}
-		if decoder.More() || value == nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("value_json 必须是 JSON 对象"))
-		}
-	}
-	v, e := h.Service.UpdateSetting(ctx, p, r.Msg.GroupKey, value, r.Msg.ExpectedRevision)
+	v, e := h.Service.UpdateSetting(ctx, p, inventory.SettingInput{AuditRetentionDays: r.Msg.AuditRetentionDays, OAuthEnabled: r.Msg.OauthEnabled, OAuthOfflineMaxDays: r.Msg.OauthOfflineMaxDays}, r.Msg.ExpectedRevision)
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	setting, e := runtimeSettingMessage(v)
-	if e != nil {
-		return nil, inventoryError(h.Log, e)
-	}
+	setting := runtimeSettingMessage(v)
 	return connect.NewResponse(&platformv1.UpdateRuntimeSettingResponse{Setting: setting}), nil
 }
 

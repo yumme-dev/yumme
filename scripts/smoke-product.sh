@@ -32,10 +32,8 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-session_key=$(openssl rand -base64 32)
-csrf_key=$(openssl rand -base64 32)
-master_key=$(openssl rand -base64 32)
-oauth_key=$(openssl rand -base64 32)
+MASTER_KEY=$(openssl rand -base64 32)
+export MASTER_KEY
 
 docker exec "$container" psql -U "$dsn_user" -d postgres -c "DROP DATABASE IF EXISTS $database" >/dev/null
 docker exec "$container" psql -U "$dsn_user" -d postgres -c "CREATE DATABASE $database OWNER $dsn_user" >/dev/null
@@ -43,7 +41,7 @@ docker exec "$container" psql -U "$dsn_user" -d postgres -c "CREATE DATABASE $da
 "$server_bin" migrate --database-url "$dsn" | grep -q "数据库迁移完成"
 printf '%s' "$password" | "$server_bin" admin init --database-url "$dsn" --username "$username" --password-stdin >/dev/null
 
-"$server_bin" serve --database-url "$dsn" --redis-addr localhost:6379 --public-addr "$public_addr" --admin-addr "$admin_addr" --public-base-url "$base_url" --session-key "$session_key" --csrf-key "$csrf_key" --master-key "$master_key" --oauth-key "$oauth_key" --object-store-endpoint "$object_store_endpoint" --object-store-bucket "$object_store_bucket" --allow-local-http &
+"$server_bin" serve --database-url "$dsn" --redis-addr localhost:6379 --public-addr "$public_addr" --admin-addr "$admin_addr" --public-base-url "$base_url" --object-store-endpoint "$object_store_endpoint" --object-store-bucket "$object_store_bucket" --allow-local-http &
 server_pid=$!
 
 for _ in $(seq 1 80); do

@@ -25,6 +25,7 @@ import (
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/oauth"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 )
 
@@ -86,8 +87,7 @@ func TestExternalOIDCLoginEstablishesSession(t *testing.T) {
 	keyString := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
 	ctx := context.Background()
 	product, err := openWithDatabase(ctx, db, Config{
-		RedisAddress: redis, PublicBaseURL: base, SessionKey: keyString(91), CSRFKey: keyString(92), MasterKey: keyString(93), OAuthKey: keyString(94),
-		OIDCIssuer: issuer, OIDCClientID: "team-client", OIDCClientSecret: "test-idp-secret",
+		RedisAddress: redis, PublicBaseURL: base, MasterKey: keyString(93),
 		SourceStore: testkit.NewMemoryObjectStore(), AllowLocalHTTP: true,
 	}, nil)
 	if err != nil {
@@ -96,6 +96,9 @@ func TestExternalOIDCLoginEstablishesSession(t *testing.T) {
 	t.Cleanup(func() { _ = product.Close() })
 	admin, err := product.Identity.InitializeAdmin(ctx, "oidcadmin", "oidc-admin-password")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := product.OAuth.CreateOIDCProvider(ctx, authorization.Principal{UserID: admin.ID, AuthVersion: admin.AuthVersion}, oauth.OIDCProviderInput{Name: "team", DisplayName: "team", Issuer: issuer, ClientID: "team-client", ClientSecret: "test-idp-secret", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := product.OAuth.BindExternalIdentity(ctx, authorization.Principal{UserID: admin.ID, AuthVersion: admin.AuthVersion}, "team", "member-123", admin.ID); err != nil {

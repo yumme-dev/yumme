@@ -93,20 +93,32 @@ type OneTimeToken struct {
 
 func (OneTimeToken) TableName() string { return "one_time_tokens" }
 
-const SettingGroupRetention = "retention"
+const (
+	SettingScopeInstance  = "INSTANCE"
+	SettingScopeWorkspace = "WORKSPACE"
 
-type InstanceSetting struct {
-	ID        string         `gorm:"column:id;primaryKey;autoIncrement"`
-	GroupKey  string         `gorm:"column:group_key"`
-	Value     map[string]any `gorm:"column:value;type:jsonb;serializer:json"`
-	Revision  int64          `gorm:"column:revision;default:1"`
-	CreatedAt time.Time      `gorm:"column:created_at"`
-	UpdatedAt time.Time      `gorm:"column:updated_at"`
-	CreatedBy string         `gorm:"column:created_by;default:null"`
-	UpdatedBy string         `gorm:"column:updated_by;default:null"`
+	SettingKeyAuditRetentionDays  = "audit.retention_days"
+	SettingKeyOAuthEnabled        = "auth.oauth_enabled"
+	SettingKeyOAuthOfflineMaxDays = "auth.oauth_offline_max_days"
+)
+
+// Setting stores one runtime setting per (scope_type, scope_id, setting_key) row.
+// INSTANCE rows always use ScopeID = 0; WORKSPACE rows use workspaces.id and hold
+// only explicit overrides so unoverridden keys inherit the INSTANCE value.
+type Setting struct {
+	ID         string    `gorm:"column:id;primaryKey;autoIncrement"`
+	ScopeType  string    `gorm:"column:scope_type"`
+	ScopeID    int64     `gorm:"column:scope_id"`
+	SettingKey string    `gorm:"column:setting_key"`
+	Value      string    `gorm:"column:value"`
+	Revision   int64     `gorm:"column:revision;default:1"`
+	CreatedAt  time.Time `gorm:"column:created_at"`
+	UpdatedAt  time.Time `gorm:"column:updated_at"`
+	CreatedBy  string    `gorm:"column:created_by;default:null"`
+	UpdatedBy  string    `gorm:"column:updated_by;default:null"`
 }
 
-func (InstanceSetting) TableName() string { return "instance_settings" }
+func (Setting) TableName() string { return "settings" }
 
 type Workspace struct {
 	ID          string    `gorm:"column:id;primaryKey;autoIncrement"`

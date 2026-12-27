@@ -1917,15 +1917,16 @@ func (x *VerifyRegistryResponse) GetReadVerified() bool {
 	return false
 }
 
-// Runtime retention settings.
+// Global administrators update the complete policy under one revision.
 type RuntimeSetting struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	GroupKey      string                 `protobuf:"bytes,1,opt,name=group_key,json=groupKey,proto3" json:"group_key,omitempty"`
-	ValueJson     string                 `protobuf:"bytes,2,opt,name=value_json,json=valueJson,proto3" json:"value_json,omitempty"`
-	Revision      int64                  `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
-	UpdatedAt     string                 `protobuf:"bytes,5,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	AuditRetentionDays  int32                  `protobuf:"varint,1,opt,name=audit_retention_days,json=auditRetentionDays,proto3" json:"audit_retention_days,omitempty"`
+	OauthEnabled        bool                   `protobuf:"varint,2,opt,name=oauth_enabled,json=oauthEnabled,proto3" json:"oauth_enabled,omitempty"`
+	OauthOfflineMaxDays int32                  `protobuf:"varint,3,opt,name=oauth_offline_max_days,json=oauthOfflineMaxDays,proto3" json:"oauth_offline_max_days,omitempty"`
+	Revision            int64                  `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
+	UpdatedAt           string                 `protobuf:"bytes,5,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *RuntimeSetting) Reset() {
@@ -1958,18 +1959,25 @@ func (*RuntimeSetting) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{29}
 }
 
-func (x *RuntimeSetting) GetGroupKey() string {
+func (x *RuntimeSetting) GetAuditRetentionDays() int32 {
 	if x != nil {
-		return x.GroupKey
+		return x.AuditRetentionDays
 	}
-	return ""
+	return 0
 }
 
-func (x *RuntimeSetting) GetValueJson() string {
+func (x *RuntimeSetting) GetOauthEnabled() bool {
 	if x != nil {
-		return x.ValueJson
+		return x.OauthEnabled
 	}
-	return ""
+	return false
+}
+
+func (x *RuntimeSetting) GetOauthOfflineMaxDays() int32 {
+	if x != nil {
+		return x.OauthOfflineMaxDays
+	}
+	return 0
 }
 
 func (x *RuntimeSetting) GetRevision() int64 {
@@ -1988,7 +1996,6 @@ func (x *RuntimeSetting) GetUpdatedAt() string {
 
 type GetRuntimeSettingRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	GroupKey      string                 `protobuf:"bytes,1,opt,name=group_key,json=groupKey,proto3" json:"group_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2021,13 +2028,6 @@ func (x *GetRuntimeSettingRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use GetRuntimeSettingRequest.ProtoReflect.Descriptor instead.
 func (*GetRuntimeSettingRequest) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{30}
-}
-
-func (x *GetRuntimeSettingRequest) GetGroupKey() string {
-	if x != nil {
-		return x.GroupKey
-	}
-	return ""
 }
 
 type GetRuntimeSettingResponse struct {
@@ -2076,12 +2076,13 @@ func (x *GetRuntimeSettingResponse) GetSetting() *RuntimeSetting {
 
 // Optimistic concurrency: expected_revision must match the stored revision.
 type UpdateRuntimeSettingRequest struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	GroupKey         string                 `protobuf:"bytes,1,opt,name=group_key,json=groupKey,proto3" json:"group_key,omitempty"`
-	ValueJson        string                 `protobuf:"bytes,2,opt,name=value_json,json=valueJson,proto3" json:"value_json,omitempty"`
-	ExpectedRevision int64                  `protobuf:"varint,5,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	AuditRetentionDays  int32                  `protobuf:"varint,1,opt,name=audit_retention_days,json=auditRetentionDays,proto3" json:"audit_retention_days,omitempty"`
+	OauthEnabled        *bool                  `protobuf:"varint,2,opt,name=oauth_enabled,json=oauthEnabled,proto3,oneof" json:"oauth_enabled,omitempty"`
+	OauthOfflineMaxDays int32                  `protobuf:"varint,3,opt,name=oauth_offline_max_days,json=oauthOfflineMaxDays,proto3" json:"oauth_offline_max_days,omitempty"`
+	ExpectedRevision    int64                  `protobuf:"varint,5,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *UpdateRuntimeSettingRequest) Reset() {
@@ -2114,18 +2115,25 @@ func (*UpdateRuntimeSettingRequest) Descriptor() ([]byte, []int) {
 	return file_platform_v1_inventory_proto_rawDescGZIP(), []int{32}
 }
 
-func (x *UpdateRuntimeSettingRequest) GetGroupKey() string {
+func (x *UpdateRuntimeSettingRequest) GetAuditRetentionDays() int32 {
 	if x != nil {
-		return x.GroupKey
+		return x.AuditRetentionDays
 	}
-	return ""
+	return 0
 }
 
-func (x *UpdateRuntimeSettingRequest) GetValueJson() string {
-	if x != nil {
-		return x.ValueJson
+func (x *UpdateRuntimeSettingRequest) GetOauthEnabled() bool {
+	if x != nil && x.OauthEnabled != nil {
+		return *x.OauthEnabled
 	}
-	return ""
+	return false
+}
+
+func (x *UpdateRuntimeSettingRequest) GetOauthOfflineMaxDays() int32 {
+	if x != nil {
+		return x.OauthOfflineMaxDays
+	}
+	return 0
 }
 
 func (x *UpdateRuntimeSettingRequest) GetExpectedRevision() int64 {
@@ -4448,23 +4456,23 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\amessage\x18\x04 \x01(\tR\amessage\x12+\n" +
 	"\x11network_reachable\x18\x05 \x01(\bR\x10networkReachable\x127\n" +
 	"\x17authentication_accepted\x18\x06 \x01(\bR\x16authenticationAccepted\x12#\n" +
-	"\rread_verified\x18\a \x01(\bR\freadVerified\"\x87\x01\n" +
-	"\x0eRuntimeSetting\x12\x1b\n" +
-	"\tgroup_key\x18\x01 \x01(\tR\bgroupKey\x12\x1d\n" +
-	"\n" +
-	"value_json\x18\x02 \x01(\tR\tvalueJson\x12\x1a\n" +
+	"\rread_verified\x18\a \x01(\bR\freadVerified\"\xd7\x01\n" +
+	"\x0eRuntimeSetting\x120\n" +
+	"\x14audit_retention_days\x18\x01 \x01(\x05R\x12auditRetentionDays\x12#\n" +
+	"\roauth_enabled\x18\x02 \x01(\bR\foauthEnabled\x123\n" +
+	"\x16oauth_offline_max_days\x18\x03 \x01(\x05R\x13oauthOfflineMaxDays\x12\x1a\n" +
 	"\brevision\x18\x04 \x01(\x03R\brevision\x12\x1d\n" +
 	"\n" +
-	"updated_at\x18\x05 \x01(\tR\tupdatedAt\"7\n" +
-	"\x18GetRuntimeSettingRequest\x12\x1b\n" +
-	"\tgroup_key\x18\x01 \x01(\tR\bgroupKey\"R\n" +
+	"updated_at\x18\x05 \x01(\tR\tupdatedAt\"\x1a\n" +
+	"\x18GetRuntimeSettingRequest\"R\n" +
 	"\x19GetRuntimeSettingResponse\x125\n" +
-	"\asetting\x18\x01 \x01(\v2\x1b.platform.v1.RuntimeSettingR\asetting\"\x86\x01\n" +
-	"\x1bUpdateRuntimeSettingRequest\x12\x1b\n" +
-	"\tgroup_key\x18\x01 \x01(\tR\bgroupKey\x12\x1d\n" +
-	"\n" +
-	"value_json\x18\x02 \x01(\tR\tvalueJson\x12+\n" +
-	"\x11expected_revision\x18\x05 \x01(\x03R\x10expectedRevision\"U\n" +
+	"\asetting\x18\x01 \x01(\v2\x1b.platform.v1.RuntimeSettingR\asetting\"\xed\x01\n" +
+	"\x1bUpdateRuntimeSettingRequest\x120\n" +
+	"\x14audit_retention_days\x18\x01 \x01(\x05R\x12auditRetentionDays\x12(\n" +
+	"\roauth_enabled\x18\x02 \x01(\bH\x00R\foauthEnabled\x88\x01\x01\x123\n" +
+	"\x16oauth_offline_max_days\x18\x03 \x01(\x05R\x13oauthOfflineMaxDays\x12+\n" +
+	"\x11expected_revision\x18\x05 \x01(\x03R\x10expectedRevisionB\x10\n" +
+	"\x0e_oauth_enabled\"U\n" +
 	"\x1cUpdateRuntimeSettingResponse\x125\n" +
 	"\asetting\x18\x01 \x01(\v2\x1b.platform.v1.RuntimeSettingR\asetting\"\x92\x05\n" +
 	"\x0eClusterMachine\x12\x10\n" +
@@ -4867,6 +4875,7 @@ func file_platform_v1_inventory_proto_init() {
 		return
 	}
 	file_platform_v1_inventory_proto_msgTypes[18].OneofWrappers = []any{}
+	file_platform_v1_inventory_proto_msgTypes[32].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

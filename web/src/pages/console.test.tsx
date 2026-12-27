@@ -577,34 +577,47 @@ describe("正式页面权限与作用域", () => {
     await user.click(corpButton);
     expect(startExternal).toHaveBeenCalledWith(expect.objectContaining({ provider: "corp" }));
   });
-  it("运行时设置按分组读取并以修订号做并发保护保存", async () => {
+  it("运行时设置校验授权上限并按修订号保存实例策略", async () => {
     const reads: string[] = [];
     vi.spyOn(platform.transport, "unary").mockImplementation(async (method) => {
       if (method.name === "GetRuntimeSetting") reads.push("read");
       const values = method.name === "GetRuntimeSetting"
-        ? { setting: { groupKey: "retention", valueJson: '{"days":30}', revision: 4n, updatedAt: "2026-11-01T08:00:00Z" } }
+        ? { setting: { auditRetentionDays: 30, oauthEnabled: true, oauthOfflineMaxDays: 30, revision: 4n, updatedAt: "2026-11-01T08:00:00Z" } }
         : {};
       return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
     });
     const updateRuntimeSetting = vi.spyOn(platform.inventory, "updateRuntimeSetting").mockResolvedValue(
       create(UpdateRuntimeSettingResponseSchema, {
-        setting: { groupKey: "retention", valueJson: '{"days":60}', revision: 5n, updatedAt: "2026-11-01T09:00:00Z" },
+        setting: { auditRetentionDays: 60, oauthEnabled: false, oauthOfflineMaxDays: 7, revision: 5n, updatedAt: "2026-11-01T09:00:00Z" },
       }),
     );
+    const invalidateSpy = vi.spyOn(QueryClient.prototype, "invalidateQueries");
     mount("/platform/settings", true);
-    const retentionEditor = await screen.findByRole("region", { name: "保留策略" });
+    const retentionEditor = await screen.findByRole("region", { name: "实例策略" });
     expect(reads).toEqual(["read"]);
     expect(within(retentionEditor).getByText("修订 v4")).toBeTruthy();
-    const input = within(retentionEditor).getByLabelText("审计事件保留天数");
+    const cap = within(retentionEditor).getByRole("textbox", { name: "离线授权天数上限" });
+    await userEvent.clear(cap);
+    await userEvent.type(cap, "31");
+    expect(cap.getAttribute("aria-invalid")).toBe("true");
+    expect(within(retentionEditor).getByRole("button", { name: "保存设置" }).hasAttribute("disabled")).toBe(true);
+    await userEvent.clear(cap);
+    await userEvent.type(cap, "7");
+    await userEvent.click(within(retentionEditor).getByRole("switch", { name: "允许 OAuth 授权与 OIDC 登录" }));
+    const input = within(retentionEditor).getByRole("textbox", { name: "审计事件保留天数" });
     await userEvent.clear(input);
     await userEvent.type(input, "60");
-    await userEvent.click(within(retentionEditor).getByRole("button", { name: "保存保留策略" }));
+    await userEvent.click(within(retentionEditor).getByRole("button", { name: "保存设置" }));
     await waitFor(() => expect(updateRuntimeSetting).toHaveBeenCalledTimes(1));
     expect(updateRuntimeSetting.mock.calls[0][0]).toEqual({
-      groupKey: "retention",
-      valueJson: '{"days":60}',
+      auditRetentionDays: 60,
+      oauthEnabled: false,
+      oauthOfflineMaxDays: 7,
       expectedRevision: 4n,
     });
+    await waitFor(() =>
+      expect(invalidateSpy).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["external-login-enabled"] })),
+    );
   });
 });
 

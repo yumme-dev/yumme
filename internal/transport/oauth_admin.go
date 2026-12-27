@@ -84,16 +84,22 @@ func (h *OAuthAdminHandler) BindExternalIdentity(ctx context.Context, r *connect
 	}
 	providerName := r.Msg.GetProviderName()
 	// Convenience fallback: an omitted provider name resolves to the first
-	// enabled provider, so single-provider instances can bind without naming it.
+	// enabled provider independently of the public OAuth/OIDC login switch so
+	// administrators can pre-bind identities while external login is disabled.
 	if providerName == "" {
-		public, err := h.Service.ListPublicOIDCProviders(ctx)
+		providers, err := h.Service.ListOIDCProviders(ctx, principal)
 		if err != nil {
 			return nil, oauthAdminError(h.Log, err)
 		}
-		if len(public) == 0 {
+		for _, provider := range providers {
+			if provider.Enabled {
+				providerName = provider.Name
+				break
+			}
+		}
+		if providerName == "" {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, oauth.ErrOIDC)
 		}
-		providerName = public[0].Name
 	}
 	if err := h.Service.BindExternalIdentity(ctx, principal, providerName, r.Msg.GetSubject(), r.Msg.GetUserId()); err != nil {
 		return nil, oauthAdminError(h.Log, err)

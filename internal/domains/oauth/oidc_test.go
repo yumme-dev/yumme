@@ -467,3 +467,29 @@ func TestOIDCUsernameDerivation(t *testing.T) {
 		t.Fatalf("长用户名=%q", long)
 	}
 }
+
+func TestOIDCDisabledBlocksStartAndComplete(t *testing.T) {
+	e := setup(t)
+	idp := newFakeIdP(t)
+	service := e.oidcServiceAutoProvision(t, idp, true)
+	ctx := context.Background()
+	state, binding := startFake(t, service, idp, "unbound")
+	// Disable OAuth/OIDC mid-flight after authorization started.
+	if err := e.db.Exec("INSERT INTO settings(scope_type,scope_id,setting_key,value) VALUES ('INSTANCE',0,'auth.oauth_enabled','false')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.StartOIDC(ctx, "team", strings.Repeat("b", 40)); !errors.Is(err, ErrOIDC) {
+		t.Fatalf("disabled StartOIDC=%v want ErrOIDC", err)
+	}
+	if _, err := service.CompleteOIDC(ctx, "team", state, "provider-code", binding); !errors.Is(err, ErrOIDC) {
+		t.Fatalf("disabled CompleteOIDC=%v want ErrOIDC", err)
+	}
+	var users int64
+	if err := e.db.Model(&model.User{}).Count(&users).Error; err != nil || users != 3 {
+		t.Fatalf("disabled OIDC must not JIT-provision users: count=%d err=%v", users, err)
+	}
+	var audits int64
+	if err := e.db.Model(&model.AuditEvent{}).Where("action IN ?", []string{"account.oidc.login", "account.oidc.provision"}).Count(&audits).Error; err != nil || audits != 0 {
+		t.Fatalf("disabled OIDC must not record login/provision audits: count=%d err=%v", audits, err)
+	}
+}

@@ -52,8 +52,35 @@ func NewHTTPHandler(config Config, services Services) (http.Handler, error) {
 			http.Error(w, "无效资源", http.StatusBadRequest)
 			return
 		}
+		// Resolve the live OAuth switch lazily so valid PAT requests avoid an
+		// extra database read on every /mcp call.
+		var oauthStateChecked bool
+		var oauthStateEnabled bool
+		var oauthStateErr error
+		checkOAuthEnabled := func() (bool, error) {
+			if oauthStateChecked {
+				return oauthStateEnabled, oauthStateErr
+			}
+			oauthStateChecked = true
+			oauthStateEnabled = config.AuthenticateOAuth != nil
+			if oauthStateEnabled && config.OAuthEnabled != nil {
+				enabled, err := config.OAuthEnabled(r.Context())
+				if err != nil {
+					oauthStateEnabled = false
+					oauthStateErr = err
+					return false, err
+				}
+				oauthStateEnabled = enabled
+			}
+			return oauthStateEnabled, nil
+		}
 		if r.URL.Path == MetadataPath {
-			if config.AuthenticateOAuth == nil {
+			enabled, err := checkOAuthEnabled()
+			if err != nil {
+				http.Error(w, "无法读取授权策略", http.StatusServiceUnavailable)
+				return
+			}
+			if !enabled {
 				http.NotFound(w, r)
 				return
 			}
@@ -75,12 +102,14 @@ func NewHTTPHandler(config Config, services Services) (http.Handler, error) {
 			http.Error(w, "不允许跨域请求", http.StatusForbidden)
 			return
 		}
-		challenge := ""
-		if config.AuthenticateOAuth != nil {
-			challenge = fmt.Sprintf(`Bearer resource_metadata=%q`, metadataURL)
-		}
 		writeUnauthorized := func(msg, errCode string) {
-			if challenge != "" {
+			enabled, err := checkOAuthEnabled()
+			if err != nil {
+				http.Error(w, "无法读取授权策略", http.StatusServiceUnavailable)
+				return
+			}
+			if enabled {
+				challenge := fmt.Sprintf(`Bearer resource_metadata=%q`, metadataURL)
 				if errCode != "" {
 					w.Header().Set("WWW-Authenticate", challenge+`, error="`+errCode+`"`)
 				} else {
@@ -117,7 +146,12 @@ func NewHTTPHandler(config Config, services Services) (http.Handler, error) {
 				return
 			}
 		} else {
-			if config.AuthenticateOAuth == nil {
+			enabled, err := checkOAuthEnabled()
+			if err != nil {
+				http.Error(w, "无法读取授权策略", http.StatusServiceUnavailable)
+				return
+			}
+			if !enabled {
 				writeUnauthorized("OAuth 未启用或凭证无效", "invalid_token")
 				return
 			}

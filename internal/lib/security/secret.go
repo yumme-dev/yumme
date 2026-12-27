@@ -84,6 +84,36 @@ func NewSecretBox(encodedKey string) (*SecretBox, error) {
 	return &SecretBox{masterKey: bytes.Clone(key), aead: aead, siv: siv}, nil
 }
 
+// AuthKeys contains only purpose-specific secrets. The root stays in SecretBox.
+type AuthKeys struct {
+	Session, CSRF, OAuth []byte
+}
+
+// DeriveAuthKeys binds each protocol to a distinct, versioned HKDF label.
+// Labels must stay identical across restarts and replicas. Changing a label
+// invalidates that protocol's credentials without changing database encryption.
+func (b *SecretBox) DeriveAuthKeys() (AuthKeys, error) {
+	if b == nil || len(b.masterKey) != secretKeySize {
+		return AuthKeys{}, errors.New("invalid master key")
+	}
+	derive := func(label string) ([]byte, error) {
+		return hkdf.Key(sha256.New, b.masterKey, nil, label, secretKeySize)
+	}
+	session, err := derive("yumme/session/v1")
+	if err != nil {
+		return AuthKeys{}, err
+	}
+	csrf, err := derive("yumme/csrf/v1")
+	if err != nil {
+		return AuthKeys{}, err
+	}
+	oauth, err := derive("yumme/oauth/v1")
+	if err != nil {
+		return AuthKeys{}, err
+	}
+	return AuthKeys{Session: session, CSRF: csrf, OAuth: oauth}, nil
+}
+
 // Encrypt 用资源身份和版本作为附加认证数据，防止密文跨应用或版本替换。
 func (b *SecretBox) Encrypt(plaintext []byte, identity string) ([]byte, error) {
 	if b == nil || b.aead == nil || identity == "" {
