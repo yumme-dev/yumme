@@ -45,6 +45,11 @@ type catalogVolumeView struct {
 	DefaultSizeGiB int64  `json:"defaultSizeGiB"`
 }
 
+type catalogFileView struct {
+	Path      string `json:"path"`
+	Sensitive bool   `json:"sensitive,omitempty"`
+}
+
 type catalogRuntimePort struct {
 	Name string `json:"name"`
 	Port int32  `json:"port"`
@@ -62,6 +67,7 @@ type catalogTemplateView struct {
 	Port           int32                 `json:"port"`
 	ExtraPorts     []catalogRuntimePort  `json:"extraPorts,omitempty"`
 	Volumes        []catalogVolumeView   `json:"volumes,omitempty"`
+	Files          []catalogFileView     `json:"files,omitempty"`
 	Variables      []catalogVariableView `json:"variables"`
 	ResourceNote   string                `json:"resourceNote,omitempty"`
 	Source         string                `json:"source,omitempty"`
@@ -164,6 +170,9 @@ func entryMessage(item catalogdomain.Entry) catalogTemplateView {
 	}
 	for _, volume := range t.Volumes {
 		view.Volumes = append(view.Volumes, catalogVolumeView{Name: volume.Name, MountPath: volume.MountPath, DefaultSizeGiB: volume.DefaultSizeGiB})
+	}
+	for _, file := range t.Files {
+		view.Files = append(view.Files, catalogFileView{Path: file.Path, Sensitive: file.Sensitive})
 	}
 	for _, variable := range t.Variables {
 		view.Variables = append(view.Variables, catalogVariableView{Name: variable.Name, Label: variable.Label, DefaultValue: variable.DefaultValue, Sensitive: variable.Sensitive, Editable: variable.Editable, Description: variable.Description})

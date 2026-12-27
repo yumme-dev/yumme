@@ -16,7 +16,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file platform/v1/catalog.proto.
  */
 export const file_platform_v1_catalog: GenFile = /*@__PURE__*/
-  fileDesc("ChlwbGF0Zm9ybS92MS9jYXRhbG9nLnByb3RvEgtwbGF0Zm9ybS52MSKbAQoUVGVtcGxhdGVWYXJpYWJsZVNwZWMSDAoEbmFtZRgBIAEoCRINCgVsYWJlbBgCIAEoCRIVCg1kZWZhdWx0X3ZhbHVlGAMgASgJEhEKCXNlbnNpdGl2ZRgEIAEoCBIVCg1hdXRvX2dlbmVyYXRlGAUgASgIEhAKCGVkaXRhYmxlGAYgASgIEhMKC2Rlc2NyaXB0aW9uGAcgASgJIlAKElRlbXBsYXRlVm9sdW1lU3BlYxIMCgRuYW1lGAEgASgJEhIKCm1vdW50X3BhdGgYAiABKAkSGAoQZGVmYXVsdF9zaXplX2dpYhgDIAEoAyKdBQoPQ2F0YWxvZ1RlbXBsYXRlEgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSEAoIY2F0ZWdvcnkYAyABKAkSDwoHc3VtbWFyeRgEIAEoCRITCgtkZXNjcmlwdGlvbhgFIAEoCRIXCg9kZWZhdWx0X3ZlcnNpb24YBiABKAkSEAoIdmVyc2lvbnMYByADKAkSFAoMcnVudGltZV90eXBlGAggASgJEgwKBHBvcnQYCSABKAUSLQoLZXh0cmFfcG9ydHMYCiADKAsyGC5wbGF0Zm9ybS52MS5SdW50aW1lUG9ydBIwCgd2b2x1bWVzGAsgAygLMh8ucGxhdGZvcm0udjEuVGVtcGxhdGVWb2x1bWVTcGVjEjgKEWRlZmF1bHRfcmVzb3VyY2VzGAwgASgLMh0ucGxhdGZvcm0udjEuUnVudGltZVJlc291cmNlcxI0Cgl2YXJpYWJsZXMYDSADKAsyIS5wbGF0Zm9ybS52MS5UZW1wbGF0ZVZhcmlhYmxlU3BlYxIVCg1yZXNvdXJjZV9ub3RlGA4gASgJEg4KBnNvdXJjZRgPIAEoCRIPCgdlbmFibGVkGBAgASgIEhAKCHJldmlzaW9uGBEgASgDEhYKDmltYWdlX3RlbXBsYXRlGBIgASgJEhsKE2Nvbm5lY3Rpb25fdGVtcGxhdGUYEyABKAkSDwoHY29tbWFuZBgUIAMoCRIMCgRhcmdzGBUgAygJEigKBXByb2JlGBYgASgLMhkucGxhdGZvcm0udjEuUnVudGltZVByb2JlEhUKDWJhY2t1cF9lbmdpbmUYFyABKAkSEQoJc3BlY19qc29uGBggASgJEhIKCnVwZGF0ZWRfYXQYGSABKAkSEgoKc29ydF9vcmRlchgaIAEoBSJCChRMaXN0VGVtcGxhdGVzUmVxdWVzdBIQCghjYXRlZ29yeRgBIAEoCRIYChBpbmNsdWRlX2Rpc2FibGVkGAIgASgIIkgKFUxpc3RUZW1wbGF0ZXNSZXNwb25zZRIvCgl0ZW1wbGF0ZXMYASADKAsyHC5wbGF0Zm9ybS52MS5DYXRhbG9nVGVtcGxhdGUiKQoSR2V0VGVtcGxhdGVSZXF1ZXN0EhMKC3RlbXBsYXRlX2lkGAEgASgJIkUKE0dldFRlbXBsYXRlUmVzcG9uc2USLgoIdGVtcGxhdGUYASABKAsyHC5wbGF0Zm9ybS52MS5DYXRhbG9nVGVtcGxhdGUiTwoVQ3JlYXRlVGVtcGxhdGVSZXF1ZXN0EhEKCXNwZWNfdGV4dBgBIAEoCRIPCgdlbmFibGVkGAIgASgIEhIKCnNvcnRfb3JkZXIYAyABKAUiSAoWQ3JlYXRlVGVtcGxhdGVSZXNwb25zZRIuCgh0ZW1wbGF0ZRgBIAEoCzIcLnBsYXRmb3JtLnYxLkNhdGFsb2dUZW1wbGF0ZSJuChVVcGRhdGVUZW1wbGF0ZVJlcXVlc3QSEwoLdGVtcGxhdGVfaWQYASABKAkSEQoJc3BlY190ZXh0GAIgASgJEhIKCnNvcnRfb3JkZXIYAyABKAUSGQoRZXhwZWN0ZWRfcmV2aXNpb24YBCABKAMiSAoWVXBkYXRlVGVtcGxhdGVSZXNwb25zZRIuCgh0ZW1wbGF0ZRgBIAEoCzIcLnBsYXRmb3JtLnYxLkNhdGFsb2dUZW1wbGF0ZSJcChlTZXRUZW1wbGF0ZUVuYWJsZWRSZXF1ZXN0EhMKC3RlbXBsYXRlX2lkGAEgASgJEg8KB2VuYWJsZWQYAiABKAgSGQoRZXhwZWN0ZWRfcmV2aXNpb24YAyABKAMiTAoaU2V0VGVtcGxhdGVFbmFibGVkUmVzcG9uc2USLgoIdGVtcGxhdGUYASABKAsyHC5wbGF0Zm9ybS52MS5DYXRhbG9nVGVtcGxhdGUiRwoVRGVsZXRlVGVtcGxhdGVSZXF1ZXN0EhMKC3RlbXBsYXRlX2lkGAEgASgJEhkKEWV4cGVjdGVkX3JldmlzaW9uGAIgASgDIhgKFkRlbGV0ZVRlbXBsYXRlUmVzcG9uc2UiMgobUmVzZXRCdWlsdGluVGVtcGxhdGVSZXF1ZXN0EhMKC3RlbXBsYXRlX2lkGAEgASgJIk4KHFJlc2V0QnVpbHRpblRlbXBsYXRlUmVzcG9uc2USLgoIdGVtcGxhdGUYASABKAsyHC5wbGF0Zm9ybS52MS5DYXRhbG9nVGVtcGxhdGUivwIKFURlcGxveVRlbXBsYXRlUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSDAoEbmFtZRgCIAEoCRITCgt0ZW1wbGF0ZV9pZBgDIAEoCRIPCgd2ZXJzaW9uGAQgASgJEhgKEHN0b3JhZ2Vfc2l6ZV9naWIYBSABKAMSFwoPY3B1X2xpbWl0X21pbGxpGAYgASgDEhgKEG1lbW9yeV9saW1pdF9taWIYByABKAMSRAoJb3ZlcnJpZGVzGAggAygLMjEucGxhdGZvcm0udjEuRGVwbG95VGVtcGxhdGVSZXF1ZXN0Lk92ZXJyaWRlc0VudHJ5EhcKD2lkZW1wb3RlbmN5X2tleRgJIAEoCRowCg5PdmVycmlkZXNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBInwKFkRlcGxveVRlbXBsYXRlUmVzcG9uc2USLQoLYXBwbGljYXRpb24YASABKAsyGC5wbGF0Zm9ybS52MS5BcHBsaWNhdGlvbhIzCglvcGVyYXRpb24YAiABKAsyIC5wbGF0Zm9ybS52MS5EZXBsb3ltZW50T3BlcmF0aW9uIlUKFENvbm5lY3Rpb25DcmVkZW50aWFsEgwKBG5hbWUYASABKAkSDQoFbGFiZWwYAiABKAkSDQoFdmFsdWUYAyABKAkSEQoJc2Vuc2l0aXZlGAQgASgIIuAEChVBcHBsaWNhdGlvbkNvbm5lY3Rpb24SFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhMKC3RlbXBsYXRlX2lkGAMgASgJEhUKDXRlbXBsYXRlX25hbWUYBCABKAkSFAoMcnVudGltZV90eXBlGAUgASgJEhUKDWludGVybmFsX2hvc3QYBiABKAkSEgoKc2hvcnRfaG9zdBgHIAEoCRIUCgxzZXJ2aWNlX3BvcnQYCCABKAUSLQoLZXh0cmFfcG9ydHMYCSADKAsyGC5wbGF0Zm9ybS52MS5SdW50aW1lUG9ydBIWCg5kZWZhdWx0X2RvbWFpbhgKIAEoCRIWCg5jb25uZWN0aW9uX3VybBgLIAEoCRIYChBzZWNyZXRzX3JldmVhbGVkGAwgASgIEjEKBmZpZWxkcxgNIAMoCzIhLnBsYXRmb3JtLnYxLkNvbm5lY3Rpb25DcmVkZW50aWFsEhYKDmVudmlyb25tZW50X2lkGA4gASgJEhcKD2RlcGxveW1lbnRfbmFtZRgPIAEoCRIXCg9jb25maWdfcmV2aXNpb24YECABKAMSGAoQY29uZmlnX2NvbmZpcm1lZBgRIAEoCBIQCghkZXBsb3llZBgSIAEoCBIWCg5vYnNlcnZlZF9zdGF0ZRgTIAEoCRIfChd0ZW1wbGF0ZV9pbWFnZV90ZW1wbGF0ZRgUIAEoCRIgChh0ZW1wbGF0ZV9kZWZhdWx0X3ZlcnNpb24YFSABKAkSGQoRdGVtcGxhdGVfdmVyc2lvbnMYFiADKAkigAEKH0dldEFwcGxpY2F0aW9uQ29ubmVjdGlvblJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhYKDmVudmlyb25tZW50X2lkGAMgASgJEhcKD2RlcGxveW1lbnRfbmFtZRgEIAEoCSJaCiBHZXRBcHBsaWNhdGlvbkNvbm5lY3Rpb25SZXNwb25zZRI2Cgpjb25uZWN0aW9uGAEgASgLMiIucGxhdGZvcm0udjEuQXBwbGljYXRpb25Db25uZWN0aW9uIoMBCiJSZXZlYWxBcHBsaWNhdGlvbkNvbm5lY3Rpb25SZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgDIAEoCRIXCg9kZXBsb3ltZW50X25hbWUYBCABKAkiXQojUmV2ZWFsQXBwbGljYXRpb25Db25uZWN0aW9uUmVzcG9uc2USNgoKY29ubmVjdGlvbhgBIAEoCzIiLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uQ29ubmVjdGlvbjL2BwoOQ2F0YWxvZ1NlcnZpY2USVgoNTGlzdFRlbXBsYXRlcxIhLnBsYXRmb3JtLnYxLkxpc3RUZW1wbGF0ZXNSZXF1ZXN0GiIucGxhdGZvcm0udjEuTGlzdFRlbXBsYXRlc1Jlc3BvbnNlElkKDkRlcGxveVRlbXBsYXRlEiIucGxhdGZvcm0udjEuRGVwbG95VGVtcGxhdGVSZXF1ZXN0GiMucGxhdGZvcm0udjEuRGVwbG95VGVtcGxhdGVSZXNwb25zZRJ3ChhHZXRBcHBsaWNhdGlvbkNvbm5lY3Rpb24SLC5wbGF0Zm9ybS52MS5HZXRBcHBsaWNhdGlvbkNvbm5lY3Rpb25SZXF1ZXN0Gi0ucGxhdGZvcm0udjEuR2V0QXBwbGljYXRpb25Db25uZWN0aW9uUmVzcG9uc2USgAEKG1JldmVhbEFwcGxpY2F0aW9uQ29ubmVjdGlvbhIvLnBsYXRmb3JtLnYxLlJldmVhbEFwcGxpY2F0aW9uQ29ubmVjdGlvblJlcXVlc3QaMC5wbGF0Zm9ybS52MS5SZXZlYWxBcHBsaWNhdGlvbkNvbm5lY3Rpb25SZXNwb25zZRJQCgtHZXRUZW1wbGF0ZRIfLnBsYXRmb3JtLnYxLkdldFRlbXBsYXRlUmVxdWVzdBogLnBsYXRmb3JtLnYxLkdldFRlbXBsYXRlUmVzcG9uc2USWQoOQ3JlYXRlVGVtcGxhdGUSIi5wbGF0Zm9ybS52MS5DcmVhdGVUZW1wbGF0ZVJlcXVlc3QaIy5wbGF0Zm9ybS52MS5DcmVhdGVUZW1wbGF0ZVJlc3BvbnNlElkKDlVwZGF0ZVRlbXBsYXRlEiIucGxhdGZvcm0udjEuVXBkYXRlVGVtcGxhdGVSZXF1ZXN0GiMucGxhdGZvcm0udjEuVXBkYXRlVGVtcGxhdGVSZXNwb25zZRJlChJTZXRUZW1wbGF0ZUVuYWJsZWQSJi5wbGF0Zm9ybS52MS5TZXRUZW1wbGF0ZUVuYWJsZWRSZXF1ZXN0GicucGxhdGZvcm0udjEuU2V0VGVtcGxhdGVFbmFibGVkUmVzcG9uc2USWQoORGVsZXRlVGVtcGxhdGUSIi5wbGF0Zm9ybS52MS5EZWxldGVUZW1wbGF0ZVJlcXVlc3QaIy5wbGF0Zm9ybS52MS5EZWxldGVUZW1wbGF0ZVJlc3BvbnNlEmsKFFJlc2V0QnVpbHRpblRlbXBsYXRlEigucGxhdGZvcm0udjEuUmVzZXRCdWlsdGluVGVtcGxhdGVSZXF1ZXN0GikucGxhdGZvcm0udjEuUmVzZXRCdWlsdGluVGVtcGxhdGVSZXNwb25zZUI6WjhnaXRodWIuY29tL3l1bW1lLWRldi95dW1tZS9nZW4vZ28vcGxhdGZvcm0vdjE7cGxhdGZvcm12MWIGcHJvdG8z", [file_platform_v1_resources, file_platform_v1_runtime_config, file_platform_v1_deployment]);
+  fileDesc("ChlwbGF0Zm9ybS92MS9jYXRhbG9nLnByb3RvEgtwbGF0Zm9ybS52MSKbAQoUVGVtcGxhdGVWYXJpYWJsZVNwZWMSDAoEbmFtZRgBIAEoCRINCgVsYWJlbBgCIAEoCRIVCg1kZWZhdWx0X3ZhbHVlGAMgASgJEhEKCXNlbnNpdGl2ZRgEIAEoCBIVCg1hdXRvX2dlbmVyYXRlGAUgASgIEhAKCGVkaXRhYmxlGAYgASgIEhMKC2Rlc2NyaXB0aW9uGAcgASgJIlAKElRlbXBsYXRlVm9sdW1lU3BlYxIMCgRuYW1lGAEgASgJEhIKCm1vdW50X3BhdGgYAiABKAkSGAoQZGVmYXVsdF9zaXplX2dpYhgDIAEoAyJEChBUZW1wbGF0ZUZpbGVTcGVjEgwKBHBhdGgYASABKAkSDwoHY29udGVudBgCIAEoCRIRCglzZW5zaXRpdmUYAyABKAgiywUKD0NhdGFsb2dUZW1wbGF0ZRIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhAKCGNhdGVnb3J5GAMgASgJEg8KB3N1bW1hcnkYBCABKAkSEwoLZGVzY3JpcHRpb24YBSABKAkSFwoPZGVmYXVsdF92ZXJzaW9uGAYgASgJEhAKCHZlcnNpb25zGAcgAygJEhQKDHJ1bnRpbWVfdHlwZRgIIAEoCRIMCgRwb3J0GAkgASgFEi0KC2V4dHJhX3BvcnRzGAogAygLMhgucGxhdGZvcm0udjEuUnVudGltZVBvcnQSMAoHdm9sdW1lcxgLIAMoCzIfLnBsYXRmb3JtLnYxLlRlbXBsYXRlVm9sdW1lU3BlYxI4ChFkZWZhdWx0X3Jlc291cmNlcxgMIAEoCzIdLnBsYXRmb3JtLnYxLlJ1bnRpbWVSZXNvdXJjZXMSNAoJdmFyaWFibGVzGA0gAygLMiEucGxhdGZvcm0udjEuVGVtcGxhdGVWYXJpYWJsZVNwZWMSFQoNcmVzb3VyY2Vfbm90ZRgOIAEoCRIOCgZzb3VyY2UYDyABKAkSDwoHZW5hYmxlZBgQIAEoCBIQCghyZXZpc2lvbhgRIAEoAxIWCg5pbWFnZV90ZW1wbGF0ZRgSIAEoCRIbChNjb25uZWN0aW9uX3RlbXBsYXRlGBMgASgJEg8KB2NvbW1hbmQYFCADKAkSDAoEYXJncxgVIAMoCRIoCgVwcm9iZRgWIAEoCzIZLnBsYXRmb3JtLnYxLlJ1bnRpbWVQcm9iZRIVCg1iYWNrdXBfZW5naW5lGBcgASgJEhEKCXNwZWNfanNvbhgYIAEoCRISCgp1cGRhdGVkX2F0GBkgASgJEhIKCnNvcnRfb3JkZXIYGiABKAUSLAoFZmlsZXMYGyADKAsyHS5wbGF0Zm9ybS52MS5UZW1wbGF0ZUZpbGVTcGVjIkIKFExpc3RUZW1wbGF0ZXNSZXF1ZXN0EhAKCGNhdGVnb3J5GAEgASgJEhgKEGluY2x1ZGVfZGlzYWJsZWQYAiABKAgiSAoVTGlzdFRlbXBsYXRlc1Jlc3BvbnNlEi8KCXRlbXBsYXRlcxgBIAMoCzIcLnBsYXRmb3JtLnYxLkNhdGFsb2dUZW1wbGF0ZSIpChJHZXRUZW1wbGF0ZVJlcXVlc3QSEwoLdGVtcGxhdGVfaWQYASABKAkiRQoTR2V0VGVtcGxhdGVSZXNwb25zZRIuCgh0ZW1wbGF0ZRgBIAEoCzIcLnBsYXRmb3JtLnYxLkNhdGFsb2dUZW1wbGF0ZSJPChVDcmVhdGVUZW1wbGF0ZVJlcXVlc3QSEQoJc3BlY190ZXh0GAEgASgJEg8KB2VuYWJsZWQYAiABKAgSEgoKc29ydF9vcmRlchgDIAEoBSJIChZDcmVhdGVUZW1wbGF0ZVJlc3BvbnNlEi4KCHRlbXBsYXRlGAEgASgLMhwucGxhdGZvcm0udjEuQ2F0YWxvZ1RlbXBsYXRlIm4KFVVwZGF0ZVRlbXBsYXRlUmVxdWVzdBITCgt0ZW1wbGF0ZV9pZBgBIAEoCRIRCglzcGVjX3RleHQYAiABKAkSEgoKc29ydF9vcmRlchgDIAEoBRIZChFleHBlY3RlZF9yZXZpc2lvbhgEIAEoAyJIChZVcGRhdGVUZW1wbGF0ZVJlc3BvbnNlEi4KCHRlbXBsYXRlGAEgASgLMhwucGxhdGZvcm0udjEuQ2F0YWxvZ1RlbXBsYXRlIlwKGVNldFRlbXBsYXRlRW5hYmxlZFJlcXVlc3QSEwoLdGVtcGxhdGVfaWQYASABKAkSDwoHZW5hYmxlZBgCIAEoCBIZChFleHBlY3RlZF9yZXZpc2lvbhgDIAEoAyJMChpTZXRUZW1wbGF0ZUVuYWJsZWRSZXNwb25zZRIuCgh0ZW1wbGF0ZRgBIAEoCzIcLnBsYXRmb3JtLnYxLkNhdGFsb2dUZW1wbGF0ZSJHChVEZWxldGVUZW1wbGF0ZVJlcXVlc3QSEwoLdGVtcGxhdGVfaWQYASABKAkSGQoRZXhwZWN0ZWRfcmV2aXNpb24YAiABKAMiGAoWRGVsZXRlVGVtcGxhdGVSZXNwb25zZSIyChtSZXNldEJ1aWx0aW5UZW1wbGF0ZVJlcXVlc3QSEwoLdGVtcGxhdGVfaWQYASABKAkiTgocUmVzZXRCdWlsdGluVGVtcGxhdGVSZXNwb25zZRIuCgh0ZW1wbGF0ZRgBIAEoCzIcLnBsYXRmb3JtLnYxLkNhdGFsb2dUZW1wbGF0ZSK/AgoVRGVwbG95VGVtcGxhdGVSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIMCgRuYW1lGAIgASgJEhMKC3RlbXBsYXRlX2lkGAMgASgJEg8KB3ZlcnNpb24YBCABKAkSGAoQc3RvcmFnZV9zaXplX2dpYhgFIAEoAxIXCg9jcHVfbGltaXRfbWlsbGkYBiABKAMSGAoQbWVtb3J5X2xpbWl0X21pYhgHIAEoAxJECglvdmVycmlkZXMYCCADKAsyMS5wbGF0Zm9ybS52MS5EZXBsb3lUZW1wbGF0ZVJlcXVlc3QuT3ZlcnJpZGVzRW50cnkSFwoPaWRlbXBvdGVuY3lfa2V5GAkgASgJGjAKDk92ZXJyaWRlc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEifAoWRGVwbG95VGVtcGxhdGVSZXNwb25zZRItCgthcHBsaWNhdGlvbhgBIAEoCzIYLnBsYXRmb3JtLnYxLkFwcGxpY2F0aW9uEjMKCW9wZXJhdGlvbhgCIAEoCzIgLnBsYXRmb3JtLnYxLkRlcGxveW1lbnRPcGVyYXRpb24iVQoUQ29ubmVjdGlvbkNyZWRlbnRpYWwSDAoEbmFtZRgBIAEoCRINCgVsYWJlbBgCIAEoCRINCgV2YWx1ZRgDIAEoCRIRCglzZW5zaXRpdmUYBCABKAgi4AQKFUFwcGxpY2F0aW9uQ29ubmVjdGlvbhIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSEwoLdGVtcGxhdGVfaWQYAyABKAkSFQoNdGVtcGxhdGVfbmFtZRgEIAEoCRIUCgxydW50aW1lX3R5cGUYBSABKAkSFQoNaW50ZXJuYWxfaG9zdBgGIAEoCRISCgpzaG9ydF9ob3N0GAcgASgJEhQKDHNlcnZpY2VfcG9ydBgIIAEoBRItCgtleHRyYV9wb3J0cxgJIAMoCzIYLnBsYXRmb3JtLnYxLlJ1bnRpbWVQb3J0EhYKDmRlZmF1bHRfZG9tYWluGAogASgJEhYKDmNvbm5lY3Rpb25fdXJsGAsgASgJEhgKEHNlY3JldHNfcmV2ZWFsZWQYDCABKAgSMQoGZmllbGRzGA0gAygLMiEucGxhdGZvcm0udjEuQ29ubmVjdGlvbkNyZWRlbnRpYWwSFgoOZW52aXJvbm1lbnRfaWQYDiABKAkSFwoPZGVwbG95bWVudF9uYW1lGA8gASgJEhcKD2NvbmZpZ19yZXZpc2lvbhgQIAEoAxIYChBjb25maWdfY29uZmlybWVkGBEgASgIEhAKCGRlcGxveWVkGBIgASgIEhYKDm9ic2VydmVkX3N0YXRlGBMgASgJEh8KF3RlbXBsYXRlX2ltYWdlX3RlbXBsYXRlGBQgASgJEiAKGHRlbXBsYXRlX2RlZmF1bHRfdmVyc2lvbhgVIAEoCRIZChF0ZW1wbGF0ZV92ZXJzaW9ucxgWIAMoCSKAAQofR2V0QXBwbGljYXRpb25Db25uZWN0aW9uUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSFgoOZW52aXJvbm1lbnRfaWQYAyABKAkSFwoPZGVwbG95bWVudF9uYW1lGAQgASgJIloKIEdldEFwcGxpY2F0aW9uQ29ubmVjdGlvblJlc3BvbnNlEjYKCmNvbm5lY3Rpb24YASABKAsyIi5wbGF0Zm9ybS52MS5BcHBsaWNhdGlvbkNvbm5lY3Rpb24igwEKIlJldmVhbEFwcGxpY2F0aW9uQ29ubmVjdGlvblJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhYKDmVudmlyb25tZW50X2lkGAMgASgJEhcKD2RlcGxveW1lbnRfbmFtZRgEIAEoCSJdCiNSZXZlYWxBcHBsaWNhdGlvbkNvbm5lY3Rpb25SZXNwb25zZRI2Cgpjb25uZWN0aW9uGAEgASgLMiIucGxhdGZvcm0udjEuQXBwbGljYXRpb25Db25uZWN0aW9uMvYHCg5DYXRhbG9nU2VydmljZRJWCg1MaXN0VGVtcGxhdGVzEiEucGxhdGZvcm0udjEuTGlzdFRlbXBsYXRlc1JlcXVlc3QaIi5wbGF0Zm9ybS52MS5MaXN0VGVtcGxhdGVzUmVzcG9uc2USWQoORGVwbG95VGVtcGxhdGUSIi5wbGF0Zm9ybS52MS5EZXBsb3lUZW1wbGF0ZVJlcXVlc3QaIy5wbGF0Zm9ybS52MS5EZXBsb3lUZW1wbGF0ZVJlc3BvbnNlEncKGEdldEFwcGxpY2F0aW9uQ29ubmVjdGlvbhIsLnBsYXRmb3JtLnYxLkdldEFwcGxpY2F0aW9uQ29ubmVjdGlvblJlcXVlc3QaLS5wbGF0Zm9ybS52MS5HZXRBcHBsaWNhdGlvbkNvbm5lY3Rpb25SZXNwb25zZRKAAQobUmV2ZWFsQXBwbGljYXRpb25Db25uZWN0aW9uEi8ucGxhdGZvcm0udjEuUmV2ZWFsQXBwbGljYXRpb25Db25uZWN0aW9uUmVxdWVzdBowLnBsYXRmb3JtLnYxLlJldmVhbEFwcGxpY2F0aW9uQ29ubmVjdGlvblJlc3BvbnNlElAKC0dldFRlbXBsYXRlEh8ucGxhdGZvcm0udjEuR2V0VGVtcGxhdGVSZXF1ZXN0GiAucGxhdGZvcm0udjEuR2V0VGVtcGxhdGVSZXNwb25zZRJZCg5DcmVhdGVUZW1wbGF0ZRIiLnBsYXRmb3JtLnYxLkNyZWF0ZVRlbXBsYXRlUmVxdWVzdBojLnBsYXRmb3JtLnYxLkNyZWF0ZVRlbXBsYXRlUmVzcG9uc2USWQoOVXBkYXRlVGVtcGxhdGUSIi5wbGF0Zm9ybS52MS5VcGRhdGVUZW1wbGF0ZVJlcXVlc3QaIy5wbGF0Zm9ybS52MS5VcGRhdGVUZW1wbGF0ZVJlc3BvbnNlEmUKElNldFRlbXBsYXRlRW5hYmxlZBImLnBsYXRmb3JtLnYxLlNldFRlbXBsYXRlRW5hYmxlZFJlcXVlc3QaJy5wbGF0Zm9ybS52MS5TZXRUZW1wbGF0ZUVuYWJsZWRSZXNwb25zZRJZCg5EZWxldGVUZW1wbGF0ZRIiLnBsYXRmb3JtLnYxLkRlbGV0ZVRlbXBsYXRlUmVxdWVzdBojLnBsYXRmb3JtLnYxLkRlbGV0ZVRlbXBsYXRlUmVzcG9uc2USawoUUmVzZXRCdWlsdGluVGVtcGxhdGUSKC5wbGF0Zm9ybS52MS5SZXNldEJ1aWx0aW5UZW1wbGF0ZVJlcXVlc3QaKS5wbGF0Zm9ybS52MS5SZXNldEJ1aWx0aW5UZW1wbGF0ZVJlc3BvbnNlQjpaOGdpdGh1Yi5jb20veXVtbWUtZGV2L3l1bW1lL2dlbi9nby9wbGF0Zm9ybS92MTtwbGF0Zm9ybXYxYgZwcm90bzM", [file_platform_v1_resources, file_platform_v1_runtime_config, file_platform_v1_deployment]);
 
 /**
  * @generated from message platform.v1.TemplateVariableSpec
@@ -91,6 +91,33 @@ export type TemplateVolumeSpec = Message<"platform.v1.TemplateVolumeSpec"> & {
  */
 export const TemplateVolumeSpecSchema: GenMessage<TemplateVolumeSpec> = /*@__PURE__*/
   messageDesc(file_platform_v1_catalog, 1);
+
+/**
+ * @generated from message platform.v1.TemplateFileSpec
+ */
+export type TemplateFileSpec = Message<"platform.v1.TemplateFileSpec"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * @generated from field: string content = 2;
+   */
+  content: string;
+
+  /**
+   * @generated from field: bool sensitive = 3;
+   */
+  sensitive: boolean;
+};
+
+/**
+ * Describes the message platform.v1.TemplateFileSpec.
+ * Use `create(TemplateFileSpecSchema)` to create a new message.
+ */
+export const TemplateFileSpecSchema: GenMessage<TemplateFileSpec> = /*@__PURE__*/
+  messageDesc(file_platform_v1_catalog, 2);
 
 /**
  * @generated from message platform.v1.CatalogTemplate
@@ -235,6 +262,11 @@ export type CatalogTemplate = Message<"platform.v1.CatalogTemplate"> & {
    * @generated from field: int32 sort_order = 26;
    */
   sortOrder: number;
+
+  /**
+   * @generated from field: repeated platform.v1.TemplateFileSpec files = 27;
+   */
+  files: TemplateFileSpec[];
 };
 
 /**
@@ -242,7 +274,7 @@ export type CatalogTemplate = Message<"platform.v1.CatalogTemplate"> & {
  * Use `create(CatalogTemplateSchema)` to create a new message.
  */
 export const CatalogTemplateSchema: GenMessage<CatalogTemplate> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 2);
+  messageDesc(file_platform_v1_catalog, 3);
 
 /**
  * @generated from message platform.v1.ListTemplatesRequest
@@ -264,7 +296,7 @@ export type ListTemplatesRequest = Message<"platform.v1.ListTemplatesRequest"> &
  * Use `create(ListTemplatesRequestSchema)` to create a new message.
  */
 export const ListTemplatesRequestSchema: GenMessage<ListTemplatesRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 3);
+  messageDesc(file_platform_v1_catalog, 4);
 
 /**
  * @generated from message platform.v1.ListTemplatesResponse
@@ -281,7 +313,7 @@ export type ListTemplatesResponse = Message<"platform.v1.ListTemplatesResponse">
  * Use `create(ListTemplatesResponseSchema)` to create a new message.
  */
 export const ListTemplatesResponseSchema: GenMessage<ListTemplatesResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 4);
+  messageDesc(file_platform_v1_catalog, 5);
 
 /**
  * Admin CRUD over the declarative template catalog.
@@ -300,7 +332,7 @@ export type GetTemplateRequest = Message<"platform.v1.GetTemplateRequest"> & {
  * Use `create(GetTemplateRequestSchema)` to create a new message.
  */
 export const GetTemplateRequestSchema: GenMessage<GetTemplateRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 5);
+  messageDesc(file_platform_v1_catalog, 6);
 
 /**
  * @generated from message platform.v1.GetTemplateResponse
@@ -317,7 +349,7 @@ export type GetTemplateResponse = Message<"platform.v1.GetTemplateResponse"> & {
  * Use `create(GetTemplateResponseSchema)` to create a new message.
  */
 export const GetTemplateResponseSchema: GenMessage<GetTemplateResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 6);
+  messageDesc(file_platform_v1_catalog, 7);
 
 /**
  * @generated from message platform.v1.CreateTemplateRequest
@@ -346,7 +378,7 @@ export type CreateTemplateRequest = Message<"platform.v1.CreateTemplateRequest">
  * Use `create(CreateTemplateRequestSchema)` to create a new message.
  */
 export const CreateTemplateRequestSchema: GenMessage<CreateTemplateRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 7);
+  messageDesc(file_platform_v1_catalog, 8);
 
 /**
  * @generated from message platform.v1.CreateTemplateResponse
@@ -363,7 +395,7 @@ export type CreateTemplateResponse = Message<"platform.v1.CreateTemplateResponse
  * Use `create(CreateTemplateResponseSchema)` to create a new message.
  */
 export const CreateTemplateResponseSchema: GenMessage<CreateTemplateResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 8);
+  messageDesc(file_platform_v1_catalog, 9);
 
 /**
  * @generated from message platform.v1.UpdateTemplateRequest
@@ -395,7 +427,7 @@ export type UpdateTemplateRequest = Message<"platform.v1.UpdateTemplateRequest">
  * Use `create(UpdateTemplateRequestSchema)` to create a new message.
  */
 export const UpdateTemplateRequestSchema: GenMessage<UpdateTemplateRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 9);
+  messageDesc(file_platform_v1_catalog, 10);
 
 /**
  * @generated from message platform.v1.UpdateTemplateResponse
@@ -412,7 +444,7 @@ export type UpdateTemplateResponse = Message<"platform.v1.UpdateTemplateResponse
  * Use `create(UpdateTemplateResponseSchema)` to create a new message.
  */
 export const UpdateTemplateResponseSchema: GenMessage<UpdateTemplateResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 10);
+  messageDesc(file_platform_v1_catalog, 11);
 
 /**
  * @generated from message platform.v1.SetTemplateEnabledRequest
@@ -439,7 +471,7 @@ export type SetTemplateEnabledRequest = Message<"platform.v1.SetTemplateEnabledR
  * Use `create(SetTemplateEnabledRequestSchema)` to create a new message.
  */
 export const SetTemplateEnabledRequestSchema: GenMessage<SetTemplateEnabledRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 11);
+  messageDesc(file_platform_v1_catalog, 12);
 
 /**
  * @generated from message platform.v1.SetTemplateEnabledResponse
@@ -456,7 +488,7 @@ export type SetTemplateEnabledResponse = Message<"platform.v1.SetTemplateEnabled
  * Use `create(SetTemplateEnabledResponseSchema)` to create a new message.
  */
 export const SetTemplateEnabledResponseSchema: GenMessage<SetTemplateEnabledResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 12);
+  messageDesc(file_platform_v1_catalog, 13);
 
 /**
  * @generated from message platform.v1.DeleteTemplateRequest
@@ -478,7 +510,7 @@ export type DeleteTemplateRequest = Message<"platform.v1.DeleteTemplateRequest">
  * Use `create(DeleteTemplateRequestSchema)` to create a new message.
  */
 export const DeleteTemplateRequestSchema: GenMessage<DeleteTemplateRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 13);
+  messageDesc(file_platform_v1_catalog, 14);
 
 /**
  * @generated from message platform.v1.DeleteTemplateResponse
@@ -491,7 +523,7 @@ export type DeleteTemplateResponse = Message<"platform.v1.DeleteTemplateResponse
  * Use `create(DeleteTemplateResponseSchema)` to create a new message.
  */
 export const DeleteTemplateResponseSchema: GenMessage<DeleteTemplateResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 14);
+  messageDesc(file_platform_v1_catalog, 15);
 
 /**
  * @generated from message platform.v1.ResetBuiltinTemplateRequest
@@ -508,7 +540,7 @@ export type ResetBuiltinTemplateRequest = Message<"platform.v1.ResetBuiltinTempl
  * Use `create(ResetBuiltinTemplateRequestSchema)` to create a new message.
  */
 export const ResetBuiltinTemplateRequestSchema: GenMessage<ResetBuiltinTemplateRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 15);
+  messageDesc(file_platform_v1_catalog, 16);
 
 /**
  * @generated from message platform.v1.ResetBuiltinTemplateResponse
@@ -525,7 +557,7 @@ export type ResetBuiltinTemplateResponse = Message<"platform.v1.ResetBuiltinTemp
  * Use `create(ResetBuiltinTemplateResponseSchema)` to create a new message.
  */
 export const ResetBuiltinTemplateResponseSchema: GenMessage<ResetBuiltinTemplateResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 16);
+  messageDesc(file_platform_v1_catalog, 17);
 
 /**
  * @generated from message platform.v1.DeployTemplateRequest
@@ -582,7 +614,7 @@ export type DeployTemplateRequest = Message<"platform.v1.DeployTemplateRequest">
  * Use `create(DeployTemplateRequestSchema)` to create a new message.
  */
 export const DeployTemplateRequestSchema: GenMessage<DeployTemplateRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 17);
+  messageDesc(file_platform_v1_catalog, 18);
 
 /**
  * @generated from message platform.v1.DeployTemplateResponse
@@ -604,7 +636,7 @@ export type DeployTemplateResponse = Message<"platform.v1.DeployTemplateResponse
  * Use `create(DeployTemplateResponseSchema)` to create a new message.
  */
 export const DeployTemplateResponseSchema: GenMessage<DeployTemplateResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 18);
+  messageDesc(file_platform_v1_catalog, 19);
 
 /**
  * @generated from message platform.v1.ConnectionCredential
@@ -636,7 +668,7 @@ export type ConnectionCredential = Message<"platform.v1.ConnectionCredential"> &
  * Use `create(ConnectionCredentialSchema)` to create a new message.
  */
 export const ConnectionCredentialSchema: GenMessage<ConnectionCredential> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 19);
+  messageDesc(file_platform_v1_catalog, 20);
 
 /**
  * @generated from message platform.v1.ApplicationConnection
@@ -758,7 +790,7 @@ export type ApplicationConnection = Message<"platform.v1.ApplicationConnection">
  * Use `create(ApplicationConnectionSchema)` to create a new message.
  */
 export const ApplicationConnectionSchema: GenMessage<ApplicationConnection> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 20);
+  messageDesc(file_platform_v1_catalog, 21);
 
 /**
  * @generated from message platform.v1.GetApplicationConnectionRequest
@@ -790,7 +822,7 @@ export type GetApplicationConnectionRequest = Message<"platform.v1.GetApplicatio
  * Use `create(GetApplicationConnectionRequestSchema)` to create a new message.
  */
 export const GetApplicationConnectionRequestSchema: GenMessage<GetApplicationConnectionRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 21);
+  messageDesc(file_platform_v1_catalog, 22);
 
 /**
  * @generated from message platform.v1.GetApplicationConnectionResponse
@@ -807,7 +839,7 @@ export type GetApplicationConnectionResponse = Message<"platform.v1.GetApplicati
  * Use `create(GetApplicationConnectionResponseSchema)` to create a new message.
  */
 export const GetApplicationConnectionResponseSchema: GenMessage<GetApplicationConnectionResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 22);
+  messageDesc(file_platform_v1_catalog, 23);
 
 /**
  * @generated from message platform.v1.RevealApplicationConnectionRequest
@@ -839,7 +871,7 @@ export type RevealApplicationConnectionRequest = Message<"platform.v1.RevealAppl
  * Use `create(RevealApplicationConnectionRequestSchema)` to create a new message.
  */
 export const RevealApplicationConnectionRequestSchema: GenMessage<RevealApplicationConnectionRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 23);
+  messageDesc(file_platform_v1_catalog, 24);
 
 /**
  * @generated from message platform.v1.RevealApplicationConnectionResponse
@@ -856,7 +888,7 @@ export type RevealApplicationConnectionResponse = Message<"platform.v1.RevealApp
  * Use `create(RevealApplicationConnectionResponseSchema)` to create a new message.
  */
 export const RevealApplicationConnectionResponseSchema: GenMessage<RevealApplicationConnectionResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_catalog, 24);
+  messageDesc(file_platform_v1_catalog, 25);
 
 /**
  * One-click template catalog: lists deployable templates, deploys a template as

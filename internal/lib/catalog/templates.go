@@ -76,9 +76,15 @@ var registry = []Template{
 		RuntimeType:    runtimeconfig.TypeTCP,
 		Port:           3306,
 		Probe:          runtimeconfig.Probe{InitialDelaySeconds: 15},
-		Volumes:        []VolumeSpec{{Name: "data", MountPath: "/var/lib/mysql", DefaultSizeGiB: 2}},
+		Volumes: []VolumeSpec{{Name: "data", MountPath: "/var/lib/mysql", DefaultSizeGiB: 2}},
+		Files: []FileSpec{
+			{
+				Path:    "/etc/mysql/conf.d/yumme.cnf",
+				Content: "[mysqld]\nperformance_schema = OFF\ninnodb_buffer_pool_size = 32M\ninnodb_log_buffer_size = 8M\nmax_connections = 50\ntable_open_cache = 200\n",
+			},
+		},
 		DefaultResources: runtimeconfig.Resources{
-			CPURequestMilli: 250, CPULimitMilli: 1000, MemoryRequestMiB: 512, MemoryLimitMiB: 1024,
+			CPURequestMilli: 250, CPULimitMilli: 1000, MemoryRequestMiB: 256, MemoryLimitMiB: 512,
 		},
 		Variables: []VariableSpec{
 			{Name: "MYSQL_USER", Label: "业务用户名", DefaultValue: "yumme", Editable: true, Description: "初始化创建的业务账号。"},
@@ -95,6 +101,7 @@ var registry = []Template{
 			Port:            3306,
 		},
 		ConnectionTemplate: "mysql://{{MYSQL_USER}}:{{MYSQL_PASSWORD}}@{{host}}:{{port}}/{{MYSQL_DATABASE}}",
+		ResourceNote:       "默认挂载轻量配置 /etc/mysql/conf.d/yumme.cnf（关闭 performance_schema、innodb_buffer_pool_size=32M、innodb_log_buffer_size=8M、max_connections=50、table_open_cache=200），适合个人项目与小流量场景；更高并发或大表负载可在「运行配置 → 配置文件」中按需调大参数并适当提升内存配额。",
 	},
 	{
 		ID:             "kafka",

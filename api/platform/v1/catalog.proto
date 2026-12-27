@@ -41,6 +41,12 @@ message TemplateVolumeSpec {
   int64 default_size_gib = 3;
 }
 
+message TemplateFileSpec {
+  string path = 1;
+  string content = 2;
+  bool sensitive = 3;
+}
+
 message CatalogTemplate {
   string id = 1;
   string name = 2;
@@ -68,6 +74,7 @@ message CatalogTemplate {
   string spec_json = 24; // Canonical JSON representation of the full declarative spec
   string updated_at = 25;
   int32 sort_order = 26;
+  repeated TemplateFileSpec files = 27;
 }
 
 message ListTemplatesRequest {

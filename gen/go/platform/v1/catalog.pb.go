@@ -173,6 +173,66 @@ func (x *TemplateVolumeSpec) GetDefaultSizeGib() int64 {
 	return 0
 }
 
+type TemplateFileSpec struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	Content       string                 `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
+	Sensitive     bool                   `protobuf:"varint,3,opt,name=sensitive,proto3" json:"sensitive,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TemplateFileSpec) Reset() {
+	*x = TemplateFileSpec{}
+	mi := &file_platform_v1_catalog_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TemplateFileSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TemplateFileSpec) ProtoMessage() {}
+
+func (x *TemplateFileSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_catalog_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TemplateFileSpec.ProtoReflect.Descriptor instead.
+func (*TemplateFileSpec) Descriptor() ([]byte, []int) {
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *TemplateFileSpec) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *TemplateFileSpec) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+func (x *TemplateFileSpec) GetSensitive() bool {
+	if x != nil {
+		return x.Sensitive
+	}
+	return false
+}
+
 type CatalogTemplate struct {
 	state              protoimpl.MessageState  `protogen:"open.v1"`
 	Id                 string                  `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -201,13 +261,14 @@ type CatalogTemplate struct {
 	SpecJson           string                  `protobuf:"bytes,24,opt,name=spec_json,json=specJson,proto3" json:"spec_json,omitempty"`             // Canonical JSON representation of the full declarative spec
 	UpdatedAt          string                  `protobuf:"bytes,25,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	SortOrder          int32                   `protobuf:"varint,26,opt,name=sort_order,json=sortOrder,proto3" json:"sort_order,omitempty"`
+	Files              []*TemplateFileSpec     `protobuf:"bytes,27,rep,name=files,proto3" json:"files,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
 
 func (x *CatalogTemplate) Reset() {
 	*x = CatalogTemplate{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[2]
+	mi := &file_platform_v1_catalog_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -219,7 +280,7 @@ func (x *CatalogTemplate) String() string {
 func (*CatalogTemplate) ProtoMessage() {}
 
 func (x *CatalogTemplate) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[2]
+	mi := &file_platform_v1_catalog_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -232,7 +293,7 @@ func (x *CatalogTemplate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CatalogTemplate.ProtoReflect.Descriptor instead.
 func (*CatalogTemplate) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{2}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *CatalogTemplate) GetId() string {
@@ -417,6 +478,13 @@ func (x *CatalogTemplate) GetSortOrder() int32 {
 	return 0
 }
 
+func (x *CatalogTemplate) GetFiles() []*TemplateFileSpec {
+	if x != nil {
+		return x.Files
+	}
+	return nil
+}
+
 type ListTemplatesRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Category        string                 `protobuf:"bytes,1,opt,name=category,proto3" json:"category,omitempty"`
@@ -427,7 +495,7 @@ type ListTemplatesRequest struct {
 
 func (x *ListTemplatesRequest) Reset() {
 	*x = ListTemplatesRequest{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[3]
+	mi := &file_platform_v1_catalog_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -439,7 +507,7 @@ func (x *ListTemplatesRequest) String() string {
 func (*ListTemplatesRequest) ProtoMessage() {}
 
 func (x *ListTemplatesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[3]
+	mi := &file_platform_v1_catalog_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -452,7 +520,7 @@ func (x *ListTemplatesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTemplatesRequest.ProtoReflect.Descriptor instead.
 func (*ListTemplatesRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{3}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ListTemplatesRequest) GetCategory() string {
@@ -478,7 +546,7 @@ type ListTemplatesResponse struct {
 
 func (x *ListTemplatesResponse) Reset() {
 	*x = ListTemplatesResponse{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[4]
+	mi := &file_platform_v1_catalog_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -490,7 +558,7 @@ func (x *ListTemplatesResponse) String() string {
 func (*ListTemplatesResponse) ProtoMessage() {}
 
 func (x *ListTemplatesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[4]
+	mi := &file_platform_v1_catalog_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -503,7 +571,7 @@ func (x *ListTemplatesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTemplatesResponse.ProtoReflect.Descriptor instead.
 func (*ListTemplatesResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{4}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ListTemplatesResponse) GetTemplates() []*CatalogTemplate {
@@ -523,7 +591,7 @@ type GetTemplateRequest struct {
 
 func (x *GetTemplateRequest) Reset() {
 	*x = GetTemplateRequest{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[5]
+	mi := &file_platform_v1_catalog_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -535,7 +603,7 @@ func (x *GetTemplateRequest) String() string {
 func (*GetTemplateRequest) ProtoMessage() {}
 
 func (x *GetTemplateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[5]
+	mi := &file_platform_v1_catalog_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -548,7 +616,7 @@ func (x *GetTemplateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTemplateRequest.ProtoReflect.Descriptor instead.
 func (*GetTemplateRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{5}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *GetTemplateRequest) GetTemplateId() string {
@@ -567,7 +635,7 @@ type GetTemplateResponse struct {
 
 func (x *GetTemplateResponse) Reset() {
 	*x = GetTemplateResponse{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[6]
+	mi := &file_platform_v1_catalog_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -579,7 +647,7 @@ func (x *GetTemplateResponse) String() string {
 func (*GetTemplateResponse) ProtoMessage() {}
 
 func (x *GetTemplateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[6]
+	mi := &file_platform_v1_catalog_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -592,7 +660,7 @@ func (x *GetTemplateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTemplateResponse.ProtoReflect.Descriptor instead.
 func (*GetTemplateResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{6}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *GetTemplateResponse) GetTemplate() *CatalogTemplate {
@@ -614,7 +682,7 @@ type CreateTemplateRequest struct {
 
 func (x *CreateTemplateRequest) Reset() {
 	*x = CreateTemplateRequest{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[7]
+	mi := &file_platform_v1_catalog_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -626,7 +694,7 @@ func (x *CreateTemplateRequest) String() string {
 func (*CreateTemplateRequest) ProtoMessage() {}
 
 func (x *CreateTemplateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[7]
+	mi := &file_platform_v1_catalog_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -639,7 +707,7 @@ func (x *CreateTemplateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateTemplateRequest.ProtoReflect.Descriptor instead.
 func (*CreateTemplateRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{7}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *CreateTemplateRequest) GetSpecText() string {
@@ -672,7 +740,7 @@ type CreateTemplateResponse struct {
 
 func (x *CreateTemplateResponse) Reset() {
 	*x = CreateTemplateResponse{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[8]
+	mi := &file_platform_v1_catalog_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -684,7 +752,7 @@ func (x *CreateTemplateResponse) String() string {
 func (*CreateTemplateResponse) ProtoMessage() {}
 
 func (x *CreateTemplateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[8]
+	mi := &file_platform_v1_catalog_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -697,7 +765,7 @@ func (x *CreateTemplateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateTemplateResponse.ProtoReflect.Descriptor instead.
 func (*CreateTemplateResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{8}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CreateTemplateResponse) GetTemplate() *CatalogTemplate {
@@ -719,7 +787,7 @@ type UpdateTemplateRequest struct {
 
 func (x *UpdateTemplateRequest) Reset() {
 	*x = UpdateTemplateRequest{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[9]
+	mi := &file_platform_v1_catalog_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -731,7 +799,7 @@ func (x *UpdateTemplateRequest) String() string {
 func (*UpdateTemplateRequest) ProtoMessage() {}
 
 func (x *UpdateTemplateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[9]
+	mi := &file_platform_v1_catalog_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -744,7 +812,7 @@ func (x *UpdateTemplateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTemplateRequest.ProtoReflect.Descriptor instead.
 func (*UpdateTemplateRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{9}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *UpdateTemplateRequest) GetTemplateId() string {
@@ -784,7 +852,7 @@ type UpdateTemplateResponse struct {
 
 func (x *UpdateTemplateResponse) Reset() {
 	*x = UpdateTemplateResponse{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[10]
+	mi := &file_platform_v1_catalog_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -796,7 +864,7 @@ func (x *UpdateTemplateResponse) String() string {
 func (*UpdateTemplateResponse) ProtoMessage() {}
 
 func (x *UpdateTemplateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[10]
+	mi := &file_platform_v1_catalog_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -809,7 +877,7 @@ func (x *UpdateTemplateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTemplateResponse.ProtoReflect.Descriptor instead.
 func (*UpdateTemplateResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{10}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *UpdateTemplateResponse) GetTemplate() *CatalogTemplate {
@@ -830,7 +898,7 @@ type SetTemplateEnabledRequest struct {
 
 func (x *SetTemplateEnabledRequest) Reset() {
 	*x = SetTemplateEnabledRequest{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[11]
+	mi := &file_platform_v1_catalog_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -842,7 +910,7 @@ func (x *SetTemplateEnabledRequest) String() string {
 func (*SetTemplateEnabledRequest) ProtoMessage() {}
 
 func (x *SetTemplateEnabledRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[11]
+	mi := &file_platform_v1_catalog_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -855,7 +923,7 @@ func (x *SetTemplateEnabledRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetTemplateEnabledRequest.ProtoReflect.Descriptor instead.
 func (*SetTemplateEnabledRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{11}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *SetTemplateEnabledRequest) GetTemplateId() string {
@@ -888,7 +956,7 @@ type SetTemplateEnabledResponse struct {
 
 func (x *SetTemplateEnabledResponse) Reset() {
 	*x = SetTemplateEnabledResponse{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[12]
+	mi := &file_platform_v1_catalog_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -900,7 +968,7 @@ func (x *SetTemplateEnabledResponse) String() string {
 func (*SetTemplateEnabledResponse) ProtoMessage() {}
 
 func (x *SetTemplateEnabledResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[12]
+	mi := &file_platform_v1_catalog_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -913,7 +981,7 @@ func (x *SetTemplateEnabledResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetTemplateEnabledResponse.ProtoReflect.Descriptor instead.
 func (*SetTemplateEnabledResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{12}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SetTemplateEnabledResponse) GetTemplate() *CatalogTemplate {
@@ -933,7 +1001,7 @@ type DeleteTemplateRequest struct {
 
 func (x *DeleteTemplateRequest) Reset() {
 	*x = DeleteTemplateRequest{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[13]
+	mi := &file_platform_v1_catalog_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -945,7 +1013,7 @@ func (x *DeleteTemplateRequest) String() string {
 func (*DeleteTemplateRequest) ProtoMessage() {}
 
 func (x *DeleteTemplateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[13]
+	mi := &file_platform_v1_catalog_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -958,7 +1026,7 @@ func (x *DeleteTemplateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTemplateRequest.ProtoReflect.Descriptor instead.
 func (*DeleteTemplateRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{13}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *DeleteTemplateRequest) GetTemplateId() string {
@@ -983,7 +1051,7 @@ type DeleteTemplateResponse struct {
 
 func (x *DeleteTemplateResponse) Reset() {
 	*x = DeleteTemplateResponse{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[14]
+	mi := &file_platform_v1_catalog_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -995,7 +1063,7 @@ func (x *DeleteTemplateResponse) String() string {
 func (*DeleteTemplateResponse) ProtoMessage() {}
 
 func (x *DeleteTemplateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[14]
+	mi := &file_platform_v1_catalog_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1008,7 +1076,7 @@ func (x *DeleteTemplateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTemplateResponse.ProtoReflect.Descriptor instead.
 func (*DeleteTemplateResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{14}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{15}
 }
 
 type ResetBuiltinTemplateRequest struct {
@@ -1020,7 +1088,7 @@ type ResetBuiltinTemplateRequest struct {
 
 func (x *ResetBuiltinTemplateRequest) Reset() {
 	*x = ResetBuiltinTemplateRequest{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[15]
+	mi := &file_platform_v1_catalog_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1032,7 +1100,7 @@ func (x *ResetBuiltinTemplateRequest) String() string {
 func (*ResetBuiltinTemplateRequest) ProtoMessage() {}
 
 func (x *ResetBuiltinTemplateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[15]
+	mi := &file_platform_v1_catalog_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1045,7 +1113,7 @@ func (x *ResetBuiltinTemplateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetBuiltinTemplateRequest.ProtoReflect.Descriptor instead.
 func (*ResetBuiltinTemplateRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{15}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ResetBuiltinTemplateRequest) GetTemplateId() string {
@@ -1064,7 +1132,7 @@ type ResetBuiltinTemplateResponse struct {
 
 func (x *ResetBuiltinTemplateResponse) Reset() {
 	*x = ResetBuiltinTemplateResponse{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[16]
+	mi := &file_platform_v1_catalog_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1076,7 +1144,7 @@ func (x *ResetBuiltinTemplateResponse) String() string {
 func (*ResetBuiltinTemplateResponse) ProtoMessage() {}
 
 func (x *ResetBuiltinTemplateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[16]
+	mi := &file_platform_v1_catalog_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1089,7 +1157,7 @@ func (x *ResetBuiltinTemplateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetBuiltinTemplateResponse.ProtoReflect.Descriptor instead.
 func (*ResetBuiltinTemplateResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{16}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ResetBuiltinTemplateResponse) GetTemplate() *CatalogTemplate {
@@ -1116,7 +1184,7 @@ type DeployTemplateRequest struct {
 
 func (x *DeployTemplateRequest) Reset() {
 	*x = DeployTemplateRequest{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[17]
+	mi := &file_platform_v1_catalog_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1128,7 +1196,7 @@ func (x *DeployTemplateRequest) String() string {
 func (*DeployTemplateRequest) ProtoMessage() {}
 
 func (x *DeployTemplateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[17]
+	mi := &file_platform_v1_catalog_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1141,7 +1209,7 @@ func (x *DeployTemplateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeployTemplateRequest.ProtoReflect.Descriptor instead.
 func (*DeployTemplateRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{17}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *DeployTemplateRequest) GetWorkspaceId() string {
@@ -1217,7 +1285,7 @@ type DeployTemplateResponse struct {
 
 func (x *DeployTemplateResponse) Reset() {
 	*x = DeployTemplateResponse{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[18]
+	mi := &file_platform_v1_catalog_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1229,7 +1297,7 @@ func (x *DeployTemplateResponse) String() string {
 func (*DeployTemplateResponse) ProtoMessage() {}
 
 func (x *DeployTemplateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[18]
+	mi := &file_platform_v1_catalog_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1242,7 +1310,7 @@ func (x *DeployTemplateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeployTemplateResponse.ProtoReflect.Descriptor instead.
 func (*DeployTemplateResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{18}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *DeployTemplateResponse) GetApplication() *Application {
@@ -1271,7 +1339,7 @@ type ConnectionCredential struct {
 
 func (x *ConnectionCredential) Reset() {
 	*x = ConnectionCredential{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[19]
+	mi := &file_platform_v1_catalog_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1283,7 +1351,7 @@ func (x *ConnectionCredential) String() string {
 func (*ConnectionCredential) ProtoMessage() {}
 
 func (x *ConnectionCredential) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[19]
+	mi := &file_platform_v1_catalog_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1296,7 +1364,7 @@ func (x *ConnectionCredential) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConnectionCredential.ProtoReflect.Descriptor instead.
 func (*ConnectionCredential) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{19}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ConnectionCredential) GetName() string {
@@ -1357,7 +1425,7 @@ type ApplicationConnection struct {
 
 func (x *ApplicationConnection) Reset() {
 	*x = ApplicationConnection{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[20]
+	mi := &file_platform_v1_catalog_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1369,7 +1437,7 @@ func (x *ApplicationConnection) String() string {
 func (*ApplicationConnection) ProtoMessage() {}
 
 func (x *ApplicationConnection) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[20]
+	mi := &file_platform_v1_catalog_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1382,7 +1450,7 @@ func (x *ApplicationConnection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplicationConnection.ProtoReflect.Descriptor instead.
 func (*ApplicationConnection) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{20}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ApplicationConnection) GetWorkspaceId() string {
@@ -1551,7 +1619,7 @@ type GetApplicationConnectionRequest struct {
 
 func (x *GetApplicationConnectionRequest) Reset() {
 	*x = GetApplicationConnectionRequest{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[21]
+	mi := &file_platform_v1_catalog_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1563,7 +1631,7 @@ func (x *GetApplicationConnectionRequest) String() string {
 func (*GetApplicationConnectionRequest) ProtoMessage() {}
 
 func (x *GetApplicationConnectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[21]
+	mi := &file_platform_v1_catalog_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1576,7 +1644,7 @@ func (x *GetApplicationConnectionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetApplicationConnectionRequest.ProtoReflect.Descriptor instead.
 func (*GetApplicationConnectionRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{21}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GetApplicationConnectionRequest) GetWorkspaceId() string {
@@ -1616,7 +1684,7 @@ type GetApplicationConnectionResponse struct {
 
 func (x *GetApplicationConnectionResponse) Reset() {
 	*x = GetApplicationConnectionResponse{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[22]
+	mi := &file_platform_v1_catalog_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1628,7 +1696,7 @@ func (x *GetApplicationConnectionResponse) String() string {
 func (*GetApplicationConnectionResponse) ProtoMessage() {}
 
 func (x *GetApplicationConnectionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[22]
+	mi := &file_platform_v1_catalog_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1641,7 +1709,7 @@ func (x *GetApplicationConnectionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetApplicationConnectionResponse.ProtoReflect.Descriptor instead.
 func (*GetApplicationConnectionResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{22}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *GetApplicationConnectionResponse) GetConnection() *ApplicationConnection {
@@ -1663,7 +1731,7 @@ type RevealApplicationConnectionRequest struct {
 
 func (x *RevealApplicationConnectionRequest) Reset() {
 	*x = RevealApplicationConnectionRequest{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[23]
+	mi := &file_platform_v1_catalog_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1675,7 +1743,7 @@ func (x *RevealApplicationConnectionRequest) String() string {
 func (*RevealApplicationConnectionRequest) ProtoMessage() {}
 
 func (x *RevealApplicationConnectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[23]
+	mi := &file_platform_v1_catalog_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1688,7 +1756,7 @@ func (x *RevealApplicationConnectionRequest) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use RevealApplicationConnectionRequest.ProtoReflect.Descriptor instead.
 func (*RevealApplicationConnectionRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{23}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *RevealApplicationConnectionRequest) GetWorkspaceId() string {
@@ -1728,7 +1796,7 @@ type RevealApplicationConnectionResponse struct {
 
 func (x *RevealApplicationConnectionResponse) Reset() {
 	*x = RevealApplicationConnectionResponse{}
-	mi := &file_platform_v1_catalog_proto_msgTypes[24]
+	mi := &file_platform_v1_catalog_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1740,7 +1808,7 @@ func (x *RevealApplicationConnectionResponse) String() string {
 func (*RevealApplicationConnectionResponse) ProtoMessage() {}
 
 func (x *RevealApplicationConnectionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_catalog_proto_msgTypes[24]
+	mi := &file_platform_v1_catalog_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1753,7 +1821,7 @@ func (x *RevealApplicationConnectionResponse) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use RevealApplicationConnectionResponse.ProtoReflect.Descriptor instead.
 func (*RevealApplicationConnectionResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{24}
+	return file_platform_v1_catalog_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *RevealApplicationConnectionResponse) GetConnection() *ApplicationConnection {
@@ -1780,7 +1848,11 @@ const file_platform_v1_catalog_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
 	"mount_path\x18\x02 \x01(\tR\tmountPath\x12(\n" +
-	"\x10default_size_gib\x18\x03 \x01(\x03R\x0edefaultSizeGib\"\xb6\a\n" +
+	"\x10default_size_gib\x18\x03 \x01(\x03R\x0edefaultSizeGib\"^\n" +
+	"\x10TemplateFileSpec\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12\x18\n" +
+	"\acontent\x18\x02 \x01(\tR\acontent\x12\x1c\n" +
+	"\tsensitive\x18\x03 \x01(\bR\tsensitive\"\xeb\a\n" +
 	"\x0fCatalogTemplate\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1a\n" +
@@ -1811,7 +1883,8 @@ const file_platform_v1_catalog_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\x19 \x01(\tR\tupdatedAt\x12\x1d\n" +
 	"\n" +
-	"sort_order\x18\x1a \x01(\x05R\tsortOrder\"]\n" +
+	"sort_order\x18\x1a \x01(\x05R\tsortOrder\x123\n" +
+	"\x05files\x18\x1b \x03(\v2\x1d.platform.v1.TemplateFileSpecR\x05files\"]\n" +
 	"\x14ListTemplatesRequest\x12\x1a\n" +
 	"\bcategory\x18\x01 \x01(\tR\bcategory\x12)\n" +
 	"\x10include_disabled\x18\x02 \x01(\bR\x0fincludeDisabled\"S\n" +
@@ -1946,84 +2019,86 @@ func file_platform_v1_catalog_proto_rawDescGZIP() []byte {
 	return file_platform_v1_catalog_proto_rawDescData
 }
 
-var file_platform_v1_catalog_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
+var file_platform_v1_catalog_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_platform_v1_catalog_proto_goTypes = []any{
 	(*TemplateVariableSpec)(nil),                // 0: platform.v1.TemplateVariableSpec
 	(*TemplateVolumeSpec)(nil),                  // 1: platform.v1.TemplateVolumeSpec
-	(*CatalogTemplate)(nil),                     // 2: platform.v1.CatalogTemplate
-	(*ListTemplatesRequest)(nil),                // 3: platform.v1.ListTemplatesRequest
-	(*ListTemplatesResponse)(nil),               // 4: platform.v1.ListTemplatesResponse
-	(*GetTemplateRequest)(nil),                  // 5: platform.v1.GetTemplateRequest
-	(*GetTemplateResponse)(nil),                 // 6: platform.v1.GetTemplateResponse
-	(*CreateTemplateRequest)(nil),               // 7: platform.v1.CreateTemplateRequest
-	(*CreateTemplateResponse)(nil),              // 8: platform.v1.CreateTemplateResponse
-	(*UpdateTemplateRequest)(nil),               // 9: platform.v1.UpdateTemplateRequest
-	(*UpdateTemplateResponse)(nil),              // 10: platform.v1.UpdateTemplateResponse
-	(*SetTemplateEnabledRequest)(nil),           // 11: platform.v1.SetTemplateEnabledRequest
-	(*SetTemplateEnabledResponse)(nil),          // 12: platform.v1.SetTemplateEnabledResponse
-	(*DeleteTemplateRequest)(nil),               // 13: platform.v1.DeleteTemplateRequest
-	(*DeleteTemplateResponse)(nil),              // 14: platform.v1.DeleteTemplateResponse
-	(*ResetBuiltinTemplateRequest)(nil),         // 15: platform.v1.ResetBuiltinTemplateRequest
-	(*ResetBuiltinTemplateResponse)(nil),        // 16: platform.v1.ResetBuiltinTemplateResponse
-	(*DeployTemplateRequest)(nil),               // 17: platform.v1.DeployTemplateRequest
-	(*DeployTemplateResponse)(nil),              // 18: platform.v1.DeployTemplateResponse
-	(*ConnectionCredential)(nil),                // 19: platform.v1.ConnectionCredential
-	(*ApplicationConnection)(nil),               // 20: platform.v1.ApplicationConnection
-	(*GetApplicationConnectionRequest)(nil),     // 21: platform.v1.GetApplicationConnectionRequest
-	(*GetApplicationConnectionResponse)(nil),    // 22: platform.v1.GetApplicationConnectionResponse
-	(*RevealApplicationConnectionRequest)(nil),  // 23: platform.v1.RevealApplicationConnectionRequest
-	(*RevealApplicationConnectionResponse)(nil), // 24: platform.v1.RevealApplicationConnectionResponse
-	nil,                         // 25: platform.v1.DeployTemplateRequest.OverridesEntry
-	(*RuntimePort)(nil),         // 26: platform.v1.RuntimePort
-	(*RuntimeResources)(nil),    // 27: platform.v1.RuntimeResources
-	(*RuntimeProbe)(nil),        // 28: platform.v1.RuntimeProbe
-	(*Application)(nil),         // 29: platform.v1.Application
-	(*DeploymentOperation)(nil), // 30: platform.v1.DeploymentOperation
+	(*TemplateFileSpec)(nil),                    // 2: platform.v1.TemplateFileSpec
+	(*CatalogTemplate)(nil),                     // 3: platform.v1.CatalogTemplate
+	(*ListTemplatesRequest)(nil),                // 4: platform.v1.ListTemplatesRequest
+	(*ListTemplatesResponse)(nil),               // 5: platform.v1.ListTemplatesResponse
+	(*GetTemplateRequest)(nil),                  // 6: platform.v1.GetTemplateRequest
+	(*GetTemplateResponse)(nil),                 // 7: platform.v1.GetTemplateResponse
+	(*CreateTemplateRequest)(nil),               // 8: platform.v1.CreateTemplateRequest
+	(*CreateTemplateResponse)(nil),              // 9: platform.v1.CreateTemplateResponse
+	(*UpdateTemplateRequest)(nil),               // 10: platform.v1.UpdateTemplateRequest
+	(*UpdateTemplateResponse)(nil),              // 11: platform.v1.UpdateTemplateResponse
+	(*SetTemplateEnabledRequest)(nil),           // 12: platform.v1.SetTemplateEnabledRequest
+	(*SetTemplateEnabledResponse)(nil),          // 13: platform.v1.SetTemplateEnabledResponse
+	(*DeleteTemplateRequest)(nil),               // 14: platform.v1.DeleteTemplateRequest
+	(*DeleteTemplateResponse)(nil),              // 15: platform.v1.DeleteTemplateResponse
+	(*ResetBuiltinTemplateRequest)(nil),         // 16: platform.v1.ResetBuiltinTemplateRequest
+	(*ResetBuiltinTemplateResponse)(nil),        // 17: platform.v1.ResetBuiltinTemplateResponse
+	(*DeployTemplateRequest)(nil),               // 18: platform.v1.DeployTemplateRequest
+	(*DeployTemplateResponse)(nil),              // 19: platform.v1.DeployTemplateResponse
+	(*ConnectionCredential)(nil),                // 20: platform.v1.ConnectionCredential
+	(*ApplicationConnection)(nil),               // 21: platform.v1.ApplicationConnection
+	(*GetApplicationConnectionRequest)(nil),     // 22: platform.v1.GetApplicationConnectionRequest
+	(*GetApplicationConnectionResponse)(nil),    // 23: platform.v1.GetApplicationConnectionResponse
+	(*RevealApplicationConnectionRequest)(nil),  // 24: platform.v1.RevealApplicationConnectionRequest
+	(*RevealApplicationConnectionResponse)(nil), // 25: platform.v1.RevealApplicationConnectionResponse
+	nil,                         // 26: platform.v1.DeployTemplateRequest.OverridesEntry
+	(*RuntimePort)(nil),         // 27: platform.v1.RuntimePort
+	(*RuntimeResources)(nil),    // 28: platform.v1.RuntimeResources
+	(*RuntimeProbe)(nil),        // 29: platform.v1.RuntimeProbe
+	(*Application)(nil),         // 30: platform.v1.Application
+	(*DeploymentOperation)(nil), // 31: platform.v1.DeploymentOperation
 }
 var file_platform_v1_catalog_proto_depIdxs = []int32{
-	26, // 0: platform.v1.CatalogTemplate.extra_ports:type_name -> platform.v1.RuntimePort
+	27, // 0: platform.v1.CatalogTemplate.extra_ports:type_name -> platform.v1.RuntimePort
 	1,  // 1: platform.v1.CatalogTemplate.volumes:type_name -> platform.v1.TemplateVolumeSpec
-	27, // 2: platform.v1.CatalogTemplate.default_resources:type_name -> platform.v1.RuntimeResources
+	28, // 2: platform.v1.CatalogTemplate.default_resources:type_name -> platform.v1.RuntimeResources
 	0,  // 3: platform.v1.CatalogTemplate.variables:type_name -> platform.v1.TemplateVariableSpec
-	28, // 4: platform.v1.CatalogTemplate.probe:type_name -> platform.v1.RuntimeProbe
-	2,  // 5: platform.v1.ListTemplatesResponse.templates:type_name -> platform.v1.CatalogTemplate
-	2,  // 6: platform.v1.GetTemplateResponse.template:type_name -> platform.v1.CatalogTemplate
-	2,  // 7: platform.v1.CreateTemplateResponse.template:type_name -> platform.v1.CatalogTemplate
-	2,  // 8: platform.v1.UpdateTemplateResponse.template:type_name -> platform.v1.CatalogTemplate
-	2,  // 9: platform.v1.SetTemplateEnabledResponse.template:type_name -> platform.v1.CatalogTemplate
-	2,  // 10: platform.v1.ResetBuiltinTemplateResponse.template:type_name -> platform.v1.CatalogTemplate
-	25, // 11: platform.v1.DeployTemplateRequest.overrides:type_name -> platform.v1.DeployTemplateRequest.OverridesEntry
-	29, // 12: platform.v1.DeployTemplateResponse.application:type_name -> platform.v1.Application
-	30, // 13: platform.v1.DeployTemplateResponse.operation:type_name -> platform.v1.DeploymentOperation
-	26, // 14: platform.v1.ApplicationConnection.extra_ports:type_name -> platform.v1.RuntimePort
-	19, // 15: platform.v1.ApplicationConnection.fields:type_name -> platform.v1.ConnectionCredential
-	20, // 16: platform.v1.GetApplicationConnectionResponse.connection:type_name -> platform.v1.ApplicationConnection
-	20, // 17: platform.v1.RevealApplicationConnectionResponse.connection:type_name -> platform.v1.ApplicationConnection
-	3,  // 18: platform.v1.CatalogService.ListTemplates:input_type -> platform.v1.ListTemplatesRequest
-	17, // 19: platform.v1.CatalogService.DeployTemplate:input_type -> platform.v1.DeployTemplateRequest
-	21, // 20: platform.v1.CatalogService.GetApplicationConnection:input_type -> platform.v1.GetApplicationConnectionRequest
-	23, // 21: platform.v1.CatalogService.RevealApplicationConnection:input_type -> platform.v1.RevealApplicationConnectionRequest
-	5,  // 22: platform.v1.CatalogService.GetTemplate:input_type -> platform.v1.GetTemplateRequest
-	7,  // 23: platform.v1.CatalogService.CreateTemplate:input_type -> platform.v1.CreateTemplateRequest
-	9,  // 24: platform.v1.CatalogService.UpdateTemplate:input_type -> platform.v1.UpdateTemplateRequest
-	11, // 25: platform.v1.CatalogService.SetTemplateEnabled:input_type -> platform.v1.SetTemplateEnabledRequest
-	13, // 26: platform.v1.CatalogService.DeleteTemplate:input_type -> platform.v1.DeleteTemplateRequest
-	15, // 27: platform.v1.CatalogService.ResetBuiltinTemplate:input_type -> platform.v1.ResetBuiltinTemplateRequest
-	4,  // 28: platform.v1.CatalogService.ListTemplates:output_type -> platform.v1.ListTemplatesResponse
-	18, // 29: platform.v1.CatalogService.DeployTemplate:output_type -> platform.v1.DeployTemplateResponse
-	22, // 30: platform.v1.CatalogService.GetApplicationConnection:output_type -> platform.v1.GetApplicationConnectionResponse
-	24, // 31: platform.v1.CatalogService.RevealApplicationConnection:output_type -> platform.v1.RevealApplicationConnectionResponse
-	6,  // 32: platform.v1.CatalogService.GetTemplate:output_type -> platform.v1.GetTemplateResponse
-	8,  // 33: platform.v1.CatalogService.CreateTemplate:output_type -> platform.v1.CreateTemplateResponse
-	10, // 34: platform.v1.CatalogService.UpdateTemplate:output_type -> platform.v1.UpdateTemplateResponse
-	12, // 35: platform.v1.CatalogService.SetTemplateEnabled:output_type -> platform.v1.SetTemplateEnabledResponse
-	14, // 36: platform.v1.CatalogService.DeleteTemplate:output_type -> platform.v1.DeleteTemplateResponse
-	16, // 37: platform.v1.CatalogService.ResetBuiltinTemplate:output_type -> platform.v1.ResetBuiltinTemplateResponse
-	28, // [28:38] is the sub-list for method output_type
-	18, // [18:28] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	29, // 4: platform.v1.CatalogTemplate.probe:type_name -> platform.v1.RuntimeProbe
+	2,  // 5: platform.v1.CatalogTemplate.files:type_name -> platform.v1.TemplateFileSpec
+	3,  // 6: platform.v1.ListTemplatesResponse.templates:type_name -> platform.v1.CatalogTemplate
+	3,  // 7: platform.v1.GetTemplateResponse.template:type_name -> platform.v1.CatalogTemplate
+	3,  // 8: platform.v1.CreateTemplateResponse.template:type_name -> platform.v1.CatalogTemplate
+	3,  // 9: platform.v1.UpdateTemplateResponse.template:type_name -> platform.v1.CatalogTemplate
+	3,  // 10: platform.v1.SetTemplateEnabledResponse.template:type_name -> platform.v1.CatalogTemplate
+	3,  // 11: platform.v1.ResetBuiltinTemplateResponse.template:type_name -> platform.v1.CatalogTemplate
+	26, // 12: platform.v1.DeployTemplateRequest.overrides:type_name -> platform.v1.DeployTemplateRequest.OverridesEntry
+	30, // 13: platform.v1.DeployTemplateResponse.application:type_name -> platform.v1.Application
+	31, // 14: platform.v1.DeployTemplateResponse.operation:type_name -> platform.v1.DeploymentOperation
+	27, // 15: platform.v1.ApplicationConnection.extra_ports:type_name -> platform.v1.RuntimePort
+	20, // 16: platform.v1.ApplicationConnection.fields:type_name -> platform.v1.ConnectionCredential
+	21, // 17: platform.v1.GetApplicationConnectionResponse.connection:type_name -> platform.v1.ApplicationConnection
+	21, // 18: platform.v1.RevealApplicationConnectionResponse.connection:type_name -> platform.v1.ApplicationConnection
+	4,  // 19: platform.v1.CatalogService.ListTemplates:input_type -> platform.v1.ListTemplatesRequest
+	18, // 20: platform.v1.CatalogService.DeployTemplate:input_type -> platform.v1.DeployTemplateRequest
+	22, // 21: platform.v1.CatalogService.GetApplicationConnection:input_type -> platform.v1.GetApplicationConnectionRequest
+	24, // 22: platform.v1.CatalogService.RevealApplicationConnection:input_type -> platform.v1.RevealApplicationConnectionRequest
+	6,  // 23: platform.v1.CatalogService.GetTemplate:input_type -> platform.v1.GetTemplateRequest
+	8,  // 24: platform.v1.CatalogService.CreateTemplate:input_type -> platform.v1.CreateTemplateRequest
+	10, // 25: platform.v1.CatalogService.UpdateTemplate:input_type -> platform.v1.UpdateTemplateRequest
+	12, // 26: platform.v1.CatalogService.SetTemplateEnabled:input_type -> platform.v1.SetTemplateEnabledRequest
+	14, // 27: platform.v1.CatalogService.DeleteTemplate:input_type -> platform.v1.DeleteTemplateRequest
+	16, // 28: platform.v1.CatalogService.ResetBuiltinTemplate:input_type -> platform.v1.ResetBuiltinTemplateRequest
+	5,  // 29: platform.v1.CatalogService.ListTemplates:output_type -> platform.v1.ListTemplatesResponse
+	19, // 30: platform.v1.CatalogService.DeployTemplate:output_type -> platform.v1.DeployTemplateResponse
+	23, // 31: platform.v1.CatalogService.GetApplicationConnection:output_type -> platform.v1.GetApplicationConnectionResponse
+	25, // 32: platform.v1.CatalogService.RevealApplicationConnection:output_type -> platform.v1.RevealApplicationConnectionResponse
+	7,  // 33: platform.v1.CatalogService.GetTemplate:output_type -> platform.v1.GetTemplateResponse
+	9,  // 34: platform.v1.CatalogService.CreateTemplate:output_type -> platform.v1.CreateTemplateResponse
+	11, // 35: platform.v1.CatalogService.UpdateTemplate:output_type -> platform.v1.UpdateTemplateResponse
+	13, // 36: platform.v1.CatalogService.SetTemplateEnabled:output_type -> platform.v1.SetTemplateEnabledResponse
+	15, // 37: platform.v1.CatalogService.DeleteTemplate:output_type -> platform.v1.DeleteTemplateResponse
+	17, // 38: platform.v1.CatalogService.ResetBuiltinTemplate:output_type -> platform.v1.ResetBuiltinTemplateResponse
+	29, // [29:39] is the sub-list for method output_type
+	19, // [19:29] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_catalog_proto_init() }
@@ -2040,7 +2115,7 @@ func file_platform_v1_catalog_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_catalog_proto_rawDesc), len(file_platform_v1_catalog_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   26,
+			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

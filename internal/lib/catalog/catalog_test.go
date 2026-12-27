@@ -331,11 +331,11 @@ func TestBuildDeployConfigStorageAndResources(t *testing.T) {
 	}
 	// A template whose default request exceeds the new limit is adjusted down.
 	mysql, _ := Get("mysql")
-	built, err = BuildDeployConfig(mysql, DeployOptions{MemoryLimitMiB: 384}, nil)
+	built, err = BuildDeployConfig(mysql, DeployOptions{MemoryLimitMiB: 192}, nil)
 	if err != nil {
 		t.Fatalf("mysql memory limit error: %v", err)
 	}
-	if built.RuntimeInput.Resources.MemoryLimitMiB != 384 || built.RuntimeInput.Resources.MemoryRequestMiB != 384 {
+	if built.RuntimeInput.Resources.MemoryLimitMiB != 192 || built.RuntimeInput.Resources.MemoryRequestMiB != 192 {
 		t.Fatalf("mysql memory adjustment: %+v", built.RuntimeInput.Resources)
 	}
 	// Out-of-bounds limits are rejected before Validate.
@@ -733,6 +733,85 @@ func TestAllBuiltinsPassValidateTemplate(t *testing.T) {
 	for _, tmpl := range Builtins() {
 		if err := ValidateTemplate(tmpl); err != nil {
 			t.Errorf("ValidateTemplate(%s) rejected a built-in: %v", tmpl.ID, err)
+		}
+	}
+}
+
+func TestMySQLLightweightDefaultsAndConfigFile(t *testing.T) {
+	mysql, ok := BuiltinByID("mysql")
+	if !ok {
+		t.Fatal("builtin mysql missing")
+	}
+	if mysql.DefaultResources.MemoryRequestMiB != 256 || mysql.DefaultResources.MemoryLimitMiB != 512 {
+		t.Fatalf("mysql default memory = %d/%d MiB, want 256/512", mysql.DefaultResources.MemoryRequestMiB, mysql.DefaultResources.MemoryLimitMiB)
+	}
+	built, err := BuildDeployConfig(mysql, DeployOptions{
+		InternalHost: InternalHost("db", "s1"),
+	}, nil)
+	if err != nil {
+		t.Fatalf("BuildDeployConfig(mysql): %v", err)
+	}
+	if len(built.RuntimeInput.Files) != 1 {
+		t.Fatalf("mysql files = %+v, want 1 drop-in config file", built.RuntimeInput.Files)
+	}
+	cfg := built.RuntimeInput.Files[0]
+	if cfg.Path != "/etc/mysql/conf.d/yumme.cnf" || cfg.Sensitive {
+		t.Fatalf("mysql config file = %+v", cfg)
+	}
+	for _, want := range []string{
+		"[mysqld]",
+		"performance_schema = OFF",
+		"innodb_buffer_pool_size = 32M",
+		"innodb_log_buffer_size = 8M",
+		"max_connections = 50",
+		"table_open_cache = 200",
+	} {
+		if !strings.Contains(cfg.Content, want) {
+			t.Fatalf("mysql config missing %q:\n%s", want, cfg.Content)
+		}
+	}
+}
+
+func TestTemplateFilesPlaceholdersRoundTripCloneAndValidation(t *testing.T) {
+	tmpl := validateBase()
+	tmpl.Files = []FileSpec{
+		{Path: "/etc/grafana/custom.ini", Content: "domain = {{default_domain}}\nhost = {{host}}:{{port}}\n"},
+	}
+	built, err := BuildDeployConfig(tmpl, DeployOptions{
+		InternalHost:  "gf-default.prod-s1.svc.cluster.local",
+		DefaultDomain: "gf-abc123.example.test",
+	}, nil)
+	if err != nil {
+		t.Fatalf("BuildDeployConfig with files: %v", err)
+	}
+	if got := built.RuntimeInput.Files[0].Content; got != "domain = gf-abc123.example.test\nhost = gf-default.prod-s1.svc.cluster.local:3000\n" {
+		t.Fatalf("placeholder substitution mismatch: %q", got)
+	}
+
+	raw, err := MarshalSpecJSON(tmpl)
+	if err != nil {
+		t.Fatalf("MarshalSpecJSON: %v", err)
+	}
+	decoded, err := UnmarshalSpecJSON(raw)
+	if err != nil {
+		t.Fatalf("UnmarshalSpecJSON: %v", err)
+	}
+	if len(decoded.Files) != 1 || decoded.Files[0] != tmpl.Files[0] {
+		t.Fatalf("round-trip files = %+v, want %+v", decoded.Files, tmpl.Files)
+	}
+	// Mutating clone must not affect the source slice.
+	cloned := decoded.clone()
+	cloned.Files[0].Path = "/tmp/mutated"
+	if decoded.Files[0].Path != "/etc/grafana/custom.ini" {
+		t.Fatalf("clone did not isolate Files slice: %+v", decoded.Files)
+	}
+
+	// Reject forbidden, relative, and volume-overlapping paths.
+	for _, badPath := range []string{"/proc/bad.cnf", "relative/my.cnf", "/var/lib/grafana/my.cnf"} {
+		bad := validateBase()
+		bad.Files = []FileSpec{{Path: badPath, Content: "x=1\n"}}
+		if err := ValidateTemplate(bad); err == nil {
+			t.Fatalf("ValidateTemplate accepted invalid file path %q", badPath)
 		}
 	}
 }

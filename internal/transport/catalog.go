@@ -114,6 +114,14 @@ func catalogEntryMessage(item catalogdomain.Entry) *platformv1.CatalogTemplate {
 	for _, volume := range t.Volumes {
 		message.Volumes = append(message.Volumes, &platformv1.TemplateVolumeSpec{Name: volume.Name, MountPath: volume.MountPath, DefaultSizeGib: volume.DefaultSizeGiB})
 	}
+	for _, file := range t.Files {
+		// Omit default content of sensitive files from template summary views.
+		content := file.Content
+		if file.Sensitive {
+			content = ""
+		}
+		message.Files = append(message.Files, &platformv1.TemplateFileSpec{Path: file.Path, Content: content, Sensitive: file.Sensitive})
+	}
 	for _, variable := range t.Variables {
 		message.Variables = append(message.Variables, &platformv1.TemplateVariableSpec{Name: variable.Name, Label: variable.Label, DefaultValue: variable.DefaultValue, Sensitive: variable.Sensitive, AutoGenerate: variable.AutoGenerate, Editable: variable.Editable, Description: variable.Description})
 	}
