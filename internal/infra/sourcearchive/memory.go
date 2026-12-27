@@ -36,7 +36,7 @@ func ArchiveMemory(ctx context.Context, writer io.Writer, files []MemoryFile, do
 		if err != nil {
 			return result, ErrDockerfile
 		}
-		if platformReason(dockerfile) != "" {
+		if platformReason(dockerfile, false) != "" {
 			return result, &PathError{dockerfile, ErrSensitive}
 		}
 	}
@@ -67,7 +67,7 @@ func ArchiveMemory(ctx context.Context, writer io.Writer, files []MemoryFile, do
 		if seen[clean] {
 			return result, &PathError{clean, ErrDuplicate}
 		}
-		if platformReason(clean) != "" {
+		if platformReason(clean, false) != "" {
 			return result, &PathError{clean, ErrSensitive}
 		}
 		if prevDir, exists := nodeDirectories[clean]; exists && prevDir {

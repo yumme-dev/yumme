@@ -139,7 +139,7 @@ func inspect(ctx context.Context, reader io.Reader, destination *os.Root, option
 		if int64(len(nodeDirectories)) > limits.MaxEntries {
 			return result, ErrLimit
 		}
-		if platformReason(name) != "" {
+		if platformReason(name, directory) != "" {
 			return result, &PathError{name, ErrSensitive}
 		}
 		if header.Size < 0 || (directory && header.Size != 0) {

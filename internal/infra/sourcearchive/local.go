@@ -98,7 +98,7 @@ func pack(ctx context.Context, writer io.Writer, options Options) (result Result
 		if statErr != nil || !info.Mode().IsRegular() {
 			return result, ErrDockerfile
 		}
-		if platformReason(dockerfile) != "" {
+		if platformReason(dockerfile, false) != "" {
 			return result, &PathError{dockerfile, ErrSensitive}
 		}
 	}
@@ -140,7 +140,7 @@ func pack(ctx context.Context, writer io.Writer, options Options) (result Result
 		if err != nil {
 			return err
 		}
-		if reason := platformReason(clean); reason != "" {
+		if reason := platformReason(clean, entry.IsDir()); reason != "" {
 			result.Excluded = append(result.Excluded, Exclusion{clean, reason})
 			if entry.IsDir() {
 				return fs.SkipDir

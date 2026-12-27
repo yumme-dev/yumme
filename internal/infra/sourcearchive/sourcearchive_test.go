@@ -191,6 +191,91 @@ func TestPlatformExclusionsCannotBeNegated(t *testing.T) {
 	}
 }
 
+func TestPlatformExclusionsAllowIdentityDirectoryAndKeepSecretGuards(t *testing.T) {
+	allowed := []string{
+		"internal/domains/identity/service.go",
+		"pkg/private_key/helper.go",
+		"docs/identity",
+	}
+	forbidden := []string{
+		".ssh/identity",
+		".git/config",
+		".env",
+		"nested/.env.production",
+		"nested/id_rsa",
+		"nested/server.key",
+		"private.pem",
+	}
+
+	root, options := fixture(t)
+	for _, name := range allowed {
+		put(t, root, name, "package sample\n", 0644)
+	}
+	for _, name := range forbidden {
+		put(t, root, name, "secret", 0644)
+	}
+
+	preview, err := Preview(context.Background(), options)
+	if err != nil {
+		t.Fatalf("Preview failed: %v", err)
+	}
+	for _, name := range allowed {
+		if !contains(preview, name) {
+			t.Fatalf("Preview unexpectedly excluded %s", name)
+		}
+	}
+	for _, name := range forbidden {
+		if contains(preview, name) {
+			t.Fatalf("Preview failed to exclude %s", name)
+		}
+	}
+
+	packed, archived := archive(t, options)
+	for _, name := range allowed {
+		if !contains(archived, name) {
+			t.Fatalf("Archive unexpectedly excluded %s", name)
+		}
+	}
+	inspected, err := Inspect(context.Background(), bytes.NewReader(packed), ArchiveOptions{ExpectedSHA256: archived.SHA256})
+	if err != nil {
+		t.Fatalf("Inspect failed: %v", err)
+	}
+	for _, name := range allowed {
+		if !contains(inspected, name) {
+			t.Fatalf("Inspect missing %s", name)
+		}
+	}
+
+	var memBuf bytes.Buffer
+	memFiles := make([]MemoryFile, 0, len(allowed))
+	for _, name := range allowed {
+		memFiles = append(memFiles, MemoryFile{Path: name, Content: []byte("package sample\n")})
+	}
+	memResult, err := ArchiveMemory(context.Background(), &memBuf, memFiles, "", Limits{})
+	if err != nil {
+		t.Fatalf("ArchiveMemory rejected allowed files: %v", err)
+	}
+	for _, name := range allowed {
+		if !contains(memResult, name) {
+			t.Fatalf("ArchiveMemory missing %s", name)
+		}
+	}
+
+	// Verify an "identity" file containing a real private key payload is still rejected.
+	keyRoot, keyOpts := fixture(t)
+	put(t, keyRoot, "identity", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==", 0644)
+	if _, err := Preview(context.Background(), keyOpts); !errors.Is(err, ErrSensitive) {
+		t.Fatalf("expected ErrSensitive for identity file with private key content, got %v", err)
+	}
+	var keyBuf bytes.Buffer
+	if _, err := Archive(context.Background(), &keyBuf, keyOpts); !errors.Is(err, ErrSensitive) {
+		t.Fatalf("expected ErrSensitive archiving identity file with private key content, got %v", err)
+	}
+	if _, err := ArchiveMemory(context.Background(), &keyBuf, []MemoryFile{{Path: "identity", Content: []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==")}}, "", Limits{}); !errors.Is(err, ErrSensitive) {
+		t.Fatalf("expected ErrSensitive in ArchiveMemory for identity file with private key content, got %v", err)
+	}
+}
+
 func TestContentPrivateKeyDetection(t *testing.T) {
 	for _, name := range []string{".env.example", "unknown.txt", "public.pem"} {
 		t.Run(name, func(t *testing.T) {

@@ -42,22 +42,33 @@ func cleanPath(name string, directory bool) (string, error) {
 	return name, nil
 }
 
-func platformReason(name string) string {
-	for _, part := range strings.Split(strings.ToLower(name), "/") {
+// platformReason returns the non-empty platform exclusion reason when a path
+// matches a forbidden VCS/SSH directory or secret/private-key file name.
+// Directory components are checked only for directory-level exclusions (.git,
+// .ssh); secret file name patterns apply only to leaf file entries so ordinary
+// source packages like "internal/domains/identity/" are never dropped. Actual
+// private key contents in any file are still rejected by privateScanner.
+func platformReason(name string, isDir bool) string {
+	parts := strings.Split(strings.ToLower(name), "/")
+	for _, part := range parts {
 		if part == ".git" || part == ".ssh" {
 			return "平台排除版本库或 SSH 目录"
 		}
-		if part == ".env" || (strings.HasPrefix(part, ".env.") && part != ".env.example") {
-			return "平台排除环境秘密文件"
-		}
-		switch part {
-		case "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "identity", "private.pem", "key.pem", "private_key":
-			return "平台排除常见私钥文件"
-		}
-		if strings.HasSuffix(part, ".key") || strings.HasSuffix(part, ".p12") || strings.HasSuffix(part, ".pfx") ||
-			(strings.HasSuffix(part, ".pem") && strings.Contains(part, "private")) {
-			return "平台排除常见私钥文件"
-		}
+	}
+	if isDir {
+		return ""
+	}
+	base := parts[len(parts)-1]
+	if base == ".env" || (strings.HasPrefix(base, ".env.") && base != ".env.example") {
+		return "平台排除环境秘密文件"
+	}
+	switch base {
+	case "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "private.pem", "key.pem", "private_key":
+		return "平台排除常见私钥文件"
+	}
+	if strings.HasSuffix(base, ".key") || strings.HasSuffix(base, ".p12") || strings.HasSuffix(base, ".pfx") ||
+		(strings.HasSuffix(base, ".pem") && strings.Contains(base, "private")) {
+		return "平台排除常见私钥文件"
 	}
 	return ""
 }
