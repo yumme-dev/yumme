@@ -90,18 +90,18 @@ flowchart TB
         wc["transport/workerclient · transport/workercli<br/>长连接、命令装配与 journal"]
         ccli["transport/clientcli<br/>CLI 客户端"]
         term["transport/terminal<br/>WebSocket 容器终端桥接"]
-        mcp["bff/console · bff/mcp<br/>控制台只读聚合 · 实例级远程 MCP（PAT / OAuth）"]
+        mcp["bff/console · bff/mcp · bff/templatedeploy<br/>控制台只读聚合 · 实例级远程 MCP（PAT / OAuth） · 模板部署编排"]
     end
 
     subgraph domains["③ 业务领域 internal/domains"]
         d1["账号与权限<br/>identity · session · oauth · authorization · audit"]
-        d2["平台资源<br/>workspace · application · buildsecret · runtimeconfig"]
-        d3["构建与执行<br/>build · deployment · source · gitsource<br/>inventory · enrollment"]
+        d2["平台资源<br/>workspace · application · catalog · buildsecret · runtimeconfig"]
+        d3["构建与执行<br/>build · deployment · backup · source · gitsource<br/>inventory · enrollment"]
     end
 
     subgraph infra["④ 基础设施 internal/infra"]
-        i1["store：GORM + gen DAO + goose 迁移"]
-        i2["kube（k3s 适配） · kubeexec（容器 exec） · workerexec（执行内核）<br/>buildrunner（构建 Pod 逻辑）"]
+        i1["store：GORM + goose 迁移"]
+        i2["kube（k3s 适配） · kubeexec（容器 exec） · workerexec（执行内核）"]
         i3["registryclient · sourcearchive · objectstore（S3） · testkit<br/>gitclone（Git 浅克隆） · victoria（日志 / 指标）"]
     end
 
@@ -119,7 +119,6 @@ flowchart TB
     cmdsrv --> webui
     cmdcli --> ccli
     cmdworker --> wc
-    cmdr --> i2
     wc --> i2
     cpcli --> cpsrv
     cpsrv --> mcp
@@ -146,6 +145,6 @@ flowchart TB
 
 1. **依赖严格单向**：①→②→③→④；公共库⑤不依赖任何业务域，领域不 import 传输与装配细节。
 2. **域内高内聚**：模型、数据访问、服务同域组织；域间只通过对方显式导出的接口依赖，禁止跨域直查对方数据表或引用内部 struct。
-3. **数据访问收口**：常规 CRUD 走 GORM（gen DAO 按域渗透中），复杂 SQL（CTE、锁、RETURNING）集中在各域的数据访问文件；PG 特有能力一律以英文注释标注数据库专有（PostgreSQL-specific）并写明 MySQL 替代方案（新增与修改的代码注释一律使用英文）——业务代码不出现 SQL 字符串。
+3. **数据访问收口**：常规 CRUD 走 GORM，复杂 SQL（CTE、锁、RETURNING）集中在各域的数据访问文件；PG 特有能力一律以英文注释标注数据库专有（PostgreSQL-specific）并写明 MySQL 替代方案（新增与修改的代码注释一律使用英文）——业务代码不出现 SQL 字符串。
 4. **可观测性统一**：三信号 SDK 初始化只在 `internal/lib/observability`；业务侧只取 logger（`LoggerFrom(ctx)` 注入 trace_id）与 meter。
 5. **分发边界**：`yumme-server` 嵌入 Web 并提供网关服务端；`yumme-worker` 消费 proto 命令并依赖纯运行配置类型与校验。`make check-binary-deps` 检查三个入口各自的依赖。

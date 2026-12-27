@@ -30,7 +30,7 @@ Deploy from source code, OCI images, or one-click templates to HTTPS production 
   - **One-Click Declarative App Templates** — DB-backed template catalog (`catalog_templates`) with 10 built-in templates across 4 categories (**PostgreSQL 18**, **Redis 8**, **MySQL 8.4**, **Apache Kafka 3.9 (KRaft)**, **Apache Pulsar 4.0**, **RustFS**, **Grafana**, **VictoriaMetrics**, **VictoriaLogs**, and **Gitea**), plus custom JSON/YAML templates managed in Console/MCP, supporting `TCP` internal services and `extra_ports`.
 - **Multi-Environment & Multi-Cluster (M:N) with Single-App Multi-Deployment** — Define multiple deployment environments (e.g., `dev`, `staging`, `prod`) and enroll multiple k3s clusters; each environment binds **many clusters through a many-to-many join with exactly one default cluster**, and one cluster can serve many environments. Every enabled environment hosts multiple independent **deployments per app** — the built-in non-deletable `default` plus on-demand slots (`worker`, `scheduler`, `canary`, `us-west`, …) — each frozen at creation to an immutable `(environment, cluster)` binding with its own 6-char address suffix, config revisions/secret encryption, and isolated logs/metrics/Web Terminal. Builds stay app-level producing immutable digest-pinned images; `<env>-<space>` namespaces isolate per environment; public domains never embed the deployment name; one-click zero-rebuild **Promote** works across environments *and* across deployments within the same environment (e.g., `default` → `canary`).
 - **Scheduled Database Backups & One-Click Restore** — Cron-scheduled and on-demand backups for PostgreSQL, MySQL, and Redis template apps via non-root in-cluster Jobs with AEAD short-lived streaming transfer tokens (zero SSH, zero S3 credential exposure), retention pruning, SHA-256 fail-closed restore verification, and browser-authenticated downloads.
-- **Stateless Multi-Replica Control Plane (HA)** — `yumme-server` holds zero local disk state and scales to `replicas >= 2` without sticky sessions, backed by PostgreSQL advisory locks, Redis lease election for background loops, cross-replica Pub/Sub relay (gateway RPCs & Web Terminals), `/readyz` drain-first shutdown, and 30s hot-reloading TLS certificates with multi-CA rolling rotation.
+- **Stateless Multi-Replica Control Plane (HA)** — `yumme-server` holds zero local disk state and scales to `replicas >= 2` without sticky sessions, with lock-free transactional RBAC checks, Redis lease election for background loops, cross-replica Pub/Sub relay (gateway RPCs & Web Terminals), `/readyz` drain-first shutdown, and 30s hot-reloading TLS certificates with multi-CA rolling rotation.
 - **Zero-SSH Cluster-Level Worker & One-Click Self-Upgrade** — One stateless `yumme-worker` per k3s cluster dials out to the control plane over mTLS (no SSH keys, no inbound node ports), managing builds, deployments, pod logs/metrics, container Web Terminals, and console one-click self-upgrades (pre-upgrade migration Job → rolling `yumme-server` → `yumme-worker` update) with durable event journaling.
 - **Heterogeneous Concurrent Builds, Cache Pruning & Auto GC** — Split **shared** and **dedicated** BuildKit DaemonSets with adaptive per-node CPU/RAM `max-parallelism` & cache GC, console one-click `buildctl prune` (single node or cluster-wide), per-app build exclusivity (`SUPERSEDED` queue collapse), cache-sticky routing across nodes, automatic K8s historical release ConfigMap/Secret pruning (current + last 5), and reference-checked OCI manifest & S3 blob garbage collection.
 - **Multi-Replica Scaling & End-to-End `amd64` / `arm64`** — Scale stateless apps from **1 to 16 replicas** with zero-downtime rolling updates (`maxUnavailable=0, maxSurge=1`), fail-closed RWO volume guards, per-pod live logs/metrics, pod-targeted Web Terminal (`/bin/sh` / `/bin/bash`), and full `linux/amd64` + `linux/arm64` support across `install.sh`, `join.sh`, builds, artifact verification, and deployment scheduling.
@@ -97,7 +97,7 @@ curl -fsSL https://raw.githubusercontent.com/yumme-dev/yumme/v0.2.0/scripts/join
 flowchart LR
     Users["Web Console / CLI / MCP / Git Webhooks"] -->|"HTTPS · ConnectRPC / Streamable HTTP"| CP["Stateless Control Plane<br/>yumme-server (1..N replicas)"]
 
-    CP --> PG[("PostgreSQL 18<br/>Source of Truth & Advisory Locks")]
+    CP --> PG[("PostgreSQL 18<br/>Source of Truth")]
     CP --> Redis[("Redis 8<br/>Sessions, Leases & Pub/Sub Relay")]
     CP --> S3[("RustFS / S3<br/>Source Archives, DB Backups & Registry Blobs")]
 
@@ -175,7 +175,8 @@ make dev
 | `make web-build` | Build React frontend and sync assets into Go embed directory |
 | `make test` | Run binary boundary checks, web control lint, Go `-race` tests, and Vitest |
 | `make integration-test` | Run full integration tests against Compose PostgreSQL, Redis, and RustFS |
-| `make smoke` | Run end-to-end control-plane smoke test (migrate, login, workspace, OAuth) |
+| `make smoke` | Run end-to-end control-plane smoke test (migrate, login, workspace, CLI, remote `/mcp`, PAT revoke) |
+| `make e2e` | Run 9 ordered Playwright E2E specs against an isolated ephemeral DB/Redis/server |
 | `make generate` | Regenerate Go & TypeScript Protobuf/Connect bindings |
 
 Configuration follows **CLI flags > config file (`--config`) > environment variables > defaults**; see [config.example.yaml](config.example.yaml) and [docs/operations.md](docs/operations.md) for the complete reference.
