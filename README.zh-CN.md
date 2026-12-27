@@ -47,11 +47,11 @@
 
 ```bash
 # 国内主机（内置镜像加速；传入 --acme-email 自动签发 Let's Encrypt 公网 HTTPS）
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/yumme-dev/yumme/v0.2.0/scripts/install.sh | sudo bash -s -- \
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/yumme-dev/yumme/v0.3.0/scripts/install.sh | sudo bash -s -- \
   --console-domain console.example.com \
   --app-domain apps.example.com \
   --acme-email ops@example.com \
-  --version v0.2.0 \
+  --version v0.3.0 \
   --region cn --profile auto --setup-swap \
   --non-interactive --json
 ```
@@ -60,11 +60,11 @@ curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/yumme-dev/yumm
 <summary>海外主机直连 GitHub（<code>--region global</code>）</summary>
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yumme-dev/yumme/v0.2.0/scripts/install.sh | sudo bash -s -- \
+curl -fsSL https://raw.githubusercontent.com/yumme-dev/yumme/v0.3.0/scripts/install.sh | sudo bash -s -- \
   --console-domain console.example.com \
   --app-domain apps.example.com \
   --acme-email ops@example.com \
-  --version v0.2.0 \
+  --version v0.3.0 \
   --region global --profile auto --setup-swap \
   --non-interactive --json
 ```
@@ -78,7 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/yumme-dev/yumme/v0.2.0/scripts/inst
 新增业务节点或专用构建节点加入同一集群，无需重复安装 `yumme-worker`：
 
 ```bash
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/yumme-dev/yumme/v0.2.0/scripts/join.sh | sudo bash -s -- \
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/yumme-dev/yumme/v0.3.0/scripts/join.sh | sudo bash -s -- \
   --server-url https://<主节点内网IP>:6443 \
   --token <k3s-node-token> \
   --build-role dedicated \
