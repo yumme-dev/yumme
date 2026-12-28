@@ -281,6 +281,15 @@ func newRoot(settings map[string]any) *cobra.Command {
 			ReadRuntimeLogs: func(ctx context.Context, request *platformv1.WorkerRuntimeLogRequest) *platformv1.WorkerRuntimeLogResponse {
 				return executor.ReadRuntimeLogs(ctx, request)
 			},
+			ListRuntimePods: func(ctx context.Context, request *platformv1.WorkerRuntimePodsRequest) *platformv1.WorkerRuntimePodsResponse {
+				return executor.ListRuntimePods(ctx, request)
+			},
+			ListRuntimePodEvents: func(ctx context.Context, request *platformv1.WorkerRuntimePodEventsRequest) *platformv1.WorkerRuntimePodEventsResponse {
+				return executor.ListRuntimePodEvents(ctx, request)
+			},
+			RestartRuntimePod: func(ctx context.Context, request *platformv1.WorkerRuntimePodRestartRequest) *platformv1.WorkerRuntimePodRestartResponse {
+				return executor.RestartRuntimePod(ctx, request)
+			},
 			ConfigureMachineBuild: func(ctx context.Context, request *platformv1.WorkerMachineBuildConfigRequest) *platformv1.WorkerMachineBuildConfigResponse {
 				return workerexec.ConfigureClusterMachineBuild(ctx, client, executor.BuildPool(), request)
 			},

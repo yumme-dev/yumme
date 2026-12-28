@@ -185,3 +185,303 @@ func TestGatewayReadRuntimeLogsRoundTripAndBounds(t *testing.T) {
 		t.Fatalf("expected UNAVAILABLE when waiter cap hit, got %+v %v", busyResp, err)
 	}
 }
+
+func TestGatewayListRuntimePodsRoundTripAndBounds(t *testing.T) {
+	env := setupTLS(t, nil)
+	ctx := context.Background()
+
+	// Offline cluster returns an error.
+	if _, err := env.gateway.ListRuntimePods(ctx, "301", &platformv1.WorkerRuntimePodsRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+	}); err == nil {
+		t.Fatal("expected offline error")
+	}
+
+	// Missing required target fields fail locally as INVALID_ARGUMENT.
+	invalidResp, err := env.gateway.ListRuntimePods(ctx, "301", &platformv1.WorkerRuntimePodsRequest{Namespace: "yumme-ws-prod"})
+	if err != nil || invalidResp.GetErrorCode() != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT, got %+v %v", invalidResp, err)
+	}
+
+	stream, cancel := openStream(t, env, "301", "worker-1")
+	defer cancel()
+	if _, err := stream.Receive(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Worker echo goroutine.
+	go func() {
+		msg, err := stream.Receive()
+		if err != nil {
+			return
+		}
+		req := msg.GetRuntimePodsRequest()
+		if req == nil {
+			return
+		}
+		_ = stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimePodsResponse{
+			RuntimePodsResponse: &platformv1.WorkerRuntimePodsResponse{
+				RequestId: req.RequestId,
+				Pods: []*platformv1.RuntimePodInfo{
+					{Name: "api-default-abc", Uid: "uid-1", Phase: "Running", Ready: true, Container: "app", ReleaseId: "rel-1", PodIp: "10.42.0.5"},
+				},
+			},
+		}})
+	}()
+
+	resp, err := env.gateway.ListRuntimePods(ctx, "301", &platformv1.WorkerRuntimePodsRequest{
+		Namespace: "yumme-ws-prod", DeploymentName: "api-default",
+		WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+	})
+	if err != nil {
+		t.Fatalf("ListRuntimePods: %v", err)
+	}
+	if resp.GetErrorCode() != "" || len(resp.GetPods()) != 1 || resp.GetPods()[0].GetName() != "api-default-abc" || resp.GetPods()[0].GetPodIp() != "10.42.0.5" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+
+	// Oversized response violates wire bounds and returns ErrProtocol.
+	env.gateway.mu.Lock()
+	sess := env.gateway.sessions["301"]
+	env.gateway.mu.Unlock()
+	if sess == nil {
+		t.Fatal("expected live session")
+	}
+	if err := env.gateway.receiveRuntimePodsResponse(sess, &platformv1.WorkerRuntimePodsResponse{
+		RequestId: strings.Repeat("a", 129),
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for oversized request_id, got %v", err)
+	}
+	pods := make([]*platformv1.RuntimePodInfo, workerprotocol.RuntimePodLimit+1)
+	if err := env.gateway.receiveRuntimePodsResponse(sess, &platformv1.WorkerRuntimePodsResponse{
+		RequestId: "rtpod-pods",
+		Pods:      pods,
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for too many pods, got %v", err)
+	}
+	if err := env.gateway.receiveRuntimePodsResponse(sess, &platformv1.WorkerRuntimePodsResponse{
+		RequestId: "rtpod-err",
+		ErrorCode: strings.Repeat("E", 65),
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for oversized error_code, got %v", err)
+	}
+
+	// Waiter cap surfaces UNAVAILABLE cleanly.
+	env.gateway.mu.Lock()
+	sess.runtimePodsWaiters = make(map[string]chan *platformv1.WorkerRuntimePodsResponse, maxRuntimePodWaitersPerSession)
+	for i := 0; i < maxRuntimePodWaitersPerSession; i++ {
+		sess.runtimePodsWaiters["busy-"+string(rune('a'+i))] = make(chan *platformv1.WorkerRuntimePodsResponse, 1)
+	}
+	env.gateway.mu.Unlock()
+	busyResp, err := env.gateway.ListRuntimePods(ctx, "301", &platformv1.WorkerRuntimePodsRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+	})
+	if err != nil || busyResp.GetErrorCode() != "UNAVAILABLE" {
+		t.Fatalf("expected UNAVAILABLE when waiter cap hit, got %+v %v", busyResp, err)
+	}
+}
+
+func TestGatewayListRuntimePodEventsRoundTripAndBounds(t *testing.T) {
+	env := setupTLS(t, nil)
+	ctx := context.Background()
+
+	// Offline cluster returns an error.
+	if _, err := env.gateway.ListRuntimePodEvents(ctx, "301", &platformv1.WorkerRuntimePodEventsRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default", PodName: "api-default-abc",
+	}); err == nil {
+		t.Fatal("expected offline error")
+	}
+
+	// Missing required target fields fail locally as INVALID_ARGUMENT.
+	invalidResp, err := env.gateway.ListRuntimePodEvents(ctx, "301", &platformv1.WorkerRuntimePodEventsRequest{Namespace: "yumme-ws-prod"})
+	if err != nil || invalidResp.GetErrorCode() != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT, got %+v %v", invalidResp, err)
+	}
+	// A complete base request without the pod name is still invalid.
+	noPodResp, err := env.gateway.ListRuntimePodEvents(ctx, "301", &platformv1.WorkerRuntimePodEventsRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+	})
+	if err != nil || noPodResp.GetErrorCode() != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT without pod name, got %+v %v", noPodResp, err)
+	}
+
+	stream, cancel := openStream(t, env, "301", "worker-1")
+	defer cancel()
+	if _, err := stream.Receive(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Worker echo goroutine.
+	go func() {
+		msg, err := stream.Receive()
+		if err != nil {
+			return
+		}
+		req := msg.GetRuntimePodEventsRequest()
+		if req == nil {
+			return
+		}
+		_ = stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimePodEventsResponse{
+			RuntimePodEventsResponse: &platformv1.WorkerRuntimePodEventsResponse{
+				RequestId: req.RequestId,
+				PodName:   req.PodName,
+				PodUid:    "uid-1",
+				Events: []*platformv1.RuntimePodEventInfo{
+					{Type: "Normal", Reason: "Scheduled", Message: "Assigned to node-1", Count: 1, SourceComponent: "default-scheduler"},
+				},
+				Truncated: false,
+			},
+		}})
+	}()
+
+	resp, err := env.gateway.ListRuntimePodEvents(ctx, "301", &platformv1.WorkerRuntimePodEventsRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+		PodName: "api-default-abc", Limit: 50,
+	})
+	if err != nil {
+		t.Fatalf("ListRuntimePodEvents: %v", err)
+	}
+	if resp.GetErrorCode() != "" || resp.GetPodName() != "api-default-abc" || resp.GetPodUid() != "uid-1" || len(resp.GetEvents()) != 1 || resp.GetEvents()[0].GetReason() != "Scheduled" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+
+	// Oversized response violates wire bounds and returns ErrProtocol.
+	env.gateway.mu.Lock()
+	sess := env.gateway.sessions["301"]
+	env.gateway.mu.Unlock()
+	if sess == nil {
+		t.Fatal("expected live session")
+	}
+	if err := env.gateway.receiveRuntimePodEventsResponse(sess, &platformv1.WorkerRuntimePodEventsResponse{
+		RequestId: strings.Repeat("a", 129),
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for oversized request_id, got %v", err)
+	}
+	events := make([]*platformv1.RuntimePodEventInfo, workerprotocol.RuntimePodEventLimit+1)
+	if err := env.gateway.receiveRuntimePodEventsResponse(sess, &platformv1.WorkerRuntimePodEventsResponse{
+		RequestId: "rtpev-events",
+		Events:    events,
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for too many events, got %v", err)
+	}
+	if err := env.gateway.receiveRuntimePodEventsResponse(sess, &platformv1.WorkerRuntimePodEventsResponse{
+		RequestId: "rtpev-err",
+		ErrorCode: strings.Repeat("E", 65),
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for oversized error_code, got %v", err)
+	}
+
+	// Waiter cap surfaces UNAVAILABLE cleanly.
+	env.gateway.mu.Lock()
+	sess.runtimePodEventsWaiters = make(map[string]chan *platformv1.WorkerRuntimePodEventsResponse, maxRuntimePodWaitersPerSession)
+	for i := 0; i < maxRuntimePodWaitersPerSession; i++ {
+		sess.runtimePodEventsWaiters["busy-"+string(rune('a'+i))] = make(chan *platformv1.WorkerRuntimePodEventsResponse, 1)
+	}
+	env.gateway.mu.Unlock()
+	busyResp, err := env.gateway.ListRuntimePodEvents(ctx, "301", &platformv1.WorkerRuntimePodEventsRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default", PodName: "api-default-abc",
+	})
+	if err != nil || busyResp.GetErrorCode() != "UNAVAILABLE" {
+		t.Fatalf("expected UNAVAILABLE when waiter cap hit, got %+v %v", busyResp, err)
+	}
+}
+
+func TestGatewayRestartRuntimePodRoundTripAndBounds(t *testing.T) {
+	env := setupTLS(t, nil)
+	ctx := context.Background()
+
+	// Offline cluster returns an error.
+	if _, err := env.gateway.RestartRuntimePod(ctx, "301", &platformv1.WorkerRuntimePodRestartRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default", PodName: "api-default-abc", PodUid: "uid-1",
+	}); err == nil {
+		t.Fatal("expected offline error")
+	}
+
+	// Missing required target fields fail locally as INVALID_ARGUMENT.
+	invalidResp, err := env.gateway.RestartRuntimePod(ctx, "301", &platformv1.WorkerRuntimePodRestartRequest{Namespace: "yumme-ws-prod"})
+	if err != nil || invalidResp.GetErrorCode() != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT, got %+v %v", invalidResp, err)
+	}
+	// A complete base request without the pod name is still invalid.
+	noPodResp, err := env.gateway.RestartRuntimePod(ctx, "301", &platformv1.WorkerRuntimePodRestartRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+	})
+	if err != nil || noPodResp.GetErrorCode() != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT without pod name, got %+v %v", noPodResp, err)
+	}
+
+	stream, cancel := openStream(t, env, "301", "worker-1")
+	defer cancel()
+	if _, err := stream.Receive(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Worker echo goroutine.
+	go func() {
+		msg, err := stream.Receive()
+		if err != nil {
+			return
+		}
+		req := msg.GetRuntimePodRestartRequest()
+		if req == nil {
+			return
+		}
+		_ = stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimePodRestartResponse{
+			RuntimePodRestartResponse: &platformv1.WorkerRuntimePodRestartResponse{
+				RequestId: req.RequestId,
+				PodName:   req.PodName,
+				PodUid:    req.PodUid,
+			},
+		}})
+	}()
+
+	resp, err := env.gateway.RestartRuntimePod(ctx, "301", &platformv1.WorkerRuntimePodRestartRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+		PodName: "api-default-abc", PodUid: "uid-1",
+	})
+	if err != nil {
+		t.Fatalf("RestartRuntimePod: %v", err)
+	}
+	if resp.GetErrorCode() != "" || resp.GetPodName() != "api-default-abc" || resp.GetPodUid() != "uid-1" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+
+	// Oversized response violates wire bounds and returns ErrProtocol.
+	env.gateway.mu.Lock()
+	sess := env.gateway.sessions["301"]
+	env.gateway.mu.Unlock()
+	if sess == nil {
+		t.Fatal("expected live session")
+	}
+	if err := env.gateway.receiveRuntimePodRestartResponse(sess, &platformv1.WorkerRuntimePodRestartResponse{
+		RequestId: strings.Repeat("a", 129),
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for oversized request_id, got %v", err)
+	}
+	if err := env.gateway.receiveRuntimePodRestartResponse(sess, &platformv1.WorkerRuntimePodRestartResponse{
+		RequestId: "rtprst-msg",
+		Message:   strings.Repeat("m", workerprotocol.RuntimePodStatusMaxMessageBytes+1),
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for oversized message, got %v", err)
+	}
+	if err := env.gateway.receiveRuntimePodRestartResponse(sess, &platformv1.WorkerRuntimePodRestartResponse{
+		RequestId: "rtprst-err",
+		ErrorCode: strings.Repeat("E", 65),
+	}); err != workerprotocol.ErrProtocol {
+		t.Fatalf("expected ErrProtocol for oversized error_code, got %v", err)
+	}
+
+	// Waiter cap surfaces UNAVAILABLE cleanly.
+	env.gateway.mu.Lock()
+	sess.runtimePodRestartWaiters = make(map[string]chan *platformv1.WorkerRuntimePodRestartResponse, maxRuntimePodWaitersPerSession)
+	for i := 0; i < maxRuntimePodWaitersPerSession; i++ {
+		sess.runtimePodRestartWaiters["busy-"+string(rune('a'+i))] = make(chan *platformv1.WorkerRuntimePodRestartResponse, 1)
+	}
+	env.gateway.mu.Unlock()
+	busyResp, err := env.gateway.RestartRuntimePod(ctx, "301", &platformv1.WorkerRuntimePodRestartRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default", PodName: "api-default-abc",
+	})
+	if err != nil || busyResp.GetErrorCode() != "UNAVAILABLE" {
+		t.Fatalf("expected UNAVAILABLE when waiter cap hit, got %+v %v", busyResp, err)
+	}
+}

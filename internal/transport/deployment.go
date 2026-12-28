@@ -11,12 +11,17 @@ import (
 	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	"go.uber.org/zap"
 )
 
-// RuntimeLogReader fetches on-demand pod logs over a cluster's active worker stream.
+// RuntimeLogReader fetches on-demand pod logs, pod listings, Kubernetes pod
+// events, and single-pod restarts over a cluster's active worker stream.
 type RuntimeLogReader interface {
 	ReadRuntimeLogs(ctx context.Context, clusterID string, req *platformv1.WorkerRuntimeLogRequest) (*platformv1.WorkerRuntimeLogResponse, error)
+	ListRuntimePods(ctx context.Context, clusterID string, req *platformv1.WorkerRuntimePodsRequest) (*platformv1.WorkerRuntimePodsResponse, error)
+	ListRuntimePodEvents(ctx context.Context, clusterID string, req *platformv1.WorkerRuntimePodEventsRequest) (*platformv1.WorkerRuntimePodEventsResponse, error)
+	RestartRuntimePod(ctx context.Context, clusterID string, req *platformv1.WorkerRuntimePodRestartRequest) (*platformv1.WorkerRuntimePodRestartResponse, error)
 }
 
 type DeploymentHandler struct {
@@ -225,24 +230,81 @@ func runtimeObservationTime(value string) (time.Time, error) {
 	return parsed, nil
 }
 
-func runtimePodsFromWorker(items []*platformv1.RuntimePodInfo) []*platformv1.RuntimePod {
+func runtimePodsFromWorker(items []*platformv1.RuntimePodInfo, target deployment.RuntimeLogTarget) []*platformv1.RuntimePod {
 	pods := make([]*platformv1.RuntimePod, 0, len(items))
 	for _, pod := range items {
 		if pod == nil {
 			continue
 		}
+		// A pod runs the current release when its image matches the desired
+		// release; fall back to the serving release while a rollout is pending.
+		var current bool
+		switch {
+		case target.DesiredReleaseID != "":
+			current = pod.ReleaseId == target.DesiredReleaseID
+		case target.ServingReleaseID != "":
+			current = pod.ReleaseId == target.ServingReleaseID
+		}
 		pods = append(pods, &platformv1.RuntimePod{
-			Name:         pod.Name,
-			Uid:          pod.Uid,
-			Phase:        pod.Phase,
-			Ready:        pod.Ready,
-			RestartCount: pod.RestartCount,
-			Container:    pod.Container,
-			ReleaseId:    pod.ReleaseId,
-			StartedAt:    pod.StartedAt,
+			Name:                    pod.Name,
+			Uid:                     pod.Uid,
+			Phase:                   pod.Phase,
+			Ready:                   pod.Ready,
+			RestartCount:            pod.RestartCount,
+			Container:               pod.Container,
+			ReleaseId:               pod.ReleaseId,
+			StartedAt:               pod.StartedAt,
+			NodeName:                pod.NodeName,
+			Zone:                    pod.Zone,
+			PodIp:                   pod.PodIp,
+			HostIp:                  pod.HostIp,
+			Image:                   pod.Image,
+			ImageId:                 pod.ImageId,
+			Deleting:                pod.Deleting,
+			ServingTraffic:          pod.ServingTraffic,
+			Generation:              pod.Generation,
+			StatusReason:            pod.StatusReason,
+			StatusMessage:           pod.StatusMessage,
+			LastTerminationReason:   pod.LastTerminationReason,
+			LastTerminationExitCode: pod.LastTerminationExitCode,
+			LastTerminatedAt:        pod.LastTerminatedAt,
+			CreatedAt:               pod.CreatedAt,
+			CpuRequestMilli:         pod.CpuRequestMilli,
+			CpuLimitMilli:           pod.CpuLimitMilli,
+			MemoryRequestMib:        pod.MemoryRequestMib,
+			MemoryLimitMib:          pod.MemoryLimitMib,
+			// Usage pointers stay nil when unsampled: never fabricate zeros.
+			CpuUsageMilli:         pod.CpuUsageMilli,
+			MemoryWorkingSetBytes: pod.MemoryWorkingSetBytes,
+			MetricsCollectedAt:    pod.MetricsCollectedAt,
+			Conditions:            runtimePodConditionsFromWorker(pod.Conditions),
+			Containers:            runtimePodContainersFromWorker(pod.Containers),
+			IsCurrentRelease:      current,
 		})
 	}
 	return pods
+}
+
+func runtimePodConditionsFromWorker(items []*platformv1.RuntimePodCondition) []*platformv1.RuntimePodCondition {
+	conditions := make([]*platformv1.RuntimePodCondition, 0, len(items))
+	for _, c := range items {
+		if c == nil {
+			continue
+		}
+		conditions = append(conditions, &platformv1.RuntimePodCondition{Type: c.Type, Status: c.Status, Reason: c.Reason, Message: c.Message, LastTransitionTime: c.LastTransitionTime})
+	}
+	return conditions
+}
+
+func runtimePodContainersFromWorker(items []*platformv1.RuntimePodContainer) []*platformv1.RuntimePodContainer {
+	containers := make([]*platformv1.RuntimePodContainer, 0, len(items))
+	for _, c := range items {
+		if c == nil {
+			continue
+		}
+		containers = append(containers, &platformv1.RuntimePodContainer{Name: c.Name, Init: c.Init, Ready: c.Ready, RestartCount: c.RestartCount, Image: c.Image, ImageId: c.ImageId, State: c.State, StateReason: c.StateReason, StateMessage: c.StateMessage, LastTerminationReason: c.LastTerminationReason, LastTerminationExitCode: c.LastTerminationExitCode, LastTerminatedAt: c.LastTerminatedAt})
+	}
+	return containers
 }
 
 func workerRuntimeLogError(code string) error {
@@ -255,6 +317,38 @@ func workerRuntimeLogError(code string) error {
 		return connect.NewError(connect.CodeNotFound, errors.New("未找到匹配的目标 Pod 或容器日志"))
 	default:
 		return connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 暂不可用，无法读取运行日志"))
+	}
+}
+
+// workerRuntimePodError maps worker pod-observation error codes (pod list
+// and pod events) onto Connect codes for public callers.
+func workerRuntimePodError(code string) error {
+	switch code {
+	case "INVALID_ARGUMENT":
+		return connect.NewError(connect.CodeInvalidArgument, errors.New("worker 拒绝了无效的实例观察参数"))
+	case "FORBIDDEN":
+		return connect.NewError(connect.CodePermissionDenied, errors.New("worker 拒绝访问目标 Pod 观察数据"))
+	case "NOT_FOUND":
+		return connect.NewError(connect.CodeNotFound, errors.New("未找到匹配的目标 Pod"))
+	default:
+		return connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 暂不可用，无法读取实例观察数据"))
+	}
+}
+
+// workerRuntimePodRestartError maps worker restart error codes onto Connect
+// codes; CONFLICT means the UID precondition failed (pod already replaced).
+func workerRuntimePodRestartError(code string) error {
+	switch code {
+	case "INVALID_ARGUMENT":
+		return connect.NewError(connect.CodeInvalidArgument, errors.New("worker 拒绝了无效的重启参数"))
+	case "FORBIDDEN":
+		return connect.NewError(connect.CodePermissionDenied, errors.New("worker 拒绝重启目标 Pod"))
+	case "NOT_FOUND":
+		return connect.NewError(connect.CodeNotFound, errors.New("未找到匹配的目标 Pod"))
+	case "CONFLICT":
+		return connect.NewError(connect.CodeAborted, errors.New("目标 Pod 已重建或不再匹配，请刷新实例列表后重试"))
+	default:
+		return connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 暂不可用，无法重启实例"))
 	}
 }
 
@@ -273,29 +367,123 @@ func (h *DeploymentHandler) ListRuntimePods(ctx context.Context, r *connect.Requ
 	if h.RuntimeLogs == nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 网关未启用"))
 	}
-	// Reuse the existing worker runtime-log call with tailLines=1 so listing
-	// pods requires no breaking worker.proto change and discards log bytes.
-	wireReq := &platformv1.WorkerRuntimeLogRequest{
+	resp, err := h.RuntimeLogs.ListRuntimePods(ctx, target.ClusterID, &platformv1.WorkerRuntimePodsRequest{
 		Namespace:      target.Namespace,
 		DeploymentName: target.WorkloadName,
 		WorkspaceId:    target.WorkspaceID,
 		ApplicationId:  target.ApplicationID,
 		DeploymentSlot: target.DeploymentName,
-		TailLines:      1,
-	}
-	resp, err := h.RuntimeLogs.ReadRuntimeLogs(ctx, target.ClusterID, wireReq)
+	})
 	if err != nil {
 		return nil, connect.NewError(connect.CodeUnavailable, err)
 	}
 	if resp == nil {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 返回空日志响应"))
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 返回空实例响应"))
 	}
+	// Discovered pods win over a NOT_FOUND race: the worker may observe pods
+	// while the workload object is momentarily absent.
 	if resp.ErrorCode == "" || (resp.ErrorCode == "NOT_FOUND" && len(resp.Pods) > 0) {
+		// namespace travels only on the internal worker channel and never
+		// appears in any public response field.
 		return connect.NewResponse(&platformv1.ListRuntimePodsResponse{
-			Pods: runtimePodsFromWorker(resp.Pods),
+			Pods:             runtimePodsFromWorker(resp.Pods, target),
+			ClusterId:        target.ClusterID,
+			ClusterName:      target.ClusterName,
+			WorkloadName:     target.WorkloadName,
+			ServingReleaseId: target.ServingReleaseID,
+			DesiredReleaseId: target.DesiredReleaseID,
 		}), nil
 	}
-	return nil, workerRuntimeLogError(resp.ErrorCode)
+	return nil, workerRuntimePodError(resp.ErrorCode)
+}
+
+func (h *DeploymentHandler) ListRuntimePodEvents(ctx context.Context, r *connect.Request[platformv1.ListRuntimePodEventsRequest]) (*connect.Response[platformv1.ListRuntimePodEventsResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	target, err := h.Service.ResolveRuntimePodTarget(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.DeploymentName)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	if !workerprotocol.ValidKubeObjectName(r.Msg.PodName) || r.Msg.Limit < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("pod 名称或 limit 参数无效"))
+	}
+	if target.NotDeployed || target.ClusterID == "" {
+		return connect.NewResponse(&platformv1.ListRuntimePodEventsResponse{}), nil
+	}
+	if h.RuntimeLogs == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 网关未启用"))
+	}
+	resp, err := h.RuntimeLogs.ListRuntimePodEvents(ctx, target.ClusterID, &platformv1.WorkerRuntimePodEventsRequest{
+		Namespace:      target.Namespace,
+		WorkspaceId:    target.WorkspaceID,
+		ApplicationId:  target.ApplicationID,
+		DeploymentSlot: target.DeploymentName,
+		PodName:        r.Msg.PodName,
+		Limit:          r.Msg.Limit,
+	})
+	if err != nil {
+		return nil, connect.NewError(connect.CodeUnavailable, err)
+	}
+	if resp == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 返回空事件响应"))
+	}
+	if resp.ErrorCode != "" {
+		return nil, workerRuntimePodError(resp.ErrorCode)
+	}
+	events := make([]*platformv1.RuntimePodEvent, 0, len(resp.Events))
+	for _, ev := range resp.Events {
+		if ev == nil {
+			continue
+		}
+		events = append(events, &platformv1.RuntimePodEvent{Type: ev.Type, Reason: ev.Reason, Message: ev.Message, Count: ev.Count, FirstTimestamp: ev.FirstTimestamp, LastTimestamp: ev.LastTimestamp, SourceComponent: ev.SourceComponent, InvolvedFieldPath: ev.InvolvedFieldPath})
+	}
+	return connect.NewResponse(&platformv1.ListRuntimePodEventsResponse{PodName: resp.PodName, PodUid: resp.PodUid, Events: events, Truncated: resp.Truncated}), nil
+}
+
+func (h *DeploymentHandler) RestartRuntimePod(ctx context.Context, r *connect.Request[platformv1.RestartRuntimePodRequest]) (*connect.Response[platformv1.RestartRuntimePodResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	target, err := h.Service.ResolveRuntimePodRestartTarget(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.DeploymentName)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	if !workerprotocol.ValidKubeObjectName(r.Msg.PodName) || len(r.Msg.PodUid) > 128 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("pod 名称或 pod_uid 参数无效"))
+	}
+	if target.NotDeployed || target.ClusterID == "" {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("应用尚未部署，无运行中的实例"))
+	}
+	if h.RuntimeLogs == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 网关未启用"))
+	}
+	resp, err := h.RuntimeLogs.RestartRuntimePod(ctx, target.ClusterID, &platformv1.WorkerRuntimePodRestartRequest{
+		Namespace:      target.Namespace,
+		WorkspaceId:    target.WorkspaceID,
+		ApplicationId:  target.ApplicationID,
+		DeploymentSlot: target.DeploymentName,
+		PodName:        r.Msg.PodName,
+		PodUid:         r.Msg.PodUid,
+	})
+	if err != nil {
+		return nil, connect.NewError(connect.CodeUnavailable, err)
+	}
+	if resp == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 返回空重启响应"))
+	}
+	if resp.ErrorCode != "" {
+		return nil, workerRuntimePodRestartError(resp.ErrorCode)
+	}
+	// Audit after the worker accepted the restart so the trail reflects facts;
+	// an audit failure must not hide the accepted operation from the caller's
+	// error path, but it is still surfaced as a request failure.
+	if err := h.Service.RecordRuntimePodRestartAudit(ctx, p, target, resp.PodName, resp.PodUid); err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.RestartRuntimePodResponse{PodName: resp.PodName, PodUid: resp.PodUid}), nil
 }
 
 func (h *DeploymentHandler) GetRuntimeLogs(ctx context.Context, r *connect.Request[platformv1.GetRuntimeLogsRequest]) (*connect.Response[platformv1.GetRuntimeLogsResponse], error) {
@@ -352,7 +540,7 @@ func (h *DeploymentHandler) GetRuntimeLogs(ctx context.Context, r *connect.Reque
 		PodUid:    resp.PodUid,
 		Container: resp.Container,
 		ReleaseId: resp.ReleaseId,
-		Pods:      runtimePodsFromWorker(resp.Pods),
+		Pods:      runtimePodsFromWorker(resp.Pods, target),
 	}), nil
 }
 
@@ -369,7 +557,7 @@ func (h *DeploymentHandler) GetRuntimeMetrics(ctx context.Context, r *connect.Re
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}
-	v, err := h.Service.ListRuntimeMetricsForSlot(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.DeploymentName, since, until)
+	v, err := h.Service.ListRuntimeMetricsForPod(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.DeploymentName, r.Msg.PodUid, since, until)
 	if err != nil {
 		return nil, deploymentError(h.Log, err)
 	}

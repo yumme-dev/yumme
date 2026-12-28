@@ -1,10 +1,11 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ReferenceLine, XAxis, YAxis } from "recharts";
-import type { RuntimeMetricSample } from "../gen/platform/v1/deployment_pb";
+import type { RuntimeMetricSample, RuntimePod } from "../gen/platform/v1/deployment_pb";
 import { RuntimeConfigService } from "../gen/platform/v1/runtime_config_pb";
 import { useApplication, useApplicationDeployment, useApplicationEnvironment } from "../pages/workspaces";
 import { can, errorMessage } from "../lib/platform";
+import { shortValue } from "../lib/format";
 import { useRPC } from "../lib/queries";
 import {
   buildMetricSeries,
@@ -19,6 +20,7 @@ import {
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "./ui/chart";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 import { Button } from "./ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Empty, Loading, Notice } from "./console-kit";
 
 const cpuConfig = { cpu: { label: "CPU", color: "var(--chart-1)" } } satisfies ChartConfig;
@@ -147,12 +149,31 @@ function summarizeSeries(values: ReadonlyArray<number | null>): { latest: number
   return { latest, peak };
 }
 
+// Select sentinel for "sum up all replicas" (Radix items need non-empty values).
+const ALL_REPLICAS_VALUE = "__all_replicas__";
+
 // Basic monitoring: 2x2 grid for CPU, memory, network IO, and disk IO from real worker samples.
-export function RuntimeMetricsCard() {
+// Optional `pods`/`selectedPodUid`/`onSelectPodUid` enable cross-tab pod drilldown: when the
+// page owns the selection, the card follows the prop; otherwise it keeps local-only state.
+export function RuntimeMetricsCard({
+  pods,
+  selectedPodUid,
+  onSelectPodUid,
+}: {
+  pods?: readonly RuntimePod[];
+  selectedPodUid?: string;
+  onSelectPodUid?: (uid: string) => void;
+} = {}) {
   const app = useApplication();
   const { activeEnvironmentId } = useApplicationEnvironment();
   const { activeDeploymentName } = useApplicationDeployment();
   const [windowMinutes, setWindowMinutes] = useState(60);
+  const [localPodUid, setLocalPodUid] = useState("");
+  const podUid = selectedPodUid !== undefined ? selectedPodUid : localPodUid;
+  function choosePodUid(uid: string) {
+    if (onSelectPodUid) onSelectPodUid(uid);
+    else setLocalPodUid(uid);
+  }
   const reduced = usePrefersReducedMotion();
   const gradId = useId().replace(/:/g, "");
   const query = useRuntimeMetrics(
@@ -161,6 +182,7 @@ export function RuntimeMetricsCard() {
       applicationId: app.id,
       environmentId: activeEnvironmentId,
       deploymentName: activeDeploymentName,
+      podUid: podUid || undefined,
       windowMinutes,
     },
     { refetchInterval: 30_000 },
@@ -187,6 +209,22 @@ export function RuntimeMetricsCard() {
   const peakCpu = points.length ? Math.max(...points.map((p) => p.cpu)) : 0;
   const peakMem = points.length ? Math.max(...points.map((p) => p.memory)) : 0;
 
+  // Pod drilldown selector: prefer the live pod list; fall back to real sample podUids
+  // (shortened) when the list is unavailable, never fabricating entries.
+  const livePods = useMemo(() => (pods ?? []).filter((pod) => pod.uid), [pods]);
+  const samplePodUids = useMemo(
+    () => [...new Set((query.data?.samples ?? []).map((sample) => sample.podUid).filter(Boolean))],
+    [query.data?.samples],
+  );
+  const extraSampleUids = samplePodUids.filter((uid) => !livePods.some((pod) => pod.uid === uid));
+  const showPodSelector = livePods.length > 0 || extraSampleUids.length > 0;
+  const focusedPod = livePods.find((pod) => pod.uid === podUid);
+  const podScopeNote = podUid
+    ? `（当前仅统计实例「${focusedPod?.name ?? shortValue(podUid, 8, 4)}」）`
+    : series && series.podCount > 1
+      ? `（当前 ${series.podCount} 个 Pod 按秒对齐求和）`
+      : "";
+
   return (
     <section className="section space-y-4" aria-label="基础监控">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -194,10 +232,33 @@ export function RuntimeMetricsCard() {
           <h3 className="section-title">基础监控</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
             CPU、内存、网络 IO 与磁盘 IO 均来自 worker 真实采样
-            {series && series.podCount > 1 ? `（当前 ${series.podCount} 个 Pod 按秒对齐求和）` : ""}，不补零造点。
+            {podScopeNote}，不补零造点。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {showPodSelector && (
+            <Select
+              value={podUid || ALL_REPLICAS_VALUE}
+              onValueChange={(value) => choosePodUid(value === ALL_REPLICAS_VALUE ? "" : value)}
+            >
+              <SelectTrigger aria-label="选择监控实例" className="h-8 w-auto min-w-[10rem] max-w-[16rem] text-xs">
+                <SelectValue placeholder="全部副本汇总" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_REPLICAS_VALUE}>全部副本汇总</SelectItem>
+                {livePods.map((pod) => (
+                  <SelectItem key={pod.uid} value={pod.uid}>
+                    {pod.name}
+                  </SelectItem>
+                ))}
+                {extraSampleUids.map((uid) => (
+                  <SelectItem key={uid} value={uid}>
+                    {shortValue(uid, 8, 4)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <Tabs value={String(windowMinutes)} onValueChange={(value) => setWindowMinutes(Number(value))}>
             <TabsList aria-label="监控时间窗口" className="h-auto max-w-full flex-wrap">
               {metricWindows.map((option) => (

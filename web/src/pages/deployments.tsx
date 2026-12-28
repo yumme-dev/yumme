@@ -6,6 +6,8 @@ import {
   Activity,
   ArrowLeft,
   ArrowUpRight,
+  Boxes,
+  FileText,
   Hammer,
   History,
   LoaderCircle,
@@ -59,9 +61,14 @@ import { CopyableValue } from "../components/copyable-value";
 import { RelativeTime } from "../components/relative-time";
 import { TableSkeleton } from "../components/skeletons";
 import { StatusFromMeta, StatusBadge } from "../components/status-badge";
-import { RuntimeObservation } from "../components/runtime-observation";
 import { RuntimeChanges } from "../components/runtime-changes";
-import { isRuntimeActive, runtimeLogDefaultTailLines, useRuntimeLogs } from "../lib/runtime";
+import { RuntimePodsPanel, RuntimeInactiveState } from "../components/runtime-pods";
+import { RuntimeLogsCard } from "../components/runtime-logs";
+import { RuntimeMetricsCard } from "../components/runtime-metrics";
+import { formatMib, formatMilliCores, isRuntimeActive } from "../lib/runtime";
+
+// The four runtime observation tabs; kept in sync with deploySearch validation in router.tsx.
+type RuntimeObservationTab = "pods" | "logs" | "metrics" | "terminal";
 
 // Lazy-load xterm.js container terminal so the default observation bundle stays lean.
 const LazyRuntimeTerminal = lazy(() =>
@@ -123,18 +130,33 @@ export function deploySubNav(
 const TERMINAL_OP_STATES = new Set(["SUCCEEDED", "FAILED", "CANCELLED"]);
 const isOpActive = (state?: string) => Boolean(state && !TERMINAL_OP_STATES.has(state));
 
-// 默认进入「运行观测」视图：紧凑运行控制条 + 运行日志 + 基础监控；部署新版本通过聚焦 Modal 承接。
+// Default to the pods tab; the four tabs (pods/logs/metrics/terminal) stay in sync with URL search params.
 export function DeploymentsPage() {
   const app = useApplication();
   const { activeEnvironment, activeEnvironmentId, activeEnvironmentSlug } = useApplicationEnvironment();
-  const { activeDeploymentName, deployments } = useApplicationDeployment();
+  const { activeDeployment, activeDeploymentName, deployments } = useApplicationDeployment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
-  const search = useSearch({ strict: false }) as { artifactId?: string; deploy?: string };
+  const search = useSearch({ strict: false }) as {
+    artifactId?: string;
+    deploy?: string;
+    env?: string;
+    deployment?: string;
+    tab?: RuntimeObservationTab;
+    pod?: string;
+    podUid?: string;
+  };
   const navigate = useNavigate();
   const [deployOpen, setDeployOpen] = useState(Boolean(search.artifactId || search.deploy));
   // Mount the lazy xterm.js terminal only after first activation, then keep it alive across tab switches.
-  const [terminalVisited, setTerminalVisited] = useState(false);
+  const [terminalVisited, setTerminalVisited] = useState(() => search.tab === "terminal");
   const [pollingStatus, setPollingStatus] = useState(false);
+  // Cross-tab pod linking: seeded once from URL params, reset when the scope switches.
+  const [selectedLogPod, setSelectedLogPod] = useState(() => search.pod ?? "");
+  const [selectedMetricPodUid, setSelectedMetricPodUid] = useState(() => search.podUid ?? "");
+  const [selectedTerminalPod, setSelectedTerminalPod] = useState(() => search.pod ?? "");
+  const logsAllowed = can(app, "logs:read");
+  // URL ?tab= wins when valid and permitted; "logs" without logs:read falls back to the pods tab.
+  const activeTab: RuntimeObservationTab = search.tab && (search.tab !== "logs" || logsAllowed) ? search.tab : "pods";
   const status = useRPC(
     DeploymentService.method.getRuntimeStatus,
     {
@@ -154,7 +176,8 @@ export function DeploymentsPage() {
   useEffect(() => {
     setPollingStatus(shouldPollStatus);
   }, [shouldPollStatus]);
-  // Fetch live pods independently of logs:read once the terminal tab is opened; fall back to cached log pods.
+  // The pods panel needs pod data independent of logs:read; fetch only while running,
+  // and poll at 5s only while the observed generation still lags the intent.
   const runtimePods = useRPC(
     DeploymentService.method.listRuntimePods,
     {
@@ -163,31 +186,66 @@ export function DeploymentsPage() {
       environmentId: activeEnvironmentId,
       deploymentName: activeDeploymentName,
     },
-    { enabled: terminalVisited && can(app, "runtime:read") && isRuntimeActive(statusData) },
-  );
-  const runtimeLogs = useRuntimeLogs(
     {
-      workspaceId: app.workspaceId,
-      applicationId: app.id,
-      environmentId: activeEnvironmentId,
-      deploymentName: activeDeploymentName,
-      podName: "",
-      container: "",
-      tailLines: runtimeLogDefaultTailLines,
-      sinceSeconds: 0,
-      previous: false,
+      enabled: can(app, "runtime:read") && isRuntimeActive(statusData),
+      refetchInterval: statusData && statusData.observedGeneration !== statusData.generation ? 5000 : false,
     },
-    { enabled: can(app, "logs:read") && isRuntimeActive(statusData) },
   );
-  const discoveredPods = useMemo(() => {
-    const primary = runtimePods.data?.pods.map((p) => p.name).filter(Boolean) ?? [];
-    if (primary.length > 0) return [...new Set(primary)];
-    return [...new Set(runtimeLogs.data?.pods.map((p) => p.name).filter(Boolean) ?? [])];
-  }, [runtimePods.data, runtimeLogs.data]);
+  const livePods = useMemo(() => runtimePods.data?.pods ?? [], [runtimePods.data]);
+  const discoveredPods = useMemo(() => livePods.map((pod) => pod.name).filter(Boolean), [livePods]);
+  // While the status is loading or the app is not running, logs/metrics tabs render the
+  // shared inactive placeholder instead of their cards so no runtime RPC fires unexpectedly.
+  const runtimeInactive = (status.isPending && !statusData) || !isRuntimeActive(statusData);
+
+  // Reset cross-tab pod selections when the scope (environment/deployment) switches.
+  const scopeKey = `${activeEnvironmentId}:${activeDeploymentName}`;
+  const scopeRef = useRef(scopeKey);
+  useEffect(() => {
+    if (scopeRef.current === scopeKey) return;
+    scopeRef.current = scopeKey;
+    setSelectedLogPod("");
+    setSelectedMetricPodUid("");
+    setSelectedTerminalPod("");
+  }, [scopeKey]);
 
   useEffect(() => {
     if (search.artifactId || search.deploy) setDeployOpen(true);
   }, [search.artifactId, search.deploy]);
+
+  // Patch only the given search params, preserving env/deployment and the rest of the context.
+  function patchSearch(patch: Record<string, string | undefined>) {
+    void navigate({
+      to: "/w/$workspaceSlug/apps/$applicationSlug/deployments",
+      params: { workspaceSlug, applicationSlug: app.name },
+      search: ((prev: Record<string, unknown>) => ({ ...prev, ...patch })) as never,
+      replace: true,
+    });
+  }
+
+  function switchTab(tab: string) {
+    if (tab === "terminal") setTerminalVisited(true);
+    // Mirror current pod selections into the URL per target tab so refresh/back stays consistent.
+    if (tab === "pods") patchSearch({ tab, pod: undefined, podUid: undefined });
+    else if (tab === "logs") patchSearch({ tab, pod: selectedLogPod || undefined });
+    else if (tab === "metrics") patchSearch({ tab, podUid: selectedMetricPodUid || undefined });
+    else patchSearch({ tab, pod: selectedTerminalPod || undefined });
+  }
+
+  function openLogsForPod(podName: string) {
+    setSelectedLogPod(podName);
+    patchSearch({ tab: "logs", pod: podName });
+  }
+
+  function openMetricsForPod(podUid: string) {
+    setSelectedMetricPodUid(podUid);
+    patchSearch({ tab: "metrics", podUid });
+  }
+
+  function openTerminalForPod(podName: string) {
+    setTerminalVisited(true);
+    setSelectedTerminalPod(podName);
+    patchSearch({ tab: "terminal", pod: podName });
+  }
 
   function handleDeployOpenChange(next: boolean) {
     setDeployOpen(next);
@@ -213,37 +271,90 @@ export function DeploymentsPage() {
       {can(app, "runtime:read") ? (
         <>
           <QueryState query={status}>
-            {statusData && <RuntimeControlBar status={statusData} />}
+            {statusData && (
+              <RuntimeControlBar
+                status={statusData}
+                clusterName={runtimePods.data?.clusterName || activeDeployment?.clusterName}
+              />
+            )}
           </QueryState>
-          <Tabs
-            defaultValue="telemetry"
-            className="space-y-4"
-            onValueChange={(value) => {
-              if (value === "terminal") setTerminalVisited(true);
-            }}
-          >
-            <TabsList>
-              <TabsTrigger value="telemetry">
+          <Tabs value={activeTab} onValueChange={switchTab} className="space-y-4">
+            <TabsList className="h-auto max-w-full flex-wrap">
+              <TabsTrigger value="pods">
+                <Boxes className="size-3.5" aria-hidden="true" />
+                实例
+                {runtimePods.data && runtimePods.data.pods.length > 0 && (
+                  <Badge variant="secondary" className="ml-1 px-1.5 py-0 text-[10px] leading-4 tabular-nums">
+                    {runtimePods.data.pods.length}
+                  </Badge>
+                )}
+              </TabsTrigger>
+              {logsAllowed && (
+                <TabsTrigger value="logs">
+                  <FileText className="size-3.5" aria-hidden="true" />
+                  运行日志
+                </TabsTrigger>
+              )}
+              <TabsTrigger value="metrics">
                 <Activity className="size-3.5" aria-hidden="true" />
-                运行日志与监控
+                基础监控
               </TabsTrigger>
               <TabsTrigger value="terminal">
                 <SquareTerminal className="size-3.5" aria-hidden="true" />
                 容器终端
               </TabsTrigger>
             </TabsList>
-            <TabsContent value="telemetry" className="mt-0">
-              <RuntimeObservation
-                key={`${activeEnvironmentId}:${activeDeploymentName}`}
+            <TabsContent value="pods" className="mt-0">
+              <RuntimePodsPanel
+                key={scopeKey}
                 status={statusData}
                 statusPending={status.isPending}
+                pods={livePods}
+                podsQuery={runtimePods}
+                servingReleaseId={runtimePods.data?.servingReleaseId || statusData?.servingReleaseId}
+                desiredReleaseId={runtimePods.data?.desiredReleaseId}
+                onOpenLogs={openLogsForPod}
+                onOpenMetrics={openMetricsForPod}
+                onOpenTerminal={openTerminalForPod}
               />
+            </TabsContent>
+            {logsAllowed && (
+              <TabsContent value="logs" className="mt-0">
+                {runtimeInactive ? (
+                  <RuntimeInactiveState status={statusData} statusPending={status.isPending} label="运行日志" />
+                ) : (
+                  <RuntimeLogsCard
+                    key={scopeKey}
+                    allowFollow
+                    selectedPod={selectedLogPod}
+                    onSelectPod={(name) => {
+                      setSelectedLogPod(name);
+                      patchSearch({ pod: name || undefined });
+                    }}
+                  />
+                )}
+              </TabsContent>
+            )}
+            <TabsContent value="metrics" className="mt-0">
+              {runtimeInactive ? (
+                <RuntimeInactiveState status={statusData} statusPending={status.isPending} label="基础监控" />
+              ) : (
+                <RuntimeMetricsCard
+                  key={scopeKey}
+                  pods={livePods}
+                  selectedPodUid={selectedMetricPodUid}
+                  onSelectPodUid={(uid) => {
+                    setSelectedMetricPodUid(uid);
+                    patchSearch({ podUid: uid || undefined });
+                  }}
+                />
+              )}
             </TabsContent>
             <TabsContent value="terminal" forceMount className="mt-0 data-[state=inactive]:hidden">
               {terminalVisited && (
                 <Suspense fallback={<Notice tone="info">正在加载容器终端…</Notice>}>
                   <LazyRuntimeTerminal
-                    key={`${activeEnvironmentId}:${activeDeploymentName}`}
+                    key={scopeKey}
                     workspaceId={app.workspaceId}
                     applicationId={app.id}
                     environmentId={activeEnvironmentId}
@@ -253,6 +364,11 @@ export function DeploymentsPage() {
                     running={isRuntimeActive(statusData)}
                     desiredReplicas={statusData?.desiredReplicas}
                     pods={discoveredPods}
+                    selectedPod={selectedTerminalPod}
+                    onSelectPod={(name) => {
+                      setSelectedTerminalPod(name);
+                      patchSearch({ pod: name || undefined });
+                    }}
                   />
                 </Suspense>
               )}
@@ -519,10 +635,25 @@ export function DeploymentReleasesPage() {
   );
 }
 
-// 紧凑运行控制栏：直接呈现启停/重启按钮，点击后在弹窗内自动拉取最新代次预检，彻底消除两步机械按钮。
-function RuntimeControlBar({ status }: { status: RuntimeStatus }) {
+// Compact runtime control bar: start/stop/restart buttons open a modal that preflights the
+// latest generation. Also shows the cluster name and a CPU/memory quota summary from the
+// current runtime config (config:read only); no namespace is involved.
+function RuntimeControlBar({ status, clusterName }: { status: RuntimeStatus; clusterName?: string }) {
   const app = useApplication();
+  const { activeEnvironmentId } = useApplicationEnvironment();
+  const { activeDeploymentName } = useApplicationDeployment();
   const [pendingAction, setPendingAction] = useState<"START" | "STOP" | "RESTART">();
+  const runtimeConfig = useRPC(
+    RuntimeConfigService.method.getRuntimeConfig,
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: activeDeploymentName,
+    },
+    { enabled: can(app, "config:read") },
+  );
+  const resources = runtimeConfig.data?.config?.resources;
   const hasServing = !!status.servingReleaseId || status.observedState !== "NOT_DEPLOYED";
   const canStart = can(app, "runtime:write") && hasServing && status.observedState === "STOPPED";
   const canStop =
@@ -578,6 +709,22 @@ function RuntimeControlBar({ status }: { status: RuntimeStatus }) {
             )}
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
+            {clusterName && (
+              <span>
+                集群：<span className="font-mono">{clusterName}</span>
+              </span>
+            )}
+            {resources && (
+              <span>
+                配额：CPU {Number(resources.cpuRequestMilli) > 0 ? formatMilliCores(Number(resources.cpuRequestMilli)) : "—"}
+                {" / "}
+                {Number(resources.cpuLimitMilli) > 0 ? formatMilliCores(Number(resources.cpuLimitMilli)) : "—"}
+                {" · 内存 "}
+                {Number(resources.memoryRequestMib) > 0 ? formatMib(Number(resources.memoryRequestMib)) : "—"}
+                {" / "}
+                {Number(resources.memoryLimitMib) > 0 ? formatMib(Number(resources.memoryLimitMib)) : "—"}
+              </span>
+            )}
             <span>
               当前服务版本：
               {status.servingReleaseId ? (

@@ -49,11 +49,27 @@ function formatPodHint(pod: RuntimePod): string {
 }
 
 // On-demand container runtime logs fetched directly from cluster pods/log.
-export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
+// `selectedPod`/`onSelectPod` form a controlled/uncontrolled hybrid: when the page owns the
+// pod selection (cross-tab linking from the pod table), the card follows the prop and
+// reports changes back; without the props it keeps the original local-only behavior.
+export function RuntimeLogsCard({
+  allowFollow,
+  selectedPod,
+  onSelectPod,
+}: {
+  allowFollow: boolean;
+  selectedPod?: string;
+  onSelectPod?: (name: string) => void;
+}) {
   const app = useApplication();
   const { activeEnvironmentId } = useApplicationEnvironment();
   const { activeDeploymentName } = useApplicationDeployment();
-  const [podName, setPodName] = useState("");
+  const [localPodName, setLocalPodName] = useState("");
+  const podName = selectedPod !== undefined ? selectedPod : localPodName;
+  function choosePod(name: string) {
+    if (onSelectPod) onSelectPod(name);
+    else setLocalPodName(name);
+  }
   const [tailLines, setTailLines] = useState<number>(runtimeLogDefaultTailLines);
   const [previous, setPrevious] = useState(false);
   const [showTime, setShowTime] = useState(true);
@@ -281,7 +297,7 @@ export function RuntimeLogsCard({ allowFollow }: { allowFollow: boolean }) {
           })}
         </div>
         {pods.length > 0 && (
-          <Select value={activePodName} onValueChange={setPodName}>
+          <Select value={activePodName} onValueChange={choosePod}>
             <SelectTrigger aria-label="选择 Pod" className="h-8 w-auto min-w-[10rem] max-w-[20rem] text-xs">
               <SelectValue placeholder="选择 Pod" />
             </SelectTrigger>

@@ -45,7 +45,12 @@ type WorkerConfig struct {
 	Cleanup                                  func(context.Context, *platformv1.WorkerCleanupCommand, func(context.Context) error) (done, hasVolumes bool, errorCode string)
 	SystemLogs                               func(context.Context, *platformv1.WorkerSystemLogRequest) *platformv1.WorkerSystemLogResponse
 	ReadRuntimeLogs                          func(context.Context, *platformv1.WorkerRuntimeLogRequest) *platformv1.WorkerRuntimeLogResponse
-	ConfigureMachineBuild                    func(context.Context, *platformv1.WorkerMachineBuildConfigRequest) *platformv1.WorkerMachineBuildConfigResponse
+	// Pod-level runtime observation relayed over the same stream; nil
+	// callbacks degrade to UNAVAILABLE instead of failing the stream.
+	ListRuntimePods       func(context.Context, *platformv1.WorkerRuntimePodsRequest) *platformv1.WorkerRuntimePodsResponse
+	ListRuntimePodEvents  func(context.Context, *platformv1.WorkerRuntimePodEventsRequest) *platformv1.WorkerRuntimePodEventsResponse
+	RestartRuntimePod     func(context.Context, *platformv1.WorkerRuntimePodRestartRequest) *platformv1.WorkerRuntimePodRestartResponse
+	ConfigureMachineBuild func(context.Context, *platformv1.WorkerMachineBuildConfigRequest) *platformv1.WorkerMachineBuildConfigResponse
 	// PruneBuildCache 将控制面的 BuildKit 缓存清理请求落到本地 buildctl；
 	// nil 时 worker 对该类请求回 UNAVAILABLE。
 	PruneBuildCache func(context.Context, *platformv1.WorkerBuildCachePruneRequest) *platformv1.WorkerBuildCachePruneResponse
@@ -71,6 +76,9 @@ type WorkerClient struct {
 	active        map[string]bool
 	systemLogSem  chan struct{}
 	runtimeLogSem chan struct{}
+	// runtimePodSem bounds concurrent pod listing / event / restart relay
+	// operations; created lazily like systemLogSem.
+	runtimePodSem chan struct{}
 	// machineBuildSem bounds concurrent node build-role patches relayed over
 	// the stream; created lazily like systemLogSem.
 	machineBuildSem chan struct{}
@@ -291,6 +299,12 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 				c.handleSystemLogRequest(ctx, value.SystemLogRequest, outbound)
 			case *platformv1.ControlEnvelope_RuntimeLogRequest:
 				c.handleRuntimeLogRequest(ctx, value.RuntimeLogRequest, outbound)
+			case *platformv1.ControlEnvelope_RuntimePodsRequest:
+				c.handleRuntimePodsRequest(ctx, value.RuntimePodsRequest, outbound)
+			case *platformv1.ControlEnvelope_RuntimePodEventsRequest:
+				c.handleRuntimePodEventsRequest(ctx, value.RuntimePodEventsRequest, outbound)
+			case *platformv1.ControlEnvelope_RuntimePodRestartRequest:
+				c.handleRuntimePodRestartRequest(ctx, value.RuntimePodRestartRequest, outbound)
 			case *platformv1.ControlEnvelope_MachineBuildConfigRequest:
 				c.handleMachineBuildConfigRequest(ctx, value.MachineBuildConfigRequest, outbound)
 			case *platformv1.ControlEnvelope_BuildCachePruneRequest:

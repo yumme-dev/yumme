@@ -1,7 +1,7 @@
 import { createQueryOptions } from "@connectrpc/connect-query";
 import { useQuery } from "@tanstack/react-query";
 import { useContext, useEffect, useState } from "react";
-import { DeploymentService, type RuntimeMetricSample, type RuntimeStatus } from "../gen/platform/v1/deployment_pb";
+import { DeploymentService, type RuntimeMetricSample, type RuntimePod, type RuntimeStatus } from "../gen/platform/v1/deployment_pb";
 import { platform } from "./platform";
 import { ScopeContext, useUser } from "./queries";
 import { runtimeStateMeta } from "./status";
@@ -74,12 +74,14 @@ export function useRuntimeMetrics(
     applicationId: string;
     environmentId?: string;
     deploymentName?: string;
+    podUid?: string;
     windowMinutes: number;
   },
   options?: { enabled?: boolean; refetchInterval?: number | false },
 ) {
   const user = useUser();
   const scope = useContext(ScopeContext);
+  const podUid = input.podUid ?? "";
   const descriptor = createQueryOptions(
     DeploymentService.method.getRuntimeMetrics,
     {
@@ -87,13 +89,14 @@ export function useRuntimeMetrics(
       applicationId: input.applicationId,
       environmentId: input.environmentId ?? "",
       deploymentName: input.deploymentName ?? "",
+      podUid,
       since: "",
       until: "",
     },
     { transport: platform.transport },
   );
   return useQuery({
-    queryKey: ["scope", user.id, user.authVersion.toString(), scope, ...descriptor.queryKey, { window: input.windowMinutes }],
+    queryKey: ["scope", user.id, user.authVersion.toString(), scope, ...descriptor.queryKey, { window: input.windowMinutes, podUid }],
     queryFn: ({ signal }) => {
       const since = new Date(Date.now() - input.windowMinutes * 60_000).toISOString();
       return platform.deployments.getRuntimeMetrics(
@@ -102,6 +105,7 @@ export function useRuntimeMetrics(
           applicationId: input.applicationId,
           environmentId: input.environmentId ?? "",
           deploymentName: input.deploymentName ?? "",
+          podUid,
           since,
           until: "",
         },
@@ -182,6 +186,29 @@ export function isRuntimeActive(status: RuntimeStatus | undefined): boolean {
 
 export function runtimeStateLabel(status: RuntimeStatus | undefined): string {
   return runtimeStateMeta(status?.observedState).label;
+}
+
+export type RuntimePodStatusFilter = "ALL" | "READY" | "ABNORMAL" | "TERMINATING";
+
+// Unified pod-table filter: podName and podIp are matched identically (trimmed,
+// case-insensitive substring); the status filter relies only on the ready/deleting facts,
+// never on phase wording.
+export function filterRuntimePods(
+  pods: readonly RuntimePod[],
+  query: string,
+  statusFilter: RuntimePodStatusFilter = "ALL",
+): RuntimePod[] {
+  const term = query.trim().toLocaleLowerCase();
+  return pods.filter((pod) => {
+    if (statusFilter === "READY" && (!pod.ready || pod.deleting)) return false;
+    if (statusFilter === "TERMINATING" && !pod.deleting) return false;
+    if (statusFilter === "ABNORMAL" && (pod.ready || pod.deleting)) return false;
+    if (!term) return true;
+    return (
+      pod.name.toLocaleLowerCase().includes(term) ||
+      pod.podIp.toLocaleLowerCase().includes(term)
+    );
+  });
 }
 
 export function formatLogClock(value: string): string {

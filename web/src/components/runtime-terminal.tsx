@@ -88,6 +88,8 @@ export function RuntimeTerminal({
   environmentId,
   environmentSlug,
   deploymentName,
+  selectedPod,
+  onSelectPod,
 }: {
   workspaceId: string;
   applicationId: string;
@@ -102,9 +104,18 @@ export function RuntimeTerminal({
   environmentSlug?: string;
   /** Target deployment slot name forwarded as `deployment` on the WebSocket URL. */
   deploymentName?: string;
+  /** Pod pre-selected from cross-tab linking; when provided the page owns the selection. */
+  selectedPod?: string;
+  /** Reports pod selection changes back to the page in controlled mode. */
+  onSelectPod?: (name: string) => void;
 }) {
   const [shell, setShell] = useState<TerminalShell>("sh");
-  const [pod, setPod] = useState("");
+  const [localPod, setLocalPod] = useState("");
+  const podSelection = selectedPod !== undefined ? selectedPod : localPod;
+  function choosePod(name: string) {
+    if (onSelectPod) onSelectPod(name);
+    else setLocalPod(name);
+  }
   const [status, setStatus] = useState<TerminalStatus>("idle");
   const [banner, setBanner] = useState<{ tone: "info" | "error"; text: string } | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -114,7 +125,7 @@ export function RuntimeTerminal({
   const { resolved } = useTheme();
 
   // Ignore a pod selection that disappeared from the discovered list; empty means the gateway picks a ready replica.
-  const effectivePod = pod && pods?.includes(pod) ? pod : "";
+  const effectivePod = podSelection && pods?.includes(podSelection) ? podSelection : "";
 
   // Send a JSON control frame; silently drops when the socket is not usable.
   const sendFrame = useCallback((frame: unknown) => {
@@ -306,10 +317,10 @@ export function RuntimeTerminal({
           </SelectContent>
         </Select>
 
-        {pods && pods.length > 1 && (
+        {pods && (pods.length > 1 || Boolean(effectivePod)) && (
           <Select
             value={effectivePod || ALL_PODS_VALUE}
-            onValueChange={(value) => setPod(value === ALL_PODS_VALUE ? "" : value)}
+            onValueChange={(value) => choosePod(value === ALL_PODS_VALUE ? "" : value)}
           >
             <SelectTrigger className="w-56" aria-label="目标副本">
               <SelectValue placeholder="选择副本" />

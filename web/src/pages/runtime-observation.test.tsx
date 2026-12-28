@@ -7,16 +7,18 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { router } from "../router";
 import { platform } from "../lib/platform";
-import { parseRuntimeLogLines } from "../lib/runtime";
+import { filterRuntimePods, parseRuntimeLogLines } from "../lib/runtime";
 import { sessionOptions } from "../session";
 import { GetSessionResponseSchema } from "../gen/platform/v1/identity_pb";
 import { GetApplicationResponseSchema, GetWorkspaceResponseSchema, ListWorkspacesResponseSchema } from "../gen/platform/v1/resources_pb";
 import {
   ListDeploymentsResponseSchema,
+  ListRuntimePodEventsResponseSchema,
   ListRuntimePodsResponseSchema,
   GetRuntimeLogsResponseSchema,
   GetRuntimeMetricsResponseSchema,
   GetRuntimeStatusResponseSchema,
+  RestartRuntimePodResponseSchema,
   RuntimePodSchema,
   type RuntimeMetricSample,
   type RuntimePod,
@@ -77,6 +79,14 @@ function makePod(name: string, overrides: Partial<Message> = {}): RuntimePod {
     container: "app",
     releaseId: "rel-1",
     startedAt: "2026-11-10T10:00:00Z",
+    createdAt: "2026-11-10T09:58:00Z",
+    nodeName: "node-prod-a",
+    zone: "cn-north-1a",
+    podIp: "10.42.0.1",
+    hostIp: "192.168.1.10",
+    image: "registry.example.com/app:v1",
+    imageId: "sha256:abcdef0123456789",
+    isCurrentRelease: true,
     ...overrides,
   });
 }
@@ -127,18 +137,20 @@ function makeSample(
   };
 }
 
-function mount(handlers: Record<string, Handler>) {
+function mount(handlers: Record<string, Handler>, path = "/w/w1/apps/a1/deployments") {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   const calls: Record<string, Message[]> = {};
   vi.spyOn(platform.transport, "unary").mockImplementation(async (method, _signal, _timeout, _header, message) => {
     const handler = handlers[method.name];
-    (calls[method.name] ??= []).push(message as Message);
+    const recorded = calls[method.name] ?? [];
+    calls[method.name] = recorded;
+    recorded.push(message as Message);
     if (!handler) throw new Error(`测试未处理方法 ${method.name}`);
     return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, handler(message as unknown as Message) as never) };
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(sessionOptions.queryKey, create(GetSessionResponseSchema, { csrfToken: "csrf", user: { id: "user-current", username: "current", status: "ACTIVE", instanceAdmin: false, authVersion: 1n } }));
-  const instance = createRouter({ routeTree: router.options.routeTree, history: createMemoryHistory({ initialEntries: ["/w/w1/apps/a1/deployments"] }) });
+  const instance = createRouter({ routeTree: router.options.routeTree, history: createMemoryHistory({ initialEntries: [path] }) });
   render(<QueryClientProvider client={client}><RouterProvider router={instance} /></QueryClientProvider>);
   return calls;
 }
@@ -153,6 +165,7 @@ function baseHandlers(
     GetApplication: () => create(GetApplicationResponseSchema, { application: { id: "a1", workspaceId: "w1", name: "应用", status: "ACTIVE", revision: 3n, capabilities: ["application:read", "deployment:read", "runtime:read", "logs:read"] } }),
     ListDeployments: () => create(ListDeploymentsResponseSchema, { deployments: [] }),
     GetRuntimeStatus: () => create(GetRuntimeStatusResponseSchema, { status: { workspaceId: "w1", applicationId: "a1", generation: 2n, desiredState: "RUN", observedState, servingReleaseId: "rel-1", observedGeneration: 2n, lastObservedAt: "2026-11-10T10:00:00Z", ...replicas } }),
+    ListRuntimePods: () => create(ListRuntimePodsResponseSchema, { pods: [] }),
   };
 }
 
@@ -179,20 +192,367 @@ describe("parseRuntimeLogLines", () => {
   });
 });
 
-describe("应用运行日志与基础监控", () => {
-  it("应用未部署时展示明确空态且不请求日志或指标", async () => {
+describe("filterRuntimePods", () => {
+  const pods = [
+    makePod("api-alpha", { podIp: "10.42.0.11" }),
+    makePod("web-beta", { podIp: "10.42.1.22" }),
+    makePod("api-gamma", { podIp: "10.42.2.33", ready: false, statusReason: "CrashLoopBackOff" }),
+    makePod("old-delta", { podIp: "10.42.3.44", deleting: true }),
+  ];
+
+  it("matches pod name and pod IP identically with trimmed case-insensitive substring", () => {
+    expect(filterRuntimePods(pods, "API").map((pod) => pod.name)).toEqual(["api-alpha", "api-gamma"]);
+    expect(filterRuntimePods(pods, "  alpha ").map((pod) => pod.name)).toEqual(["api-alpha"]);
+    expect(filterRuntimePods(pods, "10.42.1.22").map((pod) => pod.name)).toEqual(["web-beta"]);
+    expect(filterRuntimePods(pods, "10.42").map((pod) => pod.name)).toEqual(pods.map((pod) => pod.name));
+    expect(filterRuntimePods(pods, "10.42.3").map((pod) => pod.name)).toEqual(["old-delta"]);
+    expect(filterRuntimePods(pods, "nomatch")).toEqual([]);
+    expect(filterRuntimePods(pods, "")).toHaveLength(4);
+  });
+
+  it("filters by ready/abnormal/terminating status facts and combines with the term", () => {
+    expect(filterRuntimePods(pods, "", "READY").map((pod) => pod.name)).toEqual(["api-alpha", "web-beta"]);
+    expect(filterRuntimePods(pods, "", "ABNORMAL").map((pod) => pod.name)).toEqual(["api-gamma"]);
+    expect(filterRuntimePods(pods, "", "TERMINATING").map((pod) => pod.name)).toEqual(["old-delta"]);
+    expect(filterRuntimePods(pods, "api", "READY").map((pod) => pod.name)).toEqual(["api-alpha"]);
+    expect(filterRuntimePods(pods, "delta", "READY")).toEqual([]);
+  });
+});
+
+describe("实例 Tab 与 Pod 表格", () => {
+  it("默认 Tab 渲染富实例表格（IP/节点/可用区/镜像/实时用量/重启/流量/版本徽标）且全文无 namespace", async () => {
+    const pods = [
+      makePod("web-7d9f-alpha", {
+        podIp: "10.42.0.11",
+        cpuUsageMilli: 250n,
+        memoryWorkingSetBytes: 128n * 1024n * 1024n,
+        cpuLimitMilli: 500n,
+        memoryLimitMib: 512n,
+        servingTraffic: true,
+        restartCount: 2,
+        lastTerminationReason: "OOMKilled",
+        lastTerminationExitCode: 137,
+      }),
+      makePod("web-7d9f-beta", {
+        podIp: "10.42.0.12",
+        ready: false,
+        statusReason: "CrashLoopBackOff",
+        isCurrentRelease: false,
+      }),
+    ];
+    mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 2, readyReplicas: 1 }),
+      ListRuntimePods: () =>
+        create(ListRuntimePodsResponseSchema, {
+          pods,
+          clusterId: "node-prod",
+          clusterName: "prod-k3s",
+          workloadName: "web-7d9f6b",
+          servingReleaseId: "rel-1",
+          desiredReleaseId: "rel-1",
+        }),
+    });
+
+    expect(await screen.findByText("10.42.0.11")).toBeTruthy();
+    expect(screen.getAllByText("node-prod-a")).toHaveLength(2);
+    expect(screen.getAllByText("cn-north-1a")).toHaveLength(2);
+    expect(screen.getByText("流量已接入")).toBeTruthy();
+    expect(screen.getByText("重启 2 次")).toBeTruthy();
+    expect(screen.getByText("当前版本")).toBeTruthy();
+    expect(screen.getByText("旧版本")).toBeTruthy();
+    expect(screen.getAllByText("CrashLoopBackOff").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("共 2 个实例")).toBeTruthy();
+    const table = screen.getByRole("table", { name: "运行实例列表" });
+    expect(table.textContent).toContain("registry.example.com/app:v1");
+    expect(table.textContent).toContain("250 毫核");
+    expect(table.textContent).toContain("128 MiB");
+    expect(table.textContent).toContain("CPU 上限 500 毫核");
+    expect(table.textContent).toContain("内存上限 512 MiB");
+    for (const header of ["实例名称", "状态", "运行信息", "节点 / 可用区", "Pod IP", "镜像", "启动时间", "操作"]) {
+      expect(screen.getByRole("columnheader", { name: header })).toBeTruthy();
+    }
+    // Control bar shows the cluster name from ListRuntimePods without namespace.
+    expect(screen.getByText(/集群：/)).toBeTruthy();
+    expect(screen.getByText("prod-k3s")).toBeTruthy();
+    // Hard rule: ZERO namespace anywhere in the UI.
+    expect(document.body.textContent).not.toContain("namespace");
+    expect(document.body.textContent).not.toContain("命名空间");
+  });
+
+  it("实例表格搜索框按名称/IP 过滤并支持清空与重置，状态筛选联动", async () => {
+    const user = userEvent.setup();
+    const pods = [
+      makePod("api-alpha", { podIp: "10.42.0.11" }),
+      makePod("web-beta", { podIp: "10.42.1.22" }),
+    ];
+    mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 2, readyReplicas: 2 }),
+      ListRuntimePods: () => create(ListRuntimePodsResponseSchema, { pods }),
+    });
+
+    expect(await screen.findByText("api-alpha")).toBeTruthy();
+    expect(screen.getByText("共 2 个实例")).toBeTruthy();
+
+    // Filter by name (case-insensitive substring).
+    const searchBox = screen.getByRole("searchbox", { name: "筛选 Pod 名称或 IP" });
+    await user.type(searchBox, "API-");
+    expect(await screen.findByText("显示 1 / 2 个实例")).toBeTruthy();
+    expect(screen.queryByText("web-beta")).toBeNull();
+
+    // Clear via the × button.
+    await user.click(screen.getByRole("button", { name: "清空实例筛选关键词" }));
+    expect(await screen.findByText("共 2 个实例")).toBeTruthy();
+
+    // Filter by IP substring.
+    await user.type(searchBox, "10.42.1");
+    expect(await screen.findByText("显示 1 / 2 个实例")).toBeTruthy();
+
+    // Status filter keeps both (all ready) and reset restores the unfiltered view.
+    await user.click(screen.getByRole("combobox", { name: "筛选实例状态" }));
+    await user.click(await screen.findByRole("option", { name: "运行中（就绪）" }));
+    expect(screen.getByText("显示 1 / 2 个实例")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "重置" }));
+    expect(await screen.findByText("共 2 个实例")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "筛选实例状态" }).textContent).toContain("全部状态");
+  });
+
+  it("终止中的实例按 neutral 状态展示且不提供终端按钮", async () => {
+    mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 2, readyReplicas: 1 }),
+      GetApplication: () =>
+        create(GetApplicationResponseSchema, {
+          application: {
+            id: "a1",
+            workspaceId: "w1",
+            name: "应用",
+            status: "ACTIVE",
+            revision: 3n,
+            capabilities: ["application:read", "deployment:read", "runtime:read", "runtime:write", "logs:read"],
+          },
+        }),
+      ListRuntimePods: () =>
+        create(ListRuntimePodsResponseSchema, { pods: [makePod("api-alpha", { podIp: "10.42.0.11" }), makePod("api-omega", { podIp: "10.42.0.99", deleting: true })] }),
+    });
+
+    expect(await screen.findByText("终止中")).toBeTruthy();
+    const terminatingRow = screen.getByText("api-omega").closest("tr") as HTMLElement;
+    expect(within(terminatingRow).queryByRole("button", { name: "终端" })).toBeNull();
+    const liveRow = screen.getByText("api-alpha").closest("tr") as HTMLElement;
+    expect(within(liveRow).getByRole("button", { name: "终端" })).toBeTruthy();
+  });
+});
+
+describe("实例事件、详情与重建弹窗", () => {
+  it("事件弹窗按需请求 ListRuntimePodEvents 并区分 Warning/Normal 与次数/来源", async () => {
+    const user = userEvent.setup();
+    const calls = mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 1, readyReplicas: 1 }),
+      ListRuntimePods: () => create(ListRuntimePodsResponseSchema, { pods: [makePod("api-alpha", { podIp: "10.42.0.11" })] }),
+      ListRuntimePodEvents: () =>
+        create(ListRuntimePodEventsResponseSchema, {
+          podName: "api-alpha",
+          podUid: "uid-api-alpha",
+          truncated: true,
+          events: [
+            {
+              type: "Warning",
+              reason: "BackOff",
+              message: "Back-off restarting failed container app",
+              count: 3,
+              firstTimestamp: "2026-11-10T09:00:00Z",
+              lastTimestamp: "2026-11-10T09:05:00Z",
+              sourceComponent: "kubelet",
+              involvedFieldPath: "spec.containers{app}",
+            },
+            {
+              type: "Normal",
+              reason: "Pulled",
+              message: "Container image pulled in 2s",
+              count: 1,
+              firstTimestamp: "2026-11-10T08:58:00Z",
+              lastTimestamp: "2026-11-10T08:58:02Z",
+              sourceComponent: "kubelet",
+            },
+          ],
+        }),
+    });
+
+    await screen.findByText("api-alpha");
+    await user.click(screen.getByRole("button", { name: "事件" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("实例事件：api-alpha");
+    expect(within(dialog).getByText("Warning")).toBeTruthy();
+    expect(within(dialog).getByText("Normal")).toBeTruthy();
+    expect(within(dialog).getByText("BackOff")).toBeTruthy();
+    expect(within(dialog).getByText("Pulled")).toBeTruthy();
+    expect(dialog.textContent).toContain("Back-off restarting failed container app");
+    expect(dialog.textContent).toContain("×3 次");
+    expect(dialog.textContent).toContain("kubelet");
+    expect(within(dialog).getByText(/事件数量超过 100 条上限/)).toBeTruthy();
+    expect(calls.ListRuntimePodEvents?.[0]).toMatchObject({ podName: "api-alpha", limit: 100 });
+    // No namespace in the events dialog either.
+    expect(dialog.textContent).not.toContain("namespace");
+  });
+
+  it("查看详情弹窗展示容器、Init 容器、Condition、退出码且不含 namespace", async () => {
+    const user = userEvent.setup();
+    mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 1, readyReplicas: 0 }),
+      ListRuntimePods: () =>
+        create(ListRuntimePodsResponseSchema, {
+          pods: [
+            makePod("api-alpha", {
+              podIp: "10.42.0.11",
+              statusMessage: "container app is waiting",
+              containers: [
+                {
+                  name: "app",
+                  init: false,
+                  ready: false,
+                  restartCount: 2,
+                  image: "registry.example.com/app:v1",
+                  state: "Waiting",
+                  stateReason: "CrashLoopBackOff",
+                  stateMessage: "back-off 5m0s restarting failed container",
+                  lastTerminationReason: "OOMKilled",
+                  lastTerminationExitCode: 137,
+                },
+                { name: "init-setup", init: true, ready: false, restartCount: 0, state: "Succeeded" },
+              ],
+              conditions: [
+                { type: "Ready", status: "False", reason: "ContainersNotReady", lastTransitionTime: "2026-11-10T09:30:00Z" },
+                { type: "PodScheduled", status: "True", reason: "", lastTransitionTime: "2026-11-10T09:00:00Z" },
+              ],
+            }),
+          ],
+        }),
+    });
+
+    await screen.findByText("api-alpha");
+    await user.click(screen.getByRole("button", { name: "更多操作：api-alpha" }));
+    await user.click(await screen.findByRole("menuitem", { name: "查看详情" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("实例详情：api-alpha");
+    expect(within(dialog).getByText("app")).toBeTruthy();
+    expect(within(dialog).getByText("init-setup")).toBeTruthy();
+    expect(dialog.textContent).toContain("Init 容器（1）");
+    expect(dialog.textContent).toContain("OOMKilled");
+    expect(dialog.textContent).toContain("退出码 137");
+    expect(dialog.textContent).toContain("back-off 5m0s restarting failed container");
+    expect(within(dialog).getByText("ContainersNotReady")).toBeTruthy();
+    expect(within(dialog).getByText("PodScheduled")).toBeTruthy();
+    expect(dialog.textContent).toContain("container app is waiting");
+    expect(dialog.textContent).toContain("未采样");
+    expect(dialog.textContent).not.toContain("namespace");
+    expect(dialog.textContent).not.toContain("命名空间");
+  });
+
+  it("重建实例需要 deployment:write，单副本时展示中断警告并以 podName+podUid 调用 RestartRuntimePod", async () => {
+    const user = userEvent.setup();
+    const calls = mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 1, readyReplicas: 1 }),
+      GetApplication: () =>
+        create(GetApplicationResponseSchema, {
+          application: {
+            id: "a1",
+            workspaceId: "w1",
+            name: "应用",
+            status: "ACTIVE",
+            revision: 3n,
+            capabilities: [
+              "application:read",
+              "deployment:read",
+              "deployment:write",
+              "runtime:read",
+              "runtime:write",
+              "logs:read",
+            ],
+          },
+        }),
+      ListRuntimePods: () => create(ListRuntimePodsResponseSchema, { pods: [makePod("api-alpha", { podIp: "10.42.0.11" })] }),
+      RestartRuntimePod: () => create(RestartRuntimePodResponseSchema, { podName: "api-alpha", podUid: "uid-api-alpha" }),
+    });
+
+    await screen.findByText("api-alpha");
+    await user.click(screen.getByRole("button", { name: "更多操作：api-alpha" }));
+    await user.click(await screen.findByRole("menuitem", { name: "重建实例" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("重建实例「api-alpha」？");
+    expect(within(dialog).getByText(/短暂中断/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "确认重建" }));
+    await waitFor(() =>
+      expect(calls.RestartRuntimePod?.[0]).toMatchObject({ podName: "api-alpha", podUid: "uid-api-alpha" }),
+    );
+    // Success closes the dialog and invalidation refetches the pod list.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(calls.ListRuntimePods!.length).toBeGreaterThan(1));
+  });
+
+  it("无 deployment:write 时菜单中不出现重建实例，也无终端按钮", async () => {
+    const user = userEvent.setup();
+    mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 1, readyReplicas: 1 }),
+      ListRuntimePods: () => create(ListRuntimePodsResponseSchema, { pods: [makePod("api-alpha", { podIp: "10.42.0.11" })] }),
+    });
+
+    await screen.findByText("api-alpha");
+    expect(screen.queryByRole("button", { name: "终端" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "更多操作：api-alpha" }));
+    expect(await screen.findByRole("menuitem", { name: "查看详情" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "重建实例" })).toBeNull();
+  });
+});
+
+describe("运行日志与基础监控", () => {
+  it("应用未部署时展示明确空态且不请求日志、指标或实例", async () => {
     const calls = mount({ ...baseHandlers("NOT_DEPLOYED") });
     await screen.findByText(/应用当前状态为「尚未部署」，尚无运行中的实例/);
     expect(calls.GetRuntimeLogs).toBeUndefined();
     expect(calls.GetRuntimeMetrics).toBeUndefined();
+    expect(calls.ListRuntimePods).toBeUndefined();
   });
 
-  it("已停止时隐藏实时日志卡片且不请求日志或指标", async () => {
+  it("已停止时实例 Tab 展示停止提示且不请求日志或指标", async () => {
     const calls = mount({ ...baseHandlers("STOPPED") });
-    await screen.findByText(/应用当前已停止，无运行中的容器，启动后可实时查看容器日志与监控/);
+    await screen.findByText(/应用当前已停止，无运行中的容器，启动后可在此查看与操作实例/);
     expect(screen.queryByRole("region", { name: "运行日志" })).toBeNull();
     expect(calls.GetRuntimeLogs).toBeUndefined();
     expect(calls.GetRuntimeMetrics).toBeUndefined();
+    expect(calls.ListRuntimePods).toBeUndefined();
+  });
+
+  it("已停止时切换运行日志或基础监控 Tab 仍不触发日志与指标请求", async () => {
+    const user = userEvent.setup();
+    const calls = mount({ ...baseHandlers("STOPPED") });
+    await screen.findByText(/应用当前已停止，无运行中的容器/);
+    await user.click(screen.getByRole("tab", { name: /运行日志/ }));
+    const logsRegion = screen.getByRole("region", { name: "运行日志" });
+    expect(logsRegion.textContent).toContain("应用当前已停止");
+    expect(calls.GetRuntimeLogs).toBeUndefined();
+    await user.click(screen.getByRole("tab", { name: "基础监控" }));
+    expect(screen.getByRole("region", { name: "基础监控" }).textContent).toContain("应用当前已停止");
+    expect(calls.GetRuntimeMetrics).toBeUndefined();
+    expect(calls.GetRuntimeLogs).toBeUndefined();
+  });
+
+  it("未部署时直达 ?tab=metrics 或 ?tab=logs 只展示未运行提示且不请求日志与指标", async () => {
+    const user = userEvent.setup();
+    const calls = mount({ ...baseHandlers("NOT_DEPLOYED") }, "/w/w1/apps/a1/deployments?tab=metrics");
+    // The tab first shows the loading state, then settles into the not-running placeholder.
+    await screen.findByText(/应用当前状态为「尚未部署」，尚无运行中的实例/);
+    expect(screen.getByRole("region", { name: "基础监控" }).textContent).toContain("尚无运行中的实例");
+    expect(calls.GetRuntimeMetrics).toBeUndefined();
+    expect(calls.GetRuntimeLogs).toBeUndefined();
+    expect(calls.ListRuntimePods).toBeUndefined();
+
+    cleanup();
+    const logsCalls = mount({ ...baseHandlers("NOT_DEPLOYED") }, "/w/w1/apps/a1/deployments?tab=logs");
+    await screen.findByText(/应用当前状态为「尚未部署」，尚无运行中的实例/);
+    expect(screen.getByRole("region", { name: "运行日志" }).textContent).toContain("尚无运行中的实例");
+    expect(logsCalls.GetRuntimeLogs).toBeUndefined();
+    expect(logsCalls.GetRuntimeMetrics).toBeUndefined();
+    await user.click(screen.getByRole("tab", { name: /实例/ }));
+    expect(screen.getByRole("region", { name: "实例" }).textContent).toContain("尚无运行中的实例");
   });
 
   it("渲染按需日志、支持时间戳切换、关键词高亮与截断提示", async () => {
@@ -214,6 +574,7 @@ describe("应用运行日志与基础监控", () => {
       GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
     });
 
+    await user.click(await screen.findByRole("tab", { name: /运行日志/ }));
     expect(await screen.findByText("启动 HTTP 服务")).toBeTruthy();
     expect(screen.getByText(/日志超过单次 256 KiB 上限，已截断尾部/)).toBeTruthy();
     expect(screen.getByText("已显示 3 行 · Pod: api-pod-1 · 容器: app")).toBeTruthy();
@@ -254,6 +615,7 @@ describe("应用运行日志与基础监控", () => {
       GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
     });
 
+    await user.click(await screen.findByRole("tab", { name: /运行日志/ }));
     expect(await screen.findByText("INFO service started")).toBeTruthy();
     const levelGroup = screen.getByRole("group", { name: "日志级别过滤" });
     await user.click(within(levelGroup).getByRole("button", { name: "Error" }));
@@ -292,6 +654,7 @@ describe("应用运行日志与基础监控", () => {
       GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
     });
 
+    await user.click(await screen.findByRole("tab", { name: /运行日志/ }));
     expect(await screen.findByText("log from api-pod-1 tail=200 prev=false")).toBeTruthy();
 
     // Switch pod using shadcn Select.
@@ -337,6 +700,7 @@ describe("应用运行日志与基础监控", () => {
       },
       GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
     });
+    await user.click(await screen.findByRole("tab", { name: /运行日志/ }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("暂时无法连接控制面");
     expect(screen.getByRole("button", { name: "重新加载" })).toBeTruthy();
@@ -354,6 +718,7 @@ describe("应用运行日志与基础监控", () => {
       GetRuntimeLogs: () => makeLogsResponse({ pods: hasPods ? [makePod("api-pod-1")] : [] }),
       GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
     });
+    await user.click(await screen.findByRole("tab", { name: /运行日志/ }));
     expect(await screen.findByText("当前部署暂无运行中的 Pod。")).toBeTruthy();
     hasPods = true;
     await user.click(screen.getByRole("button", { name: "刷新" }));
@@ -375,13 +740,15 @@ describe("应用运行日志与基础监控", () => {
       GetRuntimeLogs: () => makeLogsResponse(),
       GetRuntimeMetrics: (message) => {
         expect(message.until).toBe("");
+        expect(message.podUid).toBe("");
         return create(GetRuntimeMetricsResponseSchema, { samples });
       },
     });
-    await screen.findByText("基础监控");
-    await vi.waitFor(() => expect(document.querySelector(".recharts-surface")).toBeTruthy());
-    expect(screen.getByText("CPU")).toBeTruthy();
-    expect(screen.getByText("内存")).toBeTruthy();
+    await user.click(await screen.findByRole("tab", { name: "基础监控" }));
+    const section = await screen.findByRole("region", { name: "基础监控" });
+    await vi.waitFor(() => expect(section.querySelectorAll(".recharts-surface").length).toBe(2));
+    expect(within(section).getByText("CPU")).toBeTruthy();
+    expect(within(section).getByText("内存")).toBeTruthy();
     const metricCalls = calls.GetRuntimeMetrics;
     await user.click(screen.getByRole("tab", { name: "6 小时" }));
     await vi.waitFor(() => expect(metricCalls.length).toBeGreaterThan(1));
@@ -390,6 +757,7 @@ describe("应用运行日志与基础监控", () => {
   });
 
   it("单采样点降级为真实读数摘要而不绘制趋势图", async () => {
+    const user = userEvent.setup();
     vi.stubGlobal("ResizeObserver", ResizeObserverStub);
     mount({
       ...baseHandlers("RUNNING"),
@@ -404,6 +772,7 @@ describe("应用运行日志与基础监控", () => {
           ],
         }),
     });
+    await user.click(await screen.findByRole("tab", { name: "基础监控" }));
     const summary = await screen.findByText(/窗口内只有 1 个采样点/);
     expect(summary.textContent).toContain("812 毫核");
     expect(summary.textContent).toContain("128 MiB");
@@ -472,6 +841,7 @@ describe("应用运行日志与基础监控", () => {
   });
 
   it("2x2 四图渲染真实多 Pod 网络 IO 与磁盘 IO 速率与峰值", async () => {
+    const user = userEvent.setup();
     vi.stubGlobal("ResizeObserver", ResizeObserverStub);
     const samples = [
       makeSample("p1-1", "2026-11-10T09:00:10Z", 400_000_000n, 1000n, 256n * 1024n * 1024n, {
@@ -509,6 +879,7 @@ describe("应用运行日志与基础监控", () => {
       GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples }),
     });
 
+    await user.click(await screen.findByRole("tab", { name: "基础监控" }));
     const section = await screen.findByRole("region", { name: "基础监控" });
     await vi.waitFor(() => expect(section.querySelectorAll(".recharts-surface").length).toBe(4));
     expect(within(section).getByText("CPU")).toBeTruthy();
@@ -529,6 +900,7 @@ describe("应用运行日志与基础监控", () => {
   });
 
   it("历史采样缺少 IO 字段时仅渲染 CPU/内存并诚实提示无 IO 采样", async () => {
+    const user = userEvent.setup();
     vi.stubGlobal("ResizeObserver", ResizeObserverStub);
     const samples = [
       makeSample("legacy-1", "2026-11-10T09:00:10Z", 500_000_000n, 1000n, 512n * 1024n * 1024n),
@@ -540,11 +912,132 @@ describe("应用运行日志与基础监控", () => {
       GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples }),
     });
 
+    await user.click(await screen.findByRole("tab", { name: "基础监控" }));
     const section = await screen.findByRole("region", { name: "基础监控" });
     await vi.waitFor(() => expect(section.querySelectorAll(".recharts-surface").length).toBe(2));
     expect(within(section).getByText("暂无网络 IO 采样，等待 worker 下一轮采集")).toBeTruthy();
     expect(within(section).getByText("暂无磁盘 IO 采样，等待 worker 下一轮采集")).toBeTruthy();
     expect(section.textContent).not.toContain("0 B/s");
+  });
+});
+
+describe("监控实例筛选与跨 Tab 联动", () => {
+  it("监控按钮切到基础监控并把 podUid 传给 GetRuntimeMetrics，副标题与选择器随之收敛", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    const calls = mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 2, readyReplicas: 2 }),
+      ListRuntimePods: () =>
+        create(ListRuntimePodsResponseSchema, {
+          pods: [makePod("api-alpha", { podIp: "10.42.0.11" }), makePod("api-beta", { podIp: "10.42.0.12" })],
+        }),
+      GetRuntimeMetrics: () =>
+        create(GetRuntimeMetricsResponseSchema, {
+          samples: [
+            makeSample("m-1", "2026-11-10T09:00:10Z", 100_000_000n, 1000n, 64n * 1024n * 1024n, { podUid: "uid-api-alpha" }),
+            makeSample("m-2", "2026-11-10T09:00:10Z", 120_000_000n, 1000n, 72n * 1024n * 1024n, { podUid: "uid-api-beta" }),
+          ],
+        }),
+    });
+
+    await screen.findByText("api-alpha");
+    const row = screen.getByText("api-alpha").closest("tr") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "监控" }));
+    await waitFor(() =>
+      expect(calls.GetRuntimeMetrics?.some((message) => message.podUid === "uid-api-alpha")).toBe(true),
+    );
+    const section = await screen.findByRole("region", { name: "基础监控" });
+    expect(section.textContent).toContain("仅统计实例「api-alpha」");
+    const selector = screen.getByRole("combobox", { name: "选择监控实例" });
+    expect(selector.textContent).toContain("api-alpha");
+    // Switch back to the aggregate view.
+    await user.click(selector);
+    await user.click(await screen.findByRole("option", { name: "全部副本汇总" }));
+    await waitFor(() =>
+      expect(calls.GetRuntimeMetrics?.some((message) => message.podUid === "")).toBe(true),
+    );
+    expect(await screen.findByText(/2 个 Pod 按秒对齐求和/)).toBeTruthy();
+  });
+
+  it("日志按钮切到运行日志并锁定该 Pod", async () => {
+    const user = userEvent.setup();
+    const pods = [makePod("api-alpha", { podIp: "10.42.0.11" }), makePod("api-beta", { podIp: "10.42.0.12" })];
+    const calls = mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 2, readyReplicas: 2 }),
+      ListRuntimePods: () => create(ListRuntimePodsResponseSchema, { pods }),
+      GetRuntimeLogs: (message) =>
+        makeLogsResponse({
+          content: encoder.encode(`2026-12-25T12:00:01Z log for ${message.podName || "api-alpha"}\n`),
+          podName: String(message.podName || "api-alpha"),
+          pods,
+        }),
+      GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
+    });
+
+    await screen.findByText("api-alpha");
+    const row = screen.getByText("api-alpha").closest("tr") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "日志" }));
+    expect(await screen.findByText("log for api-alpha")).toBeTruthy();
+    expect(calls.GetRuntimeLogs?.every((message) => message.podName === "api-alpha")).toBe(true);
+  });
+
+  it("终端按钮切到容器终端并预选该 Pod", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 2, readyReplicas: 2 }),
+      GetApplication: () =>
+        create(GetApplicationResponseSchema, {
+          application: {
+            id: "a1",
+            workspaceId: "w1",
+            name: "应用",
+            status: "ACTIVE",
+            revision: 3n,
+            capabilities: [
+              "application:read",
+              "deployment:read",
+              "runtime:read",
+              "runtime:write",
+              "logs:read",
+            ],
+          },
+        }),
+      ListRuntimePods: () =>
+        create(ListRuntimePodsResponseSchema, {
+          pods: [makePod("api-alpha", { podIp: "10.42.0.11" }), makePod("api-beta", { podIp: "10.42.0.12" })],
+        }),
+      GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
+    });
+
+    await screen.findByText("api-alpha");
+    const row = screen.getByText("api-alpha").closest("tr") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "终端" }));
+    const podSelect = await screen.findByRole("combobox", { name: "目标副本" });
+    expect(podSelect.textContent).toContain("api-alpha");
+  });
+
+  it("无 logs:read 时运行日志 Tab 隐藏，URL tab=logs 回退到实例 Tab", async () => {
+    mount({
+      ...baseHandlers("RUNNING"),
+      GetApplication: () =>
+        create(GetApplicationResponseSchema, {
+          application: {
+            id: "a1",
+            workspaceId: "w1",
+            name: "应用",
+            status: "ACTIVE",
+            revision: 3n,
+            capabilities: ["application:read", "deployment:read", "runtime:read"],
+          },
+        }),
+      GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
+    });
+    expect(await screen.findByRole("tab", { name: /实例/ }).then((tab) => tab.getAttribute("aria-selected"))).toBe("true");
+    expect(screen.queryByRole("tab", { name: /运行日志/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "运行日志" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "基础监控" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /容器终端/ })).toBeTruthy();
   });
 });
 
@@ -588,7 +1081,7 @@ describe("多副本状态与终端副本选择", () => {
     );
   });
 
-  it("即使日志内容为空，也会将 response.pods 的真实 Pod 名称传入容器终端选择器", async () => {
+  it("即使日志内容为空，也会将 ListRuntimePods 的真实 Pod 名称传入容器终端选择器", async () => {
     const user = userEvent.setup();
     vi.stubGlobal("ResizeObserver", ResizeObserverStub);
     mount({
@@ -609,10 +1102,15 @@ describe("多副本状态与终端副本选择", () => {
           content: new Uint8Array(),
           pods: [makePod("api-live-pod-alpha"), makePod("api-live-pod-beta")],
         }),
-      ListRuntimePods: () => create(ListRuntimePodsResponseSchema, { pods: [] }),
+      ListRuntimePods: () =>
+        create(ListRuntimePodsResponseSchema, {
+          pods: [makePod("api-live-pod-alpha"), makePod("api-live-pod-beta")],
+        }),
       GetRuntimeMetrics: () => create(GetRuntimeMetricsResponseSchema, { samples: [] }),
     });
     expect(await screen.findByText("副本 2 / 3")).toBeTruthy();
+    // Pod count badge reflects the live pod list on the pods tab trigger.
+    expect(screen.getByRole("tab", { name: /实例/ }).textContent).toContain("2");
     await user.click(await screen.findByRole("tab", { name: /容器终端/ }));
     const podSelect = await screen.findByRole("combobox", { name: "目标副本" });
     await user.click(podSelect);

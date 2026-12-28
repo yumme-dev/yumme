@@ -818,3 +818,132 @@ func TestRPCErrorPreservesReadOnlyGuidance(t *testing.T) {
 		t.Fatalf("expected generic permission denied message, got %#v", cliErr)
 	}
 }
+
+// TestClientCLIPodsCommandsAndMetricsPod covers the `pods` command family
+// (list, events, restart) and the `metrics --pod` name-to-UID resolution.
+func TestClientCLIPodsCommandsAndMetricsPod(t *testing.T) {
+	t.Setenv("YUMME_TOKEN", "test-pods-token")
+	t.Setenv("YUMME_WORKSPACE", "w1")
+	t.Setenv("YUMME_APPLICATION", "a1")
+
+	var mu sync.Mutex
+	var payloads []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-pods-token" {
+			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			return
+		}
+		name, body, respond := rpcFixture(t, w, r)
+		if respond == nil {
+			return
+		}
+		mu.Lock()
+		payloads = append(payloads, map[string]any{"rpc": name, "body": body})
+		mu.Unlock()
+		switch name {
+		case "ListRuntimePods":
+			respond(`{"pods":[` +
+				`{"name":"app-default-0","uid":"pod-uid-0","phase":"Running","ready":true,"restartCount":1,"container":"app","releaseId":"rel-desired","nodeName":"node-a","podIp":"10.0.0.5","image":"nginx:1.27","servingTraffic":true,"isCurrentRelease":true},` +
+				`{"name":"app-default-1","uid":"pod-uid-1","phase":"Running","ready":true,"releaseId":"rel-serving"}` +
+				`],"clusterId":"c1","clusterName":"cluster-1","workloadName":"app-default","servingReleaseId":"rel-serving","desiredReleaseId":"rel-desired"}`)
+		case "ListRuntimePodEvents":
+			respond(`{"podName":"app-default-0","podUid":"pod-uid-0","events":[{"type":"Warning","reason":"BackOff","message":"back-off restarting","count":3}],"truncated":true}`)
+		case "RestartRuntimePod":
+			respond(`{"podName":"app-default-0","podUid":"pod-uid-0"}`)
+		case "GetRuntimeMetrics":
+			podUID, _ := body["podUid"].(string)
+			respond(fmt.Sprintf(`{"samples":[{"podUid":%q,"cpuNanoCores":"250"}]}`, podUID))
+		default:
+			t.Errorf("unexpected RPC %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	dir := configDir(t)
+	ctx := context.Background()
+
+	// 1. pod listing prints the full JSON response without any namespace key.
+	out, _, err := runCLI(ctx, dir, server.URL, "pods")
+	if err != nil || !strings.Contains(out, `"name":"app-default-0"`) || !strings.Contains(out, `"cluster_name":"cluster-1"`) || !strings.Contains(out, `"is_current_release":true`) || !strings.Contains(out, `"node_name":"node-a"`) || strings.Contains(out, "namespace") {
+		t.Fatalf("pods list failed: %s, %v", out, err)
+	}
+
+	// 2. events forwards the pod name and limit.
+	out, _, err = runCLI(ctx, dir, server.URL, "pods", "events", "app-default-0", "--limit", "5")
+	if err != nil || !strings.Contains(out, `"reason":"BackOff"`) || !strings.Contains(out, `"truncated":true`) {
+		t.Fatalf("pods events failed: %s, %v", out, err)
+	}
+
+	// 3. restart forwards the pod name and optional UID.
+	out, _, err = runCLI(ctx, dir, server.URL, "pods", "restart", "app-default-0", "--uid", "pod-uid-0")
+	if err != nil || !strings.Contains(out, `"pod_name":"app-default-0"`) || !strings.Contains(out, `"pod_uid":"pod-uid-0"`) {
+		t.Fatalf("pods restart failed: %s, %v", out, err)
+	}
+
+	// 4. metrics --pod resolves a pod name into its UID.
+	out, _, err = runCLI(ctx, dir, server.URL, "metrics", "--pod", "app-default-0")
+	if err != nil || !strings.Contains(out, `"pod_uid":"pod-uid-0"`) {
+		t.Fatalf("metrics --pod failed: %s, %v", out, err)
+	}
+
+	// 5. metrics --pod with an unmatched value passes through as a raw UID.
+	out, _, err = runCLI(ctx, dir, server.URL, "metrics", "--pod", "raw-uid-42")
+	if err != nil || !strings.Contains(out, `"pod_uid":"raw-uid-42"`) {
+		t.Fatalf("metrics --pod passthrough failed: %s, %v", out, err)
+	}
+
+	// Payload checks across the seven calls (each `metrics --pod` run first
+	// lists pods to resolve the name, so it consumes two RPCs).
+	mu.Lock()
+	defer mu.Unlock()
+	if len(payloads) != 7 {
+		t.Fatalf("expected 7 RPC calls, got %d", len(payloads))
+	}
+	if p := payloads[0]; p["rpc"] != "ListRuntimePods" {
+		t.Fatalf("unexpected first rpc: %v", p["rpc"])
+	} else {
+		b := p["body"].(map[string]any)
+		if b["workspaceId"] != "w1" || b["applicationId"] != "a1" {
+			t.Fatalf("unexpected pods payload: %v", b)
+		}
+	}
+	if p := payloads[1]; p["rpc"] != "ListRuntimePodEvents" {
+		t.Fatalf("unexpected rpc: %v", p["rpc"])
+	} else {
+		b := p["body"].(map[string]any)
+		if b["podName"] != "app-default-0" || b["limit"] != float64(5) {
+			t.Fatalf("unexpected events payload: %v", b)
+		}
+	}
+	if p := payloads[2]; p["rpc"] != "RestartRuntimePod" {
+		t.Fatalf("unexpected rpc: %v", p["rpc"])
+	} else {
+		b := p["body"].(map[string]any)
+		if b["podName"] != "app-default-0" || b["podUid"] != "pod-uid-0" {
+			t.Fatalf("unexpected restart payload: %v", b)
+		}
+	}
+	if p := payloads[3]; p["rpc"] != "ListRuntimePods" {
+		t.Fatalf("metrics --pod must list pods first, got %v", p["rpc"])
+	}
+	if p := payloads[4]; p["rpc"] != "GetRuntimeMetrics" {
+		t.Fatalf("unexpected rpc: %v", p["rpc"])
+	} else {
+		b := p["body"].(map[string]any)
+		if b["podUid"] != "pod-uid-0" {
+			t.Fatalf("metrics --pod must resolve the name to pod-uid-0: %v", b)
+		}
+	}
+	if p := payloads[5]; p["rpc"] != "ListRuntimePods" {
+		t.Fatalf("metrics --pod must list pods first, got %v", p["rpc"])
+	}
+	if p := payloads[6]; p["rpc"] != "GetRuntimeMetrics" {
+		t.Fatalf("unexpected rpc: %v", p["rpc"])
+	} else {
+		b := p["body"].(map[string]any)
+		if b["podUid"] != "raw-uid-42" {
+			t.Fatalf("unmatched --pod value must pass through: %v", b)
+		}
+	}
+}

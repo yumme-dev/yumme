@@ -1,5 +1,7 @@
 // 集中管理控制台全部状态文案与语义色调，消除界面裸露后端英文枚举。
 
+import type { RuntimePod } from "../gen/platform/v1/deployment_pb";
+
 export type StatusTone = "success" | "info" | "warning" | "danger" | "neutral";
 
 export type StatusMeta = {
@@ -304,6 +306,7 @@ const auditActionMap: Record<string, string> = {
   "application.runtime.stop": "停止应用",
   "application.runtime.restart": "重启应用",
   "application.runtime.reconcile": "对账应用运行状态",
+  "application.runtime.pod_restart": "重建单个实例",
   "application.deployment.create": "创建部署",
   "application.deployment.update": "更新部署",
   "application.deployment.delete": "删除部署",
@@ -428,6 +431,7 @@ const auditObjectTypeMap: Record<string, string> = {
   runtime_config: "运行配置",
   deployment_operation: "发布操作",
   application_deployment: "应用部署",
+  runtime_pod: "运行实例",
   database_backup: "数据库备份",
   database_backup_policy: "备份策略",
   database_restore: "备份恢复",
@@ -445,4 +449,41 @@ const auditObjectTypeMap: Record<string, string> = {
 
 export function auditObjectTypeLabel(objectType: string): string {
   return auditObjectTypeMap[objectType] ?? objectType;
+}
+
+// K8s reasons/phases that are unambiguously failing; surface the raw reason in danger tone
+// so operators can triage quickly.
+const RUNTIME_POD_ERROR_REASONS = new Set([
+  "CrashLoopBackOff",
+  "ImagePullBackOff",
+  "ErrImagePull",
+  "OOMKilled",
+  "Failed",
+  "Error",
+  "CreateContainerConfigError",
+  "RunContainerError",
+  "InvalidImageName",
+  "Unschedulable",
+]);
+
+// Pod status precedence: terminating > ready > explicit failure > starting > other not-ready,
+// matching the pod table badge semantics.
+export function runtimePodStatusMeta(
+  pod: Pick<RuntimePod, "ready" | "phase" | "deleting" | "statusReason">,
+): StatusMeta {
+  if (pod.deleting) return { label: "终止中", tone: "neutral" };
+  if (pod.ready) return { label: "运行中", tone: "success" };
+  const reason = pod.statusReason.trim();
+  const phase = pod.phase.trim();
+  if (RUNTIME_POD_ERROR_REASONS.has(reason)) return { label: reason, tone: "danger" };
+  if (RUNTIME_POD_ERROR_REASONS.has(phase)) return { label: phase, tone: "danger" };
+  if (
+    reason.startsWith("Init:") ||
+    phase === "Pending" ||
+    phase === "ContainerCreating" ||
+    phase === "PodInitializing"
+  ) {
+    return { label: "启动中", tone: "info", pulse: true };
+  }
+  return { label: reason || phase || "未就绪", tone: "warning" };
 }

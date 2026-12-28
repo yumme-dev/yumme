@@ -399,13 +399,18 @@ func (*fakeInventory) ListEnvironments(context.Context, authorization.Principal)
 
 // fakeDeployments records deployment-slot scoped calls and promotes releases for MCP unit tests.
 type fakeDeployments struct {
-	mu           sync.Mutex
-	lastEnv      string
-	lastDeploy   string
-	lastPromote  deployment.PromoteInput
-	lastCreate   deployment.CreateInput
-	lastChange   deployment.ChangeInput
-	lastRollback deployment.RollbackInput
+	mu            sync.Mutex
+	lastEnv       string
+	lastDeploy    string
+	lastPromote   deployment.PromoteInput
+	lastCreate    deployment.CreateInput
+	lastChange    deployment.ChangeInput
+	lastRollback  deployment.RollbackInput
+	lastPodUID    string
+	lastAuditPod  string
+	lastAuditUID  string
+	auditErr      error
+	restartTarget bool
 }
 
 func (f *fakeDeployments) recordSlot(env, deploy string) string {
@@ -455,9 +460,39 @@ func (f *fakeDeployments) ResolveRuntimeLogTarget(_ context.Context, _ authoriza
 	}, nil
 }
 
-type fakeRuntimeLogs struct{}
+func (f *fakeDeployments) ResolveRuntimePodTarget(ctx context.Context, p authorization.Principal, ws, app, env, deploy string) (deployment.RuntimeLogTarget, error) {
+	target, err := f.ResolveRuntimeLogTarget(ctx, p, ws, app, env, deploy)
+	target.ServingReleaseID = "rel_serving"
+	target.DesiredReleaseID = "rel_desired"
+	return target, err
+}
 
-func (fakeRuntimeLogs) ReadRuntimeLogs(_ context.Context, _ string, req *platformv1.WorkerRuntimeLogRequest) (*platformv1.WorkerRuntimeLogResponse, error) {
+func (f *fakeDeployments) ResolveRuntimePodRestartTarget(ctx context.Context, p authorization.Principal, ws, app, env, deploy string) (deployment.RuntimeLogTarget, error) {
+	target, err := f.ResolveRuntimePodTarget(ctx, p, ws, app, env, deploy)
+	if err == nil && f.restartTarget {
+		return deployment.RuntimeLogTarget{}, nil
+	}
+	return target, err
+}
+
+func (f *fakeDeployments) RecordRuntimePodRestartAudit(_ context.Context, _ authorization.Principal, _ deployment.RuntimeLogTarget, podName, podUID string) error {
+	f.mu.Lock()
+	f.lastAuditPod = podName
+	f.lastAuditUID = podUID
+	f.mu.Unlock()
+	return f.auditErr
+}
+
+type fakeRuntimeLogs struct {
+	mu          sync.Mutex
+	podsReq     *platformv1.WorkerRuntimePodsRequest
+	eventsReq   *platformv1.WorkerRuntimePodEventsRequest
+	restartReq  *platformv1.WorkerRuntimePodRestartRequest
+	restartCode string
+	eventsCode  string
+}
+
+func (*fakeRuntimeLogs) ReadRuntimeLogs(_ context.Context, _ string, req *platformv1.WorkerRuntimeLogRequest) (*platformv1.WorkerRuntimeLogResponse, error) {
 	return &platformv1.WorkerRuntimeLogResponse{
 		Content:   []byte("hello " + req.Namespace),
 		PodName:   req.DeploymentName + "-0",
@@ -469,12 +504,57 @@ func (fakeRuntimeLogs) ReadRuntimeLogs(_ context.Context, _ string, req *platfor
 		},
 	}, nil
 }
+
+func (f *fakeRuntimeLogs) ListRuntimePods(_ context.Context, _ string, req *platformv1.WorkerRuntimePodsRequest) (*platformv1.WorkerRuntimePodsResponse, error) {
+	f.mu.Lock()
+	f.podsReq = req
+	f.mu.Unlock()
+	// Pod names must satisfy the kube object-name pattern even though the
+	// fixture application id carries an underscore.
+	podBase := strings.ReplaceAll(req.DeploymentName, "_", "-")
+	usage := int64(55)
+	return &platformv1.WorkerRuntimePodsResponse{
+		Pods: []*platformv1.RuntimePodInfo{
+			{Name: podBase + "-0", Uid: "pod-uid-0", Phase: "Running", Ready: true, Container: "app", ReleaseId: "rel_desired", NodeName: "node-a", PodIp: "10.0.0.5", CpuUsageMilli: &usage},
+			{Name: podBase + "-1", Uid: "pod-uid-1", Phase: "Running", Ready: true, ReleaseId: "rel_serving"},
+		},
+	}, nil
+}
+
+func (f *fakeRuntimeLogs) ListRuntimePodEvents(_ context.Context, _ string, req *platformv1.WorkerRuntimePodEventsRequest) (*platformv1.WorkerRuntimePodEventsResponse, error) {
+	f.mu.Lock()
+	f.eventsReq = req
+	code := f.eventsCode
+	f.mu.Unlock()
+	return &platformv1.WorkerRuntimePodEventsResponse{
+		PodName: req.PodName, PodUid: "pod-uid-0", ErrorCode: code, Truncated: true,
+		Events: []*platformv1.RuntimePodEventInfo{{Type: "Warning", Reason: "BackOff", Message: "back-off", Count: 3}},
+	}, nil
+}
+
+func (f *fakeRuntimeLogs) RestartRuntimePod(_ context.Context, _ string, req *platformv1.WorkerRuntimePodRestartRequest) (*platformv1.WorkerRuntimePodRestartResponse, error) {
+	f.mu.Lock()
+	f.restartReq = req
+	code := f.restartCode
+	f.mu.Unlock()
+	return &platformv1.WorkerRuntimePodRestartResponse{PodName: req.PodName, PodUid: req.PodUid, ErrorCode: code}, nil
+}
 func (f *fakeDeployments) ListRuntimeMetrics(ctx context.Context, p authorization.Principal, ws, app string, since, until time.Time) ([]deployment.RuntimeMetricSample, error) {
 	return f.ListRuntimeMetricsForSlot(ctx, p, ws, app, "", "", since, until)
 }
-func (f *fakeDeployments) ListRuntimeMetricsForSlot(_ context.Context, _ authorization.Principal, ws, app, env, deploy string, _, _ time.Time) ([]deployment.RuntimeMetricSample, error) {
+func (f *fakeDeployments) ListRuntimeMetricsForSlot(ctx context.Context, p authorization.Principal, ws, app, env, deploy string, since, until time.Time) ([]deployment.RuntimeMetricSample, error) {
+	return f.ListRuntimeMetricsForPod(ctx, p, ws, app, env, deploy, "", since, until)
+}
+func (f *fakeDeployments) ListRuntimeMetricsForPod(_ context.Context, _ authorization.Principal, ws, app, env, deploy, podUID string, _, _ time.Time) ([]deployment.RuntimeMetricSample, error) {
+	// Mirror the domain's oversized podUID guard so coverage tests exercise it.
+	if len(podUID) > 128 {
+		return nil, authorization.ErrInvalid
+	}
 	slug := f.recordSlot(env, deploy)
-	return []deployment.RuntimeMetricSample{{WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, ReleaseID: "rel_" + slug, CPUNanoCores: 123}}, nil
+	f.mu.Lock()
+	f.lastPodUID = podUID
+	f.mu.Unlock()
+	return []deployment.RuntimeMetricSample{{WorkspaceID: ws, ApplicationID: app, EnvironmentID: "env_" + slug, ReleaseID: "rel_" + slug, PodUID: podUID, CPUNanoCores: 123}}, nil
 }
 func (f *fakeDeployments) CreateDeployment(_ context.Context, p authorization.Principal, ws, app string, in deployment.CreateInput) (deployment.Result, error) {
 	if !p.InstanceAdmin {
@@ -842,7 +922,7 @@ func fixture(t *testing.T, enableOAuth bool) (*httptest.Server, *fakeApplication
 		Sources:        &fakeSources{},
 		Builds:         builds,
 		Deployments:    deploys,
-		RuntimeLogs:    fakeRuntimeLogs{},
+		RuntimeLogs:    &fakeRuntimeLogs{},
 		Inventory:      &fakeInventory{},
 		Audit:          &fakeAudit{},
 		OIDCProviders:  &fakeOIDCProviders{},
@@ -1256,4 +1336,145 @@ func connectClientWithTLS(t *testing.T, client *http.Client, endpoint, token str
 	}
 	t.Cleanup(func() { _ = session.Close() })
 	return session
+}
+
+// TestMCPDeploymentPodTools covers the runtime_pods, runtime_pod_events, and
+// runtime_pod_restart tools end to end against the fakes, plus the
+// runtime_metrics podUid drilldown: success round trips, validation guards,
+// worker error mapping, restart audit recording, and zero namespace leakage.
+func TestMCPDeploymentPodTools(t *testing.T) {
+	const baseURL = "https://public.example"
+	const resource = baseURL + ResourcePath
+	patAuth := func(_ context.Context, token, res string) (authorization.Principal, error) {
+		if token != "ym_pat_pods" || res != resource {
+			return authorization.Principal{}, authorization.ErrUnauthenticated
+		}
+		return authorization.Principal{UserID: "pods-admin", InstanceAdmin: true, TokenID: "pat_pods", Audience: resource, Scopes: authscope.AllBusinessScopes()}, nil
+	}
+	deploys := &fakeDeployments{}
+	logs := &fakeRuntimeLogs{}
+	h, err := NewHTTPHandler(Config{PublicBaseURL: baseURL, AuthenticatePAT: patAuth}, Services{
+		Identity:       &fakeIdentity{},
+		Workspaces:     &fakeWorkspaces{},
+		Applications:   &fakeApplications{},
+		RuntimeConfigs: &fakeConfig{},
+		Sources:        &fakeSources{},
+		Builds:         &fakeBuild{},
+		Deployments:    deploys,
+		RuntimeLogs:    logs,
+		Inventory:      &fakeInventory{},
+		Audit:          &fakeAudit{},
+		OIDCProviders:  &fakeOIDCProviders{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	session := connectClient(t, ts.URL+ResourcePath, "ym_pat_pods")
+
+	// runtime_pods: full projection, release pointers, current-release marks.
+	res := call(t, session, "runtime_pods", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"})
+	if res.IsError {
+		t.Fatalf("runtime_pods failed: %s", contentJSON(t, res))
+	}
+	body := contentJSON(t, res)
+	for _, want := range []string{`"clusterId":"cluster-1"`, `"workloadName":"app_a-default"`, `"servingReleaseId":"rel_serving"`, `"desiredReleaseId":"rel_desired"`, `"name":"app-a-default-0"`, `"nodeName":"node-a"`, `"podIp":"10.0.0.5"`, `"cpuUsageMilli":55`, `"isCurrentRelease":true`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("runtime_pods missing %s in %s", want, body)
+		}
+	}
+	if strings.Contains(body, "namespace") {
+		t.Fatalf("runtime_pods leaks namespace: %s", body)
+	}
+	// The second pod runs the serving release while the desired differs.
+	if !strings.Contains(body, `"name":"app-a-default-1"`) {
+		t.Fatalf("runtime_pods missing second pod: %s", body)
+	}
+
+	// runtime_pod_events: round trip and validation guards.
+	res = call(t, session, "runtime_pod_events", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "podName": "app-a-default-0", "limit": 20})
+	if res.IsError {
+		t.Fatalf("runtime_pod_events failed: %s", contentJSON(t, res))
+	}
+	body = contentJSON(t, res)
+	for _, want := range []string{`"podName":"app-a-default-0"`, `"podUid":"pod-uid-0"`, `"reason":"BackOff"`, `"truncated":true`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("runtime_pod_events missing %s in %s", want, body)
+		}
+	}
+	logs.mu.Lock()
+	eventsReq := logs.eventsReq
+	logs.mu.Unlock()
+	if eventsReq == nil || eventsReq.Limit != 20 || eventsReq.PodName != "app-a-default-0" || eventsReq.Namespace == "" || eventsReq.DeploymentSlot != "default" {
+		t.Fatalf("unexpected events wire request: %+v", eventsReq)
+	}
+	if res := call(t, session, "runtime_pod_events", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "podName": "../evil"}); !res.IsError || !strings.Contains(contentJSON(t, res), "INVALID_ARGUMENT") {
+		t.Fatalf("bad pod name = %s, want INVALID_ARGUMENT", contentJSON(t, res))
+	}
+	if res := call(t, session, "runtime_pod_events", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "podName": "app-a-default-0", "limit": -1}); !res.IsError || !strings.Contains(contentJSON(t, res), "INVALID_ARGUMENT") {
+		t.Fatalf("negative limit = %s, want INVALID_ARGUMENT", contentJSON(t, res))
+	}
+
+	// runtime_metrics podUid drilldown forwards the resolved pod UID.
+	res = call(t, session, "runtime_metrics", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "podUid": "pod-uid-0"})
+	if res.IsError {
+		t.Fatalf("runtime_metrics failed: %s", contentJSON(t, res))
+	}
+	deploys.mu.Lock()
+	gotPodUID := deploys.lastPodUID
+	deploys.mu.Unlock()
+	if gotPodUID != "pod-uid-0" {
+		t.Fatalf("runtime_metrics podUid not forwarded: %q", gotPodUID)
+	}
+	if !strings.Contains(contentJSON(t, res), `"PodUID":"pod-uid-0"`) {
+		t.Fatalf("runtime_metrics sample missing podUid: %s", contentJSON(t, res))
+	}
+	if res := call(t, session, "runtime_metrics", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "podUid": strings.Repeat("u", 129)}); !res.IsError || !strings.Contains(contentJSON(t, res), "INVALID_ARGUMENT") {
+		t.Fatalf("oversized podUid = %s, want INVALID_ARGUMENT", contentJSON(t, res))
+	}
+
+	// runtime_pod_restart: success records the audit via the domain fake.
+	res = call(t, session, "runtime_pod_restart", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "podName": "app-a-default-0", "podUid": "pod-uid-0"})
+	if res.IsError {
+		t.Fatalf("runtime_pod_restart failed: %s", contentJSON(t, res))
+	}
+	body = contentJSON(t, res)
+	if !strings.Contains(body, `"podName":"app-a-default-0"`) || !strings.Contains(body, `"podUid":"pod-uid-0"`) {
+		t.Fatalf("restart response mismatch: %s", body)
+	}
+	deploys.mu.Lock()
+	auditPod, auditUID := deploys.lastAuditPod, deploys.lastAuditUID
+	deploys.mu.Unlock()
+	if auditPod != "app-a-default-0" || auditUID != "pod-uid-0" {
+		t.Fatalf("restart audit not recorded: pod=%q uid=%q", auditPod, auditUID)
+	}
+
+	// Worker error codes map onto tool error codes.
+	logs.restartCode = "CONFLICT"
+	if res := call(t, session, "runtime_pod_restart", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "podName": "app-a-default-0", "podUid": "stale"}); !res.IsError || !strings.Contains(contentJSON(t, res), "CONFLICT") {
+		t.Fatalf("conflict restart = %s, want CONFLICT", contentJSON(t, res))
+	}
+	deploys.mu.Lock()
+	auditPod = deploys.lastAuditPod
+	deploys.mu.Unlock()
+	if auditPod != "app-a-default-0" {
+		t.Fatalf("conflicted restart must not record audit, last=%q", auditPod)
+	}
+	logs.restartCode = ""
+
+	// Validation guards.
+	if res := call(t, session, "runtime_pod_restart", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "podName": "bad name!"}); !res.IsError || !strings.Contains(contentJSON(t, res), "INVALID_ARGUMENT") {
+		t.Fatalf("bad pod name restart = %s, want INVALID_ARGUMENT", contentJSON(t, res))
+	}
+	if res := call(t, session, "runtime_pod_restart", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "podName": "app-a-default-0", "podUid": strings.Repeat("u", 129)}); !res.IsError || !strings.Contains(contentJSON(t, res), "INVALID_ARGUMENT") {
+		t.Fatalf("oversized podUid restart = %s, want INVALID_ARGUMENT", contentJSON(t, res))
+	}
+
+	// An undeployed target surfaces FAILED_PRECONDITION.
+	deploys.restartTarget = true
+	if res := call(t, session, "runtime_pod_restart", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "podName": "app-a-default-0"}); !res.IsError || !strings.Contains(contentJSON(t, res), "FAILED_PRECONDITION") {
+		t.Fatalf("undeployed restart = %s, want FAILED_PRECONDITION", contentJSON(t, res))
+	}
+	deploys.restartTarget = false
 }

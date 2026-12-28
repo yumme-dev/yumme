@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
@@ -211,6 +212,53 @@ func (s *Service) ResolveRuntimePodTarget(ctx context.Context, p authorization.P
 	return s.resolveRuntimeTarget(ctx, p, ws, app, envIDOrSlug, deploymentSlug, authorization.RuntimeRead)
 }
 
+// ResolveRuntimePodRestartTarget authorizes DeploymentWrite on the application
+// (matching full deployment restart) and resolves the restart target. An
+// ACTIVE slot is additionally required: slots being deleted must not accept
+// single-pod restarts.
+func (s *Service) ResolveRuntimePodRestartTarget(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string) (RuntimeLogTarget, error) {
+	target, err := s.resolveRuntimeTarget(ctx, p, ws, app, envIDOrSlug, deploymentSlug, authorization.DeploymentWrite)
+	if err != nil || target.NotDeployed {
+		return target, err
+	}
+	// Verify the deployment slot is still ACTIVE in a short follow-up
+	// transaction; requireEnabled=false resolves the row so the caller owns
+	// the specific user-facing message.
+	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, _ authorization.Principal) error {
+		slot, err := inventory.ResolveDeployment(tx, ws, app, target.EnvironmentID, target.DeploymentName, false)
+		if err != nil {
+			return err
+		}
+		if slot.Status != "ACTIVE" {
+			return invalid("目标部署正在删除中，无法重启实例")
+		}
+		return nil
+	})
+	if err != nil {
+		return RuntimeLogTarget{}, err
+	}
+	return target, nil
+}
+
+// RecordRuntimePodRestartAudit re-authorizes DeploymentWrite and records the
+// single-pod restart audit event with slot and pod identity metadata. It runs
+// after the worker accepted the restart so the audit trail reflects facts.
+func (s *Service) RecordRuntimePodRestartAudit(ctx context.Context, p authorization.Principal, target RuntimeLogTarget, podName, podUID string) error {
+	ws, app := target.WorkspaceID, target.ApplicationID
+	return s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if _, _, err := s.access.Application(tx, current, ws, app, authorization.DeploymentWrite); err != nil {
+			return err
+		}
+		return audit.RecordWithMetadata(tx, current.UserID, "application.runtime.pod_restart", "runtime_pod", podName, &ws, &app, map[string]any{
+			"environment_id":   target.EnvironmentID,
+			"environment_slug": target.EnvironmentSlug,
+			"deployment_name":  target.DeploymentName,
+			"pod_name":         podName,
+			"pod_uid":          podUID,
+		})
+	})
+}
+
 func (s *Service) resolveRuntimeTarget(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug string, action authorization.Action) (RuntimeLogTarget, error) {
 	deploy, err := normalizeDeployment(deploymentSlug)
 	if err != nil {
@@ -252,6 +300,18 @@ func (s *Service) resolveRuntimeTarget(ctx context.Context, p authorization.Prin
 			return nil
 		}
 		target.ClusterID = clusterID
+		// Cluster display name is best-effort: a missing clusters row never
+		// blocks observation resolution.
+		var clusterName string
+		if err := tx.Table("clusters").Select("name").Where("id = ?", clusterID).Take(&clusterName).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		target.ClusterName = clusterName
+		target.ServingReleaseID = text(state.ServingReleaseID)
+		target.DesiredReleaseID = text(state.DesiredReleaseID)
+		target.RuntimeType = state.RuntimeType
 		return nil
 	})
 	if err != nil {
@@ -262,7 +322,7 @@ func (s *Service) resolveRuntimeTarget(ctx context.Context, p authorization.Prin
 
 // ListRuntimeMetrics reads the default deployment of the default environment.
 func (s *Service) ListRuntimeMetrics(ctx context.Context, p authorization.Principal, ws, app string, since, until time.Time) ([]RuntimeMetricSample, error) {
-	return s.listRuntimeMetrics(ctx, p, ws, app, "", "", since, until)
+	return s.listRuntimeMetrics(ctx, p, ws, app, "", "", "", since, until)
 }
 
 // ListRuntimeMetricsForSlot returns runtime metric samples scoped to one
@@ -273,10 +333,24 @@ func (s *Service) ListRuntimeMetricsForSlot(ctx context.Context, p authorization
 	if err != nil {
 		return nil, err
 	}
-	return s.listRuntimeMetrics(ctx, p, ws, app, envIDOrSlug, deploy, since, until)
+	return s.listRuntimeMetrics(ctx, p, ws, app, envIDOrSlug, deploy, "", since, until)
 }
 
-func (s *Service) listRuntimeMetrics(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deployName string, since, until time.Time) ([]RuntimeMetricSample, error) {
+// ListRuntimeMetricsForPod drills the deployment slot metrics down to one pod
+// identified by podUID. An oversized podUID is rejected up front so the
+// metric store never receives an unbounded label.
+func (s *Service) ListRuntimeMetricsForPod(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug, podUID string, since, until time.Time) ([]RuntimeMetricSample, error) {
+	if len(podUID) > 128 {
+		return nil, authorization.ErrInvalid
+	}
+	deploy, err := normalizeDeployment(deploymentSlug)
+	if err != nil {
+		return nil, err
+	}
+	return s.listRuntimeMetrics(ctx, p, ws, app, envIDOrSlug, deploy, podUID, since, until)
+}
+
+func (s *Service) listRuntimeMetrics(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deployName, podUID string, since, until time.Time) ([]RuntimeMetricSample, error) {
 	if !since.IsZero() && !until.IsZero() && until.Before(since) {
 		return nil, authorization.ErrInvalid
 	}
@@ -307,7 +381,7 @@ func (s *Service) listRuntimeMetrics(ctx context.Context, p authorization.Princi
 		return nil, nil
 	}
 	// Phase 2: outside Access.mu and any PG transaction.
-	fetched, err := s.metrics.QueryRuntimeMetrics(ctx, victoria.RuntimeMetricQuery{WorkspaceID: ws, ApplicationID: app, EnvironmentID: victoriaEnvID, DeploymentID: deploymentID, DeploymentName: naming.NormalizeDeploymentSlug(deployName), Since: since, Until: until, Limit: victoria.MaxQueryLimit})
+	fetched, err := s.metrics.QueryRuntimeMetrics(ctx, victoria.RuntimeMetricQuery{WorkspaceID: ws, ApplicationID: app, EnvironmentID: victoriaEnvID, DeploymentID: deploymentID, DeploymentName: naming.NormalizeDeploymentSlug(deployName), PodUID: podUID, Since: since, Until: until, Limit: victoria.MaxQueryLimit})
 	if err != nil {
 		return nil, err
 	}

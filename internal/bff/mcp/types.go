@@ -141,8 +141,12 @@ type Deployments interface {
 	// and blank deployment slug resolves to the built-in "default" slot.
 	GetStatusForSlot(context.Context, authorization.Principal, string, string, string, string) (deployment.Status, error)
 	ResolveRuntimeLogTarget(context.Context, authorization.Principal, string, string, string, string) (deployment.RuntimeLogTarget, error)
+	ResolveRuntimePodTarget(context.Context, authorization.Principal, string, string, string, string) (deployment.RuntimeLogTarget, error)
+	ResolveRuntimePodRestartTarget(context.Context, authorization.Principal, string, string, string, string) (deployment.RuntimeLogTarget, error)
+	RecordRuntimePodRestartAudit(context.Context, authorization.Principal, deployment.RuntimeLogTarget, string, string) error
 	ListRuntimeMetrics(context.Context, authorization.Principal, string, string, time.Time, time.Time) ([]deployment.RuntimeMetricSample, error)
 	ListRuntimeMetricsForSlot(context.Context, authorization.Principal, string, string, string, string, time.Time, time.Time) ([]deployment.RuntimeMetricSample, error)
+	ListRuntimeMetricsForPod(context.Context, authorization.Principal, string, string, string, string, string, time.Time, time.Time) ([]deployment.RuntimeMetricSample, error)
 	CreateDeployment(context.Context, authorization.Principal, string, string, deployment.CreateInput) (deployment.Result, error)
 	PromoteDeployment(context.Context, authorization.Principal, string, string, deployment.PromoteInput) (deployment.DeployResult, error)
 	Get(context.Context, authorization.Principal, string, string, string) (deployment.Result, error)
@@ -214,9 +218,13 @@ type OIDCProviders interface {
 	Delete(context.Context, authorization.Principal, string) error
 }
 
-// RuntimeLogReader fetches on-demand pod logs over a cluster's active worker stream.
+// RuntimeLogReader fetches on-demand pod logs, pod listings, Kubernetes pod
+// events, and single-pod restarts over a cluster's active worker stream.
 type RuntimeLogReader interface {
 	ReadRuntimeLogs(context.Context, string, *platformv1.WorkerRuntimeLogRequest) (*platformv1.WorkerRuntimeLogResponse, error)
+	ListRuntimePods(context.Context, string, *platformv1.WorkerRuntimePodsRequest) (*platformv1.WorkerRuntimePodsResponse, error)
+	ListRuntimePodEvents(context.Context, string, *platformv1.WorkerRuntimePodEventsRequest) (*platformv1.WorkerRuntimePodEventsResponse, error)
+	RestartRuntimePod(context.Context, string, *platformv1.WorkerRuntimePodRestartRequest) (*platformv1.WorkerRuntimePodRestartResponse, error)
 }
 
 // Services wires the domain services; each operation re-checks live permissions.

@@ -1861,17 +1861,45 @@ func (x *ChangeRuntimeResponse) GetDeployment() *Deployment {
 
 // Metadata for a runtime pod belonging to the target deployment slot.
 type RuntimePod struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Uid           string                 `protobuf:"bytes,2,opt,name=uid,proto3" json:"uid,omitempty"`
-	Phase         string                 `protobuf:"bytes,3,opt,name=phase,proto3" json:"phase,omitempty"`
-	Ready         bool                   `protobuf:"varint,4,opt,name=ready,proto3" json:"ready,omitempty"`
-	RestartCount  int32                  `protobuf:"varint,5,opt,name=restart_count,json=restartCount,proto3" json:"restart_count,omitempty"`
-	Container     string                 `protobuf:"bytes,6,opt,name=container,proto3" json:"container,omitempty"`
-	ReleaseId     string                 `protobuf:"bytes,7,opt,name=release_id,json=releaseId,proto3" json:"release_id,omitempty"`
-	StartedAt     string                 `protobuf:"bytes,8,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	Name                    string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Uid                     string                 `protobuf:"bytes,2,opt,name=uid,proto3" json:"uid,omitempty"`
+	Phase                   string                 `protobuf:"bytes,3,opt,name=phase,proto3" json:"phase,omitempty"`
+	Ready                   bool                   `protobuf:"varint,4,opt,name=ready,proto3" json:"ready,omitempty"`
+	RestartCount            int32                  `protobuf:"varint,5,opt,name=restart_count,json=restartCount,proto3" json:"restart_count,omitempty"`
+	Container               string                 `protobuf:"bytes,6,opt,name=container,proto3" json:"container,omitempty"`
+	ReleaseId               string                 `protobuf:"bytes,7,opt,name=release_id,json=releaseId,proto3" json:"release_id,omitempty"`
+	StartedAt               string                 `protobuf:"bytes,8,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	NodeName                string                 `protobuf:"bytes,9,opt,name=node_name,json=nodeName,proto3" json:"node_name,omitempty"`
+	Zone                    string                 `protobuf:"bytes,10,opt,name=zone,proto3" json:"zone,omitempty"`
+	PodIp                   string                 `protobuf:"bytes,11,opt,name=pod_ip,json=podIp,proto3" json:"pod_ip,omitempty"`
+	HostIp                  string                 `protobuf:"bytes,12,opt,name=host_ip,json=hostIp,proto3" json:"host_ip,omitempty"`
+	Image                   string                 `protobuf:"bytes,13,opt,name=image,proto3" json:"image,omitempty"`
+	ImageId                 string                 `protobuf:"bytes,14,opt,name=image_id,json=imageId,proto3" json:"image_id,omitempty"`
+	Deleting                bool                   `protobuf:"varint,15,opt,name=deleting,proto3" json:"deleting,omitempty"`
+	ServingTraffic          bool                   `protobuf:"varint,16,opt,name=serving_traffic,json=servingTraffic,proto3" json:"serving_traffic,omitempty"`
+	Generation              string                 `protobuf:"bytes,17,opt,name=generation,proto3" json:"generation,omitempty"`
+	StatusReason            string                 `protobuf:"bytes,18,opt,name=status_reason,json=statusReason,proto3" json:"status_reason,omitempty"`
+	StatusMessage           string                 `protobuf:"bytes,19,opt,name=status_message,json=statusMessage,proto3" json:"status_message,omitempty"`
+	LastTerminationReason   string                 `protobuf:"bytes,20,opt,name=last_termination_reason,json=lastTerminationReason,proto3" json:"last_termination_reason,omitempty"`
+	LastTerminationExitCode int32                  `protobuf:"varint,21,opt,name=last_termination_exit_code,json=lastTerminationExitCode,proto3" json:"last_termination_exit_code,omitempty"`
+	LastTerminatedAt        string                 `protobuf:"bytes,22,opt,name=last_terminated_at,json=lastTerminatedAt,proto3" json:"last_terminated_at,omitempty"`
+	CreatedAt               string                 `protobuf:"bytes,23,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	CpuRequestMilli         int64                  `protobuf:"varint,24,opt,name=cpu_request_milli,json=cpuRequestMilli,proto3" json:"cpu_request_milli,omitempty"`
+	CpuLimitMilli           int64                  `protobuf:"varint,25,opt,name=cpu_limit_milli,json=cpuLimitMilli,proto3" json:"cpu_limit_milli,omitempty"`
+	MemoryRequestMib        int64                  `protobuf:"varint,26,opt,name=memory_request_mib,json=memoryRequestMib,proto3" json:"memory_request_mib,omitempty"`
+	MemoryLimitMib          int64                  `protobuf:"varint,27,opt,name=memory_limit_mib,json=memoryLimitMib,proto3" json:"memory_limit_mib,omitempty"`
+	// Usage samples may be absent when the metrics pipeline has no data yet;
+	// unset stays unset instead of being fabricated as zero.
+	CpuUsageMilli         *int64                 `protobuf:"varint,28,opt,name=cpu_usage_milli,json=cpuUsageMilli,proto3,oneof" json:"cpu_usage_milli,omitempty"`
+	MemoryWorkingSetBytes *int64                 `protobuf:"varint,29,opt,name=memory_working_set_bytes,json=memoryWorkingSetBytes,proto3,oneof" json:"memory_working_set_bytes,omitempty"`
+	MetricsCollectedAt    string                 `protobuf:"bytes,30,opt,name=metrics_collected_at,json=metricsCollectedAt,proto3" json:"metrics_collected_at,omitempty"`
+	Conditions            []*RuntimePodCondition `protobuf:"bytes,31,rep,name=conditions,proto3" json:"conditions,omitempty"`
+	Containers            []*RuntimePodContainer `protobuf:"bytes,32,rep,name=containers,proto3" json:"containers,omitempty"`
+	// True when the pod runs the currently serving release image.
+	IsCurrentRelease bool `protobuf:"varint,33,opt,name=is_current_release,json=isCurrentRelease,proto3" json:"is_current_release,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *RuntimePod) Reset() {
@@ -1960,6 +1988,492 @@ func (x *RuntimePod) GetStartedAt() string {
 	return ""
 }
 
+func (x *RuntimePod) GetNodeName() string {
+	if x != nil {
+		return x.NodeName
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetPodIp() string {
+	if x != nil {
+		return x.PodIp
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetHostIp() string {
+	if x != nil {
+		return x.HostIp
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetImage() string {
+	if x != nil {
+		return x.Image
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetImageId() string {
+	if x != nil {
+		return x.ImageId
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetDeleting() bool {
+	if x != nil {
+		return x.Deleting
+	}
+	return false
+}
+
+func (x *RuntimePod) GetServingTraffic() bool {
+	if x != nil {
+		return x.ServingTraffic
+	}
+	return false
+}
+
+func (x *RuntimePod) GetGeneration() string {
+	if x != nil {
+		return x.Generation
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetStatusReason() string {
+	if x != nil {
+		return x.StatusReason
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetStatusMessage() string {
+	if x != nil {
+		return x.StatusMessage
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetLastTerminationReason() string {
+	if x != nil {
+		return x.LastTerminationReason
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetLastTerminationExitCode() int32 {
+	if x != nil {
+		return x.LastTerminationExitCode
+	}
+	return 0
+}
+
+func (x *RuntimePod) GetLastTerminatedAt() string {
+	if x != nil {
+		return x.LastTerminatedAt
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetCreatedAt() string {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetCpuRequestMilli() int64 {
+	if x != nil {
+		return x.CpuRequestMilli
+	}
+	return 0
+}
+
+func (x *RuntimePod) GetCpuLimitMilli() int64 {
+	if x != nil {
+		return x.CpuLimitMilli
+	}
+	return 0
+}
+
+func (x *RuntimePod) GetMemoryRequestMib() int64 {
+	if x != nil {
+		return x.MemoryRequestMib
+	}
+	return 0
+}
+
+func (x *RuntimePod) GetMemoryLimitMib() int64 {
+	if x != nil {
+		return x.MemoryLimitMib
+	}
+	return 0
+}
+
+func (x *RuntimePod) GetCpuUsageMilli() int64 {
+	if x != nil && x.CpuUsageMilli != nil {
+		return *x.CpuUsageMilli
+	}
+	return 0
+}
+
+func (x *RuntimePod) GetMemoryWorkingSetBytes() int64 {
+	if x != nil && x.MemoryWorkingSetBytes != nil {
+		return *x.MemoryWorkingSetBytes
+	}
+	return 0
+}
+
+func (x *RuntimePod) GetMetricsCollectedAt() string {
+	if x != nil {
+		return x.MetricsCollectedAt
+	}
+	return ""
+}
+
+func (x *RuntimePod) GetConditions() []*RuntimePodCondition {
+	if x != nil {
+		return x.Conditions
+	}
+	return nil
+}
+
+func (x *RuntimePod) GetContainers() []*RuntimePodContainer {
+	if x != nil {
+		return x.Containers
+	}
+	return nil
+}
+
+func (x *RuntimePod) GetIsCurrentRelease() bool {
+	if x != nil {
+		return x.IsCurrentRelease
+	}
+	return false
+}
+
+// One Kubernetes pod condition (e.g. Ready, ContainersReady) with its status text.
+type RuntimePodCondition struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Type               string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	Status             string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	Reason             string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	Message            string                 `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	LastTransitionTime string                 `protobuf:"bytes,5,opt,name=last_transition_time,json=lastTransitionTime,proto3" json:"last_transition_time,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *RuntimePodCondition) Reset() {
+	*x = RuntimePodCondition{}
+	mi := &file_platform_v1_deployment_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuntimePodCondition) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuntimePodCondition) ProtoMessage() {}
+
+func (x *RuntimePodCondition) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_deployment_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuntimePodCondition.ProtoReflect.Descriptor instead.
+func (*RuntimePodCondition) Descriptor() ([]byte, []int) {
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *RuntimePodCondition) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *RuntimePodCondition) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *RuntimePodCondition) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *RuntimePodCondition) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *RuntimePodCondition) GetLastTransitionTime() string {
+	if x != nil {
+		return x.LastTransitionTime
+	}
+	return ""
+}
+
+// One container (or init container) inside a runtime pod with its state summary.
+type RuntimePodContainer struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	Name                    string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Init                    bool                   `protobuf:"varint,2,opt,name=init,proto3" json:"init,omitempty"`
+	Ready                   bool                   `protobuf:"varint,3,opt,name=ready,proto3" json:"ready,omitempty"`
+	RestartCount            int32                  `protobuf:"varint,4,opt,name=restart_count,json=restartCount,proto3" json:"restart_count,omitempty"`
+	Image                   string                 `protobuf:"bytes,5,opt,name=image,proto3" json:"image,omitempty"`
+	ImageId                 string                 `protobuf:"bytes,6,opt,name=image_id,json=imageId,proto3" json:"image_id,omitempty"`
+	State                   string                 `protobuf:"bytes,7,opt,name=state,proto3" json:"state,omitempty"`
+	StateReason             string                 `protobuf:"bytes,8,opt,name=state_reason,json=stateReason,proto3" json:"state_reason,omitempty"`
+	StateMessage            string                 `protobuf:"bytes,9,opt,name=state_message,json=stateMessage,proto3" json:"state_message,omitempty"`
+	LastTerminationReason   string                 `protobuf:"bytes,10,opt,name=last_termination_reason,json=lastTerminationReason,proto3" json:"last_termination_reason,omitempty"`
+	LastTerminationExitCode int32                  `protobuf:"varint,11,opt,name=last_termination_exit_code,json=lastTerminationExitCode,proto3" json:"last_termination_exit_code,omitempty"`
+	LastTerminatedAt        string                 `protobuf:"bytes,12,opt,name=last_terminated_at,json=lastTerminatedAt,proto3" json:"last_terminated_at,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *RuntimePodContainer) Reset() {
+	*x = RuntimePodContainer{}
+	mi := &file_platform_v1_deployment_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuntimePodContainer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuntimePodContainer) ProtoMessage() {}
+
+func (x *RuntimePodContainer) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_deployment_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuntimePodContainer.ProtoReflect.Descriptor instead.
+func (*RuntimePodContainer) Descriptor() ([]byte, []int) {
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *RuntimePodContainer) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *RuntimePodContainer) GetInit() bool {
+	if x != nil {
+		return x.Init
+	}
+	return false
+}
+
+func (x *RuntimePodContainer) GetReady() bool {
+	if x != nil {
+		return x.Ready
+	}
+	return false
+}
+
+func (x *RuntimePodContainer) GetRestartCount() int32 {
+	if x != nil {
+		return x.RestartCount
+	}
+	return 0
+}
+
+func (x *RuntimePodContainer) GetImage() string {
+	if x != nil {
+		return x.Image
+	}
+	return ""
+}
+
+func (x *RuntimePodContainer) GetImageId() string {
+	if x != nil {
+		return x.ImageId
+	}
+	return ""
+}
+
+func (x *RuntimePodContainer) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *RuntimePodContainer) GetStateReason() string {
+	if x != nil {
+		return x.StateReason
+	}
+	return ""
+}
+
+func (x *RuntimePodContainer) GetStateMessage() string {
+	if x != nil {
+		return x.StateMessage
+	}
+	return ""
+}
+
+func (x *RuntimePodContainer) GetLastTerminationReason() string {
+	if x != nil {
+		return x.LastTerminationReason
+	}
+	return ""
+}
+
+func (x *RuntimePodContainer) GetLastTerminationExitCode() int32 {
+	if x != nil {
+		return x.LastTerminationExitCode
+	}
+	return 0
+}
+
+func (x *RuntimePodContainer) GetLastTerminatedAt() string {
+	if x != nil {
+		return x.LastTerminatedAt
+	}
+	return ""
+}
+
+// One Kubernetes event attached to a runtime pod.
+type RuntimePodEvent struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Type              string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	Reason            string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	Message           string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	Count             int32                  `protobuf:"varint,4,opt,name=count,proto3" json:"count,omitempty"`
+	FirstTimestamp    string                 `protobuf:"bytes,5,opt,name=first_timestamp,json=firstTimestamp,proto3" json:"first_timestamp,omitempty"`
+	LastTimestamp     string                 `protobuf:"bytes,6,opt,name=last_timestamp,json=lastTimestamp,proto3" json:"last_timestamp,omitempty"`
+	SourceComponent   string                 `protobuf:"bytes,7,opt,name=source_component,json=sourceComponent,proto3" json:"source_component,omitempty"`
+	InvolvedFieldPath string                 `protobuf:"bytes,8,opt,name=involved_field_path,json=involvedFieldPath,proto3" json:"involved_field_path,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *RuntimePodEvent) Reset() {
+	*x = RuntimePodEvent{}
+	mi := &file_platform_v1_deployment_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuntimePodEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuntimePodEvent) ProtoMessage() {}
+
+func (x *RuntimePodEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_deployment_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuntimePodEvent.ProtoReflect.Descriptor instead.
+func (*RuntimePodEvent) Descriptor() ([]byte, []int) {
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *RuntimePodEvent) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *RuntimePodEvent) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *RuntimePodEvent) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *RuntimePodEvent) GetCount() int32 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+func (x *RuntimePodEvent) GetFirstTimestamp() string {
+	if x != nil {
+		return x.FirstTimestamp
+	}
+	return ""
+}
+
+func (x *RuntimePodEvent) GetLastTimestamp() string {
+	if x != nil {
+		return x.LastTimestamp
+	}
+	return ""
+}
+
+func (x *RuntimePodEvent) GetSourceComponent() string {
+	if x != nil {
+		return x.SourceComponent
+	}
+	return ""
+}
+
+func (x *RuntimePodEvent) GetInvolvedFieldPath() string {
+	if x != nil {
+		return x.InvolvedFieldPath
+	}
+	return ""
+}
+
 // Request to fetch runtime logs on demand from the cluster worker.
 type GetRuntimeLogsRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
@@ -1979,7 +2493,7 @@ type GetRuntimeLogsRequest struct {
 
 func (x *GetRuntimeLogsRequest) Reset() {
 	*x = GetRuntimeLogsRequest{}
-	mi := &file_platform_v1_deployment_proto_msgTypes[22]
+	mi := &file_platform_v1_deployment_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1991,7 +2505,7 @@ func (x *GetRuntimeLogsRequest) String() string {
 func (*GetRuntimeLogsRequest) ProtoMessage() {}
 
 func (x *GetRuntimeLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_deployment_proto_msgTypes[22]
+	mi := &file_platform_v1_deployment_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2004,7 +2518,7 @@ func (x *GetRuntimeLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRuntimeLogsRequest.ProtoReflect.Descriptor instead.
 func (*GetRuntimeLogsRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{22}
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *GetRuntimeLogsRequest) GetWorkspaceId() string {
@@ -2093,7 +2607,7 @@ type GetRuntimeLogsResponse struct {
 
 func (x *GetRuntimeLogsResponse) Reset() {
 	*x = GetRuntimeLogsResponse{}
-	mi := &file_platform_v1_deployment_proto_msgTypes[23]
+	mi := &file_platform_v1_deployment_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2105,7 +2619,7 @@ func (x *GetRuntimeLogsResponse) String() string {
 func (*GetRuntimeLogsResponse) ProtoMessage() {}
 
 func (x *GetRuntimeLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_deployment_proto_msgTypes[23]
+	mi := &file_platform_v1_deployment_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2118,7 +2632,7 @@ func (x *GetRuntimeLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRuntimeLogsResponse.ProtoReflect.Descriptor instead.
 func (*GetRuntimeLogsResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{23}
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *GetRuntimeLogsResponse) GetContent() []byte {
@@ -2183,7 +2697,7 @@ type ListRuntimePodsRequest struct {
 
 func (x *ListRuntimePodsRequest) Reset() {
 	*x = ListRuntimePodsRequest{}
-	mi := &file_platform_v1_deployment_proto_msgTypes[24]
+	mi := &file_platform_v1_deployment_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2195,7 +2709,7 @@ func (x *ListRuntimePodsRequest) String() string {
 func (*ListRuntimePodsRequest) ProtoMessage() {}
 
 func (x *ListRuntimePodsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_deployment_proto_msgTypes[24]
+	mi := &file_platform_v1_deployment_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2208,7 +2722,7 @@ func (x *ListRuntimePodsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRuntimePodsRequest.ProtoReflect.Descriptor instead.
 func (*ListRuntimePodsRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{24}
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ListRuntimePodsRequest) GetWorkspaceId() string {
@@ -2241,15 +2755,20 @@ func (x *ListRuntimePodsRequest) GetDeploymentName() string {
 
 // Live runtime pods belonging to the target deployment slot.
 type ListRuntimePodsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Pods          []*RuntimePod          `protobuf:"bytes,1,rep,name=pods,proto3" json:"pods,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Pods             []*RuntimePod          `protobuf:"bytes,1,rep,name=pods,proto3" json:"pods,omitempty"`
+	ClusterId        string                 `protobuf:"bytes,2,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	ClusterName      string                 `protobuf:"bytes,3,opt,name=cluster_name,json=clusterName,proto3" json:"cluster_name,omitempty"`
+	WorkloadName     string                 `protobuf:"bytes,4,opt,name=workload_name,json=workloadName,proto3" json:"workload_name,omitempty"`
+	ServingReleaseId string                 `protobuf:"bytes,5,opt,name=serving_release_id,json=servingReleaseId,proto3" json:"serving_release_id,omitempty"`
+	DesiredReleaseId string                 `protobuf:"bytes,6,opt,name=desired_release_id,json=desiredReleaseId,proto3" json:"desired_release_id,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ListRuntimePodsResponse) Reset() {
 	*x = ListRuntimePodsResponse{}
-	mi := &file_platform_v1_deployment_proto_msgTypes[25]
+	mi := &file_platform_v1_deployment_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2261,7 +2780,7 @@ func (x *ListRuntimePodsResponse) String() string {
 func (*ListRuntimePodsResponse) ProtoMessage() {}
 
 func (x *ListRuntimePodsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_deployment_proto_msgTypes[25]
+	mi := &file_platform_v1_deployment_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2274,7 +2793,7 @@ func (x *ListRuntimePodsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRuntimePodsResponse.ProtoReflect.Descriptor instead.
 func (*ListRuntimePodsResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{25}
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ListRuntimePodsResponse) GetPods() []*RuntimePod {
@@ -2282,6 +2801,333 @@ func (x *ListRuntimePodsResponse) GetPods() []*RuntimePod {
 		return x.Pods
 	}
 	return nil
+}
+
+func (x *ListRuntimePodsResponse) GetClusterId() string {
+	if x != nil {
+		return x.ClusterId
+	}
+	return ""
+}
+
+func (x *ListRuntimePodsResponse) GetClusterName() string {
+	if x != nil {
+		return x.ClusterName
+	}
+	return ""
+}
+
+func (x *ListRuntimePodsResponse) GetWorkloadName() string {
+	if x != nil {
+		return x.WorkloadName
+	}
+	return ""
+}
+
+func (x *ListRuntimePodsResponse) GetServingReleaseId() string {
+	if x != nil {
+		return x.ServingReleaseId
+	}
+	return ""
+}
+
+func (x *ListRuntimePodsResponse) GetDesiredReleaseId() string {
+	if x != nil {
+		return x.DesiredReleaseId
+	}
+	return ""
+}
+
+// Request to list Kubernetes events for one runtime pod under runtime:read.
+type ListRuntimePodEventsRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId  string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId  string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName string                 `protobuf:"bytes,4,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	PodName        string                 `protobuf:"bytes,5,opt,name=pod_name,json=podName,proto3" json:"pod_name,omitempty"`
+	Limit          int32                  `protobuf:"varint,6,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ListRuntimePodEventsRequest) Reset() {
+	*x = ListRuntimePodEventsRequest{}
+	mi := &file_platform_v1_deployment_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRuntimePodEventsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRuntimePodEventsRequest) ProtoMessage() {}
+
+func (x *ListRuntimePodEventsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_deployment_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRuntimePodEventsRequest.ProtoReflect.Descriptor instead.
+func (*ListRuntimePodEventsRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *ListRuntimePodEventsRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *ListRuntimePodEventsRequest) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *ListRuntimePodEventsRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *ListRuntimePodEventsRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
+func (x *ListRuntimePodEventsRequest) GetPodName() string {
+	if x != nil {
+		return x.PodName
+	}
+	return ""
+}
+
+func (x *ListRuntimePodEventsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+// Kubernetes event list for one runtime pod.
+type ListRuntimePodEventsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PodName       string                 `protobuf:"bytes,1,opt,name=pod_name,json=podName,proto3" json:"pod_name,omitempty"`
+	PodUid        string                 `protobuf:"bytes,2,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
+	Events        []*RuntimePodEvent     `protobuf:"bytes,3,rep,name=events,proto3" json:"events,omitempty"`
+	Truncated     bool                   `protobuf:"varint,4,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRuntimePodEventsResponse) Reset() {
+	*x = ListRuntimePodEventsResponse{}
+	mi := &file_platform_v1_deployment_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRuntimePodEventsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRuntimePodEventsResponse) ProtoMessage() {}
+
+func (x *ListRuntimePodEventsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_deployment_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRuntimePodEventsResponse.ProtoReflect.Descriptor instead.
+func (*ListRuntimePodEventsResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *ListRuntimePodEventsResponse) GetPodName() string {
+	if x != nil {
+		return x.PodName
+	}
+	return ""
+}
+
+func (x *ListRuntimePodEventsResponse) GetPodUid() string {
+	if x != nil {
+		return x.PodUid
+	}
+	return ""
+}
+
+func (x *ListRuntimePodEventsResponse) GetEvents() []*RuntimePodEvent {
+	if x != nil {
+		return x.Events
+	}
+	return nil
+}
+
+func (x *ListRuntimePodEventsResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+// Request to restart one runtime pod under deployment:write.
+type RestartRuntimePodRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId  string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId  string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	DeploymentName string                 `protobuf:"bytes,4,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	PodName        string                 `protobuf:"bytes,5,opt,name=pod_name,json=podName,proto3" json:"pod_name,omitempty"`
+	PodUid         string                 `protobuf:"bytes,6,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RestartRuntimePodRequest) Reset() {
+	*x = RestartRuntimePodRequest{}
+	mi := &file_platform_v1_deployment_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RestartRuntimePodRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RestartRuntimePodRequest) ProtoMessage() {}
+
+func (x *RestartRuntimePodRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_deployment_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RestartRuntimePodRequest.ProtoReflect.Descriptor instead.
+func (*RestartRuntimePodRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *RestartRuntimePodRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *RestartRuntimePodRequest) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *RestartRuntimePodRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *RestartRuntimePodRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
+func (x *RestartRuntimePodRequest) GetPodName() string {
+	if x != nil {
+		return x.PodName
+	}
+	return ""
+}
+
+func (x *RestartRuntimePodRequest) GetPodUid() string {
+	if x != nil {
+		return x.PodUid
+	}
+	return ""
+}
+
+// Result of a single-pod restart.
+type RestartRuntimePodResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PodName       string                 `protobuf:"bytes,1,opt,name=pod_name,json=podName,proto3" json:"pod_name,omitempty"`
+	PodUid        string                 `protobuf:"bytes,2,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RestartRuntimePodResponse) Reset() {
+	*x = RestartRuntimePodResponse{}
+	mi := &file_platform_v1_deployment_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RestartRuntimePodResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RestartRuntimePodResponse) ProtoMessage() {}
+
+func (x *RestartRuntimePodResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_deployment_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RestartRuntimePodResponse.ProtoReflect.Descriptor instead.
+func (*RestartRuntimePodResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *RestartRuntimePodResponse) GetPodName() string {
+	if x != nil {
+		return x.PodName
+	}
+	return ""
+}
+
+func (x *RestartRuntimePodResponse) GetPodUid() string {
+	if x != nil {
+		return x.PodUid
+	}
+	return ""
 }
 
 // 基础监控采样点；since/until 为可选 RFC3339 时间，缺省覆盖全部保留窗口（24 小时）。
@@ -2308,7 +3154,7 @@ type RuntimeMetricSample struct {
 
 func (x *RuntimeMetricSample) Reset() {
 	*x = RuntimeMetricSample{}
-	mi := &file_platform_v1_deployment_proto_msgTypes[26]
+	mi := &file_platform_v1_deployment_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2320,7 +3166,7 @@ func (x *RuntimeMetricSample) String() string {
 func (*RuntimeMetricSample) ProtoMessage() {}
 
 func (x *RuntimeMetricSample) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_deployment_proto_msgTypes[26]
+	mi := &file_platform_v1_deployment_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2333,7 +3179,7 @@ func (x *RuntimeMetricSample) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeMetricSample.ProtoReflect.Descriptor instead.
 func (*RuntimeMetricSample) Descriptor() ([]byte, []int) {
-	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{26}
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *RuntimeMetricSample) GetId() string {
@@ -2434,6 +3280,7 @@ func (x *RuntimeMetricSample) GetDiskWriteBytesPerSec() int64 {
 	return 0
 }
 
+// pod_uid drills metrics down to a single pod; empty keeps the deployment-wide query.
 type GetRuntimeMetricsRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
@@ -2442,13 +3289,14 @@ type GetRuntimeMetricsRequest struct {
 	Until          string                 `protobuf:"bytes,4,opt,name=until,proto3" json:"until,omitempty"`
 	EnvironmentId  string                 `protobuf:"bytes,5,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	DeploymentName string                 `protobuf:"bytes,6,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	PodUid         string                 `protobuf:"bytes,7,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GetRuntimeMetricsRequest) Reset() {
 	*x = GetRuntimeMetricsRequest{}
-	mi := &file_platform_v1_deployment_proto_msgTypes[27]
+	mi := &file_platform_v1_deployment_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2460,7 +3308,7 @@ func (x *GetRuntimeMetricsRequest) String() string {
 func (*GetRuntimeMetricsRequest) ProtoMessage() {}
 
 func (x *GetRuntimeMetricsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_deployment_proto_msgTypes[27]
+	mi := &file_platform_v1_deployment_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2473,7 +3321,7 @@ func (x *GetRuntimeMetricsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRuntimeMetricsRequest.ProtoReflect.Descriptor instead.
 func (*GetRuntimeMetricsRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{27}
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *GetRuntimeMetricsRequest) GetWorkspaceId() string {
@@ -2518,6 +3366,13 @@ func (x *GetRuntimeMetricsRequest) GetDeploymentName() string {
 	return ""
 }
 
+func (x *GetRuntimeMetricsRequest) GetPodUid() string {
+	if x != nil {
+		return x.PodUid
+	}
+	return ""
+}
+
 type GetRuntimeMetricsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Samples       []*RuntimeMetricSample `protobuf:"bytes,1,rep,name=samples,proto3" json:"samples,omitempty"`
@@ -2527,7 +3382,7 @@ type GetRuntimeMetricsResponse struct {
 
 func (x *GetRuntimeMetricsResponse) Reset() {
 	*x = GetRuntimeMetricsResponse{}
-	mi := &file_platform_v1_deployment_proto_msgTypes[28]
+	mi := &file_platform_v1_deployment_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2539,7 +3394,7 @@ func (x *GetRuntimeMetricsResponse) String() string {
 func (*GetRuntimeMetricsResponse) ProtoMessage() {}
 
 func (x *GetRuntimeMetricsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_deployment_proto_msgTypes[28]
+	mi := &file_platform_v1_deployment_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2552,7 +3407,7 @@ func (x *GetRuntimeMetricsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRuntimeMetricsResponse.ProtoReflect.Descriptor instead.
 func (*GetRuntimeMetricsResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{28}
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *GetRuntimeMetricsResponse) GetSamples() []*RuntimeMetricSample {
@@ -2590,7 +3445,7 @@ type PromoteDeploymentRequest struct {
 
 func (x *PromoteDeploymentRequest) Reset() {
 	*x = PromoteDeploymentRequest{}
-	mi := &file_platform_v1_deployment_proto_msgTypes[29]
+	mi := &file_platform_v1_deployment_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2602,7 +3457,7 @@ func (x *PromoteDeploymentRequest) String() string {
 func (*PromoteDeploymentRequest) ProtoMessage() {}
 
 func (x *PromoteDeploymentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_deployment_proto_msgTypes[29]
+	mi := &file_platform_v1_deployment_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2615,7 +3470,7 @@ func (x *PromoteDeploymentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromoteDeploymentRequest.ProtoReflect.Descriptor instead.
 func (*PromoteDeploymentRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{29}
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *PromoteDeploymentRequest) GetWorkspaceId() string {
@@ -2706,7 +3561,7 @@ type PromoteDeploymentResponse struct {
 
 func (x *PromoteDeploymentResponse) Reset() {
 	*x = PromoteDeploymentResponse{}
-	mi := &file_platform_v1_deployment_proto_msgTypes[30]
+	mi := &file_platform_v1_deployment_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2718,7 +3573,7 @@ func (x *PromoteDeploymentResponse) String() string {
 func (*PromoteDeploymentResponse) ProtoMessage() {}
 
 func (x *PromoteDeploymentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_deployment_proto_msgTypes[30]
+	mi := &file_platform_v1_deployment_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2731,7 +3586,7 @@ func (x *PromoteDeploymentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromoteDeploymentResponse.ProtoReflect.Descriptor instead.
 func (*PromoteDeploymentResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{30}
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *PromoteDeploymentResponse) GetRelease() *Release {
@@ -2954,7 +3809,8 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x15ChangeRuntimeResponse\x127\n" +
 	"\n" +
 	"deployment\x18\x01 \x01(\v2\x17.platform.v1.DeploymentR\n" +
-	"deployment\"\xdf\x01\n" +
+	"deployment\"\x90\n" +
+	"\n" +
 	"\n" +
 	"RuntimePod\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
@@ -2966,7 +3822,71 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\n" +
 	"release_id\x18\a \x01(\tR\treleaseId\x12\x1d\n" +
 	"\n" +
-	"started_at\x18\b \x01(\tR\tstartedAt\"\xe9\x02\n" +
+	"started_at\x18\b \x01(\tR\tstartedAt\x12\x1b\n" +
+	"\tnode_name\x18\t \x01(\tR\bnodeName\x12\x12\n" +
+	"\x04zone\x18\n" +
+	" \x01(\tR\x04zone\x12\x15\n" +
+	"\x06pod_ip\x18\v \x01(\tR\x05podIp\x12\x17\n" +
+	"\ahost_ip\x18\f \x01(\tR\x06hostIp\x12\x14\n" +
+	"\x05image\x18\r \x01(\tR\x05image\x12\x19\n" +
+	"\bimage_id\x18\x0e \x01(\tR\aimageId\x12\x1a\n" +
+	"\bdeleting\x18\x0f \x01(\bR\bdeleting\x12'\n" +
+	"\x0fserving_traffic\x18\x10 \x01(\bR\x0eservingTraffic\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x11 \x01(\tR\n" +
+	"generation\x12#\n" +
+	"\rstatus_reason\x18\x12 \x01(\tR\fstatusReason\x12%\n" +
+	"\x0estatus_message\x18\x13 \x01(\tR\rstatusMessage\x126\n" +
+	"\x17last_termination_reason\x18\x14 \x01(\tR\x15lastTerminationReason\x12;\n" +
+	"\x1alast_termination_exit_code\x18\x15 \x01(\x05R\x17lastTerminationExitCode\x12,\n" +
+	"\x12last_terminated_at\x18\x16 \x01(\tR\x10lastTerminatedAt\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x17 \x01(\tR\tcreatedAt\x12*\n" +
+	"\x11cpu_request_milli\x18\x18 \x01(\x03R\x0fcpuRequestMilli\x12&\n" +
+	"\x0fcpu_limit_milli\x18\x19 \x01(\x03R\rcpuLimitMilli\x12,\n" +
+	"\x12memory_request_mib\x18\x1a \x01(\x03R\x10memoryRequestMib\x12(\n" +
+	"\x10memory_limit_mib\x18\x1b \x01(\x03R\x0ememoryLimitMib\x12+\n" +
+	"\x0fcpu_usage_milli\x18\x1c \x01(\x03H\x00R\rcpuUsageMilli\x88\x01\x01\x12<\n" +
+	"\x18memory_working_set_bytes\x18\x1d \x01(\x03H\x01R\x15memoryWorkingSetBytes\x88\x01\x01\x120\n" +
+	"\x14metrics_collected_at\x18\x1e \x01(\tR\x12metricsCollectedAt\x12@\n" +
+	"\n" +
+	"conditions\x18\x1f \x03(\v2 .platform.v1.RuntimePodConditionR\n" +
+	"conditions\x12@\n" +
+	"\n" +
+	"containers\x18  \x03(\v2 .platform.v1.RuntimePodContainerR\n" +
+	"containers\x12,\n" +
+	"\x12is_current_release\x18! \x01(\bR\x10isCurrentReleaseB\x12\n" +
+	"\x10_cpu_usage_milliB\x1b\n" +
+	"\x19_memory_working_set_bytes\"\xa5\x01\n" +
+	"\x13RuntimePodCondition\x12\x12\n" +
+	"\x04type\x18\x01 \x01(\tR\x04type\x12\x16\n" +
+	"\x06status\x18\x02 \x01(\tR\x06status\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x18\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\x120\n" +
+	"\x14last_transition_time\x18\x05 \x01(\tR\x12lastTransitionTime\"\xaa\x03\n" +
+	"\x13RuntimePodContainer\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04init\x18\x02 \x01(\bR\x04init\x12\x14\n" +
+	"\x05ready\x18\x03 \x01(\bR\x05ready\x12#\n" +
+	"\rrestart_count\x18\x04 \x01(\x05R\frestartCount\x12\x14\n" +
+	"\x05image\x18\x05 \x01(\tR\x05image\x12\x19\n" +
+	"\bimage_id\x18\x06 \x01(\tR\aimageId\x12\x14\n" +
+	"\x05state\x18\a \x01(\tR\x05state\x12!\n" +
+	"\fstate_reason\x18\b \x01(\tR\vstateReason\x12#\n" +
+	"\rstate_message\x18\t \x01(\tR\fstateMessage\x126\n" +
+	"\x17last_termination_reason\x18\n" +
+	" \x01(\tR\x15lastTerminationReason\x12;\n" +
+	"\x1alast_termination_exit_code\x18\v \x01(\x05R\x17lastTerminationExitCode\x12,\n" +
+	"\x12last_terminated_at\x18\f \x01(\tR\x10lastTerminatedAt\"\x98\x02\n" +
+	"\x0fRuntimePodEvent\x12\x12\n" +
+	"\x04type\x18\x01 \x01(\tR\x04type\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x18\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\x12\x14\n" +
+	"\x05count\x18\x04 \x01(\x05R\x05count\x12'\n" +
+	"\x0ffirst_timestamp\x18\x05 \x01(\tR\x0efirstTimestamp\x12%\n" +
+	"\x0elast_timestamp\x18\x06 \x01(\tR\rlastTimestamp\x12)\n" +
+	"\x10source_component\x18\a \x01(\tR\x0fsourceComponent\x12.\n" +
+	"\x13involved_field_path\x18\b \x01(\tR\x11involvedFieldPath\"\xe9\x02\n" +
 	"\x15GetRuntimeLogsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
@@ -2994,9 +3914,37 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
 	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12'\n" +
-	"\x0fdeployment_name\x18\x04 \x01(\tR\x0edeploymentName\"F\n" +
+	"\x0fdeployment_name\x18\x04 \x01(\tR\x0edeploymentName\"\x89\x02\n" +
 	"\x17ListRuntimePodsResponse\x12+\n" +
-	"\x04pods\x18\x01 \x03(\v2\x17.platform.v1.RuntimePodR\x04pods\"\xda\x05\n" +
+	"\x04pods\x18\x01 \x03(\v2\x17.platform.v1.RuntimePodR\x04pods\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x02 \x01(\tR\tclusterId\x12!\n" +
+	"\fcluster_name\x18\x03 \x01(\tR\vclusterName\x12#\n" +
+	"\rworkload_name\x18\x04 \x01(\tR\fworkloadName\x12,\n" +
+	"\x12serving_release_id\x18\x05 \x01(\tR\x10servingReleaseId\x12,\n" +
+	"\x12desired_release_id\x18\x06 \x01(\tR\x10desiredReleaseId\"\xe8\x01\n" +
+	"\x1bListRuntimePodEventsRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x04 \x01(\tR\x0edeploymentName\x12\x19\n" +
+	"\bpod_name\x18\x05 \x01(\tR\apodName\x12\x14\n" +
+	"\x05limit\x18\x06 \x01(\x05R\x05limit\"\xa6\x01\n" +
+	"\x1cListRuntimePodEventsResponse\x12\x19\n" +
+	"\bpod_name\x18\x01 \x01(\tR\apodName\x12\x17\n" +
+	"\apod_uid\x18\x02 \x01(\tR\x06podUid\x124\n" +
+	"\x06events\x18\x03 \x03(\v2\x1c.platform.v1.RuntimePodEventR\x06events\x12\x1c\n" +
+	"\ttruncated\x18\x04 \x01(\bR\ttruncated\"\xe8\x01\n" +
+	"\x18RestartRuntimePodRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x04 \x01(\tR\x0edeploymentName\x12\x19\n" +
+	"\bpod_name\x18\x05 \x01(\tR\apodName\x12\x17\n" +
+	"\apod_uid\x18\x06 \x01(\tR\x06podUid\"O\n" +
+	"\x19RestartRuntimePodResponse\x12\x19\n" +
+	"\bpod_name\x18\x01 \x01(\tR\apodName\x12\x17\n" +
+	"\apod_uid\x18\x02 \x01(\tR\x06podUid\"\xda\x05\n" +
 	"\x13RuntimeMetricSample\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -3019,14 +3967,15 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x19_network_rx_bytes_per_secB\x1b\n" +
 	"\x19_network_tx_bytes_per_secB\x1a\n" +
 	"\x18_disk_read_bytes_per_secB\x1b\n" +
-	"\x19_disk_write_bytes_per_sec\"\xe0\x01\n" +
+	"\x19_disk_write_bytes_per_sec\"\xf9\x01\n" +
 	"\x18GetRuntimeMetricsRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x14\n" +
 	"\x05since\x18\x03 \x01(\tR\x05since\x12\x14\n" +
 	"\x05until\x18\x04 \x01(\tR\x05until\x12%\n" +
 	"\x0eenvironment_id\x18\x05 \x01(\tR\renvironmentId\x12'\n" +
-	"\x0fdeployment_name\x18\x06 \x01(\tR\x0edeploymentName\"W\n" +
+	"\x0fdeployment_name\x18\x06 \x01(\tR\x0edeploymentName\x12\x17\n" +
+	"\apod_uid\x18\a \x01(\tR\x06podUid\"W\n" +
 	"\x19GetRuntimeMetricsResponse\x12:\n" +
 	"\asamples\x18\x01 \x03(\v2 .platform.v1.RuntimeMetricSampleR\asamples\"\xb9\x04\n" +
 	"\x18PromoteDeploymentRequest\x12!\n" +
@@ -3045,7 +3994,8 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x19PromoteDeploymentResponse\x12.\n" +
 	"\arelease\x18\x01 \x01(\v2\x14.platform.v1.ReleaseR\arelease\x12>\n" +
 	"\toperation\x18\x02 \x01(\v2 .platform.v1.DeploymentOperationR\toperation\x12\x1a\n" +
-	"\breplayed\x18\x03 \x01(\bR\breplayed2\xaf\b\n" +
+	"\breplayed\x18\x03 \x01(\bR\breplayed2\x80\n" +
+	"\n" +
 	"\x11DeploymentService\x12b\n" +
 	"\x11PreviewDeployment\x12%.platform.v1.PreviewDeploymentRequest\x1a&.platform.v1.PreviewDeploymentResponse\x12_\n" +
 	"\x10CreateDeployment\x12$.platform.v1.CreateDeploymentRequest\x1a%.platform.v1.CreateDeploymentResponse\x12V\n" +
@@ -3055,7 +4005,9 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x12RollbackDeployment\x12&.platform.v1.RollbackDeploymentRequest\x1a'.platform.v1.RollbackDeploymentResponse\x12V\n" +
 	"\rChangeRuntime\x12!.platform.v1.ChangeRuntimeRequest\x1a\".platform.v1.ChangeRuntimeResponse\x12Y\n" +
 	"\x0eGetRuntimeLogs\x12\".platform.v1.GetRuntimeLogsRequest\x1a#.platform.v1.GetRuntimeLogsResponse\x12\\\n" +
-	"\x0fListRuntimePods\x12#.platform.v1.ListRuntimePodsRequest\x1a$.platform.v1.ListRuntimePodsResponse\x12b\n" +
+	"\x0fListRuntimePods\x12#.platform.v1.ListRuntimePodsRequest\x1a$.platform.v1.ListRuntimePodsResponse\x12k\n" +
+	"\x14ListRuntimePodEvents\x12(.platform.v1.ListRuntimePodEventsRequest\x1a).platform.v1.ListRuntimePodEventsResponse\x12b\n" +
+	"\x11RestartRuntimePod\x12%.platform.v1.RestartRuntimePodRequest\x1a&.platform.v1.RestartRuntimePodResponse\x12b\n" +
 	"\x11GetRuntimeMetrics\x12%.platform.v1.GetRuntimeMetricsRequest\x1a&.platform.v1.GetRuntimeMetricsResponse\x12b\n" +
 	"\x11PromoteDeployment\x12%.platform.v1.PromoteDeploymentRequest\x1a&.platform.v1.PromoteDeploymentResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
 
@@ -3071,39 +4023,46 @@ func file_platform_v1_deployment_proto_rawDescGZIP() []byte {
 	return file_platform_v1_deployment_proto_rawDescData
 }
 
-var file_platform_v1_deployment_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
+var file_platform_v1_deployment_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
 var file_platform_v1_deployment_proto_goTypes = []any{
-	(*ExpectedRuntime)(nil),            // 0: platform.v1.ExpectedRuntime
-	(*Placement)(nil),                  // 1: platform.v1.Placement
-	(*ReleaseArtifact)(nil),            // 2: platform.v1.ReleaseArtifact
-	(*Release)(nil),                    // 3: platform.v1.Release
-	(*DeploymentOperation)(nil),        // 4: platform.v1.DeploymentOperation
-	(*Deployment)(nil),                 // 5: platform.v1.Deployment
-	(*RuntimeStatus)(nil),              // 6: platform.v1.RuntimeStatus
-	(*PreviewDeploymentRequest)(nil),   // 7: platform.v1.PreviewDeploymentRequest
-	(*PreviewDeploymentResponse)(nil),  // 8: platform.v1.PreviewDeploymentResponse
-	(*CreateDeploymentRequest)(nil),    // 9: platform.v1.CreateDeploymentRequest
-	(*CreateDeploymentResponse)(nil),   // 10: platform.v1.CreateDeploymentResponse
-	(*GetDeploymentRequest)(nil),       // 11: platform.v1.GetDeploymentRequest
-	(*GetDeploymentResponse)(nil),      // 12: platform.v1.GetDeploymentResponse
-	(*ListDeploymentsRequest)(nil),     // 13: platform.v1.ListDeploymentsRequest
-	(*ListDeploymentsResponse)(nil),    // 14: platform.v1.ListDeploymentsResponse
-	(*GetRuntimeStatusRequest)(nil),    // 15: platform.v1.GetRuntimeStatusRequest
-	(*GetRuntimeStatusResponse)(nil),   // 16: platform.v1.GetRuntimeStatusResponse
-	(*RollbackDeploymentRequest)(nil),  // 17: platform.v1.RollbackDeploymentRequest
-	(*RollbackDeploymentResponse)(nil), // 18: platform.v1.RollbackDeploymentResponse
-	(*ChangeRuntimeRequest)(nil),       // 19: platform.v1.ChangeRuntimeRequest
-	(*ChangeRuntimeResponse)(nil),      // 20: platform.v1.ChangeRuntimeResponse
-	(*RuntimePod)(nil),                 // 21: platform.v1.RuntimePod
-	(*GetRuntimeLogsRequest)(nil),      // 22: platform.v1.GetRuntimeLogsRequest
-	(*GetRuntimeLogsResponse)(nil),     // 23: platform.v1.GetRuntimeLogsResponse
-	(*ListRuntimePodsRequest)(nil),     // 24: platform.v1.ListRuntimePodsRequest
-	(*ListRuntimePodsResponse)(nil),    // 25: platform.v1.ListRuntimePodsResponse
-	(*RuntimeMetricSample)(nil),        // 26: platform.v1.RuntimeMetricSample
-	(*GetRuntimeMetricsRequest)(nil),   // 27: platform.v1.GetRuntimeMetricsRequest
-	(*GetRuntimeMetricsResponse)(nil),  // 28: platform.v1.GetRuntimeMetricsResponse
-	(*PromoteDeploymentRequest)(nil),   // 29: platform.v1.PromoteDeploymentRequest
-	(*PromoteDeploymentResponse)(nil),  // 30: platform.v1.PromoteDeploymentResponse
+	(*ExpectedRuntime)(nil),              // 0: platform.v1.ExpectedRuntime
+	(*Placement)(nil),                    // 1: platform.v1.Placement
+	(*ReleaseArtifact)(nil),              // 2: platform.v1.ReleaseArtifact
+	(*Release)(nil),                      // 3: platform.v1.Release
+	(*DeploymentOperation)(nil),          // 4: platform.v1.DeploymentOperation
+	(*Deployment)(nil),                   // 5: platform.v1.Deployment
+	(*RuntimeStatus)(nil),                // 6: platform.v1.RuntimeStatus
+	(*PreviewDeploymentRequest)(nil),     // 7: platform.v1.PreviewDeploymentRequest
+	(*PreviewDeploymentResponse)(nil),    // 8: platform.v1.PreviewDeploymentResponse
+	(*CreateDeploymentRequest)(nil),      // 9: platform.v1.CreateDeploymentRequest
+	(*CreateDeploymentResponse)(nil),     // 10: platform.v1.CreateDeploymentResponse
+	(*GetDeploymentRequest)(nil),         // 11: platform.v1.GetDeploymentRequest
+	(*GetDeploymentResponse)(nil),        // 12: platform.v1.GetDeploymentResponse
+	(*ListDeploymentsRequest)(nil),       // 13: platform.v1.ListDeploymentsRequest
+	(*ListDeploymentsResponse)(nil),      // 14: platform.v1.ListDeploymentsResponse
+	(*GetRuntimeStatusRequest)(nil),      // 15: platform.v1.GetRuntimeStatusRequest
+	(*GetRuntimeStatusResponse)(nil),     // 16: platform.v1.GetRuntimeStatusResponse
+	(*RollbackDeploymentRequest)(nil),    // 17: platform.v1.RollbackDeploymentRequest
+	(*RollbackDeploymentResponse)(nil),   // 18: platform.v1.RollbackDeploymentResponse
+	(*ChangeRuntimeRequest)(nil),         // 19: platform.v1.ChangeRuntimeRequest
+	(*ChangeRuntimeResponse)(nil),        // 20: platform.v1.ChangeRuntimeResponse
+	(*RuntimePod)(nil),                   // 21: platform.v1.RuntimePod
+	(*RuntimePodCondition)(nil),          // 22: platform.v1.RuntimePodCondition
+	(*RuntimePodContainer)(nil),          // 23: platform.v1.RuntimePodContainer
+	(*RuntimePodEvent)(nil),              // 24: platform.v1.RuntimePodEvent
+	(*GetRuntimeLogsRequest)(nil),        // 25: platform.v1.GetRuntimeLogsRequest
+	(*GetRuntimeLogsResponse)(nil),       // 26: platform.v1.GetRuntimeLogsResponse
+	(*ListRuntimePodsRequest)(nil),       // 27: platform.v1.ListRuntimePodsRequest
+	(*ListRuntimePodsResponse)(nil),      // 28: platform.v1.ListRuntimePodsResponse
+	(*ListRuntimePodEventsRequest)(nil),  // 29: platform.v1.ListRuntimePodEventsRequest
+	(*ListRuntimePodEventsResponse)(nil), // 30: platform.v1.ListRuntimePodEventsResponse
+	(*RestartRuntimePodRequest)(nil),     // 31: platform.v1.RestartRuntimePodRequest
+	(*RestartRuntimePodResponse)(nil),    // 32: platform.v1.RestartRuntimePodResponse
+	(*RuntimeMetricSample)(nil),          // 33: platform.v1.RuntimeMetricSample
+	(*GetRuntimeMetricsRequest)(nil),     // 34: platform.v1.GetRuntimeMetricsRequest
+	(*GetRuntimeMetricsResponse)(nil),    // 35: platform.v1.GetRuntimeMetricsResponse
+	(*PromoteDeploymentRequest)(nil),     // 36: platform.v1.PromoteDeploymentRequest
+	(*PromoteDeploymentResponse)(nil),    // 37: platform.v1.PromoteDeploymentResponse
 }
 var file_platform_v1_deployment_proto_depIdxs = []int32{
 	2,  // 0: platform.v1.Release.artifact:type_name -> platform.v1.ReleaseArtifact
@@ -3120,39 +4079,46 @@ var file_platform_v1_deployment_proto_depIdxs = []int32{
 	5,  // 11: platform.v1.RollbackDeploymentResponse.deployment:type_name -> platform.v1.Deployment
 	0,  // 12: platform.v1.ChangeRuntimeRequest.expected:type_name -> platform.v1.ExpectedRuntime
 	5,  // 13: platform.v1.ChangeRuntimeResponse.deployment:type_name -> platform.v1.Deployment
-	21, // 14: platform.v1.GetRuntimeLogsResponse.pods:type_name -> platform.v1.RuntimePod
-	21, // 15: platform.v1.ListRuntimePodsResponse.pods:type_name -> platform.v1.RuntimePod
-	26, // 16: platform.v1.GetRuntimeMetricsResponse.samples:type_name -> platform.v1.RuntimeMetricSample
-	0,  // 17: platform.v1.PromoteDeploymentRequest.expected:type_name -> platform.v1.ExpectedRuntime
-	3,  // 18: platform.v1.PromoteDeploymentResponse.release:type_name -> platform.v1.Release
-	4,  // 19: platform.v1.PromoteDeploymentResponse.operation:type_name -> platform.v1.DeploymentOperation
-	7,  // 20: platform.v1.DeploymentService.PreviewDeployment:input_type -> platform.v1.PreviewDeploymentRequest
-	9,  // 21: platform.v1.DeploymentService.CreateDeployment:input_type -> platform.v1.CreateDeploymentRequest
-	11, // 22: platform.v1.DeploymentService.GetDeployment:input_type -> platform.v1.GetDeploymentRequest
-	13, // 23: platform.v1.DeploymentService.ListDeployments:input_type -> platform.v1.ListDeploymentsRequest
-	15, // 24: platform.v1.DeploymentService.GetRuntimeStatus:input_type -> platform.v1.GetRuntimeStatusRequest
-	17, // 25: platform.v1.DeploymentService.RollbackDeployment:input_type -> platform.v1.RollbackDeploymentRequest
-	19, // 26: platform.v1.DeploymentService.ChangeRuntime:input_type -> platform.v1.ChangeRuntimeRequest
-	22, // 27: platform.v1.DeploymentService.GetRuntimeLogs:input_type -> platform.v1.GetRuntimeLogsRequest
-	24, // 28: platform.v1.DeploymentService.ListRuntimePods:input_type -> platform.v1.ListRuntimePodsRequest
-	27, // 29: platform.v1.DeploymentService.GetRuntimeMetrics:input_type -> platform.v1.GetRuntimeMetricsRequest
-	29, // 30: platform.v1.DeploymentService.PromoteDeployment:input_type -> platform.v1.PromoteDeploymentRequest
-	8,  // 31: platform.v1.DeploymentService.PreviewDeployment:output_type -> platform.v1.PreviewDeploymentResponse
-	10, // 32: platform.v1.DeploymentService.CreateDeployment:output_type -> platform.v1.CreateDeploymentResponse
-	12, // 33: platform.v1.DeploymentService.GetDeployment:output_type -> platform.v1.GetDeploymentResponse
-	14, // 34: platform.v1.DeploymentService.ListDeployments:output_type -> platform.v1.ListDeploymentsResponse
-	16, // 35: platform.v1.DeploymentService.GetRuntimeStatus:output_type -> platform.v1.GetRuntimeStatusResponse
-	18, // 36: platform.v1.DeploymentService.RollbackDeployment:output_type -> platform.v1.RollbackDeploymentResponse
-	20, // 37: platform.v1.DeploymentService.ChangeRuntime:output_type -> platform.v1.ChangeRuntimeResponse
-	23, // 38: platform.v1.DeploymentService.GetRuntimeLogs:output_type -> platform.v1.GetRuntimeLogsResponse
-	25, // 39: platform.v1.DeploymentService.ListRuntimePods:output_type -> platform.v1.ListRuntimePodsResponse
-	28, // 40: platform.v1.DeploymentService.GetRuntimeMetrics:output_type -> platform.v1.GetRuntimeMetricsResponse
-	30, // 41: platform.v1.DeploymentService.PromoteDeployment:output_type -> platform.v1.PromoteDeploymentResponse
-	31, // [31:42] is the sub-list for method output_type
-	20, // [20:31] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	22, // 14: platform.v1.RuntimePod.conditions:type_name -> platform.v1.RuntimePodCondition
+	23, // 15: platform.v1.RuntimePod.containers:type_name -> platform.v1.RuntimePodContainer
+	21, // 16: platform.v1.GetRuntimeLogsResponse.pods:type_name -> platform.v1.RuntimePod
+	21, // 17: platform.v1.ListRuntimePodsResponse.pods:type_name -> platform.v1.RuntimePod
+	24, // 18: platform.v1.ListRuntimePodEventsResponse.events:type_name -> platform.v1.RuntimePodEvent
+	33, // 19: platform.v1.GetRuntimeMetricsResponse.samples:type_name -> platform.v1.RuntimeMetricSample
+	0,  // 20: platform.v1.PromoteDeploymentRequest.expected:type_name -> platform.v1.ExpectedRuntime
+	3,  // 21: platform.v1.PromoteDeploymentResponse.release:type_name -> platform.v1.Release
+	4,  // 22: platform.v1.PromoteDeploymentResponse.operation:type_name -> platform.v1.DeploymentOperation
+	7,  // 23: platform.v1.DeploymentService.PreviewDeployment:input_type -> platform.v1.PreviewDeploymentRequest
+	9,  // 24: platform.v1.DeploymentService.CreateDeployment:input_type -> platform.v1.CreateDeploymentRequest
+	11, // 25: platform.v1.DeploymentService.GetDeployment:input_type -> platform.v1.GetDeploymentRequest
+	13, // 26: platform.v1.DeploymentService.ListDeployments:input_type -> platform.v1.ListDeploymentsRequest
+	15, // 27: platform.v1.DeploymentService.GetRuntimeStatus:input_type -> platform.v1.GetRuntimeStatusRequest
+	17, // 28: platform.v1.DeploymentService.RollbackDeployment:input_type -> platform.v1.RollbackDeploymentRequest
+	19, // 29: platform.v1.DeploymentService.ChangeRuntime:input_type -> platform.v1.ChangeRuntimeRequest
+	25, // 30: platform.v1.DeploymentService.GetRuntimeLogs:input_type -> platform.v1.GetRuntimeLogsRequest
+	27, // 31: platform.v1.DeploymentService.ListRuntimePods:input_type -> platform.v1.ListRuntimePodsRequest
+	29, // 32: platform.v1.DeploymentService.ListRuntimePodEvents:input_type -> platform.v1.ListRuntimePodEventsRequest
+	31, // 33: platform.v1.DeploymentService.RestartRuntimePod:input_type -> platform.v1.RestartRuntimePodRequest
+	34, // 34: platform.v1.DeploymentService.GetRuntimeMetrics:input_type -> platform.v1.GetRuntimeMetricsRequest
+	36, // 35: platform.v1.DeploymentService.PromoteDeployment:input_type -> platform.v1.PromoteDeploymentRequest
+	8,  // 36: platform.v1.DeploymentService.PreviewDeployment:output_type -> platform.v1.PreviewDeploymentResponse
+	10, // 37: platform.v1.DeploymentService.CreateDeployment:output_type -> platform.v1.CreateDeploymentResponse
+	12, // 38: platform.v1.DeploymentService.GetDeployment:output_type -> platform.v1.GetDeploymentResponse
+	14, // 39: platform.v1.DeploymentService.ListDeployments:output_type -> platform.v1.ListDeploymentsResponse
+	16, // 40: platform.v1.DeploymentService.GetRuntimeStatus:output_type -> platform.v1.GetRuntimeStatusResponse
+	18, // 41: platform.v1.DeploymentService.RollbackDeployment:output_type -> platform.v1.RollbackDeploymentResponse
+	20, // 42: platform.v1.DeploymentService.ChangeRuntime:output_type -> platform.v1.ChangeRuntimeResponse
+	26, // 43: platform.v1.DeploymentService.GetRuntimeLogs:output_type -> platform.v1.GetRuntimeLogsResponse
+	28, // 44: platform.v1.DeploymentService.ListRuntimePods:output_type -> platform.v1.ListRuntimePodsResponse
+	30, // 45: platform.v1.DeploymentService.ListRuntimePodEvents:output_type -> platform.v1.ListRuntimePodEventsResponse
+	32, // 46: platform.v1.DeploymentService.RestartRuntimePod:output_type -> platform.v1.RestartRuntimePodResponse
+	35, // 47: platform.v1.DeploymentService.GetRuntimeMetrics:output_type -> platform.v1.GetRuntimeMetricsResponse
+	37, // 48: platform.v1.DeploymentService.PromoteDeployment:output_type -> platform.v1.PromoteDeploymentResponse
+	36, // [36:49] is the sub-list for method output_type
+	23, // [23:36] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_deployment_proto_init() }
@@ -3160,14 +4126,15 @@ func file_platform_v1_deployment_proto_init() {
 	if File_platform_v1_deployment_proto != nil {
 		return
 	}
-	file_platform_v1_deployment_proto_msgTypes[26].OneofWrappers = []any{}
+	file_platform_v1_deployment_proto_msgTypes[21].OneofWrappers = []any{}
+	file_platform_v1_deployment_proto_msgTypes[33].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_deployment_proto_rawDesc), len(file_platform_v1_deployment_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   31,
+			NumMessages:   38,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

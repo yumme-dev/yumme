@@ -57,6 +57,12 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		return g.receiveSystemLogResponse(s, payload.SystemLogResponse)
 	case *platformv1.WorkerEnvelope_RuntimeLogResponse:
 		return g.receiveRuntimeLogResponse(s, payload.RuntimeLogResponse)
+	case *platformv1.WorkerEnvelope_RuntimePodsResponse:
+		return g.receiveRuntimePodsResponse(s, payload.RuntimePodsResponse)
+	case *platformv1.WorkerEnvelope_RuntimePodEventsResponse:
+		return g.receiveRuntimePodEventsResponse(s, payload.RuntimePodEventsResponse)
+	case *platformv1.WorkerEnvelope_RuntimePodRestartResponse:
+		return g.receiveRuntimePodRestartResponse(s, payload.RuntimePodRestartResponse)
 	case *platformv1.WorkerEnvelope_MachineBuildConfigResponse:
 		return g.receiveMachineBuildConfigResponse(s, payload.MachineBuildConfigResponse)
 	case *platformv1.WorkerEnvelope_Heartbeat:

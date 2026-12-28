@@ -4,6 +4,7 @@ option go_package = "github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1";
 
 import "platform/v1/runtime_config.proto";
 import "platform/v1/inventory.proto";
+import "platform/v1/deployment.proto";
 
 // 只挂载在要求已验证客户端证书的独立HTTP/2入口；不经过浏览器会话认证。
 service WorkerGateway {
@@ -37,6 +38,12 @@ message WorkerEnvelope {
     WorkerBackupResult backup_result = 16;
     // On-demand runtime log response for a WorkerRuntimeLogRequest.
     WorkerRuntimeLogResponse runtime_log_response = 17;
+    // Pod-level runtime observation for a deployment slot.
+    WorkerRuntimePodsResponse runtime_pods_response = 18;
+    // Kubernetes event list for one runtime pod.
+    WorkerRuntimePodEventsResponse runtime_pod_events_response = 19;
+    // Result of a single-pod restart.
+    WorkerRuntimePodRestartResponse runtime_pod_restart_response = 20;
   }
 }
 message ControlEnvelope {
@@ -62,6 +69,12 @@ message ControlEnvelope {
     WorkerBackupCommand backup_command = 13;
     // Request the worker to fetch runtime logs and pod metadata on demand.
     WorkerRuntimeLogRequest runtime_log_request = 14;
+    // Request pod-level runtime observation for a deployment slot.
+    WorkerRuntimePodsRequest runtime_pods_request = 15;
+    // Request Kubernetes events for one runtime pod.
+    WorkerRuntimePodEventsRequest runtime_pod_events_request = 16;
+    // Request a single-pod restart (UID-preconditioned deletion).
+    WorkerRuntimePodRestartRequest runtime_pod_restart_request = 17;
   }
 }
 message WorkerHello { string worker_id = 1; string node_id = 2; string version = 3; bool application_cleanup = 4; }
@@ -226,6 +239,46 @@ message RuntimePodInfo {
   string container = 6;
   string release_id = 7;
   string started_at = 8;
+  string node_name = 9;
+  string zone = 10;
+  string pod_ip = 11;
+  string host_ip = 12;
+  string image = 13;
+  string image_id = 14;
+  bool deleting = 15;
+  bool serving_traffic = 16;
+  string generation = 17;
+  string status_reason = 18;
+  string status_message = 19;
+  string last_termination_reason = 20;
+  int32 last_termination_exit_code = 21;
+  string last_terminated_at = 22;
+  string created_at = 23;
+  int64 cpu_request_milli = 24;
+  int64 cpu_limit_milli = 25;
+  int64 memory_request_mib = 26;
+  int64 memory_limit_mib = 27;
+  // Usage samples may be absent when the metrics pipeline has no data yet;
+  // unset stays unset instead of being fabricated as zero.
+  optional int64 cpu_usage_milli = 28;
+  optional int64 memory_working_set_bytes = 29;
+  string metrics_collected_at = 30;
+  repeated RuntimePodCondition conditions = 31;
+  repeated RuntimePodContainer containers = 32;
+}
+// RuntimePodCondition and RuntimePodContainer are defined in deployment.proto
+// and shared with the public RuntimePod DTO; both channels use identical
+// field names, types, and numbers.
+// One Kubernetes event attached to a runtime pod.
+message RuntimePodEventInfo {
+  string type = 1;
+  string reason = 2;
+  string message = 3;
+  int32 count = 4;
+  string first_timestamp = 5;
+  string last_timestamp = 6;
+  string source_component = 7;
+  string involved_field_path = 8;
 }
 // Worker response containing on-demand runtime log bytes and current pod list.
 message WorkerRuntimeLogResponse {
@@ -238,6 +291,58 @@ message WorkerRuntimeLogResponse {
   string release_id = 7;
   repeated RuntimePodInfo pods = 8;
   string error_code = 9;
+}
+// Server-to-worker request for pod-level runtime observation of one deployment slot.
+message WorkerRuntimePodsRequest {
+  string request_id = 1;
+  string namespace = 2;
+  string deployment_name = 3;
+  string workspace_id = 4;
+  string application_id = 5;
+  string deployment_slot = 6;
+}
+// Worker response listing runtime pods for the requested deployment slot.
+message WorkerRuntimePodsResponse {
+  string request_id = 1;
+  repeated RuntimePodInfo pods = 2;
+  string error_code = 3;
+}
+// Server-to-worker request for Kubernetes events of one runtime pod.
+message WorkerRuntimePodEventsRequest {
+  string request_id = 1;
+  string namespace = 2;
+  string workspace_id = 3;
+  string application_id = 4;
+  string deployment_slot = 5;
+  string pod_name = 6;
+  int32 limit = 7;
+}
+// Worker response with the pod's Kubernetes event list.
+message WorkerRuntimePodEventsResponse {
+  string request_id = 1;
+  string pod_name = 2;
+  string pod_uid = 3;
+  repeated RuntimePodEventInfo events = 4;
+  bool truncated = 5;
+  string error_code = 6;
+}
+// Server-to-worker request to restart one runtime pod (UID-preconditioned deletion).
+message WorkerRuntimePodRestartRequest {
+  string request_id = 1;
+  string namespace = 2;
+  string workspace_id = 3;
+  string application_id = 4;
+  string deployment_slot = 5;
+  string pod_name = 6;
+  string pod_uid = 7;
+}
+// Worker response for a single-pod restart.
+message WorkerRuntimePodRestartResponse {
+  string request_id = 1;
+  string pod_name = 2;
+  string pod_uid = 3;
+  string error_code = 4;
+  string message = 5;
 }
 // 一次 CPU/内存采样；cpu_nano_cores 为自上次采样窗口的 CPU 纳秒消耗。
 // 幂等键是 (pod_uid, collected_unix_milli)，ack.Seq 复用 collected_unix_milli。

@@ -21,4 +21,10 @@ const (
 	RuntimeLogMaxTailLines = 2000
 	// RuntimePodLimit bounds the number of pod entries returned in a runtime log response.
 	RuntimePodLimit = 32
+	// RuntimePodEventLimit bounds the number of pod events returned per request.
+	RuntimePodEventLimit = 100
+	// RuntimePodEventMaxMessageBytes bounds each serialized Kubernetes event message.
+	RuntimePodEventMaxMessageBytes = 1024
+	// RuntimePodStatusMaxMessageBytes bounds container/condition status diagnostic text.
+	RuntimePodStatusMaxMessageBytes = 512
 )

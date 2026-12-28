@@ -116,6 +116,19 @@ func (h *metricsHub) Latest(ctx context.Context) (map[types.UID]kube.MetricSampl
 	return snapshot, now, window, nil
 }
 
+// CachedSnapshot returns the latest cached cluster metrics snapshot without
+// triggering a kubelet scrape. A nil hub yields (nil, zero). Callers must
+// treat the returned map as read-only; it is the same map the hub mutates on
+// the next successful scrape, so consumers copy any values they keep.
+func (h *metricsHub) CachedSnapshot() (map[types.UID]kube.MetricSample, time.Time) {
+	if h == nil {
+		return nil, time.Time{}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.snapshot, h.observedAt
+}
+
 // Sample returns the latest snapshot entry for one pod together with the
 // coherent window the CPU rate was computed over. A pod missing from the
 // snapshot (not scraped on this pass) yields a zero sample without error.

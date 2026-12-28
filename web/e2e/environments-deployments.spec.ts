@@ -155,6 +155,24 @@ test("cluster, registry, environment CRUD and multi-env/multi-deployment auto-hi
   await expect(page).toHaveURL(/deployment=canary/);
   await expectCleanResponsiveLayout(page);
 
+  // Verify the 4-tab runtime observation view, URL tab sync, and responsive layout.
+  await page.getByRole("link", { name: "运行观测", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "实例" })).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole("tab", { name: "运行日志" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "基础监控" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "容器终端" })).toBeVisible();
+  await page.getByRole("tab", { name: "运行日志" }).click();
+  await expect(page).toHaveURL(/tab=logs/);
+  await page.getByRole("tab", { name: "基础监控" }).click();
+  await expect(page).toHaveURL(/tab=metrics/);
+  await page.getByRole("tab", { name: "容器终端" }).click();
+  await expect(page).toHaveURL(/tab=terminal/);
+  await page.getByRole("tab", { name: "实例" }).click();
+  await expect(page).toHaveURL(/tab=pods/);
+  await expectCleanResponsiveLayout(page);
+  await page.getByRole("link", { name: "运行配置", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "切换部署实例" })).toBeVisible({ timeout: 10000 });
+
   // Edit canary display name and verify persistence.
   await page.getByRole("button", { name: "管理部署与环境" }).click();
   await page.getByRole("menuitem", { name: "编辑当前部署" }).click();

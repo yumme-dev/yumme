@@ -8,6 +8,7 @@ import (
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 )
 
 type expectedInput struct {
@@ -121,15 +122,115 @@ type runtimeLogsInput struct {
 	Previous       bool   `json:"previous,omitempty" jsonschema:"是否读取上次重启容器的日志"`
 }
 
+type runtimePodConditionView struct {
+	Type               string `json:"type"`
+	Status             string `json:"status"`
+	Reason             string `json:"reason,omitempty"`
+	Message            string `json:"message,omitempty"`
+	LastTransitionTime string `json:"lastTransitionTime,omitempty"`
+}
+
+type runtimePodContainerView struct {
+	Name                    string `json:"name"`
+	Init                    bool   `json:"init"`
+	Ready                   bool   `json:"ready"`
+	RestartCount            int32  `json:"restartCount"`
+	Image                   string `json:"image,omitempty"`
+	ImageID                 string `json:"imageId,omitempty"`
+	State                   string `json:"state,omitempty"`
+	StateReason             string `json:"stateReason,omitempty"`
+	StateMessage            string `json:"stateMessage,omitempty"`
+	LastTerminationReason   string `json:"lastTerminationReason,omitempty"`
+	LastTerminationExitCode int32  `json:"lastTerminationExitCode"`
+	LastTerminatedAt        string `json:"lastTerminatedAt,omitempty"`
+}
+
+// runtimePodView is the public pod projection; namespace stays on the internal worker channel only.
 type runtimePodView struct {
-	Name         string `json:"name"`
-	UID          string `json:"uid,omitempty"`
-	Phase        string `json:"phase,omitempty"`
-	Ready        bool   `json:"ready"`
-	RestartCount int32  `json:"restartCount"`
-	Container    string `json:"container,omitempty"`
-	ReleaseID    string `json:"releaseId,omitempty"`
-	StartedAt    string `json:"startedAt,omitempty"`
+	Name                    string `json:"name"`
+	UID                     string `json:"uid,omitempty"`
+	Phase                   string `json:"phase,omitempty"`
+	Ready                   bool   `json:"ready"`
+	RestartCount            int32  `json:"restartCount"`
+	Container               string `json:"container,omitempty"`
+	ReleaseID               string `json:"releaseId,omitempty"`
+	StartedAt               string `json:"startedAt,omitempty"`
+	NodeName                string `json:"nodeName,omitempty"`
+	Zone                    string `json:"zone,omitempty"`
+	PodIP                   string `json:"podIp,omitempty"`
+	HostIP                  string `json:"hostIp,omitempty"`
+	Image                   string `json:"image,omitempty"`
+	ImageID                 string `json:"imageId,omitempty"`
+	Deleting                bool   `json:"deleting"`
+	ServingTraffic          bool   `json:"servingTraffic"`
+	Generation              string `json:"generation,omitempty"`
+	StatusReason            string `json:"statusReason,omitempty"`
+	StatusMessage           string `json:"statusMessage,omitempty"`
+	LastTerminationReason   string `json:"lastTerminationReason,omitempty"`
+	LastTerminationExitCode int32  `json:"lastTerminationExitCode"`
+	LastTerminatedAt        string `json:"lastTerminatedAt,omitempty"`
+	CreatedAt               string `json:"createdAt,omitempty"`
+	CPURequestMilli         int64  `json:"cpuRequestMilli"`
+	CPULimitMilli           int64  `json:"cpuLimitMilli"`
+	MemoryRequestMib        int64  `json:"memoryRequestMib"`
+	MemoryLimitMib          int64  `json:"memoryLimitMib"`
+	// Usage pointers stay nil when unsampled; omitempty keeps them absent
+	// instead of fabricating zeros.
+	CPUUsageMilli         *int64                    `json:"cpuUsageMilli,omitempty"`
+	MemoryWorkingSetBytes *int64                    `json:"memoryWorkingSetBytes,omitempty"`
+	MetricsCollectedAt    string                    `json:"metricsCollectedAt,omitempty"`
+	Conditions            []runtimePodConditionView `json:"conditions,omitempty"`
+	Containers            []runtimePodContainerView `json:"containers,omitempty"`
+	IsCurrentRelease      bool                      `json:"isCurrentRelease"`
+}
+
+type runtimePodsView struct {
+	Pods             []runtimePodView `json:"pods"`
+	ClusterID        string           `json:"clusterId,omitempty"`
+	ClusterName      string           `json:"clusterName,omitempty"`
+	WorkloadName     string           `json:"workloadName,omitempty"`
+	ServingReleaseID string           `json:"servingReleaseId,omitempty"`
+	DesiredReleaseID string           `json:"desiredReleaseId,omitempty"`
+}
+
+type runtimePodEventView struct {
+	Type              string `json:"type"`
+	Reason            string `json:"reason,omitempty"`
+	Message           string `json:"message,omitempty"`
+	Count             int32  `json:"count"`
+	FirstTimestamp    string `json:"firstTimestamp,omitempty"`
+	LastTimestamp     string `json:"lastTimestamp,omitempty"`
+	SourceComponent   string `json:"sourceComponent,omitempty"`
+	InvolvedFieldPath string `json:"involvedFieldPath,omitempty"`
+}
+
+type runtimePodEventsView struct {
+	PodName   string                `json:"podName,omitempty"`
+	PodUID    string                `json:"podUid,omitempty"`
+	Events    []runtimePodEventView `json:"events"`
+	Truncated bool                  `json:"truncated"`
+}
+
+type runtimePodsInput struct {
+	appTarget
+	EnvironmentID  string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName string `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
+}
+
+type runtimePodEventsInput struct {
+	appTarget
+	EnvironmentID  string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName string `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
+	PodName        string `json:"podName" jsonschema:"目标 Pod 名称"`
+	Limit          int32  `json:"limit,omitempty" jsonschema:"可选事件条数上限"`
+}
+
+type runtimePodRestartInput struct {
+	appTarget
+	EnvironmentID  string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
+	DeploymentName string `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
+	PodName        string `json:"podName" jsonschema:"目标 Pod 名称"`
+	PodUID         string `json:"podUid,omitempty" jsonschema:"可选 Pod UID；提供时 worker 校验未变化才执行删除"`
 }
 
 type runtimeLogsView struct {
@@ -148,6 +249,7 @@ type runtimeMetricsInput struct {
 	DeploymentName string `json:"deploymentName,omitempty" jsonschema:"可选部署标识（slug）；留空使用默认部署"`
 	Since          string `json:"since,omitempty" jsonschema:"RFC3339 起始时间"`
 	Until          string `json:"until,omitempty" jsonschema:"RFC3339 截止时间"`
+	PodUID         string `json:"podUid,omitempty" jsonschema:"可选 Pod UID；留空返回整个部署槽位的采样"`
 }
 
 type releaseView struct {
@@ -215,6 +317,68 @@ func safeDeployment(v deployment.Result) deploymentView {
 		ErrorCode:       v.Operation.ErrorCode,
 		CreatedAt:       v.Operation.CreatedAt,
 		FinishedAt:      v.Operation.FinishedAt,
+	}
+}
+
+// runtimePodViews projects worker pod infos into the public MCP view with
+// rich fields and the current-release marker computed against the resolved
+// target; namespace never participates.
+func runtimePodViews(items []*platformv1.RuntimePodInfo, target deployment.RuntimeLogTarget) []runtimePodView {
+	pods := make([]runtimePodView, 0, len(items))
+	for _, pod := range items {
+		if pod == nil {
+			continue
+		}
+		var current bool
+		switch {
+		case target.DesiredReleaseID != "":
+			current = pod.ReleaseId == target.DesiredReleaseID
+		case target.ServingReleaseID != "":
+			current = pod.ReleaseId == target.ServingReleaseID
+		}
+		view := runtimePodView{
+			Name: pod.Name, UID: pod.Uid, Phase: pod.Phase, Ready: pod.Ready, RestartCount: pod.RestartCount,
+			Container: pod.Container, ReleaseID: pod.ReleaseId, StartedAt: pod.StartedAt,
+			NodeName: pod.NodeName, Zone: pod.Zone, PodIP: pod.PodIp, HostIP: pod.HostIp,
+			Image: pod.Image, ImageID: pod.ImageId, Deleting: pod.Deleting, ServingTraffic: pod.ServingTraffic,
+			Generation: pod.Generation, StatusReason: pod.StatusReason, StatusMessage: pod.StatusMessage,
+			LastTerminationReason: pod.LastTerminationReason, LastTerminationExitCode: pod.LastTerminationExitCode,
+			LastTerminatedAt: pod.LastTerminatedAt, CreatedAt: pod.CreatedAt,
+			CPURequestMilli: pod.CpuRequestMilli, CPULimitMilli: pod.CpuLimitMilli,
+			MemoryRequestMib: pod.MemoryRequestMib, MemoryLimitMib: pod.MemoryLimitMib,
+			CPUUsageMilli: pod.CpuUsageMilli, MemoryWorkingSetBytes: pod.MemoryWorkingSetBytes,
+			MetricsCollectedAt: pod.MetricsCollectedAt,
+			IsCurrentRelease:   current,
+		}
+		for _, c := range pod.Conditions {
+			if c == nil {
+				continue
+			}
+			view.Conditions = append(view.Conditions, runtimePodConditionView{Type: c.Type, Status: c.Status, Reason: c.Reason, Message: c.Message, LastTransitionTime: c.LastTransitionTime})
+		}
+		for _, c := range pod.Containers {
+			if c == nil {
+				continue
+			}
+			view.Containers = append(view.Containers, runtimePodContainerView{Name: c.Name, Init: c.Init, Ready: c.Ready, RestartCount: c.RestartCount, Image: c.Image, ImageID: c.ImageId, State: c.State, StateReason: c.StateReason, StateMessage: c.StateMessage, LastTerminationReason: c.LastTerminationReason, LastTerminationExitCode: c.LastTerminationExitCode, LastTerminatedAt: c.LastTerminatedAt})
+		}
+		pods = append(pods, view)
+	}
+	return pods
+}
+
+// workerPodObservationError maps worker pod-observation error codes onto
+// MCP tool error codes; CONFLICT only applies to restarts and is mapped there.
+func workerPodObservationError(code string) *sdk.CallToolResult {
+	switch code {
+	case "INVALID_ARGUMENT":
+		return toolError("INVALID_ARGUMENT", "worker 拒绝了无效的实例观察参数")
+	case "FORBIDDEN":
+		return toolError("PERMISSION_DENIED", "worker 拒绝访问目标 Pod 观察数据")
+	case "NOT_FOUND":
+		return toolError("NOT_FOUND", "未找到匹配的目标 Pod")
+	default:
+		return toolError("UNAVAILABLE", "集群 worker 暂不可用，无法读取实例观察数据")
 	}
 }
 
@@ -305,7 +469,7 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 			return nil, toolError("UNAVAILABLE", "集群 worker 暂不可用，无法读取运行日志")
 		}
 	})
-	typedTool(server, "runtime_metrics", "读取指定应用保留窗口内的 CPU、内存、网络 IO 与磁盘 IO 采样，支持 since/until 时间范围筛选。", annotations(true, false, true, false), func(ctx context.Context, in runtimeMetricsInput) (any, *sdk.CallToolResult) {
+	typedTool(server, "runtime_metrics", "读取指定应用保留窗口内的 CPU、内存、网络 IO 与磁盘 IO 采样，支持 since/until 时间范围筛选；可选 podUid 只看单个实例。", annotations(true, false, true, false), func(ctx context.Context, in runtimeMetricsInput) (any, *sdk.CallToolResult) {
 		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")
 		}
@@ -317,13 +481,133 @@ func registerDeploymentTools(server *sdk.Server, s scope) {
 		if !ok {
 			return nil, toolError("INVALID_ARGUMENT", "until 必须为 RFC3339 时间")
 		}
-		v, err := s.services.Deployments.ListRuntimeMetricsForSlot(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName, since, until)
+		v, err := s.services.Deployments.ListRuntimeMetricsForPod(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName, in.PodUID, since, until)
 		if err != nil {
 			return nil, failure(err)
 		}
 		return struct {
 			Samples []deployment.RuntimeMetricSample `json:"samples"`
 		}{v}, nil
+	})
+	typedTool(server, "runtime_pods", "列出指定部署槽位的运行实例（Pod），含节点、IP、镜像、状态与当前版本标记；不暴露 Kubernetes namespace。", annotations(true, false, true, false), func(ctx context.Context, in runtimePodsInput) (any, *sdk.CallToolResult) {
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")
+		}
+		target, err := s.services.Deployments.ResolveRuntimePodTarget(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName)
+		if err != nil {
+			return nil, failure(err)
+		}
+		if target.NotDeployed || target.ClusterID == "" {
+			return runtimePodsView{Pods: []runtimePodView{}}, nil
+		}
+		if s.services.RuntimeLogs == nil {
+			return nil, toolError("UNAVAILABLE", "集群 worker 网关未启用")
+		}
+		resp, err := s.services.RuntimeLogs.ListRuntimePods(ctx, target.ClusterID, &platformv1.WorkerRuntimePodsRequest{
+			Namespace:      target.Namespace,
+			DeploymentName: target.WorkloadName,
+			WorkspaceId:    target.WorkspaceID,
+			ApplicationId:  target.ApplicationID,
+			DeploymentSlot: target.DeploymentName,
+		})
+		if err != nil || resp == nil {
+			return nil, toolError("UNAVAILABLE", "集群 worker 暂不可用，无法读取实例观察数据")
+		}
+		// Discovered pods win over a NOT_FOUND race, mirroring the Connect transport.
+		if resp.ErrorCode != "" && !(resp.ErrorCode == "NOT_FOUND" && len(resp.Pods) > 0) {
+			return nil, workerPodObservationError(resp.ErrorCode)
+		}
+		return runtimePodsView{
+			Pods:             runtimePodViews(resp.Pods, target),
+			ClusterID:        target.ClusterID,
+			ClusterName:      target.ClusterName,
+			WorkloadName:     target.WorkloadName,
+			ServingReleaseID: target.ServingReleaseID,
+			DesiredReleaseID: target.DesiredReleaseID,
+		}, nil
+	})
+	typedTool(server, "runtime_pod_events", "读取指定运行实例（Pod）的 Kubernetes 事件列表，用于诊断重启、调度与探针失败。", annotations(true, false, true, false), func(ctx context.Context, in runtimePodEventsInput) (any, *sdk.CallToolResult) {
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !workerprotocol.ValidKubeObjectName(in.PodName) || in.Limit < 0 {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识、Pod 名称或 limit 无效")
+		}
+		target, err := s.services.Deployments.ResolveRuntimePodTarget(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName)
+		if err != nil {
+			return nil, failure(err)
+		}
+		if target.NotDeployed || target.ClusterID == "" {
+			return runtimePodEventsView{Events: []runtimePodEventView{}}, nil
+		}
+		if s.services.RuntimeLogs == nil {
+			return nil, toolError("UNAVAILABLE", "集群 worker 网关未启用")
+		}
+		resp, err := s.services.RuntimeLogs.ListRuntimePodEvents(ctx, target.ClusterID, &platformv1.WorkerRuntimePodEventsRequest{
+			Namespace:      target.Namespace,
+			WorkspaceId:    target.WorkspaceID,
+			ApplicationId:  target.ApplicationID,
+			DeploymentSlot: target.DeploymentName,
+			PodName:        in.PodName,
+			Limit:          in.Limit,
+		})
+		if err != nil || resp == nil {
+			return nil, toolError("UNAVAILABLE", "集群 worker 暂不可用，无法读取实例事件")
+		}
+		if resp.ErrorCode != "" {
+			return nil, workerPodObservationError(resp.ErrorCode)
+		}
+		events := make([]runtimePodEventView, 0, len(resp.Events))
+		for _, ev := range resp.Events {
+			if ev == nil {
+				continue
+			}
+			events = append(events, runtimePodEventView{Type: ev.Type, Reason: ev.Reason, Message: ev.Message, Count: ev.Count, FirstTimestamp: ev.FirstTimestamp, LastTimestamp: ev.LastTimestamp, SourceComponent: ev.SourceComponent, InvolvedFieldPath: ev.InvolvedFieldPath})
+		}
+		return runtimePodEventsView{PodName: resp.PodName, PodUID: resp.PodUid, Events: events, Truncated: resp.Truncated}, nil
+	})
+	typedTool(server, "runtime_pod_restart", "重启单个运行实例（Pod），经 UID 前置条件防止误删已重建的实例；需 deployment:write 权限并写入审计。", annotations(false, true, false, true), func(ctx context.Context, in runtimePodRestartInput) (any, *sdk.CallToolResult) {
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !workerprotocol.ValidKubeObjectName(in.PodName) || len(in.PodUID) > 128 {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识、Pod 名称或 podUid 无效")
+		}
+		target, err := s.services.Deployments.ResolveRuntimePodRestartTarget(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName)
+		if err != nil {
+			return nil, failure(err)
+		}
+		if target.NotDeployed || target.ClusterID == "" {
+			return nil, toolError("FAILED_PRECONDITION", "应用尚未部署，无运行中的实例")
+		}
+		if s.services.RuntimeLogs == nil {
+			return nil, toolError("UNAVAILABLE", "集群 worker 网关未启用")
+		}
+		resp, err := s.services.RuntimeLogs.RestartRuntimePod(ctx, target.ClusterID, &platformv1.WorkerRuntimePodRestartRequest{
+			Namespace:      target.Namespace,
+			WorkspaceId:    target.WorkspaceID,
+			ApplicationId:  target.ApplicationID,
+			DeploymentSlot: target.DeploymentName,
+			PodName:        in.PodName,
+			PodUid:         in.PodUID,
+		})
+		if err != nil || resp == nil {
+			return nil, toolError("UNAVAILABLE", "集群 worker 暂不可用，无法重启实例")
+		}
+		switch resp.ErrorCode {
+		case "":
+		case "INVALID_ARGUMENT":
+			return nil, toolError("INVALID_ARGUMENT", "worker 拒绝了无效的重启参数")
+		case "FORBIDDEN":
+			return nil, toolError("PERMISSION_DENIED", "worker 拒绝重启目标 Pod")
+		case "NOT_FOUND":
+			return nil, toolError("NOT_FOUND", "未找到匹配的目标 Pod")
+		case "CONFLICT":
+			return nil, toolError("CONFLICT", "目标 Pod 已重建或不再匹配，请刷新实例列表后重试")
+		default:
+			return nil, toolError("UNAVAILABLE", "集群 worker 暂不可用，无法重启实例")
+		}
+		if err := s.services.Deployments.RecordRuntimePodRestartAudit(ctx, s.caller(ctx), target, resp.PodName, resp.PodUid); err != nil {
+			return nil, failure(err)
+		}
+		return struct {
+			PodName string `json:"podName"`
+			PodUID  string `json:"podUid,omitempty"`
+		}{resp.PodName, resp.PodUid}, nil
 	})
 	typedTool(server, "deployment_preview", "预检发布或回滚的镜像产物、运行配置、域名与 TLS 状态，不创建发布。", annotations(true, false, true, false), func(ctx context.Context, in deployPreviewInput) (any, *sdk.CallToolResult) {
 		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.ExpectedPolicyRevision < 1 || !in.Expected.valid() {

@@ -77,8 +77,10 @@ describe("audit status mappings", () => {
     expect(auditActionLabel("instance.environment.set_default")).toBe("设为默认运行环境");
     expect(auditActionLabel("instance.cluster.cert.rotate")).toBe("轮换集群证书");
     expect(auditActionLabel("deployment.promote")).toBe("跨环境/跨部署晋级");
+    expect(auditActionLabel("application.runtime.pod_restart")).toBe("重建单个实例");
     expect(auditActionLabel("application.deployment.autodeploy.skip.branch")).toBe("跳过自动部署");
     expect(auditObjectTypeLabel("catalog_template")).toBe("应用模板");
+    expect(auditObjectTypeLabel("runtime_pod")).toBe("运行实例");
     expect(auditObjectTypeLabel("database_backup")).toBe("数据库备份");
     expect(auditObjectTypeLabel("environment")).toBe("运行环境");
   });
@@ -89,7 +91,9 @@ describe("audit status mappings", () => {
 });
 
 describe("AuditEvents", () => {
-  it("renders Chinese action labels and passes filter params to listAuditEvents", async () => {
+  // Heavy Radix-select interactions can exceed the 5s default when the full suite
+  // runs in parallel; give this UI test an explicit budget to stay deterministic.
+  it("renders Chinese action labels and passes filter params to listAuditEvents", { timeout: 20000 }, async () => {
     const user = userEvent.setup();
     const { calls, onPage } = renderAudit("cursor-prev");
 

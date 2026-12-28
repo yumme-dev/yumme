@@ -40,6 +40,18 @@ type session struct {
 	// runtimeLogWaiters relays pending on-demand pod log calls to the matching
 	// worker response by request ID; bounded per session and removed on exit.
 	runtimeLogWaiters map[string]chan *platformv1.WorkerRuntimeLogResponse
+	// runtimePodsWaiters relays pending on-demand pod listing calls to the
+	// matching worker response by request ID; entries are bounded per session
+	// and removed on completion.
+	runtimePodsWaiters map[string]chan *platformv1.WorkerRuntimePodsResponse
+	// runtimePodEventsWaiters relays pending pod event listing calls to the
+	// matching worker response by request ID; entries are bounded per session
+	// and removed on completion.
+	runtimePodEventsWaiters map[string]chan *platformv1.WorkerRuntimePodEventsResponse
+	// runtimePodRestartWaiters relays pending single-pod restart calls to the
+	// matching worker response by request ID; entries are bounded per session
+	// and removed on completion.
+	runtimePodRestartWaiters map[string]chan *platformv1.WorkerRuntimePodRestartResponse
 	// machineBuildConfigWaiters relays pending InventoryService
 	// ConfigureClusterMachineBuild calls to the matching worker response by
 	// request ID; entries are bounded per session and removed on completion.

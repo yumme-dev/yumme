@@ -254,6 +254,31 @@ func serveRelayWorker(stream *connect.BidiStreamForClient[platformv1.WorkerEnvel
 					{Name: "app-default-0", Uid: "uid-relay-0", Phase: "Running", Ready: true, Container: "app", ReleaseId: "rel-relay"},
 				},
 			}}})
+		case *platformv1.ControlEnvelope_RuntimePodsRequest:
+			request := payload.RuntimePodsRequest
+			_ = stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimePodsResponse{RuntimePodsResponse: &platformv1.WorkerRuntimePodsResponse{
+				RequestId: request.GetRequestId(),
+				Pods: []*platformv1.RuntimePodInfo{
+					{Name: "app-default-0", Uid: "uid-relay-0", Phase: "Running", Ready: true, Container: "app", ReleaseId: "rel-relay"},
+				},
+			}}})
+		case *platformv1.ControlEnvelope_RuntimePodEventsRequest:
+			request := payload.RuntimePodEventsRequest
+			_ = stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimePodEventsResponse{RuntimePodEventsResponse: &platformv1.WorkerRuntimePodEventsResponse{
+				RequestId: request.GetRequestId(),
+				PodName:   request.GetPodName(),
+				PodUid:    "uid-relay-0",
+				Events: []*platformv1.RuntimePodEventInfo{
+					{Type: "Normal", Reason: "Scheduled", Message: "Assigned to node-1", Count: 1, SourceComponent: "default-scheduler"},
+				},
+			}}})
+		case *platformv1.ControlEnvelope_RuntimePodRestartRequest:
+			request := payload.RuntimePodRestartRequest
+			_ = stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimePodRestartResponse{RuntimePodRestartResponse: &platformv1.WorkerRuntimePodRestartResponse{
+				RequestId: request.GetRequestId(),
+				PodName:   request.GetPodName(),
+				PodUid:    request.GetPodUid(),
+			}}})
 		case *platformv1.ControlEnvelope_ExecCommand:
 			command := payload.ExecCommand
 			switch command.GetKind() {
@@ -381,6 +406,39 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 		t.Fatalf("跨副本应用运行日志响应异常=%#v %v", rtLogResp, err)
 	}
 
+	// 3c. On-demand pod listings relay through Redis to the worker on A.
+	podsCtx, cancelPods := context.WithTimeout(context.Background(), 15*time.Second)
+	podsResp, err := pair.b.gateway.ListRuntimePods(podsCtx, pair.clusterID, &platformv1.WorkerRuntimePodsRequest{
+		Namespace: "yumme-ws-prod", DeploymentName: "app-default",
+		WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+	})
+	cancelPods()
+	if err != nil || podsResp.GetErrorCode() != "" || len(podsResp.GetPods()) != 1 || podsResp.GetPods()[0].GetName() != "app-default-0" || podsResp.GetPods()[0].GetUid() != "uid-relay-0" {
+		t.Fatalf("跨副本Pod列表响应异常=%#v %v", podsResp, err)
+	}
+
+	// 3d. Pod event listings relay through Redis to the worker on A.
+	eventsCtx, cancelEvents := context.WithTimeout(context.Background(), 15*time.Second)
+	eventsResp, err := pair.b.gateway.ListRuntimePodEvents(eventsCtx, pair.clusterID, &platformv1.WorkerRuntimePodEventsRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+		PodName: "app-default-0", Limit: 50,
+	})
+	cancelEvents()
+	if err != nil || eventsResp.GetErrorCode() != "" || eventsResp.GetPodName() != "app-default-0" || eventsResp.GetPodUid() != "uid-relay-0" || len(eventsResp.GetEvents()) != 1 || eventsResp.GetEvents()[0].GetReason() != "Scheduled" {
+		t.Fatalf("跨副本Pod事件响应异常=%#v %v", eventsResp, err)
+	}
+
+	// 3e. Single-pod restarts relay through Redis to the worker on A.
+	restartCtx, cancelRestart := context.WithTimeout(context.Background(), 15*time.Second)
+	restartResp, err := pair.b.gateway.RestartRuntimePod(restartCtx, pair.clusterID, &platformv1.WorkerRuntimePodRestartRequest{
+		Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default",
+		PodName: "app-default-0", PodUid: "uid-relay-0",
+	})
+	cancelRestart()
+	if err != nil || restartResp.GetErrorCode() != "" || restartResp.GetPodName() != "app-default-0" || restartResp.GetPodUid() != "uid-relay-0" {
+		t.Fatalf("跨副本Pod重启响应异常=%#v %v", restartResp, err)
+	}
+
 	// 4. The container web terminal round-trips through Redis: OPEN, STDIN
 	// echo, and worker EXIT all surface on replica B's OnExecOutput.
 	sessionID := "term-" + pair.clusterID
@@ -459,6 +517,15 @@ func TestRelayRemoteOfflineNodeFailsClosed(t *testing.T) {
 	}
 	if _, err := gateway.ReadSystemComponentLogs(ctx, clusterID, &platformv1.WorkerSystemLogRequest{Namespace: "kube-system", PodName: "traefik-1"}); err == nil || err.Error() != "worker 尚未在线连接" {
 		t.Fatalf("离线节点日志拉取应立即失败=%v", err)
+	}
+	if _, err := gateway.ListRuntimePods(ctx, clusterID, &platformv1.WorkerRuntimePodsRequest{Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default"}); err == nil || err.Error() != "worker 尚未在线连接" {
+		t.Fatalf("离线节点Pod列表应立即失败=%v", err)
+	}
+	if _, err := gateway.ListRuntimePodEvents(ctx, clusterID, &platformv1.WorkerRuntimePodEventsRequest{Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default", PodName: "app-pod"}); err == nil || err.Error() != "worker 尚未在线连接" {
+		t.Fatalf("离线节点Pod事件应立即失败=%v", err)
+	}
+	if _, err := gateway.RestartRuntimePod(ctx, clusterID, &platformv1.WorkerRuntimePodRestartRequest{Namespace: "yumme-ws-prod", WorkspaceId: "ws", ApplicationId: "app", DeploymentSlot: "default", PodName: "app-pod", PodUid: "uid"}); err == nil || err.Error() != "worker 尚未在线连接" {
+		t.Fatalf("离线节点Pod重启应立即失败=%v", err)
 	}
 	if err := gateway.SendExecCommand(ctx, clusterID, &platformv1.WorkerExecCommand{SessionId: "term-offline", Kind: "OPEN"}); !errors.Is(err, workerprotocol.ErrIdentity) {
 		t.Fatalf("离线节点终端命令应失败关闭=%v", err)

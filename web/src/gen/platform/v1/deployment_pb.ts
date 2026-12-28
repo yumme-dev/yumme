@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file platform/v1/deployment.proto.
  */
 export const file_platform_v1_deployment: GenFile = /*@__PURE__*/
-  fileDesc("ChxwbGF0Zm9ybS92MS9kZXBsb3ltZW50LnByb3RvEgtwbGF0Zm9ybS52MSJaCg9FeHBlY3RlZFJ1bnRpbWUSEgoKZ2VuZXJhdGlvbhgBIAEoAxIaChJzZXJ2aW5nX3JlbGVhc2VfaWQYAiABKAkSFwoPY29uZmlnX3JldmlzaW9uGAMgASgDInoKCVBsYWNlbWVudBISCgpjbHVzdGVyX2lkGAEgASgJEhcKD3BvbGljeV9yZXZpc2lvbhgCIAEoAxIUCgxydW50aW1lX3R5cGUYAyABKAkSFgoOZGVmYXVsdF9kb21haW4YBCABKAkSEgoKY3JlYXRlZF9hdBgFIAEoCSK0AQoPUmVsZWFzZUFydGlmYWN0EgoKAmlkGAEgASgJEhMKC3JlZ2lzdHJ5X2lkGAIgASgJEhIKCnJlcG9zaXRvcnkYAyABKAkSDgoGZGlnZXN0GAQgASgJEhAKCHBsYXRmb3JtGAUgASgJEhEKCWltYWdlX3JlZhgGIAEoCRILCgN0YWcYByABKAkSEgoKZ2l0X2JyYW5jaBgIIAEoCRIWCg5naXRfY29tbWl0X3NoYRgJIAEoCSKVAwoHUmVsZWFzZRIKCgJpZBgBIAEoCRIUCgx3b3Jrc3BhY2VfaWQYAiABKAkSFgoOYXBwbGljYXRpb25faWQYAyABKAkSLgoIYXJ0aWZhY3QYBCABKAsyHC5wbGF0Zm9ybS52MS5SZWxlYXNlQXJ0aWZhY3QSHwoXcnVudGltZV9jb25maWdfcmV2aXNpb24YBSABKAMSKQoJcGxhY2VtZW50GAYgASgLMhYucGxhdGZvcm0udjEuUGxhY2VtZW50Eg8KB2RvbWFpbnMYByADKAkSGwoTcHJldmlvdXNfc2VydmluZ19pZBgIIAEoCRITCgtyb2xsYmFja19vZhgJIAEoCRIOCgZzb3VyY2UYCiABKAkSEAoIYWN0b3JfaWQYCyABKAkSEgoKY3JlYXRlZF9hdBgMIAEoCRIQCghyZXBsaWNhcxgNIAEoBRIWCg5lbnZpcm9ubWVudF9pZBgOIAEoCRIYChBlbnZpcm9ubWVudF9zbHVnGA8gASgJEhcKD2RlcGxveW1lbnRfbmFtZRgQIAEoCSLVAgoTRGVwbG95bWVudE9wZXJhdGlvbhIKCgJpZBgBIAEoCRIUCgx3b3Jrc3BhY2VfaWQYAiABKAkSFgoOYXBwbGljYXRpb25faWQYAyABKAkSEgoKcmVsZWFzZV9pZBgEIAEoCRISCgpnZW5lcmF0aW9uGAUgASgDEg4KBmFjdGlvbhgGIAEoCRINCgVzdGF0ZRgHIAEoCRIOCgZhY3RpdmUYCCABKAgSEAoIYWN0b3JfaWQYCSABKAkSEgoKZXJyb3JfY29kZRgKIAEoCRITCgtyZWNvdmVyeV9vZhgLIAEoCRISCgpjcmVhdGVkX2F0GAwgASgJEhMKC2ZpbmlzaGVkX2F0GA0gASgJEhYKDmVudmlyb25tZW50X2lkGA4gASgJEhgKEGVudmlyb25tZW50X3NsdWcYDyABKAkSFwoPZGVwbG95bWVudF9uYW1lGBAgASgJImgKCkRlcGxveW1lbnQSJQoHcmVsZWFzZRgBIAEoCzIULnBsYXRmb3JtLnYxLlJlbGVhc2USMwoJb3BlcmF0aW9uGAIgASgLMiAucGxhdGZvcm0udjEuRGVwbG95bWVudE9wZXJhdGlvbiLGAwoNUnVudGltZVN0YXR1cxIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSEgoKZ2VuZXJhdGlvbhgDIAEoAxIVCg1kZXNpcmVkX3N0YXRlGAQgASgJEhoKEmRlc2lyZWRfcmVsZWFzZV9pZBgFIAEoCRIaChJzZXJ2aW5nX3JlbGVhc2VfaWQYBiABKAkSGgoSc2VydmluZ19nZW5lcmF0aW9uGAcgASgDEhsKE29ic2VydmVkX2dlbmVyYXRpb24YCCABKAMSFgoOb2JzZXJ2ZWRfc3RhdGUYCSABKAkSGwoTYWN0aXZlX29wZXJhdGlvbl9pZBgKIAEoCRIYChBsYXN0X29ic2VydmVkX2F0GAsgASgJEh8KF3NlcnZpbmdfY29uZmlnX3JldmlzaW9uGAwgASgDEhgKEGRlc2lyZWRfcmVwbGljYXMYDSABKAUSFgoOcmVhZHlfcmVwbGljYXMYDiABKAUSFgoOZW52aXJvbm1lbnRfaWQYDyABKAkSGAoQZW52aXJvbm1lbnRfc2x1ZxgQIAEoCRIXCg9kZXBsb3ltZW50X25hbWUYESABKAkixAIKGFByZXZpZXdEZXBsb3ltZW50UmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSEwoLYXJ0aWZhY3RfaWQYAyABKAkSHwoXcnVudGltZV9jb25maWdfcmV2aXNpb24YBCABKAMSIAoYZXhwZWN0ZWRfcG9saWN5X3JldmlzaW9uGAUgASgDEi4KCGV4cGVjdGVkGAYgASgLMhwucGxhdGZvcm0udjEuRXhwZWN0ZWRSdW50aW1lEhkKEXRhcmdldF9yZWxlYXNlX2lkGAcgASgJEhEKCWltYWdlX3JlZhgIIAEoCRITCgtyZWdpc3RyeV9pZBgJIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgKIAEoCRIXCg9kZXBsb3ltZW50X25hbWUYCyABKAki4QEKGVByZXZpZXdEZXBsb3ltZW50UmVzcG9uc2USFwoPYXJ0aWZhY3RfZGlnZXN0GAEgASgJEhAKCHBsYXRmb3JtGAIgASgJEh8KF3J1bnRpbWVfY29uZmlnX3JldmlzaW9uGAMgASgDEg8KB2RvbWFpbnMYBCADKAkSEgoKdGxzX3N0YXR1cxgFIAEoCRIRCglpbWFnZV9yZWYYBiABKAkSFAoMYXJ0aWZhY3RfdGFnGAcgASgJEhIKCmdpdF9icmFuY2gYCCABKAkSFgoOZ2l0X2NvbW1pdF9zaGEYCSABKAkiwQIKF0NyZWF0ZURlcGxveW1lbnRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRITCgthcnRpZmFjdF9pZBgDIAEoCRIfChdydW50aW1lX2NvbmZpZ19yZXZpc2lvbhgEIAEoAxIgChhleHBlY3RlZF9wb2xpY3lfcmV2aXNpb24YBSABKAMSLgoIZXhwZWN0ZWQYBiABKAsyHC5wbGF0Zm9ybS52MS5FeHBlY3RlZFJ1bnRpbWUSFwoPaWRlbXBvdGVuY3lfa2V5GAcgASgJEhEKCWltYWdlX3JlZhgIIAEoCRITCgtyZWdpc3RyeV9pZBgJIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgKIAEoCRIXCg9kZXBsb3ltZW50X25hbWUYCyABKAkiRwoYQ3JlYXRlRGVwbG95bWVudFJlc3BvbnNlEisKCmRlcGxveW1lbnQYASABKAsyFy5wbGF0Zm9ybS52MS5EZXBsb3ltZW50IloKFEdldERlcGxveW1lbnRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIUCgxvcGVyYXRpb25faWQYAyABKAkiRAoVR2V0RGVwbG95bWVudFJlc3BvbnNlEisKCmRlcGxveW1lbnQYASABKAsyFy5wbGF0Zm9ybS52MS5EZXBsb3ltZW50IpYBChZMaXN0RGVwbG95bWVudHNSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRINCgVsaW1pdBgDIAEoBRIOCgZjdXJzb3IYBCABKAkSFgoOZW52aXJvbm1lbnRfaWQYBSABKAkSFwoPZGVwbG95bWVudF9uYW1lGAYgASgJIlwKF0xpc3REZXBsb3ltZW50c1Jlc3BvbnNlEiwKC2RlcGxveW1lbnRzGAEgAygLMhcucGxhdGZvcm0udjEuRGVwbG95bWVudBITCgtuZXh0X2N1cnNvchgCIAEoCSJ4ChdHZXRSdW50aW1lU3RhdHVzUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSFgoOZW52aXJvbm1lbnRfaWQYAyABKAkSFwoPZGVwbG95bWVudF9uYW1lGAQgASgJIkYKGEdldFJ1bnRpbWVTdGF0dXNSZXNwb25zZRIqCgZzdGF0dXMYASABKAsyGi5wbGF0Zm9ybS52MS5SdW50aW1lU3RhdHVzIoACChlSb2xsYmFja0RlcGxveW1lbnRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIZChF0YXJnZXRfcmVsZWFzZV9pZBgDIAEoCRIgChhleHBlY3RlZF9wb2xpY3lfcmV2aXNpb24YBCABKAMSLgoIZXhwZWN0ZWQYBSABKAsyHC5wbGF0Zm9ybS52MS5FeHBlY3RlZFJ1bnRpbWUSFwoPaWRlbXBvdGVuY3lfa2V5GAYgASgJEhYKDmVudmlyb25tZW50X2lkGAcgASgJEhcKD2RlcGxveW1lbnRfbmFtZRgIIAEoCSJJChpSb2xsYmFja0RlcGxveW1lbnRSZXNwb25zZRIrCgpkZXBsb3ltZW50GAEgASgLMhcucGxhdGZvcm0udjEuRGVwbG95bWVudCLOAQoUQ2hhbmdlUnVudGltZVJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEg4KBmFjdGlvbhgDIAEoCRIuCghleHBlY3RlZBgEIAEoCzIcLnBsYXRmb3JtLnYxLkV4cGVjdGVkUnVudGltZRIXCg9pZGVtcG90ZW5jeV9rZXkYBSABKAkSFgoOZW52aXJvbm1lbnRfaWQYBiABKAkSFwoPZGVwbG95bWVudF9uYW1lGAcgASgJIkQKFUNoYW5nZVJ1bnRpbWVSZXNwb25zZRIrCgpkZXBsb3ltZW50GAEgASgLMhcucGxhdGZvcm0udjEuRGVwbG95bWVudCKXAQoKUnVudGltZVBvZBIMCgRuYW1lGAEgASgJEgsKA3VpZBgCIAEoCRINCgVwaGFzZRgDIAEoCRINCgVyZWFkeRgEIAEoCBIVCg1yZXN0YXJ0X2NvdW50GAUgASgFEhEKCWNvbnRhaW5lchgGIAEoCRISCgpyZWxlYXNlX2lkGAcgASgJEhIKCnN0YXJ0ZWRfYXQYCCABKAki7AEKFUdldFJ1bnRpbWVMb2dzUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSFgoOZW52aXJvbm1lbnRfaWQYAyABKAkSFwoPZGVwbG95bWVudF9uYW1lGAQgASgJEhAKCHBvZF9uYW1lGAUgASgJEhEKCWNvbnRhaW5lchgGIAEoCRISCgp0YWlsX2xpbmVzGAcgASgFEhUKDXNpbmNlX3NlY29uZHMYCCABKAMSEgoKc2luY2VfdGltZRgJIAEoCRIQCghwcmV2aW91cxgKIAEoCCKtAQoWR2V0UnVudGltZUxvZ3NSZXNwb25zZRIPCgdjb250ZW50GAEgASgMEhEKCXRydW5jYXRlZBgCIAEoCBIQCghwb2RfbmFtZRgDIAEoCRIPCgdwb2RfdWlkGAQgASgJEhEKCWNvbnRhaW5lchgFIAEoCRISCgpyZWxlYXNlX2lkGAYgASgJEiUKBHBvZHMYByADKAsyFy5wbGF0Zm9ybS52MS5SdW50aW1lUG9kIncKFkxpc3RSdW50aW1lUG9kc1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEhYKDmVudmlyb25tZW50X2lkGAMgASgJEhcKD2RlcGxveW1lbnRfbmFtZRgEIAEoCSJAChdMaXN0UnVudGltZVBvZHNSZXNwb25zZRIlCgRwb2RzGAEgAygLMhcucGxhdGZvcm0udjEuUnVudGltZVBvZCKBBAoTUnVudGltZU1ldHJpY1NhbXBsZRIKCgJpZBgBIAEoCRIUCgx3b3Jrc3BhY2VfaWQYAiABKAkSFgoOYXBwbGljYXRpb25faWQYAyABKAkSEgoKcmVsZWFzZV9pZBgEIAEoCRISCgpnZW5lcmF0aW9uGAUgASgDEg8KB3BvZF91aWQYBiABKAkSFgoOY3B1X25hbm9fY29yZXMYByABKAMSGQoRY3B1X3dpbmRvd19taWxsaXMYCCABKAMSIAoYbWVtb3J5X3dvcmtpbmdfc2V0X2J5dGVzGAkgASgDEhQKDGNvbGxlY3RlZF9hdBgKIAEoCRIlChhuZXR3b3JrX3J4X2J5dGVzX3Blcl9zZWMYCyABKANIAIgBARIlChhuZXR3b3JrX3R4X2J5dGVzX3Blcl9zZWMYDCABKANIAYgBARIkChdkaXNrX3JlYWRfYnl0ZXNfcGVyX3NlYxgNIAEoA0gCiAEBEiUKGGRpc2tfd3JpdGVfYnl0ZXNfcGVyX3NlYxgOIAEoA0gDiAEBQhsKGV9uZXR3b3JrX3J4X2J5dGVzX3Blcl9zZWNCGwoZX25ldHdvcmtfdHhfYnl0ZXNfcGVyX3NlY0IaChhfZGlza19yZWFkX2J5dGVzX3Blcl9zZWNCGwoZX2Rpc2tfd3JpdGVfYnl0ZXNfcGVyX3NlYyKXAQoYR2V0UnVudGltZU1ldHJpY3NSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRINCgVzaW5jZRgDIAEoCRINCgV1bnRpbBgEIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgFIAEoCRIXCg9kZXBsb3ltZW50X25hbWUYBiABKAkiTgoZR2V0UnVudGltZU1ldHJpY3NSZXNwb25zZRIxCgdzYW1wbGVzGAEgAygLMiAucGxhdGZvcm0udjEuUnVudGltZU1ldHJpY1NhbXBsZSLtAgoYUHJvbW90ZURlcGxveW1lbnRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIdChVzb3VyY2VfZW52aXJvbm1lbnRfaWQYAyABKAkSHQoVdGFyZ2V0X2Vudmlyb25tZW50X2lkGAQgASgJEhkKEXNvdXJjZV9yZWxlYXNlX2lkGAUgASgJEh8KF3J1bnRpbWVfY29uZmlnX3JldmlzaW9uGAYgASgDEiAKGGV4cGVjdGVkX3BvbGljeV9yZXZpc2lvbhgHIAEoAxIuCghleHBlY3RlZBgIIAEoCzIcLnBsYXRmb3JtLnYxLkV4cGVjdGVkUnVudGltZRIXCg9pZGVtcG90ZW5jeV9rZXkYCSABKAkSHgoWc291cmNlX2RlcGxveW1lbnRfbmFtZRgKIAEoCRIeChZ0YXJnZXRfZGVwbG95bWVudF9uYW1lGAsgASgJIokBChlQcm9tb3RlRGVwbG95bWVudFJlc3BvbnNlEiUKB3JlbGVhc2UYASABKAsyFC5wbGF0Zm9ybS52MS5SZWxlYXNlEjMKCW9wZXJhdGlvbhgCIAEoCzIgLnBsYXRmb3JtLnYxLkRlcGxveW1lbnRPcGVyYXRpb24SEAoIcmVwbGF5ZWQYAyABKAgyrwgKEURlcGxveW1lbnRTZXJ2aWNlEmIKEVByZXZpZXdEZXBsb3ltZW50EiUucGxhdGZvcm0udjEuUHJldmlld0RlcGxveW1lbnRSZXF1ZXN0GiYucGxhdGZvcm0udjEuUHJldmlld0RlcGxveW1lbnRSZXNwb25zZRJfChBDcmVhdGVEZXBsb3ltZW50EiQucGxhdGZvcm0udjEuQ3JlYXRlRGVwbG95bWVudFJlcXVlc3QaJS5wbGF0Zm9ybS52MS5DcmVhdGVEZXBsb3ltZW50UmVzcG9uc2USVgoNR2V0RGVwbG95bWVudBIhLnBsYXRmb3JtLnYxLkdldERlcGxveW1lbnRSZXF1ZXN0GiIucGxhdGZvcm0udjEuR2V0RGVwbG95bWVudFJlc3BvbnNlElwKD0xpc3REZXBsb3ltZW50cxIjLnBsYXRmb3JtLnYxLkxpc3REZXBsb3ltZW50c1JlcXVlc3QaJC5wbGF0Zm9ybS52MS5MaXN0RGVwbG95bWVudHNSZXNwb25zZRJfChBHZXRSdW50aW1lU3RhdHVzEiQucGxhdGZvcm0udjEuR2V0UnVudGltZVN0YXR1c1JlcXVlc3QaJS5wbGF0Zm9ybS52MS5HZXRSdW50aW1lU3RhdHVzUmVzcG9uc2USZQoSUm9sbGJhY2tEZXBsb3ltZW50EiYucGxhdGZvcm0udjEuUm9sbGJhY2tEZXBsb3ltZW50UmVxdWVzdBonLnBsYXRmb3JtLnYxLlJvbGxiYWNrRGVwbG95bWVudFJlc3BvbnNlElYKDUNoYW5nZVJ1bnRpbWUSIS5wbGF0Zm9ybS52MS5DaGFuZ2VSdW50aW1lUmVxdWVzdBoiLnBsYXRmb3JtLnYxLkNoYW5nZVJ1bnRpbWVSZXNwb25zZRJZCg5HZXRSdW50aW1lTG9ncxIiLnBsYXRmb3JtLnYxLkdldFJ1bnRpbWVMb2dzUmVxdWVzdBojLnBsYXRmb3JtLnYxLkdldFJ1bnRpbWVMb2dzUmVzcG9uc2USXAoPTGlzdFJ1bnRpbWVQb2RzEiMucGxhdGZvcm0udjEuTGlzdFJ1bnRpbWVQb2RzUmVxdWVzdBokLnBsYXRmb3JtLnYxLkxpc3RSdW50aW1lUG9kc1Jlc3BvbnNlEmIKEUdldFJ1bnRpbWVNZXRyaWNzEiUucGxhdGZvcm0udjEuR2V0UnVudGltZU1ldHJpY3NSZXF1ZXN0GiYucGxhdGZvcm0udjEuR2V0UnVudGltZU1ldHJpY3NSZXNwb25zZRJiChFQcm9tb3RlRGVwbG95bWVudBIlLnBsYXRmb3JtLnYxLlByb21vdGVEZXBsb3ltZW50UmVxdWVzdBomLnBsYXRmb3JtLnYxLlByb21vdGVEZXBsb3ltZW50UmVzcG9uc2VCOlo4Z2l0aHViLmNvbS95dW1tZS1kZXYveXVtbWUvZ2VuL2dvL3BsYXRmb3JtL3YxO3BsYXRmb3JtdjFiBnByb3RvMw");
+  fileDesc("ChxwbGF0Zm9ybS92MS9kZXBsb3ltZW50LnByb3RvEgtwbGF0Zm9ybS52MSJaCg9FeHBlY3RlZFJ1bnRpbWUSEgoKZ2VuZXJhdGlvbhgBIAEoAxIaChJzZXJ2aW5nX3JlbGVhc2VfaWQYAiABKAkSFwoPY29uZmlnX3JldmlzaW9uGAMgASgDInoKCVBsYWNlbWVudBISCgpjbHVzdGVyX2lkGAEgASgJEhcKD3BvbGljeV9yZXZpc2lvbhgCIAEoAxIUCgxydW50aW1lX3R5cGUYAyABKAkSFgoOZGVmYXVsdF9kb21haW4YBCABKAkSEgoKY3JlYXRlZF9hdBgFIAEoCSK0AQoPUmVsZWFzZUFydGlmYWN0EgoKAmlkGAEgASgJEhMKC3JlZ2lzdHJ5X2lkGAIgASgJEhIKCnJlcG9zaXRvcnkYAyABKAkSDgoGZGlnZXN0GAQgASgJEhAKCHBsYXRmb3JtGAUgASgJEhEKCWltYWdlX3JlZhgGIAEoCRILCgN0YWcYByABKAkSEgoKZ2l0X2JyYW5jaBgIIAEoCRIWCg5naXRfY29tbWl0X3NoYRgJIAEoCSKVAwoHUmVsZWFzZRIKCgJpZBgBIAEoCRIUCgx3b3Jrc3BhY2VfaWQYAiABKAkSFgoOYXBwbGljYXRpb25faWQYAyABKAkSLgoIYXJ0aWZhY3QYBCABKAsyHC5wbGF0Zm9ybS52MS5SZWxlYXNlQXJ0aWZhY3QSHwoXcnVudGltZV9jb25maWdfcmV2aXNpb24YBSABKAMSKQoJcGxhY2VtZW50GAYgASgLMhYucGxhdGZvcm0udjEuUGxhY2VtZW50Eg8KB2RvbWFpbnMYByADKAkSGwoTcHJldmlvdXNfc2VydmluZ19pZBgIIAEoCRITCgtyb2xsYmFja19vZhgJIAEoCRIOCgZzb3VyY2UYCiABKAkSEAoIYWN0b3JfaWQYCyABKAkSEgoKY3JlYXRlZF9hdBgMIAEoCRIQCghyZXBsaWNhcxgNIAEoBRIWCg5lbnZpcm9ubWVudF9pZBgOIAEoCRIYChBlbnZpcm9ubWVudF9zbHVnGA8gASgJEhcKD2RlcGxveW1lbnRfbmFtZRgQIAEoCSLVAgoTRGVwbG95bWVudE9wZXJhdGlvbhIKCgJpZBgBIAEoCRIUCgx3b3Jrc3BhY2VfaWQYAiABKAkSFgoOYXBwbGljYXRpb25faWQYAyABKAkSEgoKcmVsZWFzZV9pZBgEIAEoCRISCgpnZW5lcmF0aW9uGAUgASgDEg4KBmFjdGlvbhgGIAEoCRINCgVzdGF0ZRgHIAEoCRIOCgZhY3RpdmUYCCABKAgSEAoIYWN0b3JfaWQYCSABKAkSEgoKZXJyb3JfY29kZRgKIAEoCRITCgtyZWNvdmVyeV9vZhgLIAEoCRISCgpjcmVhdGVkX2F0GAwgASgJEhMKC2ZpbmlzaGVkX2F0GA0gASgJEhYKDmVudmlyb25tZW50X2lkGA4gASgJEhgKEGVudmlyb25tZW50X3NsdWcYDyABKAkSFwoPZGVwbG95bWVudF9uYW1lGBAgASgJImgKCkRlcGxveW1lbnQSJQoHcmVsZWFzZRgBIAEoCzIULnBsYXRmb3JtLnYxLlJlbGVhc2USMwoJb3BlcmF0aW9uGAIgASgLMiAucGxhdGZvcm0udjEuRGVwbG95bWVudE9wZXJhdGlvbiLGAwoNUnVudGltZVN0YXR1cxIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSEgoKZ2VuZXJhdGlvbhgDIAEoAxIVCg1kZXNpcmVkX3N0YXRlGAQgASgJEhoKEmRlc2lyZWRfcmVsZWFzZV9pZBgFIAEoCRIaChJzZXJ2aW5nX3JlbGVhc2VfaWQYBiABKAkSGgoSc2VydmluZ19nZW5lcmF0aW9uGAcgASgDEhsKE29ic2VydmVkX2dlbmVyYXRpb24YCCABKAMSFgoOb2JzZXJ2ZWRfc3RhdGUYCSABKAkSGwoTYWN0aXZlX29wZXJhdGlvbl9pZBgKIAEoCRIYChBsYXN0X29ic2VydmVkX2F0GAsgASgJEh8KF3NlcnZpbmdfY29uZmlnX3JldmlzaW9uGAwgASgDEhgKEGRlc2lyZWRfcmVwbGljYXMYDSABKAUSFgoOcmVhZHlfcmVwbGljYXMYDiABKAUSFgoOZW52aXJvbm1lbnRfaWQYDyABKAkSGAoQZW52aXJvbm1lbnRfc2x1ZxgQIAEoCRIXCg9kZXBsb3ltZW50X25hbWUYESABKAkixAIKGFByZXZpZXdEZXBsb3ltZW50UmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSEwoLYXJ0aWZhY3RfaWQYAyABKAkSHwoXcnVudGltZV9jb25maWdfcmV2aXNpb24YBCABKAMSIAoYZXhwZWN0ZWRfcG9saWN5X3JldmlzaW9uGAUgASgDEi4KCGV4cGVjdGVkGAYgASgLMhwucGxhdGZvcm0udjEuRXhwZWN0ZWRSdW50aW1lEhkKEXRhcmdldF9yZWxlYXNlX2lkGAcgASgJEhEKCWltYWdlX3JlZhgIIAEoCRITCgtyZWdpc3RyeV9pZBgJIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgKIAEoCRIXCg9kZXBsb3ltZW50X25hbWUYCyABKAki4QEKGVByZXZpZXdEZXBsb3ltZW50UmVzcG9uc2USFwoPYXJ0aWZhY3RfZGlnZXN0GAEgASgJEhAKCHBsYXRmb3JtGAIgASgJEh8KF3J1bnRpbWVfY29uZmlnX3JldmlzaW9uGAMgASgDEg8KB2RvbWFpbnMYBCADKAkSEgoKdGxzX3N0YXR1cxgFIAEoCRIRCglpbWFnZV9yZWYYBiABKAkSFAoMYXJ0aWZhY3RfdGFnGAcgASgJEhIKCmdpdF9icmFuY2gYCCABKAkSFgoOZ2l0X2NvbW1pdF9zaGEYCSABKAkiwQIKF0NyZWF0ZURlcGxveW1lbnRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRITCgthcnRpZmFjdF9pZBgDIAEoCRIfChdydW50aW1lX2NvbmZpZ19yZXZpc2lvbhgEIAEoAxIgChhleHBlY3RlZF9wb2xpY3lfcmV2aXNpb24YBSABKAMSLgoIZXhwZWN0ZWQYBiABKAsyHC5wbGF0Zm9ybS52MS5FeHBlY3RlZFJ1bnRpbWUSFwoPaWRlbXBvdGVuY3lfa2V5GAcgASgJEhEKCWltYWdlX3JlZhgIIAEoCRITCgtyZWdpc3RyeV9pZBgJIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgKIAEoCRIXCg9kZXBsb3ltZW50X25hbWUYCyABKAkiRwoYQ3JlYXRlRGVwbG95bWVudFJlc3BvbnNlEisKCmRlcGxveW1lbnQYASABKAsyFy5wbGF0Zm9ybS52MS5EZXBsb3ltZW50IloKFEdldERlcGxveW1lbnRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIUCgxvcGVyYXRpb25faWQYAyABKAkiRAoVR2V0RGVwbG95bWVudFJlc3BvbnNlEisKCmRlcGxveW1lbnQYASABKAsyFy5wbGF0Zm9ybS52MS5EZXBsb3ltZW50IpYBChZMaXN0RGVwbG95bWVudHNSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRINCgVsaW1pdBgDIAEoBRIOCgZjdXJzb3IYBCABKAkSFgoOZW52aXJvbm1lbnRfaWQYBSABKAkSFwoPZGVwbG95bWVudF9uYW1lGAYgASgJIlwKF0xpc3REZXBsb3ltZW50c1Jlc3BvbnNlEiwKC2RlcGxveW1lbnRzGAEgAygLMhcucGxhdGZvcm0udjEuRGVwbG95bWVudBITCgtuZXh0X2N1cnNvchgCIAEoCSJ4ChdHZXRSdW50aW1lU3RhdHVzUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSFgoOZW52aXJvbm1lbnRfaWQYAyABKAkSFwoPZGVwbG95bWVudF9uYW1lGAQgASgJIkYKGEdldFJ1bnRpbWVTdGF0dXNSZXNwb25zZRIqCgZzdGF0dXMYASABKAsyGi5wbGF0Zm9ybS52MS5SdW50aW1lU3RhdHVzIoACChlSb2xsYmFja0RlcGxveW1lbnRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIZChF0YXJnZXRfcmVsZWFzZV9pZBgDIAEoCRIgChhleHBlY3RlZF9wb2xpY3lfcmV2aXNpb24YBCABKAMSLgoIZXhwZWN0ZWQYBSABKAsyHC5wbGF0Zm9ybS52MS5FeHBlY3RlZFJ1bnRpbWUSFwoPaWRlbXBvdGVuY3lfa2V5GAYgASgJEhYKDmVudmlyb25tZW50X2lkGAcgASgJEhcKD2RlcGxveW1lbnRfbmFtZRgIIAEoCSJJChpSb2xsYmFja0RlcGxveW1lbnRSZXNwb25zZRIrCgpkZXBsb3ltZW50GAEgASgLMhcucGxhdGZvcm0udjEuRGVwbG95bWVudCLOAQoUQ2hhbmdlUnVudGltZVJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAIgASgJEg4KBmFjdGlvbhgDIAEoCRIuCghleHBlY3RlZBgEIAEoCzIcLnBsYXRmb3JtLnYxLkV4cGVjdGVkUnVudGltZRIXCg9pZGVtcG90ZW5jeV9rZXkYBSABKAkSFgoOZW52aXJvbm1lbnRfaWQYBiABKAkSFwoPZGVwbG95bWVudF9uYW1lGAcgASgJIkQKFUNoYW5nZVJ1bnRpbWVSZXNwb25zZRIrCgpkZXBsb3ltZW50GAEgASgLMhcucGxhdGZvcm0udjEuRGVwbG95bWVudCLjBgoKUnVudGltZVBvZBIMCgRuYW1lGAEgASgJEgsKA3VpZBgCIAEoCRINCgVwaGFzZRgDIAEoCRINCgVyZWFkeRgEIAEoCBIVCg1yZXN0YXJ0X2NvdW50GAUgASgFEhEKCWNvbnRhaW5lchgGIAEoCRISCgpyZWxlYXNlX2lkGAcgASgJEhIKCnN0YXJ0ZWRfYXQYCCABKAkSEQoJbm9kZV9uYW1lGAkgASgJEgwKBHpvbmUYCiABKAkSDgoGcG9kX2lwGAsgASgJEg8KB2hvc3RfaXAYDCABKAkSDQoFaW1hZ2UYDSABKAkSEAoIaW1hZ2VfaWQYDiABKAkSEAoIZGVsZXRpbmcYDyABKAgSFwoPc2VydmluZ190cmFmZmljGBAgASgIEhIKCmdlbmVyYXRpb24YESABKAkSFQoNc3RhdHVzX3JlYXNvbhgSIAEoCRIWCg5zdGF0dXNfbWVzc2FnZRgTIAEoCRIfChdsYXN0X3Rlcm1pbmF0aW9uX3JlYXNvbhgUIAEoCRIiChpsYXN0X3Rlcm1pbmF0aW9uX2V4aXRfY29kZRgVIAEoBRIaChJsYXN0X3Rlcm1pbmF0ZWRfYXQYFiABKAkSEgoKY3JlYXRlZF9hdBgXIAEoCRIZChFjcHVfcmVxdWVzdF9taWxsaRgYIAEoAxIXCg9jcHVfbGltaXRfbWlsbGkYGSABKAMSGgoSbWVtb3J5X3JlcXVlc3RfbWliGBogASgDEhgKEG1lbW9yeV9saW1pdF9taWIYGyABKAMSHAoPY3B1X3VzYWdlX21pbGxpGBwgASgDSACIAQESJQoYbWVtb3J5X3dvcmtpbmdfc2V0X2J5dGVzGB0gASgDSAGIAQESHAoUbWV0cmljc19jb2xsZWN0ZWRfYXQYHiABKAkSNAoKY29uZGl0aW9ucxgfIAMoCzIgLnBsYXRmb3JtLnYxLlJ1bnRpbWVQb2RDb25kaXRpb24SNAoKY29udGFpbmVycxggIAMoCzIgLnBsYXRmb3JtLnYxLlJ1bnRpbWVQb2RDb250YWluZXISGgoSaXNfY3VycmVudF9yZWxlYXNlGCEgASgIQhIKEF9jcHVfdXNhZ2VfbWlsbGlCGwoZX21lbW9yeV93b3JraW5nX3NldF9ieXRlcyJyChNSdW50aW1lUG9kQ29uZGl0aW9uEgwKBHR5cGUYASABKAkSDgoGc3RhdHVzGAIgASgJEg4KBnJlYXNvbhgDIAEoCRIPCgdtZXNzYWdlGAQgASgJEhwKFGxhc3RfdHJhbnNpdGlvbl90aW1lGAUgASgJIpUCChNSdW50aW1lUG9kQ29udGFpbmVyEgwKBG5hbWUYASABKAkSDAoEaW5pdBgCIAEoCBINCgVyZWFkeRgDIAEoCBIVCg1yZXN0YXJ0X2NvdW50GAQgASgFEg0KBWltYWdlGAUgASgJEhAKCGltYWdlX2lkGAYgASgJEg0KBXN0YXRlGAcgASgJEhQKDHN0YXRlX3JlYXNvbhgIIAEoCRIVCg1zdGF0ZV9tZXNzYWdlGAkgASgJEh8KF2xhc3RfdGVybWluYXRpb25fcmVhc29uGAogASgJEiIKGmxhc3RfdGVybWluYXRpb25fZXhpdF9jb2RlGAsgASgFEhoKEmxhc3RfdGVybWluYXRlZF9hdBgMIAEoCSK3AQoPUnVudGltZVBvZEV2ZW50EgwKBHR5cGUYASABKAkSDgoGcmVhc29uGAIgASgJEg8KB21lc3NhZ2UYAyABKAkSDQoFY291bnQYBCABKAUSFwoPZmlyc3RfdGltZXN0YW1wGAUgASgJEhYKDmxhc3RfdGltZXN0YW1wGAYgASgJEhgKEHNvdXJjZV9jb21wb25lbnQYByABKAkSGwoTaW52b2x2ZWRfZmllbGRfcGF0aBgIIAEoCSLsAQoVR2V0UnVudGltZUxvZ3NSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgDIAEoCRIXCg9kZXBsb3ltZW50X25hbWUYBCABKAkSEAoIcG9kX25hbWUYBSABKAkSEQoJY29udGFpbmVyGAYgASgJEhIKCnRhaWxfbGluZXMYByABKAUSFQoNc2luY2Vfc2Vjb25kcxgIIAEoAxISCgpzaW5jZV90aW1lGAkgASgJEhAKCHByZXZpb3VzGAogASgIIq0BChZHZXRSdW50aW1lTG9nc1Jlc3BvbnNlEg8KB2NvbnRlbnQYASABKAwSEQoJdHJ1bmNhdGVkGAIgASgIEhAKCHBvZF9uYW1lGAMgASgJEg8KB3BvZF91aWQYBCABKAkSEQoJY29udGFpbmVyGAUgASgJEhIKCnJlbGVhc2VfaWQYBiABKAkSJQoEcG9kcxgHIAMoCzIXLnBsYXRmb3JtLnYxLlJ1bnRpbWVQb2QidwoWTGlzdFJ1bnRpbWVQb2RzUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSFgoOZW52aXJvbm1lbnRfaWQYAyABKAkSFwoPZGVwbG95bWVudF9uYW1lGAQgASgJIrkBChdMaXN0UnVudGltZVBvZHNSZXNwb25zZRIlCgRwb2RzGAEgAygLMhcucGxhdGZvcm0udjEuUnVudGltZVBvZBISCgpjbHVzdGVyX2lkGAIgASgJEhQKDGNsdXN0ZXJfbmFtZRgDIAEoCRIVCg13b3JrbG9hZF9uYW1lGAQgASgJEhoKEnNlcnZpbmdfcmVsZWFzZV9pZBgFIAEoCRIaChJkZXNpcmVkX3JlbGVhc2VfaWQYBiABKAkinQEKG0xpc3RSdW50aW1lUG9kRXZlbnRzUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSFgoOZW52aXJvbm1lbnRfaWQYAyABKAkSFwoPZGVwbG95bWVudF9uYW1lGAQgASgJEhAKCHBvZF9uYW1lGAUgASgJEg0KBWxpbWl0GAYgASgFIoIBChxMaXN0UnVudGltZVBvZEV2ZW50c1Jlc3BvbnNlEhAKCHBvZF9uYW1lGAEgASgJEg8KB3BvZF91aWQYAiABKAkSLAoGZXZlbnRzGAMgAygLMhwucGxhdGZvcm0udjEuUnVudGltZVBvZEV2ZW50EhEKCXRydW5jYXRlZBgEIAEoCCKcAQoYUmVzdGFydFJ1bnRpbWVQb2RSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIWCg5lbnZpcm9ubWVudF9pZBgDIAEoCRIXCg9kZXBsb3ltZW50X25hbWUYBCABKAkSEAoIcG9kX25hbWUYBSABKAkSDwoHcG9kX3VpZBgGIAEoCSI+ChlSZXN0YXJ0UnVudGltZVBvZFJlc3BvbnNlEhAKCHBvZF9uYW1lGAEgASgJEg8KB3BvZF91aWQYAiABKAkigQQKE1J1bnRpbWVNZXRyaWNTYW1wbGUSCgoCaWQYASABKAkSFAoMd29ya3NwYWNlX2lkGAIgASgJEhYKDmFwcGxpY2F0aW9uX2lkGAMgASgJEhIKCnJlbGVhc2VfaWQYBCABKAkSEgoKZ2VuZXJhdGlvbhgFIAEoAxIPCgdwb2RfdWlkGAYgASgJEhYKDmNwdV9uYW5vX2NvcmVzGAcgASgDEhkKEWNwdV93aW5kb3dfbWlsbGlzGAggASgDEiAKGG1lbW9yeV93b3JraW5nX3NldF9ieXRlcxgJIAEoAxIUCgxjb2xsZWN0ZWRfYXQYCiABKAkSJQoYbmV0d29ya19yeF9ieXRlc19wZXJfc2VjGAsgASgDSACIAQESJQoYbmV0d29ya190eF9ieXRlc19wZXJfc2VjGAwgASgDSAGIAQESJAoXZGlza19yZWFkX2J5dGVzX3Blcl9zZWMYDSABKANIAogBARIlChhkaXNrX3dyaXRlX2J5dGVzX3Blcl9zZWMYDiABKANIA4gBAUIbChlfbmV0d29ya19yeF9ieXRlc19wZXJfc2VjQhsKGV9uZXR3b3JrX3R4X2J5dGVzX3Blcl9zZWNCGgoYX2Rpc2tfcmVhZF9ieXRlc19wZXJfc2VjQhsKGV9kaXNrX3dyaXRlX2J5dGVzX3Blcl9zZWMiqAEKGEdldFJ1bnRpbWVNZXRyaWNzUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSFgoOYXBwbGljYXRpb25faWQYAiABKAkSDQoFc2luY2UYAyABKAkSDQoFdW50aWwYBCABKAkSFgoOZW52aXJvbm1lbnRfaWQYBSABKAkSFwoPZGVwbG95bWVudF9uYW1lGAYgASgJEg8KB3BvZF91aWQYByABKAkiTgoZR2V0UnVudGltZU1ldHJpY3NSZXNwb25zZRIxCgdzYW1wbGVzGAEgAygLMiAucGxhdGZvcm0udjEuUnVudGltZU1ldHJpY1NhbXBsZSLtAgoYUHJvbW90ZURlcGxveW1lbnRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIWCg5hcHBsaWNhdGlvbl9pZBgCIAEoCRIdChVzb3VyY2VfZW52aXJvbm1lbnRfaWQYAyABKAkSHQoVdGFyZ2V0X2Vudmlyb25tZW50X2lkGAQgASgJEhkKEXNvdXJjZV9yZWxlYXNlX2lkGAUgASgJEh8KF3J1bnRpbWVfY29uZmlnX3JldmlzaW9uGAYgASgDEiAKGGV4cGVjdGVkX3BvbGljeV9yZXZpc2lvbhgHIAEoAxIuCghleHBlY3RlZBgIIAEoCzIcLnBsYXRmb3JtLnYxLkV4cGVjdGVkUnVudGltZRIXCg9pZGVtcG90ZW5jeV9rZXkYCSABKAkSHgoWc291cmNlX2RlcGxveW1lbnRfbmFtZRgKIAEoCRIeChZ0YXJnZXRfZGVwbG95bWVudF9uYW1lGAsgASgJIokBChlQcm9tb3RlRGVwbG95bWVudFJlc3BvbnNlEiUKB3JlbGVhc2UYASABKAsyFC5wbGF0Zm9ybS52MS5SZWxlYXNlEjMKCW9wZXJhdGlvbhgCIAEoCzIgLnBsYXRmb3JtLnYxLkRlcGxveW1lbnRPcGVyYXRpb24SEAoIcmVwbGF5ZWQYAyABKAgygAoKEURlcGxveW1lbnRTZXJ2aWNlEmIKEVByZXZpZXdEZXBsb3ltZW50EiUucGxhdGZvcm0udjEuUHJldmlld0RlcGxveW1lbnRSZXF1ZXN0GiYucGxhdGZvcm0udjEuUHJldmlld0RlcGxveW1lbnRSZXNwb25zZRJfChBDcmVhdGVEZXBsb3ltZW50EiQucGxhdGZvcm0udjEuQ3JlYXRlRGVwbG95bWVudFJlcXVlc3QaJS5wbGF0Zm9ybS52MS5DcmVhdGVEZXBsb3ltZW50UmVzcG9uc2USVgoNR2V0RGVwbG95bWVudBIhLnBsYXRmb3JtLnYxLkdldERlcGxveW1lbnRSZXF1ZXN0GiIucGxhdGZvcm0udjEuR2V0RGVwbG95bWVudFJlc3BvbnNlElwKD0xpc3REZXBsb3ltZW50cxIjLnBsYXRmb3JtLnYxLkxpc3REZXBsb3ltZW50c1JlcXVlc3QaJC5wbGF0Zm9ybS52MS5MaXN0RGVwbG95bWVudHNSZXNwb25zZRJfChBHZXRSdW50aW1lU3RhdHVzEiQucGxhdGZvcm0udjEuR2V0UnVudGltZVN0YXR1c1JlcXVlc3QaJS5wbGF0Zm9ybS52MS5HZXRSdW50aW1lU3RhdHVzUmVzcG9uc2USZQoSUm9sbGJhY2tEZXBsb3ltZW50EiYucGxhdGZvcm0udjEuUm9sbGJhY2tEZXBsb3ltZW50UmVxdWVzdBonLnBsYXRmb3JtLnYxLlJvbGxiYWNrRGVwbG95bWVudFJlc3BvbnNlElYKDUNoYW5nZVJ1bnRpbWUSIS5wbGF0Zm9ybS52MS5DaGFuZ2VSdW50aW1lUmVxdWVzdBoiLnBsYXRmb3JtLnYxLkNoYW5nZVJ1bnRpbWVSZXNwb25zZRJZCg5HZXRSdW50aW1lTG9ncxIiLnBsYXRmb3JtLnYxLkdldFJ1bnRpbWVMb2dzUmVxdWVzdBojLnBsYXRmb3JtLnYxLkdldFJ1bnRpbWVMb2dzUmVzcG9uc2USXAoPTGlzdFJ1bnRpbWVQb2RzEiMucGxhdGZvcm0udjEuTGlzdFJ1bnRpbWVQb2RzUmVxdWVzdBokLnBsYXRmb3JtLnYxLkxpc3RSdW50aW1lUG9kc1Jlc3BvbnNlEmsKFExpc3RSdW50aW1lUG9kRXZlbnRzEigucGxhdGZvcm0udjEuTGlzdFJ1bnRpbWVQb2RFdmVudHNSZXF1ZXN0GikucGxhdGZvcm0udjEuTGlzdFJ1bnRpbWVQb2RFdmVudHNSZXNwb25zZRJiChFSZXN0YXJ0UnVudGltZVBvZBIlLnBsYXRmb3JtLnYxLlJlc3RhcnRSdW50aW1lUG9kUmVxdWVzdBomLnBsYXRmb3JtLnYxLlJlc3RhcnRSdW50aW1lUG9kUmVzcG9uc2USYgoRR2V0UnVudGltZU1ldHJpY3MSJS5wbGF0Zm9ybS52MS5HZXRSdW50aW1lTWV0cmljc1JlcXVlc3QaJi5wbGF0Zm9ybS52MS5HZXRSdW50aW1lTWV0cmljc1Jlc3BvbnNlEmIKEVByb21vdGVEZXBsb3ltZW50EiUucGxhdGZvcm0udjEuUHJvbW90ZURlcGxveW1lbnRSZXF1ZXN0GiYucGxhdGZvcm0udjEuUHJvbW90ZURlcGxveW1lbnRSZXNwb25zZUI6WjhnaXRodWIuY29tL3l1bW1lLWRldi95dW1tZS9nZW4vZ28vcGxhdGZvcm0vdjE7cGxhdGZvcm12MWIGcHJvdG8z");
 
 /**
  * @generated from message platform.v1.ExpectedRuntime
@@ -997,6 +997,136 @@ export type RuntimePod = Message<"platform.v1.RuntimePod"> & {
    * @generated from field: string started_at = 8;
    */
   startedAt: string;
+
+  /**
+   * @generated from field: string node_name = 9;
+   */
+  nodeName: string;
+
+  /**
+   * @generated from field: string zone = 10;
+   */
+  zone: string;
+
+  /**
+   * @generated from field: string pod_ip = 11;
+   */
+  podIp: string;
+
+  /**
+   * @generated from field: string host_ip = 12;
+   */
+  hostIp: string;
+
+  /**
+   * @generated from field: string image = 13;
+   */
+  image: string;
+
+  /**
+   * @generated from field: string image_id = 14;
+   */
+  imageId: string;
+
+  /**
+   * @generated from field: bool deleting = 15;
+   */
+  deleting: boolean;
+
+  /**
+   * @generated from field: bool serving_traffic = 16;
+   */
+  servingTraffic: boolean;
+
+  /**
+   * @generated from field: string generation = 17;
+   */
+  generation: string;
+
+  /**
+   * @generated from field: string status_reason = 18;
+   */
+  statusReason: string;
+
+  /**
+   * @generated from field: string status_message = 19;
+   */
+  statusMessage: string;
+
+  /**
+   * @generated from field: string last_termination_reason = 20;
+   */
+  lastTerminationReason: string;
+
+  /**
+   * @generated from field: int32 last_termination_exit_code = 21;
+   */
+  lastTerminationExitCode: number;
+
+  /**
+   * @generated from field: string last_terminated_at = 22;
+   */
+  lastTerminatedAt: string;
+
+  /**
+   * @generated from field: string created_at = 23;
+   */
+  createdAt: string;
+
+  /**
+   * @generated from field: int64 cpu_request_milli = 24;
+   */
+  cpuRequestMilli: bigint;
+
+  /**
+   * @generated from field: int64 cpu_limit_milli = 25;
+   */
+  cpuLimitMilli: bigint;
+
+  /**
+   * @generated from field: int64 memory_request_mib = 26;
+   */
+  memoryRequestMib: bigint;
+
+  /**
+   * @generated from field: int64 memory_limit_mib = 27;
+   */
+  memoryLimitMib: bigint;
+
+  /**
+   * Usage samples may be absent when the metrics pipeline has no data yet;
+   * unset stays unset instead of being fabricated as zero.
+   *
+   * @generated from field: optional int64 cpu_usage_milli = 28;
+   */
+  cpuUsageMilli?: bigint | undefined;
+
+  /**
+   * @generated from field: optional int64 memory_working_set_bytes = 29;
+   */
+  memoryWorkingSetBytes?: bigint | undefined;
+
+  /**
+   * @generated from field: string metrics_collected_at = 30;
+   */
+  metricsCollectedAt: string;
+
+  /**
+   * @generated from field: repeated platform.v1.RuntimePodCondition conditions = 31;
+   */
+  conditions: RuntimePodCondition[];
+
+  /**
+   * @generated from field: repeated platform.v1.RuntimePodContainer containers = 32;
+   */
+  containers: RuntimePodContainer[];
+
+  /**
+   * True when the pod runs the currently serving release image.
+   *
+   * @generated from field: bool is_current_release = 33;
+   */
+  isCurrentRelease: boolean;
 };
 
 /**
@@ -1005,6 +1135,173 @@ export type RuntimePod = Message<"platform.v1.RuntimePod"> & {
  */
 export const RuntimePodSchema: GenMessage<RuntimePod> = /*@__PURE__*/
   messageDesc(file_platform_v1_deployment, 21);
+
+/**
+ * One Kubernetes pod condition (e.g. Ready, ContainersReady) with its status text.
+ *
+ * @generated from message platform.v1.RuntimePodCondition
+ */
+export type RuntimePodCondition = Message<"platform.v1.RuntimePodCondition"> & {
+  /**
+   * @generated from field: string type = 1;
+   */
+  type: string;
+
+  /**
+   * @generated from field: string status = 2;
+   */
+  status: string;
+
+  /**
+   * @generated from field: string reason = 3;
+   */
+  reason: string;
+
+  /**
+   * @generated from field: string message = 4;
+   */
+  message: string;
+
+  /**
+   * @generated from field: string last_transition_time = 5;
+   */
+  lastTransitionTime: string;
+};
+
+/**
+ * Describes the message platform.v1.RuntimePodCondition.
+ * Use `create(RuntimePodConditionSchema)` to create a new message.
+ */
+export const RuntimePodConditionSchema: GenMessage<RuntimePodCondition> = /*@__PURE__*/
+  messageDesc(file_platform_v1_deployment, 22);
+
+/**
+ * One container (or init container) inside a runtime pod with its state summary.
+ *
+ * @generated from message platform.v1.RuntimePodContainer
+ */
+export type RuntimePodContainer = Message<"platform.v1.RuntimePodContainer"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: bool init = 2;
+   */
+  init: boolean;
+
+  /**
+   * @generated from field: bool ready = 3;
+   */
+  ready: boolean;
+
+  /**
+   * @generated from field: int32 restart_count = 4;
+   */
+  restartCount: number;
+
+  /**
+   * @generated from field: string image = 5;
+   */
+  image: string;
+
+  /**
+   * @generated from field: string image_id = 6;
+   */
+  imageId: string;
+
+  /**
+   * @generated from field: string state = 7;
+   */
+  state: string;
+
+  /**
+   * @generated from field: string state_reason = 8;
+   */
+  stateReason: string;
+
+  /**
+   * @generated from field: string state_message = 9;
+   */
+  stateMessage: string;
+
+  /**
+   * @generated from field: string last_termination_reason = 10;
+   */
+  lastTerminationReason: string;
+
+  /**
+   * @generated from field: int32 last_termination_exit_code = 11;
+   */
+  lastTerminationExitCode: number;
+
+  /**
+   * @generated from field: string last_terminated_at = 12;
+   */
+  lastTerminatedAt: string;
+};
+
+/**
+ * Describes the message platform.v1.RuntimePodContainer.
+ * Use `create(RuntimePodContainerSchema)` to create a new message.
+ */
+export const RuntimePodContainerSchema: GenMessage<RuntimePodContainer> = /*@__PURE__*/
+  messageDesc(file_platform_v1_deployment, 23);
+
+/**
+ * One Kubernetes event attached to a runtime pod.
+ *
+ * @generated from message platform.v1.RuntimePodEvent
+ */
+export type RuntimePodEvent = Message<"platform.v1.RuntimePodEvent"> & {
+  /**
+   * @generated from field: string type = 1;
+   */
+  type: string;
+
+  /**
+   * @generated from field: string reason = 2;
+   */
+  reason: string;
+
+  /**
+   * @generated from field: string message = 3;
+   */
+  message: string;
+
+  /**
+   * @generated from field: int32 count = 4;
+   */
+  count: number;
+
+  /**
+   * @generated from field: string first_timestamp = 5;
+   */
+  firstTimestamp: string;
+
+  /**
+   * @generated from field: string last_timestamp = 6;
+   */
+  lastTimestamp: string;
+
+  /**
+   * @generated from field: string source_component = 7;
+   */
+  sourceComponent: string;
+
+  /**
+   * @generated from field: string involved_field_path = 8;
+   */
+  involvedFieldPath: string;
+};
+
+/**
+ * Describes the message platform.v1.RuntimePodEvent.
+ * Use `create(RuntimePodEventSchema)` to create a new message.
+ */
+export const RuntimePodEventSchema: GenMessage<RuntimePodEvent> = /*@__PURE__*/
+  messageDesc(file_platform_v1_deployment, 24);
 
 /**
  * Request to fetch runtime logs on demand from the cluster worker.
@@ -1068,7 +1365,7 @@ export type GetRuntimeLogsRequest = Message<"platform.v1.GetRuntimeLogsRequest">
  * Use `create(GetRuntimeLogsRequestSchema)` to create a new message.
  */
 export const GetRuntimeLogsRequestSchema: GenMessage<GetRuntimeLogsRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_deployment, 22);
+  messageDesc(file_platform_v1_deployment, 25);
 
 /**
  * On-demand runtime log payload and the current pod list for the deployment slot.
@@ -1117,7 +1414,7 @@ export type GetRuntimeLogsResponse = Message<"platform.v1.GetRuntimeLogsResponse
  * Use `create(GetRuntimeLogsResponseSchema)` to create a new message.
  */
 export const GetRuntimeLogsResponseSchema: GenMessage<GetRuntimeLogsResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_deployment, 23);
+  messageDesc(file_platform_v1_deployment, 26);
 
 /**
  * Request to list live runtime pods for a deployment slot under runtime:read.
@@ -1151,7 +1448,7 @@ export type ListRuntimePodsRequest = Message<"platform.v1.ListRuntimePodsRequest
  * Use `create(ListRuntimePodsRequestSchema)` to create a new message.
  */
 export const ListRuntimePodsRequestSchema: GenMessage<ListRuntimePodsRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_deployment, 24);
+  messageDesc(file_platform_v1_deployment, 27);
 
 /**
  * Live runtime pods belonging to the target deployment slot.
@@ -1163,6 +1460,31 @@ export type ListRuntimePodsResponse = Message<"platform.v1.ListRuntimePodsRespon
    * @generated from field: repeated platform.v1.RuntimePod pods = 1;
    */
   pods: RuntimePod[];
+
+  /**
+   * @generated from field: string cluster_id = 2;
+   */
+  clusterId: string;
+
+  /**
+   * @generated from field: string cluster_name = 3;
+   */
+  clusterName: string;
+
+  /**
+   * @generated from field: string workload_name = 4;
+   */
+  workloadName: string;
+
+  /**
+   * @generated from field: string serving_release_id = 5;
+   */
+  servingReleaseId: string;
+
+  /**
+   * @generated from field: string desired_release_id = 6;
+   */
+  desiredReleaseId: string;
 };
 
 /**
@@ -1170,7 +1492,153 @@ export type ListRuntimePodsResponse = Message<"platform.v1.ListRuntimePodsRespon
  * Use `create(ListRuntimePodsResponseSchema)` to create a new message.
  */
 export const ListRuntimePodsResponseSchema: GenMessage<ListRuntimePodsResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_deployment, 25);
+  messageDesc(file_platform_v1_deployment, 28);
+
+/**
+ * Request to list Kubernetes events for one runtime pod under runtime:read.
+ *
+ * @generated from message platform.v1.ListRuntimePodEventsRequest
+ */
+export type ListRuntimePodEventsRequest = Message<"platform.v1.ListRuntimePodEventsRequest"> & {
+  /**
+   * @generated from field: string workspace_id = 1;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string application_id = 2;
+   */
+  applicationId: string;
+
+  /**
+   * @generated from field: string environment_id = 3;
+   */
+  environmentId: string;
+
+  /**
+   * @generated from field: string deployment_name = 4;
+   */
+  deploymentName: string;
+
+  /**
+   * @generated from field: string pod_name = 5;
+   */
+  podName: string;
+
+  /**
+   * @generated from field: int32 limit = 6;
+   */
+  limit: number;
+};
+
+/**
+ * Describes the message platform.v1.ListRuntimePodEventsRequest.
+ * Use `create(ListRuntimePodEventsRequestSchema)` to create a new message.
+ */
+export const ListRuntimePodEventsRequestSchema: GenMessage<ListRuntimePodEventsRequest> = /*@__PURE__*/
+  messageDesc(file_platform_v1_deployment, 29);
+
+/**
+ * Kubernetes event list for one runtime pod.
+ *
+ * @generated from message platform.v1.ListRuntimePodEventsResponse
+ */
+export type ListRuntimePodEventsResponse = Message<"platform.v1.ListRuntimePodEventsResponse"> & {
+  /**
+   * @generated from field: string pod_name = 1;
+   */
+  podName: string;
+
+  /**
+   * @generated from field: string pod_uid = 2;
+   */
+  podUid: string;
+
+  /**
+   * @generated from field: repeated platform.v1.RuntimePodEvent events = 3;
+   */
+  events: RuntimePodEvent[];
+
+  /**
+   * @generated from field: bool truncated = 4;
+   */
+  truncated: boolean;
+};
+
+/**
+ * Describes the message platform.v1.ListRuntimePodEventsResponse.
+ * Use `create(ListRuntimePodEventsResponseSchema)` to create a new message.
+ */
+export const ListRuntimePodEventsResponseSchema: GenMessage<ListRuntimePodEventsResponse> = /*@__PURE__*/
+  messageDesc(file_platform_v1_deployment, 30);
+
+/**
+ * Request to restart one runtime pod under deployment:write.
+ *
+ * @generated from message platform.v1.RestartRuntimePodRequest
+ */
+export type RestartRuntimePodRequest = Message<"platform.v1.RestartRuntimePodRequest"> & {
+  /**
+   * @generated from field: string workspace_id = 1;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string application_id = 2;
+   */
+  applicationId: string;
+
+  /**
+   * @generated from field: string environment_id = 3;
+   */
+  environmentId: string;
+
+  /**
+   * @generated from field: string deployment_name = 4;
+   */
+  deploymentName: string;
+
+  /**
+   * @generated from field: string pod_name = 5;
+   */
+  podName: string;
+
+  /**
+   * @generated from field: string pod_uid = 6;
+   */
+  podUid: string;
+};
+
+/**
+ * Describes the message platform.v1.RestartRuntimePodRequest.
+ * Use `create(RestartRuntimePodRequestSchema)` to create a new message.
+ */
+export const RestartRuntimePodRequestSchema: GenMessage<RestartRuntimePodRequest> = /*@__PURE__*/
+  messageDesc(file_platform_v1_deployment, 31);
+
+/**
+ * Result of a single-pod restart.
+ *
+ * @generated from message platform.v1.RestartRuntimePodResponse
+ */
+export type RestartRuntimePodResponse = Message<"platform.v1.RestartRuntimePodResponse"> & {
+  /**
+   * @generated from field: string pod_name = 1;
+   */
+  podName: string;
+
+  /**
+   * @generated from field: string pod_uid = 2;
+   */
+  podUid: string;
+};
+
+/**
+ * Describes the message platform.v1.RestartRuntimePodResponse.
+ * Use `create(RestartRuntimePodResponseSchema)` to create a new message.
+ */
+export const RestartRuntimePodResponseSchema: GenMessage<RestartRuntimePodResponse> = /*@__PURE__*/
+  messageDesc(file_platform_v1_deployment, 32);
 
 /**
  * 基础监控采样点；since/until 为可选 RFC3339 时间，缺省覆盖全部保留窗口（24 小时）。
@@ -1256,9 +1724,11 @@ export type RuntimeMetricSample = Message<"platform.v1.RuntimeMetricSample"> & {
  * Use `create(RuntimeMetricSampleSchema)` to create a new message.
  */
 export const RuntimeMetricSampleSchema: GenMessage<RuntimeMetricSample> = /*@__PURE__*/
-  messageDesc(file_platform_v1_deployment, 26);
+  messageDesc(file_platform_v1_deployment, 33);
 
 /**
+ * pod_uid drills metrics down to a single pod; empty keeps the deployment-wide query.
+ *
  * @generated from message platform.v1.GetRuntimeMetricsRequest
  */
 export type GetRuntimeMetricsRequest = Message<"platform.v1.GetRuntimeMetricsRequest"> & {
@@ -1291,6 +1761,11 @@ export type GetRuntimeMetricsRequest = Message<"platform.v1.GetRuntimeMetricsReq
    * @generated from field: string deployment_name = 6;
    */
   deploymentName: string;
+
+  /**
+   * @generated from field: string pod_uid = 7;
+   */
+  podUid: string;
 };
 
 /**
@@ -1298,7 +1773,7 @@ export type GetRuntimeMetricsRequest = Message<"platform.v1.GetRuntimeMetricsReq
  * Use `create(GetRuntimeMetricsRequestSchema)` to create a new message.
  */
 export const GetRuntimeMetricsRequestSchema: GenMessage<GetRuntimeMetricsRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_deployment, 27);
+  messageDesc(file_platform_v1_deployment, 34);
 
 /**
  * @generated from message platform.v1.GetRuntimeMetricsResponse
@@ -1315,7 +1790,7 @@ export type GetRuntimeMetricsResponse = Message<"platform.v1.GetRuntimeMetricsRe
  * Use `create(GetRuntimeMetricsResponseSchema)` to create a new message.
  */
 export const GetRuntimeMetricsResponseSchema: GenMessage<GetRuntimeMetricsResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_deployment, 28);
+  messageDesc(file_platform_v1_deployment, 35);
 
 /**
  * Promote an existing release from one environment into another: the target
@@ -1393,7 +1868,7 @@ export type PromoteDeploymentRequest = Message<"platform.v1.PromoteDeploymentReq
  * Use `create(PromoteDeploymentRequestSchema)` to create a new message.
  */
 export const PromoteDeploymentRequestSchema: GenMessage<PromoteDeploymentRequest> = /*@__PURE__*/
-  messageDesc(file_platform_v1_deployment, 29);
+  messageDesc(file_platform_v1_deployment, 36);
 
 /**
  * @generated from message platform.v1.PromoteDeploymentResponse
@@ -1420,7 +1895,7 @@ export type PromoteDeploymentResponse = Message<"platform.v1.PromoteDeploymentRe
  * Use `create(PromoteDeploymentResponseSchema)` to create a new message.
  */
 export const PromoteDeploymentResponseSchema: GenMessage<PromoteDeploymentResponse> = /*@__PURE__*/
-  messageDesc(file_platform_v1_deployment, 30);
+  messageDesc(file_platform_v1_deployment, 37);
 
 /**
  * @generated from service platform.v1.DeploymentService
@@ -1500,6 +1975,27 @@ export const DeploymentService: GenService<{
     methodKind: "unary";
     input: typeof ListRuntimePodsRequestSchema;
     output: typeof ListRuntimePodsResponseSchema;
+  },
+  /**
+   * Lists Kubernetes events for one runtime pod under runtime:read permission.
+   *
+   * @generated from rpc platform.v1.DeploymentService.ListRuntimePodEvents
+   */
+  listRuntimePodEvents: {
+    methodKind: "unary";
+    input: typeof ListRuntimePodEventsRequestSchema;
+    output: typeof ListRuntimePodEventsResponseSchema;
+  },
+  /**
+   * Restarts one runtime pod under deployment:write permission via
+   * UID-preconditioned deletion, audited as application.runtime.pod_restart.
+   *
+   * @generated from rpc platform.v1.DeploymentService.RestartRuntimePod
+   */
+  restartRuntimePod: {
+    methodKind: "unary";
+    input: typeof RestartRuntimePodRequestSchema;
+    output: typeof RestartRuntimePodResponseSchema;
   },
   /**
    * @generated from rpc platform.v1.DeploymentService.GetRuntimeMetrics

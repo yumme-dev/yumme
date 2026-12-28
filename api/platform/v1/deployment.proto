@@ -13,6 +13,11 @@ service DeploymentService {
   // Lists live runtime pods for a deployment slot under runtime:read permission,
   // allowing terminal pod selection without requiring logs:read.
   rpc ListRuntimePods(ListRuntimePodsRequest) returns (ListRuntimePodsResponse);
+  // Lists Kubernetes events for one runtime pod under runtime:read permission.
+  rpc ListRuntimePodEvents(ListRuntimePodEventsRequest) returns (ListRuntimePodEventsResponse);
+  // Restarts one runtime pod under deployment:write permission via
+  // UID-preconditioned deletion, audited as application.runtime.pod_restart.
+  rpc RestartRuntimePod(RestartRuntimePodRequest) returns (RestartRuntimePodResponse);
   rpc GetRuntimeMetrics(GetRuntimeMetricsRequest) returns (GetRuntimeMetricsResponse);
   // Cross-environment promotion: copy a source release into the target
   // environment as a new release and start its deployment operation.
@@ -99,6 +104,68 @@ message RuntimePod {
   string container = 6;
   string release_id = 7;
   string started_at = 8;
+  string node_name = 9;
+  string zone = 10;
+  string pod_ip = 11;
+  string host_ip = 12;
+  string image = 13;
+  string image_id = 14;
+  bool deleting = 15;
+  bool serving_traffic = 16;
+  string generation = 17;
+  string status_reason = 18;
+  string status_message = 19;
+  string last_termination_reason = 20;
+  int32 last_termination_exit_code = 21;
+  string last_terminated_at = 22;
+  string created_at = 23;
+  int64 cpu_request_milli = 24;
+  int64 cpu_limit_milli = 25;
+  int64 memory_request_mib = 26;
+  int64 memory_limit_mib = 27;
+  // Usage samples may be absent when the metrics pipeline has no data yet;
+  // unset stays unset instead of being fabricated as zero.
+  optional int64 cpu_usage_milli = 28;
+  optional int64 memory_working_set_bytes = 29;
+  string metrics_collected_at = 30;
+  repeated RuntimePodCondition conditions = 31;
+  repeated RuntimePodContainer containers = 32;
+  // True when the pod runs the currently serving release image.
+  bool is_current_release = 33;
+}
+// One Kubernetes pod condition (e.g. Ready, ContainersReady) with its status text.
+message RuntimePodCondition {
+  string type = 1;
+  string status = 2;
+  string reason = 3;
+  string message = 4;
+  string last_transition_time = 5;
+}
+// One container (or init container) inside a runtime pod with its state summary.
+message RuntimePodContainer {
+  string name = 1;
+  bool init = 2;
+  bool ready = 3;
+  int32 restart_count = 4;
+  string image = 5;
+  string image_id = 6;
+  string state = 7;
+  string state_reason = 8;
+  string state_message = 9;
+  string last_termination_reason = 10;
+  int32 last_termination_exit_code = 11;
+  string last_terminated_at = 12;
+}
+// One Kubernetes event attached to a runtime pod.
+message RuntimePodEvent {
+  string type = 1;
+  string reason = 2;
+  string message = 3;
+  int32 count = 4;
+  string first_timestamp = 5;
+  string last_timestamp = 6;
+  string source_component = 7;
+  string involved_field_path = 8;
 }
 // Request to fetch runtime logs on demand from the cluster worker.
 message GetRuntimeLogsRequest {
@@ -133,6 +200,41 @@ message ListRuntimePodsRequest {
 // Live runtime pods belonging to the target deployment slot.
 message ListRuntimePodsResponse {
   repeated RuntimePod pods = 1;
+  string cluster_id = 2;
+  string cluster_name = 3;
+  string workload_name = 4;
+  string serving_release_id = 5;
+  string desired_release_id = 6;
+}
+// Request to list Kubernetes events for one runtime pod under runtime:read.
+message ListRuntimePodEventsRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  string environment_id = 3;
+  string deployment_name = 4;
+  string pod_name = 5;
+  int32 limit = 6;
+}
+// Kubernetes event list for one runtime pod.
+message ListRuntimePodEventsResponse {
+  string pod_name = 1;
+  string pod_uid = 2;
+  repeated RuntimePodEvent events = 3;
+  bool truncated = 4;
+}
+// Request to restart one runtime pod under deployment:write.
+message RestartRuntimePodRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  string environment_id = 3;
+  string deployment_name = 4;
+  string pod_name = 5;
+  string pod_uid = 6;
+}
+// Result of a single-pod restart.
+message RestartRuntimePodResponse {
+  string pod_name = 1;
+  string pod_uid = 2;
 }
 // 基础监控采样点；since/until 为可选 RFC3339 时间，缺省覆盖全部保留窗口（24 小时）。
 message RuntimeMetricSample {
@@ -145,7 +247,8 @@ message RuntimeMetricSample {
   optional int64 disk_read_bytes_per_sec = 13;
   optional int64 disk_write_bytes_per_sec = 14;
 }
-message GetRuntimeMetricsRequest { string workspace_id = 1; string application_id = 2; string since = 3; string until = 4; string environment_id = 5; string deployment_name = 6; }
+// pod_uid drills metrics down to a single pod; empty keeps the deployment-wide query.
+message GetRuntimeMetricsRequest { string workspace_id = 1; string application_id = 2; string since = 3; string until = 4; string environment_id = 5; string deployment_name = 6; string pod_uid = 7; }
 message GetRuntimeMetricsResponse { repeated RuntimeMetricSample samples = 1; }
 
 // Promote an existing release from one environment into another: the target

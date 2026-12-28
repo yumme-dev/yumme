@@ -60,6 +60,12 @@ const (
 	// DeploymentServiceListRuntimePodsProcedure is the fully-qualified name of the DeploymentService's
 	// ListRuntimePods RPC.
 	DeploymentServiceListRuntimePodsProcedure = "/platform.v1.DeploymentService/ListRuntimePods"
+	// DeploymentServiceListRuntimePodEventsProcedure is the fully-qualified name of the
+	// DeploymentService's ListRuntimePodEvents RPC.
+	DeploymentServiceListRuntimePodEventsProcedure = "/platform.v1.DeploymentService/ListRuntimePodEvents"
+	// DeploymentServiceRestartRuntimePodProcedure is the fully-qualified name of the
+	// DeploymentService's RestartRuntimePod RPC.
+	DeploymentServiceRestartRuntimePodProcedure = "/platform.v1.DeploymentService/RestartRuntimePod"
 	// DeploymentServiceGetRuntimeMetricsProcedure is the fully-qualified name of the
 	// DeploymentService's GetRuntimeMetrics RPC.
 	DeploymentServiceGetRuntimeMetricsProcedure = "/platform.v1.DeploymentService/GetRuntimeMetrics"
@@ -81,6 +87,11 @@ type DeploymentServiceClient interface {
 	// Lists live runtime pods for a deployment slot under runtime:read permission,
 	// allowing terminal pod selection without requiring logs:read.
 	ListRuntimePods(context.Context, *connect.Request[v1.ListRuntimePodsRequest]) (*connect.Response[v1.ListRuntimePodsResponse], error)
+	// Lists Kubernetes events for one runtime pod under runtime:read permission.
+	ListRuntimePodEvents(context.Context, *connect.Request[v1.ListRuntimePodEventsRequest]) (*connect.Response[v1.ListRuntimePodEventsResponse], error)
+	// Restarts one runtime pod under deployment:write permission via
+	// UID-preconditioned deletion, audited as application.runtime.pod_restart.
+	RestartRuntimePod(context.Context, *connect.Request[v1.RestartRuntimePodRequest]) (*connect.Response[v1.RestartRuntimePodResponse], error)
 	GetRuntimeMetrics(context.Context, *connect.Request[v1.GetRuntimeMetricsRequest]) (*connect.Response[v1.GetRuntimeMetricsResponse], error)
 	// Cross-environment promotion: copy a source release into the target
 	// environment as a new release and start its deployment operation.
@@ -152,6 +163,18 @@ func NewDeploymentServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(deploymentServiceMethods.ByName("ListRuntimePods")),
 			connect.WithClientOptions(opts...),
 		),
+		listRuntimePodEvents: connect.NewClient[v1.ListRuntimePodEventsRequest, v1.ListRuntimePodEventsResponse](
+			httpClient,
+			baseURL+DeploymentServiceListRuntimePodEventsProcedure,
+			connect.WithSchema(deploymentServiceMethods.ByName("ListRuntimePodEvents")),
+			connect.WithClientOptions(opts...),
+		),
+		restartRuntimePod: connect.NewClient[v1.RestartRuntimePodRequest, v1.RestartRuntimePodResponse](
+			httpClient,
+			baseURL+DeploymentServiceRestartRuntimePodProcedure,
+			connect.WithSchema(deploymentServiceMethods.ByName("RestartRuntimePod")),
+			connect.WithClientOptions(opts...),
+		),
 		getRuntimeMetrics: connect.NewClient[v1.GetRuntimeMetricsRequest, v1.GetRuntimeMetricsResponse](
 			httpClient,
 			baseURL+DeploymentServiceGetRuntimeMetricsProcedure,
@@ -169,17 +192,19 @@ func NewDeploymentServiceClient(httpClient connect.HTTPClient, baseURL string, o
 
 // deploymentServiceClient implements DeploymentServiceClient.
 type deploymentServiceClient struct {
-	previewDeployment  *connect.Client[v1.PreviewDeploymentRequest, v1.PreviewDeploymentResponse]
-	createDeployment   *connect.Client[v1.CreateDeploymentRequest, v1.CreateDeploymentResponse]
-	getDeployment      *connect.Client[v1.GetDeploymentRequest, v1.GetDeploymentResponse]
-	listDeployments    *connect.Client[v1.ListDeploymentsRequest, v1.ListDeploymentsResponse]
-	getRuntimeStatus   *connect.Client[v1.GetRuntimeStatusRequest, v1.GetRuntimeStatusResponse]
-	rollbackDeployment *connect.Client[v1.RollbackDeploymentRequest, v1.RollbackDeploymentResponse]
-	changeRuntime      *connect.Client[v1.ChangeRuntimeRequest, v1.ChangeRuntimeResponse]
-	getRuntimeLogs     *connect.Client[v1.GetRuntimeLogsRequest, v1.GetRuntimeLogsResponse]
-	listRuntimePods    *connect.Client[v1.ListRuntimePodsRequest, v1.ListRuntimePodsResponse]
-	getRuntimeMetrics  *connect.Client[v1.GetRuntimeMetricsRequest, v1.GetRuntimeMetricsResponse]
-	promoteDeployment  *connect.Client[v1.PromoteDeploymentRequest, v1.PromoteDeploymentResponse]
+	previewDeployment    *connect.Client[v1.PreviewDeploymentRequest, v1.PreviewDeploymentResponse]
+	createDeployment     *connect.Client[v1.CreateDeploymentRequest, v1.CreateDeploymentResponse]
+	getDeployment        *connect.Client[v1.GetDeploymentRequest, v1.GetDeploymentResponse]
+	listDeployments      *connect.Client[v1.ListDeploymentsRequest, v1.ListDeploymentsResponse]
+	getRuntimeStatus     *connect.Client[v1.GetRuntimeStatusRequest, v1.GetRuntimeStatusResponse]
+	rollbackDeployment   *connect.Client[v1.RollbackDeploymentRequest, v1.RollbackDeploymentResponse]
+	changeRuntime        *connect.Client[v1.ChangeRuntimeRequest, v1.ChangeRuntimeResponse]
+	getRuntimeLogs       *connect.Client[v1.GetRuntimeLogsRequest, v1.GetRuntimeLogsResponse]
+	listRuntimePods      *connect.Client[v1.ListRuntimePodsRequest, v1.ListRuntimePodsResponse]
+	listRuntimePodEvents *connect.Client[v1.ListRuntimePodEventsRequest, v1.ListRuntimePodEventsResponse]
+	restartRuntimePod    *connect.Client[v1.RestartRuntimePodRequest, v1.RestartRuntimePodResponse]
+	getRuntimeMetrics    *connect.Client[v1.GetRuntimeMetricsRequest, v1.GetRuntimeMetricsResponse]
+	promoteDeployment    *connect.Client[v1.PromoteDeploymentRequest, v1.PromoteDeploymentResponse]
 }
 
 // PreviewDeployment calls platform.v1.DeploymentService.PreviewDeployment.
@@ -227,6 +252,16 @@ func (c *deploymentServiceClient) ListRuntimePods(ctx context.Context, req *conn
 	return c.listRuntimePods.CallUnary(ctx, req)
 }
 
+// ListRuntimePodEvents calls platform.v1.DeploymentService.ListRuntimePodEvents.
+func (c *deploymentServiceClient) ListRuntimePodEvents(ctx context.Context, req *connect.Request[v1.ListRuntimePodEventsRequest]) (*connect.Response[v1.ListRuntimePodEventsResponse], error) {
+	return c.listRuntimePodEvents.CallUnary(ctx, req)
+}
+
+// RestartRuntimePod calls platform.v1.DeploymentService.RestartRuntimePod.
+func (c *deploymentServiceClient) RestartRuntimePod(ctx context.Context, req *connect.Request[v1.RestartRuntimePodRequest]) (*connect.Response[v1.RestartRuntimePodResponse], error) {
+	return c.restartRuntimePod.CallUnary(ctx, req)
+}
+
 // GetRuntimeMetrics calls platform.v1.DeploymentService.GetRuntimeMetrics.
 func (c *deploymentServiceClient) GetRuntimeMetrics(ctx context.Context, req *connect.Request[v1.GetRuntimeMetricsRequest]) (*connect.Response[v1.GetRuntimeMetricsResponse], error) {
 	return c.getRuntimeMetrics.CallUnary(ctx, req)
@@ -250,6 +285,11 @@ type DeploymentServiceHandler interface {
 	// Lists live runtime pods for a deployment slot under runtime:read permission,
 	// allowing terminal pod selection without requiring logs:read.
 	ListRuntimePods(context.Context, *connect.Request[v1.ListRuntimePodsRequest]) (*connect.Response[v1.ListRuntimePodsResponse], error)
+	// Lists Kubernetes events for one runtime pod under runtime:read permission.
+	ListRuntimePodEvents(context.Context, *connect.Request[v1.ListRuntimePodEventsRequest]) (*connect.Response[v1.ListRuntimePodEventsResponse], error)
+	// Restarts one runtime pod under deployment:write permission via
+	// UID-preconditioned deletion, audited as application.runtime.pod_restart.
+	RestartRuntimePod(context.Context, *connect.Request[v1.RestartRuntimePodRequest]) (*connect.Response[v1.RestartRuntimePodResponse], error)
 	GetRuntimeMetrics(context.Context, *connect.Request[v1.GetRuntimeMetricsRequest]) (*connect.Response[v1.GetRuntimeMetricsResponse], error)
 	// Cross-environment promotion: copy a source release into the target
 	// environment as a new release and start its deployment operation.
@@ -317,6 +357,18 @@ func NewDeploymentServiceHandler(svc DeploymentServiceHandler, opts ...connect.H
 		connect.WithSchema(deploymentServiceMethods.ByName("ListRuntimePods")),
 		connect.WithHandlerOptions(opts...),
 	)
+	deploymentServiceListRuntimePodEventsHandler := connect.NewUnaryHandler(
+		DeploymentServiceListRuntimePodEventsProcedure,
+		svc.ListRuntimePodEvents,
+		connect.WithSchema(deploymentServiceMethods.ByName("ListRuntimePodEvents")),
+		connect.WithHandlerOptions(opts...),
+	)
+	deploymentServiceRestartRuntimePodHandler := connect.NewUnaryHandler(
+		DeploymentServiceRestartRuntimePodProcedure,
+		svc.RestartRuntimePod,
+		connect.WithSchema(deploymentServiceMethods.ByName("RestartRuntimePod")),
+		connect.WithHandlerOptions(opts...),
+	)
 	deploymentServiceGetRuntimeMetricsHandler := connect.NewUnaryHandler(
 		DeploymentServiceGetRuntimeMetricsProcedure,
 		svc.GetRuntimeMetrics,
@@ -349,6 +401,10 @@ func NewDeploymentServiceHandler(svc DeploymentServiceHandler, opts ...connect.H
 			deploymentServiceGetRuntimeLogsHandler.ServeHTTP(w, r)
 		case DeploymentServiceListRuntimePodsProcedure:
 			deploymentServiceListRuntimePodsHandler.ServeHTTP(w, r)
+		case DeploymentServiceListRuntimePodEventsProcedure:
+			deploymentServiceListRuntimePodEventsHandler.ServeHTTP(w, r)
+		case DeploymentServiceRestartRuntimePodProcedure:
+			deploymentServiceRestartRuntimePodHandler.ServeHTTP(w, r)
 		case DeploymentServiceGetRuntimeMetricsProcedure:
 			deploymentServiceGetRuntimeMetricsHandler.ServeHTTP(w, r)
 		case DeploymentServicePromoteDeploymentProcedure:
@@ -396,6 +452,14 @@ func (UnimplementedDeploymentServiceHandler) GetRuntimeLogs(context.Context, *co
 
 func (UnimplementedDeploymentServiceHandler) ListRuntimePods(context.Context, *connect.Request[v1.ListRuntimePodsRequest]) (*connect.Response[v1.ListRuntimePodsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.DeploymentService.ListRuntimePods is not implemented"))
+}
+
+func (UnimplementedDeploymentServiceHandler) ListRuntimePodEvents(context.Context, *connect.Request[v1.ListRuntimePodEventsRequest]) (*connect.Response[v1.ListRuntimePodEventsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.DeploymentService.ListRuntimePodEvents is not implemented"))
+}
+
+func (UnimplementedDeploymentServiceHandler) RestartRuntimePod(context.Context, *connect.Request[v1.RestartRuntimePodRequest]) (*connect.Response[v1.RestartRuntimePodResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.DeploymentService.RestartRuntimePod is not implemented"))
 }
 
 func (UnimplementedDeploymentServiceHandler) GetRuntimeMetrics(context.Context, *connect.Request[v1.GetRuntimeMetricsRequest]) (*connect.Response[v1.GetRuntimeMetricsResponse], error) {

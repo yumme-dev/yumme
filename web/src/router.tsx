@@ -17,9 +17,21 @@ import { errorMessage } from "./lib/platform";
 const search = (raw: Record<string, unknown>): { cursor?: string } => ({
   cursor: typeof raw.cursor === "string" ? raw.cursor : undefined,
 });
+// Valid tab values for the runtime observation page; anything else falls back to the default tab.
+const RUNTIME_TAB_VALUES = ["pods", "logs", "metrics", "terminal"] as const;
+type RuntimeObservationTab = (typeof RUNTIME_TAB_VALUES)[number];
 const deploySearch = (
   raw: Record<string, unknown>,
-): { cursor?: string; artifactId?: string; deploy?: string; env?: string; deployment?: string } => ({
+): {
+  cursor?: string;
+  artifactId?: string;
+  deploy?: string;
+  env?: string;
+  deployment?: string;
+  tab?: RuntimeObservationTab;
+  pod?: string;
+  podUid?: string;
+} => ({
   ...search(raw),
   artifactId:
     typeof raw.artifactId === "string"
@@ -35,6 +47,9 @@ const deploySearch = (
         : undefined,
   env: typeof raw.env === "string" ? raw.env : undefined,
   deployment: typeof raw.deployment === "string" ? raw.deployment : undefined,
+  tab: RUNTIME_TAB_VALUES.find((value) => raw.tab === value),
+  pod: typeof raw.pod === "string" ? raw.pod : undefined,
+  podUid: typeof raw.podUid === "string" ? raw.podUid : undefined,
 });
 
 const root = createRootRoute({

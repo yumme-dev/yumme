@@ -54,6 +54,12 @@ const (
 	// runtimeLogRelayCallTimeout bounds the owning replica's execution of one
 	// relayed runtime log request, leaving headroom for the reply publish.
 	runtimeLogRelayCallTimeout = 20 * time.Second
+	// runtimePodRelayWaitTimeout bounds the remote replica's wait for an
+	// on-demand pod listing/event/restart reply; it mirrors runtimePodWaitTimeout.
+	runtimePodRelayWaitTimeout = 15 * time.Second
+	// runtimePodRelayCallTimeout bounds the owning replica's execution of one
+	// relayed runtime pod request, leaving headroom for the reply publish.
+	runtimePodRelayCallTimeout = 20 * time.Second
 	// buildCachePruneRelayWaitTimeout bounds the remote replica's wait for a
 	// cache prune reply; it mirrors the in-process prune wait timeout.
 	buildCachePruneRelayWaitTimeout = 90 * time.Second
@@ -109,6 +115,9 @@ const (
 	rpcKindMachineBuildConfig = "machine_build_config"
 	rpcKindSystemLog          = "system_log"
 	rpcKindRuntimeLog         = "runtime_log"
+	rpcKindRuntimePods        = "runtime_pods"
+	rpcKindRuntimePodEvents   = "runtime_pod_events"
+	rpcKindRuntimePodRestart  = "runtime_pod_restart"
 	rpcKindBuildCachePrune    = "build_cache_prune"
 	rpcKindPlatformUpgrade    = "platform_upgrade"
 )
@@ -516,6 +525,8 @@ func (g *Gateway) handleClusterRPCRelay(parent context.Context, s *session, payl
 		switch envelope.Kind {
 		case rpcKindRuntimeLog:
 			callTimeout = runtimeLogRelayCallTimeout
+		case rpcKindRuntimePods, rpcKindRuntimePodEvents, rpcKindRuntimePodRestart:
+			callTimeout = runtimePodRelayCallTimeout
 		case rpcKindBuildCachePrune:
 			callTimeout = buildCachePruneRelayCallTimeout
 		case rpcKindPlatformUpgrade:
@@ -566,6 +577,57 @@ func (g *Gateway) handleClusterRPCRelay(parent context.Context, s *session, payl
 				break
 			}
 			response, err := g.ReadRuntimeLogs(ctx, s.identity.ClusterID, &request)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			data, err := proto.Marshal(response)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			reply.Payload = data
+		case rpcKindRuntimePods:
+			var request platformv1.WorkerRuntimePodsRequest
+			if err := proto.Unmarshal(envelope.Payload, &request); err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			response, err := g.ListRuntimePods(ctx, s.identity.ClusterID, &request)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			data, err := proto.Marshal(response)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			reply.Payload = data
+		case rpcKindRuntimePodEvents:
+			var request platformv1.WorkerRuntimePodEventsRequest
+			if err := proto.Unmarshal(envelope.Payload, &request); err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			response, err := g.ListRuntimePodEvents(ctx, s.identity.ClusterID, &request)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			data, err := proto.Marshal(response)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			reply.Payload = data
+		case rpcKindRuntimePodRestart:
+			var request platformv1.WorkerRuntimePodRestartRequest
+			if err := proto.Unmarshal(envelope.Payload, &request); err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			response, err := g.RestartRuntimePod(ctx, s.identity.ClusterID, &request)
 			if err != nil {
 				reply.Error = err.Error()
 				break
@@ -796,6 +858,60 @@ func (r *gatewayRelay) readRuntimeLogsRemote(ctx context.Context, clusterID stri
 		return nil, err
 	}
 	var value platformv1.WorkerRuntimeLogResponse
+	if err := proto.Unmarshal(response, &value); err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
+// listRuntimePodsRemote relays one on-demand pod listing to the replica
+// that owns the worker stream using the runtime pod wait budget.
+func (r *gatewayRelay) listRuntimePodsRemote(ctx context.Context, clusterID string, request *platformv1.WorkerRuntimePodsRequest) (*platformv1.WorkerRuntimePodsResponse, error) {
+	payload, err := proto.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	response, err := r.callClusterRPCWithTimeout(ctx, clusterID, rpcKindRuntimePods, payload, runtimePodRelayWaitTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var value platformv1.WorkerRuntimePodsResponse
+	if err := proto.Unmarshal(response, &value); err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
+// listRuntimePodEventsRemote relays one pod event listing to the replica
+// that owns the worker stream using the runtime pod wait budget.
+func (r *gatewayRelay) listRuntimePodEventsRemote(ctx context.Context, clusterID string, request *platformv1.WorkerRuntimePodEventsRequest) (*platformv1.WorkerRuntimePodEventsResponse, error) {
+	payload, err := proto.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	response, err := r.callClusterRPCWithTimeout(ctx, clusterID, rpcKindRuntimePodEvents, payload, runtimePodRelayWaitTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var value platformv1.WorkerRuntimePodEventsResponse
+	if err := proto.Unmarshal(response, &value); err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
+// restartRuntimePodRemote relays one single-pod restart to the replica that
+// owns the worker stream using the runtime pod wait budget.
+func (r *gatewayRelay) restartRuntimePodRemote(ctx context.Context, clusterID string, request *platformv1.WorkerRuntimePodRestartRequest) (*platformv1.WorkerRuntimePodRestartResponse, error) {
+	payload, err := proto.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	response, err := r.callClusterRPCWithTimeout(ctx, clusterID, rpcKindRuntimePodRestart, payload, runtimePodRelayWaitTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var value platformv1.WorkerRuntimePodRestartResponse
 	if err := proto.Unmarshal(response, &value); err != nil {
 		return nil, err
 	}

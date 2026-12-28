@@ -482,3 +482,31 @@ func (e *Executor) ReadRuntimeLogs(ctx context.Context, req *platformv1.WorkerRu
 	}
 	return ReadRuntimeLogs(ctx, e.options.Client, req)
 }
+
+// ListRuntimePods projects owned runtime pods with node placement, serving
+// traffic, resources, status diagnostics, and the cached kubelet metrics
+// snapshot. Listing never triggers a scrape; metrics come from the shared hub
+// only when this node has metrics collection enabled (hub nil).
+func (e *Executor) ListRuntimePods(ctx context.Context, req *platformv1.WorkerRuntimePodsRequest) *platformv1.WorkerRuntimePodsResponse {
+	if e == nil {
+		return ListRuntimePods(ctx, nil, nil, req)
+	}
+	return ListRuntimePods(ctx, e.options.Client, e.metricsHub, req)
+}
+
+// ListRuntimePodEvents returns the newest Kubernetes events for one owned pod.
+func (e *Executor) ListRuntimePodEvents(ctx context.Context, req *platformv1.WorkerRuntimePodEventsRequest) *platformv1.WorkerRuntimePodEventsResponse {
+	if e == nil {
+		return ListRuntimePodEvents(ctx, nil, req)
+	}
+	return ListRuntimePodEvents(ctx, e.options.Client, req)
+}
+
+// RestartRuntimePod deletes one owned pod with a UID precondition; the
+// ReplicaSet controller recreates it, which is the restart.
+func (e *Executor) RestartRuntimePod(ctx context.Context, req *platformv1.WorkerRuntimePodRestartRequest) *platformv1.WorkerRuntimePodRestartResponse {
+	if e == nil {
+		return RestartRuntimePod(ctx, nil, req)
+	}
+	return RestartRuntimePod(ctx, e.options.Client, req)
+}

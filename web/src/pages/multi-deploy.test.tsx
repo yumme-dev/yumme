@@ -250,7 +250,9 @@ function mockTransport(overrides?: (methodName: string, message: Record<string, 
                         ? { content: new Uint8Array(), truncated: false, podName: "", podUid: "", container: "", releaseId: "", pods: [] }
                         : method.name === "GetRuntimeMetrics"
                           ? { samples: [] }
-                          : {});
+                          : method.name === "ListRuntimePods"
+                            ? { pods: [] }
+                            : {});
     return {
       stream: false,
       service: method.parent,

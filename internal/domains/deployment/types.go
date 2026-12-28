@@ -386,9 +386,18 @@ type RuntimeLogTarget struct {
 	EnvironmentSlug string
 	DeploymentName  string
 	ClusterID       string
-	Namespace       string
-	WorkloadName    string
-	NotDeployed     bool
+	// ClusterName is the display name resolved from the clusters row; empty
+	// when the row is missing (best-effort, never blocks resolution).
+	ClusterName  string
+	Namespace    string
+	WorkloadName string
+	// ServingReleaseID/DesiredReleaseID mirror the runtime state's release
+	// pointers so pod listings can mark which pods run the current release.
+	ServingReleaseID string
+	DesiredReleaseID string
+	// RuntimeType is the frozen runtime type (e.g. HTTP) from the runtime state.
+	RuntimeType string
+	NotDeployed bool
 }
 
 // RuntimeMetricSample 是基础监控采样点的对外只读投影；存储与查询经

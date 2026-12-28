@@ -2,11 +2,14 @@ package deployment
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 )
 
@@ -199,6 +202,140 @@ func TestListRuntimeMetricsWindowAndAccess(t *testing.T) {
 	}
 	if _, err := e.service.ListRuntimeMetrics(ctx, e.root, "201", "302", until, since); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("窗口倒置应无效: %v", err)
+	}
+}
+
+func TestResolveRuntimePodRestartTarget(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	viewer := authorization.Principal{UserID: "103", AuthVersion: 1}
+	// A developer (deployment:write) mirrors the full-deployment restart permission.
+	if err := e.db.Create(&model.User{ID: "104", Username: "dev", PasswordHash: "hash"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Create(&model.WorkspaceMember{WorkspaceID: "201", UserID: "104", Role: "member"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Create(&model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "104", Role: "developer"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	developer := authorization.Principal{UserID: "104", AuthVersion: 1}
+
+	// Undeployed app resolves a NotDeployed target cleanly without error.
+	fresh, err := e.service.ResolveRuntimePodRestartTarget(ctx, e.root, "201", "301", "", "")
+	if err != nil || !fresh.NotDeployed || fresh.ClusterID != "" {
+		t.Fatalf("undeployed restart target = %+v %v", fresh, err)
+	}
+
+	create(t, e, "pod-restart")
+	target, err := e.service.ResolveRuntimePodRestartTarget(ctx, developer, "201", "301", "", "")
+	if err != nil {
+		t.Fatalf("developer restart target = %v", err)
+	}
+	if target.NotDeployed || target.ClusterID != e.cluster.ID || target.ClusterName != "节点" || target.WorkloadName != "one-default" || target.DeploymentName != "default" {
+		t.Fatalf("restart target mismatch: %+v", target)
+	}
+	if target.ServingReleaseID == "" && target.DesiredReleaseID == "" || target.RuntimeType == "" {
+		t.Fatalf("restart target missing release pointers or runtime type: %+v", target)
+	}
+
+	// Viewers lack deployment:write and must be denied.
+	if _, err := e.service.ResolveRuntimePodRestartTarget(ctx, viewer, "201", "301", "", ""); err == nil {
+		t.Fatal("viewer restart target must be denied")
+	}
+
+	// A slot being deleted must refuse pod restarts with a specific message.
+	mustExec(t, e.db, `UPDATE application_deployments SET status = 'DELETING' WHERE workspace_id='201' AND application_id='301' AND slug='default'`)
+	if _, err := e.service.ResolveRuntimePodRestartTarget(ctx, developer, "201", "301", "", ""); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("deleting slot restart target = %v, want ErrInvalid", err)
+	}
+	mustExec(t, e.db, `UPDATE application_deployments SET status = 'ACTIVE' WHERE workspace_id='201' AND application_id='301' AND slug='default'`)
+	if _, err := e.service.ResolveRuntimePodRestartTarget(ctx, developer, "201", "301", "", ""); err != nil {
+		t.Fatalf("restored slot restart target = %v", err)
+	}
+}
+
+func TestRecordRuntimePodRestartAudit(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	if err := e.db.Create(&model.User{ID: "104", Username: "dev-audit", PasswordHash: "hash"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Create(&model.WorkspaceMember{WorkspaceID: "201", UserID: "104", Role: "member"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Create(&model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "104", Role: "developer"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	developer := authorization.Principal{UserID: "104", AuthVersion: 1}
+	create(t, e, "pod-audit")
+	target, err := e.service.ResolveRuntimePodRestartTarget(ctx, developer, "201", "301", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.service.RecordRuntimePodRestartAudit(ctx, developer, target, "one-default-0", "pod-uid-0"); err != nil {
+		t.Fatalf("RecordRuntimePodRestartAudit = %v", err)
+	}
+	var row struct {
+		ActorID    string
+		ObjectType string
+		ObjectID   string
+		Metadata   string
+	}
+	if err := e.db.Raw(`SELECT actor_id, object_type, object_id, metadata::text AS metadata FROM audit_events WHERE action = 'application.runtime.pod_restart'`).Scan(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.ObjectType != "runtime_pod" || row.ObjectID != "one-default-0" {
+		t.Fatalf("audit row mismatch: %+v", row)
+	}
+	var meta map[string]string
+	if err := json.Unmarshal([]byte(row.Metadata), &meta); err != nil {
+		t.Fatalf("unmarshal audit metadata %q: %v", row.Metadata, err)
+	}
+	for k, want := range map[string]string{
+		"pod_name":         "one-default-0",
+		"pod_uid":          "pod-uid-0",
+		"deployment_name":  "default",
+		"environment_slug": "prod",
+	} {
+		if meta[k] != want {
+			t.Fatalf("audit metadata[%q] = %q, want %q (raw=%s)", k, meta[k], want, row.Metadata)
+		}
+	}
+	if row.ActorID != "104" {
+		t.Fatalf("audit actor = %q, want 104", row.ActorID)
+	}
+
+	// The audit write re-authorizes deployment:write; a viewer cannot record.
+	viewer := authorization.Principal{UserID: "103", AuthVersion: 1}
+	if err := e.service.RecordRuntimePodRestartAudit(ctx, viewer, target, "one-default-0", "pod-uid-0"); err == nil {
+		t.Fatal("viewer audit write must be denied")
+	}
+}
+
+func TestListRuntimeMetricsForPod(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	r := createOn(t, e, "302", "metrics-pod")
+	a1 := seedRuntimeMetric(t, e, "302", r.Release.ID, "pod-a", 60000)
+	seedRuntimeMetric(t, e, "302", r.Release.ID, "pod-b", 50000)
+	a2 := seedRuntimeMetric(t, e, "302", r.Release.ID, "pod-a", 40000)
+
+	samples, err := e.service.ListRuntimeMetricsForPod(ctx, e.root, "201", "302", "", "", "pod-a", time.Time{}, time.Time{})
+	if err != nil || len(samples) != 2 || !samples[0].CollectedAt.Equal(a1) || samples[0].PodUID != "pod-a" || !samples[1].CollectedAt.Equal(a2) {
+		t.Fatalf("pod drilldown must filter strictly by podUID: %+v %v", samples, err)
+	}
+	if _, err := e.service.ListRuntimeMetricsForPod(ctx, e.root, "201", "302", "", "", "pod-b", time.Time{}, time.Time{}); err != nil {
+		t.Fatalf("pod-b drilldown = %v", err)
+	}
+	// The unfiltered slot query still returns every pod's samples.
+	all, err := e.service.ListRuntimeMetricsForSlot(ctx, e.root, "201", "302", "", "", time.Time{}, time.Time{})
+	if err != nil || len(all) != 3 {
+		t.Fatalf("slot query must keep all pods: %d %v", len(all), err)
+	}
+	// An oversized podUID is rejected before any store query.
+	if _, err := e.service.ListRuntimeMetricsForPod(ctx, e.root, "201", "302", "", "", strings.Repeat("u", 129), time.Time{}, time.Time{}); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("oversized podUID = %v, want ErrInvalid", err)
 	}
 }
 
