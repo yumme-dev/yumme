@@ -122,6 +122,7 @@ func TestPruneBuildCacheAdminRelayAndAudit(t *testing.T) {
 		"INVALID_ARGUMENT": connect.CodeInvalidArgument,
 		"NOT_FOUND":        connect.CodeNotFound,
 		"FORBIDDEN":        connect.CodePermissionDenied,
+		"CONFLICT":         connect.CodeFailedPrecondition,
 		"UNAVAILABLE":      connect.CodeUnavailable,
 	} {
 		env.prune = func(*platformv1.WorkerBuildCachePruneResponse, error) (*platformv1.WorkerBuildCachePruneResponse, error) {
@@ -154,7 +155,7 @@ func TestPruneBuildCacheAdminRelayAndAudit(t *testing.T) {
 	if len(resp.Msg.Results) != 1 || resp.Msg.Results[0].MachineName != "node-1" || resp.Msg.TotalReclaimedBytes != 2048 {
 		t.Fatalf("清理结果=%#v", resp.Msg)
 	}
-	if env.pruneCalls.Load() != 6 { // 4 error-code mappings + offline + this success
+	if env.pruneCalls.Load() != 7 { // 5 error-code mappings + offline + this success
 		t.Fatalf("worker调用次数=%d", env.pruneCalls.Load())
 	}
 	var event model.AuditEvent
@@ -374,6 +375,7 @@ func TestTriggerPlatformUpgradeGuardsAndAudit(t *testing.T) {
 		"INVALID_ARGUMENT": connect.CodeInvalidArgument,
 		"NOT_FOUND":        connect.CodeNotFound,
 		"FORBIDDEN":        connect.CodePermissionDenied,
+		"CONFLICT":         connect.CodeFailedPrecondition,
 		"UNAVAILABLE":      connect.CodeUnavailable,
 	} {
 		env.upgrade = func(*platformv1.WorkerPlatformUpgradeResponse, error) (*platformv1.WorkerPlatformUpgradeResponse, error) {
@@ -426,7 +428,7 @@ func TestTriggerPlatformUpgradeGuardsAndAudit(t *testing.T) {
 	if resp.Msg.TargetVersion != "v0.3.0" || resp.Msg.ServerImage != "ghcr.io/yumme-dev/yumme-server:v0.3.0" || resp.Msg.WorkerImage != "ghcr.io/yumme-dev/yumme-worker:v0.3.0" || resp.Msg.MigrateJobName != "yumme-migrate-v0-3-0" || resp.Msg.Message != "升级作业已提交" {
 		t.Fatalf("升级响应=%#v", resp.Msg)
 	}
-	if env.upgradeCalls.Load() != 7 { // 4 error-code mappings + migration failure + offline + this success
+	if env.upgradeCalls.Load() != 8 { // 5 error-code mappings + migration failure + offline + this success
 		t.Fatalf("relay调用=%d", env.upgradeCalls.Load())
 	}
 	var event model.AuditEvent
@@ -438,5 +440,59 @@ func TestTriggerPlatformUpgradeGuardsAndAudit(t *testing.T) {
 	}
 	if event.Metadata["target_version"] != "v0.3.0" || event.Metadata["server_image"] != "ghcr.io/yumme-dev/yumme-server:v0.3.0" || event.Metadata["worker_image"] != "ghcr.io/yumme-dev/yumme-worker:v0.3.0" || event.Metadata["migrate_job_name"] != "yumme-migrate-v0-3-0" {
 		t.Fatalf("升级审计元数据=%#v", event.Metadata)
+	}
+}
+
+// TestPruneBuildCacheForwardsClusterSelectorAndNodeUID pins the handler-level
+// v0.4.0 forwarding contract: an empty cluster_id keeps the default-cluster
+// behavior, expected_node_uid is forwarded trimmed into the worker request,
+// and an explicit cluster_id fails closed (FailedPrecondition) without
+// touching the worker relay or the audit trail until the multi-cluster
+// resolver is wired.
+func TestPruneBuildCacheForwardsClusterSelectorAndNodeUID(t *testing.T) {
+	env, admin, _ := setupPlatformOps(t)
+	configurePlatformOpsPolicy(t, env)
+
+	var relayClusterID string
+	var relayReq *platformv1.WorkerBuildCachePruneRequest
+	relayCalls := 0
+	handler := &InventoryHandler{Service: env.handler.Service, Log: zap.NewNop(), Observer: ClusterObserver{
+		SystemStatusEnabled: true,
+		PruneBuildCache: func(_ context.Context, clusterID string, req *platformv1.WorkerBuildCachePruneRequest) (*platformv1.WorkerBuildCachePruneResponse, error) {
+			relayClusterID, relayReq = clusterID, req
+			relayCalls++
+			return &platformv1.WorkerBuildCachePruneResponse{Results: []*platformv1.BuildCachePruneTarget{{MachineName: "node-1", Ok: true, ReclaimedBytes: 1024}}, TotalReclaimedBytes: 1024}, nil
+		},
+	}}
+
+	// Empty cluster_id: default cluster, expected_node_uid trimmed verbatim.
+	if _, err := handler.PruneBuildCache(admin, connect.NewRequest(&platformv1.PruneBuildCacheRequest{
+		MachineName: " node-1 ", ExpectedNodeUid: " node-uid-7 ",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if relayCalls != 1 || relayClusterID != "301" {
+		t.Fatalf("默认集群中继=%q,%d", relayClusterID, relayCalls)
+	}
+	if relayReq.GetMachineName() != "node-1" || relayReq.GetExpectedNodeUid() != "node-uid-7" {
+		t.Fatalf("worker请求=%#v", relayReq)
+	}
+
+	// Explicit cluster_id with no resolver wired: fail closed, relay and
+	// audit untouched.
+	if _, err := handler.PruneBuildCache(admin, connect.NewRequest(&platformv1.PruneBuildCacheRequest{
+		ClusterId: "cluster-b", MachineName: "node-1", ExpectedNodeUid: "node-uid-7",
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("非默认集群应失败封闭=%v", err)
+	}
+	if relayCalls != 1 {
+		t.Fatalf("失败封闭不得触碰中继=%d", relayCalls)
+	}
+	var audited int64
+	if err := env.db.Model(&model.AuditEvent{}).Where("action = 'instance.buildkit.prune' AND object_id = 'node-1'").Count(&audited).Error; err != nil {
+		t.Fatal(err)
+	}
+	if audited != 1 { // only the successful default-cluster prune above
+		t.Fatalf("失败封闭不应写审计=%d", audited)
 	}
 }
