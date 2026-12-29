@@ -36,10 +36,14 @@ type User struct {
 	Status        string    `gorm:"column:status;default:ACTIVE"`
 	AuthVersion   int64     `gorm:"column:auth_version;default:1"`
 	InstanceAdmin bool      `gorm:"column:instance_admin"`
-	CreatedAt     time.Time `gorm:"column:created_at"`
-	UpdatedAt     time.Time `gorm:"column:updated_at"`
-	CreatedBy     string    `gorm:"column:created_by;default:null"`
-	UpdatedBy     string    `gorm:"column:updated_by;default:null"`
+	// TOTPEnabled mirrors the lightweight users.totp_enabled flag; the TOTP
+	// secret itself lives in user_totp_credentials, so User stays free of any
+	// encrypted column and per-request reads never need a key context.
+	TOTPEnabled bool      `gorm:"column:totp_enabled;default:false"`
+	CreatedAt   time.Time `gorm:"column:created_at"`
+	UpdatedAt   time.Time `gorm:"column:updated_at"`
+	CreatedBy   string    `gorm:"column:created_by;default:null"`
+	UpdatedBy   string    `gorm:"column:updated_by;default:null"`
 }
 
 func (User) TableName() string { return "users" }
