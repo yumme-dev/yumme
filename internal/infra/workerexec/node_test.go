@@ -9,11 +9,15 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +26,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	ktesting "k8s.io/client-go/testing"
 )
 
 // testCA 生成测试用自签CA，仅用于本地httptest回环验证，不做真实登记。
@@ -229,6 +237,145 @@ func TestProbeCapabilitiesDerivesReadinessFromEffectiveConfiguration(t *testing.
 	if !probed.Build || !probed.Runtime || !probed.Ingress || !probed.Metrics || probed.RailpackFrontendImage != image {
 		t.Fatalf("构建栈齐备即自报全部能力: %+v", probed)
 	}
+}
+
+// TestProbeCapabilitiesRespectsExplicitMetricsProbe proves the real kubelet
+// :10250 probe result flows through: nil keeps the historical always-ready
+// default, and an explicit false degrades Metrics without touching build.
+func TestProbeCapabilitiesRespectsExplicitMetricsProbe(t *testing.T) {
+	image := "registry.example/r@sha256:" + strings.Repeat("b", 64)
+	falseProbe, trueProbe := false, true
+	degraded := ProbeCapabilities(CapabilityProbe{Installed: kube.InstalledCapabilities{RailpackFrontendImage: image}, BuildKitAddr: "tcp://bk:1234", HostBuildCtl: "/buildctl", MetricsProbe: &falseProbe})
+	if !degraded.Build || degraded.Metrics {
+		t.Fatalf("探测失败必须把 Metrics 降级为 false 且不影响 build: %+v", degraded)
+	}
+	confirmed := ProbeCapabilities(CapabilityProbe{MetricsProbe: &trueProbe})
+	if !confirmed.Metrics || !confirmed.Runtime || !confirmed.Ingress {
+		t.Fatalf("探测成功必须保持 metrics/runtime/ingress 就绪: %+v", confirmed)
+	}
+	defaulted := ProbeCapabilities(CapabilityProbe{})
+	if !defaulted.Metrics {
+		t.Fatalf("未传入真实探测结果时保持历史默认 metrics 就绪: %+v", defaulted)
+	}
+}
+
+// probeNodeFixture builds a fake cluster whose single Ready node carries an
+// InternalIP, plus a REST config trusting caPEM with a token file.
+func probeNodeFixture(t *testing.T, nodeStatus corev1.NodeStatus) (*fake.Clientset, *rest.Config) {
+	t.Helper()
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "probe-node", UID: "probe-uid"}, Status: nodeStatus}
+	client := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "probe-ns-uid"}}, node)
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenPath, []byte("kube-probe-token\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return client, &rest.Config{Host: "https://kube.example:6443", TLSClientConfig: rest.TLSClientConfig{CAData: nil}, BearerTokenFile: tokenPath}
+}
+
+func probeReadyNodeStatus(ip string) corev1.NodeStatus {
+	return corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}, Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: ip}}}
+}
+
+func probeServerCAPEM(server *httptest.Server) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+}
+
+// TestProbeKubeletMetricsDegradesGracefully covers every degrade path: HTTP
+// 200 reports true; 403, connection refused, timeout, node-list API errors
+// and missing Ready nodes all report false without ever panicking.
+func TestProbeKubeletMetricsDegradesGracefully(t *testing.T) {
+	t.Run("200 reports ready and sends bearer token", func(t *testing.T) {
+		var sawAuthorization string
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sawAuthorization = r.Header.Get("Authorization")
+			if r.URL.Path != "/metrics/resource" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+		serverURL, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := strconv.Atoi(serverURL.Port())
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, restConfig := probeNodeFixture(t, probeReadyNodeStatus("127.0.0.1"))
+		restConfig.TLSClientConfig.CAData = probeServerCAPEM(server)
+		if !ProbeKubeletMetrics(t.Context(), client, restConfig, port) {
+			t.Fatal("HTTP 200 必须上报 metrics 就绪")
+		}
+		if sawAuthorization != "Bearer kube-probe-token" {
+			t.Fatalf("探测必须携带 SA bearer token: %q", sawAuthorization)
+		}
+	})
+	t.Run("403 degrades to false", func(t *testing.T) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+		}))
+		defer server.Close()
+		serverURL, _ := url.Parse(server.URL)
+		port, _ := strconv.Atoi(serverURL.Port())
+		client, restConfig := probeNodeFixture(t, probeReadyNodeStatus("127.0.0.1"))
+		restConfig.TLSClientConfig.CAData = probeServerCAPEM(server)
+		if ProbeKubeletMetrics(t.Context(), client, restConfig, port) {
+			t.Fatal("HTTP 403 必须降级为 metrics 未就绪")
+		}
+	})
+	t.Run("connection refused degrades to false", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closedPort := listener.Addr().(*net.TCPAddr).Port
+		if err := listener.Close(); err != nil {
+			t.Fatal(err)
+		}
+		client, restConfig := probeNodeFixture(t, probeReadyNodeStatus("127.0.0.1"))
+		restConfig.TLSClientConfig.CAData = probeServerCAPEM(httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })))
+		if ProbeKubeletMetrics(t.Context(), client, restConfig, closedPort) {
+			t.Fatal("连接被拒必须降级为 metrics 未就绪")
+		}
+	})
+	t.Run("timeout degrades to false", func(t *testing.T) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(time.Second)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+		serverURL, _ := url.Parse(server.URL)
+		port, _ := strconv.Atoi(serverURL.Port())
+		client, restConfig := probeNodeFixture(t, probeReadyNodeStatus("127.0.0.1"))
+		restConfig.TLSClientConfig.CAData = probeServerCAPEM(server)
+		if probeKubeletMetrics(t.Context(), client, restConfig, port, 200*time.Millisecond) {
+			t.Fatal("探测超时必须降级为 metrics 未就绪")
+		}
+	})
+	t.Run("node list API error degrades to false", func(t *testing.T) {
+		client, restConfig := probeNodeFixture(t, probeReadyNodeStatus("127.0.0.1"))
+		restConfig.TLSClientConfig.CAData = []byte("not-a-pem")
+		client.PrependReactor("list", "nodes", func(ktesting.Action) (bool, kruntime.Object, error) {
+			return true, nil, errors.New("apiserver 不可达")
+		})
+		if ProbeKubeletMetrics(t.Context(), client, restConfig, 10250) {
+			t.Fatal("节点列表失败必须降级为 metrics 未就绪")
+		}
+	})
+	t.Run("no ready node degrades to false", func(t *testing.T) {
+		client, restConfig := probeNodeFixture(t, corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}})
+		if ProbeKubeletMetrics(t.Context(), client, restConfig, 10250) {
+			t.Fatal("没有就绪节点必须降级为 metrics 未就绪")
+		}
+	})
+	t.Run("nil client or rest config degrades to false", func(t *testing.T) {
+		client, restConfig := probeNodeFixture(t, probeReadyNodeStatus("127.0.0.1"))
+		if ProbeKubeletMetrics(t.Context(), nil, restConfig, 10250) || ProbeKubeletMetrics(t.Context(), client, nil, 10250) {
+			t.Fatal("缺少 client/REST 配置必须降级为 metrics 未就绪")
+		}
+	})
 }
 
 func TestInspectClusterAndCapacityAndSymlinkSecretFile(t *testing.T) {

@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -465,6 +467,94 @@ type CapabilityProbe struct {
 	Installed kube.InstalledCapabilities
 	// BuildKitAddr and HostBuildCtl are both required to report Build ready.
 	BuildKitAddr, HostBuildCtl string
+	// MetricsProbe carries the real kubelet :10250 probe result from
+	// ProbeKubeletMetrics. nil keeps the historical cluster-mode default
+	// (always ready); an explicit false degrades Metrics so run never reports
+	// an unreachable or unauthorized kubelet as a ready capability.
+	MetricsProbe *bool
+}
+
+// kubeletProbeTimeout bounds the whole probe: the node listing plus one HTTP
+// GET to the kubelet must finish inside this window or metrics degrade to
+// false. It is deliberately short so worker startup never waits on a cluster.
+const kubeletProbeTimeout = 5 * time.Second
+
+// ProbeKubeletMetrics performs one bounded, fail-closed kubelet capability
+// probe: it lists the cluster nodes, picks the first Ready node with an
+// InternalIP and GETs https://<ip>:<port>/metrics/resource using the cluster
+// CA and the worker service-account bearer token from the REST config.
+// HTTP 200 reports true; API errors, no Ready node, TLS failures, 401/403,
+// connection refused and timeouts all report false — the probe never fails
+// worker startup.
+func ProbeKubeletMetrics(ctx context.Context, client kubernetes.Interface, restConfig *rest.Config, port int) bool {
+	return probeKubeletMetrics(ctx, client, restConfig, port, kubeletProbeTimeout)
+}
+
+func probeKubeletMetrics(ctx context.Context, client kubernetes.Interface, restConfig *rest.Config, port int, timeout time.Duration) bool {
+	if client == nil || restConfig == nil || timeout <= 0 {
+		return false
+	}
+	if port <= 0 || port > 65535 {
+		port = 10250
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	nodes, err := client.CoreV1().Nodes().List(probeCtx, metav1.ListOptions{})
+	if err != nil {
+		return false
+	}
+	// 与 kube/metrics.go 的 clusterEndpoints 同一选点规则：Ready 节点上的
+	// InternalIP，缺一不可；没有可用端点即探测失败。
+	var endpoint string
+	for i := range nodes.Items {
+		node := &nodes.Items[i]
+		ready := false
+		for _, condition := range node.Status.Conditions {
+			if condition.Type == corev1.NodeReady && condition.Status == corev1.ConditionTrue {
+				ready = true
+				break
+			}
+		}
+		if !ready {
+			continue
+		}
+		for _, address := range node.Status.Addresses {
+			if address.Type == corev1.NodeInternalIP && strings.TrimSpace(address.Address) != "" {
+				endpoint = "https://" + net.JoinHostPort(strings.TrimSpace(address.Address), strconv.Itoa(port)) + "/metrics/resource"
+				break
+			}
+		}
+		if endpoint != "" {
+			break
+		}
+	}
+	if endpoint == "" {
+		return false
+	}
+	// 与 NodeRESTConfig 一致的验证 TLS：只信任显式提供的集群 CA，绝不关闭校验。
+	roots := x509.NewCertPool()
+	if len(restConfig.TLSClientConfig.CAData) == 0 || !roots.AppendCertsFromPEM(restConfig.TLSClientConfig.CAData) {
+		return false
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, Proxy: nil, ResponseHeaderTimeout: timeout}
+	httpClient := &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	request, err := http.NewRequestWithContext(probeCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false
+	}
+	// SA 令牌是 projected 文件（每小时轮换）：请求时现读，不缓存到探测结果里。
+	if restConfig.BearerTokenFile != "" {
+		if token, readErr := readBoundedFile(restConfig.BearerTokenFile, 64<<10); readErr == nil {
+			request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+		}
+	}
+	response, err := httpClient.Do(request)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 8<<10))
+	return response.StatusCode == http.StatusOK
 }
 
 // ProbeCapabilities derives the capabilities this cluster worker can exercise
@@ -472,12 +562,16 @@ type CapabilityProbe struct {
 //
 //   - build requires both a BuildKit daemon address and buildctl binary.
 //   - runtime and ingress are always ready once the Kubernetes client is built.
-//   - metrics always scrapes all Ready nodes' kubelet /metrics/resource.
+//   - metrics reflects the real kubelet :10250 probe result when provided,
+//     and otherwise keeps the historical cluster-mode default (ready).
 func ProbeCapabilities(input CapabilityProbe) kube.InstalledCapabilities {
 	probe := input.Installed
 	probe.Build = input.BuildKitAddr != "" && input.HostBuildCtl != ""
 	probe.Runtime = true
 	probe.Ingress = true
 	probe.Metrics = true
+	if input.MetricsProbe != nil {
+		probe.Metrics = *input.MetricsProbe
+	}
 	return probe
 }
