@@ -32,12 +32,29 @@ const sessionKeyPrefix = "yumme:session:"
 const idleTimeout = 12 * time.Hour
 const absoluteTimeout = 7 * 24 * time.Hour
 
+// MFA challenge constants: the opaque challenge token lives 5 minutes and
+// tolerates at most 5 wrong codes before the challenge (and therefore the
+// half-open login) is dropped.
+const mfaKeyPrefix = "yumme:mfa:"
+const mfaChallengeTTL = 5 * time.Minute
+const mfaMaxAttempts = 5
+
 // rateLimitLua 原子滑动窗口计数：首次写入设置 15 分钟窗口，返回当前计数，
 // 调用方按上限判定拒绝。
 const rateLimitLua = `local n=redis.call('INCR',KEYS[1]);if n==1 then redis.call('EXPIRE',KEYS[1],900) end;return n`
 
+// mfaConsumeLua 原子取走挑战：GET 与 DEL 在同一脚本内完成，并复核失败次数。
+// 两个并发提交同一个挑战令牌时，只有一个能读到值并完成登录，另一个拿到空串；
+// 解码失败或 attempts 超限的脏数据一并删除。ARGV[1] 为允许的最大失败次数。
+const mfaConsumeLua = `local value=redis.call('GET',KEYS[1]);if not value then return '' end;local ok,data=pcall(cjson.decode,value);if not ok then redis.call('DEL',KEYS[1]);return '' end;if (tonumber(data.attempts) or 0)>=tonumber(ARGV[1]) then redis.call('DEL',KEYS[1]);return '' end;redis.call('DEL',KEYS[1]);return value`
+
+// mfaFailLua 原子累计失败次数：失败次数达到上限时直接删除挑战（返回 1），
+// 否则重写 JSON 并保留原 PTTL（返回 0），倒计时不受失败重试影响。
+const mfaFailLua = `local value=redis.call('GET',KEYS[1]);if not value then return 0 end;local ok,data=pcall(cjson.decode,value);if not ok then redis.call('DEL',KEYS[1]);return 1 end;data.attempts=(tonumber(data.attempts) or 0)+1;if data.attempts>=tonumber(ARGV[1]) then redis.call('DEL',KEYS[1]);return 1 end;local ttl=redis.call('PTTL',KEYS[1]);if ttl>0 then redis.call('SET',KEYS[1],cjson.encode(data),'PX',ttl) end;return 0`
+
 var ErrUnavailable = errors.New("会话服务暂不可用")
 var ErrRateLimited = errors.New("登录尝试过于频繁，请稍后重试")
+var ErrMFAChallengeInvalid = errors.New("二次验证挑战无效或已过期，请重新登录")
 
 // BearerAuthenticator 只验证与本实例 API 受众精确匹配的 OAuth 凭证。
 // PAT 使用独立的固定前缀识别，不因 OAuth 不可用而回退或借用 Cookie。
@@ -461,4 +478,137 @@ func (m *Manager) AllowEndpoint(ctx context.Context, scope string) error {
 		return ErrRateLimited
 	}
 	return nil
+}
+
+// mfaChallenge is the JSON payload stored in Redis under mfaKeyPrefix +
+// Digest(token). Attempts counts wrong TOTP submissions against the challenge.
+type mfaChallenge struct {
+	UserID      string `json:"user_id"`
+	AuthVersion int64  `json:"auth_version"`
+	Attempts    int    `json:"attempts"`
+}
+
+// mfaExchange resolves the browser exchange for MFA challenge RPCs. A missing
+// exchange means the call did not come through session middleware, so it fails
+// closed; a present Authorization header means a Bearer credential is trying
+// to reach the browser-only login flow and is denied outright.
+func mfaExchange(ctx context.Context) (exchange, error) {
+	x, ok := ctx.Value(exchangeKey{}).(exchange)
+	if !ok {
+		return exchange{}, authorization.ErrUnauthenticated
+	}
+	if x.request.Header.Get("Authorization") != "" {
+		return exchange{}, authorization.ErrDenied
+	}
+	return x, nil
+}
+
+// RejectBearer keeps the second login step and every TOTP setup RPC
+// browser-session-only: access tokens and OAuth credentials are never able
+// to touch half-open MFA state.
+func (m *Manager) RejectBearer(ctx context.Context) error {
+	_, err := mfaExchange(ctx)
+	return err
+}
+
+// IssueMFAChallenge stores a half-open login after the password step: the
+// token is opaque random bytes and only its digest ever reaches Redis. The
+// auth_version snapshot lets VerifyLoginTOTP detect sessions invalidated
+// between the two factors.
+func (m *Manager) IssueMFAChallenge(ctx context.Context, userID string, authVersion int64) (string, error) {
+	if _, err := mfaExchange(ctx); err != nil {
+		return "", err
+	}
+	token, err := security.NewToken("ym_mfa_")
+	if err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(mfaChallenge{UserID: userID, AuthVersion: authVersion})
+	if err != nil {
+		return "", err
+	}
+	if err := m.redis.Set(ctx, mfaKeyPrefix+security.Digest(token), payload, mfaChallengeTTL).Err(); err != nil {
+		return "", ErrUnavailable
+	}
+	return token, nil
+}
+
+// validMFAToken syntactically screens the presented token before touching
+// Redis; malformed input fails with ErrMFAChallengeInvalid like an expired one.
+func validMFAToken(token string) bool {
+	return strings.HasPrefix(token, "ym_mfa_") && len(token) <= 128
+}
+
+func decodeMFAChallenge(payload string) (mfaChallenge, error) {
+	var data mfaChallenge
+	if err := json.Unmarshal([]byte(payload), &data); err != nil || data.UserID == "" || data.AuthVersion < 1 {
+		return mfaChallenge{}, ErrMFAChallengeInvalid
+	}
+	return data, nil
+}
+
+// PeekMFAChallenge reads the challenge without consuming it, so a wrong TOTP
+// code can be retried (bounded by FailMFAChallenge) but a confirmed code still
+// races atomically at ConsumeMFAChallenge.
+func (m *Manager) PeekMFAChallenge(ctx context.Context, token string) (userID string, authVersion int64, err error) {
+	if _, err = mfaExchange(ctx); err != nil {
+		return "", 0, err
+	}
+	if !validMFAToken(token) {
+		return "", 0, ErrMFAChallengeInvalid
+	}
+	payload, err := m.redis.Get(ctx, mfaKeyPrefix+security.Digest(token)).Result()
+	if err != nil {
+		if errors.Is(err, goredis.Nil) {
+			return "", 0, ErrMFAChallengeInvalid
+		}
+		return "", 0, ErrUnavailable
+	}
+	data, err := decodeMFAChallenge(payload)
+	if err != nil {
+		return "", 0, err
+	}
+	return data.UserID, data.AuthVersion, nil
+}
+
+// ConsumeMFAChallenge atomically takes the challenge out of Redis (GET + DEL
+// + attempts re-check in one Lua script): two concurrent valid TOTP
+// submissions can never both establish a session from the same token. The
+// loser gets ErrMFAChallengeInvalid and no session.
+func (m *Manager) ConsumeMFAChallenge(ctx context.Context, token string) (userID string, authVersion int64, err error) {
+	if _, err = mfaExchange(ctx); err != nil {
+		return "", 0, err
+	}
+	if !validMFAToken(token) {
+		return "", 0, ErrMFAChallengeInvalid
+	}
+	value, err := m.redis.Eval(ctx, mfaConsumeLua, []string{mfaKeyPrefix + security.Digest(token)}, mfaMaxAttempts).Text()
+	if err != nil {
+		return "", 0, ErrUnavailable
+	}
+	if value == "" {
+		return "", 0, ErrMFAChallengeInvalid
+	}
+	data, err := decodeMFAChallenge(value)
+	if err != nil {
+		return "", 0, err
+	}
+	return data.UserID, data.AuthVersion, nil
+}
+
+// FailMFAChallenge records one wrong TOTP submission. At mfaMaxAttempts the
+// challenge is deleted and the caller must restart from the password step.
+// TTL is preserved so retries never extend the challenge lifetime.
+func (m *Manager) FailMFAChallenge(ctx context.Context, token string) (exhausted bool, err error) {
+	if _, err = mfaExchange(ctx); err != nil {
+		return false, err
+	}
+	if !validMFAToken(token) {
+		return false, ErrMFAChallengeInvalid
+	}
+	count, err := m.redis.Eval(ctx, mfaFailLua, []string{mfaKeyPrefix + security.Digest(token)}, mfaMaxAttempts).Int()
+	if err != nil {
+		return false, ErrUnavailable
+	}
+	return count == 1, nil
 }

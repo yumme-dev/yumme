@@ -8,6 +8,7 @@ type UserView struct {
 	Status        string `json:"status"`
 	InstanceAdmin bool   `json:"instanceAdmin"`
 	AuthVersion   int64  `json:"authVersion"`
+	TOTPEnabled   bool   `json:"totpEnabled"`
 }
 
 type TokenView struct {
