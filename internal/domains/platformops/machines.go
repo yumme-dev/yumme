@@ -80,15 +80,25 @@ func (s *Service) ConfigureClusterMachineBuild(ctx context.Context, p authorizat
 	if err != nil {
 		return nil, relayError(err)
 	}
-	switch resp.GetErrorCode() {
+	switch code := resp.GetErrorCode(); code {
+	case "":
+		// Worker confirmed the change; fall through to the snapshot check.
 	case "FORBIDDEN":
 		return nil, typed(ErrForbidden, "worker 拒绝修改该机器的构建配置："+resp.GetMessage())
 	case "NOT_FOUND":
 		return nil, typed(ErrNotFound, "目标机器不存在或已从集群移除："+resp.GetMessage())
 	case "INVALID_ARGUMENT":
 		return nil, typed(ErrInvalidArgument, "worker 拒绝无效的构建配置："+resp.GetMessage())
+	case "CONFLICT", "FAILED_PRECONDITION", "PRECONDITION_FAILED":
+		return nil, typed(ErrPreconditionFailed, "worker 拒绝修改该机器的构建配置（目标机器状态已变化，请刷新后重试）："+resp.GetMessage())
 	case "UNAVAILABLE":
 		return nil, typed(ErrUnavailable, "worker 暂时无法应用构建配置，请稍后重试。")
+	default:
+		// Fail closed on any unknown non-empty error code: an unconfirmed
+		// relay must never reach the audit path as a success.
+		if code != "" {
+			return nil, typed(ErrUnavailable, "worker 返回了未知的失败状态（"+code+"），请稍后重试。")
+		}
 	}
 	if resp.GetMachine() == nil {
 		return nil, typed(ErrUnavailable, "worker 未返回应用后的机器快照，请稍后重试。")
@@ -124,15 +134,25 @@ func (s *Service) PruneBuildCache(ctx context.Context, p authorization.Principal
 	if err != nil {
 		return nil, relayError(err)
 	}
-	switch resp.GetErrorCode() {
+	switch code := resp.GetErrorCode(); code {
+	case "":
+		// Worker confirmed the prune; fall through to the audit path.
 	case "INVALID_ARGUMENT":
 		return nil, typed(ErrInvalidArgument, "worker 拒绝无效的清理请求："+resp.GetMessage())
 	case "NOT_FOUND":
 		return nil, typed(ErrNotFound, "目标机器不存在或已从集群移除："+resp.GetMessage())
 	case "FORBIDDEN":
 		return nil, typed(ErrForbidden, "worker 拒绝清理构建缓存："+resp.GetMessage())
+	case "CONFLICT", "FAILED_PRECONDITION", "PRECONDITION_FAILED":
+		return nil, typed(ErrPreconditionFailed, "worker 拒绝清理构建缓存（目标机器状态已变化，请刷新后重试）："+resp.GetMessage())
 	case "UNAVAILABLE":
 		return nil, typed(ErrUnavailable, "worker 暂时无法清理构建缓存，请稍后重试。")
+	default:
+		// Fail closed on any unknown non-empty error code: an unconfirmed
+		// relay must never be audited as a success.
+		if code != "" {
+			return nil, typed(ErrUnavailable, "worker 返回了未知的失败状态（"+code+"），请稍后重试。")
+		}
 	}
 	if err := s.audit.RecordBuildCachePruneAudit(ctx, p, machineName, req.GetAll(), len(resp.GetResults()), resp.GetTotalReclaimedBytes()); err != nil {
 		return nil, err

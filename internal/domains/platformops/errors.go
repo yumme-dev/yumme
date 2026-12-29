@@ -29,6 +29,12 @@ var (
 	// migration; running services stay untouched and the failure is not
 	// audited as a completed upgrade.
 	ErrMigrationFailed = errors.New("platformops: migration failed")
+	// ErrPreconditionFailed mirrors a worker-reported failed precondition:
+	// the target state changed since the request was built (e.g. an
+	// expected_node_uid mismatch) or a guard rejected the operation (e.g. an
+	// unverified static BuildKit backend). Callers must refresh state before
+	// retrying; the failure is never audited as a success.
+	ErrPreconditionFailed = errors.New("platformops: precondition failed")
 	// ErrCanceled means the caller canceled the relayed operation.
 	ErrCanceled = errors.New("platformops: canceled")
 	// ErrDeadlineExceeded means the relayed operation missed its deadline.

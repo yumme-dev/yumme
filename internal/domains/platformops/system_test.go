@@ -3,6 +3,7 @@ package platformops
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -160,6 +161,17 @@ func TestReadSystemComponentLogsValidationAndReasons(t *testing.T) {
 		})
 		if err != nil || resp.Reason != "该容器尚无上次退出的历史日志。" {
 			t.Fatalf("NOT_FOUND previous=%#v,%v", resp, err)
+		}
+		// Unknown non-empty error code fails closed as a soft reason instead of
+		// serving the (empty) payload as if the read had succeeded.
+		env.service.observer.ReadSystemComponentLogs = func(context.Context, string, *platformv1.WorkerSystemLogRequest) (*platformv1.WorkerSystemLogResponse, error) {
+			return &platformv1.WorkerSystemLogResponse{ErrorCode: "SOMETHING_NEW", Content: []byte("should-not-surface")}, nil
+		}
+		resp, err = env.service.ReadSystemComponentLogs(context.Background(), principal, &platformv1.ReadSystemComponentLogsRequest{
+			Namespace: "yumme-system", PodName: "yumme-server-0",
+		})
+		if err != nil || resp.Content != "" || !strings.Contains(resp.Reason, "SOMETHING_NEW") {
+			t.Fatalf("未知码降级=%#v,%v", resp, err)
 		}
 	})
 	t.Run("成功读取透传内容与集群", func(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,6 +156,25 @@ func TestCheckPlatformUpgradeGatesWorkerReadinessAndFeed(t *testing.T) {
 	})
 }
 
+// TestTriggerPlatformUpgradeFailClosedOnUnknownWorkerCodes pins that an
+// unknown non-empty worker error code fails closed with ErrUnavailable and
+// records zero audit rows.
+func TestTriggerPlatformUpgradeFailClosedOnUnknownWorkerCodes(t *testing.T) {
+	for _, code := range []string{"RATE_LIMITED", "CODE_X"} {
+		env := newTestEnv(t)
+		env.service.observer.TriggerPlatformUpgrade = func(context.Context, string, *platformv1.WorkerPlatformUpgradeRequest) (*platformv1.WorkerPlatformUpgradeResponse, error) {
+			return &platformv1.WorkerPlatformUpgradeResponse{ErrorCode: code, Message: "worker拒绝"}, nil
+		}
+		_, err := env.service.TriggerPlatformUpgrade(context.Background(), principal, "v0.3.0")
+		if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), code) {
+			t.Fatalf("未知码应失败封闭并带码=%v", err)
+		}
+		if len(env.audit.upgradeCalls) != 0 {
+			t.Fatalf("未知码不应写审计=%#v", env.audit.upgradeCalls)
+		}
+	}
+}
+
 // TestTriggerPlatformUpgradeGuardsAndAudit pins validation ordering, worker
 // error-code mapping (including MIGRATION_FAILED without audit) and the
 // success audit with worker-resolved images.
@@ -198,11 +218,14 @@ func TestTriggerPlatformUpgradeGuardsAndAudit(t *testing.T) {
 	})
 	t.Run("worker错误码映射", func(t *testing.T) {
 		for code, sentinel := range map[string]error{
-			"INVALID_ARGUMENT": ErrInvalidArgument,
-			"NOT_FOUND":        ErrNotFound,
-			"FORBIDDEN":        ErrForbidden,
-			"MIGRATION_FAILED": ErrMigrationFailed,
-			"UNAVAILABLE":      ErrUnavailable,
+			"INVALID_ARGUMENT":    ErrInvalidArgument,
+			"NOT_FOUND":           ErrNotFound,
+			"FORBIDDEN":           ErrForbidden,
+			"CONFLICT":            ErrPreconditionFailed,
+			"FAILED_PRECONDITION": ErrPreconditionFailed,
+			"PRECONDITION_FAILED": ErrPreconditionFailed,
+			"MIGRATION_FAILED":    ErrMigrationFailed,
+			"UNAVAILABLE":         ErrUnavailable,
 		} {
 			env := newTestEnv(t)
 			env.service.observer.TriggerPlatformUpgrade = func(context.Context, string, *platformv1.WorkerPlatformUpgradeRequest) (*platformv1.WorkerPlatformUpgradeResponse, error) {

@@ -122,6 +122,7 @@ func TestPruneBuildCacheAdminRelayAndAudit(t *testing.T) {
 		"INVALID_ARGUMENT": connect.CodeInvalidArgument,
 		"NOT_FOUND":        connect.CodeNotFound,
 		"FORBIDDEN":        connect.CodePermissionDenied,
+		"CONFLICT":         connect.CodeFailedPrecondition,
 		"UNAVAILABLE":      connect.CodeUnavailable,
 	} {
 		env.prune = func(*platformv1.WorkerBuildCachePruneResponse, error) (*platformv1.WorkerBuildCachePruneResponse, error) {
@@ -154,7 +155,7 @@ func TestPruneBuildCacheAdminRelayAndAudit(t *testing.T) {
 	if len(resp.Msg.Results) != 1 || resp.Msg.Results[0].MachineName != "node-1" || resp.Msg.TotalReclaimedBytes != 2048 {
 		t.Fatalf("清理结果=%#v", resp.Msg)
 	}
-	if env.pruneCalls.Load() != 6 { // 4 error-code mappings + offline + this success
+	if env.pruneCalls.Load() != 7 { // 5 error-code mappings + offline + this success
 		t.Fatalf("worker调用次数=%d", env.pruneCalls.Load())
 	}
 	var event model.AuditEvent
@@ -374,6 +375,7 @@ func TestTriggerPlatformUpgradeGuardsAndAudit(t *testing.T) {
 		"INVALID_ARGUMENT": connect.CodeInvalidArgument,
 		"NOT_FOUND":        connect.CodeNotFound,
 		"FORBIDDEN":        connect.CodePermissionDenied,
+		"CONFLICT":         connect.CodeFailedPrecondition,
 		"UNAVAILABLE":      connect.CodeUnavailable,
 	} {
 		env.upgrade = func(*platformv1.WorkerPlatformUpgradeResponse, error) (*platformv1.WorkerPlatformUpgradeResponse, error) {
@@ -426,7 +428,7 @@ func TestTriggerPlatformUpgradeGuardsAndAudit(t *testing.T) {
 	if resp.Msg.TargetVersion != "v0.3.0" || resp.Msg.ServerImage != "ghcr.io/yumme-dev/yumme-server:v0.3.0" || resp.Msg.WorkerImage != "ghcr.io/yumme-dev/yumme-worker:v0.3.0" || resp.Msg.MigrateJobName != "yumme-migrate-v0-3-0" || resp.Msg.Message != "升级作业已提交" {
 		t.Fatalf("升级响应=%#v", resp.Msg)
 	}
-	if env.upgradeCalls.Load() != 7 { // 4 error-code mappings + migration failure + offline + this success
+	if env.upgradeCalls.Load() != 8 { // 5 error-code mappings + migration failure + offline + this success
 		t.Fatalf("relay调用=%d", env.upgradeCalls.Load())
 	}
 	var event model.AuditEvent

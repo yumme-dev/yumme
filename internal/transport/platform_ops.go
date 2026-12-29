@@ -68,6 +68,7 @@ func platformOpsError(log *zap.Logger, err error) error {
 	case errors.Is(err, platformops.ErrUnavailable):
 		return connect.NewError(connect.CodeUnavailable, err)
 	case errors.Is(err, platformops.ErrMigrationFailed),
+		errors.Is(err, platformops.ErrPreconditionFailed),
 		errors.Is(err, platformops.ErrSystemStatusDisabled),
 		errors.Is(err, platformops.ErrGatewayUnavailable),
 		errors.Is(err, platformops.ErrClusterSelectorUnsupported):

@@ -111,10 +111,13 @@ func TestPruneBuildCacheClusterAndNodeUIDForwarding(t *testing.T) {
 // error-code mapping and that failures never write audit rows.
 func TestPruneBuildCacheWorkerErrorCodesAndAuditSkipped(t *testing.T) {
 	for code, sentinel := range map[string]error{
-		"INVALID_ARGUMENT": ErrInvalidArgument,
-		"NOT_FOUND":        ErrNotFound,
-		"FORBIDDEN":        ErrForbidden,
-		"UNAVAILABLE":      ErrUnavailable,
+		"INVALID_ARGUMENT":    ErrInvalidArgument,
+		"NOT_FOUND":           ErrNotFound,
+		"FORBIDDEN":           ErrForbidden,
+		"CONFLICT":            ErrPreconditionFailed,
+		"FAILED_PRECONDITION": ErrPreconditionFailed,
+		"PRECONDITION_FAILED": ErrPreconditionFailed,
+		"UNAVAILABLE":         ErrUnavailable,
 	} {
 		env := newTestEnv(t)
 		env.stubPrune(func() (*platformv1.WorkerBuildCachePruneResponse, error) {
@@ -188,10 +191,13 @@ func TestConfigureClusterMachineBuildForwarding(t *testing.T) {
 
 	// Worker-reported failures skip the audit.
 	for code, sentinel := range map[string]error{
-		"FORBIDDEN":        ErrForbidden,
-		"NOT_FOUND":        ErrNotFound,
-		"INVALID_ARGUMENT": ErrInvalidArgument,
-		"UNAVAILABLE":      ErrUnavailable,
+		"FORBIDDEN":           ErrForbidden,
+		"NOT_FOUND":           ErrNotFound,
+		"INVALID_ARGUMENT":    ErrInvalidArgument,
+		"CONFLICT":            ErrPreconditionFailed,
+		"FAILED_PRECONDITION": ErrPreconditionFailed,
+		"PRECONDITION_FAILED": ErrPreconditionFailed,
+		"UNAVAILABLE":         ErrUnavailable,
 	} {
 		env.stubConfigure(func() (*platformv1.WorkerMachineBuildConfigResponse, error) {
 			return &platformv1.WorkerMachineBuildConfigResponse{ErrorCode: code, Message: "worker拒绝"}, nil
@@ -225,6 +231,40 @@ func TestConfigureClusterMachineBuildForwarding(t *testing.T) {
 	}
 	if len(env.configureCalls) != 0 || len(env.audit.buildCfgCalls) != 0 {
 		t.Fatalf("非法输入不应中继或审计=%d,%d", len(env.configureCalls), len(env.audit.buildCfgCalls))
+	}
+}
+
+// TestConfigureAndPruneFailClosedOnUnknownWorkerCodes pins that an unknown
+// non-empty worker error code fails closed with ErrUnavailable (surfacing the
+// code) and records zero audit rows: an unconfirmed relay is never a success.
+func TestConfigureAndPruneFailClosedOnUnknownWorkerCodes(t *testing.T) {
+	for _, code := range []string{"RATE_LIMITED", "CODE_X"} {
+		t.Run("PruneBuildCache/"+code, func(t *testing.T) {
+			env := newTestEnv(t)
+			env.stubPrune(func() (*platformv1.WorkerBuildCachePruneResponse, error) {
+				return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: code, Message: "worker拒绝"}, nil
+			})
+			_, err := env.service.PruneBuildCache(context.Background(), principal, &platformv1.PruneBuildCacheRequest{MachineName: "node-1"})
+			if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), code) {
+				t.Fatalf("未知码应失败封闭并带码=%v", err)
+			}
+			if len(env.audit.pruneCalls) != 0 {
+				t.Fatalf("未知码不应写审计=%#v", env.audit.pruneCalls)
+			}
+		})
+		t.Run("ConfigureClusterMachineBuild/"+code, func(t *testing.T) {
+			env := newTestEnv(t)
+			env.stubConfigure(func() (*platformv1.WorkerMachineBuildConfigResponse, error) {
+				return &platformv1.WorkerMachineBuildConfigResponse{ErrorCode: code, Message: "worker拒绝"}, nil
+			})
+			_, err := env.service.ConfigureClusterMachineBuild(context.Background(), principal, machineBuildInput())
+			if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), code) {
+				t.Fatalf("未知码应失败封闭并带码=%v", err)
+			}
+			if len(env.audit.buildCfgCalls) != 0 {
+				t.Fatalf("未知码不应写审计=%#v", env.audit.buildCfgCalls)
+			}
+		})
 	}
 }
 

@@ -43,10 +43,10 @@ func (a *stubAccess) RequireAdminForMachineBuildConfig(ctx context.Context, p au
 // stubAudit records audit calls; Err fail makes any audit call fail loudly so
 // tests can prove it never happens.
 type stubAudit struct {
-	err            error
-	pruneCalls     []pruneAuditCall
-	upgradeCalls   []upgradeAuditCall
-	buildCfgCalls  []buildConfigAuditCall
+	err           error
+	pruneCalls    []pruneAuditCall
+	upgradeCalls  []upgradeAuditCall
+	buildCfgCalls []buildConfigAuditCall
 }
 
 type pruneAuditCall struct {
@@ -103,15 +103,15 @@ type testEnv struct {
 	audit   *stubAudit
 	service *Service
 
-	pruneCalls        []relayCall
-	configureCalls    []configureRelayCall
-	machinesReports   int
-	componentsCalls   []string
-	logCalls          []logRelayCall
-	upgradeCalls      []upgradeRelayCall
-	fetchCalls        int
-	pruneRespond      func() (*platformv1.WorkerBuildCachePruneResponse, error)
-	configureRespond  func() (*platformv1.WorkerMachineBuildConfigResponse, error)
+	pruneCalls       []relayCall
+	configureCalls   []configureRelayCall
+	machinesReports  int
+	componentsCalls  []string
+	logCalls         []logRelayCall
+	upgradeCalls     []upgradeRelayCall
+	fetchCalls       int
+	pruneRespond     func() (*platformv1.WorkerBuildCachePruneResponse, error)
+	configureRespond func() (*platformv1.WorkerMachineBuildConfigResponse, error)
 }
 
 type relayCall struct {

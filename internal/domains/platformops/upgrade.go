@@ -91,17 +91,27 @@ func (s *Service) TriggerPlatformUpgrade(ctx context.Context, p authorization.Pr
 	if err != nil {
 		return nil, relayError(err)
 	}
-	switch resp.GetErrorCode() {
+	switch code := resp.GetErrorCode(); code {
+	case "":
+		// Worker confirmed the upgrade; fall through to the audit path.
 	case "INVALID_ARGUMENT":
 		return nil, typed(ErrInvalidArgument, "worker 拒绝无效的升级目标："+resp.GetMessage())
 	case "NOT_FOUND":
 		return nil, typed(ErrNotFound, "集群中未找到平台系统工作负载（yumme-server / yumme-worker）："+resp.GetMessage())
 	case "FORBIDDEN":
 		return nil, typed(ErrForbidden, "worker 拒绝执行平台升级："+resp.GetMessage())
+	case "CONFLICT", "FAILED_PRECONDITION", "PRECONDITION_FAILED":
+		return nil, typed(ErrPreconditionFailed, "worker 拒绝执行平台升级（集群状态不满足升级前置条件）："+resp.GetMessage())
 	case "MIGRATION_FAILED":
 		return nil, typed(ErrMigrationFailed, "数据库迁移失败，已中止升级（现网服务未受影响）："+resp.GetMessage())
 	case "UNAVAILABLE":
 		return nil, typed(ErrUnavailable, "worker 暂时无法执行平台升级，请稍后重试。")
+	default:
+		// Fail closed on any unknown non-empty error code: an unconfirmed
+		// relay must never be audited as a success.
+		if code != "" {
+			return nil, typed(ErrUnavailable, "worker 返回了未知的失败状态（"+code+"），请稍后重试。")
+		}
 	}
 	// Worker-resolved image refs win; fall back to the locally derived refs if
 	// the worker omits them, so audit rows always carry concrete images.
