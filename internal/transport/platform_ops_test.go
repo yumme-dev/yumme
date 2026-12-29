@@ -440,3 +440,57 @@ func TestTriggerPlatformUpgradeGuardsAndAudit(t *testing.T) {
 		t.Fatalf("升级审计元数据=%#v", event.Metadata)
 	}
 }
+
+// TestPruneBuildCacheForwardsClusterSelectorAndNodeUID pins the handler-level
+// v0.4.0 forwarding contract: an empty cluster_id keeps the default-cluster
+// behavior, expected_node_uid is forwarded trimmed into the worker request,
+// and an explicit cluster_id fails closed (FailedPrecondition) without
+// touching the worker relay or the audit trail until the multi-cluster
+// resolver is wired.
+func TestPruneBuildCacheForwardsClusterSelectorAndNodeUID(t *testing.T) {
+	env, admin, _ := setupPlatformOps(t)
+	configurePlatformOpsPolicy(t, env)
+
+	var relayClusterID string
+	var relayReq *platformv1.WorkerBuildCachePruneRequest
+	relayCalls := 0
+	handler := &InventoryHandler{Service: env.handler.Service, Log: zap.NewNop(), Observer: ClusterObserver{
+		SystemStatusEnabled: true,
+		PruneBuildCache: func(_ context.Context, clusterID string, req *platformv1.WorkerBuildCachePruneRequest) (*platformv1.WorkerBuildCachePruneResponse, error) {
+			relayClusterID, relayReq = clusterID, req
+			relayCalls++
+			return &platformv1.WorkerBuildCachePruneResponse{Results: []*platformv1.BuildCachePruneTarget{{MachineName: "node-1", Ok: true, ReclaimedBytes: 1024}}, TotalReclaimedBytes: 1024}, nil
+		},
+	}}
+
+	// Empty cluster_id: default cluster, expected_node_uid trimmed verbatim.
+	if _, err := handler.PruneBuildCache(admin, connect.NewRequest(&platformv1.PruneBuildCacheRequest{
+		MachineName: " node-1 ", ExpectedNodeUid: " node-uid-7 ",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if relayCalls != 1 || relayClusterID != "301" {
+		t.Fatalf("默认集群中继=%q,%d", relayClusterID, relayCalls)
+	}
+	if relayReq.GetMachineName() != "node-1" || relayReq.GetExpectedNodeUid() != "node-uid-7" {
+		t.Fatalf("worker请求=%#v", relayReq)
+	}
+
+	// Explicit cluster_id with no resolver wired: fail closed, relay and
+	// audit untouched.
+	if _, err := handler.PruneBuildCache(admin, connect.NewRequest(&platformv1.PruneBuildCacheRequest{
+		ClusterId: "cluster-b", MachineName: "node-1", ExpectedNodeUid: "node-uid-7",
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("非默认集群应失败封闭=%v", err)
+	}
+	if relayCalls != 1 {
+		t.Fatalf("失败封闭不得触碰中继=%d", relayCalls)
+	}
+	var audited int64
+	if err := env.db.Model(&model.AuditEvent{}).Where("action = 'instance.buildkit.prune' AND object_id = 'node-1'").Count(&audited).Error; err != nil {
+		t.Fatal(err)
+	}
+	if audited != 1 { // only the successful default-cluster prune above
+		t.Fatalf("失败封闭不应写审计=%d", audited)
+	}
+}
