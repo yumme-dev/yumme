@@ -114,6 +114,14 @@ type catalogTemplateDeleteInput struct {
 	ExpectedRevision int64  `json:"expectedRevision" jsonschema:"乐观锁：当前 revision"`
 }
 
+type catalogTemplateGetInput struct {
+	TemplateID string `json:"templateId" jsonschema:"模板 ID（内置或自定义模板 slug）"`
+}
+
+type catalogTemplateResetBuiltinInput struct {
+	TemplateID string `json:"templateId" jsonschema:"内置模板 ID（仅内置模板可重置）"`
+}
+
 // connectionFieldView is one user-facing row of the connection card.
 type connectionFieldView struct {
 	Name      string `json:"name"`
@@ -191,6 +199,16 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		return struct {
 			Templates []catalogTemplateView `json:"templates"`
 		}{out}, nil
+	})
+	typedTool(server, "catalog_template_get", "读取单个模板的完整 spec（含变量、卷、端口与启用状态）；已停用模板仅全局管理员可见。", annotations(true, false, true, false), func(ctx context.Context, in catalogTemplateGetInput) (any, *sdk.CallToolResult) {
+		if in.TemplateID == "" {
+			return nil, toolError("INVALID_ARGUMENT", "模板 ID 无效")
+		}
+		item, err := s.services.Catalog.Get(ctx, s.caller(ctx), in.TemplateID)
+		if err != nil {
+			return nil, failure(err)
+		}
+		return entryMessage(item), nil
 	})
 	typedTool(server, "catalog_deploy_template", "按内置模板一键部署应用：创建 TEMPLATE 应用、写入已确认运行配置并受理首次部署；相同幂等键重试折叠为同一次部署。", annotations(false, true, true, true), func(ctx context.Context, in catalogDeployTemplateInput) (any, *sdk.CallToolResult) {
 		if !validID(in.WorkspaceID) || in.Name == "" || !validKey(in.IdempotencyKey) {
@@ -349,5 +367,15 @@ func registerCatalogTools(server *sdk.Server, s scope) {
 		return struct {
 			Deleted bool `json:"deleted"`
 		}{true}, nil
+	})
+	typedTool(server, "catalog_template_reset_builtin", "把内置模板重置为官方发布版本（实例管理员）：恢复原始 spec、名称与分类并重新启用；对内置模板的自定义修改会被覆盖，revision 递增。", annotations(false, true, false, false), func(ctx context.Context, in catalogTemplateResetBuiltinInput) (any, *sdk.CallToolResult) {
+		if in.TemplateID == "" {
+			return nil, toolError("INVALID_ARGUMENT", "模板 ID 无效")
+		}
+		item, err := s.services.Catalog.ResetBuiltin(ctx, s.caller(ctx), in.TemplateID)
+		if err != nil {
+			return nil, failure(err)
+		}
+		return entryMessage(item), nil
 	})
 }

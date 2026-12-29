@@ -84,6 +84,9 @@ type Applications interface {
 	RemoveMember(context.Context, authorization.Principal, string, string, string) error
 	ListEnvironments(context.Context, authorization.Principal, string, string) ([]application.AppEnvironmentView, error)
 	EnableEnvironment(context.Context, authorization.Principal, string, string, string) (application.AppEnvironmentView, error)
+	// DisableEnvironment marks a non-default environment binding DISABLED; it
+	// refuses the default environment, extra deployments, and live runtime.
+	DisableEnvironment(context.Context, authorization.Principal, string, string, string) error
 	// Deployment slot management on the immutable (environment, deployment)
 	// binding; blank env resolves to the default environment.
 	ListDeployments(context.Context, authorization.Principal, string, string, string) ([]application.AppDeploymentView, error)
@@ -118,6 +121,9 @@ type Sources interface {
 	PutUpload(context.Context, authorization.Principal, string, string, string, io.Reader) (source.Upload, error)
 	CompleteUpload(context.Context, authorization.Principal, string, string, string) (source.Snapshot, error)
 	GetSnapshot(context.Context, authorization.Principal, string, string, string) (source.Snapshot, error)
+	// ListSnapshots pages one application's source snapshots (newest first);
+	// readyOnly filters to READY rows only.
+	ListSnapshots(context.Context, authorization.Principal, string, string, int, string, bool) (source.SnapshotPage, error)
 }
 
 type Builds interface {
@@ -174,6 +180,12 @@ type Inventory interface {
 	ResolveRuntime(context.Context, authorization.Principal, string, string, int64) (inventory.ExecutionSummary, error)
 	ResolveRuntimeForSlot(context.Context, authorization.Principal, string, string, string, string, int64) (inventory.ExecutionSummary, error)
 	ListEnvironments(context.Context, authorization.Principal) ([]inventory.EnvironmentView, error)
+	// Environment management is instance-admin only; Create/Update replace the
+	// cluster binding wholesale and Delete refuses referenced environments.
+	CreateEnvironment(context.Context, authorization.Principal, inventory.CreateEnvironmentInput) (inventory.EnvironmentView, error)
+	UpdateEnvironment(context.Context, authorization.Principal, string, inventory.UpdateEnvironmentInput) (inventory.EnvironmentView, error)
+	DeleteEnvironment(context.Context, authorization.Principal, string) error
+	SetDefaultEnvironment(context.Context, authorization.Principal, string) (inventory.EnvironmentView, error)
 	// CurrentBaseDomain exposes the platform default domain so template
 	// deploys can derive public HTTP addresses without direct policy reads.
 	CurrentBaseDomain(context.Context) (string, error)
@@ -207,6 +219,9 @@ type OAuthAdmin interface {
 	ListClients(context.Context, authorization.Principal, int, string) (oauth.ClientPage, error)
 	RegisterClientView(context.Context, authorization.Principal, oauth.ClientInput) (oauth.ClientView, error)
 	SetClientActiveView(context.Context, authorization.Principal, string, bool) (oauth.ClientView, error)
+	// BindExternalIdentity attaches an OIDC provider subject to an existing
+	// user; instance admins only, no provisioning, no silent rebind.
+	BindExternalIdentity(context.Context, authorization.Principal, string, string, string) error
 }
 
 // OIDCProviders manages runtime-editable OIDC identity providers backed by
@@ -254,6 +269,8 @@ type Services struct {
 var (
 	_ Applications   = (*application.Service)(nil)
 	_ RuntimeConfigs = (*runtimeconfigdomain.Service)(nil)
+	_ Sources        = (*source.Service)(nil)
 	_ Deployments    = (*deployment.Service)(nil)
 	_ Inventory      = (*inventory.Service)(nil)
+	_ OAuthAdmin     = (*oauth.Service)(nil)
 )

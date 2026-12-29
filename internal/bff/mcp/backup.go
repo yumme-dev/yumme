@@ -47,6 +47,12 @@ type backupRestoreInput struct {
 	Confirmation string `json:"confirmation" jsonschema:"须与应用名称完全一致以确认覆盖恢复"`
 }
 
+type backupRestoreListInput struct {
+	appTarget
+	pageInput
+	DeploymentID string `json:"deploymentId" jsonschema:"目标部署 ID"`
+}
+
 // registerBackupTools 把数据库备份/恢复域暴露为 6 个 MCP 工具；服务未装配
 // 时不注册假能力。
 func registerBackupTools(server *sdk.Server, s scope) {
@@ -107,6 +113,16 @@ func registerBackupTools(server *sdk.Server, s scope) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、部署 ID、备份 ID 或确认名无效")
 		}
 		out, err := s.services.Backups.CreateRestore(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID, in.BackupID, in.Confirmation)
+		if err != nil {
+			return nil, failure(err)
+		}
+		return out, nil
+	})
+	typedTool(server, "backup_restore_list", "分页列出应用的数据库恢复记录（新到旧，含状态、引擎与错误信息）。", annotations(true, false, true, false), func(ctx context.Context, in backupRestoreListInput) (any, *sdk.CallToolResult) {
+		if !validApp(in.appTarget) || !validID(in.DeploymentID) || !validPage(in.pageInput) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、部署 ID 或分页参数无效")
+		}
+		out, err := s.services.Backups.ListRestores(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID, in.Limit, in.Cursor)
 		if err != nil {
 			return nil, failure(err)
 		}

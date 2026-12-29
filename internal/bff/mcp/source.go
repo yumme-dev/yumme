@@ -23,6 +23,12 @@ type snapshotGetInput struct {
 	SnapshotID string `json:"snapshotId" jsonschema:"源码快照 ID"`
 }
 
+type snapshotListInput struct {
+	appTarget
+	pageInput
+	ReadyOnly bool `json:"readyOnly,omitempty" jsonschema:"仅列出 READY 状态的源码快照"`
+}
+
 type uploadCreateInput struct {
 	appTarget
 	Size       int64  `json:"size" jsonschema:"压缩包 .tar.gz 的字节数（上限 256 MiB）"`
@@ -107,6 +113,21 @@ func registerSourceTools(server *sdk.Server, s scope) {
 			return nil, failure(err)
 		}
 		return toSnapshotView(v), nil
+	})
+
+	typedTool(server, "source_snapshot_list", "分页列出应用的源码快照（新到旧，含状态、摘要、大小与过期时间）；不读取原始源码。", annotations(true, false, true, false), func(ctx context.Context, in snapshotListInput) (any, *sdk.CallToolResult) {
+		if !validApp(in.appTarget) || !validPage(in.pageInput) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位或分页参数无效")
+		}
+		page, err := s.services.Sources.ListSnapshots(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.Limit, in.Cursor, in.ReadyOnly)
+		if err != nil {
+			return nil, failure(err)
+		}
+		items := make([]snapshotView, 0, len(page.Items))
+		for _, item := range page.Items {
+			items = append(items, toSnapshotView(item))
+		}
+		return map[string]any{"snapshots": items, "nextCursor": page.NextCursor}, nil
 	})
 
 	typedTool(server, "source_upload_create", "为大文件源码归档（.tar.gz）创建上传会话，返回 transferPath/transferUrl；调用方随后使用同一 Bearer 凭证 HTTP PUT 归档内容，再调用 source_upload_complete 生成快照。上传会话 ID 即源码快照 ID。", annotations(false, false, false, false), func(ctx context.Context, in uploadCreateInput) (any, *sdk.CallToolResult) {

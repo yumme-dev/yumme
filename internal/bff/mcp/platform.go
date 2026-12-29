@@ -126,6 +126,61 @@ type oauthClientActiveInput struct {
 	Active   bool   `json:"active"`
 }
 
+// environmentResourcesInput carries one resource default/limit pair; zero
+// values mean "let the domain apply its defaults".
+type environmentResourcesInput struct {
+	CPUMillis int64 `json:"cpuMillis" jsonschema:"CPU 毫核"`
+	MemoryMiB int64 `json:"memoryMiB" jsonschema:"内存 MiB"`
+}
+
+func (r environmentResourcesInput) resources() inventory.Resources {
+	return inventory.Resources{CPUMillis: r.CPUMillis, MemoryMiB: r.MemoryMiB}
+}
+
+type environmentCreateInput struct {
+	Slug                string                    `json:"slug" jsonschema:"环境标识（slug），小写字母开头、最长 20 位，创建后不可修改"`
+	Name                string                    `json:"name" jsonschema:"环境显示名称"`
+	Description         string                    `json:"description,omitempty" jsonschema:"可选环境说明"`
+	ClusterIDs          []string                  `json:"clusterIds" jsonschema:"绑定的运行集群 ID 列表（至少一个，去重）"`
+	DefaultClusterID    string                    `json:"defaultClusterId" jsonschema:"默认运行集群 ID，必须是 clusterIds 之一"`
+	BuildClusterID      string                    `json:"buildClusterId,omitempty" jsonschema:"可选构建集群 ID；留空使用默认集群构建"`
+	RegistryID          string                    `json:"registryId" jsonschema:"构建推送的目标镜像仓库 ID（由全局管理员统一指定）"`
+	RepositoryPrefix    string                    `json:"repositoryPrefix,omitempty" jsonschema:"可选镜像路径前缀"`
+	BaseDomain          string                    `json:"baseDomain,omitempty" jsonschema:"可选环境基础域名；留空使用实例默认域名"`
+	ResourceDefault     environmentResourcesInput `json:"resourceDefault,omitempty" jsonschema:"可选资源默认值；默认/上限均省略时使用平台默认"`
+	ResourceLimits      environmentResourcesInput `json:"resourceLimits,omitempty" jsonschema:"可选资源上限"`
+	AutoRecoveryEnabled bool                      `json:"autoRecoveryEnabled,omitempty" jsonschema:"是否启用运行时自动恢复"`
+	SortOrder           int32                     `json:"sortOrder,omitempty" jsonschema:"可选显示排序（正整数，缺省排最后）"`
+	IsDefault           bool                      `json:"isDefault,omitempty" jsonschema:"是否同时设为默认环境"`
+}
+
+type environmentUpdateInput struct {
+	EnvironmentID       string                    `json:"environmentId" jsonschema:"目标环境 ID 或标识（slug）"`
+	Name                string                    `json:"name" jsonschema:"环境显示名称"`
+	Description         string                    `json:"description,omitempty" jsonschema:"环境说明"`
+	ClusterIDs          []string                  `json:"clusterIds" jsonschema:"绑定的运行集群 ID 列表（整体替换，至少一个；解绑仍有运行状态的集群会被拒绝）"`
+	DefaultClusterID    string                    `json:"defaultClusterId" jsonschema:"默认运行集群 ID，必须是 clusterIds 之一"`
+	BuildClusterID      string                    `json:"buildClusterId,omitempty" jsonschema:"可选构建集群 ID；留空使用默认集群构建"`
+	RegistryID          string                    `json:"registryId" jsonschema:"构建推送的目标镜像仓库 ID"`
+	RepositoryPrefix    string                    `json:"repositoryPrefix,omitempty" jsonschema:"镜像路径前缀"`
+	BaseDomain          string                    `json:"baseDomain,omitempty" jsonschema:"环境基础域名；留空使用实例默认域名"`
+	ResourceDefault     environmentResourcesInput `json:"resourceDefault,omitempty" jsonschema:"资源默认值"`
+	ResourceLimits      environmentResourcesInput `json:"resourceLimits,omitempty" jsonschema:"资源上限"`
+	AutoRecoveryEnabled bool                      `json:"autoRecoveryEnabled,omitempty" jsonschema:"是否启用运行时自动恢复"`
+	SortOrder           int32                     `json:"sortOrder,omitempty" jsonschema:"显示排序（正整数）"`
+	ExpectedRevision    int64                     `json:"expectedRevision" jsonschema:"乐观锁：当前 revision"`
+}
+
+type environmentIDInput struct {
+	EnvironmentID string `json:"environmentId" jsonschema:"目标环境 ID 或标识（slug）"`
+}
+
+type externalIdentityBindInput struct {
+	ProviderName string `json:"providerName" jsonschema:"OIDC 提供商协议名（oidc_provider_list 中的 name）"`
+	Subject      string `json:"subject" jsonschema:"IdP 签发的稳定主体标识（sub）"`
+	UserID       string `json:"userId" jsonschema:"要绑定的本实例用户 ID"`
+}
+
 type oidcProviderCreateInput struct {
 	Name          string   `json:"name" jsonschema:"协议标识名，创建后不可修改，用于登录路由"`
 	DisplayName   string   `json:"displayName,omitempty" jsonschema:"登录页展示名"`
@@ -192,6 +247,57 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 				envs = []inventory.EnvironmentView{}
 			}
 			return map[string]any{"environments": envs}, nil
+		})
+		typedTool(server, "platform_environment_create", "创建部署环境（仅全局管理员）：绑定运行集群、默认集群、可选构建集群与镜像仓库；由全局管理员统一决定各环境构建推送的仓库。", annotations(false, false, false, false), func(ctx context.Context, in environmentCreateInput) (any, *sdk.CallToolResult) {
+			if in.Slug == "" || in.Name == "" || len(in.ClusterIDs) == 0 || in.DefaultClusterID == "" || in.RegistryID == "" {
+				return nil, toolError("INVALID_ARGUMENT", "环境标识、名称、集群列表、默认集群或镜像仓库 ID 无效")
+			}
+			out, err := s.services.Inventory.CreateEnvironment(ctx, s.caller(ctx), inventory.CreateEnvironmentInput{
+				Slug: in.Slug, Name: in.Name, Description: in.Description,
+				ClusterIDs: in.ClusterIDs, DefaultClusterID: in.DefaultClusterID, BuildClusterID: in.BuildClusterID,
+				RegistryID: in.RegistryID, RepositoryPrefix: in.RepositoryPrefix, BaseDomain: in.BaseDomain,
+				ResourceDefault: in.ResourceDefault.resources(), ResourceLimits: in.ResourceLimits.resources(),
+				AutoRecoveryEnabled: in.AutoRecoveryEnabled, SortOrder: in.SortOrder, IsDefault: in.IsDefault,
+			})
+			if err != nil {
+				return nil, failure(err)
+			}
+			return out, nil
+		})
+		typedTool(server, "platform_environment_update", "修改部署环境（仅全局管理员）：整体替换集群绑定与配置，需携带 expectedRevision 乐观锁。", annotations(false, true, true, false), func(ctx context.Context, in environmentUpdateInput) (any, *sdk.CallToolResult) {
+			if !validID(in.EnvironmentID) || in.ExpectedRevision < 1 {
+				return nil, toolError("INVALID_ARGUMENT", "环境 ID 或版本号无效")
+			}
+			out, err := s.services.Inventory.UpdateEnvironment(ctx, s.caller(ctx), in.EnvironmentID, inventory.UpdateEnvironmentInput{
+				Name: in.Name, Description: in.Description,
+				ClusterIDs: in.ClusterIDs, DefaultClusterID: in.DefaultClusterID, BuildClusterID: in.BuildClusterID,
+				RegistryID: in.RegistryID, RepositoryPrefix: in.RepositoryPrefix, BaseDomain: in.BaseDomain,
+				ResourceDefault: in.ResourceDefault.resources(), ResourceLimits: in.ResourceLimits.resources(),
+				AutoRecoveryEnabled: in.AutoRecoveryEnabled, SortOrder: in.SortOrder, ExpectedRevision: in.ExpectedRevision,
+			})
+			if err != nil {
+				return nil, failure(err)
+			}
+			return out, nil
+		})
+		typedTool(server, "platform_environment_delete", "删除部署环境（仅全局管理员）：默认环境以及仍被运行状态或共享变量引用的环境会被拒绝。", annotations(false, true, true, false), func(ctx context.Context, in environmentIDInput) (any, *sdk.CallToolResult) {
+			if !validID(in.EnvironmentID) {
+				return nil, toolError("INVALID_ARGUMENT", "环境 ID 无效")
+			}
+			if err := s.services.Inventory.DeleteEnvironment(ctx, s.caller(ctx), in.EnvironmentID); err != nil {
+				return nil, failure(err)
+			}
+			return map[string]any{"deleted": true, "environmentId": in.EnvironmentID}, nil
+		})
+		typedTool(server, "platform_environment_set_default", "把指定环境设为实例默认环境（仅全局管理员），原默认环境自动让出。", annotations(false, true, true, false), func(ctx context.Context, in environmentIDInput) (any, *sdk.CallToolResult) {
+			if !validID(in.EnvironmentID) {
+				return nil, toolError("INVALID_ARGUMENT", "环境 ID 无效")
+			}
+			out, err := s.services.Inventory.SetDefaultEnvironment(ctx, s.caller(ctx), in.EnvironmentID)
+			if err != nil {
+				return nil, failure(err)
+			}
+			return out, nil
 		})
 		typedTool(server, "execution_resolve", "解析应用当前平台执行策略、默认地址、镜像路径与最新 policyRevision。", annotations(true, false, true, false), func(ctx context.Context, in executionResolveInput) (any, *sdk.CallToolResult) {
 			if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.ExpectedPolicyRevision < 0 {
@@ -499,6 +605,17 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 				return nil, failure(err)
 			}
 			return out, nil
+		})
+		typedTool(server, "platform_external_identity_bind", "把外部 OIDC 身份（提供商 + subject）绑定到既有用户账号（仅全局管理员）；不创建用户、不授予任何工作空间，已绑定的 subject 不能静默改绑他人。", annotations(false, true, true, false), func(ctx context.Context, in externalIdentityBindInput) (any, *sdk.CallToolResult) {
+			providerName := strings.TrimSpace(in.ProviderName)
+			subject := strings.TrimSpace(in.Subject)
+			if providerName == "" || subject == "" || !validID(in.UserID) {
+				return nil, toolError("INVALID_ARGUMENT", "提供商名、subject 或用户 ID 无效")
+			}
+			if err := s.services.OAuthAdmin.BindExternalIdentity(ctx, s.caller(ctx), providerName, subject, in.UserID); err != nil {
+				return nil, failure(err)
+			}
+			return map[string]any{"bound": true, "providerName": providerName, "userId": in.UserID}, nil
 		})
 	}
 }

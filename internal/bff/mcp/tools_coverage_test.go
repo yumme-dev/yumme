@@ -46,21 +46,32 @@ func (*fakeBuildSecrets) Deactivate(context.Context, authorization.Principal, st
 }
 
 type fakeGitSources struct {
-	source    *gitsource.GitSource
-	triggered string
+	source       *gitsource.GitSource
+	triggered    string
+	saved        gitsource.SaveInput
+	saveCalls    int
+	deleteCalls  int
+	rotateCalls  int
+	saveSecret   string
+	rotateSecret string
 }
 
 func (f *fakeGitSources) Get(context.Context, authorization.Principal, string, string) (*gitsource.GitSource, error) {
 	return f.source, nil
 }
-func (f *fakeGitSources) Save(context.Context, authorization.Principal, string, string, gitsource.SaveInput) (gitsource.GitSource, string, error) {
-	return gitsource.GitSource{}, "", nil
+func (f *fakeGitSources) Save(_ context.Context, _ authorization.Principal, ws, app string, in gitsource.SaveInput) (gitsource.GitSource, string, error) {
+	f.saved = in
+	f.saveCalls++
+	out := gitsource.GitSource{WorkspaceID: ws, ApplicationID: app, RepoURL: in.RepoURL, Branch: in.Branch, AuthType: in.AuthType, Username: in.Username, HasToken: in.Token != nil, AutoDeploy: in.AutoDeploy, WebhookEnabled: in.WebhookEnabled}
+	return out, f.saveSecret, nil
 }
-func (*fakeGitSources) Delete(context.Context, authorization.Principal, string, string) error {
+func (f *fakeGitSources) Delete(_ context.Context, _ authorization.Principal, _, _ string) error {
+	f.deleteCalls++
 	return nil
 }
-func (*fakeGitSources) RotateWebhookSecret(context.Context, authorization.Principal, string, string) (gitsource.GitSource, string, error) {
-	return gitsource.GitSource{}, "", nil
+func (f *fakeGitSources) RotateWebhookSecret(_ context.Context, _ authorization.Principal, ws, app string) (gitsource.GitSource, string, error) {
+	f.rotateCalls++
+	return gitsource.GitSource{WorkspaceID: ws, ApplicationID: app, WebhookEnabled: true}, f.rotateSecret, nil
 }
 func (f *fakeGitSources) RecordTrigger(_ context.Context, _, _, sha string) error {
 	f.triggered = sha
@@ -82,7 +93,9 @@ func (*fakeEnrollment) EnableCluster(context.Context, authorization.Principal, s
 	return nil
 }
 
-type fakeOAuthAdmin struct{}
+type fakeOAuthAdmin struct {
+	boundProvider, boundSubject, boundUser string
+}
 
 func (*fakeOAuthAdmin) ListClients(context.Context, authorization.Principal, int, string) (oauth.ClientPage, error) {
 	return oauth.ClientPage{Items: []oauth.ClientView{{ID: "yumme-cli", Name: "CLI", Active: true}}}, nil
@@ -92,6 +105,13 @@ func (*fakeOAuthAdmin) RegisterClientView(_ context.Context, _ authorization.Pri
 }
 func (*fakeOAuthAdmin) SetClientActiveView(_ context.Context, _ authorization.Principal, id string, active bool) (oauth.ClientView, error) {
 	return oauth.ClientView{ID: id, Active: active}, nil
+}
+func (f *fakeOAuthAdmin) BindExternalIdentity(_ context.Context, _ authorization.Principal, providerName, subject, userID string) error {
+	if providerName == "ghost" {
+		return authorization.ErrInvalid
+	}
+	f.boundProvider, f.boundSubject, f.boundUser = providerName, subject, userID
+	return nil
 }
 
 func TestFailureErrorMappingAndHelpers(t *testing.T) {
@@ -234,10 +254,12 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 		}
 		return authorization.Principal{UserID: "701", AuthVersion: 1, InstanceAdmin: true, TokenID: "711", Scopes: authscope.AllBusinessScopes(), Audience: resource}, nil
 	}
+	apps := &fakeApplications{}
+	oauthFake := &fakeOAuthAdmin{}
 	h, err := NewHTTPHandler(Config{PublicBaseURL: baseURL, AuthenticatePAT: patAuth}, Services{
 		Identity:       &fakeIdentity{},
 		Workspaces:     &fakeWorkspaces{},
-		Applications:   &fakeApplications{},
+		Applications:   apps,
 		BuildSecrets:   &fakeBuildSecrets{},
 		RuntimeConfigs: &fakeConfig{},
 		Sources:        &fakeSources{},
@@ -248,7 +270,7 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 		Inventory:      &fakeInventory{},
 		Enrollment:     &fakeEnrollment{},
 		Audit:          &fakeAudit{},
-		OAuthAdmin:     &fakeOAuthAdmin{},
+		OAuthAdmin:     oauthFake,
 		OIDCProviders:  &fakeOIDCProviders{},
 		Catalog:        catSvc,
 	})
@@ -310,6 +332,18 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 		{"platform_oauth_client_register", map[string]any{"clientId": "cli-2", "name": "CLI 2", "redirectUris": []string{"https://cb.example/ok"}, "resources": []string{baseURL + "/api"}}},
 		{"platform_oauth_client_set_active", map[string]any{"clientId": "cli-2", "active": false}},
 		{"git_source_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}},
+		{"app_environment_disable", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "env_staging"}},
+		{"git_source_save", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "repoUrl": "https://git.example/repo.git", "branch": "main", "authType": "TOKEN", "username": "bot", "token": "tok_123", "autoDeploy": true, "webhookEnabled": true}},
+		{"git_source_rotate_webhook_secret", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}},
+		{"git_source_delete", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}},
+		{"source_snapshot_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "readyOnly": true}},
+		{"platform_environment_create", map[string]any{"slug": "dev", "name": "开发", "clusterIds": []string{"cluster_1"}, "defaultClusterId": "cluster_1", "registryId": "reg_1", "autoRecoveryEnabled": true, "sortOrder": 5}},
+		{"platform_environment_update", map[string]any{"environmentId": "env_dev", "name": "开发2", "clusterIds": []string{"cluster_1"}, "defaultClusterId": "cluster_1", "registryId": "reg_1", "expectedRevision": 1}},
+		{"platform_environment_delete", map[string]any{"environmentId": "env_dev"}},
+		{"platform_environment_set_default", map[string]any{"environmentId": "env_staging"}},
+		{"platform_external_identity_bind", map[string]any{"providerName": "corp", "subject": "sub-123", "userId": "user_1"}},
+		{"catalog_template_get", map[string]any{"templateId": "postgres"}},
+		{"catalog_template_reset_builtin", map[string]any{"templateId": "postgres"}},
 	}
 	for _, tc := range okCases {
 		t.Run("ok/"+tc.tool, func(t *testing.T) {
@@ -318,6 +352,43 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 				t.Fatalf("%s unexpectedly failed: %s", tc.tool, contentJSON(t, res))
 			}
 		})
+	}
+
+	// New non-platform-ops tools: recorded happy paths and secret handling.
+	if apps.lastDisabledEnv != "env_staging" {
+		t.Fatalf("app_environment_disable 未透传环境: %q", apps.lastDisabledEnv)
+	}
+	if gitFake.saveCalls != 1 || gitFake.rotateCalls != 1 || gitFake.deleteCalls != 1 {
+		t.Fatalf("git source write tools call counts = save:%d rotate:%d delete:%d", gitFake.saveCalls, gitFake.rotateCalls, gitFake.deleteCalls)
+	}
+	if gitFake.saved.RepoURL != "https://git.example/repo.git" || gitFake.saved.AuthType != "TOKEN" || gitFake.saved.Token == nil || *gitFake.saved.Token != "tok_123" {
+		t.Fatalf("git_source_save 输入绑定错误: %+v", gitFake.saved)
+	}
+	if oauthFake.boundProvider != "corp" || oauthFake.boundSubject != "sub-123" || oauthFake.boundUser != "user_1" {
+		t.Fatalf("platform_external_identity_bind 输入绑定错误: %+v", oauthFake)
+	}
+	// Security redlines and Wave 1C platform-ops tools must never be registered.
+	list, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := map[string]bool{}
+	for _, tool := range list.Tools {
+		registered[tool.Name] = true
+	}
+	for _, name := range []string{
+		// Browser/account security redlines.
+		"app_connection_reveal", "login", "logout", "change_password", "complete_password_reset",
+		"access_token_list", "access_token_create", "access_token_revoke",
+		"totp_verify_login", "totp_begin_setup", "totp_confirm_setup", "totp_disable", "totp_reset",
+		"worker_gateway", "oidc_public_provider_list",
+		// platform_ops tools are wired in Wave 1C via internal/domains/platformops, not here.
+		"platform_machine_list", "platform_machine_build_configure", "platform_system_component_list",
+		"platform_system_component_logs", "platform_build_cache_prune", "platform_upgrade_check", "platform_upgrade_trigger",
+	} {
+		if registered[name] {
+			t.Errorf("安全红线工具 %s 不应注册", name)
+		}
 	}
 
 	// Git build trigger: not configured -> NOT_FOUND, then configured with branch/commitSHA -> success.
@@ -335,6 +406,27 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 	}
 	if res := call(t, session, "git_source_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}); res.IsError || !strings.Contains(contentJSON(t, res), "repo.git") {
 		t.Fatalf("configured git_source_get failed: %s", contentJSON(t, res))
+	}
+
+	// New tool domain-error mapping through fakes / real catalog service.
+	if res := call(t, session, "app_environment_disable", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "env_missing"}); !res.IsError || !strings.Contains(contentJSON(t, res), "NOT_FOUND") {
+		t.Fatalf("app_environment_disable missing env = %s, want NOT_FOUND", contentJSON(t, res))
+	}
+	if res := call(t, session, "platform_environment_delete", map[string]any{"environmentId": "env_referenced"}); !res.IsError || !strings.Contains(contentJSON(t, res), "CONFLICT") {
+		t.Fatalf("platform_environment_delete referenced env = %s, want CONFLICT", contentJSON(t, res))
+	}
+	if res := call(t, session, "platform_external_identity_bind", map[string]any{"providerName": "ghost", "subject": "s", "userId": "user_1"}); !res.IsError || !strings.Contains(contentJSON(t, res), "INVALID_ARGUMENT") {
+		t.Fatalf("platform_external_identity_bind unknown provider = %s, want INVALID_ARGUMENT", contentJSON(t, res))
+	}
+	if res := call(t, session, "catalog_template_get", map[string]any{"templateId": "no-such-tpl"}); !res.IsError || !strings.Contains(contentJSON(t, res), "NOT_FOUND") {
+		t.Fatalf("catalog_template_get unknown = %s, want NOT_FOUND", contentJSON(t, res))
+	}
+	if res := call(t, session, "catalog_template_reset_builtin", map[string]any{"templateId": "cov-tpl"}); !res.IsError || !strings.Contains(contentJSON(t, res), "NOT_FOUND") {
+		t.Fatalf("catalog_template_reset_builtin custom template = %s, want NOT_FOUND", contentJSON(t, res))
+	}
+	reset := call(t, session, "catalog_template_reset_builtin", map[string]any{"templateId": "postgres"})
+	if reset.IsError || !strings.Contains(contentJSON(t, reset), "\"enabled\":true") {
+		t.Fatalf("catalog_template_reset_builtin postgres = %s", contentJSON(t, reset))
 	}
 
 	// catalog_template_update against real DB catalog (create -> update -> stale conflict -> delete).
@@ -411,6 +503,20 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 		{"platform_user_set_admin", map[string]any{"userId": "bad id!", "instanceAdmin": true}},
 		{"platform_user_password_reset", map[string]any{"userId": "bad id!"}},
 		{"platform_oauth_client_list", map[string]any{"limit": 999}},
+		{"app_environment_disable", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a", "environmentId": "env_staging"}},
+		{"app_environment_disable", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": ""}},
+		{"git_source_save", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a", "repoUrl": "https://git.example/repo.git", "branch": "main", "authType": "NONE"}},
+		{"git_source_delete", map[string]any{"workspaceId": "ws_a", "applicationId": "bad id!"}},
+		{"git_source_rotate_webhook_secret", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a"}},
+		{"source_snapshot_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "limit": 999}},
+		{"platform_environment_create", map[string]any{"slug": "", "name": "n", "clusterIds": []string{"cluster_1"}, "defaultClusterId": "cluster_1", "registryId": "reg_1"}},
+		{"platform_environment_update", map[string]any{"environmentId": "bad id!", "name": "n", "expectedRevision": 0}},
+		{"platform_environment_delete", map[string]any{"environmentId": "bad id!"}},
+		{"platform_environment_set_default", map[string]any{"environmentId": "bad id!"}},
+		{"platform_external_identity_bind", map[string]any{"providerName": "", "subject": "s", "userId": "user_1"}},
+		{"platform_external_identity_bind", map[string]any{"providerName": "corp", "subject": "s", "userId": "bad id!"}},
+		{"catalog_template_get", map[string]any{"templateId": ""}},
+		{"catalog_template_reset_builtin", map[string]any{"templateId": ""}},
 		{"catalog_template_update", map[string]any{"templateId": "cov-tpl", "specText": "", "expectedRevision": 1}},
 		{"build_config_save", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a", "expectedRevision": 0, "config": map[string]any{"dockerfile": "Dockerfile", "context": "."}}},
 		{"build_create", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "sourceSnapshotId": "src_1", "configRevision": 1, "expectedPolicyRevision": 1, "idempotencyKey": ""}},
@@ -542,6 +648,7 @@ func TestMCPBackupToolsCoverage(t *testing.T) {
 		{"backup_list", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "1", "limit": 999}},
 		{"backup_delete", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "1", "backupId": "bad id!"}},
 		{"backup_restore", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "1", "backupId": "1", "confirmation": ""}},
+		{"backup_restore_list", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "1", "limit": 999}},
 	}
 	for _, tc := range invalid {
 		res := call(t, session, tc.tool, tc.args)
@@ -567,6 +674,7 @@ func TestMCPBackupToolsCoverage(t *testing.T) {
 		{"backup_list", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "999"}},
 		{"backup_delete", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "999", "backupId": "888"}},
 		{"backup_restore", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "999", "backupId": "888", "confirmation": "bk-app"}},
+		{"backup_restore_list", map[string]any{"workspaceId": ws.ID, "applicationId": app.ID, "deploymentId": "999"}},
 	} {
 		res := call(t, session, tc.tool, tc.args)
 		if !res.IsError {
