@@ -101,13 +101,14 @@ func newRoot(settings map[string]any) *cobra.Command {
 		runServerCAFile, runRegisterToken, runRegisterTokenFile                          string
 		buildNamespace, runtimeNamespace                                                 string
 		storageClass, ingressClass, ingressCertResolver                                  string
+		ingressNamespace, ingressPodSelector                                             string
+		disableNetworkPolicy, buildOnly                                                  bool
 		qualificationFile, journalDir                                                    string
 		observeInterval, rotationCheckInterval                                           time.Duration
 		buildKitAddr, hostBuildCtl                                                       string
 		kubeletPort                                                                      int
 		railpackFrontendImage, railpackPath                                              string
 		buildConcurrency                                                                 int
-		buildOnly                                                                        bool
 	)
 	run := &cobra.Command{Use: "run", Short: "以已登记身份运行集群级 worker 执行内核", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		obs, err := observability.Start(cmd.Context(), observability.Options{ServiceName: "yumme-worker", OTLPEndpoint: config.GetString("otel-endpoint"), LogLevel: config.GetString("log-level")})
@@ -205,18 +206,29 @@ func newRoot(settings map[string]any) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		// Real kubelet :10250 capability probe (skipped for --build-only): an
+		// unreachable or unauthorized kubelet degrades Metrics to false instead of
+		// reporting a capability the worker cannot exercise.
+		var metricsProbe *bool
+		if !buildOnly {
+			probe := workerexec.ProbeKubeletMetrics(cmd.Context(), client, restConfig, kubeletPort)
+			metricsProbe = &probe
+		}
 		// Self-probe readiness from the effective configuration (installation
 		// file plus CLI flags); no offline qualification record or ID exists.
-		capabilities = workerexec.ProbeCapabilities(workerexec.CapabilityProbe{Installed: capabilities, BuildKitAddr: buildKitAddr, HostBuildCtl: hostBuildCtl})
+		capabilities = workerexec.ProbeCapabilities(workerexec.CapabilityProbe{Installed: capabilities, BuildKitAddr: buildKitAddr, HostBuildCtl: hostBuildCtl, MetricsProbe: metricsProbe})
 		// --build-only pins the worker to the build role: runtime/ingress/metrics
 		// report false and their subsystems (web terminal manager, kubelet
 		// metrics collector) below stay off because assembly gates on these
 		// capabilities; only Build remains true (fail-closed when the node
 		// cannot actually build).
+		if !buildOnly && !capabilities.Metrics {
+			obs.Logger.Warn("kubelet :10250 metrics 探测失败（不可达/未授权），本次运行停用节点指标采集")
+		}
 		if buildOnly {
 			applyBuildOnlyCapabilities(&capabilities)
 		}
-		adapter, err := kube.NewFromRESTConfig(restConfig, kube.Config{Node: node, BuildNamespace: buildNamespace, RuntimeNamespace: runtimeNamespace, Installed: capabilities, StorageClass: storageClass, IngressClass: ingressClass, IngressCertResolver: ingressCertResolver})
+		adapter, err := kube.NewFromRESTConfig(restConfig, kube.Config{Node: node, BuildNamespace: buildNamespace, RuntimeNamespace: runtimeNamespace, Installed: capabilities, StorageClass: storageClass, IngressClass: ingressClass, IngressCertResolver: ingressCertResolver, IngressNamespace: ingressNamespace, IngressPodSelector: ingressPodSelector, DisableNetworkPolicy: disableNetworkPolicy})
 		if err != nil {
 			return err
 		}
@@ -376,6 +388,9 @@ func newRoot(settings map[string]any) *cobra.Command {
 	run.Flags().StringVar(&runtimeNamespace, "runtime-namespace", "yumme-runtime", "兼容回退用应用运行时命名空间（默认 yumme-runtime）")
 	run.Flags().StringVar(&storageClass, "storage-class", "", "可选持久卷StorageClass")
 	run.Flags().StringVar(&ingressClass, "ingress-class", "", "可选IngressClass")
+	run.Flags().StringVar(&ingressNamespace, "ingress-namespace", kube.DefaultIngressNamespace, "应用命名空间入站隔离 NetworkPolicy 放行的 Ingress 控制器所在命名空间")
+	run.Flags().StringVar(&ingressPodSelector, "ingress-pod-selector", kube.DefaultIngressPodSelector, "放行的 Ingress 控制器 Pod 标签选择器（逗号分隔 k=v）")
+	run.Flags().BoolVar(&disableNetworkPolicy, "disable-network-policy", false, "不创建应用命名空间的入站隔离 NetworkPolicy")
 	run.Flags().StringVar(&ingressCertResolver, "ingress-cert-resolver", "", "可选Traefik ACME certResolver 名称（如 letsencrypt），用于未绑定预置 Secret 的应用自动签发 HTTPS 证书")
 	run.Flags().StringVar(&qualificationFile, "qualification-file", "", "可选安装配置JSON文件（railpack_frontend_image 等；能力就绪由 worker 自探后自报）")
 	run.Flags().StringVar(&journalDir, "journal-dir", "", "可选事件journal目录（缺省为state-dir/journal）")

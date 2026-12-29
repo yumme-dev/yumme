@@ -9,6 +9,9 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,5 +106,55 @@ func TestApplyBuildOnlyCapabilities(t *testing.T) {
 	applyBuildOnlyCapabilities(&incapable)
 	if incapable.Build || incapable.Runtime || incapable.Ingress || incapable.Metrics {
 		t.Fatalf("无构建栈的 build-only 节点应保持全部关闭: %+v", incapable)
+	}
+}
+
+// TestRunIngressNetworkPolicyFlagsMatchDeployManifest proves the run command
+// registers exactly the three NetworkPolicy flags rendered verbatim by
+// deploy/cluster-worker/10-yumme-worker.yaml: same names, same defaults
+// (kube-system + traefik + false), and clean parsing incl. the
+// --disable-network-policy=true form used by the manifest.
+func TestRunIngressNetworkPolicyFlagsMatchDeployManifest(t *testing.T) {
+	manifest, err := os.ReadFile(filepath.Join("..", "..", "..", "deploy", "cluster-worker", "10-yumme-worker.yaml"))
+	if err != nil {
+		t.Fatalf("读取集群 worker 部署清单失败: %v", err)
+	}
+	for _, token := range []string{"--ingress-namespace", "--ingress-pod-selector", "--disable-network-policy=${DISABLE_NETWORK_POLICY}"} {
+		if !strings.Contains(string(manifest), token) {
+			t.Fatalf("部署清单必须继续使用 worker flag %q，清单与 CLI 契约已漂移", token)
+		}
+	}
+	runCmd, _, err := newRoot(map[string]any{}).Find([]string{"run"})
+	if err != nil {
+		t.Fatalf("定位 run 子命令失败: %v", err)
+	}
+	for flagName, wantDefault := range map[string]string{
+		"ingress-namespace":      kube.DefaultIngressNamespace,
+		"ingress-pod-selector":   kube.DefaultIngressPodSelector,
+		"disable-network-policy": "false",
+	} {
+		flag := runCmd.Flags().Lookup(flagName)
+		if flag == nil {
+			t.Fatalf("run 必须注册 --%s", flagName)
+		}
+		if flag.DefValue != wantDefault {
+			t.Fatalf("--%s 默认值必须与部署清单一致: got %q want %q", flagName, flag.DefValue, wantDefault)
+		}
+	}
+	if err := runCmd.Flags().Parse([]string{
+		"--ingress-namespace", "ingress-nginx",
+		"--ingress-pod-selector", "app.kubernetes.io/name=ingress-nginx,app.kubernetes.io/component=controller",
+		"--disable-network-policy=true",
+	}); err != nil {
+		t.Fatalf("三个新 flag 必须能干净解析: %v", err)
+	}
+	if got, _ := runCmd.Flags().GetString("ingress-namespace"); got != "ingress-nginx" {
+		t.Fatalf("--ingress-namespace 解析不正确: %q", got)
+	}
+	if got, _ := runCmd.Flags().GetString("ingress-pod-selector"); got != "app.kubernetes.io/name=ingress-nginx,app.kubernetes.io/component=controller" {
+		t.Fatalf("--ingress-pod-selector 解析不正确: %q", got)
+	}
+	if got, _ := runCmd.Flags().GetBool("disable-network-policy"); !got {
+		t.Fatal("--disable-network-policy=true 必须解析为 true")
 	}
 }

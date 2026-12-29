@@ -442,6 +442,15 @@ func (a *Adapter) BootstrapRuntimeNamespaceForEnv(ctx context.Context, envSlug, 
 	if err := a.ensureNamespace(ctx, name, labels); err != nil {
 		return err
 	}
+	// DisableNetworkPolicy 关闭入站隔离：干净跳过 NetworkPolicy 的创建与更新；
+	// 命名空间引导与平台归属标签必须照常完成（上面已执行）。
+	if a.config.DisableNetworkPolicy {
+		return nil
+	}
+	// 入站放行源取自可配置的 Ingress 控制器命名空间与 Pod 选择器；New 已解析
+	// 选择器并应用了向后兼容默认（kube-system + traefik）。
+	ingressNamespace := a.config.IngressNamespace
+	selector := a.config.ingressPodSelector
 	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
 		Name:      "yumme-workspace-isolation",
 		Namespace: name,
@@ -456,8 +465,8 @@ func (a *Adapter) BootstrapRuntimeNamespaceForEnv(ctx context.Context, envSlug, 
 		Ingress: []networkingv1.NetworkPolicyIngressRule{{
 			From: []networkingv1.NetworkPolicyPeer{
 				{PodSelector: &metav1.LabelSelector{}},
-				{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"}},
-					PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "traefik"}}},
+				{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": ingressNamespace}},
+					PodSelector: &metav1.LabelSelector{MatchLabels: selector}},
 			},
 		}},
 	}

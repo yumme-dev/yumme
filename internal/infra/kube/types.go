@@ -16,6 +16,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/lib/platform"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
@@ -33,6 +34,13 @@ const (
 	LabelGeneration    = "yumme.dev/generation"
 	LabelOperation     = "yumme.dev/operation"
 	annotationSnapshot = "yumme.dev/snapshot-sha256"
+)
+
+const (
+	// DefaultIngressNamespace 与 DefaultIngressPodSelector 是应用命名空间入站
+	// 隔离 NetworkPolicy 的向后兼容默认值（k3s 内置 Traefik）；留空配置时生效。
+	DefaultIngressNamespace   = "kube-system"
+	DefaultIngressPodSelector = "app.kubernetes.io/name=traefik"
 )
 
 var (
@@ -70,6 +78,18 @@ type Config struct {
 	// IngressCertResolver 为可选的 Traefik ACME certResolver 名称（如 letsencrypt）。
 	// 启用后，未显式绑定预置 TLS Secret 的 HTTP 应用 Ingress 自动注入 Traefik ACME 注解以签发公网 HTTPS 证书。
 	IngressCertResolver string
+	// IngressNamespace 是应用命名空间入站隔离 NetworkPolicy 放行的 Ingress
+	// 控制器所在命名空间；留空时 New 默认为 DefaultIngressNamespace。
+	IngressNamespace string
+	// IngressPodSelector 是放行的 Ingress 控制器 Pod 标签选择器（逗号分隔
+	// k=v）；留空时 New 默认为 DefaultIngressPodSelector。New 解析并以
+	// Kubernetes 标签校验规则拒绝畸形选择器。
+	IngressPodSelector string
+	// DisableNetworkPolicy 为 true 时跳过应用命名空间入站隔离 NetworkPolicy
+	// 的创建与更新；命名空间引导与平台归属标签照常执行。
+	DisableNetworkPolicy bool
+	// ingressPodSelector 是 New 解析后的 IngressPodSelector（含默认值）。
+	ingressPodSelector map[string]string
 }
 
 type Adapter struct {
@@ -100,7 +120,55 @@ func New(client kubernetes.Interface, config Config) (*Adapter, error) {
 	if config.IngressCertResolver != "" && !certResolverPattern.MatchString(config.IngressCertResolver) {
 		return nil, fmt.Errorf("%w: IngressCertResolver 名称不合法", ErrInvalid)
 	}
+	if config.IngressNamespace == "" {
+		config.IngressNamespace = DefaultIngressNamespace
+	}
+	if len(validation.IsDNS1123Label(config.IngressNamespace)) != 0 {
+		return nil, fmt.Errorf("%w: IngressNamespace %q 必须是合法的DNS1123标签", ErrInvalid, config.IngressNamespace)
+	}
+	if config.IngressPodSelector == "" {
+		config.IngressPodSelector = DefaultIngressPodSelector
+	}
+	selector, err := ParseIngressPodSelector(config.IngressPodSelector)
+	if err != nil {
+		return nil, err
+	}
+	config.ingressPodSelector = selector
 	return &Adapter{client: client, config: config}, nil
+}
+
+// ParseIngressPodSelector 解析逗号分隔的 k=v Ingress 控制器 Pod 标签选择器：
+// 键与值分别经 Kubernetes IsQualifiedName/IsValidLabelValue 校验，整体再用
+// labels.Parse 复核。空输入返回 nil（调用方套用默认选择器）；畸形选择器
+// 一律拒绝。
+func ParseIngressPodSelector(raw string) (map[string]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	pairs := strings.Split(raw, ",")
+	selector := make(map[string]string, len(pairs))
+	for _, pair := range pairs {
+		key, value, found := strings.Cut(pair, "=")
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if !found || key == "" || value == "" {
+			return nil, fmt.Errorf("%w: IngressPodSelector %q 必须是逗号分隔的k=v标签选择器", ErrInvalid, raw)
+		}
+		if len(validation.IsQualifiedName(key)) != 0 {
+			return nil, fmt.Errorf("%w: IngressPodSelector 标签键 %q 不合法", ErrInvalid, key)
+		}
+		if len(validation.IsValidLabelValue(value)) != 0 {
+			return nil, fmt.Errorf("%w: IngressPodSelector 标签值 %q 不合法", ErrInvalid, value)
+		}
+		if _, dup := selector[key]; dup {
+			return nil, fmt.Errorf("%w: IngressPodSelector 标签键 %q 重复", ErrInvalid, key)
+		}
+		selector[key] = value
+	}
+	if _, err := labels.Parse(raw); err != nil {
+		return nil, fmt.Errorf("%w: IngressPodSelector %q 不是合法的标签选择器", ErrInvalid, raw)
+	}
+	return selector, nil
 }
 
 func ptr[T any](v T) *T { return &v }
