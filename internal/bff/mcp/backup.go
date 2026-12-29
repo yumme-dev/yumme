@@ -53,7 +53,7 @@ type backupRestoreListInput struct {
 	DeploymentID string `json:"deploymentId" jsonschema:"目标部署 ID"`
 }
 
-// registerBackupTools 把数据库备份/恢复域暴露为 6 个 MCP 工具；服务未装配
+// registerBackupTools 把数据库备份/恢复域暴露为 7 个 MCP 工具；服务未装配
 // 时不注册假能力。
 func registerBackupTools(server *sdk.Server, s scope) {
 	if s.services.Backups == nil {

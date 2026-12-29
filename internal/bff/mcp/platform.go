@@ -265,8 +265,8 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			return out, nil
 		})
 		typedTool(server, "platform_environment_update", "修改部署环境（仅全局管理员）：整体替换集群绑定与配置，需携带 expectedRevision 乐观锁。", annotations(false, true, true, false), func(ctx context.Context, in environmentUpdateInput) (any, *sdk.CallToolResult) {
-			if !validID(in.EnvironmentID) || in.ExpectedRevision < 1 {
-				return nil, toolError("INVALID_ARGUMENT", "环境 ID 或版本号无效")
+			if !validID(in.EnvironmentID) || in.ExpectedRevision < 1 || in.Name == "" || len(in.ClusterIDs) == 0 || in.DefaultClusterID == "" || in.RegistryID == "" {
+				return nil, toolError("INVALID_ARGUMENT", "环境 ID、版本号、名称、集群列表、默认集群或镜像仓库 ID 无效")
 			}
 			out, err := s.services.Inventory.UpdateEnvironment(ctx, s.caller(ctx), in.EnvironmentID, inventory.UpdateEnvironmentInput{
 				Name: in.Name, Description: in.Description,

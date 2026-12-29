@@ -245,7 +245,7 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gitFake := &fakeGitSources{}
+	gitFake := &fakeGitSources{saveSecret: "whsec_initial_once", rotateSecret: "whsec_rotated_once"}
 	const baseURL = "https://mcp-cov.example"
 	const resource = baseURL + ResourcePath
 	patAuth := func(_ context.Context, token, res string) (authorization.Principal, error) {
@@ -358,7 +358,16 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 	if apps.lastDisabledEnv != "env_staging" {
 		t.Fatalf("app_environment_disable 未透传环境: %q", apps.lastDisabledEnv)
 	}
-	if gitFake.saveCalls != 1 || gitFake.rotateCalls != 1 || gitFake.deleteCalls != 1 {
+	// webhookSecret returns exactly once on save/rotate responses.
+	saveRes := call(t, session, "git_source_save", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "repoUrl": "https://git.example/repo.git", "branch": "main", "authType": "TOKEN", "username": "bot", "token": "tok_123", "autoDeploy": true, "webhookEnabled": true})
+	if saveRes.IsError || !strings.Contains(contentJSON(t, saveRes), `"webhookSecret":"whsec_initial_once"`) {
+		t.Fatalf("git_source_save webhookSecret = %s", contentJSON(t, saveRes))
+	}
+	rotateRes := call(t, session, "git_source_rotate_webhook_secret", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"})
+	if rotateRes.IsError || !strings.Contains(contentJSON(t, rotateRes), `"webhookSecret":"whsec_rotated_once"`) {
+		t.Fatalf("git_source_rotate_webhook_secret webhookSecret = %s", contentJSON(t, rotateRes))
+	}
+	if gitFake.saveCalls != 2 || gitFake.rotateCalls != 2 || gitFake.deleteCalls != 1 {
 		t.Fatalf("git source write tools call counts = save:%d rotate:%d delete:%d", gitFake.saveCalls, gitFake.rotateCalls, gitFake.deleteCalls)
 	}
 	if gitFake.saved.RepoURL != "https://git.example/repo.git" || gitFake.saved.AuthType != "TOKEN" || gitFake.saved.Token == nil || *gitFake.saved.Token != "tok_123" {
@@ -406,6 +415,8 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 	}
 	if res := call(t, session, "git_source_get", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}); res.IsError || !strings.Contains(contentJSON(t, res), "repo.git") {
 		t.Fatalf("configured git_source_get failed: %s", contentJSON(t, res))
+	} else if getBody := contentJSON(t, res); strings.Contains(getBody, "webhookSecret") || strings.Contains(getBody, "whsec_") || strings.Contains(getBody, "tok_123") {
+		t.Fatalf("git_source_get leaked secrets: %s", getBody)
 	}
 
 	// New tool domain-error mapping through fakes / real catalog service.
@@ -510,7 +521,8 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 		{"git_source_rotate_webhook_secret", map[string]any{"workspaceId": "bad id!", "applicationId": "app_a"}},
 		{"source_snapshot_list", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "limit": 999}},
 		{"platform_environment_create", map[string]any{"slug": "", "name": "n", "clusterIds": []string{"cluster_1"}, "defaultClusterId": "cluster_1", "registryId": "reg_1"}},
-		{"platform_environment_update", map[string]any{"environmentId": "bad id!", "name": "n", "expectedRevision": 0}},
+		{"platform_environment_update", map[string]any{"environmentId": "bad id!", "name": "n", "clusterIds": []string{"cluster_1"}, "defaultClusterId": "cluster_1", "registryId": "reg_1", "expectedRevision": 0}},
+		{"platform_environment_update", map[string]any{"environmentId": "env_dev", "name": "", "clusterIds": []string{"cluster_1"}, "defaultClusterId": "cluster_1", "registryId": "reg_1", "expectedRevision": 1}},
 		{"platform_environment_delete", map[string]any{"environmentId": "bad id!"}},
 		{"platform_environment_set_default", map[string]any{"environmentId": "bad id!"}},
 		{"platform_external_identity_bind", map[string]any{"providerName": "", "subject": "s", "userId": "user_1"}},
