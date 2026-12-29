@@ -79,19 +79,21 @@ func TestMigrationVersionIsOne(t *testing.T) {
 }
 
 // TestNewBaselineTableSet asserts that the migrated schema contains exactly the
-// 38 business tables of the new baseline (excluding goose_db_version) and none
+// 43 business tables of the new baseline (excluding goose_db_version) and none
 // of the legacy or removed tables.
 func TestNewBaselineTableSet(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 
 	want := []string{
-		// Identity & Auth (9).
+		// Identity & Auth (10).
 		"users", "access_tokens", "one_time_tokens", "idempotency_keys",
-		"oauth_clients", "oauth_grants", "oauth_sessions", "oidc_providers", "oidc_identity_bindings",
+		"oauth_clients", "oauth_grants", "oauth_sessions", "oidc_providers",
+		"oidc_identity_bindings", "user_totp_credentials",
 		// Audit & Instance Settings (2).
 		"audit_events", "settings",
-		// Workspaces & Applications (5).
-		"workspaces", "workspace_members", "applications", "application_members", "application_cleanup_jobs",
+		// Workspaces & Applications (6).
+		"workspaces", "workspace_members", "applications", "application_members",
+		"application_cleanup_jobs", "shared_variables",
 		// Clusters & Registries (3).
 		"clusters", "registries", "worker_certificates",
 		// Source, Git & Builds (6).
@@ -104,8 +106,10 @@ func TestNewBaselineTableSet(t *testing.T) {
 		"environments", "environment_clusters", "application_environments", "application_deployments",
 		// Template Catalog (1).
 		"catalog_templates",
-		// Database Backup & Restore (3).
-		"database_backup_policies", "database_backups", "database_restores",
+		// Database Backup, Restore & Storage Targets (4).
+		"database_backup_policies", "database_backups", "database_restores", "storage_targets",
+		// Notification Center (2).
+		"notification_channels", "notification_deliveries",
 	}
 	slices.Sort(want)
 
@@ -258,10 +262,14 @@ func TestEncryptedColumnsUseTextNotBytea(t *testing.T) {
 		WHERE table_schema = current_schema() AND column_name LIKE 'encrypted%'`).Scan(&total).Error; err != nil {
 		t.Fatal(err)
 	}
-	// oidc_providers, registries,
-	// application_git_sources (x2), application_build_secrets.
-	if total != 5 {
-		t.Errorf("encrypted_* column count = %d, want 5", total)
+	// Reversible AES-256-GCM ENC(v1.…): oidc_providers, registries,
+	// application_git_sources (x2), application_build_secrets,
+	// notification_channels, storage_targets, shared_variables,
+	// user_totp_credentials, application_releases.
+	// Plus the deterministic-searchable ENC(v2.…) users.email/users.phone pair,
+	// which does not start with 'encrypted' and is not counted here.
+	if total != 10 {
+		t.Errorf("encrypted_* column count = %d, want 10", total)
 	}
 }
 
@@ -833,6 +841,469 @@ func TestCheckConstraintsDatabaseRestores(t *testing.T) {
 		`INSERT INTO database_restores (workspace_id, application_id, backup_id, cluster_id, engine, state, environment_id, deployment_id) VALUES (1, 1, 1, 3, 'POSTGRES', 'CANCELLED', 10, 1)`)
 }
 
+func TestCheckConstraintsNotificationCenter(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// Notification channels: defaults, unique name, channel types, ENC config.
+	var enabled bool
+	var scopeMode, events, workspaceIDs string
+	var revision int64
+	if err := db.Raw(`INSERT INTO notification_channels (name, channel_type, encrypted_config)
+		VALUES ('ops-webhook', 'WEBHOOK', ?)
+		RETURNING enabled, scope_mode, events::text, workspace_ids::text, revision`, encV1Fixture()).Row().Scan(&enabled, &scopeMode, &events, &workspaceIDs, &revision); err != nil {
+		t.Fatalf("valid notification channel must be accepted: %v", err)
+	}
+	if !enabled || scopeMode != "ALL_WORKSPACES" || events != "[]" || workspaceIDs != "[]" || revision != 1 {
+		t.Errorf("channel defaults = enabled %v scope %q events %q ids %q revision %d, want true/ALL_WORKSPACES/[]/[]/1",
+			enabled, scopeMode, events, workspaceIDs, revision)
+	}
+	for _, channelType := range []string{"FEISHU", "SLACK", "DISCORD", "TELEGRAM", "EMAIL"} {
+		expectAccepted(t, db, "channel type "+channelType,
+			`INSERT INTO notification_channels (name, channel_type, encrypted_config) VALUES (?, ?, ?)`,
+			"chan-"+strings.ToLower(channelType), channelType, encV1Fixture())
+	}
+	expectAccepted(t, db, "selected-workspaces channel",
+		`INSERT INTO notification_channels (name, channel_type, scope_mode, workspace_ids, encrypted_config)
+		VALUES ('scoped', 'WEBHOOK', 'SELECTED_WORKSPACES', '[1,2]'::jsonb, ?)`, encV1Fixture())
+	expectAccepted(t, db, "channel with subscribed events",
+		`INSERT INTO notification_channels (name, channel_type, events, encrypted_config)
+		VALUES ('events', 'WEBHOOK', '["DEPLOY_FAILED","BACKUP_FAILED"]'::jsonb, ?)`, encV1Fixture())
+
+	expectRejected(t, db, codeUniqueViolation, "duplicate channel name",
+		`INSERT INTO notification_channels (name, channel_type, encrypted_config) VALUES ('ops-webhook', 'SLACK', ?)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "unknown channel type",
+		`INSERT INTO notification_channels (name, channel_type, encrypted_config) VALUES ('dingtalk', 'DINGTALK', ?)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "empty channel name",
+		`INSERT INTO notification_channels (name, channel_type, encrypted_config) VALUES ('', 'WEBHOOK', ?)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "unknown scope mode",
+		`INSERT INTO notification_channels (name, channel_type, scope_mode, encrypted_config) VALUES ('bad-scope', 'WEBHOOK', 'ALL_APPS', ?)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "plaintext channel config",
+		`INSERT INTO notification_channels (name, channel_type, encrypted_config) VALUES ('leaky', 'WEBHOOK', 'https://hooks.example.com/abc')`)
+	expectRejected(t, db, codeCheckViolation, "object events",
+		`INSERT INTO notification_channels (name, channel_type, events, encrypted_config) VALUES ('obj-events', 'WEBHOOK', '{}'::jsonb, ?)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "object workspace ids",
+		`INSERT INTO notification_channels (name, channel_type, workspace_ids, encrypted_config) VALUES ('obj-ids', 'WEBHOOK', '{}'::jsonb, ?)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "zero revision",
+		`INSERT INTO notification_channels (name, channel_type, encrypted_config, revision) VALUES ('rev0', 'WEBHOOK', ?, 0)`, encV1Fixture())
+
+	// Notification deliveries: state machine, dedup uniqueness, lease columns.
+	var channelID int64
+	if err := db.Raw(`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, payload, state)
+		VALUES (1, 'DEPLOY_FAILED', 'deploy-1-failed', '{}', 'PENDING') RETURNING id`).Row().Scan(&channelID); err != nil {
+		t.Fatalf("pending delivery must be accepted: %v", err)
+	}
+	expectAccepted(t, db, "sending delivery with claim lease",
+		`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, payload, state, claimed_by, claim_token, claim_expires_at)
+		VALUES (1, 'DEPLOY_FAILED', 'deploy-2-failed', '{}', 'SENDING', 'server-a', 'token-1', now() + interval '5 minutes')`)
+	expectAccepted(t, db, "succeeded delivery with sent timestamp",
+		`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, state, sent_at, attempt_count)
+		VALUES (1, 'DEPLOY_FAILED', 'deploy-3-failed', 'SUCCEEDED', now(), 1)`)
+	expectAccepted(t, db, "failed delivery with desensitized error",
+		`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, state, last_error, attempt_count)
+		VALUES (1, 'BACKUP_FAILED', 'backup-1-failed', 'FAILED', 'connection refused', 3)`)
+	expectAccepted(t, db, "delivery with coordinates",
+		`INSERT INTO notification_deliveries (channel_id, event_type, workspace_id, application_id, cluster_id, dedup_key, payload, state)
+		VALUES (1, 'DEPLOY_SUCCEEDED', 1, 2, 3, 'deploy-4-succeeded', '{"deployment":"canary"}'::jsonb, 'PENDING')`)
+
+	expectRejected(t, db, codeUniqueViolation, "duplicate channel dedup key",
+		`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, payload, state)
+		VALUES (1, 'DEPLOY_FAILED', 'deploy-1-failed', '{}', 'PENDING')`)
+	expectAccepted(t, db, "same dedup key on another channel",
+		`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, payload, state)
+		VALUES (2, 'DEPLOY_FAILED', 'deploy-1-failed', '{}', 'PENDING')`)
+	expectRejected(t, db, codeCheckViolation, "unknown delivery state",
+		`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, payload, state)
+		VALUES (1, 'DEPLOY_FAILED', 'dup-state', '{}', 'RETRYING')`)
+	expectRejected(t, db, codeCheckViolation, "non-positive channel id",
+		`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, payload, state)
+		VALUES (0, 'DEPLOY_FAILED', 'bad-channel', '{}', 'PENDING')`)
+	expectRejected(t, db, codeCheckViolation, "empty event type",
+		`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, payload, state)
+		VALUES (1, '', 'empty-event', '{}', 'PENDING')`)
+	expectRejected(t, db, codeCheckViolation, "empty dedup key",
+		`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, payload, state)
+		VALUES (1, 'DEPLOY_FAILED', '', '{}', 'PENDING')`)
+	expectRejected(t, db, codeCheckViolation, "negative attempt count",
+		`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, payload, state, attempt_count)
+		VALUES (1, 'DEPLOY_FAILED', 'neg-attempts', '{}', 'PENDING', -1)`)
+	expectRejected(t, db, codeCheckViolation, "negative workspace coordinate",
+		`INSERT INTO notification_deliveries (channel_id, event_type, workspace_id, dedup_key, payload, state)
+		VALUES (1, 'DEPLOY_FAILED', -1, 'neg-ws', '{}', 'PENDING')`)
+	expectRejected(t, db, codeCheckViolation, "array payload",
+		`INSERT INTO notification_deliveries (channel_id, event_type, dedup_key, payload, state)
+		VALUES (1, 'DEPLOY_FAILED', 'array-payload', '[]'::jsonb, 'PENDING')`)
+
+	// Contract indexes on the delivery scans.
+	for _, name := range []string{"idx_notification_deliveries_due", "idx_notification_deliveries_sending_expiry", "idx_notification_deliveries_channel", "idx_notification_channels_enabled"} {
+		var exists bool
+		if err := db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?)`, name).Scan(&exists).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !exists {
+			t.Errorf("notification index %s is missing", name)
+		}
+	}
+}
+
+func TestCheckConstraintsStorageTargets(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// Defaults documented in the design: OPTIONAL encryption, ACTIVE, revision 1,
+	// path-style addressing and the us-east-1 region fallback.
+	var pathStyle bool
+	var provider, region, prefix, accessKeyHint, encryptionMode, status string
+	var revision, verifiedRevision int64
+	if err := db.Raw(`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials)
+		VALUES ('archive-s3', 'S3', 'https://s3.us-east-1.amazonaws.com', 'yumme-backups', ?)
+		RETURNING path_style, provider, region, prefix, access_key_hint, encryption_mode, status, revision, verified_revision`, encV1Fixture()).Row().Scan(
+		&pathStyle, &provider, &region, &prefix, &accessKeyHint, &encryptionMode, &status, &revision, &verifiedRevision); err != nil {
+		t.Fatalf("valid storage target must be accepted: %v", err)
+	}
+	if !pathStyle || provider != "S3" || region != "us-east-1" || prefix != "" || accessKeyHint != "" || encryptionMode != "OPTIONAL" || status != "ACTIVE" || revision != 1 || verifiedRevision != 0 {
+		t.Errorf("storage target defaults = %v/%s/%s/%s/%s/%s/%s/%d/%d", pathStyle, provider, region, prefix, accessKeyHint, encryptionMode, status, revision, verifiedRevision)
+	}
+	for i, provider := range []string{"R2", "B2", "RUSTFS", "MINIO", "CUSTOM_S3"} {
+		expectAccepted(t, db, "provider "+provider,
+			`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials) VALUES (?, ?, ?, ?, ?)`,
+			"target-"+strings.ToLower(provider), provider, "https://storage.example.com", "bucket-"+hexOf(i+1, 8), encV1Fixture())
+	}
+	expectAccepted(t, db, "http endpoint for private clusters",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials)
+		VALUES ('internal-minio', 'MINIO', 'http://minio.internal:9000', 'yumme', ?)`, encV1Fixture())
+	expectAccepted(t, db, "verified target at the current revision",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials, revision, verified_at, verified_revision)
+		VALUES ('verified', 'S3', 'https://verified.example.com', 'bucket', ?, 2, now(), 2)`, encV1Fixture())
+	expectAccepted(t, db, "required-encryption target",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials, encryption_mode)
+		VALUES ('strict', 'R2', 'https://r2.example.com', 'bucket', ?, 'REQUIRED')`, encV1Fixture())
+
+	expectRejected(t, db, codeUniqueViolation, "duplicate target name",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials) VALUES ('archive-s3', 'R2', 'https://other.example.com', 'bucket', ?)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "unknown provider",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials) VALUES ('bad-provider', 'AZURE', 'https://azure.example.com', 'bucket', ?)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "endpoint without a supported scheme",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials) VALUES ('ftp-target', 'S3', 'ftp://storage.example.com', 'bucket', ?)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "empty bucket",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials) VALUES ('empty-bucket', 'S3', 'https://s3.example.com', '', ?)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "plaintext credentials",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials) VALUES ('leaky', 'S3', 'https://s3.example.com', 'bucket', 'AKIAEXAMPLE')`)
+	expectRejected(t, db, codeCheckViolation, "unknown encryption mode",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials, encryption_mode) VALUES ('bad-mode', 'S3', 'https://s3.example.com', 'bucket', ?, 'ENFORCED')`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "unknown status",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials, status) VALUES ('bad-status', 'S3', 'https://s3.example.com', 'bucket', ?, 'ARCHIVED')`, encV1Fixture())
+	// Verification pair: unverified rows carry verified_revision = 0; verified rows
+	// stamp both fields with the row revision as an upper bound.
+	expectRejected(t, db, codeCheckViolation, "verified_at without a verified revision",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials, verified_at) VALUES ('half', 'S3', 'https://half.example.com', 'bucket', ?, now())`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "verified revision without verified_at",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials, verified_revision) VALUES ('half-rev', 'S3', 'https://half-rev.example.com', 'bucket', ?, 1)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "verified revision ahead of the row revision",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials, revision, verified_at, verified_revision) VALUES ('ahead', 'S3', 'https://ahead.example.com', 'bucket', ?, 1, now(), 2)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "negative revision",
+		`INSERT INTO storage_targets (name, provider, endpoint, bucket, encrypted_credentials, revision) VALUES ('rev-neg', 'S3', 'https://rev-neg.example.com', 'bucket', ?, 0)`, encV1Fixture())
+
+	var exists bool
+	if err := db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_storage_targets_status')`).Scan(&exists).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		t.Error("idx_storage_targets_status is missing")
+	}
+}
+
+func TestCheckConstraintsSharedVariables(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// Instance-wide plain variable: consumer_scope_mode has NO SQL default, so
+	// omitting it is a NOT NULL violation (23502), never a silent fallback.
+	expectRejected(t, db, codeNotNullViolation, "omitted consumer_scope_mode",
+		`INSERT INTO shared_variables (scope_type, environment_id, name, sensitive, plain_value)
+		VALUES ('INSTANCE', 0, 'OMITTED_MODE', false, '1')`)
+	expectAccepted(t, db, "instance plain variable",
+		`INSERT INTO shared_variables (scope_type, environment_id, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('INSTANCE', 0, 'INSTANCE_PLAIN', false, 'v1.2.3', 'ALL')`)
+	expectAccepted(t, db, "workspace plain variable",
+		`INSERT INTO shared_variables (scope_type, scope_id, environment_id, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('WORKSPACE', 1, 0, 'WS_PLAIN', false, 'staging', 'ALL')`)
+	expectAccepted(t, db, "per-environment override",
+		`INSERT INTO shared_variables (scope_type, scope_id, environment_id, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('WORKSPACE', 1, 10, 'WS_PLAIN', false, 'production', 'ALL')`)
+	// Sensitive rows: scope-dependent authorization modes and ENC(v1) ciphertext.
+	expectAccepted(t, db, "instance sensitive variable with workspace allowlist",
+		`INSERT INTO shared_variables (scope_type, environment_id, name, sensitive, encrypted_value, consumer_scope_mode, allowed_target_ids)
+		VALUES ('INSTANCE', 0, 'INSTANCE_SECRET', true, ?, 'SELECTED_WORKSPACES', '[1,2]'::jsonb)`, encV1Fixture())
+	expectAccepted(t, db, "instance sensitive variable with app allowlist",
+		`INSERT INTO shared_variables (scope_type, environment_id, name, sensitive, encrypted_value, consumer_scope_mode, allowed_target_ids)
+		VALUES ('INSTANCE', 0, 'INSTANCE_SECRET_APPS', true, ?, 'SELECTED_APPS', '[3]'::jsonb)`, encV1Fixture())
+	expectAccepted(t, db, "workspace sensitive variable with app allowlist",
+		`INSERT INTO shared_variables (scope_type, scope_id, environment_id, name, sensitive, encrypted_value, consumer_scope_mode, allowed_target_ids)
+		VALUES ('WORKSPACE', 1, 0, 'WS_SECRET', true, ?, 'SELECTED_APPS', '[5]'::jsonb)`, encV1Fixture())
+	expectAccepted(t, db, "sensitive empty value stays encrypted",
+		`INSERT INTO shared_variables (scope_type, environment_id, name, sensitive, encrypted_value, consumer_scope_mode)
+		VALUES ('INSTANCE', 0, 'EMPTY_SECRET', true, ?, 'ALL')`, encV1Fixture())
+
+	// Scope pairing rules.
+	expectRejected(t, db, codeCheckViolation, "instance scope with non-zero id",
+		`INSERT INTO shared_variables (scope_type, scope_id, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('INSTANCE', 1, 'BAD_INSTANCE', false, 'x', 'ALL')`)
+	expectRejected(t, db, codeCheckViolation, "workspace scope with zero id",
+		`INSERT INTO shared_variables (scope_type, scope_id, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('WORKSPACE', 0, 'BAD_WS', false, 'x', 'ALL')`)
+	expectRejected(t, db, codeCheckViolation, "unknown scope type",
+		`INSERT INTO shared_variables (scope_type, scope_id, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('GLOBAL', 1, 'BAD_GLOBAL', false, 'x', 'ALL')`)
+	expectRejected(t, db, codeCheckViolation, "negative environment id",
+		`INSERT INTO shared_variables (scope_type, name, environment_id, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('INSTANCE', 'NEG_ENV', -1, false, 'x', 'ALL')`)
+	// Variable name format.
+	expectRejected(t, db, codeCheckViolation, "name with a leading digit",
+		`INSERT INTO shared_variables (scope_type, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('INSTANCE', '1BAD', false, 'x', 'ALL')`)
+	expectRejected(t, db, codeCheckViolation, "name with a hyphen",
+		`INSERT INTO shared_variables (scope_type, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('INSTANCE', 'BAD-NAME', false, 'x', 'ALL')`)
+	expectRejected(t, db, codeCheckViolation, "overlong name",
+		`INSERT INTO shared_variables (scope_type, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('INSTANCE', ?, false, 'x', 'ALL')`, strings.Repeat("A", 129))
+	// Sensitivity pairing: plaintext never coexists with ciphertext, non-sensitive
+	// rows never carry ciphertext and must publish to ALL.
+	expectRejected(t, db, codeCheckViolation, "sensitive row with plaintext",
+		`INSERT INTO shared_variables (scope_type, name, sensitive, plain_value, encrypted_value, consumer_scope_mode)
+		VALUES ('INSTANCE', 'LEAK_PLAIN', true, 'secret', ?, 'ALL')`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "sensitive row without ciphertext",
+		`INSERT INTO shared_variables (scope_type, name, sensitive, consumer_scope_mode)
+		VALUES ('INSTANCE', 'NO_CIPHER', true, 'ALL')`)
+	expectRejected(t, db, codeCheckViolation, "sensitive row with plaintext ciphertext",
+		`INSERT INTO shared_variables (scope_type, name, sensitive, encrypted_value, consumer_scope_mode)
+		VALUES ('INSTANCE', 'PLAIN_CIPHER', true, 'hunter2', 'ALL')`)
+	expectRejected(t, db, codeCheckViolation, "non-sensitive row with ciphertext",
+		`INSERT INTO shared_variables (scope_type, name, sensitive, encrypted_value, consumer_scope_mode)
+		VALUES ('INSTANCE', 'PLAIN_WITH_CIPHER', false, ?, 'ALL')`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "non-sensitive row with restricted mode",
+		`INSERT INTO shared_variables (scope_type, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('INSTANCE', 'PLAIN_RESTRICTED', false, 'x', 'SELECTED_APPS')`)
+	// Consumer scope authorization matrix for sensitive rows.
+	expectRejected(t, db, codeCheckViolation, "workspace sensitive row with workspace allowlist",
+		`INSERT INTO shared_variables (scope_type, scope_id, name, sensitive, encrypted_value, consumer_scope_mode)
+		VALUES ('WORKSPACE', 1, 'WS_SECRET_WS_MODE', true, ?, 'SELECTED_WORKSPACES')`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "unknown consumer scope mode",
+		`INSERT INTO shared_variables (scope_type, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('INSTANCE', 'UNKNOWN_MODE', false, 'x', 'INSTANCE_ONLY')`)
+	expectRejected(t, db, codeUniqueViolation, "duplicate scope/environment/name",
+		`INSERT INTO shared_variables (scope_type, scope_id, environment_id, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('WORKSPACE', 1, 0, 'WS_PLAIN', false, 'other', 'ALL')`)
+	expectAccepted(t, db, "same name on another workspace",
+		`INSERT INTO shared_variables (scope_type, scope_id, environment_id, name, sensitive, plain_value, consumer_scope_mode)
+		VALUES ('WORKSPACE', 2, 0, 'WS_PLAIN', false, 'other-space', 'ALL')`)
+	expectRejected(t, db, codeCheckViolation, "negative revision",
+		`INSERT INTO shared_variables (scope_type, name, sensitive, plain_value, consumer_scope_mode, revision)
+		VALUES ('INSTANCE', 'REV_NEG', false, 'x', 'ALL', 0)`)
+	expectRejected(t, db, codeCheckViolation, "object allowed_target_ids",
+		`INSERT INTO shared_variables (scope_type, name, sensitive, plain_value, consumer_scope_mode, allowed_target_ids)
+		VALUES ('INSTANCE', 'OBJ_TARGETS', false, 'x', 'ALL', '{}'::jsonb)`)
+
+	var exists bool
+	if err := db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_shared_variables_lookup')`).Scan(&exists).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		t.Error("idx_shared_variables_lookup is missing")
+	}
+}
+
+func TestCheckConstraintsUserTOTPCredentials(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// Pending enrollment: pending_expires_at set, confirmed_at NULL.
+	var version int64
+	var lastUsedStep int64
+	if err := db.Raw(`INSERT INTO user_totp_credentials (user_id, encrypted_secret, pending_expires_at)
+		VALUES (1, ?, now() + interval '10 minutes') RETURNING credential_version, last_used_step`, encV1Fixture()).Row().Scan(&version, &lastUsedStep); err != nil {
+		t.Fatalf("pending TOTP enrollment must be accepted: %v", err)
+	}
+	if version != 1 || lastUsedStep != 0 {
+		t.Errorf("TOTP defaults = version %d last_used_step %d, want 1/0", version, lastUsedStep)
+	}
+	// Confirmed credential: confirmed_at set, pending_expires_at NULL.
+	expectAccepted(t, db, "confirmed TOTP credential",
+		`INSERT INTO user_totp_credentials (user_id, encrypted_secret, confirmed_at, credential_version)
+		VALUES (2, ?, now(), 3)`, encV1Fixture())
+	expectAccepted(t, db, "confirmed credential with replay guard",
+		`INSERT INTO user_totp_credentials (user_id, encrypted_secret, confirmed_at, last_used_step)
+		VALUES (3, ?, now(), 9876543210)`, encV1Fixture())
+
+	expectRejected(t, db, codeUniqueViolation, "second credential for the same user",
+		`INSERT INTO user_totp_credentials (user_id, encrypted_secret, pending_expires_at)
+		VALUES (1, ?, now() + interval '10 minutes')`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "pending and confirmed at the same time",
+		`INSERT INTO user_totp_credentials (user_id, encrypted_secret, pending_expires_at, confirmed_at)
+		VALUES (4, ?, now(), now())`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "neither pending nor confirmed",
+		`INSERT INTO user_totp_credentials (user_id, encrypted_secret) VALUES (5, ?)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "plaintext TOTP secret",
+		`INSERT INTO user_totp_credentials (user_id, encrypted_secret, confirmed_at) VALUES (6, 'JBSWY3DPEHPK3PXP', now())`)
+	expectRejected(t, db, codeCheckViolation, "non-positive user id",
+		`INSERT INTO user_totp_credentials (user_id, encrypted_secret, confirmed_at) VALUES (0, ?, now())`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "zero credential version",
+		`INSERT INTO user_totp_credentials (user_id, encrypted_secret, confirmed_at, credential_version) VALUES (7, ?, now(), 0)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "negative last used step",
+		`INSERT INTO user_totp_credentials (user_id, encrypted_secret, confirmed_at, last_used_step) VALUES (8, ?, now(), -1)`, encV1Fixture())
+}
+
+func TestCheckConstraintsV040AlteredTables(t *testing.T) {
+	db := testkit.OpenDatabase(t)
+
+	// users.totp_enabled defaults to false.
+	var totpEnabled bool
+	if err := db.Raw(`INSERT INTO users (username) VALUES ('totp-default') RETURNING totp_enabled`).Row().Scan(&totpEnabled); err != nil {
+		t.Fatalf("user insert must be accepted: %v", err)
+	}
+	if totpEnabled {
+		t.Error("users.totp_enabled must default to false")
+	}
+
+	// registries: provider/is_builtin pairing and cache_mode allowlist.
+	expectAccepted(t, db, "custom registry",
+		`INSERT INTO registries (name, url, provider, is_builtin) VALUES ('v040-custom', 'https://registry.example.com', 'CUSTOM', false)`)
+	expectAccepted(t, db, "docker hub registry",
+		`INSERT INTO registries (name, url, provider, is_builtin) VALUES ('v040-dockerhub', 'https://registry-1.docker.io', 'DOCKER_HUB', false)`)
+	expectAccepted(t, db, "builtin registry",
+		`INSERT INTO registries (name, url, provider, is_builtin) VALUES ('v040-builtin', 'http://127.0.0.1:5000', 'BUILTIN', true)`)
+	expectRejected(t, db, codeCheckViolation, "BUILTIN provider without is_builtin",
+		`INSERT INTO registries (name, url, provider, is_builtin) VALUES ('v040-mismatch-1', 'https://registry.example.com', 'BUILTIN', false)`)
+	expectRejected(t, db, codeCheckViolation, "is_builtin without BUILTIN provider",
+		`INSERT INTO registries (name, url, provider, is_builtin) VALUES ('v040-mismatch-2', 'https://registry.example.com', 'GHCR', true)`)
+	expectRejected(t, db, codeCheckViolation, "unknown registry provider",
+		`INSERT INTO registries (name, url, provider, is_builtin) VALUES ('v040-bad-provider', 'https://registry.example.com', 'QUAY', false)`)
+	expectAccepted(t, db, "registry with max cache mode",
+		`INSERT INTO registries (name, url, provider, cache_mode) VALUES ('v040-cache-max', 'https://registry.example.com', 'CUSTOM', 'max')`)
+	expectRejected(t, db, codeCheckViolation, "unknown cache mode",
+		`INSERT INTO registries (name, url, provider, cache_mode) VALUES ('v040-cache-bad', 'https://registry.example.com', 'CUSTOM', 'aggressive')`)
+
+	// database_backup_policies: storage target binding and encryption switch.
+	expectAccepted(t, db, "policy with an external storage target",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, environment_id, deployment_id, storage_target_id, encrypt_backups)
+		VALUES (1, 1, 'POSTGRES', '0 2 * * *', 10, 1, 1, true)`)
+	expectRejected(t, db, codeCheckViolation, "policy with a zero storage target",
+		`INSERT INTO database_backup_policies (workspace_id, application_id, engine, cron_expr, environment_id, deployment_id, storage_target_id)
+		VALUES (1, 2, 'POSTGRES', '0 2 * * *', 10, 2, 0)`)
+
+	// database_backups: storage target freeze and encryption metadata pairing.
+	var isEncrypted bool
+	var encryptionVersion string
+	var ciphertextSize int64
+	if err := db.Raw(`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, environment_id, deployment_id)
+		VALUES (1, 1, 1, 'POSTGRES', 'QUEUED', 10, 1)
+		RETURNING is_encrypted, encryption_version, ciphertext_size_bytes`).Row().Scan(&isEncrypted, &encryptionVersion, &ciphertextSize); err != nil {
+		t.Fatalf("plain queued backup must be accepted: %v", err)
+	}
+	if isEncrypted || encryptionVersion != "" || ciphertextSize != 0 {
+		t.Errorf("backup encryption defaults = %v/%q/%d, want false/'\"'/0", isEncrypted, encryptionVersion, ciphertextSize)
+	}
+	expectAccepted(t, db, "encrypted backup with metadata",
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, storage_target_id, is_encrypted, encryption_version, ciphertext_size_bytes, environment_id, deployment_id)
+		VALUES (1, 1, 1, 'POSTGRES', 'SUCCEEDED', 1, true, 'AES-256-GCM', 2048, 10, 1)`)
+	expectRejected(t, db, codeCheckViolation, "encrypted flag without a version",
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, is_encrypted, environment_id, deployment_id)
+		VALUES (1, 1, 1, 'POSTGRES', 'SUCCEEDED', true, 10, 1)`)
+	expectRejected(t, db, codeCheckViolation, "encryption version without the flag",
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, encryption_version, environment_id, deployment_id)
+		VALUES (1, 1, 1, 'POSTGRES', 'SUCCEEDED', 'AES-256-GCM', 10, 1)`)
+	expectRejected(t, db, codeCheckViolation, "ciphertext size without the flag",
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, ciphertext_size_bytes, environment_id, deployment_id)
+		VALUES (1, 1, 1, 'POSTGRES', 'SUCCEEDED', 1024, 10, 1)`)
+	expectRejected(t, db, codeCheckViolation, "negative ciphertext size",
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, is_encrypted, encryption_version, ciphertext_size_bytes, environment_id, deployment_id)
+		VALUES (1, 1, 1, 'POSTGRES', 'SUCCEEDED', true, 'AES-256-GCM', -1, 10, 1)`)
+	expectRejected(t, db, codeCheckViolation, "backup with a zero storage target",
+		`INSERT INTO database_backups (workspace_id, application_id, cluster_id, engine, state, storage_target_id, environment_id, deployment_id)
+		VALUES (1, 1, 1, 'POSTGRES', 'SUCCEEDED', 0, 10, 1)`)
+	// is_encrypted is a BOOLEAN column (never named 'encrypted').
+	var columnType string
+	if err := db.Raw(`SELECT data_type FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'database_backups' AND column_name = 'is_encrypted'`).Scan(&columnType).Error; err != nil {
+		t.Fatal(err)
+	}
+	if columnType != "boolean" {
+		t.Errorf("database_backups.is_encrypted data_type = %q, want boolean", columnType)
+	}
+	for _, name := range []string{"idx_database_backups_storage_target", "idx_database_backup_policies_storage_target"} {
+		var exists bool
+		if err := db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?)`, name).Scan(&exists).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !exists {
+			t.Errorf("storage target index %s is missing", name)
+		}
+	}
+
+	// application_runtime_states: CRONJOB placement is accepted without a default
+	// domain and rejected with one; the unbound pre-deployment branch stays valid.
+	expectAccepted(t, db, "cronjob placement",
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, environment_id, deployment_id)
+		VALUES (1, 11, 7, 'worker-cron', 'cluster-uid-cron', 1, 'CRONJOB', 10, 11)`)
+	expectRejected(t, db, codeCheckViolation, "cronjob placement with a default domain",
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, environment_id, deployment_id)
+		VALUES (1, 12, 7, 'worker-cron2', 'cluster-uid-cron2', 1, 'CRONJOB', 'cron.example.com', 10, 12)`)
+	expectAccepted(t, db, "not-deployed runtime state stays accepted",
+		`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_id) VALUES (1, 13, 10, 13)`)
+	expectRejected(t, db, codeCheckViolation, "unknown runtime type",
+		`INSERT INTO application_runtime_states (workspace_id, application_id, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, environment_id, deployment_id)
+		VALUES (1, 14, 7, 'worker-bad', 'cluster-uid-bad', 1, 'DAEMONSET', 10, 14)`)
+
+	// application_releases: frozen resolved-env snapshot columns.
+	expectAccepted(t, db, "release without a resolved env snapshot",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, source, environment_id, deployment_id)
+		VALUES (1, 21, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'DEPLOY', 10, 21)`)
+	expectAccepted(t, db, "release with a resolved env snapshot",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, encrypted_resolved_env, resolved_env_refs, source, environment_id, deployment_id)
+		VALUES (1, 21, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', ?, '[{"scope_type":"INSTANCE","scope_id":0,"environment_id":0,"name":"INSTANCE_PLAIN"}]'::jsonb, 'DEPLOY', 10, 21)`, encV1Fixture())
+	expectRejected(t, db, codeCheckViolation, "plaintext resolved env",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, encrypted_resolved_env, source, environment_id, deployment_id)
+		VALUES (1, 22, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', 'APP_SECRET=hunter2', 'DEPLOY', 10, 22)`)
+	expectRejected(t, db, codeCheckViolation, "object resolved env refs",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, resolved_env_refs, source, environment_id, deployment_id)
+		VALUES (1, 22, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', '{}'::jsonb, 'DEPLOY', 10, 22)`)
+	// A full frozen env snapshot may reach the ~900 KiB / 950 KiB Kubernetes
+	// Secret budget; after JSON + AES-256-GCM + Base64 the ciphertext stays within
+	// the 1400000-character bound, so a ~100,000-character value must be accepted.
+	expectAccepted(t, db, "large resolved env snapshot within the bound",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, encrypted_resolved_env, source, environment_id, deployment_id)
+		VALUES (1, 22, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', ?, 'DEPLOY', 10, 22)`, encV1FixtureOf(100000))
+	expectRejected(t, db, codeCheckViolation, "resolved env beyond the 1400000-character bound",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, encrypted_resolved_env, source, environment_id, deployment_id)
+		VALUES (1, 22, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', ?, 'DEPLOY', 10, 22)`, encV1FixtureOf(1400001))
+
+	// deployment_operations: hook barrier pairing.
+	expectAccepted(t, db, "operation without hook state",
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state, environment_id, deployment_id)
+		VALUES (1, 31, 1, 1, 'DEPLOY', 'QUEUED', 10, 31)`)
+	expectAccepted(t, db, "operation with an armed hook job",
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state, hook_state, hook_job_uid, environment_id, deployment_id)
+		VALUES (1, 32, 1, 1, 'DEPLOY', 'APPLYING', 'ARMED', 'hook-job-uid-1', 10, 32)`)
+	expectAccepted(t, db, "operation with a succeeded hook job",
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state, hook_state, hook_job_uid, environment_id, deployment_id)
+		VALUES (1, 31, 1, 2, 'DEPLOY', 'SUCCEEDED', 'SUCCEEDED', 'hook-job-uid-2', 10, 31)`)
+	expectRejected(t, db, codeCheckViolation, "hook state without a job uid",
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state, hook_state, environment_id, deployment_id)
+		VALUES (1, 33, 1, 1, 'DEPLOY', 'APPLYING', 'RUNNING', 10, 33)`)
+	expectRejected(t, db, codeCheckViolation, "hook job uid without a hook state",
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state, hook_job_uid, environment_id, deployment_id)
+		VALUES (1, 33, 1, 1, 'DEPLOY', 'APPLYING', 'hook-job-uid-3', 10, 33)`)
+	expectRejected(t, db, codeCheckViolation, "unknown hook state",
+		`INSERT INTO deployment_operations (workspace_id, application_id, release_id, generation, action, state, hook_state, hook_job_uid, environment_id, deployment_id)
+		VALUES (1, 33, 1, 1, 'DEPLOY', 'APPLYING', 'WAITING', 'hook-job-uid-4', 10, 33)`)
+	// Empty hook state keeps defaulting so existing write paths stay valid.
+	var hookState, hookJobUID string
+	if err := db.Raw(`SELECT hook_state, hook_job_uid FROM deployment_operations
+		WHERE deployment_id = 31 AND generation = 1`).Row().Scan(&hookState, &hookJobUID); err != nil {
+		t.Fatal(err)
+	}
+	if hookState != "" || hookJobUID != "" {
+		t.Errorf("hook defaults = %q/%q, want ''/'\"'", hookState, hookJobUID)
+	}
+}
+
 func TestCheckConstraintsClusters(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 
@@ -1231,8 +1702,9 @@ func TestIsolatedSchemasMigrateConcurrently(t *testing.T) {
 
 // SQLSTATE codes used by the acceptance/rejection assertions below.
 const (
-	codeCheckViolation  = "23514"
-	codeUniqueViolation = "23505"
+	codeCheckViolation   = "23514"
+	codeUniqueViolation  = "23505"
+	codeNotNullViolation = "23502"
 )
 
 // hexOf returns a zero-padded lowercase hex string of the given width seeded by
@@ -1251,6 +1723,16 @@ func encV1Fixture() string {
 // deterministic-searchable CHECK format (users.email / users.phone).
 func encV2Fixture() string {
 	return "ENC(v2." + strings.Repeat("B", 40) + ")"
+}
+
+// encV1FixtureOf returns a placeholder ENC(v1.…)-format ciphertext of exactly
+// totalLen characters, usable for length-boundary CHECK assertions.
+func encV1FixtureOf(totalLen int) string {
+	const overhead = len("ENC(v1.)")
+	if totalLen < overhead {
+		totalLen = overhead
+	}
+	return "ENC(v1." + strings.Repeat("A", totalLen-overhead) + ")"
 }
 
 // expectAccepted runs the statement and fails the test when the database rejects it.
@@ -1286,7 +1768,7 @@ func requirePgCode(t *testing.T, err error, code, scenario string) {
 func TestCompactSchema(t *testing.T) {
 	db := testkit.OpenDatabase(t)
 	var columns int64
-	if err := db.Raw("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name <> 'goose_db_version'").Scan(&columns).Error; err != nil || columns != 559 {
+	if err := db.Raw("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name <> 'goose_db_version'").Scan(&columns).Error; err != nil || columns != 652 {
 		t.Fatalf("business columns: %d, %v", columns, err)
 	}
 	expectAccepted(t, db, "access_tokens non-empty scopes array",
