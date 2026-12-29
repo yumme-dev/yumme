@@ -146,8 +146,10 @@ jobs:
 
           tar -czf "dist/yumme-deploy-${VERSION}.tar.gz" \
             deploy/all-in-one \
+            deploy/cluster-worker \
             scripts/install.sh \
-            scripts/join.sh
+            scripts/join.sh \
+            scripts/join-cluster.sh
 
           (cd dist && sha256sum yumme-* > SHA256SUMS.txt)
           ls -lh dist

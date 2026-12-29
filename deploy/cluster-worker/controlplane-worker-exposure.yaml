@@ -1,0 +1,99 @@
+# 控制面 worker 专用 :8443 入口的外部暴露模板（文档性质，不随 00/10 一键应用）。
+#
+# 远程集群中的 yumme-worker 需要通过出站 mTLS 连接控制面
+# yumme-server 的 worker 专用端口 :8443（Service 名 yumme-server 的 worker 端口，
+# 见 deploy/all-in-one/manifests/60-yumme-server.yaml）。该端口使用控制面自签发的
+# worker CA 双向 TLS，TLS 必须由 yumme-server 自己终结，任何入口层都不得终结 TLS。
+# 因此按部署环境从下面三种模板中选择一种（只选一种），并把得到的对外地址
+# 作为 join-cluster.sh 的 --server（即清单中的 ${SERVER_ADDR}）传入。
+#
+#   1. NodePort            —— 最简单，适合控制面主机有可达 IP 的单机/内网部署；
+#   2. LoadBalancer        —— 控制面集群运行在云上或有 LB 能力时首选；
+#   3. Ingress TLS 透传    —— 已有 Ingress 控制器且必须走标准 443 端口时使用，
+#                             必须配置 TLS passthrough（SNI 直通到 :8443），绝不能在
+#                             Ingress 层终结 TLS，否则 mTLS 握手必然失败。
+#
+# 注意：
+# - 本文件是模板集合，不要整体 kubectl apply（会同时创建三种入口）；按需摘录一段。
+# - 资源名带 -worker-exposure 后缀，与集群内既有 Service/Ingress 不冲突。
+# - 防火墙/安全组需放行所选入口端口；join-cluster.sh --server 必须与实际可达地址一致。
+
+# ---------------------------------------------------------------------------
+# 模板 1：NodePort（对外地址形如 https://<控制面节点IP>:30843）
+# ---------------------------------------------------------------------------
+# apiVersion: v1
+# kind: Service
+# metadata:
+#   name: yumme-server-worker-exposure
+#   namespace: yumme-system
+# spec:
+#   type: NodePort
+#   selector:
+#     app.kubernetes.io/name: yumme-server
+#   ports:
+#     - name: worker
+#       port: 8443
+#       targetPort: worker
+#       nodePort: 30843
+# ---
+# ---------------------------------------------------------------------------
+# 模板 2：LoadBalancer（对外地址形如 https://<LB 地址或 DNS>:8443）
+# ---------------------------------------------------------------------------
+# apiVersion: v1
+# kind: Service
+# metadata:
+#   name: yumme-server-worker-exposure
+#   namespace: yumme-system
+# spec:
+#   type: LoadBalancer
+#   selector:
+#     app.kubernetes.io/name: yumme-server
+#   ports:
+#     - name: worker
+#       port: 8443
+#       targetPort: worker
+# ---
+# ---------------------------------------------------------------------------
+# 模板 3：Ingress TLS 透传（对外地址形如 https://cp.example.com:443）
+# ---------------------------------------------------------------------------
+# 以 ingress-nginx 为例（TLS passthrough 直通 backend :8443，由 yumme-server 终结 TLS）：
+# apiVersion: networking.k8s.io/v1
+# kind: Ingress
+# metadata:
+#   name: yumme-server-worker-exposure
+#   namespace: yumme-system
+#   annotations:
+#     # ingress-nginx：开启 SNI 级 TLS 透传（需要 controller 启用 --enable-ssl-passthrough）
+#     nginx.ingress.kubernetes.io/ssl-passthrough: "true"
+#     # 透传后由后端自行终结 TLS，ingress 不再注入证书
+#     nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+# spec:
+#   ingressClassName: nginx
+#   rules:
+#     - host: cp.example.com
+#       http:
+#         paths:
+#           - path: /
+#             pathType: Prefix
+#             backend:
+#               service:
+#                 name: yumme-server
+#                 port:
+#                   name: worker
+# ---
+# 以 Traefik 为例（IngressRouteTCP TLS passthrough，同样由 yumme-server 终结 TLS）：
+# apiVersion: traefik.io/v1alpha1
+# kind: IngressRouteTCP
+# metadata:
+#   name: yumme-server-worker-exposure
+#   namespace: yumme-system
+# spec:
+#   entryPoints:
+#     - websecure
+#   routes:
+#     - match: HostSNI(`cp.example.com`)
+#       services:
+#         - name: yumme-server
+#           port: 8443
+#   tls:
+#     passthrough: true

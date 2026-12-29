@@ -1,0 +1,152 @@
+# 集群级 yumme-worker 远程集群部署模板（deploy/cluster-worker 包）。
+#
+# 适用场景：把 yumme-worker 部署到一台「远程集群」（fresh-k3s / existing-k3s / existing-k8s），
+# 通过出站 mTLS 连接远端控制面（yumme-server 的 worker 专用 :8443 入口，见
+# controlplane-worker-exposure.yaml）。一个集群只需运行一个实例，0 PVC 真无状态。
+#
+# 占位符（由 scripts/join-cluster.sh 渲染，也可手工替换后 kubectl apply）：
+#   ${IMAGE_YUMME_WORKER}       worker 容器镜像（必填）
+#                               如 ghcr.io/yumme-dev/yumme-worker:v0.4.0
+#   ${SERVER_ADDR}              控制面 worker 专用 HTTPS 入口（必填）
+#                               如 https://cp.example.com:8443
+#   ${SERVER_CA_FILE}           控制面 CA 证书路径：join-cluster.sh 提供
+#                               --ca-file 时渲染为 /etc/yumme/ca/ca.crt，
+#                               否则为空串（走系统信任根，卷 optional 不挂载）
+#   ${STORAGE_CLASS}            应用持久卷 StorageClass（缺省空 = 集群默认）
+#   ${INGRESS_CLASS}            应用 IngressClass（缺省 traefik）
+#   ${INGRESS_NAMESPACE}        Ingress 控制器所在命名空间（缺省 kube-system）
+#   ${INGRESS_POD_SELECTOR}     Ingress 控制器 Pod 选择器 k=v
+#                               （缺省 app.kubernetes.io/name=traefik）
+#   ${DISABLE_NETWORK_POLICY}   true/false，是否关闭入站 NetworkPolicy
+#   ${BUILDKIT_ADDR}            可选 BuildKit gRPC 地址（空 = 不承担构建）
+#   ${WORKER_BUILD_CONCURRENCY} 构建并发槽位（0 = 按节点资源自动推导）
+#
+# Wave 0B（w0b-worker-netpol）说明：worker CLI 参数 --ingress-namespace、
+# --ingress-pod-selector 与 --disable-network-policy 由 Wave 0B 接入 worker
+# 二进制。v0.4.0 及之后的 worker 镜像支持这三个参数；若把本清单用于 v0.4.0
+# 之前的镜像，需先删除这三个 args，否则 worker 会因未知参数启动失败。
+#
+# - 不传 --node-name，worker 自动以 kube-system UID 作为集群身份；
+# - mTLS 身份证书经 --state-secret 持久化在 Kubernetes Secret
+#   （yumme-system/yumme-worker-identity），首次登记与 7 天自动轮换均同步
+#   回写该 Secret；
+# - 本地状态、journal、/workspace、/run/source-auth、/run/build-auth 全部走有界 emptyDir，
+#   Pod 可在集群内任意节点自由重建或漂移，零持久盘依赖（0 PVC）。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yumme-worker
+  namespace: yumme-system
+  labels:
+    app.kubernetes.io/name: yumme-worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: yumme-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: yumme-worker
+    spec:
+      serviceAccountName: yumme-worker
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: worker
+          image: "${IMAGE_YUMME_WORKER}"
+          args:
+            - run
+            - --server
+            - "${SERVER_ADDR}"
+            - --server-ca-file
+            - "${SERVER_CA_FILE}"
+            - --state-dir
+            - /var/lib/yumme-worker/state
+            - --journal-dir
+            - /var/lib/yumme-worker/journal
+            - --state-secret
+            - yumme-system/yumme-worker-identity
+            - --register-token-file
+            - /etc/yumme/bootstrap/register-token
+            - --storage-class
+            - "${STORAGE_CLASS}"
+            - --ingress-class
+            - "${INGRESS_CLASS}"
+            # 以下三个参数由 Wave 0B（w0b-worker-netpol）接入 worker 二进制，
+            # 用于应用命名空间入站 NetworkPolicy 的渲染与降级；见文件头说明。
+            - --ingress-namespace
+            - "${INGRESS_NAMESPACE}"
+            - --ingress-pod-selector
+            - "${INGRESS_POD_SELECTOR}"
+            - --disable-network-policy=${DISABLE_NETWORK_POLICY}
+            - --buildkit-addr
+            - "${BUILDKIT_ADDR}"
+            # 0 = auto-compute build concurrency from node resources
+            - --build-concurrency=${WORKER_BUILD_CONCURRENCY}
+            - --buildctl-path
+            - /usr/local/bin/buildctl
+            - --railpack-path
+            - /usr/local/bin/railpack
+          env:
+            # 软内存上限（Go 软限制），与下方 memory limit 1Gi 保持约 10% 余量，
+            # 避免 OOMKill；无占位符，固定值。
+            - name: GOMEMLIMIT
+              value: 900MiB
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/yumme-worker
+            - name: workspace
+              mountPath: /workspace
+            - name: source-auth
+              mountPath: /run/source-auth
+            - name: build-auth
+              mountPath: /run/build-auth
+            - name: ca
+              mountPath: /etc/yumme/ca
+              readOnly: true
+            - name: bootstrap
+              mountPath: /etc/yumme/bootstrap
+              readOnly: true
+      volumes:
+        - name: state
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: workspace
+          # 有界 emptyDir 承载构建与部署临时工作区；不申请 PVC（0 PVC 真无状态）。
+          emptyDir:
+            sizeLimit: 20Gi
+        - name: source-auth
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: build-auth
+          emptyDir:
+            sizeLimit: 16Mi
+        # 自签控制面 CA：join-cluster.sh 提供 --ca-file 时创建 yumme-ca-bundle
+        # Secret（键 ca.crt / ca-bundle.crt）；走公共 CA 时可省略（optional 不挂载）。
+        - name: ca
+          secret:
+            secretName: yumme-ca-bundle
+            optional: true
+        # 一次性注册码：join-cluster.sh 以 --token/--token-file 创建
+        # yumme-worker-bootstrap Secret（键 register-token），绝不落入命令行参数。
+        - name: bootstrap
+          secret:
+            secretName: yumme-worker-bootstrap
+            optional: true
