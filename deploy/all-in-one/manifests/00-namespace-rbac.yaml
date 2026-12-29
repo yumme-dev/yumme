@@ -20,8 +20,16 @@ metadata:
 # only for container web terminals: it is strictly restricted at the
 # application layer by workerexec to owned application pods in
 # prod-<space_slug> namespaces, and is explicitly denied for yumme-system
-# and kube-system. Never grant nodes/proxy, pods/attach, delete
-# namespaces, or cluster-admin.
+# and kube-system. pods/portforward exists only for the session-encrypted
+# `yumme tunnel` streams: it is likewise restricted at the application layer
+# to owned application pods and explicitly denied for yumme-system and
+# kube-system. jobs/patch and cronjobs management back the Pre-deploy Hook
+# two-phase barrier (patch is used solely to flip spec.suspend on the exact
+# authorized suspended Hook Job UID) and the CRONJOB runtime type;
+# nodes/stats get backs Kubelet /stats/summary node monitoring curves.
+# Never grant nodes/proxy, pods/attach, delete namespaces, or cluster-admin.
+# This ClusterRole is mirrored verbatim in deploy/cluster-worker/00-rbac.yaml;
+# the parity is enforced by deploy/cluster-worker/rbac_parity_test.go.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -33,9 +41,14 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get, list, create, update]
+  # jobs/patch unsuspends the exact authorized suspended Pre-deploy Hook Job
+  # (two-phase barrier); cronjobs back the CRONJOB runtime type.
   - apiGroups: [batch]
     resources: [jobs]
-    verbs: [get, list, create, delete]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [get, list, create, update, delete]
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, delete]
@@ -44,6 +57,11 @@ rules:
   - apiGroups: [""]
     resources: [pods/exec]
     verbs: [create, get]
+  # Port-forward into application pods only (session-encrypted `yumme`
+  # tunnel streams); scope enforced by the tunnel authz gate.
+  - apiGroups: [""]
+    resources: [pods/portforward]
+    verbs: [create]
   - apiGroups: [""]
     resources: [events]
     verbs: [list]
@@ -70,6 +88,10 @@ rules:
     verbs: [get, list, patch]
   - apiGroups: [""]
     resources: [nodes/metrics]
+    verbs: [get]
+  # Kubelet /stats/summary scraping for node monitoring curves.
+  - apiGroups: [""]
+    resources: [nodes/stats]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

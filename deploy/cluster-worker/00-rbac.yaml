@@ -1,0 +1,141 @@
+# Standalone remote-cluster RBAC for the yumme-worker
+# (deploy/cluster-worker package).
+#
+# This file mirrors deploy/all-in-one/manifests/00-namespace-rbac.yaml verbatim
+# (same Namespace, ServiceAccount, ClusterRole, ClusterRoleBinding, and the
+# yumme-worker-identity-secret Role/RoleBinding). The parity is enforced by
+# rbac_parity_test.go in this directory: any RBAC change MUST be applied to
+# BOTH manifests in the same commit, otherwise the parity test fails.
+#
+# Least privilege for the cluster-level worker: one yumme-worker per cluster.
+# Grants managed namespace/workload management, node read access, nodes/patch
+# strictly scoped by workerexec to managing only the yumme.dev/build-node
+# label, the yumme.dev/build-only label and taint, and the
+# yumme.dev/build-concurrency annotation when global admins configure build
+# nodes, and per-node Kubelet /metrics/resource and /stats/summary scraping.
+# pods/exec exists only for container web terminals and pods/portforward only
+# for the session-encrypted `yumme tunnel` streams: both are strictly
+# restricted at the application layer to owned application pods in
+# prod-<space_slug> namespaces, and are explicitly denied for yumme-system and
+# kube-system. jobs/patch and cronjobs management back the Pre-deploy Hook
+# two-phase barrier (patch is used solely to flip spec.suspend on the exact
+# authorized suspended Hook Job UID) and the CRONJOB runtime type.
+# Never grant nodes/proxy, pods/attach, delete namespaces, or cluster-admin.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: yumme-system
+  labels:
+    app.kubernetes.io/part-of: yumme
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: yumme-worker
+  namespace: yumme-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: yumme-cluster-worker
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list, create]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, create, update]
+  # jobs/patch unsuspends the exact authorized suspended Pre-deploy Hook Job
+  # (two-phase barrier); cronjobs back the CRONJOB runtime type.
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [get, list, create, update, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, delete]
+  # Exec into application pods only (web terminal); scope enforced by
+  # workerexec.
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create, get]
+  # Port-forward into application pods only (session-encrypted `yumme`
+  # tunnel streams); scope enforced by the tunnel authz gate.
+  - apiGroups: [""]
+    resources: [pods/portforward]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [secrets, configmaps, persistentvolumeclaims]
+    verbs: [get, list, create, delete]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, list, create, update, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list, create, update, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, create, update, delete]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, patch]
+  - apiGroups: [""]
+    resources: [nodes/metrics]
+    verbs: [get]
+  # Kubelet /stats/summary scraping for node monitoring curves.
+  - apiGroups: [""]
+    resources: [nodes/stats]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: yumme-cluster-worker
+subjects:
+  - kind: ServiceAccount
+    name: yumme-worker
+    namespace: yumme-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: yumme-cluster-worker
+---
+# 仅限 yumme-system 内持久化 worker 自身 mTLS 身份 Secret（实现 0 PVC 真无状态），不放宽到其他 Secret。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: yumme-worker-identity-secret
+  namespace: yumme-system
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [yumme-worker-identity]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: yumme-worker-identity-secret
+  namespace: yumme-system
+subjects:
+  - kind: ServiceAccount
+    name: yumme-worker
+    namespace: yumme-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: yumme-worker-identity-secret
