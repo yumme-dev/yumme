@@ -1,10 +1,35 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Boxes, LoaderCircle, MoreHorizontal, RefreshCw, ScrollText, Search, X } from "lucide-react";
+import { Link, useParams } from "@tanstack/react-router";
+import {
+  Boxes,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  History,
+  LoaderCircle,
+  MoreHorizontal,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  ScrollText,
+  Search,
+  SlidersHorizontal,
+  Square,
+  SquareTerminal,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import type { RuntimePod, RuntimeStatus } from "../gen/platform/v1/deployment_pb";
 import { DeploymentService } from "../gen/platform/v1/deployment_pb";
-import { useApplication, useApplicationDeployment, useApplicationEnvironment } from "../pages/workspaces";
+import type { ApplicationDeployment } from "../gen/platform/v1/resources_pb";
+import { RuntimeConfigService } from "../gen/platform/v1/runtime_config_pb";
+import {
+  contextSearchParams,
+  useApplication,
+  useApplicationDeployment,
+  useApplicationEnvironment,
+} from "../pages/workspaces";
 import { can, errorMessage, formatTime, platform } from "../lib/platform";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import {
@@ -15,17 +40,18 @@ import {
   runtimeStateLabel,
   type RuntimePodStatusFilter,
 } from "../lib/runtime";
-import { runtimePodStatusMeta } from "../lib/status";
-import { DataTable, Empty, Loading, Notice } from "./console-kit";
+import { runtimePodStatusMeta, runtimeStateMeta } from "../lib/status";
+import { Empty, Loading, Notice } from "./console-kit";
 import { CopyableValue } from "./copyable-value";
 import { RelativeTime } from "./relative-time";
-import { StatusFromMeta } from "./status-badge";
+import { StatusBadge, StatusFromMeta } from "./status-badge";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { Input } from "./ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 // Minimal shape of the runtime pods query result so pages can pass a useRPC result directly.
@@ -36,9 +62,11 @@ export type RuntimePodsQueryState = {
   refetch: () => unknown;
 };
 
-// Shared inactive/starting placeholder for the pods, logs, and metrics tabs: while the status
+export type WorkbenchTab = "metrics" | "logs" | "terminal";
+
+// Shared inactive/starting placeholder for the pods, logs, and metrics sections: while the status
 // is still loading, the app is stopped/stopping, or not running yet, render a clean notice
-// instead of the tab content so no runtime RPC fires unexpectedly.
+// instead of live content so no runtime RPC fires unexpectedly.
 export function RuntimeInactiveState({
   status,
   statusPending,
@@ -83,38 +111,901 @@ function releaseBadge(pod: RuntimePod, servingReleaseId?: string, desiredRelease
   return null;
 }
 
-// Pod-level instances panel: pod table + unified filter (name/IP) + events, detail, and restart dialogs.
-// Kubernetes namespace is never rendered; every field comes from the public ListRuntimePods contract.
-export function RuntimePodsPanel({
+// Persistent 1-to-1 pod context bar rendered inside the Logs and Terminal tabs so the
+// active target pod stays visible and switchable even when the upper pod table is collapsed.
+export function PodContextBar({
+  mode,
+  pods,
+  selectedPodName,
+  podColorMap,
+  canReadLogs,
+  canExec,
+  selectorLabel,
+  onSelectPod,
+  onOpenEvents,
+  onOpenDetail,
+  onCrossSwitch,
+}: {
+  mode: "logs" | "terminal";
+  pods: readonly RuntimePod[];
+  selectedPodName: string;
+  podColorMap?: ReadonlyMap<string, string>;
+  canReadLogs: boolean;
+  canExec: boolean;
+  selectorLabel: string;
+  onSelectPod: (podName: string) => void;
+  onOpenEvents?: (pod: RuntimePod) => void;
+  onOpenDetail?: (pod: RuntimePod) => void;
+  onCrossSwitch?: (podName: string) => void;
+}) {
+  const activePod = pods.find((pod) => pod.name === selectedPodName) ?? pods[0];
+  if (!activePod) return null;
+  const color = podColorMap?.get(activePod.uid);
+  const canSwitchToOther = mode === "logs" ? canExec && !activePod.deleting : canReadLogs;
+
+  return (
+    <div
+      role="region"
+      aria-label="当前实例上下文"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-surface-subtle/50 px-3 py-2 text-xs"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-muted-foreground">
+          {color && (
+            <span
+              className="size-2 shrink-0 rounded-full"
+              style={{ backgroundColor: color }}
+              aria-hidden="true"
+            />
+          )}
+          当前实例
+        </span>
+        <Select value={activePod.name} onValueChange={onSelectPod}>
+          <SelectTrigger
+            aria-label={selectorLabel}
+            className="h-7 w-auto min-w-[12rem] max-w-[24rem] bg-card text-xs"
+          >
+            <SelectValue placeholder="选择实例" />
+          </SelectTrigger>
+          <SelectContent>
+            {pods.map((pod) => {
+              const statusText = pod.ready ? "就绪" : pod.deleting ? "终止中" : pod.phase || "未就绪";
+              const restartHint = pod.restartCount > 0 ? ` · 重启 ${pod.restartCount} 次` : "";
+              const ipHint = pod.podIp ? ` · ${pod.podIp}` : "";
+              return (
+                <SelectItem
+                  key={pod.name}
+                  value={pod.name}
+                  disabled={mode === "terminal" && pod.deleting}
+                >
+                  {`${pod.name} (${statusText}${restartHint}${ipHint})`}
+                </SelectItem>
+              );
+            })}
+          </SelectContent>
+        </Select>
+      </div>
+
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground tabular-nums">
+        <StatusFromMeta meta={runtimePodStatusMeta(activePod)} />
+        {activePod.podIp && (
+          <CopyableValue value={activePod.podIp} label="Pod IP" head={14} tail={4} />
+        )}
+        {activePod.nodeName && (
+          <span className="max-w-[14rem] truncate font-mono" title={activePod.nodeName}>
+            {activePod.nodeName}
+          </span>
+        )}
+        {activePod.restartCount > 0 && (
+          <Badge variant="outline" className="px-1.5 py-0 text-[10px] leading-4">
+            重启 {activePod.restartCount} 次
+          </Badge>
+        )}
+      </div>
+
+      <div className="ml-auto flex flex-wrap items-center gap-1">
+        {onOpenEvents && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs"
+            onClick={() => onOpenEvents(activePod)}
+          >
+            <ScrollText className="size-3.5" aria-hidden="true" />
+            事件
+          </Button>
+        )}
+        {onOpenDetail && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            onClick={() => onOpenDetail(activePod)}
+          >
+            详情
+          </Button>
+        )}
+        {onCrossSwitch && canSwitchToOther && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs"
+            onClick={() => onCrossSwitch(activePod.name)}
+          >
+            {mode === "logs" ? (
+              <>
+                <SquareTerminal className="size-3.5" aria-hidden="true" />
+                进入终端
+              </>
+            ) : (
+              <>
+                <FileText className="size-3.5" aria-hidden="true" />
+                查看日志
+              </>
+            )}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type DeploymentTableRowModel = {
+  slug: string;
+  name: string;
+  clusterName: string;
+  observedState: string;
+  desiredState: string;
+  servingReleaseId: string;
+  desiredReplicas: number;
+  readyReplicas: number;
+  configRevision: bigint;
+  servingConfigRevision: bigint;
+  lastObservedAt: string;
+  updatedAt: string;
+  generation: bigint;
+  observedGeneration: bigint;
+  isVirtual: boolean;
+};
+
+// Expandable deployments table with nested per-deployment pod sub-tables.
+// Single deployments auto-expand; additional deployments fetch pod lists lazily only when expanded.
+export function DeploymentsPodTable({
+  deployments,
+  activeDeploymentName,
+  onSelectDeployment,
+  activeStatus,
+  activeStatusPending,
+  activePods,
+  activePodsQuery,
+  activeClusterName,
+  servingReleaseId,
+  desiredReleaseId,
+  podColorMap,
+  focusedPodName,
+  activeWorkbenchTab,
+  onOpenLogs,
+  onOpenMetrics,
+  onOpenTerminal,
+  onOpenEvents,
+  onOpenDetail,
+  onOpenRestartPod,
+  onDeploymentAction,
+  expandActiveSignal,
+}: {
+  deployments: readonly ApplicationDeployment[];
+  activeDeploymentName: string;
+  onSelectDeployment: (slug: string) => void;
+  activeStatus?: RuntimeStatus;
+  activeStatusPending?: boolean;
+  activePods: readonly RuntimePod[];
+  activePodsQuery: RuntimePodsQueryState;
+  activeClusterName?: string;
+  servingReleaseId?: string;
+  desiredReleaseId?: string;
+  podColorMap: ReadonlyMap<string, string>;
+  focusedPodName: string;
+  activeWorkbenchTab: WorkbenchTab;
+  onOpenLogs: (deploymentSlug: string, podName: string) => void;
+  onOpenMetrics: (deploymentSlug: string, podUid: string) => void;
+  onOpenTerminal: (deploymentSlug: string, podName: string) => void;
+  onOpenEvents: (deploymentSlug: string, pod: RuntimePod) => void;
+  onOpenDetail: (deploymentSlug: string, pod: RuntimePod) => void;
+  onOpenRestartPod: (deploymentSlug: string, pod: RuntimePod, singleReplicaRisk: boolean) => void;
+  onDeploymentAction: (deploymentSlug: string, action: "START" | "STOP" | "RESTART") => void;
+  expandActiveSignal?: number;
+}) {
+  const app = useApplication();
+  const { activeEnvironment } = useApplicationEnvironment();
+  const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
+  const resolvedActiveSlug = activeDeploymentName || "default";
+  const [search, setSearch] = useState("");
+  // Keep explicit user toggles so changing active deployment only expands slots not manually collapsed.
+  const [expandedSlugs, setExpandedSlugs] = useState<Record<string, boolean>>(() => ({
+    [resolvedActiveSlug]: true,
+  }));
+  const [manuallyCollapsed, setManuallyCollapsed] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (manuallyCollapsed[resolvedActiveSlug]) return;
+    setExpandedSlugs((prev) => (prev[resolvedActiveSlug] ? prev : { ...prev, [resolvedActiveSlug]: true }));
+  }, [resolvedActiveSlug, manuallyCollapsed]);
+
+  useEffect(() => {
+    if (!expandActiveSignal) return;
+    setManuallyCollapsed((prev) => {
+      if (!prev[resolvedActiveSlug]) return prev;
+      const next = { ...prev };
+      delete next[resolvedActiveSlug];
+      return next;
+    });
+    setExpandedSlugs((prev) => (prev[resolvedActiveSlug] ? prev : { ...prev, [resolvedActiveSlug]: true }));
+  }, [expandActiveSignal, resolvedActiveSlug]);
+
+  function toggleRow(slug: string) {
+    setExpandedSlugs((prev) => {
+      const nextExpanded = !prev[slug];
+      setManuallyCollapsed((collapsed) => {
+        if (nextExpanded) {
+          if (!collapsed[slug]) return collapsed;
+          const copy = { ...collapsed };
+          delete copy[slug];
+          return copy;
+        }
+        return { ...collapsed, [slug]: true };
+      });
+      return { ...prev, [slug]: nextExpanded };
+    });
+  }
+
+  const rows = useMemo<DeploymentTableRowModel[]>(() => {
+    if (deployments.length === 0) {
+      return [
+        {
+          slug: resolvedActiveSlug,
+          name: resolvedActiveSlug === "default" ? "默认部署" : resolvedActiveSlug,
+          clusterName: activeClusterName || "",
+          observedState: activeStatus?.observedState ?? "",
+          desiredState: activeStatus?.desiredState ?? "",
+          servingReleaseId: servingReleaseId || activeStatus?.servingReleaseId || "",
+          desiredReplicas: activeStatus?.desiredReplicas ?? 0,
+          readyReplicas: activeStatus?.readyReplicas ?? 0,
+          configRevision: activeStatus?.servingConfigRevision ?? 0n,
+          servingConfigRevision: activeStatus?.servingConfigRevision ?? 0n,
+          lastObservedAt: activeStatus?.lastObservedAt ?? "",
+          updatedAt: "",
+          generation: activeStatus?.generation ?? 0n,
+          observedGeneration: activeStatus?.observedGeneration ?? 0n,
+          isVirtual: true,
+        },
+      ];
+    }
+    return deployments.map((item) => {
+      const isActive = item.slug === resolvedActiveSlug;
+      return {
+        slug: item.slug,
+        name: item.name || item.slug,
+        clusterName: (isActive && activeClusterName) || item.clusterName || "",
+        observedState: (isActive && activeStatus?.observedState) || item.observedState || "",
+        desiredState: isActive ? (activeStatus?.desiredState ?? "") : "",
+        servingReleaseId: (isActive && (servingReleaseId || activeStatus?.servingReleaseId)) || item.servingReleaseId || "",
+        desiredReplicas: isActive && activeStatus ? activeStatus.desiredReplicas : item.desiredReplicas,
+        readyReplicas: isActive && activeStatus ? activeStatus.readyReplicas : item.readyReplicas,
+        configRevision: item.latestConfigRevision,
+        servingConfigRevision: isActive && activeStatus ? activeStatus.servingConfigRevision : 0n,
+        lastObservedAt: isActive ? (activeStatus?.lastObservedAt ?? "") : "",
+        updatedAt: item.updatedAt,
+        generation: isActive ? (activeStatus?.generation ?? 0n) : 0n,
+        observedGeneration: isActive ? (activeStatus?.observedGeneration ?? 0n) : 0n,
+        isVirtual: false,
+      };
+    });
+  }, [deployments, resolvedActiveSlug, activeClusterName, activeStatus, servingReleaseId]);
+
+  const term = search.trim().toLocaleLowerCase();
+  const visibleRows = useMemo(() => {
+    if (!term) return rows;
+    return rows.filter(
+      (row) =>
+        row.name.toLocaleLowerCase().includes(term) ||
+        row.slug.toLocaleLowerCase().includes(term) ||
+        row.clusterName.toLocaleLowerCase().includes(term),
+    );
+  }, [rows, term]);
+
+  return (
+    <section className="section space-y-3" aria-label="部署与运行实例">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="section-title">部署与运行实例</h2>
+            {rows.length > 1 && (
+              <Badge variant="outline" className="tabular-nums">
+                {rows.length} 个部署
+              </Badge>
+            )}
+          </div>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            展开部署查看运行实例；点击实例操作直接联动下方监控、日志与终端。
+          </p>
+        </div>
+        {rows.length > 1 && (
+          <div className="relative min-w-0 w-full sm:w-56">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              aria-label="筛选部署名称或集群"
+              placeholder="搜索部署名或集群"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              className="h-8 pl-8 pr-8 text-xs [&::-webkit-search-cancel-button]:hidden"
+            />
+            {search && (
+              <button
+                type="button"
+                aria-label="清空部署筛选"
+                onClick={() => setSearch("")}
+                className="absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {visibleRows.length === 0 ? (
+        <Empty title="没有匹配的部署" description="调整搜索关键词后再试。">
+          <Button type="button" variant="outline" size="sm" onClick={() => setSearch("")}>
+            重置
+          </Button>
+        </Empty>
+      ) : (
+        <div className="overflow-hidden rounded-lg border">
+          <Table aria-label="部署列表">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-10" aria-label="展开状态" />
+                <TableHead>部署名称</TableHead>
+                <TableHead>部署集群</TableHead>
+                <TableHead>实例数</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead>服务版本 / 配置</TableHead>
+                <TableHead>最后观测</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {visibleRows.map((row) => {
+                const isActive = row.slug === resolvedActiveSlug;
+                const expanded = Boolean(expandedSlugs[row.slug]);
+                const hasServing = Boolean(row.servingReleaseId) || (row.observedState !== "" && row.observedState !== "NOT_DEPLOYED");
+                const canStart = can(app, "runtime:write") && hasServing && row.observedState === "STOPPED";
+                const canStop =
+                  can(app, "runtime:write") &&
+                  hasServing &&
+                  row.observedState !== "STOPPED" &&
+                  row.observedState !== "NOT_DEPLOYED";
+                const canRestart =
+                  can(app, "deployment:write") &&
+                  hasServing &&
+                  row.observedState !== "STOPPED" &&
+                  row.observedState !== "NOT_DEPLOYED";
+                const startReason = !hasServing
+                  ? "尚未部署，请先部署新版本"
+                  : row.observedState !== "STOPPED"
+                    ? "应用未处于停止状态，无需启动"
+                    : undefined;
+                const restartReason = !hasServing
+                  ? "尚未部署，请先部署新版本"
+                  : row.observedState === "STOPPED"
+                    ? "应用已停止，请先启动"
+                    : undefined;
+                const stopReason = !hasServing
+                  ? "尚未部署，无运行中的实例可停止"
+                  : row.observedState === "STOPPED"
+                    ? "应用已处于停止状态"
+                    : undefined;
+                const linkSearch = contextSearchParams(activeEnvironment, row.slug) as never;
+                const outOfSync = isActive && row.observedGeneration !== row.generation && row.generation > 0n;
+
+                return (
+                  <DeploymentRowGroup
+                    key={row.slug}
+                    row={row}
+                    isActive={isActive}
+                    showActiveBadge={rows.length > 1}
+                    expanded={expanded}
+                    outOfSync={outOfSync}
+                    onToggle={() => toggleRow(row.slug)}
+                    onSelect={() => {
+                      if (!isActive) onSelectDeployment(row.slug);
+                    }}
+                    canStart={canStart}
+                    canStop={canStop}
+                    canRestart={canRestart}
+                    startReason={startReason}
+                    stopReason={stopReason}
+                    restartReason={restartReason}
+                    canWriteRuntime={can(app, "runtime:write")}
+                    canWriteDeploy={can(app, "deployment:write")}
+                    canReadConfig={can(app, "config:read")}
+                    canReadDeploy={can(app, "deployment:read")}
+                    workspaceSlug={workspaceSlug}
+                    applicationSlug={app.name}
+                    linkSearch={linkSearch}
+                    onDeploymentAction={onDeploymentAction}
+                  >
+                    {isActive ? (
+                      <DeploymentPodsSubPanel
+                        deploymentSlug={row.slug}
+                        isActiveDeployment
+                        status={activeStatus}
+                        statusPending={activeStatusPending}
+                        pods={activePods}
+                        podsQuery={activePodsQuery}
+                        clusterName={row.clusterName}
+                        servingReleaseId={servingReleaseId || activeStatus?.servingReleaseId}
+                        desiredReleaseId={desiredReleaseId}
+                        podColorMap={podColorMap}
+                        focusedPodName={focusedPodName}
+                        activeWorkbenchTab={activeWorkbenchTab}
+                        onOpenLogs={onOpenLogs}
+                        onOpenMetrics={onOpenMetrics}
+                        onOpenTerminal={onOpenTerminal}
+                        onOpenEvents={onOpenEvents}
+                        onOpenDetail={onOpenDetail}
+                        onOpenRestartPod={onOpenRestartPod}
+                      />
+                    ) : (
+                      <LazyDeploymentPodsSubPanel
+                        deploymentSlug={row.slug}
+                        fallbackClusterName={row.clusterName}
+                        activeWorkbenchTab={activeWorkbenchTab}
+                        onOpenLogs={onOpenLogs}
+                        onOpenMetrics={onOpenMetrics}
+                        onOpenTerminal={onOpenTerminal}
+                        onOpenEvents={onOpenEvents}
+                        onOpenDetail={onOpenDetail}
+                        onOpenRestartPod={onOpenRestartPod}
+                      />
+                    )}
+                  </DeploymentRowGroup>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function DeploymentRowGroup({
+  row,
+  isActive,
+  showActiveBadge,
+  expanded,
+  outOfSync,
+  onToggle,
+  onSelect,
+  canStart,
+  canStop,
+  canRestart,
+  startReason,
+  stopReason,
+  restartReason,
+  canWriteRuntime,
+  canWriteDeploy,
+  canReadConfig,
+  canReadDeploy,
+  workspaceSlug,
+  applicationSlug,
+  linkSearch,
+  onDeploymentAction,
+  children,
+}: {
+  row: DeploymentTableRowModel;
+  isActive: boolean;
+  showActiveBadge: boolean;
+  expanded: boolean;
+  outOfSync: boolean;
+  onToggle: () => void;
+  onSelect: () => void;
+  canStart: boolean;
+  canStop: boolean;
+  canRestart: boolean;
+  startReason?: string;
+  stopReason?: string;
+  restartReason?: string;
+  canWriteRuntime: boolean;
+  canWriteDeploy: boolean;
+  canReadConfig: boolean;
+  canReadDeploy: boolean;
+  workspaceSlug: string;
+  applicationSlug: string;
+  linkSearch: never;
+  onDeploymentAction: (deploymentSlug: string, action: "START" | "STOP" | "RESTART") => void;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <TableRow
+        data-state={isActive && showActiveBadge ? "selected" : undefined}
+        className={isActive && showActiveBadge ? "bg-brand-soft/25" : undefined}
+      >
+        <TableCell className="w-10 pr-0">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="size-7 px-0"
+                aria-expanded={expanded}
+                aria-label={expanded ? "收起 Pod 实例" : "展开 Pod 实例"}
+                onClick={onToggle}
+              >
+                {expanded ? (
+                  <ChevronDown className="size-4" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="size-4" aria-hidden="true" />
+                )}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{expanded ? "收起 Pod 实例" : "展开 Pod 实例"}</TooltipContent>
+          </Tooltip>
+        </TableCell>
+        <TableCell className="min-w-[10rem]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {showActiveBadge && !isActive ? (
+              <button
+                type="button"
+                onClick={onSelect}
+                className="text-left font-medium text-foreground underline-offset-2 hover:text-primary hover:underline"
+              >
+                {row.name}
+              </button>
+            ) : (
+              <span className="font-medium text-foreground">{row.name}</span>
+            )}
+            <Badge variant="outline" className="font-mono text-[10px]">
+              {row.slug}
+            </Badge>
+            {showActiveBadge && isActive && (
+              <Badge variant="secondary" className="text-[10px]">
+                当前观测
+              </Badge>
+            )}
+          </div>
+        </TableCell>
+        <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+          {row.clusterName || "—"}
+        </TableCell>
+        <TableCell className="whitespace-nowrap">
+          {row.desiredReplicas > 0 || row.observedState === "STOPPED" ? (
+            <StatusBadge
+              label={`副本 ${row.readyReplicas} / ${row.desiredReplicas}`}
+              tone={
+                row.desiredReplicas > 0
+                  ? row.readyReplicas === row.desiredReplicas
+                    ? "success"
+                    : "warning"
+                  : "neutral"
+              }
+            />
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          )}
+        </TableCell>
+        <TableCell className="whitespace-nowrap">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusFromMeta meta={runtimeStateMeta(row.observedState)} />
+            {outOfSync && (
+              <span
+                className="text-[11px] text-warning"
+                title={`观测代次 ${row.observedGeneration.toString()} / 期望代次 ${row.generation.toString()}`}
+              >
+                同步中
+              </span>
+            )}
+          </div>
+        </TableCell>
+        <TableCell className="text-xs tabular-nums">
+          <div className="space-y-0.5">
+            <div>
+              {row.servingReleaseId ? (
+                <CopyableValue value={row.servingReleaseId} label="服务版本 ID" head={10} tail={4} />
+              ) : (
+                <span className="text-muted-foreground">尚无服务版本</span>
+              )}
+            </div>
+            {(row.servingConfigRevision > 0n || row.configRevision > 0n) && (
+              <p className="text-[11px] text-muted-foreground">
+                {row.servingConfigRevision > 0n
+                  ? `生效配置 v${row.servingConfigRevision.toString()}`
+                  : `配置 v${row.configRevision.toString()}`}
+              </p>
+            )}
+          </div>
+        </TableCell>
+        <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+          <RelativeTime value={row.lastObservedAt || row.updatedAt} fallback="尚无样本" />
+        </TableCell>
+        <TableCell className="text-right">
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            {canWriteRuntime && (
+              canStart ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-xs"
+                  onClick={() => onDeploymentAction(row.slug, "START")}
+                >
+                  <Play className="size-3" />
+                  启动
+                </Button>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0}>
+                      <Button type="button" variant="outline" size="sm" className="h-7 gap-1 px-2 text-xs" disabled>
+                        <Play className="size-3" />
+                        启动
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{startReason}</TooltipContent>
+                </Tooltip>
+              )
+            )}
+            {canWriteDeploy && (
+              canRestart ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-xs"
+                  onClick={() => onDeploymentAction(row.slug, "RESTART")}
+                >
+                  <RotateCcw className="size-3" />
+                  重启
+                </Button>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0}>
+                      <Button type="button" variant="outline" size="sm" className="h-7 gap-1 px-2 text-xs" disabled>
+                        <RotateCcw className="size-3" />
+                        重启
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{restartReason}</TooltipContent>
+                </Tooltip>
+              )
+            )}
+            {canWriteRuntime && (
+              canStop ? (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-xs"
+                  onClick={() => onDeploymentAction(row.slug, "STOP")}
+                >
+                  <Square className="size-3" />
+                  停止
+                </Button>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0}>
+                      <Button type="button" variant="outline" size="sm" className="h-7 gap-1 px-2 text-xs" disabled>
+                        <Square className="size-3" />
+                        停止
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{stopReason}</TooltipContent>
+                </Tooltip>
+              )
+            )}
+            {canReadConfig && (
+              <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" asChild>
+                <Link
+                  to="/w/$workspaceSlug/apps/$applicationSlug/deployments/runtime-config"
+                  params={{ workspaceSlug, applicationSlug }}
+                  search={linkSearch}
+                >
+                  <SlidersHorizontal className="size-3" aria-hidden="true" />
+                  配置
+                </Link>
+              </Button>
+            )}
+            {canReadDeploy && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="size-7 px-0"
+                    aria-label={`部署更多操作：${row.slug}`}
+                  >
+                    <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem asChild>
+                    <Link
+                      to="/w/$workspaceSlug/apps/$applicationSlug/deployments/releases"
+                      params={{ workspaceSlug, applicationSlug }}
+                      search={linkSearch}
+                    >
+                      <History className="size-3.5" />
+                      发布记录
+                    </Link>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+        </TableCell>
+      </TableRow>
+      {expanded && (
+        <TableRow className="hover:bg-transparent">
+          <TableCell colSpan={8} className="bg-surface-subtle/30 p-0">
+            <div className="border-l-2 border-l-primary/70 p-3 sm:p-4">
+              {children}
+            </div>
+          </TableCell>
+        </TableRow>
+      )}
+    </>
+  );
+}
+
+// Lazily loads pod and status data only while a non-active deployment row is expanded.
+function LazyDeploymentPodsSubPanel({
+  deploymentSlug,
+  fallbackClusterName,
+  activeWorkbenchTab,
+  onOpenLogs,
+  onOpenMetrics,
+  onOpenTerminal,
+  onOpenEvents,
+  onOpenDetail,
+  onOpenRestartPod,
+}: {
+  deploymentSlug: string;
+  fallbackClusterName: string;
+  activeWorkbenchTab: WorkbenchTab;
+  onOpenLogs: (deploymentSlug: string, podName: string) => void;
+  onOpenMetrics: (deploymentSlug: string, podUid: string) => void;
+  onOpenTerminal: (deploymentSlug: string, podName: string) => void;
+  onOpenEvents: (deploymentSlug: string, pod: RuntimePod) => void;
+  onOpenDetail: (deploymentSlug: string, pod: RuntimePod) => void;
+  onOpenRestartPod: (deploymentSlug: string, pod: RuntimePod, singleReplicaRisk: boolean) => void;
+}) {
+  const app = useApplication();
+  const { activeEnvironmentId } = useApplicationEnvironment();
+  const statusQuery = useRPC(
+    DeploymentService.method.getRuntimeStatus,
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: deploymentSlug,
+    },
+    { enabled: can(app, "runtime:read") },
+  );
+  const statusData = statusQuery.data?.status;
+  const podsQuery = useRPC(
+    DeploymentService.method.listRuntimePods,
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: deploymentSlug,
+    },
+    { enabled: can(app, "runtime:read") && isRuntimeActive(statusData) },
+  );
+
+  return (
+    <DeploymentPodsSubPanel
+      deploymentSlug={deploymentSlug}
+      isActiveDeployment={false}
+      status={statusData}
+      statusPending={statusQuery.isPending}
+      pods={podsQuery.data?.pods ?? []}
+      podsQuery={podsQuery}
+      clusterName={podsQuery.data?.clusterName || fallbackClusterName}
+      servingReleaseId={podsQuery.data?.servingReleaseId || statusData?.servingReleaseId}
+      desiredReleaseId={podsQuery.data?.desiredReleaseId}
+      podColorMap={new Map()}
+      focusedPodName=""
+      activeWorkbenchTab={activeWorkbenchTab}
+      onOpenLogs={onOpenLogs}
+      onOpenMetrics={onOpenMetrics}
+      onOpenTerminal={onOpenTerminal}
+      onOpenEvents={onOpenEvents}
+      onOpenDetail={onOpenDetail}
+      onOpenRestartPod={onOpenRestartPod}
+    />
+  );
+}
+
+function DeploymentPodsSubPanel({
+  deploymentSlug,
+  isActiveDeployment,
   status,
   statusPending,
   pods,
   podsQuery,
+  clusterName,
   servingReleaseId,
   desiredReleaseId,
+  podColorMap,
+  focusedPodName,
+  activeWorkbenchTab,
   onOpenLogs,
   onOpenMetrics,
   onOpenTerminal,
+  onOpenEvents,
+  onOpenDetail,
+  onOpenRestartPod,
 }: {
+  deploymentSlug: string;
+  isActiveDeployment: boolean;
   status?: RuntimeStatus;
   statusPending?: boolean;
   pods: readonly RuntimePod[];
   podsQuery: RuntimePodsQueryState;
+  clusterName?: string;
   servingReleaseId?: string;
   desiredReleaseId?: string;
-  onOpenLogs: (podName: string) => void;
-  onOpenMetrics: (podUid: string) => void;
-  onOpenTerminal: (podName: string) => void;
+  podColorMap: ReadonlyMap<string, string>;
+  focusedPodName: string;
+  activeWorkbenchTab: WorkbenchTab;
+  onOpenLogs: (deploymentSlug: string, podName: string) => void;
+  onOpenMetrics: (deploymentSlug: string, podUid: string) => void;
+  onOpenTerminal: (deploymentSlug: string, podName: string) => void;
+  onOpenEvents: (deploymentSlug: string, pod: RuntimePod) => void;
+  onOpenDetail: (deploymentSlug: string, pod: RuntimePod) => void;
+  onOpenRestartPod: (deploymentSlug: string, pod: RuntimePod, singleReplicaRisk: boolean) => void;
 }) {
   const app = useApplication();
+  const { activeEnvironmentId } = useApplicationEnvironment();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<RuntimePodStatusFilter>("ALL");
-  const [eventsPod, setEventsPod] = useState<RuntimePod | null>(null);
-  const [detailPod, setDetailPod] = useState<RuntimePod | null>(null);
-  const [restartPod, setRestartPod] = useState<RuntimePod | null>(null);
+  const [zoneFilter, setZoneFilter] = useState("ALL");
 
-  const filtered = useMemo(() => filterRuntimePods(pods, query, statusFilter), [pods, query, statusFilter]);
-  const filterActive = query.trim() !== "" || statusFilter !== "ALL";
+  const configQuery = useRPC(
+    RuntimeConfigService.method.getRuntimeConfig,
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      deploymentName: deploymentSlug,
+    },
+    { enabled: can(app, "config:read") },
+  );
+  const resources = configQuery.data?.config?.resources;
+
+  const zones = useMemo(
+    () => [...new Set(pods.map((pod) => pod.zone).filter(Boolean))].sort(),
+    [pods],
+  );
+  const filtered = useMemo(
+    () => filterRuntimePods(pods, query, statusFilter, zoneFilter),
+    [pods, query, statusFilter, zoneFilter],
+  );
+  const filterActive = query.trim() !== "" || statusFilter !== "ALL" || zoneFilter !== "ALL";
   const readyCount = pods.filter((pod) => pod.ready && !pod.deleting).length;
   const singleReplicaRisk = (status?.desiredReplicas ?? 0) <= 1 || readyCount <= 1;
 
@@ -128,77 +1019,104 @@ export function RuntimePodsPanel({
   }
 
   return (
-    <section className="section space-y-4" aria-label="实例">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h3 className="section-title">实例</h3>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            实时展示当前部署槽位的运行实例；支持按名称或 IP 筛选，并可跳转日志、监控与终端。
-          </p>
-        </div>
-      </div>
-
+    <div className="space-y-3" role="region" aria-label="实例">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-0 flex-1 sm:max-w-xs">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            type="search"
-            aria-label="筛选 Pod 名称或 IP"
-            placeholder="输入 Pod 名称或 IP 进行筛选"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            className="h-8 pl-8 pr-8 text-xs [&::-webkit-search-cancel-button]:hidden"
-          />
-          {query && (
-            <button
-              type="button"
-              aria-label="清空实例筛选关键词"
-              onClick={() => setQuery("")}
-              className="absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              <X className="size-3.5" />
-            </button>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+          {clusterName && (
+            <span>
+              集群：<span className="font-mono text-foreground">{clusterName}</span>
+            </span>
+          )}
+          {resources && (
+            <span>
+              配额：CPU {Number(resources.cpuRequestMilli) > 0 ? formatMilliCores(Number(resources.cpuRequestMilli)) : "—"}
+              {" / "}
+              {Number(resources.cpuLimitMilli) > 0 ? formatMilliCores(Number(resources.cpuLimitMilli)) : "—"}
+              {" · 内存 "}
+              {Number(resources.memoryRequestMib) > 0 ? formatMib(Number(resources.memoryRequestMib)) : "—"}
+              {" / "}
+              {Number(resources.memoryLimitMib) > 0 ? formatMib(Number(resources.memoryLimitMib)) : "—"}
+            </span>
           )}
         </div>
-        <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value as RuntimePodStatusFilter)}>
-          <SelectTrigger aria-label="筛选实例状态" className="h-8 w-auto min-w-[8.5rem] text-xs">
-            <SelectValue placeholder="全部状态" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="ALL">全部状态</SelectItem>
-            <SelectItem value="READY">运行中（就绪）</SelectItem>
-            <SelectItem value="ABNORMAL">未就绪 / 异常</SelectItem>
-            <SelectItem value="TERMINATING">终止中</SelectItem>
-          </SelectContent>
-        </Select>
-        {filterActive && (
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div className="relative min-w-0 w-full sm:w-56">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              aria-label="筛选 Pod 名称或 IP"
+              placeholder="输入 Pod 名称或 IP 进行筛选"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              className="h-8 bg-card pl-8 pr-8 text-xs [&::-webkit-search-cancel-button]:hidden"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="清空实例筛选关键词"
+                onClick={() => setQuery("")}
+                className="absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+          <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value as RuntimePodStatusFilter)}>
+            <SelectTrigger aria-label="筛选实例状态" className="h-8 w-auto min-w-[8.5rem] bg-card text-xs">
+              <SelectValue placeholder="全部状态" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">全部状态</SelectItem>
+              <SelectItem value="READY">运行中（就绪）</SelectItem>
+              <SelectItem value="ABNORMAL">未就绪 / 异常</SelectItem>
+              <SelectItem value="TERMINATING">终止中</SelectItem>
+            </SelectContent>
+          </Select>
+          {zones.length > 0 && (
+            <Select value={zoneFilter} onValueChange={setZoneFilter}>
+              <SelectTrigger aria-label="筛选可用区" className="h-8 w-auto min-w-[7.5rem] bg-card text-xs">
+                <SelectValue placeholder="可用区" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">全部可用区</SelectItem>
+                {zones.map((zone) => (
+                  <SelectItem key={zone} value={zone}>
+                    {zone}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          {filterActive && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={() => {
+                setQuery("");
+                setStatusFilter("ALL");
+                setZoneFilter("ALL");
+              }}
+            >
+              重置
+            </Button>
+          )}
           <Button
             type="button"
-            variant="ghost"
+            variant="outline"
             size="sm"
-            className="h-8 text-xs"
-            onClick={() => {
-              setQuery("");
-              setStatusFilter("ALL");
-            }}
+            className="h-8 gap-1 bg-card text-xs"
+            disabled={podsQuery.isFetching}
+            onClick={() => void podsQuery.refetch()}
           >
-            重置
+            <RefreshCw className={`size-3.5 ${podsQuery.isFetching && !podsQuery.isPending ? "motion-safe:animate-spin" : ""}`} />
+            刷新
           </Button>
-        )}
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-8 gap-1 text-xs"
-          disabled={podsQuery.isFetching}
-          onClick={() => void podsQuery.refetch()}
-        >
-          <RefreshCw className={`size-3.5 ${podsQuery.isFetching && !podsQuery.isPending ? "motion-safe:animate-spin" : ""}`} />
-          刷新
-        </Button>
-        <span className="ml-auto whitespace-nowrap text-xs text-muted-foreground tabular-nums">
-          {filterActive ? `显示 ${filtered.length} / ${pods.length} 个实例` : `共 ${pods.length} 个实例`}
-        </span>
+          <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+            {filterActive ? `显示 ${filtered.length} / ${pods.length} 个实例` : `共 ${pods.length} 个实例`}
+          </span>
+        </div>
       </div>
 
       {podsQuery.isPending ? (
@@ -223,7 +1141,7 @@ export function RuntimePodsPanel({
       ) : filtered.length === 0 ? (
         <Empty
           title="没有符合筛选条件的实例"
-          description="当前筛选关键词或状态下没有匹配的实例；调整筛选条件后重试。"
+          description="当前筛选关键词、状态或可用区下没有匹配的实例；调整筛选条件后重试。"
         >
           <Button
             type="button"
@@ -232,212 +1150,230 @@ export function RuntimePodsPanel({
             onClick={() => {
               setQuery("");
               setStatusFilter("ALL");
+              setZoneFilter("ALL");
             }}
           >
             重置
           </Button>
         </Empty>
       ) : (
-        <DataTable
-          label="运行实例列表"
-          rows={filtered}
-          columns={[
-            {
-              id: "name",
-              title: "实例名称",
-              cell: (pod) => (
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <CopyableValue value={pod.name} label="实例名称" head={18} tail={4} />
-                    {releaseBadge(pod, servingReleaseId, desiredReleaseId)}
-                  </div>
-                  {!pod.ready && !pod.deleting && pod.statusReason && (
-                    <p className="truncate text-[11px] text-destructive" title={pod.statusMessage || pod.statusReason}>
-                      {pod.statusReason}
-                    </p>
-                  )}
-                </div>
-              ),
-            },
-            {
-              id: "status",
-              title: "状态",
-              cell: (pod) => (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <StatusFromMeta meta={runtimePodStatusMeta(pod)} />
-                  {pod.servingTraffic && <Badge variant="secondary">流量已接入</Badge>}
-                  {pod.restartCount > 0 && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <span tabIndex={0} className="cursor-default whitespace-nowrap text-[11px] tabular-nums text-muted-foreground underline decoration-dotted underline-offset-2">
-                          重启 {pod.restartCount} 次
-                        </span>
-                      </TooltipTrigger>
-                      <TooltipContent className="text-[11px]">
-                        {pod.lastTerminationReason
-                          ? `上次终止原因：${pod.lastTerminationReason}`
-                          : "上次终止原因未知"}
-                        {pod.lastTerminationExitCode !== 0 ? ` · 退出码 ${pod.lastTerminationExitCode}` : ""}
-                      </TooltipContent>
-                    </Tooltip>
-                  )}
-                </div>
-              ),
-            },
-            {
-              id: "usage",
-              title: "运行信息",
-              cell: (pod) => {
-                // Missing samples render an em dash per the contract; never fabricate zero metrics.
+        <div className="overflow-hidden rounded-md border bg-card">
+          <Table aria-label="运行实例列表">
+            <TableHeader>
+              <TableRow>
+                <TableHead>实例名称</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead>运行信息</TableHead>
+                <TableHead>节点 / 可用区</TableHead>
+                <TableHead>Pod IP</TableHead>
+                <TableHead>镜像</TableHead>
+                <TableHead>启动时间</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filtered.map((pod) => {
+                const color = podColorMap.get(pod.uid);
+                const isFocused =
+                  isActiveDeployment &&
+                  pod.name === focusedPodName &&
+                  (activeWorkbenchTab === "logs" || activeWorkbenchTab === "terminal");
                 const hasUsage = pod.cpuUsageMilli !== undefined || pod.memoryWorkingSetBytes !== undefined;
                 const quotas: string[] = [];
                 if (pod.cpuLimitMilli > 0n) quotas.push(`CPU 上限 ${formatMilliCores(Number(pod.cpuLimitMilli))}`);
                 if (pod.memoryLimitMib > 0n) quotas.push(`内存上限 ${formatMib(Number(pod.memoryLimitMib))}`);
                 return (
-                  <div className="min-w-0 whitespace-nowrap text-xs tabular-nums">
-                    <p>
-                      {hasUsage ? (
-                        <>
-                          CPU {pod.cpuUsageMilli !== undefined ? formatMilliCores(Number(pod.cpuUsageMilli)) : "—"}
-                          {" · 内存 "}
-                          {pod.memoryWorkingSetBytes !== undefined
-                            ? formatMib(Number(pod.memoryWorkingSetBytes) / (1024 * 1024))
-                            : "—"}
-                        </>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </p>
-                    {quotas.length > 0 && <p className="whitespace-normal text-[11px] text-muted-foreground">{quotas.join(" · ")}</p>}
-                  </div>
-                );
-              },
-            },
-            {
-              id: "node",
-              title: "节点 / 可用区",
-              cell: (pod) => (
-                <div className="min-w-0 text-xs">
-                  <p className="truncate font-mono">{pod.nodeName || "—"}</p>
-                  {pod.zone && <p className="text-[11px] text-muted-foreground">{pod.zone}</p>}
-                </div>
-              ),
-            },
-            {
-              id: "podIp",
-              title: "Pod IP",
-              cell: (pod) => <CopyableValue value={pod.podIp} label="Pod IP" head={14} tail={4} />,
-            },
-            {
-              id: "image",
-              title: "镜像",
-              cell: (pod) => <CopyableValue value={pod.image} label="镜像" head={22} tail={8} />,
-            },
-            {
-              id: "startedAt",
-              title: "启动时间",
-              cell: (pod) => <RelativeTime value={pod.startedAt || pod.createdAt} className="text-xs text-muted-foreground" />,
-            },
-            {
-              id: "actions",
-              title: "操作",
-              cell: (pod) => (
-                <div className="flex flex-wrap items-center justify-end gap-1">
-                  {can(app, "logs:read") && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 px-2 text-xs"
-                      onClick={() => onOpenLogs(pod.name)}
-                    >
-                      日志
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-7 px-2 text-xs"
-                    onClick={() => onOpenMetrics(pod.uid)}
+                  <TableRow
+                    key={pod.uid || pod.name}
+                    className={isFocused ? "bg-brand-soft/50 hover:bg-brand-soft/60" : undefined}
                   >
-                    监控
-                  </Button>
-                  {can(app, "runtime:write") && !pod.deleting && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 px-2 text-xs"
-                      onClick={() => onOpenTerminal(pod.name)}
-                    >
-                      终端
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 gap-1 px-2 text-xs"
-                    onClick={() => setEventsPod(pod)}
-                  >
-                    <ScrollText className="size-3.5" aria-hidden="true" />
-                    事件
-                  </Button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 w-7 px-0"
-                        aria-label={`更多操作：${pod.name}`}
-                      >
-                        <MoreHorizontal className="size-3.5" aria-hidden="true" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem onSelect={() => setDetailPod(pod)}>查看详情</DropdownMenuItem>
-                      {can(app, "deployment:write") && (
-                        <DropdownMenuItem
-                          className="text-destructive focus:text-destructive"
-                          onSelect={() => setRestartPod(pod)}
+                    <TableCell className="min-w-[12rem]">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {color && (
+                            <span
+                              className="size-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: color }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <CopyableValue value={pod.name} label="实例名称" head={18} tail={4} />
+                          {releaseBadge(pod, servingReleaseId, desiredReleaseId)}
+                          {isFocused && (
+                            <Badge variant="outline" className="border-brand-border bg-brand-soft text-[10px] text-foreground">
+                              {activeWorkbenchTab === "logs" ? "正在查看日志" : "终端目标"}
+                            </Badge>
+                          )}
+                        </div>
+                        {!pod.ready && !pod.deleting && pod.statusReason && (
+                          <p className="truncate text-[11px] text-destructive" title={pod.statusMessage || pod.statusReason}>
+                            {pod.statusReason}
+                          </p>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusFromMeta meta={runtimePodStatusMeta(pod)} />
+                        {pod.servingTraffic && <Badge variant="secondary">流量已接入</Badge>}
+                        {pod.restartCount > 0 && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span
+                                tabIndex={0}
+                                className="cursor-default whitespace-nowrap text-[11px] tabular-nums text-muted-foreground underline decoration-dotted underline-offset-2"
+                              >
+                                重启 {pod.restartCount} 次
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent className="text-[11px]">
+                              {pod.lastTerminationReason
+                                ? `上次终止原因：${pod.lastTerminationReason}`
+                                : "上次终止原因未知"}
+                              {pod.lastTerminationExitCode !== 0 ? ` · 退出码 ${pod.lastTerminationExitCode}` : ""}
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="min-w-0 whitespace-nowrap text-xs tabular-nums">
+                        <p>
+                          {hasUsage ? (
+                            <>
+                              CPU {pod.cpuUsageMilli !== undefined ? formatMilliCores(Number(pod.cpuUsageMilli)) : "—"}
+                              {" · 内存 "}
+                              {pod.memoryWorkingSetBytes !== undefined
+                                ? formatMib(Number(pod.memoryWorkingSetBytes) / (1024 * 1024))
+                                : "—"}
+                            </>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </p>
+                        {quotas.length > 0 && (
+                          <p className="whitespace-normal text-[11px] text-muted-foreground">{quotas.join(" · ")}</p>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="min-w-0 text-xs">
+                        <p className="truncate font-mono">{pod.nodeName || "—"}</p>
+                        {pod.zone && <p className="text-[11px] text-muted-foreground">{pod.zone}</p>}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <CopyableValue value={pod.podIp} label="Pod IP" head={14} tail={4} />
+                    </TableCell>
+                    <TableCell>
+                      <CopyableValue value={pod.image} label="镜像" head={22} tail={8} />
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <RelativeTime value={pod.startedAt || pod.createdAt} className="text-xs text-muted-foreground" />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex flex-wrap items-center justify-end gap-1">
+                        {can(app, "logs:read") && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => onOpenLogs(deploymentSlug, pod.name)}
+                          >
+                            日志
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-xs"
+                          onClick={() => onOpenMetrics(deploymentSlug, pod.uid)}
                         >
-                          重建实例
-                        </DropdownMenuItem>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              ),
-            },
-          ]}
-        />
+                          监控
+                        </Button>
+                        {can(app, "runtime:write") && !pod.deleting && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => onOpenTerminal(deploymentSlug, pod.name)}
+                          >
+                            终端
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 gap-1 px-2 text-xs"
+                          onClick={() => onOpenEvents(deploymentSlug, pod)}
+                        >
+                          <ScrollText className="size-3.5" aria-hidden="true" />
+                          事件
+                        </Button>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="size-7 px-0"
+                              aria-label={`更多操作：${pod.name}`}
+                            >
+                              <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem onSelect={() => onOpenDetail(deploymentSlug, pod)}>
+                              查看详情
+                            </DropdownMenuItem>
+                            {can(app, "deployment:write") && (
+                              <DropdownMenuItem
+                                className="text-destructive focus:text-destructive"
+                                onSelect={() => onOpenRestartPod(deploymentSlug, pod, singleReplicaRisk)}
+                              >
+                                重建实例
+                              </DropdownMenuItem>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
       )}
-
-      <PodEventsDialog pod={eventsPod} onClose={() => setEventsPod(null)} />
-      <PodDetailDialog pod={detailPod} onClose={() => setDetailPod(null)} />
-      <RestartPodDialog
-        pod={restartPod}
-        onClose={() => setRestartPod(null)}
-        singleReplicaRisk={singleReplicaRisk}
-      />
-    </section>
+    </div>
   );
 }
 
 // Kubernetes events for one pod; fetched on demand only while the dialog is open (limit=100).
-function PodEventsDialog({ pod, onClose }: { pod: RuntimePod | null; onClose: () => void }) {
+export function PodEventsDialog({
+  pod,
+  deploymentName,
+  onClose,
+}: {
+  pod: RuntimePod | null;
+  deploymentName?: string;
+  onClose: () => void;
+}) {
   const app = useApplication();
   const { activeEnvironmentId } = useApplicationEnvironment();
   const { activeDeploymentName } = useApplicationDeployment();
+  const targetDeployment = deploymentName || activeDeploymentName;
   const query = useRPC(
     DeploymentService.method.listRuntimePodEvents,
     {
       workspaceId: app.workspaceId,
       applicationId: app.id,
       environmentId: activeEnvironmentId,
-      deploymentName: activeDeploymentName,
+      deploymentName: targetDeployment,
       podName: pod?.name ?? "",
       limit: 100,
     },
@@ -521,7 +1457,7 @@ function DetailField({ label, children }: { label: string; children: ReactNode }
 }
 
 // One pod's detail: identity, scheduling, image, resources, and the full container/condition snapshot (no namespace).
-function PodDetailDialog({ pod, onClose }: { pod: RuntimePod | null; onClose: () => void }) {
+export function PodDetailDialog({ pod, onClose }: { pod: RuntimePod | null; onClose: () => void }) {
   const containers = pod?.containers ?? [];
   const initContainers = containers.filter((container) => container.init);
   const appContainers = containers.filter((container) => !container.init);
@@ -680,18 +1616,21 @@ function ContainerSummary({ container }: { container: RuntimePod["containers"][n
 
 // Single-pod restart confirmation: UID precondition + single-replica interruption warning;
 // invalidates the pod list and runtime status caches once accepted.
-function RestartPodDialog({
+export function RestartPodDialog({
   pod,
+  deploymentName,
   onClose,
   singleReplicaRisk,
 }: {
   pod: RuntimePod | null;
+  deploymentName?: string;
   onClose: () => void;
   singleReplicaRisk: boolean;
 }) {
   const app = useApplication();
   const { activeEnvironmentId } = useApplicationEnvironment();
   const { activeDeploymentName } = useApplicationDeployment();
+  const targetDeployment = deploymentName || activeDeploymentName;
   const client = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -699,7 +1638,7 @@ function RestartPodDialog({
   // Each dialog open targets a fresh pod; never inherit a previous pod's failure message.
   useEffect(() => {
     setError("");
-  }, [pod?.uid, pod?.name]);
+  }, [pod?.uid, pod?.name, targetDeployment]);
 
   async function confirm() {
     if (!pod || submitting) return;
@@ -710,7 +1649,7 @@ function RestartPodDialog({
         workspaceId: app.workspaceId,
         applicationId: app.id,
         environmentId: activeEnvironmentId,
-        deploymentName: activeDeploymentName,
+        deploymentName: targetDeployment,
         podName: pod.name,
         podUid: pod.uid,
       });

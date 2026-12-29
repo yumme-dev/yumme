@@ -192,23 +192,289 @@ export type RuntimePodStatusFilter = "ALL" | "READY" | "ABNORMAL" | "TERMINATING
 
 // Unified pod-table filter: podName and podIp are matched identically (trimmed,
 // case-insensitive substring); the status filter relies only on the ready/deleting facts,
-// never on phase wording.
+// never on phase wording. Optional zoneFilter matches pod.zone exactly when not "ALL".
 export function filterRuntimePods(
   pods: readonly RuntimePod[],
   query: string,
   statusFilter: RuntimePodStatusFilter = "ALL",
+  zoneFilter = "ALL",
 ): RuntimePod[] {
   const term = query.trim().toLocaleLowerCase();
   return pods.filter((pod) => {
     if (statusFilter === "READY" && (!pod.ready || pod.deleting)) return false;
     if (statusFilter === "TERMINATING" && !pod.deleting) return false;
     if (statusFilter === "ABNORMAL" && (pod.ready || pod.deleting)) return false;
+    if (zoneFilter !== "ALL" && pod.zone !== zoneFilter) return false;
     if (!term) return true;
     return (
       pod.name.toLocaleLowerCase().includes(term) ||
       pod.podIp.toLocaleLowerCase().includes(term)
     );
   });
+}
+
+// Theme-aware semantic chart tokens used consistently across pod dots, tables, and multi-pod curves.
+export const POD_SERIES_COLORS = [
+  "var(--chart-1)",
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--chart-4)",
+  "var(--chart-5)",
+  "var(--chart-6)",
+  "var(--chart-7)",
+  "var(--chart-8)",
+] as const;
+
+export function podSeriesColor(index: number): string {
+  const safeIndex = Math.abs(index) % POD_SERIES_COLORS.length;
+  return POD_SERIES_COLORS[safeIndex]!;
+}
+
+// Recharts interprets dots and hyphens in dataKeys carefully; normalize every pod UID to a safe key.
+export function podSeriesKey(uid: string): string {
+  return `p_${uid.replace(/[^a-zA-Z0-9_]/g, "_")}`;
+}
+
+export function buildPodColorMap(
+  pods: readonly RuntimePod[],
+  extraUids: readonly string[] = [],
+): Map<string, string> {
+  const map = new Map<string, string>();
+  let index = 0;
+  for (const pod of pods) {
+    if (!pod.uid || map.has(pod.uid)) continue;
+    map.set(pod.uid, podSeriesColor(index));
+    index += 1;
+  }
+  for (const uid of extraUids) {
+    if (!uid || map.has(uid)) continue;
+    map.set(uid, podSeriesColor(index));
+    index += 1;
+  }
+  return map;
+}
+
+export type MultiPodMetricField = "cpu" | "memory" | "networkRx" | "networkTx" | "diskRead" | "diskWrite";
+
+export const MULTI_POD_METRIC_FIELDS: readonly MultiPodMetricField[] = [
+  "cpu",
+  "memory",
+  "networkRx",
+  "networkTx",
+  "diskRead",
+  "diskWrite",
+];
+
+export type PodSeriesDescriptor = {
+  uid: string;
+  key: string;
+  label: string;
+  color: string;
+  isLive: boolean;
+  pod?: RuntimePod;
+};
+
+export type PodMetricStats = {
+  uid: string;
+  latest: number | null;
+  max: number | null;
+  min: number | null;
+  count: number;
+};
+
+export type MultiPodMetricRow = {
+  time: number;
+  [seriesKey: string]: number | null;
+};
+
+export type MultiPodMetricSeries = {
+  descriptors: PodSeriesDescriptor[];
+  rows: Record<MultiPodMetricField, MultiPodMetricRow[]>;
+  stats: Record<MultiPodMetricField, Record<string, PodMetricStats>>;
+  hasSamples: Record<MultiPodMetricField, boolean>;
+  bucketMs: number;
+};
+
+// Choose an alignment bucket derived from real per-pod sampling intervals so staggered
+// multi-node timestamps share one tooltip without inventing zero values.
+function chooseAlignmentBucketMs(samples: readonly RuntimeMetricSample[]): number {
+  const timesByPod = new Map<string, number[]>();
+  const allTimes: number[] = [];
+  for (const sample of samples) {
+    const parsed = Date.parse(sample.collectedAt);
+    if (!Number.isFinite(parsed)) continue;
+    allTimes.push(parsed);
+    const key = sample.podUid || "__unknown__";
+    const list = timesByPod.get(key) ?? [];
+    list.push(parsed);
+    timesByPod.set(key, list);
+  }
+  let minPerPodGapMs = Infinity;
+  for (const list of timesByPod.values()) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => a - b);
+    for (let i = 1; i < list.length; i += 1) {
+      const gap = list[i]! - list[i - 1]!;
+      if (gap > 0 && gap < minPerPodGapMs) minPerPodGapMs = gap;
+    }
+  }
+  if (Number.isFinite(minPerPodGapMs)) {
+    // Absorb minor worker scrape jitter (e.g. 25s..35s gaps on a 30s cadence) so staggered pods align.
+    if (minPerPodGapMs >= 25_000) return 30_000;
+    if (minPerPodGapMs >= 8_000) return 10_000;
+    return 1_000;
+  }
+  if (timesByPod.size > 1 && allTimes.length > 1) {
+    const span = Math.max(...allTimes) - Math.min(...allTimes);
+    if (span > 0 && span <= 30_000) return 30_000;
+  }
+  return 1_000;
+}
+
+// Build per-pod time series for all 6 independent charts (CPU, memory, RX, TX, read, write).
+// Absent I/O metrics stay null and missing pods keep honest short-UID exited labels.
+export function buildMultiPodMetricSeries(
+  samples: readonly RuntimeMetricSample[],
+  livePods: readonly RuntimePod[],
+  colorMap?: ReadonlyMap<string, string>,
+): MultiPodMetricSeries {
+  const liveByUid = new Map<string, RuntimePod>();
+  for (const pod of livePods) {
+    if (pod.uid) liveByUid.set(pod.uid, pod);
+  }
+  const sampleUids: string[] = [];
+  const sampleUidSet = new Set<string>();
+  for (const sample of samples) {
+    if (!sample.podUid || sampleUidSet.has(sample.podUid)) continue;
+    sampleUidSet.add(sample.podUid);
+    sampleUids.push(sample.podUid);
+  }
+  const extraUids = sampleUids.filter((uid) => !liveByUid.has(uid));
+  const resolvedColors = new Map<string, string>(colorMap ?? []);
+  let nextColorIndex = resolvedColors.size;
+  for (const pod of livePods) {
+    if (!pod.uid || resolvedColors.has(pod.uid)) continue;
+    resolvedColors.set(pod.uid, podSeriesColor(nextColorIndex));
+    nextColorIndex += 1;
+  }
+  for (const uid of extraUids) {
+    if (resolvedColors.has(uid)) continue;
+    resolvedColors.set(uid, podSeriesColor(nextColorIndex));
+    nextColorIndex += 1;
+  }
+
+  const descriptors: PodSeriesDescriptor[] = [];
+  const descriptorByUid = new Map<string, PodSeriesDescriptor>();
+  for (const pod of livePods) {
+    if (!pod.uid || descriptorByUid.has(pod.uid)) continue;
+    const desc: PodSeriesDescriptor = {
+      uid: pod.uid,
+      key: podSeriesKey(pod.uid),
+      label: pod.name,
+      color: resolvedColors.get(pod.uid) ?? podSeriesColor(0),
+      isLive: true,
+      pod,
+    };
+    descriptors.push(desc);
+    descriptorByUid.set(pod.uid, desc);
+  }
+  for (const uid of extraUids) {
+    const desc: PodSeriesDescriptor = {
+      uid,
+      key: podSeriesKey(uid),
+      label: `已退出 (${uid.slice(0, 8)})`,
+      color: resolvedColors.get(uid) ?? podSeriesColor(0),
+      isLive: false,
+    };
+    descriptors.push(desc);
+    descriptorByUid.set(uid, desc);
+  }
+
+  const bucketMs = chooseAlignmentBucketMs(samples);
+  const bucketsByField: Record<MultiPodMetricField, Map<number, MultiPodMetricRow>> = {
+    cpu: new Map(),
+    memory: new Map(),
+    networkRx: new Map(),
+    networkTx: new Map(),
+    diskRead: new Map(),
+    diskWrite: new Map(),
+  };
+  // Track raw sample timestamps per (field, bucket, uid) so the latest measurement in each bucket wins.
+  const latestSampleTimeByField: Record<MultiPodMetricField, Map<string, number>> = {
+    cpu: new Map(),
+    memory: new Map(),
+    networkRx: new Map(),
+    networkTx: new Map(),
+    diskRead: new Map(),
+    diskWrite: new Map(),
+  };
+
+  function recordPoint(field: MultiPodMetricField, bucketTime: number, sampleTime: number, desc: PodSeriesDescriptor, value: number) {
+    const map = bucketsByField[field];
+    const row = map.get(bucketTime) ?? { time: bucketTime };
+    const slotKey = `${bucketTime}:${desc.uid}`;
+    const prevTime = latestSampleTimeByField[field].get(slotKey);
+    if (prevTime !== undefined && sampleTime < prevTime) return;
+    latestSampleTimeByField[field].set(slotKey, sampleTime);
+    row[desc.key] = value;
+    map.set(bucketTime, row);
+  }
+
+  for (const sample of samples) {
+    const desc = descriptorByUid.get(sample.podUid);
+    if (!desc) continue;
+    const parsed = Date.parse(sample.collectedAt);
+    if (!Number.isFinite(parsed)) continue;
+    const bucketTime = Math.floor(parsed / bucketMs) * bucketMs;
+    recordPoint("cpu", bucketTime, parsed, desc, cpuMilliCores(sample));
+    recordPoint("memory", bucketTime, parsed, desc, memoryMib(sample));
+    if (sample.networkRxBytesPerSec !== undefined) {
+      recordPoint("networkRx", bucketTime, parsed, desc, Number(sample.networkRxBytesPerSec));
+    }
+    if (sample.networkTxBytesPerSec !== undefined) {
+      recordPoint("networkTx", bucketTime, parsed, desc, Number(sample.networkTxBytesPerSec));
+    }
+    if (sample.diskReadBytesPerSec !== undefined) {
+      recordPoint("diskRead", bucketTime, parsed, desc, Number(sample.diskReadBytesPerSec));
+    }
+    if (sample.diskWriteBytesPerSec !== undefined) {
+      recordPoint("diskWrite", bucketTime, parsed, desc, Number(sample.diskWriteBytesPerSec));
+    }
+  }
+
+  const rows = {} as Record<MultiPodMetricField, MultiPodMetricRow[]>;
+  const stats = {} as Record<MultiPodMetricField, Record<string, PodMetricStats>>;
+  const hasSamples = {} as Record<MultiPodMetricField, boolean>;
+
+  for (const field of MULTI_POD_METRIC_FIELDS) {
+    const sortedRows = [...bucketsByField[field].values()].sort((a, b) => a.time - b.time);
+    for (const row of sortedRows) {
+      for (const desc of descriptors) {
+        if (!(desc.key in row)) row[desc.key] = null;
+      }
+    }
+    const fieldStats: Record<string, PodMetricStats> = {};
+    for (const desc of descriptors) {
+      let latest: number | null = null;
+      let max: number | null = null;
+      let min: number | null = null;
+      let count = 0;
+      for (const row of sortedRows) {
+        const val = row[desc.key];
+        if (val === null || val === undefined) continue;
+        latest = val;
+        max = max === null ? val : Math.max(max, val);
+        min = min === null ? val : Math.min(min, val);
+        count += 1;
+      }
+      fieldStats[desc.uid] = { uid: desc.uid, latest, max, min, count };
+    }
+    rows[field] = sortedRows;
+    stats[field] = fieldStats;
+    hasSamples[field] = sortedRows.length > 0;
+  }
+
+  return { descriptors, rows, stats, hasSamples, bucketMs };
 }
 
 export function formatLogClock(value: string): string {

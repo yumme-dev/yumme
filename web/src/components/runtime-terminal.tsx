@@ -4,10 +4,12 @@ import { FitAddon } from "@xterm/addon-fit";
 // Static CSS import keeps strict CSP happy: xterm ships no runtime style injection.
 import "@xterm/xterm/css/xterm.css";
 import { Eraser, PlugZap, RefreshCw, SquareTerminal, Unplug } from "lucide-react";
+import type { RuntimePod } from "../gen/platform/v1/deployment_pb";
 import type { StatusTone } from "../lib/status";
 import { useTheme } from "../lib/theme";
 import { shortValue } from "../lib/format";
 import { Empty, Notice } from "./console-kit";
+import { PodContextBar } from "./runtime-pods";
 import { StatusBadge } from "./status-badge";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -84,12 +86,21 @@ export function RuntimeTerminal({
   canExec,
   running,
   pods,
+  podItems,
+  podColorMap,
   desiredReplicas,
   environmentId,
   environmentSlug,
   deploymentName,
   selectedPod,
   onSelectPod,
+  onRequestPodChange,
+  onStatusChange,
+  disconnectNonce,
+  canReadLogs,
+  onOpenEvents,
+  onOpenDetail,
+  onSwitchToLogs,
 }: {
   workspaceId: string;
   applicationId: string;
@@ -97,6 +108,10 @@ export function RuntimeTerminal({
   running: boolean;
   /** Known pod instances for multi-replica apps; omit (or keep <= 1) for the single-instance UI. */
   pods?: string[];
+  /** Optional rich pod snapshots used to render the shared PodContextBar above the shell bar. */
+  podItems?: readonly RuntimePod[];
+  /** Optional color map matching the upper pod table and multi-pod monitoring charts. */
+  podColorMap?: ReadonlyMap<string, string>;
   desiredReplicas?: number;
   /** Target deployment environment ID forwarded as `environment_id` on the WebSocket URL. */
   environmentId?: string;
@@ -104,10 +119,21 @@ export function RuntimeTerminal({
   environmentSlug?: string;
   /** Target deployment slot name forwarded as `deployment` on the WebSocket URL. */
   deploymentName?: string;
-  /** Pod pre-selected from cross-tab linking; when provided the page owns the selection. */
+  /** Pod pre-selected from shared pod context; when provided the page owns the selection. */
   selectedPod?: string;
   /** Reports pod selection changes back to the page in controlled mode. */
   onSelectPod?: (name: string) => void;
+  /** Optional guard hook invoked when switching pods while a terminal session is active. */
+  onRequestPodChange?: (name: string) => void;
+  /** Reports terminal connection state changes so the page can protect active sessions. */
+  onStatusChange?: (status: TerminalStatus) => void;
+  /** Incrementing this counter cleanly disconnects any active session after user confirmation. */
+  disconnectNonce?: number;
+  /** Controls visibility of the quick cross-link back to Logs inside PodContextBar. */
+  canReadLogs?: boolean;
+  onOpenEvents?: (pod: RuntimePod) => void;
+  onOpenDetail?: (pod: RuntimePod) => void;
+  onSwitchToLogs?: (podName: string) => void;
 }) {
   const [shell, setShell] = useState<TerminalShell>("sh");
   const [localPod, setLocalPod] = useState("");
@@ -122,10 +148,26 @@ export function RuntimeTerminal({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
+  const lastNonceRef = useRef(disconnectNonce ?? 0);
   const { resolved } = useTheme();
 
   // Ignore a pod selection that disappeared from the discovered list; empty means the gateway picks a ready replica.
-  const effectivePod = podSelection && pods?.includes(podSelection) ? podSelection : "";
+  const podNames = podItems && podItems.length > 0 ? podItems.map((pod) => pod.name).filter(Boolean) : pods;
+  const effectivePod = podSelection && podNames?.includes(podSelection) ? podSelection : "";
+  const showContextBar = Boolean(podItems && podItems.length > 0);
+  const sessionActive = status === "connecting" || status === "connected";
+
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
+
+  function handlePodChoice(nextPod: string) {
+    if (sessionActive && onRequestPodChange && nextPod && nextPod !== effectivePod) {
+      onRequestPodChange(nextPod);
+      return;
+    }
+    choosePod(nextPod);
+  }
 
   // Send a JSON control frame; silently drops when the socket is not usable.
   const sendFrame = useCallback((frame: unknown) => {
@@ -189,6 +231,14 @@ export function RuntimeTerminal({
     socketRef.current?.close();
     socketRef.current = null;
   }, []);
+
+  useEffect(() => {
+    const next = disconnectNonce ?? 0;
+    if (next > lastNonceRef.current) {
+      lastNonceRef.current = next;
+      disconnect();
+    }
+  }, [disconnectNonce, disconnect]);
 
   const connect = useCallback(() => {
     const term = termRef.current;
@@ -280,7 +330,6 @@ export function RuntimeTerminal({
   }
 
   const meta = STATUS_META[status];
-  const sessionActive = status === "connecting" || status === "connected";
 
   return (
     <section className="section space-y-4" aria-label="容器终端">
@@ -306,6 +355,22 @@ export function RuntimeTerminal({
         <StatusBadge label={meta.label} tone={meta.tone} pulse={meta.pulse} />
       </div>
 
+      {showContextBar && podItems && (
+        <PodContextBar
+          mode="terminal"
+          pods={podItems}
+          selectedPodName={effectivePod || podItems[0]?.name || ""}
+          podColorMap={podColorMap}
+          canReadLogs={Boolean(canReadLogs)}
+          canExec={canExec}
+          selectorLabel="目标副本"
+          onSelectPod={handlePodChoice}
+          onOpenEvents={onOpenEvents}
+          onOpenDetail={onOpenDetail}
+          onCrossSwitch={onSwitchToLogs}
+        />
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
         <Select value={shell} onValueChange={(value) => setShell(value === "bash" ? "bash" : "sh")}>
           <SelectTrigger className="w-40" aria-label="Shell 类型">
@@ -317,17 +382,17 @@ export function RuntimeTerminal({
           </SelectContent>
         </Select>
 
-        {pods && (pods.length > 1 || Boolean(effectivePod)) && (
+        {!showContextBar && podNames && (podNames.length > 1 || Boolean(effectivePod)) && (
           <Select
             value={effectivePod || ALL_PODS_VALUE}
-            onValueChange={(value) => choosePod(value === ALL_PODS_VALUE ? "" : value)}
+            onValueChange={(value) => handlePodChoice(value === ALL_PODS_VALUE ? "" : value)}
           >
             <SelectTrigger className="w-56" aria-label="目标副本">
               <SelectValue placeholder="选择副本" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={ALL_PODS_VALUE}>自动选择就绪副本</SelectItem>
-              {pods.map((item) => (
+              {podNames.map((item) => (
                 <SelectItem key={item} value={item}>
                   {shortValue(item, 12, 6)}
                 </SelectItem>

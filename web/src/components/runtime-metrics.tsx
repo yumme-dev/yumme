@@ -1,14 +1,14 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw } from "lucide-react";
-import { Area, AreaChart, CartesianGrid, ReferenceLine, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceLine, XAxis, YAxis } from "recharts";
 import type { RuntimeMetricSample, RuntimePod } from "../gen/platform/v1/deployment_pb";
 import { RuntimeConfigService } from "../gen/platform/v1/runtime_config_pb";
 import { useApplication, useApplicationDeployment, useApplicationEnvironment } from "../pages/workspaces";
 import { can, errorMessage } from "../lib/platform";
-import { shortValue } from "../lib/format";
 import { useRPC } from "../lib/queries";
 import {
   buildMetricSeries,
+  buildMultiPodMetricSeries,
   formatMib,
   formatMetricClock,
   formatMilliCores,
@@ -16,11 +16,17 @@ import {
   usePrefersReducedMotion,
   useRuntimeMetrics,
   type MetricPoint,
+  type MultiPodMetricField,
+  type MultiPodMetricRow,
+  type PodMetricStats,
+  type PodSeriesDescriptor,
 } from "../lib/runtime";
-import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "./ui/chart";
+import { ChartContainer, ChartTooltip, type ChartConfig } from "./ui/chart";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 import { Button } from "./ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { Switch } from "./ui/switch";
+import { Label } from "./ui/label";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 import { Empty, Loading, Notice } from "./console-kit";
 
 const cpuConfig = { cpu: { label: "CPU", color: "var(--chart-1)" } } satisfies ChartConfig;
@@ -149,40 +155,77 @@ function summarizeSeries(values: ReadonlyArray<number | null>): { latest: number
   return { latest, peak };
 }
 
-// Select sentinel for "sum up all replicas" (Radix items need non-empty values).
-const ALL_REPLICAS_VALUE = "__all_replicas__";
+type MetricsViewMode = "pods" | "aggregate";
 
-// Basic monitoring: 2x2 grid for CPU, memory, network IO, and disk IO from real worker samples.
-// Optional `pods`/`selectedPodUid`/`onSelectPodUid` enable cross-tab pod drilldown: when the
-// page owns the selection, the card follows the prop; otherwise it keeps local-only state.
+type MultiPodChartSpec = {
+  field: MultiPodMetricField;
+  title: string;
+  subtitle: string;
+  emptyText: string;
+  axisFormatter: (value: number) => string;
+  valueFormatter: (value: number) => string;
+  limitValue?: number;
+};
+
+// Runtime monitoring workbench: defaults to 6 independent per-pod comparison LineCharts
+// (CPU, memory, network RX, network TX, disk read, disk write) and offers a toggle to the
+// deployment-wide 4-chart aggregate AreaChart view. Queries deployment-wide samples once
+// so toggling pods or switching view modes never triggers extra RPC round-trips.
 export function RuntimeMetricsCard({
   pods,
-  selectedPodUid,
-  onSelectPodUid,
+  podColorMap,
+  focusedPodUid,
+  onFocusedPodUidChange,
+  onOpenLogs,
+  onOpenTerminal,
+  canReadLogs,
+  canExec,
 }: {
   pods?: readonly RuntimePod[];
-  selectedPodUid?: string;
-  onSelectPodUid?: (uid: string) => void;
+  podColorMap?: ReadonlyMap<string, string>;
+  focusedPodUid?: string;
+  onFocusedPodUidChange?: (uid: string) => void;
+  onOpenLogs?: (podName: string) => void;
+  onOpenTerminal?: (podName: string) => void;
+  canReadLogs?: boolean;
+  canExec?: boolean;
 } = {}) {
   const app = useApplication();
   const { activeEnvironmentId } = useApplicationEnvironment();
   const { activeDeploymentName } = useApplicationDeployment();
   const [windowMinutes, setWindowMinutes] = useState(60);
-  const [localPodUid, setLocalPodUid] = useState("");
-  const podUid = selectedPodUid !== undefined ? selectedPodUid : localPodUid;
-  function choosePodUid(uid: string) {
-    if (onSelectPodUid) onSelectPodUid(uid);
-    else setLocalPodUid(uid);
-  }
+  const [viewMode, setViewMode] = useState<MetricsViewMode>("pods");
+  // null means all live pods are included; an explicit array keeps the chosen comparison subset.
+  const [selectedUids, setSelectedUids] = useState<string[] | null>(() =>
+    focusedPodUid ? [focusedPodUid] : null,
+  );
+  const [showExited, setShowExited] = useState(false);
+  const [highlightedUid, setHighlightedUid] = useState<string | null>(null);
   const reduced = usePrefersReducedMotion();
   const gradId = useId().replace(/:/g, "");
+  const exitedSwitchId = useId();
+  const lastExternalFocusRef = useRef(focusedPodUid);
+
+  // Keep external podUid focus (e.g., a pod row's Metrics button or URL deep-link) synchronized
+  // without letting parent echoes overwrite a multi-pod comparison subset.
+  useEffect(() => {
+    if (focusedPodUid === undefined || focusedPodUid === lastExternalFocusRef.current) return;
+    lastExternalFocusRef.current = focusedPodUid;
+    if (focusedPodUid) {
+      setSelectedUids([focusedPodUid]);
+      setViewMode("pods");
+    } else {
+      setSelectedUids(null);
+    }
+  }, [focusedPodUid]);
+
   const query = useRuntimeMetrics(
     {
       workspaceId: app.workspaceId,
       applicationId: app.id,
       environmentId: activeEnvironmentId,
       deploymentName: activeDeploymentName,
-      podUid: podUid || undefined,
+      podUid: "",
       windowMinutes,
     },
     { refetchInterval: 30_000 },
@@ -201,29 +244,164 @@ export function RuntimeMetricsCard({
   const cpuLimit = limits ? Number(limits.cpuLimitMilli) : 0;
   const memLimit = limits ? Number(limits.memoryLimitMib) : 0;
 
-  const series = query.data ? buildMetricSeries(query.data.samples) : undefined;
-  const ioSeries = query.data ? buildIoSeries(query.data.samples) : undefined;
-  const points = series?.points ?? [];
-  const ioPoints = ioSeries?.points ?? [];
-  const latest = points.at(-1);
-  const peakCpu = points.length ? Math.max(...points.map((p) => p.cpu)) : 0;
-  const peakMem = points.length ? Math.max(...points.map((p) => p.memory)) : 0;
-
-  // Pod drilldown selector: prefer the live pod list; fall back to real sample podUids
-  // (shortened) when the list is unavailable, never fabricating entries.
+  const samples = query.data?.samples ?? [];
   const livePods = useMemo(() => (pods ?? []).filter((pod) => pod.uid), [pods]);
-  const samplePodUids = useMemo(
-    () => [...new Set((query.data?.samples ?? []).map((sample) => sample.podUid).filter(Boolean))],
-    [query.data?.samples],
+  const multi = useMemo(
+    () => buildMultiPodMetricSeries(samples, livePods, podColorMap),
+    [samples, livePods, podColorMap],
   );
-  const extraSampleUids = samplePodUids.filter((uid) => !livePods.some((pod) => pod.uid === uid));
-  const showPodSelector = livePods.length > 0 || extraSampleUids.length > 0;
-  const focusedPod = livePods.find((pod) => pod.uid === podUid);
-  const podScopeNote = podUid
-    ? `（当前仅统计实例「${focusedPod?.name ?? shortValue(podUid, 8, 4)}」）`
-    : series && series.podCount > 1
-      ? `（当前 ${series.podCount} 个 Pod 按秒对齐求和）`
-      : "";
+  const liveDescriptors = useMemo(
+    () => multi.descriptors.filter((desc) => desc.isLive),
+    [multi.descriptors],
+  );
+  const exitedDescriptors = useMemo(
+    () => multi.descriptors.filter((desc) => !desc.isLive),
+    [multi.descriptors],
+  );
+
+  // If the user focused an exited pod via URL, reveal exited series so its data stays visible.
+  const includeExited = showExited || Boolean(focusedPodUid && exitedDescriptors.some((d) => d.uid === focusedPodUid));
+  const candidateDescriptors = useMemo(
+    () => (includeExited ? [...liveDescriptors, ...exitedDescriptors] : liveDescriptors.length > 0 ? liveDescriptors : exitedDescriptors),
+    [includeExited, liveDescriptors, exitedDescriptors],
+  );
+
+  // Resolve the plotted pod descriptors against selectedUids (falling back to all candidates when none match).
+  const activeDescriptors = useMemo(() => {
+    if (selectedUids === null) return candidateDescriptors;
+    const filtered = candidateDescriptors.filter((desc) => selectedUids.includes(desc.uid));
+    return filtered.length > 0 ? filtered : candidateDescriptors;
+  }, [candidateDescriptors, selectedUids]);
+
+  const activeUidSet = useMemo(() => new Set(activeDescriptors.map((d) => d.uid)), [activeDescriptors]);
+  const isSubsetSelected =
+    selectedUids !== null &&
+    candidateDescriptors.length > 1 &&
+    activeDescriptors.length < candidateDescriptors.length;
+
+  const chartConfig = useMemo<ChartConfig>(() => {
+    const cfg: ChartConfig = {};
+    for (const desc of activeDescriptors) {
+      cfg[desc.key] = { label: desc.label, color: desc.color };
+    }
+    return cfg;
+  }, [activeDescriptors]);
+
+  function togglePodChip(uid: string) {
+    const base = selectedUids === null ? candidateDescriptors.map((d) => d.uid) : [...selectedUids];
+    const has = base.includes(uid);
+    let next: string[];
+    if (has) {
+      if (base.length <= 1) return;
+      next = base.filter((id) => id !== uid);
+    } else {
+      next = [...base, uid];
+    }
+    const allSelected = candidateDescriptors.every((d) => next.includes(d.uid));
+    if (allSelected) {
+      setSelectedUids(null);
+      lastExternalFocusRef.current = "";
+      onFocusedPodUidChange?.("");
+    } else {
+      setSelectedUids(next);
+      const nextFocus = next.length === 1 ? next[0]! : "";
+      lastExternalFocusRef.current = nextFocus;
+      onFocusedPodUidChange?.(nextFocus);
+    }
+  }
+
+  function resetToAllPods() {
+    setSelectedUids(null);
+    setHighlightedUid(null);
+    lastExternalFocusRef.current = "";
+    onFocusedPodUidChange?.("");
+  }
+
+  function toggleHighlight(uid: string) {
+    setHighlightedUid((prev) => (prev === uid ? null : uid));
+  }
+
+  // Aggregate series for the optional deployment-summary 4-chart view.
+  const series = useMemo(() => (samples.length ? buildMetricSeries(samples) : undefined), [samples]);
+  const ioSeries = useMemo(() => (samples.length ? buildIoSeries(samples) : undefined), [samples]);
+  const aggPoints = series?.points ?? [];
+  const ioPoints = ioSeries?.points ?? [];
+  const latestAgg = aggPoints.at(-1);
+  const peakCpu = aggPoints.length ? Math.max(...aggPoints.map((p) => p.cpu)) : 0;
+  const peakMem = aggPoints.length ? Math.max(...aggPoints.map((p) => p.memory)) : 0;
+
+  // Per-pod charts show single-pod limits; aggregate view scales by active pod count only when multiple pods sum together.
+  const aggCpuLimit = cpuLimit > 0 && series && series.podCount > 1 ? cpuLimit * series.podCount : cpuLimit;
+  const aggMemLimit = memLimit > 0 && series && series.podCount > 1 ? memLimit * series.podCount : memLimit;
+
+  const multiChartSpecs = useMemo<MultiPodChartSpec[]>(
+    () => [
+      {
+        field: "cpu",
+        title: "CPU 使用量",
+        subtitle: cpuLimit > 0 ? `单实例配额上限 ${formatMilliCores(cpuLimit)} · 毫核` : "窗口内纳秒消耗换算毫核",
+        emptyText: "暂无 CPU 采样，等待 worker 下一轮采集",
+        axisFormatter: axisMilliCores,
+        valueFormatter: formatMilliCores,
+        limitValue: cpuLimit > 0 ? cpuLimit : undefined,
+      },
+      {
+        field: "memory",
+        title: "内存使用量",
+        subtitle: memLimit > 0 ? `单实例配额上限 ${formatMib(memLimit)} · 工作集` : "工作集（MiB）",
+        emptyText: "暂无内存采样，等待 worker 下一轮采集",
+        axisFormatter: axisMib,
+        valueFormatter: formatMib,
+        limitValue: memLimit > 0 ? memLimit : undefined,
+      },
+      {
+        field: "networkRx",
+        title: "网络入站 RX",
+        subtitle: "入站速率（字节/秒）",
+        emptyText: "暂无网络入站采样，等待 worker 下一轮采集",
+        axisFormatter: axisBytesPerSec,
+        valueFormatter: formatBytesPerSec,
+      },
+      {
+        field: "networkTx",
+        title: "网络出站 TX",
+        subtitle: "出站速率（字节/秒）",
+        emptyText: "暂无网络出站采样，等待 worker 下一轮采集",
+        axisFormatter: axisBytesPerSec,
+        valueFormatter: formatBytesPerSec,
+      },
+      {
+        field: "diskRead",
+        title: "磁盘读取",
+        subtitle: "读取速率（字节/秒）",
+        emptyText: "暂无磁盘读取采样，等待 worker 下一轮采集",
+        axisFormatter: axisBytesPerSec,
+        valueFormatter: formatBytesPerSec,
+      },
+      {
+        field: "diskWrite",
+        title: "磁盘写入",
+        subtitle: "写入速率（字节/秒）",
+        emptyText: "暂无磁盘写入采样，等待 worker 下一轮采集",
+        axisFormatter: axisBytesPerSec,
+        valueFormatter: formatBytesPerSec,
+      },
+    ],
+    [cpuLimit, memLimit],
+  );
+
+  const scopeNote =
+    viewMode === "aggregate"
+      ? series && series.podCount > 1
+        ? `（当前 ${series.podCount} 个 Pod 按秒对齐求和）`
+        : ""
+      : isSubsetSelected
+        ? `（已选中 ${activeDescriptors.length} / ${candidateDescriptors.length} 个实例进行对比）`
+        : activeDescriptors.length > 1
+          ? `（同图对比 ${activeDescriptors.length} 个实例差异）`
+          : "";
+
+  const isSingleBucket = samples.length > 0 && multi.rows.cpu.length <= 1;
 
   return (
     <section className="section space-y-4" aria-label="基础监控">
@@ -232,33 +410,37 @@ export function RuntimeMetricsCard({
           <h3 className="section-title">基础监控</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
             CPU、内存、网络 IO 与磁盘 IO 均来自 worker 真实采样
-            {podScopeNote}，不补零造点。
+            {scopeNote}，不补零造点。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {showPodSelector && (
-            <Select
-              value={podUid || ALL_REPLICAS_VALUE}
-              onValueChange={(value) => choosePodUid(value === ALL_REPLICAS_VALUE ? "" : value)}
+          <div
+            role="group"
+            aria-label="监控展示模式"
+            className="inline-flex h-8 items-center gap-0.5 rounded-md border bg-muted p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              aria-pressed={viewMode === "pods"}
+              onClick={() => setViewMode("pods")}
+              className={`h-full whitespace-nowrap rounded-[5px] px-2.5 font-medium transition-colors ${
+                viewMode === "pods" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+              }`}
             >
-              <SelectTrigger aria-label="选择监控实例" className="h-8 w-auto min-w-[10rem] max-w-[16rem] text-xs">
-                <SelectValue placeholder="全部副本汇总" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL_REPLICAS_VALUE}>全部副本汇总</SelectItem>
-                {livePods.map((pod) => (
-                  <SelectItem key={pod.uid} value={pod.uid}>
-                    {pod.name}
-                  </SelectItem>
-                ))}
-                {extraSampleUids.map((uid) => (
-                  <SelectItem key={uid} value={uid}>
-                    {shortValue(uid, 8, 4)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
+              按 Pod 对比
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "aggregate"}
+              onClick={() => setViewMode("aggregate")}
+              className={`h-full whitespace-nowrap rounded-[5px] px-2.5 font-medium transition-colors ${
+                viewMode === "aggregate" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              部署汇总
+            </button>
+          </div>
+
           <Tabs value={String(windowMinutes)} onValueChange={(value) => setWindowMinutes(Number(value))}>
             <TabsList aria-label="监控时间窗口" className="h-auto max-w-full flex-wrap">
               {metricWindows.map((option) => (
@@ -272,6 +454,7 @@ export function RuntimeMetricsCard({
               ))}
             </TabsList>
           </Tabs>
+
           <Button
             type="button"
             variant="outline"
@@ -286,6 +469,62 @@ export function RuntimeMetricsCard({
           </Button>
         </div>
       </div>
+
+      {viewMode === "pods" && samples.length > 0 && candidateDescriptors.length > 0 && (
+        <div
+          role="group"
+          aria-label="对比实例筛选"
+          className="flex flex-wrap items-center gap-2 rounded-lg border bg-surface-subtle/40 px-3 py-2"
+        >
+          <span className="shrink-0 text-xs font-medium text-muted-foreground">对比实例</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {candidateDescriptors.map((desc) => {
+              const pressed = activeUidSet.has(desc.uid);
+              return (
+                <Button
+                  key={desc.uid}
+                  type="button"
+                  variant={pressed ? "secondary" : "outline"}
+                  size="sm"
+                  aria-pressed={pressed}
+                  onClick={() => togglePodChip(desc.uid)}
+                  className={`h-7 gap-1.5 px-2 text-xs ${pressed ? "" : "opacity-65"}`}
+                >
+                  <span
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: desc.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="max-w-[14rem] truncate font-mono">{desc.label}</span>
+                </Button>
+              );
+            })}
+          </div>
+          {isSubsetSelected && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              onClick={resetToAllPods}
+            >
+              对比全部实例
+            </Button>
+          )}
+          {exitedDescriptors.length > 0 && liveDescriptors.length > 0 && (
+            <div className="ml-auto flex items-center gap-2">
+              <Switch
+                id={exitedSwitchId}
+                checked={includeExited}
+                onCheckedChange={(checked) => setShowExited(Boolean(checked))}
+              />
+              <Label htmlFor={exitedSwitchId} className="cursor-pointer whitespace-nowrap text-xs font-normal text-muted-foreground">
+                含已退出实例 ({exitedDescriptors.length})
+              </Label>
+            </div>
+          )}
+        </div>
+      )}
 
       <div>
         {query.isPending ? (
@@ -302,13 +541,34 @@ export function RuntimeMetricsCard({
               重新加载
             </Button>
           </div>
-        ) : points.length === 0 ? (
+        ) : aggPoints.length === 0 ? (
           <Empty
             title="暂无监控数据"
             description="应用在运行中，但该窗口内尚无采样点；worker 上报后将直接呈现真实曲线。"
           />
-        ) : points.length === 1 ? (
-          <SinglePointSummary point={points[0]} ioPoint={ioPoints[0]} />
+        ) : isSingleBucket ? (
+          <SinglePointSummary point={aggPoints[0]!} ioPoint={ioPoints[0]} />
+        ) : viewMode === "pods" ? (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {multiChartSpecs.map((spec) => (
+              <MultiPodChartCard
+                key={spec.field}
+                spec={spec}
+                descriptors={activeDescriptors}
+                chartConfig={chartConfig}
+                rows={multi.rows[spec.field]}
+                stats={multi.stats[spec.field]}
+                hasSamples={multi.hasSamples[spec.field]}
+                highlightedUid={highlightedUid}
+                onToggleHighlight={toggleHighlight}
+                reduced={reduced}
+                onOpenLogs={onOpenLogs}
+                onOpenTerminal={onOpenTerminal}
+                canReadLogs={canReadLogs}
+                canExec={canExec}
+              />
+            ))}
+          </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="min-w-0 rounded-lg border bg-card p-4">
@@ -316,20 +576,20 @@ export function RuntimeMetricsCard({
                 <div>
                   <h4 className="text-sm font-semibold">CPU</h4>
                   <p className="text-[11px] text-muted-foreground">
-                    {cpuLimit > 0
-                      ? `配额上限 ${formatMilliCores(cpuLimit)}${latest ? ` · 当前 ${Math.round((latest.cpu / cpuLimit) * 100)}%` : ""}`
+                    {aggCpuLimit > 0
+                      ? `配额上限 ${formatMilliCores(aggCpuLimit)}${latestAgg ? ` · 当前 ${Math.round((latestAgg.cpu / aggCpuLimit) * 100)}%` : ""}`
                       : "窗口内纳秒消耗换算毫核"}
                   </p>
                 </div>
-                {latest && (
+                {latestAgg && (
                   <div className="text-right tabular-nums">
-                    <p className="text-base font-semibold tracking-tight">{formatMilliCores(latest.cpu)}</p>
+                    <p className="text-base font-semibold tracking-tight">{formatMilliCores(latestAgg.cpu)}</p>
                     <p className="text-[11px] text-muted-foreground">峰值 {formatMilliCores(peakCpu)}</p>
                   </div>
                 )}
               </div>
               <ChartContainer config={cpuConfig} className="h-52 w-full sm:h-56">
-                <AreaChart data={points} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                <AreaChart data={aggPoints} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id={`cpu-fill-${gradId}`} x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="var(--color-cpu)" stopOpacity={0.24} />
@@ -349,15 +609,15 @@ export function RuntimeMetricsCard({
                   />
                   <YAxis
                     width={52}
-                    domain={[0, cpuLimit > 0 && peakCpu > cpuLimit * 0.5 ? Math.ceil(Math.max(cpuLimit, peakCpu) * 1.1) : "auto"]}
+                    domain={[0, aggCpuLimit > 0 && peakCpu > aggCpuLimit * 0.5 ? Math.ceil(Math.max(aggCpuLimit, peakCpu) * 1.1) : "auto"]}
                     tickFormatter={(value) => axisMilliCores(Number(value))}
                     tickLine={false}
                     axisLine={false}
                     tickMargin={4}
                   />
-                  {cpuLimit > 0 && peakCpu > cpuLimit * 0.5 && (
+                  {aggCpuLimit > 0 && peakCpu > aggCpuLimit * 0.5 && (
                     <ReferenceLine
-                      y={cpuLimit}
+                      y={aggCpuLimit}
                       stroke="var(--chart-limit)"
                       strokeDasharray="4 4"
                       strokeOpacity={0.7}
@@ -365,19 +625,22 @@ export function RuntimeMetricsCard({
                   )}
                   <ChartTooltip
                     cursor={{ stroke: "var(--border-strong)" }}
-                    content={
-                      <ChartTooltipContent
-                        labelFormatter={(_, payload) =>
-                          formatMetricClock(Number((payload?.[0]?.payload as MetricPoint | undefined)?.time), true)
-                        }
-                        formatter={(value) => (
-                          <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null;
+                      const pt = payload[0]?.payload as MetricPoint | undefined;
+                      if (!pt) return null;
+                      return (
+                        <div className="min-w-[10rem] rounded-lg border bg-popover px-3 py-2 text-xs shadow-md">
+                          <p className="mb-1.5 font-mono font-medium text-foreground">
+                            {formatMetricClock(pt.time, true)}
+                          </p>
+                          <div className="flex items-center justify-between gap-3">
                             <span className="text-muted-foreground">CPU 使用</span>
-                            <span className="font-mono font-medium tabular-nums">{formatMilliCores(Number(value))}</span>
+                            <span className="font-mono font-medium tabular-nums">{formatMilliCores(pt.cpu)}</span>
                           </div>
-                        )}
-                      />
-                    }
+                        </div>
+                      );
+                    }}
                   />
                   <Area
                     dataKey="cpu"
@@ -386,7 +649,7 @@ export function RuntimeMetricsCard({
                     stroke="var(--color-cpu)"
                     fill={`url(#cpu-fill-${gradId})`}
                     strokeWidth={1.75}
-                    dot={points.length <= 24 ? { r: 2, strokeWidth: 0, fill: "var(--color-cpu)" } : false}
+                    dot={aggPoints.length <= 24 ? { r: 2, strokeWidth: 0, fill: "var(--color-cpu)" } : false}
                     isAnimationActive={!reduced}
                   />
                 </AreaChart>
@@ -398,20 +661,20 @@ export function RuntimeMetricsCard({
                 <div>
                   <h4 className="text-sm font-semibold">内存</h4>
                   <p className="text-[11px] text-muted-foreground">
-                    {memLimit > 0
-                      ? `配额上限 ${formatMib(memLimit)}${latest ? ` · 当前 ${Math.round((latest.memory / memLimit) * 100)}%` : ""}`
+                    {aggMemLimit > 0
+                      ? `配额上限 ${formatMib(aggMemLimit)}${latestAgg ? ` · 当前 ${Math.round((latestAgg.memory / aggMemLimit) * 100)}%` : ""}`
                       : "工作集（MiB）"}
                   </p>
                 </div>
-                {latest && (
+                {latestAgg && (
                   <div className="text-right tabular-nums">
-                    <p className="text-base font-semibold tracking-tight">{formatMib(latest.memory)}</p>
+                    <p className="text-base font-semibold tracking-tight">{formatMib(latestAgg.memory)}</p>
                     <p className="text-[11px] text-muted-foreground">峰值 {formatMib(peakMem)}</p>
                   </div>
                 )}
               </div>
               <ChartContainer config={memoryConfig} className="h-52 w-full sm:h-56">
-                <AreaChart data={points} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                <AreaChart data={aggPoints} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id={`mem-fill-${gradId}`} x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="var(--color-memory)" stopOpacity={0.24} />
@@ -431,15 +694,15 @@ export function RuntimeMetricsCard({
                   />
                   <YAxis
                     width={52}
-                    domain={[0, memLimit > 0 && peakMem > memLimit * 0.5 ? Math.ceil(Math.max(memLimit, peakMem) * 1.1) : "auto"]}
+                    domain={[0, aggMemLimit > 0 && peakMem > aggMemLimit * 0.5 ? Math.ceil(Math.max(aggMemLimit, peakMem) * 1.1) : "auto"]}
                     tickFormatter={(value) => axisMib(Number(value))}
                     tickLine={false}
                     axisLine={false}
                     tickMargin={4}
                   />
-                  {memLimit > 0 && peakMem > memLimit * 0.5 && (
+                  {aggMemLimit > 0 && peakMem > aggMemLimit * 0.5 && (
                     <ReferenceLine
-                      y={memLimit}
+                      y={aggMemLimit}
                       stroke="var(--chart-limit)"
                       strokeDasharray="4 4"
                       strokeOpacity={0.7}
@@ -447,19 +710,22 @@ export function RuntimeMetricsCard({
                   )}
                   <ChartTooltip
                     cursor={{ stroke: "var(--border-strong)" }}
-                    content={
-                      <ChartTooltipContent
-                        labelFormatter={(_, payload) =>
-                          formatMetricClock(Number((payload?.[0]?.payload as MetricPoint | undefined)?.time), true)
-                        }
-                        formatter={(value) => (
-                          <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null;
+                      const pt = payload[0]?.payload as MetricPoint | undefined;
+                      if (!pt) return null;
+                      return (
+                        <div className="min-w-[10rem] rounded-lg border bg-popover px-3 py-2 text-xs shadow-md">
+                          <p className="mb-1.5 font-mono font-medium text-foreground">
+                            {formatMetricClock(pt.time, true)}
+                          </p>
+                          <div className="flex items-center justify-between gap-3">
                             <span className="text-muted-foreground">内存工作集</span>
-                            <span className="font-mono font-medium tabular-nums">{formatMib(Number(value))}</span>
+                            <span className="font-mono font-medium tabular-nums">{formatMib(pt.memory)}</span>
                           </div>
-                        )}
-                      />
-                    }
+                        </div>
+                      );
+                    }}
                   />
                   <Area
                     dataKey="memory"
@@ -468,7 +734,7 @@ export function RuntimeMetricsCard({
                     stroke="var(--color-memory)"
                     fill={`url(#mem-fill-${gradId})`}
                     strokeWidth={1.75}
-                    dot={points.length <= 24 ? { r: 2, strokeWidth: 0, fill: "var(--color-memory)" } : false}
+                    dot={aggPoints.length <= 24 ? { r: 2, strokeWidth: 0, fill: "var(--color-memory)" } : false}
                     isAnimationActive={!reduced}
                   />
                 </AreaChart>
@@ -526,6 +792,237 @@ export function RuntimeMetricsCard({
         )}
       </div>
     </section>
+  );
+}
+
+function MultiPodChartCard({
+  spec,
+  descriptors,
+  chartConfig,
+  rows,
+  stats,
+  hasSamples,
+  highlightedUid,
+  onToggleHighlight,
+  reduced,
+  onOpenLogs,
+  onOpenTerminal,
+  canReadLogs,
+  canExec,
+}: {
+  spec: MultiPodChartSpec;
+  descriptors: readonly PodSeriesDescriptor[];
+  chartConfig: ChartConfig;
+  rows: MultiPodMetricRow[];
+  stats: Record<string, PodMetricStats>;
+  hasSamples: boolean;
+  highlightedUid: string | null;
+  onToggleHighlight: (uid: string) => void;
+  reduced: boolean;
+  onOpenLogs?: (podName: string) => void;
+  onOpenTerminal?: (podName: string) => void;
+  canReadLogs?: boolean;
+  canExec?: boolean;
+}) {
+  const hasRealPlot = hasSamples && descriptors.some((desc) => (stats[desc.uid]?.count ?? 0) > 0);
+  const peakValue = useMemo(() => {
+    let peak = 0;
+    for (const desc of descriptors) {
+      const m = stats[desc.uid]?.max;
+      if (m !== null && m !== undefined && m > peak) peak = m;
+    }
+    return peak;
+  }, [descriptors, stats]);
+  const showLimit = Boolean(spec.limitValue && spec.limitValue > 0 && peakValue > spec.limitValue * 0.5);
+  const hasHighlight = Boolean(highlightedUid && descriptors.some((d) => d.uid === highlightedUid));
+
+  return (
+    <div className="flex min-w-0 flex-col rounded-lg border bg-card p-4">
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h4 className="text-sm font-semibold">{spec.title}</h4>
+          <p className="text-[11px] text-muted-foreground">{spec.subtitle}</p>
+        </div>
+      </div>
+
+      {hasRealPlot ? (
+        <>
+          <ChartContainer config={chartConfig} className="h-48 w-full sm:h-52">
+            <LineChart data={rows} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 3" />
+              <XAxis
+                dataKey="time"
+                type="number"
+                domain={["dataMin", "dataMax"]}
+                tickFormatter={(value) => formatMetricClock(Number(value))}
+                minTickGap={40}
+                tickLine={false}
+                axisLine={false}
+                tickMargin={6}
+              />
+              <YAxis
+                width={52}
+                domain={[
+                  0,
+                  showLimit && spec.limitValue ? Math.ceil(Math.max(spec.limitValue, peakValue) * 1.1) : "auto",
+                ]}
+                tickFormatter={(value) => spec.axisFormatter(Number(value))}
+                tickLine={false}
+                axisLine={false}
+                tickMargin={4}
+              />
+              {showLimit && spec.limitValue && (
+                <ReferenceLine
+                  y={spec.limitValue}
+                  stroke="var(--chart-limit)"
+                  strokeDasharray="4 4"
+                  strokeOpacity={0.7}
+                />
+              )}
+              <ChartTooltip
+                cursor={{ stroke: "var(--border-strong)" }}
+                content={({ active, payload }) => {
+                  if (!active || !payload?.length) return null;
+                  const row = payload[0]?.payload as MultiPodMetricRow | undefined;
+                  if (!row) return null;
+                  const ranked = descriptors
+                    .map((desc) => ({ desc, value: row[desc.key] }))
+                    .sort((a, b) => {
+                      const av = a.value ?? -Infinity;
+                      const bv = b.value ?? -Infinity;
+                      return bv - av;
+                    });
+                  return (
+                    <div className="min-w-[14rem] max-w-[22rem] rounded-lg border bg-popover px-3 py-2 text-xs shadow-md">
+                      <p className="mb-1.5 font-mono font-medium text-foreground">
+                        {formatMetricClock(row.time, true)}
+                      </p>
+                      <div className="space-y-1">
+                        {ranked.map(({ desc, value }) => (
+                          <div key={desc.uid} className="flex items-center justify-between gap-3">
+                            <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground">
+                              <span
+                                className="size-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: desc.color }}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate font-mono">{desc.label}</span>
+                            </span>
+                            <span className="shrink-0 font-mono font-medium tabular-nums text-foreground">
+                              {value === null || value === undefined ? "—" : spec.valueFormatter(value)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                }}
+              />
+              {descriptors.map((desc) => {
+                const isHighlighted = hasHighlight && highlightedUid === desc.uid;
+                return (
+                  <Line
+                    key={desc.uid}
+                    dataKey={desc.key}
+                    name={desc.label}
+                    type="monotone"
+                    stroke={desc.color}
+                    strokeWidth={isHighlighted ? 2.5 : 1.75}
+                    strokeOpacity={hasHighlight && !isHighlighted ? 0.22 : 1}
+                    strokeDasharray={desc.isLive ? undefined : "4 3"}
+                    connectNulls={descriptors.length > 1}
+                    dot={rows.length <= 24 ? { r: 2, strokeWidth: 0, fill: desc.color } : false}
+                    activeDot={{ r: 4, strokeWidth: 0, fill: desc.color }}
+                    isAnimationActive={!reduced}
+                  />
+                );
+              })}
+            </LineChart>
+          </ChartContainer>
+
+          <div className="mt-3 max-h-36 overflow-auto rounded-md border">
+            <Table aria-label={`${spec.title}实例统计`}>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="h-7 px-2 text-[11px]">实例</TableHead>
+                  <TableHead className="h-7 px-2 text-right text-[11px]">当前</TableHead>
+                  <TableHead className="h-7 px-2 text-right text-[11px]">最大值</TableHead>
+                  <TableHead className="h-7 px-2 text-right text-[11px]">最小值</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {descriptors.map((desc) => {
+                  const st = stats[desc.uid];
+                  const isHighlighted = highlightedUid === desc.uid;
+                  const dimmed = hasHighlight && !isHighlighted;
+                  const showActions = desc.isLive && desc.pod && (canReadLogs || (canExec && !desc.pod.deleting));
+                  return (
+                    <TableRow
+                      key={desc.uid}
+                      onClick={() => onToggleHighlight(desc.uid)}
+                      className={`cursor-pointer text-[11px] tabular-nums ${
+                        isHighlighted ? "bg-brand-soft/45" : dimmed ? "opacity-50" : ""
+                      }`}
+                    >
+                      <TableCell className="px-2 py-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className="size-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: desc.color }}
+                            aria-hidden="true"
+                          />
+                          <span className="max-w-[13rem] truncate font-mono" title={desc.label}>
+                            {desc.label}
+                          </span>
+                          {showActions && (
+                            <span
+                              className="ml-auto inline-flex shrink-0 items-center gap-1"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              {canReadLogs && onOpenLogs && desc.pod && (
+                                <button
+                                  type="button"
+                                  className="text-[10px] text-link hover:underline"
+                                  onClick={() => onOpenLogs(desc.pod!.name)}
+                                >
+                                  日志
+                                </button>
+                              )}
+                              {canExec && onOpenTerminal && desc.pod && !desc.pod.deleting && (
+                                <button
+                                  type="button"
+                                  className="text-[10px] text-link hover:underline"
+                                  onClick={() => onOpenTerminal(desc.pod!.name)}
+                                >
+                                  终端
+                                </button>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                        {st?.latest !== null && st?.latest !== undefined ? spec.valueFormatter(st.latest) : "—"}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap px-2 py-1.5 text-right font-mono text-muted-foreground">
+                        {st?.max !== null && st?.max !== undefined ? spec.valueFormatter(st.max) : "—"}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap px-2 py-1.5 text-right font-mono text-muted-foreground">
+                        {st?.min !== null && st?.min !== undefined ? spec.valueFormatter(st.min) : "—"}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        </>
+      ) : (
+        <div className="flex h-48 items-center justify-center rounded-md border border-dashed bg-surface-subtle/40 px-4 text-center text-xs text-muted-foreground sm:h-52">
+          {spec.emptyText}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -632,33 +1129,36 @@ function DualIoChartCard({
               />
               <ChartTooltip
                 cursor={{ stroke: "var(--border-strong)" }}
-                content={
-                  <ChartTooltipContent
-                    labelFormatter={(_, payload) =>
-                      formatMetricClock(Number((payload?.[0]?.payload as IoMetricPoint | undefined)?.time), true)
-                    }
-                    formatter={(value, name) => {
-                      const entry = name === first.key ? first : second;
-                      const formatted =
-                        value === null || value === undefined || Number.isNaN(Number(value))
-                          ? "—"
-                          : formatBytesPerSec(Number(value));
-                      return (
-                        <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
-                          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                            <span
-                              className="size-2 shrink-0 rounded-[2px]"
-                              style={{ backgroundColor: entry.color }}
-                              aria-hidden="true"
-                            />
-                            {entry.label}
-                          </span>
-                          <span className="font-mono font-medium tabular-nums">{formatted}</span>
-                        </div>
-                      );
-                    }}
-                  />
-                }
+                content={({ active, payload }) => {
+                  if (!active || !payload?.length) return null;
+                  const pt = payload[0]?.payload as IoMetricPoint | undefined;
+                  if (!pt) return null;
+                  return (
+                    <div className="min-w-[11rem] rounded-lg border bg-popover px-3 py-2 text-xs shadow-md">
+                      <p className="mb-1.5 font-mono font-medium text-foreground">
+                        {formatMetricClock(pt.time, true)}
+                      </p>
+                      {[first, second].map((entry) => {
+                        const raw = pt[entry.dataKey];
+                        return (
+                          <div key={entry.key} className="flex items-center justify-between gap-3">
+                            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                              <span
+                                className="size-2 shrink-0 rounded-[2px]"
+                                style={{ backgroundColor: entry.color }}
+                                aria-hidden="true"
+                              />
+                              {entry.label}
+                            </span>
+                            <span className="font-mono font-medium tabular-nums">
+                              {raw === null ? "—" : formatBytesPerSec(raw)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                }}
               />
               <Area
                 dataKey={first.dataKey}

@@ -17,8 +17,8 @@ import { errorMessage } from "./lib/platform";
 const search = (raw: Record<string, unknown>): { cursor?: string } => ({
   cursor: typeof raw.cursor === "string" ? raw.cursor : undefined,
 });
-// Valid tab values for the runtime observation page; anything else falls back to the default tab.
-const RUNTIME_TAB_VALUES = ["pods", "logs", "metrics", "terminal"] as const;
+// Valid tab values for the runtime observation workbench; legacy "pods" stays accepted and normalizes to "metrics".
+const RUNTIME_TAB_VALUES = ["metrics", "logs", "terminal", "pods"] as const;
 type RuntimeObservationTab = (typeof RUNTIME_TAB_VALUES)[number];
 const deploySearch = (
   raw: Record<string, unknown>,

@@ -6,16 +6,13 @@ import {
   Activity,
   ArrowLeft,
   ArrowUpRight,
-  Boxes,
   FileText,
   Hammer,
   History,
   LoaderCircle,
-  Play,
   Rocket,
   RotateCcw,
   SlidersHorizontal,
-  Square,
   SquareTerminal,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -25,7 +22,7 @@ import {
   DeploymentService,
   type ExpectedRuntime,
   type Release,
-  type RuntimeStatus,
+  type RuntimePod,
   type PreviewDeploymentResponse,
   CreateDeploymentRequestSchema,
 } from "../gen/platform/v1/deployment_pb";
@@ -38,8 +35,6 @@ import { formatGitRef, formatRelativeTime, shortCommit, shortValue } from "../li
 import {
   deploymentActionLabel,
   deploymentStateMeta,
-  desiredStateLabel,
-  runtimeStateMeta,
 } from "../lib/status";
 import {
   useApplication,
@@ -55,20 +50,27 @@ import { Label } from "../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { DataTable, Empty, Notice, Pager, QueryState } from "../components/console-kit";
 import { CopyableValue } from "../components/copyable-value";
 import { RelativeTime } from "../components/relative-time";
 import { TableSkeleton } from "../components/skeletons";
-import { StatusFromMeta, StatusBadge } from "../components/status-badge";
+import { StatusFromMeta } from "../components/status-badge";
 import { RuntimeChanges } from "../components/runtime-changes";
-import { RuntimePodsPanel, RuntimeInactiveState } from "../components/runtime-pods";
+import {
+  DeploymentsPodTable,
+  PodDetailDialog,
+  PodEventsDialog,
+  RestartPodDialog,
+  RuntimeInactiveState,
+  type WorkbenchTab,
+} from "../components/runtime-pods";
 import { RuntimeLogsCard } from "../components/runtime-logs";
 import { RuntimeMetricsCard } from "../components/runtime-metrics";
-import { formatMib, formatMilliCores, isRuntimeActive } from "../lib/runtime";
+import type { TerminalStatus } from "../components/runtime-terminal";
+import { buildPodColorMap, isRuntimeActive } from "../lib/runtime";
 
-// The four runtime observation tabs; kept in sync with deploySearch validation in router.tsx.
-type RuntimeObservationTab = "pods" | "logs" | "metrics" | "terminal";
+// Legacy "pods" stays accepted in URL search and normalizes to the default "metrics" workbench tab.
+type RuntimeObservationTab = WorkbenchTab | "pods";
 
 // Lazy-load xterm.js container terminal so the default observation bundle stays lean.
 const LazyRuntimeTerminal = lazy(() =>
@@ -130,12 +132,16 @@ export function deploySubNav(
 const TERMINAL_OP_STATES = new Set(["SUCCEEDED", "FAILED", "CANCELLED"]);
 const isOpActive = (state?: string) => Boolean(state && !TERMINAL_OP_STATES.has(state));
 
-// Default to the pods tab; the four tabs (pods/logs/metrics/terminal) stay in sync with URL search params.
+// Upper-lower linked runtime observation workbench: persistent expandable deployments+pods table
+// above a 3-tab observation panel (metrics / logs / terminal) with shared single-pod context.
 export function DeploymentsPage() {
   const app = useApplication();
   const { activeEnvironment, activeEnvironmentId, activeEnvironmentSlug } = useApplicationEnvironment();
-  const { activeDeployment, activeDeploymentName, deployments } = useApplicationDeployment();
-  const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
+  const { activeDeployment, activeDeploymentName, deployments, setDeploymentName } = useApplicationDeployment();
+  const { workspaceSlug, applicationSlug } = useParams({ strict: false }) as {
+    workspaceSlug: string;
+    applicationSlug?: string;
+  };
   const search = useSearch({ strict: false }) as {
     artifactId?: string;
     deploy?: string;
@@ -146,17 +152,41 @@ export function DeploymentsPage() {
     podUid?: string;
   };
   const navigate = useNavigate();
+  const workbenchRef = useRef<HTMLDivElement | null>(null);
   const [deployOpen, setDeployOpen] = useState(Boolean(search.artifactId || search.deploy));
   // Mount the lazy xterm.js terminal only after first activation, then keep it alive across tab switches.
   const [terminalVisited, setTerminalVisited] = useState(() => search.tab === "terminal");
   const [pollingStatus, setPollingStatus] = useState(false);
-  // Cross-tab pod linking: seeded once from URL params, reset when the scope switches.
-  const [selectedLogPod, setSelectedLogPod] = useState(() => search.pod ?? "");
-  const [selectedMetricPodUid, setSelectedMetricPodUid] = useState(() => search.podUid ?? "");
-  const [selectedTerminalPod, setSelectedTerminalPod] = useState(() => search.pod ?? "");
+  const [expandActiveSignal, setExpandActiveSignal] = useState(0);
+  // Shared single-pod context for Logs and Terminal; seeded from URL and reset on scope switch.
+  const [focusedPodName, setFocusedPodName] = useState(() => search.pod ?? "");
+  const [focusedMetricPodUid, setFocusedMetricPodUid] = useState(() => search.podUid ?? "");
+  const [terminalStatus, setTerminalStatus] = useState<TerminalStatus>("idle");
+  const [disconnectNonce, setDisconnectNonce] = useState(0);
+  const [pendingTerminalSwitch, setPendingTerminalSwitch] = useState<{ deploymentSlug: string; podName: string } | null>(null);
+  // Hoisted dialogs triggered from either the upper table or the lower PodContextBar.
+  const [eventsDialog, setEventsDialog] = useState<{ pod: RuntimePod; deploymentSlug: string } | null>(null);
+  const [detailPod, setDetailPod] = useState<RuntimePod | null>(null);
+  const [restartDialog, setRestartDialog] = useState<{
+    pod: RuntimePod;
+    deploymentSlug: string;
+    singleReplicaRisk: boolean;
+  } | null>(null);
+  const [pendingRuntimeAction, setPendingRuntimeAction] = useState<{
+    deploymentSlug: string;
+    action: "START" | "STOP" | "RESTART";
+  } | null>(null);
+
   const logsAllowed = can(app, "logs:read");
-  // URL ?tab= wins when valid and permitted; "logs" without logs:read falls back to the pods tab.
-  const activeTab: RuntimeObservationTab = search.tab && (search.tab !== "logs" || logsAllowed) ? search.tab : "pods";
+  const execAllowed = can(app, "runtime:write");
+  // Normalize legacy "pods" and unauthorized "logs" URL values to the default "metrics" tab.
+  const activeTab: WorkbenchTab =
+    search.tab === "terminal"
+      ? "terminal"
+      : search.tab === "logs" && logsAllowed
+        ? "logs"
+        : "metrics";
+
   const status = useRPC(
     DeploymentService.method.getRuntimeStatus,
     {
@@ -176,8 +206,7 @@ export function DeploymentsPage() {
   useEffect(() => {
     setPollingStatus(shouldPollStatus);
   }, [shouldPollStatus]);
-  // The pods panel needs pod data independent of logs:read; fetch only while running,
-  // and poll at 5s only while the observed generation still lags the intent.
+  // Fetch active deployment pods independently of logs:read while running; poll at 5s while syncing.
   const runtimePods = useRPC(
     DeploymentService.method.listRuntimePods,
     {
@@ -193,20 +222,44 @@ export function DeploymentsPage() {
   );
   const livePods = useMemo(() => runtimePods.data?.pods ?? [], [runtimePods.data]);
   const discoveredPods = useMemo(() => livePods.map((pod) => pod.name).filter(Boolean), [livePods]);
+  const podColorMap = useMemo(() => buildPodColorMap(livePods), [livePods]);
   // While the status is loading or the app is not running, logs/metrics tabs render the
   // shared inactive placeholder instead of their cards so no runtime RPC fires unexpectedly.
   const runtimeInactive = (status.isPending && !statusData) || !isRuntimeActive(statusData);
+  const resolvedActiveSlug = activeDeploymentName || "default";
 
-  // Reset cross-tab pod selections when the scope (environment/deployment) switches.
+  // Reset cross-tab pod selections when the scope switches unless a cross-deployment
+  // pod action explicitly queued a target pod to carry across the switch.
   const scopeKey = `${activeEnvironmentId}:${activeDeploymentName}`;
   const scopeRef = useRef(scopeKey);
+  const pendingCrossDeployRef = useRef<{ slug: string; podName?: string; podUid?: string } | null>(null);
   useEffect(() => {
     if (scopeRef.current === scopeKey) return;
     scopeRef.current = scopeKey;
-    setSelectedLogPod("");
-    setSelectedMetricPodUid("");
-    setSelectedTerminalPod("");
-  }, [scopeKey]);
+    const pending = pendingCrossDeployRef.current;
+    if (pending && pending.slug === resolvedActiveSlug) {
+      pendingCrossDeployRef.current = null;
+      setFocusedPodName(pending.podName ?? "");
+      setFocusedMetricPodUid(pending.podUid ?? "");
+      setPendingTerminalSwitch(null);
+      return;
+    }
+    setFocusedPodName("");
+    setFocusedMetricPodUid("");
+    setPendingTerminalSwitch(null);
+  }, [scopeKey, resolvedActiveSlug]);
+
+  // Seed shared focusedPodName with the first ready pod (or first pod) when unset or disappeared.
+  useEffect(() => {
+    if (livePods.length === 0) return;
+    if (focusedPodName && livePods.some((pod) => pod.name === focusedPodName)) return;
+    const fallback = livePods.find((pod) => pod.ready && !pod.deleting) ?? livePods[0];
+    if (fallback?.name) setFocusedPodName(fallback.name);
+  }, [livePods, focusedPodName]);
+
+  useEffect(() => {
+    if (search.tab === "pods") setExpandActiveSignal((n) => n + 1);
+  }, [search.tab]);
 
   useEffect(() => {
     if (search.artifactId || search.deploy) setDeployOpen(true);
@@ -216,35 +269,99 @@ export function DeploymentsPage() {
   function patchSearch(patch: Record<string, string | undefined>) {
     void navigate({
       to: "/w/$workspaceSlug/apps/$applicationSlug/deployments",
-      params: { workspaceSlug, applicationSlug: app.name },
+      params: { workspaceSlug, applicationSlug: applicationSlug ?? app.name },
       search: ((prev: Record<string, unknown>) => ({ ...prev, ...patch })) as never,
       replace: true,
     });
   }
 
+  function scrollToWorkbench() {
+    const el = workbenchRef.current;
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
   function switchTab(tab: string) {
     if (tab === "terminal") setTerminalVisited(true);
-    // Mirror current pod selections into the URL per target tab so refresh/back stays consistent.
-    if (tab === "pods") patchSearch({ tab, pod: undefined, podUid: undefined });
-    else if (tab === "logs") patchSearch({ tab, pod: selectedLogPod || undefined });
-    else if (tab === "metrics") patchSearch({ tab, podUid: selectedMetricPodUid || undefined });
-    else patchSearch({ tab, pod: selectedTerminalPod || undefined });
+    if (tab === "metrics") patchSearch({ tab, podUid: focusedMetricPodUid || undefined });
+    else patchSearch({ tab, pod: focusedPodName || undefined });
   }
 
-  function openLogsForPod(podName: string) {
-    setSelectedLogPod(podName);
-    patchSearch({ tab: "logs", pod: podName });
+  function openLogsForPod(deploymentSlug: string, podName: string) {
+    if (deploymentSlug !== resolvedActiveSlug) {
+      pendingCrossDeployRef.current = { slug: deploymentSlug, podName };
+      setDeploymentName(deploymentSlug);
+    }
+    setFocusedPodName(podName);
+    patchSearch({
+      tab: "logs",
+      pod: podName,
+      ...(deploymentSlug !== resolvedActiveSlug
+        ? { deployment: deploymentSlug === "default" ? undefined : deploymentSlug }
+        : {}),
+    });
+    scrollToWorkbench();
   }
 
-  function openMetricsForPod(podUid: string) {
-    setSelectedMetricPodUid(podUid);
-    patchSearch({ tab: "metrics", podUid });
+  function openMetricsForPod(deploymentSlug: string, podUid: string) {
+    if (deploymentSlug !== resolvedActiveSlug) {
+      pendingCrossDeployRef.current = { slug: deploymentSlug, podUid };
+      setDeploymentName(deploymentSlug);
+    }
+    setFocusedMetricPodUid(podUid);
+    patchSearch({
+      tab: "metrics",
+      podUid,
+      ...(deploymentSlug !== resolvedActiveSlug
+        ? { deployment: deploymentSlug === "default" ? undefined : deploymentSlug }
+        : {}),
+    });
+    scrollToWorkbench();
   }
 
-  function openTerminalForPod(podName: string) {
+  function requestTerminalForPod(deploymentSlug: string, podName: string) {
     setTerminalVisited(true);
-    setSelectedTerminalPod(podName);
-    patchSearch({ tab: "terminal", pod: podName });
+    const activeSession = terminalStatus === "connected" || terminalStatus === "connecting";
+    const changingTarget =
+      deploymentSlug !== resolvedActiveSlug || (Boolean(focusedPodName) && podName !== focusedPodName);
+    if (activeSession && changingTarget) {
+      setPendingTerminalSwitch({ deploymentSlug, podName });
+      return;
+    }
+    if (deploymentSlug !== resolvedActiveSlug) {
+      pendingCrossDeployRef.current = { slug: deploymentSlug, podName };
+      setDeploymentName(deploymentSlug);
+    }
+    setFocusedPodName(podName);
+    patchSearch({
+      tab: "terminal",
+      pod: podName,
+      ...(deploymentSlug !== resolvedActiveSlug
+        ? { deployment: deploymentSlug === "default" ? undefined : deploymentSlug }
+        : {}),
+    });
+    scrollToWorkbench();
+  }
+
+  function confirmTerminalSwitch() {
+    if (!pendingTerminalSwitch) return;
+    const target = pendingTerminalSwitch;
+    setPendingTerminalSwitch(null);
+    setDisconnectNonce((n) => n + 1);
+    if (target.deploymentSlug !== resolvedActiveSlug) {
+      pendingCrossDeployRef.current = { slug: target.deploymentSlug, podName: target.podName };
+      setDeploymentName(target.deploymentSlug);
+    }
+    setFocusedPodName(target.podName);
+    patchSearch({
+      tab: "terminal",
+      pod: target.podName,
+      ...(target.deploymentSlug !== resolvedActiveSlug
+        ? { deployment: target.deploymentSlug === "default" ? undefined : target.deploymentSlug }
+        : {}),
+    });
+    scrollToWorkbench();
   }
 
   function handleDeployOpenChange(next: boolean) {
@@ -253,7 +370,7 @@ export function DeploymentsPage() {
       // Functional update keeps env & deployment context while clearing the deploy-modal params.
       void navigate({
         to: "/w/$workspaceSlug/apps/$applicationSlug/deployments",
-        params: { workspaceSlug, applicationSlug: app.name },
+        params: { workspaceSlug, applicationSlug: applicationSlug ?? app.name },
         search: ((prev: Record<string, unknown>) => ({ ...prev, deploy: undefined, artifactId: undefined })) as never,
         replace: true,
       });
@@ -270,114 +387,170 @@ export function DeploymentsPage() {
 
       {can(app, "runtime:read") ? (
         <>
-          <QueryState query={status}>
-            {statusData && (
-              <RuntimeControlBar
-                status={statusData}
-                clusterName={runtimePods.data?.clusterName || activeDeployment?.clusterName}
-              />
-            )}
-          </QueryState>
-          <Tabs value={activeTab} onValueChange={switchTab} className="space-y-4">
-            <TabsList className="h-auto max-w-full flex-wrap">
-              <TabsTrigger value="pods">
-                <Boxes className="size-3.5" aria-hidden="true" />
-                实例
-                {runtimePods.data && runtimePods.data.pods.length > 0 && (
-                  <Badge variant="secondary" className="ml-1 px-1.5 py-0 text-[10px] leading-4 tabular-nums">
-                    {runtimePods.data.pods.length}
-                  </Badge>
-                )}
-              </TabsTrigger>
-              {logsAllowed && (
-                <TabsTrigger value="logs">
-                  <FileText className="size-3.5" aria-hidden="true" />
-                  运行日志
+          <DeploymentsPodTable
+            deployments={deployments}
+            activeDeploymentName={activeDeploymentName}
+            onSelectDeployment={setDeploymentName}
+            activeStatus={statusData}
+            activeStatusPending={status.isPending}
+            activePods={livePods}
+            activePodsQuery={runtimePods}
+            activeClusterName={runtimePods.data?.clusterName || activeDeployment?.clusterName}
+            servingReleaseId={runtimePods.data?.servingReleaseId || statusData?.servingReleaseId}
+            desiredReleaseId={runtimePods.data?.desiredReleaseId}
+            podColorMap={podColorMap}
+            focusedPodName={focusedPodName}
+            activeWorkbenchTab={activeTab}
+            onOpenLogs={openLogsForPod}
+            onOpenMetrics={openMetricsForPod}
+            onOpenTerminal={requestTerminalForPod}
+            onOpenEvents={(deploymentSlug, pod) => setEventsDialog({ pod, deploymentSlug })}
+            onOpenDetail={(_deploymentSlug, pod) => setDetailPod(pod)}
+            onOpenRestartPod={(deploymentSlug, pod, singleReplicaRisk) =>
+              setRestartDialog({ pod, deploymentSlug, singleReplicaRisk })
+            }
+            onDeploymentAction={(deploymentSlug, action) => setPendingRuntimeAction({ deploymentSlug, action })}
+            expandActiveSignal={expandActiveSignal}
+          />
+
+          <div ref={workbenchRef}>
+            <Tabs value={activeTab} onValueChange={switchTab} className="space-y-4">
+              <TabsList className="h-auto max-w-full flex-wrap">
+                <TabsTrigger value="metrics">
+                  <Activity className="size-3.5" aria-hidden="true" />
+                  基础监控
                 </TabsTrigger>
-              )}
-              <TabsTrigger value="metrics">
-                <Activity className="size-3.5" aria-hidden="true" />
-                基础监控
-              </TabsTrigger>
-              <TabsTrigger value="terminal">
-                <SquareTerminal className="size-3.5" aria-hidden="true" />
-                容器终端
-              </TabsTrigger>
-            </TabsList>
-            <TabsContent value="pods" className="mt-0">
-              <RuntimePodsPanel
-                key={scopeKey}
-                status={statusData}
-                statusPending={status.isPending}
-                pods={livePods}
-                podsQuery={runtimePods}
-                servingReleaseId={runtimePods.data?.servingReleaseId || statusData?.servingReleaseId}
-                desiredReleaseId={runtimePods.data?.desiredReleaseId}
-                onOpenLogs={openLogsForPod}
-                onOpenMetrics={openMetricsForPod}
-                onOpenTerminal={openTerminalForPod}
-              />
-            </TabsContent>
-            {logsAllowed && (
-              <TabsContent value="logs" className="mt-0">
+                {logsAllowed && (
+                  <TabsTrigger value="logs">
+                    <FileText className="size-3.5" aria-hidden="true" />
+                    运行日志
+                  </TabsTrigger>
+                )}
+                <TabsTrigger value="terminal">
+                  <SquareTerminal className="size-3.5" aria-hidden="true" />
+                  容器终端
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value="metrics" className="mt-0">
                 {runtimeInactive ? (
-                  <RuntimeInactiveState status={statusData} statusPending={status.isPending} label="运行日志" />
+                  <RuntimeInactiveState status={statusData} statusPending={status.isPending} label="基础监控" />
                 ) : (
-                  <RuntimeLogsCard
+                  <RuntimeMetricsCard
                     key={scopeKey}
-                    allowFollow
-                    selectedPod={selectedLogPod}
-                    onSelectPod={(name) => {
-                      setSelectedLogPod(name);
-                      patchSearch({ pod: name || undefined });
+                    pods={livePods}
+                    podColorMap={podColorMap}
+                    focusedPodUid={focusedMetricPodUid}
+                    onFocusedPodUidChange={(uid) => {
+                      setFocusedMetricPodUid(uid);
+                      patchSearch({ podUid: uid || undefined });
                     }}
+                    canReadLogs={logsAllowed}
+                    canExec={execAllowed}
+                    onOpenLogs={(podName) => openLogsForPod(activeDeploymentName, podName)}
+                    onOpenTerminal={(podName) => requestTerminalForPod(activeDeploymentName, podName)}
                   />
                 )}
               </TabsContent>
-            )}
-            <TabsContent value="metrics" className="mt-0">
-              {runtimeInactive ? (
-                <RuntimeInactiveState status={statusData} statusPending={status.isPending} label="基础监控" />
-              ) : (
-                <RuntimeMetricsCard
-                  key={scopeKey}
-                  pods={livePods}
-                  selectedPodUid={selectedMetricPodUid}
-                  onSelectPodUid={(uid) => {
-                    setSelectedMetricPodUid(uid);
-                    patchSearch({ podUid: uid || undefined });
-                  }}
-                />
+              {logsAllowed && (
+                <TabsContent value="logs" className="mt-0">
+                  {runtimeInactive ? (
+                    <RuntimeInactiveState status={statusData} statusPending={status.isPending} label="运行日志" />
+                  ) : (
+                    <RuntimeLogsCard
+                      key={scopeKey}
+                      allowFollow
+                      selectedPod={focusedPodName}
+                      livePods={livePods}
+                      podColorMap={podColorMap}
+                      onSelectPod={(name) => {
+                        setFocusedPodName(name);
+                        patchSearch({ pod: name || undefined });
+                      }}
+                      onOpenEvents={(pod) => setEventsDialog({ pod, deploymentSlug: activeDeploymentName })}
+                      onOpenDetail={(pod) => setDetailPod(pod)}
+                      onSwitchToTerminal={(podName) => requestTerminalForPod(activeDeploymentName, podName)}
+                    />
+                  )}
+                </TabsContent>
               )}
-            </TabsContent>
-            <TabsContent value="terminal" forceMount className="mt-0 data-[state=inactive]:hidden">
-              {terminalVisited && (
-                <Suspense fallback={<Notice tone="info">正在加载容器终端…</Notice>}>
-                  <LazyRuntimeTerminal
-                    key={scopeKey}
-                    workspaceId={app.workspaceId}
-                    applicationId={app.id}
-                    environmentId={activeEnvironmentId}
-                    environmentSlug={activeEnvironmentSlug}
-                    deploymentName={activeDeploymentName}
-                    canExec={can(app, "runtime:write")}
-                    running={isRuntimeActive(statusData)}
-                    desiredReplicas={statusData?.desiredReplicas}
-                    pods={discoveredPods}
-                    selectedPod={selectedTerminalPod}
-                    onSelectPod={(name) => {
-                      setSelectedTerminalPod(name);
-                      patchSearch({ pod: name || undefined });
-                    }}
-                  />
-                </Suspense>
-              )}
-            </TabsContent>
-          </Tabs>
+              <TabsContent value="terminal" forceMount className="mt-0 data-[state=inactive]:hidden">
+                {terminalVisited && (
+                  <Suspense fallback={<Notice tone="info">正在加载容器终端…</Notice>}>
+                    <LazyRuntimeTerminal
+                      key={scopeKey}
+                      workspaceId={app.workspaceId}
+                      applicationId={app.id}
+                      environmentId={activeEnvironmentId}
+                      environmentSlug={activeEnvironmentSlug}
+                      deploymentName={activeDeploymentName}
+                      canExec={execAllowed}
+                      running={isRuntimeActive(statusData)}
+                      desiredReplicas={statusData?.desiredReplicas}
+                      pods={discoveredPods}
+                      podItems={livePods}
+                      podColorMap={podColorMap}
+                      selectedPod={focusedPodName}
+                      onSelectPod={(name) => {
+                        setFocusedPodName(name);
+                        patchSearch({ pod: name || undefined });
+                      }}
+                      onRequestPodChange={(name) => requestTerminalForPod(activeDeploymentName, name)}
+                      onStatusChange={setTerminalStatus}
+                      disconnectNonce={disconnectNonce}
+                      canReadLogs={logsAllowed}
+                      onOpenEvents={(pod) => setEventsDialog({ pod, deploymentSlug: activeDeploymentName })}
+                      onOpenDetail={(pod) => setDetailPod(pod)}
+                      onSwitchToLogs={(podName) => openLogsForPod(activeDeploymentName, podName)}
+                    />
+                  </Suspense>
+                )}
+              </TabsContent>
+            </Tabs>
+          </div>
         </>
       ) : (
         <Notice>当前账户无运行观察权限，可切换上方「发布记录」查看历史发布。</Notice>
       )}
+
+      <PodEventsDialog
+        pod={eventsDialog?.pod ?? null}
+        deploymentName={eventsDialog?.deploymentSlug}
+        onClose={() => setEventsDialog(null)}
+      />
+      <PodDetailDialog pod={detailPod} onClose={() => setDetailPod(null)} />
+      <RestartPodDialog
+        pod={restartDialog?.pod ?? null}
+        deploymentName={restartDialog?.deploymentSlug}
+        onClose={() => setRestartDialog(null)}
+        singleReplicaRisk={restartDialog?.singleReplicaRisk ?? false}
+      />
+
+      {pendingRuntimeAction && (
+        <RuntimeActionModal
+          action={pendingRuntimeAction.action}
+          deploymentName={pendingRuntimeAction.deploymentSlug}
+          onClose={() => setPendingRuntimeAction(null)}
+        />
+      )}
+
+      <Dialog open={Boolean(pendingTerminalSwitch)} onOpenChange={(open) => { if (!open) setPendingTerminalSwitch(null); }}>
+        <DialogContent className="w-[calc(100%-2rem)]">
+          <DialogHeader>
+            <DialogTitle>切换终端目标实例？</DialogTitle>
+            <DialogDescription>
+              当前终端会话仍处于活动状态；切换到实例「{pendingTerminalSwitch?.podName}」将断开现有会话，并需手动点击「连接终端」重新建立连接。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setPendingTerminalSwitch(null)}>
+              取消
+            </Button>
+            <Button type="button" variant="default" onClick={confirmTerminalSwitch}>
+              断开并切换
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {can(app, "deployment:write") && (
         <DeployModal
@@ -635,198 +808,19 @@ export function DeploymentReleasesPage() {
   );
 }
 
-// Compact runtime control bar: start/stop/restart buttons open a modal that preflights the
-// latest generation. Also shows the cluster name and a CPU/memory quota summary from the
-// current runtime config (config:read only); no namespace is involved.
-function RuntimeControlBar({ status, clusterName }: { status: RuntimeStatus; clusterName?: string }) {
+function RuntimeActionModal({
+  action,
+  deploymentName,
+  onClose,
+}: {
+  action: "START" | "STOP" | "RESTART";
+  deploymentName?: string;
+  onClose: () => void;
+}) {
   const app = useApplication();
   const { activeEnvironmentId } = useApplicationEnvironment();
   const { activeDeploymentName } = useApplicationDeployment();
-  const [pendingAction, setPendingAction] = useState<"START" | "STOP" | "RESTART">();
-  const runtimeConfig = useRPC(
-    RuntimeConfigService.method.getRuntimeConfig,
-    {
-      workspaceId: app.workspaceId,
-      applicationId: app.id,
-      environmentId: activeEnvironmentId,
-      deploymentName: activeDeploymentName,
-    },
-    { enabled: can(app, "config:read") },
-  );
-  const resources = runtimeConfig.data?.config?.resources;
-  const hasServing = !!status.servingReleaseId || status.observedState !== "NOT_DEPLOYED";
-  const canStart = can(app, "runtime:write") && hasServing && status.observedState === "STOPPED";
-  const canStop =
-    can(app, "runtime:write") &&
-    hasServing &&
-    status.observedState !== "STOPPED" &&
-    status.observedState !== "NOT_DEPLOYED";
-  const canRestart =
-    can(app, "deployment:write") &&
-    hasServing &&
-    status.observedState !== "STOPPED" &&
-    status.observedState !== "NOT_DEPLOYED";
-  const syncLabel = !hasServing
-    ? "尚未部署"
-    : status.observedGeneration === status.generation
-      ? "配置已同步"
-      : "同步中（等待 worker 上报）";
-  const startReason = !hasServing
-    ? "尚未部署，请先部署新版本"
-    : status.observedState !== "STOPPED"
-      ? "应用未处于停止状态，无需启动"
-      : undefined;
-  const restartReason = !hasServing
-    ? "尚未部署，请先部署新版本"
-    : status.observedState === "STOPPED"
-      ? "应用已停止，请先启动"
-      : undefined;
-  const stopReason = !hasServing
-    ? "尚未部署，无运行中的实例可停止"
-    : status.observedState === "STOPPED"
-      ? "应用已处于停止状态"
-      : undefined;
-
-  return (
-    <section className="section space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="section-title">运行状态与控制</h2>
-            <StatusFromMeta meta={runtimeStateMeta(status.observedState)} />
-            <Badge variant="outline">{desiredStateLabel(status.desiredState)}</Badge>
-            {(status.desiredReplicas > 0 || status.observedState === "STOPPED") && (
-              <StatusBadge
-                label={`副本 ${status.readyReplicas} / ${status.desiredReplicas}`}
-                tone={
-                  status.desiredReplicas > 0
-                    ? status.readyReplicas === status.desiredReplicas
-                      ? "success"
-                      : "warning"
-                    : "neutral"
-                }
-              />
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
-            {clusterName && (
-              <span>
-                集群：<span className="font-mono">{clusterName}</span>
-              </span>
-            )}
-            {resources && (
-              <span>
-                配额：CPU {Number(resources.cpuRequestMilli) > 0 ? formatMilliCores(Number(resources.cpuRequestMilli)) : "—"}
-                {" / "}
-                {Number(resources.cpuLimitMilli) > 0 ? formatMilliCores(Number(resources.cpuLimitMilli)) : "—"}
-                {" · 内存 "}
-                {Number(resources.memoryRequestMib) > 0 ? formatMib(Number(resources.memoryRequestMib)) : "—"}
-                {" / "}
-                {Number(resources.memoryLimitMib) > 0 ? formatMib(Number(resources.memoryLimitMib)) : "—"}
-              </span>
-            )}
-            <span>
-              当前服务版本：
-              {status.servingReleaseId ? (
-                <CopyableValue value={status.servingReleaseId} label="服务版本 ID" head={10} tail={4} />
-              ) : (
-                "尚无已确认服务版本"
-              )}
-            </span>
-            {status.servingConfigRevision > 0n && <span>生效配置 v{status.servingConfigRevision.toString()}</span>}
-            <span title={`观测代次 ${status.observedGeneration.toString()} / 期望代次 ${status.generation.toString()}`}>
-              同步状态：{syncLabel}
-            </span>
-            <span>
-              最后观测：<RelativeTime value={status.lastObservedAt} fallback="尚无样本" />
-            </span>
-          </div>
-        </div>
-
-        {(can(app, "runtime:write") || can(app, "deployment:write")) && (
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {can(app, "runtime:write") && (
-              canStart ? (
-                <Button variant="outline" size="sm" onClick={() => setPendingAction("START")}>
-                  <Play className="size-3.5" />
-                  启动
-                </Button>
-              ) : (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span tabIndex={0}>
-                      <Button variant="outline" size="sm" disabled>
-                        <Play className="size-3.5" />
-                        启动
-                      </Button>
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>{startReason}</TooltipContent>
-                </Tooltip>
-              )
-            )}
-            {can(app, "deployment:write") && (
-              canRestart ? (
-                <Button variant="outline" size="sm" onClick={() => setPendingAction("RESTART")}>
-                  <RotateCcw className="size-3.5" />
-                  重启
-                </Button>
-              ) : (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span tabIndex={0}>
-                      <Button variant="outline" size="sm" disabled>
-                        <RotateCcw className="size-3.5" />
-                        重启
-                      </Button>
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>{restartReason}</TooltipContent>
-                </Tooltip>
-              )
-            )}
-            {can(app, "runtime:write") && (
-              canStop ? (
-                <Button variant="destructive" size="sm" onClick={() => setPendingAction("STOP")}>
-                  <Square className="size-3.5" />
-                  停止
-                </Button>
-              ) : (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span tabIndex={0}>
-                      <Button variant="outline" size="sm" disabled>
-                        <Square className="size-3.5" />
-                        停止
-                      </Button>
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>{stopReason}</TooltipContent>
-                </Tooltip>
-              )
-            )}
-          </div>
-        )}
-      </div>
-
-      {status.observedGeneration !== status.generation && (
-        <Notice tone="warning">
-          运行观察代次（#{status.observedGeneration.toString()}）尚未追上最新意图（#{status.generation.toString()}
-          ），控制面正在等待 worker 回报最新状态。
-        </Notice>
-      )}
-
-      {pendingAction && (
-        <RuntimeActionModal action={pendingAction} onClose={() => setPendingAction(undefined)} />
-      )}
-    </section>
-  );
-}
-
-function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "RESTART"; onClose: () => void }) {
-  const app = useApplication();
-  const { activeEnvironmentId } = useApplicationEnvironment();
-  const { activeDeploymentName } = useApplicationDeployment();
+  const targetDeployment = deploymentName || activeDeploymentName;
   const client = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -844,13 +838,13 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
         workspaceId: app.workspaceId,
         applicationId: app.id,
         environmentId: activeEnvironmentId,
-        deploymentName: activeDeploymentName,
+        deploymentName: targetDeployment,
       }),
       platform.runtime.getRuntimeConfig({
         workspaceId: app.workspaceId,
         applicationId: app.id,
         environmentId: activeEnvironmentId,
-        deploymentName: activeDeploymentName,
+        deploymentName: targetDeployment,
       }),
     ])
       .then(([fresh, config]) => {
@@ -871,7 +865,7 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
     return () => {
       active = false;
     };
-  }, [app.workspaceId, app.id, activeEnvironmentId, activeDeploymentName, action]);
+  }, [app.workspaceId, app.id, activeEnvironmentId, targetDeployment, action]);
 
   async function confirm() {
     if (!expected || submitting) return;
@@ -882,12 +876,19 @@ function RuntimeActionModal({ action, onClose }: { action: "START" | "STOP" | "R
         workspaceId: app.workspaceId,
         applicationId: app.id,
         environmentId: activeEnvironmentId,
-        deploymentName: activeDeploymentName,
+        deploymentName: targetDeployment,
         action,
         expected,
         idempotencyKey: `${key.current}-${action}`,
       });
-      await invalidateMethods(client, ["GetRuntimeStatus", "ListDeployments", "GetApplication", "ListApplicationEnvironments"]);
+      await invalidateMethods(client, [
+        "GetRuntimeStatus",
+        "ListDeployments",
+        "GetApplication",
+        "ListApplicationEnvironments",
+        "ListApplicationDeployments",
+        "ListRuntimePods",
+      ]);
       toast.success(`已受理「${label}${app.name}」操作，请结合运行观察确认生效`);
       onClose();
     } catch (reason) {
@@ -2511,7 +2512,14 @@ function RollbackModal({
         expected: data.expected,
         idempotencyKey: data.key,
       });
-      await invalidateMethods(client, ["GetRuntimeStatus", "ListDeployments", "GetApplication", "ListApplicationEnvironments"]);
+      await invalidateMethods(client, [
+        "GetRuntimeStatus",
+        "ListDeployments",
+        "GetApplication",
+        "ListApplicationEnvironments",
+        "ListApplicationDeployments",
+        "ListRuntimePods",
+      ]);
       toast.success("回滚操作已受理，正在恢复目标版本");
       onClose();
     } catch (reason) {

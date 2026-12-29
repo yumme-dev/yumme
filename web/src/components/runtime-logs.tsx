@@ -14,7 +14,7 @@ import {
 import { toast } from "sonner";
 import type { RuntimePod } from "../gen/platform/v1/deployment_pb";
 import { useApplication, useApplicationDeployment, useApplicationEnvironment } from "../pages/workspaces";
-import { errorMessage, formatTime } from "../lib/platform";
+import { can, errorMessage, formatTime } from "../lib/platform";
 import {
   formatLogClock,
   parseRuntimeLogLines,
@@ -27,6 +27,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Empty, Loading, Notice } from "./console-kit";
+import { PodContextBar } from "./runtime-pods";
 
 function highlightText(text: string, term: string) {
   if (!term) return text;
@@ -50,16 +51,26 @@ function formatPodHint(pod: RuntimePod): string {
 
 // On-demand container runtime logs fetched directly from cluster pods/log.
 // `selectedPod`/`onSelectPod` form a controlled/uncontrolled hybrid: when the page owns the
-// pod selection (cross-tab linking from the pod table), the card follows the prop and
-// reports changes back; without the props it keeps the original local-only behavior.
+// pod selection (shared with Terminal and the upper pod table), the card follows the prop and
+// reports changes back; when `livePods` is supplied, it renders the shared PodContextBar.
 export function RuntimeLogsCard({
   allowFollow,
   selectedPod,
   onSelectPod,
+  livePods,
+  podColorMap,
+  onOpenEvents,
+  onOpenDetail,
+  onSwitchToTerminal,
 }: {
   allowFollow: boolean;
   selectedPod?: string;
   onSelectPod?: (name: string) => void;
+  livePods?: readonly RuntimePod[];
+  podColorMap?: ReadonlyMap<string, string>;
+  onOpenEvents?: (pod: RuntimePod) => void;
+  onOpenDetail?: (pod: RuntimePod) => void;
+  onSwitchToTerminal?: (podName: string) => void;
 }) {
   const app = useApplication();
   const { activeEnvironmentId } = useApplicationEnvironment();
@@ -96,7 +107,20 @@ export function RuntimeLogsCard({
     { follow: following },
   );
 
-  const pods = query.data?.pods ?? [];
+  // Merge rich live pods with any pods returned by GetRuntimeLogs so IP/node/status stay populated.
+  const pods = useMemo(() => {
+    const queryPods = query.data?.pods ?? [];
+    if (!livePods || livePods.length === 0) return queryPods;
+    const byName = new Map<string, RuntimePod>();
+    for (const pod of livePods) {
+      if (pod.name) byName.set(pod.name, pod);
+    }
+    for (const pod of queryPods) {
+      if (pod.name && !byName.has(pod.name)) byName.set(pod.name, pod);
+    }
+    return [...byName.values()];
+  }, [livePods, query.data?.pods]);
+  const showContextBar = Boolean(livePods) && pods.length > 0;
   const activePodName = podName || query.data?.podName || pods[0]?.name || "";
   const lines = useMemo(
     () => (query.data?.content ? parseRuntimeLogLines(query.data.content) : []),
@@ -239,7 +263,23 @@ export function RuntimeLogsCard({
         </div>
       </div>
 
-      {/* Compact filter toolbar: search, level chips, pod selector, and tail-line selector */}
+      {showContextBar && (
+        <PodContextBar
+          mode="logs"
+          pods={pods}
+          selectedPodName={activePodName}
+          podColorMap={podColorMap}
+          canReadLogs={can(app, "logs:read")}
+          canExec={can(app, "runtime:write")}
+          selectorLabel="选择 Pod"
+          onSelectPod={choosePod}
+          onOpenEvents={onOpenEvents}
+          onOpenDetail={onOpenDetail}
+          onCrossSwitch={onSwitchToTerminal}
+        />
+      )}
+
+      {/* Compact filter toolbar: search, level chips, optional standalone pod selector, and tail-line selector */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-0 flex-1 sm:max-w-xs">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -296,7 +336,7 @@ export function RuntimeLogsCard({
             );
           })}
         </div>
-        {pods.length > 0 && (
+        {!showContextBar && pods.length > 0 && (
           <Select value={activePodName} onValueChange={choosePod}>
             <SelectTrigger aria-label="选择 Pod" className="h-8 w-auto min-w-[10rem] max-w-[20rem] text-xs">
               <SelectValue placeholder="选择 Pod" />
