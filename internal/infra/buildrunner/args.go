@@ -12,7 +12,106 @@ import (
 // ValidateBuildArgs限制buildctl的受支持子集；不允许用户注入addr/entitlement/cache/ssh/executor。
 // 参数仍是数组，即使普通build-arg含空格/分号也不会作为Shell执行。
 // 两种构建方式各有固定形态：dockerfile.v0 构建 Dockerfile，gateway.v0 只用于固定的 Railpack 前端。
+
+// BuildKit registry cache modes: off/empty disables caching, min caches only
+// the final stage, max caches every layer.
+const (
+	CacheModeOff = "off"
+	CacheModeMin = "min"
+	CacheModeMax = "max"
+)
+
 func ValidateBuildArgs(args []string) error { return validateBuildArgs(args, fixedPaths()) }
+
+// RegistryCacheRef derives the BuildKit registry cache reference for one
+// output image tag on one platform: the cache image shares the output
+// repository and pins the architecture in the tag, e.g.
+// registry.example/team/app:build-1 on linux/arm64 becomes
+// registry.example/team/app:buildcache-arm64.
+func RegistryCacheRef(imageRef, targetPlatform string) (string, error) {
+	_, arch, ok := platform.Parse(targetPlatform)
+	if !ok {
+		return "", fmt.Errorf("%w: 缓存目标平台不受支持", ErrInvalid)
+	}
+	lastColon, lastSlash := strings.LastIndex(imageRef, ":"), strings.LastIndex(imageRef, "/")
+	repo := ""
+	if lastColon > lastSlash {
+		repo = imageRef[:lastColon]
+	}
+	if imageRef == "" || strings.ContainsAny(imageRef, " \t\r\n,@;") || strings.ContainsFunc(imageRef, func(r rune) bool { return r < 0x20 || r == 0x7f }) ||
+		lastColon <= lastSlash || strings.HasSuffix(imageRef, ":latest") || repo == "" || strings.HasSuffix(repo, "/") {
+		return "", fmt.Errorf("%w: 输出镜像引用不能派生注册表缓存引用", ErrInvalid)
+	}
+	return repo + ":buildcache-" + arch, nil
+}
+
+// BuildCacheArgs returns the buildctl registry cache flags for the requested
+// mode: nil for empty/off, otherwise a matched --import-cache/--export-cache
+// pair pinned to the derived cache reference. Any other mode is rejected.
+func BuildCacheArgs(imageRef, targetPlatform, cacheMode string) ([]string, error) {
+	switch cacheMode {
+	case "", CacheModeOff:
+		return nil, nil
+	case CacheModeMin, CacheModeMax:
+		ref, err := RegistryCacheRef(imageRef, targetPlatform)
+		if err != nil {
+			return nil, err
+		}
+		return []string{
+			"--import-cache=type=registry,ref=" + ref,
+			"--export-cache=type=registry,ref=" + ref + ",mode=" + cacheMode,
+		}, nil
+	default:
+		return nil, fmt.Errorf("%w: 不支持的缓存模式 %q", ErrInvalid, cacheMode)
+	}
+}
+
+// parseImportCacheValue strictly parses a --import-cache value: it must be
+// exactly the two-part form type=registry,ref=<ref> with no whitespace or @ in
+// the ref; any other key (mode, ignore-error, ...) is rejected.
+func parseImportCacheValue(value string) (string, bool) {
+	parts := strings.Split(value, ",")
+	if len(parts) != 2 || parts[0] != "type=registry" || !strings.HasPrefix(parts[1], "ref=") {
+		return "", false
+	}
+	ref := strings.TrimPrefix(parts[1], "ref=")
+	if ref == "" || strings.ContainsAny(ref, " \t\r\n\v\f@;") {
+		return "", false
+	}
+	return ref, true
+}
+
+// parseExportCacheValue strictly parses a --export-cache value: it must be
+// exactly the three-part form type=registry,ref=<ref>,mode=min|max; mode=off,
+// mode=inline or any extra key is rejected.
+func parseExportCacheValue(value string) (string, bool) {
+	parts := strings.Split(value, ",")
+	if len(parts) != 3 || parts[0] != "type=registry" || !strings.HasPrefix(parts[1], "ref=") || !strings.HasPrefix(parts[2], "mode=") {
+		return "", false
+	}
+	ref := strings.TrimPrefix(parts[1], "ref=")
+	mode := strings.TrimPrefix(parts[2], "mode=")
+	if ref == "" || strings.ContainsAny(ref, " \t\r\n\v\f@;") || (mode != CacheModeMin && mode != CacheModeMax) {
+		return "", false
+	}
+	return ref, true
+}
+
+// validateCachePair requires --import-cache/--export-cache to appear as a
+// matched pair whose refs both equal the cache reference derived from this
+// invocation's own --output image and --opt platform: cross-repo caches,
+// wrong arch tags, @digest pins or any injected shape fail the equality and
+// are rejected.
+func validateCachePair(importRef, exportRef, outputImage, platformOpt string) error {
+	if importRef == "" && exportRef == "" {
+		return nil
+	}
+	wantRef, err := RegistryCacheRef(outputImage, platformOpt)
+	if err != nil || importRef == "" || exportRef == "" || importRef != wantRef || exportRef != wantRef {
+		return fmt.Errorf("%w: import/export 缓存必须成对且 ref 与输出镜像和平台派生的缓存引用一致", ErrInvalid)
+	}
+	return nil
+}
 
 // ValidateBuildArgsAt applies the same fixed buildctl subset to one build
 // attempt with isolated locations: the build context must stay inside
@@ -55,6 +154,7 @@ func validateRailpackBuildArgs(args []string, p paths) error {
 	secrets := map[string]bool{}
 	secretFiles := map[string]bool{}
 	contextPath, planDir := "", ""
+	importCacheRef, exportCacheRef, outputImage, platformOpt := "", "", "", ""
 	for _, arg := range args[1:] {
 		if len(arg) > 16384 || strings.ContainsRune(arg, 0) {
 			return ErrInvalid
@@ -112,6 +212,7 @@ func validateRailpackBuildArgs(args []string, p paths) error {
 				if !platform.Supported(val) {
 					return ErrInvalid
 				}
+				platformOpt = val
 			case "build-arg:secrets-hash":
 				if !digestHexPattern.MatchString(val) {
 					return ErrInvalid
@@ -135,6 +236,21 @@ func validateRailpackBuildArgs(args []string, p paths) error {
 			if strings.ContainsAny(image, " \t\r\n,@;") || strings.LastIndex(image, ":") <= strings.LastIndex(image, "/") || strings.HasSuffix(image, ":latest") {
 				return ErrInvalid
 			}
+			outputImage = image
+		case "--import-cache":
+			ref, ok := parseImportCacheValue(value)
+			if !ok || unique[key] {
+				return ErrInvalid
+			}
+			unique[key] = true
+			importCacheRef = ref
+		case "--export-cache":
+			ref, ok := parseExportCacheValue(value)
+			if !ok || unique[key] {
+				return ErrInvalid
+			}
+			unique[key] = true
+			exportCacheRef = ref
 		case "--secret":
 			parts := strings.Split(value, ",")
 			if len(parts) != 2 || !strings.HasPrefix(parts[0], "id=") || !strings.HasPrefix(parts[1], "src=") {
@@ -160,7 +276,7 @@ func validateRailpackBuildArgs(args []string, p paths) error {
 	if contextPath == "" || planDir == "" {
 		return ErrInvalid
 	}
-	return nil
+	return validateCachePair(importCacheRef, exportCacheRef, outputImage, platformOpt)
 }
 
 // validMountFile 判断 Railpack 挂载文件名：构建密钥 secret-<序号>，非敏感构建参数 arg-<序号>。
@@ -180,6 +296,7 @@ func validateDockerfileBuildArgs(args []string, p paths) error {
 	secrets := map[string]bool{}
 	secretFiles := map[string]bool{}
 	contextPath, dockerfileDir, filename := "", "", ""
+	importCacheRef, exportCacheRef, outputImage, platformOpt := "", "", "", ""
 	for _, arg := range args[1:] {
 		if len(arg) > 16384 || strings.ContainsRune(arg, 0) {
 			return ErrInvalid
@@ -235,6 +352,7 @@ func validateDockerfileBuildArgs(args []string, p paths) error {
 					return ErrInvalid
 				}
 				unique[kind] = true
+				platformOpt = val
 			case kind == "target":
 				if !identifierPattern.MatchString(val) || unique[kind] {
 					return ErrInvalid
@@ -260,6 +378,21 @@ func validateDockerfileBuildArgs(args []string, p paths) error {
 			if strings.ContainsAny(image, " \t\r\n,@;") || strings.LastIndex(image, ":") <= strings.LastIndex(image, "/") || strings.HasSuffix(image, ":latest") {
 				return ErrInvalid
 			}
+			outputImage = image
+		case "--import-cache":
+			ref, ok := parseImportCacheValue(value)
+			if !ok || unique[key] {
+				return ErrInvalid
+			}
+			unique[key] = true
+			importCacheRef = ref
+		case "--export-cache":
+			ref, ok := parseExportCacheValue(value)
+			if !ok || unique[key] {
+				return ErrInvalid
+			}
+			unique[key] = true
+			exportCacheRef = ref
 		case "--secret":
 			parts := strings.Split(value, ",")
 			if len(parts) != 2 || !strings.HasPrefix(parts[0], "id=") || !strings.HasPrefix(parts[1], "src=") {
@@ -286,5 +419,5 @@ func validateDockerfileBuildArgs(args []string, p paths) error {
 	if contextPath == "" || dockerfileDir == "" || filename == "" || dockerfileDir != contextPath && !strings.HasPrefix(dockerfileDir, contextPath+string(filepath.Separator)) {
 		return ErrInvalid
 	}
-	return nil
+	return validateCachePair(importCacheRef, exportCacheRef, outputImage, platformOpt)
 }

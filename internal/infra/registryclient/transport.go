@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/yumme-dev/yumme/internal/lib/netguard"
 )
 
 type guardTransport struct {
@@ -16,6 +18,10 @@ type guardTransport struct {
 	allowPrivate bool
 	maxBytes     int64
 	inner        http.RoundTripper
+	// policy decides cross-host blob redirect targets; redirects is the
+	// dedicated credential-free redirect client.
+	policy    *netguard.Policy
+	redirects *http.Client
 }
 
 func (g *guardTransport) safeIP(ip net.IP) bool {
@@ -74,10 +80,8 @@ func (g *guardTransport) RoundTrip(request *http.Request) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
-	// 禁止所有重定向，避免认证 realm 或 blob redirect 携凭据跳到不同服务。
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		_ = response.Body.Close()
-		return nil, ErrUnsafeTarget
+		return g.redirectResponse(request, response)
 	}
 	if response.ContentLength > g.maxBytes {
 		_ = response.Body.Close()
