@@ -582,3 +582,9 @@ func (h *DeploymentHandler) GetRuntimeMetrics(ctx context.Context, r *connect.Re
 	}
 	return connect.NewResponse(response), nil
 }
+
+// TriggerCronJob is declared in v0.4.0 but not wired yet; the bridge fails
+// closed so no client path can reach half-built logic.
+func (h *DeploymentHandler) TriggerCronJob(ctx context.Context, req *connect.Request[platformv1.TriggerCronJobRequest]) (*connect.Response[platformv1.TriggerCronJobResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+}

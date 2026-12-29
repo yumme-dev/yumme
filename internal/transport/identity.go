@@ -307,3 +307,21 @@ func (h *IdentityHandler) CreatePasswordReset(ctx context.Context, req *connect.
 	}
 	return connect.NewResponse(&platformv1.CreatePasswordResetResponse{Token: plain}), nil
 }
+
+// TOTP two-factor RPCs are declared in v0.4.0 but not wired yet; every
+// bridge fails closed so no client path can reach half-built logic.
+func (h *IdentityHandler) VerifyLoginTOTP(ctx context.Context, req *connect.Request[platformv1.VerifyLoginTOTPRequest]) (*connect.Response[platformv1.VerifyLoginTOTPResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+}
+func (h *IdentityHandler) BeginTOTPSetup(ctx context.Context, req *connect.Request[platformv1.BeginTOTPSetupRequest]) (*connect.Response[platformv1.BeginTOTPSetupResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+}
+func (h *IdentityHandler) ConfirmTOTPSetup(ctx context.Context, req *connect.Request[platformv1.ConfirmTOTPSetupRequest]) (*connect.Response[platformv1.ConfirmTOTPSetupResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+}
+func (h *IdentityHandler) DisableTOTP(ctx context.Context, req *connect.Request[platformv1.DisableTOTPRequest]) (*connect.Response[platformv1.DisableTOTPResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+}
+func (h *IdentityHandler) ResetUserTOTP(ctx context.Context, req *connect.Request[platformv1.ResetUserTOTPRequest]) (*connect.Response[platformv1.ResetUserTOTPResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+}

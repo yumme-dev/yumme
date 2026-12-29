@@ -167,6 +167,7 @@ type BuildOverrides struct {
 	Target        *string                `protobuf:"bytes,3,opt,name=target,proto3,oneof" json:"target,omitempty"`
 	Args          map[string]string      `protobuf:"bytes,4,rep,name=args,proto3" json:"args,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	SecretRefs    []*BuildSecretRef      `protobuf:"bytes,5,rep,name=secret_refs,json=secretRefs,proto3" json:"secret_refs,omitempty"`
+	DisableCache  *bool                  `protobuf:"varint,6,opt,name=disable_cache,json=disableCache,proto3,oneof" json:"disable_cache,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -234,6 +235,13 @@ func (x *BuildOverrides) GetSecretRefs() []*BuildSecretRef {
 		return x.SecretRefs
 	}
 	return nil
+}
+
+func (x *BuildOverrides) GetDisableCache() bool {
+	if x != nil && x.DisableCache != nil {
+		return *x.DisableCache
+	}
+	return false
 }
 
 type Artifact struct {
@@ -703,8 +711,11 @@ type BuildInput struct {
 	ExpectedServingRelease    string                 `protobuf:"bytes,8,opt,name=expected_serving_release,json=expectedServingRelease,proto3" json:"expected_serving_release,omitempty"`
 	ExpectedRuntimeGeneration *int64                 `protobuf:"varint,9,opt,name=expected_runtime_generation,json=expectedRuntimeGeneration,proto3,oneof" json:"expected_runtime_generation,omitempty"`
 	// Optional Git provenance recorded alongside snapshot builds (e.g. CLI auto-detection).
-	GitBranch     string `protobuf:"bytes,10,opt,name=git_branch,json=gitBranch,proto3" json:"git_branch,omitempty"`
-	GitCommitSha  string `protobuf:"bytes,11,opt,name=git_commit_sha,json=gitCommitSha,proto3" json:"git_commit_sha,omitempty"`
+	GitBranch    string `protobuf:"bytes,10,opt,name=git_branch,json=gitBranch,proto3" json:"git_branch,omitempty"`
+	GitCommitSha string `protobuf:"bytes,11,opt,name=git_commit_sha,json=gitCommitSha,proto3" json:"git_commit_sha,omitempty"`
+	// Skip BuildKit cache for this single build (troubleshooting only); the
+	// target registry itself always comes from the environment binding.
+	DisableCache  *bool `protobuf:"varint,12,opt,name=disable_cache,json=disableCache,proto3,oneof" json:"disable_cache,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -814,6 +825,13 @@ func (x *BuildInput) GetGitCommitSha() string {
 		return x.GitCommitSha
 	}
 	return ""
+}
+
+func (x *BuildInput) GetDisableCache() bool {
+	if x != nil && x.DisableCache != nil {
+		return *x.DisableCache
+	}
+	return false
 }
 
 type GetBuildConfigRequest struct {
@@ -1920,7 +1938,7 @@ const file_platform_v1_build_proto_rawDesc = "" +
 	"\x06method\x18\x06 \x01(\tR\x06method\x1a7\n" +
 	"\tArgsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xc9\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x85\x03\n" +
 	"\x0eBuildOverrides\x12#\n" +
 	"\n" +
 	"dockerfile\x18\x01 \x01(\tH\x00R\n" +
@@ -1929,14 +1947,16 @@ const file_platform_v1_build_proto_rawDesc = "" +
 	"\x06target\x18\x03 \x01(\tH\x02R\x06target\x88\x01\x01\x129\n" +
 	"\x04args\x18\x04 \x03(\v2%.platform.v1.BuildOverrides.ArgsEntryR\x04args\x12<\n" +
 	"\vsecret_refs\x18\x05 \x03(\v2\x1b.platform.v1.BuildSecretRefR\n" +
-	"secretRefs\x1a7\n" +
+	"secretRefs\x12(\n" +
+	"\rdisable_cache\x18\x06 \x01(\bH\x03R\fdisableCache\x88\x01\x01\x1a7\n" +
 	"\tArgsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\r\n" +
 	"\v_dockerfileB\n" +
 	"\n" +
 	"\b_contextB\t\n" +
-	"\a_target\"\xd8\x01\n" +
+	"\a_targetB\x10\n" +
+	"\x0e_disable_cache\"\xd8\x01\n" +
 	"\bArtifact\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vregistry_id\x18\x02 \x01(\tR\n" +
@@ -2001,7 +2021,7 @@ const file_platform_v1_build_proto_rawDesc = "" +
 	"\vauto_deploy\x18\x06 \x01(\bR\n" +
 	"autoDeploy\x12;\n" +
 	"\x17runtime_config_revision\x18\a \x01(\x03H\x00R\x15runtimeConfigRevision\x88\x01\x01B\x1a\n" +
-	"\x18_runtime_config_revision\"\xbe\x04\n" +
+	"\x18_runtime_config_revision\"\xfa\x04\n" +
 	"\n" +
 	"BuildInput\x12,\n" +
 	"\x12source_snapshot_id\x18\x01 \x01(\tR\x10sourceSnapshotId\x12'\n" +
@@ -2017,8 +2037,10 @@ const file_platform_v1_build_proto_rawDesc = "" +
 	"\n" +
 	"git_branch\x18\n" +
 	" \x01(\tR\tgitBranch\x12$\n" +
-	"\x0egit_commit_sha\x18\v \x01(\tR\fgitCommitShaB\x1e\n" +
-	"\x1c_expected_runtime_generation\"a\n" +
+	"\x0egit_commit_sha\x18\v \x01(\tR\fgitCommitSha\x12(\n" +
+	"\rdisable_cache\x18\f \x01(\bH\x01R\fdisableCache\x88\x01\x01B\x1e\n" +
+	"\x1c_expected_runtime_generationB\x10\n" +
+	"\x0e_disable_cache\"a\n" +
 	"\x15GetBuildConfigRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\"f\n" +

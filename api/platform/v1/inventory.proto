@@ -30,6 +30,13 @@ service InventoryService {
   rpc ReadSystemComponentLogs(ReadSystemComponentLogsRequest) returns (ReadSystemComponentLogsResponse);
   // Prune BuildKit build cache on one cluster machine or all Ready BuildKit nodes (global admin only).
   rpc PruneBuildCache(PruneBuildCacheRequest) returns (PruneBuildCacheResponse);
+  // Delete one registry after the caller proves it has no remaining dependents
+  // (global admin only); registries with historical artifacts keep rollback by
+  // disabling instead.
+  rpc DeleteRegistry(DeleteRegistryRequest) returns (DeleteRegistryResponse);
+  // Time-series usage points (CPU / memory / disk / network RX-TX) for one
+  // cluster machine over a fixed retention window ("1h" | "6h" | "24h" | "7d").
+  rpc GetClusterNodeMetrics(GetClusterNodeMetricsRequest) returns (GetClusterNodeMetricsResponse);
   // Inspect current platform version and check whether a newer release is available (global admin only).
   rpc CheckPlatformUpgrade(CheckPlatformUpgradeRequest) returns (CheckPlatformUpgradeResponse);
   // Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
@@ -51,6 +58,11 @@ message Cluster {
 message RegistryConnection {
   string id = 1; string name = 2; string url = 3; string repository_prefix = 4; string status = 5;
   bool credential_configured = 6; int64 revision = 7; string verified_at = 8;
+  // BUILTIN | DOCKER_HUB | GHCR | HARBOR | ACR | CUSTOM; BUILTIN marks the
+  // built-in registry:2 and is mirrored by is_builtin.
+  string provider = 9; bool is_builtin = 10;
+  // BuildKit registry cache mode: off | min | max (single source of truth).
+  string cache_mode = 11;
 }
 message ExecutionResources { int64 cpu_millis = 1; int64 memory_mib = 2; }
 message ExecutionSummary {
@@ -75,9 +87,10 @@ message ListRegistriesRequest { int32 limit = 1; string cursor = 2; }
 message ListRegistriesResponse { repeated RegistryConnection registries = 1; string next_cursor = 2; }
 message GetRegistryRequest { string registry_id = 1; }
 message GetRegistryResponse { RegistryConnection registry = 1; }
-message CreateRegistryRequest { string name = 1; string url = 2; string repository_prefix = 3; string username = 4; string password = 5; }
+// provider is immutable after creation; is_builtin derives from provider == BUILTIN.
+message CreateRegistryRequest { string name = 1; string url = 2; string repository_prefix = 3; string username = 4; string password = 5; string provider = 6; string cache_mode = 7; }
 message CreateRegistryResponse { RegistryConnection registry = 1; }
-message UpdateRegistryRequest { string registry_id = 1; string name = 2; string url = 3; string repository_prefix = 4; string status = 5; int64 expected_revision = 6; optional string username = 7; optional string password = 8; }
+message UpdateRegistryRequest { string registry_id = 1; string name = 2; string url = 3; string repository_prefix = 4; string status = 5; int64 expected_revision = 6; optional string username = 7; optional string password = 8; string provider = 9; string cache_mode = 10; }
 message UpdateRegistryResponse { RegistryConnection registry = 1; }
 message ResolveExecutionRequest { string workspace_id = 1; string application_id = 2; int64 expected_policy_revision = 3; bool runtime = 4; string environment_id = 5; string deployment_name = 6; }
 message ResolveExecutionResponse { ExecutionSummary summary = 1; }
@@ -112,17 +125,39 @@ message ClusterMachine {
   string build_role = 12; int32 recommended_build_concurrency = 13;
   int32 build_concurrency_override = 14; int32 effective_build_concurrency = 15;
   int32 active_builds = 16; bool buildkit_ready = 17;
+  // Latest usage sample from the node metrics pipeline; unset when no data.
+  ClusterMachineUsage usage = 18;
+}
+// One CPU / memory / disk / network usage sample; sampled_at marks the point
+// time (RFC3339) and doubles as the idempotency key for worker reports.
+message ClusterMachineUsage {
+  double cpu_utilization = 1; // percent 0-100
+  int64 memory_used_bytes = 2;
+  int64 memory_capacity_bytes = 3;
+  int64 disk_used_bytes = 4;
+  int64 disk_capacity_bytes = 5;
+  int64 network_rx_bytes_per_sec = 6;
+  int64 network_tx_bytes_per_sec = 7;
+  string sampled_at = 8;
 }
 message ConfigureClusterMachineBuildRequest {
   string machine_name = 1;
   string build_role = 2;
   string concurrency_mode = 3;
   int32 manual_concurrency = 4;
+  // Owning cluster of the machine; empty resolves to the default cluster.
+  string cluster_id = 5;
+  // UID precondition: rejected when it no longer matches the live node,
+  // guarding against same-name node replacement.
+  string expected_node_uid = 6;
 }
 message ConfigureClusterMachineBuildResponse {
   ClusterMachine machine = 1;
 }
-message ListClusterMachinesRequest {}
+message ListClusterMachinesRequest {
+  // Owning cluster; empty resolves to the default cluster.
+  string cluster_id = 1;
+}
 message ListClusterMachinesResponse {
   repeated ClusterMachine machines = 1;
   string observed_at = 2;
@@ -164,6 +199,11 @@ message ReadSystemComponentLogsResponse {
 message PruneBuildCacheRequest {
   string machine_name = 1;
   bool all = 2;
+  // Owning cluster of the machine(s); empty resolves to the default cluster.
+  string cluster_id = 3;
+  // UID precondition for the single-machine path; see
+  // ConfigureClusterMachineBuildRequest.expected_node_uid.
+  string expected_node_uid = 4;
 }
 message BuildCachePruneTarget {
   string machine_name = 1;
@@ -175,6 +215,20 @@ message BuildCachePruneTarget {
 message PruneBuildCacheResponse {
   repeated BuildCachePruneTarget results = 1;
   int64 total_reclaimed_bytes = 2;
+}
+message DeleteRegistryRequest {
+  string registry_id = 1;
+  int64 expected_revision = 2;
+}
+message DeleteRegistryResponse {}
+message GetClusterNodeMetricsRequest {
+  string cluster_id = 1;
+  string machine_name = 2;
+  // Retention window selector: "1h" | "6h" | "24h" | "7d".
+  string window = 3;
+}
+message GetClusterNodeMetricsResponse {
+  repeated ClusterMachineUsage points = 1;
 }
 message CheckPlatformUpgradeRequest {
   bool force_refresh = 1;

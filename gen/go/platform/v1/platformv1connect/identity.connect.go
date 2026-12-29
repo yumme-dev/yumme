@@ -70,6 +70,21 @@ const (
 	// IdentityServiceCreatePasswordResetProcedure is the fully-qualified name of the IdentityService's
 	// CreatePasswordReset RPC.
 	IdentityServiceCreatePasswordResetProcedure = "/platform.v1.IdentityService/CreatePasswordReset"
+	// IdentityServiceVerifyLoginTOTPProcedure is the fully-qualified name of the IdentityService's
+	// VerifyLoginTOTP RPC.
+	IdentityServiceVerifyLoginTOTPProcedure = "/platform.v1.IdentityService/VerifyLoginTOTP"
+	// IdentityServiceBeginTOTPSetupProcedure is the fully-qualified name of the IdentityService's
+	// BeginTOTPSetup RPC.
+	IdentityServiceBeginTOTPSetupProcedure = "/platform.v1.IdentityService/BeginTOTPSetup"
+	// IdentityServiceConfirmTOTPSetupProcedure is the fully-qualified name of the IdentityService's
+	// ConfirmTOTPSetup RPC.
+	IdentityServiceConfirmTOTPSetupProcedure = "/platform.v1.IdentityService/ConfirmTOTPSetup"
+	// IdentityServiceDisableTOTPProcedure is the fully-qualified name of the IdentityService's
+	// DisableTOTP RPC.
+	IdentityServiceDisableTOTPProcedure = "/platform.v1.IdentityService/DisableTOTP"
+	// IdentityServiceResetUserTOTPProcedure is the fully-qualified name of the IdentityService's
+	// ResetUserTOTP RPC.
+	IdentityServiceResetUserTOTPProcedure = "/platform.v1.IdentityService/ResetUserTOTP"
 )
 
 // IdentityServiceClient is a client for the platform.v1.IdentityService service.
@@ -87,6 +102,15 @@ type IdentityServiceClient interface {
 	SetUserStatus(context.Context, *connect.Request[v1.SetUserStatusRequest]) (*connect.Response[v1.SetUserStatusResponse], error)
 	SetUserInstanceAdmin(context.Context, *connect.Request[v1.SetUserInstanceAdminRequest]) (*connect.Response[v1.SetUserInstanceAdminResponse], error)
 	CreatePasswordReset(context.Context, *connect.Request[v1.CreatePasswordResetRequest]) (*connect.Response[v1.CreatePasswordResetResponse], error)
+	// Local-account TOTP two-factor login and self-service setup; all five
+	// RPCs reject Bearer-token access and require a browser session with CSRF.
+	VerifyLoginTOTP(context.Context, *connect.Request[v1.VerifyLoginTOTPRequest]) (*connect.Response[v1.VerifyLoginTOTPResponse], error)
+	BeginTOTPSetup(context.Context, *connect.Request[v1.BeginTOTPSetupRequest]) (*connect.Response[v1.BeginTOTPSetupResponse], error)
+	ConfirmTOTPSetup(context.Context, *connect.Request[v1.ConfirmTOTPSetupRequest]) (*connect.Response[v1.ConfirmTOTPSetupResponse], error)
+	DisableTOTP(context.Context, *connect.Request[v1.DisableTOTPRequest]) (*connect.Response[v1.DisableTOTPResponse], error)
+	// Break-glass reset by a global administrator after re-verifying the
+	// caller's own password; advances the target user's auth_version.
+	ResetUserTOTP(context.Context, *connect.Request[v1.ResetUserTOTPRequest]) (*connect.Response[v1.ResetUserTOTPResponse], error)
 }
 
 // NewIdentityServiceClient constructs a client for the platform.v1.IdentityService service. By
@@ -178,6 +202,36 @@ func NewIdentityServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(identityServiceMethods.ByName("CreatePasswordReset")),
 			connect.WithClientOptions(opts...),
 		),
+		verifyLoginTOTP: connect.NewClient[v1.VerifyLoginTOTPRequest, v1.VerifyLoginTOTPResponse](
+			httpClient,
+			baseURL+IdentityServiceVerifyLoginTOTPProcedure,
+			connect.WithSchema(identityServiceMethods.ByName("VerifyLoginTOTP")),
+			connect.WithClientOptions(opts...),
+		),
+		beginTOTPSetup: connect.NewClient[v1.BeginTOTPSetupRequest, v1.BeginTOTPSetupResponse](
+			httpClient,
+			baseURL+IdentityServiceBeginTOTPSetupProcedure,
+			connect.WithSchema(identityServiceMethods.ByName("BeginTOTPSetup")),
+			connect.WithClientOptions(opts...),
+		),
+		confirmTOTPSetup: connect.NewClient[v1.ConfirmTOTPSetupRequest, v1.ConfirmTOTPSetupResponse](
+			httpClient,
+			baseURL+IdentityServiceConfirmTOTPSetupProcedure,
+			connect.WithSchema(identityServiceMethods.ByName("ConfirmTOTPSetup")),
+			connect.WithClientOptions(opts...),
+		),
+		disableTOTP: connect.NewClient[v1.DisableTOTPRequest, v1.DisableTOTPResponse](
+			httpClient,
+			baseURL+IdentityServiceDisableTOTPProcedure,
+			connect.WithSchema(identityServiceMethods.ByName("DisableTOTP")),
+			connect.WithClientOptions(opts...),
+		),
+		resetUserTOTP: connect.NewClient[v1.ResetUserTOTPRequest, v1.ResetUserTOTPResponse](
+			httpClient,
+			baseURL+IdentityServiceResetUserTOTPProcedure,
+			connect.WithSchema(identityServiceMethods.ByName("ResetUserTOTP")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -196,6 +250,11 @@ type identityServiceClient struct {
 	setUserStatus         *connect.Client[v1.SetUserStatusRequest, v1.SetUserStatusResponse]
 	setUserInstanceAdmin  *connect.Client[v1.SetUserInstanceAdminRequest, v1.SetUserInstanceAdminResponse]
 	createPasswordReset   *connect.Client[v1.CreatePasswordResetRequest, v1.CreatePasswordResetResponse]
+	verifyLoginTOTP       *connect.Client[v1.VerifyLoginTOTPRequest, v1.VerifyLoginTOTPResponse]
+	beginTOTPSetup        *connect.Client[v1.BeginTOTPSetupRequest, v1.BeginTOTPSetupResponse]
+	confirmTOTPSetup      *connect.Client[v1.ConfirmTOTPSetupRequest, v1.ConfirmTOTPSetupResponse]
+	disableTOTP           *connect.Client[v1.DisableTOTPRequest, v1.DisableTOTPResponse]
+	resetUserTOTP         *connect.Client[v1.ResetUserTOTPRequest, v1.ResetUserTOTPResponse]
 }
 
 // GetSession calls platform.v1.IdentityService.GetSession.
@@ -263,6 +322,31 @@ func (c *identityServiceClient) CreatePasswordReset(ctx context.Context, req *co
 	return c.createPasswordReset.CallUnary(ctx, req)
 }
 
+// VerifyLoginTOTP calls platform.v1.IdentityService.VerifyLoginTOTP.
+func (c *identityServiceClient) VerifyLoginTOTP(ctx context.Context, req *connect.Request[v1.VerifyLoginTOTPRequest]) (*connect.Response[v1.VerifyLoginTOTPResponse], error) {
+	return c.verifyLoginTOTP.CallUnary(ctx, req)
+}
+
+// BeginTOTPSetup calls platform.v1.IdentityService.BeginTOTPSetup.
+func (c *identityServiceClient) BeginTOTPSetup(ctx context.Context, req *connect.Request[v1.BeginTOTPSetupRequest]) (*connect.Response[v1.BeginTOTPSetupResponse], error) {
+	return c.beginTOTPSetup.CallUnary(ctx, req)
+}
+
+// ConfirmTOTPSetup calls platform.v1.IdentityService.ConfirmTOTPSetup.
+func (c *identityServiceClient) ConfirmTOTPSetup(ctx context.Context, req *connect.Request[v1.ConfirmTOTPSetupRequest]) (*connect.Response[v1.ConfirmTOTPSetupResponse], error) {
+	return c.confirmTOTPSetup.CallUnary(ctx, req)
+}
+
+// DisableTOTP calls platform.v1.IdentityService.DisableTOTP.
+func (c *identityServiceClient) DisableTOTP(ctx context.Context, req *connect.Request[v1.DisableTOTPRequest]) (*connect.Response[v1.DisableTOTPResponse], error) {
+	return c.disableTOTP.CallUnary(ctx, req)
+}
+
+// ResetUserTOTP calls platform.v1.IdentityService.ResetUserTOTP.
+func (c *identityServiceClient) ResetUserTOTP(ctx context.Context, req *connect.Request[v1.ResetUserTOTPRequest]) (*connect.Response[v1.ResetUserTOTPResponse], error) {
+	return c.resetUserTOTP.CallUnary(ctx, req)
+}
+
 // IdentityServiceHandler is an implementation of the platform.v1.IdentityService service.
 type IdentityServiceHandler interface {
 	GetSession(context.Context, *connect.Request[v1.GetSessionRequest]) (*connect.Response[v1.GetSessionResponse], error)
@@ -278,6 +362,15 @@ type IdentityServiceHandler interface {
 	SetUserStatus(context.Context, *connect.Request[v1.SetUserStatusRequest]) (*connect.Response[v1.SetUserStatusResponse], error)
 	SetUserInstanceAdmin(context.Context, *connect.Request[v1.SetUserInstanceAdminRequest]) (*connect.Response[v1.SetUserInstanceAdminResponse], error)
 	CreatePasswordReset(context.Context, *connect.Request[v1.CreatePasswordResetRequest]) (*connect.Response[v1.CreatePasswordResetResponse], error)
+	// Local-account TOTP two-factor login and self-service setup; all five
+	// RPCs reject Bearer-token access and require a browser session with CSRF.
+	VerifyLoginTOTP(context.Context, *connect.Request[v1.VerifyLoginTOTPRequest]) (*connect.Response[v1.VerifyLoginTOTPResponse], error)
+	BeginTOTPSetup(context.Context, *connect.Request[v1.BeginTOTPSetupRequest]) (*connect.Response[v1.BeginTOTPSetupResponse], error)
+	ConfirmTOTPSetup(context.Context, *connect.Request[v1.ConfirmTOTPSetupRequest]) (*connect.Response[v1.ConfirmTOTPSetupResponse], error)
+	DisableTOTP(context.Context, *connect.Request[v1.DisableTOTPRequest]) (*connect.Response[v1.DisableTOTPResponse], error)
+	// Break-glass reset by a global administrator after re-verifying the
+	// caller's own password; advances the target user's auth_version.
+	ResetUserTOTP(context.Context, *connect.Request[v1.ResetUserTOTPRequest]) (*connect.Response[v1.ResetUserTOTPResponse], error)
 }
 
 // NewIdentityServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -365,6 +458,36 @@ func NewIdentityServiceHandler(svc IdentityServiceHandler, opts ...connect.Handl
 		connect.WithSchema(identityServiceMethods.ByName("CreatePasswordReset")),
 		connect.WithHandlerOptions(opts...),
 	)
+	identityServiceVerifyLoginTOTPHandler := connect.NewUnaryHandler(
+		IdentityServiceVerifyLoginTOTPProcedure,
+		svc.VerifyLoginTOTP,
+		connect.WithSchema(identityServiceMethods.ByName("VerifyLoginTOTP")),
+		connect.WithHandlerOptions(opts...),
+	)
+	identityServiceBeginTOTPSetupHandler := connect.NewUnaryHandler(
+		IdentityServiceBeginTOTPSetupProcedure,
+		svc.BeginTOTPSetup,
+		connect.WithSchema(identityServiceMethods.ByName("BeginTOTPSetup")),
+		connect.WithHandlerOptions(opts...),
+	)
+	identityServiceConfirmTOTPSetupHandler := connect.NewUnaryHandler(
+		IdentityServiceConfirmTOTPSetupProcedure,
+		svc.ConfirmTOTPSetup,
+		connect.WithSchema(identityServiceMethods.ByName("ConfirmTOTPSetup")),
+		connect.WithHandlerOptions(opts...),
+	)
+	identityServiceDisableTOTPHandler := connect.NewUnaryHandler(
+		IdentityServiceDisableTOTPProcedure,
+		svc.DisableTOTP,
+		connect.WithSchema(identityServiceMethods.ByName("DisableTOTP")),
+		connect.WithHandlerOptions(opts...),
+	)
+	identityServiceResetUserTOTPHandler := connect.NewUnaryHandler(
+		IdentityServiceResetUserTOTPProcedure,
+		svc.ResetUserTOTP,
+		connect.WithSchema(identityServiceMethods.ByName("ResetUserTOTP")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/platform.v1.IdentityService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case IdentityServiceGetSessionProcedure:
@@ -393,6 +516,16 @@ func NewIdentityServiceHandler(svc IdentityServiceHandler, opts ...connect.Handl
 			identityServiceSetUserInstanceAdminHandler.ServeHTTP(w, r)
 		case IdentityServiceCreatePasswordResetProcedure:
 			identityServiceCreatePasswordResetHandler.ServeHTTP(w, r)
+		case IdentityServiceVerifyLoginTOTPProcedure:
+			identityServiceVerifyLoginTOTPHandler.ServeHTTP(w, r)
+		case IdentityServiceBeginTOTPSetupProcedure:
+			identityServiceBeginTOTPSetupHandler.ServeHTTP(w, r)
+		case IdentityServiceConfirmTOTPSetupProcedure:
+			identityServiceConfirmTOTPSetupHandler.ServeHTTP(w, r)
+		case IdentityServiceDisableTOTPProcedure:
+			identityServiceDisableTOTPHandler.ServeHTTP(w, r)
+		case IdentityServiceResetUserTOTPProcedure:
+			identityServiceResetUserTOTPHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -452,4 +585,24 @@ func (UnimplementedIdentityServiceHandler) SetUserInstanceAdmin(context.Context,
 
 func (UnimplementedIdentityServiceHandler) CreatePasswordReset(context.Context, *connect.Request[v1.CreatePasswordResetRequest]) (*connect.Response[v1.CreatePasswordResetResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.IdentityService.CreatePasswordReset is not implemented"))
+}
+
+func (UnimplementedIdentityServiceHandler) VerifyLoginTOTP(context.Context, *connect.Request[v1.VerifyLoginTOTPRequest]) (*connect.Response[v1.VerifyLoginTOTPResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.IdentityService.VerifyLoginTOTP is not implemented"))
+}
+
+func (UnimplementedIdentityServiceHandler) BeginTOTPSetup(context.Context, *connect.Request[v1.BeginTOTPSetupRequest]) (*connect.Response[v1.BeginTOTPSetupResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.IdentityService.BeginTOTPSetup is not implemented"))
+}
+
+func (UnimplementedIdentityServiceHandler) ConfirmTOTPSetup(context.Context, *connect.Request[v1.ConfirmTOTPSetupRequest]) (*connect.Response[v1.ConfirmTOTPSetupResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.IdentityService.ConfirmTOTPSetup is not implemented"))
+}
+
+func (UnimplementedIdentityServiceHandler) DisableTOTP(context.Context, *connect.Request[v1.DisableTOTPRequest]) (*connect.Response[v1.DisableTOTPResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.IdentityService.DisableTOTP is not implemented"))
+}
+
+func (UnimplementedIdentityServiceHandler) ResetUserTOTP(context.Context, *connect.Request[v1.ResetUserTOTPRequest]) (*connect.Response[v1.ResetUserTOTPResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.IdentityService.ResetUserTOTP is not implemented"))
 }

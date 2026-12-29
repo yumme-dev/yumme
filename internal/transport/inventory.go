@@ -587,3 +587,13 @@ func (h *InventoryHandler) ConfigureClusterMachineBuild(ctx context.Context, r *
 	}
 	return connect.NewResponse(&platformv1.ConfigureClusterMachineBuildResponse{Machine: resp.GetMachine()}), nil
 }
+
+// DeleteRegistry and GetClusterNodeMetrics are declared in v0.4.0 but not
+// wired yet; every bridge fails closed so no client path can reach
+// half-built logic.
+func (h *InventoryHandler) DeleteRegistry(ctx context.Context, req *connect.Request[platformv1.DeleteRegistryRequest]) (*connect.Response[platformv1.DeleteRegistryResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+}
+func (h *InventoryHandler) GetClusterNodeMetrics(ctx context.Context, req *connect.Request[platformv1.GetClusterNodeMetricsRequest]) (*connect.Response[platformv1.GetClusterNodeMetricsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+}
