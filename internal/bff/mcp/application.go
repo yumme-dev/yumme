@@ -68,6 +68,11 @@ type appEnvironmentEnableInput struct {
 	EnvironmentID string `json:"environmentId" jsonschema:"目标部署环境 ID 或标识（slug）"`
 }
 
+type appEnvironmentDisableInput struct {
+	appTarget
+	EnvironmentID string `json:"environmentId" jsonschema:"目标部署环境 ID 或标识（slug）"`
+}
+
 type appDeploymentListInput struct {
 	appTarget
 	EnvironmentID string `json:"environmentId,omitempty" jsonschema:"可选部署环境 ID 或标识（slug）；留空使用默认环境"`
@@ -255,6 +260,15 @@ func registerApplicationTools(server *sdk.Server, s scope) {
 				return nil, failure(err)
 			}
 			return out, nil
+		})
+		typedTool(server, "app_environment_disable", "停用应用的指定部署环境绑定（保留域名后缀预留）；默认环境、含附加部署或仍有运行中负载的环境会被拒绝。", annotations(false, true, true, false), func(ctx context.Context, in appEnvironmentDisableInput) (any, *sdk.CallToolResult) {
+			if !validApp(in.appTarget) || !validID(in.EnvironmentID) {
+				return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")
+			}
+			if err := s.services.Applications.DisableEnvironment(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID); err != nil {
+				return nil, failure(err)
+			}
+			return map[string]any{"disabled": true, "applicationId": in.ApplicationID, "environmentId": in.EnvironmentID}, nil
 		})
 		typedTool(server, "app_deployments_list", "列出应用在指定部署环境下的全部部署槽位及其运行状态、最新配置版本与在途发布。", annotations(true, false, true, false), func(ctx context.Context, in appDeploymentListInput) (any, *sdk.CallToolResult) {
 			if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) {

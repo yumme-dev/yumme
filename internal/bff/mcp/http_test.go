@@ -88,6 +88,7 @@ type fakeApplications struct {
 	lastDeleteEnv          string
 	lastDeleteSlug         string
 	lastDeleteVolumes      bool
+	lastDisabledEnv        string
 }
 
 func (*fakeApplications) List(context.Context, authorization.Principal, string, int, string) (application.Page, error) {
@@ -131,6 +132,22 @@ func (*fakeApplications) Delete(context.Context, authorization.Principal, string
 func (*fakeApplications) DeleteVolumes(context.Context, authorization.Principal, string, string, int64, string) (string, error) {
 	return "DELETED", nil
 }
+func (f *fakeApplications) DisableEnvironment(_ context.Context, p authorization.Principal, _, _, env string) error {
+	// App-level deployment writes are role-gated in the domain kernel; the
+	// fixture has no membership model, so mirror fakeApplications.Create and
+	// deny non-admin principals.
+	if !p.InstanceAdmin {
+		return authorization.ErrDenied
+	}
+	if env == "env_missing" {
+		return authorization.ErrNotFound
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastDisabledEnv = env
+	return nil
+}
+
 func (*fakeApplications) ListMembers(context.Context, authorization.Principal, string, string, int, string) (application.MemberPage, error) {
 	return application.MemberPage{}, nil
 }
@@ -395,6 +412,55 @@ func (*fakeInventory) ListEnvironments(context.Context, authorization.Principal)
 		{ID: "env_prod", Slug: "prod", Name: "Production", DefaultClusterID: "cluster_1", DefaultClusterName: "cluster-1", Clusters: []inventory.EnvironmentClusterView{{ClusterID: "cluster_1", ClusterName: "cluster-1", IsDefault: true}}, IsDefault: true, SortOrder: 10, Revision: 1},
 		{ID: "env_staging", Slug: "staging", Name: "Staging", DefaultClusterID: "cluster_2", DefaultClusterName: "cluster-2", Clusters: []inventory.EnvironmentClusterView{{ClusterID: "cluster_2", ClusterName: "cluster-2", IsDefault: true}}, IsDefault: false, SortOrder: 20, Revision: 1},
 	}, nil
+}
+
+// requireInstanceAdmin mirrors inventory.RequireInstance: global administrator
+// membership plus platform:write scope.
+func requireInstanceAdmin(p authorization.Principal) error {
+	if !p.InstanceAdmin || !p.HasScope(authscope.ScopePlatformWrite) {
+		return authorization.ErrDenied
+	}
+	return nil
+}
+
+func (*fakeInventory) CreateEnvironment(_ context.Context, p authorization.Principal, input inventory.CreateEnvironmentInput) (inventory.EnvironmentView, error) {
+	if err := requireInstanceAdmin(p); err != nil {
+		return inventory.EnvironmentView{}, err
+	}
+	if input.Slug == "" {
+		return inventory.EnvironmentView{}, authorization.ErrInvalid
+	}
+	return inventory.EnvironmentView{ID: "env_" + input.Slug, Slug: input.Slug, Name: input.Name, DefaultClusterID: input.DefaultClusterID, RegistryID: input.RegistryID, Clusters: []inventory.EnvironmentClusterView{}, Revision: 1}, nil
+}
+
+func (*fakeInventory) UpdateEnvironment(_ context.Context, p authorization.Principal, id string, input inventory.UpdateEnvironmentInput) (inventory.EnvironmentView, error) {
+	if err := requireInstanceAdmin(p); err != nil {
+		return inventory.EnvironmentView{}, err
+	}
+	if id == "env_missing" {
+		return inventory.EnvironmentView{}, authorization.ErrNotFound
+	}
+	return inventory.EnvironmentView{ID: id, Name: input.Name, DefaultClusterID: input.DefaultClusterID, RegistryID: input.RegistryID, Clusters: []inventory.EnvironmentClusterView{}, Revision: input.ExpectedRevision + 1}, nil
+}
+
+func (*fakeInventory) DeleteEnvironment(_ context.Context, p authorization.Principal, id string) error {
+	if err := requireInstanceAdmin(p); err != nil {
+		return err
+	}
+	if id == "env_referenced" {
+		return authorization.ErrConflict
+	}
+	return nil
+}
+
+func (*fakeInventory) SetDefaultEnvironment(_ context.Context, p authorization.Principal, id string) (inventory.EnvironmentView, error) {
+	if err := requireInstanceAdmin(p); err != nil {
+		return inventory.EnvironmentView{}, err
+	}
+	if id == "env_missing" {
+		return inventory.EnvironmentView{}, authorization.ErrNotFound
+	}
+	return inventory.EnvironmentView{ID: id, Slug: id, IsDefault: true, Revision: 2}, nil
 }
 
 // fakeDeployments records deployment-slot scoped calls and promotes releases for MCP unit tests.
@@ -874,6 +940,22 @@ func (f *fakeSources) GetSnapshot(_ context.Context, _ authorization.Principal, 
 	return v, nil
 }
 
+func (f *fakeSources) ListSnapshots(_ context.Context, _ authorization.Principal, _, _ string, limit int, _ string, readyOnly bool) (source.SnapshotPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	items := make([]source.Snapshot, 0, len(f.snaps))
+	for _, snap := range f.snaps {
+		if readyOnly && snap.State != "READY" {
+			continue
+		}
+		items = append(items, snap)
+	}
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+	return source.SnapshotPage{Items: items}, nil
+}
+
 type authRoundTripper struct {
 	token string
 	base  http.RoundTripper
@@ -1035,7 +1117,7 @@ func TestSDKModularToolsSecurityAndParity(t *testing.T) {
 		for _, tool := range list.Tools {
 			seen[tool.Name] = tool
 		}
-		for _, name := range []string{"me_get", "workspace_list", "workspace_create", "workspace_member_add", "user_create", "app_get", "app_create", "app_environments_list", "app_environment_enable", "environment_list", "deployment_promote", "runtime_config_get", "runtime_config_save", "runtime_config_compare", "runtime_config_restore", "source_snapshot_get", "source_upload_create", "source_upload_complete", "source_upload_files", "build_config_save", "build_create", "build_cancel", "build_retry", "build_logs", "execution_resolve", "audit_list", "platform_cluster_list", "runtime_setting_get", "runtime_setting_update", "oidc_provider_list", "oidc_provider_create", "oidc_provider_update", "oidc_provider_delete"} {
+		for _, name := range []string{"me_get", "workspace_list", "workspace_create", "workspace_member_add", "user_create", "app_get", "app_create", "app_environments_list", "app_environment_enable", "app_environment_disable", "environment_list", "platform_environment_create", "platform_environment_update", "platform_environment_delete", "platform_environment_set_default", "deployment_promote", "runtime_config_get", "runtime_config_save", "runtime_config_compare", "runtime_config_restore", "source_snapshot_get", "source_snapshot_list", "source_upload_create", "source_upload_complete", "source_upload_files", "build_config_save", "build_create", "build_cancel", "build_retry", "build_logs", "execution_resolve", "audit_list", "platform_cluster_list", "runtime_setting_get", "runtime_setting_update", "oidc_provider_list", "oidc_provider_create", "oidc_provider_update", "oidc_provider_delete"} {
 			if seen[name] == nil {
 				t.Errorf("缺少工具 %s", name)
 			}
@@ -1093,6 +1175,11 @@ func TestSDKModularToolsSecurityAndParity(t *testing.T) {
 		{"oidc_provider_create", map[string]any{"name": "corp", "issuer": "https://idp.example", "clientId": "c1"}},
 		{"oidc_provider_delete", map[string]any{"providerId": "1"}},
 		{"workspace_member_add", map[string]any{"workspaceId": "ws_a", "username": "alice", "role": "member"}},
+		{"app_environment_disable", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "environmentId": "env_staging"}},
+		{"platform_environment_create", map[string]any{"slug": "dev", "name": "开发", "clusterIds": []string{"cluster_1"}, "defaultClusterId": "cluster_1", "registryId": "reg_1"}},
+		{"platform_environment_update", map[string]any{"environmentId": "env_prod", "name": "n", "clusterIds": []string{"cluster_1"}, "defaultClusterId": "cluster_1", "registryId": "reg_1", "expectedRevision": 1}},
+		{"platform_environment_delete", map[string]any{"environmentId": "env_prod"}},
+		{"platform_environment_set_default", map[string]any{"environmentId": "env_staging"}},
 	} {
 		denied = call(t, memberSession, tc.name, tc.args)
 		if !denied.IsError || !strings.Contains(contentJSON(t, denied), "PERMISSION_DENIED") {
