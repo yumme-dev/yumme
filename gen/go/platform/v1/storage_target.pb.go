@@ -799,8 +799,18 @@ type TestStorageTargetRequest struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	StorageTargetId  string                 `protobuf:"bytes,1,opt,name=storage_target_id,json=storageTargetId,proto3" json:"storage_target_id,omitempty"`
 	ExpectedRevision int64                  `protobuf:"varint,2,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Draft target fields used when storage_target_id is empty, so the
+	// "Add destination → Test" flow probes reachability before persisting.
+	Provider      string `protobuf:"bytes,3,opt,name=provider,proto3" json:"provider,omitempty"`
+	Endpoint      string `protobuf:"bytes,4,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
+	Region        string `protobuf:"bytes,5,opt,name=region,proto3" json:"region,omitempty"`
+	Bucket        string `protobuf:"bytes,6,opt,name=bucket,proto3" json:"bucket,omitempty"`
+	Prefix        string `protobuf:"bytes,7,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	PathStyle     bool   `protobuf:"varint,8,opt,name=path_style,json=pathStyle,proto3" json:"path_style,omitempty"`
+	AccessKey     string `protobuf:"bytes,9,opt,name=access_key,json=accessKey,proto3" json:"access_key,omitempty"`
+	SecretKey     string `protobuf:"bytes,10,opt,name=secret_key,json=secretKey,proto3" json:"secret_key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TestStorageTargetRequest) Reset() {
@@ -845,6 +855,62 @@ func (x *TestStorageTargetRequest) GetExpectedRevision() int64 {
 		return x.ExpectedRevision
 	}
 	return 0
+}
+
+func (x *TestStorageTargetRequest) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *TestStorageTargetRequest) GetEndpoint() string {
+	if x != nil {
+		return x.Endpoint
+	}
+	return ""
+}
+
+func (x *TestStorageTargetRequest) GetRegion() string {
+	if x != nil {
+		return x.Region
+	}
+	return ""
+}
+
+func (x *TestStorageTargetRequest) GetBucket() string {
+	if x != nil {
+		return x.Bucket
+	}
+	return ""
+}
+
+func (x *TestStorageTargetRequest) GetPrefix() string {
+	if x != nil {
+		return x.Prefix
+	}
+	return ""
+}
+
+func (x *TestStorageTargetRequest) GetPathStyle() bool {
+	if x != nil {
+		return x.PathStyle
+	}
+	return false
+}
+
+func (x *TestStorageTargetRequest) GetAccessKey() string {
+	if x != nil {
+		return x.AccessKey
+	}
+	return ""
+}
+
+func (x *TestStorageTargetRequest) GetSecretKey() string {
+	if x != nil {
+		return x.SecretKey
+	}
+	return ""
 }
 
 type TestStorageTargetResponse struct {
@@ -1165,10 +1231,22 @@ const file_platform_v1_storage_target_proto_rawDesc = "" +
 	"\x1aDeleteStorageTargetRequest\x12*\n" +
 	"\x11storage_target_id\x18\x01 \x01(\tR\x0fstorageTargetId\x12+\n" +
 	"\x11expected_revision\x18\x02 \x01(\x03R\x10expectedRevision\"\x1d\n" +
-	"\x1bDeleteStorageTargetResponse\"s\n" +
+	"\x1bDeleteStorageTargetResponse\"\xd0\x02\n" +
 	"\x18TestStorageTargetRequest\x12*\n" +
 	"\x11storage_target_id\x18\x01 \x01(\tR\x0fstorageTargetId\x12+\n" +
-	"\x11expected_revision\x18\x02 \x01(\x03R\x10expectedRevision\"\x8f\x01\n" +
+	"\x11expected_revision\x18\x02 \x01(\x03R\x10expectedRevision\x12\x1a\n" +
+	"\bprovider\x18\x03 \x01(\tR\bprovider\x12\x1a\n" +
+	"\bendpoint\x18\x04 \x01(\tR\bendpoint\x12\x16\n" +
+	"\x06region\x18\x05 \x01(\tR\x06region\x12\x16\n" +
+	"\x06bucket\x18\x06 \x01(\tR\x06bucket\x12\x16\n" +
+	"\x06prefix\x18\a \x01(\tR\x06prefix\x12\x1d\n" +
+	"\n" +
+	"path_style\x18\b \x01(\bR\tpathStyle\x12\x1d\n" +
+	"\n" +
+	"access_key\x18\t \x01(\tR\taccessKey\x12\x1d\n" +
+	"\n" +
+	"secret_key\x18\n" +
+	" \x01(\tR\tsecretKey\"\x8f\x01\n" +
 	"\x19TestStorageTargetResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1b\n" +

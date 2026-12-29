@@ -53,7 +53,8 @@ message RuntimeConfig {
   string environment_id = 18;
   // Deployment slot the config belongs to; "" means the built-in default deployment.
   string deployment_name = 19;
-  // Pre-deploy hook run before workload rollout; only meaningful for WEB slots.
+  // Pre-deploy hook run before workload rollout; applies to WEB and WORKER
+  // slots (disallowed on CRONJOB).
   PreDeployHook pre_deploy_hook = 20;
   // CronJob schedule; only meaningful when type is CRONJOB.
   CronSchedule cron = 21;
@@ -94,7 +95,8 @@ message SaveRuntimeConfigRequest {
   string environment_id = 18;
   // Deployment slot the config belongs to; "" means the built-in default deployment.
   string deployment_name = 19;
-  // Pre-deploy hook run before workload rollout; only meaningful for WEB slots.
+  // Pre-deploy hook run before workload rollout; applies to WEB and WORKER
+  // slots (disallowed on CRONJOB).
   PreDeployHook pre_deploy_hook = 20;
   // CronJob schedule; only meaningful when type is CRONJOB.
   CronSchedule cron = 21;

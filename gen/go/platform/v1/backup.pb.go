@@ -817,8 +817,11 @@ type CreateBackupRequest struct {
 	// Backup storage target for this manual run; empty selects the built-in
 	// primary store (encryption follows the target mode).
 	StorageTargetId string `protobuf:"bytes,4,opt,name=storage_target_id,json=storageTargetId,proto3" json:"storage_target_id,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Opt in/out of encryption on OPTIONAL-mode targets; REQUIRED-mode targets
+	// always encrypt and ignore false. Unset follows the target default.
+	EncryptBackups *bool `protobuf:"varint,5,opt,name=encrypt_backups,json=encryptBackups,proto3,oneof" json:"encrypt_backups,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CreateBackupRequest) Reset() {
@@ -877,6 +880,13 @@ func (x *CreateBackupRequest) GetStorageTargetId() string {
 		return x.StorageTargetId
 	}
 	return ""
+}
+
+func (x *CreateBackupRequest) GetEncryptBackups() bool {
+	if x != nil && x.EncryptBackups != nil {
+		return *x.EncryptBackups
+	}
+	return false
 }
 
 type CreateBackupResponse struct {
@@ -1492,12 +1502,14 @@ const file_platform_v1_backup_proto_rawDesc = "" +
 	"\x11storage_target_id\x18\b \x01(\tR\x0fstorageTargetId\x12'\n" +
 	"\x0fencrypt_backups\x18\t \x01(\bR\x0eencryptBackups\"M\n" +
 	"\x18SaveBackupPolicyResponse\x121\n" +
-	"\x06policy\x18\x01 \x01(\v2\x19.platform.v1.BackupPolicyR\x06policy\"\xb0\x01\n" +
+	"\x06policy\x18\x01 \x01(\v2\x19.platform.v1.BackupPolicyR\x06policy\"\xf2\x01\n" +
 	"\x13CreateBackupRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12#\n" +
 	"\rdeployment_id\x18\x03 \x01(\tR\fdeploymentId\x12*\n" +
-	"\x11storage_target_id\x18\x04 \x01(\tR\x0fstorageTargetId\"I\n" +
+	"\x11storage_target_id\x18\x04 \x01(\tR\x0fstorageTargetId\x12,\n" +
+	"\x0fencrypt_backups\x18\x05 \x01(\bH\x00R\x0eencryptBackups\x88\x01\x01B\x12\n" +
+	"\x10_encrypt_backups\"I\n" +
 	"\x14CreateBackupResponse\x121\n" +
 	"\x06backup\x18\x01 \x01(\v2\x19.platform.v1.BackupRecordR\x06backup\"\xb1\x01\n" +
 	"\x12ListBackupsRequest\x12!\n" +
@@ -1608,6 +1620,7 @@ func file_platform_v1_backup_proto_init() {
 	if File_platform_v1_backup_proto != nil {
 		return
 	}
+	file_platform_v1_backup_proto_msgTypes[7].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

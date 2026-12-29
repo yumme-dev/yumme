@@ -301,8 +301,11 @@ type UpsertSharedVariableRequest struct {
 	Description       string   `protobuf:"bytes,9,opt,name=description,proto3" json:"description,omitempty"`
 	// 0 when creating; must match the stored revision when updating.
 	ExpectedRevision int64 `protobuf:"varint,10,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Optional: address an existing row by ID instead of the full scope key;
+	// authorization still verifies the stored row's real (scope_type, scope_id).
+	VariableId    string `protobuf:"bytes,11,opt,name=variable_id,json=variableId,proto3" json:"variable_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpsertSharedVariableRequest) Reset() {
@@ -405,6 +408,13 @@ func (x *UpsertSharedVariableRequest) GetExpectedRevision() int64 {
 	return 0
 }
 
+func (x *UpsertSharedVariableRequest) GetVariableId() string {
+	if x != nil {
+		return x.VariableId
+	}
+	return ""
+}
+
 type UpsertSharedVariableResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Variable      *SharedVariable        `protobuf:"bytes,1,opt,name=variable,proto3" json:"variable,omitempty"`
@@ -450,10 +460,16 @@ func (x *UpsertSharedVariableResponse) GetVariable() *SharedVariable {
 }
 
 type DeleteSharedVariableRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	VariableId    string                 `protobuf:"bytes,1,opt,name=variable_id,json=variableId,proto3" json:"variable_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	VariableId string                 `protobuf:"bytes,1,opt,name=variable_id,json=variableId,proto3" json:"variable_id,omitempty"`
+	// Expected scope of the stored row; the server re-reads the row and
+	// rejects the delete when its real (scope_type, scope_id) differs.
+	ScopeType string `protobuf:"bytes,2,opt,name=scope_type,json=scopeType,proto3" json:"scope_type,omitempty"`
+	ScopeId   string `protobuf:"bytes,3,opt,name=scope_id,json=scopeId,proto3" json:"scope_id,omitempty"`
+	// Optimistic lock: must match the stored revision.
+	ExpectedRevision int64 `protobuf:"varint,4,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *DeleteSharedVariableRequest) Reset() {
@@ -491,6 +507,27 @@ func (x *DeleteSharedVariableRequest) GetVariableId() string {
 		return x.VariableId
 	}
 	return ""
+}
+
+func (x *DeleteSharedVariableRequest) GetScopeType() string {
+	if x != nil {
+		return x.ScopeType
+	}
+	return ""
+}
+
+func (x *DeleteSharedVariableRequest) GetScopeId() string {
+	if x != nil {
+		return x.ScopeId
+	}
+	return ""
+}
+
+func (x *DeleteSharedVariableRequest) GetExpectedRevision() int64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
 }
 
 type DeleteSharedVariableResponse struct {
@@ -788,7 +825,7 @@ const file_platform_v1_shared_variable_proto_rawDesc = "" +
 	"\bscope_id\x18\x02 \x01(\tR\ascopeId\x12%\n" +
 	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\"X\n" +
 	"\x1bListSharedVariablesResponse\x129\n" +
-	"\tvariables\x18\x01 \x03(\v2\x1b.platform.v1.SharedVariableR\tvariables\"\x82\x03\n" +
+	"\tvariables\x18\x01 \x03(\v2\x1b.platform.v1.SharedVariableR\tvariables\"\xa3\x03\n" +
 	"\x1bUpsertSharedVariableRequest\x12\x1d\n" +
 	"\n" +
 	"scope_type\x18\x01 \x01(\tR\tscopeType\x12\x19\n" +
@@ -801,13 +838,19 @@ const file_platform_v1_shared_variable_proto_rawDesc = "" +
 	"\x12allowed_target_ids\x18\b \x03(\tR\x10allowedTargetIds\x12 \n" +
 	"\vdescription\x18\t \x01(\tR\vdescription\x12+\n" +
 	"\x11expected_revision\x18\n" +
-	" \x01(\x03R\x10expectedRevisionB\b\n" +
+	" \x01(\x03R\x10expectedRevision\x12\x1f\n" +
+	"\vvariable_id\x18\v \x01(\tR\n" +
+	"variableIdB\b\n" +
 	"\x06_value\"W\n" +
 	"\x1cUpsertSharedVariableResponse\x127\n" +
-	"\bvariable\x18\x01 \x01(\v2\x1b.platform.v1.SharedVariableR\bvariable\">\n" +
+	"\bvariable\x18\x01 \x01(\v2\x1b.platform.v1.SharedVariableR\bvariable\"\xa5\x01\n" +
 	"\x1bDeleteSharedVariableRequest\x12\x1f\n" +
 	"\vvariable_id\x18\x01 \x01(\tR\n" +
-	"variableId\"\x1e\n" +
+	"variableId\x12\x1d\n" +
+	"\n" +
+	"scope_type\x18\x02 \x01(\tR\tscopeType\x12\x19\n" +
+	"\bscope_id\x18\x03 \x01(\tR\ascopeId\x12+\n" +
+	"\x11expected_revision\x18\x04 \x01(\x03R\x10expectedRevision\"\x1e\n" +
 	"\x1cDeleteSharedVariableResponse\"\x86\x02\n" +
 	"\x19SharedVariablePreviewItem\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +

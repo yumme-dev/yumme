@@ -87,6 +87,16 @@ message DeleteStorageTargetResponse {}
 message TestStorageTargetRequest {
   string storage_target_id = 1;
   int64 expected_revision = 2;
+  // Draft target fields used when storage_target_id is empty, so the
+  // "Add destination → Test" flow probes reachability before persisting.
+  string provider = 3;
+  string endpoint = 4;
+  string region = 5;
+  string bucket = 6;
+  string prefix = 7;
+  bool path_style = 8;
+  string access_key = 9;
+  string secret_key = 10;
 }
 message TestStorageTargetResponse {
   bool ok = 1;

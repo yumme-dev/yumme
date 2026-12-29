@@ -112,6 +112,9 @@ message CreateBackupRequest {
   // Backup storage target for this manual run; empty selects the built-in
   // primary store (encryption follows the target mode).
   string storage_target_id = 4;
+  // Opt in/out of encryption on OPTIONAL-mode targets; REQUIRED-mode targets
+  // always encrypt and ignore false. Unset follows the target default.
+  optional bool encrypt_backups = 5;
 }
 message CreateBackupResponse {
   BackupRecord backup = 1;

@@ -4495,6 +4495,7 @@ type WorkerGenerationRequest struct {
 	Generation     int64                  `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"`
 	ReleaseId      string                 `protobuf:"bytes,5,opt,name=release_id,json=releaseId,proto3" json:"release_id,omitempty"`
 	ClusterNodeUid string                 `protobuf:"bytes,6,opt,name=cluster_node_uid,json=clusterNodeUid,proto3" json:"cluster_node_uid,omitempty"`
+	DeploymentId   string                 `protobuf:"bytes,7,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -4567,6 +4568,13 @@ func (x *WorkerGenerationRequest) GetReleaseId() string {
 func (x *WorkerGenerationRequest) GetClusterNodeUid() string {
 	if x != nil {
 		return x.ClusterNodeUid
+	}
+	return ""
+}
+
+func (x *WorkerGenerationRequest) GetDeploymentId() string {
+	if x != nil {
+		return x.DeploymentId
 	}
 	return ""
 }
@@ -5768,12 +5776,24 @@ func (x *WorkerCronTriggerResult) GetMessage() string {
 // Tunnel relay frames; frame bytes are end-to-end encrypted with the
 // session key negotiated by the CLI (internal/lib/tunnelproto), so the
 // control plane and worker only ever relay opaque sequences.
+// Tunnel session command; OPEN carries the pod/port ownership context so the
+// worker can authorize the pods/portforward grant, FRAME carries opaque
+// end-to-end session-encrypted tunnelproto bytes, CLOSE tears the session down.
 type WorkerTunnelCommand struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Frame         []byte                 `protobuf:"bytes,2,opt,name=frame,proto3" json:"frame,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// OPEN | FRAME | CLOSE
+	Kind            string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	WorkspaceId     string `protobuf:"bytes,3,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId   string `protobuf:"bytes,4,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	SpaceSlug       string `protobuf:"bytes,5,opt,name=space_slug,json=spaceSlug,proto3" json:"space_slug,omitempty"`
+	AppName         string `protobuf:"bytes,6,opt,name=app_name,json=appName,proto3" json:"app_name,omitempty"`
+	EnvironmentSlug string `protobuf:"bytes,7,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
+	DeploymentName  string `protobuf:"bytes,8,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	TargetPort      int32  `protobuf:"varint,9,opt,name=target_port,json=targetPort,proto3" json:"target_port,omitempty"`
+	Frame           []byte `protobuf:"bytes,10,opt,name=frame,proto3" json:"frame,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WorkerTunnelCommand) Reset() {
@@ -5813,6 +5833,62 @@ func (x *WorkerTunnelCommand) GetSessionId() string {
 	return ""
 }
 
+func (x *WorkerTunnelCommand) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *WorkerTunnelCommand) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *WorkerTunnelCommand) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *WorkerTunnelCommand) GetSpaceSlug() string {
+	if x != nil {
+		return x.SpaceSlug
+	}
+	return ""
+}
+
+func (x *WorkerTunnelCommand) GetAppName() string {
+	if x != nil {
+		return x.AppName
+	}
+	return ""
+}
+
+func (x *WorkerTunnelCommand) GetEnvironmentSlug() string {
+	if x != nil {
+		return x.EnvironmentSlug
+	}
+	return ""
+}
+
+func (x *WorkerTunnelCommand) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
+func (x *WorkerTunnelCommand) GetTargetPort() int32 {
+	if x != nil {
+		return x.TargetPort
+	}
+	return 0
+}
+
 func (x *WorkerTunnelCommand) GetFrame() []byte {
 	if x != nil {
 		return x.Frame
@@ -5820,10 +5896,16 @@ func (x *WorkerTunnelCommand) GetFrame() []byte {
 	return nil
 }
 
+// Tunnel session output; OPENED confirms the session, FRAME relays opaque
+// end-to-end session-encrypted tunnelproto bytes, CLOSED/ERROR terminate it.
 type WorkerTunnelOutput struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Frame         []byte                 `protobuf:"bytes,2,opt,name=frame,proto3" json:"frame,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// OPENED | FRAME | CLOSED | ERROR
+	Kind          string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	Frame         []byte `protobuf:"bytes,3,opt,name=frame,proto3" json:"frame,omitempty"`
+	ErrorCode     string `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	Message       string `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5865,11 +5947,32 @@ func (x *WorkerTunnelOutput) GetSessionId() string {
 	return ""
 }
 
+func (x *WorkerTunnelOutput) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
 func (x *WorkerTunnelOutput) GetFrame() []byte {
 	if x != nil {
 		return x.Frame
 	}
 	return nil
+}
+
+func (x *WorkerTunnelOutput) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *WorkerTunnelOutput) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
 }
 
 var File_platform_v1_worker_proto protoreflect.FileDescriptor
@@ -6346,7 +6449,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\fexecution_id\x18\x02 \x01(\tR\vexecutionId\x12\x10\n" +
 	"\x03seq\x18\x03 \x01(\x03R\x03seq\x12\x12\n" +
 	"\x04code\x18\x04 \x01(\tR\x04code\x12*\n" +
-	"\x11expected_next_seq\x18\x05 \x01(\x03R\x0fexpectedNextSeq\"\xef\x01\n" +
+	"\x11expected_next_seq\x18\x05 \x01(\x03R\x0fexpectedNextSeq\"\x94\x02\n" +
 	"\x17WorkerGenerationRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12!\n" +
@@ -6356,7 +6459,8 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"generation\x12\x1d\n" +
 	"\n" +
 	"release_id\x18\x05 \x01(\tR\treleaseId\x12(\n" +
-	"\x10cluster_node_uid\x18\x06 \x01(\tR\x0eclusterNodeUid\"4\n" +
+	"\x10cluster_node_uid\x18\x06 \x01(\tR\x0eclusterNodeUid\x12#\n" +
+	"\rdeployment_id\x18\a \x01(\tR\fdeploymentId\"4\n" +
 	"\x18WorkerGenerationResponse\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\bR\acurrent\"\xa4\x01\n" +
 	"\x12WorkerCleanupLease\x12\x1d\n" +
@@ -6481,15 +6585,30 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\ajob_uid\x18\x04 \x01(\tR\x06jobUid\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x05 \x01(\tR\terrorCode\x12\x18\n" +
-	"\amessage\x18\x06 \x01(\tR\amessage\"J\n" +
+	"\amessage\x18\x06 \x01(\tR\amessage\"\xd7\x02\n" +
 	"\x13WorkerTunnelCommand\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x14\n" +
-	"\x05frame\x18\x02 \x01(\fR\x05frame\"I\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12!\n" +
+	"\fworkspace_id\x18\x03 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x04 \x01(\tR\rapplicationId\x12\x1d\n" +
+	"\n" +
+	"space_slug\x18\x05 \x01(\tR\tspaceSlug\x12\x19\n" +
+	"\bapp_name\x18\x06 \x01(\tR\aappName\x12)\n" +
+	"\x10environment_slug\x18\a \x01(\tR\x0fenvironmentSlug\x12'\n" +
+	"\x0fdeployment_name\x18\b \x01(\tR\x0edeploymentName\x12\x1f\n" +
+	"\vtarget_port\x18\t \x01(\x05R\n" +
+	"targetPort\x12\x14\n" +
+	"\x05frame\x18\n" +
+	" \x01(\fR\x05frame\"\x96\x01\n" +
 	"\x12WorkerTunnelOutput\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x14\n" +
-	"\x05frame\x18\x02 \x01(\fR\x05frame2\x9c\x02\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x14\n" +
+	"\x05frame\x18\x03 \x01(\fR\x05frame\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x04 \x01(\tR\terrorCode\x12\x18\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage2\x9c\x02\n" +
 	"\rWorkerGateway\x12H\n" +
 	"\aConnect\x12\x1b.platform.v1.WorkerEnvelope\x1a\x1c.platform.v1.ControlEnvelope(\x010\x01\x12^\n" +
 	"\x0fCheckGeneration\x12$.platform.v1.WorkerGenerationRequest\x1a%.platform.v1.WorkerGenerationResponse\x12a\n" +

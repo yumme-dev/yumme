@@ -428,7 +428,8 @@ export type RuntimeConfig = Message<"platform.v1.RuntimeConfig"> & {
   deploymentName: string;
 
   /**
-   * Pre-deploy hook run before workload rollout; only meaningful for WEB slots.
+   * Pre-deploy hook run before workload rollout; applies to WEB and WORKER
+   * slots (disallowed on CRONJOB).
    *
    * @generated from field: platform.v1.PreDeployHook pre_deploy_hook = 20;
    */
@@ -701,7 +702,8 @@ export type SaveRuntimeConfigRequest = Message<"platform.v1.SaveRuntimeConfigReq
   deploymentName: string;
 
   /**
-   * Pre-deploy hook run before workload rollout; only meaningful for WEB slots.
+   * Pre-deploy hook run before workload rollout; applies to WEB and WORKER
+   * slots (disallowed on CRONJOB).
    *
    * @generated from field: platform.v1.PreDeployHook pre_deploy_hook = 20;
    */

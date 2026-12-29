@@ -686,7 +686,8 @@ type RuntimeConfig struct {
 	EnvironmentId string `protobuf:"bytes,18,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	// Deployment slot the config belongs to; "" means the built-in default deployment.
 	DeploymentName string `protobuf:"bytes,19,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
-	// Pre-deploy hook run before workload rollout; only meaningful for WEB slots.
+	// Pre-deploy hook run before workload rollout; applies to WEB and WORKER
+	// slots (disallowed on CRONJOB).
 	PreDeployHook *PreDeployHook `protobuf:"bytes,20,opt,name=pre_deploy_hook,json=preDeployHook,proto3" json:"pre_deploy_hook,omitempty"`
 	// CronJob schedule; only meaningful when type is CRONJOB.
 	Cron          *CronSchedule `protobuf:"bytes,21,opt,name=cron,proto3" json:"cron,omitempty"`
@@ -1189,7 +1190,8 @@ type SaveRuntimeConfigRequest struct {
 	EnvironmentId  string                  `protobuf:"bytes,18,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	// Deployment slot the config belongs to; "" means the built-in default deployment.
 	DeploymentName string `protobuf:"bytes,19,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
-	// Pre-deploy hook run before workload rollout; only meaningful for WEB slots.
+	// Pre-deploy hook run before workload rollout; applies to WEB and WORKER
+	// slots (disallowed on CRONJOB).
 	PreDeployHook *PreDeployHook `protobuf:"bytes,20,opt,name=pre_deploy_hook,json=preDeployHook,proto3" json:"pre_deploy_hook,omitempty"`
 	// CronJob schedule; only meaningful when type is CRONJOB.
 	Cron          *CronSchedule `protobuf:"bytes,21,opt,name=cron,proto3" json:"cron,omitempty"`

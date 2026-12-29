@@ -406,7 +406,7 @@ message WorkerRejection {
   // can resync their observation journal without local persistent state.
   int64 expected_next_seq = 5;
 }
-message WorkerGenerationRequest { string workspace_id = 1; string application_id = 2; string operation_id = 3; int64 generation = 4; string release_id = 5; string cluster_node_uid = 6; }
+message WorkerGenerationRequest { string workspace_id = 1; string application_id = 2; string operation_id = 3; int64 generation = 4; string release_id = 5; string cluster_node_uid = 6; string deployment_id = 7; }
 message WorkerGenerationResponse { bool current = 1; }
 // 清理命令绑定已登记 worker 的当前连接、租约代际和固定集群节点。
 message WorkerCleanupLease { string cleanup_id = 1; int64 revision = 2; int64 connection_epoch = 3; string cluster_node_uid = 4; }
@@ -520,11 +520,29 @@ message WorkerCronTriggerResult {
 // Tunnel relay frames; frame bytes are end-to-end encrypted with the
 // session key negotiated by the CLI (internal/lib/tunnelproto), so the
 // control plane and worker only ever relay opaque sequences.
+// Tunnel session command; OPEN carries the pod/port ownership context so the
+// worker can authorize the pods/portforward grant, FRAME carries opaque
+// end-to-end session-encrypted tunnelproto bytes, CLOSE tears the session down.
 message WorkerTunnelCommand {
   string session_id = 1;
-  bytes frame = 2;
+  // OPEN | FRAME | CLOSE
+  string kind = 2;
+  string workspace_id = 3;
+  string application_id = 4;
+  string space_slug = 5;
+  string app_name = 6;
+  string environment_slug = 7;
+  string deployment_name = 8;
+  int32 target_port = 9;
+  bytes frame = 10;
 }
+// Tunnel session output; OPENED confirms the session, FRAME relays opaque
+// end-to-end session-encrypted tunnelproto bytes, CLOSED/ERROR terminate it.
 message WorkerTunnelOutput {
   string session_id = 1;
-  bytes frame = 2;
+  // OPENED | FRAME | CLOSED | ERROR
+  string kind = 2;
+  bytes frame = 3;
+  string error_code = 4;
+  string message = 5;
 }

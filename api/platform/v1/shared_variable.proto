@@ -64,9 +64,20 @@ message UpsertSharedVariableRequest {
   string description = 9;
   // 0 when creating; must match the stored revision when updating.
   int64 expected_revision = 10;
+  // Optional: address an existing row by ID instead of the full scope key;
+  // authorization still verifies the stored row's real (scope_type, scope_id).
+  string variable_id = 11;
 }
 message UpsertSharedVariableResponse { SharedVariable variable = 1; }
-message DeleteSharedVariableRequest { string variable_id = 1; }
+message DeleteSharedVariableRequest {
+  string variable_id = 1;
+  // Expected scope of the stored row; the server re-reads the row and
+  // rejects the delete when its real (scope_type, scope_id) differs.
+  string scope_type = 2;
+  string scope_id = 3;
+  // Optimistic lock: must match the stored revision.
+  int64 expected_revision = 4;
+}
 message DeleteSharedVariableResponse {}
 // One resolved variable in the preview; shadowed entries are listed in
 // resolution order with the name of the winning variable that shadowed them.
