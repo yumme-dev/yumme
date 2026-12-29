@@ -1264,6 +1264,15 @@ func TestCheckConstraintsV040AlteredTables(t *testing.T) {
 	expectRejected(t, db, codeCheckViolation, "object resolved env refs",
 		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, resolved_env_refs, source, environment_id, deployment_id)
 		VALUES (1, 22, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', '{}'::jsonb, 'DEPLOY', 10, 22)`)
+	// A full frozen env snapshot may reach the ~900 KiB / 950 KiB Kubernetes
+	// Secret budget; after JSON + AES-256-GCM + Base64 the ciphertext stays within
+	// the 1400000-character bound, so a ~100,000-character value must be accepted.
+	expectAccepted(t, db, "large resolved env snapshot within the bound",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, encrypted_resolved_env, source, environment_id, deployment_id)
+		VALUES (1, 22, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', ?, 'DEPLOY', 10, 22)`, encV1FixtureOf(100000))
+	expectRejected(t, db, codeCheckViolation, "resolved env beyond the 1400000-character bound",
+		`INSERT INTO application_releases (workspace_id, application_id, runtime_config_revision, image_ref, platform, placement_snapshot, domains, encrypted_resolved_env, source, environment_id, deployment_id)
+		VALUES (1, 22, 1, 'nginx:1.27', 'linux/amd64', '{}', '[]', ?, 'DEPLOY', 10, 22)`, encV1FixtureOf(1400001))
 
 	// deployment_operations: hook barrier pairing.
 	expectAccepted(t, db, "operation without hook state",
@@ -1693,8 +1702,8 @@ func TestIsolatedSchemasMigrateConcurrently(t *testing.T) {
 
 // SQLSTATE codes used by the acceptance/rejection assertions below.
 const (
-	codeCheckViolation  = "23514"
-	codeUniqueViolation = "23505"
+	codeCheckViolation   = "23514"
+	codeUniqueViolation  = "23505"
 	codeNotNullViolation = "23502"
 )
 
@@ -1714,6 +1723,16 @@ func encV1Fixture() string {
 // deterministic-searchable CHECK format (users.email / users.phone).
 func encV2Fixture() string {
 	return "ENC(v2." + strings.Repeat("B", 40) + ")"
+}
+
+// encV1FixtureOf returns a placeholder ENC(v1.…)-format ciphertext of exactly
+// totalLen characters, usable for length-boundary CHECK assertions.
+func encV1FixtureOf(totalLen int) string {
+	const overhead = len("ENC(v1.)")
+	if totalLen < overhead {
+		totalLen = overhead
+	}
+	return "ENC(v1." + strings.Repeat("A", totalLen-overhead) + ")"
 }
 
 // expectAccepted runs the statement and fails the test when the database rejects it.

@@ -32,10 +32,10 @@ type User struct {
 	// PasswordHash stores an Argon2id hash; the empty string inserts SQL NULL so
 	// accounts awaiting activation and OIDC-only accounts stay valid while the
 	// Go field keeps plain string ergonomics.
-	PasswordHash  string    `gorm:"column:password_hash;default:null" json:"-"`
-	Status        string    `gorm:"column:status;default:ACTIVE"`
-	AuthVersion   int64     `gorm:"column:auth_version;default:1"`
-	InstanceAdmin bool      `gorm:"column:instance_admin"`
+	PasswordHash  string `gorm:"column:password_hash;default:null" json:"-"`
+	Status        string `gorm:"column:status;default:ACTIVE"`
+	AuthVersion   int64  `gorm:"column:auth_version;default:1"`
+	InstanceAdmin bool   `gorm:"column:instance_admin"`
 	// TOTPEnabled mirrors the lightweight users.totp_enabled flag; the TOTP
 	// secret itself lives in user_totp_credentials, so User stays free of any
 	// encrypted column and per-request reads never need a key context.

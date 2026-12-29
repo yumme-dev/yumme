@@ -1014,7 +1014,7 @@ CREATE TABLE application_releases (
     CONSTRAINT application_releases_domains_check CHECK (jsonb_typeof(domains) = 'array'::text),
     CONSTRAINT application_releases_encrypted_resolved_env_check CHECK (
         encrypted_resolved_env IS NULL
-        OR (char_length(encrypted_resolved_env) BETWEEN 48 AND 87428
+        OR (char_length(encrypted_resolved_env) BETWEEN 48 AND 1400000
             AND encrypted_resolved_env ~ '^ENC[(]v1[.][A-Za-z0-9+/]+={0,2}[)]$')
     ),
     CONSTRAINT application_releases_resolved_env_refs_check CHECK (
