@@ -328,7 +328,7 @@ func TestDocumentStructure(t *testing.T) {
 	if _, ok := securitySchemes[SecuritySchemeBearer]; !ok {
 		t.Error("missing bearerAuth security scheme")
 	}
-	if _, ok := securitySchemes[SecuritySchemeSessionCooke]; !ok {
+	if _, ok := securitySchemes[SecuritySchemeSessionCookie]; !ok {
 		t.Error("missing sessionCookie security scheme")
 	}
 	errSchema, ok := doc.Components.Schemas[connectErrorSchemaName]
@@ -515,7 +515,7 @@ func TestExtraRoutesRendered(t *testing.T) {
 				{Name: "app", In: "path", Description: "Application slug"},
 				{Name: "verbose", In: "query"},
 			},
-			Security: []string{SecuritySchemeSessionCooke, SecuritySchemeBearer},
+			Security: []string{SecuritySchemeSessionCookie, SecuritySchemeBearer},
 		},
 		ExtraRoute{
 			Path:                "/api/openapi.json",

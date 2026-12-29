@@ -30,8 +30,8 @@ const connectErrorSchemaName = "connect.error"
 
 // Security scheme names registered in components.securitySchemes.
 const (
-	SecuritySchemeBearer       = "bearerAuth"
-	SecuritySchemeSessionCooke = "sessionCookie"
+	SecuritySchemeBearer        = "bearerAuth"
+	SecuritySchemeSessionCookie = "sessionCookie"
 )
 
 // Parameter describes one path/query/header parameter of an ExtraRoute.
@@ -252,7 +252,7 @@ func Build(opts SpecOptions) (*Document, []byte, error) {
 
 	defaultSecurity := []map[string][]string{
 		{SecuritySchemeBearer: {}},
-		{SecuritySchemeSessionCooke: {}},
+		{SecuritySchemeSessionCookie: {}},
 	}
 	for _, svc := range services {
 		tagSet[svc.name] = true
@@ -411,7 +411,7 @@ func Build(opts SpecOptions) (*Document, []byte, error) {
 					Scheme:      "bearer",
 					Description: "Bearer token authentication (worker enrollment token or user API token).",
 				},
-				SecuritySchemeSessionCooke: {
+				SecuritySchemeSessionCookie: {
 					Type:        "apiKey",
 					Name:        "session",
 					In:          "cookie",
