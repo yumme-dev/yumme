@@ -28,6 +28,8 @@ type Service struct {
 	dummyHash string
 	// keys 是联系方式加密使用的密钥环，由 EnableContacts 注入；未注入时联系方式方法一律拒绝。
 	keys *store.InstanceKeyring
+	// box 是 TOTP 秘密加密使用的实例主密钥，由 EnableTOTP 注入；未注入时 TOTP 方法一律拒绝。
+	box *security.SecretBox
 }
 
 func NewService(db *gorm.DB, access *authorization.Access) (*Service, error) {
@@ -53,7 +55,7 @@ func normalizeUsername(value string) (string, error) {
 }
 
 func view(user model.User) UserView {
-	return UserView{ID: user.ID, Username: user.Username, Status: user.Status, InstanceAdmin: user.InstanceAdmin, AuthVersion: user.AuthVersion}
+	return UserView{ID: user.ID, Username: user.Username, Status: user.Status, InstanceAdmin: user.InstanceAdmin, AuthVersion: user.AuthVersion, TOTPEnabled: user.TOTPEnabled}
 }
 
 func principal(user model.User) authorization.Principal {
@@ -145,29 +147,18 @@ func (s *Service) CreateUser(ctx context.Context, supplied authorization.Princip
 	return CreatedUser{User: view(user), ActivationToken: plain, ExpiresAt: expiresAt}, nil
 }
 
+// Authenticate keeps the single-call login entry point for existing callers:
+// it only succeeds when the account needs no second factor, because the
+// caller cannot complete the TOTP step (see VerifyCredentials).
 func (s *Service) Authenticate(ctx context.Context, username, password string) (UserView, authorization.Principal, error) {
-	username = strings.ToLower(strings.TrimSpace(username))
-	var user model.User
-	err := s.DB.WithContext(ctx).First(&user, "username = ?", username).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	user, p, mfaRequired, err := s.VerifyCredentials(ctx, username, password)
+	if err != nil {
 		return UserView{}, authorization.Principal{}, err
 	}
-	hash := user.PasswordHash
-	// Unactivated and OIDC-only accounts carry password_hash IS NULL. Verify
-	// the supplied password against a precomputed dummy hash so response
-	// timing matches a real credential check, then reject: no password set
-	// means no password login.
-	if hash == "" || err != nil {
-		hash = s.dummyHash
-	}
-	valid := security.VerifyPassword(hash, password)
-	if err != nil || user.PasswordHash == "" || !valid || user.Status != model.UserActive {
+	if mfaRequired {
 		return UserView{}, authorization.Principal{}, ErrCredentials
 	}
-	if err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error { return audit.Record(tx, user.ID, "account.login", "user", user.ID, nil, nil) }); err != nil {
-		return UserView{}, authorization.Principal{}, err
-	}
-	return view(user), principal(user), nil
+	return user, p, nil
 }
 
 // ResolveAdminPrincipal 仅供本机控制面维护命令（如 admin bootstrap-cluster）按用户名

@@ -77,7 +77,7 @@ func hasUnknown(message protoreflect.Message) bool {
 }
 
 func userMessage(value identity.UserView) *platformv1.User {
-	return &platformv1.User{Id: value.ID, Username: value.Username, Status: value.Status, InstanceAdmin: value.InstanceAdmin, AuthVersion: value.AuthVersion}
+	return &platformv1.User{Id: value.ID, Username: value.Username, Status: value.Status, InstanceAdmin: value.InstanceAdmin, AuthVersion: value.AuthVersion, TotpEnabled: value.TOTPEnabled}
 }
 func timestamp(value time.Time) string {
 	if value.IsZero() {
@@ -104,6 +104,10 @@ func RPCError(log *zap.Logger, err error) error {
 	switch {
 	case errors.Is(err, authorization.ErrUnauthenticated), errors.Is(err, identity.ErrCredentials):
 		return connect.NewError(connect.CodeUnauthenticated, errors.New("账号、密码或登录凭证无效"))
+	case errors.Is(err, session.ErrMFAChallengeInvalid):
+		return connect.NewError(connect.CodeUnauthenticated, session.ErrMFAChallengeInvalid)
+	case errors.Is(err, identity.ErrTOTPDisabled):
+		return connect.NewError(connect.CodeFailedPrecondition, identity.ErrTOTPDisabled)
 	case errors.As(err, &scopeErr):
 		return connect.NewError(connect.CodePermissionDenied, scopeErr)
 	case errors.Is(err, authorization.ErrDenied):
@@ -162,9 +166,18 @@ func (h *IdentityHandler) Login(ctx context.Context, req *connect.Request[platfo
 	if err := h.Sessions.AllowLogin(ctx, req.Msg.Username); err != nil {
 		return nil, RPCError(h.Log, err)
 	}
-	user, p, err := h.Service.Authenticate(ctx, req.Msg.Username, req.Msg.Password)
+	user, p, mfaRequired, err := h.Service.VerifyCredentials(ctx, req.Msg.Username, req.Msg.Password)
 	if err != nil {
 		return nil, RPCError(h.Log, err)
+	}
+	// Multi-factor accounts must not receive a session cookie here: the
+	// second factor completes through VerifyLoginTOTP with the opaque challenge.
+	if mfaRequired {
+		challenge, err := h.Sessions.IssueMFAChallenge(ctx, user.ID, p.AuthVersion)
+		if err != nil {
+			return nil, RPCError(h.Log, err)
+		}
+		return connect.NewResponse(&platformv1.LoginResponse{MfaRequired: true, ChallengeToken: challenge}), nil
 	}
 	if err := h.Sessions.Establish(ctx, p); err != nil {
 		return nil, RPCError(h.Log, err)
@@ -308,20 +321,102 @@ func (h *IdentityHandler) CreatePasswordReset(ctx context.Context, req *connect.
 	return connect.NewResponse(&platformv1.CreatePasswordResetResponse{Token: plain}), nil
 }
 
-// TOTP two-factor RPCs are declared in v0.4.0 but not wired yet; every
-// bridge fails closed so no client path can reach half-built logic.
+// VerifyLoginTOTP completes the second login factor: the challenge token is
+// peeked (not consumed) while the TOTP code is verified against the database;
+// a wrong code burns one attempt (bounded), a valid code must then win the
+// atomic consume race before a session is established.
 func (h *IdentityHandler) VerifyLoginTOTP(ctx context.Context, req *connect.Request[platformv1.VerifyLoginTOTPRequest]) (*connect.Response[platformv1.VerifyLoginTOTPResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+	if err := h.Sessions.RejectBearer(ctx); err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	if err := h.Sessions.AllowLogin(ctx, "mfa:"+security.Digest(req.Msg.ChallengeToken)); err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	userID, authVersion, err := h.Sessions.PeekMFAChallenge(ctx, req.Msg.ChallengeToken)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	user, p, err := h.Service.VerifyLoginTOTP(ctx, userID, authVersion, req.Msg.Code)
+	if err != nil {
+		if errors.Is(err, identity.ErrCredentials) {
+			// Best effort: losing the Redis failure record must not shadow the
+			// credentials error the caller needs to see.
+			if _, failErr := h.Sessions.FailMFAChallenge(ctx, req.Msg.ChallengeToken); failErr != nil && h.Log != nil {
+				h.Log.Warn("记录二次验证失败次数失败", zap.Error(failErr))
+			}
+		}
+		return nil, RPCError(h.Log, err)
+	}
+	if _, _, err := h.Sessions.ConsumeMFAChallenge(ctx, req.Msg.ChallengeToken); err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	if err := h.Sessions.Establish(ctx, p); err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.VerifyLoginTOTPResponse{User: userMessage(user)}), nil
 }
-func (h *IdentityHandler) BeginTOTPSetup(ctx context.Context, req *connect.Request[platformv1.BeginTOTPSetupRequest]) (*connect.Response[platformv1.BeginTOTPSetupResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+
+// requireSessionPrincipal resolves the browser-session principal and rejects
+// Bearer credentials before any TOTP self-service mutation runs.
+func (h *IdentityHandler) requireSessionPrincipal(ctx context.Context) (authorization.Principal, error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return authorization.Principal{}, err
+	}
+	if err := h.Sessions.RejectBearer(ctx); err != nil {
+		return authorization.Principal{}, err
+	}
+	return p, nil
+}
+
+func (h *IdentityHandler) BeginTOTPSetup(ctx context.Context, _ *connect.Request[platformv1.BeginTOTPSetupRequest]) (*connect.Response[platformv1.BeginTOTPSetupResponse], error) {
+	p, err := h.requireSessionPrincipal(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	setup, err := h.Service.BeginTOTPSetup(ctx, p, "Yumme")
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.BeginTOTPSetupResponse{Secret: setup.Secret, OtpauthUrl: setup.OTPAuthURL, ExpiresAt: timestamp(setup.ExpiresAt)}), nil
 }
 func (h *IdentityHandler) ConfirmTOTPSetup(ctx context.Context, req *connect.Request[platformv1.ConfirmTOTPSetupRequest]) (*connect.Response[platformv1.ConfirmTOTPSetupResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+	p, err := h.requireSessionPrincipal(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	user, err := h.Service.ConfirmTOTPSetup(ctx, p, req.Msg.Code)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.ConfirmTOTPSetupResponse{User: userMessage(user)}), nil
 }
+
+// DisableTOTP re-establishes the caller's current browser session with the
+// refreshed principal (new auth_version) so this tab stays signed in while
+// every other device and token is revoked by the version bump.
 func (h *IdentityHandler) DisableTOTP(ctx context.Context, req *connect.Request[platformv1.DisableTOTPRequest]) (*connect.Response[platformv1.DisableTOTPResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+	p, err := h.requireSessionPrincipal(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	user, refreshed, err := h.Service.DisableTOTP(ctx, p, req.Msg.Password)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	if err := h.Sessions.Establish(ctx, refreshed); err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.DisableTOTPResponse{User: userMessage(user)}), nil
 }
 func (h *IdentityHandler) ResetUserTOTP(ctx context.Context, req *connect.Request[platformv1.ResetUserTOTPRequest]) (*connect.Response[platformv1.ResetUserTOTPResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+	p, err := h.requireSessionPrincipal(ctx)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	user, err := h.Service.ResetUserTOTP(ctx, p, req.Msg.UserId, req.Msg.Password)
+	if err != nil {
+		return nil, RPCError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.ResetUserTOTPResponse{User: userMessage(user)}), nil
 }
