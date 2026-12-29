@@ -3610,6 +3610,128 @@ func (x *PromoteDeploymentResponse) GetReplayed() bool {
 	return false
 }
 
+type TriggerCronJobRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	EnvironmentId string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	// CRONJOB deployment slot to trigger; "" resolves to the built-in default
+	// deployment.
+	DeploymentName string `protobuf:"bytes,4,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	IdempotencyKey string `protobuf:"bytes,5,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *TriggerCronJobRequest) Reset() {
+	*x = TriggerCronJobRequest{}
+	mi := &file_platform_v1_deployment_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TriggerCronJobRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TriggerCronJobRequest) ProtoMessage() {}
+
+func (x *TriggerCronJobRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_deployment_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TriggerCronJobRequest.ProtoReflect.Descriptor instead.
+func (*TriggerCronJobRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *TriggerCronJobRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *TriggerCronJobRequest) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *TriggerCronJobRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *TriggerCronJobRequest) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
+func (x *TriggerCronJobRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type TriggerCronJobResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Operation     *DeploymentOperation   `protobuf:"bytes,1,opt,name=operation,proto3" json:"operation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TriggerCronJobResponse) Reset() {
+	*x = TriggerCronJobResponse{}
+	mi := &file_platform_v1_deployment_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TriggerCronJobResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TriggerCronJobResponse) ProtoMessage() {}
+
+func (x *TriggerCronJobResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_deployment_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TriggerCronJobResponse.ProtoReflect.Descriptor instead.
+func (*TriggerCronJobResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_deployment_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *TriggerCronJobResponse) GetOperation() *DeploymentOperation {
+	if x != nil {
+		return x.Operation
+	}
+	return nil
+}
+
 var File_platform_v1_deployment_proto protoreflect.FileDescriptor
 
 const file_platform_v1_deployment_proto_rawDesc = "" +
@@ -3994,7 +4116,15 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x19PromoteDeploymentResponse\x12.\n" +
 	"\arelease\x18\x01 \x01(\v2\x14.platform.v1.ReleaseR\arelease\x12>\n" +
 	"\toperation\x18\x02 \x01(\v2 .platform.v1.DeploymentOperationR\toperation\x12\x1a\n" +
-	"\breplayed\x18\x03 \x01(\bR\breplayed2\x80\n" +
+	"\breplayed\x18\x03 \x01(\bR\breplayed\"\xda\x01\n" +
+	"\x15TriggerCronJobRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12'\n" +
+	"\x0fdeployment_name\x18\x04 \x01(\tR\x0edeploymentName\x12'\n" +
+	"\x0fidempotency_key\x18\x05 \x01(\tR\x0eidempotencyKey\"X\n" +
+	"\x16TriggerCronJobResponse\x12>\n" +
+	"\toperation\x18\x01 \x01(\v2 .platform.v1.DeploymentOperationR\toperation2\xdb\n" +
 	"\n" +
 	"\x11DeploymentService\x12b\n" +
 	"\x11PreviewDeployment\x12%.platform.v1.PreviewDeploymentRequest\x1a&.platform.v1.PreviewDeploymentResponse\x12_\n" +
@@ -4009,7 +4139,8 @@ const file_platform_v1_deployment_proto_rawDesc = "" +
 	"\x14ListRuntimePodEvents\x12(.platform.v1.ListRuntimePodEventsRequest\x1a).platform.v1.ListRuntimePodEventsResponse\x12b\n" +
 	"\x11RestartRuntimePod\x12%.platform.v1.RestartRuntimePodRequest\x1a&.platform.v1.RestartRuntimePodResponse\x12b\n" +
 	"\x11GetRuntimeMetrics\x12%.platform.v1.GetRuntimeMetricsRequest\x1a&.platform.v1.GetRuntimeMetricsResponse\x12b\n" +
-	"\x11PromoteDeployment\x12%.platform.v1.PromoteDeploymentRequest\x1a&.platform.v1.PromoteDeploymentResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
+	"\x11PromoteDeployment\x12%.platform.v1.PromoteDeploymentRequest\x1a&.platform.v1.PromoteDeploymentResponse\x12Y\n" +
+	"\x0eTriggerCronJob\x12\".platform.v1.TriggerCronJobRequest\x1a#.platform.v1.TriggerCronJobResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
 
 var (
 	file_platform_v1_deployment_proto_rawDescOnce sync.Once
@@ -4023,7 +4154,7 @@ func file_platform_v1_deployment_proto_rawDescGZIP() []byte {
 	return file_platform_v1_deployment_proto_rawDescData
 }
 
-var file_platform_v1_deployment_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
+var file_platform_v1_deployment_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
 var file_platform_v1_deployment_proto_goTypes = []any{
 	(*ExpectedRuntime)(nil),              // 0: platform.v1.ExpectedRuntime
 	(*Placement)(nil),                    // 1: platform.v1.Placement
@@ -4063,6 +4194,8 @@ var file_platform_v1_deployment_proto_goTypes = []any{
 	(*GetRuntimeMetricsResponse)(nil),    // 35: platform.v1.GetRuntimeMetricsResponse
 	(*PromoteDeploymentRequest)(nil),     // 36: platform.v1.PromoteDeploymentRequest
 	(*PromoteDeploymentResponse)(nil),    // 37: platform.v1.PromoteDeploymentResponse
+	(*TriggerCronJobRequest)(nil),        // 38: platform.v1.TriggerCronJobRequest
+	(*TriggerCronJobResponse)(nil),       // 39: platform.v1.TriggerCronJobResponse
 }
 var file_platform_v1_deployment_proto_depIdxs = []int32{
 	2,  // 0: platform.v1.Release.artifact:type_name -> platform.v1.ReleaseArtifact
@@ -4088,37 +4221,40 @@ var file_platform_v1_deployment_proto_depIdxs = []int32{
 	0,  // 20: platform.v1.PromoteDeploymentRequest.expected:type_name -> platform.v1.ExpectedRuntime
 	3,  // 21: platform.v1.PromoteDeploymentResponse.release:type_name -> platform.v1.Release
 	4,  // 22: platform.v1.PromoteDeploymentResponse.operation:type_name -> platform.v1.DeploymentOperation
-	7,  // 23: platform.v1.DeploymentService.PreviewDeployment:input_type -> platform.v1.PreviewDeploymentRequest
-	9,  // 24: platform.v1.DeploymentService.CreateDeployment:input_type -> platform.v1.CreateDeploymentRequest
-	11, // 25: platform.v1.DeploymentService.GetDeployment:input_type -> platform.v1.GetDeploymentRequest
-	13, // 26: platform.v1.DeploymentService.ListDeployments:input_type -> platform.v1.ListDeploymentsRequest
-	15, // 27: platform.v1.DeploymentService.GetRuntimeStatus:input_type -> platform.v1.GetRuntimeStatusRequest
-	17, // 28: platform.v1.DeploymentService.RollbackDeployment:input_type -> platform.v1.RollbackDeploymentRequest
-	19, // 29: platform.v1.DeploymentService.ChangeRuntime:input_type -> platform.v1.ChangeRuntimeRequest
-	25, // 30: platform.v1.DeploymentService.GetRuntimeLogs:input_type -> platform.v1.GetRuntimeLogsRequest
-	27, // 31: platform.v1.DeploymentService.ListRuntimePods:input_type -> platform.v1.ListRuntimePodsRequest
-	29, // 32: platform.v1.DeploymentService.ListRuntimePodEvents:input_type -> platform.v1.ListRuntimePodEventsRequest
-	31, // 33: platform.v1.DeploymentService.RestartRuntimePod:input_type -> platform.v1.RestartRuntimePodRequest
-	34, // 34: platform.v1.DeploymentService.GetRuntimeMetrics:input_type -> platform.v1.GetRuntimeMetricsRequest
-	36, // 35: platform.v1.DeploymentService.PromoteDeployment:input_type -> platform.v1.PromoteDeploymentRequest
-	8,  // 36: platform.v1.DeploymentService.PreviewDeployment:output_type -> platform.v1.PreviewDeploymentResponse
-	10, // 37: platform.v1.DeploymentService.CreateDeployment:output_type -> platform.v1.CreateDeploymentResponse
-	12, // 38: platform.v1.DeploymentService.GetDeployment:output_type -> platform.v1.GetDeploymentResponse
-	14, // 39: platform.v1.DeploymentService.ListDeployments:output_type -> platform.v1.ListDeploymentsResponse
-	16, // 40: platform.v1.DeploymentService.GetRuntimeStatus:output_type -> platform.v1.GetRuntimeStatusResponse
-	18, // 41: platform.v1.DeploymentService.RollbackDeployment:output_type -> platform.v1.RollbackDeploymentResponse
-	20, // 42: platform.v1.DeploymentService.ChangeRuntime:output_type -> platform.v1.ChangeRuntimeResponse
-	26, // 43: platform.v1.DeploymentService.GetRuntimeLogs:output_type -> platform.v1.GetRuntimeLogsResponse
-	28, // 44: platform.v1.DeploymentService.ListRuntimePods:output_type -> platform.v1.ListRuntimePodsResponse
-	30, // 45: platform.v1.DeploymentService.ListRuntimePodEvents:output_type -> platform.v1.ListRuntimePodEventsResponse
-	32, // 46: platform.v1.DeploymentService.RestartRuntimePod:output_type -> platform.v1.RestartRuntimePodResponse
-	35, // 47: platform.v1.DeploymentService.GetRuntimeMetrics:output_type -> platform.v1.GetRuntimeMetricsResponse
-	37, // 48: platform.v1.DeploymentService.PromoteDeployment:output_type -> platform.v1.PromoteDeploymentResponse
-	36, // [36:49] is the sub-list for method output_type
-	23, // [23:36] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	4,  // 23: platform.v1.TriggerCronJobResponse.operation:type_name -> platform.v1.DeploymentOperation
+	7,  // 24: platform.v1.DeploymentService.PreviewDeployment:input_type -> platform.v1.PreviewDeploymentRequest
+	9,  // 25: platform.v1.DeploymentService.CreateDeployment:input_type -> platform.v1.CreateDeploymentRequest
+	11, // 26: platform.v1.DeploymentService.GetDeployment:input_type -> platform.v1.GetDeploymentRequest
+	13, // 27: platform.v1.DeploymentService.ListDeployments:input_type -> platform.v1.ListDeploymentsRequest
+	15, // 28: platform.v1.DeploymentService.GetRuntimeStatus:input_type -> platform.v1.GetRuntimeStatusRequest
+	17, // 29: platform.v1.DeploymentService.RollbackDeployment:input_type -> platform.v1.RollbackDeploymentRequest
+	19, // 30: platform.v1.DeploymentService.ChangeRuntime:input_type -> platform.v1.ChangeRuntimeRequest
+	25, // 31: platform.v1.DeploymentService.GetRuntimeLogs:input_type -> platform.v1.GetRuntimeLogsRequest
+	27, // 32: platform.v1.DeploymentService.ListRuntimePods:input_type -> platform.v1.ListRuntimePodsRequest
+	29, // 33: platform.v1.DeploymentService.ListRuntimePodEvents:input_type -> platform.v1.ListRuntimePodEventsRequest
+	31, // 34: platform.v1.DeploymentService.RestartRuntimePod:input_type -> platform.v1.RestartRuntimePodRequest
+	34, // 35: platform.v1.DeploymentService.GetRuntimeMetrics:input_type -> platform.v1.GetRuntimeMetricsRequest
+	36, // 36: platform.v1.DeploymentService.PromoteDeployment:input_type -> platform.v1.PromoteDeploymentRequest
+	38, // 37: platform.v1.DeploymentService.TriggerCronJob:input_type -> platform.v1.TriggerCronJobRequest
+	8,  // 38: platform.v1.DeploymentService.PreviewDeployment:output_type -> platform.v1.PreviewDeploymentResponse
+	10, // 39: platform.v1.DeploymentService.CreateDeployment:output_type -> platform.v1.CreateDeploymentResponse
+	12, // 40: platform.v1.DeploymentService.GetDeployment:output_type -> platform.v1.GetDeploymentResponse
+	14, // 41: platform.v1.DeploymentService.ListDeployments:output_type -> platform.v1.ListDeploymentsResponse
+	16, // 42: platform.v1.DeploymentService.GetRuntimeStatus:output_type -> platform.v1.GetRuntimeStatusResponse
+	18, // 43: platform.v1.DeploymentService.RollbackDeployment:output_type -> platform.v1.RollbackDeploymentResponse
+	20, // 44: platform.v1.DeploymentService.ChangeRuntime:output_type -> platform.v1.ChangeRuntimeResponse
+	26, // 45: platform.v1.DeploymentService.GetRuntimeLogs:output_type -> platform.v1.GetRuntimeLogsResponse
+	28, // 46: platform.v1.DeploymentService.ListRuntimePods:output_type -> platform.v1.ListRuntimePodsResponse
+	30, // 47: platform.v1.DeploymentService.ListRuntimePodEvents:output_type -> platform.v1.ListRuntimePodEventsResponse
+	32, // 48: platform.v1.DeploymentService.RestartRuntimePod:output_type -> platform.v1.RestartRuntimePodResponse
+	35, // 49: platform.v1.DeploymentService.GetRuntimeMetrics:output_type -> platform.v1.GetRuntimeMetricsResponse
+	37, // 50: platform.v1.DeploymentService.PromoteDeployment:output_type -> platform.v1.PromoteDeploymentResponse
+	39, // 51: platform.v1.DeploymentService.TriggerCronJob:output_type -> platform.v1.TriggerCronJobResponse
+	38, // [38:52] is the sub-list for method output_type
+	24, // [24:38] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_deployment_proto_init() }
@@ -4134,7 +4270,7 @@ func file_platform_v1_deployment_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_deployment_proto_rawDesc), len(file_platform_v1_deployment_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   38,
+			NumMessages:   40,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

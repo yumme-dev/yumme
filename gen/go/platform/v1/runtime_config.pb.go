@@ -667,25 +667,31 @@ type RuntimeConfig struct {
 	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
 	Revision      int64                  `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
 	Confirmed     bool                   `protobuf:"varint,4,opt,name=confirmed,proto3" json:"confirmed,omitempty"`
-	Type          string                 `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`
-	Port          int32                  `protobuf:"varint,6,opt,name=port,proto3" json:"port,omitempty"`
-	Probe         *RuntimeProbe          `protobuf:"bytes,7,opt,name=probe,proto3" json:"probe,omitempty"`
-	Command       []string               `protobuf:"bytes,8,rep,name=command,proto3" json:"command,omitempty"`
-	Args          []string               `protobuf:"bytes,9,rep,name=args,proto3" json:"args,omitempty"`
-	Variables     []*RuntimeVariable     `protobuf:"bytes,10,rep,name=variables,proto3" json:"variables,omitempty"`
-	Files         []*RuntimeFile         `protobuf:"bytes,11,rep,name=files,proto3" json:"files,omitempty"`
-	Volumes       []*RuntimeVolume       `protobuf:"bytes,12,rep,name=volumes,proto3" json:"volumes,omitempty"`
-	Domains       []string               `protobuf:"bytes,13,rep,name=domains,proto3" json:"domains,omitempty"`
-	Resources     *RuntimeResources      `protobuf:"bytes,14,opt,name=resources,proto3" json:"resources,omitempty"`
-	CreatedAt     string                 `protobuf:"bytes,15,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	ExtraPorts    []*RuntimePort         `protobuf:"bytes,16,rep,name=extra_ports,json=extraPorts,proto3" json:"extra_ports,omitempty"`
-	Replicas      int32                  `protobuf:"varint,17,opt,name=replicas,proto3" json:"replicas,omitempty"`
+	// Workload type: WEB | WORKER | CRONJOB (stateless placement branch forbids
+	// CRONJOB with a default domain).
+	Type       string             `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`
+	Port       int32              `protobuf:"varint,6,opt,name=port,proto3" json:"port,omitempty"`
+	Probe      *RuntimeProbe      `protobuf:"bytes,7,opt,name=probe,proto3" json:"probe,omitempty"`
+	Command    []string           `protobuf:"bytes,8,rep,name=command,proto3" json:"command,omitempty"`
+	Args       []string           `protobuf:"bytes,9,rep,name=args,proto3" json:"args,omitempty"`
+	Variables  []*RuntimeVariable `protobuf:"bytes,10,rep,name=variables,proto3" json:"variables,omitempty"`
+	Files      []*RuntimeFile     `protobuf:"bytes,11,rep,name=files,proto3" json:"files,omitempty"`
+	Volumes    []*RuntimeVolume   `protobuf:"bytes,12,rep,name=volumes,proto3" json:"volumes,omitempty"`
+	Domains    []string           `protobuf:"bytes,13,rep,name=domains,proto3" json:"domains,omitempty"`
+	Resources  *RuntimeResources  `protobuf:"bytes,14,opt,name=resources,proto3" json:"resources,omitempty"`
+	CreatedAt  string             `protobuf:"bytes,15,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	ExtraPorts []*RuntimePort     `protobuf:"bytes,16,rep,name=extra_ports,json=extraPorts,proto3" json:"extra_ports,omitempty"`
+	Replicas   int32              `protobuf:"varint,17,opt,name=replicas,proto3" json:"replicas,omitempty"`
 	// An empty environment selector resolves to the current default.
 	EnvironmentId string `protobuf:"bytes,18,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	// Deployment slot the config belongs to; "" means the built-in default deployment.
 	DeploymentName string `protobuf:"bytes,19,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Pre-deploy hook run before workload rollout; only meaningful for WEB slots.
+	PreDeployHook *PreDeployHook `protobuf:"bytes,20,opt,name=pre_deploy_hook,json=preDeployHook,proto3" json:"pre_deploy_hook,omitempty"`
+	// CronJob schedule; only meaningful when type is CRONJOB.
+	Cron          *CronSchedule `protobuf:"bytes,21,opt,name=cron,proto3" json:"cron,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RuntimeConfig) Reset() {
@@ -851,6 +857,193 @@ func (x *RuntimeConfig) GetDeploymentName() string {
 	return ""
 }
 
+func (x *RuntimeConfig) GetPreDeployHook() *PreDeployHook {
+	if x != nil {
+		return x.PreDeployHook
+	}
+	return nil
+}
+
+func (x *RuntimeConfig) GetCron() *CronSchedule {
+	if x != nil {
+		return x.Cron
+	}
+	return nil
+}
+
+// Pre-deploy hook command executed against the release image before the new
+// workload rolls out; a failed hook blocks the deployment and disables
+// automatic recovery for that operation.
+type PreDeployHook struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Command        []string               `protobuf:"bytes,1,rep,name=command,proto3" json:"command,omitempty"`
+	Args           []string               `protobuf:"bytes,2,rep,name=args,proto3" json:"args,omitempty"`
+	TimeoutSeconds int32                  `protobuf:"varint,3,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
+	WorkingDir     string                 `protobuf:"bytes,4,opt,name=working_dir,json=workingDir,proto3" json:"working_dir,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *PreDeployHook) Reset() {
+	*x = PreDeployHook{}
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreDeployHook) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreDeployHook) ProtoMessage() {}
+
+func (x *PreDeployHook) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreDeployHook.ProtoReflect.Descriptor instead.
+func (*PreDeployHook) Descriptor() ([]byte, []int) {
+	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *PreDeployHook) GetCommand() []string {
+	if x != nil {
+		return x.Command
+	}
+	return nil
+}
+
+func (x *PreDeployHook) GetArgs() []string {
+	if x != nil {
+		return x.Args
+	}
+	return nil
+}
+
+func (x *PreDeployHook) GetTimeoutSeconds() int32 {
+	if x != nil {
+		return x.TimeoutSeconds
+	}
+	return 0
+}
+
+func (x *PreDeployHook) GetWorkingDir() string {
+	if x != nil {
+		return x.WorkingDir
+	}
+	return ""
+}
+
+// Kubernetes CronJob schedule fields; concurrency_policy is one of
+// Allow | Forbid | Replace.
+type CronSchedule struct {
+	state                      protoimpl.MessageState `protogen:"open.v1"`
+	Schedule                   string                 `protobuf:"bytes,1,opt,name=schedule,proto3" json:"schedule,omitempty"`
+	TimeZone                   string                 `protobuf:"bytes,2,opt,name=time_zone,json=timeZone,proto3" json:"time_zone,omitempty"`
+	ConcurrencyPolicy          string                 `protobuf:"bytes,3,opt,name=concurrency_policy,json=concurrencyPolicy,proto3" json:"concurrency_policy,omitempty"`
+	Suspended                  bool                   `protobuf:"varint,4,opt,name=suspended,proto3" json:"suspended,omitempty"`
+	ActiveDeadlineSeconds      int64                  `protobuf:"varint,5,opt,name=active_deadline_seconds,json=activeDeadlineSeconds,proto3" json:"active_deadline_seconds,omitempty"`
+	StartingDeadlineSeconds    int64                  `protobuf:"varint,6,opt,name=starting_deadline_seconds,json=startingDeadlineSeconds,proto3" json:"starting_deadline_seconds,omitempty"`
+	SuccessfulJobsHistoryLimit int32                  `protobuf:"varint,7,opt,name=successful_jobs_history_limit,json=successfulJobsHistoryLimit,proto3" json:"successful_jobs_history_limit,omitempty"`
+	FailedJobsHistoryLimit     int32                  `protobuf:"varint,8,opt,name=failed_jobs_history_limit,json=failedJobsHistoryLimit,proto3" json:"failed_jobs_history_limit,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
+}
+
+func (x *CronSchedule) Reset() {
+	*x = CronSchedule{}
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CronSchedule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CronSchedule) ProtoMessage() {}
+
+func (x *CronSchedule) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CronSchedule.ProtoReflect.Descriptor instead.
+func (*CronSchedule) Descriptor() ([]byte, []int) {
+	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *CronSchedule) GetSchedule() string {
+	if x != nil {
+		return x.Schedule
+	}
+	return ""
+}
+
+func (x *CronSchedule) GetTimeZone() string {
+	if x != nil {
+		return x.TimeZone
+	}
+	return ""
+}
+
+func (x *CronSchedule) GetConcurrencyPolicy() string {
+	if x != nil {
+		return x.ConcurrencyPolicy
+	}
+	return ""
+}
+
+func (x *CronSchedule) GetSuspended() bool {
+	if x != nil {
+		return x.Suspended
+	}
+	return false
+}
+
+func (x *CronSchedule) GetActiveDeadlineSeconds() int64 {
+	if x != nil {
+		return x.ActiveDeadlineSeconds
+	}
+	return 0
+}
+
+func (x *CronSchedule) GetStartingDeadlineSeconds() int64 {
+	if x != nil {
+		return x.StartingDeadlineSeconds
+	}
+	return 0
+}
+
+func (x *CronSchedule) GetSuccessfulJobsHistoryLimit() int32 {
+	if x != nil {
+		return x.SuccessfulJobsHistoryLimit
+	}
+	return 0
+}
+
+func (x *CronSchedule) GetFailedJobsHistoryLimit() int32 {
+	if x != nil {
+		return x.FailedJobsHistoryLimit
+	}
+	return 0
+}
+
 type GetRuntimeConfigRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceId    string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
@@ -864,7 +1057,7 @@ type GetRuntimeConfigRequest struct {
 
 func (x *GetRuntimeConfigRequest) Reset() {
 	*x = GetRuntimeConfigRequest{}
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[10]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -876,7 +1069,7 @@ func (x *GetRuntimeConfigRequest) String() string {
 func (*GetRuntimeConfigRequest) ProtoMessage() {}
 
 func (x *GetRuntimeConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[10]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -889,7 +1082,7 @@ func (x *GetRuntimeConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRuntimeConfigRequest.ProtoReflect.Descriptor instead.
 func (*GetRuntimeConfigRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{10}
+	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *GetRuntimeConfigRequest) GetWorkspaceId() string {
@@ -936,7 +1129,7 @@ type GetRuntimeConfigResponse struct {
 
 func (x *GetRuntimeConfigResponse) Reset() {
 	*x = GetRuntimeConfigResponse{}
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[11]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -948,7 +1141,7 @@ func (x *GetRuntimeConfigResponse) String() string {
 func (*GetRuntimeConfigResponse) ProtoMessage() {}
 
 func (x *GetRuntimeConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[11]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -961,7 +1154,7 @@ func (x *GetRuntimeConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRuntimeConfigResponse.ProtoReflect.Descriptor instead.
 func (*GetRuntimeConfigResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{11}
+	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *GetRuntimeConfigResponse) GetConfig() *RuntimeConfig {
@@ -973,34 +1166,40 @@ func (x *GetRuntimeConfigResponse) GetConfig() *RuntimeConfig {
 
 // 保存配置不会部署；revision=0表示尚未保存的系统建议。敏感旧值用keep_existing明确保留，不回传掩码。
 type SaveRuntimeConfigRequest struct {
-	state            protoimpl.MessageState  `protogen:"open.v1"`
-	WorkspaceId      string                  `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
-	ApplicationId    string                  `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	ExpectedRevision int64                   `protobuf:"varint,3,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
-	Confirmed        bool                    `protobuf:"varint,4,opt,name=confirmed,proto3" json:"confirmed,omitempty"`
-	Type             string                  `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`
-	Port             int32                   `protobuf:"varint,6,opt,name=port,proto3" json:"port,omitempty"`
-	Probe            *RuntimeProbe           `protobuf:"bytes,7,opt,name=probe,proto3" json:"probe,omitempty"`
-	Command          []string                `protobuf:"bytes,8,rep,name=command,proto3" json:"command,omitempty"`
-	Args             []string                `protobuf:"bytes,9,rep,name=args,proto3" json:"args,omitempty"`
-	Variables        []*RuntimeVariableInput `protobuf:"bytes,10,rep,name=variables,proto3" json:"variables,omitempty"`
-	Files            []*RuntimeFileInput     `protobuf:"bytes,11,rep,name=files,proto3" json:"files,omitempty"`
-	Volumes          []*RuntimeVolume        `protobuf:"bytes,12,rep,name=volumes,proto3" json:"volumes,omitempty"`
-	Domains          []string                `protobuf:"bytes,13,rep,name=domains,proto3" json:"domains,omitempty"`
-	Resources        *RuntimeResources       `protobuf:"bytes,14,opt,name=resources,proto3" json:"resources,omitempty"`
-	IdempotencyKey   string                  `protobuf:"bytes,15,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	ExtraPorts       []*RuntimePort          `protobuf:"bytes,16,rep,name=extra_ports,json=extraPorts,proto3" json:"extra_ports,omitempty"`
-	Replicas         int32                   `protobuf:"varint,17,opt,name=replicas,proto3" json:"replicas,omitempty"`
-	EnvironmentId    string                  `protobuf:"bytes,18,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId      string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId    string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	ExpectedRevision int64                  `protobuf:"varint,3,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	Confirmed        bool                   `protobuf:"varint,4,opt,name=confirmed,proto3" json:"confirmed,omitempty"`
+	// Workload type: WEB | WORKER | CRONJOB (stateless placement branch forbids
+	// CRONJOB with a default domain).
+	Type           string                  `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`
+	Port           int32                   `protobuf:"varint,6,opt,name=port,proto3" json:"port,omitempty"`
+	Probe          *RuntimeProbe           `protobuf:"bytes,7,opt,name=probe,proto3" json:"probe,omitempty"`
+	Command        []string                `protobuf:"bytes,8,rep,name=command,proto3" json:"command,omitempty"`
+	Args           []string                `protobuf:"bytes,9,rep,name=args,proto3" json:"args,omitempty"`
+	Variables      []*RuntimeVariableInput `protobuf:"bytes,10,rep,name=variables,proto3" json:"variables,omitempty"`
+	Files          []*RuntimeFileInput     `protobuf:"bytes,11,rep,name=files,proto3" json:"files,omitempty"`
+	Volumes        []*RuntimeVolume        `protobuf:"bytes,12,rep,name=volumes,proto3" json:"volumes,omitempty"`
+	Domains        []string                `protobuf:"bytes,13,rep,name=domains,proto3" json:"domains,omitempty"`
+	Resources      *RuntimeResources       `protobuf:"bytes,14,opt,name=resources,proto3" json:"resources,omitempty"`
+	IdempotencyKey string                  `protobuf:"bytes,15,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	ExtraPorts     []*RuntimePort          `protobuf:"bytes,16,rep,name=extra_ports,json=extraPorts,proto3" json:"extra_ports,omitempty"`
+	Replicas       int32                   `protobuf:"varint,17,opt,name=replicas,proto3" json:"replicas,omitempty"`
+	EnvironmentId  string                  `protobuf:"bytes,18,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	// Deployment slot the config belongs to; "" means the built-in default deployment.
 	DeploymentName string `protobuf:"bytes,19,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Pre-deploy hook run before workload rollout; only meaningful for WEB slots.
+	PreDeployHook *PreDeployHook `protobuf:"bytes,20,opt,name=pre_deploy_hook,json=preDeployHook,proto3" json:"pre_deploy_hook,omitempty"`
+	// CronJob schedule; only meaningful when type is CRONJOB.
+	Cron          *CronSchedule `protobuf:"bytes,21,opt,name=cron,proto3" json:"cron,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SaveRuntimeConfigRequest) Reset() {
 	*x = SaveRuntimeConfigRequest{}
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[12]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1012,7 +1211,7 @@ func (x *SaveRuntimeConfigRequest) String() string {
 func (*SaveRuntimeConfigRequest) ProtoMessage() {}
 
 func (x *SaveRuntimeConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[12]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1025,7 +1224,7 @@ func (x *SaveRuntimeConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveRuntimeConfigRequest.ProtoReflect.Descriptor instead.
 func (*SaveRuntimeConfigRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{12}
+	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *SaveRuntimeConfigRequest) GetWorkspaceId() string {
@@ -1161,6 +1360,20 @@ func (x *SaveRuntimeConfigRequest) GetDeploymentName() string {
 	return ""
 }
 
+func (x *SaveRuntimeConfigRequest) GetPreDeployHook() *PreDeployHook {
+	if x != nil {
+		return x.PreDeployHook
+	}
+	return nil
+}
+
+func (x *SaveRuntimeConfigRequest) GetCron() *CronSchedule {
+	if x != nil {
+		return x.Cron
+	}
+	return nil
+}
+
 type SaveRuntimeConfigResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Config        *RuntimeConfig         `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
@@ -1170,7 +1383,7 @@ type SaveRuntimeConfigResponse struct {
 
 func (x *SaveRuntimeConfigResponse) Reset() {
 	*x = SaveRuntimeConfigResponse{}
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[13]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1182,7 +1395,7 @@ func (x *SaveRuntimeConfigResponse) String() string {
 func (*SaveRuntimeConfigResponse) ProtoMessage() {}
 
 func (x *SaveRuntimeConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[13]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1195,7 +1408,7 @@ func (x *SaveRuntimeConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveRuntimeConfigResponse.ProtoReflect.Descriptor instead.
 func (*SaveRuntimeConfigResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{13}
+	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *SaveRuntimeConfigResponse) GetConfig() *RuntimeConfig {
@@ -1222,7 +1435,7 @@ type RestoreRuntimeConfigRequest struct {
 
 func (x *RestoreRuntimeConfigRequest) Reset() {
 	*x = RestoreRuntimeConfigRequest{}
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[14]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1234,7 +1447,7 @@ func (x *RestoreRuntimeConfigRequest) String() string {
 func (*RestoreRuntimeConfigRequest) ProtoMessage() {}
 
 func (x *RestoreRuntimeConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[14]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1247,7 +1460,7 @@ func (x *RestoreRuntimeConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreRuntimeConfigRequest.ProtoReflect.Descriptor instead.
 func (*RestoreRuntimeConfigRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{14}
+	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *RestoreRuntimeConfigRequest) GetWorkspaceId() string {
@@ -1308,7 +1521,7 @@ type RestoreRuntimeConfigResponse struct {
 
 func (x *RestoreRuntimeConfigResponse) Reset() {
 	*x = RestoreRuntimeConfigResponse{}
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[15]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1320,7 +1533,7 @@ func (x *RestoreRuntimeConfigResponse) String() string {
 func (*RestoreRuntimeConfigResponse) ProtoMessage() {}
 
 func (x *RestoreRuntimeConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[15]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1333,7 +1546,7 @@ func (x *RestoreRuntimeConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreRuntimeConfigResponse.ProtoReflect.Descriptor instead.
 func (*RestoreRuntimeConfigResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{15}
+	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *RestoreRuntimeConfigResponse) GetConfig() *RuntimeConfig {
@@ -1358,7 +1571,7 @@ type CompareRuntimeConfigsRequest struct {
 
 func (x *CompareRuntimeConfigsRequest) Reset() {
 	*x = CompareRuntimeConfigsRequest{}
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[16]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1370,7 +1583,7 @@ func (x *CompareRuntimeConfigsRequest) String() string {
 func (*CompareRuntimeConfigsRequest) ProtoMessage() {}
 
 func (x *CompareRuntimeConfigsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[16]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1383,7 +1596,7 @@ func (x *CompareRuntimeConfigsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompareRuntimeConfigsRequest.ProtoReflect.Descriptor instead.
 func (*CompareRuntimeConfigsRequest) Descriptor() ([]byte, []int) {
-	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{16}
+	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *CompareRuntimeConfigsRequest) GetWorkspaceId() string {
@@ -1440,7 +1653,7 @@ type RuntimeConfigChange struct {
 
 func (x *RuntimeConfigChange) Reset() {
 	*x = RuntimeConfigChange{}
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[17]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1452,7 +1665,7 @@ func (x *RuntimeConfigChange) String() string {
 func (*RuntimeConfigChange) ProtoMessage() {}
 
 func (x *RuntimeConfigChange) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[17]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1465,7 +1678,7 @@ func (x *RuntimeConfigChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeConfigChange.ProtoReflect.Descriptor instead.
 func (*RuntimeConfigChange) Descriptor() ([]byte, []int) {
-	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{17}
+	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *RuntimeConfigChange) GetField() string {
@@ -1498,7 +1711,7 @@ type CompareRuntimeConfigsResponse struct {
 
 func (x *CompareRuntimeConfigsResponse) Reset() {
 	*x = CompareRuntimeConfigsResponse{}
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[18]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1510,7 +1723,7 @@ func (x *CompareRuntimeConfigsResponse) String() string {
 func (*CompareRuntimeConfigsResponse) ProtoMessage() {}
 
 func (x *CompareRuntimeConfigsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_platform_v1_runtime_config_proto_msgTypes[18]
+	mi := &file_platform_v1_runtime_config_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1523,7 +1736,7 @@ func (x *CompareRuntimeConfigsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompareRuntimeConfigsResponse.ProtoReflect.Descriptor instead.
 func (*CompareRuntimeConfigsResponse) Descriptor() ([]byte, []int) {
-	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{18}
+	return file_platform_v1_runtime_config_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *CompareRuntimeConfigsResponse) GetChanges() []*RuntimeConfigChange {
@@ -1590,7 +1803,7 @@ const file_platform_v1_runtime_config_proto_rawDesc = "" +
 	"\bsize_gib\x18\x03 \x01(\x03R\asizeGib\"5\n" +
 	"\vRuntimePort\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
-	"\x04port\x18\x02 \x01(\x05R\x04port\"\xd9\x05\n" +
+	"\x04port\x18\x02 \x01(\x05R\x04port\"\xcc\x06\n" +
 	"\rRuntimeConfig\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1a\n" +
@@ -1613,7 +1826,24 @@ const file_platform_v1_runtime_config_proto_rawDesc = "" +
 	"extraPorts\x12\x1a\n" +
 	"\breplicas\x18\x11 \x01(\x05R\breplicas\x12%\n" +
 	"\x0eenvironment_id\x18\x12 \x01(\tR\renvironmentId\x12'\n" +
-	"\x0fdeployment_name\x18\x13 \x01(\tR\x0edeploymentName\"\xcf\x01\n" +
+	"\x0fdeployment_name\x18\x13 \x01(\tR\x0edeploymentName\x12B\n" +
+	"\x0fpre_deploy_hook\x18\x14 \x01(\v2\x1a.platform.v1.PreDeployHookR\rpreDeployHook\x12-\n" +
+	"\x04cron\x18\x15 \x01(\v2\x19.platform.v1.CronScheduleR\x04cron\"\x87\x01\n" +
+	"\rPreDeployHook\x12\x18\n" +
+	"\acommand\x18\x01 \x03(\tR\acommand\x12\x12\n" +
+	"\x04args\x18\x02 \x03(\tR\x04args\x12'\n" +
+	"\x0ftimeout_seconds\x18\x03 \x01(\x05R\x0etimeoutSeconds\x12\x1f\n" +
+	"\vworking_dir\x18\x04 \x01(\tR\n" +
+	"workingDir\"\x86\x03\n" +
+	"\fCronSchedule\x12\x1a\n" +
+	"\bschedule\x18\x01 \x01(\tR\bschedule\x12\x1b\n" +
+	"\ttime_zone\x18\x02 \x01(\tR\btimeZone\x12-\n" +
+	"\x12concurrency_policy\x18\x03 \x01(\tR\x11concurrencyPolicy\x12\x1c\n" +
+	"\tsuspended\x18\x04 \x01(\bR\tsuspended\x126\n" +
+	"\x17active_deadline_seconds\x18\x05 \x01(\x03R\x15activeDeadlineSeconds\x12:\n" +
+	"\x19starting_deadline_seconds\x18\x06 \x01(\x03R\x17startingDeadlineSeconds\x12A\n" +
+	"\x1dsuccessful_jobs_history_limit\x18\a \x01(\x05R\x1asuccessfulJobsHistoryLimit\x129\n" +
+	"\x19failed_jobs_history_limit\x18\b \x01(\x05R\x16failedJobsHistoryLimit\"\xcf\x01\n" +
 	"\x17GetRuntimeConfigRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x1a\n" +
@@ -1621,7 +1851,7 @@ const file_platform_v1_runtime_config_proto_rawDesc = "" +
 	"\x0eenvironment_id\x18\x04 \x01(\tR\renvironmentId\x12'\n" +
 	"\x0fdeployment_name\x18\x05 \x01(\tR\x0edeploymentName\"N\n" +
 	"\x18GetRuntimeConfigResponse\x122\n" +
-	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\x89\x06\n" +
+	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\xfc\x06\n" +
 	"\x18SaveRuntimeConfigRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12+\n" +
@@ -1643,7 +1873,9 @@ const file_platform_v1_runtime_config_proto_rawDesc = "" +
 	"extraPorts\x12\x1a\n" +
 	"\breplicas\x18\x11 \x01(\x05R\breplicas\x12%\n" +
 	"\x0eenvironment_id\x18\x12 \x01(\tR\renvironmentId\x12'\n" +
-	"\x0fdeployment_name\x18\x13 \x01(\tR\x0edeploymentName\"O\n" +
+	"\x0fdeployment_name\x18\x13 \x01(\tR\x0edeploymentName\x12B\n" +
+	"\x0fpre_deploy_hook\x18\x14 \x01(\v2\x1a.platform.v1.PreDeployHookR\rpreDeployHook\x12-\n" +
+	"\x04cron\x18\x15 \x01(\v2\x19.platform.v1.CronScheduleR\x04cron\"O\n" +
 	"\x19SaveRuntimeConfigResponse\x122\n" +
 	"\x06config\x18\x01 \x01(\v2\x1a.platform.v1.RuntimeConfigR\x06config\"\xb6\x02\n" +
 	"\x1bRestoreRuntimeConfigRequest\x12!\n" +
@@ -1687,7 +1919,7 @@ func file_platform_v1_runtime_config_proto_rawDescGZIP() []byte {
 	return file_platform_v1_runtime_config_proto_rawDescData
 }
 
-var file_platform_v1_runtime_config_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_platform_v1_runtime_config_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_platform_v1_runtime_config_proto_goTypes = []any{
 	(*RuntimeResources)(nil),              // 0: platform.v1.RuntimeResources
 	(*RuntimeProbeOverride)(nil),          // 1: platform.v1.RuntimeProbeOverride
@@ -1699,15 +1931,17 @@ var file_platform_v1_runtime_config_proto_goTypes = []any{
 	(*RuntimeVolume)(nil),                 // 7: platform.v1.RuntimeVolume
 	(*RuntimePort)(nil),                   // 8: platform.v1.RuntimePort
 	(*RuntimeConfig)(nil),                 // 9: platform.v1.RuntimeConfig
-	(*GetRuntimeConfigRequest)(nil),       // 10: platform.v1.GetRuntimeConfigRequest
-	(*GetRuntimeConfigResponse)(nil),      // 11: platform.v1.GetRuntimeConfigResponse
-	(*SaveRuntimeConfigRequest)(nil),      // 12: platform.v1.SaveRuntimeConfigRequest
-	(*SaveRuntimeConfigResponse)(nil),     // 13: platform.v1.SaveRuntimeConfigResponse
-	(*RestoreRuntimeConfigRequest)(nil),   // 14: platform.v1.RestoreRuntimeConfigRequest
-	(*RestoreRuntimeConfigResponse)(nil),  // 15: platform.v1.RestoreRuntimeConfigResponse
-	(*CompareRuntimeConfigsRequest)(nil),  // 16: platform.v1.CompareRuntimeConfigsRequest
-	(*RuntimeConfigChange)(nil),           // 17: platform.v1.RuntimeConfigChange
-	(*CompareRuntimeConfigsResponse)(nil), // 18: platform.v1.CompareRuntimeConfigsResponse
+	(*PreDeployHook)(nil),                 // 10: platform.v1.PreDeployHook
+	(*CronSchedule)(nil),                  // 11: platform.v1.CronSchedule
+	(*GetRuntimeConfigRequest)(nil),       // 12: platform.v1.GetRuntimeConfigRequest
+	(*GetRuntimeConfigResponse)(nil),      // 13: platform.v1.GetRuntimeConfigResponse
+	(*SaveRuntimeConfigRequest)(nil),      // 14: platform.v1.SaveRuntimeConfigRequest
+	(*SaveRuntimeConfigResponse)(nil),     // 15: platform.v1.SaveRuntimeConfigResponse
+	(*RestoreRuntimeConfigRequest)(nil),   // 16: platform.v1.RestoreRuntimeConfigRequest
+	(*RestoreRuntimeConfigResponse)(nil),  // 17: platform.v1.RestoreRuntimeConfigResponse
+	(*CompareRuntimeConfigsRequest)(nil),  // 18: platform.v1.CompareRuntimeConfigsRequest
+	(*RuntimeConfigChange)(nil),           // 19: platform.v1.RuntimeConfigChange
+	(*CompareRuntimeConfigsResponse)(nil), // 20: platform.v1.CompareRuntimeConfigsResponse
 }
 var file_platform_v1_runtime_config_proto_depIdxs = []int32{
 	1,  // 0: platform.v1.RuntimeProbe.readiness:type_name -> platform.v1.RuntimeProbeOverride
@@ -1719,29 +1953,33 @@ var file_platform_v1_runtime_config_proto_depIdxs = []int32{
 	7,  // 6: platform.v1.RuntimeConfig.volumes:type_name -> platform.v1.RuntimeVolume
 	0,  // 7: platform.v1.RuntimeConfig.resources:type_name -> platform.v1.RuntimeResources
 	8,  // 8: platform.v1.RuntimeConfig.extra_ports:type_name -> platform.v1.RuntimePort
-	9,  // 9: platform.v1.GetRuntimeConfigResponse.config:type_name -> platform.v1.RuntimeConfig
-	2,  // 10: platform.v1.SaveRuntimeConfigRequest.probe:type_name -> platform.v1.RuntimeProbe
-	4,  // 11: platform.v1.SaveRuntimeConfigRequest.variables:type_name -> platform.v1.RuntimeVariableInput
-	6,  // 12: platform.v1.SaveRuntimeConfigRequest.files:type_name -> platform.v1.RuntimeFileInput
-	7,  // 13: platform.v1.SaveRuntimeConfigRequest.volumes:type_name -> platform.v1.RuntimeVolume
-	0,  // 14: platform.v1.SaveRuntimeConfigRequest.resources:type_name -> platform.v1.RuntimeResources
-	8,  // 15: platform.v1.SaveRuntimeConfigRequest.extra_ports:type_name -> platform.v1.RuntimePort
-	9,  // 16: platform.v1.SaveRuntimeConfigResponse.config:type_name -> platform.v1.RuntimeConfig
-	9,  // 17: platform.v1.RestoreRuntimeConfigResponse.config:type_name -> platform.v1.RuntimeConfig
-	17, // 18: platform.v1.CompareRuntimeConfigsResponse.changes:type_name -> platform.v1.RuntimeConfigChange
-	10, // 19: platform.v1.RuntimeConfigService.GetRuntimeConfig:input_type -> platform.v1.GetRuntimeConfigRequest
-	12, // 20: platform.v1.RuntimeConfigService.SaveRuntimeConfig:input_type -> platform.v1.SaveRuntimeConfigRequest
-	16, // 21: platform.v1.RuntimeConfigService.CompareRuntimeConfigs:input_type -> platform.v1.CompareRuntimeConfigsRequest
-	14, // 22: platform.v1.RuntimeConfigService.RestoreRuntimeConfig:input_type -> platform.v1.RestoreRuntimeConfigRequest
-	11, // 23: platform.v1.RuntimeConfigService.GetRuntimeConfig:output_type -> platform.v1.GetRuntimeConfigResponse
-	13, // 24: platform.v1.RuntimeConfigService.SaveRuntimeConfig:output_type -> platform.v1.SaveRuntimeConfigResponse
-	18, // 25: platform.v1.RuntimeConfigService.CompareRuntimeConfigs:output_type -> platform.v1.CompareRuntimeConfigsResponse
-	15, // 26: platform.v1.RuntimeConfigService.RestoreRuntimeConfig:output_type -> platform.v1.RestoreRuntimeConfigResponse
-	23, // [23:27] is the sub-list for method output_type
-	19, // [19:23] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	10, // 9: platform.v1.RuntimeConfig.pre_deploy_hook:type_name -> platform.v1.PreDeployHook
+	11, // 10: platform.v1.RuntimeConfig.cron:type_name -> platform.v1.CronSchedule
+	9,  // 11: platform.v1.GetRuntimeConfigResponse.config:type_name -> platform.v1.RuntimeConfig
+	2,  // 12: platform.v1.SaveRuntimeConfigRequest.probe:type_name -> platform.v1.RuntimeProbe
+	4,  // 13: platform.v1.SaveRuntimeConfigRequest.variables:type_name -> platform.v1.RuntimeVariableInput
+	6,  // 14: platform.v1.SaveRuntimeConfigRequest.files:type_name -> platform.v1.RuntimeFileInput
+	7,  // 15: platform.v1.SaveRuntimeConfigRequest.volumes:type_name -> platform.v1.RuntimeVolume
+	0,  // 16: platform.v1.SaveRuntimeConfigRequest.resources:type_name -> platform.v1.RuntimeResources
+	8,  // 17: platform.v1.SaveRuntimeConfigRequest.extra_ports:type_name -> platform.v1.RuntimePort
+	10, // 18: platform.v1.SaveRuntimeConfigRequest.pre_deploy_hook:type_name -> platform.v1.PreDeployHook
+	11, // 19: platform.v1.SaveRuntimeConfigRequest.cron:type_name -> platform.v1.CronSchedule
+	9,  // 20: platform.v1.SaveRuntimeConfigResponse.config:type_name -> platform.v1.RuntimeConfig
+	9,  // 21: platform.v1.RestoreRuntimeConfigResponse.config:type_name -> platform.v1.RuntimeConfig
+	19, // 22: platform.v1.CompareRuntimeConfigsResponse.changes:type_name -> platform.v1.RuntimeConfigChange
+	12, // 23: platform.v1.RuntimeConfigService.GetRuntimeConfig:input_type -> platform.v1.GetRuntimeConfigRequest
+	14, // 24: platform.v1.RuntimeConfigService.SaveRuntimeConfig:input_type -> platform.v1.SaveRuntimeConfigRequest
+	18, // 25: platform.v1.RuntimeConfigService.CompareRuntimeConfigs:input_type -> platform.v1.CompareRuntimeConfigsRequest
+	16, // 26: platform.v1.RuntimeConfigService.RestoreRuntimeConfig:input_type -> platform.v1.RestoreRuntimeConfigRequest
+	13, // 27: platform.v1.RuntimeConfigService.GetRuntimeConfig:output_type -> platform.v1.GetRuntimeConfigResponse
+	15, // 28: platform.v1.RuntimeConfigService.SaveRuntimeConfig:output_type -> platform.v1.SaveRuntimeConfigResponse
+	20, // 29: platform.v1.RuntimeConfigService.CompareRuntimeConfigs:output_type -> platform.v1.CompareRuntimeConfigsResponse
+	17, // 30: platform.v1.RuntimeConfigService.RestoreRuntimeConfig:output_type -> platform.v1.RestoreRuntimeConfigResponse
+	27, // [27:31] is the sub-list for method output_type
+	23, // [23:27] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_runtime_config_proto_init() }
@@ -1755,7 +1993,7 @@ func file_platform_v1_runtime_config_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_runtime_config_proto_rawDesc), len(file_platform_v1_runtime_config_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   19,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

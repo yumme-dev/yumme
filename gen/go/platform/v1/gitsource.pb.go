@@ -623,8 +623,11 @@ type TriggerGitBuildRequest struct {
 	RuntimeConfigRevision  int64                  `protobuf:"varint,6,opt,name=runtime_config_revision,json=runtimeConfigRevision,proto3" json:"runtime_config_revision,omitempty"`
 	ExpectedPolicyRevision int64                  `protobuf:"varint,7,opt,name=expected_policy_revision,json=expectedPolicyRevision,proto3" json:"expected_policy_revision,omitempty"`
 	IdempotencyKey         string                 `protobuf:"bytes,8,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// Skip BuildKit cache for this single build (troubleshooting only); the
+	// target registry itself always comes from the environment binding.
+	DisableCache  *bool `protobuf:"varint,9,opt,name=disable_cache,json=disableCache,proto3,oneof" json:"disable_cache,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TriggerGitBuildRequest) Reset() {
@@ -711,6 +714,13 @@ func (x *TriggerGitBuildRequest) GetIdempotencyKey() string {
 		return x.IdempotencyKey
 	}
 	return ""
+}
+
+func (x *TriggerGitBuildRequest) GetDisableCache() bool {
+	if x != nil && x.DisableCache != nil {
+		return *x.DisableCache
+	}
+	return false
 }
 
 type TriggerGitBuildResponse struct {
@@ -809,7 +819,7 @@ const file_platform_v1_gitsource_proto_rawDesc = "" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\"t\n" +
 	"\x1bRotateWebhookSecretResponse\x12.\n" +
 	"\x06source\x18\x01 \x01(\v2\x16.platform.v1.GitSourceR\x06source\x12%\n" +
-	"\x0ewebhook_secret\x18\x02 \x01(\tR\rwebhookSecret\"\xd5\x02\n" +
+	"\x0ewebhook_secret\x18\x02 \x01(\tR\rwebhookSecret\"\x91\x03\n" +
 	"\x16TriggerGitBuildRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x16\n" +
@@ -820,7 +830,9 @@ const file_platform_v1_gitsource_proto_rawDesc = "" +
 	"autoDeploy\x126\n" +
 	"\x17runtime_config_revision\x18\x06 \x01(\x03R\x15runtimeConfigRevision\x128\n" +
 	"\x18expected_policy_revision\x18\a \x01(\x03R\x16expectedPolicyRevision\x12'\n" +
-	"\x0fidempotency_key\x18\b \x01(\tR\x0eidempotencyKey\"C\n" +
+	"\x0fidempotency_key\x18\b \x01(\tR\x0eidempotencyKey\x12(\n" +
+	"\rdisable_cache\x18\t \x01(\bH\x00R\fdisableCache\x88\x01\x01B\x10\n" +
+	"\x0e_disable_cache\"C\n" +
 	"\x17TriggerGitBuildResponse\x12(\n" +
 	"\x05build\x18\x01 \x01(\v2\x12.platform.v1.BuildR\x05build2\xe5\x03\n" +
 	"\x10GitSourceService\x12S\n" +
@@ -886,6 +898,7 @@ func file_platform_v1_gitsource_proto_init() {
 	}
 	file_platform_v1_build_proto_init()
 	file_platform_v1_gitsource_proto_msgTypes[3].OneofWrappers = []any{}
+	file_platform_v1_gitsource_proto_msgTypes[9].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

@@ -38,5 +38,8 @@ message TriggerGitBuildRequest {
   string workspace_id = 1; string application_id = 2; string branch = 3; string commit_sha = 4;
   bool auto_deploy = 5; int64 runtime_config_revision = 6; int64 expected_policy_revision = 7;
   string idempotency_key = 8;
+  // Skip BuildKit cache for this single build (troubleshooting only); the
+  // target registry itself always comes from the environment binding.
+  optional bool disable_cache = 9;
 }
 message TriggerGitBuildResponse { Build build = 1; }

@@ -36,8 +36,14 @@ type BackupPolicy struct {
 	UpdatedAt       string                 `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	EnvironmentId   string                 `protobuf:"bytes,12,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	DeploymentId    string                 `protobuf:"bytes,13,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Backup storage target; empty/"0" selects the built-in primary store.
+	StorageTargetId string `protobuf:"bytes,14,opt,name=storage_target_id,json=storageTargetId,proto3" json:"storage_target_id,omitempty"`
+	// Denormalized display name of the selected target.
+	StorageTargetName string `protobuf:"bytes,15,opt,name=storage_target_name,json=storageTargetName,proto3" json:"storage_target_name,omitempty"`
+	// Encrypt new backups taken by this policy (REQUIRED-mode targets force true).
+	EncryptBackups bool `protobuf:"varint,16,opt,name=encrypt_backups,json=encryptBackups,proto3" json:"encrypt_backups,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *BackupPolicy) Reset() {
@@ -161,6 +167,27 @@ func (x *BackupPolicy) GetDeploymentId() string {
 	return ""
 }
 
+func (x *BackupPolicy) GetStorageTargetId() string {
+	if x != nil {
+		return x.StorageTargetId
+	}
+	return ""
+}
+
+func (x *BackupPolicy) GetStorageTargetName() string {
+	if x != nil {
+		return x.StorageTargetName
+	}
+	return ""
+}
+
+func (x *BackupPolicy) GetEncryptBackups() bool {
+	if x != nil {
+		return x.EncryptBackups
+	}
+	return false
+}
+
 type BackupRecord struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -179,8 +206,16 @@ type BackupRecord struct {
 	FinishedAt    string                 `protobuf:"bytes,14,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
 	EnvironmentId string                 `protobuf:"bytes,15,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	DeploymentId  string                 `protobuf:"bytes,16,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Frozen at backup time: which store holds this archive and how it was
+	// sealed; changing the policy never rewrites these historical fields.
+	StorageTargetId   string `protobuf:"bytes,17,opt,name=storage_target_id,json=storageTargetId,proto3" json:"storage_target_id,omitempty"`
+	StorageTargetName string `protobuf:"bytes,18,opt,name=storage_target_name,json=storageTargetName,proto3" json:"storage_target_name,omitempty"`
+	IsEncrypted       bool   `protobuf:"varint,19,opt,name=is_encrypted,json=isEncrypted,proto3" json:"is_encrypted,omitempty"`
+	// Encryption envelope version (e.g. "v1"); empty when not encrypted.
+	EncryptionVersion   string `protobuf:"bytes,20,opt,name=encryption_version,json=encryptionVersion,proto3" json:"encryption_version,omitempty"`
+	CiphertextSizeBytes int64  `protobuf:"varint,21,opt,name=ciphertext_size_bytes,json=ciphertextSizeBytes,proto3" json:"ciphertext_size_bytes,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *BackupRecord) Reset() {
@@ -323,6 +358,41 @@ func (x *BackupRecord) GetDeploymentId() string {
 		return x.DeploymentId
 	}
 	return ""
+}
+
+func (x *BackupRecord) GetStorageTargetId() string {
+	if x != nil {
+		return x.StorageTargetId
+	}
+	return ""
+}
+
+func (x *BackupRecord) GetStorageTargetName() string {
+	if x != nil {
+		return x.StorageTargetName
+	}
+	return ""
+}
+
+func (x *BackupRecord) GetIsEncrypted() bool {
+	if x != nil {
+		return x.IsEncrypted
+	}
+	return false
+}
+
+func (x *BackupRecord) GetEncryptionVersion() string {
+	if x != nil {
+		return x.EncryptionVersion
+	}
+	return ""
+}
+
+func (x *BackupRecord) GetCiphertextSizeBytes() int64 {
+	if x != nil {
+		return x.CiphertextSizeBytes
+	}
+	return 0
 }
 
 type RestoreRecord struct {
@@ -594,8 +664,12 @@ type SaveBackupPolicyRequest struct {
 	RetentionCount   int32                  `protobuf:"varint,5,opt,name=retention_count,json=retentionCount,proto3" json:"retention_count,omitempty"`
 	ExpectedRevision int64                  `protobuf:"varint,6,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
 	DeploymentId     string                 `protobuf:"bytes,7,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Backup storage target; empty selects the built-in primary store.
+	StorageTargetId string `protobuf:"bytes,8,opt,name=storage_target_id,json=storageTargetId,proto3" json:"storage_target_id,omitempty"`
+	// Encrypt backups taken by this policy.
+	EncryptBackups bool `protobuf:"varint,9,opt,name=encrypt_backups,json=encryptBackups,proto3" json:"encrypt_backups,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SaveBackupPolicyRequest) Reset() {
@@ -677,6 +751,20 @@ func (x *SaveBackupPolicyRequest) GetDeploymentId() string {
 	return ""
 }
 
+func (x *SaveBackupPolicyRequest) GetStorageTargetId() string {
+	if x != nil {
+		return x.StorageTargetId
+	}
+	return ""
+}
+
+func (x *SaveBackupPolicyRequest) GetEncryptBackups() bool {
+	if x != nil {
+		return x.EncryptBackups
+	}
+	return false
+}
+
 type SaveBackupPolicyResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Policy        *BackupPolicy          `protobuf:"bytes,1,opt,name=policy,proto3" json:"policy,omitempty"`
@@ -726,8 +814,11 @@ type CreateBackupRequest struct {
 	WorkspaceId   string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
 	ApplicationId string                 `protobuf:"bytes,2,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
 	DeploymentId  string                 `protobuf:"bytes,3,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Backup storage target for this manual run; empty selects the built-in
+	// primary store (encryption follows the target mode).
+	StorageTargetId string `protobuf:"bytes,4,opt,name=storage_target_id,json=storageTargetId,proto3" json:"storage_target_id,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *CreateBackupRequest) Reset() {
@@ -777,6 +868,13 @@ func (x *CreateBackupRequest) GetApplicationId() string {
 func (x *CreateBackupRequest) GetDeploymentId() string {
 	if x != nil {
 		return x.DeploymentId
+	}
+	return ""
+}
+
+func (x *CreateBackupRequest) GetStorageTargetId() string {
+	if x != nil {
+		return x.StorageTargetId
 	}
 	return ""
 }
@@ -1310,7 +1408,7 @@ var File_platform_v1_backup_proto protoreflect.FileDescriptor
 
 const file_platform_v1_backup_proto_rawDesc = "" +
 	"\n" +
-	"\x18platform/v1/backup.proto\x12\vplatform.v1\"\xb3\x03\n" +
+	"\x18platform/v1/backup.proto\x12\vplatform.v1\"\xb8\x04\n" +
 	"\fBackupPolicy\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -1326,7 +1424,10 @@ const file_platform_v1_backup_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\v \x01(\tR\tupdatedAt\x12%\n" +
 	"\x0eenvironment_id\x18\f \x01(\tR\renvironmentId\x12#\n" +
-	"\rdeployment_id\x18\r \x01(\tR\fdeploymentId\"\x82\x04\n" +
+	"\rdeployment_id\x18\r \x01(\tR\fdeploymentId\x12*\n" +
+	"\x11storage_target_id\x18\x0e \x01(\tR\x0fstorageTargetId\x12.\n" +
+	"\x13storage_target_name\x18\x0f \x01(\tR\x11storageTargetName\x12'\n" +
+	"\x0fencrypt_backups\x18\x10 \x01(\bR\x0eencryptBackups\"\xe4\x05\n" +
 	"\fBackupRecord\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -1348,7 +1449,12 @@ const file_platform_v1_backup_proto_rawDesc = "" +
 	"\vfinished_at\x18\x0e \x01(\tR\n" +
 	"finishedAt\x12%\n" +
 	"\x0eenvironment_id\x18\x0f \x01(\tR\renvironmentId\x12#\n" +
-	"\rdeployment_id\x18\x10 \x01(\tR\fdeploymentId\"\x84\x03\n" +
+	"\rdeployment_id\x18\x10 \x01(\tR\fdeploymentId\x12*\n" +
+	"\x11storage_target_id\x18\x11 \x01(\tR\x0fstorageTargetId\x12.\n" +
+	"\x13storage_target_name\x18\x12 \x01(\tR\x11storageTargetName\x12!\n" +
+	"\fis_encrypted\x18\x13 \x01(\bR\visEncrypted\x12-\n" +
+	"\x12encryption_version\x18\x14 \x01(\tR\x11encryptionVersion\x122\n" +
+	"\x15ciphertext_size_bytes\x18\x15 \x01(\x03R\x13ciphertextSizeBytes\"\x84\x03\n" +
 	"\rRestoreRecord\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
@@ -1374,7 +1480,7 @@ const file_platform_v1_backup_proto_rawDesc = "" +
 	"\tsupported\x18\x01 \x01(\bR\tsupported\x12\x16\n" +
 	"\x06engine\x18\x02 \x01(\tR\x06engine\x12-\n" +
 	"\x12unsupported_reason\x18\x03 \x01(\tR\x11unsupportedReason\x121\n" +
-	"\x06policy\x18\x04 \x01(\v2\x19.platform.v1.BackupPolicyR\x06policy\"\x95\x02\n" +
+	"\x06policy\x18\x04 \x01(\v2\x19.platform.v1.BackupPolicyR\x06policy\"\xea\x02\n" +
 	"\x17SaveBackupPolicyRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12\x18\n" +
@@ -1382,13 +1488,16 @@ const file_platform_v1_backup_proto_rawDesc = "" +
 	"\tcron_expr\x18\x04 \x01(\tR\bcronExpr\x12'\n" +
 	"\x0fretention_count\x18\x05 \x01(\x05R\x0eretentionCount\x12+\n" +
 	"\x11expected_revision\x18\x06 \x01(\x03R\x10expectedRevision\x12#\n" +
-	"\rdeployment_id\x18\a \x01(\tR\fdeploymentId\"M\n" +
+	"\rdeployment_id\x18\a \x01(\tR\fdeploymentId\x12*\n" +
+	"\x11storage_target_id\x18\b \x01(\tR\x0fstorageTargetId\x12'\n" +
+	"\x0fencrypt_backups\x18\t \x01(\bR\x0eencryptBackups\"M\n" +
 	"\x18SaveBackupPolicyResponse\x121\n" +
-	"\x06policy\x18\x01 \x01(\v2\x19.platform.v1.BackupPolicyR\x06policy\"\x84\x01\n" +
+	"\x06policy\x18\x01 \x01(\v2\x19.platform.v1.BackupPolicyR\x06policy\"\xb0\x01\n" +
 	"\x13CreateBackupRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12#\n" +
-	"\rdeployment_id\x18\x03 \x01(\tR\fdeploymentId\"I\n" +
+	"\rdeployment_id\x18\x03 \x01(\tR\fdeploymentId\x12*\n" +
+	"\x11storage_target_id\x18\x04 \x01(\tR\x0fstorageTargetId\"I\n" +
 	"\x14CreateBackupResponse\x121\n" +
 	"\x06backup\x18\x01 \x01(\v2\x19.platform.v1.BackupRecordR\x06backup\"\xb1\x01\n" +
 	"\x12ListBackupsRequest\x12!\n" +

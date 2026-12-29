@@ -19,6 +19,15 @@ service IdentityService {
   rpc SetUserStatus(SetUserStatusRequest) returns (SetUserStatusResponse);
   rpc SetUserInstanceAdmin(SetUserInstanceAdminRequest) returns (SetUserInstanceAdminResponse);
   rpc CreatePasswordReset(CreatePasswordResetRequest) returns (CreatePasswordResetResponse);
+  // Local-account TOTP two-factor login and self-service setup; all five
+  // RPCs reject Bearer-token access and require a browser session with CSRF.
+  rpc VerifyLoginTOTP(VerifyLoginTOTPRequest) returns (VerifyLoginTOTPResponse);
+  rpc BeginTOTPSetup(BeginTOTPSetupRequest) returns (BeginTOTPSetupResponse);
+  rpc ConfirmTOTPSetup(ConfirmTOTPSetupRequest) returns (ConfirmTOTPSetupResponse);
+  rpc DisableTOTP(DisableTOTPRequest) returns (DisableTOTPResponse);
+  // Break-glass reset by a global administrator after re-verifying the
+  // caller's own password; advances the target user's auth_version.
+  rpc ResetUserTOTP(ResetUserTOTPRequest) returns (ResetUserTOTPResponse);
 }
 
 message User {
@@ -27,6 +36,7 @@ message User {
   string status = 3;
   bool instance_admin = 4;
   int64 auth_version = 5;
+  bool totp_enabled = 6;
 }
 message AccessToken {
   string id = 1;
@@ -45,7 +55,9 @@ message GetSessionResponse {
   bool system_status_disabled = 3;
 }
 message LoginRequest { string username = 1; string password = 2; }
-message LoginResponse { User user = 1; }
+// When mfa_required is true the session is not established yet; the client
+// must call VerifyLoginTOTP with the opaque challenge_token and a TOTP code.
+message LoginResponse { User user = 1; bool mfa_required = 2; string challenge_token = 3; }
 message LogoutRequest {}
 message LogoutResponse {}
 message ChangePasswordRequest { string old_password = 1; string new_password = 2; }
@@ -72,3 +84,20 @@ message SetUserInstanceAdminRequest { string user_id = 1; bool instance_admin = 
 message SetUserInstanceAdminResponse {}
 message CreatePasswordResetRequest { string user_id = 1; }
 message CreatePasswordResetResponse { string token = 1; }
+// Second login step after LoginResponse.mfa_required; establishes the session.
+message VerifyLoginTOTPRequest { string challenge_token = 1; string code = 2; }
+message VerifyLoginTOTPResponse { User user = 1; }
+// Starts self-service enrollment: returns a fresh Base32 secret and otpauth
+// URI once; the pending setup expires before confirmed_at is set.
+message BeginTOTPSetupRequest {}
+message BeginTOTPSetupResponse { string secret = 1; string otpauth_url = 2; string expires_at = 3; }
+// Confirms enrollment with one valid code from the pending secret.
+message ConfirmTOTPSetupRequest { string code = 1; }
+message ConfirmTOTPSetupResponse { User user = 1; }
+// Self-service opt-out; requires re-entering the account password.
+message DisableTOTPRequest { string password = 1; }
+message DisableTOTPResponse { User user = 1; }
+// Administrator break-glass reset for another user; password is the
+// administrator's own (re-authentication), never the target user's.
+message ResetUserTOTPRequest { string user_id = 1; string password = 2; }
+message ResetUserTOTPResponse { User user = 1; }

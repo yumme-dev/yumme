@@ -22,6 +22,9 @@ service DeploymentService {
   // Cross-environment promotion: copy a source release into the target
   // environment as a new release and start its deployment operation.
   rpc PromoteDeployment(PromoteDeploymentRequest) returns (PromoteDeploymentResponse);
+  // Immediately triggers one suspended-or-idle CRONJOB workload; the run
+  // travels through a normal deployment operation for audit and observation.
+  rpc TriggerCronJob(TriggerCronJobRequest) returns (TriggerCronJobResponse);
 }
 message ExpectedRuntime { int64 generation = 1; string serving_release_id = 2; int64 config_revision = 3; }
 message Placement { string cluster_id = 1; int64 policy_revision = 2; string runtime_type = 3; string default_domain = 4; string created_at = 5; }
@@ -277,4 +280,16 @@ message PromoteDeploymentResponse {
   Release release = 1;
   DeploymentOperation operation = 2;
   bool replayed = 3;
+}
+message TriggerCronJobRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  string environment_id = 3;
+  // CRONJOB deployment slot to trigger; "" resolves to the built-in default
+  // deployment.
+  string deployment_name = 4;
+  string idempotency_key = 5;
+}
+message TriggerCronJobResponse {
+  DeploymentOperation operation = 1;
 }

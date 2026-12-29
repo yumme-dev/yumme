@@ -43,6 +43,9 @@ type WorkerEnvelope struct {
 	//	*WorkerEnvelope_RuntimePodsResponse
 	//	*WorkerEnvelope_RuntimePodEventsResponse
 	//	*WorkerEnvelope_RuntimePodRestartResponse
+	//	*WorkerEnvelope_NodeMetricBatch
+	//	*WorkerEnvelope_TunnelOutput
+	//	*WorkerEnvelope_CronTriggerResult
 	Payload       isWorkerEnvelope_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -247,6 +250,33 @@ func (x *WorkerEnvelope) GetRuntimePodRestartResponse() *WorkerRuntimePodRestart
 	return nil
 }
 
+func (x *WorkerEnvelope) GetNodeMetricBatch() *WorkerNodeMetricBatch {
+	if x != nil {
+		if x, ok := x.Payload.(*WorkerEnvelope_NodeMetricBatch); ok {
+			return x.NodeMetricBatch
+		}
+	}
+	return nil
+}
+
+func (x *WorkerEnvelope) GetTunnelOutput() *WorkerTunnelOutput {
+	if x != nil {
+		if x, ok := x.Payload.(*WorkerEnvelope_TunnelOutput); ok {
+			return x.TunnelOutput
+		}
+	}
+	return nil
+}
+
+func (x *WorkerEnvelope) GetCronTriggerResult() *WorkerCronTriggerResult {
+	if x != nil {
+		if x, ok := x.Payload.(*WorkerEnvelope_CronTriggerResult); ok {
+			return x.CronTriggerResult
+		}
+	}
+	return nil
+}
+
 type isWorkerEnvelope_Payload interface {
 	isWorkerEnvelope_Payload()
 }
@@ -332,6 +362,21 @@ type WorkerEnvelope_RuntimePodRestartResponse struct {
 	RuntimePodRestartResponse *WorkerRuntimePodRestartResponse `protobuf:"bytes,20,opt,name=runtime_pod_restart_response,json=runtimePodRestartResponse,proto3,oneof"`
 }
 
+type WorkerEnvelope_NodeMetricBatch struct {
+	// Batch of cluster node usage samples from the worker's metrics hub.
+	NodeMetricBatch *WorkerNodeMetricBatch `protobuf:"bytes,21,opt,name=node_metric_batch,json=nodeMetricBatch,proto3,oneof"`
+}
+
+type WorkerEnvelope_TunnelOutput struct {
+	// Tunnel relay frame from the cluster worker to the control plane.
+	TunnelOutput *WorkerTunnelOutput `protobuf:"bytes,22,opt,name=tunnel_output,json=tunnelOutput,proto3,oneof"`
+}
+
+type WorkerEnvelope_CronTriggerResult struct {
+	// Result of triggering a CRONJOB workload on the cluster.
+	CronTriggerResult *WorkerCronTriggerResult `protobuf:"bytes,23,opt,name=cron_trigger_result,json=cronTriggerResult,proto3,oneof"`
+}
+
 func (*WorkerEnvelope_Hello) isWorkerEnvelope_Payload() {}
 
 func (*WorkerEnvelope_Heartbeat) isWorkerEnvelope_Payload() {}
@@ -368,6 +413,12 @@ func (*WorkerEnvelope_RuntimePodEventsResponse) isWorkerEnvelope_Payload() {}
 
 func (*WorkerEnvelope_RuntimePodRestartResponse) isWorkerEnvelope_Payload() {}
 
+func (*WorkerEnvelope_NodeMetricBatch) isWorkerEnvelope_Payload() {}
+
+func (*WorkerEnvelope_TunnelOutput) isWorkerEnvelope_Payload() {}
+
+func (*WorkerEnvelope_CronTriggerResult) isWorkerEnvelope_Payload() {}
+
 type ControlEnvelope struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Payload:
@@ -388,6 +439,8 @@ type ControlEnvelope struct {
 	//	*ControlEnvelope_RuntimePodsRequest
 	//	*ControlEnvelope_RuntimePodEventsRequest
 	//	*ControlEnvelope_RuntimePodRestartRequest
+	//	*ControlEnvelope_TunnelCommand
+	//	*ControlEnvelope_CronTrigger
 	Payload       isControlEnvelope_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -574,6 +627,24 @@ func (x *ControlEnvelope) GetRuntimePodRestartRequest() *WorkerRuntimePodRestart
 	return nil
 }
 
+func (x *ControlEnvelope) GetTunnelCommand() *WorkerTunnelCommand {
+	if x != nil {
+		if x, ok := x.Payload.(*ControlEnvelope_TunnelCommand); ok {
+			return x.TunnelCommand
+		}
+	}
+	return nil
+}
+
+func (x *ControlEnvelope) GetCronTrigger() *WorkerCronTriggerCommand {
+	if x != nil {
+		if x, ok := x.Payload.(*ControlEnvelope_CronTrigger); ok {
+			return x.CronTrigger
+		}
+	}
+	return nil
+}
+
 type isControlEnvelope_Payload interface {
 	isControlEnvelope_Payload()
 }
@@ -651,6 +722,16 @@ type ControlEnvelope_RuntimePodRestartRequest struct {
 	RuntimePodRestartRequest *WorkerRuntimePodRestartRequest `protobuf:"bytes,17,opt,name=runtime_pod_restart_request,json=runtimePodRestartRequest,proto3,oneof"`
 }
 
+type ControlEnvelope_TunnelCommand struct {
+	// Tunnel relay frame from the control plane to the cluster worker.
+	TunnelCommand *WorkerTunnelCommand `protobuf:"bytes,18,opt,name=tunnel_command,json=tunnelCommand,proto3,oneof"`
+}
+
+type ControlEnvelope_CronTrigger struct {
+	// Request the worker to trigger a CRONJOB workload immediately.
+	CronTrigger *WorkerCronTriggerCommand `protobuf:"bytes,19,opt,name=cron_trigger,json=cronTrigger,proto3,oneof"`
+}
+
 func (*ControlEnvelope_Welcome) isControlEnvelope_Payload() {}
 
 func (*ControlEnvelope_BuildCommand) isControlEnvelope_Payload() {}
@@ -682,6 +763,10 @@ func (*ControlEnvelope_RuntimePodsRequest) isControlEnvelope_Payload() {}
 func (*ControlEnvelope_RuntimePodEventsRequest) isControlEnvelope_Payload() {}
 
 func (*ControlEnvelope_RuntimePodRestartRequest) isControlEnvelope_Payload() {}
+
+func (*ControlEnvelope_TunnelCommand) isControlEnvelope_Payload() {}
+
+func (*ControlEnvelope_CronTrigger) isControlEnvelope_Payload() {}
 
 type WorkerHello struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
@@ -1040,8 +1125,11 @@ type WorkerMachineBuildConfigRequest struct {
 	BuildRole         string                 `protobuf:"bytes,3,opt,name=build_role,json=buildRole,proto3" json:"build_role,omitempty"`
 	ConcurrencyMode   string                 `protobuf:"bytes,4,opt,name=concurrency_mode,json=concurrencyMode,proto3" json:"concurrency_mode,omitempty"`
 	ManualConcurrency int32                  `protobuf:"varint,5,opt,name=manual_concurrency,json=manualConcurrency,proto3" json:"manual_concurrency,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// UID precondition: the worker rejects the change when this no longer
+	// matches the live node UID, guarding against same-name node replacement.
+	ExpectedNodeUid string `protobuf:"bytes,6,opt,name=expected_node_uid,json=expectedNodeUid,proto3" json:"expected_node_uid,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WorkerMachineBuildConfigRequest) Reset() {
@@ -1107,6 +1195,13 @@ func (x *WorkerMachineBuildConfigRequest) GetManualConcurrency() int32 {
 		return x.ManualConcurrency
 	}
 	return 0
+}
+
+func (x *WorkerMachineBuildConfigRequest) GetExpectedNodeUid() string {
+	if x != nil {
+		return x.ExpectedNodeUid
+	}
+	return ""
 }
 
 // Worker acknowledgment with the freshly applied machine state, or error details.
@@ -1179,12 +1274,15 @@ func (x *WorkerMachineBuildConfigResponse) GetMessage() string {
 }
 
 type WorkerBuildCachePruneRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	MachineName   string                 `protobuf:"bytes,2,opt,name=machine_name,json=machineName,proto3" json:"machine_name,omitempty"`
-	All           bool                   `protobuf:"varint,3,opt,name=all,proto3" json:"all,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	RequestId   string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	MachineName string                 `protobuf:"bytes,2,opt,name=machine_name,json=machineName,proto3" json:"machine_name,omitempty"`
+	All         bool                   `protobuf:"varint,3,opt,name=all,proto3" json:"all,omitempty"`
+	// UID precondition for the single-machine path; see
+	// WorkerMachineBuildConfigRequest.expected_node_uid.
+	ExpectedNodeUid string `protobuf:"bytes,4,opt,name=expected_node_uid,json=expectedNodeUid,proto3" json:"expected_node_uid,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WorkerBuildCachePruneRequest) Reset() {
@@ -1236,6 +1334,13 @@ func (x *WorkerBuildCachePruneRequest) GetAll() bool {
 		return x.All
 	}
 	return false
+}
+
+func (x *WorkerBuildCachePruneRequest) GetExpectedNodeUid() string {
+	if x != nil {
+		return x.ExpectedNodeUid
+	}
+	return ""
 }
 
 type WorkerBuildCachePruneResponse struct {
@@ -2011,9 +2116,12 @@ type WorkerBuildCommand struct {
 	// 前端镜像只取 worker 安装配置中 digest 钉住的值，控制面不能下发。
 	BuildMethod string `protobuf:"bytes,24,opt,name=build_method,json=buildMethod,proto3" json:"build_method,omitempty"`
 	// Present for GIT builds: the worker clones/pulls from this repository at commit_sha.
-	GitSource     *WorkerGitSource `protobuf:"bytes,25,opt,name=git_source,json=gitSource,proto3" json:"git_source,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	GitSource *WorkerGitSource `protobuf:"bytes,25,opt,name=git_source,json=gitSource,proto3" json:"git_source,omitempty"`
+	// BuildKit registry cache mode from the registry's cache_mode (off | min | max);
+	// the worker derives cache import/export args strictly from this value.
+	RegistryCacheMode string `protobuf:"bytes,26,opt,name=registry_cache_mode,json=registryCacheMode,proto3" json:"registry_cache_mode,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *WorkerBuildCommand) Reset() {
@@ -2221,6 +2329,13 @@ func (x *WorkerBuildCommand) GetGitSource() *WorkerGitSource {
 	return nil
 }
 
+func (x *WorkerBuildCommand) GetRegistryCacheMode() string {
+	if x != nil {
+		return x.RegistryCacheMode
+	}
+	return ""
+}
+
 type WorkerDeploymentCommand struct {
 	state                 protoimpl.MessageState    `protogen:"open.v1"`
 	WorkspaceId           string                    `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
@@ -2265,8 +2380,18 @@ type WorkerDeploymentCommand struct {
 	// <app_name>-<deployment_name> and labels it yumme.dev/deployment;
 	// "" resolves to the built-in default deployment.
 	DeploymentName string `protobuf:"bytes,26,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Stable deployment slot identifier used for generation-keyed journaling
+	// and CronJob/Hook naming; "" mirrors the built-in default deployment.
+	DeploymentId string `protobuf:"bytes,27,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
+	// Mutable two-phase hook authorization fields; they never participate in
+	// the immutable operation fingerprint:
+	// - skip_pre_deploy_hook: set on retries after hook_state == SUCCEEDED.
+	// - authorized_hook_job_uid: exactly one suspended hook Job UID the worker
+	//   may unsuspend; empty means no hook authorization exists yet.
+	SkipPreDeployHook    bool   `protobuf:"varint,28,opt,name=skip_pre_deploy_hook,json=skipPreDeployHook,proto3" json:"skip_pre_deploy_hook,omitempty"`
+	AuthorizedHookJobUid string `protobuf:"bytes,29,opt,name=authorized_hook_job_uid,json=authorizedHookJobUid,proto3" json:"authorized_hook_job_uid,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *WorkerDeploymentCommand) Reset() {
@@ -2481,6 +2606,27 @@ func (x *WorkerDeploymentCommand) GetDeploymentName() string {
 	return ""
 }
 
+func (x *WorkerDeploymentCommand) GetDeploymentId() string {
+	if x != nil {
+		return x.DeploymentId
+	}
+	return ""
+}
+
+func (x *WorkerDeploymentCommand) GetSkipPreDeployHook() bool {
+	if x != nil {
+		return x.SkipPreDeployHook
+	}
+	return false
+}
+
+func (x *WorkerDeploymentCommand) GetAuthorizedHookJobUid() string {
+	if x != nil {
+		return x.AuthorizedHookJobUid
+	}
+	return ""
+}
+
 type WorkerBuildEvent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	AttemptId     string                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
@@ -2672,8 +2818,18 @@ type WorkerDeploymentObservation struct {
 	EnvironmentId      string                 `protobuf:"bytes,19,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	// Deployment slot the observation belongs to; "" resolves to the built-in default deployment.
 	DeploymentName string `protobuf:"bytes,20,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Stable deployment slot identifier mirroring
+	// WorkerDeploymentCommand.deployment_id for generation-keyed journaling.
+	DeploymentId string `protobuf:"bytes,21,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
+	// Two-phase pre-deploy hook progress: PREPARED | RUNNING | SUCCEEDED | FAILED;
+	// empty when the operation carries no hook.
+	HookPhase string `protobuf:"bytes,22,opt,name=hook_phase,json=hookPhase,proto3" json:"hook_phase,omitempty"`
+	// UID of the suspended hook Job this observation refers to.
+	HookJobUid string `protobuf:"bytes,23,opt,name=hook_job_uid,json=hookJobUid,proto3" json:"hook_job_uid,omitempty"`
+	// Filled only for CRONJOB workloads with the CronJob-specific state.
+	CronObservation *WorkerCronObservation `protobuf:"bytes,24,opt,name=cron_observation,json=cronObservation,proto3" json:"cron_observation,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WorkerDeploymentObservation) Reset() {
@@ -2844,6 +3000,34 @@ func (x *WorkerDeploymentObservation) GetDeploymentName() string {
 		return x.DeploymentName
 	}
 	return ""
+}
+
+func (x *WorkerDeploymentObservation) GetDeploymentId() string {
+	if x != nil {
+		return x.DeploymentId
+	}
+	return ""
+}
+
+func (x *WorkerDeploymentObservation) GetHookPhase() string {
+	if x != nil {
+		return x.HookPhase
+	}
+	return ""
+}
+
+func (x *WorkerDeploymentObservation) GetHookJobUid() string {
+	if x != nil {
+		return x.HookJobUid
+	}
+	return ""
+}
+
+func (x *WorkerDeploymentObservation) GetCronObservation() *WorkerCronObservation {
+	if x != nil {
+		return x.CronObservation
+	}
+	return nil
 }
 
 // Server-to-worker request to fetch runtime logs and pod metadata on demand.
@@ -5192,11 +5376,507 @@ func (x *WorkerBackupResult) GetMessage() string {
 	return ""
 }
 
+// Batch of cluster node usage samples reported by the worker's metrics hub;
+// (machine_uid, usage.sampled_at) pairs key idempotency on the control plane.
+type WorkerNodeMetricBatch struct {
+	state          protoimpl.MessageState    `protogen:"open.v1"`
+	ClusterNodeUid string                    `protobuf:"bytes,1,opt,name=cluster_node_uid,json=clusterNodeUid,proto3" json:"cluster_node_uid,omitempty"`
+	Samples        []*WorkerNodeMetricSample `protobuf:"bytes,2,rep,name=samples,proto3" json:"samples,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *WorkerNodeMetricBatch) Reset() {
+	*x = WorkerNodeMetricBatch{}
+	mi := &file_platform_v1_worker_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkerNodeMetricBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkerNodeMetricBatch) ProtoMessage() {}
+
+func (x *WorkerNodeMetricBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_worker_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkerNodeMetricBatch.ProtoReflect.Descriptor instead.
+func (*WorkerNodeMetricBatch) Descriptor() ([]byte, []int) {
+	return file_platform_v1_worker_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *WorkerNodeMetricBatch) GetClusterNodeUid() string {
+	if x != nil {
+		return x.ClusterNodeUid
+	}
+	return ""
+}
+
+func (x *WorkerNodeMetricBatch) GetSamples() []*WorkerNodeMetricSample {
+	if x != nil {
+		return x.Samples
+	}
+	return nil
+}
+
+type WorkerNodeMetricSample struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	MachineUid    string                 `protobuf:"bytes,1,opt,name=machine_uid,json=machineUid,proto3" json:"machine_uid,omitempty"`
+	MachineName   string                 `protobuf:"bytes,2,opt,name=machine_name,json=machineName,proto3" json:"machine_name,omitempty"`
+	Usage         *ClusterMachineUsage   `protobuf:"bytes,3,opt,name=usage,proto3" json:"usage,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WorkerNodeMetricSample) Reset() {
+	*x = WorkerNodeMetricSample{}
+	mi := &file_platform_v1_worker_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkerNodeMetricSample) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkerNodeMetricSample) ProtoMessage() {}
+
+func (x *WorkerNodeMetricSample) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_worker_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkerNodeMetricSample.ProtoReflect.Descriptor instead.
+func (*WorkerNodeMetricSample) Descriptor() ([]byte, []int) {
+	return file_platform_v1_worker_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *WorkerNodeMetricSample) GetMachineUid() string {
+	if x != nil {
+		return x.MachineUid
+	}
+	return ""
+}
+
+func (x *WorkerNodeMetricSample) GetMachineName() string {
+	if x != nil {
+		return x.MachineName
+	}
+	return ""
+}
+
+func (x *WorkerNodeMetricSample) GetUsage() *ClusterMachineUsage {
+	if x != nil {
+		return x.Usage
+	}
+	return nil
+}
+
+// CronJob-specific state attached to WorkerDeploymentObservation entries;
+// the worker fills it only for CRONJOB workloads.
+type WorkerCronObservation struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	CronjobName        string                 `protobuf:"bytes,1,opt,name=cronjob_name,json=cronjobName,proto3" json:"cronjob_name,omitempty"`
+	Suspended          bool                   `protobuf:"varint,2,opt,name=suspended,proto3" json:"suspended,omitempty"`
+	ActiveJobs         int32                  `protobuf:"varint,3,opt,name=active_jobs,json=activeJobs,proto3" json:"active_jobs,omitempty"`
+	LastScheduleTime   string                 `protobuf:"bytes,4,opt,name=last_schedule_time,json=lastScheduleTime,proto3" json:"last_schedule_time,omitempty"`
+	LastSuccessfulTime string                 `protobuf:"bytes,5,opt,name=last_successful_time,json=lastSuccessfulTime,proto3" json:"last_successful_time,omitempty"`
+	ErrorCode          string                 `protobuf:"bytes,6,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *WorkerCronObservation) Reset() {
+	*x = WorkerCronObservation{}
+	mi := &file_platform_v1_worker_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkerCronObservation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkerCronObservation) ProtoMessage() {}
+
+func (x *WorkerCronObservation) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_worker_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkerCronObservation.ProtoReflect.Descriptor instead.
+func (*WorkerCronObservation) Descriptor() ([]byte, []int) {
+	return file_platform_v1_worker_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *WorkerCronObservation) GetCronjobName() string {
+	if x != nil {
+		return x.CronjobName
+	}
+	return ""
+}
+
+func (x *WorkerCronObservation) GetSuspended() bool {
+	if x != nil {
+		return x.Suspended
+	}
+	return false
+}
+
+func (x *WorkerCronObservation) GetActiveJobs() int32 {
+	if x != nil {
+		return x.ActiveJobs
+	}
+	return 0
+}
+
+func (x *WorkerCronObservation) GetLastScheduleTime() string {
+	if x != nil {
+		return x.LastScheduleTime
+	}
+	return ""
+}
+
+func (x *WorkerCronObservation) GetLastSuccessfulTime() string {
+	if x != nil {
+		return x.LastSuccessfulTime
+	}
+	return ""
+}
+
+func (x *WorkerCronObservation) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+// Control-plane-to-worker request to trigger one CRONJOB workload now; the
+// worker creates the Job from the workload's current schedule and reports
+// via WorkerCronTriggerResult.
+type WorkerCronTriggerCommand struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	RequestId       string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	WorkspaceId     string                 `protobuf:"bytes,2,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	ApplicationId   string                 `protobuf:"bytes,3,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	OperationId     string                 `protobuf:"bytes,4,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	EnvironmentSlug string                 `protobuf:"bytes,5,opt,name=environment_slug,json=environmentSlug,proto3" json:"environment_slug,omitempty"`
+	SpaceSlug       string                 `protobuf:"bytes,6,opt,name=space_slug,json=spaceSlug,proto3" json:"space_slug,omitempty"`
+	AppName         string                 `protobuf:"bytes,7,opt,name=app_name,json=appName,proto3" json:"app_name,omitempty"`
+	// CronJob workload name: <app_name>-<deployment_name>.
+	CronjobName   string `protobuf:"bytes,8,opt,name=cronjob_name,json=cronjobName,proto3" json:"cronjob_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WorkerCronTriggerCommand) Reset() {
+	*x = WorkerCronTriggerCommand{}
+	mi := &file_platform_v1_worker_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkerCronTriggerCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkerCronTriggerCommand) ProtoMessage() {}
+
+func (x *WorkerCronTriggerCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_worker_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkerCronTriggerCommand.ProtoReflect.Descriptor instead.
+func (*WorkerCronTriggerCommand) Descriptor() ([]byte, []int) {
+	return file_platform_v1_worker_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *WorkerCronTriggerCommand) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerCommand) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerCommand) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerCommand) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerCommand) GetEnvironmentSlug() string {
+	if x != nil {
+		return x.EnvironmentSlug
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerCommand) GetSpaceSlug() string {
+	if x != nil {
+		return x.SpaceSlug
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerCommand) GetAppName() string {
+	if x != nil {
+		return x.AppName
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerCommand) GetCronjobName() string {
+	if x != nil {
+		return x.CronjobName
+	}
+	return ""
+}
+
+// Worker completion report for a WorkerCronTriggerCommand.
+type WorkerCronTriggerResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	OperationId   string                 `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	JobName       string                 `protobuf:"bytes,3,opt,name=job_name,json=jobName,proto3" json:"job_name,omitempty"`
+	JobUid        string                 `protobuf:"bytes,4,opt,name=job_uid,json=jobUid,proto3" json:"job_uid,omitempty"`
+	ErrorCode     string                 `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	Message       string                 `protobuf:"bytes,6,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WorkerCronTriggerResult) Reset() {
+	*x = WorkerCronTriggerResult{}
+	mi := &file_platform_v1_worker_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkerCronTriggerResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkerCronTriggerResult) ProtoMessage() {}
+
+func (x *WorkerCronTriggerResult) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_worker_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkerCronTriggerResult.ProtoReflect.Descriptor instead.
+func (*WorkerCronTriggerResult) Descriptor() ([]byte, []int) {
+	return file_platform_v1_worker_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *WorkerCronTriggerResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerResult) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerResult) GetJobName() string {
+	if x != nil {
+		return x.JobName
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerResult) GetJobUid() string {
+	if x != nil {
+		return x.JobUid
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerResult) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerResult) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+// Tunnel relay frames; frame bytes are end-to-end encrypted with the
+// session key negotiated by the CLI (internal/lib/tunnelproto), so the
+// control plane and worker only ever relay opaque sequences.
+type WorkerTunnelCommand struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Frame         []byte                 `protobuf:"bytes,2,opt,name=frame,proto3" json:"frame,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WorkerTunnelCommand) Reset() {
+	*x = WorkerTunnelCommand{}
+	mi := &file_platform_v1_worker_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkerTunnelCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkerTunnelCommand) ProtoMessage() {}
+
+func (x *WorkerTunnelCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_worker_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkerTunnelCommand.ProtoReflect.Descriptor instead.
+func (*WorkerTunnelCommand) Descriptor() ([]byte, []int) {
+	return file_platform_v1_worker_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *WorkerTunnelCommand) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *WorkerTunnelCommand) GetFrame() []byte {
+	if x != nil {
+		return x.Frame
+	}
+	return nil
+}
+
+type WorkerTunnelOutput struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Frame         []byte                 `protobuf:"bytes,2,opt,name=frame,proto3" json:"frame,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WorkerTunnelOutput) Reset() {
+	*x = WorkerTunnelOutput{}
+	mi := &file_platform_v1_worker_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkerTunnelOutput) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkerTunnelOutput) ProtoMessage() {}
+
+func (x *WorkerTunnelOutput) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_worker_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkerTunnelOutput.ProtoReflect.Descriptor instead.
+func (*WorkerTunnelOutput) Descriptor() ([]byte, []int) {
+	return file_platform_v1_worker_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *WorkerTunnelOutput) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *WorkerTunnelOutput) GetFrame() []byte {
+	if x != nil {
+		return x.Frame
+	}
+	return nil
+}
+
 var File_platform_v1_worker_proto protoreflect.FileDescriptor
 
 const file_platform_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x18platform/v1/worker.proto\x12\vplatform.v1\x1a platform/v1/runtime_config.proto\x1a\x1bplatform/v1/inventory.proto\x1a\x1cplatform/v1/deployment.proto\"\xb2\f\n" +
+	"\x18platform/v1/worker.proto\x12\vplatform.v1\x1a platform/v1/runtime_config.proto\x1a\x1bplatform/v1/inventory.proto\x1a\x1cplatform/v1/deployment.proto\"\xa4\x0e\n" +
 	"\x0eWorkerEnvelope\x120\n" +
 	"\x05hello\x18\x01 \x01(\v2\x18.platform.v1.WorkerHelloH\x00R\x05hello\x12<\n" +
 	"\theartbeat\x18\x02 \x01(\v2\x1c.platform.v1.WorkerHeartbeatH\x00R\theartbeat\x12H\n" +
@@ -5218,9 +5898,11 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x14runtime_log_response\x18\x11 \x01(\v2%.platform.v1.WorkerRuntimeLogResponseH\x00R\x12runtimeLogResponse\x12\\\n" +
 	"\x15runtime_pods_response\x18\x12 \x01(\v2&.platform.v1.WorkerRuntimePodsResponseH\x00R\x13runtimePodsResponse\x12l\n" +
 	"\x1bruntime_pod_events_response\x18\x13 \x01(\v2+.platform.v1.WorkerRuntimePodEventsResponseH\x00R\x18runtimePodEventsResponse\x12o\n" +
-	"\x1cruntime_pod_restart_response\x18\x14 \x01(\v2,.platform.v1.WorkerRuntimePodRestartResponseH\x00R\x19runtimePodRestartResponseB\t\n" +
-	"\apayloadJ\x04\b\a\x10\bJ\x04\b\v\x10\f\"\xea\n" +
-	"\n" +
+	"\x1cruntime_pod_restart_response\x18\x14 \x01(\v2,.platform.v1.WorkerRuntimePodRestartResponseH\x00R\x19runtimePodRestartResponse\x12P\n" +
+	"\x11node_metric_batch\x18\x15 \x01(\v2\".platform.v1.WorkerNodeMetricBatchH\x00R\x0fnodeMetricBatch\x12F\n" +
+	"\rtunnel_output\x18\x16 \x01(\v2\x1f.platform.v1.WorkerTunnelOutputH\x00R\ftunnelOutput\x12V\n" +
+	"\x13cron_trigger_result\x18\x17 \x01(\v2$.platform.v1.WorkerCronTriggerResultH\x00R\x11cronTriggerResultB\t\n" +
+	"\apayloadJ\x04\b\a\x10\bJ\x04\b\v\x10\f\"\x81\f\n" +
 	"\x0fControlEnvelope\x126\n" +
 	"\awelcome\x18\x01 \x01(\v2\x1a.platform.v1.WorkerWelcomeH\x00R\awelcome\x12F\n" +
 	"\rbuild_command\x18\x02 \x01(\v2\x1f.platform.v1.WorkerBuildCommandH\x00R\fbuildCommand\x12U\n" +
@@ -5238,7 +5920,9 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x13runtime_log_request\x18\x0e \x01(\v2$.platform.v1.WorkerRuntimeLogRequestH\x00R\x11runtimeLogRequest\x12Y\n" +
 	"\x14runtime_pods_request\x18\x0f \x01(\v2%.platform.v1.WorkerRuntimePodsRequestH\x00R\x12runtimePodsRequest\x12i\n" +
 	"\x1aruntime_pod_events_request\x18\x10 \x01(\v2*.platform.v1.WorkerRuntimePodEventsRequestH\x00R\x17runtimePodEventsRequest\x12l\n" +
-	"\x1bruntime_pod_restart_request\x18\x11 \x01(\v2+.platform.v1.WorkerRuntimePodRestartRequestH\x00R\x18runtimePodRestartRequestB\t\n" +
+	"\x1bruntime_pod_restart_request\x18\x11 \x01(\v2+.platform.v1.WorkerRuntimePodRestartRequestH\x00R\x18runtimePodRestartRequest\x12I\n" +
+	"\x0etunnel_command\x18\x12 \x01(\v2 .platform.v1.WorkerTunnelCommandH\x00R\rtunnelCommand\x12J\n" +
+	"\fcron_trigger\x18\x13 \x01(\v2%.platform.v1.WorkerCronTriggerCommandH\x00R\vcronTriggerB\t\n" +
 	"\apayloadJ\x04\b\b\x10\t\"\x8e\x01\n" +
 	"\vWorkerHello\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x17\n" +
@@ -5269,7 +5953,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"components\x12\x1c\n" +
 	"\ttruncated\x18\x02 \x01(\bR\ttruncated\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\x03 \x01(\tR\terrorCode\"\xdc\x01\n" +
+	"error_code\x18\x03 \x01(\tR\terrorCode\"\x88\x02\n" +
 	"\x1fWorkerMachineBuildConfigRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12!\n" +
@@ -5277,19 +5961,21 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\n" +
 	"build_role\x18\x03 \x01(\tR\tbuildRole\x12)\n" +
 	"\x10concurrency_mode\x18\x04 \x01(\tR\x0fconcurrencyMode\x12-\n" +
-	"\x12manual_concurrency\x18\x05 \x01(\x05R\x11manualConcurrency\"\xb1\x01\n" +
+	"\x12manual_concurrency\x18\x05 \x01(\x05R\x11manualConcurrency\x12*\n" +
+	"\x11expected_node_uid\x18\x06 \x01(\tR\x0fexpectedNodeUid\"\xb1\x01\n" +
 	" WorkerMachineBuildConfigResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x125\n" +
 	"\amachine\x18\x02 \x01(\v2\x1b.platform.v1.ClusterMachineR\amachine\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x03 \x01(\tR\terrorCode\x12\x18\n" +
-	"\amessage\x18\x04 \x01(\tR\amessage\"r\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\"\x9e\x01\n" +
 	"\x1cWorkerBuildCachePruneRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12!\n" +
 	"\fmachine_name\x18\x02 \x01(\tR\vmachineName\x12\x10\n" +
-	"\x03all\x18\x03 \x01(\bR\x03all\"\xe9\x01\n" +
+	"\x03all\x18\x03 \x01(\bR\x03all\x12*\n" +
+	"\x11expected_node_uid\x18\x04 \x01(\tR\x0fexpectedNodeUid\"\xe9\x01\n" +
 	"\x1dWorkerBuildCachePruneResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12<\n" +
@@ -5356,7 +6042,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\n" +
 	"commit_sha\x18\x03 \x01(\tR\tcommitSha\x12\x1a\n" +
 	"\busername\x18\x04 \x01(\tR\busername\x12\x14\n" +
-	"\x05token\x18\x05 \x01(\fR\x05token\"\x94\b\n" +
+	"\x05token\x18\x05 \x01(\fR\x05token\"\xc4\b\n" +
 	"\x12WorkerBuildCommand\x12\x19\n" +
 	"\bbuild_id\x18\x01 \x01(\tR\abuildId\x12\x1d\n" +
 	"\n" +
@@ -5391,10 +6077,12 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"space_slug\x18\x17 \x01(\tR\tspaceSlug\x12!\n" +
 	"\fbuild_method\x18\x18 \x01(\tR\vbuildMethod\x12;\n" +
 	"\n" +
-	"git_source\x18\x19 \x01(\v2\x1c.platform.v1.WorkerGitSourceR\tgitSource\x1a<\n" +
+	"git_source\x18\x19 \x01(\v2\x1c.platform.v1.WorkerGitSourceR\tgitSource\x12.\n" +
+	"\x13registry_cache_mode\x18\x1a \x01(\tR\x11registryCacheMode\x1a<\n" +
 	"\x0eBuildArgsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xd9\t\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe6\n" +
+	"\n" +
 	"\x17WorkerDeploymentCommand\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12!\n" +
@@ -5428,7 +6116,10 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x0enext_event_seq\x18\x17 \x01(\x03R\fnextEventSeq\x12)\n" +
 	"\x10environment_slug\x18\x18 \x01(\tR\x0fenvironmentSlug\x12%\n" +
 	"\x0eenvironment_id\x18\x19 \x01(\tR\renvironmentId\x12'\n" +
-	"\x0fdeployment_name\x18\x1a \x01(\tR\x0edeploymentName\x1aH\n" +
+	"\x0fdeployment_name\x18\x1a \x01(\tR\x0edeploymentName\x12#\n" +
+	"\rdeployment_id\x18\x1b \x01(\tR\fdeploymentId\x12/\n" +
+	"\x14skip_pre_deploy_hook\x18\x1c \x01(\bR\x11skipPreDeployHook\x125\n" +
+	"\x17authorized_hook_job_uid\x18\x1d \x01(\tR\x14authorizedHookJobUid\x1aH\n" +
 	"\x1aMaterializedVariablesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1aD\n" +
@@ -5451,7 +6142,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x10\n" +
 	"\x03seq\x18\x02 \x01(\x03R\x03seq\x12\x18\n" +
 	"\acontent\x18\x03 \x01(\fR\acontent\x12\x1c\n" +
-	"\ttruncated\x18\x04 \x01(\bR\ttruncated\"\xd5\x05\n" +
+	"\ttruncated\x18\x04 \x01(\bR\ttruncated\"\x8a\a\n" +
 	"\x1bWorkerDeploymentObservation\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eapplication_id\x18\x02 \x01(\tR\rapplicationId\x12!\n" +
@@ -5477,7 +6168,13 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"error_code\x18\x11 \x01(\tR\terrorCode\x120\n" +
 	"\x14collected_unix_milli\x18\x12 \x01(\x03R\x12collectedUnixMilli\x12%\n" +
 	"\x0eenvironment_id\x18\x13 \x01(\tR\renvironmentId\x12'\n" +
-	"\x0fdeployment_name\x18\x14 \x01(\tR\x0edeploymentName\"\xca\x03\n" +
+	"\x0fdeployment_name\x18\x14 \x01(\tR\x0edeploymentName\x12#\n" +
+	"\rdeployment_id\x18\x15 \x01(\tR\fdeploymentId\x12\x1d\n" +
+	"\n" +
+	"hook_phase\x18\x16 \x01(\tR\thookPhase\x12 \n" +
+	"\fhook_job_uid\x18\x17 \x01(\tR\n" +
+	"hookJobUid\x12M\n" +
+	"\x10cron_observation\x18\x18 \x01(\v2\".platform.v1.WorkerCronObservationR\x0fcronObservation\"\xca\x03\n" +
 	"\x17WorkerRuntimeLogRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1c\n" +
@@ -5747,7 +6444,52 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x06sha256\x18\x06 \x01(\tR\x06sha256\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\a \x01(\tR\terrorCode\x12\x18\n" +
-	"\amessage\x18\b \x01(\tR\amessage2\x9c\x02\n" +
+	"\amessage\x18\b \x01(\tR\amessage\"\x80\x01\n" +
+	"\x15WorkerNodeMetricBatch\x12(\n" +
+	"\x10cluster_node_uid\x18\x01 \x01(\tR\x0eclusterNodeUid\x12=\n" +
+	"\asamples\x18\x02 \x03(\v2#.platform.v1.WorkerNodeMetricSampleR\asamples\"\x94\x01\n" +
+	"\x16WorkerNodeMetricSample\x12\x1f\n" +
+	"\vmachine_uid\x18\x01 \x01(\tR\n" +
+	"machineUid\x12!\n" +
+	"\fmachine_name\x18\x02 \x01(\tR\vmachineName\x126\n" +
+	"\x05usage\x18\x03 \x01(\v2 .platform.v1.ClusterMachineUsageR\x05usage\"\xf8\x01\n" +
+	"\x15WorkerCronObservation\x12!\n" +
+	"\fcronjob_name\x18\x01 \x01(\tR\vcronjobName\x12\x1c\n" +
+	"\tsuspended\x18\x02 \x01(\bR\tsuspended\x12\x1f\n" +
+	"\vactive_jobs\x18\x03 \x01(\x05R\n" +
+	"activeJobs\x12,\n" +
+	"\x12last_schedule_time\x18\x04 \x01(\tR\x10lastScheduleTime\x120\n" +
+	"\x14last_successful_time\x18\x05 \x01(\tR\x12lastSuccessfulTime\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x06 \x01(\tR\terrorCode\"\xae\x02\n" +
+	"\x18WorkerCronTriggerCommand\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12!\n" +
+	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
+	"\x0eapplication_id\x18\x03 \x01(\tR\rapplicationId\x12!\n" +
+	"\foperation_id\x18\x04 \x01(\tR\voperationId\x12)\n" +
+	"\x10environment_slug\x18\x05 \x01(\tR\x0fenvironmentSlug\x12\x1d\n" +
+	"\n" +
+	"space_slug\x18\x06 \x01(\tR\tspaceSlug\x12\x19\n" +
+	"\bapp_name\x18\a \x01(\tR\aappName\x12!\n" +
+	"\fcronjob_name\x18\b \x01(\tR\vcronjobName\"\xc8\x01\n" +
+	"\x17WorkerCronTriggerResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12!\n" +
+	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x19\n" +
+	"\bjob_name\x18\x03 \x01(\tR\ajobName\x12\x17\n" +
+	"\ajob_uid\x18\x04 \x01(\tR\x06jobUid\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x05 \x01(\tR\terrorCode\x12\x18\n" +
+	"\amessage\x18\x06 \x01(\tR\amessage\"J\n" +
+	"\x13WorkerTunnelCommand\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x14\n" +
+	"\x05frame\x18\x02 \x01(\fR\x05frame\"I\n" +
+	"\x12WorkerTunnelOutput\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x14\n" +
+	"\x05frame\x18\x02 \x01(\fR\x05frame2\x9c\x02\n" +
 	"\rWorkerGateway\x12H\n" +
 	"\aConnect\x12\x1b.platform.v1.WorkerEnvelope\x1a\x1c.platform.v1.ControlEnvelope(\x010\x01\x12^\n" +
 	"\x0fCheckGeneration\x12$.platform.v1.WorkerGenerationRequest\x1a%.platform.v1.WorkerGenerationResponse\x12a\n" +
@@ -5765,7 +6507,7 @@ func file_platform_v1_worker_proto_rawDescGZIP() []byte {
 	return file_platform_v1_worker_proto_rawDescData
 }
 
-var file_platform_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
+var file_platform_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 57)
 var file_platform_v1_worker_proto_goTypes = []any{
 	(*WorkerEnvelope)(nil),                   // 0: platform.v1.WorkerEnvelope
 	(*ControlEnvelope)(nil),                  // 1: platform.v1.ControlEnvelope
@@ -5814,15 +6556,23 @@ var file_platform_v1_worker_proto_goTypes = []any{
 	(*WorkerExecOutput)(nil),                 // 44: platform.v1.WorkerExecOutput
 	(*WorkerBackupCommand)(nil),              // 45: platform.v1.WorkerBackupCommand
 	(*WorkerBackupResult)(nil),               // 46: platform.v1.WorkerBackupResult
-	nil,                                      // 47: platform.v1.WorkerBuildCommand.BuildArgsEntry
-	nil,                                      // 48: platform.v1.WorkerDeploymentCommand.MaterializedVariablesEntry
-	nil,                                      // 49: platform.v1.WorkerDeploymentCommand.MaterializedFilesEntry
-	(*ClusterMachine)(nil),                   // 50: platform.v1.ClusterMachine
-	(*SystemComponent)(nil),                  // 51: platform.v1.SystemComponent
-	(*BuildCachePruneTarget)(nil),            // 52: platform.v1.BuildCachePruneTarget
-	(*RuntimeConfig)(nil),                    // 53: platform.v1.RuntimeConfig
-	(*RuntimePodCondition)(nil),              // 54: platform.v1.RuntimePodCondition
-	(*RuntimePodContainer)(nil),              // 55: platform.v1.RuntimePodContainer
+	(*WorkerNodeMetricBatch)(nil),            // 47: platform.v1.WorkerNodeMetricBatch
+	(*WorkerNodeMetricSample)(nil),           // 48: platform.v1.WorkerNodeMetricSample
+	(*WorkerCronObservation)(nil),            // 49: platform.v1.WorkerCronObservation
+	(*WorkerCronTriggerCommand)(nil),         // 50: platform.v1.WorkerCronTriggerCommand
+	(*WorkerCronTriggerResult)(nil),          // 51: platform.v1.WorkerCronTriggerResult
+	(*WorkerTunnelCommand)(nil),              // 52: platform.v1.WorkerTunnelCommand
+	(*WorkerTunnelOutput)(nil),               // 53: platform.v1.WorkerTunnelOutput
+	nil,                                      // 54: platform.v1.WorkerBuildCommand.BuildArgsEntry
+	nil,                                      // 55: platform.v1.WorkerDeploymentCommand.MaterializedVariablesEntry
+	nil,                                      // 56: platform.v1.WorkerDeploymentCommand.MaterializedFilesEntry
+	(*ClusterMachine)(nil),                   // 57: platform.v1.ClusterMachine
+	(*SystemComponent)(nil),                  // 58: platform.v1.SystemComponent
+	(*BuildCachePruneTarget)(nil),            // 59: platform.v1.BuildCachePruneTarget
+	(*RuntimeConfig)(nil),                    // 60: platform.v1.RuntimeConfig
+	(*RuntimePodCondition)(nil),              // 61: platform.v1.RuntimePodCondition
+	(*RuntimePodContainer)(nil),              // 62: platform.v1.RuntimePodContainer
+	(*ClusterMachineUsage)(nil),              // 63: platform.v1.ClusterMachineUsage
 }
 var file_platform_v1_worker_proto_depIdxs = []int32{
 	2,  // 0: platform.v1.WorkerEnvelope.hello:type_name -> platform.v1.WorkerHello
@@ -5843,55 +6593,63 @@ var file_platform_v1_worker_proto_depIdxs = []int32{
 	30, // 15: platform.v1.WorkerEnvelope.runtime_pods_response:type_name -> platform.v1.WorkerRuntimePodsResponse
 	32, // 16: platform.v1.WorkerEnvelope.runtime_pod_events_response:type_name -> platform.v1.WorkerRuntimePodEventsResponse
 	34, // 17: platform.v1.WorkerEnvelope.runtime_pod_restart_response:type_name -> platform.v1.WorkerRuntimePodRestartResponse
-	3,  // 18: platform.v1.ControlEnvelope.welcome:type_name -> platform.v1.WorkerWelcome
-	20, // 19: platform.v1.ControlEnvelope.build_command:type_name -> platform.v1.WorkerBuildCommand
-	21, // 20: platform.v1.ControlEnvelope.deployment_command:type_name -> platform.v1.WorkerDeploymentCommand
-	36, // 21: platform.v1.ControlEnvelope.ack:type_name -> platform.v1.WorkerAck
-	37, // 22: platform.v1.ControlEnvelope.rejection:type_name -> platform.v1.WorkerRejection
-	41, // 23: platform.v1.ControlEnvelope.application_cleanup:type_name -> platform.v1.WorkerCleanupCommand
-	13, // 24: platform.v1.ControlEnvelope.system_log_request:type_name -> platform.v1.WorkerSystemLogRequest
-	43, // 25: platform.v1.ControlEnvelope.exec_command:type_name -> platform.v1.WorkerExecCommand
-	7,  // 26: platform.v1.ControlEnvelope.machine_build_config_request:type_name -> platform.v1.WorkerMachineBuildConfigRequest
-	9,  // 27: platform.v1.ControlEnvelope.build_cache_prune_request:type_name -> platform.v1.WorkerBuildCachePruneRequest
-	11, // 28: platform.v1.ControlEnvelope.platform_upgrade_request:type_name -> platform.v1.WorkerPlatformUpgradeRequest
-	45, // 29: platform.v1.ControlEnvelope.backup_command:type_name -> platform.v1.WorkerBackupCommand
-	25, // 30: platform.v1.ControlEnvelope.runtime_log_request:type_name -> platform.v1.WorkerRuntimeLogRequest
-	29, // 31: platform.v1.ControlEnvelope.runtime_pods_request:type_name -> platform.v1.WorkerRuntimePodsRequest
-	31, // 32: platform.v1.ControlEnvelope.runtime_pod_events_request:type_name -> platform.v1.WorkerRuntimePodEventsRequest
-	33, // 33: platform.v1.ControlEnvelope.runtime_pod_restart_request:type_name -> platform.v1.WorkerRuntimePodRestartRequest
-	5,  // 34: platform.v1.WorkerHeartbeat.cluster_machines:type_name -> platform.v1.ClusterMachinesReport
-	6,  // 35: platform.v1.WorkerHeartbeat.system_components:type_name -> platform.v1.SystemComponentsReport
-	50, // 36: platform.v1.ClusterMachinesReport.machines:type_name -> platform.v1.ClusterMachine
-	51, // 37: platform.v1.SystemComponentsReport.components:type_name -> platform.v1.SystemComponent
-	50, // 38: platform.v1.WorkerMachineBuildConfigResponse.machine:type_name -> platform.v1.ClusterMachine
-	52, // 39: platform.v1.WorkerBuildCachePruneResponse.results:type_name -> platform.v1.BuildCachePruneTarget
-	47, // 40: platform.v1.WorkerBuildCommand.build_args:type_name -> platform.v1.WorkerBuildCommand.BuildArgsEntry
-	18, // 41: platform.v1.WorkerBuildCommand.source_grant:type_name -> platform.v1.WorkerSourceGrant
-	16, // 42: platform.v1.WorkerBuildCommand.registry:type_name -> platform.v1.WorkerRegistryCredential
-	17, // 43: platform.v1.WorkerBuildCommand.secrets:type_name -> platform.v1.WorkerBuildSecret
-	19, // 44: platform.v1.WorkerBuildCommand.git_source:type_name -> platform.v1.WorkerGitSource
-	53, // 45: platform.v1.WorkerDeploymentCommand.config:type_name -> platform.v1.RuntimeConfig
-	48, // 46: platform.v1.WorkerDeploymentCommand.materialized_variables:type_name -> platform.v1.WorkerDeploymentCommand.MaterializedVariablesEntry
-	49, // 47: platform.v1.WorkerDeploymentCommand.materialized_files:type_name -> platform.v1.WorkerDeploymentCommand.MaterializedFilesEntry
-	16, // 48: platform.v1.WorkerDeploymentCommand.registry:type_name -> platform.v1.WorkerRegistryCredential
-	54, // 49: platform.v1.RuntimePodInfo.conditions:type_name -> platform.v1.RuntimePodCondition
-	55, // 50: platform.v1.RuntimePodInfo.containers:type_name -> platform.v1.RuntimePodContainer
-	26, // 51: platform.v1.WorkerRuntimeLogResponse.pods:type_name -> platform.v1.RuntimePodInfo
-	26, // 52: platform.v1.WorkerRuntimePodsResponse.pods:type_name -> platform.v1.RuntimePodInfo
-	27, // 53: platform.v1.WorkerRuntimePodEventsResponse.events:type_name -> platform.v1.RuntimePodEventInfo
-	40, // 54: platform.v1.WorkerCleanupCommand.lease:type_name -> platform.v1.WorkerCleanupLease
-	40, // 55: platform.v1.WorkerCleanupResult.lease:type_name -> platform.v1.WorkerCleanupLease
-	0,  // 56: platform.v1.WorkerGateway.Connect:input_type -> platform.v1.WorkerEnvelope
-	38, // 57: platform.v1.WorkerGateway.CheckGeneration:input_type -> platform.v1.WorkerGenerationRequest
-	40, // 58: platform.v1.WorkerGateway.CheckApplicationCleanup:input_type -> platform.v1.WorkerCleanupLease
-	1,  // 59: platform.v1.WorkerGateway.Connect:output_type -> platform.v1.ControlEnvelope
-	39, // 60: platform.v1.WorkerGateway.CheckGeneration:output_type -> platform.v1.WorkerGenerationResponse
-	39, // 61: platform.v1.WorkerGateway.CheckApplicationCleanup:output_type -> platform.v1.WorkerGenerationResponse
-	59, // [59:62] is the sub-list for method output_type
-	56, // [56:59] is the sub-list for method input_type
-	56, // [56:56] is the sub-list for extension type_name
-	56, // [56:56] is the sub-list for extension extendee
-	0,  // [0:56] is the sub-list for field type_name
+	47, // 18: platform.v1.WorkerEnvelope.node_metric_batch:type_name -> platform.v1.WorkerNodeMetricBatch
+	53, // 19: platform.v1.WorkerEnvelope.tunnel_output:type_name -> platform.v1.WorkerTunnelOutput
+	51, // 20: platform.v1.WorkerEnvelope.cron_trigger_result:type_name -> platform.v1.WorkerCronTriggerResult
+	3,  // 21: platform.v1.ControlEnvelope.welcome:type_name -> platform.v1.WorkerWelcome
+	20, // 22: platform.v1.ControlEnvelope.build_command:type_name -> platform.v1.WorkerBuildCommand
+	21, // 23: platform.v1.ControlEnvelope.deployment_command:type_name -> platform.v1.WorkerDeploymentCommand
+	36, // 24: platform.v1.ControlEnvelope.ack:type_name -> platform.v1.WorkerAck
+	37, // 25: platform.v1.ControlEnvelope.rejection:type_name -> platform.v1.WorkerRejection
+	41, // 26: platform.v1.ControlEnvelope.application_cleanup:type_name -> platform.v1.WorkerCleanupCommand
+	13, // 27: platform.v1.ControlEnvelope.system_log_request:type_name -> platform.v1.WorkerSystemLogRequest
+	43, // 28: platform.v1.ControlEnvelope.exec_command:type_name -> platform.v1.WorkerExecCommand
+	7,  // 29: platform.v1.ControlEnvelope.machine_build_config_request:type_name -> platform.v1.WorkerMachineBuildConfigRequest
+	9,  // 30: platform.v1.ControlEnvelope.build_cache_prune_request:type_name -> platform.v1.WorkerBuildCachePruneRequest
+	11, // 31: platform.v1.ControlEnvelope.platform_upgrade_request:type_name -> platform.v1.WorkerPlatformUpgradeRequest
+	45, // 32: platform.v1.ControlEnvelope.backup_command:type_name -> platform.v1.WorkerBackupCommand
+	25, // 33: platform.v1.ControlEnvelope.runtime_log_request:type_name -> platform.v1.WorkerRuntimeLogRequest
+	29, // 34: platform.v1.ControlEnvelope.runtime_pods_request:type_name -> platform.v1.WorkerRuntimePodsRequest
+	31, // 35: platform.v1.ControlEnvelope.runtime_pod_events_request:type_name -> platform.v1.WorkerRuntimePodEventsRequest
+	33, // 36: platform.v1.ControlEnvelope.runtime_pod_restart_request:type_name -> platform.v1.WorkerRuntimePodRestartRequest
+	52, // 37: platform.v1.ControlEnvelope.tunnel_command:type_name -> platform.v1.WorkerTunnelCommand
+	50, // 38: platform.v1.ControlEnvelope.cron_trigger:type_name -> platform.v1.WorkerCronTriggerCommand
+	5,  // 39: platform.v1.WorkerHeartbeat.cluster_machines:type_name -> platform.v1.ClusterMachinesReport
+	6,  // 40: platform.v1.WorkerHeartbeat.system_components:type_name -> platform.v1.SystemComponentsReport
+	57, // 41: platform.v1.ClusterMachinesReport.machines:type_name -> platform.v1.ClusterMachine
+	58, // 42: platform.v1.SystemComponentsReport.components:type_name -> platform.v1.SystemComponent
+	57, // 43: platform.v1.WorkerMachineBuildConfigResponse.machine:type_name -> platform.v1.ClusterMachine
+	59, // 44: platform.v1.WorkerBuildCachePruneResponse.results:type_name -> platform.v1.BuildCachePruneTarget
+	54, // 45: platform.v1.WorkerBuildCommand.build_args:type_name -> platform.v1.WorkerBuildCommand.BuildArgsEntry
+	18, // 46: platform.v1.WorkerBuildCommand.source_grant:type_name -> platform.v1.WorkerSourceGrant
+	16, // 47: platform.v1.WorkerBuildCommand.registry:type_name -> platform.v1.WorkerRegistryCredential
+	17, // 48: platform.v1.WorkerBuildCommand.secrets:type_name -> platform.v1.WorkerBuildSecret
+	19, // 49: platform.v1.WorkerBuildCommand.git_source:type_name -> platform.v1.WorkerGitSource
+	60, // 50: platform.v1.WorkerDeploymentCommand.config:type_name -> platform.v1.RuntimeConfig
+	55, // 51: platform.v1.WorkerDeploymentCommand.materialized_variables:type_name -> platform.v1.WorkerDeploymentCommand.MaterializedVariablesEntry
+	56, // 52: platform.v1.WorkerDeploymentCommand.materialized_files:type_name -> platform.v1.WorkerDeploymentCommand.MaterializedFilesEntry
+	16, // 53: platform.v1.WorkerDeploymentCommand.registry:type_name -> platform.v1.WorkerRegistryCredential
+	49, // 54: platform.v1.WorkerDeploymentObservation.cron_observation:type_name -> platform.v1.WorkerCronObservation
+	61, // 55: platform.v1.RuntimePodInfo.conditions:type_name -> platform.v1.RuntimePodCondition
+	62, // 56: platform.v1.RuntimePodInfo.containers:type_name -> platform.v1.RuntimePodContainer
+	26, // 57: platform.v1.WorkerRuntimeLogResponse.pods:type_name -> platform.v1.RuntimePodInfo
+	26, // 58: platform.v1.WorkerRuntimePodsResponse.pods:type_name -> platform.v1.RuntimePodInfo
+	27, // 59: platform.v1.WorkerRuntimePodEventsResponse.events:type_name -> platform.v1.RuntimePodEventInfo
+	40, // 60: platform.v1.WorkerCleanupCommand.lease:type_name -> platform.v1.WorkerCleanupLease
+	40, // 61: platform.v1.WorkerCleanupResult.lease:type_name -> platform.v1.WorkerCleanupLease
+	48, // 62: platform.v1.WorkerNodeMetricBatch.samples:type_name -> platform.v1.WorkerNodeMetricSample
+	63, // 63: platform.v1.WorkerNodeMetricSample.usage:type_name -> platform.v1.ClusterMachineUsage
+	0,  // 64: platform.v1.WorkerGateway.Connect:input_type -> platform.v1.WorkerEnvelope
+	38, // 65: platform.v1.WorkerGateway.CheckGeneration:input_type -> platform.v1.WorkerGenerationRequest
+	40, // 66: platform.v1.WorkerGateway.CheckApplicationCleanup:input_type -> platform.v1.WorkerCleanupLease
+	1,  // 67: platform.v1.WorkerGateway.Connect:output_type -> platform.v1.ControlEnvelope
+	39, // 68: platform.v1.WorkerGateway.CheckGeneration:output_type -> platform.v1.WorkerGenerationResponse
+	39, // 69: platform.v1.WorkerGateway.CheckApplicationCleanup:output_type -> platform.v1.WorkerGenerationResponse
+	67, // [67:70] is the sub-list for method output_type
+	64, // [64:67] is the sub-list for method input_type
+	64, // [64:64] is the sub-list for extension type_name
+	64, // [64:64] is the sub-list for extension extendee
+	0,  // [0:64] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_worker_proto_init() }
@@ -5921,6 +6679,9 @@ func file_platform_v1_worker_proto_init() {
 		(*WorkerEnvelope_RuntimePodsResponse)(nil),
 		(*WorkerEnvelope_RuntimePodEventsResponse)(nil),
 		(*WorkerEnvelope_RuntimePodRestartResponse)(nil),
+		(*WorkerEnvelope_NodeMetricBatch)(nil),
+		(*WorkerEnvelope_TunnelOutput)(nil),
+		(*WorkerEnvelope_CronTriggerResult)(nil),
 	}
 	file_platform_v1_worker_proto_msgTypes[1].OneofWrappers = []any{
 		(*ControlEnvelope_Welcome)(nil),
@@ -5939,6 +6700,8 @@ func file_platform_v1_worker_proto_init() {
 		(*ControlEnvelope_RuntimePodsRequest)(nil),
 		(*ControlEnvelope_RuntimePodEventsRequest)(nil),
 		(*ControlEnvelope_RuntimePodRestartRequest)(nil),
+		(*ControlEnvelope_TunnelCommand)(nil),
+		(*ControlEnvelope_CronTrigger)(nil),
 	}
 	file_platform_v1_worker_proto_msgTypes[26].OneofWrappers = []any{}
 	file_platform_v1_worker_proto_msgTypes[35].OneofWrappers = []any{}
@@ -5948,7 +6711,7 @@ func file_platform_v1_worker_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_worker_proto_rawDesc), len(file_platform_v1_worker_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   50,
+			NumMessages:   57,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

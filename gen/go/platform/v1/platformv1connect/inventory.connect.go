@@ -90,6 +90,12 @@ const (
 	// InventoryServicePruneBuildCacheProcedure is the fully-qualified name of the InventoryService's
 	// PruneBuildCache RPC.
 	InventoryServicePruneBuildCacheProcedure = "/platform.v1.InventoryService/PruneBuildCache"
+	// InventoryServiceDeleteRegistryProcedure is the fully-qualified name of the InventoryService's
+	// DeleteRegistry RPC.
+	InventoryServiceDeleteRegistryProcedure = "/platform.v1.InventoryService/DeleteRegistry"
+	// InventoryServiceGetClusterNodeMetricsProcedure is the fully-qualified name of the
+	// InventoryService's GetClusterNodeMetrics RPC.
+	InventoryServiceGetClusterNodeMetricsProcedure = "/platform.v1.InventoryService/GetClusterNodeMetrics"
 	// InventoryServiceCheckPlatformUpgradeProcedure is the fully-qualified name of the
 	// InventoryService's CheckPlatformUpgrade RPC.
 	InventoryServiceCheckPlatformUpgradeProcedure = "/platform.v1.InventoryService/CheckPlatformUpgrade"
@@ -143,6 +149,13 @@ type InventoryServiceClient interface {
 	ReadSystemComponentLogs(context.Context, *connect.Request[v1.ReadSystemComponentLogsRequest]) (*connect.Response[v1.ReadSystemComponentLogsResponse], error)
 	// Prune BuildKit build cache on one cluster machine or all Ready BuildKit nodes (global admin only).
 	PruneBuildCache(context.Context, *connect.Request[v1.PruneBuildCacheRequest]) (*connect.Response[v1.PruneBuildCacheResponse], error)
+	// Delete one registry after the caller proves it has no remaining dependents
+	// (global admin only); registries with historical artifacts keep rollback by
+	// disabling instead.
+	DeleteRegistry(context.Context, *connect.Request[v1.DeleteRegistryRequest]) (*connect.Response[v1.DeleteRegistryResponse], error)
+	// Time-series usage points (CPU / memory / disk / network RX-TX) for one
+	// cluster machine over a fixed retention window ("1h" | "6h" | "24h" | "7d").
+	GetClusterNodeMetrics(context.Context, *connect.Request[v1.GetClusterNodeMetricsRequest]) (*connect.Response[v1.GetClusterNodeMetricsResponse], error)
 	// Inspect current platform version and check whether a newer release is available (global admin only).
 	CheckPlatformUpgrade(context.Context, *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error)
 	// Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
@@ -280,6 +293,18 @@ func NewInventoryServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(inventoryServiceMethods.ByName("PruneBuildCache")),
 			connect.WithClientOptions(opts...),
 		),
+		deleteRegistry: connect.NewClient[v1.DeleteRegistryRequest, v1.DeleteRegistryResponse](
+			httpClient,
+			baseURL+InventoryServiceDeleteRegistryProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("DeleteRegistry")),
+			connect.WithClientOptions(opts...),
+		),
+		getClusterNodeMetrics: connect.NewClient[v1.GetClusterNodeMetricsRequest, v1.GetClusterNodeMetricsResponse](
+			httpClient,
+			baseURL+InventoryServiceGetClusterNodeMetricsProcedure,
+			connect.WithSchema(inventoryServiceMethods.ByName("GetClusterNodeMetrics")),
+			connect.WithClientOptions(opts...),
+		),
 		checkPlatformUpgrade: connect.NewClient[v1.CheckPlatformUpgradeRequest, v1.CheckPlatformUpgradeResponse](
 			httpClient,
 			baseURL+InventoryServiceCheckPlatformUpgradeProcedure,
@@ -346,6 +371,8 @@ type inventoryServiceClient struct {
 	listSystemComponents         *connect.Client[v1.ListSystemComponentsRequest, v1.ListSystemComponentsResponse]
 	readSystemComponentLogs      *connect.Client[v1.ReadSystemComponentLogsRequest, v1.ReadSystemComponentLogsResponse]
 	pruneBuildCache              *connect.Client[v1.PruneBuildCacheRequest, v1.PruneBuildCacheResponse]
+	deleteRegistry               *connect.Client[v1.DeleteRegistryRequest, v1.DeleteRegistryResponse]
+	getClusterNodeMetrics        *connect.Client[v1.GetClusterNodeMetricsRequest, v1.GetClusterNodeMetricsResponse]
 	checkPlatformUpgrade         *connect.Client[v1.CheckPlatformUpgradeRequest, v1.CheckPlatformUpgradeResponse]
 	triggerPlatformUpgrade       *connect.Client[v1.TriggerPlatformUpgradeRequest, v1.TriggerPlatformUpgradeResponse]
 	listEnvironments             *connect.Client[v1.ListEnvironmentsRequest, v1.ListEnvironmentsResponse]
@@ -450,6 +477,16 @@ func (c *inventoryServiceClient) PruneBuildCache(ctx context.Context, req *conne
 	return c.pruneBuildCache.CallUnary(ctx, req)
 }
 
+// DeleteRegistry calls platform.v1.InventoryService.DeleteRegistry.
+func (c *inventoryServiceClient) DeleteRegistry(ctx context.Context, req *connect.Request[v1.DeleteRegistryRequest]) (*connect.Response[v1.DeleteRegistryResponse], error) {
+	return c.deleteRegistry.CallUnary(ctx, req)
+}
+
+// GetClusterNodeMetrics calls platform.v1.InventoryService.GetClusterNodeMetrics.
+func (c *inventoryServiceClient) GetClusterNodeMetrics(ctx context.Context, req *connect.Request[v1.GetClusterNodeMetricsRequest]) (*connect.Response[v1.GetClusterNodeMetricsResponse], error) {
+	return c.getClusterNodeMetrics.CallUnary(ctx, req)
+}
+
 // CheckPlatformUpgrade calls platform.v1.InventoryService.CheckPlatformUpgrade.
 func (c *inventoryServiceClient) CheckPlatformUpgrade(ctx context.Context, req *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error) {
 	return c.checkPlatformUpgrade.CallUnary(ctx, req)
@@ -515,6 +552,13 @@ type InventoryServiceHandler interface {
 	ReadSystemComponentLogs(context.Context, *connect.Request[v1.ReadSystemComponentLogsRequest]) (*connect.Response[v1.ReadSystemComponentLogsResponse], error)
 	// Prune BuildKit build cache on one cluster machine or all Ready BuildKit nodes (global admin only).
 	PruneBuildCache(context.Context, *connect.Request[v1.PruneBuildCacheRequest]) (*connect.Response[v1.PruneBuildCacheResponse], error)
+	// Delete one registry after the caller proves it has no remaining dependents
+	// (global admin only); registries with historical artifacts keep rollback by
+	// disabling instead.
+	DeleteRegistry(context.Context, *connect.Request[v1.DeleteRegistryRequest]) (*connect.Response[v1.DeleteRegistryResponse], error)
+	// Time-series usage points (CPU / memory / disk / network RX-TX) for one
+	// cluster machine over a fixed retention window ("1h" | "6h" | "24h" | "7d").
+	GetClusterNodeMetrics(context.Context, *connect.Request[v1.GetClusterNodeMetricsRequest]) (*connect.Response[v1.GetClusterNodeMetricsResponse], error)
 	// Inspect current platform version and check whether a newer release is available (global admin only).
 	CheckPlatformUpgrade(context.Context, *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error)
 	// Trigger a controlled platform self-upgrade (migrate Job + yumme-server + yumme-worker rollout, global admin only).
@@ -648,6 +692,18 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 		connect.WithSchema(inventoryServiceMethods.ByName("PruneBuildCache")),
 		connect.WithHandlerOptions(opts...),
 	)
+	inventoryServiceDeleteRegistryHandler := connect.NewUnaryHandler(
+		InventoryServiceDeleteRegistryProcedure,
+		svc.DeleteRegistry,
+		connect.WithSchema(inventoryServiceMethods.ByName("DeleteRegistry")),
+		connect.WithHandlerOptions(opts...),
+	)
+	inventoryServiceGetClusterNodeMetricsHandler := connect.NewUnaryHandler(
+		InventoryServiceGetClusterNodeMetricsProcedure,
+		svc.GetClusterNodeMetrics,
+		connect.WithSchema(inventoryServiceMethods.ByName("GetClusterNodeMetrics")),
+		connect.WithHandlerOptions(opts...),
+	)
 	inventoryServiceCheckPlatformUpgradeHandler := connect.NewUnaryHandler(
 		InventoryServiceCheckPlatformUpgradeProcedure,
 		svc.CheckPlatformUpgrade,
@@ -730,6 +786,10 @@ func NewInventoryServiceHandler(svc InventoryServiceHandler, opts ...connect.Han
 			inventoryServiceReadSystemComponentLogsHandler.ServeHTTP(w, r)
 		case InventoryServicePruneBuildCacheProcedure:
 			inventoryServicePruneBuildCacheHandler.ServeHTTP(w, r)
+		case InventoryServiceDeleteRegistryProcedure:
+			inventoryServiceDeleteRegistryHandler.ServeHTTP(w, r)
+		case InventoryServiceGetClusterNodeMetricsProcedure:
+			inventoryServiceGetClusterNodeMetricsHandler.ServeHTTP(w, r)
 		case InventoryServiceCheckPlatformUpgradeProcedure:
 			inventoryServiceCheckPlatformUpgradeHandler.ServeHTTP(w, r)
 		case InventoryServiceTriggerPlatformUpgradeProcedure:
@@ -827,6 +887,14 @@ func (UnimplementedInventoryServiceHandler) ReadSystemComponentLogs(context.Cont
 
 func (UnimplementedInventoryServiceHandler) PruneBuildCache(context.Context, *connect.Request[v1.PruneBuildCacheRequest]) (*connect.Response[v1.PruneBuildCacheResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.PruneBuildCache is not implemented"))
+}
+
+func (UnimplementedInventoryServiceHandler) DeleteRegistry(context.Context, *connect.Request[v1.DeleteRegistryRequest]) (*connect.Response[v1.DeleteRegistryResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.DeleteRegistry is not implemented"))
+}
+
+func (UnimplementedInventoryServiceHandler) GetClusterNodeMetrics(context.Context, *connect.Request[v1.GetClusterNodeMetricsRequest]) (*connect.Response[v1.GetClusterNodeMetricsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.InventoryService.GetClusterNodeMetrics is not implemented"))
 }
 
 func (UnimplementedInventoryServiceHandler) CheckPlatformUpgrade(context.Context, *connect.Request[v1.CheckPlatformUpgradeRequest]) (*connect.Response[v1.CheckPlatformUpgradeResponse], error) {

@@ -18,7 +18,7 @@ message BuildSecretRef { string secret_id = 1; string name = 2; }
 // method 只由服务端在受理冻结后填写（DOCKERFILE 或 RAILPACK），保存配置时忽略；
 // 冻结后的 dockerfile 是实际使用的文件路径，Railpack 构建为空。
 message BuildConfig { string dockerfile = 1; string context = 2; string target = 3; map<string,string> args = 4; repeated BuildSecretRef secret_refs = 5; string method = 6; }
-message BuildOverrides { optional string dockerfile = 1; optional string context = 2; optional string target = 3; map<string,string> args = 4; repeated BuildSecretRef secret_refs = 5; }
+message BuildOverrides { optional string dockerfile = 1; optional string context = 2; optional string target = 3; map<string,string> args = 4; repeated BuildSecretRef secret_refs = 5; optional bool disable_cache = 6; }
 message Artifact { string id = 1; string registry_id = 2; string repository = 3; string tag = 4; string digest = 5; string platform = 6; string state = 7; string verified_at = 8; }
 message Build {
   string id = 1; string workspace_id = 2; string application_id = 3; string actor_id = 4;
@@ -42,6 +42,9 @@ message BuildInput {
   // Optional Git provenance recorded alongside snapshot builds (e.g. CLI auto-detection).
   string git_branch = 10;
   string git_commit_sha = 11;
+  // Skip BuildKit cache for this single build (troubleshooting only); the
+  // target registry itself always comes from the environment binding.
+  optional bool disable_cache = 12;
 }
 message GetBuildConfigRequest { string workspace_id = 1; string application_id = 2; }
 message GetBuildConfigResponse { BuildConfig config = 1; int64 revision = 2; }

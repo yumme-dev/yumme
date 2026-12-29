@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file platform/v1/identity.proto.
  */
 export const file_platform_v1_identity: GenFile = /*@__PURE__*/
-  fileDesc("ChpwbGF0Zm9ybS92MS9pZGVudGl0eS5wcm90bxILcGxhdGZvcm0udjEiYgoEVXNlchIKCgJpZBgBIAEoCRIQCgh1c2VybmFtZRgCIAEoCRIOCgZzdGF0dXMYAyABKAkSFgoOaW5zdGFuY2VfYWRtaW4YBCABKAgSFAoMYXV0aF92ZXJzaW9uGAUgASgDIokBCgtBY2Nlc3NUb2tlbhIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhIKCmV4cGlyZXNfYXQYAyABKAkSEgoKY3JlYXRlZF9hdBgEIAEoCRISCgpyZXZva2VkX2F0GAUgASgJEhQKDGxhc3RfdXNlZF9hdBgGIAEoCRIOCgZzY29wZXMYByADKAkiEwoRR2V0U2Vzc2lvblJlcXVlc3QiaQoSR2V0U2Vzc2lvblJlc3BvbnNlEh8KBHVzZXIYASABKAsyES5wbGF0Zm9ybS52MS5Vc2VyEhIKCmNzcmZfdG9rZW4YAiABKAkSHgoWc3lzdGVtX3N0YXR1c19kaXNhYmxlZBgDIAEoCCIyCgxMb2dpblJlcXVlc3QSEAoIdXNlcm5hbWUYASABKAkSEAoIcGFzc3dvcmQYAiABKAkiMAoNTG9naW5SZXNwb25zZRIfCgR1c2VyGAEgASgLMhEucGxhdGZvcm0udjEuVXNlciIPCg1Mb2dvdXRSZXF1ZXN0IhAKDkxvZ291dFJlc3BvbnNlIkMKFUNoYW5nZVBhc3N3b3JkUmVxdWVzdBIUCgxvbGRfcGFzc3dvcmQYASABKAkSFAoMbmV3X3Bhc3N3b3JkGAIgASgJIhgKFkNoYW5nZVBhc3N3b3JkUmVzcG9uc2UiQwocQ29tcGxldGVQYXNzd29yZFJlc2V0UmVxdWVzdBINCgV0b2tlbhgBIAEoCRIUCgxuZXdfcGFzc3dvcmQYAiABKAkiHwodQ29tcGxldGVQYXNzd29yZFJlc2V0UmVzcG9uc2UiGQoXTGlzdEFjY2Vzc1Rva2Vuc1JlcXVlc3QiRAoYTGlzdEFjY2Vzc1Rva2Vuc1Jlc3BvbnNlEigKBnRva2VucxgBIAMoCzIYLnBsYXRmb3JtLnYxLkFjY2Vzc1Rva2VuIkwKGENyZWF0ZUFjY2Vzc1Rva2VuUmVxdWVzdBIMCgRuYW1lGAEgASgJEhIKCmV4cGlyZXNfYXQYAiABKAkSDgoGc2NvcGVzGAMgAygJIlcKGUNyZWF0ZUFjY2Vzc1Rva2VuUmVzcG9uc2USJwoFdG9rZW4YASABKAsyGC5wbGF0Zm9ybS52MS5BY2Nlc3NUb2tlbhIRCglwbGFpbnRleHQYAiABKAkiLAoYUmV2b2tlQWNjZXNzVG9rZW5SZXF1ZXN0EhAKCHRva2VuX2lkGAEgASgJIhsKGVJldm9rZUFjY2Vzc1Rva2VuUmVzcG9uc2UiEgoQTGlzdFVzZXJzUmVxdWVzdCI1ChFMaXN0VXNlcnNSZXNwb25zZRIgCgV1c2VycxgBIAMoCzIRLnBsYXRmb3JtLnYxLlVzZXIiPQoRQ3JlYXRlVXNlclJlcXVlc3QSEAoIdXNlcm5hbWUYASABKAkSFgoOaW5zdGFuY2VfYWRtaW4YAiABKAgiYwoSQ3JlYXRlVXNlclJlc3BvbnNlEh8KBHVzZXIYASABKAsyES5wbGF0Zm9ybS52MS5Vc2VyEhgKEGFjdGl2YXRpb25fdG9rZW4YAiABKAkSEgoKZXhwaXJlc19hdBgDIAEoCSI3ChRTZXRVc2VyU3RhdHVzUmVxdWVzdBIPCgd1c2VyX2lkGAEgASgJEg4KBnN0YXR1cxgCIAEoCSIXChVTZXRVc2VyU3RhdHVzUmVzcG9uc2UiRgobU2V0VXNlckluc3RhbmNlQWRtaW5SZXF1ZXN0Eg8KB3VzZXJfaWQYASABKAkSFgoOaW5zdGFuY2VfYWRtaW4YAiABKAgiHgocU2V0VXNlckluc3RhbmNlQWRtaW5SZXNwb25zZSItChpDcmVhdGVQYXNzd29yZFJlc2V0UmVxdWVzdBIPCgd1c2VyX2lkGAEgASgJIiwKG0NyZWF0ZVBhc3N3b3JkUmVzZXRSZXNwb25zZRINCgV0b2tlbhgBIAEoCTKhCQoPSWRlbnRpdHlTZXJ2aWNlEk0KCkdldFNlc3Npb24SHi5wbGF0Zm9ybS52MS5HZXRTZXNzaW9uUmVxdWVzdBofLnBsYXRmb3JtLnYxLkdldFNlc3Npb25SZXNwb25zZRI+CgVMb2dpbhIZLnBsYXRmb3JtLnYxLkxvZ2luUmVxdWVzdBoaLnBsYXRmb3JtLnYxLkxvZ2luUmVzcG9uc2USQQoGTG9nb3V0EhoucGxhdGZvcm0udjEuTG9nb3V0UmVxdWVzdBobLnBsYXRmb3JtLnYxLkxvZ291dFJlc3BvbnNlElkKDkNoYW5nZVBhc3N3b3JkEiIucGxhdGZvcm0udjEuQ2hhbmdlUGFzc3dvcmRSZXF1ZXN0GiMucGxhdGZvcm0udjEuQ2hhbmdlUGFzc3dvcmRSZXNwb25zZRJuChVDb21wbGV0ZVBhc3N3b3JkUmVzZXQSKS5wbGF0Zm9ybS52MS5Db21wbGV0ZVBhc3N3b3JkUmVzZXRSZXF1ZXN0GioucGxhdGZvcm0udjEuQ29tcGxldGVQYXNzd29yZFJlc2V0UmVzcG9uc2USXwoQTGlzdEFjY2Vzc1Rva2VucxIkLnBsYXRmb3JtLnYxLkxpc3RBY2Nlc3NUb2tlbnNSZXF1ZXN0GiUucGxhdGZvcm0udjEuTGlzdEFjY2Vzc1Rva2Vuc1Jlc3BvbnNlEmIKEUNyZWF0ZUFjY2Vzc1Rva2VuEiUucGxhdGZvcm0udjEuQ3JlYXRlQWNjZXNzVG9rZW5SZXF1ZXN0GiYucGxhdGZvcm0udjEuQ3JlYXRlQWNjZXNzVG9rZW5SZXNwb25zZRJiChFSZXZva2VBY2Nlc3NUb2tlbhIlLnBsYXRmb3JtLnYxLlJldm9rZUFjY2Vzc1Rva2VuUmVxdWVzdBomLnBsYXRmb3JtLnYxLlJldm9rZUFjY2Vzc1Rva2VuUmVzcG9uc2USSgoJTGlzdFVzZXJzEh0ucGxhdGZvcm0udjEuTGlzdFVzZXJzUmVxdWVzdBoeLnBsYXRmb3JtLnYxLkxpc3RVc2Vyc1Jlc3BvbnNlEk0KCkNyZWF0ZVVzZXISHi5wbGF0Zm9ybS52MS5DcmVhdGVVc2VyUmVxdWVzdBofLnBsYXRmb3JtLnYxLkNyZWF0ZVVzZXJSZXNwb25zZRJWCg1TZXRVc2VyU3RhdHVzEiEucGxhdGZvcm0udjEuU2V0VXNlclN0YXR1c1JlcXVlc3QaIi5wbGF0Zm9ybS52MS5TZXRVc2VyU3RhdHVzUmVzcG9uc2USawoUU2V0VXNlckluc3RhbmNlQWRtaW4SKC5wbGF0Zm9ybS52MS5TZXRVc2VySW5zdGFuY2VBZG1pblJlcXVlc3QaKS5wbGF0Zm9ybS52MS5TZXRVc2VySW5zdGFuY2VBZG1pblJlc3BvbnNlEmgKE0NyZWF0ZVBhc3N3b3JkUmVzZXQSJy5wbGF0Zm9ybS52MS5DcmVhdGVQYXNzd29yZFJlc2V0UmVxdWVzdBooLnBsYXRmb3JtLnYxLkNyZWF0ZVBhc3N3b3JkUmVzZXRSZXNwb25zZUI6WjhnaXRodWIuY29tL3l1bW1lLWRldi95dW1tZS9nZW4vZ28vcGxhdGZvcm0vdjE7cGxhdGZvcm12MWIGcHJvdG8z");
+  fileDesc("ChpwbGF0Zm9ybS92MS9pZGVudGl0eS5wcm90bxILcGxhdGZvcm0udjEieAoEVXNlchIKCgJpZBgBIAEoCRIQCgh1c2VybmFtZRgCIAEoCRIOCgZzdGF0dXMYAyABKAkSFgoOaW5zdGFuY2VfYWRtaW4YBCABKAgSFAoMYXV0aF92ZXJzaW9uGAUgASgDEhQKDHRvdHBfZW5hYmxlZBgGIAEoCCKJAQoLQWNjZXNzVG9rZW4SCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRISCgpleHBpcmVzX2F0GAMgASgJEhIKCmNyZWF0ZWRfYXQYBCABKAkSEgoKcmV2b2tlZF9hdBgFIAEoCRIUCgxsYXN0X3VzZWRfYXQYBiABKAkSDgoGc2NvcGVzGAcgAygJIhMKEUdldFNlc3Npb25SZXF1ZXN0ImkKEkdldFNlc3Npb25SZXNwb25zZRIfCgR1c2VyGAEgASgLMhEucGxhdGZvcm0udjEuVXNlchISCgpjc3JmX3Rva2VuGAIgASgJEh4KFnN5c3RlbV9zdGF0dXNfZGlzYWJsZWQYAyABKAgiMgoMTG9naW5SZXF1ZXN0EhAKCHVzZXJuYW1lGAEgASgJEhAKCHBhc3N3b3JkGAIgASgJIl8KDUxvZ2luUmVzcG9uc2USHwoEdXNlchgBIAEoCzIRLnBsYXRmb3JtLnYxLlVzZXISFAoMbWZhX3JlcXVpcmVkGAIgASgIEhcKD2NoYWxsZW5nZV90b2tlbhgDIAEoCSIPCg1Mb2dvdXRSZXF1ZXN0IhAKDkxvZ291dFJlc3BvbnNlIkMKFUNoYW5nZVBhc3N3b3JkUmVxdWVzdBIUCgxvbGRfcGFzc3dvcmQYASABKAkSFAoMbmV3X3Bhc3N3b3JkGAIgASgJIhgKFkNoYW5nZVBhc3N3b3JkUmVzcG9uc2UiQwocQ29tcGxldGVQYXNzd29yZFJlc2V0UmVxdWVzdBINCgV0b2tlbhgBIAEoCRIUCgxuZXdfcGFzc3dvcmQYAiABKAkiHwodQ29tcGxldGVQYXNzd29yZFJlc2V0UmVzcG9uc2UiGQoXTGlzdEFjY2Vzc1Rva2Vuc1JlcXVlc3QiRAoYTGlzdEFjY2Vzc1Rva2Vuc1Jlc3BvbnNlEigKBnRva2VucxgBIAMoCzIYLnBsYXRmb3JtLnYxLkFjY2Vzc1Rva2VuIkwKGENyZWF0ZUFjY2Vzc1Rva2VuUmVxdWVzdBIMCgRuYW1lGAEgASgJEhIKCmV4cGlyZXNfYXQYAiABKAkSDgoGc2NvcGVzGAMgAygJIlcKGUNyZWF0ZUFjY2Vzc1Rva2VuUmVzcG9uc2USJwoFdG9rZW4YASABKAsyGC5wbGF0Zm9ybS52MS5BY2Nlc3NUb2tlbhIRCglwbGFpbnRleHQYAiABKAkiLAoYUmV2b2tlQWNjZXNzVG9rZW5SZXF1ZXN0EhAKCHRva2VuX2lkGAEgASgJIhsKGVJldm9rZUFjY2Vzc1Rva2VuUmVzcG9uc2UiEgoQTGlzdFVzZXJzUmVxdWVzdCI1ChFMaXN0VXNlcnNSZXNwb25zZRIgCgV1c2VycxgBIAMoCzIRLnBsYXRmb3JtLnYxLlVzZXIiPQoRQ3JlYXRlVXNlclJlcXVlc3QSEAoIdXNlcm5hbWUYASABKAkSFgoOaW5zdGFuY2VfYWRtaW4YAiABKAgiYwoSQ3JlYXRlVXNlclJlc3BvbnNlEh8KBHVzZXIYASABKAsyES5wbGF0Zm9ybS52MS5Vc2VyEhgKEGFjdGl2YXRpb25fdG9rZW4YAiABKAkSEgoKZXhwaXJlc19hdBgDIAEoCSI3ChRTZXRVc2VyU3RhdHVzUmVxdWVzdBIPCgd1c2VyX2lkGAEgASgJEg4KBnN0YXR1cxgCIAEoCSIXChVTZXRVc2VyU3RhdHVzUmVzcG9uc2UiRgobU2V0VXNlckluc3RhbmNlQWRtaW5SZXF1ZXN0Eg8KB3VzZXJfaWQYASABKAkSFgoOaW5zdGFuY2VfYWRtaW4YAiABKAgiHgocU2V0VXNlckluc3RhbmNlQWRtaW5SZXNwb25zZSItChpDcmVhdGVQYXNzd29yZFJlc2V0UmVxdWVzdBIPCgd1c2VyX2lkGAEgASgJIiwKG0NyZWF0ZVBhc3N3b3JkUmVzZXRSZXNwb25zZRINCgV0b2tlbhgBIAEoCSI/ChZWZXJpZnlMb2dpblRPVFBSZXF1ZXN0EhcKD2NoYWxsZW5nZV90b2tlbhgBIAEoCRIMCgRjb2RlGAIgASgJIjoKF1ZlcmlmeUxvZ2luVE9UUFJlc3BvbnNlEh8KBHVzZXIYASABKAsyES5wbGF0Zm9ybS52MS5Vc2VyIhcKFUJlZ2luVE9UUFNldHVwUmVxdWVzdCJRChZCZWdpblRPVFBTZXR1cFJlc3BvbnNlEg4KBnNlY3JldBgBIAEoCRITCgtvdHBhdXRoX3VybBgCIAEoCRISCgpleHBpcmVzX2F0GAMgASgJIicKF0NvbmZpcm1UT1RQU2V0dXBSZXF1ZXN0EgwKBGNvZGUYASABKAkiOwoYQ29uZmlybVRPVFBTZXR1cFJlc3BvbnNlEh8KBHVzZXIYASABKAsyES5wbGF0Zm9ybS52MS5Vc2VyIiYKEkRpc2FibGVUT1RQUmVxdWVzdBIQCghwYXNzd29yZBgBIAEoCSI2ChNEaXNhYmxlVE9UUFJlc3BvbnNlEh8KBHVzZXIYASABKAsyES5wbGF0Zm9ybS52MS5Vc2VyIjkKFFJlc2V0VXNlclRPVFBSZXF1ZXN0Eg8KB3VzZXJfaWQYASABKAkSEAoIcGFzc3dvcmQYAiABKAkiOAoVUmVzZXRVc2VyVE9UUFJlc3BvbnNlEh8KBHVzZXIYASABKAsyES5wbGF0Zm9ybS52MS5Vc2VyMuUMCg9JZGVudGl0eVNlcnZpY2USTQoKR2V0U2Vzc2lvbhIeLnBsYXRmb3JtLnYxLkdldFNlc3Npb25SZXF1ZXN0Gh8ucGxhdGZvcm0udjEuR2V0U2Vzc2lvblJlc3BvbnNlEj4KBUxvZ2luEhkucGxhdGZvcm0udjEuTG9naW5SZXF1ZXN0GhoucGxhdGZvcm0udjEuTG9naW5SZXNwb25zZRJBCgZMb2dvdXQSGi5wbGF0Zm9ybS52MS5Mb2dvdXRSZXF1ZXN0GhsucGxhdGZvcm0udjEuTG9nb3V0UmVzcG9uc2USWQoOQ2hhbmdlUGFzc3dvcmQSIi5wbGF0Zm9ybS52MS5DaGFuZ2VQYXNzd29yZFJlcXVlc3QaIy5wbGF0Zm9ybS52MS5DaGFuZ2VQYXNzd29yZFJlc3BvbnNlEm4KFUNvbXBsZXRlUGFzc3dvcmRSZXNldBIpLnBsYXRmb3JtLnYxLkNvbXBsZXRlUGFzc3dvcmRSZXNldFJlcXVlc3QaKi5wbGF0Zm9ybS52MS5Db21wbGV0ZVBhc3N3b3JkUmVzZXRSZXNwb25zZRJfChBMaXN0QWNjZXNzVG9rZW5zEiQucGxhdGZvcm0udjEuTGlzdEFjY2Vzc1Rva2Vuc1JlcXVlc3QaJS5wbGF0Zm9ybS52MS5MaXN0QWNjZXNzVG9rZW5zUmVzcG9uc2USYgoRQ3JlYXRlQWNjZXNzVG9rZW4SJS5wbGF0Zm9ybS52MS5DcmVhdGVBY2Nlc3NUb2tlblJlcXVlc3QaJi5wbGF0Zm9ybS52MS5DcmVhdGVBY2Nlc3NUb2tlblJlc3BvbnNlEmIKEVJldm9rZUFjY2Vzc1Rva2VuEiUucGxhdGZvcm0udjEuUmV2b2tlQWNjZXNzVG9rZW5SZXF1ZXN0GiYucGxhdGZvcm0udjEuUmV2b2tlQWNjZXNzVG9rZW5SZXNwb25zZRJKCglMaXN0VXNlcnMSHS5wbGF0Zm9ybS52MS5MaXN0VXNlcnNSZXF1ZXN0Gh4ucGxhdGZvcm0udjEuTGlzdFVzZXJzUmVzcG9uc2USTQoKQ3JlYXRlVXNlchIeLnBsYXRmb3JtLnYxLkNyZWF0ZVVzZXJSZXF1ZXN0Gh8ucGxhdGZvcm0udjEuQ3JlYXRlVXNlclJlc3BvbnNlElYKDVNldFVzZXJTdGF0dXMSIS5wbGF0Zm9ybS52MS5TZXRVc2VyU3RhdHVzUmVxdWVzdBoiLnBsYXRmb3JtLnYxLlNldFVzZXJTdGF0dXNSZXNwb25zZRJrChRTZXRVc2VySW5zdGFuY2VBZG1pbhIoLnBsYXRmb3JtLnYxLlNldFVzZXJJbnN0YW5jZUFkbWluUmVxdWVzdBopLnBsYXRmb3JtLnYxLlNldFVzZXJJbnN0YW5jZUFkbWluUmVzcG9uc2USaAoTQ3JlYXRlUGFzc3dvcmRSZXNldBInLnBsYXRmb3JtLnYxLkNyZWF0ZVBhc3N3b3JkUmVzZXRSZXF1ZXN0GigucGxhdGZvcm0udjEuQ3JlYXRlUGFzc3dvcmRSZXNldFJlc3BvbnNlElwKD1ZlcmlmeUxvZ2luVE9UUBIjLnBsYXRmb3JtLnYxLlZlcmlmeUxvZ2luVE9UUFJlcXVlc3QaJC5wbGF0Zm9ybS52MS5WZXJpZnlMb2dpblRPVFBSZXNwb25zZRJZCg5CZWdpblRPVFBTZXR1cBIiLnBsYXRmb3JtLnYxLkJlZ2luVE9UUFNldHVwUmVxdWVzdBojLnBsYXRmb3JtLnYxLkJlZ2luVE9UUFNldHVwUmVzcG9uc2USXwoQQ29uZmlybVRPVFBTZXR1cBIkLnBsYXRmb3JtLnYxLkNvbmZpcm1UT1RQU2V0dXBSZXF1ZXN0GiUucGxhdGZvcm0udjEuQ29uZmlybVRPVFBTZXR1cFJlc3BvbnNlElAKC0Rpc2FibGVUT1RQEh8ucGxhdGZvcm0udjEuRGlzYWJsZVRPVFBSZXF1ZXN0GiAucGxhdGZvcm0udjEuRGlzYWJsZVRPVFBSZXNwb25zZRJWCg1SZXNldFVzZXJUT1RQEiEucGxhdGZvcm0udjEuUmVzZXRVc2VyVE9UUFJlcXVlc3QaIi5wbGF0Zm9ybS52MS5SZXNldFVzZXJUT1RQUmVzcG9uc2VCOlo4Z2l0aHViLmNvbS95dW1tZS1kZXYveXVtbWUvZ2VuL2dvL3BsYXRmb3JtL3YxO3BsYXRmb3JtdjFiBnByb3RvMw");
 
 /**
  * @generated from message platform.v1.User
@@ -40,6 +40,11 @@ export type User = Message<"platform.v1.User"> & {
    * @generated from field: int64 auth_version = 5;
    */
   authVersion: bigint;
+
+  /**
+   * @generated from field: bool totp_enabled = 6;
+   */
+  totpEnabled: boolean;
 };
 
 /**
@@ -161,6 +166,9 @@ export const LoginRequestSchema: GenMessage<LoginRequest> = /*@__PURE__*/
   messageDesc(file_platform_v1_identity, 4);
 
 /**
+ * When mfa_required is true the session is not established yet; the client
+ * must call VerifyLoginTOTP with the opaque challenge_token and a TOTP code.
+ *
  * @generated from message platform.v1.LoginResponse
  */
 export type LoginResponse = Message<"platform.v1.LoginResponse"> & {
@@ -168,6 +176,16 @@ export type LoginResponse = Message<"platform.v1.LoginResponse"> & {
    * @generated from field: platform.v1.User user = 1;
    */
   user?: User | undefined;
+
+  /**
+   * @generated from field: bool mfa_required = 2;
+   */
+  mfaRequired: boolean;
+
+  /**
+   * @generated from field: string challenge_token = 3;
+   */
+  challengeToken: string;
 };
 
 /**
@@ -572,6 +590,204 @@ export const CreatePasswordResetResponseSchema: GenMessage<CreatePasswordResetRe
   messageDesc(file_platform_v1_identity, 27);
 
 /**
+ * Second login step after LoginResponse.mfa_required; establishes the session.
+ *
+ * @generated from message platform.v1.VerifyLoginTOTPRequest
+ */
+export type VerifyLoginTOTPRequest = Message<"platform.v1.VerifyLoginTOTPRequest"> & {
+  /**
+   * @generated from field: string challenge_token = 1;
+   */
+  challengeToken: string;
+
+  /**
+   * @generated from field: string code = 2;
+   */
+  code: string;
+};
+
+/**
+ * Describes the message platform.v1.VerifyLoginTOTPRequest.
+ * Use `create(VerifyLoginTOTPRequestSchema)` to create a new message.
+ */
+export const VerifyLoginTOTPRequestSchema: GenMessage<VerifyLoginTOTPRequest> = /*@__PURE__*/
+  messageDesc(file_platform_v1_identity, 28);
+
+/**
+ * @generated from message platform.v1.VerifyLoginTOTPResponse
+ */
+export type VerifyLoginTOTPResponse = Message<"platform.v1.VerifyLoginTOTPResponse"> & {
+  /**
+   * @generated from field: platform.v1.User user = 1;
+   */
+  user?: User | undefined;
+};
+
+/**
+ * Describes the message platform.v1.VerifyLoginTOTPResponse.
+ * Use `create(VerifyLoginTOTPResponseSchema)` to create a new message.
+ */
+export const VerifyLoginTOTPResponseSchema: GenMessage<VerifyLoginTOTPResponse> = /*@__PURE__*/
+  messageDesc(file_platform_v1_identity, 29);
+
+/**
+ * Starts self-service enrollment: returns a fresh Base32 secret and otpauth
+ * URI once; the pending setup expires before confirmed_at is set.
+ *
+ * @generated from message platform.v1.BeginTOTPSetupRequest
+ */
+export type BeginTOTPSetupRequest = Message<"platform.v1.BeginTOTPSetupRequest"> & {
+};
+
+/**
+ * Describes the message platform.v1.BeginTOTPSetupRequest.
+ * Use `create(BeginTOTPSetupRequestSchema)` to create a new message.
+ */
+export const BeginTOTPSetupRequestSchema: GenMessage<BeginTOTPSetupRequest> = /*@__PURE__*/
+  messageDesc(file_platform_v1_identity, 30);
+
+/**
+ * @generated from message platform.v1.BeginTOTPSetupResponse
+ */
+export type BeginTOTPSetupResponse = Message<"platform.v1.BeginTOTPSetupResponse"> & {
+  /**
+   * @generated from field: string secret = 1;
+   */
+  secret: string;
+
+  /**
+   * @generated from field: string otpauth_url = 2;
+   */
+  otpauthUrl: string;
+
+  /**
+   * @generated from field: string expires_at = 3;
+   */
+  expiresAt: string;
+};
+
+/**
+ * Describes the message platform.v1.BeginTOTPSetupResponse.
+ * Use `create(BeginTOTPSetupResponseSchema)` to create a new message.
+ */
+export const BeginTOTPSetupResponseSchema: GenMessage<BeginTOTPSetupResponse> = /*@__PURE__*/
+  messageDesc(file_platform_v1_identity, 31);
+
+/**
+ * Confirms enrollment with one valid code from the pending secret.
+ *
+ * @generated from message platform.v1.ConfirmTOTPSetupRequest
+ */
+export type ConfirmTOTPSetupRequest = Message<"platform.v1.ConfirmTOTPSetupRequest"> & {
+  /**
+   * @generated from field: string code = 1;
+   */
+  code: string;
+};
+
+/**
+ * Describes the message platform.v1.ConfirmTOTPSetupRequest.
+ * Use `create(ConfirmTOTPSetupRequestSchema)` to create a new message.
+ */
+export const ConfirmTOTPSetupRequestSchema: GenMessage<ConfirmTOTPSetupRequest> = /*@__PURE__*/
+  messageDesc(file_platform_v1_identity, 32);
+
+/**
+ * @generated from message platform.v1.ConfirmTOTPSetupResponse
+ */
+export type ConfirmTOTPSetupResponse = Message<"platform.v1.ConfirmTOTPSetupResponse"> & {
+  /**
+   * @generated from field: platform.v1.User user = 1;
+   */
+  user?: User | undefined;
+};
+
+/**
+ * Describes the message platform.v1.ConfirmTOTPSetupResponse.
+ * Use `create(ConfirmTOTPSetupResponseSchema)` to create a new message.
+ */
+export const ConfirmTOTPSetupResponseSchema: GenMessage<ConfirmTOTPSetupResponse> = /*@__PURE__*/
+  messageDesc(file_platform_v1_identity, 33);
+
+/**
+ * Self-service opt-out; requires re-entering the account password.
+ *
+ * @generated from message platform.v1.DisableTOTPRequest
+ */
+export type DisableTOTPRequest = Message<"platform.v1.DisableTOTPRequest"> & {
+  /**
+   * @generated from field: string password = 1;
+   */
+  password: string;
+};
+
+/**
+ * Describes the message platform.v1.DisableTOTPRequest.
+ * Use `create(DisableTOTPRequestSchema)` to create a new message.
+ */
+export const DisableTOTPRequestSchema: GenMessage<DisableTOTPRequest> = /*@__PURE__*/
+  messageDesc(file_platform_v1_identity, 34);
+
+/**
+ * @generated from message platform.v1.DisableTOTPResponse
+ */
+export type DisableTOTPResponse = Message<"platform.v1.DisableTOTPResponse"> & {
+  /**
+   * @generated from field: platform.v1.User user = 1;
+   */
+  user?: User | undefined;
+};
+
+/**
+ * Describes the message platform.v1.DisableTOTPResponse.
+ * Use `create(DisableTOTPResponseSchema)` to create a new message.
+ */
+export const DisableTOTPResponseSchema: GenMessage<DisableTOTPResponse> = /*@__PURE__*/
+  messageDesc(file_platform_v1_identity, 35);
+
+/**
+ * Administrator break-glass reset for another user; password is the
+ * administrator's own (re-authentication), never the target user's.
+ *
+ * @generated from message platform.v1.ResetUserTOTPRequest
+ */
+export type ResetUserTOTPRequest = Message<"platform.v1.ResetUserTOTPRequest"> & {
+  /**
+   * @generated from field: string user_id = 1;
+   */
+  userId: string;
+
+  /**
+   * @generated from field: string password = 2;
+   */
+  password: string;
+};
+
+/**
+ * Describes the message platform.v1.ResetUserTOTPRequest.
+ * Use `create(ResetUserTOTPRequestSchema)` to create a new message.
+ */
+export const ResetUserTOTPRequestSchema: GenMessage<ResetUserTOTPRequest> = /*@__PURE__*/
+  messageDesc(file_platform_v1_identity, 36);
+
+/**
+ * @generated from message platform.v1.ResetUserTOTPResponse
+ */
+export type ResetUserTOTPResponse = Message<"platform.v1.ResetUserTOTPResponse"> & {
+  /**
+   * @generated from field: platform.v1.User user = 1;
+   */
+  user?: User | undefined;
+};
+
+/**
+ * Describes the message platform.v1.ResetUserTOTPResponse.
+ * Use `create(ResetUserTOTPResponseSchema)` to create a new message.
+ */
+export const ResetUserTOTPResponseSchema: GenMessage<ResetUserTOTPResponse> = /*@__PURE__*/
+  messageDesc(file_platform_v1_identity, 37);
+
+/**
  * 身份接口只返回公开资料，密码、散列和持久化模型不进入响应。
  *
  * @generated from service platform.v1.IdentityService
@@ -680,6 +896,52 @@ export const IdentityService: GenService<{
     methodKind: "unary";
     input: typeof CreatePasswordResetRequestSchema;
     output: typeof CreatePasswordResetResponseSchema;
+  },
+  /**
+   * Local-account TOTP two-factor login and self-service setup; all five
+   * RPCs reject Bearer-token access and require a browser session with CSRF.
+   *
+   * @generated from rpc platform.v1.IdentityService.VerifyLoginTOTP
+   */
+  verifyLoginTOTP: {
+    methodKind: "unary";
+    input: typeof VerifyLoginTOTPRequestSchema;
+    output: typeof VerifyLoginTOTPResponseSchema;
+  },
+  /**
+   * @generated from rpc platform.v1.IdentityService.BeginTOTPSetup
+   */
+  beginTOTPSetup: {
+    methodKind: "unary";
+    input: typeof BeginTOTPSetupRequestSchema;
+    output: typeof BeginTOTPSetupResponseSchema;
+  },
+  /**
+   * @generated from rpc platform.v1.IdentityService.ConfirmTOTPSetup
+   */
+  confirmTOTPSetup: {
+    methodKind: "unary";
+    input: typeof ConfirmTOTPSetupRequestSchema;
+    output: typeof ConfirmTOTPSetupResponseSchema;
+  },
+  /**
+   * @generated from rpc platform.v1.IdentityService.DisableTOTP
+   */
+  disableTOTP: {
+    methodKind: "unary";
+    input: typeof DisableTOTPRequestSchema;
+    output: typeof DisableTOTPResponseSchema;
+  },
+  /**
+   * Break-glass reset by a global administrator after re-verifying the
+   * caller's own password; advances the target user's auth_version.
+   *
+   * @generated from rpc platform.v1.IdentityService.ResetUserTOTP
+   */
+  resetUserTOTP: {
+    methodKind: "unary";
+    input: typeof ResetUserTOTPRequestSchema;
+    output: typeof ResetUserTOTPResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_identity, 0);

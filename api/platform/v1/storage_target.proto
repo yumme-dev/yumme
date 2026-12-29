@@ -1,0 +1,108 @@
+syntax = "proto3";
+package platform.v1;
+option go_package = "github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1";
+
+// External object storage targets for database backups. The maintainer-owned
+// primary store is surfaced as a virtual read-only item with id "builtin";
+// secret credentials are write-only and never returned by reads.
+service StorageTargetService {
+  // Includes the virtual read-only "builtin" item alongside external targets.
+  rpc ListStorageTargets(ListStorageTargetsRequest) returns (ListStorageTargetsResponse);
+  rpc GetStorageTarget(GetStorageTargetRequest) returns (GetStorageTargetResponse);
+  rpc CreateStorageTarget(CreateStorageTargetRequest) returns (CreateStorageTargetResponse);
+  rpc UpdateStorageTarget(UpdateStorageTargetRequest) returns (UpdateStorageTargetResponse);
+  rpc DeleteStorageTarget(DeleteStorageTargetRequest) returns (DeleteStorageTargetResponse);
+  // Verifies stored credentials with a real network/auth probe and, on
+  // success, marks verified_at/verified_revision on the target.
+  rpc TestStorageTarget(TestStorageTargetRequest) returns (TestStorageTargetResponse);
+  // Minimal non-secret summary for backup policy and manual backup pages.
+  rpc ListAvailableStorageTargets(ListAvailableStorageTargetsRequest) returns (ListAvailableStorageTargetsResponse);
+}
+message StorageTarget {
+  // "builtin" for the virtual read-only built-in store; numeric string for
+  // external targets.
+  string id = 1;
+  string name = 2;
+  // S3 | R2 | B2 | RUSTFS | MINIO | CUSTOM_S3
+  string provider = 3;
+  string endpoint = 4;
+  string region = 5;
+  string bucket = 6;
+  string prefix = 7;
+  bool path_style = 8;
+  // Masked credential hint (e.g. last 4 characters); never the secret itself.
+  string access_key_hint = 9;
+  // OPTIONAL | REQUIRED: REQUIRED forbids downgrading backup encryption.
+  string encryption_mode = 10;
+  // ACTIVE | DISABLED: DISABLED blocks new writes but keeps history.
+  string status = 11;
+  bool is_builtin = 12;
+  int64 revision = 13;
+  string verified_at = 14;
+  // Revision the successful verification applied to; always <= revision.
+  int64 verified_revision = 15;
+  string created_at = 16;
+  string updated_at = 17;
+}
+message ListStorageTargetsRequest {}
+message ListStorageTargetsResponse { repeated StorageTarget targets = 1; }
+message GetStorageTargetRequest { string storage_target_id = 1; }
+message GetStorageTargetResponse { StorageTarget target = 1; }
+// access_key/secret_key are write-only: they are encrypted at rest and never
+// returned by reads.
+message CreateStorageTargetRequest {
+  string name = 1;
+  string provider = 2;
+  string endpoint = 3;
+  string region = 4;
+  string bucket = 5;
+  string prefix = 6;
+  bool path_style = 7;
+  string access_key = 8;
+  string secret_key = 9;
+  string encryption_mode = 10;
+}
+message CreateStorageTargetResponse { StorageTarget target = 1; }
+message UpdateStorageTargetRequest {
+  string storage_target_id = 1;
+  string name = 2;
+  string endpoint = 3;
+  string region = 4;
+  string bucket = 5;
+  string prefix = 6;
+  bool path_style = 7;
+  // Unset keeps the stored credential; set rotates it (write-only).
+  optional string access_key = 8;
+  optional string secret_key = 9;
+  string encryption_mode = 10;
+  string status = 11;
+  int64 expected_revision = 12;
+}
+message UpdateStorageTargetResponse { StorageTarget target = 1; }
+message DeleteStorageTargetRequest {
+  string storage_target_id = 1;
+  int64 expected_revision = 2;
+}
+message DeleteStorageTargetResponse {}
+message TestStorageTargetRequest {
+  string storage_target_id = 1;
+  int64 expected_revision = 2;
+}
+message TestStorageTargetResponse {
+  bool ok = 1;
+  string message = 2;
+  string tested_at = 3;
+  int64 verified_revision = 4;
+}
+// Minimal non-secret summary surfaced to backup pages for target selection.
+message StorageTargetSummary {
+  string id = 1;
+  string name = 2;
+  string provider = 3;
+  string status = 4;
+  bool is_builtin = 5;
+  string encryption_mode = 6;
+  string access_key_hint = 7;
+}
+message ListAvailableStorageTargetsRequest {}
+message ListAvailableStorageTargetsResponse { repeated StorageTargetSummary targets = 1; }

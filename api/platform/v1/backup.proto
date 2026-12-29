@@ -26,6 +26,12 @@ message BackupPolicy {
   string updated_at = 11;
   string environment_id = 12;
   string deployment_id = 13;
+  // Backup storage target; empty/"0" selects the built-in primary store.
+  string storage_target_id = 14;
+  // Denormalized display name of the selected target.
+  string storage_target_name = 15;
+  // Encrypt new backups taken by this policy (REQUIRED-mode targets force true).
+  bool encrypt_backups = 16;
 }
 
 message BackupRecord {
@@ -45,6 +51,14 @@ message BackupRecord {
   string finished_at = 14;
   string environment_id = 15;
   string deployment_id = 16;
+  // Frozen at backup time: which store holds this archive and how it was
+  // sealed; changing the policy never rewrites these historical fields.
+  string storage_target_id = 17;
+  string storage_target_name = 18;
+  bool is_encrypted = 19;
+  // Encryption envelope version (e.g. "v1"); empty when not encrypted.
+  string encryption_version = 20;
+  int64 ciphertext_size_bytes = 21;
 }
 
 message RestoreRecord {
@@ -82,6 +96,10 @@ message SaveBackupPolicyRequest {
   int32 retention_count = 5;
   int64 expected_revision = 6;
   string deployment_id = 7;
+  // Backup storage target; empty selects the built-in primary store.
+  string storage_target_id = 8;
+  // Encrypt backups taken by this policy.
+  bool encrypt_backups = 9;
 }
 message SaveBackupPolicyResponse {
   BackupPolicy policy = 1;
@@ -91,6 +109,9 @@ message CreateBackupRequest {
   string workspace_id = 1;
   string application_id = 2;
   string deployment_id = 3;
+  // Backup storage target for this manual run; empty selects the built-in
+  // primary store (encryption follows the target mode).
+  string storage_target_id = 4;
 }
 message CreateBackupResponse {
   BackupRecord backup = 1;

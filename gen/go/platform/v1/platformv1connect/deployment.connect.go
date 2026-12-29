@@ -72,6 +72,9 @@ const (
 	// DeploymentServicePromoteDeploymentProcedure is the fully-qualified name of the
 	// DeploymentService's PromoteDeployment RPC.
 	DeploymentServicePromoteDeploymentProcedure = "/platform.v1.DeploymentService/PromoteDeployment"
+	// DeploymentServiceTriggerCronJobProcedure is the fully-qualified name of the DeploymentService's
+	// TriggerCronJob RPC.
+	DeploymentServiceTriggerCronJobProcedure = "/platform.v1.DeploymentService/TriggerCronJob"
 )
 
 // DeploymentServiceClient is a client for the platform.v1.DeploymentService service.
@@ -96,6 +99,9 @@ type DeploymentServiceClient interface {
 	// Cross-environment promotion: copy a source release into the target
 	// environment as a new release and start its deployment operation.
 	PromoteDeployment(context.Context, *connect.Request[v1.PromoteDeploymentRequest]) (*connect.Response[v1.PromoteDeploymentResponse], error)
+	// Immediately triggers one suspended-or-idle CRONJOB workload; the run
+	// travels through a normal deployment operation for audit and observation.
+	TriggerCronJob(context.Context, *connect.Request[v1.TriggerCronJobRequest]) (*connect.Response[v1.TriggerCronJobResponse], error)
 }
 
 // NewDeploymentServiceClient constructs a client for the platform.v1.DeploymentService service. By
@@ -187,6 +193,12 @@ func NewDeploymentServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(deploymentServiceMethods.ByName("PromoteDeployment")),
 			connect.WithClientOptions(opts...),
 		),
+		triggerCronJob: connect.NewClient[v1.TriggerCronJobRequest, v1.TriggerCronJobResponse](
+			httpClient,
+			baseURL+DeploymentServiceTriggerCronJobProcedure,
+			connect.WithSchema(deploymentServiceMethods.ByName("TriggerCronJob")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -205,6 +217,7 @@ type deploymentServiceClient struct {
 	restartRuntimePod    *connect.Client[v1.RestartRuntimePodRequest, v1.RestartRuntimePodResponse]
 	getRuntimeMetrics    *connect.Client[v1.GetRuntimeMetricsRequest, v1.GetRuntimeMetricsResponse]
 	promoteDeployment    *connect.Client[v1.PromoteDeploymentRequest, v1.PromoteDeploymentResponse]
+	triggerCronJob       *connect.Client[v1.TriggerCronJobRequest, v1.TriggerCronJobResponse]
 }
 
 // PreviewDeployment calls platform.v1.DeploymentService.PreviewDeployment.
@@ -272,6 +285,11 @@ func (c *deploymentServiceClient) PromoteDeployment(ctx context.Context, req *co
 	return c.promoteDeployment.CallUnary(ctx, req)
 }
 
+// TriggerCronJob calls platform.v1.DeploymentService.TriggerCronJob.
+func (c *deploymentServiceClient) TriggerCronJob(ctx context.Context, req *connect.Request[v1.TriggerCronJobRequest]) (*connect.Response[v1.TriggerCronJobResponse], error) {
+	return c.triggerCronJob.CallUnary(ctx, req)
+}
+
 // DeploymentServiceHandler is an implementation of the platform.v1.DeploymentService service.
 type DeploymentServiceHandler interface {
 	PreviewDeployment(context.Context, *connect.Request[v1.PreviewDeploymentRequest]) (*connect.Response[v1.PreviewDeploymentResponse], error)
@@ -294,6 +312,9 @@ type DeploymentServiceHandler interface {
 	// Cross-environment promotion: copy a source release into the target
 	// environment as a new release and start its deployment operation.
 	PromoteDeployment(context.Context, *connect.Request[v1.PromoteDeploymentRequest]) (*connect.Response[v1.PromoteDeploymentResponse], error)
+	// Immediately triggers one suspended-or-idle CRONJOB workload; the run
+	// travels through a normal deployment operation for audit and observation.
+	TriggerCronJob(context.Context, *connect.Request[v1.TriggerCronJobRequest]) (*connect.Response[v1.TriggerCronJobResponse], error)
 }
 
 // NewDeploymentServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -381,6 +402,12 @@ func NewDeploymentServiceHandler(svc DeploymentServiceHandler, opts ...connect.H
 		connect.WithSchema(deploymentServiceMethods.ByName("PromoteDeployment")),
 		connect.WithHandlerOptions(opts...),
 	)
+	deploymentServiceTriggerCronJobHandler := connect.NewUnaryHandler(
+		DeploymentServiceTriggerCronJobProcedure,
+		svc.TriggerCronJob,
+		connect.WithSchema(deploymentServiceMethods.ByName("TriggerCronJob")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/platform.v1.DeploymentService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case DeploymentServicePreviewDeploymentProcedure:
@@ -409,6 +436,8 @@ func NewDeploymentServiceHandler(svc DeploymentServiceHandler, opts ...connect.H
 			deploymentServiceGetRuntimeMetricsHandler.ServeHTTP(w, r)
 		case DeploymentServicePromoteDeploymentProcedure:
 			deploymentServicePromoteDeploymentHandler.ServeHTTP(w, r)
+		case DeploymentServiceTriggerCronJobProcedure:
+			deploymentServiceTriggerCronJobHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -468,4 +497,8 @@ func (UnimplementedDeploymentServiceHandler) GetRuntimeMetrics(context.Context, 
 
 func (UnimplementedDeploymentServiceHandler) PromoteDeployment(context.Context, *connect.Request[v1.PromoteDeploymentRequest]) (*connect.Response[v1.PromoteDeploymentResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.DeploymentService.PromoteDeployment is not implemented"))
+}
+
+func (UnimplementedDeploymentServiceHandler) TriggerCronJob(context.Context, *connect.Request[v1.TriggerCronJobRequest]) (*connect.Response[v1.TriggerCronJobResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.DeploymentService.TriggerCronJob is not implemented"))
 }

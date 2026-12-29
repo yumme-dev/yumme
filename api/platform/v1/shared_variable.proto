@@ -1,0 +1,99 @@
+syntax = "proto3";
+package platform.v1;
+option go_package = "github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1";
+
+// Unified instance- and workspace-scoped shared variables with optional
+// per-environment overrides. Sensitive values are write-only: reads always
+// return empty values and only report whether a value exists.
+service SharedVariableService {
+  rpc ListSharedVariables(ListSharedVariablesRequest) returns (ListSharedVariablesResponse);
+  rpc UpsertSharedVariable(UpsertSharedVariableRequest) returns (UpsertSharedVariableResponse);
+  rpc DeleteSharedVariable(DeleteSharedVariableRequest) returns (DeleteSharedVariableResponse);
+  // Computes the deterministic resolution result for one application slot
+  // (INSTANCE → INSTANCE×environment → WORKSPACE → WORKSPACE×environment →
+  // application slot). Unauthorized sensitive variables are filtered out
+  // before resolution; sensitive plain values are never returned.
+  rpc PreviewResolvedVariables(PreviewResolvedVariablesRequest) returns (PreviewResolvedVariablesResponse);
+}
+message SharedVariable {
+  string id = 1;
+  // INSTANCE | WORKSPACE
+  string scope_type = 2;
+  // "0" for INSTANCE; workspace ID for WORKSPACE.
+  string scope_id = 3;
+  // "0" applies to all environments within the scope; otherwise an
+  // environment ID override.
+  string environment_id = 4;
+  string name = 5;
+  bool sensitive = 6;
+  // Plaintext only for non-sensitive variables; always empty for sensitive
+  // variables (values are write-only via UpsertSharedVariable).
+  string value = 7;
+  // Whether a stored value exists; safe to read for sensitive variables.
+  bool has_value = 8;
+  // ALL | SELECTED_WORKSPACES | SELECTED_APPS
+  string consumer_scope_mode = 9;
+  // Workspace IDs for SELECTED_WORKSPACES; application IDs for SELECTED_APPS.
+  repeated string allowed_target_ids = 10;
+  string description = 11;
+  int64 revision = 12;
+  string created_at = 13;
+  string updated_at = 14;
+}
+message ListSharedVariablesRequest {
+  // INSTANCE | WORKSPACE; scope_id is required for WORKSPACE.
+  string scope_type = 1;
+  string scope_id = 2;
+  // Optional filter by override environment; empty lists all.
+  string environment_id = 3;
+}
+message ListSharedVariablesResponse { repeated SharedVariable variables = 1; }
+message UpsertSharedVariableRequest {
+  // Identity key (scope_type, scope_id, environment_id, name): an existing
+  // row is updated, otherwise it is created.
+  string scope_type = 1;
+  string scope_id = 2;
+  string environment_id = 3;
+  string name = 4;
+  bool sensitive = 5;
+  // Write-only. Unset keeps the stored value; set (including empty) replaces
+  // it. Sensitive values are encrypted at rest and never returned.
+  optional string value = 6;
+  string consumer_scope_mode = 7;
+  repeated string allowed_target_ids = 8;
+  string description = 9;
+  // 0 when creating; must match the stored revision when updating.
+  int64 expected_revision = 10;
+}
+message UpsertSharedVariableResponse { SharedVariable variable = 1; }
+message DeleteSharedVariableRequest { string variable_id = 1; }
+message DeleteSharedVariableResponse {}
+// One resolved variable in the preview; shadowed entries are listed in
+// resolution order with the name of the winning variable that shadowed them.
+message SharedVariablePreviewItem {
+  string name = 1;
+  // Winning layer: INSTANCE | INSTANCE_ENVIRONMENT | WORKSPACE |
+  // WORKSPACE_ENVIRONMENT | APPLICATION.
+  string source_scope = 2;
+  // "0" when the winning layer is environment-generic.
+  string source_environment_id = 3;
+  bool sensitive = 4;
+  // Always empty for sensitive variables.
+  string plain_value = 5;
+  // Name of the higher-priority variable that shadowed this one; empty on
+  // the winning entry.
+  string shadowed_by = 6;
+  bool authorized = 7;
+}
+message PreviewResolvedVariablesRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  string environment_id = 3;
+  // "" resolves to the built-in default deployment slot.
+  string deployment_name = 4;
+}
+message PreviewResolvedVariablesResponse {
+  repeated SharedVariablePreviewItem variables = 1;
+  int32 total_count = 2;
+  repeated string errors = 3;
+}

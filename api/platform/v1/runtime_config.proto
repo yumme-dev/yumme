@@ -42,6 +42,8 @@ message RuntimePort {
 }
 message RuntimeConfig {
   string workspace_id = 1; string application_id = 2; int64 revision = 3; bool confirmed = 4;
+  // Workload type: WEB | WORKER | CRONJOB (stateless placement branch forbids
+  // CRONJOB with a default domain).
   string type = 5; int32 port = 6; RuntimeProbe probe = 7; repeated string command = 8; repeated string args = 9;
   repeated RuntimeVariable variables = 10; repeated RuntimeFile files = 11; repeated RuntimeVolume volumes = 12;
   repeated string domains = 13; RuntimeResources resources = 14; string created_at = 15;
@@ -51,12 +53,39 @@ message RuntimeConfig {
   string environment_id = 18;
   // Deployment slot the config belongs to; "" means the built-in default deployment.
   string deployment_name = 19;
+  // Pre-deploy hook run before workload rollout; only meaningful for WEB slots.
+  PreDeployHook pre_deploy_hook = 20;
+  // CronJob schedule; only meaningful when type is CRONJOB.
+  CronSchedule cron = 21;
+}
+// Pre-deploy hook command executed against the release image before the new
+// workload rolls out; a failed hook blocks the deployment and disables
+// automatic recovery for that operation.
+message PreDeployHook {
+  repeated string command = 1;
+  repeated string args = 2;
+  int32 timeout_seconds = 3;
+  string working_dir = 4;
+}
+// Kubernetes CronJob schedule fields; concurrency_policy is one of
+// Allow | Forbid | Replace.
+message CronSchedule {
+  string schedule = 1;
+  string time_zone = 2;
+  string concurrency_policy = 3;
+  bool suspended = 4;
+  int64 active_deadline_seconds = 5;
+  int64 starting_deadline_seconds = 6;
+  int32 successful_jobs_history_limit = 7;
+  int32 failed_jobs_history_limit = 8;
 }
 message GetRuntimeConfigRequest { string workspace_id = 1; string application_id = 2; int64 revision = 3; string environment_id = 4; string deployment_name = 5; }
 message GetRuntimeConfigResponse { RuntimeConfig config = 1; }
 // 保存配置不会部署；revision=0表示尚未保存的系统建议。敏感旧值用keep_existing明确保留，不回传掩码。
 message SaveRuntimeConfigRequest {
   string workspace_id = 1; string application_id = 2; int64 expected_revision = 3; bool confirmed = 4;
+  // Workload type: WEB | WORKER | CRONJOB (stateless placement branch forbids
+  // CRONJOB with a default domain).
   string type = 5; int32 port = 6; RuntimeProbe probe = 7; repeated string command = 8; repeated string args = 9;
   repeated RuntimeVariableInput variables = 10; repeated RuntimeFileInput files = 11; repeated RuntimeVolume volumes = 12;
   repeated string domains = 13; RuntimeResources resources = 14; string idempotency_key = 15;
@@ -65,6 +94,10 @@ message SaveRuntimeConfigRequest {
   string environment_id = 18;
   // Deployment slot the config belongs to; "" means the built-in default deployment.
   string deployment_name = 19;
+  // Pre-deploy hook run before workload rollout; only meaningful for WEB slots.
+  PreDeployHook pre_deploy_hook = 20;
+  // CronJob schedule; only meaningful when type is CRONJOB.
+  CronSchedule cron = 21;
 }
 message SaveRuntimeConfigResponse { RuntimeConfig config = 1; }
 // 复制指定历史版本为新草稿，已发布版本与历史配置仍保留。

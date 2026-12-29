@@ -44,6 +44,12 @@ message WorkerEnvelope {
     WorkerRuntimePodEventsResponse runtime_pod_events_response = 19;
     // Result of a single-pod restart.
     WorkerRuntimePodRestartResponse runtime_pod_restart_response = 20;
+    // Batch of cluster node usage samples from the worker's metrics hub.
+    WorkerNodeMetricBatch node_metric_batch = 21;
+    // Tunnel relay frame from the cluster worker to the control plane.
+    WorkerTunnelOutput tunnel_output = 22;
+    // Result of triggering a CRONJOB workload on the cluster.
+    WorkerCronTriggerResult cron_trigger_result = 23;
   }
 }
 message ControlEnvelope {
@@ -75,6 +81,10 @@ message ControlEnvelope {
     WorkerRuntimePodEventsRequest runtime_pod_events_request = 16;
     // Request a single-pod restart (UID-preconditioned deletion).
     WorkerRuntimePodRestartRequest runtime_pod_restart_request = 17;
+    // Tunnel relay frame from the control plane to the cluster worker.
+    WorkerTunnelCommand tunnel_command = 18;
+    // Request the worker to trigger a CRONJOB workload immediately.
+    WorkerCronTriggerCommand cron_trigger = 19;
   }
 }
 message WorkerHello { string worker_id = 1; string node_id = 2; string version = 3; bool application_cleanup = 4; }
@@ -95,6 +105,9 @@ message WorkerMachineBuildConfigRequest {
   string build_role = 3;
   string concurrency_mode = 4;
   int32 manual_concurrency = 5;
+  // UID precondition: the worker rejects the change when this no longer
+  // matches the live node UID, guarding against same-name node replacement.
+  string expected_node_uid = 6;
 }
 // Worker acknowledgment with the freshly applied machine state, or error details.
 message WorkerMachineBuildConfigResponse {
@@ -107,6 +120,9 @@ message WorkerBuildCachePruneRequest {
   string request_id = 1;
   string machine_name = 2;
   bool all = 3;
+  // UID precondition for the single-machine path; see
+  // WorkerMachineBuildConfigRequest.expected_node_uid.
+  string expected_node_uid = 4;
 }
 message WorkerBuildCachePruneResponse {
   string request_id = 1;
@@ -172,6 +188,9 @@ message WorkerBuildCommand {
   string build_method = 24;
   // Present for GIT builds: the worker clones/pulls from this repository at commit_sha.
   WorkerGitSource git_source = 25;
+  // BuildKit registry cache mode from the registry's cache_mode (off | min | max);
+  // the worker derives cache import/export args strictly from this value.
+  string registry_cache_mode = 26;
 }
 message WorkerDeploymentCommand {
   string workspace_id = 1; string application_id = 2; string operation_id = 3; string release_id = 4;
@@ -201,6 +220,16 @@ message WorkerDeploymentCommand {
   // <app_name>-<deployment_name> and labels it yumme.dev/deployment;
   // "" resolves to the built-in default deployment.
   string deployment_name = 26;
+  // Stable deployment slot identifier used for generation-keyed journaling
+  // and CronJob/Hook naming; "" mirrors the built-in default deployment.
+  string deployment_id = 27;
+  // Mutable two-phase hook authorization fields; they never participate in
+  // the immutable operation fingerprint:
+  // - skip_pre_deploy_hook: set on retries after hook_state == SUCCEEDED.
+  // - authorized_hook_job_uid: exactly one suspended hook Job UID the worker
+  //   may unsuspend; empty means no hook authorization exists yet.
+  bool skip_pre_deploy_hook = 28;
+  string authorized_hook_job_uid = 29;
 }
 message WorkerBuildEvent { string attempt_id = 1; int64 seq = 2; string kind = 3; string job_uid = 4; string stage = 5; string digest = 6; string error_code = 7; string git_commit_sha = 8; }
 message WorkerBuildLog { string attempt_id = 1; int64 seq = 2; bytes content = 3; bool truncated = 4; }
@@ -212,6 +241,16 @@ message WorkerDeploymentObservation {
   string environment_id = 19;
   // Deployment slot the observation belongs to; "" resolves to the built-in default deployment.
   string deployment_name = 20;
+  // Stable deployment slot identifier mirroring
+  // WorkerDeploymentCommand.deployment_id for generation-keyed journaling.
+  string deployment_id = 21;
+  // Two-phase pre-deploy hook progress: PREPARED | RUNNING | SUCCEEDED | FAILED;
+  // empty when the operation carries no hook.
+  string hook_phase = 22;
+  // UID of the suspended hook Job this observation refers to.
+  string hook_job_uid = 23;
+  // Filled only for CRONJOB workloads with the CronJob-specific state.
+  WorkerCronObservation cron_observation = 24;
 }
 // Server-to-worker request to fetch runtime logs and pod metadata on demand.
 message WorkerRuntimeLogRequest {
@@ -433,4 +472,59 @@ message WorkerBackupResult {
   string sha256 = 6;
   string error_code = 7;
   string message = 8;
+}
+// Batch of cluster node usage samples reported by the worker's metrics hub;
+// (machine_uid, usage.sampled_at) pairs key idempotency on the control plane.
+message WorkerNodeMetricBatch {
+  string cluster_node_uid = 1;
+  repeated WorkerNodeMetricSample samples = 2;
+}
+message WorkerNodeMetricSample {
+  string machine_uid = 1;
+  string machine_name = 2;
+  ClusterMachineUsage usage = 3;
+}
+// CronJob-specific state attached to WorkerDeploymentObservation entries;
+// the worker fills it only for CRONJOB workloads.
+message WorkerCronObservation {
+  string cronjob_name = 1;
+  bool suspended = 2;
+  int32 active_jobs = 3;
+  string last_schedule_time = 4;
+  string last_successful_time = 5;
+  string error_code = 6;
+}
+// Control-plane-to-worker request to trigger one CRONJOB workload now; the
+// worker creates the Job from the workload's current schedule and reports
+// via WorkerCronTriggerResult.
+message WorkerCronTriggerCommand {
+  string request_id = 1;
+  string workspace_id = 2;
+  string application_id = 3;
+  string operation_id = 4;
+  string environment_slug = 5;
+  string space_slug = 6;
+  string app_name = 7;
+  // CronJob workload name: <app_name>-<deployment_name>.
+  string cronjob_name = 8;
+}
+// Worker completion report for a WorkerCronTriggerCommand.
+message WorkerCronTriggerResult {
+  string request_id = 1;
+  string operation_id = 2;
+  string job_name = 3;
+  string job_uid = 4;
+  string error_code = 5;
+  string message = 6;
+}
+// Tunnel relay frames; frame bytes are end-to-end encrypted with the
+// session key negotiated by the CLI (internal/lib/tunnelproto), so the
+// control plane and worker only ever relay opaque sequences.
+message WorkerTunnelCommand {
+  string session_id = 1;
+  bytes frame = 2;
+}
+message WorkerTunnelOutput {
+  string session_id = 1;
+  bytes frame = 2;
 }

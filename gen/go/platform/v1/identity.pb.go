@@ -28,6 +28,7 @@ type User struct {
 	Status        string                 `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
 	InstanceAdmin bool                   `protobuf:"varint,4,opt,name=instance_admin,json=instanceAdmin,proto3" json:"instance_admin,omitempty"`
 	AuthVersion   int64                  `protobuf:"varint,5,opt,name=auth_version,json=authVersion,proto3" json:"auth_version,omitempty"`
+	TotpEnabled   bool                   `protobuf:"varint,6,opt,name=totp_enabled,json=totpEnabled,proto3" json:"totp_enabled,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -95,6 +96,13 @@ func (x *User) GetAuthVersion() int64 {
 		return x.AuthVersion
 	}
 	return 0
+}
+
+func (x *User) GetTotpEnabled() bool {
+	if x != nil {
+		return x.TotpEnabled
+	}
+	return false
 }
 
 type AccessToken struct {
@@ -338,11 +346,15 @@ func (x *LoginRequest) GetPassword() string {
 	return ""
 }
 
+// When mfa_required is true the session is not established yet; the client
+// must call VerifyLoginTOTP with the opaque challenge_token and a TOTP code.
 type LoginResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	User          *User                  `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	User           *User                  `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
+	MfaRequired    bool                   `protobuf:"varint,2,opt,name=mfa_required,json=mfaRequired,proto3" json:"mfa_required,omitempty"`
+	ChallengeToken string                 `protobuf:"bytes,3,opt,name=challenge_token,json=challengeToken,proto3" json:"challenge_token,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *LoginResponse) Reset() {
@@ -380,6 +392,20 @@ func (x *LoginResponse) GetUser() *User {
 		return x.User
 	}
 	return nil
+}
+
+func (x *LoginResponse) GetMfaRequired() bool {
+	if x != nil {
+		return x.MfaRequired
+	}
+	return false
+}
+
+func (x *LoginResponse) GetChallengeToken() string {
+	if x != nil {
+		return x.ChallengeToken
+	}
+	return ""
 }
 
 type LogoutRequest struct {
@@ -1362,17 +1388,489 @@ func (x *CreatePasswordResetResponse) GetToken() string {
 	return ""
 }
 
+// Second login step after LoginResponse.mfa_required; establishes the session.
+type VerifyLoginTOTPRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ChallengeToken string                 `protobuf:"bytes,1,opt,name=challenge_token,json=challengeToken,proto3" json:"challenge_token,omitempty"`
+	Code           string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *VerifyLoginTOTPRequest) Reset() {
+	*x = VerifyLoginTOTPRequest{}
+	mi := &file_platform_v1_identity_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyLoginTOTPRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyLoginTOTPRequest) ProtoMessage() {}
+
+func (x *VerifyLoginTOTPRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_identity_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyLoginTOTPRequest.ProtoReflect.Descriptor instead.
+func (*VerifyLoginTOTPRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_identity_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *VerifyLoginTOTPRequest) GetChallengeToken() string {
+	if x != nil {
+		return x.ChallengeToken
+	}
+	return ""
+}
+
+func (x *VerifyLoginTOTPRequest) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+type VerifyLoginTOTPResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	User          *User                  `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyLoginTOTPResponse) Reset() {
+	*x = VerifyLoginTOTPResponse{}
+	mi := &file_platform_v1_identity_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyLoginTOTPResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyLoginTOTPResponse) ProtoMessage() {}
+
+func (x *VerifyLoginTOTPResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_identity_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyLoginTOTPResponse.ProtoReflect.Descriptor instead.
+func (*VerifyLoginTOTPResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_identity_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *VerifyLoginTOTPResponse) GetUser() *User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
+// Starts self-service enrollment: returns a fresh Base32 secret and otpauth
+// URI once; the pending setup expires before confirmed_at is set.
+type BeginTOTPSetupRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BeginTOTPSetupRequest) Reset() {
+	*x = BeginTOTPSetupRequest{}
+	mi := &file_platform_v1_identity_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BeginTOTPSetupRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BeginTOTPSetupRequest) ProtoMessage() {}
+
+func (x *BeginTOTPSetupRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_identity_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BeginTOTPSetupRequest.ProtoReflect.Descriptor instead.
+func (*BeginTOTPSetupRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_identity_proto_rawDescGZIP(), []int{30}
+}
+
+type BeginTOTPSetupResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Secret        string                 `protobuf:"bytes,1,opt,name=secret,proto3" json:"secret,omitempty"`
+	OtpauthUrl    string                 `protobuf:"bytes,2,opt,name=otpauth_url,json=otpauthUrl,proto3" json:"otpauth_url,omitempty"`
+	ExpiresAt     string                 `protobuf:"bytes,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BeginTOTPSetupResponse) Reset() {
+	*x = BeginTOTPSetupResponse{}
+	mi := &file_platform_v1_identity_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BeginTOTPSetupResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BeginTOTPSetupResponse) ProtoMessage() {}
+
+func (x *BeginTOTPSetupResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_identity_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BeginTOTPSetupResponse.ProtoReflect.Descriptor instead.
+func (*BeginTOTPSetupResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_identity_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *BeginTOTPSetupResponse) GetSecret() string {
+	if x != nil {
+		return x.Secret
+	}
+	return ""
+}
+
+func (x *BeginTOTPSetupResponse) GetOtpauthUrl() string {
+	if x != nil {
+		return x.OtpauthUrl
+	}
+	return ""
+}
+
+func (x *BeginTOTPSetupResponse) GetExpiresAt() string {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return ""
+}
+
+// Confirms enrollment with one valid code from the pending secret.
+type ConfirmTOTPSetupRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Code          string                 `protobuf:"bytes,1,opt,name=code,proto3" json:"code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConfirmTOTPSetupRequest) Reset() {
+	*x = ConfirmTOTPSetupRequest{}
+	mi := &file_platform_v1_identity_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConfirmTOTPSetupRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConfirmTOTPSetupRequest) ProtoMessage() {}
+
+func (x *ConfirmTOTPSetupRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_identity_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConfirmTOTPSetupRequest.ProtoReflect.Descriptor instead.
+func (*ConfirmTOTPSetupRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_identity_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *ConfirmTOTPSetupRequest) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+type ConfirmTOTPSetupResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	User          *User                  `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConfirmTOTPSetupResponse) Reset() {
+	*x = ConfirmTOTPSetupResponse{}
+	mi := &file_platform_v1_identity_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConfirmTOTPSetupResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConfirmTOTPSetupResponse) ProtoMessage() {}
+
+func (x *ConfirmTOTPSetupResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_identity_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConfirmTOTPSetupResponse.ProtoReflect.Descriptor instead.
+func (*ConfirmTOTPSetupResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_identity_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *ConfirmTOTPSetupResponse) GetUser() *User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
+// Self-service opt-out; requires re-entering the account password.
+type DisableTOTPRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Password      string                 `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DisableTOTPRequest) Reset() {
+	*x = DisableTOTPRequest{}
+	mi := &file_platform_v1_identity_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DisableTOTPRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DisableTOTPRequest) ProtoMessage() {}
+
+func (x *DisableTOTPRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_identity_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DisableTOTPRequest.ProtoReflect.Descriptor instead.
+func (*DisableTOTPRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_identity_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *DisableTOTPRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+type DisableTOTPResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	User          *User                  `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DisableTOTPResponse) Reset() {
+	*x = DisableTOTPResponse{}
+	mi := &file_platform_v1_identity_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DisableTOTPResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DisableTOTPResponse) ProtoMessage() {}
+
+func (x *DisableTOTPResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_identity_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DisableTOTPResponse.ProtoReflect.Descriptor instead.
+func (*DisableTOTPResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_identity_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *DisableTOTPResponse) GetUser() *User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
+// Administrator break-glass reset for another user; password is the
+// administrator's own (re-authentication), never the target user's.
+type ResetUserTOTPRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Password      string                 `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResetUserTOTPRequest) Reset() {
+	*x = ResetUserTOTPRequest{}
+	mi := &file_platform_v1_identity_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResetUserTOTPRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResetUserTOTPRequest) ProtoMessage() {}
+
+func (x *ResetUserTOTPRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_identity_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResetUserTOTPRequest.ProtoReflect.Descriptor instead.
+func (*ResetUserTOTPRequest) Descriptor() ([]byte, []int) {
+	return file_platform_v1_identity_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *ResetUserTOTPRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *ResetUserTOTPRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+type ResetUserTOTPResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	User          *User                  `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResetUserTOTPResponse) Reset() {
+	*x = ResetUserTOTPResponse{}
+	mi := &file_platform_v1_identity_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResetUserTOTPResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResetUserTOTPResponse) ProtoMessage() {}
+
+func (x *ResetUserTOTPResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_platform_v1_identity_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResetUserTOTPResponse.ProtoReflect.Descriptor instead.
+func (*ResetUserTOTPResponse) Descriptor() ([]byte, []int) {
+	return file_platform_v1_identity_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *ResetUserTOTPResponse) GetUser() *User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
 var File_platform_v1_identity_proto protoreflect.FileDescriptor
 
 const file_platform_v1_identity_proto_rawDesc = "" +
 	"\n" +
-	"\x1aplatform/v1/identity.proto\x12\vplatform.v1\"\x94\x01\n" +
+	"\x1aplatform/v1/identity.proto\x12\vplatform.v1\"\xb7\x01\n" +
 	"\x04User\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x16\n" +
 	"\x06status\x18\x03 \x01(\tR\x06status\x12%\n" +
 	"\x0einstance_admin\x18\x04 \x01(\bR\rinstanceAdmin\x12!\n" +
-	"\fauth_version\x18\x05 \x01(\x03R\vauthVersion\"\xc8\x01\n" +
+	"\fauth_version\x18\x05 \x01(\x03R\vauthVersion\x12!\n" +
+	"\ftotp_enabled\x18\x06 \x01(\bR\vtotpEnabled\"\xc8\x01\n" +
 	"\vAccessToken\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1d\n" +
@@ -1393,9 +1891,11 @@ const file_platform_v1_identity_proto_rawDesc = "" +
 	"\x16system_status_disabled\x18\x03 \x01(\bR\x14systemStatusDisabled\"F\n" +
 	"\fLoginRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x1a\n" +
-	"\bpassword\x18\x02 \x01(\tR\bpassword\"6\n" +
+	"\bpassword\x18\x02 \x01(\tR\bpassword\"\x82\x01\n" +
 	"\rLoginResponse\x12%\n" +
-	"\x04user\x18\x01 \x01(\v2\x11.platform.v1.UserR\x04user\"\x0f\n" +
+	"\x04user\x18\x01 \x01(\v2\x11.platform.v1.UserR\x04user\x12!\n" +
+	"\fmfa_required\x18\x02 \x01(\bR\vmfaRequired\x12'\n" +
+	"\x0fchallenge_token\x18\x03 \x01(\tR\x0echallengeToken\"\x0f\n" +
 	"\rLogoutRequest\"\x10\n" +
 	"\x0eLogoutResponse\"]\n" +
 	"\x15ChangePasswordRequest\x12!\n" +
@@ -1442,7 +1942,32 @@ const file_platform_v1_identity_proto_rawDesc = "" +
 	"\x1aCreatePasswordResetRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\"3\n" +
 	"\x1bCreatePasswordResetResponse\x12\x14\n" +
-	"\x05token\x18\x01 \x01(\tR\x05token2\xa1\t\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\"U\n" +
+	"\x16VerifyLoginTOTPRequest\x12'\n" +
+	"\x0fchallenge_token\x18\x01 \x01(\tR\x0echallengeToken\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\"@\n" +
+	"\x17VerifyLoginTOTPResponse\x12%\n" +
+	"\x04user\x18\x01 \x01(\v2\x11.platform.v1.UserR\x04user\"\x17\n" +
+	"\x15BeginTOTPSetupRequest\"p\n" +
+	"\x16BeginTOTPSetupResponse\x12\x16\n" +
+	"\x06secret\x18\x01 \x01(\tR\x06secret\x12\x1f\n" +
+	"\votpauth_url\x18\x02 \x01(\tR\n" +
+	"otpauthUrl\x12\x1d\n" +
+	"\n" +
+	"expires_at\x18\x03 \x01(\tR\texpiresAt\"-\n" +
+	"\x17ConfirmTOTPSetupRequest\x12\x12\n" +
+	"\x04code\x18\x01 \x01(\tR\x04code\"A\n" +
+	"\x18ConfirmTOTPSetupResponse\x12%\n" +
+	"\x04user\x18\x01 \x01(\v2\x11.platform.v1.UserR\x04user\"0\n" +
+	"\x12DisableTOTPRequest\x12\x1a\n" +
+	"\bpassword\x18\x01 \x01(\tR\bpassword\"<\n" +
+	"\x13DisableTOTPResponse\x12%\n" +
+	"\x04user\x18\x01 \x01(\v2\x11.platform.v1.UserR\x04user\"K\n" +
+	"\x14ResetUserTOTPRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1a\n" +
+	"\bpassword\x18\x02 \x01(\tR\bpassword\">\n" +
+	"\x15ResetUserTOTPResponse\x12%\n" +
+	"\x04user\x18\x01 \x01(\v2\x11.platform.v1.UserR\x04user2\xe5\f\n" +
 	"\x0fIdentityService\x12M\n" +
 	"\n" +
 	"GetSession\x12\x1e.platform.v1.GetSessionRequest\x1a\x1f.platform.v1.GetSessionResponse\x12>\n" +
@@ -1458,7 +1983,12 @@ const file_platform_v1_identity_proto_rawDesc = "" +
 	"CreateUser\x12\x1e.platform.v1.CreateUserRequest\x1a\x1f.platform.v1.CreateUserResponse\x12V\n" +
 	"\rSetUserStatus\x12!.platform.v1.SetUserStatusRequest\x1a\".platform.v1.SetUserStatusResponse\x12k\n" +
 	"\x14SetUserInstanceAdmin\x12(.platform.v1.SetUserInstanceAdminRequest\x1a).platform.v1.SetUserInstanceAdminResponse\x12h\n" +
-	"\x13CreatePasswordReset\x12'.platform.v1.CreatePasswordResetRequest\x1a(.platform.v1.CreatePasswordResetResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
+	"\x13CreatePasswordReset\x12'.platform.v1.CreatePasswordResetRequest\x1a(.platform.v1.CreatePasswordResetResponse\x12\\\n" +
+	"\x0fVerifyLoginTOTP\x12#.platform.v1.VerifyLoginTOTPRequest\x1a$.platform.v1.VerifyLoginTOTPResponse\x12Y\n" +
+	"\x0eBeginTOTPSetup\x12\".platform.v1.BeginTOTPSetupRequest\x1a#.platform.v1.BeginTOTPSetupResponse\x12_\n" +
+	"\x10ConfirmTOTPSetup\x12$.platform.v1.ConfirmTOTPSetupRequest\x1a%.platform.v1.ConfirmTOTPSetupResponse\x12P\n" +
+	"\vDisableTOTP\x12\x1f.platform.v1.DisableTOTPRequest\x1a .platform.v1.DisableTOTPResponse\x12V\n" +
+	"\rResetUserTOTP\x12!.platform.v1.ResetUserTOTPRequest\x1a\".platform.v1.ResetUserTOTPResponseB:Z8github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1b\x06proto3"
 
 var (
 	file_platform_v1_identity_proto_rawDescOnce sync.Once
@@ -1472,7 +2002,7 @@ func file_platform_v1_identity_proto_rawDescGZIP() []byte {
 	return file_platform_v1_identity_proto_rawDescData
 }
 
-var file_platform_v1_identity_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
+var file_platform_v1_identity_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
 var file_platform_v1_identity_proto_goTypes = []any{
 	(*User)(nil),                          // 0: platform.v1.User
 	(*AccessToken)(nil),                   // 1: platform.v1.AccessToken
@@ -1502,6 +2032,16 @@ var file_platform_v1_identity_proto_goTypes = []any{
 	(*SetUserInstanceAdminResponse)(nil),  // 25: platform.v1.SetUserInstanceAdminResponse
 	(*CreatePasswordResetRequest)(nil),    // 26: platform.v1.CreatePasswordResetRequest
 	(*CreatePasswordResetResponse)(nil),   // 27: platform.v1.CreatePasswordResetResponse
+	(*VerifyLoginTOTPRequest)(nil),        // 28: platform.v1.VerifyLoginTOTPRequest
+	(*VerifyLoginTOTPResponse)(nil),       // 29: platform.v1.VerifyLoginTOTPResponse
+	(*BeginTOTPSetupRequest)(nil),         // 30: platform.v1.BeginTOTPSetupRequest
+	(*BeginTOTPSetupResponse)(nil),        // 31: platform.v1.BeginTOTPSetupResponse
+	(*ConfirmTOTPSetupRequest)(nil),       // 32: platform.v1.ConfirmTOTPSetupRequest
+	(*ConfirmTOTPSetupResponse)(nil),      // 33: platform.v1.ConfirmTOTPSetupResponse
+	(*DisableTOTPRequest)(nil),            // 34: platform.v1.DisableTOTPRequest
+	(*DisableTOTPResponse)(nil),           // 35: platform.v1.DisableTOTPResponse
+	(*ResetUserTOTPRequest)(nil),          // 36: platform.v1.ResetUserTOTPRequest
+	(*ResetUserTOTPResponse)(nil),         // 37: platform.v1.ResetUserTOTPResponse
 }
 var file_platform_v1_identity_proto_depIdxs = []int32{
 	0,  // 0: platform.v1.GetSessionResponse.user:type_name -> platform.v1.User
@@ -1510,37 +2050,51 @@ var file_platform_v1_identity_proto_depIdxs = []int32{
 	1,  // 3: platform.v1.CreateAccessTokenResponse.token:type_name -> platform.v1.AccessToken
 	0,  // 4: platform.v1.ListUsersResponse.users:type_name -> platform.v1.User
 	0,  // 5: platform.v1.CreateUserResponse.user:type_name -> platform.v1.User
-	2,  // 6: platform.v1.IdentityService.GetSession:input_type -> platform.v1.GetSessionRequest
-	4,  // 7: platform.v1.IdentityService.Login:input_type -> platform.v1.LoginRequest
-	6,  // 8: platform.v1.IdentityService.Logout:input_type -> platform.v1.LogoutRequest
-	8,  // 9: platform.v1.IdentityService.ChangePassword:input_type -> platform.v1.ChangePasswordRequest
-	10, // 10: platform.v1.IdentityService.CompletePasswordReset:input_type -> platform.v1.CompletePasswordResetRequest
-	12, // 11: platform.v1.IdentityService.ListAccessTokens:input_type -> platform.v1.ListAccessTokensRequest
-	14, // 12: platform.v1.IdentityService.CreateAccessToken:input_type -> platform.v1.CreateAccessTokenRequest
-	16, // 13: platform.v1.IdentityService.RevokeAccessToken:input_type -> platform.v1.RevokeAccessTokenRequest
-	18, // 14: platform.v1.IdentityService.ListUsers:input_type -> platform.v1.ListUsersRequest
-	20, // 15: platform.v1.IdentityService.CreateUser:input_type -> platform.v1.CreateUserRequest
-	22, // 16: platform.v1.IdentityService.SetUserStatus:input_type -> platform.v1.SetUserStatusRequest
-	24, // 17: platform.v1.IdentityService.SetUserInstanceAdmin:input_type -> platform.v1.SetUserInstanceAdminRequest
-	26, // 18: platform.v1.IdentityService.CreatePasswordReset:input_type -> platform.v1.CreatePasswordResetRequest
-	3,  // 19: platform.v1.IdentityService.GetSession:output_type -> platform.v1.GetSessionResponse
-	5,  // 20: platform.v1.IdentityService.Login:output_type -> platform.v1.LoginResponse
-	7,  // 21: platform.v1.IdentityService.Logout:output_type -> platform.v1.LogoutResponse
-	9,  // 22: platform.v1.IdentityService.ChangePassword:output_type -> platform.v1.ChangePasswordResponse
-	11, // 23: platform.v1.IdentityService.CompletePasswordReset:output_type -> platform.v1.CompletePasswordResetResponse
-	13, // 24: platform.v1.IdentityService.ListAccessTokens:output_type -> platform.v1.ListAccessTokensResponse
-	15, // 25: platform.v1.IdentityService.CreateAccessToken:output_type -> platform.v1.CreateAccessTokenResponse
-	17, // 26: platform.v1.IdentityService.RevokeAccessToken:output_type -> platform.v1.RevokeAccessTokenResponse
-	19, // 27: platform.v1.IdentityService.ListUsers:output_type -> platform.v1.ListUsersResponse
-	21, // 28: platform.v1.IdentityService.CreateUser:output_type -> platform.v1.CreateUserResponse
-	23, // 29: platform.v1.IdentityService.SetUserStatus:output_type -> platform.v1.SetUserStatusResponse
-	25, // 30: platform.v1.IdentityService.SetUserInstanceAdmin:output_type -> platform.v1.SetUserInstanceAdminResponse
-	27, // 31: platform.v1.IdentityService.CreatePasswordReset:output_type -> platform.v1.CreatePasswordResetResponse
-	19, // [19:32] is the sub-list for method output_type
-	6,  // [6:19] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	0,  // 6: platform.v1.VerifyLoginTOTPResponse.user:type_name -> platform.v1.User
+	0,  // 7: platform.v1.ConfirmTOTPSetupResponse.user:type_name -> platform.v1.User
+	0,  // 8: platform.v1.DisableTOTPResponse.user:type_name -> platform.v1.User
+	0,  // 9: platform.v1.ResetUserTOTPResponse.user:type_name -> platform.v1.User
+	2,  // 10: platform.v1.IdentityService.GetSession:input_type -> platform.v1.GetSessionRequest
+	4,  // 11: platform.v1.IdentityService.Login:input_type -> platform.v1.LoginRequest
+	6,  // 12: platform.v1.IdentityService.Logout:input_type -> platform.v1.LogoutRequest
+	8,  // 13: platform.v1.IdentityService.ChangePassword:input_type -> platform.v1.ChangePasswordRequest
+	10, // 14: platform.v1.IdentityService.CompletePasswordReset:input_type -> platform.v1.CompletePasswordResetRequest
+	12, // 15: platform.v1.IdentityService.ListAccessTokens:input_type -> platform.v1.ListAccessTokensRequest
+	14, // 16: platform.v1.IdentityService.CreateAccessToken:input_type -> platform.v1.CreateAccessTokenRequest
+	16, // 17: platform.v1.IdentityService.RevokeAccessToken:input_type -> platform.v1.RevokeAccessTokenRequest
+	18, // 18: platform.v1.IdentityService.ListUsers:input_type -> platform.v1.ListUsersRequest
+	20, // 19: platform.v1.IdentityService.CreateUser:input_type -> platform.v1.CreateUserRequest
+	22, // 20: platform.v1.IdentityService.SetUserStatus:input_type -> platform.v1.SetUserStatusRequest
+	24, // 21: platform.v1.IdentityService.SetUserInstanceAdmin:input_type -> platform.v1.SetUserInstanceAdminRequest
+	26, // 22: platform.v1.IdentityService.CreatePasswordReset:input_type -> platform.v1.CreatePasswordResetRequest
+	28, // 23: platform.v1.IdentityService.VerifyLoginTOTP:input_type -> platform.v1.VerifyLoginTOTPRequest
+	30, // 24: platform.v1.IdentityService.BeginTOTPSetup:input_type -> platform.v1.BeginTOTPSetupRequest
+	32, // 25: platform.v1.IdentityService.ConfirmTOTPSetup:input_type -> platform.v1.ConfirmTOTPSetupRequest
+	34, // 26: platform.v1.IdentityService.DisableTOTP:input_type -> platform.v1.DisableTOTPRequest
+	36, // 27: platform.v1.IdentityService.ResetUserTOTP:input_type -> platform.v1.ResetUserTOTPRequest
+	3,  // 28: platform.v1.IdentityService.GetSession:output_type -> platform.v1.GetSessionResponse
+	5,  // 29: platform.v1.IdentityService.Login:output_type -> platform.v1.LoginResponse
+	7,  // 30: platform.v1.IdentityService.Logout:output_type -> platform.v1.LogoutResponse
+	9,  // 31: platform.v1.IdentityService.ChangePassword:output_type -> platform.v1.ChangePasswordResponse
+	11, // 32: platform.v1.IdentityService.CompletePasswordReset:output_type -> platform.v1.CompletePasswordResetResponse
+	13, // 33: platform.v1.IdentityService.ListAccessTokens:output_type -> platform.v1.ListAccessTokensResponse
+	15, // 34: platform.v1.IdentityService.CreateAccessToken:output_type -> platform.v1.CreateAccessTokenResponse
+	17, // 35: platform.v1.IdentityService.RevokeAccessToken:output_type -> platform.v1.RevokeAccessTokenResponse
+	19, // 36: platform.v1.IdentityService.ListUsers:output_type -> platform.v1.ListUsersResponse
+	21, // 37: platform.v1.IdentityService.CreateUser:output_type -> platform.v1.CreateUserResponse
+	23, // 38: platform.v1.IdentityService.SetUserStatus:output_type -> platform.v1.SetUserStatusResponse
+	25, // 39: platform.v1.IdentityService.SetUserInstanceAdmin:output_type -> platform.v1.SetUserInstanceAdminResponse
+	27, // 40: platform.v1.IdentityService.CreatePasswordReset:output_type -> platform.v1.CreatePasswordResetResponse
+	29, // 41: platform.v1.IdentityService.VerifyLoginTOTP:output_type -> platform.v1.VerifyLoginTOTPResponse
+	31, // 42: platform.v1.IdentityService.BeginTOTPSetup:output_type -> platform.v1.BeginTOTPSetupResponse
+	33, // 43: platform.v1.IdentityService.ConfirmTOTPSetup:output_type -> platform.v1.ConfirmTOTPSetupResponse
+	35, // 44: platform.v1.IdentityService.DisableTOTP:output_type -> platform.v1.DisableTOTPResponse
+	37, // 45: platform.v1.IdentityService.ResetUserTOTP:output_type -> platform.v1.ResetUserTOTPResponse
+	28, // [28:46] is the sub-list for method output_type
+	10, // [10:28] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_platform_v1_identity_proto_init() }
@@ -1554,7 +2108,7 @@ func file_platform_v1_identity_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_platform_v1_identity_proto_rawDesc), len(file_platform_v1_identity_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   28,
+			NumMessages:   38,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

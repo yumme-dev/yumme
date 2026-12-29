@@ -1,0 +1,108 @@
+syntax = "proto3";
+package platform.v1;
+option go_package = "github.com/yumme-dev/yumme/gen/go/platform/v1;platformv1";
+
+// Notification center: channel management plus delivery history. Channel
+// configs (webhook URLs, secrets, SMTP accounts) are write-only; reads only
+// return masked summaries.
+service NotificationService {
+  rpc ListNotificationChannels(ListNotificationChannelsRequest) returns (ListNotificationChannelsResponse);
+  rpc GetNotificationChannel(GetNotificationChannelRequest) returns (GetNotificationChannelResponse);
+  rpc CreateNotificationChannel(CreateNotificationChannelRequest) returns (CreateNotificationChannelResponse);
+  rpc UpdateNotificationChannel(UpdateNotificationChannelRequest) returns (UpdateNotificationChannelResponse);
+  rpc DeleteNotificationChannel(DeleteNotificationChannelRequest) returns (DeleteNotificationChannelResponse);
+  // Sends a test message through a saved channel (channel_id) or through an
+  // unsaved draft config (config_json without channel_id), so admins can
+  // verify reachability before persisting.
+  rpc TestNotificationChannel(TestNotificationChannelRequest) returns (TestNotificationChannelResponse);
+  rpc ListNotificationDeliveries(ListNotificationDeliveriesRequest) returns (ListNotificationDeliveriesResponse);
+}
+message NotificationChannel {
+  string id = 1;
+  string name = 2;
+  // WEBHOOK | FEISHU | SLACK | DISCORD | TELEGRAM | EMAIL
+  string channel_type = 3;
+  bool enabled = 4;
+  // ALL_WORKSPACES | SELECTED_WORKSPACES
+  string scope_mode = 5;
+  repeated string events = 6;
+  // Workspace IDs when scope_mode is SELECTED_WORKSPACES.
+  repeated string workspace_ids = 7;
+  // Masked, non-secret summary of the stored config (host/account hints);
+  // raw secret config values never leave the control plane.
+  string config_summary = 8;
+  int64 revision = 9;
+  string created_at = 10;
+  string updated_at = 11;
+}
+message ListNotificationChannelsRequest {}
+message ListNotificationChannelsResponse { repeated NotificationChannel channels = 1; }
+message GetNotificationChannelRequest { string channel_id = 1; }
+message GetNotificationChannelResponse { NotificationChannel channel = 1; }
+// config_json is a JSON object with channel-type-specific keys; it is
+// validated, encrypted at rest, and never returned by reads.
+message CreateNotificationChannelRequest {
+  string name = 1;
+  string channel_type = 2;
+  bool enabled = 3;
+  string scope_mode = 4;
+  repeated string events = 5;
+  repeated string workspace_ids = 6;
+  string config_json = 7;
+}
+message CreateNotificationChannelResponse { NotificationChannel channel = 1; }
+message UpdateNotificationChannelRequest {
+  string channel_id = 1;
+  string name = 2;
+  bool enabled = 3;
+  string scope_mode = 4;
+  repeated string events = 5;
+  repeated string workspace_ids = 6;
+  // Empty keeps the stored config; a JSON object replaces it wholesale.
+  string config_json = 7;
+  int64 expected_revision = 8;
+}
+message UpdateNotificationChannelResponse { NotificationChannel channel = 1; }
+message DeleteNotificationChannelRequest { string channel_id = 1; }
+message DeleteNotificationChannelResponse {}
+message TestNotificationChannelRequest {
+  // Test a saved channel by ID; empty when testing an unsaved draft config.
+  string channel_id = 1;
+  // Draft config JSON for an unsaved channel; takes precedence over the
+  // stored config when channel_id is empty.
+  string config_json = 2;
+  // Required with a draft config: WEBHOOK | FEISHU | SLACK | DISCORD | TELEGRAM | EMAIL
+  string channel_type = 3;
+  int64 expected_revision = 4;
+}
+message TestNotificationChannelResponse {
+  bool ok = 1;
+  string message = 2;
+  string tested_at = 3;
+}
+// Delivery history item backed by the transactional outbox; coordinates are
+// nullable and stay empty when the event has no workspace/application/cluster.
+message NotificationDelivery {
+  string id = 1;
+  string channel_id = 2;
+  string event_type = 3;
+  string workspace_id = 4;
+  string application_id = 5;
+  string cluster_id = 6;
+  // PENDING | SENDING | SUCCEEDED | FAILED
+  string state = 7;
+  int32 attempt_count = 8;
+  string last_error = 9;
+  string sent_at = 10;
+  string created_at = 11;
+}
+message ListNotificationDeliveriesRequest {
+  // Empty lists deliveries across all channels.
+  string channel_id = 1;
+  int32 limit = 2;
+  string cursor = 3;
+}
+message ListNotificationDeliveriesResponse {
+  repeated NotificationDelivery deliveries = 1;
+  string next_cursor = 2;
+}
