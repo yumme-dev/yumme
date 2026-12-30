@@ -2,7 +2,17 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { RefreshCw } from "lucide-react";
-import { InventoryService, type ClusterMachine } from "../gen/platform/v1/inventory_pb";
+import {
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { InventoryService, type ClusterMachine, type ClusterMachineUsage } from "../gen/platform/v1/inventory_pb";
 import { errorMessage, platform } from "../lib/platform";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import { clusterMachineBuildRoleMeta } from "../lib/status";
@@ -64,8 +74,63 @@ function parseManualConcurrency(value: string): number {
   return parsed >= 1 && parsed <= MANUAL_CONCURRENCY_MAX ? parsed : -1;
 }
 
+const METRICS_WINDOWS = ["1h", "6h", "24h", "7d"] as const;
+type MetricsWindow = (typeof METRICS_WINDOWS)[number];
+
+function percentOrNull(used: bigint, capacity: bigint): number | null {
+  if (capacity <= 0n) return null;
+  return Math.max(0, Math.min(100, (Number(used) / Number(capacity)) * 100));
+}
+
+function formatPercent(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  return `${value.toFixed(1)}%`;
+}
+
+function formatRate(bytesPerSec: bigint): string {
+  return `${formatBytes(bytesPerSec)}/s`;
+}
+
+function formatSampleTime(iso: string, window: MetricsWindow): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  if (window === "7d") {
+    return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")} ${String(date.getHours()).padStart(2, "0")}:00`;
+  }
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+function NodeUtilizationCell({ usage }: { usage?: ClusterMachineUsage }) {
+  if (!usage) return <span className="text-xs text-muted-foreground">—</span>;
+  const memPct = percentOrNull(usage.memoryUsedBytes, usage.memoryCapacityBytes);
+  const diskPct = percentOrNull(usage.diskUsedBytes, usage.diskCapacityBytes);
+  return (
+    <div className="space-y-0.5 text-xs tabular-nums">
+      <p>
+        CPU {formatPercent(usage.cpuUtilization)} · 内存 {formatPercent(memPct)}
+      </p>
+      <p className="text-muted-foreground">
+        磁盘 {formatPercent(diskPct)} · RX {formatRate(usage.networkRxBytesPerSec)} / TX {formatRate(usage.networkTxBytesPerSec)}
+      </p>
+    </div>
+  );
+}
+
 export function ClusterMachines() {
-  const query = useRPC(InventoryService.method.listClusterMachines, {}, { refetchInterval: 15000 });
+  const clustersQuery = useRPC(InventoryService.method.listClusters, { limit: 100 });
+  const clusters = clustersQuery.data?.clusters ?? [];
+  const [selectedClusterId, setSelectedClusterId] = useState<string>("");
+  const activeClusterId =
+    selectedClusterId && clusters.some((cluster) => cluster.id === selectedClusterId)
+      ? selectedClusterId
+      : (clusters[0]?.id ?? "");
+
+  const query = useRPC(
+    InventoryService.method.listClusterMachines,
+    { clusterId: activeClusterId },
+    { refetchInterval: 15000 },
+  );
   const client = useQueryClient();
   const [draft, setDraft] = useState<BuildConfigDraft>();
   const [submitting, setSubmitting] = useState(false);
@@ -74,7 +139,34 @@ export function ClusterMachines() {
   const [pruneTarget, setPruneTarget] = useState<string>();
   const [pruneAll, setPruneAll] = useState(false);
   const [pruneSubmitting, setPruneSubmitting] = useState(false);
-  const anyBuildkitReady = (query.data?.machines ?? []).some((node) => node.buildkitReady);
+  const [metricsWindow, setMetricsWindow] = useState<MetricsWindow>("1h");
+  const [metricsNodeName, setMetricsNodeName] = useState<string>("");
+
+  const machines = query.data?.machines ?? [];
+  const anyBuildkitReady = machines.some((node) => node.buildkitReady);
+  const activeMetricsNodeName =
+    metricsNodeName && machines.some((node) => node.name === metricsNodeName)
+      ? metricsNodeName
+      : (machines[0]?.name ?? "");
+
+  const metricsQuery = useRPC(
+    InventoryService.method.getClusterNodeMetrics,
+    {
+      clusterId: activeClusterId,
+      machineName: activeMetricsNodeName,
+      window: metricsWindow,
+    },
+    { enabled: Boolean(activeMetricsNodeName) },
+  );
+
+  const chartData = (metricsQuery.data?.points ?? []).map((point) => ({
+    time: formatSampleTime(point.sampledAt, metricsWindow),
+    cpu: Number(point.cpuUtilization.toFixed(1)),
+    memory: Number((percentOrNull(point.memoryUsedBytes, point.memoryCapacityBytes) ?? 0).toFixed(1)),
+    disk: Number((percentOrNull(point.diskUsedBytes, point.diskCapacityBytes) ?? 0).toFixed(1)),
+    rxKB: Number((Number(point.networkRxBytesPerSec) / 1024).toFixed(1)),
+    txKB: Number((Number(point.networkTxBytesPerSec) / 1024).toFixed(1)),
+  }));
 
   function openBuildConfig(node: ClusterMachine) {
     setDraft({
@@ -106,7 +198,9 @@ export function ClusterMachines() {
     setSubmitting(true);
     try {
       await platform.inventory.configureClusterMachineBuild({
+        clusterId: activeClusterId,
         machineName: draft.machine.name,
+        expectedNodeUid: draft.machine.uid,
         buildRole: draft.role,
         // Role NONE ignores concurrency; the server only accepts AUTO there.
         concurrencyMode: manual ? "MANUAL" : "AUTO",
@@ -136,7 +230,15 @@ export function ClusterMachines() {
     if (pruneTarget === undefined || pruneSubmitting) return;
     setPruneSubmitting(true);
     try {
-      const response = await platform.inventory.pruneBuildCache({ machineName: pruneTarget, all: pruneAll });
+      const targetNodeUid = pruneTarget
+        ? (machines.find((node) => node.name === pruneTarget)?.uid ?? "")
+        : "";
+      const response = await platform.inventory.pruneBuildCache({
+        clusterId: activeClusterId,
+        machineName: pruneTarget,
+        expectedNodeUid: targetNodeUid,
+        all: pruneAll,
+      });
       const succeeded = response.results.filter((target) => target.ok);
       const failed = response.results.filter((target) => !target.ok);
       toast.success(`缓存清理完成：${succeeded.length} 个构建节点成功，共释放 ${formatBytes(response.totalReclaimedBytes)}`);
@@ -167,6 +269,22 @@ export function ClusterMachines() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {clusters.length > 0 && (
+            <div className="w-48">
+              <Select value={activeClusterId} onValueChange={setSelectedClusterId}>
+                <SelectTrigger aria-label="选择集群">
+                  <SelectValue placeholder="选择集群" />
+                </SelectTrigger>
+                <SelectContent>
+                  {clusters.map((cluster) => (
+                    <SelectItem key={cluster.id} value={cluster.id}>
+                      {cluster.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <Button size="sm" variant="outline" disabled={!anyBuildkitReady} onClick={() => openPrune("")}>
             清理全部构建缓存
           </Button>
@@ -185,12 +303,13 @@ export function ClusterMachines() {
           <>
             {query.data?.truncated && <Notice tone="warning">集群节点超过单次上报上限，当前显示前 256 台。</Notice>}
             <DataTable
-              rows={query.data?.machines ?? []}
+              rows={machines}
               label="集群节点清单"
               columns={[
                 { id: "name", title: "机器", cell: (node) => <span className="break-all font-medium">{node.name}</span> },
                 { id: "platform", title: "系统与架构", cell: (node) => <code className="inline-code">{node.os}/{node.arch}</code> },
                 { id: "capacity", title: "规格", cell: (node) => <span className="tabular-nums text-xs">{formatNodeCapacity(node.cpuMillis, node.memoryMib)}</span> },
+                { id: "usage", title: "实时占用", cell: (node) => <NodeUtilizationCell usage={node.usage} /> },
                 { id: "kubelet", title: "Kubelet 版本", cell: (node) => <span className="tabular-nums text-xs">{node.kubeletVersion || "—"}</span> },
                 {
                   id: "ready",
@@ -263,6 +382,87 @@ export function ClusterMachines() {
                 },
               ]}
             />
+            <div className="space-y-3 rounded-lg border bg-card p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-sm font-medium">节点监控趋势</h4>
+                  <p className="text-xs text-muted-foreground">展示 CPU、内存、磁盘利用率与网络吞吐变化曲线。</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {machines.length > 0 && (
+                    <div className="w-44">
+                      <Select value={activeMetricsNodeName} onValueChange={setMetricsNodeName}>
+                        <SelectTrigger aria-label="监控节点">
+                          <SelectValue placeholder="选择节点" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {machines.map((node) => (
+                            <SelectItem key={node.uid || node.name} value={node.name}>
+                              {node.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1" role="group" aria-label="监控时间范围">
+                    {METRICS_WINDOWS.map((window) => (
+                      <Button
+                        key={window}
+                        size="sm"
+                        variant={metricsWindow === window ? "default" : "outline"}
+                        onClick={() => setMetricsWindow(window)}
+                      >
+                        {window}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              {!activeMetricsNodeName ? (
+                <p className="py-6 text-center text-xs text-muted-foreground">暂无可用节点。</p>
+              ) : metricsQuery.isLoading ? (
+                <p className="py-6 text-center text-xs text-muted-foreground">正在加载监控趋势…</p>
+              ) : chartData.length === 0 ? (
+                <p className="py-6 text-center text-xs text-muted-foreground">当前时间范围暂无监控采样数据。</p>
+              ) : (
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <div className="space-y-2">
+                    <p className="text-xs font-medium text-muted-foreground">CPU / 内存 / 磁盘利用率（%）</p>
+                    <div className="h-56 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={chartData}>
+                          <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                          <XAxis dataKey="time" tick={{ fontSize: 11 }} />
+                          <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} unit="%" />
+                          <Tooltip />
+                          <Legend />
+                          <Line type="monotone" dataKey="cpu" name="CPU %" stroke="#10b981" strokeWidth={2} dot={false} />
+                          <Line type="monotone" dataKey="memory" name="内存 %" stroke="#3b82f6" strokeWidth={2} dot={false} />
+                          <Line type="monotone" dataKey="disk" name="磁盘 %" stroke="#f59e0b" strokeWidth={2} dot={false} />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <p className="text-xs font-medium text-muted-foreground">网络吞吐（KB/s）</p>
+                    <div className="h-56 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={chartData}>
+                          <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                          <XAxis dataKey="time" tick={{ fontSize: 11 }} />
+                          <YAxis tick={{ fontSize: 11 }} />
+                          <Tooltip />
+                          <Legend />
+                          <Line type="monotone" dataKey="rxKB" name="RX (KB/s)" stroke="#06b6d4" strokeWidth={2} dot={false} />
+                          <Line type="monotone" dataKey="txKB" name="TX (KB/s)" stroke="#8b5cf6" strokeWidth={2} dot={false} />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </>
         )}
       </QueryState>

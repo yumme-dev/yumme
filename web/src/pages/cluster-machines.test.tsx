@@ -58,6 +58,22 @@ vi.mock("../components/ui/select", async () => {
   return { Select, SelectTrigger, SelectValue, SelectContent, SelectItem };
 });
 
+vi.mock("recharts", async () => {
+  const React = await import("react");
+  const passthrough = (name: string) => ({ children }: { children?: ReactNode }) =>
+    React.createElement("div", { "data-chart": name }, children);
+  return {
+    ResponsiveContainer: passthrough("ResponsiveContainer"),
+    LineChart: passthrough("LineChart"),
+    Line: () => null,
+    XAxis: () => null,
+    YAxis: () => null,
+    CartesianGrid: () => null,
+    Tooltip: () => null,
+    Legend: () => null,
+  };
+});
+
 type Message = Record<string, unknown>;
 type Handler = (message: Message) => unknown;
 
@@ -126,8 +142,12 @@ const machines = [
 function mountClustersPage(handlers: Record<string, Handler> = {}) {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   const calls: Record<string, Message[]> = {};
+  const mergedHandlers: Record<string, Handler> = {
+    GetClusterNodeMetrics: () => ({ points: [] }),
+    ...handlers,
+  };
   vi.spyOn(platform.transport, "unary").mockImplementation(async (method, _signal, _timeout, _header, message) => {
-    const handler = handlers[method.name];
+    const handler = mergedHandlers[method.name];
     (calls[method.name] ??= []).push(message as Message);
     if (!handler) throw new Error(`测试未处理方法 ${method.name}`);
     return {
@@ -160,7 +180,8 @@ function mountClustersPage(handlers: Record<string, Handler> = {}) {
 }
 
 function machineRow(name: string) {
-  const cell = screen.getByText(name);
+  const table = screen.getByRole("table", { name: "集群节点清单" });
+  const cell = within(table).getByText(name);
   return cell.closest("tr")!;
 }
 
@@ -176,7 +197,7 @@ describe("全局管理 · 集群节点构建角色与并发", () => {
       ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
     });
 
-    expect(await screen.findByText("shared-node")).toBeTruthy();
+    await waitFor(() => expect(machineRow("shared-node")).toBeTruthy());
 
     const sharedRow = machineRow("shared-node");
     expect(within(sharedRow).getByText("混合构建节点")).toBeTruthy();
@@ -195,7 +216,7 @@ describe("全局管理 · 集群节点构建角色与并发", () => {
     const appRow = machineRow("app-node");
     expect(within(appRow).getByText("仅运行应用")).toBeTruthy();
     expect(within(appRow).queryByText(/BuildKit/)).toBeNull();
-    expect(within(appRow).getByText("—")).toBeTruthy();
+    expect(within(appRow).getAllByText("—").length).toBeGreaterThanOrEqual(1);
     expect(within(appRow).queryByRole("button", { name: "配置构建" })).toBeTruthy();
   });
 
@@ -207,7 +228,7 @@ describe("全局管理 · 集群节点构建角色与并发", () => {
       ConfigureClusterMachineBuild: () => ({ machine: machines[0] }),
     });
 
-    await screen.findByText("shared-node");
+    await waitFor(() => expect(machineRow("shared-node")).toBeTruthy());
     await user.click(within(machineRow("shared-node")).getByRole("button", { name: "配置构建" }));
 
     const dialog = await screen.findByRole("dialog");
@@ -248,7 +269,7 @@ describe("全局管理 · 集群节点构建角色与并发", () => {
       ListClusterMachines: () => ({ observedAt: "2026-12-12T16:00:00Z", machines }),
     });
 
-    await screen.findByText("dedicated-node");
+    await waitFor(() => expect(machineRow("dedicated-node")).toBeTruthy());
     await user.click(within(machineRow("dedicated-node")).getByRole("button", { name: "配置构建" }));
     const dialog = await screen.findByRole("dialog");
 
@@ -283,7 +304,7 @@ describe("全局管理 · 集群节点构建角色与并发", () => {
       ConfigureClusterMachineBuild: () => ({ machine: machines[1] }),
     });
 
-    await screen.findByText("dedicated-node");
+    await waitFor(() => expect(machineRow("dedicated-node")).toBeTruthy());
     await user.click(within(machineRow("dedicated-node")).getByRole("button", { name: "配置构建" }));
     const dialog = await screen.findByRole("dialog");
 
@@ -320,7 +341,7 @@ describe("全局管理 · BuildKit 构建缓存清理", () => {
       }),
     });
 
-    await screen.findByText("shared-node");
+    await waitFor(() => expect(machineRow("shared-node")).toBeTruthy());
     // Rows without a ready BuildKit expose no prune entry.
     expect(within(machineRow("app-node")).queryByRole("button", { name: "清理缓存" })).toBeNull();
 
@@ -355,7 +376,7 @@ describe("全局管理 · BuildKit 构建缓存清理", () => {
       }),
     });
 
-    await screen.findByText("shared-node");
+    await waitFor(() => expect(machineRow("shared-node")).toBeTruthy());
     await user.click(screen.getByRole("button", { name: "清理全部构建缓存" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("清理构建缓存 · 全部就绪构建节点")).toBeTruthy();
@@ -368,5 +389,93 @@ describe("全局管理 · BuildKit 构建缓存清理", () => {
     await user.click(within(dialog).getByRole("button", { name: "确认清理" }));
     await waitFor(() => expect(calls.PruneBuildCache).toHaveLength(1));
     expect(calls.PruneBuildCache![0]).toMatchObject({ machineName: "", all: true });
+  });
+});
+
+describe("全局管理 · 多集群切换与节点监控趋势", () => {
+  const clusters = [
+    { id: "c1", name: "alpha-cluster", workerId: "w1", status: "ACTIVE", capacity: 2, revision: 1n },
+    { id: "c2", name: "beta-cluster", workerId: "w2", status: "ACTIVE", capacity: 4, revision: 1n },
+  ];
+  const usageSample = {
+    cpuUtilization: 42.5,
+    memoryUsedBytes: 4294967296n,
+    memoryCapacityBytes: 8589934592n,
+    diskUsedBytes: 21474836480n,
+    diskCapacityBytes: 107374182400n,
+    networkRxBytesPerSec: 2048n,
+    networkTxBytesPerSec: 1024n,
+    sampledAt: "2026-12-30T11:00:00Z",
+  };
+
+  it("默认选中首个集群，切换集群后将 clusterId 与 expectedNodeUid 透传给各 RPC", async () => {
+    const user = userEvent.setup();
+    const calls = mountClustersPage({
+      ListClusters: () => ({ clusters, nextCursor: "" }),
+      ListClusterMachines: () => ({ observedAt: "2026-12-30T11:00:00Z", machines }),
+      ConfigureClusterMachineBuild: () => ({ machine: machines[0] }),
+      PruneBuildCache: () => ({
+        results: [{ machineName: "shared-node", endpoint: "", ok: true, reclaimedBytes: 0n, message: "" }],
+        totalReclaimedBytes: 0n,
+      }),
+    });
+
+    await waitFor(() => expect(machineRow("shared-node")).toBeTruthy());
+    await user.click(screen.getByRole("combobox", { name: "选择集群" }));
+    await user.click(screen.getByRole("option", { name: "beta-cluster" }));
+
+    await waitFor(() =>
+      expect(calls.ListClusterMachines?.some((req) => req.clusterId === "c2")).toBe(true),
+    );
+
+    await user.click(within(machineRow("shared-node")).getByRole("button", { name: "配置构建" }));
+    const configDialog = await screen.findByRole("dialog");
+    await user.click(within(configDialog).getByRole("button", { name: "保存构建配置" }));
+    await waitFor(() => expect(calls.ConfigureClusterMachineBuild).toHaveLength(1));
+    expect(calls.ConfigureClusterMachineBuild![0]).toMatchObject({
+      clusterId: "c2",
+      machineName: "shared-node",
+      expectedNodeUid: "m1",
+    });
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(within(machineRow("shared-node")).getByRole("button", { name: "清理缓存" }));
+    const pruneDialog = await screen.findByRole("dialog");
+    await user.click(within(pruneDialog).getByRole("button", { name: "确认清理" }));
+    await waitFor(() => expect(calls.PruneBuildCache).toHaveLength(1));
+    expect(calls.PruneBuildCache![0]).toMatchObject({
+      clusterId: "c2",
+      machineName: "shared-node",
+      expectedNodeUid: "m1",
+    });
+  });
+
+  it("展示节点实时占用并支持切换 1h/6h/24h/7d 监控时间范围", async () => {
+    const user = userEvent.setup();
+    const withUsage = machines.map((m, idx) => (idx === 0 ? { ...m, usage: usageSample } : m));
+    const calls = mountClustersPage({
+      ListClusters: () => ({ clusters, nextCursor: "" }),
+      ListClusterMachines: () => ({ observedAt: "2026-12-30T11:00:00Z", machines: withUsage }),
+      GetClusterNodeMetrics: () => ({ points: [usageSample] }),
+    });
+
+    await waitFor(() => expect(machineRow("shared-node")).toBeTruthy());
+    const row = machineRow("shared-node");
+    expect(within(row).getByText(/CPU 42\.5%/)).toBeTruthy();
+    expect(within(row).getByText(/内存 50\.0%/)).toBeTruthy();
+    expect(within(row).getByText(/磁盘 20\.0%/)).toBeTruthy();
+
+    expect(await screen.findByText("节点监控趋势")).toBeTruthy();
+    expect(screen.getByText("CPU / 内存 / 磁盘利用率（%）")).toBeTruthy();
+    expect(screen.getByText("网络吞吐（KB/s）")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "24h" }));
+    await waitFor(() =>
+      expect(calls.GetClusterNodeMetrics?.some((req) => req.window === "24h" && req.clusterId === "c1")).toBe(true),
+    );
+    await user.click(screen.getByRole("button", { name: "7d" }));
+    await waitFor(() =>
+      expect(calls.GetClusterNodeMetrics?.some((req) => req.window === "7d" && req.clusterId === "c1")).toBe(true),
+    );
   });
 });
