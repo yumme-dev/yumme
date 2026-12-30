@@ -36,7 +36,7 @@ func (g *Gateway) triggerCron(ctx context.Context, cluster string, cmd *platform
 			if err != nil {
 				return nil, err
 			}
-			b, err := g.relay.callClusterRPCWithTimeout(ctx, cluster, rpcKindCronTrigger, data, 20*time.Second)
+			b, err := g.relay.callClusterRPCWithTimeout(ctx, cluster, rpcKindCronTrigger, data, 15*time.Second)
 			if err != nil {
 				return nil, err
 			}
@@ -81,15 +81,18 @@ func (g *Gateway) triggerCron(ctx context.Context, cluster string, cmd *platform
 	}
 }
 func (g *Gateway) receiveCronTriggerResult(s *session, result *platformv1.WorkerCronTriggerResult) error {
-	if result == nil || result.RequestId == "" {
+	if result == nil || result.RequestId == "" || len(result.RequestId) > 128 || len(result.ErrorCode) > 64 || len(result.Message) > 1024 {
 		return workerprotocol.ErrProtocol
 	}
 	g.mu.Lock()
 	ch := s.cronTriggerWaiters[result.RequestId]
+	if ch != nil {
+		delete(s.cronTriggerWaiters, result.RequestId)
+	}
 	g.mu.Unlock()
 	if ch != nil {
 		select {
-		case ch <- result:
+		case ch <- proto.CloneOf(result):
 		default:
 		}
 	}

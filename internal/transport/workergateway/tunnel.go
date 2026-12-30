@@ -375,37 +375,7 @@ func (g *Gateway) StartTunnelRelayConsumer(ctx context.Context, clusterID string
 	run := func() {
 		defer stopRelay()
 		defer cleanup()
-		var workers sync.WaitGroup
-		defer workers.Wait()
-		defer func() { _ = pubsub.Close() }()
-		for {
-			select {
-			case <-subCtx.Done():
-				return
-			case msg, ok := <-messages:
-				if !ok {
-					_ = pubsub.Close()
-					for {
-						if !waitRelayBackoff(subCtx, time.Second) {
-							return
-						}
-						var err error
-						pubsub, messages, err = subscribe()
-						if err == nil {
-							break
-						}
-						if subCtx.Err() == nil {
-							g.report(err)
-						}
-					}
-					continue
-				}
-				if msg.Payload != "" {
-					workers.Add(1)
-					go func(id string) { defer workers.Done(); g.serveRemoteTunnelWorker(subCtx, clusterID, id) }(msg.Payload)
-				}
-			}
-		}
+		g.runTunnelRelayConsumer(subCtx, clusterID, pubsub, messages, subscribe)
 	}
 	if g.relay != nil {
 		if !g.relay.track(run) {
@@ -418,6 +388,45 @@ func (g *Gateway) StartTunnelRelayConsumer(ctx context.Context, clusterID string
 		go run()
 	}
 	return nil
+}
+
+func (g *Gateway) runTunnelRelayConsumer(ctx context.Context, clusterID string, pubsub *goredis.PubSub, messages <-chan *goredis.Message, subscribe func() (*goredis.PubSub, <-chan *goredis.Message, error)) {
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer func() {
+		if pubsub != nil {
+			_ = pubsub.Close()
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg, ok := <-messages:
+			if !ok {
+				_ = pubsub.Close()
+				pubsub = nil
+				for {
+					if !waitRelayBackoff(ctx, time.Second) {
+						return
+					}
+					nextPubsub, nextMessages, err := subscribe()
+					if err == nil {
+						pubsub, messages = nextPubsub, nextMessages
+						break
+					}
+					if ctx.Err() == nil {
+						g.report(err)
+					}
+				}
+				continue
+			}
+			if msg.Payload != "" {
+				workers.Add(1)
+				go func(id string) { defer workers.Done(); g.serveRemoteTunnelWorker(ctx, clusterID, id) }(msg.Payload)
+			}
+		}
+	}
 }
 
 func (g *Gateway) openRemoteTunnel(ctx context.Context, clusterID string, cmd *platformv1.WorkerTunnelCommand) error {

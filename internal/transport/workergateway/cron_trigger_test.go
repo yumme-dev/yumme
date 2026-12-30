@@ -2,6 +2,7 @@ package workergateway
 
 import (
 	"context"
+	"errors"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
@@ -11,6 +12,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/infra/workerexec"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	"github.com/yumme-dev/yumme/internal/transport/workerclient"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -21,6 +23,7 @@ import (
 	ktesting "k8s.io/client-go/testing"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -135,5 +138,36 @@ func TestCronTriggerThroughWorkerClientLocalAndRelay(t *testing.T) {
 	jobs, err := kubeClient.BatchV1().Jobs("prod-space").List(ctx, metav1.ListOptions{})
 	if err != nil || len(jobs.Items) != 1 {
 		t.Fatalf("expected one idempotent job: %d, %v", len(jobs.Items), err)
+	}
+}
+
+func TestReceiveCronTriggerResultBoundsCleanupAndClone(t *testing.T) {
+	g := &Gateway{}
+	for _, result := range []*platformv1.WorkerCronTriggerResult{nil, {}, {RequestId: strings.Repeat("a", 129)}, {RequestId: "id", ErrorCode: strings.Repeat("a", 65)}, {RequestId: "id", Message: strings.Repeat("a", 1025)}} {
+		if err := g.receiveCronTriggerResult(&session{}, result); !errors.Is(err, workerprotocol.ErrProtocol) {
+			t.Fatalf("expected protocol error for %v: %v", result, err)
+		}
+	}
+	ch := make(chan *platformv1.WorkerCronTriggerResult, 1)
+	s := &session{cronTriggerWaiters: map[string]chan *platformv1.WorkerCronTriggerResult{"id": ch}}
+	result := &platformv1.WorkerCronTriggerResult{RequestId: "id", OperationId: "op", Message: "original"}
+	if err := g.receiveCronTriggerResult(s, result); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.cronTriggerWaiters["id"]; ok {
+		t.Fatal("waiter was not removed")
+	}
+	result.Message = "mutated"
+	got := <-ch
+	if got.Message != "original" {
+		t.Fatalf("result was not cloned: %q", got.Message)
+	}
+	if err := g.receiveCronTriggerResult(s, result); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ch:
+		t.Fatal("duplicate result delivered")
+	default:
 	}
 }

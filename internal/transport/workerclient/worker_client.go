@@ -76,6 +76,16 @@ type deployHookStage struct {
 	authorizedUID string
 }
 
+func (s deployHookStage) rank() int {
+	if s.skip {
+		return 2
+	}
+	if s.authorizedUID != "" {
+		return 1
+	}
+	return 0
+}
+
 type WorkerClient struct {
 	config        WorkerConfig
 	http          *http.Client
@@ -567,7 +577,14 @@ func (c *WorkerClient) startDeployExecution(ctx context.Context, key, fingerprin
 		c.pendingDeploy = make(map[string]*platformv1.WorkerDeploymentCommand)
 	}
 	if c.active[activeKey] {
-		if c.hookStages[activeKey] != stage {
+		highest := c.hookStages[activeKey].rank()
+		if pending := c.pendingDeploy[activeKey]; pending != nil {
+			pendingRank := (deployHookStage{pending.SkipPreDeployHook, pending.AuthorizedHookJobUid}).rank()
+			if pendingRank > highest {
+				highest = pendingRank
+			}
+		}
+		if stage.rank() > highest {
 			c.pendingDeploy[activeKey] = command
 		}
 		c.mu.Unlock()

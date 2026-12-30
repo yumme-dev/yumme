@@ -542,3 +542,34 @@ func TestTunnelConsumerReconnectAndGatewayWait(t *testing.T) {
 		t.Fatalf("consumer remains after Wait: %d", remaining)
 	}
 }
+
+func TestTunnelConsumerCancelAfterFailedReconnect(t *testing.T) {
+	client := goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:1"})
+	defer client.Close()
+	pubsub := client.Subscribe(context.Background(), "test")
+	messages := make(chan *goredis.Message)
+	close(messages)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	retried := make(chan struct{})
+	done := make(chan struct{})
+	g := &Gateway{}
+	go func() {
+		defer close(done)
+		g.runTunnelRelayConsumer(ctx, "cluster", pubsub, messages, func() (*goredis.PubSub, <-chan *goredis.Message, error) {
+			close(retried)
+			return nil, nil, errors.New("reconnect failed")
+		})
+	}()
+	select {
+	case <-retried:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconnect was not attempted")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("consumer did not stop after cancellation")
+	}
+}
