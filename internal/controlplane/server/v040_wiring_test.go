@@ -302,6 +302,10 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 		t.Fatalf("Content-Type = %q", got)
 	}
 	etag := response.Header.Get("ETag")
+	sum := sha256.Sum256(body)
+	if etag != `"`+hex.EncodeToString(sum[:])+`"` {
+		t.Fatalf("unexpected SHA-256 ETag: %q", etag)
+	}
 	if etag == "" {
 		t.Fatal("缺少 ETag")
 	}
@@ -329,7 +333,7 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 		t.Fatalf("servers = %+v", document.Servers)
 	}
 	joined := string(body)
-	for _, service := range []string{"NotificationService", "StorageTargetService", "SharedVariableService", "InventoryService", "RuntimeConfigService"} {
+	for _, service := range []string{"NotificationService", "StorageTargetService", "SharedVariableService", "InventoryService", "RuntimeConfigService", "BuildSecretService", "IdentityService", "BackupService", "SourceService", "DeploymentService", "OAuthAdminService", "GitSourceService", "WorkspaceService", "ApplicationService", "EnrollmentService", "AuditService", "CatalogService", "BuildService"} {
 		if !strings.Contains(joined, service) {
 			t.Fatalf("文档缺少服务 %s", service)
 		}
@@ -338,7 +342,7 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 		t.Fatal("文档不得包含 WorkerGateway")
 	}
 	// 关键非 Connect 端点也要出现在 ExtraRoutes 文档里。
-	for _, path := range []string{"/api/openapi.json", "/mcp", "/auth/csrf", "/auth/oidc/status", "/auth/oidc/start", "/webhooks/git/{token}", "/ws/workspaces/{workspace}/apps/{app}/terminal", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server"} {
+	for _, path := range []string{"/api/openapi.json", "/ws/workspaces/{workspace}/apps/{app}/tunnel", "/mcp", "/auth/csrf", "/auth/oidc/status", "/auth/oidc/start", "/webhooks/git/{token}", "/ws/workspaces/{workspace}/apps/{app}/terminal", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server"} {
 		if _, ok := document.Paths[path]; !ok {
 			t.Fatalf("文档缺少关键端点 %s", path)
 		}
@@ -360,7 +364,14 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	headBody, err := io.ReadAll(head.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = head.Body.Close()
+	if len(headBody) != 0 {
+		t.Fatal("HEAD returned a body")
+	}
 	if head.StatusCode != http.StatusOK || head.Header.Get("ETag") == "" {
 		t.Fatalf("HEAD /api/openapi.json = %d etag=%q", head.StatusCode, head.Header.Get("ETag"))
 	}

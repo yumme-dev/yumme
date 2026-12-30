@@ -15,6 +15,8 @@ type backupPolicyGetInput struct {
 }
 
 type backupPolicySaveInput struct {
+	StorageTargetID string `json:"storageTargetId,omitempty"`
+	EncryptionMode  string `json:"encryptionMode,omitempty"`
 	appTarget
 	DeploymentID     string `json:"deploymentId" jsonschema:"目标部署 ID"`
 	Enabled          bool   `json:"enabled" jsonschema:"是否启用定时备份"`
@@ -24,6 +26,8 @@ type backupPolicySaveInput struct {
 }
 
 type backupCreateInput struct {
+	StorageTargetID string `json:"storageTargetId,omitempty"`
+	EncryptBackups  *bool  `json:"encryptBackups,omitempty"`
 	appTarget
 	DeploymentID string `json:"deploymentId" jsonschema:"目标部署 ID"`
 }
@@ -73,7 +77,10 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		if !validApp(in.appTarget) || !validID(in.DeploymentID) || in.RetentionCount < 1 || in.CronExpr == "" || in.ExpectedRevision < 0 {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位、部署 ID、cron 表达式或保留份数无效")
 		}
-		out, err := s.services.Backups.SavePolicy(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID, backupdomain.SavePolicyInput{Enabled: in.Enabled, CronExpr: in.CronExpr, RetentionCount: in.RetentionCount, ExpectedRevision: in.ExpectedRevision})
+		if in.EncryptionMode != "" && in.EncryptionMode != "OPTIONAL" && in.EncryptionMode != "REQUIRED" {
+			return nil, toolError("INVALID_ARGUMENT", "Invalid encryption mode")
+		}
+		out, err := s.services.Backups.SavePolicy(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID, backupdomain.SavePolicyInput{Enabled: in.Enabled, CronExpr: in.CronExpr, RetentionCount: in.RetentionCount, ExpectedRevision: in.ExpectedRevision, StorageTargetID: in.StorageTargetID, EncryptBackups: in.EncryptionMode == "REQUIRED"})
 		if err != nil {
 			return nil, failure(err)
 		}
@@ -83,7 +90,7 @@ func registerBackupTools(server *sdk.Server, s scope) {
 		if !validApp(in.appTarget) || !validID(in.DeploymentID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或部署 ID 无效")
 		}
-		out, err := s.services.Backups.CreateBackup(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID)
+		out, err := s.services.Backups.CreateBackupWithOptions(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.DeploymentID, backupdomain.CreateBackupInput{StorageTargetID: in.StorageTargetID, EncryptBackups: in.EncryptBackups})
 		if err != nil {
 			return nil, failure(err)
 		}

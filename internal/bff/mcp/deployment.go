@@ -382,7 +382,27 @@ func workerPodObservationError(code string) *sdk.CallToolResult {
 	}
 }
 
+type cronTriggerInput struct {
+	appTarget
+	EnvironmentID  string `json:"environmentId,omitempty"`
+	DeploymentName string `json:"deploymentName,omitempty"`
+	IdempotencyKey string `json:"idempotencyKey"`
+}
+
 func registerDeploymentTools(server *sdk.Server, s scope) {
+	if s.services.Deployments != nil {
+		typedTool(server, "deployment_cron_trigger", "Trigger a CronJob.", annotations(false, false, true, true), func(ctx context.Context, in cronTriggerInput) (any, *sdk.CallToolResult) {
+			if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validKey(in.IdempotencyKey) {
+				return nil, toolError("INVALID_ARGUMENT", "Invalid application, environment or idempotency key")
+			}
+			out, err := s.services.Deployments.TriggerCronJob(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName, in.IdempotencyKey)
+			if err != nil {
+				return nil, failure(err)
+			}
+			return out, nil
+		})
+	}
+
 	typedTool(server, "runtime_status", "读取应用当前期望状态、实际观察与正在服务的 release；缺测不会当作正常。", annotations(true, false, true, false), func(ctx context.Context, in runtimeStatusInput) (any, *sdk.CallToolResult) {
 		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) {
 			return nil, toolError("INVALID_ARGUMENT", "应用定位或环境标识无效")

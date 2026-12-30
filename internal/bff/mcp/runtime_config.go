@@ -85,6 +85,16 @@ func registerRuntimeConfigTools(server *sdk.Server, s scope) {
 		}
 		return safeConfigWithEnv(out, envID), nil
 	})
+	typedTool(server, "runtime_config_revision_get", "读取指定运行配置历史版本。", annotations(true, false, true, false), func(ctx context.Context, in runtimeConfigGetInput) (any, *sdk.CallToolResult) {
+		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || in.Revision < 1 {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位、环境标识或版本号无效")
+		}
+		out, envID, err := s.services.RuntimeConfigs.GetRevisionForSlot(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.EnvironmentID, in.DeploymentName, in.Revision)
+		if err != nil {
+			return nil, failure(err)
+		}
+		return safeConfigWithEnv(out, envID), nil
+	})
 	typedTool(server, "runtime_config_save", "保存完整运行配置版本（不自动部署）。相同幂等键只能重试相同请求。", annotations(false, true, true, false), func(ctx context.Context, in runtimeConfigSaveInput) (any, *sdk.CallToolResult) {
 		if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validKey(in.Config.IdempotencyKey) || in.Config.ExpectedRevision < 0 {
 			return nil, toolError("INVALID_ARGUMENT", "必须提供有效应用定位、环境标识、幂等键与非负 expectedRevision")

@@ -23,8 +23,11 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/oauth"
 	"github.com/yumme-dev/yumme/internal/domains/platformops"
 	runtimeconfigdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/domains/sharedvar"
 	"github.com/yumme-dev/yumme/internal/domains/source"
+	"github.com/yumme-dev/yumme/internal/domains/storage"
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
+	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 )
 
@@ -143,6 +146,7 @@ type Builds interface {
 }
 
 type Deployments interface {
+	TriggerCronJob(context.Context, authorization.Principal, string, string, string, string, string) (deployment.Operation, error)
 	Preview(context.Context, authorization.Principal, string, string, deployment.CreateInput, string) (deployment.PreviewResult, error)
 	GetStatus(context.Context, authorization.Principal, string, string) (deployment.Status, error)
 	// Slot-scoped observation; blank env resolves to the default environment
@@ -177,6 +181,8 @@ type GitSources interface {
 }
 
 type Inventory interface {
+	DeleteRegistry(context.Context, authorization.Principal, string, int64) error
+	QueryClusterNodeMetrics(context.Context, authorization.Principal, victoria.NodeMetricStore, string, string, string) ([]victoria.NodeMetricSample, error)
 	ResolveBuild(context.Context, authorization.Principal, string, string, int64) (inventory.ExecutionSummary, error)
 	ResolveBuildForEnv(context.Context, authorization.Principal, string, string, string, int64) (inventory.ExecutionSummary, error)
 	ResolveRuntime(context.Context, authorization.Principal, string, string, int64) (inventory.ExecutionSummary, error)
@@ -271,39 +277,59 @@ type PlatformOps interface {
 	TriggerPlatformUpgrade(context.Context, authorization.Principal, string) (*platformv1.TriggerPlatformUpgradeResponse, error)
 }
 
+type StorageTargets interface {
+	List(context.Context, authorization.Principal) ([]storage.Target, error)
+	Get(context.Context, authorization.Principal, string) (storage.Target, error)
+	Create(context.Context, authorization.Principal, storage.CreateInput) (storage.Target, error)
+	Update(context.Context, authorization.Principal, string, storage.UpdateInput) (storage.Target, error)
+	Delete(context.Context, authorization.Principal, string, int64) error
+	Test(context.Context, authorization.Principal, storage.TestInput) (storage.TestResult, error)
+}
+type SharedVariables interface {
+	List(context.Context, authorization.Principal, string, string, string) ([]sharedvar.VariableView, error)
+	Upsert(context.Context, authorization.Principal, sharedvar.UpsertInput) (sharedvar.VariableView, error)
+	Delete(context.Context, authorization.Principal, string, string, string, int64) error
+	PreviewResolvedVariables(context.Context, authorization.Principal, string, string, string, string) (sharedvar.PreviewView, error)
+}
+
 // Services wires the domain services; each operation re-checks live permissions.
 // Unwired services are not registered as fake tools. Catalog and Backups tools
 // are skipped when their pointers are nil.
 type Services struct {
-	Identity       Identity
-	Workspaces     Workspaces
-	Applications   Applications
-	BuildSecrets   BuildSecrets
-	RuntimeConfigs RuntimeConfigs
-	Sources        Sources
-	Builds         Builds
-	Deployments    Deployments
-	RuntimeLogs    RuntimeLogReader
-	GitSources     GitSources
-	Inventory      Inventory
-	Enrollment     Enrollment
-	Audit          Audit
-	OAuthAdmin     OAuthAdmin
-	OIDCProviders  OIDCProviders
-	Notifications  Notifications
-	PlatformOps    PlatformOps
-	Catalog        *catalogdomain.Service
-	Backups        *backup.Service
+	StorageTargets  StorageTargets
+	SharedVariables SharedVariables
+	NodeMetrics     victoria.NodeMetricStore
+	Identity        Identity
+	Workspaces      Workspaces
+	Applications    Applications
+	BuildSecrets    BuildSecrets
+	RuntimeConfigs  RuntimeConfigs
+	Sources         Sources
+	Builds          Builds
+	Deployments     Deployments
+	RuntimeLogs     RuntimeLogReader
+	GitSources      GitSources
+	Inventory       Inventory
+	Enrollment      Enrollment
+	Audit           Audit
+	OAuthAdmin      OAuthAdmin
+	OIDCProviders   OIDCProviders
+	Notifications   Notifications
+	PlatformOps     PlatformOps
+	Catalog         *catalogdomain.Service
+	Backups         *backup.Service
 }
 
 // Compile-time checks guarantee MCP interfaces stay aligned with concrete domain services.
 var (
-	_ Applications   = (*application.Service)(nil)
-	_ RuntimeConfigs = (*runtimeconfigdomain.Service)(nil)
-	_ Sources        = (*source.Service)(nil)
-	_ Deployments    = (*deployment.Service)(nil)
-	_ Inventory      = (*inventory.Service)(nil)
-	_ OAuthAdmin     = (*oauth.Service)(nil)
-	_ Notifications  = (*notification.Service)(nil)
-	_ PlatformOps    = (*platformops.Service)(nil)
+	_ StorageTargets  = (*storage.Service)(nil)
+	_ SharedVariables = (*sharedvar.Service)(nil)
+	_ Applications    = (*application.Service)(nil)
+	_ RuntimeConfigs  = (*runtimeconfigdomain.Service)(nil)
+	_ Sources         = (*source.Service)(nil)
+	_ Deployments     = (*deployment.Service)(nil)
+	_ Inventory       = (*inventory.Service)(nil)
+	_ OAuthAdmin      = (*oauth.Service)(nil)
+	_ Notifications   = (*notification.Service)(nil)
+	_ PlatformOps     = (*platformops.Service)(nil)
 )

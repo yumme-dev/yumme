@@ -15,6 +15,7 @@ type buildConfigSaveInput struct {
 }
 
 type buildInput struct {
+	DisableCache bool `json:"disableCache,omitempty"`
 	appTarget
 	SourceSnapshotID          string          `json:"sourceSnapshotId"`
 	ConfigRevision            int64           `json:"configRevision"`
@@ -29,6 +30,7 @@ type buildInput struct {
 
 func (v buildInput) domain() build.CreateInput {
 	return build.CreateInput{
+		DisableCache:              v.DisableCache,
 		SourceSnapshotID:          v.SourceSnapshotID,
 		ConfigRevision:            v.ConfigRevision,
 		ExpectedPolicyRevision:    v.ExpectedPolicyRevision,
