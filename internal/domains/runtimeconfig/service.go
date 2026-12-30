@@ -72,6 +72,10 @@ type Service struct {
 	db     *gorm.DB
 	access *authorization.Access
 	box    *security.SecretBox
+	// sharedVars merges the 5-layer shared variables and cross-application
+	// references into freezes; nil freezes only the application slot's own
+	// confirmed variables (wired by the server assembly).
+	sharedVars SharedVarResolver
 }
 
 func NewService(db *gorm.DB, access *authorization.Access, box *security.SecretBox) *Service {

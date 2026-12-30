@@ -180,7 +180,7 @@ func (s *Service) requestDeletion(ctx context.Context, p authorization.Principal
 		}
 		if len(targets) == 0 {
 			state = CleanupDeleted
-			return markDeleted(tx, row, current.UserID)
+			return s.markDeleted(tx, row, current.UserID)
 		}
 		for _, cluster := range slices.Sorted(maps.Keys(targets)) {
 			uid := targets[cluster]
@@ -206,12 +206,23 @@ func recordCleanupRequest(tx *gorm.DB, job cleanupJob, actor string, volumes boo
 	return audit.Record(tx, actor, action, "application_cleanup_job", job.ID, &job.WorkspaceID, &job.ApplicationID)
 }
 
-func markDeleted(tx *gorm.DB, row model.Application, actor string) error {
+// markDeleted marks the application DELETED, removes its child tables and
+// strips its entries from every shared-variable consumer allowlist inside the
+// caller's transaction, all before the audit event. The caller already holds
+// the applications row lock (deletion request and async cleanup completion
+// share this path), so the shared-variable cleanup keeps the strict
+// workspaces → applications → shared_variables lock order.
+func (s *Service) markDeleted(tx *gorm.DB, row model.Application, actor string) error {
 	if err := tx.Model(&row).Updates(map[string]any{"status": model.ApplicationDeleted, "revision": row.Revision + 1}).Error; err != nil {
 		return err
 	}
 	for _, table := range []string{"application_domain_claims", "application_runtime_states", "runtime_config_revisions", "database_backup_policies", "application_deployments", "application_environments"} {
 		if err := tx.Exec("DELETE FROM "+table+" WHERE workspace_id = ? AND application_id = ?", row.WorkspaceID, row.ID).Error; err != nil {
+			return err
+		}
+	}
+	if s.SharedVariableCleanup != nil {
+		if err := s.SharedVariableCleanup.RemoveApplicationAuthorizationsInTx(tx, row.WorkspaceID, row.ID); err != nil {
 			return err
 		}
 	}

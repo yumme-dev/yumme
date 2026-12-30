@@ -202,7 +202,7 @@ func (s *Service) CompleteCleanup(ctx context.Context, w CleanupWorker, lease Cl
 					return err
 				}
 				if remaining == 0 {
-					if err := markDeleted(tx, row, job.CreatedBy); err != nil {
+					if err := s.markDeleted(tx, row, job.CreatedBy); err != nil {
 						return err
 					}
 				}

@@ -1,7 +1,9 @@
 package workspace_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"sync"
@@ -9,10 +11,12 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/sharedvar"
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/authscope"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
 
@@ -434,5 +438,122 @@ func TestWorkspaceActiveApplicationCounts(t *testing.T) {
 	updated, err := service.Update(ctx, root, multiSpace.ID, workspace.UpdateInput{Name: "已更新", ExpectedRevision: 1})
 	if err != nil || updated.ActiveApplicationCount != 2 {
 		t.Fatalf("Update(multi)=%d err=%v", updated.ActiveApplicationCount, err)
+	}
+}
+
+type stubSharedVariableCleanup struct {
+	calls []string
+	err   error
+}
+
+func (s *stubSharedVariableCleanup) CleanupArchivedWorkspaceInTx(_ *gorm.DB, workspaceID string) error {
+	s.calls = append(s.calls, workspaceID)
+	return s.err
+}
+
+type stubNotificationCleanup struct {
+	calls []string
+	err   error
+}
+
+func (s *stubNotificationCleanup) RemoveWorkspaceSubscriptionsInTx(_ *gorm.DB, workspaceID string) error {
+	s.calls = append(s.calls, workspaceID)
+	return s.err
+}
+
+func TestArchiveInvokesSharedVariableAndNotificationCleanups(t *testing.T) {
+	db, service, root, _ := fixture(t)
+	ctx := context.Background()
+	created, err := service.Create(ctx, root, workspace.CreateInput{Name: "空间", Slug: "space"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedStub := &stubSharedVariableCleanup{}
+	notificationStub := &stubNotificationCleanup{}
+	service.SharedVariableCleanup = sharedStub
+	service.NotificationCleanup = notificationStub
+
+	if err := service.Archive(ctx, root, created.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if len(sharedStub.calls) != 1 || sharedStub.calls[0] != created.ID {
+		t.Fatalf("SharedVariableCleanup 调用 = %#v", sharedStub.calls)
+	}
+	if len(notificationStub.calls) != 1 || notificationStub.calls[0] != created.ID {
+		t.Fatalf("NotificationCleanup 调用 = %#v", notificationStub.calls)
+	}
+	var row model.Workspace
+	if err := db.First(&row, "id = ?", created.ID).Error; err != nil || row.Status != model.ResourceArchived || row.Revision != 2 {
+		t.Fatalf("归档结果 = %#v %v", row, err)
+	}
+}
+
+func TestArchiveRollsBackWhenSharedVariableCleanupFails(t *testing.T) {
+	db, service, root, _ := fixture(t)
+	ctx := context.Background()
+	created, err := service.Create(ctx, root, workspace.CreateInput{Name: "空间", Slug: "space"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.SharedVariableCleanup = &stubSharedVariableCleanup{err: errors.New("清理失败")}
+	service.NotificationCleanup = &stubNotificationCleanup{}
+	if err := service.Archive(ctx, root, created.ID, 1); err == nil {
+		t.Fatal("清理失败必须回滚归档")
+	}
+	var row model.Workspace
+	if err := db.First(&row, "id = ?", created.ID).Error; err != nil || row.Status != model.ResourceActive || row.Revision != 1 {
+		t.Fatalf("回滚后空间 = %#v %v", row, err)
+	}
+}
+
+func TestArchiveRollsBackWhenNotificationCleanupFails(t *testing.T) {
+	db, service, root, _ := fixture(t)
+	ctx := context.Background()
+	created, err := service.Create(ctx, root, workspace.CreateInput{Name: "空间", Slug: "space"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The shared-variable hook runs first; the notification hook must still
+	// roll the whole archive back when it fails.
+	sharedStub := &stubSharedVariableCleanup{}
+	service.SharedVariableCleanup = sharedStub
+	service.NotificationCleanup = &stubNotificationCleanup{err: errors.New("通知清理失败")}
+	if err := service.Archive(ctx, root, created.ID, 1); err == nil {
+		t.Fatal("通知清理失败必须回滚归档")
+	}
+	if len(sharedStub.calls) != 1 {
+		t.Fatalf("共享变量清理未被调用 = %#v", sharedStub.calls)
+	}
+	var row model.Workspace
+	if err := db.First(&row, "id = ?", created.ID).Error; err != nil || row.Status != model.ResourceActive || row.Revision != 1 {
+		t.Fatalf("回滚后空间 = %#v %v", row, err)
+	}
+}
+
+// TestArchiveWithRealSharedVariableCleanup wires the real sharedvar service
+// and verifies the archived workspace's variables die inside the transaction.
+func TestArchiveWithRealSharedVariableCleanup(t *testing.T) {
+	db, service, root, _ := fixture(t)
+	ctx := context.Background()
+	created, err := service.Create(ctx, root, workspace.CreateInput{Name: "空间", Slug: "space"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := security.NewSecretBox(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedVars := sharedvar.NewService(db, service.Access, box)
+	service.SharedVariableCleanup = sharedVars
+	value := "ws-secret-value"
+	if _, err := sharedVars.Upsert(ctx, root, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: created.ID, Name: "WS_SECRET", Sensitive: true, Value: &value}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Archive(ctx, root, created.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := db.Table("shared_variables").Where("scope_type = 'WORKSPACE' AND scope_id = ?", created.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("归档后空间变量残留 = %d %v", count, err)
 	}
 }
