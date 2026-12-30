@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,11 +30,13 @@ import (
 )
 
 type Service struct {
-	db       *gorm.DB
-	access   *authorization.Access
-	configs  RuntimeConfigs
-	builds   BuildFacts
-	verifier Verifier
+	db            *gorm.DB
+	access        *authorization.Access
+	configs       RuntimeConfigs
+	frozenConfigs FrozenConfigService
+	cronTrigger   CronTriggerDispatcher
+	builds        BuildFacts
+	verifier      Verifier
 	// logs/metrics are the VictoriaLogs/VictoriaMetrics facades: runtime
 	// observation events go through logs, and CPU/memory samples go through
 	// metrics. Runtime logs are fetched on demand from the node worker.
@@ -157,6 +160,52 @@ func (s *Service) WithRedis(client *goredis.Client) *Service {
 	}
 	return s
 }
+
+// WithFrozenConfig attaches the release-level frozen environment service so
+// releases freeze resolved shared variables and cross-app references inside
+// their creation transaction and dispatches read the frozen snapshot.
+func (s *Service) WithFrozenConfig(svc FrozenConfigService) *Service {
+	if svc != nil {
+		s.frozenConfigs = svc
+	}
+	return s
+}
+
+// WithCronTrigger attaches the worker dispatcher used by TriggerCronJob to
+// start ad-hoc jobs for active CRONJOB slots.
+func (s *Service) WithCronTrigger(dispatcher CronTriggerDispatcher) *Service {
+	if dispatcher != nil {
+		s.cronTrigger = dispatcher
+	}
+	return s
+}
+
+func parseReleaseID(releaseID string) (int64, error) {
+	id, err := strconv.ParseInt(releaseID, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, fmt.Errorf("%w: 无效的发布 ID", authorization.ErrInvalid)
+	}
+	return id, nil
+}
+
+func releaseRevision(action string, requested, selected int64) int64 {
+	if action == Rollback && requested < 1 {
+		return selected
+	}
+	return requested
+}
+
+func (s *Service) readFrozenOrMaterialize(tx *gorm.DB, release releaseRecord) (runtimeconfig.Materialized, error) {
+	if s.frozenConfigs != nil {
+		releaseID, err := parseReleaseID(release.ID)
+		if err != nil {
+			return runtimeconfig.Materialized{}, err
+		}
+		return s.frozenConfigs.ReadFrozenReleaseEnv(tx, releaseID)
+	}
+	return s.materializeForSlot(tx, release.WorkspaceID, release.ApplicationID, release.EnvironmentID, release.DeploymentName, release.RuntimeConfigRevision)
+}
+
 func invalid(message string) error { return fmt.Errorf("%w: %s", authorization.ErrInvalid, message) }
 func missing(err error) error {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -459,9 +508,14 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		if action == Rollback {
 			releaseReplicas = runtimeconfig.EffectiveReplicas(selected.Replicas)
 		}
-		release := releaseRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: env.ID, DeploymentName: deploy, DeploymentID: slot.ID, BuildID: optional(snapshot.ID), RuntimeConfigRevision: in.RuntimeConfigRevision, RegistryID: optional(snapshot.RegistryID), Repository: snapshot.Repository, Digest: snapshot.Digest, ArtifactTag: snapshot.Tag, GitBranch: snapshot.GitBranch, GitCommitSHA: snapshot.GitCommitSHA, Platform: snapshot.Platform, ImageRef: snapshot.ImageRef, Replicas: releaseReplicas, PlacementSnapshot: placement, Domains: domains, PreviousServingID: state.ServingReleaseID, RollbackOf: optional(target), Source: action, AutoRecoveryEnabled: autoRecovery, CreatedBy: current.UserID}
+		release := releaseRecord{WorkspaceID: ws, ApplicationID: app, EnvironmentID: env.ID, DeploymentName: deploy, DeploymentID: slot.ID, BuildID: optional(snapshot.ID), RuntimeConfigRevision: releaseRevision(action, in.RuntimeConfigRevision, selected.RuntimeConfigRevision), RegistryID: optional(snapshot.RegistryID), Repository: snapshot.Repository, Digest: snapshot.Digest, ArtifactTag: snapshot.Tag, GitBranch: snapshot.GitBranch, GitCommitSHA: snapshot.GitCommitSHA, Platform: snapshot.Platform, ImageRef: snapshot.ImageRef, Replicas: releaseReplicas, PlacementSnapshot: placement, Domains: domains, PreviousServingID: state.ServingReleaseID, RollbackOf: optional(target), Source: action, AutoRecoveryEnabled: autoRecovery, CreatedBy: current.UserID}
 		if err = tx.Create(&release).Error; err != nil {
 			return err
+		}
+		if s.frozenConfigs != nil {
+			if _, err = s.frozenConfigs.ResolveAndFreezeWithPrincipal(tx, current, release.ID, ws, app, env.ID, deploy, release.RuntimeConfigRevision); err != nil {
+				return err
+			}
 		}
 		op, err := newOperation(tx, &state, release, current.UserID, action, idempAction, in.IdempotencyKey, hash, nil)
 		if err != nil {

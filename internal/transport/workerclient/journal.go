@@ -628,6 +628,21 @@ func (j *Journal) pruneCompletedLocked() {
 		delete(j.state.Sequences, "deployment:"+candidate.id)
 	}
 }
+
+// generationKey derives the generation-tracking map key scoped to one
+// deployment slot identifier when present; empty deploymentID falls back to
+// the caller's legacy key so older commands keep working unchanged.
+func generationKey(deploymentID, fallback string) string {
+	if deploymentID != "" {
+		return "deployment:" + deploymentID
+	}
+	return fallback
+}
+
+func (j *Journal) generationForSlot(deploymentID, fallback string, generation int64) error {
+	return j.generation(generationKey(deploymentID, fallback), generation)
+}
+
 func (j *Journal) generation(app string, generation int64) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -655,9 +670,10 @@ func buildFingerprint(value *platformv1.WorkerBuildCommand) (string, error) {
 	return fingerprintMessage(frozen)
 }
 
-// deploymentFingerprint deliberately excludes next_event_seq: it advances on
-// every redelivery (including RECONCILE) and must never invalidate execution
-// identity.
+// deploymentFingerprint deliberately excludes next_event_seq and the mutable
+// hook authorization fields (skip_pre_deploy_hook, authorized_hook_job_uid):
+// they advance on authorized hook redeliveries and RECONCILE and must never
+// invalidate execution identity.
 func deploymentFingerprint(value *platformv1.WorkerDeploymentCommand) (string, error) {
 	frozen := &platformv1.WorkerDeploymentCommand{WorkspaceId: value.WorkspaceId, ApplicationId: value.ApplicationId, OperationId: value.OperationId, ReleaseId: value.ReleaseId, Generation: value.Generation, NodeId: value.NodeId, WorkerId: value.WorkerId, ClusterNodeUid: value.ClusterNodeUid, Repository: value.Repository, Digest: value.Digest, Platform: value.Platform, RestartMarker: value.RestartMarker, Config: value.Config}
 	return fingerprintMessage(frozen)
