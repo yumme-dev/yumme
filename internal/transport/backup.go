@@ -42,12 +42,21 @@ func BackupError(log *zap.Logger, err error) error {
 	}
 }
 
+// optionalID dereferences a nullable frozen id (SQL NULL = built-in store)
+// into the empty string the API contract uses for the built-in target.
+func optionalID(id *string) string {
+	if id == nil {
+		return ""
+	}
+	return *id
+}
+
 func backupPolicyMessage(v backup.PolicyView) *platformv1.BackupPolicy {
-	return &platformv1.BackupPolicy{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: v.EnvironmentID, DeploymentId: v.DeploymentID, Engine: v.Engine, Enabled: v.Enabled, CronExpr: v.CronExpr, RetentionCount: v.RetentionCount, NextRunAt: optionalTimestamp(v.NextRunAt), LastEvaluatedAt: optionalTimestamp(v.LastEvaluatedAt), Revision: v.Revision, UpdatedAt: timestamp(v.UpdatedAt)}
+	return &platformv1.BackupPolicy{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: v.EnvironmentID, DeploymentId: v.DeploymentID, Engine: v.Engine, Enabled: v.Enabled, CronExpr: v.CronExpr, RetentionCount: v.RetentionCount, StorageTargetId: optionalID(v.StorageTargetID), StorageTargetName: v.StorageTargetName, EncryptBackups: v.EncryptBackups, NextRunAt: optionalTimestamp(v.NextRunAt), LastEvaluatedAt: optionalTimestamp(v.LastEvaluatedAt), Revision: v.Revision, UpdatedAt: timestamp(v.UpdatedAt)}
 }
 
 func backupRecordMessage(v backup.BackupView) *platformv1.BackupRecord {
-	message := &platformv1.BackupRecord{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: v.EnvironmentID, DeploymentId: v.DeploymentID, PolicyId: v.PolicyID, TriggerType: v.TriggerType, Engine: v.Engine, State: v.State, SizeBytes: v.SizeBytes, Sha256: v.SHA256, ErrorMessage: v.ErrorMessage, CreatedAt: timestamp(v.CreatedAt), StartedAt: optionalTimestamp(v.StartedAt), FinishedAt: optionalTimestamp(v.FinishedAt)}
+	message := &platformv1.BackupRecord{Id: v.ID, WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: v.EnvironmentID, DeploymentId: v.DeploymentID, PolicyId: v.PolicyID, TriggerType: v.TriggerType, Engine: v.Engine, State: v.State, SizeBytes: v.SizeBytes, Sha256: v.SHA256, ErrorMessage: v.ErrorMessage, StorageTargetId: optionalID(v.StorageTargetID), StorageTargetName: v.StorageTargetName, IsEncrypted: v.IsEncrypted, EncryptionVersion: v.EncryptionVersion, CiphertextSizeBytes: v.CiphertextSizeBytes, CreatedAt: timestamp(v.CreatedAt), StartedAt: optionalTimestamp(v.StartedAt), FinishedAt: optionalTimestamp(v.FinishedAt)}
 	// 下载路径只对已成功的备份成立；进行中或已删除的记录没有可下载负载。
 	if v.State == backup.StateSucceeded {
 		message.DownloadPath = fmt.Sprintf("/transfer/w/%s/apps/%s/deployments/%s/backups/%s", v.WorkspaceID, v.ApplicationID, v.DeploymentID, v.ID)
@@ -80,7 +89,7 @@ func (h *BackupHandler) SaveBackupPolicy(ctx context.Context, req *connect.Reque
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
-	v, err := h.Service.SavePolicy(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.DeploymentId, backup.SavePolicyInput{Enabled: req.Msg.Enabled, CronExpr: req.Msg.CronExpr, RetentionCount: req.Msg.RetentionCount, ExpectedRevision: req.Msg.ExpectedRevision})
+	v, err := h.Service.SavePolicy(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.DeploymentId, backup.SavePolicyInput{Enabled: req.Msg.Enabled, CronExpr: req.Msg.CronExpr, RetentionCount: req.Msg.RetentionCount, StorageTargetID: req.Msg.StorageTargetId, EncryptBackups: req.Msg.EncryptBackups, ExpectedRevision: req.Msg.ExpectedRevision})
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
@@ -92,7 +101,7 @@ func (h *BackupHandler) CreateBackup(ctx context.Context, req *connect.Request[p
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}
-	v, err := h.Service.CreateBackup(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.DeploymentId)
+	v, err := h.Service.CreateBackupWithOptions(ctx, p, req.Msg.WorkspaceId, req.Msg.ApplicationId, req.Msg.DeploymentId, backup.CreateBackupInput{StorageTargetID: req.Msg.StorageTargetId, EncryptBackups: req.Msg.EncryptBackups})
 	if err != nil {
 		return nil, BackupError(h.Log, err)
 	}

@@ -21,6 +21,7 @@ import (
 	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	runtimeconfigdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/domains/storage"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
@@ -45,6 +46,28 @@ type backupTestEnv struct {
 	grantURL   string
 	grantHTTP  *http.Client
 	userHandle http.Handler
+}
+
+// backupFakeResolver hands every target (including nil = builtin) to the
+// shared in-memory store; transport tests never exercise external targets.
+type backupFakeResolver struct {
+	builtin *testkit.MemoryObjectStore
+}
+
+func (r backupFakeResolver) ResolveForWrite(ctx context.Context, targetID *string) (storage.ResolvedTarget, error) {
+	return r.resolve(targetID)
+}
+
+func (r backupFakeResolver) ResolveForRead(ctx context.Context, targetID *string) (storage.ResolvedTarget, error) {
+	return r.resolve(targetID)
+}
+
+func (r backupFakeResolver) resolve(targetID *string) (storage.ResolvedTarget, error) {
+	id := storage.BuiltinTargetID
+	if targetID != nil {
+		id = *targetID
+	}
+	return storage.ResolvedTarget{ID: id, Name: id, IsBuiltin: targetID == nil, Store: r.builtin, Close: func() {}}, nil
 }
 
 func backupTestSetup(t *testing.T) backupTestEnv {
@@ -77,7 +100,7 @@ func backupTestSetup(t *testing.T) backupTestEnv {
 	inv := inventory.NewService(db, access, box)
 	configs := runtimeconfigdomain.NewService(db, access, box)
 	memory := testkit.NewMemoryObjectStore()
-	service, err := backup.NewService(backup.Config{DB: db, Access: access, Catalog: catalogs, RuntimeConfigs: configs, Store: memory, Box: box})
+	service, err := backup.NewService(backup.Config{DB: db, Access: access, Catalog: catalogs, RuntimeConfigs: configs, Store: memory, Box: box, StorageTargets: backupFakeResolver{builtin: memory}, FrozenReleaseEnvs: &backupFakeFrozenEnvs{configs: configs}})
 	if err != nil {
 		t.Fatal(err)
 	}

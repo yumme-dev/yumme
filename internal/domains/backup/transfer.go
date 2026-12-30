@@ -15,6 +15,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/lib/authscope"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -104,10 +105,11 @@ func (b *boundedReader) Read(p []byte) (int, error) {
 
 // UploadTransfer streams one backup upload into the object store under a
 // valid BACKUP grant: the DB row is verified in a short read transaction, the
-// bytes stream to object storage strictly outside any DB transaction (tee'd
-// through a SHA-256 hasher and bounded by MaxBackupUploadBytes), and a second
-// short transaction locks the row to re-verify RUNNING state and pin size and
-// digest.
+// bytes stream to the frozen storage target strictly outside any DB transaction
+// (optionally sealed with chunked AES-256-GCM), and a second short transaction
+// locks the row to re-verify RUNNING state and pin the authoritative plaintext
+// size, SHA-256 and ciphertext size. The pinned facts are the only completion
+// authority: worker reports can never replace them.
 func (s *Service) UploadTransfer(ctx context.Context, token string, body io.Reader) (UploadResult, error) {
 	claims, err := s.verifyTransferToken(token)
 	if err != nil {
@@ -116,10 +118,12 @@ func (s *Service) UploadTransfer(ctx context.Context, token string, body io.Read
 	if claims.Action != ActionBackup {
 		return UploadResult{}, fmt.Errorf("%w: 传输授权不适用于备份上传", authorization.ErrInvalid)
 	}
-	if s.store == nil {
+	if s.storageTargets == nil {
 		return UploadResult{}, ErrUnavailable
 	}
 	var objectKey string
+	var storageTargetID *string
+	var isEncrypted bool
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row backupRecord
 		err := tx.First(&row, "id = ?", claims.RecordID).Error
@@ -136,21 +140,51 @@ func (s *Service) UploadTransfer(ctx context.Context, token string, body io.Read
 			return fmt.Errorf("%w: 备份任务不在执行中", authorization.ErrInvalid)
 		}
 		objectKey = row.ObjectKey
+		storageTargetID = row.StorageTargetID
+		isEncrypted = row.IsEncrypted
 		return nil
 	}); err != nil {
 		return UploadResult{}, err
 	}
-	// Stream to object storage strictly outside any database transaction so
-	// large database dumps never pin PostgreSQL connections or row locks.
-	hasher := sha256.New()
-	written, err := s.store.Put(ctx, objectKey, io.TeeReader(&boundedReader{reader: body, limit: MaxBackupUploadBytes}, hasher))
+	// Resolve the exact frozen target outside any database transaction so
+	// large dumps never pin PostgreSQL connections or row locks.
+	target, err := s.storageTargets.ResolveForWrite(ctx, storageTargetID)
 	if err != nil {
-		if errors.Is(err, errUploadTooLarge) {
-			return UploadResult{}, fmt.Errorf("%w: %v", authorization.ErrInvalid, err)
-		}
 		return UploadResult{}, err
 	}
+	defer target.Close()
+	// Stream plaintext through the bounded reader (MaxBackupUploadBytes cap),
+	// tee'd into the plaintext SHA-256 hasher; the counting reader owns the
+	// exact plaintext byte count regardless of the ciphertext size.
+	hasher := sha256.New()
+	plainCounting := &boundedReader{reader: body, limit: MaxBackupUploadBytes}
+	plainSource := io.TeeReader(plainCounting, hasher)
+	var plainWritten, ciphertextWritten int64
+	if isEncrypted {
+		encReader, err := security.NewStreamEncryptReader(s.box, backupStreamAAD(claims.RecordID), plainSource)
+		if err != nil {
+			return UploadResult{}, err
+		}
+		ciphertextWritten, err = target.Store.Put(ctx, objectKey, encReader)
+		if err != nil {
+			return UploadResult{}, uploadPutError(err)
+		}
+		// Every byte that passed the bound was hashed exactly once: the
+		// counter is the authoritative plaintext size of the stored archive.
+		plainWritten = plainCounting.read
+	} else {
+		plainWritten, err = target.Store.Put(ctx, objectKey, plainSource)
+		if err != nil {
+			return UploadResult{}, uploadPutError(err)
+		}
+	}
 	digest := hex.EncodeToString(hasher.Sum(nil))
+	updates := map[string]any{
+		"size_bytes": plainWritten,
+		"sha256":     digest,
+		// The pair CHECK pins ciphertext_size_bytes = 0 on plaintext backups.
+		"ciphertext_size_bytes": ciphertextWritten,
+	}
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row backupRecord
 		err := tx.Clauses(clauseLocking).First(&row, "id = ?", claims.RecordID).Error
@@ -163,15 +197,59 @@ func (s *Service) UploadTransfer(ctx context.Context, token string, body io.Read
 		if row.State != StateRunning || row.ObjectKey != objectKey {
 			return fmt.Errorf("%w: 备份任务不在执行中", authorization.ErrInvalid)
 		}
-		return tx.Model(&backupRecord{}).Where("id = ?", row.ID).
-			Updates(map[string]any{"size_bytes": written, "sha256": digest}).Error
+		return tx.Model(&backupRecord{}).Where("id = ?", row.ID).Updates(updates).Error
 	}); err != nil {
 		// Best-effort cleanup of the orphaned upload if the task transitioned
 		// out of RUNNING while streaming.
-		_ = s.store.Delete(ctx, objectKey)
+		_ = target.Store.Delete(ctx, objectKey)
 		return UploadResult{}, err
 	}
-	return UploadResult{SizeBytes: written, SHA256: digest}, nil
+	return UploadResult{SizeBytes: plainWritten, SHA256: digest}, nil
+}
+
+// uploadPutError maps a failed object-store write: over-limit uploads are a
+// caller error, everything else propagates verbatim.
+func uploadPutError(err error) error {
+	if errors.Is(err, errUploadTooLarge) {
+		return fmt.Errorf("%w: %v", authorization.ErrInvalid, err)
+	}
+	return err
+}
+
+// openBackupPayload resolves the frozen storage target of a SUCCEEDED backup
+// and opens its verified plaintext stream: raw object bytes, optionally
+// decrypted through the chunked AEAD reader bound to the record id, then the
+// one-chunk look-ahead reader that enforces the proxy-pinned size and digest
+// before the final chunk is ever delivered. Close releases the raw reader and
+// the resolved target exactly once.
+func (s *Service) openBackupPayload(ctx context.Context, backup backupRecord) (io.ReadCloser, error) {
+	if s.storageTargets == nil {
+		return nil, ErrUnavailable
+	}
+	target, err := s.storageTargets.ResolveForRead(ctx, backup.StorageTargetID)
+	if err != nil {
+		return nil, err
+	}
+	raw, _, err := target.Store.Open(ctx, backup.ObjectKey)
+	if err != nil {
+		target.Close()
+		return nil, err
+	}
+	var stream io.Reader = raw
+	if backup.IsEncrypted {
+		decrypted, err := security.NewStreamDecryptReader(s.box, backupStreamAAD(backup.ID), raw)
+		if err != nil {
+			_ = raw.Close()
+			target.Close()
+			return nil, err
+		}
+		stream = decrypted
+	}
+	verified := newVerifiedBackupReader(stream, backup.SizeBytes, backup.SHA256)
+	return &payloadReader{stream: verified, closeFunc: func() {
+		_ = raw.Close()
+		target.Close()
+	}}, nil
 }
 
 // OpenDownloadTransfer opens the backup payload of one RUNNING restore under
@@ -184,9 +262,6 @@ func (s *Service) OpenDownloadTransfer(ctx context.Context, token string) (io.Re
 	}
 	if claims.Action != ActionRestore {
 		return nil, BackupView{}, fmt.Errorf("%w: 传输授权不适用于恢复下载", authorization.ErrInvalid)
-	}
-	if s.store == nil {
-		return nil, BackupView{}, ErrUnavailable
 	}
 	var backup backupRecord
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -219,11 +294,11 @@ func (s *Service) OpenDownloadTransfer(ctx context.Context, token string) (io.Re
 	if err != nil {
 		return nil, BackupView{}, err
 	}
-	reader, _, err := s.store.Open(ctx, backup.ObjectKey)
+	reader, err := s.openBackupPayload(ctx, backup)
 	if err != nil {
 		return nil, BackupView{}, err
 	}
-	return reader, backupView(backup), nil
+	return reader, backupViewNamed(s.db, backup), nil
 }
 
 // OpenUserDownload streams a succeeded backup to an authorized workspace
@@ -234,7 +309,7 @@ func (s *Service) OpenUserDownload(ctx context.Context, p authorization.Principa
 		if _, _, err := s.access.ApplicationWithScope(tx, current, workspaceID, applicationID, authorization.RuntimeRead, authscope.ScopeAppSecret); err != nil {
 			return err
 		}
-		if s.store == nil {
+		if s.storageTargets == nil {
 			return ErrUnavailable
 		}
 		if !store.ValidID(deploymentID) || !store.ValidID(backupID) {
@@ -255,9 +330,9 @@ func (s *Service) OpenUserDownload(ctx context.Context, p authorization.Principa
 	if err != nil {
 		return nil, BackupView{}, err
 	}
-	reader, _, err := s.store.Open(ctx, backup.ObjectKey)
+	reader, err := s.openBackupPayload(ctx, backup)
 	if err != nil {
 		return nil, BackupView{}, err
 	}
-	return reader, backupView(backup), nil
+	return reader, backupViewNamed(s.db, backup), nil
 }

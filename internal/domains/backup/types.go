@@ -13,8 +13,13 @@
 package backup
 
 import (
+	"context"
 	"errors"
 	"time"
+
+	"github.com/yumme-dev/yumme/internal/domains/storage"
+	libruntimeconfig "github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
+	"gorm.io/gorm"
 )
 
 // Backup lifecycle states shared by database_backups and the pruning
@@ -81,21 +86,42 @@ var (
 	ErrUnavailable = errors.New("对象存储不可用，无法执行数据库备份")
 )
 
+// StorageResolver hands out live stores for the exact target a backup row was
+// frozen onto (nil pointer = the built-in primary store). Write resolution
+// refuses DISABLED external targets; read resolution keeps them usable so
+// historical backups stay restorable and deletable.
+type StorageResolver interface {
+	ResolveForWrite(ctx context.Context, targetID *string) (storage.ResolvedTarget, error)
+	ResolveForRead(ctx context.Context, targetID *string) (storage.ResolvedTarget, error)
+}
+
+// FrozenReleaseEnvReader is the narrow fail-closed contract for materializing
+// the environment snapshot frozen into an application release at acceptance
+// time. Backups must never re-resolve configuration dynamically: a missing or
+// unreadable snapshot fails the claim instead of falling back to the current
+// variable state. Implemented by *runtimeconfig.Service (Wave 1B shared-vars).
+type FrozenReleaseEnvReader interface {
+	ReadFrozenReleaseEnv(tx *gorm.DB, releaseID int64) (libruntimeconfig.Materialized, error)
+}
+
 // PolicyView is the public read view of one database_backup_policies row.
 type PolicyView struct {
-	ID              string
-	WorkspaceID     string
-	ApplicationID   string
-	EnvironmentID   string
-	DeploymentID    string
-	Engine          string
-	Enabled         bool
-	CronExpr        string
-	RetentionCount  int32
-	NextRunAt       *time.Time
-	LastEvaluatedAt *time.Time
-	Revision        int64
-	UpdatedAt       time.Time
+	ID                string
+	WorkspaceID       string
+	ApplicationID     string
+	EnvironmentID     string
+	DeploymentID      string
+	Engine            string
+	Enabled           bool
+	CronExpr          string
+	RetentionCount    int32
+	StorageTargetID   *string
+	StorageTargetName string
+	EncryptBackups    bool
+	NextRunAt         *time.Time
+	LastEvaluatedAt   *time.Time
+	Revision          int64
+	UpdatedAt         time.Time
 }
 
 // PolicySupport reports whether an application's template supports database
@@ -114,28 +140,44 @@ type SavePolicyInput struct {
 	Enabled          bool
 	CronExpr         string
 	RetentionCount   int32
+	StorageTargetID  string
+	EncryptBackups   bool
 	ExpectedRevision int64
+}
+
+// CreateBackupInput carries the per-run storage selection of one manual
+// backup. An empty StorageTargetID selects the built-in primary store;
+// EncryptBackups nil follows the target default (false on OPTIONAL-mode
+// targets and builtin, forced true on REQUIRED-mode targets).
+type CreateBackupInput struct {
+	StorageTargetID string
+	EncryptBackups  *bool
 }
 
 // BackupView is the public read view of one database_backups row.
 type BackupView struct {
-	ID            string
-	WorkspaceID   string
-	ApplicationID string
-	EnvironmentID string
-	DeploymentID  string
-	PolicyID      string
-	ClusterID     string
-	TriggerType   string
-	Engine        string
-	State         string
-	ObjectKey     string
-	SHA256        string
-	ErrorMessage  string
-	SizeBytes     int64
-	CreatedAt     time.Time
-	StartedAt     *time.Time
-	FinishedAt    *time.Time
+	ID                  string
+	WorkspaceID         string
+	ApplicationID       string
+	EnvironmentID       string
+	DeploymentID        string
+	PolicyID            string
+	ClusterID           string
+	TriggerType         string
+	Engine              string
+	State               string
+	ObjectKey           string
+	SHA256              string
+	ErrorMessage        string
+	SizeBytes           int64
+	StorageTargetID     *string
+	StorageTargetName   string
+	IsEncrypted         bool
+	EncryptionVersion   string
+	CiphertextSizeBytes int64
+	CreatedAt           time.Time
+	StartedAt           *time.Time
+	FinishedAt          *time.Time
 }
 
 // RestoreView is the public read view of one database_restores row.
@@ -228,6 +270,8 @@ type policyRecord struct {
 	Enabled         bool       `gorm:"column:enabled"`
 	CronExpr        string     `gorm:"column:cron_expr"`
 	RetentionCount  int32      `gorm:"column:retention_count"`
+	StorageTargetID *string    `gorm:"column:storage_target_id;default:null"`
+	EncryptBackups  bool       `gorm:"column:encrypt_backups"`
 	NextRunAt       *time.Time `gorm:"column:next_run_at"`
 	LastEvaluatedAt *time.Time `gorm:"column:last_evaluated_at"`
 	Revision        int64      `gorm:"column:revision"`
@@ -239,30 +283,35 @@ type policyRecord struct {
 
 func (policyRecord) TableName() string { return "database_backup_policies" }
 
-// backupRecord maps database_backups. object_key, size_bytes and sha256 are
-// pinned server-side during UploadTransfer; payloads live only in the object
-// store.
+// backupRecord maps database_backups. object_key, size_bytes, sha256 and
+// ciphertext_size_bytes are pinned server-side during UploadTransfer;
+// payloads live only in the object store. The storage target and encryption
+// envelope are frozen at row creation so policy changes never rewrite history.
 type backupRecord struct {
 	ID            string `gorm:"column:id;primaryKey;autoIncrement"`
 	WorkspaceID   string `gorm:"column:workspace_id"`
 	ApplicationID string `gorm:"column:application_id"`
 
-	EnvironmentID string     `gorm:"column:environment_id"`
-	DeploymentID  string     `gorm:"column:deployment_id"`
-	PolicyID      *string    `gorm:"column:policy_id;default:null"`
-	ClusterID     string     `gorm:"column:cluster_id"`
-	Engine        string     `gorm:"column:engine"`
-	State         string     `gorm:"column:state"`
-	ObjectKey     string     `gorm:"column:object_key"`
-	SizeBytes     int64      `gorm:"column:size_bytes"`
-	SHA256        string     `gorm:"column:sha256"`
-	ErrorMessage  string     `gorm:"column:error_message"`
-	StartedAt     *time.Time `gorm:"column:started_at"`
-	FinishedAt    *time.Time `gorm:"column:finished_at"`
-	CreatedAt     time.Time  `gorm:"column:created_at"`
-	UpdatedAt     time.Time  `gorm:"column:updated_at"`
-	CreatedBy     string     `gorm:"column:created_by;default:null"`
-	UpdatedBy     string     `gorm:"column:updated_by;default:null"`
+	EnvironmentID       string     `gorm:"column:environment_id"`
+	DeploymentID        string     `gorm:"column:deployment_id"`
+	PolicyID            *string    `gorm:"column:policy_id;default:null"`
+	ClusterID           string     `gorm:"column:cluster_id"`
+	Engine              string     `gorm:"column:engine"`
+	State               string     `gorm:"column:state"`
+	StorageTargetID     *string    `gorm:"column:storage_target_id;default:null"`
+	ObjectKey           string     `gorm:"column:object_key"`
+	SizeBytes           int64      `gorm:"column:size_bytes"`
+	SHA256              string     `gorm:"column:sha256"`
+	IsEncrypted         bool       `gorm:"column:is_encrypted"`
+	EncryptionVersion   string     `gorm:"column:encryption_version"`
+	CiphertextSizeBytes int64      `gorm:"column:ciphertext_size_bytes"`
+	ErrorMessage        string     `gorm:"column:error_message"`
+	StartedAt           *time.Time `gorm:"column:started_at"`
+	FinishedAt          *time.Time `gorm:"column:finished_at"`
+	CreatedAt           time.Time  `gorm:"column:created_at"`
+	UpdatedAt           time.Time  `gorm:"column:updated_at"`
+	CreatedBy           string     `gorm:"column:created_by;default:null"`
+	UpdatedBy           string     `gorm:"column:updated_by;default:null"`
 }
 
 func (backupRecord) TableName() string { return "database_backups" }
