@@ -319,6 +319,18 @@ func TestPreDeployHookFailureDoesNotAutoRecover(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Mismatched hook Job UID on FAILED must be rejected with ErrConflict so a
+	// foreign hook job can never fail the authorized operation.
+	if _, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: second.Operation.ID, ReleaseID: second.Release.ID,
+		Generation: 2, Seq: 2, ClusterUID: "node-uid",
+		Kind: Failed, ErrorCode: HookErrorCodeFailed,
+		HookPhase: HookPhaseFailed, HookJobUID: "foreign-hook-uid",
+		CollectedAt: now.Add(1500 * time.Millisecond),
+	}); !errors.Is(err, authorization.ErrConflict) {
+		t.Fatalf("expected ErrConflict for mismatched hook job UID on FAILED, got %v", err)
+	}
 	ack, err := e.service.ApplyObservation(ctx, e.worker, Observation{
 		WorkspaceID: "201", ApplicationID: "301",
 		OperationID: second.Operation.ID, ReleaseID: second.Release.ID,
@@ -389,6 +401,71 @@ func TestStopPreemptionDuringHookNoDeploymentAndOldDeployment(t *testing.T) {
 	}
 	if op1.State != Superseded {
 		t.Fatalf("expected first op SUPERSEDED, got %s", op1.State)
+	}
+
+	// First deploy had no serving Deployment (ServingReleaseID == nil), so STOPPED
+	// with empty DeploymentUID converges cleanly to SUCCEEDED / STOPPED.
+	ackStop1, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: stop1.Operation.ID, ReleaseID: stop1.Release.ID,
+		Generation: 2, Seq: 1, ClusterUID: "node-uid",
+		DeploymentUID: "", CorrectGeneration: true,
+		Replicas: 0, ReadyReplicas: 0, OldPodsGone: true,
+		Kind: Stopped, CollectedAt: now.Add(time.Second),
+	})
+	if err != nil {
+		t.Fatalf("expected first deploy STOP with empty DeploymentUID to converge: %v", err)
+	}
+	if ackStop1.State != Succeeded {
+		t.Fatalf("expected SUCCEEDED for stop1, got %s", ackStop1.State)
+	}
+
+	// Case 2: existing serving Deployment (ServingReleaseID != nil) MUST reject empty DeploymentUID.
+	started, err := e.service.Start(ctx, e.root, "201", "301", ChangeInput{
+		Expected: Expected{Generation: 2, ConfigRevision: rev}, IdempotencyKey: "start-after-stop-1",
+	})
+	if err != nil {
+		t.Fatalf("start after stop1: %v", err)
+	}
+	if _, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: started.Operation.ID, ReleaseID: started.Release.ID,
+		Generation: 3, Seq: 1, ClusterUID: "node-uid",
+		DeploymentUID: "dep-serving-1", PodUID: "pod-serving-1", Digest: started.Release.Artifact.Digest,
+		CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true,
+		Kind: "OBSERVED", CollectedAt: now.Add(2 * time.Second),
+	}); err != nil {
+		t.Fatalf("serve deployment: %v", err)
+	}
+	stop2, err := e.service.Stop(ctx, e.root, "201", "301", ChangeInput{
+		Expected: Expected{Generation: 3, ServingReleaseID: started.Release.ID, ConfigRevision: rev}, IdempotencyKey: "stop-with-serving-1",
+	})
+	if err != nil {
+		t.Fatalf("stop2: %v", err)
+	}
+	if _, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: stop2.Operation.ID, ReleaseID: stop2.Release.ID,
+		Generation: 4, Seq: 1, ClusterUID: "node-uid",
+		DeploymentUID: "", CorrectGeneration: true,
+		Replicas: 0, ReadyReplicas: 0, OldPodsGone: true,
+		Kind: Stopped, CollectedAt: now.Add(3 * time.Second),
+	}); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for empty DeploymentUID when ServingReleaseID is set, got %v", err)
+	}
+	ackStop2, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: stop2.Operation.ID, ReleaseID: stop2.Release.ID,
+		Generation: 4, Seq: 1, ClusterUID: "node-uid",
+		DeploymentUID: "dep-serving-1", CorrectGeneration: true,
+		Replicas: 0, ReadyReplicas: 0, OldPodsGone: true,
+		Kind: Stopped, CollectedAt: now.Add(4 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("stop2 with DeploymentUID failed: %v", err)
+	}
+	if ackStop2.State != Succeeded {
+		t.Fatalf("expected SUCCEEDED for stop2, got %s", ackStop2.State)
 	}
 }
 

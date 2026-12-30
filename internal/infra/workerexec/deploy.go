@@ -68,6 +68,12 @@ func (e *Executor) Deploy(ctx context.Context, command *platformv1.WorkerDeploym
 			return errors.New("workerexec: 定时任务不支持重启操作")
 		case "STOP":
 			if err := e.runtime.SuspendCronJob(ctx, change, true); err != nil {
+				if apierrors.IsNotFound(err) {
+					return emitter.Observation(e.cronObservation(command, kube.CronEvidence{
+						CorrectGeneration: true,
+						Suspended:         true,
+					}, observationKindStopped, ""))
+				}
 				return err
 			}
 		default:
@@ -114,6 +120,14 @@ func (e *Executor) Deploy(ctx context.Context, command *platformv1.WorkerDeploym
 	case "STOP":
 		e.stopRuntimeCollectorForSlot(change.Release.WorkspaceID, change.Release.ApplicationID, command.EnvironmentId, change.Release.EnvironmentSlug, command.DeploymentName)
 		if err := e.runtime.Stop(ctx, change); err != nil {
+			if apierrors.IsNotFound(err) {
+				obs := e.deploymentObservation(command, kube.RuntimeEvidence{
+					CorrectGeneration: true,
+					OldPodsExited:     true,
+					CollectedAt:       time.Now().UTC(),
+				}, observationKindStopped, "")
+				return emitter.Observation(obs)
+			}
 			return err
 		}
 	default:

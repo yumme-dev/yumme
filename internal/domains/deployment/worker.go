@@ -485,13 +485,14 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			case event.Kind == "LOST":
 				state.ObservedState = Unknown
 			case op.Action == Stop:
+				deploymentUIDOK := event.DeploymentUID != "" || state.ServingReleaseID == nil
 				if release.PlacementSnapshot.RuntimeType == runtimeconfig.TypeCronJob {
-					if event.Kind == "STOPPED" && event.CorrectGeneration && event.DeploymentUID != "" && (event.CronObservation == nil || event.CronObservation.Suspended) && event.Replicas == 0 && event.ReadyReplicas == 0 {
+					if event.Kind == "STOPPED" && event.CorrectGeneration && deploymentUIDOK && event.CronObservation != nil && event.CronObservation.Suspended && event.Replicas == 0 && event.ReadyReplicas == 0 {
 						state.ObservedState = Stopped
 					} else {
 						state.ObservedState = Unknown
 					}
-				} else if event.Kind == "STOPPED" && event.CorrectGeneration && event.DeploymentUID != "" && event.Replicas == 0 && event.ReadyReplicas == 0 && event.OldPodsGone {
+				} else if event.Kind == "STOPPED" && event.CorrectGeneration && deploymentUIDOK && event.Replicas == 0 && event.ReadyReplicas == 0 && event.OldPodsGone {
 					state.ObservedState = Stopped
 				} else {
 					state.ObservedState = Unknown
@@ -584,6 +585,9 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				ack = Ack{Seq: event.Seq, State: op.State}
 				return nil
 			case HookPhaseFailed:
+				if op.HookJobUID != "" && event.HookJobUID != "" && event.HookJobUID != op.HookJobUID {
+					return authorization.ErrConflict
+				}
 				hookFailed = true
 			}
 		}
@@ -625,6 +629,9 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				}
 			}
 			if hookFailed {
+				if op.HookJobUID != "" && event.HookJobUID != "" && event.HookJobUID != op.HookJobUID {
+					return authorization.ErrConflict
+				}
 				if op.HookJobUID == "" && event.HookJobUID != "" {
 					op.HookJobUID = event.HookJobUID
 				}
@@ -641,11 +648,12 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				state.ObservedState = Unknown
 			}
 		case "STOPPED":
+			deploymentUIDOK := event.DeploymentUID != "" || state.ServingReleaseID == nil
 			if release.PlacementSnapshot.RuntimeType == runtimeconfig.TypeCronJob {
-				if op.Action != Stop || state.DesiredState != "STOP" || !event.CorrectGeneration || event.DeploymentUID == "" || (event.CronObservation != nil && !event.CronObservation.Suspended) || event.Replicas != 0 || event.ReadyReplicas != 0 {
+				if op.Action != Stop || state.DesiredState != "STOP" || !event.CorrectGeneration || !deploymentUIDOK || event.CronObservation == nil || !event.CronObservation.Suspended || event.Replicas != 0 || event.ReadyReplicas != 0 {
 					return invalid("定时任务停止缺少暂停证据")
 				}
-			} else if op.Action != Stop || state.DesiredState != "STOP" || !event.CorrectGeneration || event.DeploymentUID == "" || event.Replicas != 0 || event.ReadyReplicas != 0 || !event.OldPodsGone {
+			} else if op.Action != Stop || state.DesiredState != "STOP" || !event.CorrectGeneration || !deploymentUIDOK || event.Replicas != 0 || event.ReadyReplicas != 0 || !event.OldPodsGone {
 				return invalid("停止缺少副本归零或旧实例退出证据")
 			}
 			state.ObservedState = Stopped

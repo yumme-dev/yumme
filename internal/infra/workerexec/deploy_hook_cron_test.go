@@ -149,3 +149,40 @@ func TestDeployCronJobLifecycleAndTrigger(t *testing.T) {
 		t.Fatalf("expected STOPPED with Suspended=true, got %+v", emStop.observations)
 	}
 }
+
+func TestStopWhenWorkloadNotFoundEmitsStopped(t *testing.T) {
+	executor, _, _, _ := newExecutorFixture(t)
+	executor.options.ObserveInterval = 100 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Non-CronJob Deployment missing (first deploy halted in pre-deploy hook).
+	depStop := deployCommand("STOP", "op-stop-missing-dep", 2, false)
+	emDep := newRecordingEmitter()
+	if err := executor.Deploy(ctx, depStop, false, emDep); err != nil {
+		t.Fatalf("STOP missing Deployment must converge cleanly, got %v", err)
+	}
+	if len(emDep.observations) != 1 {
+		t.Fatalf("expected 1 STOPPED observation, got %+v", emDep.observations)
+	}
+	obs := emDep.observations[0]
+	if obs.Kind != observationKindStopped || !obs.CorrectGeneration || obs.DeploymentUid != "" || obs.Replicas != 0 || obs.ReadyReplicas != 0 || !obs.OldPodsGone {
+		t.Fatalf("unexpected STOPPED observation for missing Deployment: %+v", obs)
+	}
+
+	// CronJob missing.
+	cronStop := deployCommand("STOP", "op-stop-missing-cron", 2, false)
+	cronStop.Config.Type = "CRONJOB"
+	cronStop.Config.Cron = &platformv1.CronSchedule{Schedule: "*/5 * * * *", ConcurrencyPolicy: "Forbid"}
+	emCron := newRecordingEmitter()
+	if err := executor.Deploy(ctx, cronStop, false, emCron); err != nil {
+		t.Fatalf("STOP missing CronJob must converge cleanly, got %v", err)
+	}
+	if len(emCron.observations) != 1 {
+		t.Fatalf("expected 1 STOPPED observation for missing CronJob, got %+v", emCron.observations)
+	}
+	cObs := emCron.observations[0]
+	if cObs.Kind != observationKindStopped || !cObs.CorrectGeneration || cObs.DeploymentUid != "" || cObs.CronObservation == nil || !cObs.CronObservation.Suspended {
+		t.Fatalf("unexpected STOPPED observation for missing CronJob: %+v", cObs)
+	}
+}
