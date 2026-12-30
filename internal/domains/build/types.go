@@ -75,13 +75,16 @@ const (
 // Config 的 Dockerfile 为空表示不显式指定：保存的应用配置与单次构建覆盖都允许为空，
 // 受理时按上下文根目录自动选择。Method 只在受理冻结后的配置快照中出现，保存配置时忽略。
 // 冻结后 Dockerfile 为实际使用的文件路径（相对源码归档根），Railpack 构建为空。
+// DisableCache 同样只在受理冻结后的配置快照中出现：true 表示本次构建跳过
+// BuildKit 注册表缓存（排障用），保存的应用配置永远不带该标志。
 type Config struct {
-	Dockerfile string            `json:"dockerfile"`
-	Context    string            `json:"context"`
-	Method     string            `json:"method,omitempty"`
-	Target     string            `json:"target,omitempty"`
-	Args       map[string]string `json:"args,omitempty"`
-	SecretRefs []SecretRef       `json:"secretRefs,omitempty"`
+	Dockerfile   string            `json:"dockerfile"`
+	Context      string            `json:"context"`
+	Method       string            `json:"method,omitempty"`
+	DisableCache bool              `json:"disableCache,omitempty"`
+	Target       string            `json:"target,omitempty"`
+	Args         map[string]string `json:"args,omitempty"`
+	SecretRefs   []SecretRef       `json:"secretRefs,omitempty"`
 }
 
 // EffectiveMethod 返回快照的构建方式；方式字段出现之前冻结的快照只支持 Dockerfile。
@@ -98,6 +101,8 @@ type Overrides struct {
 	Target     *string           `json:"target,omitempty"`
 	Args       map[string]string `json:"args,omitempty"`
 	SecretRefs []SecretRef       `json:"secretRefs,omitempty"`
+	// DisableCache 覆盖本次构建跳过注册表缓存；不覆盖目标仓库（产品红线）。
+	DisableCache *bool `json:"disableCache,omitempty"`
 }
 type CreateInput struct {
 	SourceSnapshotID          string    `json:"sourceSnapshotId"`
@@ -111,6 +116,8 @@ type CreateInput struct {
 	ExpectedRuntimeGeneration *int64    `json:"expectedRuntimeGeneration,omitempty"`
 	GitBranch                 string    `json:"gitBranch,omitempty"`
 	GitCommitSHA              string    `json:"gitCommitSha,omitempty"`
+	// DisableCache 跳过本次构建的 BuildKit 注册表缓存（受理时冻结进配置快照）。
+	DisableCache bool `json:"disableCache,omitempty"`
 }
 type Preview struct {
 	SourceSnapshotID      string                     `json:"sourceSnapshotId"`
@@ -186,8 +193,11 @@ type Dispatch struct {
 	Config                    Config
 	RegistryID                string
 	Repository, Tag, Platform string
-	Execution                 inventory.ExecutionSummary
-	DeadlineAt                time.Time
+	// RegistryCacheMode 是目标仓库的 BuildKit 注册表缓存模式（off/min/max）：
+	// 取 registries.cache_mode，构建快照 DisableCache=true 时强制 off。
+	RegistryCacheMode string
+	Execution         inventory.ExecutionSummary
+	DeadlineAt        time.Time
 }
 type Event struct {
 	AttemptID    string `json:"attemptId"`

@@ -132,6 +132,8 @@ func configAt(tx *gorm.DB, ws, app string, expected int64) (Config, error) {
 func (s *Service) SaveConfig(ctx context.Context, p authorization.Principal, ws, app string, expected int64, c Config) (int64, error) {
 	// 构建方式只由受理时的源码快照决定，客户端回传的值不保存。
 	c.Method = ""
+	// disable_cache 只属于单次构建覆盖，保存的应用配置永远不带该标志。
+	c.DisableCache = false
 	c, err := validateConfig(c)
 	if err != nil {
 		return 0, err
@@ -211,6 +213,11 @@ func (s *Service) prepare(tx *gorm.DB, ws, app string, in CreateInput) (Preview,
 	config, err = applyOverrides(config, in.Overrides)
 	if err != nil {
 		return fail(err)
+	}
+	// disable_cache 只作用于本次构建：请求字段与覆盖取或后冻结进配置快照；
+	// 保存的应用配置（SaveConfig）永远不带该标志。
+	if in.DisableCache || (in.Overrides.DisableCache != nil && *in.Overrides.DisableCache) {
+		config.DisableCache = true
 	}
 	config.SecretRefs, err = s.resolveSecrets(tx, ws, app, config.SecretRefs)
 	if err != nil {

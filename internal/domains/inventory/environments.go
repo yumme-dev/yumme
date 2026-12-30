@@ -723,6 +723,21 @@ func (s *Service) DeleteEnvironment(ctx context.Context, p authorization.Princip
 		if deploymentCount > 0 {
 			return fmt.Errorf("%w: 该环境仍有应用部署绑定，请先删除对应部署后再删除环境", authorization.ErrConflict)
 		}
+		// Shared variables bound to this environment (WORKSPACE/INSTANCE ×
+		// environment_id overrides) must be deleted first; deleting the
+		// environment would silently widen every variable override to the
+		// scope-wide default. Lock order matches UpsertSharedVariable
+		// (environments → shared_variables) so a concurrent upsert cannot
+		// resurrect a reference after the count check.
+		var sharedVariableCount int64
+		if err := tx.Table("shared_variables").
+			Where("environment_id = ?", row.ID).
+			Count(&sharedVariableCount).Error; err != nil {
+			return err
+		}
+		if sharedVariableCount > 0 {
+			return fmt.Errorf("%w: 该环境仍被共享变量引用，请先删除对应环境的共享变量后再删除环境", authorization.ErrConflict)
+		}
 		if err := tx.Where("environment_id = ?", row.ID).Delete(&environmentClusterRecord{}).Error; err != nil {
 			return err
 		}

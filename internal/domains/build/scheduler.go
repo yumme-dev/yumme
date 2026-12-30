@@ -8,6 +8,8 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/domains/notification"
+	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
@@ -32,12 +34,48 @@ func verifyWorker(tx *gorm.DB, w WorkerIdentity) error {
 	return nil
 }
 func saveBuild(tx *gorm.DB, b *buildRecord) error { b.Version++; return tx.Save(b).Error }
+
+// enqueueBuildFailedNotification 在调用方事务内写入 BUILD_FAILED outbox 事件
+// （transactional outbox：状态迁移与投递行同事务提交）。载荷只含脱敏的构建
+// 标识、状态、错误码与平台，绝不含凭据、令牌或带凭据的 URL。Canceled 与
+// 已是终态的收敛写不产生通知。
+func enqueueBuildFailedNotification(tx *gorm.DB, b buildRecord) error {
+	return notification.EnqueueInTx(tx, notification.Event{
+		EventType:     notification.EventBuildFailed,
+		WorkspaceID:   b.WorkspaceID,
+		ApplicationID: b.ApplicationID,
+		ClusterID:     clusterIDOf(b.ClusterID),
+		DedupKey:      "build:" + b.ID + ":failed",
+		Title:         "构建失败",
+		Summary:       "应用构建未成功结束，请查看构建日志与错误码。",
+		Fields: map[string]string{
+			"buildId":   b.ID,
+			"state":     b.State,
+			"errorCode": b.ErrorCode,
+			"platform":  b.Platform,
+		},
+	})
+}
+
+// notifyBuildFailedIfTerminal 首次进入失败终态（FAILED/TIMED_OUT/LOST）时在
+// 同一事务投递 outbox 事件；CANCELED 与从终态收敛的写入绝不通知。
+func notifyBuildFailedIfTerminal(tx *gorm.DB, b *buildRecord, previousState string) error {
+	if previousState == b.State || terminal(previousState) || (b.State != Failed && b.State != TimedOut && b.State != Lost) {
+		return nil
+	}
+	return enqueueBuildFailedNotification(tx, *b)
+}
+
 func finish(tx *gorm.DB, b *buildRecord, state, code string) error {
 	now := time.Now().UTC()
+	previousState := b.State
 	b.State = state
 	b.ErrorCode = code
 	b.FinishedAt = &now
-	return saveBuild(tx, b)
+	if err := saveBuild(tx, b); err != nil {
+		return err
+	}
+	return notifyBuildFailedIfTerminal(tx, b, previousState)
 }
 func requestStop(tx *gorm.DB, b *buildRecord, reason string) error {
 	b.DesiredState = "CANCEL"
@@ -269,6 +307,7 @@ func (s *Service) Claim(ctx context.Context, w WorkerIdentity) (Dispatch, error)
 				return slugErr
 			}
 			out = dispatch(*b, a, slug)
+			out.RegistryCacheMode = resolveRegistryCacheMode(tx, *b)
 			claimed = true
 			return nil
 		}
@@ -290,6 +329,25 @@ func workspaceSlug(tx *gorm.DB, workspaceID string) (string, error) {
 		return "", err
 	}
 	return ws.Slug, nil
+}
+
+// resolveRegistryCacheMode 解析构建的目标仓库 BuildKit 注册表缓存模式：
+// registries.cache_mode 是唯一事实来源；构建快照冻结了 DisableCache、或仓库
+// 不存在、或存储值不在 off/min/max 内时一律失败关闭为 off。调用方须持有事务。
+func resolveRegistryCacheMode(tx *gorm.DB, b buildRecord) string {
+	if b.ConfigSnapshot.DisableCache {
+		return buildrunner.CacheModeOff
+	}
+	var row struct {
+		CacheMode string `gorm:"column:cache_mode"`
+	}
+	if err := tx.Table("registries").Select("cache_mode").Where("id = ?", b.RegistryID).Take(&row).Error; err != nil {
+		return buildrunner.CacheModeOff
+	}
+	if row.CacheMode != buildrunner.CacheModeMin && row.CacheMode != buildrunner.CacheModeMax {
+		return buildrunner.CacheModeOff
+	}
+	return row.CacheMode
 }
 
 func dispatch(b buildRecord, a attemptRecord, spaceSlug string) Dispatch {
@@ -339,7 +397,9 @@ func (s *Service) PendingDispatch(ctx context.Context, w WorkerIdentity, limit i
 			if slugErr != nil {
 				return slugErr
 			}
-			out = append(out, dispatch(b, a, slug))
+			item := dispatch(b, a, slug)
+			item.RegistryCacheMode = resolveRegistryCacheMode(tx, b)
+			out = append(out, item)
 		}
 		return nil
 	})

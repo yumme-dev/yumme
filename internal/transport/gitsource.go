@@ -132,6 +132,7 @@ func (h *GitSourceHandler) TriggerGitBuild(ctx context.Context, r *connect.Reque
 		RepoURL: source.RepoURL, Branch: branch, CommitSHA: commit,
 		AutoDeploy: r.Msg.AutoDeploy, RuntimeConfigRevision: r.Msg.RuntimeConfigRevision,
 		ExpectedPolicyRevision: r.Msg.ExpectedPolicyRevision, IdempotencyKey: key,
+		DisableCache: r.Msg.GetDisableCache(),
 	})
 	if e != nil {
 		return nil, buildError(h.Log, e)

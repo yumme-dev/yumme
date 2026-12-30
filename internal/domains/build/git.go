@@ -37,6 +37,8 @@ type GitBuildInput struct {
 	RuntimeConfigRevision  int64  `json:"runtimeConfigRevision"`
 	ExpectedPolicyRevision int64  `json:"expectedPolicyRevision"`
 	IdempotencyKey         string `json:"idempotencyKey"`
+	// DisableCache 跳过本次构建的 BuildKit 注册表缓存（受理时冻结进配置快照）。
+	DisableCache bool `json:"disableCache,omitempty"`
 }
 
 // validateOptionalGitProvenance validates optional Git branch and commit SHA
@@ -188,6 +190,10 @@ func (s *Service) CreateGitBuild(ctx context.Context, p authorization.Principal,
 		// Dockerfile the worker detects Dockerfile vs Railpack after cloning,
 		// so the frozen method stays empty here (never pre-set to RAILPACK).
 		config = resolveGitMethod(config)
+		// disable_cache 只作用于本次构建，受理时冻结进配置快照。
+		if in.DisableCache {
+			config.DisableCache = true
+		}
 		config, err = validateConfig(config)
 		if err != nil {
 			return err

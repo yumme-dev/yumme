@@ -17,6 +17,7 @@ import (
 	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/infra/buildrunner"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
 	"github.com/yumme-dev/yumme/internal/infra/kubeexec"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
@@ -348,22 +349,29 @@ func (e *Executor) buildTask(command *platformv1.WorkerBuildCommand) (kube.Build
 	default:
 		return kube.BuildTask{}, fmt.Errorf("workerexec: 未知构建方式 %q", command.BuildMethod)
 	}
+	// 注册表缓存模式失败关闭：未知值直接拒绝下发，绝不安默为 off 偷偷改语义。
+	switch command.GetRegistryCacheMode() {
+	case "", buildrunner.CacheModeOff, buildrunner.CacheModeMin, buildrunner.CacheModeMax:
+	default:
+		return kube.BuildTask{}, fmt.Errorf("workerexec: 不支持的注册表缓存模式 %q", command.GetRegistryCacheMode())
+	}
 	task := kube.BuildTask{
-		AttemptID:     command.AttemptId,
-		JobName:       command.StableJobName,
-		StableJobName: command.StableJobName,
-		WorkspaceID:   command.WorkspaceId,
-		ApplicationID: command.ApplicationId,
-		SpaceSlug:     command.SpaceSlug,
-		Node:          e.options.Node,
-		Platform:      command.Platform,
-		Dockerfile:    command.Dockerfile,
-		Context:       command.ContextPath,
-		Target:        command.Target,
-		Method:        method,
-		BuildArgs:     command.BuildArgs,
-		ImageTag:      command.Repository + ":" + command.Tag,
-		JobUID:        types.UID(command.JobUid),
+		AttemptID:         command.AttemptId,
+		JobName:           command.StableJobName,
+		StableJobName:     command.StableJobName,
+		WorkspaceID:       command.WorkspaceId,
+		ApplicationID:     command.ApplicationId,
+		SpaceSlug:         command.SpaceSlug,
+		Node:              e.options.Node,
+		Platform:          command.Platform,
+		Dockerfile:        command.Dockerfile,
+		Context:           command.ContextPath,
+		Target:            command.Target,
+		Method:            method,
+		RegistryCacheMode: command.GetRegistryCacheMode(),
+		BuildArgs:         command.BuildArgs,
+		ImageTag:          command.Repository + ":" + command.Tag,
+		JobUID:            types.UID(command.JobUid),
 		// JobUid 非空说明控制面 attempt 已持久化该 UID（此前 ACCEPTED 已被确认）；
 		// kube 适配器据此在 Job 消失时拒绝补跑。
 		Acknowledged: command.JobUid != "",

@@ -187,6 +187,7 @@ func (s *Service) ApplyEvent(ctx context.Context, w WorkerIdentity, e Event) (Ac
 					return authorization.ErrConflict
 				}
 			}
+			previousState := b.State
 			switch e.Kind {
 			case "ACCEPTED":
 				if b.State == Reconciling && b.DesiredState == "RUN" {
@@ -248,6 +249,11 @@ func (s *Service) ApplyEvent(ctx context.Context, w WorkerIdentity, e Event) (Ac
 				b.FinishedAt = &now
 			}
 			if err := saveBuild(tx, &b); err != nil {
+				return err
+			}
+			// 首次进入 FAILED/TIMED_OUT 终态时在同一事务投递 outbox 事件；
+			// CANCELED 与已终态的迟到事件绝不通知。
+			if err := notifyBuildFailedIfTerminal(tx, &b, previousState); err != nil {
 				return err
 			}
 		}
@@ -380,6 +386,14 @@ func (s *Service) VerifyArtifact(ctx context.Context, id string, v ArtifactVerif
 		}
 		if err := tx.Model(&current).Updates(updates).Error; err != nil {
 			return err
+		}
+		if !valid {
+			// 核验失败属于构建失败终态：在同一事务内投递 outbox 事件。
+			current.State = Failed
+			current.ErrorCode = "ARTIFACT_VERIFICATION_FAILED"
+			if err := enqueueBuildFailedNotification(tx, current); err != nil {
+				return err
+			}
 		}
 		return audit.Record(tx, current.ActorID, "build.artifact.verify", "build", current.ID, &current.WorkspaceID, &current.ApplicationID)
 	})

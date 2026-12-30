@@ -102,6 +102,19 @@ func TestRunBootstrapClusterIdempotent(t *testing.T) {
 		t.Fatalf("首次 bootstrap-cluster 返回不完整: %+v", first)
 	}
 
+	// 内置私有仓库固化为 BUILTIN（is_builtin=true，不可删除），缓存模式默认 off。
+	var seeded struct {
+		Provider  string `gorm:"column:provider"`
+		IsBuiltin bool   `gorm:"column:is_builtin"`
+		CacheMode string `gorm:"column:cache_mode"`
+	}
+	if err := db.Table("registries").Select("provider", "is_builtin", "cache_mode").Where("id = ?", first.RegistryID).Take(&seeded).Error; err != nil {
+		t.Fatal(err)
+	}
+	if seeded.Provider != "BUILTIN" || !seeded.IsBuiltin || seeded.CacheMode != "off" {
+		t.Fatalf("内置仓库元数据不符: %+v", seeded)
+	}
+
 	// 重复执行必须幂等复用同一节点、仓库、策略与工作空间，不创建重复记录。
 	second, err := runBootstrapClusterWithDB(ctx, db, in)
 	if err != nil {
