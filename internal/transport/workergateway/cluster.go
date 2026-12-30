@@ -3,6 +3,7 @@ package workergateway
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -17,6 +18,33 @@ const (
 	maxMachineBuildConfigWaitersPerSession = 8
 	machineBuildConfigWaitTimeout          = 10 * time.Second
 )
+
+// validateClusterMachineUsage rejects structurally invalid node usage: NaN/Inf
+// CPU utilization, out-of-range percentages, negative memory/disk/network
+// counters, and a non-empty SampledAt that is not a valid RFC3339 timestamp
+// (empty SampledAt stays legal so live snapshots may omit it). Shared by
+// storeClusterMachines and IngestNodeMetricBatch so heartbeat-attached usage
+// and ingested node metric batches obey one identical contract.
+func validateClusterMachineUsage(u *platformv1.ClusterMachineUsage) bool {
+	if u == nil {
+		return false
+	}
+	cpu := u.GetCpuUtilization()
+	if math.IsNaN(cpu) || math.IsInf(cpu, 0) || cpu < 0 || cpu > 100 {
+		return false
+	}
+	if u.GetMemoryUsedBytes() < 0 || u.GetMemoryCapacityBytes() < 0 ||
+		u.GetDiskUsedBytes() < 0 || u.GetDiskCapacityBytes() < 0 ||
+		u.GetNetworkRxBytesPerSec() < 0 || u.GetNetworkTxBytesPerSec() < 0 {
+		return false
+	}
+	if sampledAt := u.GetSampledAt(); sampledAt != "" {
+		if _, err := time.Parse(time.RFC3339, sampledAt); err != nil {
+			return false
+		}
+	}
+	return true
+}
 
 func (g *Gateway) storeClusterMachines(s *session, uid string, report *platformv1.ClusterMachinesReport) {
 	g.mu.Lock()
@@ -40,6 +68,12 @@ func (g *Gateway) storeClusterMachines(s *session, uid string, report *platformv
 		seen := make(map[string]bool, len(report.Machines))
 		for _, node := range report.Machines {
 			if node.GetUid() == "" || len(node.Uid) > 256 || seen[node.Uid] || node.Name == "" || len(node.Name) > 253 || len(node.Os) > 32 || len(node.Arch) > 32 || len(node.KubeletVersion) > 100 {
+				return
+			}
+			// Live node usage must stay inside the physical envelope: NaN/Inf
+			// rates, negative counters, or a corrupt timestamp would poison the
+			// cached snapshot the console trend charts read.
+			if node.Usage != nil && !validateClusterMachineUsage(node.Usage) {
 				return
 			}
 			// Build facts must stay inside the shared buildconcurrency bounds:

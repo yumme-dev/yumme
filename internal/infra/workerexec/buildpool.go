@@ -48,6 +48,12 @@ type BuildBackend struct {
 	NodeName string
 	Addr     string
 	Arch     string
+	// NodeUID is the Kubernetes node UID of the discovered backend node; it
+	// binds every destructive single-machine decision (cache pruning) to the
+	// exact cluster node the control plane saw. Empty on the static fallback
+	// backend and on discovered pods whose node row was missing at discovery
+	// time — both are refused for single-machine pruning.
+	NodeUID  string
 	Capacity int
 	Active   int
 	Ready    bool
@@ -55,6 +61,12 @@ type BuildBackend struct {
 	// from a DaemonSet pod); unexported on purpose — routing policy only.
 	isFallback bool
 }
+
+// IsFallback reports whether this backend is the single static endpoint from
+// the installation configuration instead of a DaemonSet-discovered node
+// daemon. Static endpoints carry no verifiable node UID binding, so callers
+// must refuse them for per-node destructive operations.
+func (b BuildBackend) IsFallback() bool { return b.isFallback }
 
 // BuildPoolOptions carries everything the pool needs from the worker
 // assembly; nothing is read from the environment.
@@ -94,6 +106,11 @@ type BuildPool struct {
 	activeByNode     map[string]int
 	lastBackendByApp map[string]string
 	lastRefresh      time.Time
+	// lastRefreshOK records whether the last Refresh finished with a
+	// successful discovery; a stale snapshot kept after a failed discovery
+	// still serves Acquire routing but must fail closed for destructive
+	// per-node operations that need a verified-fresh NodeUID binding.
+	lastRefreshOK bool
 }
 
 // NewBuildPool assembles a pool; it starts empty and refreshes lazily on the
@@ -130,6 +147,7 @@ func (p *BuildPool) Refresh(ctx context.Context) {
 		p.applySnapshotLocked([]BuildBackend{newFallbackBackend(p.options, 1)})
 	}
 	p.lastRefresh = time.Now()
+	p.lastRefreshOK = ok
 }
 
 // Acquire reserves one build slot on a backend chosen by cache-aware sticky
@@ -250,6 +268,25 @@ func (p *BuildPool) ReadyBackends(ctx context.Context) []BuildBackend {
 	p.Refresh(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.readySnapshotLocked()
+}
+
+// ReadyBackendsFresh refreshes the snapshot like ReadyBackends and additionally
+// reports whether that snapshot comes from a successful discovery. Destructive
+// per-node operations (BuildKit cache pruning) must refuse the result when
+// fresh=false: a snapshot kept from before a failed discovery carries stale
+// NodeUID bindings that could target a same-name node replacement. Safe for
+// concurrent use.
+func (p *BuildPool) ReadyBackendsFresh(ctx context.Context) ([]BuildBackend, bool) {
+	p.Refresh(ctx)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.readySnapshotLocked(), p.lastRefreshOK
+}
+
+// readySnapshotLocked copies the Ready backends in sorted node-name order;
+// callers must hold p.mu.
+func (p *BuildPool) readySnapshotLocked() []BuildBackend {
 	ready := p.readyBackendsLocked()
 	snapshot := make([]BuildBackend, 0, len(ready))
 	for _, backend := range ready {
@@ -439,7 +476,11 @@ func (p *BuildPool) discover(ctx context.Context) ([]BuildBackend, bool) {
 	}
 	nodes, err := p.options.Client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
-		nodes = &corev1.NodeList{}
+		// Fail closed once Ready pods exist: without the node list we cannot
+		// bind NodeUID to the backends, and a nil-UID backend must never reach
+		// destructive per-node operations. The caller keeps the previous
+		// snapshot and flags the refresh as failed (ReadyBackendsFresh).
+		return nil, false
 	}
 	nodeByName := make(map[string]corev1.Node, len(nodes.Items))
 	for i := range nodes.Items {
@@ -451,8 +492,10 @@ func (p *BuildPool) discover(ctx context.Context) ([]BuildBackend, bool) {
 		pod := &ready[i]
 		capacity := 1
 		arch := ""
+		var nodeUID string
 		if node, found := nodeByName[pod.Spec.NodeName]; found {
 			_, _, _, capacity = ParseNodeBuildConfig(node)
+			nodeUID = string(node.UID)
 			// Multi-arch routing facts: prefer the stable well-known label,
 			// then the node's reported architecture, then this worker's own arch
 			// when the API omits both.
@@ -478,6 +521,7 @@ func (p *BuildPool) discover(ctx context.Context) ([]BuildBackend, bool) {
 		backends = append(backends, BuildBackend{
 			NodeName: pod.Spec.NodeName,
 			Addr:     "tcp://" + net.JoinHostPort(pod.Status.PodIP, buildkitPort),
+			NodeUID:  nodeUID,
 			Arch:     arch,
 			Capacity: capacity,
 			Ready:    true,
