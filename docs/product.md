@@ -11,7 +11,7 @@ Yumme 面向需要把应用部署到自有集群的开发者和可信团队，�
 - 全局管理员管理 `BUILTIN` 与外部 OCI 镜像仓库，并通过环境绑定决定目标；支持 Docker Hub、GHCR 认证以及不携带认证的跨主机 blob 重定向。`registries.cache_mode` 为 `off`、`min` 或 `max`，默认 `off`。应用、构建、CLI 和 MCP 不能切换目标仓库，只能以 `disable_cache` 关闭缓存。Dockerfile 与 Railpack 均支持 BuildKit Registry Cache，缓存引用为 `<repo>:buildcache-<arch>`。
 - 第四种运行类型 `CRONJOB` 支持定时及按需触发。Pre-deploy Hook 使用两阶段屏障，每次操作最多授权一个 Job UID；用户迁移脚本仍须幂等，可使用 `YUMME_OPERATION_ID`。
 - 共享变量支持 `INSTANCE`、`WORKSPACE` 与环境覆盖；从低到高依次为实例、实例环境、空间、空间环境、应用五层。消费者使用显式允许列表，不默认授予全部；支持 `${{app.KEY}}` 与 `${{app:slot.KEY}}` 跨应用引用，预览不泄露未授权资源的存在，发布冻结解析后的环境快照。
-- 本地账号支持纯 TOTP 双因素认证，不设恢复码表。全局管理员可在浏览器通过 `ResetUserTOTP` 应急重置，维护方可用 `yumme-server admin reset-totp`；2FA 严格排除 MCP。
+- `/platform/users` 的浏览器应急重置 `ResetUserTOTP` 要求全局管理员重新输入自己的密码，禁止重置自身；自身可在 `/account` 关闭两步验证，唯一管理员被锁定时使用 `yumme-server admin reset-totp`。2FA 不向 MCP 暴露。
 - MCP 覆盖适用业务接口，但排除 2FA 和 `RevealApplicationConnection`。CLI 支持 `--output table`、`template`、`backup`、`git`、`var`、`exec`、`tunnel`，隧道严格只绑定回环地址。OpenAPI 3.1.0 位于 `/api/openapi.json`，严格 CSP 文档页位于 `/platform/api-docs`。
 - `join-cluster.sh` 支持 `auto`、`fresh-k3s`、`existing-k3s`、`existing-k8s` 四种接入模式。
 

@@ -16,7 +16,7 @@ export default defineConfig({
     {
       name: "chromium",
       use: { browserName: "chromium" },
-      testIgnore: [/admin-settings-oidc\.spec\.ts/, /environments-deployments\.spec\.ts/],
+      testIgnore: [/admin-settings-oidc\.spec\.ts/, /environments-deployments\.spec\.ts/, /v040-.*\.spec\.ts/],
     },
     // Toggles global OAuth/OIDC runtime settings and restores defaults before the next stage.
     {
@@ -31,6 +31,12 @@ export default defineConfig({
       use: { browserName: "chromium" },
       testMatch: /environments-deployments\.spec\.ts/,
       dependencies: ["chromium-global-settings"],
+    },
+    {
+      name: "chromium-v040",
+      use: { browserName: "chromium", extraHTTPHeaders: { "X-Forwarded-For": "198.51.100.40" } },
+      testMatch: /v040-.*\.spec\.ts/,
+      dependencies: ["chromium-environments"],
     },
   ],
 });

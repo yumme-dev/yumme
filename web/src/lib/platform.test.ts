@@ -200,3 +200,34 @@ describe("CSRF 静默恢复与主动刷新", () => {
     }
   });
 });
+
+describe("credential and session errors", () => {
+  it.each([
+    { retry: false, credentials: true },
+    { retry: false, credentials: false },
+    { retry: true, credentials: false },
+    { retry: true, credentials: true },
+  ])("preserves the session only for credential errors: $retry $credentials", async ({ retry, credentials }) => {
+    let csrfCount = 0;
+    let rpcCount = 0;
+    const expired = vi.fn();
+    window.addEventListener("yumme:session-expired", expired);
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/auth/csrf") return new Response(JSON.stringify({ csrfToken: `token-${++csrfCount}` }), { headers: { "Content-Type": "application/json" } });
+      rpcCount++;
+      if (retry && rpcCount === 1) return new Response('{"code":"permission_denied","message":"csrf"}', { status: 403, headers: { "Content-Type": "application/json", "X-Yumme-Error": "csrf_invalid" } });
+      if (rpcCount > (retry ? 2 : 1)) return jsonResponse(GetSessionResponseSchema, {});
+      return new Response('{"code":"unauthenticated","message":"凭证无效"}', { status: 401, headers: { "Content-Type": "application/json", ...(credentials ? { "X-Yumme-Error": "invalid_credentials" } : {}) } });
+    });
+    try {
+      const client = createPlatformConnection(fetcher);
+      let failure: unknown;
+      try { await client.identity.getSession({}); } catch (error) { failure = error; }
+      expect(failure).toBeInstanceOf(ConnectError);
+      expect(errorMessage(failure)).toBe(credentials ? "凭证无效" : "会话已过期，请重新登录。");
+      expect(expired).toHaveBeenCalledTimes(credentials ? 0 : 1);
+      await client.identity.getSession({});
+      expect(csrfCount).toBe((retry ? 2 : 1) + (credentials ? 0 : 1));
+    } finally { window.removeEventListener("yumme:session-expired", expired); }
+  });
+});

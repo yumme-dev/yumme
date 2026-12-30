@@ -370,6 +370,10 @@ function Workspaces() {
 
 function Users() {
   const externalLogin = useExternalLogin();
+  const [resetTarget, setResetTarget] = useState<User>();
+  const [resetPassword, setResetPassword] = useState("");
+  const [resetError, setResetError] = useState("");
+  const [resetPending, setResetPending] = useState(false);
   const [bindingUser, setBindingUser] = useState<{ id: string; username: string }>();
   const [editingUser, setEditingUser] = useState<User>();
   const [draftAdmin, setDraftAdmin] = useState(false);
@@ -456,6 +460,16 @@ function Users() {
 
   return (
     <div className="stack">
+      <Dialog open={!!resetTarget} onOpenChange={(open) => { if (!open && !resetPending) { setResetTarget(undefined); setResetPassword(""); setResetError(""); } }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>重置 2FA</DialogTitle><DialogDescription>重置 {resetTarget?.username} 的 2FA 将移除 TOTP，并立即使其所有会话和 PAT 失效。</DialogDescription></DialogHeader>
+          <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (!resetTarget || resetPending) return; if (!resetPassword) { setResetError("请输入管理员密码。"); return; } void (async () => { setResetPending(true); setResetError(""); try { await platform.identity.resetUserTOTP({ userId: resetTarget.id, password: resetPassword }); setResetPassword(""); setResetTarget(undefined); toast.success("2FA 已重置。"); await refresh(); } catch (error) { setResetError(errorMessage(error)); } finally { setResetPending(false); } })(); }}>
+            <Label htmlFor="reset-totp-password">管理员密码</Label><Input id="reset-totp-password" type="password" autoComplete="current-password" value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} />
+            {resetError && <Notice tone="error">{resetError}</Notice>}
+            <DialogFooter><Button type="submit" disabled={resetPending}>确认</Button></DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 max-w-2xl">
           <h2 className="text-lg font-semibold">用户与安全</h2>
@@ -777,22 +791,11 @@ function Users() {
                             绑定团队身份
                           </Button>
                         )}
-                        <ConfirmAction
-                          label="重置 2FA"
-                          disabled={!user.totpEnabled || user.status !== "ACTIVE"}
-                          destructive
-                          description={`重置 ${user.username} 的 2FA 将移除 TOTP，并立即使其会话和 PAT 失效。`}
-                          onConfirm={async () => {
-                            await platform.identity.resetUserTOTP({ userId: user.id });
-                            if (user.id === current.id) {
-                              await client.cancelQueries();
-                              client.clear();
-                              window.location.assign("/login");
-                            } else {
-                              await refresh();
-                            }
-                          }}
-                        />
+                        {user.id === current.id && user.totpEnabled ? (
+                          <Tooltip><TooltipTrigger asChild><span tabIndex={0}><Button size="sm" disabled>重置 2FA</Button></span></TooltipTrigger><TooltipContent>请前往 /account 关闭自己的两步验证。</TooltipContent></Tooltip>
+                        ) : (
+                          <Button size="sm" variant="destructive" disabled={!user.totpEnabled || user.status !== "ACTIVE" || user.id === current.id} onClick={() => setResetTarget(user)}>重置 2FA</Button>
+                        )}
                         <ConfirmAction
                           label="重置密码"
                           disabled={user.status !== "ACTIVE"}

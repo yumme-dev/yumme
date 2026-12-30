@@ -9,7 +9,8 @@
 - 新增 `NotificationService`、`StorageTargetService`、`SharedVariableService`；构建、部署、Git 源、身份、清单、运行配置、备份和 worker 协议扩展对应能力。`WorkerGateway` 不进入 OpenAPI；`internal/lib/openapi` 使用纯 Go 生成 OpenAPI 3.1.0。
 - `internal/lib/netguard` 默认允许公网 HTTPS，按 storage、notification、smtp、registry 用途隔离私网允许列表。备份流式 AEAD 以 64 KiB 分块，下载采用一块预读。
 - Hook 两阶段屏障状态为 `PREPARED → ARMED → RUNNING → SUCCEEDED`，以 `yumme.dev/workload-role` 隔离工作负载；每次操作最多授权一个 Job UID，脚本须自行幂等。
-- `tunnelproto` 与 Redis Streams 中继使用 AES-256-GCM；TOTP 实现 RFC 6238/4226，MFA challenge 通过 Redis Lua 原子处理。
+- `tunnelproto` 与 Redis Streams 中继使用 AES-256-GCM；TOTP 实现 RFC 6238/4226，MFA challenge 通过 Redis Lua 原子处理。Connect 凭据错误通过 `X-Yumme-Error: invalid_credentials` 与会话失效区分，客户端可保留会话并允许重试。
+- `/platform/users` 的浏览器应急重置 `ResetUserTOTP` 要求全局管理员重新输入自己的密码，禁止重置自身；自身可在 `/account` 关闭两步验证，唯一管理员被锁定时使用 `yumme-server admin reset-totp`。2FA 不向 MCP 暴露。
 
 ## 1. 进程与代码分层
 
