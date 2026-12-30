@@ -316,6 +316,11 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		if err = tx.Create(&release).Error; err != nil {
 			return err
 		}
+		if s.frozenConfigs != nil {
+			if _, err = s.frozenConfigs.ResolveAndFreezeWithPrincipal(tx, current, release.ID, workspaceID, applicationID, targetEnv.ID, tgtDeploy, targetConfigRev); err != nil {
+				return err
+			}
+		}
 		op, err := newOperation(tx, &targetState, release, current.UserID, Deploy, idempAction, input.IdempotencyKey, hash, nil)
 		if err != nil {
 			return err

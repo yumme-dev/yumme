@@ -10,6 +10,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/notification"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
@@ -130,7 +131,7 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 					return authorization.ErrConflict
 				}
 			}
-			material, err = s.materializeForSlot(tx, op.WorkspaceID, op.ApplicationID, op.EnvironmentID, op.DeploymentName, release.RuntimeConfigRevision)
+			material, err = s.readFrozenOrMaterialize(tx, release)
 			if err != nil {
 				return err
 			}
@@ -150,7 +151,16 @@ func (s *Service) ClaimPending(ctx context.Context, worker WorkerIdentity) (Disp
 		if envSlug == "" {
 			return authorization.ErrNotFound
 		}
-		result = Dispatch{WorkspaceID: op.WorkspaceID, ApplicationID: op.ApplicationID, EnvironmentID: op.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: naming.NormalizeDeploymentSlug(op.DeploymentName), SpaceSlug: spaceSlug, AppName: appName, OperationID: op.ID, ReleaseID: release.ID, Action: op.Action, Generation: op.Generation, NextEventSeq: op.EventSeq + 1, Placement: release.PlacementSnapshot, Artifact: releaseView(release).Artifact, Config: material, Domains: release.Domains}
+		result = Dispatch{WorkspaceID: op.WorkspaceID, ApplicationID: op.ApplicationID, EnvironmentID: op.EnvironmentID, EnvironmentSlug: envSlug, DeploymentID: op.DeploymentID, DeploymentName: naming.NormalizeDeploymentSlug(op.DeploymentName), SpaceSlug: spaceSlug, AppName: appName, OperationID: op.ID, ReleaseID: release.ID, Action: op.Action, Generation: op.Generation, NextEventSeq: op.EventSeq + 1, Placement: release.PlacementSnapshot, Artifact: releaseView(release).Artifact, Config: material, Domains: release.Domains}
+		if op.Action == Deploy && material.View.PreDeployHook != nil && material.View.Type != runtimeconfig.TypeCronJob {
+			switch op.HookState {
+			case HookStateArmed, HookStateRunning:
+				result.AuthorizedHookJobUID = op.HookJobUID
+				result.SkipPreDeployHook = false
+			case HookStateSucceeded:
+				result.SkipPreDeployHook = true
+			}
+		}
 		// 入口 TLS 是实例级运行设施的当下事实，不冻结进发布：证书轮换不应要求
 		// 重新发布。领取时按 release.Domains 查 application_domain_claims 当前绑定，
 		// 全部域名绑定同一非空 Secret 才下发 HTTPS；存在未绑定或绑定不一致时
@@ -303,7 +313,7 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 		}
 		return result, err
 	}
-	material, err := s.materializeForSlot(tx, candidate.WorkspaceID, candidate.ApplicationID, candidate.EnvironmentID, candidate.DeploymentName, release.RuntimeConfigRevision)
+	material, err := s.readFrozenOrMaterialize(tx, release)
 	if err != nil {
 		return result, err
 	}
@@ -325,12 +335,17 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 	if envSlug == "" || release.DeploymentID != candidate.DeploymentID {
 		return result, authorization.ErrNotFound
 	}
-	result = Dispatch{WorkspaceID: candidate.WorkspaceID, ApplicationID: candidate.ApplicationID, EnvironmentID: candidate.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: naming.NormalizeDeploymentSlug(candidate.DeploymentName), SpaceSlug: spaceSlug, AppName: appName, OperationID: op.ID, ReleaseID: release.ID, Action: Reconcile, Generation: op.Generation, NextEventSeq: op.EventSeq + 1, Placement: release.PlacementSnapshot, Artifact: releaseView(release).Artifact, Config: material, Domains: release.Domains, TLS: tls}
+	result = Dispatch{WorkspaceID: candidate.WorkspaceID, ApplicationID: candidate.ApplicationID, EnvironmentID: candidate.EnvironmentID, EnvironmentSlug: envSlug, DeploymentID: candidate.DeploymentID, DeploymentName: naming.NormalizeDeploymentSlug(candidate.DeploymentName), SpaceSlug: spaceSlug, AppName: appName, OperationID: op.ID, ReleaseID: release.ID, Action: Reconcile, Generation: op.Generation, NextEventSeq: op.EventSeq + 1, Placement: release.PlacementSnapshot, Artifact: releaseView(release).Artifact, Config: material, Domains: release.Domains, TLS: tls}
 	return result, nil
 }
 
 func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, event Observation) (Ack, error) {
-	if event.Generation < 1 || event.Seq < 1 || event.CollectedAt.IsZero() || event.CollectedAt.After(time.Now().Add(30*time.Second)) || time.Since(event.CollectedAt) > 5*time.Minute || len(event.DeploymentUID) > 256 || len(event.PodUID) > 256 || len(event.ClusterUID) > 256 || event.Replicas < 0 || event.ReadyReplicas < 0 || event.Replicas > 1000 || event.ReadyReplicas > 1000 {
+	if event.Generation < 1 || event.Seq < 1 || event.CollectedAt.IsZero() || event.CollectedAt.After(time.Now().Add(30*time.Second)) || time.Since(event.CollectedAt) > 5*time.Minute || len(event.DeploymentUID) > 256 || len(event.PodUID) > 256 || len(event.ClusterUID) > 256 || len(event.HookJobUID) > 256 || event.Replicas < 0 || event.ReadyReplicas < 0 || event.Replicas > 1000 || event.ReadyReplicas > 1000 {
+		return Ack{}, authorization.ErrInvalid
+	}
+	switch event.HookPhase {
+	case "", HookPhasePrepared, HookPhaseRunning, HookPhaseSucceeded, HookPhaseFailed:
+	default:
 		return Ack{}, authorization.ErrInvalid
 	}
 	switch event.Kind {
@@ -470,7 +485,13 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			case event.Kind == "LOST":
 				state.ObservedState = Unknown
 			case op.Action == Stop:
-				if event.Kind == "STOPPED" && event.CorrectGeneration && event.DeploymentUID != "" && event.Replicas == 0 && event.ReadyReplicas == 0 && event.OldPodsGone {
+				if release.PlacementSnapshot.RuntimeType == runtimeconfig.TypeCronJob {
+					if event.Kind == "STOPPED" && event.CorrectGeneration && event.DeploymentUID != "" && (event.CronObservation == nil || event.CronObservation.Suspended) && event.Replicas == 0 && event.ReadyReplicas == 0 {
+						state.ObservedState = Stopped
+					} else {
+						state.ObservedState = Unknown
+					}
+				} else if event.Kind == "STOPPED" && event.CorrectGeneration && event.DeploymentUID != "" && event.Replicas == 0 && event.ReadyReplicas == 0 && event.OldPodsGone {
 					state.ObservedState = Stopped
 				} else {
 					state.ObservedState = Unknown
@@ -495,14 +516,121 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			ack = Ack{Seq: event.Seq, State: op.State}
 			return nil
 		}
+		hookFailed := false
+		if event.HookPhase != "" && event.Kind != "LOST" && event.Kind != "STOPPED" {
+			if op.Action != Deploy {
+				return authorization.ErrConflict
+			}
+			switch event.HookPhase {
+			case HookPhasePrepared:
+				if event.HookJobUID == "" {
+					return authorization.ErrInvalid
+				}
+				if op.HookState != HookStateNone {
+					if op.HookState == HookStateArmed && op.HookJobUID == event.HookJobUID {
+						break
+					}
+					return authorization.ErrConflict
+				}
+				op.HookState = HookStateArmed
+				op.HookJobUID = event.HookJobUID
+				op.State = Applying
+				if err = tx.Save(&op).Error; err != nil {
+					return err
+				}
+				if err = tx.Model(&op).Update("next_dispatch_at", gorm.Expr("NOW()")).Error; err != nil {
+					return err
+				}
+				if err = tx.Save(&state).Error; err != nil {
+					return err
+				}
+				if err := captureEvent(); err != nil {
+					return err
+				}
+				ack = Ack{Seq: event.Seq, State: op.State}
+				return nil
+			case HookPhaseRunning:
+				if event.HookJobUID == "" || op.HookJobUID != event.HookJobUID || (op.HookState != HookStateArmed && op.HookState != HookStateRunning) {
+					return authorization.ErrConflict
+				}
+				op.HookState = HookStateRunning
+				op.State = Applying
+				if err = tx.Save(&op).Error; err != nil {
+					return err
+				}
+				if err = tx.Save(&state).Error; err != nil {
+					return err
+				}
+				if err := captureEvent(); err != nil {
+					return err
+				}
+				ack = Ack{Seq: event.Seq, State: op.State}
+				return nil
+			case HookPhaseSucceeded:
+				if event.HookJobUID == "" || op.HookJobUID != event.HookJobUID || (op.HookState != HookStateArmed && op.HookState != HookStateRunning && op.HookState != HookStateSucceeded) {
+					return authorization.ErrConflict
+				}
+				op.HookState = HookStateSucceeded
+				op.State = Applying
+				if err = tx.Save(&op).Error; err != nil {
+					return err
+				}
+				if err = tx.Save(&state).Error; err != nil {
+					return err
+				}
+				if err := captureEvent(); err != nil {
+					return err
+				}
+				ack = Ack{Seq: event.Seq, State: op.State}
+				return nil
+			case HookPhaseFailed:
+				hookFailed = true
+			}
+		}
 		switch event.Kind {
 		case "LOST":
+			notifyLost := op.State != Reconciling
 			op.State = Reconciling
 			state.ObservedState = Unknown
+			if notifyLost {
+				if err = notification.EnqueueInTx(tx, notification.Event{
+					EventType:     notification.EventDeployFailed,
+					WorkspaceID:   op.WorkspaceID,
+					ApplicationID: op.ApplicationID,
+					ClusterID:     release.PlacementSnapshot.ClusterID,
+					DedupKey:      "deploy:" + op.ID + ":LOST",
+					Title:         "部署失联",
+					Summary:       fmt.Sprintf("部署操作 %s 丢失目标工作负载", op.ID),
+					Fields: map[string]string{
+						"operation_id":    op.ID,
+						"release_id":      op.ReleaseID,
+						"deployment_name": op.DeploymentName,
+						"action":          op.Action,
+						"state":           "LOST",
+					},
+				}); err != nil {
+					return err
+				}
+			}
 		case "FAILED":
 			op.ErrorCode = event.ErrorCode
+			if isHookErrorCode(op.ErrorCode) {
+				hookFailed = true
+			}
 			if op.ErrorCode == "" {
-				op.ErrorCode = "DEPLOYMENT_FAILED"
+				if hookFailed {
+					op.ErrorCode = HookErrorCodeFailed
+				} else {
+					op.ErrorCode = "DEPLOYMENT_FAILED"
+				}
+			}
+			if hookFailed {
+				if op.HookJobUID == "" && event.HookJobUID != "" {
+					op.HookJobUID = event.HookJobUID
+				}
+				if op.HookJobUID != "" {
+					op.HookState = HookStateFailed
+				}
 			}
 			if err = finish(tx, &state, &op, Failed); err != nil {
 				return err
@@ -513,7 +641,11 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				state.ObservedState = Unknown
 			}
 		case "STOPPED":
-			if op.Action != Stop || state.DesiredState != "STOP" || !event.CorrectGeneration || event.DeploymentUID == "" || event.Replicas != 0 || event.ReadyReplicas != 0 || !event.OldPodsGone {
+			if release.PlacementSnapshot.RuntimeType == runtimeconfig.TypeCronJob {
+				if op.Action != Stop || state.DesiredState != "STOP" || !event.CorrectGeneration || event.DeploymentUID == "" || (event.CronObservation != nil && !event.CronObservation.Suspended) || event.Replicas != 0 || event.ReadyReplicas != 0 {
+					return invalid("定时任务停止缺少暂停证据")
+				}
+			} else if op.Action != Stop || state.DesiredState != "STOP" || !event.CorrectGeneration || event.DeploymentUID == "" || event.Replicas != 0 || event.ReadyReplicas != 0 || !event.OldPodsGone {
 				return invalid("停止缺少副本归零或旧实例退出证据")
 			}
 			state.ObservedState = Stopped
@@ -521,6 +653,26 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				return err
 			}
 		default:
+			if hookFailed {
+				op.ErrorCode = event.ErrorCode
+				if op.ErrorCode == "" {
+					op.ErrorCode = HookErrorCodeFailed
+				}
+				if op.HookJobUID == "" && event.HookJobUID != "" {
+					op.HookJobUID = event.HookJobUID
+				}
+				if op.HookJobUID != "" {
+					op.HookState = HookStateFailed
+				}
+				if err = finish(tx, &state, &op, Failed); err != nil {
+					return err
+				}
+				state.ObservedState = "UNHEALTHY"
+				if state.ServingReleaseID != nil {
+					state.ObservedState = Unknown
+				}
+				break
+			}
 			if op.Action == Stop {
 				op.State = Applying
 				state.ObservedState = "STOPPING"
@@ -542,7 +694,7 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 		if err = tx.Save(&state).Error; err != nil {
 			return err
 		}
-		if event.Kind == "FAILED" && release.AutoRecoveryEnabled && release.PreviousServingID != nil && (op.Action == Deploy || op.Action == Rollback) {
+		if (event.Kind == "FAILED" || hookFailed) && !hookFailed && !isHookErrorCode(op.ErrorCode) && release.AutoRecoveryEnabled && release.PreviousServingID != nil && (op.Action == Deploy || op.Action == Rollback) {
 			if err = s.scheduleRecovery(tx, &state, op, release); err != nil {
 				return err
 			}
@@ -573,7 +725,14 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 // HTTP and TCP deployments: both back a Kubernetes Service whose endpoints
 // must exist. Only WORKER (no Service) skips the endpoint check. The replica
 // evidence must match the frozen release's replica count (0 normalizes to 1).
+func isHookErrorCode(code string) bool {
+	return code == HookErrorCodeFailed || code == HookErrorCodeTimeout || code == HookErrorCodeOutcomeUnknown
+}
+
 func observationReady(event Observation, release releaseRecord) bool {
+	if release.PlacementSnapshot.RuntimeType == runtimeconfig.TypeCronJob {
+		return event.Kind == "OBSERVED" && event.CorrectGeneration && event.DeploymentUID != "" && imageDigestObserved(event, release) && event.CronObservation != nil
+	}
 	want := runtimeconfig.EffectiveReplicas(release.Replicas)
 	ready := event.Kind == "OBSERVED" && event.CorrectGeneration && event.DeploymentUID != "" && event.PodUID != "" && imageDigestObserved(event, release) && event.Replicas == want && event.ReadyReplicas == want && event.OldPodsGone
 	if release.PlacementSnapshot.RuntimeType != runtimeconfig.TypeWorker {
@@ -627,12 +786,57 @@ func serve(state *stateRecord, op *operationRecord) {
 	state.ObservedState = "RUNNING"
 }
 func finish(tx *gorm.DB, state *stateRecord, op *operationRecord, result string) error {
+	wasActive := slices.Contains(model.ActiveDeploymentStates(), op.State)
 	now := time.Now().UTC()
 	op.State = result
 	op.FinishedAt = &now
 	state.ActiveOperationID = nil
 	if err := tx.Save(op).Error; err != nil {
 		return err
+	}
+	if wasActive {
+		switch {
+		case result == Succeeded && (op.Action == Deploy || op.Action == Rollback || op.Action == Promote):
+			if err := notification.EnqueueInTx(tx, notification.Event{
+				EventType:     notification.EventDeploySucceeded,
+				WorkspaceID:   op.WorkspaceID,
+				ApplicationID: op.ApplicationID,
+				DedupKey:      "deploy:" + op.ID + ":" + Succeeded,
+				Title:         "部署成功",
+				Summary:       fmt.Sprintf("部署操作 %s 已成功收敛", op.ID),
+				Fields: map[string]string{
+					"operation_id":    op.ID,
+					"release_id":      op.ReleaseID,
+					"deployment_name": op.DeploymentName,
+					"action":          op.Action,
+					"state":           Succeeded,
+				},
+			}); err != nil {
+				return err
+			}
+		case result == Failed:
+			fields := map[string]string{
+				"operation_id":    op.ID,
+				"release_id":      op.ReleaseID,
+				"deployment_name": op.DeploymentName,
+				"action":          op.Action,
+				"state":           Failed,
+			}
+			if op.ErrorCode != "" {
+				fields["error_code"] = op.ErrorCode
+			}
+			if err := notification.EnqueueInTx(tx, notification.Event{
+				EventType:     notification.EventDeployFailed,
+				WorkspaceID:   op.WorkspaceID,
+				ApplicationID: op.ApplicationID,
+				DedupKey:      "deploy:" + op.ID + ":" + Failed,
+				Title:         "部署失败",
+				Summary:       fmt.Sprintf("部署操作 %s 执行失败", op.ID),
+				Fields:        fields,
+			}); err != nil {
+				return err
+			}
+		}
 	}
 	return audit.Record(tx, op.CreatedBy, "application.deployment."+stringLower(result), "deployment_operation", op.ID, &op.WorkspaceID, &op.ApplicationID)
 }
@@ -663,6 +867,11 @@ func (s *Service) scheduleRecovery(tx *gorm.DB, state *stateRecord, failed opera
 	recovery.CreatedBy = failed.CreatedBy
 	if err = tx.Create(&recovery).Error; err != nil {
 		return err
+	}
+	if s.frozenConfigs != nil {
+		if _, err = s.frozenConfigs.ResolveAndFreeze(tx, recovery.ID, recovery.WorkspaceID, recovery.ApplicationID, recovery.EnvironmentID, recovery.DeploymentName, recovery.RuntimeConfigRevision); err != nil {
+			return err
+		}
 	}
 	idempAction := idempotencyAction(Recovery, recovery.DeploymentID)
 	op, err := newOperation(tx, state, recovery, failed.CreatedBy, Recovery, idempAction, "recovery:"+failed.ID, fingerprint([]string{Recovery, failed.ID}), &failed.ID)

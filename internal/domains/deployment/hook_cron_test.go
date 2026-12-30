@@ -1,0 +1,506 @@
+package deployment
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/notification"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
+)
+
+type fakeCronTrigger struct {
+	calls []CronTriggerRequest
+	res   CronTriggerResult
+	err   error
+}
+
+func (f *fakeCronTrigger) TriggerCronJob(_ context.Context, req CronTriggerRequest) (CronTriggerResult, error) {
+	f.calls = append(f.calls, req)
+	return f.res, f.err
+}
+
+func setupHookConfig(t *testing.T, e environment) int64 {
+	t.Helper()
+	input := runtimeconfig.DefaultInput()
+	input.ExpectedRevision = 1
+	input.Type = runtimeconfig.TypeWorker
+	input.Port = 0
+	input.Probe = runtimeconfig.Probe{}
+	input.Domains = nil
+	input.ExtraPorts = nil
+	input.Confirmed = true
+	input.PreDeployHook = &runtimeconfig.PreDeployHook{
+		Command:        []string{"/app/migrate"},
+		Args:           []string{"--up"},
+		TimeoutSeconds: 120,
+	}
+	view, err := e.configs.Save(context.Background(), e.root, "201", "301", input)
+	if err != nil {
+		t.Fatalf("save hook config: %v", err)
+	}
+	return view.Revision
+}
+
+func setupCronConfig(t *testing.T, e environment) int64 {
+	t.Helper()
+	input := runtimeconfig.DefaultInput()
+	input.ExpectedRevision = 1
+	input.Type = runtimeconfig.TypeCronJob
+	input.Port = 0
+	input.Probe = runtimeconfig.Probe{}
+	input.Domains = nil
+	input.ExtraPorts = nil
+	input.Command = []string{"/bin/echo", "tick"}
+	input.Confirmed = true
+	input.Cron = &runtimeconfig.CronSchedule{
+		Schedule:          "*/5 * * * *",
+		ConcurrencyPolicy: "Forbid",
+	}
+	view, err := e.configs.Save(context.Background(), e.root, "201", "301", input)
+	if err != nil {
+		t.Fatalf("save cron config: %v", err)
+	}
+	return view.Revision
+}
+
+func createWebhookChannel(t *testing.T, e environment, events ...string) int64 {
+	t.Helper()
+	var id int64
+	evJSON := `["` + strings.Join(events, `","`) + `"]`
+	err := e.db.Raw(
+		`INSERT INTO notification_channels (name, channel_type, enabled, scope_mode, events, workspace_ids, encrypted_config, revision)
+		 VALUES (?, 'WEBHOOK', TRUE, 'ALL_WORKSPACES', ?::jsonb, '[]'::jsonb, ?, 1)
+		 RETURNING id`,
+		"ch-"+strings.Join(events, "-"), evJSON, "ENC(v1."+strings.Repeat("A", 64)+")",
+	).Scan(&id).Error
+	if err != nil {
+		t.Fatalf("create notification channel: %v", err)
+	}
+	return id
+}
+
+func TestFrozenConfigServiceFreezeAndFailClosed(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.service.WithFrozenConfig(e.configs)
+
+	input := runtimeconfig.DefaultInput()
+	input.ExpectedRevision = 1
+	input.Confirmed = true
+	input.Variables = []runtimeconfig.VariableInput{{Name: "GREETING", Value: "hello-frozen"}}
+	saved, err := e.configs.Save(ctx, e.root, "201", "301", input)
+	if err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+
+	deployed, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{
+		ArtifactID:             e.artifact,
+		RuntimeConfigRevision:  saved.Revision,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: saved.Revision},
+		IdempotencyKey:         "frozen-deploy-1",
+	})
+	if err != nil {
+		t.Fatalf("create deployment: %v", err)
+	}
+
+	dispatch, err := e.service.ClaimPending(ctx, e.worker)
+	if err != nil {
+		t.Fatalf("claim pending: %v", err)
+	}
+	if dispatch.Config.Variables["GREETING"] != "hello-frozen" {
+		t.Fatalf("expected frozen GREETING=hello-frozen, got %q", dispatch.Config.Variables["GREETING"])
+	}
+	if dispatch.DeploymentID == "" {
+		t.Fatal("expected dispatch.DeploymentID to be populated")
+	}
+
+	// Missing frozen row on a release must fail closed when FrozenConfigService is wired.
+	mustExec(t, e.db, "UPDATE deployment_operations SET next_dispatch_at = NOW() WHERE id = ?", deployed.Operation.ID)
+	mustExec(t, e.db, "UPDATE application_releases SET encrypted_resolved_env = NULL WHERE id = ?", deployed.Release.ID)
+	if _, err := e.service.ClaimPending(ctx, e.worker); err == nil {
+		t.Fatal("expected ClaimPending to fail closed when frozen release env is missing")
+	}
+
+	// Invalid release ID helper must fail closed.
+	if _, err := parseReleaseID("not-a-number"); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for non-numeric release id, got %v", err)
+	}
+	if _, err := parseReleaseID("0"); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for zero release id, got %v", err)
+	}
+}
+
+func TestPreDeployHookTwoPhaseHappyPathAndRedelivery(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	rev := setupHookConfig(t, e)
+	createWebhookChannel(t, e, notification.EventDeploySucceeded, notification.EventDeployFailed)
+
+	deployed, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{
+		ArtifactID:             e.artifact,
+		RuntimeConfigRevision:  rev,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: rev},
+		IdempotencyKey:         "hook-happy-1",
+	})
+	if err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+
+	// Phase 1: initial dispatch carries no authorization.
+	d1, err := e.service.ClaimPending(ctx, e.worker)
+	if err != nil {
+		t.Fatalf("claim 1: %v", err)
+	}
+	if d1.AuthorizedHookJobUID != "" || d1.SkipPreDeployHook {
+		t.Fatalf("unexpected initial hook auth fields: %+v", d1)
+	}
+
+	// Disconnect before ARMED commit: retry still has no authorization.
+	mustExec(t, e.db, "UPDATE deployment_operations SET next_dispatch_at = NOW() WHERE id = ?", deployed.Operation.ID)
+	dRetry, err := e.service.ClaimPending(ctx, e.worker)
+	if err != nil {
+		t.Fatalf("claim retry before armed: %v", err)
+	}
+	if dRetry.AuthorizedHookJobUID != "" || dRetry.SkipPreDeployHook {
+		t.Fatalf("retry before ARMED must stay unauthorized: %+v", dRetry)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	// Worker reports PREPARED with job UID -> control plane moves to ARMED and sets next_dispatch_at=NOW().
+	ack1, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: deployed.Operation.ID, ReleaseID: deployed.Release.ID,
+		Generation: 1, Seq: 1, ClusterUID: "node-uid",
+		Kind: Applying, HookPhase: HookPhasePrepared, HookJobUID: "hook-uid-1",
+		CollectedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("apply PREPARED: %v", err)
+	}
+	if ack1.State != Applying {
+		t.Fatalf("expected APPLYING after PREPARED, got %s", ack1.State)
+	}
+
+	// Reject a second job UID for the same operation.
+	if _, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: deployed.Operation.ID, ReleaseID: deployed.Release.ID,
+		Generation: 1, Seq: 2, ClusterUID: "node-uid",
+		Kind: Applying, HookPhase: HookPhasePrepared, HookJobUID: "hook-uid-2",
+		CollectedAt: now.Add(time.Second),
+	}); !errors.Is(err, authorization.ErrConflict) {
+		t.Fatalf("expected ErrConflict for second hook job UID, got %v", err)
+	}
+
+	// Immediate redispatch carries the exact AuthorizedHookJobUID.
+	d2, err := e.service.ClaimPending(ctx, e.worker)
+	if err != nil {
+		t.Fatalf("claim 2 after ARMED: %v", err)
+	}
+	if d2.AuthorizedHookJobUID != "hook-uid-1" || d2.SkipPreDeployHook {
+		t.Fatalf("expected AuthorizedHookJobUID=hook-uid-1, got %+v", d2)
+	}
+
+	// Worker reports RUNNING.
+	if _, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: deployed.Operation.ID, ReleaseID: deployed.Release.ID,
+		Generation: 1, Seq: 2, ClusterUID: "node-uid",
+		Kind: Applying, HookPhase: HookPhaseRunning, HookJobUID: "hook-uid-1",
+		CollectedAt: now.Add(2 * time.Second),
+	}); err != nil {
+		t.Fatalf("apply RUNNING: %v", err)
+	}
+
+	// While RUNNING, redelivery still carries the same AuthorizedHookJobUID.
+	mustExec(t, e.db, "UPDATE deployment_operations SET next_dispatch_at = NOW() WHERE id = ?", deployed.Operation.ID)
+	d3, err := e.service.ClaimPending(ctx, e.worker)
+	if err != nil {
+		t.Fatalf("claim 3 during RUNNING: %v", err)
+	}
+	if d3.AuthorizedHookJobUID != "hook-uid-1" || d3.SkipPreDeployHook {
+		t.Fatalf("expected AuthorizedHookJobUID=hook-uid-1 during RUNNING, got %+v", d3)
+	}
+
+	// Worker reports SUCCEEDED.
+	if _, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: deployed.Operation.ID, ReleaseID: deployed.Release.ID,
+		Generation: 1, Seq: 3, ClusterUID: "node-uid",
+		Kind: Applying, HookPhase: HookPhaseSucceeded, HookJobUID: "hook-uid-1",
+		CollectedAt: now.Add(3 * time.Second),
+	}); err != nil {
+		t.Fatalf("apply SUCCEEDED: %v", err)
+	}
+
+	// Subsequent redelivery carries SkipPreDeployHook = true.
+	mustExec(t, e.db, "UPDATE deployment_operations SET next_dispatch_at = NOW() WHERE id = ?", deployed.Operation.ID)
+	d4, err := e.service.ClaimPending(ctx, e.worker)
+	if err != nil {
+		t.Fatalf("claim 4 after SUCCEEDED: %v", err)
+	}
+	if !d4.SkipPreDeployHook || d4.AuthorizedHookJobUID != "" {
+		t.Fatalf("expected SkipPreDeployHook=true after hook succeeded, got %+v", d4)
+	}
+
+	// Final OBSERVED converges to SUCCEEDED and enqueues exactly one DEPLOY_SUCCEEDED notification.
+	ackFinal, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: deployed.Operation.ID, ReleaseID: deployed.Release.ID,
+		Generation: 1, Seq: 4, ClusterUID: "node-uid",
+		DeploymentUID: "dep-1", PodUID: "pod-1", Digest: deployed.Release.Artifact.Digest,
+		CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true,
+		Kind: "OBSERVED", CollectedAt: now.Add(4 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("apply OBSERVED: %v", err)
+	}
+	if ackFinal.State != Succeeded {
+		t.Fatalf("expected SUCCEEDED, got %s", ackFinal.State)
+	}
+
+	var count int64
+	if err := e.db.Table("notification_deliveries").Where("dedup_key = ?", "deploy:"+deployed.Operation.ID+":SUCCEEDED").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("expected 1 DEPLOY_SUCCEEDED delivery, got %d", count)
+	}
+}
+
+func TestPreDeployHookFailureDoesNotAutoRecover(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	mustExec(t, e.db, "UPDATE environments SET auto_recovery_enabled = TRUE WHERE slug = 'prod'")
+	rev := setupHookConfig(t, e)
+	createWebhookChannel(t, e, notification.EventDeployFailed)
+
+	// First deploy succeeds (serving baseline).
+	first, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{
+		ArtifactID: e.artifact, RuntimeConfigRevision: rev, ExpectedPolicyRevision: 1,
+		Expected: Expected{ConfigRevision: rev}, IdempotencyKey: "hook-rec-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if _, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: first.Operation.ID, ReleaseID: first.Release.ID,
+		Generation: 1, Seq: 1, ClusterUID: "node-uid",
+		DeploymentUID: "dep-1", PodUID: "pod-1", Digest: first.Release.Artifact.Digest,
+		CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true,
+		Kind: "OBSERVED", CollectedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second deploy fails in pre-deploy hook.
+	second, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{
+		ArtifactID: e.artifact, RuntimeConfigRevision: rev, ExpectedPolicyRevision: 1,
+		Expected: Expected{Generation: 1, ServingReleaseID: first.Release.ID, ConfigRevision: rev}, IdempotencyKey: "hook-rec-2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: second.Operation.ID, ReleaseID: second.Release.ID,
+		Generation: 2, Seq: 1, ClusterUID: "node-uid",
+		Kind: Applying, HookPhase: HookPhasePrepared, HookJobUID: "hook-fail-uid",
+		CollectedAt: now.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ack, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: second.Operation.ID, ReleaseID: second.Release.ID,
+		Generation: 2, Seq: 2, ClusterUID: "node-uid",
+		Kind: Failed, ErrorCode: HookErrorCodeOutcomeUnknown,
+		HookPhase: HookPhaseFailed, HookJobUID: "hook-fail-uid",
+		CollectedAt: now.Add(2 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("apply hook failure: %v", err)
+	}
+	if ack.State != Failed {
+		t.Fatalf("expected FAILED, got %s", ack.State)
+	}
+
+	var recoveryCount int64
+	if err := e.db.Model(&operationRecord{}).Where("action = ?", Recovery).Count(&recoveryCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if recoveryCount != 0 {
+		t.Fatalf("hook failure must NOT trigger auto-recovery, got %d recovery ops", recoveryCount)
+	}
+
+	var failedDelivery int64
+	if err := e.db.Table("notification_deliveries").Where("dedup_key = ?", "deploy:"+second.Operation.ID+":FAILED").Count(&failedDelivery).Error; err != nil {
+		t.Fatal(err)
+	}
+	if failedDelivery != 1 {
+		t.Fatalf("expected 1 DEPLOY_FAILED delivery, got %d", failedDelivery)
+	}
+}
+
+func TestStopPreemptionDuringHookNoDeploymentAndOldDeployment(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	rev := setupHookConfig(t, e)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	// Case 1: first deploy (no serving Deployment yet) halted during hook.
+	first, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{
+		ArtifactID: e.artifact, RuntimeConfigRevision: rev, ExpectedPolicyRevision: 1,
+		Expected: Expected{ConfigRevision: rev}, IdempotencyKey: "hook-stop-first",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: first.Operation.ID, ReleaseID: first.Release.ID,
+		Generation: 1, Seq: 1, ClusterUID: "node-uid",
+		Kind: Applying, HookPhase: HookPhasePrepared, HookJobUID: "hook-stop-uid-1",
+		CollectedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stop1, err := e.service.Stop(ctx, e.root, "201", "301", ChangeInput{
+		Expected: Expected{Generation: 1, ConfigRevision: rev}, IdempotencyKey: "stop-during-hook-1",
+	})
+	if err != nil {
+		t.Fatalf("STOP during first deploy hook: %v", err)
+	}
+	if stop1.Operation.Action != Stop || stop1.Operation.Generation != 2 {
+		t.Fatalf("unexpected stop1: %+v", stop1.Operation)
+	}
+	var op1 operationRecord
+	if err := e.db.First(&op1, "id = ?", first.Operation.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if op1.State != Superseded {
+		t.Fatalf("expected first op SUPERSEDED, got %s", op1.State)
+	}
+}
+
+func TestCronJobLifecycleAndTrigger(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	rev := setupCronConfig(t, e)
+	trigger := &fakeCronTrigger{res: CronTriggerResult{JobName: "yc-123", JobUID: "job-uid-123"}}
+	e.service.WithCronTrigger(trigger)
+
+	deployed, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{
+		ArtifactID: e.artifact, RuntimeConfigRevision: rev, ExpectedPolicyRevision: 1,
+		Expected: Expected{ConfigRevision: rev}, IdempotencyKey: "cron-deploy-1",
+	})
+	if err != nil {
+		t.Fatalf("deploy cronjob: %v", err)
+	}
+	if deployed.Release.Placement.DefaultDomain != "" || len(deployed.Release.Domains) != 0 {
+		t.Fatalf("CRONJOB must never allocate default_domain or domains: %+v", deployed.Release)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ack, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: deployed.Operation.ID, ReleaseID: deployed.Release.ID,
+		Generation: 1, Seq: 1, ClusterUID: "node-uid",
+		DeploymentUID: "cron-uid-1", Digest: deployed.Release.Artifact.Digest,
+		CorrectGeneration: true, Kind: "OBSERVED",
+		CronObservation: &CronObservation{CronJobName: "one-default", Suspended: false, ActiveJobs: 0},
+		CollectedAt:     now,
+	})
+	if err != nil {
+		t.Fatalf("apply cron OBSERVED: %v", err)
+	}
+	if ack.State != Succeeded {
+		t.Fatalf("expected SUCCEEDED for cron OBSERVED, got %s", ack.State)
+	}
+
+	// RESTART must fail closed for CRONJOB.
+	if _, err := e.service.Restart(ctx, e.root, "201", "301", ChangeInput{
+		Expected: Expected{Generation: 1, ServingReleaseID: deployed.Release.ID, ConfigRevision: rev}, IdempotencyKey: "cron-restart-1",
+	}); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for CRONJOB RESTART, got %v", err)
+	}
+
+	// TriggerCronJob succeeds and records audit.
+	trigOp, err := e.service.TriggerCronJob(ctx, e.root, "201", "301", "", "default", "cron-trig-1")
+	if err != nil {
+		t.Fatalf("trigger cronjob: %v", err)
+	}
+	if trigOp.Action != "TRIGGER" || trigOp.State != Succeeded || len(trigger.calls) != 1 {
+		t.Fatalf("unexpected trigger result: op=%+v calls=%d", trigOp, len(trigger.calls))
+	}
+	var auditCount int64
+	if err := e.db.Model(&model.AuditEvent{}).Where("action = ?", "application.cronjob.trigger").Count(&auditCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if auditCount != 1 {
+		t.Fatalf("expected 1 cron trigger audit event, got %d", auditCount)
+	}
+
+	// STOP suspends the CronJob and converges on STOPPED with CronObservation.Suspended=true.
+	stopped, err := e.service.Stop(ctx, e.root, "201", "301", ChangeInput{
+		Expected: Expected{Generation: 1, ServingReleaseID: deployed.Release.ID, ConfigRevision: rev}, IdempotencyKey: "cron-stop-1",
+	})
+	if err != nil {
+		t.Fatalf("stop cronjob: %v", err)
+	}
+	ackStop, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+		WorkspaceID: "201", ApplicationID: "301",
+		OperationID: stopped.Operation.ID, ReleaseID: stopped.Release.ID,
+		Generation: 2, Seq: 1, ClusterUID: "node-uid",
+		DeploymentUID: "cron-uid-1", CorrectGeneration: true, Kind: Stopped,
+		CronObservation: &CronObservation{CronJobName: "one-default", Suspended: true},
+		CollectedAt:     now.Add(time.Second),
+	})
+	if err != nil {
+		t.Fatalf("apply cron STOPPED: %v", err)
+	}
+	if ackStop.State != Succeeded {
+		t.Fatalf("expected SUCCEEDED for cron STOP, got %s", ackStop.State)
+	}
+}
+
+func TestLostNotificationEnqueuedOnce(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	createWebhookChannel(t, e, notification.EventDeployFailed)
+
+	deployed, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{
+		ArtifactID: e.artifact, RuntimeConfigRevision: 1, ExpectedPolicyRevision: 1,
+		Expected: Expected{ConfigRevision: 1}, IdempotencyKey: "lost-notify-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	for seq := int64(1); seq <= 2; seq++ {
+		if _, err := e.service.ApplyObservation(ctx, e.worker, Observation{
+			WorkspaceID: "201", ApplicationID: "301",
+			OperationID: deployed.Operation.ID, ReleaseID: deployed.Release.ID,
+			Generation: 1, Seq: seq, ClusterUID: "node-uid",
+			Kind: "LOST", CollectedAt: now.Add(time.Duration(seq) * time.Second),
+		}); err != nil {
+			t.Fatalf("apply LOST %d: %v", seq, err)
+		}
+	}
+	var count int64
+	if err := e.db.Table("notification_deliveries").Where("dedup_key = ?", "deploy:"+deployed.Operation.ID+":LOST").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("expected 1 LOST notification delivery, got %d", count)
+	}
+}

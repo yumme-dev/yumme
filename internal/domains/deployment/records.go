@@ -63,6 +63,8 @@ type operationRecord struct {
 	EventSeq       int64
 	LastEventHash  string `gorm:"column:last_event_hash"`
 	DeploymentUID  string
+	HookState      string `gorm:"column:hook_state;default:''"`
+	HookJobUID     string `gorm:"column:hook_job_uid;default:''"`
 	LastObservedAt *time.Time
 	NextDispatchAt time.Time
 	DispatchCount  int

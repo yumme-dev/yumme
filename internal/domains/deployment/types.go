@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
@@ -38,6 +39,21 @@ const (
 	Stopped     = "STOPPED"
 	Unknown     = "UNKNOWN"
 	Observe     = "OBSERVE"
+
+	HookStateNone      = ""
+	HookStateArmed     = "ARMED"
+	HookStateRunning   = "RUNNING"
+	HookStateSucceeded = "SUCCEEDED"
+	HookStateFailed    = "FAILED"
+
+	HookPhasePrepared  = "PREPARED"
+	HookPhaseRunning   = "RUNNING"
+	HookPhaseSucceeded = "SUCCEEDED"
+	HookPhaseFailed    = "FAILED"
+
+	HookErrorCodeFailed         = "PRE_DEPLOY_HOOK_FAILED"
+	HookErrorCodeTimeout        = "PRE_DEPLOY_HOOK_TIMEOUT"
+	HookErrorCodeOutcomeUnknown = "PRE_DEPLOY_HOOK_OUTCOME_UNKNOWN"
 )
 
 var (
@@ -196,6 +212,54 @@ type RuntimeConfigs interface {
 	LatestRevisionForSlot(tx *gorm.DB, workspaceID, applicationID, envID, deploymentSlug string) (revision int64, confirmed bool, err error)
 }
 
+// FrozenConfigService freezes resolved runtime configuration (including shared
+// variables and cross-application references) inside release creation
+// transactions and restores frozen snapshots at dispatch time.
+type FrozenConfigService interface {
+	ResolveAndFreezeWithPrincipal(tx *gorm.DB, p authorization.Principal, releaseID string, workspaceID, applicationID, envID, deploymentSlug string, revision int64) (runtimeconfig.Materialized, error)
+	ResolveAndFreeze(tx *gorm.DB, releaseID string, workspaceID, applicationID, envID, deploymentSlug string, revision int64) (runtimeconfig.Materialized, error)
+	ReadFrozenReleaseEnv(tx *gorm.DB, releaseID int64) (runtimeconfig.Materialized, error)
+}
+
+// CronTriggerRequest carries the resolved cluster and workload identity for
+// triggering one CRONJOB slot on demand.
+type CronTriggerRequest struct {
+	ClusterID       string
+	OperationID     string
+	WorkspaceID     string
+	ApplicationID   string
+	EnvironmentSlug string
+	SpaceSlug       string
+	AppName         string
+	CronJobName     string
+}
+
+// CronTriggerResult reports the created Kubernetes Job identity returned by
+// the connected worker.
+type CronTriggerResult struct {
+	JobName   string
+	JobUID    string
+	ErrorCode string
+	Message   string
+}
+
+// CronTriggerDispatcher dispatches an on-demand CronJob trigger to the
+// cluster's connected worker.
+type CronTriggerDispatcher interface {
+	TriggerCronJob(ctx context.Context, req CronTriggerRequest) (CronTriggerResult, error)
+}
+
+// CronObservation carries CronJob-specific structural evidence emitted by
+// worker observations for CRONJOB deployments.
+type CronObservation struct {
+	CronJobName        string `json:"cronjobName,omitempty"`
+	Suspended          bool   `json:"suspended,omitempty"`
+	ActiveJobs         int32  `json:"activeJobs,omitempty"`
+	LastScheduleTime   string `json:"lastScheduleTime,omitempty"`
+	LastSuccessfulTime string `json:"lastSuccessfulTime,omitempty"`
+	ErrorCode          string `json:"errorCode,omitempty"`
+}
+
 // BuildFacts 是构建域的产物事实（消费方声明）：发布受理所需的已验证产物、
 // 自动发布候选与候选消费标记只经此依赖，部署域不直查 builds/build_artifacts；
 // 发布事实（是否已产生 release）与最终一致性校验仍归部署域。
@@ -312,6 +376,14 @@ type Dispatch struct {
 	// "default"）：worker 据此区分同一环境内 default/worker 等并行部署，
 	// 工作负载名为 <应用名>-<deployment_name>。
 	DeploymentName string
+	// DeploymentID is the stable slot identifier for generation-keyed
+	// journaling and hook/cron correlation.
+	DeploymentID string
+	// SkipPreDeployHook is true on retries after hook_state == SUCCEEDED.
+	SkipPreDeployHook bool
+	// AuthorizedHookJobUID carries the single suspended hook Job UID the
+	// worker is authorized to unsuspend while hook_state is ARMED or RUNNING.
+	AuthorizedHookJobUID string
 	// SpaceSlug/AppName 空间标识与应用名（统一命名规范）：worker 据此派生
 	// 运行命名空间 <env_slug>-<space_slug> 与 Deployment/Service 名称 <应用名>-default。
 	SpaceSlug, AppName string
@@ -329,26 +401,30 @@ type Dispatch struct {
 // Observation 只记录 Kubernetes 证据，不接收任意日志、错误详情或探测 URL。
 // PodUID/DeploymentUID 为空时不能证明成功；LOST 只是 UNKNOWN，绝非 STOPPED。
 type Observation struct {
-	WorkspaceID       string    `json:"workspaceId"`
-	ApplicationID     string    `json:"applicationId"`
-	EnvironmentID     string    `json:"environmentId,omitempty"`
-	DeploymentName    string    `json:"deploymentName,omitempty"`
-	OperationID       string    `json:"operationId"`
-	ReleaseID         string    `json:"releaseId"`
-	Generation        int64     `json:"generation"`
-	Seq               int64     `json:"seq"`
-	ClusterUID        string    `json:"clusterUid"`
-	DeploymentUID     string    `json:"deploymentUid"`
-	PodUID            string    `json:"podUid"`
-	Digest            string    `json:"digest"`
-	CorrectGeneration bool      `json:"correctGeneration"`
-	ReadyReplicas     int32     `json:"readyReplicas"`
-	Replicas          int32     `json:"replicas"`
-	OldPodsGone       bool      `json:"oldPodsGone"`
-	ServiceEndpoints  bool      `json:"serviceEndpoints"`
-	Kind              string    `json:"kind"`
-	ErrorCode         string    `json:"errorCode"`
-	CollectedAt       time.Time `json:"collectedAt"`
+	WorkspaceID       string           `json:"workspaceId"`
+	ApplicationID     string           `json:"applicationId"`
+	EnvironmentID     string           `json:"environmentId,omitempty"`
+	DeploymentID      string           `json:"deploymentId,omitempty"`
+	DeploymentName    string           `json:"deploymentName,omitempty"`
+	OperationID       string           `json:"operationId"`
+	ReleaseID         string           `json:"releaseId"`
+	Generation        int64            `json:"generation"`
+	Seq               int64            `json:"seq"`
+	ClusterUID        string           `json:"clusterUid"`
+	DeploymentUID     string           `json:"deploymentUid"`
+	PodUID            string           `json:"podUid"`
+	Digest            string           `json:"digest"`
+	CorrectGeneration bool             `json:"correctGeneration"`
+	ReadyReplicas     int32            `json:"readyReplicas"`
+	Replicas          int32            `json:"replicas"`
+	OldPodsGone       bool             `json:"oldPodsGone"`
+	ServiceEndpoints  bool             `json:"serviceEndpoints"`
+	Kind              string           `json:"kind"`
+	ErrorCode         string           `json:"errorCode"`
+	HookPhase         string           `json:"hookPhase,omitempty"`
+	HookJobUID        string           `json:"hookJobUid,omitempty"`
+	CronObservation   *CronObservation `json:"cronObservation,omitempty"`
+	CollectedAt       time.Time        `json:"collectedAt"`
 }
 
 type Ack struct {

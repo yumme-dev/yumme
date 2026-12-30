@@ -12,6 +12,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -122,6 +123,9 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 		if err = s.checkExpected(tx, ws, app, env.ID, deploy, state, in.Expected); err != nil {
 			result, duplicate, err = resolveIdempotentConflict(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash, err)
 			return err
+		}
+		if action == Restart && state.RuntimeType == runtimeconfig.TypeCronJob {
+			return invalid("定时任务不支持重启操作")
 		}
 		if action != Stop && state.ActiveOperationID != nil {
 			result, duplicate, err = resolveIdempotentConflict(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash, authorization.ErrConflict)
@@ -514,6 +518,119 @@ func authenticateWorker(tx *gorm.DB, w WorkerIdentity) error {
 		return authorization.ErrUnauthenticated
 	}
 	return err
+}
+
+// TriggerCronJob dispatches an ad-hoc Job run for an active CRONJOB slot,
+// verifies DeploymentWrite authorization, and records an audit event.
+func (s *Service) TriggerCronJob(ctx context.Context, p authorization.Principal, ws, app, envIDOrSlug, deploymentSlug, idempotencyKey string) (Operation, error) {
+	deploy, err := normalizeDeployment(deploymentSlug)
+	if err != nil {
+		return Operation{}, err
+	}
+	if idempotencyKey != "" && !store.ValidIdempotencyKey(idempotencyKey) {
+		return Operation{}, authorization.ErrInvalid
+	}
+	if s.cronTrigger == nil {
+		return Operation{}, ErrNotReady
+	}
+	var (
+		env       envSpec
+		state     stateRecord
+		spaceSlug string
+		appName   string
+		clusterID string
+		releaseID string
+		gen       int64
+	)
+	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if _, _, err := s.access.Application(tx, current, ws, app, authorization.DeploymentWrite); err != nil {
+			return err
+		}
+		env, err = resolveEnvironment(tx, envIDOrSlug)
+		if err != nil {
+			return err
+		}
+		state, err = readState(tx, ws, app, env.ID, deploy)
+		if err != nil {
+			return err
+		}
+		if !placementFrozen(state) || state.ServingReleaseID == nil || *state.ServingReleaseID == "" {
+			return invalid("定时任务尚未部署")
+		}
+		if state.RuntimeType != runtimeconfig.TypeCronJob {
+			return invalid("只有定时任务支持手动触发")
+		}
+		if state.DesiredState != Run {
+			return invalid("定时任务已暂停，无法手动触发")
+		}
+		clusterID = text(state.ClusterID)
+		releaseID = text(state.ServingReleaseID)
+		gen = state.Generation
+		if err := tx.Table("workspaces").Select("slug").Where("id = ?", ws).Take(&spaceSlug).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.Application{}).Select("name").Where("workspace_id = ? AND id = ?", ws, app).Take(&appName).Error
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	opID := idempotencyKey
+	if opID == "" {
+		opID = "cron-" + fingerprint([]any{ws, app, env.ID, deploy, time.Now().UTC().UnixNano()})[:24]
+	} else {
+		opID = "cron-" + fingerprint([]any{ws, app, env.ID, deploy, idempotencyKey})[:24]
+	}
+	cronJobName := appName + "-" + deploy
+	res, err := s.cronTrigger.TriggerCronJob(ctx, CronTriggerRequest{
+		ClusterID:       clusterID,
+		OperationID:     opID,
+		WorkspaceID:     ws,
+		ApplicationID:   app,
+		EnvironmentSlug: env.Slug,
+		SpaceSlug:       spaceSlug,
+		AppName:         appName,
+		CronJobName:     cronJobName,
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	if res.ErrorCode != "" {
+		return Operation{}, invalid("触发定时任务失败: " + res.ErrorCode)
+	}
+	now := time.Now().UTC()
+	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if _, _, err := s.access.Application(tx, current, ws, app, authorization.DeploymentWrite); err != nil {
+			return err
+		}
+		return audit.RecordWithMetadata(tx, current.UserID, "application.cronjob.trigger", "deployment", state.DeploymentID, &ws, &app, map[string]any{
+			"operation_id":    opID,
+			"environment_id":  env.ID,
+			"deployment_name": deploy,
+			"release_id":      releaseID,
+			"cronjob_name":    cronJobName,
+			"job_name":        res.JobName,
+			"job_uid":         res.JobUID,
+		})
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	return Operation{
+		ID:              opID,
+		WorkspaceID:     ws,
+		ApplicationID:   app,
+		EnvironmentID:   env.ID,
+		EnvironmentSlug: env.Slug,
+		DeploymentName:  deploy,
+		ReleaseID:       releaseID,
+		Generation:      gen,
+		Action:          "TRIGGER",
+		State:           Succeeded,
+		Active:          false,
+		ActorID:         p.UserID,
+		CreatedAt:       now,
+		FinishedAt:      &now,
+	}, nil
 }
 
 // AuthenticateWorkerTx 在调用方事务中锁住节点和证书，供发送敏感材料前重新验证身份。

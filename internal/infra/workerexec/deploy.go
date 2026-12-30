@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
@@ -19,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // 部署观察 Kind 与控制面 deployment.ApplyObservation 白名单一一对应；
@@ -30,6 +32,8 @@ const (
 	observationKindStopped      = "STOPPED"
 	observationKindLost         = "LOST"
 	observationKindFailed       = "FAILED"
+
+	hookErrorCodeOutcomeUnknown = "PRE_DEPLOY_HOOK_OUTCOME_UNKNOWN"
 )
 
 // Deploy 把控制面 WorkerDeploymentCommand 翻译为 kube 运行时变更并驱动到终态证据：
@@ -47,11 +51,44 @@ func (e *Executor) Deploy(ctx context.Context, command *platformv1.WorkerDeploym
 	if err != nil {
 		return err
 	}
+	// CRONJOB runtime path: manages CronJob objects directly without Services,
+	// Ingress routes, or pre-deploy hooks.
+	if material.View.Type == runtimeconfig.TypeCronJob {
+		switch command.Action {
+		case "DEPLOY", "ROLLBACK", "RECOVERY", "START":
+			if err := e.options.Adapter.BootstrapRuntimeNamespaceForEnv(ctx, command.EnvironmentSlug, command.SpaceSlug, command.WorkspaceId); err != nil {
+				return err
+			}
+			if _, err := e.runtime.ApplyCronJob(ctx, change, material); err != nil {
+				return err
+			}
+		case "RECONCILE":
+			// Only restore observation.
+		case "RESTART":
+			return errors.New("workerexec: 定时任务不支持重启操作")
+		case "STOP":
+			if err := e.runtime.SuspendCronJob(ctx, change, true); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("workerexec: 未知部署动作 %q", command.Action)
+		}
+		return e.observeCronLoop(ctx, command, change, stop, emitter)
+	}
 	// DEPLOY/ROLLBACK/RECOVERY/START 走幂等 Apply；RESTART/STOP 只做幂等 scale；
 	// RECONCILE 为控制面合成的观察恢复命令，不动集群资源且不携带仓库凭据，直接进入观察循环重建采集器。
 	// STOP 仅缩容 replicas=0，不删除模板与 PVC；HTTP 改后台的路由清理由适配器负责。
 	switch command.Action {
 	case "DEPLOY", "ROLLBACK", "RECOVERY", "START":
+		if command.Action == "DEPLOY" && material.View.PreDeployHook != nil && !command.GetSkipPreDeployHook() {
+			if err := e.options.Adapter.BootstrapRuntimeNamespaceForEnv(ctx, command.EnvironmentSlug, command.SpaceSlug, command.WorkspaceId); err != nil {
+				return err
+			}
+			proceed, err := e.runPreDeployHook(ctx, command, change, material, emitter)
+			if err != nil || !proceed {
+				return err
+			}
+		}
 		route := kube.Route{}
 		if material.View.Type == runtimeconfig.TypeHTTP {
 			// 域名属冻结发布快照；TLS 绑定是实例级运行设施的当下事实，控制面领取时
@@ -200,6 +237,26 @@ func (e *Executor) runtimeChange(command *platformv1.WorkerDeploymentCommand) (k
 	for _, volume := range config.GetVolumes() {
 		view.Volumes = append(view.Volumes, runtimeconfig.Volume{Name: volume.GetName(), MountPath: volume.GetMountPath(), SizeGiB: volume.GetSizeGib()})
 	}
+	if hook := config.GetPreDeployHook(); hook != nil {
+		view.PreDeployHook = &runtimeconfig.PreDeployHook{
+			Command:        slices.Clone(hook.GetCommand()),
+			Args:           slices.Clone(hook.GetArgs()),
+			TimeoutSeconds: hook.GetTimeoutSeconds(),
+			WorkingDir:     hook.GetWorkingDir(),
+		}
+	}
+	if cron := config.GetCron(); cron != nil {
+		view.Cron = &runtimeconfig.CronSchedule{
+			Schedule:                   cron.GetSchedule(),
+			TimeZone:                   cron.GetTimeZone(),
+			ConcurrencyPolicy:          cron.GetConcurrencyPolicy(),
+			Suspended:                  cron.GetSuspended(),
+			ActiveDeadlineSeconds:      cron.GetActiveDeadlineSeconds(),
+			StartingDeadlineSeconds:    cron.GetStartingDeadlineSeconds(),
+			SuccessfulJobsHistoryLimit: cron.GetSuccessfulJobsHistoryLimit(),
+			FailedJobsHistoryLimit:     cron.GetFailedJobsHistoryLimit(),
+		}
+	}
 	// Replica count: an omitted count normalizes to the default (1) and is
 	// frozen into both the view and the release so Apply, Observe, Start,
 	// Restart and Stop — which all rebuild the RuntimeChange through this
@@ -218,6 +275,260 @@ func (e *Executor) runtimeChange(command *platformv1.WorkerDeploymentCommand) (k
 	}
 	material.View = view
 	return change, material, nil
+}
+
+// runPreDeployHook implements the two-phase suspended-job barrier for
+// pre-deploy hooks. When no job UID is authorized yet, it creates the
+// suspended Job, emits PREPARED, and returns (false, nil) to wait for control
+// plane authorization. Once authorized, it unsuspends that exact Job UID,
+// polls until SUCCEEDED (emitting SUCCEEDED and returning (true, nil)) or
+// terminal FAILED / PRE_DEPLOY_HOOK_OUTCOME_UNKNOWN (returning (false, nil)
+// without ever recreating the Job).
+func (e *Executor) runPreDeployHook(ctx context.Context, command *platformv1.WorkerDeploymentCommand, change kube.RuntimeChange, material runtimeconfig.Materialized, emitter Emitter) (bool, error) {
+	authorized := types.UID(command.GetAuthorizedHookJobUid())
+	if authorized == "" {
+		ev, err := e.runtime.PreparePreDeployHook(ctx, change, material)
+		if err != nil {
+			return false, err
+		}
+		if err := emitter.Observation(e.hookObservation(command, observationKindApplying, kube.HookPhasePrepared, string(ev.JobUID), "")); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	if _, err := e.runtime.UnsuspendPreDeployHook(ctx, change, material, authorized); err != nil {
+		if errors.Is(err, kube.ErrHookOutcomeUnknown) {
+			return false, emitter.Observation(e.hookObservation(command, observationKindFailed, kube.HookPhaseFailed, string(authorized), hookErrorCodeOutcomeUnknown))
+		}
+		return false, err
+	}
+	ticker := time.NewTicker(e.options.ObserveInterval)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		ev, err := e.runtime.ObservePreDeployHook(ctx, change, authorized)
+		if err != nil {
+			if errors.Is(err, kube.ErrHookOutcomeUnknown) {
+				return false, emitter.Observation(e.hookObservation(command, observationKindFailed, kube.HookPhaseFailed, string(authorized), hookErrorCodeOutcomeUnknown))
+			}
+			return false, err
+		}
+		switch ev.Phase {
+		case kube.HookPhaseSucceeded:
+			if err := emitter.Observation(e.hookObservation(command, observationKindApplying, kube.HookPhaseSucceeded, string(ev.JobUID), "")); err != nil {
+				return false, err
+			}
+			return true, nil
+		case kube.HookPhaseFailed:
+			code := ev.ErrorCode
+			if code == "" {
+				code = kube.HookErrorCodeFailed
+			}
+			return false, emitter.Observation(e.hookObservation(command, observationKindFailed, kube.HookPhaseFailed, string(ev.JobUID), code))
+		default:
+			if err := emitter.Observation(e.hookObservation(command, observationKindApplying, kube.HookPhaseRunning, string(ev.JobUID), "")); err != nil {
+				return false, err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (e *Executor) hookObservation(command *platformv1.WorkerDeploymentCommand, kind, phase, jobUID, errorCode string) *platformv1.WorkerDeploymentObservation {
+	clusterNodeUID := command.ClusterNodeUid
+	if clusterNodeUID == "" {
+		clusterNodeUID = string(e.options.Node.UID)
+	}
+	return &platformv1.WorkerDeploymentObservation{
+		WorkspaceId:        command.WorkspaceId,
+		ApplicationId:      command.ApplicationId,
+		OperationId:        command.OperationId,
+		ReleaseId:          command.ReleaseId,
+		Generation:         command.Generation,
+		Seq:                0,
+		ClusterNodeUid:     clusterNodeUID,
+		Kind:               kind,
+		ErrorCode:          errorCode,
+		HookPhase:          phase,
+		HookJobUid:         jobUID,
+		CollectedUnixMilli: time.Now().UTC().UnixMilli(),
+		EnvironmentId:      command.EnvironmentId,
+		DeploymentId:       command.GetDeploymentId(),
+		DeploymentName:     naming.NormalizeDeploymentSlug(command.DeploymentName),
+	}
+}
+
+// observeCronLoop polls CronJob structural evidence until the operation
+// converges to OBSERVED (or STOPPED when suspending) or the CronJob disappears.
+func (e *Executor) observeCronLoop(ctx context.Context, command *platformv1.WorkerDeploymentCommand, change kube.RuntimeChange, stop bool, emitter Emitter) error {
+	ticker := time.NewTicker(e.options.ObserveInterval)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		evidence, err := e.runtime.ObserveCronJob(ctx, change)
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return emitter.Observation(e.cronObservation(command, kube.CronEvidence{}, observationKindLost, ""))
+			}
+			return err
+		}
+		kind := observationKindWaitingReady
+		switch {
+		case stop:
+			if evidence.Suspended {
+				kind = observationKindStopped
+			} else {
+				kind = observationKindApplying
+			}
+		case !evidence.CorrectGeneration:
+			kind = observationKindApplying
+		case evidence.CorrectDigest:
+			kind = observationKindObserved
+		}
+		if err := emitter.Observation(e.cronObservation(command, evidence, kind, "")); err != nil {
+			return err
+		}
+		switch kind {
+		case observationKindObserved, observationKindStopped:
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (e *Executor) cronObservation(command *platformv1.WorkerDeploymentCommand, evidence kube.CronEvidence, kind, code string) *platformv1.WorkerDeploymentObservation {
+	clusterNodeUID := command.ClusterNodeUid
+	if clusterNodeUID == "" {
+		clusterNodeUID = string(e.options.Node.UID)
+	}
+	digest := ""
+	if evidence.CorrectDigest {
+		digest = command.Digest
+	}
+	var lastSchedule, lastSuccess string
+	if evidence.LastScheduleTime != nil {
+		lastSchedule = evidence.LastScheduleTime.UTC().Format(time.RFC3339)
+	}
+	if evidence.LastSuccessfulTime != nil {
+		lastSuccess = evidence.LastSuccessfulTime.UTC().Format(time.RFC3339)
+	}
+	return &platformv1.WorkerDeploymentObservation{
+		WorkspaceId:        command.WorkspaceId,
+		ApplicationId:      command.ApplicationId,
+		OperationId:        command.OperationId,
+		ReleaseId:          command.ReleaseId,
+		Generation:         command.Generation,
+		Seq:                0,
+		ClusterNodeUid:     clusterNodeUID,
+		DeploymentUid:      string(evidence.UID),
+		Digest:             digest,
+		CorrectGeneration:  evidence.CorrectGeneration,
+		Kind:               kind,
+		ErrorCode:          code,
+		CollectedUnixMilli: time.Now().UTC().UnixMilli(),
+		EnvironmentId:      command.EnvironmentId,
+		DeploymentId:       command.GetDeploymentId(),
+		DeploymentName:     naming.NormalizeDeploymentSlug(command.DeploymentName),
+		CronObservation: &platformv1.WorkerCronObservation{
+			CronjobName:        evidence.CronJobName,
+			Suspended:          evidence.Suspended,
+			ActiveJobs:         evidence.ActiveJobs,
+			LastScheduleTime:   lastSchedule,
+			LastSuccessfulTime: lastSuccess,
+		},
+	}
+}
+
+// TriggerCronJob starts one ad-hoc Job cloned from the slot's existing owned
+// CronJob. The CronJob's labels supply the current release/generation/operation
+// metadata required by kube.Runtime.TriggerCronJob's ownership checks.
+func (e *Executor) TriggerCronJob(ctx context.Context, req *platformv1.WorkerCronTriggerCommand) (*platformv1.WorkerCronTriggerResult, error) {
+	if req == nil || req.OperationId == "" || req.WorkspaceId == "" || req.ApplicationId == "" || req.CronjobName == "" {
+		return &platformv1.WorkerCronTriggerResult{
+			ErrorCode: "INVALID_ARGUMENT",
+			Message:   "missing required cron trigger fields",
+		}, nil
+	}
+	res := &platformv1.WorkerCronTriggerResult{
+		RequestId:   req.RequestId,
+		OperationId: req.OperationId,
+	}
+	ns := e.options.RuntimeNamespace
+	if req.SpaceSlug != "" {
+		ns = kube.RuntimeNamespaceForEnv(req.EnvironmentSlug, req.SpaceSlug)
+	}
+	cronJob, err := e.options.Client.BatchV1().CronJobs(ns).Get(ctx, req.CronjobName, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			res.ErrorCode = "NOT_FOUND"
+			res.Message = "cronjob not found"
+			return res, nil
+		}
+		return res, err
+	}
+	if cronJob.Labels[kube.LabelManaged] != "worker" ||
+		cronJob.Labels[kube.LabelWorkspace] != req.WorkspaceId ||
+		cronJob.Labels[kube.LabelApplication] != req.ApplicationId ||
+		cronJob.Labels[kube.LabelNodeUID] != string(e.options.Node.UID) ||
+		cronJob.Labels[kube.LabelWorkloadRole] != kube.WorkloadRoleCron {
+		res.ErrorCode = "FORBIDDEN"
+		res.Message = "cronjob ownership verification failed"
+		return res, nil
+	}
+	gen, err := strconv.ParseInt(cronJob.Labels[kube.LabelGeneration], 10, 64)
+	if err != nil || gen < 1 {
+		res.ErrorCode = "INVALID_ARGUMENT"
+		res.Message = "cronjob generation label invalid"
+		return res, nil
+	}
+	deployName := naming.NormalizeDeploymentSlug(cronJob.Labels[kube.LabelDeployment])
+	if deployName == "" && req.AppName != "" {
+		if trimmed, ok := strings.CutPrefix(req.CronjobName, req.AppName+"-"); ok && trimmed != "" {
+			deployName = naming.NormalizeDeploymentSlug(trimmed)
+		}
+	}
+	image := ""
+	if len(cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers) == 1 {
+		image = cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Image
+	}
+	change := kube.RuntimeChange{
+		Release: kube.Release{
+			ID:              cronJob.Labels[kube.LabelRelease],
+			WorkspaceID:     req.WorkspaceId,
+			ApplicationID:   req.ApplicationId,
+			SpaceSlug:       req.SpaceSlug,
+			AppName:         req.AppName,
+			EnvironmentSlug: req.EnvironmentSlug,
+			DeploymentName:  deployName,
+			Image:           image,
+			DirectImage:     true,
+			ConfigRevision:  1,
+			Placement:       e.options.Node,
+		},
+		OperationID:        cronJob.Labels[kube.LabelOperation],
+		ExpectedGeneration: gen,
+	}
+	jobName, jobUID, err := e.runtime.TriggerCronJob(ctx, change, req.OperationId)
+	if err != nil {
+		res.ErrorCode = "TRIGGER_FAILED"
+		res.Message = err.Error()
+		return res, nil
+	}
+	res.JobName = jobName
+	res.JobUid = string(jobUID)
+	return res, nil
 }
 
 // observeLoop 观察运行证据并按间隔发射观察事件，直到终态或期望资源消失。
@@ -362,6 +673,7 @@ func (e *Executor) deploymentObservation(command *platformv1.WorkerDeploymentCom
 		ErrorCode:          code,
 		CollectedUnixMilli: evidence.CollectedAt.UnixMilli(),
 		EnvironmentId:      command.EnvironmentId,
+		DeploymentId:       command.GetDeploymentId(),
 		DeploymentName:     naming.NormalizeDeploymentSlug(command.DeploymentName),
 	}
 }

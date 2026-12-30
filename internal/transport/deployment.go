@@ -583,8 +583,33 @@ func (h *DeploymentHandler) GetRuntimeMetrics(ctx context.Context, r *connect.Re
 	return connect.NewResponse(response), nil
 }
 
-// TriggerCronJob is declared in v0.4.0 but not wired yet; the bridge fails
-// closed so no client path can reach half-built logic.
-func (h *DeploymentHandler) TriggerCronJob(ctx context.Context, req *connect.Request[platformv1.TriggerCronJobRequest]) (*connect.Response[platformv1.TriggerCronJobResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+func (h *DeploymentHandler) TriggerCronJob(ctx context.Context, r *connect.Request[platformv1.TriggerCronJobRequest]) (*connect.Response[platformv1.TriggerCronJobResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	op, err := h.Service.TriggerCronJob(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.EnvironmentId, r.Msg.DeploymentName, r.Msg.IdempotencyKey)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.TriggerCronJobResponse{
+		Operation: &platformv1.DeploymentOperation{
+			Id:              op.ID,
+			WorkspaceId:     op.WorkspaceID,
+			ApplicationId:   op.ApplicationID,
+			EnvironmentId:   op.EnvironmentID,
+			EnvironmentSlug: op.EnvironmentSlug,
+			DeploymentName:  op.DeploymentName,
+			ReleaseId:       op.ReleaseID,
+			Generation:      op.Generation,
+			Action:          op.Action,
+			State:           op.State,
+			Active:          op.Active,
+			ActorId:         op.ActorID,
+			ErrorCode:       op.ErrorCode,
+			RecoveryOf:      op.RecoveryOf,
+			CreatedAt:       timestamp(op.CreatedAt),
+			FinishedAt:      optionalTimestamp(op.FinishedAt),
+		},
+	}), nil
 }
