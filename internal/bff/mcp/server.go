@@ -153,6 +153,9 @@ func newServer(s scope) *sdk.Server {
 	if s.services.Backups != nil {
 		registerBackupTools(server, s)
 	}
+	if s.services.Notifications != nil {
+		registerNotificationTools(server, s)
+	}
 	registerPlatformTools(server, s)
 	return server
 }
