@@ -2,6 +2,19 @@
 
 Yumme 面向需要把应用部署到自有集群的开发者和可信团队，产品聚焦独立托管与开源自部署两种交付方式（单实例私有控制面）。一次交付可以从本地源码上传构建、Git 仓库拉取构建或直接指定现成镜像开始，经过镜像验证、部署与集群就绪观测，最后交付可访问的应用和可查询的发布记录。使用者可在应用内继续管理配置、模板应用与连接信息、日志和资源趋势、启停及恢复发布。
 
+
+### v0.4.0 已交付能力
+
+- 通知中心按工作空间配置：渠道为 `WEBHOOK`、`FEISHU`、`SLACK`、`DISCORD`、`TELEGRAM`、`EMAIL`；事件为 `DEPLOY_SUCCEEDED`、`DEPLOY_FAILED`、`BUILD_FAILED`、`BACKUP_SUCCEEDED`、`BACKUP_FAILED`。事件与投递使用事务性 outbox。
+- 集群节点监控通过 `GetClusterNodeMetrics` 查询 `1h`、`6h`、`24h`、`7d` 趋势，多集群读写一致；告警引擎留待后续版本。
+- 存储统一管理内置只读虚拟目标 `builtin` 与外部 S3、R2、B2 目标 `storage_targets`；备份可选择目标及加密，采用流式 AEAD。
+- 全局管理员管理 `BUILTIN` 与外部 OCI 镜像仓库，并通过环境绑定决定目标；支持 Docker Hub、GHCR 认证以及不携带认证的跨主机 blob 重定向。`registries.cache_mode` 为 `off`、`min` 或 `max`，默认 `off`。应用、构建、CLI 和 MCP 不能切换目标仓库，只能以 `disable_cache` 关闭缓存。Dockerfile 与 Railpack 均支持 BuildKit Registry Cache，缓存引用为 `<repo>:buildcache-<arch>`。
+- 第四种运行类型 `CRONJOB` 支持定时及按需触发。Pre-deploy Hook 使用两阶段屏障，每次操作最多授权一个 Job UID；用户迁移脚本仍须幂等，可使用 `YUMME_OPERATION_ID`。
+- 共享变量支持 `INSTANCE`、`WORKSPACE` 与环境覆盖；从低到高依次为实例、实例环境、空间、空间环境、应用五层。消费者使用显式允许列表，不默认授予全部；支持 `${{app.KEY}}` 与 `${{app:slot.KEY}}` 跨应用引用，预览不泄露未授权资源的存在，发布冻结解析后的环境快照。
+- 本地账号支持纯 TOTP 双因素认证，不设恢复码表。全局管理员可在浏览器通过 `ResetUserTOTP` 应急重置，维护方可用 `yumme-server admin reset-totp`；2FA 严格排除 MCP。
+- MCP 覆盖适用业务接口，但排除 2FA 和 `RevealApplicationConnection`。CLI 支持 `--output table`、`template`、`backup`、`git`、`var`、`exec`、`tunnel`，隧道严格只绑定回环地址。OpenAPI 3.1.0 位于 `/api/openapi.json`，严格 CSP 文档页位于 `/platform/api-docs`。
+- `join-cluster.sh` 支持 `auto`、`fresh-k3s`、`existing-k3s`、`existing-k8s` 四种接入模式。
+
 ## 1. 交付方式与首期范围
 
 | 交付方式 | 实例和权限边界 |
@@ -9,9 +22,9 @@ Yumme 面向需要把应用部署到自有集群的开发者和可信团队，�
 | 独立托管 | 客户提供服务器或集群，运维方维护独立实例，客户可拥有该实例的全局管理权限 |
 | 开源自部署 | 自行运行同一套控制面、worker 和客户端，自主管理数据、入口、仓库与升级 |
 
-两种方式共用同一套产品内核：一个实例就是一个独立的私有控制面，不维护多租户共享的全托管形态。单个实例可登记一个或多个 k3s 执行集群（**集群**，`clusters`；**每个集群只需运行一个集群级 `yumme-worker`**），并可在全局管理中按需新建多个部署环境（**环境**，如 `prod`、`dev`、`staging`，至多一个标记为默认环境 `is_default`）。环境与集群通过 `environment_clusters` 多对多关联：一个环境可关联多个集群（其中恰好一个为默认集群），一个集群也可同时服务多个环境；每个环境另绑定可选构建集群、输出仓库、仓库前缀、默认根域名与默认资源配额，从而支持单应用多环境与跨集群部署，以及零重构建一键晋级（Promote）。同一应用在每个已启用环境下可同时拥有多个独立**部署**（`application_deployments`）：内置不可删除的 `default` 默认部署加上按需新建的附加部署（如 `worker`、`scheduler`、`canary`、`us-west` 等），同时支撑多进程角色、多槽位/多集群与灰度发布；每条部署在创建时固定所属环境与目标集群（必须是该环境已关联的集群，留空取环境默认集群），创建后不可变更环境、集群或部署标识；无状态应用的运行副本数可在 1～16 之间配置（默认 1，挂载持久卷的应用固定 1 副本）。应用是唯一的一等交付载体，业务层级为工作空间 → 应用，创建应用时从三种交付模式中选择：**源码部署**（本地上传或 Git 仓库拉取构建）、**镜像直部署**（直接指定现成镜像）与**模板一键部署**（内置与全局管理员自定义的声明式模板目录的托管服务与开源应用）。运行类型分三种：`HTTP`（公网 HTTPS + 内网 Service，含静态站点）、`TCP`（仅集群内网 ClusterIP Service + TCP 探针，绝不暴露公网）与 `WORKER`（后台进程，不建立任何业务入口）；`HTTP` 与 `TCP` 应用还可声明可选的附加内网端口（`extra_ports`）。应用可以通过运行变量连接外部数据库，也可以在工作空间内用模板一键部署 PostgreSQL、Redis、MySQL 等托管服务，按集群内网地址直连。开源自部署提供单机 All-in-One（最低支持 2 核 4G，主控与扩容脚本均认证 `linux/amd64` 与 `linux/arm64`，支持免 `git clone` 单行 `curl | sudo bash` 远程安装：先装 k3s 再全容器化部署控制面与基础依赖，默认内置可关闭的轻量私有镜像仓库，可选 `--data-dir` 指定数据盘存储路径，默认 `/var/lib/rancher/k3s`，自定义时持久卷集中到 `<path>/storage`），后续可通过单行 `join.sh` 或原生 `k3s agent` 平滑扩容算力节点。
+两种方式共用同一套产品内核：一个实例就是一个独立的私有控制面，不维护多租户共享的全托管形态。单个实例可登记一个或多个 k3s 执行集群（**集群**，`clusters`；**每个集群只需运行一个集群级 `yumme-worker`**），并可在全局管理中按需新建多个部署环境（**环境**，如 `prod`、`dev`、`staging`，至多一个标记为默认环境 `is_default`）。环境与集群通过 `environment_clusters` 多对多关联：一个环境可关联多个集群（其中恰好一个为默认集群），一个集群也可同时服务多个环境；每个环境另绑定可选构建集群、输出仓库、仓库前缀、默认根域名与默认资源配额，从而支持单应用多环境与跨集群部署，以及零重构建一键晋级（Promote）。同一应用在每个已启用环境下可同时拥有多个独立**部署**（`application_deployments`）：内置不可删除的 `default` 默认部署加上按需新建的附加部署（如 `worker`、`scheduler`、`canary`、`us-west` 等），同时支撑多进程角色、多槽位/多集群与灰度发布；每条部署在创建时固定所属环境与目标集群（必须是该环境已关联的集群，留空取环境默认集群），创建后不可变更环境、集群或部署标识；无状态应用的运行副本数可在 1～16 之间配置（默认 1，挂载持久卷的应用固定 1 副本）。应用是唯一的一等交付载体，业务层级为工作空间 → 应用，创建应用时从三种交付模式中选择：**源码部署**（本地上传或 Git 仓库拉取构建）、**镜像直部署**（直接指定现成镜像）与**模板一键部署**（内置与全局管理员自定义的声明式模板目录的托管服务与开源应用）。运行类型包括四种：`HTTP`（公网 HTTPS + 内网 Service，含静态站点）、`TCP`（仅集群内网 ClusterIP Service + TCP 探针，绝不暴露公网）、`WORKER`（后台进程，不建立任何业务入口）与 `CRONJOB`（定时任务）；`HTTP` 与 `TCP` 应用还可声明可选的附加内网端口（`extra_ports`）。应用可以通过运行变量连接外部数据库，也可以在工作空间内用模板一键部署 PostgreSQL、Redis、MySQL 等托管服务，按集群内网地址直连。开源自部署提供单机 All-in-One（最低支持 2 核 4G，主控与扩容脚本均认证 `linux/amd64` 与 `linux/arm64`，支持免 `git clone` 单行 `curl | sudo bash` 远程安装：先装 k3s 再全容器化部署控制面与基础依赖，默认内置可关闭的轻量私有镜像仓库，可选 `--data-dir` 指定数据盘存储路径，默认 `/var/lib/rancher/k3s`，自定义时持久卷集中到 `<path>/storage`），后续可通过单行 `join.sh` 或原生 `k3s agent` 平滑扩容算力节点。
 
-部署与观测数据的拓扑分层：PostgreSQL（38 张业务表，含集群登记表 `clusters`、环境-集群多对多关联表 `environment_clusters`、应用部署实例表 `application_deployments`、部署环境与绑定表 `environments` / `application_environments`、应用模板目录 `catalog_templates` 与数据库备份三表 `database_backup_policies` / `database_backups` / `database_restores`）、Redis（会话、频控与 OAuth/OIDC 短时效状态）以及默认的 S3 兼容对象存储 RustFS（源码归档与数据库备份负载）位于控制面侧；镜像仓库、VictoriaLogs（构建日志与 worker 部署事件流，按环境和部署 ID 隔离检索；应用运行容器日志由 worker 按需直连 K8s `pods/log` 实时读取，不写入 VictoriaLogs 或控制面内存）与 VictoriaMetrics（运行 CPU/内存指标，按环境和部署 ID 区分时间线）位于客户集群侧，与 worker 同部署，数据不出客户基础设施，控制面经 worker mTLS 隧道代理查询；独立托管形态也可通过启动参数 `victoria-logs-url` / `victoria-metrics-url` 指向外部可直达的观测后端。
+部署与观测数据的拓扑分层：PostgreSQL（43 张业务表，含集群登记表 `clusters`、环境-集群多对多关联表 `environment_clusters`、应用部署实例表 `application_deployments`、部署环境与绑定表 `environments` / `application_environments`、应用模板目录 `catalog_templates` 与数据库备份三表 `database_backup_policies` / `database_backups` / `database_restores`）、Redis（会话、频控与 OAuth/OIDC 短时效状态）以及默认的 S3 兼容对象存储 RustFS（源码归档与数据库备份负载）位于控制面侧；镜像仓库、VictoriaLogs（构建日志与 worker 部署事件流，按环境和部署 ID 隔离检索；应用运行容器日志由 worker 按需直连 K8s `pods/log` 实时读取，不写入 VictoriaLogs 或控制面内存）与 VictoriaMetrics（运行 CPU/内存指标，按环境和部署 ID 区分时间线）位于客户集群侧，与 worker 同部署，数据不出客户基础设施，控制面经 worker mTLS 隧道代理查询；独立托管形态也可通过启动参数 `victoria-logs-url` / `victoria-metrics-url` 指向外部可直达的观测后端。
 
 ## 2. 资源、名称与访问地址
 
@@ -62,7 +75,7 @@ Yumme 面向需要把应用部署到自有集群的开发者和可信团队，�
 
 「全局管理 → 基础设施 → 系统状态」（`/platform/system`）内的「实例接入与就绪检查」（按钮「接入检查」）直接依据默认部署环境（`/platform/environments`）中的执行集群、输出仓库、根域名配置以及集群就绪状态和应用运行情况显示准备进度。根域名配置后，入口检查会结合默认环境域名配置与实际 HTTP 应用的集群就绪状态显示准备进度。
 
-1. 全局管理员登记集群并为 worker 生成一次性注册令牌；worker 经 mTLS 登记后自探测集群并上报构建、运行、入口与指标能力及原因，全局管理员确认集群就绪状态，准备输出仓库并在「环境与集群」（`/platform/environments`）配置默认部署环境的集群、仓库与根域名。空间管理员创建应用、授予访问权限并确认应用运行设置。可先创建应用，再准备集群与默认部署环境。新增远端独立集群目前通过「集群管理」生成注册令牌并手动运行 worker 接入；一键式远端集群自动化接入脚本（`join-cluster`）仍属后续范围。
+1. 全局管理员登记集群并为 worker 生成一次性注册令牌；worker 经 mTLS 登记后自探测集群并上报构建、运行、入口与指标能力及原因，全局管理员确认集群就绪状态，准备输出仓库并在「环境与集群」（`/platform/environments`）配置默认部署环境的集群、仓库与根域名。空间管理员创建应用、授予访问权限并确认应用运行设置。可先创建应用，再准备集群与默认部署环境。新增远端独立集群可通过「集群管理」生成注册令牌，再使用 `scripts/join-cluster.sh` 接入。
 2. 从本地项目目录运行 `yumme use <空间名>/<应用名>`，以 `yumme deploy --dry-run` 检查项目文件、构建方式、目标、本地 Git 分支/提交信息与运行配置确认状态。CLI 若在本地 Git 仓库内执行，会自动采集当前分支与 HEAD 提交 SHA（非 Git 目录或缺少 `git` 命令时静默跳过），随源码构建一并冻结并写入镜像版本标签。源码与镜像应用首次部署前，概览会提示确认当前部署实例的运行配置（切到其他子页时顶栏也会保留「确认运行配置」入口）。点击「确认运行配置」，核对服务类型与端口后点击「保存并确认配置」。保存不会触发部署。仅构建可用 `yumme deploy --build-only`，无需确认运行配置。CLI 负责本地目录预览、打包与大文件上传；网页支持拖拽上传 `.tar.gz`、浏览应用已上传的源码快照列表（含状态、压缩/展开体积、校验摘要与文件清单预览）并在创建构建时直接下拉选择就绪快照；远程 MCP 支持用 `source_upload_files` 直接提交小规模源码文件（最多 200 个文件、总计 2 MiB，服务端内存中按统一安全规则打包并生成快照），也支持用 `source_upload_create` + `HTTP PUT /transfer/...` + `source_upload_complete` 上传大归档（上限 256 MiB），或直接使用已有快照提交构建。
 3. 设置了 Dockerfile 路径时验证并使用它；未设置时优先使用选定上下文根目录的 Dockerfile；默认文件缺失时由 Railpack 识别源码。显式路径错误或 Dockerfile 构建失败直接展示原错误。源码归档排除敏感文件（`.git`/`.ssh` 按目录排除，`.env` 与常见私钥文件名仅匹配叶子文件，避免误排除 `identity/` 等源码目录，所有文件仍做私钥正文扫描）并拒绝越界路径、符号链接和特殊文件。用 `yumme deploy --dry-run` 可先核对上传清单与排除原因；`yumme deploy`、`yumme source upload` 与 `yumme source preview` 均会在标准错误分组显式输出全部平台安全排除项与 `.gitignore`/`.dockerignore` 排除目录（以 `/` 标识）和文件及原因，提醒敏感数据保护并便于定位缺文件导致的构建失败（`stdout` 保持纯 JSON）。本地打包同时应用构建上下文内的 `.gitignore`（含 `\#`、`\!`、尾部 `\ ` 转义）和 Docker 忽略规则。文档或源码中单独出现私钥头标记（包括其后紧跟普通英文说明）可以通过，检测到 Base64 私钥正文、加密 PEM/PGP 头或闭合尾标仍会阻止上传，并提示如确属测试样例或非构建必需文件请在 `.dockerignore` 中排除。
 4. 提交时可以选择只构建，或构建成功后自动发布。自动发布绑定提交时的运行配置与运行版本条件，相关条件改变时会返回冲突。CLI 可等待结果，也可用 `--no-wait` 返回构建 ID、由控制面继续处理。

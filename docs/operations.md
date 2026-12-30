@@ -2,6 +2,14 @@
 
 面向自部署与独立托管实例的安装、配置、升级与限制说明。产品只含控制面（`yumme-server serve`）与 worker（`yumme-worker run`）两类常驻进程；CLI 为按需启动的客户端。PostgreSQL、Redis、S3 兼容对象存储（默认 RustFS）、Kubernetes（k3s）、镜像仓库是安装方自备的外部基础设施，产品代码本身不内置这些服务；面向自部署开箱体验，仓库另提供先装 k3s、再全容器化部署上述依赖的一键安装脚本与清单（见下文「部署拓扑与一键安装」）。控制面无状态，不把业务数据写入本地磁盘：配置来自环境变量、命令行参数或只读挂载的配置文件，源码归档保存在对象存储。使用路径见 [产品文档](product.md)，实现及验证边界见 [技术文档](technical.md)。
 
+
+### 远端集群、出口策略与 2FA 应急操作
+
+- 控制面 `serve` 可用 `--outbound-allow-private-cidrs` 和 `--outbound-allow-hosts` 配置按用途隔离的私网例外，格式分别为 `storage=10.0.0.0/8` 与 `smtp=.mail.internal`；支持逗号分隔或重复传参，用途为 `storage`、`notification`、`smtp`、`registry`。
+- `scripts/join-cluster.sh --mode auto|fresh-k3s|existing-k3s|existing-k8s` 接入远端集群；还需 `--server` 和 `--token-file`。`deploy/cluster-worker/` 提供 RBAC、worker 清单和控制面 `:8443` 暴露模板（NodePort、LoadBalancer 或 TLS 透传三选一，TLS 在控制面终止）。worker 主动出站连接控制面。
+- worker 的 `--ingress-namespace`、`--ingress-pod-selector` 指定 NetworkPolicy 放行的入口控制器；`--disable-network-policy` 禁止创建该策略。节点监控直连 kubelet `:10250` 的 `/metrics/resource` 和 `/stats/summary`，需要 `nodes/metrics`、`nodes/stats` 的 get 权限及 kubelet webhook 授权，不授予 `nodes/proxy`。
+- 账号失去 TOTP 时，维护方可执行 `yumme-server admin reset-totp --username <用户名> --database-url <连接串>`，或通过 `DATABASE_URL` 提供数据库地址。命令直接执行，无交互确认；它删除凭据、使会话失效并记录系统审计。浏览器的全局管理员也可执行 `ResetUserTOTP`。
+
 ## 0. 部署拓扑与一键安装（一眼看懂）
 
 | 主机数量 | 推荐部署方式 | 核心说明 |
@@ -83,7 +91,7 @@ worker TLS、可观测性），键名与命令行 flag 一致，完整示例见�
 
 ### 对象存储
 
-控制面把源码归档（用户上传的 tar.gz，单个不超过 256 MiB）与数据库模板应用的备份负载（`backups/` 前缀，见 [升级与备份](#6-升级与备份)）保存在 S3 兼容对象存储，自身不写本地磁盘。对象存储是必选依赖：启动时写入、读回并删除一个探针对象，桶不存在、凭据无权限、证书不受信任或端点不可达时拒绝启动，错误信息会指出原因。运行期间不可用时：源码上传、完成校验和快照下载返回「源码存储不可用，请重新上传」，构建取源码得到 503（构建失败），过期回收失败后下一轮重试。存储明确拒绝或快速失败时，登录、配置管理和已发布应用不受影响；同时控制面默认提供 25 个数据库连接（`MaxIdleConns=10`，可通过 `YUMME_DB_MAX_OPEN_CONNS` 在 `5..200` 之间覆盖），并对事务内对象打开头响应与过期删除实施 10 秒超时及 4 路打开并发上限保护（打开后流式读取体不受该 10 秒超时限制），防止慢速对象存储长期占满连接池。启动检查失败会拒绝启动，所以存储故障期间重启控制面会导致整站不可用，运行期间的降级不适用于重启。
+控制面把源码归档（用户上传的 tar.gz，单个不超过 256 MiB）保存在内置 S3 兼容对象存储，数据库备份可选择内置或外部存储目标，自身不写本地磁盘。对象存储是必选依赖：启动时写入、读回并删除一个探针对象，桶不存在、凭据无权限、证书不受信任或端点不可达时拒绝启动，错误信息会指出原因。运行期间不可用时：源码上传、完成校验和快照下载返回「源码存储不可用，请重新上传」，构建取源码得到 503（构建失败），过期回收失败后下一轮重试。存储明确拒绝或快速失败时，登录、配置管理和已发布应用不受影响；同时控制面默认提供 25 个数据库连接（`MaxIdleConns=10`，可通过 `YUMME_DB_MAX_OPEN_CONNS` 在 `5..200` 之间覆盖），并对事务内对象打开头响应与过期删除实施 10 秒超时及 4 路打开并发上限保护（打开后流式读取体不受该 10 秒超时限制），防止慢速对象存储长期占满连接池。启动检查失败会拒绝启动，所以存储故障期间重启控制面会导致整站不可用，运行期间的降级不适用于重启。
 
 适配层使用路径风格寻址，任何兼容服务都可以使用，默认选择的是 RustFS 1.0.0（Apache-2.0）。已验证的范围是适配层契约与启动检查，见 [技术文档](technical.md#源码归档存储)。部署要点：
 
@@ -161,7 +169,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 - **BuildKit 双 DaemonSet 升级说明**：从旧版本（单 `yumme-buildkit` DaemonSet）升级时，重跑安装脚本或重新 apply 新版清单包即可更新为 shared / dedicated 双 DaemonSet（同名 Service、NetworkPolicy 与 ConfigMap 不变，构建流量无感知）；不使用专用构建节点的集群无需其他操作，已打 `yumme.dev/build-only` 标签与污点的专用节点会在清单更新后自动运行 dedicated 层 Pod。
 - 控制面停机排空：`yumme-server` 收到退出信号后先把 `/readyz` 置为 503（负载均衡停止路由新流量），再终结全部容器终端会话（CLOSE 帧经存活的 worker mTLS 流送达），随后关闭 worker 网关并等待流收尾，最后并发 Shutdown 公共、worker 与管理三个 HTTP 监听；进行中的请求先处理完再退出，退出收尾停止后台循环并释放 Redis 租约，把单例循环立即交还存活副本。
 - 备份必须成套：PostgreSQL + master-key。缺任何一个，源码授权/仓库凭据恢复即不完整。对象存储里的源码归档只是上传到构建完成、快照到期之间的缓冲，用户本地仍有源码；建议随数据库同一恢复点备份该桶，但不备份也不阻碍恢复，丢失的快照需要重新上传，已发布的应用不受影响。
-- **应用数据库备份（数据库模板应用）**：PostgreSQL / Redis / MySQL 模板应用的定时备份与手动备份负载同样保存在控制面已配置的对象存储桶内（All-in-One 即 RustFS 的 `yumme-source` 桶），对象键为 `backups/<空间ID>/<应用ID>/<备份ID>.<扩展名>`，不引入任何额外持久卷；worker 与备份任务容器只持控制面签名的短期传输令牌，不接触对象存储凭据。`BACKUP` Job 以并列主容器运行 `dump` 与 `transfer`（经共享 `emptyDir` 标记文件协同），确保 Pod 立即进入 `Phase: Running`，避免 k3s `kube-router` 等 CNI NetworkPolicy 在 Init 阶段将 Pod IP 排除在同命名空间 `podSelector` 之外；`RESTORE` 保持 `InitContainer` 边下载边校验 SHA-256 失败关闭。实例级恢复（重建空库 / 丢失对象存储）会使这些备份对象与记录一并失效，应把该桶与 PostgreSQL 纳入同一恢复点备份。用户在「应用 → 备份与恢复」发起的一键恢复会用所选备份**覆盖**对应环境 `default` 默认部署的应用数据库现有数据（附加部署不在备份恢复范围内），受理时必须输入准确的应用名称确认（详见 [产品文档](product.md#数据库定时备份与一键恢复)）。
+- **应用数据库备份（数据库模板应用）**：PostgreSQL / Redis / MySQL 模板应用的定时备份与手动备份负载保存在所选存储目标中（内置目标使用控制面配置的对象存储桶），对象键为 `backups/<空间ID>/<应用ID>/<备份ID>.<扩展名>`，不引入任何额外持久卷；worker 与备份任务容器只持控制面签名的短期传输令牌，不接触对象存储凭据。`BACKUP` Job 以并列主容器运行 `dump` 与 `transfer`（经共享 `emptyDir` 标记文件协同），确保 Pod 立即进入 `Phase: Running`，避免 k3s `kube-router` 等 CNI NetworkPolicy 在 Init 阶段将 Pod IP 排除在同命名空间 `podSelector` 之外；`RESTORE` 保持 `InitContainer` 边下载边校验 SHA-256 失败关闭。实例级恢复应将 PostgreSQL 与所有选用的备份存储目标纳入同一恢复点；丢失数据库记录或对应目标对象会影响备份恢复。用户在「应用 → 备份与恢复」发起的一键恢复会用所选备份**覆盖**对应环境 `default` 默认部署的应用数据库现有数据（附加部署不在备份恢复范围内），受理时必须输入准确的应用名称确认（详见 [产品文档](product.md#数据库定时备份与一键恢复)）。
 - 会话存于 Redis，可整库丢失重建（用户重新登录）；首次切换到派生密钥时，旧会话、CSRF Cookie 和 OAuth 令牌失效。客户端需重新登录或授权。
 
 备份恢复应覆盖三个位置：
@@ -176,7 +184,7 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 
 ### 空库重建
 
-[基线 01](../migrations/01_init.sql)（当前开发期合并后的 38 表空库基线，版本号 1；正式发版冻结后通过增量迁移演进）面向空库。同名表冲突会使基线事务回滚。
+[基线 01](../migrations/01_init.sql)（当前开发期合并后的 43 表空库基线，版本号 1；正式发版冻结后通过增量迁移演进）面向空库。同名表冲突会使基线事务回滚。
 
 1. 在旧实例仍运行时，按原流程处理需要清理的工作负载、域名和卷。完成后停止旧控制面和 worker。新实例的数字 ID 会从各表的序列起点开始分配。
 2. 为新版准备空 PostgreSQL 库、独立 Redis 实例或逻辑库、新的对象存储桶和 worker 状态目录。执行 `yumme-server migrate`，初始化管理员并启动新版。
