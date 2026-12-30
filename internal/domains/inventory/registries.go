@@ -178,6 +178,11 @@ func (s *Service) ListRegistries(ctx context.Context, p authorization.Principal,
 // disabling the registry preserves rollback paths instead. Global
 // administrators only; writes an instance.registry.delete audit event.
 func (s *Service) DeleteRegistry(ctx context.Context, p authorization.Principal, id string, expectedRevision int64) error {
+	// 非数字或越界 id 会被 PostgreSQL 拒绝为 22P02（bigint 语法错误），在开事务前
+	// 按输入校验拒绝，统一映射为 authorization.ErrInvalid 而不是 500。
+	if !store.ValidID(id) {
+		return authorization.ErrInvalid
+	}
 	if expectedRevision < 1 {
 		return authorization.ErrInvalid
 	}

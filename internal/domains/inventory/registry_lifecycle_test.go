@@ -147,6 +147,13 @@ func TestDeleteRegistryLifecycle(t *testing.T) {
 	if err := env.service.DeleteRegistry(ctx, env.root, registry.ID, 0); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("修订<1=%v", err)
 	}
+	// 非数字或空 id 必须在开事务前按输入校验拒绝：PostgreSQL 会把非法 id
+	// 转成 22P02（bigint 语法错误）变成 500，这里统一映射为 ErrInvalid。
+	for _, badID := range []string{"", "abc", "0", "12.5", "99999999999999999999999"} {
+		if err := env.service.DeleteRegistry(ctx, env.root, badID, registry.Revision); !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("非法 id %q 应拒绝为 ErrInvalid，实际=%v", badID, err)
+		}
+	}
 	if err := env.service.DeleteRegistry(ctx, env.admin, registry.ID, registry.Revision); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("空间管理员删除仓库=%v", err)
 	}

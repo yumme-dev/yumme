@@ -1,6 +1,7 @@
 package workerexec
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -109,6 +110,67 @@ func TestHostRailpackArgsRegistryCacheModes(t *testing.T) {
 	}
 	if _, _, err := executor.hostRailpackArgs(bad); err == nil {
 		t.Fatal("未知缓存模式必须拒绝")
+	}
+}
+
+// TestPrepareHostBuildArgsCacheArgsExactlyOnce 防回归：hostBuildRun 的唯一参数
+// 装配点必须让 Dockerfile 与 Railpack 路径都恰好携带一对 import/export 缓存
+// 参数并通过固定校验器（此前 Railpack 在 hostRailpackArgsAt 与 hostBuildRun
+// 各追加一次，min/max 产生重复 flag 被固定校验器拒绝）。
+func TestPrepareHostBuildArgsCacheArgsExactlyOnce(t *testing.T) {
+	executor, _, _, _ := newExecutorFixture(t)
+	executor.options.RailpackPath = "/usr/local/bin/railpack"
+	executor.options.Installed.RailpackFrontendImage = testRailpackFrontend
+	// ValidateBuildArgsAt 要求显式 attempt 隔离路径（零值 BuildPaths 直接 ErrInvalid），
+	// 与 hostBuildRun 的装配方式一致。
+	workspace := t.TempDir()
+	bp := buildrunner.BuildPaths{
+		Workspace: workspace, BuildAuth: t.TempDir(),
+		Metadata: filepath.Join(workspace, "buildkit-metadata.json"), Plan: filepath.Join(workspace, "railpack"),
+	}
+	for name, method := range map[string]string{"dockerfile": "", "railpack": kube.MethodRailpack} {
+		for _, mode := range []string{"min", "max"} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				task := kube.BuildTask{
+					AttemptID: testAttempt, ApplicationID: "app_one", Platform: kube.Platform,
+					ImageTag: "registry.example.com/app:build-1", Context: "services/web",
+					// Dockerfile 必须位于构建上下文内部（固定校验器不变式）。
+					Dockerfile: "services/web/Dockerfile", Method: method, RegistryCacheMode: mode,
+				}
+				args, _, err := executor.prepareHostBuildArgs(task, bp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := buildrunner.ValidateBuildArgsAt(args, bp); err != nil {
+					t.Fatalf("固定校验器拒绝: %v\n%v", err, args)
+				}
+				imports, exports := 0, 0
+				for _, arg := range args {
+					if strings.HasPrefix(arg, "--import-cache=") {
+						imports++
+					}
+					if strings.HasPrefix(arg, "--export-cache=") {
+						exports++
+					}
+				}
+				if imports != 1 || exports != 1 {
+					t.Fatalf("缓存参数必须恰好一对: imports=%d exports=%d\n%v", imports, exports, args)
+				}
+			})
+		}
+	}
+	// off/空值在两条路径都不得出现缓存参数。
+	for _, method := range map[string]string{"dockerfile": "", "railpack": kube.MethodRailpack} {
+		task := kube.BuildTask{
+			AttemptID: testAttempt, ApplicationID: "app_one", Platform: kube.Platform,
+			ImageTag: "registry.example.com/app:build-1", Context: "services/web",
+			Dockerfile: "services/web/Dockerfile", Method: method,
+		}
+		args, _, err := executor.prepareHostBuildArgs(task, bp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertCacheArgs(t, args, "")
 	}
 }
 
