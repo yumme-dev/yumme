@@ -61,6 +61,11 @@ function mount(path: string) {
   return client;
 }
 
+const storageTargetsFixture = [
+  { id: "builtin", name: "内置默认存储", provider: "BUILTIN", status: "ACTIVE", isBuiltin: true, encryptionMode: "OPTIONAL", accessKeyHint: "" },
+  { id: "st-ext-req", name: "异地冷备桶", provider: "S3", status: "ACTIVE", isBuiltin: false, encryptionMode: "REQUIRED", accessKeyHint: "AKIA***" },
+];
+
 // Dynamic overrides win per RPC name; everything else falls back to defaults
 // for the workspace/application shell plus the backup endpoints.
 function transport(overrides?: (methodName: string) => Record<string, unknown> | undefined) {
@@ -71,6 +76,7 @@ function transport(overrides?: (methodName: string) => Record<string, unknown> |
         : method.name === "ListWorkspaces" ? { workspaces: [] }
         : method.name === "GetApplication" ? { application: { id: "a1", workspaceId: "w1", name: "my-app", deployMode: "TEMPLATE", capabilities } }
         : method.name === "GetBackupPolicy" ? { supported: true, engine: "POSTGRES", policy: policyRecord }
+        : method.name === "ListAvailableStorageTargets" ? { targets: storageTargetsFixture }
         : method.name === "ListBackups" ? { backups: [], nextCursor: "" }
         : method.name === "ListRestores" ? { restores: [], nextCursor: "" }
         : {});
@@ -122,21 +128,47 @@ describe("数据库备份与恢复", () => {
     }));
   });
 
-  it("立即备份调用 createBackup 并刷新列表显示新任务", async () => {
-    const records = [backupRecord()];
+  it("手动备份弹窗支持选择存储目标与加密开关，立即备份使用默认策略目标并刷新列表", async () => {
+    const records = [backupRecord({ storageTargetName: "内置默认存储", isEncrypted: true })];
     transport((name) => (name === "ListBackups" ? { backups: records, nextCursor: "" } : undefined));
     const createBackup = vi.spyOn(platform.backups, "createBackup").mockImplementation(async () => {
-      records.push(backupRecord({ id: "bk-2", triggerType: "MANUAL", state: "QUEUED", sizeBytes: 0n, sha256: "", downloadPath: "", finishedAt: "" }));
+      records.push(backupRecord({ id: "bk-2", triggerType: "MANUAL", state: "QUEUED", sizeBytes: 0n, sha256: "", downloadPath: "", finishedAt: "", storageTargetName: "内置默认存储", isEncrypted: false }));
       return create(CreateBackupResponseSchema, { backup: records[records.length - 1] });
     });
     mount("/w/w1/apps/a1/backups");
     const user = userEvent.setup();
     expect(await screen.findByText("bk-1")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "立即备份" }));
-    expect(createBackup).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "w1", applicationId: "a1" }));
+    expect(screen.getByText("已加密")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "指定目标备份" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("立即创建手动备份")).toBeTruthy();
+    expect(within(dialog).getByLabelText("存储目标")).toBeTruthy();
+    expect(within(dialog).getByRole("switch", { name: "加密备份文件" })).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "确认备份" }));
+    expect(createBackup).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "w1", applicationId: "a1", storageTargetId: "builtin", encryptBackups: false }));
     expect(await screen.findByText("bk-2")).toBeTruthy();
     expect(screen.getAllByText("排队中").length).toBeGreaterThan(0);
     expect(screen.getByText("手动")).toBeTruthy();
+    expect(screen.getByText("未加密")).toBeTruthy();
+  });
+
+  it("选择 REQUIRED 加密模式的存储目标时自动强制开启并禁用加密开关", async () => {
+    transport((name) => (name === "GetBackupPolicy" ? { supported: true, engine: "POSTGRES", policy: { ...policyRecord, storageTargetId: "st-ext-req", encryptBackups: false } } : undefined));
+    const save = vi.spyOn(platform.backups, "saveBackupPolicy").mockResolvedValue(
+      create(SaveBackupPolicyResponseSchema, { policy: { ...policyRecord, storageTargetId: "st-ext-req", encryptBackups: true, revision: 12n } }),
+    );
+    mount("/w/w1/apps/a1/backups");
+    await screen.findByRole("region", { name: "定时备份策略" });
+    const encryptSwitch = screen.getByRole("switch", { name: "加密备份文件" });
+    expect(encryptSwitch.getAttribute("aria-checked")).toBe("true");
+    expect((encryptSwitch as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/REQUIRED/)).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "保存策略" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      storageTargetId: "st-ext-req",
+      encryptBackups: true,
+    })));
   });
 
   it("恢复必须输入完整应用名称，确认后才以 confirmation 提交 createRestore", async () => {
