@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -35,8 +36,20 @@ type Config struct {
 	// AllowLocalHTTP 仅供开发：允许回环地址使用 http。其余地址必须使用 https。
 	AllowLocalHTTP bool
 	// TLSConfig 用于自签名或私有 CA 的存储端点；不得关闭证书校验。
+	// 设置 HTTPClient 后不得再设置：TLS 策略由自定义客户端全权负责。
 	TLSConfig *tls.Config
 	Timeout   time.Duration
+	// PathStyle 控制寻址风格；nil 与 true 等价（RustFS 等自托管存储要求路径风格）。
+	PathStyle *bool
+	// Prefix 是所有对象键的公共前缀，可为空。传入值允许带首尾斜杠，保存时归一化：
+	// 去掉首尾斜杠后，段不能为空、"."、".."，不接受反斜杠、控制字符和集合外的字符
+	// （字母、数字、"-"、"_"、"."、"/"）。读写会自动拼接前缀，List 返回的键会剥离前缀。
+	Prefix string
+	// HTTPClient 可选地替换内置传输（例如 netguard 生成的出站客户端，用于强制
+	// SSRF/TLS 边界）。设置后出站协议策略由该客户端负责：NewS3 不再检查
+	// AllowLocalHTTP，只校验端点形态（有主机、无凭据/查询/片段）；TLSConfig
+	// 与 Timeout 的传输层设置同样交给该客户端。
+	HTTPClient *http.Client
 }
 
 const (
@@ -55,12 +68,46 @@ const (
 
 var bucketPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
+// NormalizePrefix 归一化并校验可选的键前缀：允许调用方带首尾斜杠，返回不带首尾
+// 斜杠的规范形式；空前缀返回空串。段为空、"."、".."，或含反斜杠、控制字符、集合
+// 外字符（字母、数字、"-"、"_"、"."、"/" 之外）时返回 ErrInvalid，防止配置值把
+// 业务键拼接成路径回退或把前缀伪装成别的桶位置。
+func NormalizePrefix(prefix string) (string, error) {
+	normalized := strings.Trim(prefix, "/")
+	if normalized == "" {
+		return "", nil
+	}
+	if len(normalized) > 1024 || strings.Contains(normalized, "\\") {
+		return "", fmt.Errorf("%w: 前缀不能超过 1024 字节，且不能包含反斜杠", ErrInvalid)
+	}
+	for _, r := range normalized {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("%w: 前缀不能包含控制字符", ErrInvalid)
+		}
+	}
+	for _, segment := range strings.Split(normalized, "/") {
+		if segment == "." || segment == ".." {
+			return "", fmt.Errorf("%w: 前缀的每一段都不能是 . 或 ..", ErrInvalid)
+		}
+		if segment == "" {
+			return "", fmt.Errorf("%w: 前缀不能包含连续或首尾的斜杠", ErrInvalid)
+		}
+		for _, r := range segment {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_' && r != '.' {
+				return "", fmt.Errorf("%w: 前缀只能包含字母、数字、-、_ 和 .", ErrInvalid)
+			}
+		}
+	}
+	return normalized, nil
+}
+
 // S3 是基于 AWS SDK for Go v2 的 Store 实现。RustFS 要求路径风格寻址。
 // 上传不使用 SDK 的 feature/s3/manager（已被官方弃用，替代品 transfermanager 仍是 v0.x），
 // 只依赖稳定的 service/s3 底层接口。
 type S3 struct {
 	client  *s3.Client
 	bucket  string
+	prefix  string
 	timeout time.Duration
 	http    *http.Client
 }
@@ -69,6 +116,10 @@ var _ Store = (*S3)(nil)
 
 // NewS3 校验配置并创建客户端，不发起网络请求；用 Check 验证桶可用。
 func NewS3(config Config) (*S3, error) {
+	prefix, err := NormalizePrefix(config.Prefix)
+	if err != nil {
+		return nil, err
+	}
 	endpoint, err := url.Parse(config.Endpoint)
 	// 配置错误是首次安装时最常见的失败，所以每一类都给出可操作的原因；文本固定，不回显配置值。
 	if err != nil || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/") {
@@ -77,12 +128,19 @@ func NewS3(config Config) (*S3, error) {
 	switch endpoint.Scheme {
 	case "https":
 	case "http":
-		ip := net.ParseIP(endpoint.Hostname())
-		if !config.AllowLocalHTTP || (endpoint.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback())) {
-			return nil, fmt.Errorf("%w: 对象存储端点必须使用 HTTPS，仅显式开发模式允许本机 HTTP", ErrInvalid)
+		// 自定义 HTTPClient（如 netguard 出站客户端）全权负责协议策略：这里的
+		// 形态校验只确认端点有主机且不带凭据/查询/片段，不再检查 AllowLocalHTTP。
+		if config.HTTPClient == nil {
+			ip := net.ParseIP(endpoint.Hostname())
+			if !config.AllowLocalHTTP || (endpoint.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback())) {
+				return nil, fmt.Errorf("%w: 对象存储端点必须使用 HTTPS，仅显式开发模式允许本机 HTTP", ErrInvalid)
+			}
 		}
 	default:
 		return nil, fmt.Errorf("%w: 端点协议必须是 https", ErrInvalid)
+	}
+	if config.HTTPClient != nil && config.TLSConfig != nil {
+		return nil, fmt.Errorf("%w: 使用自定义 HTTPClient 时不能同时设置 TLSConfig，TLS 策略由该客户端负责", ErrInvalid)
 	}
 	if !bucketPattern.MatchString(config.Bucket) {
 		return nil, fmt.Errorf("%w: 桶名必须是 3 到 63 位的小写字母、数字、点和连字符，且以字母或数字开头和结尾", ErrInvalid)
@@ -112,19 +170,24 @@ func NewS3(config Config) (*S3, error) {
 		}
 	}
 	// 不继承环境代理：控制面访问对象存储不应经过外部代理。读写大对象不设整体超时，
-	// 由调用方的 context 控制；这里只限制建连、握手与响应头。
-	transport := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSClientConfig:       tlsConfig,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: timeout,
-		IdleConnTimeout:       30 * time.Second,
-		MaxIdleConns:          8,
-		MaxIdleConnsPerHost:   8,
-		ForceAttemptHTTP2:     true,
+	// 由调用方的 context 控制；这里只限制建连、握手与响应头。传入自定义 HTTPClient
+	// （如 netguard 出站客户端）时直接使用它，出站策略与 TLS 全部交给该客户端。
+	httpClient := config.HTTPClient
+	if httpClient == nil {
+		transport := &http.Transport{
+			Proxy:                 nil,
+			DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSClientConfig:       tlsConfig,
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: timeout,
+			IdleConnTimeout:       30 * time.Second,
+			MaxIdleConns:          8,
+			MaxIdleConnsPerHost:   8,
+			ForceAttemptHTTP2:     true,
+		}
+		httpClient = &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	httpClient := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	usePathStyle := config.PathStyle == nil || *config.PathStyle
 	client := s3.NewFromConfig(aws.Config{
 		Region:      region,
 		Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(config.AccessKey, config.SecretKey, "")),
@@ -135,13 +198,47 @@ func NewS3(config Config) (*S3, error) {
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 	}, func(options *s3.Options) {
 		options.BaseEndpoint = aws.String(strings.TrimRight(config.Endpoint, "/"))
-		options.UsePathStyle = true
+		options.UsePathStyle = usePathStyle
 	})
-	return &S3{client: client, bucket: config.Bucket, timeout: timeout, http: httpClient}, nil
+	return &S3{client: client, bucket: config.Bucket, prefix: prefix, timeout: timeout, http: httpClient}, nil
 }
 
 // Close 释放空闲连接。
 func (s *S3) Close() { s.http.CloseIdleConnections() }
+
+// objectKey maps a caller-facing logical key onto the configured prefix. The
+// logical key keeps its existing validation, so callers see identical errors
+// with and without a prefix; the joined key is validated again so a prefix
+// can never push a key past the 1024-byte S3 limit.
+func (s *S3) objectKey(key string) (string, error) {
+	if !validKey(key) {
+		return "", ErrInvalid
+	}
+	physical := key
+	if s.prefix != "" {
+		physical = s.prefix + "/" + key
+	}
+	if !validKey(physical) {
+		return "", ErrInvalid
+	}
+	return physical, nil
+}
+
+// listPrefix maps a caller-facing List prefix onto the configured prefix and
+// re-validates the joined length.
+func (s *S3) listPrefix(prefix string) (string, error) {
+	if strings.ContainsRune(prefix, 0) || len(prefix) > 1024 {
+		return "", ErrInvalid
+	}
+	joined := prefix
+	if s.prefix != "" {
+		joined = s.prefix + "/" + prefix
+	}
+	if len(joined) > 1024 {
+		return "", ErrInvalid
+	}
+	return joined, nil
+}
 
 // Put 顺序读取 body：不足一片按单次 PutObject 上传，否则用分片上传。
 // SDK 的 PutObject 对不可回退的流要求 TLS 与尾部校验和，所以每一片先读进内存，
@@ -149,7 +246,8 @@ func (s *S3) Close() { s.http.CloseIdleConnections() }
 // 小对象只分配自身大小（至多 headSize）。
 // 总长度事先未知，上限由调用方用 io.LimitReader 约束。
 func (s *S3) Put(ctx context.Context, key string, body io.Reader) (int64, error) {
-	if !validKey(key) || body == nil {
+	key, err := s.objectKey(key)
+	if err != nil || body == nil {
 		return 0, ErrInvalid
 	}
 	head := make([]byte, headSize)
@@ -252,8 +350,9 @@ func (s *S3) putMultipart(ctx context.Context, key string, body io.Reader, first
 }
 
 func (s *S3) Open(ctx context.Context, key string) (io.ReadCloser, int64, error) {
-	if !validKey(key) {
-		return nil, 0, ErrInvalid
+	key, err := s.objectKey(key)
+	if err != nil {
+		return nil, 0, err
 	}
 	output, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
 	if err != nil {
@@ -263,20 +362,29 @@ func (s *S3) Open(ctx context.Context, key string) (io.ReadCloser, int64, error)
 }
 
 func (s *S3) Stat(ctx context.Context, key string) (Info, error) {
-	if !validKey(key) {
-		return Info{}, ErrInvalid
+	logical := key
+	key, err := s.objectKey(key)
+	if err != nil {
+		return Info{}, err
 	}
 	output, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
 	if err != nil {
 		return Info{}, mapError(err)
 	}
-	return Info{Key: key, Size: aws.ToInt64(output.ContentLength), LastModified: aws.ToTime(output.LastModified)}, nil
+	// 返回调用方传入的逻辑键，与 List 的剥离行为保持一致。
+	return Info{Key: logical, Size: aws.ToInt64(output.ContentLength), LastModified: aws.ToTime(output.LastModified)}, nil
 }
 
 // Copy 使用服务端复制，内容不经过控制面。单次 CopyObject 上限 5 GiB，远高于源码归档上限。
+// 源和目标都会先映射到配置的前缀。
 func (s *S3) Copy(ctx context.Context, source, destination string) error {
-	if !validKey(source) || !validKey(destination) {
-		return ErrInvalid
+	source, err := s.objectKey(source)
+	if err != nil {
+		return err
+	}
+	destination, err2 := s.objectKey(destination)
+	if err2 != nil {
+		return err2
 	}
 	// CopySource 形如 bucket/key，必须 URL 编码；按段编码以保留路径分隔符。
 	segments := strings.Split(s.bucket+"/"+source, "/")
@@ -290,8 +398,9 @@ func (s *S3) Copy(ctx context.Context, source, destination string) error {
 }
 
 func (s *S3) Delete(ctx context.Context, key string) error {
-	if !validKey(key) {
-		return ErrInvalid
+	key, err := s.objectKey(key)
+	if err != nil {
+		return err
 	}
 	if _, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)}); err != nil {
 		if errors.Is(mapError(err), ErrNotFound) {
@@ -303,8 +412,9 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 }
 
 func (s *S3) List(ctx context.Context, prefix string, fn func(Info) error) error {
-	if strings.ContainsRune(prefix, 0) || len(prefix) > 1024 {
-		return ErrInvalid
+	prefix, err := s.listPrefix(prefix)
+	if err != nil {
+		return err
 	}
 	pager := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(prefix)})
 	for pager.HasMorePages() {
@@ -313,7 +423,13 @@ func (s *S3) List(ctx context.Context, prefix string, fn func(Info) error) error
 			return mapError(err)
 		}
 		for _, object := range page.Contents {
-			if err := fn(Info{Key: aws.ToString(object.Key), Size: aws.ToInt64(object.Size), LastModified: aws.ToTime(object.LastModified)}); err != nil {
+			// 返回给调用方的键剥离配置前缀，调用方看到的键与写入时一致；空前缀
+			// 不能裁剪，否则会把对象键自身的首段误当配置前缀剥掉。
+			key := aws.ToString(object.Key)
+			if s.prefix != "" {
+				key = strings.TrimPrefix(key, s.prefix+"/")
+			}
+			if err := fn(Info{Key: key, Size: aws.ToInt64(object.Size), LastModified: aws.ToTime(object.LastModified)}); err != nil {
 				return err
 			}
 		}
