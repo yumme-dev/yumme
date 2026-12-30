@@ -101,6 +101,11 @@ type registryUpdateInput struct {
 	Password         *string `json:"password,omitempty"`
 }
 
+type registryDeleteInput struct {
+	RegistryID       string `json:"registryId"`
+	ExpectedRevision int64  `json:"expectedRevision"`
+}
+
 type registryVerifyInput struct {
 	RegistryID       string `json:"registryId"`
 	ExpectedRevision int64  `json:"expectedRevision"`
@@ -420,7 +425,7 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 			}
 			return out, nil
 		})
-		typedTool(server, "platform_registry_delete", "Delete a registry.", annotations(false, true, true, false), func(ctx context.Context, in registryVerifyInput) (any, *sdk.CallToolResult) {
+		typedTool(server, "platform_registry_delete", "Delete a registry.", annotations(false, true, true, false), func(ctx context.Context, in registryDeleteInput) (any, *sdk.CallToolResult) {
 			if !validID(in.RegistryID) || in.ExpectedRevision < 1 {
 				return nil, toolError("INVALID_ARGUMENT", "Invalid registry ID or revision")
 			}
