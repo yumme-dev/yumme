@@ -9,6 +9,7 @@ import (
 	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/enrollment"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
@@ -187,4 +188,137 @@ func TestIngestNodeMetricBatch(t *testing.T) {
 			t.Fatalf("空批次应为 no-op: %v", err)
 		}
 	})
+}
+
+// receiveNodeMetricBatchFixture builds one structurally valid batch bound to
+// the given cluster node UID.
+func receiveNodeMetricBatchFixture(clusterUID string) *platformv1.WorkerEnvelope_NodeMetricBatch {
+	return &platformv1.WorkerEnvelope_NodeMetricBatch{NodeMetricBatch: &platformv1.WorkerNodeMetricBatch{
+		ClusterNodeUid: clusterUID,
+		Samples:        []*platformv1.WorkerNodeMetricSample{{MachineUid: "uid-node-1", MachineName: "node-1", Usage: usageFixture()}},
+	}}
+}
+
+// Wave 1C wiring: the gateway persists a qualified worker's node metric
+// batch, rejects a forged cluster_node_uid with zero writes, safely ignores
+// pre-qualification batches (cluster_uid still empty), and treats a nil
+// batch payload as a protocol violation.
+func TestReceiveNodeMetricBatch(t *testing.T) {
+	// nil payload is a protocol violation before anything else.
+	t.Run("nil负载协议违规", func(t *testing.T) {
+		env := setupTLS(t, nil)
+		s := &session{ctx: context.Background(), identity: env.identity}
+		err := env.gateway.receive(context.Background(), s, &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_NodeMetricBatch{}})
+		if !errors.Is(err, workerprotocol.ErrProtocol) {
+			t.Fatalf("nil batch 应拒绝: %v", err)
+		}
+	})
+	t.Run("合格worker批次入库", func(t *testing.T) {
+		env := setupTLS(t, nil)
+		store := victoria.NewMemoryStore(0)
+		env.gateway.config.NodeMetrics = store
+		if err := env.db.Exec(`UPDATE clusters SET cluster_uid = 'uid-real' WHERE id = 301`).Error; err != nil {
+			t.Fatal(err)
+		}
+		s := &session{ctx: context.Background(), identity: env.identity}
+		if err := env.gateway.receive(context.Background(), s, &platformv1.WorkerEnvelope{Payload: receiveNodeMetricBatchFixture("uid-real")}); err != nil {
+			t.Fatal(err)
+		}
+		samples, err := store.QueryNodeMetrics(context.Background(), victoria.NodeMetricQuery{ClusterID: env.identity.ClusterID, MachineName: "node-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(samples) != 1 || samples[0].CPUUtilization != 42.5 || samples[0].MachineUID != "uid-node-1" {
+			t.Fatalf("合格批次应入库一次: %#v", samples)
+		}
+	})
+	t.Run("伪造cluster_node_uid拒绝且零写入", func(t *testing.T) {
+		env := setupTLS(t, nil)
+		store := victoria.NewMemoryStore(0)
+		env.gateway.config.NodeMetrics = store
+		if err := env.db.Exec(`UPDATE clusters SET cluster_uid = 'uid-real' WHERE id = 301`).Error; err != nil {
+			t.Fatal(err)
+		}
+		s := &session{ctx: context.Background(), identity: env.identity}
+		err := env.gateway.receive(context.Background(), s, &platformv1.WorkerEnvelope{Payload: receiveNodeMetricBatchFixture("uid-forged")})
+		if !errors.Is(err, workerprotocol.ErrProtocol) {
+			t.Fatalf("伪造 UID 应拒绝: %v", err)
+		}
+		samples, err := store.QueryNodeMetrics(context.Background(), victoria.NodeMetricQuery{ClusterID: env.identity.ClusterID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(samples) != 0 {
+			t.Fatalf("拒绝的批次不得写入: %#v", samples)
+		}
+	})
+	t.Run("未资格化批次不持久化", func(t *testing.T) {
+		env := setupTLS(t, nil)
+		store := victoria.NewMemoryStore(0)
+		env.gateway.config.NodeMetrics = store
+		// Default fixture row keeps cluster_uid = '' (nonce qualification not
+		// done yet): the batch is ignored safely, never persisted.
+		s := &session{ctx: context.Background(), identity: env.identity}
+		if err := env.gateway.receive(context.Background(), s, &platformv1.WorkerEnvelope{Payload: receiveNodeMetricBatchFixture("uid-anything")}); err != nil {
+			t.Fatalf("未资格化批次应安全忽略: %v", err)
+		}
+		samples, err := store.QueryNodeMetrics(context.Background(), victoria.NodeMetricQuery{ClusterID: env.identity.ClusterID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(samples) != 0 {
+			t.Fatalf("未资格化批次不得写入: %#v", samples)
+		}
+	})
+}
+
+// registryCacheModeBuild claims exactly one dispatch carrying a
+// RegistryCacheMode, then reports no capacity.
+type registryCacheModeBuild struct {
+	dispatch build.Dispatch
+	claimed  bool
+}
+
+func (f *registryCacheModeBuild) Claim(context.Context, build.WorkerIdentity) (build.Dispatch, error) {
+	if f.claimed {
+		return build.Dispatch{}, build.ErrNoCapacity
+	}
+	f.claimed = true
+	return f.dispatch, nil
+}
+func (f *registryCacheModeBuild) PendingDispatch(context.Context, build.WorkerIdentity, int) ([]build.Dispatch, error) {
+	return nil, nil
+}
+func (f *registryCacheModeBuild) ApplyEvent(context.Context, build.WorkerIdentity, build.Event) (build.Ack, error) {
+	return build.Ack{}, errors.New("not used")
+}
+func (f *registryCacheModeBuild) ApplyLog(context.Context, build.WorkerIdentity, build.LogInput) (build.Ack, error) {
+	return build.Ack{}, errors.New("not used")
+}
+
+// Wave 1C wiring: sendBuild forwards the registry BuildKit cache mode
+// verbatim onto the worker build command.
+func TestSendBuildForwardsRegistryCacheMode(t *testing.T) {
+	backend := &registryCacheModeBuild{dispatch: build.Dispatch{
+		BuildID: "bld-1", AttemptID: "att-1", WorkspaceID: "201", ApplicationID: "301",
+		ClusterID: "301", WorkerID: "worker-1", JobName: "job-1", JobUID: "jobuid-1",
+		Command: "CANCEL", RegistryCacheMode: "min", DeadlineAt: time.Now().Add(time.Hour),
+	}}
+	env := setupTLS(t, func(config *Config) { config.Builds = backend })
+	stream, cancel := openStream(t, env, "301", "worker-1")
+	defer cancel()
+	var command *platformv1.WorkerBuildCommand
+	for command == nil {
+		message, err := stream.Receive()
+		if err != nil {
+			t.Fatal(err)
+		}
+		command = message.GetBuildCommand()
+	}
+	if command.GetRegistryCacheMode() != "min" {
+		t.Fatalf("RegistryCacheMode 未透传: %q", command.GetRegistryCacheMode())
+	}
+	if command.GetAction() != "CANCEL" || command.GetAttemptId() != "att-1" {
+		t.Fatalf("构建命令映射不正确: %+v", command)
+	}
 }

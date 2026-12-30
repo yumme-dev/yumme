@@ -376,7 +376,10 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 	if oauthFake.boundProvider != "corp" || oauthFake.boundSubject != "sub-123" || oauthFake.boundUser != "user_1" {
 		t.Fatalf("platform_external_identity_bind 输入绑定错误: %+v", oauthFake)
 	}
-	// Security redlines and Wave 1C platform-ops tools must never be registered.
+	// Security redlines must never be registered; the Wave 1C platform_ops
+	// tools register only when Services.PlatformOps is wired, which this fake
+	// based server intentionally leaves nil (covered positively in
+	// platform_ops_test.go).
 	list, err := session.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -391,7 +394,8 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 		"access_token_list", "access_token_create", "access_token_revoke",
 		"totp_verify_login", "totp_begin_setup", "totp_confirm_setup", "totp_disable", "totp_reset",
 		"worker_gateway", "oidc_public_provider_list",
-		// platform_ops tools are wired in Wave 1C via internal/domains/platformops, not here.
+		// platform_ops tools require a wired Services.PlatformOps; nil here
+		// keeps them unregistered (positive-path coverage: platform_ops_test.go).
 		"platform_machine_list", "platform_machine_build_configure", "platform_system_component_list",
 		"platform_system_component_logs", "platform_build_cache_prune", "platform_upgrade_check", "platform_upgrade_trigger",
 	} {

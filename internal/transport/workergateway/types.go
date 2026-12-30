@@ -13,6 +13,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/build"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/enrollment"
+	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"gorm.io/gorm"
 )
 
@@ -89,7 +90,10 @@ type Config struct {
 	// Redis enables cross-replica worker gateway coordination (shared heartbeat
 	// snapshots, RPC/terminal relay, and revocation broadcast). Nil keeps the
 	// gateway purely in-process (single-replica / unit-test mode).
-	Redis            *goredis.Client
+	Redis *goredis.Client
+	// NodeMetrics 持久化已认证 worker 上报的集群节点指标样本
+	// （WorkerNodeMetricBatch）；nil 时节点指标摄入退化为无操作。
+	NodeMetrics      victoria.NodeMetricStore
 	ServerID         string
 	MaxSessions      int
 	QueueSize        int

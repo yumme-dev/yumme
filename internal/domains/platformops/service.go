@@ -55,12 +55,14 @@ type Config struct {
 	// immutable upgrade configuration.
 	Observer Observer
 	// ResolveAdminCluster resolves and authorizes an explicit non-default
-	// cluster ID for operations that carry cluster_id. Implementations must
-	// enforce the same global-admin gate as the fallback they extend. When
-	// nil, any non-empty cluster_id fails closed with
+	// cluster ID for operations that carry cluster_id. write marks a
+	// mutating operation and gates through the platform:write scope;
+	// read-only operations pass write=false. Implementations must enforce
+	// the same global-admin gate as the fallback they extend. When nil, any
+	// non-empty cluster_id fails closed with
 	// ErrClusterSelectorUnsupported so requests are never silently routed to
 	// the default cluster.
-	ResolveAdminCluster func(ctx context.Context, p authorization.Principal, clusterID string) (string, error)
+	ResolveAdminCluster func(ctx context.Context, p authorization.Principal, clusterID string, write bool) (string, error)
 	// FetchLatestRelease returns the newest published release snapshot for
 	// upgrade checks, honoring a caller-owned TTL cache. Network or parse
 	// failures must degrade into an empty snapshot instead of an error.
@@ -75,7 +77,7 @@ type Service struct {
 	access             InventoryAccess
 	audit              AuditRecorder
 	observer           Observer
-	resolveClusterFn   func(ctx context.Context, p authorization.Principal, clusterID string) (string, error)
+	resolveClusterFn   func(ctx context.Context, p authorization.Principal, clusterID string, write bool) (string, error)
 	fetchLatestRelease func(ctx context.Context, releasesURL string, forceRefresh bool) ReleaseSnapshot
 }
 
@@ -101,11 +103,11 @@ func NewService(cfg Config) (*Service, error) {
 // resolveAdminCluster authorizes an explicitly requested cluster. It fails
 // closed when no resolver is wired so a non-default cluster_id can never be
 // silently answered from the default (policy runtime) cluster.
-func (s *Service) resolveAdminCluster(ctx context.Context, p authorization.Principal, requestedClusterID string) (string, error) {
+func (s *Service) resolveAdminCluster(ctx context.Context, p authorization.Principal, requestedClusterID string, write bool) (string, error) {
 	if s.resolveClusterFn == nil {
 		return "", typed(ErrClusterSelectorUnsupported, "暂不支持指定非默认集群（cluster_id），请省略该参数或升级控制面配置。")
 	}
-	return s.resolveClusterFn(ctx, p, strings.TrimSpace(requestedClusterID))
+	return s.resolveClusterFn(ctx, p, strings.TrimSpace(requestedClusterID), write)
 }
 
 // resolveReadCluster resolves the cluster a read-only operation targets. An
@@ -113,7 +115,7 @@ func (s *Service) resolveAdminCluster(ctx context.Context, p authorization.Princ
 // non-empty ID is resolved (and authorized) through ResolveAdminCluster.
 func (s *Service) resolveReadCluster(ctx context.Context, p authorization.Principal, requestedClusterID string) (string, error) {
 	if strings.TrimSpace(requestedClusterID) != "" {
-		return s.resolveAdminCluster(ctx, p, requestedClusterID)
+		return s.resolveAdminCluster(ctx, p, requestedClusterID, false)
 	}
 	return s.access.RequireAdminReadCluster(ctx, p)
 }
@@ -123,7 +125,7 @@ func (s *Service) resolveReadCluster(ctx context.Context, p authorization.Princi
 // when the caller omits cluster_id.
 func (s *Service) resolveBuildCluster(ctx context.Context, p authorization.Principal, requestedClusterID string) (string, error) {
 	if strings.TrimSpace(requestedClusterID) != "" {
-		return s.resolveAdminCluster(ctx, p, requestedClusterID)
+		return s.resolveAdminCluster(ctx, p, requestedClusterID, true)
 	}
 	return s.access.RequireAdminForMachineBuildConfig(ctx, p)
 }

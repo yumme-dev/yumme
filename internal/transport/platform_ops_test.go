@@ -446,9 +446,9 @@ func TestTriggerPlatformUpgradeGuardsAndAudit(t *testing.T) {
 // TestPruneBuildCacheForwardsClusterSelectorAndNodeUID pins the handler-level
 // v0.4.0 forwarding contract: an empty cluster_id keeps the default-cluster
 // behavior, expected_node_uid is forwarded trimmed into the worker request,
-// and an explicit cluster_id fails closed (FailedPrecondition) without
-// touching the worker relay or the audit trail until the multi-cluster
-// resolver is wired.
+// and an explicit cluster_id resolves and authorizes through the inventory
+// resolver (write=true) — an unknown-but-valid ID fails closed (NotFound)
+// without touching the worker relay or the audit trail.
 func TestPruneBuildCacheForwardsClusterSelectorAndNodeUID(t *testing.T) {
 	env, admin, _ := setupPlatformOps(t)
 	configurePlatformOpsPolicy(t, env)
@@ -478,21 +478,32 @@ func TestPruneBuildCacheForwardsClusterSelectorAndNodeUID(t *testing.T) {
 		t.Fatalf("worker请求=%#v", relayReq)
 	}
 
-	// Explicit cluster_id with no resolver wired: fail closed, relay and
-	// audit untouched.
+	// Explicit existing cluster_id resolves through the inventory resolver
+	// (multi-cluster wiring) and relays onto that exact cluster.
 	if _, err := handler.PruneBuildCache(admin, connect.NewRequest(&platformv1.PruneBuildCacheRequest{
-		ClusterId: "cluster-b", MachineName: "node-1", ExpectedNodeUid: "node-uid-7",
-	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("非默认集群应失败封闭=%v", err)
+		ClusterId: "301", MachineName: "node-1", ExpectedNodeUid: "node-uid-7",
+	})); err != nil {
+		t.Fatal(err)
 	}
-	if relayCalls != 1 {
+	if relayCalls != 2 || relayClusterID != "301" {
+		t.Fatalf("显式集群中继=%q,%d", relayClusterID, relayCalls)
+	}
+
+	// Explicit unknown-but-valid cluster_id fails closed (NotFound), relay
+	// and audit untouched.
+	if _, err := handler.PruneBuildCache(admin, connect.NewRequest(&platformv1.PruneBuildCacheRequest{
+		ClusterId: "999999", MachineName: "node-1", ExpectedNodeUid: "node-uid-7",
+	})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("未知集群应失败封闭=%v", err)
+	}
+	if relayCalls != 2 {
 		t.Fatalf("失败封闭不得触碰中继=%d", relayCalls)
 	}
 	var audited int64
 	if err := env.db.Model(&model.AuditEvent{}).Where("action = 'instance.buildkit.prune' AND object_id = 'node-1'").Count(&audited).Error; err != nil {
 		t.Fatal(err)
 	}
-	if audited != 1 { // only the successful default-cluster prune above
-		t.Fatalf("失败封闭不应写审计=%d", audited)
+	if audited != 2 { // both successful prunes (default + explicit cluster) audited
+		t.Fatalf("成功清理都应写审计=%d", audited)
 	}
 }

@@ -5,7 +5,6 @@ import (
 
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -14,8 +13,8 @@ import (
 	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
-	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
-	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
+	"github.com/yumme-dev/yumme/internal/domains/platformops"
+	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"go.uber.org/zap"
 )
 
@@ -37,6 +36,13 @@ type ClusterObserver struct {
 	UpgradeReleasesURL string
 	// UpgradeHTTPClient 覆盖发布检查 HTTP 客户端（测试注入）；nil 时内置 5 秒超时客户端。
 	UpgradeHTTPClient *http.Client
+	// NodeMetrics 承载 GetClusterNodeMetrics 的节点指标存储（VictoriaMetrics
+	// 客户端或内存回退）；nil 降级为空趋势（节点指标存储未启用）。
+	NodeMetrics victoria.NodeMetricStore
+	// PlatformOps 是装配层共享的 platformops.Service；非 nil 时 ConnectRPC 与
+	// MCP 共用同一实例（多集群解析与发布缓存同源）。nil 时 PlatformOps() 按
+	// 旧行为在 handler 上即时构建。
+	PlatformOps *platformops.Service
 }
 
 type InventoryHandler struct {
@@ -70,7 +76,7 @@ func clusterMessage(v inventory.ClusterView) *platformv1.Cluster {
 	return &platformv1.Cluster{Id: v.ID, Name: v.Name, WorkerId: v.WorkerID, Status: v.Status, ClusterUid: v.ClusterUID, Os: v.OS, Arch: v.Arch, ConnectedAt: optionalTimestamp(v.ConnectedAt), LastSeen: optionalTimestamp(v.LastSeen), BuildReady: v.BuildReady, RuntimeReady: v.RuntimeReady, IngressReady: v.IngressReady, MetricsReady: v.MetricsReady, ReadinessReason: v.ReadinessReason, Capacity: int32(v.Capacity), ConcurrencyMode: v.ConcurrencyMode, AutoCapacity: int32(v.AutoCapacity), EffectiveCapacity: int32(v.EffectiveCapacity), Revision: v.Revision}
 }
 func registryMessage(v inventory.RegistryView) *platformv1.RegistryConnection {
-	return &platformv1.RegistryConnection{Id: v.ID, Name: v.Name, Url: v.URL, RepositoryPrefix: v.RepositoryPrefix, Status: v.Status, CredentialConfigured: v.CredentialConfigured, Revision: v.Revision, VerifiedAt: optionalTimestamp(v.VerifiedAt)}
+	return &platformv1.RegistryConnection{Id: v.ID, Name: v.Name, Url: v.URL, RepositoryPrefix: v.RepositoryPrefix, Provider: v.Provider, IsBuiltin: v.IsBuiltin, CacheMode: v.CacheMode, Status: v.Status, CredentialConfigured: v.CredentialConfigured, Revision: v.Revision, VerifiedAt: optionalTimestamp(v.VerifiedAt)}
 }
 func executionResources(v inventory.Resources) *platformv1.ExecutionResources {
 	return &platformv1.ExecutionResources{CpuMillis: v.CPUMillis, MemoryMib: v.MemoryMiB}
@@ -108,37 +114,21 @@ func environmentMessage(v inventory.EnvironmentView) *platformv1.Environment {
 func domainTLSSecretMessage(v inventory.DomainTLSView) *platformv1.DomainTLSSecret {
 	return &platformv1.DomainTLSSecret{Domain: v.Domain, SecretName: v.SecretName}
 }
-func (h *InventoryHandler) ListClusterMachines(ctx context.Context, _ *connect.Request[platformv1.ListClusterMachinesRequest]) (*connect.Response[platformv1.ListClusterMachinesResponse], error) {
+
+// ListClusterMachines and the other machine/system surfaces delegate to the
+// shared platformops.Service (ConnectRPC and MCP share one authorized
+// implementation); soft reasons stay successful responses and typed failures
+// map through platformOpsError.
+func (h *InventoryHandler) ListClusterMachines(ctx context.Context, r *connect.Request[platformv1.ListClusterMachinesRequest]) (*connect.Response[platformv1.ListClusterMachinesResponse], error) {
 	principal, err := authorization.FromContext(ctx)
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	runtimeClusterID, err := h.Service.RequireAdminReadCluster(ctx, principal)
-	result := &platformv1.ListClusterMachinesResponse{}
-	if errors.Is(err, authorization.ErrNotFound) {
-		result.Reason = "请先接入集群并完成注册。"
-		return connect.NewResponse(result), nil
-	}
+	resp, err := h.PlatformOps().ListClusterMachines(ctx, principal, r.Msg.ClusterId)
 	if err != nil {
-		return nil, inventoryError(h.Log, err)
+		return nil, platformOpsError(h.Log, err)
 	}
-	if h.Observer.ReadClusterMachines == nil {
-		result.Reason = "控制面尚未启用 worker 网关。"
-		return connect.NewResponse(result), nil
-	}
-	report, observed := h.Observer.ReadClusterMachines(runtimeClusterID)
-	switch {
-	case report == nil:
-		result.Reason = "等待策略运行节点的 worker 上报集群机器。"
-	case report.ErrorCode == "FORBIDDEN":
-		result.Reason = "worker 缺少 Kubernetes 节点列表的只读权限。"
-	case report.ErrorCode == "UNAVAILABLE":
-		result.Reason = "worker 暂时无法读取 Kubernetes 节点列表。"
-	default:
-		result.Machines, result.Truncated = report.Machines, report.Truncated
-		result.ObservedAt = timestamp(observed)
-	}
-	return connect.NewResponse(result), nil
+	return connect.NewResponse(resp), nil
 }
 func (h *InventoryHandler) ListClusters(ctx context.Context, r *connect.Request[platformv1.ListClustersRequest]) (*connect.Response[platformv1.ListClustersResponse], error) {
 	p, e := authorization.FromContext(ctx)
@@ -219,7 +209,7 @@ func (h *InventoryHandler) CreateRegistry(ctx context.Context, r *connect.Reques
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	v, e := h.Service.CreateRegistry(ctx, p, inventory.RegistryInput{Name: r.Msg.Name, URL: r.Msg.Url, RepositoryPrefix: r.Msg.RepositoryPrefix, Username: r.Msg.Username, Password: r.Msg.Password})
+	v, e := h.Service.CreateRegistry(ctx, p, inventory.RegistryInput{Name: r.Msg.Name, URL: r.Msg.Url, RepositoryPrefix: r.Msg.RepositoryPrefix, Username: r.Msg.Username, Password: r.Msg.Password, Provider: r.Msg.Provider, CacheMode: r.Msg.CacheMode})
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
@@ -230,7 +220,7 @@ func (h *InventoryHandler) UpdateRegistry(ctx context.Context, r *connect.Reques
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
-	v, e := h.Service.UpdateRegistry(ctx, p, r.Msg.RegistryId, inventory.UpdateRegistryInput{Name: r.Msg.Name, URL: r.Msg.Url, RepositoryPrefix: r.Msg.RepositoryPrefix, Status: r.Msg.Status, ExpectedRevision: r.Msg.ExpectedRevision, Username: r.Msg.Username, Password: r.Msg.Password})
+	v, e := h.Service.UpdateRegistry(ctx, p, r.Msg.RegistryId, inventory.UpdateRegistryInput{Name: r.Msg.Name, URL: r.Msg.Url, RepositoryPrefix: r.Msg.RepositoryPrefix, Status: r.Msg.Status, ExpectedRevision: r.Msg.ExpectedRevision, Username: r.Msg.Username, Password: r.Msg.Password, Provider: r.Msg.Provider, CacheMode: r.Msg.CacheMode})
 	if e != nil {
 		return nil, inventoryError(h.Log, e)
 	}
@@ -439,40 +429,16 @@ func (h *InventoryHandler) UpdateRuntimeSetting(ctx context.Context, r *connect.
 	return connect.NewResponse(&platformv1.UpdateRuntimeSettingResponse{Setting: setting}), nil
 }
 
-func (h *InventoryHandler) ListSystemComponents(ctx context.Context, _ *connect.Request[platformv1.ListSystemComponentsRequest]) (*connect.Response[platformv1.ListSystemComponentsResponse], error) {
+func (h *InventoryHandler) ListSystemComponents(ctx context.Context, r *connect.Request[platformv1.ListSystemComponentsRequest]) (*connect.Response[platformv1.ListSystemComponentsResponse], error) {
 	principal, err := authorization.FromContext(ctx)
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	runtimeClusterID, err := h.Service.RequireAdminReadCluster(ctx, principal)
-	result := &platformv1.ListSystemComponentsResponse{}
-	if !h.Observer.SystemStatusEnabled && (err == nil || errors.Is(err, authorization.ErrNotFound)) {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("当前实例已关闭系统组件观测"))
-	}
-	if errors.Is(err, authorization.ErrNotFound) {
-		result.Reason = "请先接入集群并完成注册。"
-		return connect.NewResponse(result), nil
-	}
+	resp, err := h.PlatformOps().ListSystemComponents(ctx, principal, "")
 	if err != nil {
-		return nil, inventoryError(h.Log, err)
+		return nil, platformOpsError(h.Log, err)
 	}
-	if h.Observer.ReadSystemComponents == nil {
-		result.Reason = "控制面尚未启用 worker 网关。"
-		return connect.NewResponse(result), nil
-	}
-	report, observed := h.Observer.ReadSystemComponents(runtimeClusterID)
-	switch {
-	case report == nil:
-		result.Reason = "等待策略运行节点的 worker 上报系统组件状态。"
-	case report.ErrorCode == "FORBIDDEN":
-		result.Reason = "worker 缺少读取系统组件 Pod 列表的只读权限。"
-	case report.ErrorCode == "UNAVAILABLE":
-		result.Reason = "worker 暂时无法读取系统组件 Pod 列表。"
-	default:
-		result.Components, result.Truncated = report.Components, report.Truncated
-		result.ObservedAt = timestamp(observed)
-	}
-	return connect.NewResponse(result), nil
+	return connect.NewResponse(resp), nil
 }
 
 func (h *InventoryHandler) ReadSystemComponentLogs(ctx context.Context, r *connect.Request[platformv1.ReadSystemComponentLogsRequest]) (*connect.Response[platformv1.ReadSystemComponentLogsResponse], error) {
@@ -480,120 +446,66 @@ func (h *InventoryHandler) ReadSystemComponentLogs(ctx context.Context, r *conne
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	runtimeClusterID, err := h.Service.RequireAdminReadCluster(ctx, principal)
-	if !h.Observer.SystemStatusEnabled && (err == nil || errors.Is(err, authorization.ErrNotFound)) {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("当前实例已关闭系统组件观测"))
-	}
-	if errors.Is(err, authorization.ErrNotFound) {
-		return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{Reason: "请先接入集群并完成注册。"}), nil
-	}
+	resp, err := h.PlatformOps().ReadSystemComponentLogs(ctx, principal, r.Msg)
 	if err != nil {
-		return nil, inventoryError(h.Log, err)
+		return nil, platformOpsError(h.Log, err)
 	}
-	if !workerprotocol.AllowedSystemNamespace(r.Msg.Namespace) || !workerprotocol.ValidKubeObjectName(r.Msg.PodName) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("仅允许查看平台白名单系统组件的日志"))
-	}
-	if r.Msg.Container != "" && !workerprotocol.ValidKubeObjectName(r.Msg.Container) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("容器名格式无效"))
-	}
-	if h.Observer.ReadSystemComponentLogs == nil {
-		return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{Reason: "控制面尚未启用 worker 网关。"}), nil
-	}
-	resp, err := h.Observer.ReadSystemComponentLogs(ctx, runtimeClusterID, &platformv1.WorkerSystemLogRequest{
-		Namespace: r.Msg.Namespace,
-		PodName:   r.Msg.PodName,
-		Container: r.Msg.Container,
-		TailLines: r.Msg.TailLines,
-		Previous:  r.Msg.Previous,
-	})
-	if err != nil {
-		return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{Reason: "当前运行节点的 worker 尚未在线或读取超时，请稍后重试。"}), nil
-	}
-	switch resp.GetErrorCode() {
-	case "FORBIDDEN":
-		return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{Reason: "目标组件不在只读日志白名单内，或 worker 缺少 pods/log 只读权限。"}), nil
-	case "NOT_FOUND":
-		if r.Msg.Previous {
-			return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{Reason: "该容器尚无上次退出的历史日志。"}), nil
-		}
-		return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{Reason: "目标 Pod 或容器不存在（可能已重建，请刷新组件列表）。"}), nil
-	case "UNAVAILABLE":
-		return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{Reason: "暂时无法读取该组件日志，请稍后重试。"}), nil
-	default:
-		return connect.NewResponse(&platformv1.ReadSystemComponentLogsResponse{
-			Content:   string(resp.GetContent()),
-			Truncated: resp.GetTruncated(),
-		}), nil
-	}
+	return connect.NewResponse(resp), nil
 }
 
-// ConfigureClusterMachineBuild relays a global admin's build role and
-// concurrency configuration for one cluster machine onto the policy runtime
-// cluster's live worker mTLS stream, maps worker-reported failures onto Connect
-// error codes, and audits the change after the worker confirmed it.
+// ConfigureClusterMachineBuild delegates to the shared platformops.Service:
+// the full request (machine identity, build role, concurrency and the
+// explicit cluster_id / expected_node_uid guards) is forwarded verbatim and
+// worker-reported failures map through platformOpsError.
 func (h *InventoryHandler) ConfigureClusterMachineBuild(ctx context.Context, r *connect.Request[platformv1.ConfigureClusterMachineBuildRequest]) (*connect.Response[platformv1.ConfigureClusterMachineBuildResponse], error) {
-	p, e := authorization.FromContext(ctx)
-	if e != nil {
-		return nil, inventoryError(h.Log, e)
-	}
-	m := r.Msg
-	machineName := strings.TrimSpace(m.MachineName)
-	if machineName == "" || len(machineName) > 253 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("machine_name 不能为空且长度不能超过 253 字符"))
-	}
-	if !buildconcurrency.ValidBuildRole(m.BuildRole) || !buildconcurrency.ValidConcurrencyMode(m.ConcurrencyMode) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("build_role 必须是 NONE/SHARED/DEDICATED，concurrency_mode 必须是 AUTO/MANUAL"))
-	}
-	manual := int(m.ManualConcurrency)
-	if manual < 0 || manual > buildconcurrency.MaxManualConcurrency {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("manual_concurrency 必须在 0..32 之间"))
-	}
-	if m.BuildRole != buildconcurrency.RoleNone && m.ConcurrencyMode == buildconcurrency.ModeManual && manual < 1 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("MANUAL 模式必须提供 1..32 的 manual_concurrency"))
-	}
-	runtimeClusterID, err := h.Service.RequireAdminForMachineBuildConfig(ctx, p)
+	p, err := authorization.FromContext(ctx)
 	if err != nil {
 		return nil, inventoryError(h.Log, err)
 	}
-	if h.Observer.ConfigureClusterMachineBuild == nil {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("控制面尚未启用 worker 网关。"))
-	}
-	resp, err := h.Observer.ConfigureClusterMachineBuild(ctx, runtimeClusterID, &platformv1.WorkerMachineBuildConfigRequest{MachineName: machineName, BuildRole: m.BuildRole, ConcurrencyMode: m.ConcurrencyMode, ManualConcurrency: m.ManualConcurrency})
+	resp, err := h.PlatformOps().ConfigureClusterMachineBuild(ctx, p, r.Msg)
 	if err != nil {
-		switch {
-		case errors.Is(err, context.Canceled):
-			return nil, connect.NewError(connect.CodeCanceled, err)
-		case errors.Is(err, context.DeadlineExceeded):
-			return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
-		default:
-			return nil, connect.NewError(connect.CodeUnavailable, errors.New("运行节点的 worker 尚未在线或响应超时，请稍后重试。"))
-		}
+		return nil, platformOpsError(h.Log, err)
 	}
-	switch resp.GetErrorCode() {
-	case "FORBIDDEN":
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("worker 拒绝修改该机器的构建配置："+resp.GetMessage()))
-	case "NOT_FOUND":
-		return nil, connect.NewError(connect.CodeNotFound, errors.New("目标机器不存在或已从集群移除："+resp.GetMessage()))
-	case "INVALID_ARGUMENT":
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("worker 拒绝无效的构建配置："+resp.GetMessage()))
-	case "UNAVAILABLE":
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("worker 暂时无法应用构建配置，请稍后重试。"))
-	}
-	if resp.GetMachine() == nil {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("worker 未返回应用后的机器快照，请稍后重试。"))
-	}
-	if err := h.Service.RecordMachineBuildConfigAudit(ctx, p, machineName, m.BuildRole, m.ConcurrencyMode, manual); err != nil {
-		return nil, inventoryError(h.Log, err)
-	}
-	return connect.NewResponse(&platformv1.ConfigureClusterMachineBuildResponse{Machine: resp.GetMachine()}), nil
+	return connect.NewResponse(resp), nil
 }
 
-// DeleteRegistry and GetClusterNodeMetrics are declared in v0.4.0 but not
-// wired yet; every bridge fails closed so no client path can reach
-// half-built logic.
+// DeleteRegistry removes one registry connection guarded by its expected
+// revision; stale revisions surface as conflict so the console can refresh.
 func (h *InventoryHandler) DeleteRegistry(ctx context.Context, req *connect.Request[platformv1.DeleteRegistryRequest]) (*connect.Response[platformv1.DeleteRegistryResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, inventoryError(h.Log, err)
+	}
+	if err := h.Service.DeleteRegistry(ctx, p, req.Msg.RegistryId, req.Msg.ExpectedRevision); err != nil {
+		return nil, inventoryError(h.Log, err)
+	}
+	return connect.NewResponse(&platformv1.DeleteRegistryResponse{}), nil
 }
+
+// GetClusterNodeMetrics returns the persisted node metric trend of one
+// cluster machine; a nil NodeMetrics store (storage disabled) degrades to an
+// empty trend instead of an error.
 func (h *InventoryHandler) GetClusterNodeMetrics(ctx context.Context, req *connect.Request[platformv1.GetClusterNodeMetricsRequest]) (*connect.Response[platformv1.GetClusterNodeMetricsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("not implemented"))
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, inventoryError(h.Log, err)
+	}
+	samples, err := h.Service.QueryClusterNodeMetrics(ctx, p, h.Observer.NodeMetrics, req.Msg.ClusterId, req.Msg.MachineName, req.Msg.Window)
+	if err != nil {
+		return nil, inventoryError(h.Log, err)
+	}
+	points := make([]*platformv1.ClusterMachineUsage, 0, len(samples))
+	for _, sample := range samples {
+		points = append(points, &platformv1.ClusterMachineUsage{
+			CpuUtilization:       sample.CPUUtilization,
+			MemoryUsedBytes:      sample.MemoryUsedBytes,
+			MemoryCapacityBytes:  sample.MemoryCapacityBytes,
+			DiskUsedBytes:        sample.DiskUsedBytes,
+			DiskCapacityBytes:    sample.DiskCapacityBytes,
+			NetworkRxBytesPerSec: sample.NetworkRxBytesPerSec,
+			NetworkTxBytesPerSec: sample.NetworkTxBytesPerSec,
+			SampledAt:            sample.SampledAt.UTC().Format(time.RFC3339),
+		})
+	}
+	return connect.NewResponse(&platformv1.GetClusterNodeMetricsResponse{Points: points}), nil
 }

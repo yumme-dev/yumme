@@ -21,10 +21,20 @@ const upgradeCacheTTL = platformops.UpgradeCacheTTL
 // PlatformOps adapts the handler's inventory service, worker-gateway observer
 // and release-feed cache into the shared platform-operations orchestration, so
 // the ConnectRPC handlers below and the Wave 1C MCP wiring share a single
-// authorized implementation. The service itself holds no per-request state:
-// the 10-minute release cache stays on the handler fields this method closes
+// authorized implementation. A shared service installed by the assembly layer
+// on Observer.PlatformOps takes precedence so ConnectRPC and MCP use the exact
+// same instance (multi-cluster resolution and release cache). Otherwise the
+// service is built here with the inventory service as the explicit-cluster
+// resolver; the release cache stays on the handler fields this method closes
 // over, so per-call construction is cheap and always consistent.
 func (h *InventoryHandler) PlatformOps() *platformops.Service {
+	if h.Observer.PlatformOps != nil {
+		return h.Observer.PlatformOps
+	}
+	var resolveCluster func(ctx context.Context, p authorization.Principal, clusterID string, write bool) (string, error)
+	if h.Service != nil {
+		resolveCluster = h.Service.ResolveAdminCluster
+	}
 	service, err := platformops.NewService(platformops.Config{
 		Access: h.Service,
 		Audit:  h.Service,
@@ -41,10 +51,10 @@ func (h *InventoryHandler) PlatformOps() *platformops.Service {
 			UpgradeReleasesURL:           h.Observer.UpgradeReleasesURL,
 			UpgradeHTTPClient:            h.Observer.UpgradeHTTPClient,
 		},
-		// Explicit non-default cluster selectors fail closed until the Wave 1C
-		// wiring injects ResolveAdminCluster; requests are never silently
-		// routed to the default cluster.
-		FetchLatestRelease: h.latestRelease,
+		// Multi-cluster resolution rides the inventory service's 4-arg
+		// ResolveAdminCluster (write=true for mutating operations).
+		ResolveAdminCluster: resolveCluster,
+		FetchLatestRelease:  h.latestRelease,
 	})
 	if err != nil {
 		// Unreachable with correct wiring (Access and Audit are both backed by
