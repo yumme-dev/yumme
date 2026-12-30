@@ -106,12 +106,13 @@ type remoteTunnelClient struct {
 }
 
 type remoteTunnelWorker struct {
-	clusterID string
-	sessionID string
-	cipher    *tunnelRelayCipher
-	session   *session
-	cancel    context.CancelFunc
-	closed    bool
+	clusterID          string
+	sessionID          string
+	cipher             *tunnelRelayCipher
+	session            *session
+	cancel             context.CancelFunc
+	closed             bool
+	terminalOutputSent bool
 }
 
 func getTunnelState(g *Gateway) *gatewayTunnelState {
@@ -209,6 +210,11 @@ func (g *Gateway) SendTunnelFrame(ctx context.Context, clusterID, sessionID stri
 	if closed {
 		return workerprotocol.ErrIdentity
 	}
+	// Check active remote relay BEFORE local sessions so a session opened over
+	// Redis Relay never splits mid-stream if the worker reconnects locally.
+	if g.hasClientRelay(sessionID) {
+		return g.sendRemoteTunnelCommand(ctx, sessionID, cmd)
+	}
 	if s != nil {
 		return g.enqueueNonFatal(s, &platformv1.ControlEnvelope{
 			Payload: &platformv1.ControlEnvelope_TunnelCommand{TunnelCommand: cmd},
@@ -236,6 +242,13 @@ func (g *Gateway) CloseTunnel(ctx context.Context, clusterID, sessionID string) 
 	if closed {
 		return workerprotocol.ErrIdentity
 	}
+	// Check active remote relay BEFORE local sessions so CLOSE follows the
+	// same Redis Stream path as OPEN and FRAME.
+	if g.hasClientRelay(sessionID) {
+		err := g.sendRemoteTunnelCommand(ctx, sessionID, cmd)
+		g.teardownClientRelay(sessionID, false)
+		return err
+	}
 	if s != nil {
 		return g.enqueueNonFatal(s, &platformv1.ControlEnvelope{
 			Payload: &platformv1.ControlEnvelope_TunnelCommand{TunnelCommand: cmd},
@@ -247,6 +260,17 @@ func (g *Gateway) CloseTunnel(ctx context.Context, clusterID, sessionID string) 
 	err := g.sendRemoteTunnelCommand(ctx, sessionID, cmd)
 	g.teardownClientRelay(sessionID, false)
 	return err
+}
+
+func (g *Gateway) hasClientRelay(sessionID string) bool {
+	if g.config.Redis == nil {
+		return false
+	}
+	st := getTunnelState(g)
+	st.mu.Lock()
+	r := st.clientRelays[sessionID]
+	st.mu.Unlock()
+	return r != nil && !r.closed
 }
 
 // HandleTunnelOutput routes one WorkerTunnelOutput from a local worker stream:
@@ -269,6 +293,9 @@ func (g *Gateway) HandleTunnelOutput(out *platformv1.WorkerTunnelOutput) error {
 		}
 		err = g.xaddEncrypted(context.Background(), tunnelW2CStreamKey(out.SessionId), workerRelay.cipher, tunnelDirW2C, payload)
 		if out.Kind == tunnelKindClosed || out.Kind == tunnelKindError {
+			st.mu.Lock()
+			workerRelay.terminalOutputSent = true
+			st.mu.Unlock()
 			g.teardownWorkerRelay(out.SessionId)
 		}
 		return err
@@ -547,18 +574,26 @@ func (g *Gateway) serveRemoteTunnelWorker(parent context.Context, clusterID, ses
 
 	defer func() {
 		g.teardownWorkerRelay(sessionID)
-		g.deleteTunnelKeys(sessionID)
+		// Delete only the session key and C2W stream here; keep the W2C stream
+		// so the client replica can read terminal KindClosed/KindError outputs
+		// before deleting it (backed by tunnelStreamTTL).
+		g.deleteWorkerTunnelKeys(sessionID)
 	}()
 
 	streamKey := tunnelC2WStreamKey(sessionID)
 	lastID := "0-0"
 	for {
 		if loopCtx.Err() != nil {
-			_ = g.enqueueNonFatal(s, &platformv1.ControlEnvelope{
-				Payload: &platformv1.ControlEnvelope_TunnelCommand{
-					TunnelCommand: &platformv1.WorkerTunnelCommand{SessionId: sessionID, Kind: tunnelKindClose},
-				},
-			})
+			st.mu.Lock()
+			skipClose := workerRelay.terminalOutputSent
+			st.mu.Unlock()
+			if !skipClose {
+				_ = g.enqueueNonFatal(s, &platformv1.ControlEnvelope{
+					Payload: &platformv1.ControlEnvelope_TunnelCommand{
+						TunnelCommand: &platformv1.WorkerTunnelCommand{SessionId: sessionID, Kind: tunnelKindClose},
+					},
+				})
+			}
 			return
 		}
 		res, err := g.config.Redis.XRead(loopCtx, &goredis.XReadArgs{
@@ -612,6 +647,13 @@ func (g *Gateway) serveRemoteTunnelWorker(parent context.Context, clusterID, ses
 }
 
 func (g *Gateway) xaddEncrypted(ctx context.Context, streamKey string, c *tunnelRelayCipher, dir uint8, plain []byte) error {
+	if !tunnelproto.ValidDirection(dir) {
+		return ErrTunnelRelayIntegrity
+	}
+	// Serialize sequence allocation, encryption, and Redis XADD per direction
+	// so stream entry order always matches monotonic seq order under concurrency.
+	c.sendMu[dir].Lock()
+	defer c.sendMu[dir].Unlock()
 	seq, ctB64, err := c.encrypt(dir, plain)
 	if err != nil {
 		return err
@@ -691,11 +733,24 @@ func (g *Gateway) deleteTunnelKeys(sessionID string) {
 	).Err()
 }
 
+func (g *Gateway) deleteWorkerTunnelKeys(sessionID string) {
+	if g.config.Redis == nil || sessionID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), tunnelRedisOpTimeout)
+	defer cancel()
+	_ = g.config.Redis.Del(ctx,
+		tunnelSessionKeyRedisKey(sessionID),
+		tunnelC2WStreamKey(sessionID),
+	).Err()
+}
+
 // tunnelRelayCipher seals and authenticates every Redis Stream entry with
 // AES-256-GCM binding (sessionID, direction, seq) in the AAD and using a
 // deterministic nonce derived from (direction, seq).
 type tunnelRelayCipher struct {
 	mu        sync.Mutex
+	sendMu    [3]sync.Mutex
 	sessionID string
 	aead      cipher.AEAD
 	sendSeq   [3]uint64

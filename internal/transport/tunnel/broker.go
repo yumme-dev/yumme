@@ -57,6 +57,7 @@ const (
 	outboundBuffer         = 256
 	auditTimeout           = 5 * time.Second
 	reauthTimeout          = 5 * time.Second
+	openTimeout            = 15 * time.Second
 	writeTimeout           = 10 * time.Second
 	controlDeliveryTimeout = 2 * time.Second
 	// maxInboundFrameBytes bounds a single client WebSocket frame above
@@ -139,13 +140,15 @@ type bridgeSession struct {
 	target    Target
 	idle      time.Duration
 
-	ctx      context.Context
-	cancel   context.CancelFunc
-	inbound  chan *platformv1.WorkerTunnelOutput
-	endOnce  sync.Once
-	done     chan struct{}
-	reasonMu sync.Mutex
-	reason   string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	inbound   chan *platformv1.WorkerTunnelOutput
+	readyCh   chan struct{}
+	readyOnce sync.Once
+	endOnce   sync.Once
+	done      chan struct{}
+	reasonMu  sync.Mutex
+	reason    string
 
 	opened bool
 	ended  bool
@@ -230,6 +233,7 @@ func (b *Broker) Reserve(principal authorization.Principal, target Target) (*bri
 		ctx:       ctx,
 		cancel:    cancel,
 		inbound:   make(chan *platformv1.WorkerTunnelOutput, outboundBuffer),
+		readyCh:   make(chan struct{}),
 		done:      make(chan struct{}),
 	}
 	b.sessions[sessionID] = session
@@ -342,10 +346,28 @@ func (b *Broker) Run(session *bridgeSession, conn *websocket.Conn, resolver Targ
 		b.mu.Lock()
 		session.opened = true
 		b.mu.Unlock()
-		auditCtx, cancel := context.WithTimeout(context.Background(), auditTimeout)
-		b.auditor.RecordTunnelEvent(auditCtx, EventOpened, session.principal, session.target.WorkspaceID, session.target.ApplicationID, session.id, "")
-		cancel()
-		session.readLoop()
+		// Wait for the worker to confirm KindOpened before starting readLoop()
+		// so immediate client frames cannot race kubetunnel pod resolution.
+		openTimer := time.NewTimer(openTimeout)
+		select {
+		case <-session.readyCh:
+			if !openTimer.Stop() {
+				select {
+				case <-openTimer.C:
+				default:
+				}
+			}
+			auditCtx, cancel := context.WithTimeout(context.Background(), auditTimeout)
+			b.auditor.RecordTunnelEvent(auditCtx, EventOpened, session.principal, session.target.WorkspaceID, session.target.ApplicationID, session.id, "")
+			cancel()
+			session.readLoop()
+		case <-session.done:
+			openTimer.Stop()
+		case <-session.ctx.Done():
+			openTimer.Stop()
+		case <-openTimer.C:
+			session.setReason(ReasonOpenFailed)
+		}
 	}
 
 	b.end(session, true)
@@ -427,6 +449,7 @@ func (s *bridgeSession) writeLoop() {
 			switch out.Kind {
 			case KindOpened:
 				s.refreshReadDeadline()
+				s.readyOnce.Do(func() { close(s.readyCh) })
 			case KindFrame:
 				s.refreshReadDeadline()
 				if err := s.writeBinary(out.Frame); err != nil {

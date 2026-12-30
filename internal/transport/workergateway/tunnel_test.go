@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -293,5 +294,184 @@ func TestTunnelRelayCipherRejectsOutOfOrder(t *testing.T) {
 	})
 	if err != nil || string(plain) != "one" {
 		t.Fatalf("expected seq 1 decrypt to succeed, got %q err=%v", plain, err)
+	}
+}
+
+func TestTunnelRedisRelayConcurrentSendOrdering(t *testing.T) {
+	redisClient := newTunnelTestRedis(t)
+	box := newTestSecretBox(t)
+	protector := SecretBoxKeyProtector(box)
+
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+	clusterID := "cluster-conc-" + tag
+	sessionID := "tun-conc-" + tag
+
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	defer workerCancel()
+
+	workerQueue := make(chan *platformv1.ControlEnvelope, 64)
+	gwWorker := &Gateway{
+		config: Config{Redis: redisClient, ServerID: "gw-w-" + tag},
+		sessions: map[string]*session{
+			clusterID: {ctx: workerCtx, queue: workerQueue},
+		},
+	}
+	gwWorker.SetTunnelKeyProtector(protector)
+
+	gwClient := &Gateway{
+		config:   Config{Redis: redisClient, ServerID: "gw-c-" + tag},
+		sessions: map[string]*session{},
+	}
+	gwClient.SetTunnelKeyProtector(protector)
+
+	if err := gwWorker.StartTunnelRelayConsumer(workerCtx, clusterID); err != nil {
+		t.Fatalf("StartTunnelRelayConsumer: %v", err)
+	}
+	t.Cleanup(func() {
+		gwClient.teardownClientRelay(sessionID, true)
+		gwWorker.teardownWorkerRelay(sessionID)
+	})
+
+	if err := gwClient.OpenTunnel(context.Background(), clusterID, &platformv1.WorkerTunnelCommand{
+		SessionId:   sessionID,
+		Kind:        tunnelKindOpen,
+		WorkspaceId: "ws-1",
+		TargetPort:  8080,
+	}); err != nil {
+		t.Fatalf("OpenTunnel: %v", err)
+	}
+
+	const total = 32
+	var wg sync.WaitGroup
+	errCh := make(chan error, total)
+	for i := 0; i < total; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			payload := []byte(fmt.Sprintf("frame-%02d", idx))
+			if err := gwClient.SendTunnelFrame(context.Background(), clusterID, sessionID, payload); err != nil {
+				errCh <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent SendTunnelFrame failed: %v", err)
+	}
+
+	// Worker must receive OPEN followed by all 32 frames with zero integrity errors.
+	select {
+	case env := <-workerQueue:
+		if env.GetTunnelCommand().GetKind() != tunnelKindOpen {
+			t.Fatalf("expected OPEN first, got %+v", env.GetTunnelCommand())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OPEN")
+	}
+
+	seen := make(map[string]bool, total)
+	for i := 0; i < total; i++ {
+		select {
+		case env := <-workerQueue:
+			cmd := env.GetTunnelCommand()
+			if cmd == nil || cmd.Kind != tunnelKindFrame {
+				t.Fatalf("frame %d: unexpected cmd %+v", i, cmd)
+			}
+			seen[string(cmd.Frame)] = true
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for frame %d/%d", i+1, total)
+		}
+	}
+	if len(seen) != total {
+		t.Fatalf("expected %d distinct frames, got %d", total, len(seen))
+	}
+}
+
+func TestTunnelRedisRelayPreservesTerminalErrorOnWorkerTeardown(t *testing.T) {
+	redisClient := newTunnelTestRedis(t)
+	box := newTestSecretBox(t)
+	protector := SecretBoxKeyProtector(box)
+
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+	clusterID := "cluster-term-" + tag
+	sessionID := "tun-term-" + tag
+
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	defer workerCancel()
+
+	workerQueue := make(chan *platformv1.ControlEnvelope, 16)
+	gwWorker := &Gateway{
+		config: Config{Redis: redisClient, ServerID: "gw-wt-" + tag},
+		sessions: map[string]*session{
+			clusterID: {ctx: workerCtx, queue: workerQueue},
+		},
+	}
+	gwWorker.SetTunnelKeyProtector(protector)
+
+	gwClient := &Gateway{
+		config:   Config{Redis: redisClient, ServerID: "gw-ct-" + tag},
+		sessions: map[string]*session{},
+	}
+	gwClient.SetTunnelKeyProtector(protector)
+
+	clientOutputs := make(chan *platformv1.WorkerTunnelOutput, 8)
+	gwClient.SetTunnelOutputHandler(func(out *platformv1.WorkerTunnelOutput) error {
+		clientOutputs <- out
+		return nil
+	})
+
+	if err := gwWorker.StartTunnelRelayConsumer(workerCtx, clusterID); err != nil {
+		t.Fatalf("StartTunnelRelayConsumer: %v", err)
+	}
+	t.Cleanup(func() {
+		gwClient.teardownClientRelay(sessionID, true)
+		gwWorker.teardownWorkerRelay(sessionID)
+	})
+
+	if err := gwClient.OpenTunnel(context.Background(), clusterID, &platformv1.WorkerTunnelCommand{
+		SessionId:   sessionID,
+		Kind:        tunnelKindOpen,
+		WorkspaceId: "ws-1",
+		TargetPort:  8080,
+	}); err != nil {
+		t.Fatalf("OpenTunnel: %v", err)
+	}
+
+	// Wait for worker side to pick up OPEN so workerRelays[sessionID] is registered.
+	select {
+	case env := <-workerQueue:
+		if env.GetTunnelCommand().GetKind() != tunnelKindOpen {
+			t.Fatalf("expected OPEN, got %+v", env.GetTunnelCommand())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OPEN")
+	}
+
+	// Emit terminal FORBIDDEN error; worker tears down immediately.
+	if err := gwWorker.HandleTunnelOutput(&platformv1.WorkerTunnelOutput{
+		SessionId: sessionID,
+		Kind:      tunnelKindError,
+		ErrorCode: "FORBIDDEN",
+		Message:   "denied",
+	}); err != nil {
+		t.Fatalf("HandleTunnelOutput: %v", err)
+	}
+
+	// Replica A must still reliably receive FORBIDDEN from w2c stream.
+	select {
+	case out := <-clientOutputs:
+		if out.Kind != tunnelKindError || out.ErrorCode != "FORBIDDEN" {
+			t.Fatalf("expected ERROR FORBIDDEN, got %+v", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for terminal FORBIDDEN error on client replica")
+	}
+
+	// Verify no redundant KindClose was pushed back to the worker queue.
+	select {
+	case env := <-workerQueue:
+		t.Fatalf("unexpected redundant command sent to worker after terminal output: %+v", env.GetTunnelCommand())
+	case <-time.After(100 * time.Millisecond):
 	}
 }

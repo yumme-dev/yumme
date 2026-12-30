@@ -339,6 +339,12 @@ func TestFrameRelayAndAuditOmitsPayload(t *testing.T) {
 	sessionID := resp.Header.Get(SessionIDHeader)
 	secretPayload := []byte("super-secret-db-bytes")
 
+	if err := h.Broker().DeliverOutput(&platformv1.WorkerTunnelOutput{
+		SessionId: sessionID,
+		Kind:      KindOpened,
+	}); err != nil {
+		t.Fatalf("DeliverOutput OPENED: %v", err)
+	}
 	if err := conn.WriteMessage(websocket.BinaryMessage, secretPayload); err != nil {
 		t.Fatalf("write binary: %v", err)
 	}
@@ -365,5 +371,111 @@ func TestFrameRelayAndAuditOmitsPayload(t *testing.T) {
 		if strings.Contains(rec.reason, string(secretPayload)) {
 			t.Fatalf("audit leaked payload: %+v", rec)
 		}
+	}
+}
+
+func TestImmediateFrameWaitsForKindOpened(t *testing.T) {
+	p := secretPrincipal()
+	resolver := &fakeResolver{}
+	transport := newFakeTransport()
+	auditor := &fakeAuditor{}
+	h, srv := newTestServer(t, resolver, transport, auditor, BrokerConfig{ReauthInterval: time.Minute}, &p)
+
+	var mu sync.Mutex
+	var openedAt time.Time
+	var firstFrameAt time.Time
+	transport.onOpen = func(cmd *platformv1.WorkerTunnelCommand) {
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			mu.Lock()
+			openedAt = time.Now()
+			mu.Unlock()
+			_ = h.Broker().DeliverOutput(&platformv1.WorkerTunnelOutput{
+				SessionId: cmd.SessionId,
+				Kind:      KindOpened,
+			})
+		}()
+	}
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv, "/ws/workspaces/ws1/apps/app1/tunnel?port=8080"), nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	// Send binary frame immediately after HTTP 101, BEFORE KindOpened arrives.
+	if err := conn.WriteMessage(websocket.BinaryMessage, []byte("early-frame")); err != nil {
+		t.Fatalf("write binary: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		transport.mu.Lock()
+		n := len(transport.frames)
+		transport.mu.Unlock()
+		if n > 0 {
+			mu.Lock()
+			firstFrameAt = time.Now()
+			mu.Unlock()
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	transport.mu.Lock()
+	frames := append([][]byte(nil), transport.frames...)
+	transport.mu.Unlock()
+	if len(frames) != 1 || string(frames[0]) != "early-frame" {
+		t.Fatalf("expected early-frame delivered once, got %q", frames)
+	}
+	mu.Lock()
+	if openedAt.IsZero() || firstFrameAt.Before(openedAt) {
+		t.Fatalf("SendFrame ran before KindOpened: openedAt=%v firstFrameAt=%v", openedAt, firstFrameAt)
+	}
+	mu.Unlock()
+}
+
+func TestKindErrorBeforeOpenedClosesWithoutSendFrame(t *testing.T) {
+	p := secretPrincipal()
+	resolver := &fakeResolver{}
+	transport := newFakeTransport()
+	auditor := &fakeAuditor{}
+	h, srv := newTestServer(t, resolver, transport, auditor, BrokerConfig{ReauthInterval: time.Minute}, &p)
+
+	transport.onOpen = func(cmd *platformv1.WorkerTunnelCommand) {
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			_ = h.Broker().DeliverOutput(&platformv1.WorkerTunnelOutput{
+				SessionId: cmd.SessionId,
+				Kind:      KindError,
+				ErrorCode: "FORBIDDEN",
+				Message:   "denied",
+			})
+		}()
+	}
+
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL(srv, "/ws/workspaces/ws1/apps/app1/tunnel?port=8080"), nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer conn.Close()
+	sessionID := resp.Header.Get(SessionIDHeader)
+
+	_ = conn.WriteMessage(websocket.BinaryMessage, []byte("should-never-send"))
+
+	select {
+	case closedID := <-transport.closeCh:
+		if closedID != sessionID {
+			t.Fatalf("closed %q, want %q", closedID, sessionID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for close after KindError")
+	}
+
+	transport.mu.Lock()
+	n := len(transport.frames)
+	transport.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("expected 0 SendFrame calls when KindError precedes KindOpened, got %d", n)
 	}
 }
