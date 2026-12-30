@@ -11,6 +11,14 @@ import (
 	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // TestParseBuildctlReclaimedBytes covers the BuildKit summary formats: SI
@@ -256,4 +264,145 @@ func TestPruneBuildCachePerTargetTimeout(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("PerTargetTimeout 应限制单目标耗时，实际 %v", elapsed)
 	}
+}
+
+// Single-machine pruning fails closed when the discovery refresh failed: the
+// retained snapshot may carry stale NodeUID bindings that could target a
+// same-name node replacement.
+func TestPruneBuildCacheSingleMachineRejectsStaleSnapshot(t *testing.T) {
+	pool, client := buildPoolFixture(t, 0)
+	pool.Refresh(context.Background())
+	client.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("apiserver 不可用")
+	})
+	called := false
+	prune := func(context.Context, string, bool) (string, error) { called = true; return "Total: 0B", nil }
+	response := PruneBuildCache(context.Background(), pool, BuildCachePruneOptions{Prune: prune}, &platformv1.WorkerBuildCachePruneRequest{RequestId: "req-fresh-1", MachineName: "build-a"})
+	if response.ErrorCode != "UNAVAILABLE" || !strings.Contains(response.Message, "发现刷新失败") {
+		t.Fatalf("过期快照应回 UNAVAILABLE: %+v", response)
+	}
+	if called {
+		t.Fatal("刷新失败不得调用 buildctl")
+	}
+}
+
+// The static fallback endpoint carries no verifiable node binding and is
+// refused for single-machine pruning.
+func TestPruneBuildCacheSingleMachineRejectsFallbackBackend(t *testing.T) {
+	pool := NewBuildPool(BuildPoolOptions{FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "worker-node"})
+	called := false
+	prune := func(context.Context, string, bool) (string, error) { called = true; return "Total: 0B", nil }
+	response := PruneBuildCache(context.Background(), pool, BuildCachePruneOptions{Prune: prune}, &platformv1.WorkerBuildCachePruneRequest{RequestId: "req-fb-1", MachineName: "worker-node"})
+	if response.ErrorCode != "FAILED_PRECONDITION" || !strings.Contains(response.Message, "静态回退") {
+		t.Fatalf("静态回退应回 FAILED_PRECONDITION: %+v", response)
+	}
+	if called {
+		t.Fatal("静态回退不得调用 buildctl")
+	}
+}
+
+// A DaemonSet backend whose node row was missing at discovery time carries no
+// UID binding and is refused for single-machine pruning.
+func TestPruneBuildCacheSingleMachineRejectsMissingUIDBinding(t *testing.T) {
+	client := fake.NewClientset(
+		buildPoolNode("build-a", 4000, 8192, buildconcurrency.RoleShared, ""),
+		buildPoolPod("buildkit-ghost", "build-x", "10.0.0.9"),
+	)
+	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "build-a"})
+	called := false
+	prune := func(context.Context, string, bool) (string, error) { called = true; return "Total: 0B", nil }
+	response := PruneBuildCache(context.Background(), pool, BuildCachePruneOptions{Prune: prune}, &platformv1.WorkerBuildCachePruneRequest{RequestId: "req-uid-1", MachineName: "build-x"})
+	if response.ErrorCode != "FAILED_PRECONDITION" || !strings.Contains(response.Message, "节点 UID 绑定") {
+		t.Fatalf("缺少 UID 绑定应回 FAILED_PRECONDITION: %+v", response)
+	}
+	if called {
+		t.Fatal("无 UID 绑定不得调用 buildctl")
+	}
+}
+
+// A pinned expected_node_uid that no longer matches the discovered backend is
+// refused before any destructive side effect.
+func TestPruneBuildCacheExpectedUIDMismatch(t *testing.T) {
+	pool := prunePoolFixture(t)
+	called := false
+	prune := func(context.Context, string, bool) (string, error) { called = true; return "Total: 0B", nil }
+	response := PruneBuildCache(context.Background(), pool, BuildCachePruneOptions{Prune: prune}, &platformv1.WorkerBuildCachePruneRequest{RequestId: "req-mis-1", MachineName: "build-a", ExpectedNodeUid: "uid-replaced"})
+	if response.ErrorCode != "FAILED_PRECONDITION" || !strings.Contains(response.Message, "不匹配") {
+		t.Fatalf("期望 UID 不匹配应回 FAILED_PRECONDITION: %+v", response)
+	}
+	if called {
+		t.Fatal("UID 不匹配不得调用 buildctl")
+	}
+}
+
+// Even with a matching snapshot binding, the live Kubernetes node is re-read
+// before pruning: a node replaced (or deleted) between discovery and the
+// destructive call fails closed; an exact match proceeds.
+func TestPruneBuildCacheLiveNodeUIDCheck(t *testing.T) {
+	nodesResource := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}
+	t.Run("live node replaced by same-name node", func(t *testing.T) {
+		pool, client := buildPoolFixture(t, 0)
+		pool.Refresh(context.Background())
+		client.PrependReactor("get", "nodes", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			name := action.(k8stesting.GetAction).GetName()
+			raw, err := client.Tracker().Get(nodesResource, "", name)
+			if err != nil {
+				return true, nil, err
+			}
+			replaced := raw.DeepCopyObject().(*corev1.Node)
+			replaced.UID = types.UID("uid-replaced")
+			return true, replaced, nil
+		})
+		called := false
+		prune := func(context.Context, string, bool) (string, error) { called = true; return "Total: 0B", nil }
+		response := PruneBuildCache(context.Background(), pool, BuildCachePruneOptions{Prune: prune}, &platformv1.WorkerBuildCachePruneRequest{RequestId: "req-live-1", MachineName: "build-a", ExpectedNodeUid: "uid-build-a"})
+		if response.ErrorCode != "FAILED_PRECONDITION" || !strings.Contains(response.Message, "UID mismatch") {
+			t.Fatalf("存活节点 UID 已变应回 FAILED_PRECONDITION: %+v", response)
+		}
+		if called {
+			t.Fatal("存活 UID 校验失败不得调用 buildctl")
+		}
+	})
+	t.Run("live node vanished", func(t *testing.T) {
+		pool, client := buildPoolFixture(t, 0)
+		pool.Refresh(context.Background())
+		client.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewNotFound(schema.GroupResource{Group: "", Resource: "nodes"}, "build-a")
+		})
+		response := PruneBuildCache(context.Background(), pool, BuildCachePruneOptions{
+			Prune: func(context.Context, string, bool) (string, error) { return "Total: 0B", nil },
+		}, &platformv1.WorkerBuildCachePruneRequest{RequestId: "req-live-2", MachineName: "build-a", ExpectedNodeUid: "uid-build-a"})
+		if response.ErrorCode != "NOT_FOUND" {
+			t.Fatalf("存活检查节点缺失应回 NOT_FOUND: %+v", response)
+		}
+	})
+	t.Run("live check API failure", func(t *testing.T) {
+		pool, client := buildPoolFixture(t, 0)
+		pool.Refresh(context.Background())
+		client.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("etcd 超时")
+		})
+		response := PruneBuildCache(context.Background(), pool, BuildCachePruneOptions{
+			Prune: func(context.Context, string, bool) (string, error) { return "Total: 0B", nil },
+		}, &platformv1.WorkerBuildCachePruneRequest{RequestId: "req-live-3", MachineName: "build-a", ExpectedNodeUid: "uid-build-a"})
+		if response.ErrorCode != "UNAVAILABLE" {
+			t.Fatalf("存活检查失败应回 UNAVAILABLE: %+v", response)
+		}
+	})
+	t.Run("exact UID match prunes the pinned daemon", func(t *testing.T) {
+		pool := prunePoolFixture(t)
+		var addrs []string
+		response := PruneBuildCache(context.Background(), pool, BuildCachePruneOptions{
+			Prune: func(_ context.Context, addr string, _ bool) (string, error) {
+				addrs = append(addrs, addr)
+				return "Total:\t1.5GB\n", nil
+			},
+		}, &platformv1.WorkerBuildCachePruneRequest{RequestId: "req-live-4", MachineName: "build-a", ExpectedNodeUid: "uid-build-a"})
+		if response.ErrorCode != "" || len(addrs) != 1 || !strings.Contains(addrs[0], "10.0.0.1") {
+			t.Fatalf("UID 匹配应照常清理目标节点: %+v %v", response, addrs)
+		}
+		if response.TotalReclaimedBytes != 1500000000 {
+			t.Fatalf("释放字节应聚合: %d", response.TotalReclaimedBytes)
+		}
+	})
 }

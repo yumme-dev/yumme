@@ -2,6 +2,7 @@ package workerexec
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -11,8 +12,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // buildPoolNode builds a fake cluster node with allocatable resources and
@@ -597,4 +600,78 @@ func TestBuildPoolFallbackServesAnyRequestedArch(t *testing.T) {
 		t.Fatalf("静态回退必须继续服务任意架构: %s %s %v", addr, node, err)
 	}
 	release()
+}
+
+// DaemonSet discovery binds each backend to its node's live UID: destructive
+// per-node operations key their preconditions on this binding, so the UID must
+// be recorded verbatim from the node row.
+func TestBuildPoolRecordsNodeUIDOnDiscovery(t *testing.T) {
+	pool, _ := buildPoolFixture(t, 0)
+	backends, fresh := pool.ReadyBackendsFresh(context.Background())
+	if !fresh {
+		t.Fatal("成功发现应报告 fresh=true")
+	}
+	uids := map[string]string{}
+	for _, backend := range backends {
+		if backend.IsFallback() {
+			t.Fatalf("DaemonSet 后端不应标记为静态回退: %+v", backend)
+		}
+		uids[backend.NodeName] = backend.NodeUID
+	}
+	if uids["build-a"] != "uid-build-a" || uids["build-b"] != "uid-build-b" {
+		t.Fatalf("应记录节点 UID: %v", uids)
+	}
+}
+
+// The static fallback backend stays unmarked in NodeUID and flagged as
+// fallback so per-node destructive guards can refuse it.
+func TestBuildPoolFallbackBackendCarriesNoUIDAndIsFlagged(t *testing.T) {
+	pool := NewBuildPool(BuildPoolOptions{FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "worker-node"})
+	backends, fresh := pool.ReadyBackendsFresh(context.Background())
+	if !fresh || len(backends) != 1 {
+		t.Fatalf("无客户端时应回退到单一静态端点: fresh=%v %v", fresh, backends)
+	}
+	if !backends[0].IsFallback() || backends[0].NodeUID != "" {
+		t.Fatalf("静态回退后端应 IsFallback=true 且 NodeUID 为空: %+v", backends[0])
+	}
+}
+
+// A Ready pod referencing a node missing from the node list still serves
+// builds, but carries no NodeUID binding (" unknown node → refuse prune").
+func TestBuildPoolPodOnMissingNodeKeepsEmptyUID(t *testing.T) {
+	client := fake.NewClientset(
+		buildPoolNode("build-a", 4000, 8192, buildconcurrency.RoleShared, ""),
+		buildPoolPod("buildkit-ghost", "build-x", "10.0.0.9"),
+	)
+	pool := NewBuildPool(BuildPoolOptions{Client: client, FallbackAddr: "tcp://fallback:1234", DefaultNodeName: "build-a"})
+	backends, fresh := pool.ReadyBackendsFresh(context.Background())
+	if !fresh || len(backends) != 1 || backends[0].NodeName != "build-x" {
+		t.Fatalf("孤儿 Pod 应照常发现: fresh=%v %v", fresh, backends)
+	}
+	if backends[0].NodeUID != "" {
+		t.Fatalf("节点缺失时不得编造 UID: %+v", backends[0])
+	}
+}
+
+// Fail closed: once Ready pods exist, a failing node list must not yield a
+// snapshot flagged as fresh — a nil-UID backend must never reach destructive
+// per-node decisions. The previous snapshot still serves Acquire routing.
+func TestBuildPoolFailsClosedWhenNodeListFails(t *testing.T) {
+	pool, client := buildPoolFixture(t, 0)
+	pool.Refresh(context.Background())
+	if backends := pool.ReadyBackends(context.Background()); len(backends) != 2 {
+		t.Fatalf("初始应有两个后端: %v", backends)
+	}
+	client.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("apiserver 不可用")
+	})
+	backends, fresh := pool.ReadyBackendsFresh(context.Background())
+	if fresh {
+		t.Fatal("节点列表失败后必须报告 fresh=false")
+	}
+	// The stale snapshot is retained for routing, but its freshness flag is
+	// false so destructive per-node callers must refuse it.
+	if len(backends) != 2 {
+		t.Fatalf("过期快照仍应保留以维持路由: %v", backends)
+	}
 }

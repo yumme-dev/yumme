@@ -2,16 +2,24 @@ package workerexec
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/infra/kube"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // clusterFixtureNode builds a fake node for cluster machine tests with
@@ -338,4 +346,173 @@ func TestConfigureClusterMachineBuildRejectsInvalidInput(t *testing.T) {
 			t.Fatalf("成功响应应携带更新后的投影: %+v", resp)
 		}
 	})
+}
+
+// clusterUsageNodeSource fakes the hub's node collector so tests can seed a
+// cached node snapshot without a kubelet.
+type clusterUsageNodeSource struct {
+	samples []kube.NodeMetricSample
+}
+
+func (s *clusterUsageNodeSource) Collect(context.Context) ([]kube.MetricSample, error) {
+	return nil, nil
+}
+
+func (s *clusterUsageNodeSource) CollectNodes(context.Context) ([]kube.NodeMetricSample, error) {
+	return s.samples, nil
+}
+
+// ReadClusterMachinesWithUsage attaches the hub's cached node snapshot as
+// ClusterMachineUsage on every machine whose node UID was observed; a nil hub
+// or an unobserved node simply omits usage.
+func TestReadClusterMachinesWithUsage(t *testing.T) {
+	client := fake.NewClientset(clusterFixtureNode("n1", buildconcurrency.RoleNone, ""))
+	collected := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
+	hub := newMetricsHub(&clusterUsageNodeSource{samples: []kube.NodeMetricSample{{
+		CollectedAt: collected, NodeUID: "uid-n1", NodeName: "n1",
+		CPUUtilization: 42.5, MemoryUsedBytes: 1000, MemoryCapacityBytes: 8000,
+		DiskUsedBytes: 200, DiskCapacityBytes: 16000, NetworkRxBytesPerSec: 11, NetworkTxBytesPerSec: 22,
+	}}}, time.Minute)
+	if _, _, err := hub.LatestNodes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	report := ReadClusterMachinesWithUsage(context.Background(), client, nil, hub)
+	if report.ErrorCode != "" || len(report.Machines) != 1 {
+		t.Fatalf("应返回全部机器: %+v", report)
+	}
+	usage := report.Machines[0].Usage
+	if usage == nil {
+		t.Fatal("已观测节点应携带 usage")
+	}
+	if usage.CpuUtilization != 42.5 || usage.MemoryUsedBytes != 1000 || usage.MemoryCapacityBytes != 8000 ||
+		usage.DiskUsedBytes != 200 || usage.DiskCapacityBytes != 16000 || usage.NetworkRxBytesPerSec != 11 || usage.NetworkTxBytesPerSec != 22 {
+		t.Fatalf("usage 字段应逐项对齐缓存快照: %+v", usage)
+	}
+	if usage.SampledAt != collected.Format(time.RFC3339) {
+		t.Fatalf("SampledAt 应为 UTC RFC3339: %q", usage.SampledAt)
+	}
+
+	// A node absent from the cached snapshot carries no usage.
+	if bare := ReadClusterMachines(context.Background(), client); len(bare.Machines) != 1 || bare.Machines[0].Usage != nil {
+		t.Fatalf("nil hub 不应携带 usage: %+v", bare.Machines[0].Usage)
+	}
+}
+
+// BuildNodeMetricBatch converts a snapshot deterministically: sorted by
+// MachineName with MachineUid as tie-break, zero-timestamp samples skipped,
+// and nil when nothing survives.
+func TestBuildNodeMetricBatch(t *testing.T) {
+	collected := time.Now().UTC()
+	batch := BuildNodeMetricBatch("uid-cluster", map[types.UID]kube.NodeMetricSample{
+		"uid-b":  {CollectedAt: collected, NodeUID: "uid-b", NodeName: "node-b", CPUUtilization: 30},
+		"uid-a":  {CollectedAt: collected, NodeUID: "uid-a", NodeName: "node-a", CPUUtilization: 10},
+		"uid-a2": {CollectedAt: collected, NodeUID: "uid-a2", NodeName: "node-a", CPUUtilization: 20},
+		"uid-z":  {NodeUID: "uid-z", NodeName: "node-z", CPUUtilization: 40},
+	})
+	if batch == nil {
+		t.Fatal("应生成批次")
+	}
+	if batch.ClusterNodeUid != "uid-cluster" {
+		t.Fatalf("批次应绑定集群节点 UID: %+v", batch)
+	}
+	if len(batch.Samples) != 3 {
+		t.Fatalf("零时间戳样本应被跳过: %d", len(batch.Samples))
+	}
+	names := []string{}
+	for _, sample := range batch.Samples {
+		names = append(names, sample.MachineName+":"+sample.MachineUid)
+		if sample.Usage == nil || sample.Usage.SampledAt != collected.Format(time.RFC3339) {
+			t.Fatalf("样本应携带 usage 与 RFC3339 时间戳: %+v", sample)
+		}
+	}
+	want := []string{"node-a:uid-a", "node-a:uid-a2", "node-b:uid-b"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("排序应为 MachineName 再 MachineUid: %v", names)
+	}
+	if BuildNodeMetricBatch("uid-cluster", map[types.UID]kube.NodeMetricSample{}) != nil {
+		t.Fatal("空快照应返回 nil")
+	}
+}
+
+// ExpectedNodeUID is a hard precondition: a same-name node replacement must
+// fail closed with FAILED_PRECONDITION and never patch the unrelated node.
+func TestConfigureClusterMachineBuildUIDPrecondition(t *testing.T) {
+	t.Run("UID mismatch refuses and leaves the node untouched", func(t *testing.T) {
+		client := fake.NewClientset(clusterFixtureNode("n1", buildconcurrency.RoleNone, ""))
+		resp := ConfigureClusterMachineBuild(context.Background(), client, nil, &platformv1.WorkerMachineBuildConfigRequest{
+			MachineName: "n1", BuildRole: buildconcurrency.RoleShared, ConcurrencyMode: buildconcurrency.ModeAuto, ExpectedNodeUid: "uid-replaced",
+		})
+		if resp.ErrorCode != "FAILED_PRECONDITION" || !strings.Contains(resp.Message, "UID mismatch") {
+			t.Fatalf("同名节点替换应回 FAILED_PRECONDITION: %+v", resp)
+		}
+		node, _ := client.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+		if node.Labels[buildconcurrency.LabelBuildNode] != "" {
+			t.Fatalf("拒绝时不得改动节点: %v", node.Labels)
+		}
+	})
+	t.Run("matching UID proceeds", func(t *testing.T) {
+		client := fake.NewClientset(clusterFixtureNode("n1", buildconcurrency.RoleNone, ""))
+		resp := ConfigureClusterMachineBuild(context.Background(), client, nil, &platformv1.WorkerMachineBuildConfigRequest{
+			MachineName: "n1", BuildRole: buildconcurrency.RoleShared, ConcurrencyMode: buildconcurrency.ModeAuto, ExpectedNodeUid: "uid-n1",
+		})
+		if resp.ErrorCode != "" || resp.Machine == nil {
+			t.Fatalf("UID 匹配应照常执行: %v %s", resp.ErrorCode, resp.Message)
+		}
+	})
+	t.Run("empty expectation keeps legacy behavior", func(t *testing.T) {
+		client := fake.NewClientset(clusterFixtureNode("n1", buildconcurrency.RoleNone, ""))
+		resp := ConfigureClusterMachineBuild(context.Background(), client, nil, &platformv1.WorkerMachineBuildConfigRequest{
+			MachineName: "n1", BuildRole: buildconcurrency.RoleShared, ConcurrencyMode: buildconcurrency.ModeAuto,
+		})
+		if resp.ErrorCode != "" {
+			t.Fatalf("未携带期望 UID 时应保持既有行为: %v", resp.ErrorCode)
+		}
+	})
+}
+
+// The merge patch must carry resourceVersion so the API server turns a lost
+// update into a 409 Conflict instead of silently mixing two admins' decisions.
+func TestConfigureClusterMachineBuildPatchCarriesResourceVersion(t *testing.T) {
+	client := fake.NewClientset(clusterFixtureNode("n1", buildconcurrency.RoleNone, ""))
+	node, err := client.CoreV1().Nodes().Get(context.Background(), "n1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var patchBody []byte
+	client.PrependReactor("patch", "nodes", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		patchBody = action.(k8stesting.PatchAction).GetPatch()
+		return false, nil, nil // fall through to the default tracker reactor
+	})
+	resp := ConfigureClusterMachineBuild(context.Background(), client, nil, &platformv1.WorkerMachineBuildConfigRequest{
+		MachineName: "n1", BuildRole: buildconcurrency.RoleShared, ConcurrencyMode: buildconcurrency.ModeAuto,
+	})
+	if resp.ErrorCode != "" {
+		t.Fatalf("应成功: %v %s", resp.ErrorCode, resp.Message)
+	}
+	var decoded struct {
+		Metadata struct {
+			ResourceVersion string `json:"resourceVersion"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(patchBody, &decoded); err != nil {
+		t.Fatalf("patch 应为合法 JSON: %v", err)
+	}
+	if decoded.Metadata.ResourceVersion != node.ResourceVersion {
+		t.Fatalf("patch 应携带读取时的 resourceVersion %q，实际 %q", node.ResourceVersion, decoded.Metadata.ResourceVersion)
+	}
+}
+
+// A Kubernetes 409 surfaces as CONFLICT so the console can offer a retry.
+func TestConfigureClusterMachineBuildConflictMapsToCONFLICT(t *testing.T) {
+	client := fake.NewClientset(clusterFixtureNode("n1", buildconcurrency.RoleNone, ""))
+	client.PrependReactor("patch", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewConflict(schema.GroupResource{Group: "", Resource: "nodes"}, "n1", errors.New("already modified"))
+	})
+	resp := ConfigureClusterMachineBuild(context.Background(), client, nil, &platformv1.WorkerMachineBuildConfigRequest{
+		MachineName: "n1", BuildRole: buildconcurrency.RoleShared, ConcurrencyMode: buildconcurrency.ModeAuto,
+	})
+	if resp.ErrorCode != "CONFLICT" {
+		t.Fatalf("409 应映射为 CONFLICT: %+v", resp)
+	}
 }

@@ -19,6 +19,8 @@ import (
 	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -60,9 +62,15 @@ type BuildCachePruneOptions struct {
 // PruneBuildCache runs `buildctl prune` across the pool's Ready backends and
 // aggregates the reclaimed bytes. When req.MachineName is set only that
 // node's daemon is pruned; an unknown or not-ready name answers NOT_FOUND.
-// Every attempted target — succeeded or failed — lands in Results (in sorted
-// node order); all-failure collapses to a top-level UNAVAILABLE while a
-// single success keeps ErrorCode empty. Never returns nil.
+// The single-machine path is strictly guarded: the discovery snapshot must
+// come from a successful refresh, the backend must be a DaemonSet-discovered
+// daemon carrying a live node UID (never the static fallback), and — when the
+// caller pins expected_node_uid — the live Kubernetes node must still carry
+// that exact UID, so a same-name node replacement or a stale snapshot can
+// never cause a cache prune on the wrong machine. Every attempted target —
+// succeeded or failed — lands in Results (in sorted node order); all-failure
+// collapses to a top-level UNAVAILABLE while a single success keeps ErrorCode
+// empty. Never returns nil.
 func PruneBuildCache(ctx context.Context, pool *BuildPool, opts BuildCachePruneOptions, req *platformv1.WorkerBuildCachePruneRequest) *platformv1.WorkerBuildCachePruneResponse {
 	if req == nil {
 		return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "INVALID_ARGUMENT", Message: "cache prune request is required"}
@@ -74,20 +82,52 @@ func PruneBuildCache(ctx context.Context, pool *BuildPool, opts BuildCachePruneO
 	if pool == nil {
 		return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "UNAVAILABLE", Message: "build pool unavailable"}
 	}
-	backends := pool.ReadyBackends(ctx)
+	var backends []BuildBackend
 	if name != "" {
-		filtered := backends[:0]
-		for _, backend := range backends {
+		snapshot, fresh := pool.ReadyBackendsFresh(ctx)
+		if !fresh {
+			return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "UNAVAILABLE", Message: "BuildKit 后端发现刷新失败，拒绝使用过期快照执行单机缓存清理"}
+		}
+		var matches []BuildBackend
+		for _, backend := range snapshot {
 			if backend.NodeName == name {
-				filtered = append(filtered, backend)
+				matches = append(matches, backend)
 			}
 		}
-		backends = filtered
-		if len(backends) == 0 {
+		if len(matches) == 0 {
 			return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "NOT_FOUND", Message: fmt.Sprintf("node %s has no ready BuildKit daemon", name)}
 		}
-	} else if len(backends) == 0 {
-		return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "UNAVAILABLE", Message: "no ready BuildKit daemon available"}
+		backend := matches[0]
+		if backend.IsFallback() || backend.NodeUID == "" {
+			return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "FAILED_PRECONDITION", Message: "静态回退或缺少节点 UID 绑定的 BuildKit 后端，拒绝单机缓存清理"}
+		}
+		if expected := strings.TrimSpace(req.ExpectedNodeUid); expected != "" && backend.NodeUID != expected {
+			return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "FAILED_PRECONDITION", Message: "目标节点 UID 与当前 BuildKit 后端不匹配，拒绝单机缓存清理"}
+		}
+		// Live re-read before any destructive side effect: the snapshot UID is
+		// only as good as the last discovery, so when the caller pins a UID we
+		// re-fetch the node from the Kubernetes API and require the live UID to
+		// match both the pinned expectation and the snapshot binding.
+		if expected := strings.TrimSpace(req.ExpectedNodeUid); expected != "" && pool.options.Client != nil {
+			liveNode, err := pool.options.Client.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "NOT_FOUND", Message: fmt.Sprintf("node %s not found", name)}
+				}
+				return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "UNAVAILABLE", Message: fmt.Sprintf("node %s live check failed: %v", name, err)}
+			}
+			if string(liveNode.UID) != expected || string(liveNode.UID) != backend.NodeUID {
+				return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "FAILED_PRECONDITION", Message: fmt.Sprintf("node %s UID mismatch: expected %s, snapshot %s, live %s", name, expected, backend.NodeUID, liveNode.UID)}
+			}
+		}
+		backends = matches
+	} else {
+		// Fleet-wide pruning keeps the lenient read path: no per-machine UID
+		// decision is made, so the ordinary Ready snapshot is enough.
+		backends = pool.ReadyBackends(ctx)
+		if len(backends) == 0 {
+			return &platformv1.WorkerBuildCachePruneResponse{ErrorCode: "UNAVAILABLE", Message: "no ready BuildKit daemon available"}
+		}
 	}
 
 	prune := opts.Prune

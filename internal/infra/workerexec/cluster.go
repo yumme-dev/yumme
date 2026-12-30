@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/infra/kube"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	corev1 "k8s.io/api/core/v1"
@@ -35,6 +38,14 @@ func ReadClusterMachines(ctx context.Context, client kubernetes.Interface) *plat
 // concurrency, live active builds from the worker's BuildKit pool, and whether
 // a Ready yumme-buildkit DaemonSet pod runs on each node.
 func ReadClusterMachinesWithPool(ctx context.Context, client kubernetes.Interface, pool *BuildPool) *platformv1.ClusterMachinesReport {
+	return ReadClusterMachinesWithUsage(ctx, client, pool, nil)
+}
+
+// ReadClusterMachinesWithUsage additionally attaches the hub's latest cached
+// node metrics snapshot as ClusterMachineUsage on every machine whose node UID
+// was observed. The cache is read without triggering a kubelet scrape, so a
+// cold or failed collector simply omits usage instead of failing the report.
+func ReadClusterMachinesWithUsage(ctx context.Context, client kubernetes.Interface, pool *BuildPool, hub *metricsHub) *platformv1.ClusterMachinesReport {
 	nodes, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{Limit: workerprotocol.ClusterMachineLimit})
 	if apierrors.IsForbidden(err) {
 		return &platformv1.ClusterMachinesReport{ErrorCode: "FORBIDDEN"}
@@ -49,13 +60,71 @@ func ReadClusterMachinesWithPool(ctx context.Context, client kubernetes.Interfac
 		activeByNode = pool.ActiveByNode()
 	}
 	buildkitNodes = readyBuildkitNodeNames(ctx, client)
+	var usageByUID map[types.UID]kube.NodeMetricSample
+	if hub != nil {
+		usageByUID, _ = hub.CachedNodeSnapshot()
+	}
 	machines := nodes.Items[:min(len(nodes.Items), workerprotocol.ClusterMachineLimit)]
 	report.Machines = make([]*platformv1.ClusterMachine, 0, len(machines))
 	for _, node := range machines {
-		report.Machines = append(report.Machines, clusterMachineFromNode(node, activeByNode, buildkitNodes))
+		machine := clusterMachineFromNode(node, activeByNode, buildkitNodes)
+		if sample, ok := usageByUID[node.UID]; ok {
+			machine.Usage = clusterMachineUsageFromSample(sample)
+		}
+		report.Machines = append(report.Machines, machine)
 	}
 	slices.SortFunc(report.Machines, func(a, b *platformv1.ClusterMachine) int { return strings.Compare(a.Name, b.Name) })
 	return report
+}
+
+// clusterMachineUsageFromSample projects one kubelet node metric sample into
+// the ClusterMachineUsage wire shape. SampledAt is required on the wire for
+// ingested batches, so a zero collection time leaves it empty here and the
+// gateway's strict validation stays the single gate.
+func clusterMachineUsageFromSample(sample kube.NodeMetricSample) *platformv1.ClusterMachineUsage {
+	usage := &platformv1.ClusterMachineUsage{
+		CpuUtilization:       sample.CPUUtilization,
+		MemoryUsedBytes:      sample.MemoryUsedBytes,
+		MemoryCapacityBytes:  sample.MemoryCapacityBytes,
+		DiskUsedBytes:        sample.DiskUsedBytes,
+		DiskCapacityBytes:    sample.DiskCapacityBytes,
+		NetworkRxBytesPerSec: sample.NetworkRxBytesPerSec,
+		NetworkTxBytesPerSec: sample.NetworkTxBytesPerSec,
+	}
+	if !sample.CollectedAt.IsZero() {
+		usage.SampledAt = sample.CollectedAt.UTC().Format(time.RFC3339)
+	}
+	return usage
+}
+
+// BuildNodeMetricBatch converts a cluster-wide node metric snapshot into the
+// deterministic WorkerNodeMetricBatch wire payload keyed by the cluster node
+// UID. Samples with a zero collection time are skipped (they carry no valid
+// timestamp); the output sorts by MachineName with MachineUid as tie-break so
+// identical snapshots always marshal identically. Returns nil when no sample
+// survives, so callers omit the batch from the envelope entirely.
+func BuildNodeMetricBatch(clusterNodeUID string, samples map[types.UID]kube.NodeMetricSample) *platformv1.WorkerNodeMetricBatch {
+	out := make([]*platformv1.WorkerNodeMetricSample, 0, len(samples))
+	for _, sample := range samples {
+		if sample.CollectedAt.IsZero() {
+			continue
+		}
+		out = append(out, &platformv1.WorkerNodeMetricSample{
+			MachineUid:  string(sample.NodeUID),
+			MachineName: sample.NodeName,
+			Usage:       clusterMachineUsageFromSample(sample),
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].GetMachineName() != out[j].GetMachineName() {
+			return out[i].GetMachineName() < out[j].GetMachineName()
+		}
+		return out[i].GetMachineUid() < out[j].GetMachineUid()
+	})
+	return &platformv1.WorkerNodeMetricBatch{ClusterNodeUid: clusterNodeUID, Samples: out}
 }
 
 // readyBuildkitNodeNames lists the Kubernetes nodes hosting a Ready
@@ -183,6 +252,12 @@ func ConfigureClusterMachineBuild(ctx context.Context, client kubernetes.Interfa
 	if err != nil {
 		return k8sMachineConfigError("get node", name, err)
 	}
+	// Same-name node replacement guard: when the caller pins the node UID it
+	// saw, the live node must still carry that exact UID or the change would
+	// silently reconfigure an unrelated replacement node.
+	if expected := strings.TrimSpace(req.ExpectedNodeUid); expected != "" && string(node.UID) != expected {
+		return &platformv1.WorkerMachineBuildConfigResponse{ErrorCode: "FAILED_PRECONDITION", Message: fmt.Sprintf("node %s UID mismatch: expected %s, got %s", name, expected, node.UID)}
+	}
 	// Strictly scoped patch: only the well-known build label, annotation, and
 	// the build-only taint entry change; every other label, annotation, and
 	// taint is preserved verbatim.
@@ -210,6 +285,8 @@ func k8sMachineConfigError(action, name string, err error) *platformv1.WorkerMac
 	switch {
 	case apierrors.IsNotFound(err):
 		return &platformv1.WorkerMachineBuildConfigResponse{ErrorCode: "NOT_FOUND", Message: fmt.Sprintf("machine %s not found", name)}
+	case apierrors.IsConflict(err):
+		return &platformv1.WorkerMachineBuildConfigResponse{ErrorCode: "CONFLICT", Message: fmt.Sprintf("%s %s: concurrent modification, refresh and retry", action, name)}
 	case apierrors.IsForbidden(err):
 		return &platformv1.WorkerMachineBuildConfigResponse{ErrorCode: "FORBIDDEN", Message: fmt.Sprintf("%s %s: not allowed for the worker identity", action, name)}
 	default:
@@ -253,22 +330,26 @@ func nodeBuildConfigPatch(node *corev1.Node, role, mode string, manual int) node
 		taints = append(taints, corev1.Taint{Key: buildconcurrency.TaintBuildOnlyKey, Value: buildconcurrency.TaintBuildOnlyValue, Effect: corev1.TaintEffectNoSchedule})
 	}
 	return nodeBuildPatch{
-		Metadata: nodeBuildPatchMetadata{Labels: labels, Annotations: annotations},
+		Metadata: nodeBuildPatchMetadata{ResourceVersion: node.ResourceVersion, Labels: labels, Annotations: annotations},
 		Spec:     nodeBuildPatchSpec{Taints: taints},
 	}
 }
 
 // nodeBuildPatch is the JSON merge patch body. Taints always marshal (as []
 // when empty) because omitting the key would leave a stale build-only taint
-// in place; null map values delete the label/annotation keys.
+// in place; null map values delete the label/annotation keys. resourceVersion
+// makes the patch an optimistic-concurrency write: the API server rejects it
+// with a 409 Conflict when the node changed since it was read, so a lost
+// update can never silently mix two admins' build decisions.
 type nodeBuildPatch struct {
 	Metadata nodeBuildPatchMetadata `json:"metadata"`
 	Spec     nodeBuildPatchSpec     `json:"spec"`
 }
 
 type nodeBuildPatchMetadata struct {
-	Labels      map[string]*string `json:"labels"`
-	Annotations map[string]*string `json:"annotations"`
+	ResourceVersion string             `json:"resourceVersion,omitempty"`
+	Labels          map[string]*string `json:"labels"`
+	Annotations     map[string]*string `json:"annotations"`
 }
 
 type nodeBuildPatchSpec struct {
