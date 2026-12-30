@@ -284,7 +284,7 @@ func TestPermissions(t *testing.T) {
 			return err
 		},
 		func() error {
-			_, err := env.service.Update(ctx, env.member, "1", UpdateInput{Name: "x", Status: StatusActive})
+			_, err := env.service.Update(ctx, env.member, "1", UpdateInput{Name: "x", Status: StatusActive, ExpectedRevision: 1})
 			return err
 		},
 		func() error { return env.service.Delete(ctx, env.member, "1", 0) },
@@ -457,8 +457,34 @@ func TestUpdateLocationImmutabilityAndRotation(t *testing.T) {
 	if err != nil || disabled.Status != StatusDisabled {
 		t.Fatalf("停用=%+v,%v", disabled, err)
 	}
-	if _, err := env.service.Update(ctx, env.admin, "999999", UpdateInput{Name: "x", Status: StatusActive}); !errors.Is(err, authorization.ErrNotFound) {
+	if _, err := env.service.Update(ctx, env.admin, "999999", UpdateInput{Name: "x", Status: StatusActive, ExpectedRevision: 1}); !errors.Is(err, authorization.ErrNotFound) {
 		t.Fatalf("更新不存在的目标=%v", err)
+	}
+}
+
+// TestUpdateInputGuards 校验 Update 与 Create 的守卫对齐：保留名称与必填乐观锁。
+func TestUpdateInputGuards(t *testing.T) {
+	env := setup(t)
+	ctx := t.Context()
+	target := createTarget(t, env)
+	base := func(mutate func(*UpdateInput)) UpdateInput {
+		input := UpdateInput{Name: target.Name, Endpoint: target.Endpoint, Region: target.Region, Bucket: target.Bucket, Prefix: target.Prefix, PathStyle: target.PathStyle, EncryptionMode: target.EncryptionMode, Status: target.Status, ExpectedRevision: target.Revision}
+		mutate(&input)
+		return input
+	}
+	if _, err := env.service.Update(ctx, env.admin, target.ID, base(func(i *UpdateInput) { i.Name = BuiltinTargetID })); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("Update 保留名称 builtin 应拒绝: %v", err)
+	}
+	if _, err := env.service.Update(ctx, env.admin, target.ID, base(func(i *UpdateInput) { i.ExpectedRevision = 0 })); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("Update 缺少乐观锁版本号应拒绝: %v", err)
+	}
+	if _, err := env.service.Update(ctx, env.admin, target.ID, base(func(i *UpdateInput) { i.ExpectedRevision = -1 })); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("Update 负版本号应拒绝: %v", err)
+	}
+	// 合法输入仍可通过，确认守卫只拦非法值。
+	updated, err := env.service.Update(ctx, env.admin, target.ID, base(func(i *UpdateInput) { i.Name = "守卫对齐后的目标" }))
+	if err != nil || updated.Name != "守卫对齐后的目标" || updated.Revision != target.Revision+1 {
+		t.Fatalf("合法更新=%+v,%v", updated, err)
 	}
 }
 

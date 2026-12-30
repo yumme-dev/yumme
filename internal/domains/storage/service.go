@@ -355,7 +355,7 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, input C
 		region = "us-east-1"
 	}
 	var result Target
-	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+	err = s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}
@@ -392,6 +392,13 @@ func (s *Service) Update(ctx context.Context, p authorization.Principal, id stri
 	if !store.ValidID(id) {
 		return Target{}, invalid("存储目标 ID 无效")
 	}
+	if input.Name == reservedName {
+		return Target{}, invalid("builtin 是内置存储的保留名称")
+	}
+	// 与 inventory.UpdateRegistry 一致：乐观锁版本号必填，调用方不能通过传 0 绕过。
+	if input.ExpectedRevision < 1 {
+		return Target{}, invalid("缺少乐观锁版本号")
+	}
 	if err := validateName(input.Name); err != nil {
 		return Target{}, err
 	}
@@ -420,7 +427,7 @@ func (s *Service) Update(ctx context.Context, p authorization.Principal, id stri
 		region = "us-east-1"
 	}
 	var result Target
-	err = s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+	err = s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}
@@ -477,8 +484,9 @@ func (s *Service) Update(ctx context.Context, p authorization.Principal, id stri
 		}
 		row.Revision++
 		// Struct write: the encrypted column may only be persisted through the
-		// model so the serializer applies the field-encryption context.
-		if err := store.WithFieldEncryption(tx, s.box).Clauses(clauseLockingUpdate).Save(&row).Error; err != nil {
+		// model so the serializer applies the field-encryption context. The row
+		// is already FOR UPDATE locked by the preceding First; no extra clause.
+		if err := store.WithFieldEncryption(tx, s.box).Save(&row).Error; err != nil {
 			return mapError(err)
 		}
 		if err := audit.RecordWithMetadata(tx, current.UserID, auditActionUpdate, auditObjectType, row.ID, nil, nil, map[string]any{"provider": row.Provider, "rotated_credentials": rotate, "location_changed": locationChanged}); err != nil {
@@ -499,7 +507,7 @@ func (s *Service) Delete(ctx context.Context, p authorization.Principal, id stri
 	if !store.ValidID(id) {
 		return invalid("存储目标 ID 无效")
 	}
-	return s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+	return s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}

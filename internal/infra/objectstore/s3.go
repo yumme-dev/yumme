@@ -423,8 +423,12 @@ func (s *S3) List(ctx context.Context, prefix string, fn func(Info) error) error
 			return mapError(err)
 		}
 		for _, object := range page.Contents {
-			// 返回给调用方的键剥离配置前缀，调用方看到的键与写入时一致。
-			key := strings.TrimPrefix(aws.ToString(object.Key), s.prefix+"/")
+			// 返回给调用方的键剥离配置前缀，调用方看到的键与写入时一致；空前缀
+			// 不能裁剪，否则会把对象键自身的首段误当配置前缀剥掉。
+			key := aws.ToString(object.Key)
+			if s.prefix != "" {
+				key = strings.TrimPrefix(key, s.prefix+"/")
+			}
 			if err := fn(Info{Key: key, Size: aws.ToInt64(object.Size), LastModified: aws.ToTime(object.LastModified)}); err != nil {
 				return err
 			}
