@@ -183,10 +183,11 @@ func TestDispatchBatchSuccess(t *testing.T) {
 	if captured.hits() != 1 {
 		t.Fatalf("receiver hits = %d", captured.hits())
 	}
-	// The delivered payload carries the desensitized public message only.
+	// The delivered payload carries the desensitized public message only,
+	// with the real event type restored from the stored payload.
 	_, _, body := captured.snapshot()
 	var payload map[string]any
-	if err := json.Unmarshal([]byte(body), &payload); err != nil || payload["title"] != "成功" {
+	if err := json.Unmarshal([]byte(body), &payload); err != nil || payload["event"] != EventDeploySucceeded || payload["title"] != "成功" {
 		t.Fatalf("delivered payload = %s (%v)", body, err)
 	}
 

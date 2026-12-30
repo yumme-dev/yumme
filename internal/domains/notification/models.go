@@ -66,8 +66,9 @@ var knownEvents = map[string]bool{
 
 var scopeModes = map[string]bool{ScopeAll: true, ScopeSelected: true}
 
-// httpSendTimeout bounds every guarded outbound send.
-const httpSendTimeout = 10 * time.Second
+// httpSendTimeout bounds every guarded outbound send. A variable so tests
+// can shorten it when proving that hanging servers cannot stall senders.
+var httpSendTimeout = 10 * time.Second
 
 // configJSONLimit bounds the plaintext channel configuration; the ciphertext
 // column CHECK tops out far above this after base64 expansion.
@@ -512,20 +513,32 @@ var configSecretKeys = map[string]string{
 }
 
 // destinationChangedRequiresSecrets enforces the destination-change
-// credential rule: when the new config points at a different URL/host, every
-// stored credential must be supplied explicitly in the same call, so a
-// partial config can never reuse old credentials against a new target.
+// credential rule: only when the stored config carried a credential may a
+// changed destination demand a fresh one. Secretless webhooks and
+// unauthenticated SMTP relays change destination freely; a signed webhook
+// cannot silently drop its signing secret while moving to a new target.
 func destinationChangedRequiresSecrets(channelType, oldConfigJSON, newConfigJSON string) error {
 	oldDestination := destinationOf(channelType, oldConfigJSON)
 	newDestination := destinationOf(channelType, newConfigJSON)
 	if oldDestination == "" || oldDestination == newDestination {
 		return nil
 	}
-	raw, err := parseConfigObject(channelType, newConfigJSON)
+	key := configSecretKeys[channelType]
+	if key == "" {
+		return nil
+	}
+	newRaw, err := parseConfigObject(channelType, newConfigJSON)
 	if err != nil {
 		return err
 	}
-	if key := configSecretKeys[channelType]; key != "" && !secretPresentIn(raw, key) {
+	oldRaw, err := parseConfigObject(channelType, oldConfigJSON)
+	if err != nil {
+		// The old config is unreadable (destinationOf would already have
+		// failed for the same reason); there is no stored credential to
+		// protect, so the change is allowed.
+		return nil
+	}
+	if secretPresentIn(oldRaw, key) && !secretPresentIn(newRaw, key) {
 		return invalid("目标地址已变更，必须显式提供新的凭据，不能沿用旧凭据")
 	}
 	return nil
@@ -600,19 +613,20 @@ func configSummary(channelType, configJSON string) string {
 	}
 }
 
-// maskURL keeps scheme and host plus a bounded path hint and strips the
-// query string, which is where webhook URLs hide their tokens.
+// maskURL keeps only scheme and host — webhook URLs of Slack, Discord and
+// Feishu embed their secret tokens directly inside the path, so no path
+// segment ever reaches a summary. A non-empty path (other than "/") is
+// indicated by a fixed "/***" placeholder without any of its bytes.
 func maskURL(rawURL string) string {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsed.Host == "" {
 		return "（无效地址）"
 	}
-	path := parsed.EscapedPath()
-	if len(path) > 48 {
-		path = path[:45] + "…"
+	masked := parsed.Scheme + "://" + parsed.Host
+	if path := parsed.EscapedPath(); path != "" && path != "/" {
+		masked += "/***"
 	}
-	target := parsed.Scheme + "://" + parsed.Host + path
-	return strings.TrimRight(target, "/")
+	return masked
 }
 
 // maskSecretSuffix reveals only the trailing four characters of a long

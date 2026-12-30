@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yumme-dev/yumme/internal/lib/netguard"
 )
@@ -29,6 +30,9 @@ type deliveryMessage struct {
 	Summary   string
 	Fields    map[string]string
 }
+
+// discordContentLimit is Discord's hard per-message character cap.
+const discordContentLimit = 2000
 
 // renderText renders the message as plain text shared by the text-oriented
 // channels.
@@ -262,11 +266,12 @@ func (s *Service) sendSlack(ctx context.Context, cfg slackConfig, message delive
 }
 
 // sendDiscord posts the {"content": ...} webhook payload, truncating to the
-// 2000-character message limit.
+// 2000-character message limit by rune count so multibyte text never splits
+// mid-rune.
 func (s *Service) sendDiscord(ctx context.Context, cfg discordConfig, message deliveryMessage) error {
 	text := message.renderText()
-	if len(text) > 2000 {
-		text = text[:1997] + "…"
+	if utf8.RuneCountInString(text) > discordContentLimit {
+		text = truncateRunes(text, discordContentLimit)
 	}
 	payload, err := json.Marshal(map[string]any{"content": text})
 	if err != nil {
@@ -334,16 +339,26 @@ func (s *Service) sendEmail(ctx context.Context, cfg emailConfig, message delive
 	}
 	body := message.renderText()
 
+	// Bound the whole SMTP exchange (dial, handshake, DATA) so a hanging
+	// server cannot stall this goroutine indefinitely.
+	sendCtx, cancel := context.WithTimeout(ctx, httpSendTimeout)
+	defer cancel()
+
 	// Always take the validated plain conn from the guard and drive the TLS
 	// wrap here: the implicit-TLS path inside DialSMTP completes its
 	// handshake before the caller can attach custom root CAs (needed by
 	// tests for self-signed fake servers). The config pins MinVersion and
 	// ServerName to the configured host; RootCAs stays nil → system roots.
-	conn, tlsConfig, err := netguard.DialSMTP(ctx, s.policy, cfg.Host, cfg.Port, true)
+	conn, tlsConfig, err := netguard.DialSMTP(sendCtx, s.policy, cfg.Host, cfg.Port, true)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
+	// Bound every subsequent read/write (greeting, TLS handshake, SMTP
+	// exchange) so a hanging server cannot stall this goroutine forever.
+	if deadline, ok := sendCtx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
 	tlsConfig.RootCAs = s.smtpTrust
 
 	var client *smtp.Client
@@ -354,8 +369,13 @@ func (s *Service) sendEmail(ctx context.Context, cfg emailConfig, message delive
 		}
 	} else {
 		tlsConn := tls.Client(conn, tlsConfig)
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
+		if err := tlsConn.HandshakeContext(sendCtx); err != nil {
 			return fmt.Errorf("SMTP TLS 握手失败：%w", err)
+		}
+		// HandshakeContext may drop the deadline it installed; re-arm it so
+		// the rest of the session stays bounded too.
+		if deadline, ok := sendCtx.Deadline(); ok {
+			_ = tlsConn.SetDeadline(deadline)
 		}
 		client, err = smtp.NewClient(tlsConn, cfg.Host)
 		if err != nil {

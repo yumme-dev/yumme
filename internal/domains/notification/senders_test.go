@@ -24,6 +24,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // capturedRequest records what a receiver observed from one send.
@@ -232,6 +233,26 @@ func TestSlackAndDiscordFormatters(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(discordBody), &discordPayload); err != nil || !strings.Contains(discordPayload.Content, message.Summary) {
 		t.Fatalf("discord payload = %s (%v)", discordBody, err)
+	}
+
+	// Oversized multibyte content must truncate by rune count (Discord's
+	// 2000-character cap), never by byte slicing, and stay valid UTF-8.
+	bigMessage := deliveryMessage{EventType: EventBuildFailed, Title: strings.Repeat("字", 2400)}
+	if err := env.service.sendNow(ctx, TypeDiscord, string(discordConfig), bigMessage); err != nil {
+		t.Fatalf("sendDiscord oversized: %v", err)
+	}
+	_, _, bigBody := discordCaptured.snapshot()
+	var bigPayload struct {
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(bigBody), &bigPayload); err != nil {
+		t.Fatalf("oversized discord payload = %s (%v)", bigBody, err)
+	}
+	if runes := utf8.RuneCountInString(bigPayload.Content); runes > discordContentLimit {
+		t.Fatalf("discord content = %d runes, want <= %d", runes, discordContentLimit)
+	}
+	if !utf8.ValidString(bigPayload.Content) {
+		t.Fatal("discord content is not valid UTF-8 (byte-slicing truncation)")
 	}
 }
 
@@ -673,8 +694,10 @@ func TestEmailHeaderInjectionRejected(t *testing.T) {
 	env.service.smtpTrust = nil
 }
 
-// TestEmailCredentialChangeRule asserts the SMTP destination rule: changing
-// the host without fresh credentials is rejected; supplying them passes.
+// TestEmailCredentialChangeRule asserts the SMTP destination rule: a
+// credentialed channel cannot change host without fresh credentials, a
+// same-host replacement may drop credentials, and an unauthenticated relay
+// changes host freely.
 func TestEmailCredentialChangeRule(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
@@ -684,30 +707,16 @@ func TestEmailCredentialChangeRule(t *testing.T) {
 		ConfigJSON: emailTestConfig("smtp-one.internal.test", 465, false, "robot", "pass-one"),
 	})
 
-	// Same host, full replacement without password: destination unchanged,
-	// but username without password is structurally invalid anyway.
-	sameHost, _ := json.Marshal(map[string]any{
-		"host": "smtp-one.internal.test", "port": 465, "start_tls": false,
-		"from": "noreply@yumme.example", "to": []string{"ops@yumme.example"},
-	})
+	// Changed host without credentials: rejected — the stored password must
+	// not be silently reused (or dropped) against a new server.
 	revision := created.Revision
-	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
-		Name: "邮件告警", Enabled: true, ScopeMode: ScopeAll,
-		Events: []string{EventBackupFailed}, ConfigJSON: string(sameHost),
-		ExpectedRevision: revision,
-	}); err != nil {
-		t.Fatalf("same-host credential-free update must pass: %v", err)
-	}
-
-	// Changed host without password: rejected (old credentials would leak).
-	changedHost, _ := json.Marshal(map[string]any{
+	changedHostNoCreds, _ := json.Marshal(map[string]any{
 		"host": "smtp-two.internal.test", "port": 465, "start_tls": false,
 		"from": "noreply@yumme.example", "to": []string{"ops@yumme.example"},
 	})
-	revision++
 	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
 		Name: "邮件告警", Enabled: true, ScopeMode: ScopeAll,
-		Events: []string{EventBackupFailed}, ConfigJSON: string(changedHost),
+		Events: []string{EventBackupFailed}, ConfigJSON: string(changedHostNoCreds),
 		ExpectedRevision: revision,
 	}); err == nil {
 		t.Fatal("changed SMTP host without fresh credentials must be rejected")
@@ -737,6 +746,45 @@ func TestEmailCredentialChangeRule(t *testing.T) {
 	}
 	if strings.Contains(view.ConfigSummary, "pass-two") || !strings.Contains(view.ConfigSummary, "robot2") {
 		t.Fatalf("email summary = %s", view.ConfigSummary)
+	}
+
+	// Same host, credential-free full replacement: the destination did not
+	// change, so dropping the credentials is allowed.
+	revision++
+	sameHostNoCreds, _ := json.Marshal(map[string]any{
+		"host": "smtp-two.internal.test", "port": 465, "start_tls": false,
+		"from": "noreply@yumme.example", "to": []string{"ops@yumme.example"},
+	})
+	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
+		Name: "邮件告警", Enabled: true, ScopeMode: ScopeAll,
+		Events: []string{EventBackupFailed}, ConfigJSON: string(sameHostNoCreds),
+		ExpectedRevision: revision,
+	}); err != nil {
+		t.Fatalf("same-host credential-free replacement must pass: %v", err)
+	}
+	if fresh := decryptedChannelConfig[emailConfig](t, env, created.ID); fresh.Host != "smtp-two.internal.test" || fresh.Password != "" || fresh.Username != "" {
+		t.Fatalf("credential-free stored config = %+v", fresh)
+	}
+
+	// An unauthenticated relay changes host freely: nothing to protect.
+	relay := mustChannelCreate(t, env, CreateChannelInput{
+		Name: "无认证中继", ChannelType: TypeEmail, Enabled: true, ScopeMode: ScopeAll,
+		Events:     []string{EventBackupFailed},
+		ConfigJSON: emailTestConfig("smtp-relay-a.internal.test", 25, true, "", ""),
+	})
+	relayChanged, _ := json.Marshal(map[string]any{
+		"host": "smtp-relay-b.internal.test", "port": 25, "start_tls": true,
+		"from": "noreply@yumme.example", "to": []string{"ops@yumme.example"},
+	})
+	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", relay.ID), UpdateChannelInput{
+		Name: "无认证中继", Enabled: true, ScopeMode: ScopeAll,
+		Events: []string{EventBackupFailed}, ConfigJSON: string(relayChanged),
+		ExpectedRevision: relay.Revision,
+	}); err != nil {
+		t.Fatalf("secretless relay host change must pass: %v", err)
+	}
+	if freshRelay := decryptedChannelConfig[emailConfig](t, env, relay.ID); freshRelay.Host != "smtp-relay-b.internal.test" || freshRelay.Password != "" {
+		t.Fatalf("relay stored config = %+v", freshRelay)
 	}
 }
 
@@ -791,5 +839,54 @@ func TestSavedAndDraftTestChannel(t *testing.T) {
 	}
 	if captured.hits() < 1 {
 		t.Fatal("saved channel test never reached the receiver")
+	}
+}
+
+// TestEmailDeadlineStopsHangingServer proves the SMTP exchange is deadline
+// bounded: a server that accepts TCP but never speaks SMTP must fail the
+// send within the send timeout instead of stalling the goroutine.
+func TestEmailDeadlineStopsHangingServer(t *testing.T) {
+	env := setup(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var heldMu sync.Mutex
+	held := make([]net.Conn, 0, 4)
+	t.Cleanup(func() {
+		_ = listener.Close()
+		heldMu.Lock()
+		defer heldMu.Unlock()
+		for _, conn := range held {
+			_ = conn.Close()
+		}
+	})
+	// Accept connections and hold them open without ever writing a byte.
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			heldMu.Lock()
+			held = append(held, conn)
+			heldMu.Unlock()
+		}
+	}()
+
+	old := httpSendTimeout
+	httpSendTimeout = 300 * time.Millisecond
+	defer func() { httpSendTimeout = old }()
+
+	port := listener.Addr().(*net.TCPAddr).Port
+	config := emailTestConfig("slow.internal.test", port, false, "", "")
+	start := time.Now()
+	sendErr := env.service.sendNow(context.Background(), TypeEmail, config, testMessageFor(EventBackupSucceeded))
+	elapsed := time.Since(start)
+	if sendErr == nil {
+		t.Fatal("hanging SMTP server must fail the send")
+	}
+	if elapsed < 200*time.Millisecond {
+		t.Fatalf("send failed after %v — deadline not enforced (err=%v)", elapsed, sendErr)
 	}
 }

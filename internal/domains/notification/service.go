@@ -285,6 +285,12 @@ func (s *Service) UpdateChannel(ctx context.Context, p authorization.Principal, 
 		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}
+		// Lock order (workspaces → notification_channels) matches
+		// CreateChannel and the workspace archive flow to avoid AB-BA
+		// deadlocks with concurrent archive operations.
+		if err := lockWorkspacesForScope(tx, workspaceIDs); err != nil {
+			return err
+		}
 		var record channelRecord
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&record, "id = ?", id).Error; err != nil {
 			return missing(err)
@@ -313,9 +319,6 @@ func (s *Service) UpdateChannel(ctx context.Context, p authorization.Principal, 
 				return err
 			}
 		}
-		if err := lockWorkspacesForScope(tx, workspaceIDs); err != nil {
-			return err
-		}
 		updates := map[string]any{
 			"name": name, "enabled": input.Enabled, "scope_mode": scopeMode,
 			"events":        mustJSON(channelEventList(events)),
@@ -324,7 +327,9 @@ func (s *Service) UpdateChannel(ctx context.Context, p authorization.Principal, 
 		}
 		updated := tx.Model(&channelRecord{}).Where("id = ? AND revision = ?", id, input.ExpectedRevision).Updates(updates)
 		if updated.Error != nil {
-			return updated.Error
+			// A rename colliding with an existing channel name surfaces as a
+			// conflict, not a raw database error.
+			return conflicting(updated.Error)
 		}
 		if updated.RowsAffected != 1 {
 			return authorization.ErrConflict
@@ -382,52 +387,32 @@ func (s *Service) DeleteChannel(ctx context.Context, p authorization.Principal, 
 
 // TestChannel performs one real guarded send through the saved channel or an
 // unsaved draft config, so admins can verify reachability before persisting.
+// Authorization runs first in a short transaction, the outbound send runs
+// OUTSIDE any database transaction, and the audit fact is written in a
+// second short transaction afterwards — a DB connection is never held across
+// network I/O and a non-admin never triggers an outbound request.
 func (s *Service) TestChannel(ctx context.Context, p authorization.Principal, channelID, channelType, configJSON string, expectedRevision int64) (TestResult, error) {
 	now := time.Now().UTC()
 	result := TestResult{OK: false, TestedAt: now}
-	var sendErr error
+
 	if channelID != "" {
 		id := parseChannelID(channelID)
 		if id == 0 {
 			return result, authorization.ErrNotFound
 		}
-		err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
-			if err := s.access.RequireInstance(current); err != nil {
-				return err
-			}
-			var record channelRecord
-			if err := tx.First(&record, "id = ?", id).Error; err != nil {
-				return missing(err)
-			}
-			if expectedRevision > 0 && record.Revision != expectedRevision {
-				return authorization.ErrConflict
-			}
-			if len(record.EncryptedConfig) == 0 {
-				return errors.New("渠道配置缺失")
-			}
-			plain, err := s.box.DecryptField(record.EncryptedConfig, record.EncryptionIdentity("encrypted_config"))
-			if err != nil {
-				return err
-			}
-			sendErr = s.sendNow(ctx, record.ChannelType, string(plain), testMessage())
-			return nil
-		})
+		channelTypeStored, configJSONStored, err := s.loadChannelForTest(ctx, p, id, expectedRevision)
 		if err != nil {
 			return result, err
 		}
-		if sendErr == nil {
-			if err := s.recordTestAudit(ctx, p, channelID, s.channelTypeFromChannelID(channelID), true, ""); err != nil {
-				return result, err
-			}
-			return TestResult{OK: true, Message: "测试消息已发送", TestedAt: now}, nil
-		}
-		if err := s.recordTestAudit(ctx, p, channelID, s.channelTypeFromChannelID(channelID), false, sanitizeSendError(sendErr)); err != nil {
-			return result, err
-		}
-		return TestResult{OK: false, Message: "测试发送失败: " + sanitizeSendError(sendErr), TestedAt: now}, nil
+		sendErr := s.sendNow(ctx, channelTypeStored, configJSONStored, testMessage())
+		return s.finishTestChannel(ctx, p, channelID, channelTypeStored, sendErr, now)
 	}
 
-	// Draft path: channel_type and config_json are required.
+	// Draft path: authorize FIRST (its own short transaction) so a non-admin
+	// can never trigger the outbound request below.
+	if err := s.requireInstanceOnce(ctx, p); err != nil {
+		return result, err
+	}
 	if strings.TrimSpace(configJSON) == "" {
 		return result, invalid("草稿测试需要提供 config_json")
 	}
@@ -438,31 +423,66 @@ func (s *Service) TestChannel(ctx context.Context, p authorization.Principal, ch
 	if err != nil {
 		return result, err
 	}
-	sendErr = s.sendNow(ctx, channelType, validated, testMessage())
+	sendErr := s.sendNow(ctx, channelType, validated, testMessage())
+	return s.finishTestChannel(ctx, p, "", channelType, sendErr, now)
+}
+
+// loadChannelForTest authorizes, loads and decrypts one channel for a test
+// send inside a short transaction that fully closes before the caller
+// performs any network I/O.
+func (s *Service) loadChannelForTest(ctx context.Context, p authorization.Principal, id int64, expectedRevision int64) (string, string, error) {
+	var channelType, configJSON string
+	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
+		if err := s.access.RequireInstance(current); err != nil {
+			return err
+		}
+		var record channelRecord
+		if err := tx.First(&record, "id = ?", id).Error; err != nil {
+			return missing(err)
+		}
+		if expectedRevision > 0 && record.Revision != expectedRevision {
+			return authorization.ErrConflict
+		}
+		if len(record.EncryptedConfig) == 0 {
+			return errors.New("渠道配置缺失")
+		}
+		plain, err := s.box.DecryptField(record.EncryptedConfig, record.EncryptionIdentity("encrypted_config"))
+		if err != nil {
+			return err
+		}
+		channelType = record.ChannelType
+		configJSON = string(plain)
+		return nil
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return channelType, configJSON, nil
+}
+
+// requireInstanceOnce enforces the instance-admin boundary in its own short
+// transaction.
+func (s *Service) requireInstanceOnce(ctx context.Context, p authorization.Principal) error {
+	return s.access.Do(ctx, p, false, func(_ *gorm.DB, current authorization.Principal) error {
+		return s.access.RequireInstance(current)
+	})
+}
+
+// finishTestChannel records the test audit in a second short transaction and
+// renders the public result; the send itself has already completed (or
+// failed) outside any transaction.
+func (s *Service) finishTestChannel(ctx context.Context, p authorization.Principal, channelID, channelType string, sendErr error, now time.Time) (TestResult, error) {
 	if sendErr == nil {
-		if err := s.recordTestAudit(ctx, p, "", channelType, true, ""); err != nil {
-			return result, err
+		if err := s.recordTestAudit(ctx, p, channelID, channelType, true, ""); err != nil {
+			return TestResult{OK: false, TestedAt: now}, err
 		}
 		return TestResult{OK: true, Message: "测试消息已发送", TestedAt: now}, nil
 	}
-	if err := s.recordTestAudit(ctx, p, "", channelType, false, sanitizeSendError(sendErr)); err != nil {
-		return result, err
+	reason := sanitizeSendError(sendErr)
+	if err := s.recordTestAudit(ctx, p, channelID, channelType, false, reason); err != nil {
+		return TestResult{OK: false, TestedAt: now}, err
 	}
-	return TestResult{OK: false, Message: "测试发送失败: " + sanitizeSendError(sendErr), TestedAt: now}, nil
-}
-
-// channelTypeFromChannelID resolves the stored channel type for audit
-// metadata; failures degrade to an empty label without blocking the result.
-func (s *Service) channelTypeFromChannelID(channelID string) string {
-	id := parseChannelID(channelID)
-	if id == 0 {
-		return ""
-	}
-	var record channelRecord
-	if err := s.db.Model(&channelRecord{}).Select("channel_type").First(&record, "id = ?", id).Error; err != nil {
-		return ""
-	}
-	return record.ChannelType
+	return TestResult{OK: false, Message: "测试发送失败: " + reason, TestedAt: now}, nil
 }
 
 // recordTestAudit writes the notification.channel.test audit fact in its own

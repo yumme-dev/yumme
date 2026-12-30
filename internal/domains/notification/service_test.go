@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
@@ -139,6 +141,80 @@ func webhookChannelConfig(t *testing.T, serverURL, secret string) string {
 	return string(raw)
 }
 
+// TestConfigSummaryNeverLeaksWebhookPathTokens proves Slack, Discord and
+// Feishu webhook URLs (which embed secret tokens inside the path) never
+// leak any path bytes through ConfigSummary; the path is represented by the
+// fixed "/***" placeholder only.
+func TestConfigSummaryNeverLeaksWebhookPathTokens(t *testing.T) {
+	cases := []struct {
+		name        string
+		channelType string
+		config      string
+		secret      string
+	}{
+		{"slack", TypeSlack, `{"url":"https://hooks.slack.com/services/T00000000/B00000000/SECRETxKecREt"}`, "SECRETxKecREt"},
+		{"discord", TypeDiscord, `{"url":"https://discord.com/api/webhooks/1234567890/SECRETabcdEFgh"}`, "SECRETabcdEFgh"},
+		{"feishu", TypeFeishu, `{"url":"https://open.feishu.cn/open-apis/bot/v2/hook/SECRETtokEN-123"}`, "SECRETtokEN-123"},
+		{"webhook", TypeWebhook, `{"url":"https://hooks.example.com/services/aaa/PATHsecretToken","secret":"s1"}`, "PATHsecretToken"},
+	}
+	for _, tc := range cases {
+		summary := configSummary(tc.channelType, tc.config)
+		if strings.Contains(summary, tc.secret) {
+			t.Fatalf("%s summary leaks the path token: %s", tc.name, summary)
+		}
+		if !strings.Contains(summary, "://") {
+			t.Fatalf("%s summary lost the scheme/host hint: %s", tc.name, summary)
+		}
+	}
+	// The path is only ever indicated by the placeholder, never by any of
+	// its bytes.
+	summary := configSummary(TypeSlack, `{"url":"https://hooks.slack.com/services/T000/B111/tok"}`)
+	if !strings.Contains(summary, "/***") || strings.Contains(summary, "services") {
+		t.Fatalf("slack summary = %s", summary)
+	}
+	// Query strings stay masked too.
+	withQuery := configSummary(TypeWebhook, `{"url":"https://hooks.example.com/hook?token=q"}`)
+	if strings.Contains(withQuery, "token=q") {
+		t.Fatalf("webhook summary leaks the query string: %s", withQuery)
+	}
+}
+
+// TestDraftTestChannelDeniedBeforeSend pins the auth-first ordering of
+// TestChannel: a non-admin draft test returns authorization.ErrDenied and a
+// non-admin saved-channel test behaves the same — and neither ever triggers
+// an outbound request.
+func TestDraftTestChannelDeniedBeforeSend(t *testing.T) {
+	env := setup(t)
+	server, captured := startCaptureServer(t, http.StatusOK)
+	config := webhookChannelConfig(t, server.URL, "")
+	created := mustChannelCreate(t, env, CreateChannelInput{
+		Name: "越权测试渠道", ChannelType: TypeWebhook, Enabled: true, ScopeMode: ScopeAll,
+		Events:     []string{EventDeploySucceeded},
+		ConfigJSON: config,
+	})
+
+	draftResult, err := env.service.TestChannel(context.Background(), env.member, "", TypeWebhook, config, 0)
+	if err == nil || !errors.Is(err, authorization.ErrDenied) {
+		t.Fatalf("member draft TestChannel = %+v, %v", draftResult, err)
+	}
+	savedResult, err := env.service.TestChannel(context.Background(), env.member, fmt.Sprintf("%d", created.ID), "", "", 0)
+	if err == nil || !errors.Is(err, authorization.ErrDenied) {
+		t.Fatalf("member saved TestChannel = %+v, %v", savedResult, err)
+	}
+	if hits := captured.hits(); hits != 0 {
+		t.Fatalf("denied test sends triggered %d outbound requests, want 0", hits)
+	}
+
+	// The admin path still performs a real send and records the audit fact.
+	result, err := env.service.TestChannel(context.Background(), env.root, fmt.Sprintf("%d", created.ID), "", "", 0)
+	if err != nil || !result.OK {
+		t.Fatalf("admin saved TestChannel: %v %+v", err, result)
+	}
+	if captured.hits() != 1 {
+		t.Fatalf("admin send hits = %d, want 1", captured.hits())
+	}
+}
+
 // TestChannelLifecycle covers create/get/list/update/delete with masked
 // summaries, revision conflicts and unique-name conflicts.
 func TestChannelLifecycle(t *testing.T) {
@@ -163,6 +239,9 @@ func TestChannelLifecycle(t *testing.T) {
 	}
 	if !strings.Contains(created.ConfigSummary, "hooks.example.com") {
 		t.Fatalf("config summary lost host hint: %s", created.ConfigSummary)
+	}
+	if !strings.Contains(created.ConfigSummary, "/***") || strings.Contains(created.ConfigSummary, "aaa/bbb") {
+		t.Fatalf("config summary leaked the path: %s", created.ConfigSummary)
 	}
 	if len(created.Events) != 2 || created.WorkspaceIDs == nil {
 		t.Fatalf("created view events/workspace ids = %+v", created)
@@ -219,6 +298,20 @@ func TestChannelLifecycle(t *testing.T) {
 	}
 	if updated.Revision != 2 || updated.Enabled || updated.Name != "主线告警2" {
 		t.Fatalf("updated view = %+v", updated)
+	}
+
+	// Renaming into an existing channel name maps the unique-key violation
+	// to ErrConflict instead of a raw database error.
+	bystander := mustChannelCreate(t, env, CreateChannelInput{
+		Name: "旁路渠道", ChannelType: TypeSlack, Enabled: true, ScopeMode: ScopeAll,
+		Events:     []string{EventDeployFailed},
+		ConfigJSON: `{"url":"https://hooks.example.com/bystander"}`,
+	})
+	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", bystander.ID), UpdateChannelInput{
+		Name: "主线告警2", Enabled: true, ScopeMode: ScopeAll,
+		Events: []string{EventDeployFailed}, ExpectedRevision: bystander.Revision,
+	}); err == nil || !errors.Is(err, authorization.ErrConflict) {
+		t.Fatalf("rename into an existing name must conflict: %v", err)
 	}
 
 	if err := env.service.DeleteChannel(ctx, env.root, fmt.Sprintf("%d", created.ID)); err != nil {
@@ -318,9 +411,10 @@ func TestScopeValidation(t *testing.T) {
 	}
 }
 
-// TestDestinationChangeCredentialRule enforces that a changed destination
-// never silently inherits stored credentials, while an unchanged destination
-// may keep them by omitting config.
+// TestDestinationChangeCredentialRule enforces the destination-change
+// credential rule: a stored credential must never be silently dropped (or
+// reused) when the destination changes, while secretless channels may
+// change destination without fabricating a secret.
 func TestDestinationChangeCredentialRule(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
@@ -331,7 +425,7 @@ func TestDestinationChangeCredentialRule(t *testing.T) {
 		ConfigJSON: webhookChannelConfig(t, "https://hooks.example.com/one", "whsec-old"),
 	})
 
-	// Destination unchanged: omitting the secret entirely keeps the config.
+	// Config-keeping update passes: no config replacement, no rule.
 	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
 		Name: "签名钩子", Enabled: true, ScopeMode: ScopeAll,
 		Events: []string{EventDeployFailed}, ConfigJSON: "",
@@ -340,22 +434,11 @@ func TestDestinationChangeCredentialRule(t *testing.T) {
 		t.Fatalf("config-keeping update must pass: %v", err)
 	}
 
-	// Same destination with an explicit config but no secret key: accepted,
-	// credentials not inherited across a changed destination because the
-	// destination did not change.
-	sameURL := webhookChannelConfig(t, "https://hooks.example.com/one", "")
+	// Changed destination without a fresh secret: rejected while the stored
+	// config still carries whsec-old (a signed destination can never move
+	// without its signing secret).
 	revision := created.Revision + 1
-	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
-		Name: "签名钩子", Enabled: true, ScopeMode: ScopeAll,
-		Events: []string{EventDeployFailed}, ConfigJSON: sameURL,
-		ExpectedRevision: revision,
-	}); err != nil {
-		t.Fatalf("same-destination update without secret must pass: %v", err)
-	}
-
-	// Changed destination without any secret key: rejected.
 	changedURL := webhookChannelConfig(t, "https://hooks.example.com/two", "")
-	revision++
 	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
 		Name: "签名钩子", Enabled: true, ScopeMode: ScopeAll,
 		Events: []string{EventDeployFailed}, ConfigJSON: changedURL,
@@ -364,7 +447,7 @@ func TestDestinationChangeCredentialRule(t *testing.T) {
 		t.Fatal("changed destination without fresh secret must be rejected")
 	}
 
-	// Changed destination with an explicit new secret: accepted.
+	// Changed destination with an explicit fresh secret: accepted.
 	changedWithSecret := webhookChannelConfig(t, "https://hooks.example.com/two", "whsec-new")
 	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
 		Name: "签名钩子", Enabled: true, ScopeMode: ScopeAll,
@@ -373,11 +456,49 @@ func TestDestinationChangeCredentialRule(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("changed destination with fresh secret must pass: %v", err)
 	}
-
-	// The stored config now carries the new secret only: a test send must
-	// sign with whsec-new (asserted by the receiver in the sender tests).
 	stored := decryptedChannelConfig[webhookConfig](t, env, created.ID)
 	if stored.Secret != "whsec-new" || !strings.Contains(stored.URL, "/two") {
 		t.Fatalf("stored config after destination change = %+v", stored)
+	}
+
+	// Dropping the secret while keeping the destination is fine.
+	revision++
+	sameURLNoSecret := webhookChannelConfig(t, "https://hooks.example.com/two", "")
+	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
+		Name: "签名钩子", Enabled: true, ScopeMode: ScopeAll,
+		Events: []string{EventDeployFailed}, ConfigJSON: sameURLNoSecret,
+		ExpectedRevision: revision,
+	}); err != nil {
+		t.Fatalf("same-destination secret drop must pass: %v", err)
+	}
+
+	// Now the stored config is secretless: the destination may change again
+	// without any secret at all.
+	revision++
+	changedAgain := webhookChannelConfig(t, "https://hooks.example.com/three", "")
+	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
+		Name: "签名钩子", Enabled: true, ScopeMode: ScopeAll,
+		Events: []string{EventDeployFailed}, ConfigJSON: changedAgain,
+		ExpectedRevision: revision,
+	}); err != nil {
+		t.Fatalf("secretless destination change must pass: %v", err)
+	}
+	if fresh := decryptedChannelConfig[webhookConfig](t, env, created.ID); !strings.Contains(fresh.URL, "/three") || fresh.Secret != "" {
+		t.Fatalf("secretless stored config = %+v", fresh)
+	}
+
+	// A secretless channel from the start behaves the same way.
+	plain := mustChannelCreate(t, env, CreateChannelInput{
+		Name: "无签名钩子", ChannelType: TypeWebhook, Enabled: true, ScopeMode: ScopeAll,
+		Events:     []string{EventDeployFailed},
+		ConfigJSON: webhookChannelConfig(t, "https://hooks.example.com/alpha", ""),
+	})
+	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", plain.ID), UpdateChannelInput{
+		Name: "无签名钩子", Enabled: true, ScopeMode: ScopeAll,
+		Events:           []string{EventDeployFailed},
+		ConfigJSON:       webhookChannelConfig(t, "https://hooks.example.com/beta", ""),
+		ExpectedRevision: plain.Revision,
+	}); err != nil {
+		t.Fatalf("secretless channel destination change must pass: %v", err)
 	}
 }

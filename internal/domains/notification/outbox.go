@@ -381,6 +381,9 @@ func payloadToMessage(payload map[string]any) deliveryMessage {
 	if payload == nil {
 		return message
 	}
+	if value, ok := payload["event"].(string); ok {
+		message.EventType = value
+	}
 	if value, ok := payload["title"].(string); ok {
 		message.Title = value
 	}
