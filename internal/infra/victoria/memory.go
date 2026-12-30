@@ -1,7 +1,10 @@
 package victoria
 
 import (
+	"cmp"
 	"context"
+	"slices"
+	"strings"
 	"sync"
 )
 
@@ -10,23 +13,25 @@ import (
 const defaultMemoryCap = 10000
 
 // MemoryStore is a bounded, thread-safe in-process implementation of both
-// LogStore and MetricStore. It is used for unit/integration tests and as a
-// dev/fallback store when external VictoriaLogs/VictoriaMetrics services are
-// not configured.
+// LogStore and MetricStore (plus NodeMetricStore for cluster node samples). It
+// is used for unit/integration tests and as a dev/fallback store when external
+// VictoriaLogs/VictoriaMetrics services are not configured.
 //
 // Writes are deduplicated idempotently on the same keys the domain kernel
-// uses: (attempt_id, seq) for build logs, (stream, ref_id, seq) for events and
+// uses: (attempt_id, seq) for build logs, (stream, ref_id, seq) for events,
 // (environment_id, deployment_id, deployment_name, pod_uid, collected_at) for
-// metric samples. Re-writing a key replaces the
+// metric samples and (cluster_id, machine_uid, machine_name, sampled_at) for
+// node metric samples. Re-writing a key replaces the
 // stored entry in place (identical content stays idempotent, conflicting
 // content is last-writer-wins). When a kind grows beyond its cap, the oldest
 // entries are trimmed.
 type MemoryStore struct {
-	mu         sync.RWMutex
-	maxPerKind int
-	buildLogs  []BuildLogEntry
-	events     []EventEntry
-	metrics    []RuntimeMetricSample
+	mu          sync.RWMutex
+	maxPerKind  int
+	buildLogs   []BuildLogEntry
+	events      []EventEntry
+	metrics     []RuntimeMetricSample
+	nodeMetrics []NodeMetricSample
 }
 
 // NewMemoryStore returns an empty MemoryStore. A non-positive
@@ -62,6 +67,12 @@ func sameMetricKey(a, b RuntimeMetricSample) bool {
 	// Samples are stored with millisecond precision (see Client), so the
 	// idempotency key uses the same granularity.
 	return a.EnvironmentID == b.EnvironmentID && a.DeploymentID == b.DeploymentID && a.DeploymentName == b.DeploymentName && a.PodUID == b.PodUID && a.CollectedAt.UnixMilli() == b.CollectedAt.UnixMilli()
+}
+
+func sameNodeMetricKey(a, b NodeMetricSample) bool {
+	// Node samples are stored with millisecond precision like runtime samples
+	// (see Client), so the idempotency key uses the same granularity.
+	return a.ClusterID == b.ClusterID && a.MachineUID == b.MachineUID && a.MachineName == b.MachineName && a.SampledAt.UnixMilli() == b.SampledAt.UnixMilli()
 }
 
 // ---------- LogStore ----------
@@ -279,6 +290,86 @@ func (s *MemoryStore) QueryRuntimeMetrics(_ context.Context, q RuntimeMetricQuer
 		out = append(out, cloneMetricSample(sample))
 	}
 	sortMetrics(out)
+	if len(out) > limit {
+		// Keep the newest limit samples; the ascending order is preserved.
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
+// sortNodeMetrics orders node samples ascending by (SampledAt, MachineName,
+// MachineUID) — the stable ordering shared by MemoryStore and Client queries.
+func sortNodeMetrics(samples []NodeMetricSample) {
+	slices.SortStableFunc(samples, func(a, b NodeMetricSample) int {
+		return cmp.Or(
+			a.SampledAt.Compare(b.SampledAt),
+			strings.Compare(a.MachineName, b.MachineName),
+			strings.Compare(a.MachineUID, b.MachineUID),
+		)
+	})
+}
+
+// ---------- NodeMetricStore ----------
+
+// WriteNodeMetric implements NodeMetricStore. Validation matches
+// Client.WriteNodeMetric so both implementations enforce the same contract.
+func (s *MemoryStore) WriteNodeMetric(_ context.Context, samples ...NodeMetricSample) error {
+	if len(samples) == 0 {
+		return nil
+	}
+	for i := range samples {
+		if err := validateNodeMetricSample(samples[i]); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sample := range samples {
+		replaced := false
+		for i := range s.nodeMetrics {
+			if sameNodeMetricKey(s.nodeMetrics[i], sample) {
+				s.nodeMetrics[i] = sample
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			s.nodeMetrics = append(s.nodeMetrics, sample)
+		}
+	}
+	s.nodeMetrics = trimEntries(s.nodeMetrics, s.maxPerKind)
+	return nil
+}
+
+// QueryNodeMetrics implements NodeMetricStore. It requires a non-empty
+// ClusterID, applies the optional MachineName filter and the inclusive
+// Since/Until window, sorts ascending by (SampledAt, MachineName, MachineUID)
+// and truncates to the newest Limit samples, matching the Client tail
+// semantics.
+func (s *MemoryStore) QueryNodeMetrics(_ context.Context, q NodeMetricQuery) ([]NodeMetricSample, error) {
+	if q.ClusterID == "" {
+		return nil, ErrMissingClusterScope
+	}
+	limit := clampLimit(q.Limit)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]NodeMetricSample, 0, len(s.nodeMetrics))
+	for _, sample := range s.nodeMetrics {
+		if sample.ClusterID != q.ClusterID {
+			continue
+		}
+		if q.MachineName != "" && sample.MachineName != q.MachineName {
+			continue
+		}
+		if !q.Since.IsZero() && sample.SampledAt.Before(q.Since) {
+			continue
+		}
+		if !q.Until.IsZero() && sample.SampledAt.After(q.Until) {
+			continue
+		}
+		out = append(out, sample)
+	}
+	sortNodeMetrics(out)
 	if len(out) > limit {
 		// Keep the newest limit samples; the ascending order is preserved.
 		out = out[len(out)-limit:]

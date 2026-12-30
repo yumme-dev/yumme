@@ -186,6 +186,19 @@ func validateEntry(workspaceID, applicationID string, timestamp time.Time) error
 	return nil
 }
 
+// validateNodeMetricSample enforces the node metric contract shared by Client
+// and MemoryStore: node metrics are cluster-scoped (ErrMissingClusterScope)
+// and carry a non-zero sample time (ErrMissingTimestamp).
+func validateNodeMetricSample(s NodeMetricSample) error {
+	if s.ClusterID == "" {
+		return ErrMissingClusterScope
+	}
+	if s.SampledAt.IsZero() {
+		return ErrMissingTimestamp
+	}
+	return nil
+}
+
 // ---------- VictoriaLogs ingestion ----------
 
 func buildLogFields(e BuildLogEntry) map[string]any {
@@ -471,11 +484,11 @@ func (c *Client) QueryEvents(ctx context.Context, q EventQuery) ([]EventEntry, e
 			EnvironmentID:  fieldString(rec, "environment_id"),
 			DeploymentID:   fieldString(rec, "deployment_id"),
 			DeploymentName: fieldString(rec, "deployment_name"),
-			RefID:     fieldString(rec, "ref_id"),
-			Seq:       fieldInt64(rec, "seq"),
-			Kind:      fieldString(rec, "kind"),
-			Payload:   fieldPayload(rec),
-			Timestamp: ts,
+			RefID:          fieldString(rec, "ref_id"),
+			Seq:            fieldInt64(rec, "seq"),
+			Kind:           fieldString(rec, "kind"),
+			Payload:        fieldPayload(rec),
+			Timestamp:      ts,
 		})
 	}
 	sortEvents(entries)
@@ -742,6 +755,67 @@ func metricLine(name string, s RuntimeMetricSample, value int64, timestampMillis
 	return name + metricLabels(s) + " " + strconv.FormatInt(value, 10) + " " + strconv.FormatInt(timestampMillis, 10) + "\n"
 }
 
+// nodeMetricLabels renders the fixed cluster-scoped label set shared by all
+// seven node series. Every label value is escaped via quotePromString.
+func nodeMetricLabels(s NodeMetricSample) string {
+	var b strings.Builder
+	b.WriteString("{cluster_id=")
+	b.WriteString(quotePromString(s.ClusterID))
+	b.WriteString(",machine_uid=")
+	b.WriteString(quotePromString(s.MachineUID))
+	b.WriteString(",machine_name=")
+	b.WriteString(quotePromString(s.MachineName))
+	b.WriteByte('}')
+	return b.String()
+}
+
+func nodeMetricLine(name string, s NodeMetricSample, value float64, timestampMillis int64) string {
+	return name + nodeMetricLabels(s) + " " + strconv.FormatFloat(value, 'g', -1, 64) + " " + strconv.FormatInt(timestampMillis, 10) + "\n"
+}
+
+// WriteNodeMetric implements NodeMetricStore. Each sample is written as seven
+// Prometheus text exposition series with an explicit millisecond timestamp, so
+// the exact raw sample can be recovered losslessly via the export API.
+func (c *Client) WriteNodeMetric(ctx context.Context, samples ...NodeMetricSample) error {
+	if len(samples) == 0 {
+		return nil
+	}
+	for _, s := range samples {
+		if err := validateNodeMetricSample(s); err != nil {
+			return err
+		}
+	}
+	if c.metricsURL == nil {
+		return fmt.Errorf("%w: MetricsURL (VictoriaMetrics import)", ErrNotConfigured)
+	}
+	var body bytes.Buffer
+	for _, s := range samples {
+		ts := s.SampledAt.UnixMilli()
+		body.WriteString(nodeMetricLine(MetricNodeCPUUtilization, s, s.CPUUtilization, ts))
+		body.WriteString(nodeMetricLine(MetricNodeMemoryUsedBytes, s, float64(s.MemoryUsedBytes), ts))
+		body.WriteString(nodeMetricLine(MetricNodeMemoryCapacityBytes, s, float64(s.MemoryCapacityBytes), ts))
+		body.WriteString(nodeMetricLine(MetricNodeDiskUsedBytes, s, float64(s.DiskUsedBytes), ts))
+		body.WriteString(nodeMetricLine(MetricNodeDiskCapacityBytes, s, float64(s.DiskCapacityBytes), ts))
+		body.WriteString(nodeMetricLine(MetricNodeNetworkRxBytesPerSec, s, float64(s.NetworkRxBytesPerSec), ts))
+		body.WriteString(nodeMetricLine(MetricNodeNetworkTxBytesPerSec, s, float64(s.NetworkTxBytesPerSec), ts))
+	}
+	target := resolveURL(c.metricsURL, importPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body.Bytes()))
+	if err != nil {
+		return fmt.Errorf("victoria: build import request: %w", err)
+	}
+	req.Header.Set("Content-Type", contentTypeText)
+	resp, err := c.do(req)
+	if err != nil {
+		return err
+	}
+	defer drainAndClose(resp)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return newHTTPError("VictoriaMetrics import", resp)
+	}
+	return nil
+}
+
 // WriteRuntimeMetric implements MetricStore. Each sample is written as three
 // Prometheus text exposition series with an explicit millisecond timestamp, so
 // the exact raw sample can be recovered losslessly via the export API.
@@ -798,6 +872,9 @@ func (c *Client) WriteRuntimeMetric(ctx context.Context, samples ...RuntimeMetri
 // metricNamesRegex matches the runtime metric series of a sample, including
 // optional network and disk I/O rates.
 const metricNamesRegex = "^yumme_runtime_(cpu_nano_cores|cpu_window_millis|memory_working_set_bytes|network_rx_bytes_per_sec|network_tx_bytes_per_sec|disk_read_bytes_per_sec|disk_write_bytes_per_sec)$"
+
+// nodeMetricNamesRegex matches the seven cluster node metric series.
+const nodeMetricNamesRegex = "^yumme_node_(cpu_utilization|memory_used_bytes|memory_capacity_bytes|disk_used_bytes|disk_capacity_bytes|network_rx_bytes_per_sec|network_tx_bytes_per_sec)$"
 
 func runtimeMetricSelector(q RuntimeMetricQuery) string {
 	matchers := []string{
@@ -953,15 +1030,15 @@ func parseMetricExport(data []byte) ([]RuntimeMetricSample, error) {
 			if !ok {
 				acc = &sampleAccum{collectedMs: tsMillis}
 				acc.sample = RuntimeMetricSample{
-					WorkspaceID:   fieldString(series.Metric, "workspace_id"),
-					ApplicationID: fieldString(series.Metric, "application_id"),
+					WorkspaceID:    fieldString(series.Metric, "workspace_id"),
+					ApplicationID:  fieldString(series.Metric, "application_id"),
 					EnvironmentID:  envID,
 					DeploymentID:   deploymentID,
 					DeploymentName: deployName,
-					ReleaseID:   fieldString(series.Metric, "release_id"),
-					Generation:  fieldInt64(series.Metric, "generation"),
-					PodUID:      podUID,
-					CollectedAt: time.UnixMilli(tsMillis),
+					ReleaseID:      fieldString(series.Metric, "release_id"),
+					Generation:     fieldInt64(series.Metric, "generation"),
+					PodUID:         podUID,
+					CollectedAt:    time.UnixMilli(tsMillis),
 				}
 				accums[key] = acc
 			}
@@ -1037,6 +1114,209 @@ func parseExportTimestamp(raw json.RawMessage) (int64, error) {
 		f *= 1000
 	}
 	return int64(f), nil
+}
+
+// parseExportFloat decodes an exported sample value preserving fractional
+// precision (CPU utilization is a true float, unlike the integer runtime
+// series).
+func parseExportFloat(raw json.RawMessage) (float64, error) {
+	text := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+	if text == "" || text == "null" {
+		return 0, nil
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse sample value %q: %w", text, err)
+	}
+	return f, nil
+}
+
+// ---------- VictoriaMetrics node metric querying ----------
+
+// nodeMetricSelector builds the match[] selector for the seven node series
+// scoped to one cluster, with an optional exact machine_name filter. Every
+// label value is escaped via quotePromString so query strings can never
+// inject PromQL syntax.
+func nodeMetricSelector(q NodeMetricQuery) string {
+	matchers := []string{
+		// The metric-name filter must use the regex matcher: a plain
+		// __name__= equality matcher would compare the whole series name
+		// against the regex text itself and select nothing.
+		"__name__=~" + quotePromString(nodeMetricNamesRegex),
+		"cluster_id=" + quotePromString(q.ClusterID),
+	}
+	if q.MachineName != "" {
+		matchers = append(matchers, "machine_name="+quotePromString(q.MachineName))
+	}
+	return "{" + strings.Join(matchers, ",") + "}"
+}
+
+// QueryNodeMetrics implements NodeMetricStore. It uses /api/v1/export to fetch
+// raw samples without downsampling loss, merges the seven series per
+// (cluster_id, machine_uid, machine_name, timestampMs), refines the seconds-
+// granular export window to the exact inclusive [Since, Until] range, sorts
+// ascending by (SampledAt, MachineName, MachineUID) and returns the newest
+// limit samples in ascending order (tail semantics, matching MemoryStore).
+func (c *Client) QueryNodeMetrics(ctx context.Context, q NodeMetricQuery) ([]NodeMetricSample, error) {
+	if q.ClusterID == "" {
+		return nil, ErrMissingClusterScope
+	}
+	if c.metricsURL == nil {
+		return nil, fmt.Errorf("%w: MetricsURL (VictoriaMetrics export)", ErrNotConfigured)
+	}
+	target := resolveURL(c.metricsURL, exportPath)
+	params := target.Query()
+	params.Set("match[]", nodeMetricSelector(q))
+	if !q.Since.IsZero() {
+		params.Set("start", strconv.FormatInt(q.Since.Unix(), 10))
+	}
+	if !q.Until.IsZero() {
+		params.Set("end", strconv.FormatInt(q.Until.Unix(), 10))
+	}
+	target.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("victoria: build export request: %w", err)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer drainAndClose(resp)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, newHTTPError("VictoriaMetrics export", resp)
+	}
+	data, err := readCappedBody(resp.Body, maxResponseBodyBytes)
+	if err != nil {
+		return nil, err
+	}
+	samples, err := parseNodeMetricExport(data)
+	if err != nil {
+		return nil, err
+	}
+	// The export window bounds are seconds-granular; refine to the exact
+	// inclusive [Since, Until] window over millisecond timestamps.
+	filtered := samples[:0]
+	for _, s := range samples {
+		if !q.Since.IsZero() && s.SampledAt.Before(q.Since) {
+			continue
+		}
+		if !q.Until.IsZero() && s.SampledAt.After(q.Until) {
+			continue
+		}
+		filtered = append(filtered, s)
+	}
+	sortNodeMetrics(filtered)
+	limit := clampLimit(q.Limit)
+	if len(filtered) > limit {
+		// Keep the newest limit samples; the ascending order is preserved.
+		filtered = filtered[len(filtered)-limit:]
+	}
+	return filtered, nil
+}
+
+type nodeSampleKey struct {
+	clusterID, machineUID, machineName string
+	sampledMs                          int64
+}
+
+type nodeSampleAccum struct {
+	sample    NodeMetricSample
+	sampledMs int64
+}
+
+// parseNodeMetricExport decodes VictoriaMetrics JSON-line export responses
+// for the node metric series. Each line carries {"metric":{...},"values":[...],
+// "timestamps":[...]} where timestamps are milliseconds since the epoch; the
+// seven series of one sample are merged on (cluster_id, machine_uid,
+// machine_name, timestampMs).
+func parseNodeMetricExport(data []byte) ([]NodeMetricSample, error) {
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 64*1024), len(data)+1)
+	accums := make(map[nodeSampleKey]*nodeSampleAccum)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var series struct {
+			Metric     map[string]any    `json:"metric"`
+			Values     []json.RawMessage `json:"values"`
+			Timestamps []json.RawMessage `json:"timestamps"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(line))
+		dec.UseNumber()
+		if err := dec.Decode(&series); err != nil {
+			return nil, fmt.Errorf("victoria: decode metric export line: %w", err)
+		}
+		name := fieldString(series.Metric, "__name__")
+		switch name {
+		case MetricNodeCPUUtilization, MetricNodeMemoryUsedBytes, MetricNodeMemoryCapacityBytes,
+			MetricNodeDiskUsedBytes, MetricNodeDiskCapacityBytes,
+			MetricNodeNetworkRxBytesPerSec, MetricNodeNetworkTxBytesPerSec:
+		default:
+			continue
+		}
+		if len(series.Values) != len(series.Timestamps) {
+			return nil, fmt.Errorf("victoria: metric export series %s has %d values but %d timestamps", name, len(series.Values), len(series.Timestamps))
+		}
+		clusterID := fieldString(series.Metric, "cluster_id")
+		machineUID := fieldString(series.Metric, "machine_uid")
+		machineName := fieldString(series.Metric, "machine_name")
+		for i := range series.Values {
+			tsMillis, err := parseExportTimestamp(series.Timestamps[i])
+			if err != nil {
+				return nil, fmt.Errorf("victoria: metric export series %s: %w", name, err)
+			}
+			key := nodeSampleKey{clusterID: clusterID, machineUID: machineUID, machineName: machineName, sampledMs: tsMillis}
+			acc, ok := accums[key]
+			if !ok {
+				acc = &nodeSampleAccum{sampledMs: tsMillis}
+				acc.sample = NodeMetricSample{
+					ClusterID:   clusterID,
+					MachineUID:  machineUID,
+					MachineName: machineName,
+					SampledAt:   time.UnixMilli(tsMillis),
+				}
+				accums[key] = acc
+			}
+			switch name {
+			case MetricNodeCPUUtilization:
+				value, err := parseExportFloat(series.Values[i])
+				if err != nil {
+					return nil, fmt.Errorf("victoria: metric export series %s: %w", name, err)
+				}
+				acc.sample.CPUUtilization = value
+			default:
+				value, err := parseExportValue(series.Values[i])
+				if err != nil {
+					return nil, fmt.Errorf("victoria: metric export series %s: %w", name, err)
+				}
+				switch name {
+				case MetricNodeMemoryUsedBytes:
+					acc.sample.MemoryUsedBytes = value
+				case MetricNodeMemoryCapacityBytes:
+					acc.sample.MemoryCapacityBytes = value
+				case MetricNodeDiskUsedBytes:
+					acc.sample.DiskUsedBytes = value
+				case MetricNodeDiskCapacityBytes:
+					acc.sample.DiskCapacityBytes = value
+				case MetricNodeNetworkRxBytesPerSec:
+					acc.sample.NetworkRxBytesPerSec = value
+				case MetricNodeNetworkTxBytesPerSec:
+					acc.sample.NetworkTxBytesPerSec = value
+				}
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("victoria: scan metric export response: %w", err)
+	}
+	samples := make([]NodeMetricSample, 0, len(accums))
+	for _, acc := range accums {
+		samples = append(samples, acc.sample)
+	}
+	return samples, nil
 }
 
 func sortMetrics(samples []RuntimeMetricSample) {

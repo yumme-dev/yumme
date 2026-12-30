@@ -157,3 +157,174 @@ func TestMetricsHubFailureCachedPerInterval(t *testing.T) {
 		t.Fatalf("窗口应从上次成功抓取起算(~240ms): %d", window)
 	}
 }
+
+// ---------- Node snapshot tests ----------
+
+// fakeNodeMetricsSource counts CollectNodes() calls and optionally fails
+// specific call numbers (1-based). It embeds fakeMetricsSource because the hub
+// constructor takes a MetricsSource — production sources (the kubelet
+// collector) implement both interfaces.
+type fakeNodeMetricsSource struct {
+	fakeMetricsSource
+	calls atomic.Int32
+	delay time.Duration
+	fail  map[int]error
+}
+
+var _ NodeMetricsSource = (*fakeNodeMetricsSource)(nil)
+
+func (f *fakeNodeMetricsSource) callCount() int { return int(f.calls.Load()) }
+
+func (f *fakeNodeMetricsSource) CollectNodes(ctx context.Context) ([]kube.NodeMetricSample, error) {
+	call := int(f.calls.Add(1))
+	if f.delay > 0 {
+		select {
+		case <-time.After(f.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if err, ok := f.fail[call]; ok {
+		return nil, err
+	}
+	return []kube.NodeMetricSample{
+		{CollectedAt: time.Now().UTC(), NodeUID: "node-a", NodeName: "node-a", CPUUtilization: 12.5, MemoryUsedBytes: 1024, MemoryCapacityBytes: 4096, DiskUsedBytes: 100, DiskCapacityBytes: 800, NetworkRxBytesPerSec: 7, NetworkTxBytesPerSec: 9},
+		{CollectedAt: time.Now().UTC(), NodeUID: "node-b", NodeName: "node-b", CPUUtilization: 90, MemoryUsedBytes: 2048, MemoryCapacityBytes: 8192},
+	}, nil
+}
+
+// TestMetricsHubNodeSingleFlightAndCache proves 8 concurrent node consumers
+// trigger exactly ONE CollectNodes() per interval and all share the same keyed
+// snapshot; CachedNodeSnapshot serves the cache without scraping; a new
+// interval coalesces the next burst onto one more scrape.
+func TestMetricsHubNodeSingleFlightAndCache(t *testing.T) {
+	source := &fakeNodeMetricsSource{delay: 20 * time.Millisecond}
+	hub := newMetricsHub(source, time.Second)
+	type nodeResult struct {
+		snapshot   map[types.UID]kube.NodeMetricSample
+		observedAt time.Time
+	}
+	results := make(chan nodeResult, 8)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			snapshot, observedAt, err := hub.LatestNodes(context.Background())
+			if err != nil {
+				t.Errorf("LatestNodes失败: %v", err)
+				return
+			}
+			results <- nodeResult{snapshot: snapshot, observedAt: observedAt}
+		}()
+	}
+	wg.Wait()
+	close(results)
+	var first time.Time
+	count := 0
+	for r := range results {
+		if first.IsZero() {
+			first = r.observedAt
+		}
+		if !r.observedAt.Equal(first) {
+			t.Fatalf("所有节点调用者必须共享同一快照时刻: %v vs %v", r.observedAt, first)
+		}
+		if len(r.snapshot) != 2 {
+			t.Fatalf("快照应按UID包含两个节点: %d", len(r.snapshot))
+		}
+		if sample := r.snapshot["node-a"]; sample.NodeName != "node-a" || sample.CPUUtilization != 12.5 || sample.NetworkRxBytesPerSec != 7 {
+			t.Fatalf("node-a采样内容错误: %+v", sample)
+		}
+		count++
+	}
+	if count != 8 {
+		t.Fatalf("8个并发调用者都应拿到快照: got %d", count)
+	}
+	if got := source.callCount(); got != 1 {
+		t.Fatalf("间隔内并发突发应只抓取一次: calls=%d", got)
+	}
+	// Within the same interval further callers must not scrape again.
+	if _, _, err := hub.LatestNodes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := source.callCount(); got != 1 {
+		t.Fatalf("间隔内重复调用不得再次抓取: calls=%d", got)
+	}
+	// CachedNodeSnapshot serves the same snapshot without any scrape.
+	cached, cachedAt := hub.CachedNodeSnapshot()
+	if len(cached) != 2 || !cachedAt.Equal(first) {
+		t.Fatalf("缓存快照必须与LatestNodes一致: %d %v", len(cached), cachedAt)
+	}
+	if got := source.callCount(); got != 1 {
+		t.Fatalf("CachedNodeSnapshot不得触发抓取: calls=%d", got)
+	}
+	// A new interval coalesces the next burst onto exactly one more scrape.
+	time.Sleep(1100 * time.Millisecond)
+	if _, _, err := hub.LatestNodes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := source.callCount(); got != 2 {
+		t.Fatalf("新间隔应恰好再抓取一次: calls=%d", got)
+	}
+}
+
+// TestMetricsHubNodeFailureCachedPerInterval proves a failed node scrape is
+// cached for the rest of the interval (no per-consumer hammering) and the next
+// interval retries.
+func TestMetricsHubNodeFailureCachedPerInterval(t *testing.T) {
+	source := &fakeNodeMetricsSource{fail: map[int]error{2: errors.New("kubelet sick")}, delay: 5 * time.Millisecond}
+	hub := newMetricsHub(source, 80*time.Millisecond)
+	if _, _, err := hub.LatestNodes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(120 * time.Millisecond)
+	if _, _, err := hub.LatestNodes(context.Background()); err == nil {
+		t.Fatal("失败的节点抓取应返回错误")
+	}
+	if got := source.callCount(); got != 2 {
+		t.Fatalf("第二次节点抓取应恰好发生一次: calls=%d", got)
+	}
+	if _, _, err := hub.LatestNodes(context.Background()); err == nil {
+		t.Fatal("间隔内应继续返回缓存的失败")
+	}
+	if got := source.callCount(); got != 2 {
+		t.Fatalf("失败被缓存后不得再次抓取: calls=%d", got)
+	}
+	time.Sleep(120 * time.Millisecond)
+	if _, _, err := hub.LatestNodes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := source.callCount(); got != 3 {
+		t.Fatalf("下一间隔应重试一次: calls=%d", got)
+	}
+}
+
+// TestMetricsHubNodeWithoutNodeSourceSafe proves a hub built over a source
+// that only implements MetricsSource returns empty node snapshots without
+// error, and its cached node snapshot stays empty — pod scraping is unaffected.
+func TestMetricsHubNodeWithoutNodeSourceSafe(t *testing.T) {
+	hub := newMetricsHub(&fakeMetricsSource{}, time.Second)
+	snapshot, observedAt, err := hub.LatestNodes(context.Background())
+	if snapshot != nil || !observedAt.IsZero() || err != nil {
+		t.Fatalf("无NodeMetricsSource必须安全返回空: %+v %v %v", snapshot, observedAt, err)
+	}
+	cached, cachedAt := hub.CachedNodeSnapshot()
+	if cached != nil || !cachedAt.IsZero() {
+		t.Fatalf("无NodeMetricsSource的缓存必须为空: %+v %v", cached, cachedAt)
+	}
+	// Pod collection still works through the pod path.
+	samples, _, _, err := hub.Latest(context.Background())
+	if err != nil || len(samples) == 0 {
+		t.Fatalf("pod路径不受影响: %v %v", samples, err)
+	}
+}
+
+// TestMetricsHubNodeCachedSnapshotNilHubSafe mirrors CachedSnapshot's nil-hub
+// contract for the node variant.
+func TestMetricsHubNodeCachedSnapshotNilHubSafe(t *testing.T) {
+	var nilHub *metricsHub
+	cached, cachedAt := nilHub.CachedNodeSnapshot()
+	if cached != nil || !cachedAt.IsZero() {
+		t.Fatalf("nil hub必须安全返回空: %+v %v", cached, cachedAt)
+	}
+}

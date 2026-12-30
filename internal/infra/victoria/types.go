@@ -51,6 +51,19 @@ const (
 	MetricDiskWriteBytesPerSec  = "yumme_runtime_disk_write_bytes_per_sec"
 )
 
+// Metric names exported to VictoriaMetrics for cluster node samples. Unlike
+// runtime samples, node metrics are cluster-scoped (labels cluster_id,
+// machine_uid, machine_name) — they carry no workspace/application scope.
+const (
+	MetricNodeCPUUtilization       = "yumme_node_cpu_utilization"
+	MetricNodeMemoryUsedBytes      = "yumme_node_memory_used_bytes"
+	MetricNodeMemoryCapacityBytes  = "yumme_node_memory_capacity_bytes"
+	MetricNodeDiskUsedBytes        = "yumme_node_disk_used_bytes"
+	MetricNodeDiskCapacityBytes    = "yumme_node_disk_capacity_bytes"
+	MetricNodeNetworkRxBytesPerSec = "yumme_node_network_rx_bytes_per_sec"
+	MetricNodeNetworkTxBytesPerSec = "yumme_node_network_tx_bytes_per_sec"
+)
+
 // Sizing defaults shared by every implementation.
 const (
 	// DefaultQueryLimit applies when a query sets Limit <= 0.
@@ -63,6 +76,10 @@ var (
 	// ErrMissingScope is returned when a write or query does not carry the
 	// mandatory workspace and application scope.
 	ErrMissingScope = errors.New("victoria: workspace_id and application_id must be set")
+	// ErrMissingClusterScope is returned when a node metric write or query does
+	// not carry the mandatory cluster scope; node metrics are cluster-scoped,
+	// not workspace/application-scoped.
+	ErrMissingClusterScope = errors.New("victoria: cluster_id must be set")
 	// ErrInvalidStream is returned when an event write or query names a stream
 	// other than StreamBuildEvent or StreamRuntimeObservation.
 	ErrInvalidStream = errors.New("victoria: event stream must be build_event or runtime_observation")
@@ -202,10 +219,50 @@ type MetricStore interface {
 	QueryRuntimeMetrics(ctx context.Context, q RuntimeMetricQuery) ([]RuntimeMetricSample, error)
 }
 
+// NodeMetricSample is one cluster node observation reported by the kubelet
+// /stats/summary collector. The idempotency key is (ClusterID, MachineUID,
+// MachineName, SampledAt): the same key always denotes the same sample. Node
+// metrics are cluster-scoped — no workspace/application fields exist.
+type NodeMetricSample struct {
+	ClusterID            string
+	MachineUID           string
+	MachineName          string
+	CPUUtilization       float64 // percent 0..100
+	MemoryUsedBytes      int64
+	MemoryCapacityBytes  int64
+	DiskUsedBytes        int64
+	DiskCapacityBytes    int64
+	NetworkRxBytesPerSec int64
+	NetworkTxBytesPerSec int64
+	SampledAt            time.Time
+}
+
+// NodeMetricQuery selects raw node metric samples by cluster. MachineName is
+// an optional filter; Since and Until bound SampledAt inclusively.
+type NodeMetricQuery struct {
+	ClusterID   string
+	MachineName string
+	Since       time.Time
+	Until       time.Time
+	Limit       int
+}
+
+// NodeMetricStore persists and queries cluster node metric samples. All
+// implementations must be safe for concurrent use.
+type NodeMetricStore interface {
+	WriteNodeMetric(ctx context.Context, samples ...NodeMetricSample) error
+	QueryNodeMetrics(ctx context.Context, q NodeMetricQuery) ([]NodeMetricSample, error)
+}
+
 // Compile-time interface conformance for both implementations.
 var (
 	_ LogStore    = (*Client)(nil)
 	_ MetricStore = (*Client)(nil)
 	_ LogStore    = (*MemoryStore)(nil)
 	_ MetricStore = (*MemoryStore)(nil)
+)
+
+var (
+	_ NodeMetricStore = (*Client)(nil)
+	_ NodeMetricStore = (*MemoryStore)(nil)
 )

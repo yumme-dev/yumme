@@ -54,6 +54,11 @@ type MetricsCollector struct {
 	previous        map[metricIdentity]cpuPoint
 	previousNet     map[types.UID]netIOPoint
 	previousDisk    map[metricIdentity]diskIOPoint
+	// Node counter baselines shared with the cluster-wide /stats/summary
+	// collector (metrics_node.go): cumulative CPU core-nanoseconds and network
+	// byte counters per node UID. Guarded by mu, rebuilt per pass.
+	previousNodeCPU map[types.UID]nodeCPUPoint
+	previousNodeNet map[types.UID]nodeNetPoint
 }
 type metricIdentity struct {
 	podUID    types.UID
@@ -122,15 +127,17 @@ func (a *Adapter) Metrics(config MetricsConfig) (*MetricsCollector, error) {
 	transport := &http.Transport{TLSClientConfig: tlsConfig, Proxy: nil, ResponseHeaderTimeout: 10 * time.Second}
 	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return &MetricsCollector{
-		adapter:      a,
-		client:       client,
-		endpoint:     config.Endpoint,
-		token:        config.BearerToken,
-		tokenFile:    config.BearerTokenFile,
-		kubeletPort:  kubeletPort,
-		previous:     map[metricIdentity]cpuPoint{},
-		previousNet:  map[types.UID]netIOPoint{},
-		previousDisk: map[metricIdentity]diskIOPoint{},
+		adapter:         a,
+		client:          client,
+		endpoint:        config.Endpoint,
+		token:           config.BearerToken,
+		tokenFile:       config.BearerTokenFile,
+		kubeletPort:     kubeletPort,
+		previous:        map[metricIdentity]cpuPoint{},
+		previousNet:     map[types.UID]netIOPoint{},
+		previousDisk:    map[metricIdentity]diskIOPoint{},
+		previousNodeCPU: map[types.UID]nodeCPUPoint{},
+		previousNodeNet: map[types.UID]nodeNetPoint{},
 	}, nil
 }
 func (m *MetricsCollector) Close() { m.client.CloseIdleConnections() }
