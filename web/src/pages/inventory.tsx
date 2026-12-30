@@ -16,10 +16,12 @@ import { errorMessage, platform } from "../lib/platform";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import { publicOIDCProvidersOptions } from "../session";
 import { activeStatusMeta, nodeStatusMeta } from "../lib/status";
+import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import {
   ConfirmAction,
@@ -81,12 +83,55 @@ const registryFields = (registry?: RegistryConnection): FieldDefinition[] => [
   },
 ];
 
+const JOIN_MODES = [
+  { value: "auto", label: "自动识别 (auto)" },
+  { value: "fresh-k3s", label: "全新安装 k3s (fresh-k3s)" },
+  { value: "existing-k3s", label: "接入已有 k3s (existing-k3s)" },
+  { value: "existing-k8s", label: "接入已有 Kubernetes (existing-k8s)" },
+] as const;
+
+const REGISTRY_PROVIDERS = [
+  { value: "BUILTIN", label: "内置仓库 (registry:2)" },
+  { value: "DOCKERHUB", label: "Docker Hub" },
+  { value: "GHCR", label: "GitHub Container Registry (GHCR)" },
+  { value: "HARBOR", label: "Harbor" },
+  { value: "ACR", label: "阿里云 ACR" },
+  { value: "CUSTOM", label: "自定义 OCI 仓库" },
+] as const;
+
+const REGISTRY_PROVIDER_HINTS: Record<string, string> = {
+  BUILTIN: "内置 registry:2 由平台托管，用于默认镜像推送与拉取。",
+  DOCKERHUB: "Docker Hub 示例：地址 https://registry-1.docker.io，前缀填写命名空间（如 your-org）。",
+  GHCR: "GHCR 示例：地址 https://ghcr.io，前缀填写 GitHub 组织或用户名（如 your-org）。",
+  HARBOR: "Harbor 示例：地址 https://harbor.example.com，前缀填写项目名（如 yumme-apps）。",
+  ACR: "ACR 示例：地址 https://registry.cn-hangzhou.aliyuncs.com，前缀填写命名空间。",
+  CUSTOM: "填写兼容 OCI Distribution 规范的 HTTPS 根地址与仓库前缀。",
+};
+
+const CACHE_MODES = [
+  { value: "off", label: "关闭 (off)" },
+  { value: "min", label: "精简缓存 (min)" },
+  { value: "max", label: "全量缓存 (max)" },
+] as const;
+
+function cacheModeLabel(mode: string): string {
+  return CACHE_MODES.find((item) => item.value === mode)?.label ?? (mode || "—");
+}
+
+function registryProviderLabel(provider: string, isBuiltin: boolean): string {
+  if (isBuiltin || provider === "BUILTIN") return "内置仓库";
+  return REGISTRY_PROVIDERS.find((item) => item.value === provider)?.label ?? (provider || "CUSTOM");
+}
+
 export function ClustersPage() {
   const { cursor, onPage } = useCursor();
   const query = useRPC(InventoryService.method.listClusters, { limit: 24, cursor });
   const [editing, setEditing] = useState<Cluster | "new">();
   const client = useQueryClient();
   const [registration, setRegistration] = useState("");
+  const [joinMode, setJoinMode] = useState<string>("auto");
+  const serverOrigin = typeof window !== "undefined" ? window.location.origin : "https://<console-host>";
+  const joinCommand = `curl -fsSL ${serverOrigin}/join-cluster.sh | sudo bash -s -- --mode ${joinMode} --server ${serverOrigin} --token ${registration || "<TOKEN>"}`;
 
   return (
     <div className="stack">
@@ -106,7 +151,36 @@ export function ClustersPage() {
       </div>
 
       {registration && (
-        <SecretOnce title="集群注册令牌（仅一次展示）" value={registration} onDismiss={() => setRegistration("")} />
+        <div className="space-y-3">
+          <SecretOnce title="集群注册令牌（仅一次展示）" value={registration} onDismiss={() => setRegistration("")} />
+          <div className="space-y-3 rounded-lg border bg-surface-subtle/60 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-medium">接入命令向导（join-cluster.sh）</p>
+                <p className="text-xs text-muted-foreground">选择目标节点环境模式，生成对应的集群接入命令。</p>
+              </div>
+              <div className="w-full sm:w-64">
+                <Select value={joinMode} onValueChange={setJoinMode}>
+                  <SelectTrigger aria-label="集群接入模式">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {JOIN_MODES.map((mode) => (
+                      <SelectItem key={mode.value} value={mode.value}>
+                        {mode.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <CopyableValue value={joinCommand} label="集群接入命令" truncate={false} />
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              请确保控制面 <code>:8443</code> 端口可达；接入已有 Kubernetes 集群（<code>--mode existing-k8s</code>）时，可附加{" "}
+              <code>--ingress-namespace</code> 与 <code>--ingress-pod-selector</code> 指定入口控制器位置。
+            </p>
+          </div>
+        </div>
       )}
 
       <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(undefined)}>
@@ -341,10 +415,37 @@ export function ClustersPage() {
 export function RegistriesPage() {
   const { cursor, onPage } = useCursor();
   const query = useRPC(InventoryService.method.listRegistries, { limit: 24, cursor });
+  const envQuery = useRPC(InventoryService.method.listEnvironments, {});
   const [editing, setEditing] = useState<RegistryConnection | "new">();
   const [replace, setReplace] = useState(false);
+  const [provider, setProvider] = useState("CUSTOM");
+  const [cacheMode, setCacheMode] = useState("min");
   const client = useQueryClient();
   const [verifying, setVerifying] = useState<RegistryConnection>();
+
+  const envMap = new Map<string, string[]>();
+  for (const env of envQuery.data?.environments ?? []) {
+    if (!env.registryId) continue;
+    const list = envMap.get(env.registryId) ?? [];
+    list.push(env.name || env.slug);
+    envMap.set(env.registryId, list);
+  }
+
+  function openNewRegistry() {
+    setVerifying(undefined);
+    setProvider("CUSTOM");
+    setCacheMode("min");
+    setReplace(true);
+    setEditing("new");
+  }
+
+  function openEditRegistry(registry: RegistryConnection) {
+    setVerifying(undefined);
+    setProvider(registry.provider || (registry.isBuiltin ? "BUILTIN" : "CUSTOM"));
+    setCacheMode(registry.cacheMode || "min");
+    setReplace(false);
+    setEditing(registry);
+  }
 
   return (
     <div className="stack">
@@ -352,18 +453,11 @@ export function RegistriesPage() {
         <div>
           <h2 className="text-lg font-semibold">输出镜像仓库</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            仓库连接与凭据仅由全局管理员维护；新建或修改后需真实验证推送/读取连接。
+            仓库连接、类型与凭据仅由全局管理员统一维护；新建或修改后需真实验证推送/读取连接。
           </p>
         </div>
         {!(query.data && query.data.registries.length === 0) && (
-          <Button
-            size="sm"
-            onClick={() => {
-              setVerifying(undefined);
-              setEditing("new");
-              setReplace(true);
-            }}
-          >
+          <Button size="sm" onClick={openNewRegistry}>
             <Plus />
             添加仓库
           </Button>
@@ -374,10 +468,43 @@ export function RegistriesPage() {
         <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing === "new" ? "添加输出仓库" : `编辑仓库 · ${editing?.name}`}</DialogTitle>
-            <DialogDescription>连接凭据只写不回显；保存后请点击「验证连接」确认可用性。</DialogDescription>
+            <DialogDescription>连接凭据只写不回显；仓库类型创建后锁定不可变更，保存后请点击「验证连接」确认可用性。</DialogDescription>
           </DialogHeader>
           {editing && (
             <div className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="registry-provider">仓库类型</Label>
+                  <Select value={provider} onValueChange={setProvider} disabled={editing !== "new"}>
+                    <SelectTrigger id="registry-provider" aria-label="仓库类型">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {REGISTRY_PROVIDERS.filter((item) => editing !== "new" || item.value !== "BUILTIN").map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="registry-cache-mode">构建缓存模式</Label>
+                  <Select value={cacheMode} onValueChange={setCacheMode}>
+                    <SelectTrigger id="registry-cache-mode" aria-label="构建缓存模式">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {CACHE_MODES.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">{REGISTRY_PROVIDER_HINTS[provider] ?? REGISTRY_PROVIDER_HINTS.CUSTOM}</p>
               {editing !== "new" && (
                 <div className="flex items-center justify-between gap-3 rounded-md border bg-surface-subtle/60 px-3 py-2.5 text-sm">
                   <Label htmlFor="registry-replace-cred" className="cursor-pointer font-normal">
@@ -427,6 +554,8 @@ export function RegistriesPage() {
                       name: value.name,
                       url: value.url,
                       repositoryPrefix: value.repositoryPrefix,
+                      provider,
+                      cacheMode,
                       username: value.username ?? "",
                       password: value.password ?? "",
                     });
@@ -436,6 +565,8 @@ export function RegistriesPage() {
                       name: value.name,
                       url: value.url,
                       repositoryPrefix: value.repositoryPrefix,
+                      provider,
+                      cacheMode,
                       status: value.status,
                       expectedRevision: editing.revision,
                       ...(replace ? { username: value.username, password: value.password } : {}),
@@ -460,7 +591,7 @@ export function RegistriesPage() {
         </DialogContent>
       </Dialog>
 
-      <QueryState query={query} fallback={<TableSkeleton rows={3} cols={4} />}>
+      <QueryState query={query} fallback={<TableSkeleton rows={3} cols={6} />}>
         {query.data?.registries.length ? (
           <>
             <DataTable
@@ -471,12 +602,43 @@ export function RegistriesPage() {
                   id: "name",
                   title: "仓库",
                   cell: (registry) => (
-                    <div className="space-y-0.5">
-                      <p className="font-medium">{registry.name}</p>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-medium">{registry.name}</p>
+                        {registry.isBuiltin ? (
+                          <Badge variant="secondary">内置仓库</Badge>
+                        ) : (
+                          <Badge variant="outline" className="font-normal">
+                            {registryProviderLabel(registry.provider, false)}
+                          </Badge>
+                        )}
+                      </div>
                       <code className="block text-xs text-muted-foreground">{registry.url}</code>
                       <p className="text-xs text-muted-foreground">前缀：{registry.repositoryPrefix || "（根）"}</p>
                     </div>
                   ),
+                },
+                {
+                  id: "cacheMode",
+                  title: "缓存模式",
+                  cell: (registry) => <span className="text-xs">{cacheModeLabel(registry.cacheMode)}</span>,
+                },
+                {
+                  id: "environments",
+                  title: "关联环境",
+                  cell: (registry) => {
+                    const linked = envMap.get(registry.id) ?? [];
+                    if (!linked.length) return <span className="text-xs text-muted-foreground">—</span>;
+                    return (
+                      <div className="flex flex-wrap gap-1">
+                        {linked.map((name) => (
+                          <Badge key={name} variant="outline" className="font-normal">
+                            {name}
+                          </Badge>
+                        ))}
+                      </div>
+                    );
+                  },
                 },
                 {
                   id: "status",
@@ -502,15 +664,7 @@ export function RegistriesPage() {
                   title: "管理",
                   cell: (registry) => (
                     <div className="flex flex-wrap gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => {
-                          setVerifying(undefined);
-                          setEditing(registry);
-                          setReplace(false);
-                        }}
-                      >
+                      <Button variant="outline" size="sm" onClick={() => openEditRegistry(registry)}>
                         编辑
                       </Button>
                       <Button
@@ -524,6 +678,22 @@ export function RegistriesPage() {
                       >
                         验证连接
                       </Button>
+                      {!registry.isBuiltin && (
+                        <ConfirmAction
+                          label="删除"
+                          destructive
+                          title={`删除外部仓库 · ${registry.name}`}
+                          description={`确认删除外部镜像仓库「${registry.name}」吗？若仍有环境引用该仓库，服务端将拒绝删除。`}
+                          successToast={`已删除仓库「${registry.name}」`}
+                          onConfirm={async () => {
+                            await platform.inventory.deleteRegistry({
+                              registryId: registry.id,
+                              expectedRevision: registry.revision,
+                            });
+                            await invalidateMethods(client, ["ListRegistries", "GetRegistry", "ListEnvironments", "ResolveExecution"]);
+                          }}
+                        />
+                      )}
                     </div>
                   ),
                 },
@@ -537,13 +707,7 @@ export function RegistriesPage() {
             title="尚未配置输出仓库"
             description="添加真实 Registry 连接并验证认证，作为应用构建镜像的统一输出位置。"
           >
-            <Button
-              size="sm"
-              onClick={() => {
-                setEditing("new");
-                setReplace(true);
-              }}
-            >
+            <Button size="sm" onClick={openNewRegistry}>
               <Plus />
               添加仓库
             </Button>
