@@ -3,12 +3,12 @@ package workspace
 import "time"
 
 type View struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	Slug         string    `json:"slug"`
-	Description  string    `json:"description"`
-	Status       string    `json:"status"`
-	Revision     int64     `json:"revision"`
+	ID                     string    `json:"id"`
+	Name                   string    `json:"name"`
+	Slug                   string    `json:"slug"`
+	Description            string    `json:"description"`
+	Status                 string    `json:"status"`
+	Revision               int64     `json:"revision"`
 	Role                   string    `json:"role"`
 	Capabilities           []string  `json:"capabilities"`
 	ActiveApplicationCount int32     `json:"activeApplicationCount"`

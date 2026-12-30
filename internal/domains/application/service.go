@@ -50,6 +50,12 @@ type Service struct {
 	Runtimes RuntimeGuard
 	Builds   BuildHistory
 	Configs  ConfigCloner
+	// SharedVariableCleanup removes the deleted application's entries from
+	// shared-variable consumer allowlists inside the deletion transaction
+	// (wired by the server assembly).
+	SharedVariableCleanup interface {
+		RemoveApplicationAuthorizationsInTx(tx *gorm.DB, workspaceID, applicationID string) error
+	}
 }
 
 func NewService(db *gorm.DB, access *authorization.Access, runtimes RuntimeGuard, builds BuildHistory) *Service {

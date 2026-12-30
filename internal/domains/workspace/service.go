@@ -29,6 +29,17 @@ type Service struct {
 	ApplicationCleanup interface {
 		HasPendingCleanup(tx *gorm.DB, workspaceID string) (bool, error)
 	}
+	// SharedVariableCleanup removes the archived workspace's shared-variable
+	// facts inside the Archive transaction (wired by the server assembly).
+	SharedVariableCleanup interface {
+		CleanupArchivedWorkspaceInTx(tx *gorm.DB, workspaceID string) error
+	}
+	// NotificationCleanup removes the archived workspace's notification
+	// subscriptions inside the Archive transaction (wired by the server
+	// assembly).
+	NotificationCleanup interface {
+		RemoveWorkspaceSubscriptionsInTx(tx *gorm.DB, workspaceID string) error
+	}
 }
 
 func NewService(db *gorm.DB, access *authorization.Access) *Service {
@@ -344,6 +355,19 @@ func (s *Service) Archive(ctx context.Context, p authorization.Principal, id str
 		}
 		if updated.RowsAffected != 1 {
 			return authorization.ErrConflict
+		}
+		// Lifecycle cleanup runs inside the same transaction after the archive
+		// hit and before the audit event: any failure rolls the whole archive
+		// back (workspace status and revision are restored).
+		if s.SharedVariableCleanup != nil {
+			if err := s.SharedVariableCleanup.CleanupArchivedWorkspaceInTx(tx, id); err != nil {
+				return err
+			}
+		}
+		if s.NotificationCleanup != nil {
+			if err := s.NotificationCleanup.RemoveWorkspaceSubscriptionsInTx(tx, id); err != nil {
+				return err
+			}
 		}
 		return audit.Record(tx, current.UserID, "workspace.archive", "workspace", id, &id, nil)
 	})
