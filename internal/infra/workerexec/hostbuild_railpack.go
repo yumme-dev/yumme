@@ -27,11 +27,21 @@ func (e *Executor) hostRailpackArgsAt(task kube.BuildTask, bp buildrunner.BuildP
 	for _, secret := range task.Secrets {
 		secrets = append(secrets, buildrunner.RailpackSecret{ID: secret.ID, Value: secret.Value})
 	}
-	return buildrunner.RailpackBuildArgs(buildrunner.RailpackBuildInput{
+	args, mounts, err := buildrunner.RailpackBuildArgs(buildrunner.RailpackBuildInput{
 		FrontendImage: e.options.Installed.RailpackFrontendImage, Context: task.Context, ImageTag: task.ImageTag,
 		ApplicationID: task.ApplicationID, Args: task.BuildArgs, Secrets: secrets, Platform: task.Platform,
 		WorkspaceDir: bp.Workspace, BuildAuthDir: bp.BuildAuth, MetadataPath: bp.Metadata, PlanDir: bp.Plan,
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	// 注册表缓存参数在返回前追加，让 hostBuildRun 的固定校验器核对匹配的
+	// import/export 缓存参数对；off/空值不追加。
+	args, err = appendBuildCacheArgs(args, task)
+	if err != nil {
+		return nil, nil, err
+	}
+	return args, mounts, nil
 }
 
 // hostRailpackArgs 生成 Railpack 路径固定布局的 buildctl 参数与挂载文件（既有调用方与测试）。

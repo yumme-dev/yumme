@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
@@ -11,7 +12,7 @@ import (
 )
 
 func registryView(value registryRecord) RegistryView {
-	return RegistryView{ID: value.ID, Name: value.Name, URL: value.URL, RepositoryPrefix: value.RepositoryPrefix, Status: value.Status, CredentialConfigured: value.Username != "", Revision: value.Revision, VerifiedAt: value.VerifiedAt}
+	return RegistryView{ID: value.ID, Name: value.Name, URL: value.URL, RepositoryPrefix: value.RepositoryPrefix, Provider: value.Provider, IsBuiltin: value.IsBuiltin, CacheMode: value.CacheMode, Status: value.Status, CredentialConfigured: value.Username != "", Revision: value.Revision, VerifiedAt: value.VerifiedAt}
 }
 func (s *Service) CreateRegistry(ctx context.Context, p authorization.Principal, input RegistryInput) (RegistryView, error) {
 	input, err := validateRegistry(input)
@@ -27,7 +28,7 @@ func (s *Service) CreateRegistry(ctx context.Context, p authorization.Principal,
 		if err != nil {
 			return err
 		}
-		value := registryRecord{ID: id, Name: input.Name, URL: input.URL, RepositoryPrefix: input.RepositoryPrefix, Username: input.Username, Status: "ACTIVE", Revision: 1}
+		value := registryRecord{ID: id, Name: input.Name, URL: input.URL, RepositoryPrefix: input.RepositoryPrefix, Username: input.Username, Status: "ACTIVE", Revision: 1, Provider: input.Provider, IsBuiltin: input.Provider == "BUILTIN", CacheMode: input.CacheMode}
 		// An empty password stays as the zero value so the default:null tag
 		// stores SQL NULL for registries without credentials.
 		if input.Password != "" {
@@ -61,6 +62,14 @@ func (s *Service) UpdateRegistry(ctx context.Context, p authorization.Principal,
 	if err != nil {
 		return RegistryView{}, err
 	}
+	// Provider identity is immutable after creation; cache mode empty keeps
+	// the stored value while a non-empty value must be a valid mode.
+	if input.Provider != "" && !registryProviders[input.Provider] {
+		return RegistryView{}, invalid("仓库类型无效")
+	}
+	if input.CacheMode != "" && !registryCacheModes[input.CacheMode] {
+		return RegistryView{}, invalid("缓存模式无效")
+	}
 	var result RegistryView
 	err = s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.access.RequireInstance(current); err != nil {
@@ -73,12 +82,18 @@ func (s *Service) UpdateRegistry(ctx context.Context, p authorization.Principal,
 		if value.Revision != input.ExpectedRevision {
 			return authorization.ErrConflict
 		}
+		if input.Provider != "" && input.Provider != value.Provider {
+			return invalid("仓库类型不可修改")
+		}
 		// Changing the target must never silently send an old password to a
 		// new origin: credentials must be replaced explicitly in the same call.
 		if input.Password == nil && (base.URL != value.URL || base.RepositoryPrefix != value.RepositoryPrefix) {
 			return invalid("修改仓库目标时必须显式替换凭据，不能将旧凭据自动发送到新目标")
 		}
 		updates := map[string]any{"name": base.Name, "url": base.URL, "repository_prefix": base.RepositoryPrefix, "status": input.Status, "revision": gorm.Expr("revision + 1"), "verified_at": nil, "verified_revision": nil}
+		if input.CacheMode != "" {
+			updates["cache_mode"] = input.CacheMode
+		}
 		if input.Password != nil {
 			// A replacement always overwrites the single password column; the
 			// empty string maps back to SQL NULL.
@@ -155,4 +170,58 @@ func (s *Service) ListRegistries(ctx context.Context, p authorization.Principal,
 		return nil
 	})
 	return result, err
+}
+
+// DeleteRegistry removes one unused registry under optimistic locking. The
+// builtin registry cannot be deleted, and any environment, historical build
+// or application release still referencing the registry refuses the delete:
+// disabling the registry preserves rollback paths instead. Global
+// administrators only; writes an instance.registry.delete audit event.
+func (s *Service) DeleteRegistry(ctx context.Context, p authorization.Principal, id string, expectedRevision int64) error {
+	// 非数字或越界 id 会被 PostgreSQL 拒绝为 22P02（bigint 语法错误），在开事务前
+	// 按输入校验拒绝，统一映射为 authorization.ErrInvalid 而不是 500。
+	if !store.ValidID(id) {
+		return authorization.ErrInvalid
+	}
+	if expectedRevision < 1 {
+		return authorization.ErrInvalid
+	}
+	return s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
+		if err := s.access.RequireInstance(current); err != nil {
+			return err
+		}
+		var value registryRecord
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&value, "id = ?", id).Error; err != nil {
+			return missing(err)
+		}
+		if value.Revision != expectedRevision {
+			return authorization.ErrConflict
+		}
+		if value.IsBuiltin {
+			return invalid("内置镜像仓库不能删除")
+		}
+		// Dependency checks run inside the same transaction that holds the
+		// registry row lock, so a concurrent environment binding, build
+		// acceptance or release freeze either lands before the checks or
+		// after the delete; no dangling reference can slip between them.
+		var environments int64
+		if err := tx.Table("environments").Where("registry_id = ?", id).Count(&environments).Error; err != nil {
+			return err
+		}
+		var builds int64
+		if err := tx.Table("builds").Where("registry_id = ?", id).Count(&builds).Error; err != nil {
+			return err
+		}
+		var releases int64
+		if err := tx.Table("application_releases").Where("registry_id = ?", id).Count(&releases).Error; err != nil {
+			return err
+		}
+		if environments > 0 || builds > 0 || releases > 0 {
+			return fmt.Errorf("%w: 仍有环境、构建记录或历史发布引用该镜像仓库，不能删除；请停用该仓库以保留回滚能力", authorization.ErrConflict)
+		}
+		if err := tx.Delete(&registryRecord{}, "id = ?", id).Error; err != nil {
+			return err
+		}
+		return audit.Record(tx, current.UserID, "instance.registry.delete", "registry", id, nil, nil)
+	})
 }

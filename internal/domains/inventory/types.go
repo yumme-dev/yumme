@@ -57,18 +57,59 @@ type ClusterPage struct {
 	NextCursor string        `json:"nextCursor,omitempty"`
 }
 
-type RegistryInput struct{ Name, URL, RepositoryPrefix, Username, Password string }
+// RegistryProvider sets are mirrored by the registries_provider_check
+// constraint in migrations/01_init.sql; BUILTIN additionally flips is_builtin.
+var registryProviders = map[string]bool{
+	"BUILTIN": true, "DOCKER_HUB": true, "GHCR": true, "HARBOR": true, "ACR": true, "CUSTOM": true,
+}
+
+// BuildKit registry cache modes, mirrored by registries_cache_mode_check.
+var registryCacheModes = map[string]bool{"off": true, "min": true, "max": true}
+
+// normalizeRegistryProvider defaults an omitted provider to CUSTOM; the
+// BUILTIN provider is the managed registry:2 instance.
+func normalizeRegistryProvider(provider string) (string, bool, error) {
+	if provider == "" {
+		return "CUSTOM", false, nil
+	}
+	if !registryProviders[provider] {
+		return "", false, invalid("仓库类型无效")
+	}
+	return provider, provider == "BUILTIN", nil
+}
+
+// normalizeRegistryCacheMode defaults an omitted cache mode to off.
+func normalizeRegistryCacheMode(mode string) (string, error) {
+	if mode == "" {
+		return "off", nil
+	}
+	if !registryCacheModes[mode] {
+		return "", invalid("缓存模式无效")
+	}
+	return mode, nil
+}
+
+type RegistryInput struct{ Name, URL, RepositoryPrefix, Username, Password, Provider, CacheMode string }
 type UpdateRegistryInput struct {
 	Name, URL, RepositoryPrefix, Status string
-	ExpectedRevision                    int64
-	Username                            *string
-	Password                            *string
+	// Provider is immutable: a non-empty value that differs from the stored
+	// provider is rejected; empty keeps the stored provider.
+	Provider string
+	// CacheMode empty keeps the stored value; a non-empty value must be a
+	// valid off/min/max mode.
+	CacheMode        string
+	ExpectedRevision int64
+	Username         *string
+	Password         *string
 }
 type RegistryView struct {
 	ID                   string     `json:"id"`
 	Name                 string     `json:"name"`
 	URL                  string     `json:"url"`
 	RepositoryPrefix     string     `json:"repositoryPrefix"`
+	Provider             string     `json:"provider"`
+	IsBuiltin            bool       `json:"isBuiltin"`
+	CacheMode            string     `json:"cacheMode"`
 	Status               string     `json:"status"`
 	CredentialConfigured bool       `json:"credentialConfigured"`
 	Revision             int64      `json:"revision"`

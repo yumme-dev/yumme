@@ -238,6 +238,36 @@ func hostBuildArgs(task kube.BuildTask) []string {
 	return hostBuildArgsAt(task, buildrunner.BuildPaths{})
 }
 
+// appendBuildCacheArgs 按 task.RegistryCacheMode（off/min/max）把成对的
+// --import-cache/--export-cache 注册表缓存参数追加到 args；off/空值不变。
+// 追加发生在 ValidateBuildArgsAt 之前，让固定校验器核对匹配的缓存参数对。
+func appendBuildCacheArgs(args []string, task kube.BuildTask) ([]string, error) {
+	cacheArgs, err := buildrunner.BuildCacheArgs(task.ImageTag, task.Platform, task.RegistryCacheMode)
+	if err != nil {
+		return nil, fmt.Errorf("workerexec: 注册表缓存参数无效: %w", err)
+	}
+	return append(args, cacheArgs...), nil
+}
+
+// prepareHostBuildArgs 是 hostBuildRun 的唯一参数装配点：Railpack 路径由
+// hostRailpackArgsAt 在生成参数时追加注册表缓存参数，Dockerfile 路径在此追加。
+// 两条路径都保证缓存参数恰好追加一次（此前两条路径各追加一次，min/max 模式
+// 产生重复 flag 被固定校验器拒绝），随后 hostBuildRun 的固定校验器统一核对。
+func (e *Executor) prepareHostBuildArgs(task kube.BuildTask, bp buildrunner.BuildPaths) ([]string, []buildrunner.RailpackMount, error) {
+	if task.Method == kube.MethodRailpack {
+		args, mounts, err := e.hostRailpackArgsAt(task, bp)
+		if err != nil {
+			return nil, nil, fmt.Errorf("workerexec: Railpack 构建参数无效: %w", err)
+		}
+		return args, mounts, nil
+	}
+	args, err := appendBuildCacheArgs(hostBuildArgsAt(task, bp), task)
+	if err != nil {
+		return nil, nil, err
+	}
+	return args, nil, nil
+}
+
 // writeHostSecrets 把构建密钥写成 dir 下的 secret-<序号> 文件。目录先整体清掉
 // （上次异常退出可能残留旧密钥），再以 0700 重建，文件 0600；没有密钥时不创建目录。
 // buildctl 在客户端读取这些文件并经会话交给守护进程，守护用户不需要读取权限。
@@ -643,15 +673,11 @@ func (e *Executor) hostBuildRun(ctx context.Context, command *platformv1.WorkerB
 		return e.railpackUnavailable(command, jobUID, emitter)
 	}
 	buildPaths := buildrunner.BuildPaths{Workspace: attemptWorkspace, BuildAuth: attemptBuildAuthDir, Metadata: attemptMetadataPath, Plan: attemptPlanDir}
-	var args []string
-	var mounts []buildrunner.RailpackMount
-	if railpack {
-		var err error
-		if args, mounts, err = e.hostRailpackArgsAt(task, buildPaths); err != nil {
-			return fmt.Errorf("workerexec: Railpack 构建参数无效: %w", err)
-		}
-	} else {
-		args = hostBuildArgsAt(task, buildPaths)
+	// 参数装配只在 prepareHostBuildArgs 进行：Railpack 与 Dockerfile 路径都在
+	// 这里恰好追加一次注册表缓存参数，再交给固定校验器统一核对。
+	args, mounts, err := e.prepareHostBuildArgs(task, buildPaths)
+	if err != nil {
+		return err
 	}
 	if err := buildrunner.ValidateBuildArgsAt(args, buildPaths); err != nil {
 		// 可运维性：只输出参数键名（不含值，防泄漏 build-arg 敏感值）。

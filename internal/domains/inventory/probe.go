@@ -67,6 +67,12 @@ func (s *Service) probeRegistry(ctx context.Context, p authorization.Principal, 
 	config.URL = snapshot.URL
 	config.Username = snapshot.Username
 	config.Password = string(password)
+	// The assembly-wired outbound policy applies unless the caller (tests)
+	// supplied an explicit one; registryclient enforces Netguard strictly on
+	// cross-host blob redirects regardless of AllowPrivate.
+	if config.Netguard == nil {
+		config.Netguard = s.netPolicy
+	}
 	client, err := registryclient.New(config)
 	if err != nil {
 		return RegistryProbeView{}, err

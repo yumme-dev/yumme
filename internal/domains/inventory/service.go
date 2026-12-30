@@ -14,6 +14,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
+	"github.com/yumme-dev/yumme/internal/lib/netguard"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
@@ -22,10 +23,23 @@ type Service struct {
 	db     *gorm.DB
 	access *authorization.Access
 	box    *security.SecretBox
+	// netPolicy is the control-plane outbound guard wired once at assembly
+	// (EnableNetguard); registry probes fall back to the safe public-HTTPS
+	// default while it is unset. It is read-only after wiring.
+	netPolicy *netguard.Policy
 }
 
 func NewService(db *gorm.DB, access *authorization.Access, box *security.SecretBox) *Service {
 	return &Service{db: db, access: access, box: box}
+}
+
+// EnableNetguard injects the maintainer-configured outbound policy used by
+// registry probes. Assembly-only: call once during process startup, never
+// while requests are in flight.
+func (s *Service) EnableNetguard(policy *netguard.Policy) {
+	if policy != nil {
+		s.netPolicy = policy
+	}
 }
 
 func invalid(message string) error { return fmt.Errorf("%w: %s", authorization.ErrInvalid, message) }
@@ -100,6 +114,14 @@ func validateRegistry(input RegistryInput) (RegistryInput, error) {
 	}
 	if len(input.Username) > 256 || len(input.Password) > 65536 || !utf8.ValidString(input.Username) {
 		return input, invalid("仓库凭据长度无效")
+	}
+	input.Provider, _, err = normalizeRegistryProvider(input.Provider)
+	if err != nil {
+		return input, err
+	}
+	input.CacheMode, err = normalizeRegistryCacheMode(input.CacheMode)
+	if err != nil {
+		return input, err
 	}
 	return input, nil
 }

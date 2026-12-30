@@ -34,9 +34,17 @@ type clusterRecord struct {
 func (clusterRecord) TableName() string { return "clusters" }
 
 type registryRecord struct {
-	ID               string `gorm:"column:id;primaryKey;autoIncrement"`
-	Name             string `gorm:"column:name"`
-	URL              string `gorm:"column:url"`
+	ID   string `gorm:"column:id;primaryKey;autoIncrement"`
+	Name string `gorm:"column:name"`
+	URL  string `gorm:"column:url"`
+	// Provider classifies the registry target (BUILTIN/DOCKER_HUB/GHCR/HARBOR/
+	// ACR/CUSTOM); BUILTIN marks the managed registry:2 instance and must stay
+	// in lockstep with IsBuiltin (registries_provider_builtin_check).
+	Provider  string `gorm:"column:provider"`
+	IsBuiltin bool   `gorm:"column:is_builtin"`
+	// CacheMode is the BuildKit registry cache mode (off/min/max) for builds
+	// routed to this registry target.
+	CacheMode        string `gorm:"column:cache_mode"`
 	RepositoryPrefix string `gorm:"column:repository_prefix"`
 	Username         string `gorm:"column:username"`
 	// EncryptedPassword stores ENC(v1.…) ciphertext bound to the registry

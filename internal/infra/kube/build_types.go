@@ -36,11 +36,14 @@ type BuildTask struct {
 	Source                                                        SourceGrant
 	ImageTag, Dockerfile, Context, Target                         string
 	Method                                                        string `json:",omitempty"`
-	BuildArgs                                                     map[string]string
-	Secrets                                                       []BuildSecret
-	RegistryDockerConfig                                          []byte    `json:"-"`
-	JobUID                                                        types.UID `json:"-"`
-	Acknowledged                                                  bool      `json:"-"`
+	// RegistryCacheMode 是目标仓库的 BuildKit 注册表缓存模式（off/min/max，
+	// 空值等同 off）；由控制面 Dispatch 下发，worker 只消费不自行推导。
+	RegistryCacheMode    string `json:",omitempty"`
+	BuildArgs            map[string]string
+	Secrets              []BuildSecret
+	RegistryDockerConfig []byte    `json:"-"`
+	JobUID               types.UID `json:"-"`
+	Acknowledged         bool      `json:"-"`
 }
 
 func fingerprint(v any) string {

@@ -166,12 +166,16 @@ func runBootstrapClusterWithDB(ctx context.Context, db *gorm.DB, in BootstrapClu
 			return BootstrapClusterResult{}, err
 		}
 		if !regFound {
+			// 内置私有仓库：Provider=BUILTIN 固化 is_builtin（不可删除），
+			// BuildKit 注册表缓存默认关闭（off）。
 			regView, err = invSvc.CreateRegistry(ctx, principal, inventory.RegistryInput{
 				Name:             in.RegistryName,
 				URL:              in.RegistryURL,
 				RepositoryPrefix: in.RegistryPrefix,
 				Username:         in.RegistryUsername,
 				Password:         in.RegistryPassword,
+				Provider:         "BUILTIN",
+				CacheMode:        "off",
 			})
 			if err != nil {
 				return BootstrapClusterResult{}, fmt.Errorf("创建输出镜像仓库失败: %w", err)
