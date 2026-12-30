@@ -315,7 +315,9 @@ func (a *clientApp) deploymentResourceCommand() *cobra.Command {
 		if err != nil {
 			return rpcError(err)
 		}
-		if asJSON {
+		// 旧版默认输出表格；--json 与显式 --output json 输出原始 JSON，
+		// --output table 与默认行为一致。
+		if asJSON || (cmd.Flags().Changed("output") && outputFormat(cmd) == "json") {
 			return output(cmd, r.Msg)
 		}
 		return printDeploymentTable(cmd, r.Msg.GetDeployments())
@@ -404,7 +406,30 @@ func (a *clientApp) deploymentResourceCommand() *cobra.Command {
 	deleteCmd.Flags().StringVar(&slug, "slug", "", "目标部署标识（slug）")
 	deleteCmd.Flags().BoolVar(&deleteVolumes, "delete-volumes", false, "进入等待删卷清理时同时删除持久卷")
 	_ = deleteCmd.MarkFlagRequired("slug")
-	root.AddCommand(list, create, update, deleteCmd)
+	var cronEnv, cronDeployment, cronKey string
+	triggerCron := &cobra.Command{Use: "trigger-cron", Short: "手动触发一次定时任务", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		c, p, err := a.client()
+		if err != nil {
+			return err
+		}
+		w, id, err := requireTarget(p)
+		if err != nil {
+			return err
+		}
+		key, err := mutationKey(cmd, cronKey)
+		if err != nil {
+			return err
+		}
+		r, err := c.deployment.TriggerCronJob(cmd.Context(), auth(c.token, &platformv1.TriggerCronJobRequest{WorkspaceId: w, ApplicationId: id, EnvironmentId: strings.TrimSpace(cronEnv), DeploymentName: strings.TrimSpace(cronDeployment), IdempotencyKey: key}))
+		if err != nil {
+			return rpcError(err)
+		}
+		return output(cmd, r.Msg)
+	}}
+	triggerCron.Flags().StringVar(&cronEnv, "env", "", "目标部署环境 ID 或标识（slug）；留空使用默认环境")
+	triggerCron.Flags().StringVar(&cronDeployment, "deployment", "", "目标部署标识（slug）；留空使用默认部署")
+	triggerCron.Flags().StringVar(&cronKey, "idempotency-key", "", "重试沿用同一键与输入")
+	root.AddCommand(list, create, update, deleteCmd, triggerCron)
 	return root
 }
 

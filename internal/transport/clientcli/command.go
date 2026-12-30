@@ -72,6 +72,9 @@ func rpcError(err error) error {
 }
 
 func output(cmd *cobra.Command, value any) error {
+	if tableMode(cmd) {
+		return renderTable(cmd, value)
+	}
 	if msg, ok := value.(proto.Message); ok {
 		data, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(msg)
 		if err != nil {
@@ -89,16 +92,22 @@ type clientApp struct {
 	ctx   context.Context
 }
 type apiClient struct {
-	base        string
-	token       string
-	http        *http.Client
-	workspace   platformv1connect.WorkspaceServiceClient
-	application platformv1connect.ApplicationServiceClient
-	runtime     platformv1connect.RuntimeConfigServiceClient
-	source      platformv1connect.SourceServiceClient
-	build       platformv1connect.BuildServiceClient
-	deployment  platformv1connect.DeploymentServiceClient
-	inventory   platformv1connect.InventoryServiceClient
+	base         string
+	token        string
+	http         *http.Client
+	workspace    platformv1connect.WorkspaceServiceClient
+	application  platformv1connect.ApplicationServiceClient
+	runtime      platformv1connect.RuntimeConfigServiceClient
+	source       platformv1connect.SourceServiceClient
+	build        platformv1connect.BuildServiceClient
+	deployment   platformv1connect.DeploymentServiceClient
+	inventory    platformv1connect.InventoryServiceClient
+	catalog      platformv1connect.CatalogServiceClient
+	backup       platformv1connect.BackupServiceClient
+	gitsource    platformv1connect.GitSourceServiceClient
+	sharedvar    platformv1connect.SharedVariableServiceClient
+	notification platformv1connect.NotificationServiceClient
+	storage      platformv1connect.StorageTargetServiceClient
 }
 
 func newHTTPClient() *http.Client {
@@ -177,6 +186,12 @@ func (a *clientApp) client() (*apiClient, profile, error) {
 	c.build = platformv1connect.NewBuildServiceClient(httpClient, base)
 	c.deployment = platformv1connect.NewDeploymentServiceClient(httpClient, base)
 	c.inventory = platformv1connect.NewInventoryServiceClient(httpClient, base)
+	c.catalog = platformv1connect.NewCatalogServiceClient(httpClient, base)
+	c.backup = platformv1connect.NewBackupServiceClient(httpClient, base)
+	c.gitsource = platformv1connect.NewGitSourceServiceClient(httpClient, base)
+	c.sharedvar = platformv1connect.NewSharedVariableServiceClient(httpClient, base)
+	c.notification = platformv1connect.NewNotificationServiceClient(httpClient, base)
+	c.storage = platformv1connect.NewStorageTargetServiceClient(httpClient, base)
 	return c, p, nil
 }
 
@@ -234,8 +249,8 @@ func Command() *cobra.Command {
 	}
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		format, err := cmd.Flags().GetString("output")
-		if err != nil || format != "json" {
-			return fail("INVALID_ARGUMENT", 2, false, "输出格式使用 json")
+		if err != nil || (format != "json" && format != "table") {
+			return fail("INVALID_ARGUMENT", 2, false, "输出格式使用 json 或 table")
 		}
 		a.ctx = cmd.Context()
 		a.store.dir = v.GetString("config-dir")
@@ -244,7 +259,7 @@ func Command() *cobra.Command {
 		}
 		return nil
 	}
-	root.AddCommand(a.versionCommand(), a.authCommand(), a.configCommand(), a.workspaceCommand(), a.applicationCommand(), a.environmentCommand(), a.useProjectCommand(), a.runtimeConfigCommand(), a.sourceCommand(), a.buildCommand(), a.deploymentCommand(), a.deploymentResourceCommand(), a.promoteCommand(), a.statusCommand(), a.logsCommand(), a.metricsCommand(), a.podsCommand())
+	root.AddCommand(a.versionCommand(), a.authCommand(), a.configCommand(), a.workspaceCommand(), a.applicationCommand(), a.environmentCommand(), a.useProjectCommand(), a.runtimeConfigCommand(), a.sourceCommand(), a.buildCommand(), a.deploymentCommand(), a.deploymentResourceCommand(), a.promoteCommand(), a.statusCommand(), a.logsCommand(), a.metricsCommand(), a.podsCommand(), a.templateCommand(), a.backupCommand(), a.gitCommand(), a.varCommand(), a.execCommand(), a.platformCommand())
 	return root
 }
 func (a *clientApp) versionCommand() *cobra.Command {
