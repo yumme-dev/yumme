@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // cronMaterialized returns a CRONJOB materialized snapshot with a full cron
@@ -240,5 +242,140 @@ func TestTriggerCronJobIdempotentAndOwned(t *testing.T) {
 	// Invalid operation id rejected.
 	if _, _, err := r.TriggerCronJob(ctx, c, "bad operation!"); err == nil {
 		t.Fatal("invalid trigger operation id must fail")
+	}
+}
+
+func TestApplyCronJobMountsPVCs(t *testing.T) {
+	r, client, c, _ := runtimeFixture(t)
+	m := cronMaterialized(c)
+	m.View.Volumes = []runtimeconfig.Volume{{Name: "data", MountPath: "/data", SizeGiB: 2}}
+	if _, err := r.ApplyCronJob(ctx, c, m); err != nil {
+		t.Fatal(err)
+	}
+	ns := "runtime"
+	name := DeployedNameForRelease(c.Release)
+	claimName := name + "-pvc-data"
+	if _, err := client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, claimName, metav1.GetOptions{}); err != nil {
+		t.Fatalf("expected PVC %s to exist: %v", claimName, err)
+	}
+	cronJob, err := client.BatchV1().CronJobs(ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	podSpec := cronJob.Spec.JobTemplate.Spec.Template.Spec
+	foundVol := false
+	for _, vol := range podSpec.Volumes {
+		if vol.Name == "pvc-data" && vol.PersistentVolumeClaim != nil && vol.PersistentVolumeClaim.ClaimName == claimName {
+			foundVol = true
+		}
+	}
+	if !foundVol {
+		t.Fatalf("cronjob pod spec missing pvc-data volume: %+v", podSpec.Volumes)
+	}
+	foundMount := false
+	for _, mount := range podSpec.Containers[0].VolumeMounts {
+		if mount.Name == "pvc-data" && mount.MountPath == "/data" {
+			foundMount = true
+		}
+	}
+	if !foundMount {
+		t.Fatalf("cronjob container missing pvc-data mount at /data: %+v", podSpec.Containers[0].VolumeMounts)
+	}
+}
+
+func TestRuntimeApplyRejectsCronJob(t *testing.T) {
+	r, _, c, _ := runtimeFixture(t)
+	m := cronMaterialized(c)
+	if _, err := r.Apply(ctx, c, m, Route{}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Runtime.Apply must reject TypeCronJob with ErrInvalid, got %v", err)
+	}
+}
+
+func TestSuspendCronJobNilSuspendTreatedAsFalse(t *testing.T) {
+	r, client, c, _ := runtimeFixture(t)
+	m := cronMaterialized(c)
+	if _, err := r.ApplyCronJob(ctx, c, m); err != nil {
+		t.Fatal(err)
+	}
+	ns := "runtime"
+	name := DeployedNameForRelease(c.Release)
+	cronJob, err := client.BatchV1().CronJobs(ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cronJob.Spec.Suspend = nil
+	if _, err := client.BatchV1().CronJobs(ns).Update(ctx, cronJob, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	client.ClearActions()
+	if err := r.SuspendCronJob(ctx, c, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range client.Actions() {
+		if action.GetVerb() == "update" {
+			t.Fatal("SuspendCronJob(false) must be a no-op when Spec.Suspend is nil")
+		}
+	}
+	if err := r.SuspendCronJob(ctx, c, true); err != nil {
+		t.Fatal(err)
+	}
+	cronJob, err = client.BatchV1().CronJobs(ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cronJob.Spec.Suspend == nil || !*cronJob.Spec.Suspend {
+		t.Fatalf("SuspendCronJob(true) must set Suspend=true when previously nil, got %+v", cronJob.Spec.Suspend)
+	}
+}
+
+func TestObserveCronJobChecksNodeIdentity(t *testing.T) {
+	r, _, c, _ := runtimeFixture(t)
+	m := cronMaterialized(c)
+	if _, err := r.ApplyCronJob(ctx, c, m); err != nil {
+		t.Fatal(err)
+	}
+	wrong := c
+	wrong.Release.Placement.UID = types.UID("other-node-uid")
+	if _, err := r.ObserveCronJob(ctx, wrong); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("ObserveCronJob must reject mismatched node identity with ErrOwnership, got %v", err)
+	}
+}
+
+func TestTriggerCronJobAlreadyExistsVerifiesOperationAndOwner(t *testing.T) {
+	r, client, c, _ := runtimeFixture(t)
+	m := cronMaterialized(c)
+	cronUID, err := r.ApplyCronJob(ctx, c, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := "runtime"
+	opID := "trigger-op-conflict"
+	jobName := "yc-" + shortHash(opID)
+	baseLabels := labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.EffectiveDeploymentName())
+	baseLabels[LabelWorkloadRole] = WorkloadRoleCron
+	baseLabels[LabelOperation] = "other-op"
+	wrongOpJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            jobName,
+			Namespace:       ns,
+			Labels:          baseLabels,
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "CronJob", Name: DeployedNameForRelease(c.Release), UID: cronUID, Controller: ptr(true)}},
+		},
+	}
+	if _, err := client.BatchV1().Jobs(ns).Create(ctx, wrongOpJob, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.TriggerCronJob(ctx, c, opID); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("existing job with wrong operation label must fail with ErrOwnership, got %v", err)
+	}
+
+	// Fix operation label, break owner UID.
+	wrongOpJob.Labels[LabelOperation] = opID
+	wrongOpJob.OwnerReferences = []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "CronJob", Name: DeployedNameForRelease(c.Release), UID: "foreign-cron-uid", Controller: ptr(true)}}
+	if _, err := client.BatchV1().Jobs(ns).Update(ctx, wrongOpJob, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.TriggerCronJob(ctx, c, opID); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("existing job with wrong owner UID must fail with ErrOwnership, got %v", err)
 	}
 }

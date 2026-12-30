@@ -59,6 +59,11 @@ func verifyHookJobOwnership(job *batchv1.Job, c RuntimeChange) error {
 	if err := runtimeOwned(job, c); err != nil {
 		return err
 	}
+	if job.Labels[LabelOperation] != c.OperationID ||
+		job.Labels[LabelGeneration] != strconv.FormatInt(c.ExpectedGeneration, 10) ||
+		job.Labels[LabelRelease] != c.Release.ID {
+		return ErrOwnership
+	}
 	if job.Labels[LabelWorkloadRole] != WorkloadRoleHook || job.Spec.Template.Labels[LabelWorkloadRole] != WorkloadRoleHook {
 		return ErrOwnership
 	}
@@ -185,6 +190,9 @@ func (r *Runtime) PreparePreDeployHook(ctx context.Context, c RuntimeChange, m r
 	if m.View.Type == runtimeconfig.TypeCronJob {
 		return evidence, fmt.Errorf("%w: 定时任务不执行预部署钩子", ErrInvalid)
 	}
+	if err := r.adapter.checkNode(ctx, c.Release.Placement); err != nil {
+		return evidence, err
+	}
 	if err := validateMaterialized(c, m); err != nil {
 		return evidence, err
 	}
@@ -248,7 +256,7 @@ func (r *Runtime) UnsuspendPreDeployHook(ctx context.Context, c RuntimeChange, m
 	if err := verifyHookJobOwnership(job, c); err != nil {
 		return evidence, err
 	}
-	if job.Spec.Suspend != nil && !*job.Spec.Suspend {
+	if job.Spec.Suspend == nil || !*job.Spec.Suspend {
 		return HookEvidence{JobName: job.Name, JobUID: job.UID, Phase: deriveHookPhase(job)}, nil
 	}
 	if err := r.before(ctx, c); err != nil {
@@ -268,6 +276,9 @@ func (r *Runtime) UnsuspendPreDeployHook(ctx context.Context, c RuntimeChange, m
 func (r *Runtime) ObservePreDeployHook(ctx context.Context, c RuntimeChange, authorizedJobUID types.UID) (HookEvidence, error) {
 	evidence := HookEvidence{}
 	if err := c.validate(); err != nil {
+		return evidence, err
+	}
+	if err := r.adapter.checkNodeIdentity(ctx, c.Release.Placement); err != nil {
 		return evidence, err
 	}
 	name := HookJobName(c)

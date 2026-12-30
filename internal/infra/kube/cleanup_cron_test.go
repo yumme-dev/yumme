@@ -6,11 +6,15 @@ package kube
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
 )
@@ -108,5 +112,79 @@ func TestCleanupApplicationRemovesCronJobsAndJobs(t *testing.T) {
 	// immediate): no owned workload remains for the slot.
 	if _, _, err := a.CleanupApplication(ctx, task, check); err != nil {
 		t.Fatalf("second cleanup round: %v", err)
+	}
+}
+
+func TestCleanupApplicationSuspendsWithFreshRVBeforeDelete(t *testing.T) {
+	a, client, runtimeNS := cleanupCronFixture(t)
+	cronName := DeployedNameFor("demo", "default")
+	rv := int64(100)
+	client.PrependReactor("update", "cronjobs", func(action ktesting.Action) (bool, kruntime.Object, error) {
+		cj := action.(ktesting.UpdateAction).GetObject().(*batchv1.CronJob).DeepCopy()
+		if cj.Name == cronName {
+			if cj.Spec.Suspend == nil || !*cj.Spec.Suspend {
+				t.Errorf("CronJob update must set Spec.Suspend=true")
+			}
+			rv++
+			cj.ResourceVersion = strconv.FormatInt(rv, 10)
+			if err := client.Tracker().Update(schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}, cj, cj.Namespace); err != nil {
+				return true, nil, err
+			}
+			return true, cj, nil
+		}
+		return false, nil, nil
+	})
+	client.PrependReactor("delete", "cronjobs", func(action ktesting.Action) (bool, kruntime.Object, error) {
+		del := action.(ktesting.DeleteAction)
+		if del.GetName() != cronName {
+			return false, nil, nil
+		}
+		obj, err := client.Tracker().Get(schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}, runtimeNS, cronName)
+		if err != nil {
+			return true, nil, err
+		}
+		stored := obj.(*batchv1.CronJob)
+		opts := del.GetDeleteOptions()
+		if opts.Preconditions == nil || opts.Preconditions.ResourceVersion == nil || *opts.Preconditions.ResourceVersion != stored.ResourceVersion {
+			return true, nil, apierrors.NewConflict(schema.GroupResource{Group: "batch", Resource: "cronjobs"}, cronName, nil)
+		}
+		return false, nil, nil
+	})
+
+	task := CleanupTask{WorkspaceID: "workspace-1", ApplicationID: "app-1", SpaceSlug: "team", AppName: "demo", DeploymentName: "default"}
+	client.ClearActions()
+	done, _, err := a.CleanupApplication(ctx, task, func(context.Context) error { return nil })
+	if err != nil || done {
+		t.Fatalf("cleanup with RV bump failed: done=%v err=%v", done, err)
+	}
+	if rv != 101 {
+		t.Fatalf("expected exactly one CronJob suspend update bumping RV to 101, got %d", rv)
+	}
+	if _, err := client.BatchV1().CronJobs(runtimeNS).Get(ctx, cronName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected CronJob to be deleted, got %v", err)
+	}
+}
+
+func TestCleanupApplicationCronJobUpdateConflictSkipsDelete(t *testing.T) {
+	a, client, _ := cleanupCronFixture(t)
+	cronName := DeployedNameFor("demo", "default")
+	client.PrependReactor("update", "cronjobs", func(action ktesting.Action) (bool, kruntime.Object, error) {
+		return true, nil, apierrors.NewConflict(schema.GroupResource{Group: "batch", Resource: "cronjobs"}, cronName, nil)
+	})
+	deleteCalled := false
+	client.PrependReactor("delete", "cronjobs", func(action ktesting.Action) (bool, kruntime.Object, error) {
+		if action.(ktesting.DeleteAction).GetName() == cronName {
+			deleteCalled = true
+		}
+		return false, nil, nil
+	})
+
+	task := CleanupTask{WorkspaceID: "workspace-1", ApplicationID: "app-1", SpaceSlug: "team", AppName: "demo", DeploymentName: "default"}
+	_, _, err := a.CleanupApplication(ctx, task, func(context.Context) error { return nil })
+	if !apierrors.IsConflict(err) {
+		t.Fatalf("expected conflict error from CronJob update, got %v", err)
+	}
+	if deleteCalled {
+		t.Fatal("Delete must not be called when CronJob suspend Update returns 409 Conflict")
 	}
 }

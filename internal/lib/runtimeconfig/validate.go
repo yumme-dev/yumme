@@ -30,6 +30,26 @@ func Validate(input Input) (Input, error) {
 	default:
 		return input, errors.New("运行类型必须为HTTP、TCP、后台进程或定时任务")
 	}
+	// Validate against private copies of the optional pointer structs so the
+	// default normalizations below (hook TimeoutSeconds=300, cron
+	// ConcurrencyPolicy="Forbid") never mutate the caller's structs in place.
+	if input.PreDeployHook != nil {
+		hook := *input.PreDeployHook
+		hook.Command = slices.Clone(input.PreDeployHook.Command)
+		hook.Args = slices.Clone(input.PreDeployHook.Args)
+		input.PreDeployHook = &hook
+	}
+	if input.Cron != nil {
+		cron := *input.Cron
+		input.Cron = &cron
+	}
+	// Pre-deploy hooks apply to HTTP, TCP and WORKER alike; CRONJOB rejects
+	// them entirely (checked inside its branch).
+	if input.Type != TypeCronJob {
+		if err := validatePreDeployHook(input.PreDeployHook); err != nil {
+			return input, err
+		}
+	}
 	if input.ExpectedRevision < 0 {
 		return input, errors.New("配置版本不能为负数")
 	}
@@ -116,9 +136,6 @@ func Validate(input Input) (Input, error) {
 	} else {
 		if input.Port != 0 || input.Probe.Path != "" || input.Probe.Readiness != nil || input.Probe.Liveness != nil || input.Probe.Startup != nil || len(input.Domains) > 0 || len(input.ExtraPorts) > 0 {
 			return input, errors.New("后台进程不能配置HTTP端口、探针、域名或附加端口")
-		}
-		if err := validatePreDeployHook(input.PreDeployHook); err != nil {
-			return input, err
 		}
 	}
 	r := input.Resources

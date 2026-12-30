@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
@@ -9,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // hookMaterialized returns a WORKER materialized snapshot carrying a
@@ -353,4 +355,96 @@ func withRole(labels map[string]string, role string) map[string]string {
 	result := copyLabels(labels)
 	result[LabelWorkloadRole] = role
 	return result
+}
+
+func TestUnsuspendPreDeployHookNilSuspendNoOp(t *testing.T) {
+	r, client, c, _ := runtimeFixture(t)
+	m := hookMaterialized(c)
+	evidence, err := r.PreparePreDeployHook(ctx, c, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := client.BatchV1().Jobs("runtime")
+	job, err := api.Get(ctx, evidence.JobName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Spec.Suspend = nil
+	if _, err := api.Update(ctx, job, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	client.ClearActions()
+	got, err := r.UnsuspendPreDeployHook(ctx, c, m, evidence.JobUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Phase != HookPhaseRunning {
+		t.Fatalf("nil Suspend must be treated as running, got %+v", got)
+	}
+	for _, action := range client.Actions() {
+		if action.GetVerb() == "patch" {
+			t.Fatal("UnsuspendPreDeployHook must not patch when Suspend is nil")
+		}
+	}
+}
+
+func TestVerifyHookJobOwnershipStrictLabels(t *testing.T) {
+	r, _, c, _ := runtimeFixture(t)
+	c.ExpectedGeneration = 2
+	m := hookMaterialized(c)
+	base, err := r.hookJob(c, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyHookJobOwnership(base, c); err != nil {
+		t.Fatalf("valid hook job rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		label string
+		value string
+	}{
+		{"wrong operation", LabelOperation, "other-op"},
+		{"stale generation", LabelGeneration, "1"},
+		{"wrong release", LabelRelease, "other-release"},
+	} {
+		job := base.DeepCopy()
+		job.Labels[tc.label] = tc.value
+		if err := verifyHookJobOwnership(job, c); !errors.Is(err, ErrOwnership) {
+			t.Fatalf("%s: expected ErrOwnership, got %v", tc.name, err)
+		}
+	}
+}
+
+func TestPrepareAndObservePreDeployHookCheckNode(t *testing.T) {
+	r, client, c, _ := runtimeFixture(t)
+	m := hookMaterialized(c)
+
+	// Mark the only node unschedulable: PreparePreDeployHook must fail checkNode.
+	node, err := client.CoreV1().Nodes().Get(ctx, "worker", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.Spec.Unschedulable = true
+	if _, err := client.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.PreparePreDeployHook(ctx, c, m); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("PreparePreDeployHook must fail checkNode when node unschedulable, got %v", err)
+	}
+
+	// Restore node and create the hook; ObservePreDeployHook must reject wrong node identity.
+	node.Spec.Unschedulable = false
+	if _, err := client.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := r.PreparePreDeployHook(ctx, c, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := c
+	wrong.Release.Placement.UID = types.UID("other-node-uid")
+	if _, err := r.ObservePreDeployHook(ctx, wrong, evidence.JobUID); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("ObservePreDeployHook must fail checkNodeIdentity on wrong node UID, got %v", err)
+	}
 }

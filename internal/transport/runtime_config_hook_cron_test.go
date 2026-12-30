@@ -65,7 +65,7 @@ func TestRuntimeConfigTransportHookAndCronMapping(t *testing.T) {
 	resources := &platformv1.RuntimeResources{CpuRequestMilli: 100, CpuLimitMilli: 500, MemoryRequestMib: 128, MemoryLimitMib: 512}
 	save, err := handler.SaveRuntimeConfig(ctx, connect.NewRequest(&platformv1.SaveRuntimeConfigRequest{
 		WorkspaceId: "201", ApplicationId: "301", Type: runtimeconfig.TypeWorker, Confirmed: true, ExpectedRevision: 0,
-		Resources: resources,
+		Resources:     resources,
 		PreDeployHook: &platformv1.PreDeployHook{Command: []string{"/app/migrate", "--lock"}, Args: []string{"--fast"}, TimeoutSeconds: 120, WorkingDir: "/work"},
 	}))
 	if err != nil {

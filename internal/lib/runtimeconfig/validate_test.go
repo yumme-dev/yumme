@@ -1,6 +1,7 @@
 package runtimeconfig
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -537,5 +538,79 @@ func TestValidatePreDeployHook(t *testing.T) {
 		in := workerBase()
 		in.PreDeployHook = &hook
 		mustFail(t, in)
+	}
+}
+
+// TestValidatePreDeployHookAppliesToHTTPAndTCP guards the Round-1 review
+// regression: hook validation and normalization must run for HTTP and TCP,
+// not only WORKER.
+func TestValidatePreDeployHookAppliesToHTTPAndTCP(t *testing.T) {
+	bases := map[string]func() Input{"http": httpBase, "tcp": tcpBase, "worker": workerBase}
+	for name, base := range bases {
+		for _, hook := range []PreDeployHook{
+			{Command: []string{}},
+			{Command: []string{"  "}},
+			{Command: []string{"cmd"}, Args: rep129Args()},
+			{Command: []string{"cmd"}, TimeoutSeconds: 9},
+			{Command: []string{"cmd"}, WorkingDir: "relative"},
+		} {
+			in := base()
+			in.PreDeployHook = &hook
+			if _, err := Validate(in); err == nil {
+				t.Fatalf("%s must reject invalid hook %+v", name, hook)
+			}
+		}
+		// Omitted timeout normalizes to 300 on every non-cron type.
+		in := base()
+		in.PreDeployHook = &PreDeployHook{Command: []string{"/app/migrate"}}
+		out, err := Validate(in)
+		if err != nil {
+			t.Fatalf("%s valid hook rejected: %v", name, err)
+		}
+		if out.PreDeployHook == nil || out.PreDeployHook.TimeoutSeconds != 300 {
+			t.Fatalf("%s hook timeout must normalize to 300: %+v", name, out.PreDeployHook)
+		}
+	}
+}
+
+// TestValidateDoesNotMutateCallerPointers proves normalization works on
+// private copies: the caller's PreDeployHook and Cron structs keep their
+// original values after Validate.
+func TestValidateDoesNotMutateCallerPointers(t *testing.T) {
+	hook := &PreDeployHook{Command: []string{"/app/migrate"}, Args: []string{"--fast"}}
+	hookCommandCopy := slices.Clone(hook.Command)
+	hookArgsCopy := slices.Clone(hook.Args)
+	hookIn := workerBase()
+	hookIn.PreDeployHook = hook
+	workerOut, err := Validate(hookIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hook.TimeoutSeconds != 0 {
+		t.Fatalf("caller hook mutated: TimeoutSeconds=%d", hook.TimeoutSeconds)
+	}
+	if !slices.Equal(hook.Command, hookCommandCopy) || !slices.Equal(hook.Args, hookArgsCopy) {
+		t.Fatalf("caller hook command/args mutated: %v %v", hook.Command, hook.Args)
+	}
+
+	cron := &CronSchedule{Schedule: "*/5 * * * *"}
+	cronIn := cronBase()
+	cronIn.Cron = cron
+	out, err := Validate(cronIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cron.ConcurrencyPolicy != "" {
+		t.Fatalf("caller cron mutated: ConcurrencyPolicy=%q", cron.ConcurrencyPolicy)
+	}
+	if out.Cron == nil || out.Cron.ConcurrencyPolicy != "Forbid" {
+		t.Fatalf("returned cron must carry normalized policy: %+v", out.Cron)
+	}
+	// The returned slices are copies too: mutating them must not touch the
+	// caller's backing arrays.
+	workerOut.PreDeployHook.Command[0] = "/tampered"
+	workerOut.PreDeployHook.Args[0] = "--tampered"
+	if hook.Command[0] != "/app/migrate" || hook.Args[0] != "--fast" {
+		t.Fatalf("returned hook aliases the caller's slices: %v %v", hook.Command, hook.Args)
 	}
 }

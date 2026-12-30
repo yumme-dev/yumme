@@ -416,6 +416,9 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 	ns := a.runtimeNamespace(c)
 	name := DeployedNameForRelease(c.Release)
 	objects := runtimeObjects{}
+	if v.Type == runtimeconfig.TypeCronJob {
+		return objects, fmt.Errorf("%w: 定时任务应通过ApplyCronJob执行", ErrInvalid)
+	}
 	replicas := runtimeconfig.EffectiveReplicas(v.Replicas)
 	// Fail closed even when the control-plane contract validation somehow
 	// passed: read-write-once volumes cannot mount on multiple nodes.

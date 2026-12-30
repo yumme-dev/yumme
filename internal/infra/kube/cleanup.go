@@ -314,7 +314,9 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 
 // suspendAndDeleteCronJob suspends one owned CronJob (stopping the controller
 // from scheduling new trigger jobs) and then deletes it, both with UID and
-// resourceVersion preconditions. NotFound at either step is already done.
+// resourceVersion preconditions. The delete uses the resourceVersion returned
+// by the suspend update so a real API server accepts the precondition; any
+// update error (including conflict) fails closed so the cleanup loop retries.
 func (a *Adapter) suspendAndDeleteCronJob(ctx context.Context, target cleanupCronTarget) error {
 	cronJob := target.cronJob
 	if cronJob.DeletionTimestamp != nil {
@@ -322,21 +324,41 @@ func (a *Adapter) suspendAndDeleteCronJob(ctx context.Context, target cleanupCro
 	}
 	api := a.client.BatchV1().CronJobs(cronJob.Namespace)
 	current, err := api.Get(ctx, cronJob.Name, metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	if err == nil && current.UID == cronJob.UID {
-		uid := current.UID
-		resourceVersion := current.ResourceVersion
+	if current.UID != cronJob.UID {
+		return nil
+	}
+	uid := current.UID
+	resourceVersion := current.ResourceVersion
+	if current.Spec.Suspend == nil || !*current.Spec.Suspend {
 		current.Spec.Suspend = ptr(true)
-		_, err = api.Update(ctx, current, metav1.UpdateOptions{})
-		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		updated, err := api.Update(ctx, current, metav1.UpdateOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		err = api.Delete(ctx, cronJob.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &resourceVersion}, PropagationPolicy: ptr(metav1.DeletePropagationBackground)})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return err
+		if updated != nil {
+			if updated.ResourceVersion != "" {
+				resourceVersion = updated.ResourceVersion
+			}
+			if updated.UID != "" {
+				uid = updated.UID
+			}
 		}
+	}
+	err = api.Delete(ctx, cronJob.Name, metav1.DeleteOptions{
+		Preconditions:     &metav1.Preconditions{UID: &uid, ResourceVersion: &resourceVersion},
+		PropagationPolicy: ptr(metav1.DeletePropagationBackground),
+	})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
 	}
 	return nil
 }

@@ -89,9 +89,15 @@ func (r *Runtime) cronJob(c RuntimeChange, m runtimeconfig.Materialized) (*batch
 		Command:         slices.Clone(m.View.Command),
 		Args:            slices.Clone(m.View.Args),
 		Env:             cfg.env,
-		VolumeMounts:    cfg.mounts,
+		VolumeMounts:    slices.Clone(cfg.mounts),
 		SecurityContext: containerSecurity(),
 		Resources:       runtimeResources(m.View.Resources),
+	}
+	podVolumes := slices.Clone(cfg.volumes)
+	for _, volume := range m.View.Volumes {
+		claimName := name + "-pvc-" + volume.Name
+		podVolumes = append(podVolumes, corev1.Volume{Name: "pvc-" + volume.Name, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claimName}}})
+		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: "pvc-" + volume.Name, MountPath: volume.MountPath})
 	}
 	pod := corev1.PodSpec{
 		AutomountServiceAccountToken: ptr(false),
@@ -100,7 +106,7 @@ func (r *Runtime) cronJob(c RuntimeChange, m runtimeconfig.Materialized) (*batch
 		RestartPolicy:                corev1.RestartPolicyOnFailure,
 		NodeSelector:                 nodeSelector,
 		Containers:                   []corev1.Container{container},
-		Volumes:                      cfg.volumes,
+		Volumes:                      podVolumes,
 	}
 	if cfg.pullSecret != nil {
 		pod.ImagePullSecrets = []corev1.LocalObjectReference{{Name: cfg.pullSecret.Name}}
@@ -220,7 +226,8 @@ func (r *Runtime) SuspendCronJob(ctx context.Context, c RuntimeChange, suspend b
 	if err := verifyCronJobOwnership(cronJob, c); err != nil {
 		return err
 	}
-	if cronJob.Spec.Suspend != nil && *cronJob.Spec.Suspend == suspend {
+	currentSuspended := cronJob.Spec.Suspend != nil && *cronJob.Spec.Suspend
+	if currentSuspended == suspend {
 		return nil
 	}
 	if err := r.before(ctx, c); err != nil {
@@ -236,6 +243,9 @@ func (r *Runtime) SuspendCronJob(ctx context.Context, c RuntimeChange, suspend b
 func (r *Runtime) ObserveCronJob(ctx context.Context, c RuntimeChange) (CronEvidence, error) {
 	evidence := CronEvidence{}
 	if err := c.validate(); err != nil {
+		return evidence, err
+	}
+	if err := r.adapter.checkNodeIdentity(ctx, c.Release.Placement); err != nil {
 		return evidence, err
 	}
 	ns := r.adapter.runtimeNamespace(c)
@@ -321,7 +331,10 @@ func (r *Runtime) TriggerCronJob(ctx context.Context, c RuntimeChange, triggerOp
 		if err := owns(got, labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.EffectiveDeploymentName()), ""); err != nil {
 			return "", "", fmt.Errorf("%w: job %s", err, jobName)
 		}
-		if got.Labels[LabelWorkloadRole] != WorkloadRoleCron {
+		if got.Labels[LabelWorkloadRole] != WorkloadRoleCron || got.Labels[LabelOperation] != triggerOperationID {
+			return "", "", ErrOwnership
+		}
+		if !slices.ContainsFunc(got.OwnerReferences, func(ref metav1.OwnerReference) bool { return ref.UID == cronJob.UID }) {
 			return "", "", ErrOwnership
 		}
 		return got.Name, got.UID, nil
