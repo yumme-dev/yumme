@@ -14,6 +14,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/backup"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 	"go.uber.org/zap"
 )
 
@@ -120,10 +121,48 @@ func (h *BackupGrantHandler) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer reader.Close()
+	// Pre-read the first chunk before committing to HTTP 200: a corrupt
+	// header, wrong key or small corrupt archive surfaces here and fails as a
+	// clean 500 instead of a 200 followed by a broken body.
+	first, readErr := readFirstChunk(reader)
+	if readErr != nil {
+		http.Error(w, "备份负载校验失败", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Backup-SHA256", view.SHA256)
 	w.Header().Set("Content-Length", strconv.FormatInt(view.SizeBytes, 10))
-	_, _ = io.CopyN(w, reader, view.SizeBytes)
+	w.WriteHeader(http.StatusOK)
+	streamBackupBody(w, reader, first)
+}
+
+// readFirstChunk consumes up to one chunk (64 KiB) of the verified backup
+// stream before any HTTP header is written. io.EOF / io.ErrUnexpectedEOF mean
+// the archive simply ended inside the first chunk (including a 0-byte
+// archive) and are clean; any other error is a verification failure.
+func readFirstChunk(reader io.Reader) ([]byte, error) {
+	first := make([]byte, security.StreamChunkSize)
+	n, err := io.ReadFull(reader, first)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	return first[:n], nil
+}
+
+// streamBackupBody writes the pre-verified first chunk and copies the rest.
+// A mid-stream verification failure (truncation, trailing bytes, AEAD or
+// digest mismatch) panics with http.ErrAbortHandler so the server aborts the
+// connection: the client observes a broken transfer, never a complete 200
+// response over corrupted bytes.
+func streamBackupBody(w http.ResponseWriter, reader io.Reader, first []byte) {
+	if len(first) > 0 {
+		if _, err := w.Write(first); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
+	if _, err := io.Copy(w, reader); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func writeBackupGrantError(w http.ResponseWriter, err error) {
@@ -177,12 +216,20 @@ func UserBackupDownloadHandler(service *backup.Service, log *zap.Logger) http.Ha
 			return
 		}
 		defer reader.Close()
+		// Same first-chunk gate as the grant route: verification failures
+		// return a clean 500 before any 200 header is sent.
+		first, readErr := readFirstChunk(reader)
+		if readErr != nil {
+			writeUserBackupError(w, log, readErr)
+			return
+		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="backup-%s.%s"`, view.ID, backupFileExtension(view.Engine)))
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Backup-SHA256", view.SHA256)
 		w.Header().Set("Content-Length", strconv.FormatInt(view.SizeBytes, 10))
-		_, _ = io.CopyN(w, reader, view.SizeBytes)
+		w.WriteHeader(http.StatusOK)
+		streamBackupBody(w, reader, first)
 	})
 	return mux
 }

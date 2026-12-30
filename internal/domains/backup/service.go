@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,7 +13,9 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	catalogdomain "github.com/yumme-dev/yumme/internal/domains/catalog"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/domains/notification"
 	"github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/domains/storage"
 	"github.com/yumme-dev/yumme/internal/infra/objectstore"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
@@ -20,30 +23,41 @@ import (
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
 	"github.com/yumme-dev/yumme/internal/lib/cronexpr"
 	"github.com/yumme-dev/yumme/internal/lib/security"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 // Config wires the backup domain to its collaborators. Store may be nil in
 // deployments without object storage (backup operations then fail with
-// ErrUnavailable); Catalog is required.
+// ErrUnavailable); Catalog is required. StorageTargets overrides the built-in
+// target resolution once the storage-target service exists (Wave 1C);
+// FrozenReleaseEnvs is the fail-closed reader of frozen release environment
+// snapshots — when nil, every claim fails closed instead of re-resolving
+// runtime configuration dynamically.
 type Config struct {
-	DB             *gorm.DB
-	Access         *authorization.Access
-	Catalog        *catalogdomain.Service
-	RuntimeConfigs *runtimeconfig.Service
-	Store          objectstore.Store
-	Box            *security.SecretBox
+	DB                *gorm.DB
+	Access            *authorization.Access
+	Catalog           *catalogdomain.Service
+	RuntimeConfigs    *runtimeconfig.Service
+	Store             objectstore.Store
+	Box               *security.SecretBox
+	StorageTargets    StorageResolver
+	FrozenReleaseEnvs FrozenReleaseEnvReader
+	Log               *zap.Logger
 }
 
 // Service schedules and executes application database backups and restores.
 type Service struct {
-	db             *gorm.DB
-	access         *authorization.Access
-	catalog        *catalogdomain.Service
-	runtimeConfigs *runtimeconfig.Service
-	store          objectstore.Store
-	box            *security.SecretBox
+	db                *gorm.DB
+	access            *authorization.Access
+	catalog           *catalogdomain.Service
+	runtimeConfigs    *runtimeconfig.Service
+	store             objectstore.Store
+	box               *security.SecretBox
+	storageTargets    StorageResolver
+	frozenReleaseEnvs FrozenReleaseEnvReader
+	log               *zap.Logger
 }
 
 // NewService validates the required collaborators and returns the domain
@@ -62,13 +76,20 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.Box == nil {
 		return nil, errors.New("backup service requires the secret box for transfer grants")
 	}
+	storageTargets := cfg.StorageTargets
+	if storageTargets == nil && cfg.Store != nil {
+		storageTargets = builtinStorageResolver{store: cfg.Store}
+	}
 	return &Service{
-		db:             cfg.DB,
-		access:         cfg.Access,
-		catalog:        cfg.Catalog,
-		runtimeConfigs: cfg.RuntimeConfigs,
-		store:          cfg.Store,
-		box:            cfg.Box,
+		db:                cfg.DB,
+		access:            cfg.Access,
+		catalog:           cfg.Catalog,
+		runtimeConfigs:    cfg.RuntimeConfigs,
+		store:             cfg.Store,
+		box:               cfg.Box,
+		storageTargets:    storageTargets,
+		frozenReleaseEnvs: cfg.FrozenReleaseEnvs,
+		log:               cfg.Log,
 	}, nil
 }
 
@@ -109,6 +130,7 @@ func engineExtension(engine string) string {
 
 type target struct {
 	ID, EnvironmentID, EnvironmentSlug, Slug, ClusterID, ImageRef string
+	ReleaseID                                                     string
 	RuntimeConfigRevision                                         int64
 }
 
@@ -146,16 +168,17 @@ func servingTarget(tx *gorm.DB, ws, app, id string) (target, error) {
 		return t, err
 	}
 	var release struct {
+		ReleaseID             string
 		ImageRef              string
 		RuntimeConfigRevision int64
 	}
-	err = tx.Table("application_runtime_states s").Select("r.image_ref,r.runtime_config_revision").
+	err = tx.Table("application_runtime_states s").Select("r.id AS release_id,r.image_ref,r.runtime_config_revision").
 		Joins("JOIN application_releases r ON r.id=s.serving_release_id AND r.deployment_id=s.deployment_id AND r.application_id=s.application_id AND r.workspace_id=s.workspace_id AND r.environment_id=s.environment_id").
 		Where("s.workspace_id=? AND s.application_id=? AND s.deployment_id=? AND s.environment_id=? AND s.cluster_id=? AND s.desired_state='RUN' AND s.active_operation_id IS NULL AND r.image_ref<>''", ws, app, id, t.EnvironmentID, t.ClusterID).Take(&release).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return t, fmt.Errorf("%w: 目标部署没有可用的服务版本", authorization.ErrInvalid)
 	}
-	t.ImageRef, t.RuntimeConfigRevision = release.ImageRef, release.RuntimeConfigRevision
+	t.ImageRef, t.RuntimeConfigRevision, t.ReleaseID = release.ImageRef, release.RuntimeConfigRevision, release.ReleaseID
 	return t, err
 }
 
@@ -163,17 +186,22 @@ func objectKeyFor(ws, app, deploymentID, recordID, engine string) string {
 	return fmt.Sprintf("backups/%s/%s/%s/%s.%s", ws, app, deploymentID, recordID, engineExtension(engine))
 }
 
-// policyView projects a policy row onto its public view.
-func policyView(row policyRecord) PolicyView {
+// policyView projects a policy row onto its public view, resolving the
+// display name of the frozen storage target inside the caller's transaction.
+func policyView(tx *gorm.DB, row policyRecord) PolicyView {
 	return PolicyView{
 		ID: row.ID, WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID,
 		EnvironmentID: row.EnvironmentID, DeploymentID: row.DeploymentID, Engine: row.Engine, Enabled: row.Enabled,
-		CronExpr: row.CronExpr, RetentionCount: row.RetentionCount, NextRunAt: row.NextRunAt,
+		CronExpr: row.CronExpr, RetentionCount: row.RetentionCount,
+		StorageTargetID: row.StorageTargetID, StorageTargetName: storageTargetName(tx, row.StorageTargetID), EncryptBackups: row.EncryptBackups,
+		NextRunAt:       row.NextRunAt,
 		LastEvaluatedAt: row.LastEvaluatedAt, Revision: row.Revision, UpdatedAt: row.UpdatedAt,
 	}
 }
 
-// backupView projects a backup row onto its public view.
+// backupView projects a backup row onto its public view. The storage-target
+// display name is resolved separately (see backupViewNamed) so batch listings
+// can share one lookup.
 func backupView(row backupRecord) BackupView {
 	var policyID string
 	trigger := TriggerManual
@@ -187,8 +215,18 @@ func backupView(row backupRecord) BackupView {
 		TriggerType: trigger, Engine: row.Engine, State: row.State,
 		ObjectKey: row.ObjectKey, SHA256: row.SHA256, ErrorMessage: row.ErrorMessage,
 		SizeBytes: row.SizeBytes, CreatedAt: row.CreatedAt, StartedAt: row.StartedAt,
-		FinishedAt: row.FinishedAt,
+		FinishedAt:      row.FinishedAt,
+		StorageTargetID: row.StorageTargetID, IsEncrypted: row.IsEncrypted,
+		EncryptionVersion: row.EncryptionVersion, CiphertextSizeBytes: row.CiphertextSizeBytes,
 	}
+}
+
+// backupViewNamed is backupView with the frozen storage target's display name
+// resolved inside the caller's transaction.
+func backupViewNamed(tx *gorm.DB, row backupRecord) BackupView {
+	view := backupView(row)
+	view.StorageTargetName = storageTargetName(tx, row.StorageTargetID)
+	return view
 }
 
 // restoreView projects a restore row onto its public view.
@@ -275,7 +313,7 @@ func (s *Service) GetPolicy(ctx context.Context, p authorization.Principal, work
 		if err != nil {
 			return err
 		}
-		view := policyView(row)
+		view := policyView(tx, row)
 		out.Policy = &view
 		return nil
 	})
@@ -326,6 +364,18 @@ func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, wor
 		if err := cronexpr.ValidateMinInterval(input.CronExpr, MinBackupInterval); err != nil {
 			return fmt.Errorf("%w: 定时表达式无效: %v", authorization.ErrInvalid, err)
 		}
+		// The storage target is validated and locked inside this transaction, so
+		// a concurrently deleted or disabled target can never strand a policy.
+		normalizedTargetID := normalizeStorageTargetID(input.StorageTargetID)
+		var targetFacts *storageTargetFacts
+		if normalizedTargetID != nil {
+			facts, err := lockActiveStorageTarget(tx, *normalizedTargetID)
+			if err != nil {
+				return err
+			}
+			targetFacts = &facts
+		}
+		encryptBackups := encryptBackupsForTarget(input.EncryptBackups, targetFacts)
 		var next *time.Time
 		if input.Enabled {
 			if next, err = nextRunAfter(input.CronExpr, time.Now()); err != nil {
@@ -347,6 +397,7 @@ func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, wor
 				ID: id, WorkspaceID: workspaceID, ApplicationID: applicationID,
 				EnvironmentID: slot.EnvironmentID, DeploymentID: deploymentID, Engine: spec.Engine, Enabled: input.Enabled,
 				CronExpr: input.CronExpr, RetentionCount: input.RetentionCount,
+				StorageTargetID: normalizedTargetID, EncryptBackups: encryptBackups,
 				NextRunAt: next, Revision: 1,
 			}
 			if err := tx.Create(&row).Error; err != nil {
@@ -362,6 +413,8 @@ func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, wor
 			row.Enabled = input.Enabled
 			row.CronExpr = input.CronExpr
 			row.RetentionCount = input.RetentionCount
+			row.StorageTargetID = normalizedTargetID
+			row.EncryptBackups = encryptBackups
 			row.NextRunAt = next
 			row.Revision++
 			if err := tx.Save(&row).Error; err != nil {
@@ -371,16 +424,24 @@ func (s *Service) SavePolicy(ctx context.Context, p authorization.Principal, wor
 		if err := audit.RecordWithMetadata(tx, current.UserID, "application.backup.policy.save", "database_backup_policy", row.ID, &workspaceID, &applicationID, map[string]any{"deployment_id": deploymentID}); err != nil {
 			return err
 		}
-		out = policyView(row)
+		out = policyView(tx, row)
 		return nil
 	})
 	return out, err
 }
 
-// CreateBackup queues one manual backup for the application in the
-// specified deployment. Requires runtime:write and a configured object store;
-// at most one backup or restore may be active per deployment.
+// CreateBackup queues one manual backup on the built-in primary store and
+// keeps its pre-1C signature (MCP and server wiring still call it). Requires
+// runtime:write and a configured object store; at most one backup or restore
+// may be active per deployment.
 func (s *Service) CreateBackup(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID string) (BackupView, error) {
+	return s.CreateBackupWithOptions(ctx, p, workspaceID, applicationID, deploymentID, CreateBackupInput{})
+}
+
+// CreateBackupWithOptions queues one manual backup with an explicit storage
+// target and encryption choice. An empty target selects the built-in primary
+// store; REQUIRED-mode targets force encryption on regardless of the choice.
+func (s *Service) CreateBackupWithOptions(ctx context.Context, p authorization.Principal, workspaceID, applicationID, deploymentID string, input CreateBackupInput) (BackupView, error) {
 	var out BackupView
 	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
 		application, _, err := s.access.ApplicationWithScope(tx, current, workspaceID, applicationID, authorization.RuntimeWrite, authscope.ScopeAppConfig)
@@ -396,7 +457,7 @@ func (s *Service) CreateBackup(ctx context.Context, p authorization.Principal, w
 		if !found || !supported {
 			return ErrUnsupported
 		}
-		if s.store == nil {
+		if s.storageTargets == nil {
 			return ErrUnavailable
 		}
 		if _, err := lockApplication(tx, workspaceID, applicationID); err != nil {
@@ -409,6 +470,22 @@ func (s *Service) CreateBackup(ctx context.Context, p authorization.Principal, w
 		if err := rejectIfBusy(tx, applicationID, deploymentID); err != nil {
 			return err
 		}
+		// The storage target is validated and locked inside this transaction,
+		// so a concurrently deleted or disabled target can never strand a run.
+		normalizedTargetID := normalizeStorageTargetID(input.StorageTargetID)
+		var targetFacts *storageTargetFacts
+		if normalizedTargetID != nil {
+			facts, err := lockActiveStorageTarget(tx, *normalizedTargetID)
+			if err != nil {
+				return err
+			}
+			targetFacts = &facts
+		}
+		var encryptBackups bool
+		if input.EncryptBackups != nil {
+			encryptBackups = *input.EncryptBackups
+		}
+		encryptBackups = encryptBackupsForTarget(encryptBackups, targetFacts)
 		// The object key embeds the record id, so the id is reserved from the
 		// identity sequence before the single INSERT (buildsecret precedent).
 		id, err := store.NextID(tx, "database_backups")
@@ -418,7 +495,12 @@ func (s *Service) CreateBackup(ctx context.Context, p authorization.Principal, w
 		row := backupRecord{
 			ID: id, WorkspaceID: workspaceID, ApplicationID: applicationID,
 			EnvironmentID: slot.EnvironmentID, DeploymentID: deploymentID, ClusterID: slot.ClusterID, Engine: spec.Engine,
-			State: StateQueued, ObjectKey: objectKeyFor(workspaceID, applicationID, deploymentID, id, spec.Engine),
+			State:           StateQueued,
+			StorageTargetID: normalizedTargetID,
+			ObjectKey:       objectKeyFor(workspaceID, applicationID, deploymentID, id, spec.Engine),
+			// The encryption envelope is frozen at creation so the pair CHECK
+			// holds from the very first INSERT and history never mutates.
+			IsEncrypted: encryptBackups, EncryptionVersion: encryptionVersionFor(encryptBackups),
 		}
 		if err := tx.Create(&row).Error; err != nil {
 			return err
@@ -426,7 +508,7 @@ func (s *Service) CreateBackup(ctx context.Context, p authorization.Principal, w
 		if err := audit.RecordWithMetadata(tx, current.UserID, "application.backup.create", "database_backup", row.ID, &workspaceID, &applicationID, map[string]any{"deployment_id": deploymentID}); err != nil {
 			return err
 		}
-		out = backupView(row)
+		out = backupViewNamed(tx, row)
 		return nil
 	})
 	return out, err
@@ -463,12 +545,37 @@ func (s *Service) ListBackups(ctx context.Context, p authorization.Principal, wo
 			result.NextCursor = store.NextCursor(scope, rows[bound-1].ID)
 			rows = rows[:bound]
 		}
+		names := storageTargetNames(tx, recordTargetIDs(rows))
 		for _, row := range rows {
-			result.Items = append(result.Items, backupView(row))
+			view := backupView(row)
+			view.StorageTargetName = batchTargetName(names, row.StorageTargetID)
+			result.Items = append(result.Items, view)
 		}
 		return nil
 	})
 	return result, err
+}
+
+// recordTargetIDs collects the frozen storage target ids of backup rows for
+// one batched display-name lookup.
+func recordTargetIDs(rows []backupRecord) []*string {
+	ids := make([]*string, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].StorageTargetID
+	}
+	return ids
+}
+
+// batchTargetName reads one row's display name from the batch lookup, falling
+// back to the raw id when the target row vanished (display only).
+func batchTargetName(names map[string]string, targetID *string) string {
+	if targetID == nil {
+		return names[storage.BuiltinTargetID]
+	}
+	if name := names[*targetID]; name != "" {
+		return name
+	}
+	return *targetID
 }
 
 // DeleteBackup removes one backup payload in the specified deployment
@@ -479,6 +586,7 @@ func (s *Service) DeleteBackup(ctx context.Context, p authorization.Principal, w
 		return authorization.ErrInvalid
 	}
 	var objectKey string
+	var storageTargetID *string
 	var actorID string
 	err := s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.ApplicationWithScope(tx, current, workspaceID, applicationID, authorization.RuntimeWrite, authscope.ScopeAppConfig); err != nil {
@@ -513,6 +621,7 @@ func (s *Service) DeleteBackup(ctx context.Context, p authorization.Principal, w
 			return ErrBusy
 		}
 		objectKey = row.ObjectKey
+		storageTargetID = row.StorageTargetID
 		actorID = current.UserID
 		return tx.Model(&backupRecord{}).Where("id = ?", row.ID).
 			Updates(map[string]any{"state": StateDeleting}).Error
@@ -520,9 +629,16 @@ func (s *Service) DeleteBackup(ctx context.Context, p authorization.Principal, w
 	if err != nil {
 		return err
 	}
-	if objectKey != "" && s.store != nil {
+	if objectKey != "" && s.storageTargets != nil {
+		// Resolve the exact store holding this backup: rows frozen onto an
+		// external (even DISABLED) target must be deleted from that store.
+		resolved, err := s.storageTargets.ResolveForRead(ctx, storageTargetID)
+		if err != nil {
+			return err
+		}
+		defer resolved.Close()
 		// Store.Delete already treats a missing object as success.
-		if err := s.store.Delete(ctx, objectKey); err != nil {
+		if err := resolved.Store.Delete(ctx, objectKey); err != nil {
 			return err
 		}
 	}
@@ -557,7 +673,7 @@ func (s *Service) CreateRestore(ctx context.Context, p authorization.Principal, 
 		if strings.TrimSpace(confirmation) != application.Name {
 			return fmt.Errorf("%w: 恢复确认失败：请输入准确的应用名称以确认覆盖当前数据", authorization.ErrInvalid)
 		}
-		if s.store == nil {
+		if s.storageTargets == nil {
 			return ErrUnavailable
 		}
 		if !store.ValidID(deploymentID) {
@@ -705,7 +821,7 @@ func (s *Service) scheduleOne(ctx context.Context, candidate policyRecord, now t
 			Updates(map[string]any{"last_evaluated_at": now, "next_run_at": next}).Error; err != nil {
 			return err
 		}
-		if app.Status != model.ResourceActive || s.store == nil {
+		if app.Status != model.ResourceActive || s.storageTargets == nil {
 			return nil
 		}
 		if err := rejectIfBusy(tx, row.ApplicationID, row.DeploymentID); err != nil {
@@ -714,6 +830,17 @@ func (s *Service) scheduleOne(ctx context.Context, candidate policyRecord, now t
 			}
 			return err
 		}
+		// The policy's frozen target is re-validated under lock; a deleted or
+		// disabled target skips this run so the sweep keeps advancing.
+		var targetFacts *storageTargetFacts
+		if row.StorageTargetID != nil {
+			facts, err := lockActiveStorageTarget(tx, *row.StorageTargetID)
+			if err != nil {
+				return nil
+			}
+			targetFacts = &facts
+		}
+		encryptBackups := encryptBackupsForTarget(row.EncryptBackups, targetFacts)
 		slot, err := servingTarget(tx, row.WorkspaceID, row.ApplicationID, row.DeploymentID)
 		if err != nil {
 			// Skip when the deployment cannot currently run a backup so the sweep
@@ -732,7 +859,9 @@ func (s *Service) scheduleOne(ctx context.Context, candidate policyRecord, now t
 			ID: id, WorkspaceID: row.WorkspaceID, ApplicationID: row.ApplicationID,
 			EnvironmentID: slot.EnvironmentID, DeploymentID: row.DeploymentID, PolicyID: &policyID, ClusterID: slot.ClusterID,
 			Engine: row.Engine, State: StateQueued,
-			ObjectKey: objectKeyFor(row.WorkspaceID, row.ApplicationID, row.DeploymentID, id, row.Engine),
+			StorageTargetID: row.StorageTargetID,
+			ObjectKey:       objectKeyFor(row.WorkspaceID, row.ApplicationID, row.DeploymentID, id, row.Engine),
+			IsEncrypted:     encryptBackups, EncryptionVersion: encryptionVersionFor(encryptBackups),
 		}
 		if err := tx.Create(&backup).Error; err != nil {
 			return err
@@ -871,15 +1000,22 @@ func (s *Service) buildDispatch(ctx context.Context, task claimedTask, now time.
 		if !supported {
 			return fmt.Errorf("应用模板 %q 未声明数据库备份能力", application.TemplateID)
 		}
-		if s.runtimeConfigs == nil {
-			return errors.New("运行配置服务不可用")
-		}
 		if slot.ClusterID != clusterID || spec.Engine != engine {
 			return authorization.ErrConflict
 		}
-		materialized, err := s.runtimeConfigs.MaterializeForDeploymentSlot(tx, workspaceID, applicationID, slot.EnvironmentID, slot.Slug, slot.RuntimeConfigRevision)
+		// The serving release's frozen environment is authoritative and
+		// fail-closed: its snapshot must be readable, and re-resolving the
+		// current variable state dynamically is forbidden (zero fallback).
+		releaseID, err := strconv.ParseInt(slot.ReleaseID, 10, 64)
+		if err != nil || releaseID <= 0 {
+			return fmt.Errorf("服务版本标识无效: %q", slot.ReleaseID)
+		}
+		if s.frozenReleaseEnvs == nil {
+			return errors.New("冻结发布环境读取器不可用，已拒绝动态回退")
+		}
+		materialized, err := s.frozenReleaseEnvs.ReadFrozenReleaseEnv(tx, releaseID)
 		if err != nil {
-			return fmt.Errorf("物化运行配置失败: %w", err)
+			return fmt.Errorf("读取发布冻结环境失败: %w", err)
 		}
 		token, err := s.signTransferToken(transferClaims{
 			Action:        task.action,
@@ -926,19 +1062,78 @@ func (s *Service) buildDispatch(ctx context.Context, task claimedTask, now time.
 	return dispatch, nil
 }
 
+// backupSucceededEvent builds the desensitized BACKUP_SUCCEEDED outbox
+// event: only ids, engine and state ever leave the row, never credentials.
+func backupSucceededEvent(row backupRecord) notification.Event {
+	return notification.Event{
+		EventType:     notification.EventBackupSucceeded,
+		WorkspaceID:   row.WorkspaceID,
+		ApplicationID: row.ApplicationID,
+		ClusterID:     row.ClusterID,
+		DedupKey:      "backup:" + row.ID + ":succeeded",
+		Title:         "数据库备份成功",
+		Fields: map[string]string{
+			"backup_id":     row.ID,
+			"deployment_id": row.DeploymentID,
+			"engine":        row.Engine,
+			"state":         StateSucceeded,
+		},
+	}
+}
+
+// backupFailedEvent builds the desensitized BACKUP_FAILED outbox event with a
+// bounded error summary.
+func backupFailedEvent(row backupRecord, message string) notification.Event {
+	return notification.Event{
+		EventType:     notification.EventBackupFailed,
+		WorkspaceID:   row.WorkspaceID,
+		ApplicationID: row.ApplicationID,
+		ClusterID:     row.ClusterID,
+		DedupKey:      "backup:" + row.ID + ":failed",
+		Title:         "数据库备份失败",
+		Summary:       truncateMessage(message, 500),
+		Fields: map[string]string{
+			"backup_id":     row.ID,
+			"deployment_id": row.DeploymentID,
+			"engine":        row.Engine,
+			"state":         StateFailed,
+		},
+	}
+}
+
 // failClaimed marks a claimed task FAILED with a bounded reason so it never
-// re-enters the queue. Best-effort: the dispatch loop keeps going.
+// re-enters the queue. Backup failures enqueue a BACKUP_FAILED outbox event
+// inside the same transaction, and only when this caller won the transition
+// (RowsAffected == 1). Errors are logged instead of silently hidden: the
+// dispatch loop keeps going, but the failure stays observable.
 func (s *Service) failClaimed(ctx context.Context, task claimedTask, reason string) {
 	message := truncateMessage(reason, 512)
-	_ = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	recordID := ""
+	if task.action == ActionBackup {
+		recordID = task.backup.ID
+	} else if task.restore != nil {
+		recordID = task.restore.ID
+	}
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := time.Now().UTC()
 		if task.action == ActionBackup {
-			return tx.Model(&backupRecord{}).Where("id = ? AND state = ?", task.backup.ID, StateRunning).
-				Updates(map[string]any{"state": StateFailed, "error_message": message, "finished_at": now}).Error
+			result := tx.Model(&backupRecord{}).Where("id = ? AND state = ?", task.backup.ID, StateRunning).
+				Updates(map[string]any{"state": StateFailed, "error_message": message, "finished_at": now})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return nil // another path already finalized the row
+			}
+			return notification.EnqueueInTx(tx, backupFailedEvent(*task.backup, message))
 		}
-		return tx.Model(&restoreRecord{}).Where("id = ? AND state = ?", task.restore.ID, StateRunning).
-			Updates(map[string]any{"state": StateFailed, "error_message": message, "finished_at": now}).Error
+		result := tx.Model(&restoreRecord{}).Where("id = ? AND state = ?", task.restore.ID, StateRunning).
+			Updates(map[string]any{"state": StateFailed, "error_message": message, "finished_at": now})
+		return result.Error
 	})
+	if err != nil && s.log != nil {
+		s.log.Warn("backup: failed to finalize claimed task", zap.String("record_id", recordID), zap.Error(err))
+	}
 }
 
 // backupTerminalStates are the states that make backup completions
@@ -981,34 +1176,39 @@ func (s *Service) CompleteTask(ctx context.Context, clusterID string, completion
 				return fmt.Errorf("%w: 备份任务不在执行中", authorization.ErrInvalid)
 			}
 			if completion.OK {
-				// UploadTransfer pins size and digest server-side; the worker
-				// report wins when it carries observed values.
-				size := completion.SizeBytes
-				if size == 0 {
-					size = row.SizeBytes
+				// The proxy-side facts pinned by UploadTransfer are
+				// authoritative: the worker report may confirm them but never
+				// replace them, and a backup without both pinned facts is
+				// rejected instead of trusting the worker.
+				if row.SizeBytes <= 0 || row.SHA256 == "" {
+					return fmt.Errorf("%w: 备份负载尚未经代理校验落库", authorization.ErrInvalid)
 				}
-				if size <= 0 {
-					return fmt.Errorf("%w: 备份结果大小必须大于 0", authorization.ErrInvalid)
+				if completion.SizeBytes != 0 && completion.SizeBytes != row.SizeBytes {
+					return fmt.Errorf("%w: 备份大小与代理校验值不一致", authorization.ErrInvalid)
 				}
-				digest := completion.SHA256
-				if digest == "" {
-					digest = row.SHA256
+				if completion.SHA256 != "" && completion.SHA256 != row.SHA256 {
+					return fmt.Errorf("%w: 备份摘要与代理校验值不一致", authorization.ErrInvalid)
 				}
 				if err := tx.Model(&backupRecord{}).Where("id = ?", row.ID).
 					Updates(map[string]any{
-						"state": StateSucceeded, "finished_at": now,
-						"size_bytes": size, "sha256": digest, "error_message": "",
+						"state": StateSucceeded, "finished_at": now, "error_message": "",
 					}).Error; err != nil {
+					return err
+				}
+				if err := notification.EnqueueInTx(tx, backupSucceededEvent(row)); err != nil {
 					return err
 				}
 				pruneWorkspace, pruneApplication, pruneDeploymentID = row.WorkspaceID, row.ApplicationID, row.DeploymentID
 				return nil
 			}
-			return tx.Model(&backupRecord{}).Where("id = ?", row.ID).
+			if err := tx.Model(&backupRecord{}).Where("id = ?", row.ID).
 				Updates(map[string]any{
 					"state": StateFailed, "finished_at": now,
 					"error_message": truncateMessage(completion.Message, 512),
-				}).Error
+				}).Error; err != nil {
+				return err
+			}
+			return notification.EnqueueInTx(tx, backupFailedEvent(row, completion.Message))
 		default:
 			var row restoreRecord
 			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "id = ?", completion.RecordID).Error
@@ -1054,8 +1254,9 @@ func (s *Service) CompleteTask(ctx context.Context, clusterID string, completion
 // errors are swallowed and repaired by the next completion.
 func (s *Service) pruneRetention(ctx context.Context, workspaceID, applicationID, deploymentID string) {
 	type staleItem struct {
-		id  string
-		key string
+		id       string
+		key      string
+		targetID *string
 	}
 	var staleItems []staleItem
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -1083,7 +1284,7 @@ func (s *Service) pruneRetention(ctx context.Context, workspaceID, applicationID
 		staleItems = make([]staleItem, 0, len(rows)-keep)
 		for _, stale := range rows[keep:] {
 			ids = append(ids, stale.ID)
-			staleItems = append(staleItems, staleItem{id: stale.ID, key: stale.ObjectKey})
+			staleItems = append(staleItems, staleItem{id: stale.ID, key: stale.ObjectKey, targetID: stale.StorageTargetID})
 		}
 		return tx.Model(&backupRecord{}).Where("id IN ? AND state = ?", ids, StateSucceeded).
 			Updates(map[string]any{"state": StateDeleting}).Error
@@ -1092,10 +1293,23 @@ func (s *Service) pruneRetention(ctx context.Context, workspaceID, applicationID
 	}
 	deletedIDs := make([]string, 0, len(staleItems))
 	for _, stale := range staleItems {
-		if stale.key != "" && s.store != nil {
-			if err := s.store.Delete(ctx, stale.key); err != nil {
-				continue
+		if stale.key == "" || s.storageTargets == nil {
+			deletedIDs = append(deletedIDs, stale.id)
+			continue
+		}
+		// Resolve the exact store holding the pruned backup: rows frozen onto
+		// an external (even DISABLED) target must be cleaned up there.
+		resolved, err := s.storageTargets.ResolveForRead(ctx, stale.targetID)
+		if err != nil {
+			if s.log != nil {
+				s.log.Warn("backup: retention resolve failed", zap.String("backup_id", stale.id), zap.Error(err))
 			}
+			continue
+		}
+		err = resolved.Store.Delete(ctx, stale.key)
+		resolved.Close()
+		if err != nil {
+			continue
 		}
 		deletedIDs = append(deletedIDs, stale.id)
 	}
@@ -1109,19 +1323,35 @@ func (s *Service) pruneRetention(ctx context.Context, workspaceID, applicationID
 
 // ReconcileStale fails every RUNNING backup or restore that has been running
 // longer than StaleTaskTimeout, so a lost worker can never wedge the
-// application's single-task slot. It returns the number of failed tasks.
+// application's single-task slot. Backup failures enqueue a BACKUP_FAILED
+// outbox event in the same transaction. It returns the number of failed tasks.
 func (s *Service) ReconcileStale(ctx context.Context, now time.Time) (int, error) {
 	cutoff := now.Add(-StaleTaskTimeout)
 	marked := 0
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&backupRecord{}).
+		// Lock each stale backup row (FOR UPDATE) so the failure transition and
+		// its outbox event serialize against concurrent completions.
+		var stale []backupRecord
+		if err := tx.Clauses(clauseLocking).
 			Where("state = ? AND started_at IS NOT NULL AND started_at < ?", StateRunning, cutoff).
-			Updates(map[string]any{"state": StateFailed, "error_message": "任务执行超时", "finished_at": now.UTC()})
-		if result.Error != nil {
-			return result.Error
+			Find(&stale).Error; err != nil {
+			return err
 		}
-		marked += int(result.RowsAffected)
-		result = tx.Model(&restoreRecord{}).
+		for _, row := range stale {
+			result := tx.Model(&backupRecord{}).Where("id = ? AND state = ?", row.ID, StateRunning).
+				Updates(map[string]any{"state": StateFailed, "error_message": "任务执行超时", "finished_at": now.UTC()})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				continue // lost a race with a concurrent completion
+			}
+			marked++
+			if err := notification.EnqueueInTx(tx, backupFailedEvent(row, "任务执行超时")); err != nil {
+				return err
+			}
+		}
+		result := tx.Model(&restoreRecord{}).
 			Where("state = ? AND started_at IS NOT NULL AND started_at < ?", StateRunning, cutoff).
 			Updates(map[string]any{"state": StateFailed, "error_message": "任务执行超时", "finished_at": now.UTC()})
 		if result.Error != nil {

@@ -21,11 +21,12 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/lib/security"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
 // environment wires one isolated real-PostgreSQL schema with the backup
-// service, a seeded catalog and an in-memory object store.
+// service, a seeded catalog and in-memory object stores per storage target.
 type environment struct {
 	db      *gorm.DB
 	service *Service
@@ -36,6 +37,12 @@ type environment struct {
 	root    authorization.Principal
 	viewer  authorization.Principal
 	cluster inventory.ClusterView
+
+	access   *authorization.Access
+	catalog  *catalogdomain.Service
+	box      *security.SecretBox
+	resolver *fakeStorageResolver
+	frozen   *fakeFrozenEnvs
 }
 
 func mustExec(t *testing.T, db *gorm.DB, query string, args ...any) {
@@ -89,8 +96,11 @@ func setup(t *testing.T) environment {
 	}
 	inv := inventory.NewService(db, access, box)
 	configs := runtimeconfigdomain.NewService(db, access, box)
-	memory := testkit.NewMemoryObjectStore()
-	service, err := NewService(Config{DB: db, Access: access, Catalog: catalogs, RuntimeConfigs: configs, Store: memory, Box: box})
+	resolver := newFakeStorageResolver()
+	frozen := newFakeFrozenEnvs(configs)
+	// The builtin target of the resolver IS the store the tests assert on.
+	memory := resolver.builtin
+	service, err := NewService(Config{DB: db, Access: access, Catalog: catalogs, RuntimeConfigs: configs, Store: memory, Box: box, StorageTargets: resolver, FrozenReleaseEnvs: frozen, Log: zap.NewNop()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +110,8 @@ func setup(t *testing.T) environment {
 	}
 	env := environment{db: db, service: service, noStore: noStore, configs: configs, inv: inv, memory: memory,
 		root:   authorization.Principal{UserID: "101", AuthVersion: 1},
-		viewer: authorization.Principal{UserID: "103", AuthVersion: 1}}
+		viewer: authorization.Principal{UserID: "103", AuthVersion: 1},
+		access: access, catalog: catalogs, box: box, resolver: resolver, frozen: frozen}
 	env.cluster, err = inv.CreateCluster(ctx, env.root, inventory.ClusterInput{Name: "集群", WorkerID: "worker-one", Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
