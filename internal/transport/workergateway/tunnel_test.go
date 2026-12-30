@@ -1,0 +1,297 @@
+package workergateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	goredis "github.com/redis/go-redis/v9"
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/lib/security"
+)
+
+func newTestSecretBox(t *testing.T) *security.SecretBox {
+	t.Helper()
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	box, err := security.NewSecretBox(base64.StdEncoding.EncodeToString(key))
+	if err != nil {
+		t.Fatalf("NewSecretBox: %v", err)
+	}
+	return box
+}
+
+func newTunnelTestRedis(t *testing.T) *goredis.Client {
+	t.Helper()
+	addr := os.Getenv("TEST_REDIS_ADDR")
+	if addr == "" {
+		t.Skip("TEST_REDIS_ADDR not set")
+	}
+	client := goredis.NewClient(&goredis.Options{Addr: addr})
+	t.Cleanup(func() { _ = client.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := client.Ping(ctx).Err(); err != nil {
+		t.Fatalf("TEST_REDIS_ADDR unreachable: %v", err)
+	}
+	return client
+}
+
+func TestTunnelSingleReplicaInProcess(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gw := &Gateway{
+		sessions: map[string]*session{
+			"cluster-local": {
+				ctx:   ctx,
+				queue: make(chan *platformv1.ControlEnvelope, 16),
+			},
+		},
+	}
+
+	gotOut := make(chan *platformv1.WorkerTunnelOutput, 1)
+	gw.SetTunnelOutputHandler(func(out *platformv1.WorkerTunnelOutput) error {
+		gotOut <- out
+		return nil
+	})
+
+	if err := gw.OpenTunnel(ctx, "cluster-local", &platformv1.WorkerTunnelCommand{
+		SessionId:  "tun-local-1",
+		Kind:       tunnelKindOpen,
+		TargetPort: 8080,
+	}); err != nil {
+		t.Fatalf("OpenTunnel: %v", err)
+	}
+	if err := gw.SendTunnelFrame(ctx, "cluster-local", "tun-local-1", []byte("abc")); err != nil {
+		t.Fatalf("SendTunnelFrame: %v", err)
+	}
+	if err := gw.CloseTunnel(ctx, "cluster-local", "tun-local-1"); err != nil {
+		t.Fatalf("CloseTunnel: %v", err)
+	}
+
+	s := gw.sessions["cluster-local"]
+	if len(s.queue) != 3 {
+		t.Fatalf("expected 3 queued envelopes, got %d", len(s.queue))
+	}
+	if (<-s.queue).GetTunnelCommand().GetKind() != tunnelKindOpen {
+		t.Fatal("expected OPEN")
+	}
+	if !bytes.Equal((<-s.queue).GetTunnelCommand().GetFrame(), []byte("abc")) {
+		t.Fatal("expected FRAME payload")
+	}
+	if (<-s.queue).GetTunnelCommand().GetKind() != tunnelKindClose {
+		t.Fatal("expected CLOSE")
+	}
+
+	if err := gw.HandleTunnelOutput(&platformv1.WorkerTunnelOutput{SessionId: "tun-local-1", Kind: tunnelKindOpened}); err != nil {
+		t.Fatalf("HandleTunnelOutput: %v", err)
+	}
+	if (<-gotOut).Kind != tunnelKindOpened {
+		t.Fatal("expected OPENED output")
+	}
+}
+
+func TestTunnelRedisRelayFailsClosedWithoutProtector(t *testing.T) {
+	redisClient := newTunnelTestRedis(t)
+	gw := &Gateway{
+		config:   Config{Redis: redisClient, ServerID: "gw-noprot"},
+		sessions: map[string]*session{},
+	}
+	err := gw.OpenTunnel(context.Background(), "cluster-remote", &platformv1.WorkerTunnelCommand{
+		SessionId:  "tun-noprot",
+		Kind:       tunnelKindOpen,
+		TargetPort: 8080,
+	})
+	if !errors.Is(err, ErrTunnelKeyProtectorRequired) {
+		t.Fatalf("got err %v, want ErrTunnelKeyProtectorRequired", err)
+	}
+}
+
+func TestTunnelRedisRelayEncryptedOrderedAndTamperProof(t *testing.T) {
+	redisClient := newTunnelTestRedis(t)
+	box := newTestSecretBox(t)
+	protector := SecretBoxKeyProtector(box)
+
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+	clusterID := "cluster-tun-" + tag
+	sessionID := "tun-redis-" + tag
+	plaintextSecret := []byte("TOP-SECRET-TUNNEL-PLAINTEXT-" + tag)
+
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	defer workerCancel()
+
+	workerQueue := make(chan *platformv1.ControlEnvelope, 32)
+	gwWorker := &Gateway{
+		config: Config{Redis: redisClient, ServerID: "gw-worker-" + tag},
+		sessions: map[string]*session{
+			clusterID: {ctx: workerCtx, queue: workerQueue},
+		},
+	}
+	gwWorker.SetTunnelKeyProtector(protector)
+
+	gwClient := &Gateway{
+		config:   Config{Redis: redisClient, ServerID: "gw-client-" + tag},
+		sessions: map[string]*session{},
+	}
+	gwClient.SetTunnelKeyProtector(protector)
+
+	clientOutputs := make(chan *platformv1.WorkerTunnelOutput, 32)
+	gwClient.SetTunnelOutputHandler(func(out *platformv1.WorkerTunnelOutput) error {
+		clientOutputs <- out
+		return nil
+	})
+
+	if err := gwWorker.StartTunnelRelayConsumer(workerCtx, clusterID); err != nil {
+		t.Fatalf("StartTunnelRelayConsumer: %v", err)
+	}
+	t.Cleanup(func() {
+		gwClient.teardownClientRelay(sessionID, true)
+		gwWorker.teardownWorkerRelay(sessionID)
+	})
+
+	if err := gwClient.OpenTunnel(context.Background(), clusterID, &platformv1.WorkerTunnelCommand{
+		SessionId:   sessionID,
+		Kind:        tunnelKindOpen,
+		WorkspaceId: "ws-1",
+		TargetPort:  5432,
+	}); err != nil {
+		t.Fatalf("OpenTunnel: %v", err)
+	}
+
+	// Send ordered frames containing recognizable plaintext.
+	for i := 1; i <= 3; i++ {
+		payload := append([]byte(nil), plaintextSecret...)
+		payload = append(payload, byte('0'+i))
+		if err := gwClient.SendTunnelFrame(context.Background(), clusterID, sessionID, payload); err != nil {
+			t.Fatalf("SendTunnelFrame(%d): %v", i, err)
+		}
+	}
+
+	// Verify raw Redis stream entries NEVER contain plaintext bytes.
+	entries, err := redisClient.XRange(context.Background(), tunnelC2WStreamKey(sessionID), "-", "+").Result()
+	if err != nil || len(entries) != 4 {
+		t.Fatalf("expected 4 encrypted C2W stream entries, got %d (err=%v)", len(entries), err)
+	}
+	for _, entry := range entries {
+		raw := fmt.Sprintf("%v", entry.Values)
+		if strings.Contains(raw, string(plaintextSecret)) {
+			t.Fatalf("Redis stream leaked plaintext bytes: %s", raw)
+		}
+	}
+
+	// Worker replica must receive OPEN + 3 frames strictly in order.
+	expectCmd := func(wantKind string, wantPayload []byte) {
+		t.Helper()
+		select {
+		case env := <-workerQueue:
+			cmd := env.GetTunnelCommand()
+			if cmd == nil || cmd.Kind != wantKind {
+				t.Fatalf("got cmd %+v, want kind %s", cmd, wantKind)
+			}
+			if wantPayload != nil && !bytes.Equal(cmd.Frame, wantPayload) {
+				t.Fatalf("payload mismatch: got %q want %q", cmd.Frame, wantPayload)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for %s", wantKind)
+		}
+	}
+	expectCmd(tunnelKindOpen, nil)
+	for i := 1; i <= 3; i++ {
+		want := append(append([]byte(nil), plaintextSecret...), byte('0'+i))
+		expectCmd(tunnelKindFrame, want)
+	}
+
+	// Worker sends OPENED + 2 ordered output frames back to client replica.
+	if err := gwWorker.HandleTunnelOutput(&platformv1.WorkerTunnelOutput{SessionId: sessionID, Kind: tunnelKindOpened}); err != nil {
+		t.Fatalf("HandleTunnelOutput OPENED: %v", err)
+	}
+	for i := 1; i <= 2; i++ {
+		payload := append(append([]byte(nil), plaintextSecret...), byte('A'+i-1))
+		if err := gwWorker.HandleTunnelOutput(&platformv1.WorkerTunnelOutput{SessionId: sessionID, Kind: tunnelKindFrame, Frame: payload}); err != nil {
+			t.Fatalf("HandleTunnelOutput FRAME %d: %v", i, err)
+		}
+	}
+
+	expectOut := func(wantKind string, wantPayload []byte) {
+		t.Helper()
+		select {
+		case out := <-clientOutputs:
+			if out.Kind != wantKind {
+				t.Fatalf("got output kind %s, want %s (err=%s)", out.Kind, wantKind, out.ErrorCode)
+			}
+			if wantPayload != nil && !bytes.Equal(out.Frame, wantPayload) {
+				t.Fatalf("output payload mismatch: got %q want %q", out.Frame, wantPayload)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for output %s", wantKind)
+		}
+	}
+	expectOut(tunnelKindOpened, nil)
+	expectOut(tunnelKindFrame, append(append([]byte(nil), plaintextSecret...), 'A'))
+	expectOut(tunnelKindFrame, append(append([]byte(nil), plaintextSecret...), 'B'))
+
+	// Inject tampered ciphertext into W2C stream; client replica must fail closed!
+	if err := redisClient.XAdd(context.Background(), &goredis.XAddArgs{
+		Stream: tunnelW2CStreamKey(sessionID),
+		Values: map[string]any{
+			"dir": fmt.Sprintf("%d", tunnelDirW2C),
+			"seq": "4",
+			"ct":  "AAAAdGFtcGVyZWQ=",
+		},
+	}).Err(); err != nil {
+		t.Fatalf("inject tampered entry: %v", err)
+	}
+
+	select {
+	case out := <-clientOutputs:
+		if out.Kind != tunnelKindError || out.ErrorCode != "INTEGRITY_ERROR" {
+			t.Fatalf("expected INTEGRITY_ERROR on tampered ciphertext, got %+v", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for tamper failure")
+	}
+}
+
+func TestTunnelRelayCipherRejectsOutOfOrder(t *testing.T) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 7)
+	}
+	sender, err := newTunnelRelayCipher("tun-seq", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := newTunnelRelayCipher("tun-seq", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ct1, _ := sender.encrypt(tunnelDirC2W, []byte("one"))
+	seq2, ct2, _ := sender.encrypt(tunnelDirC2W, []byte("two"))
+
+	// Presenting seq 2 before seq 1 must fail closed.
+	if _, err := receiver.decryptEntry(tunnelDirC2W, map[string]any{
+		"dir": fmt.Sprintf("%d", tunnelDirC2W),
+		"seq": fmt.Sprintf("%d", seq2),
+		"ct":  ct2,
+	}); !errors.Is(err, ErrTunnelRelayIntegrity) {
+		t.Fatalf("expected ErrTunnelRelayIntegrity for out-of-order seq, got %v", err)
+	}
+
+	// seq 1 still succeeds because recvSeq was not advanced on rejection.
+	plain, err := receiver.decryptEntry(tunnelDirC2W, map[string]any{
+		"dir": fmt.Sprintf("%d", tunnelDirC2W),
+		"seq": "1",
+		"ct":  ct1,
+	})
+	if err != nil || string(plain) != "one" {
+		t.Fatalf("expected seq 1 decrypt to succeed, got %q err=%v", plain, err)
+	}
+}
