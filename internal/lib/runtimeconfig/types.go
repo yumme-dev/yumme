@@ -4,9 +4,10 @@ package runtimeconfig
 import "time"
 
 const (
-	TypeHTTP   = "HTTP"
-	TypeTCP    = "TCP"
-	TypeWorker = "WORKER"
+	TypeHTTP    = "HTTP"
+	TypeTCP     = "TCP"
+	TypeWorker  = "WORKER"
+	TypeCronJob = "CRONJOB"
 )
 
 // Replica count bounds shared by the runtime config contract, the API layer
@@ -31,6 +32,30 @@ func EffectiveReplicas(n int32) int32 {
 type ExtraPort struct {
 	Name string `json:"name"`
 	Port int32  `json:"port"`
+}
+
+// PreDeployHook optionally runs a one-off pre-deployment job (built from the
+// release image and config) before the workload rollout. It never applies to
+// CRONJOB workloads.
+type PreDeployHook struct {
+	Command        []string `json:"command"`
+	Args           []string `json:"args,omitempty"`
+	TimeoutSeconds int32    `json:"timeoutSeconds,omitempty"`
+	WorkingDir     string   `json:"workingDir,omitempty"`
+}
+
+// CronSchedule configures the Kubernetes CronJob for CRONJOB workloads.
+// ConcurrencyPolicy is one of "Allow", "Forbid", "Replace" (empty normalizes
+// to "Forbid").
+type CronSchedule struct {
+	Schedule                   string `json:"schedule"`
+	TimeZone                   string `json:"timeZone,omitempty"`
+	ConcurrencyPolicy          string `json:"concurrencyPolicy,omitempty"`
+	Suspended                  bool   `json:"suspended,omitempty"`
+	ActiveDeadlineSeconds      int64  `json:"activeDeadlineSeconds,omitempty"`
+	StartingDeadlineSeconds    int64  `json:"startingDeadlineSeconds,omitempty"`
+	SuccessfulJobsHistoryLimit int32  `json:"successfulJobsHistoryLimit,omitempty"`
+	FailedJobsHistoryLimit     int32  `json:"failedJobsHistoryLimit,omitempty"`
 }
 
 type Resources struct {
@@ -119,6 +144,8 @@ type Input struct {
 	Volumes          []Volume        `json:"volumes"`
 	Domains          []string        `json:"domains"`
 	ExtraPorts       []ExtraPort     `json:"extraPorts,omitempty"`
+	PreDeployHook    *PreDeployHook  `json:"preDeployHook,omitempty"`
+	Cron             *CronSchedule   `json:"cron,omitempty"`
 	Resources        Resources       `json:"resources"`
 	Replicas         int32           `json:"replicas,omitempty"`
 	Confirmed        bool            `json:"confirmed"`
@@ -131,22 +158,24 @@ type View struct {
 	ApplicationID string `json:"applicationId"`
 	// DeploymentName is the deployment slot this revision belongs to (the
 	// built-in "default" slot for legacy single-slot applications).
-	DeploymentName string       `json:"deploymentName,omitempty"`
-	Revision       int64        `json:"revision"`
-	Confirmed      bool         `json:"confirmed"`
-	Type           string       `json:"type"`
-	Port           int32        `json:"port"`
-	Probe          Probe        `json:"probe"`
-	Command        []string     `json:"command"`
-	Args           []string     `json:"args"`
-	Variables      []Variable   `json:"variables"`
-	Files          []ConfigFile `json:"files"`
-	Volumes        []Volume     `json:"volumes"`
-	Domains        []string     `json:"domains"`
-	ExtraPorts     []ExtraPort  `json:"extraPorts,omitempty"`
-	Resources      Resources    `json:"resources"`
-	Replicas       int32        `json:"replicas,omitempty"`
-	CreatedAt      time.Time    `json:"createdAt"`
+	DeploymentName string         `json:"deploymentName,omitempty"`
+	Revision       int64          `json:"revision"`
+	Confirmed      bool           `json:"confirmed"`
+	Type           string         `json:"type"`
+	Port           int32          `json:"port"`
+	Probe          Probe          `json:"probe"`
+	Command        []string       `json:"command"`
+	Args           []string       `json:"args"`
+	Variables      []Variable     `json:"variables"`
+	Files          []ConfigFile   `json:"files"`
+	Volumes        []Volume       `json:"volumes"`
+	Domains        []string       `json:"domains"`
+	ExtraPorts     []ExtraPort    `json:"extraPorts,omitempty"`
+	PreDeployHook  *PreDeployHook `json:"preDeployHook,omitempty"`
+	Cron           *CronSchedule  `json:"cron,omitempty"`
+	Resources      Resources      `json:"resources"`
+	Replicas       int32          `json:"replicas,omitempty"`
+	CreatedAt      time.Time      `json:"createdAt"`
 }
 
 // Materialized 仅供已授权 worker 调度服务使用，不可作为浏览器/CLI/MCP DTO 返回。

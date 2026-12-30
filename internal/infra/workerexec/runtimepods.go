@@ -67,6 +67,11 @@ func ListRuntimePods(ctx context.Context, client kubernetes.Interface, hub *metr
 	}
 
 	pods := slices.Clone(podList.Items)
+	// Pre-deploy hook pods are auxiliary workloads: they are never listed as
+	// runtime pods (app and cronjob pods stay listed).
+	pods = slices.DeleteFunc(pods, func(pod corev1.Pod) bool {
+		return pod.Labels[kube.LabelWorkloadRole] == kube.WorkloadRoleHook
+	})
 	slices.SortFunc(pods, compareRuntimePods)
 	if len(pods) > workerprotocol.RuntimePodLimit {
 		pods = pods[:workerprotocol.RuntimePodLimit]
@@ -531,6 +536,12 @@ func RestartRuntimePod(ctx context.Context, client kubernetes.Interface, req *pl
 		resp.ErrorCode = "FORBIDDEN"
 		return resp
 	}
+	// Aux workload isolation: pre-deploy hook pods, cron pods, and any
+	// Job-owned pod are never restartable from the console.
+	if restartForbiddenPod(pod) {
+		resp.ErrorCode = "FORBIDDEN"
+		return resp
+	}
 	if req.PodUid != "" && string(pod.UID) != req.PodUid {
 		resp.ErrorCode = "CONFLICT"
 		resp.Message = "pod UID has changed"
@@ -567,6 +578,25 @@ func allowedRuntimePodNamespace(namespace string) bool {
 		return false
 	}
 	return workerprotocol.ValidKubeObjectName(namespace)
+}
+
+// restartForbiddenPod denies restarts for auxiliary workloads: pre-deploy
+// hook pods, cron pods, and any Job-owned pod (including legacy Job-owned
+// pods without a workload-role label).
+func restartForbiddenPod(pod *corev1.Pod) bool {
+	if pod == nil {
+		return true
+	}
+	switch pod.Labels[kube.LabelWorkloadRole] {
+	case kube.WorkloadRoleHook, kube.WorkloadRoleCron:
+		return true
+	}
+	for _, owner := range pod.OwnerReferences {
+		if owner.Kind == "Job" {
+			return true
+		}
+	}
+	return false
 }
 
 // podMatchesOwnership verifies the pod carries the exact managed ownership

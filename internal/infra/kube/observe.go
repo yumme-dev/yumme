@@ -122,7 +122,15 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 			e.Reasons = append(e.Reasons, "deployment快照指纹与命令不一致: 部署注解="+d.Spec.Template.Annotations[annotationSnapshot]+" 计算="+fingerprint(c.Release))
 		}
 	}
-	selector := metav1.ListOptions{LabelSelector: labels.SelectorFromSet(labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName)).String()}
+	// Pods and ReplicaSets are listed with the deployed selector so Hook Pods
+	// and CronJob Pods never appear as orphan Deployment pods. A deployment
+	// without an explicit selector falls back to the app-role ownership set;
+	// hook/cron role pods are skipped again in the loop for legacy selectors.
+	workloadSelector := copyLabels(d.Spec.Selector.MatchLabels)
+	if len(workloadSelector) == 0 {
+		workloadSelector = labelsForWorkload(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.EffectiveDeploymentName(), WorkloadRoleApp)
+	}
+	selector := metav1.ListOptions{LabelSelector: labels.SelectorFromSet(workloadSelector).String()}
 	replicasets, err := a.client.AppsV1().ReplicaSets(ns).List(ctx, selector)
 	if err != nil {
 		return e, err
@@ -148,6 +156,14 @@ func (r *Runtime) Observe(ctx context.Context, c RuntimeChange, runtimeType stri
 	activeCount := 0
 	for i := range pods.Items {
 		p := &pods.Items[i]
+		// Pre-deploy hook pods and cron pods carry the same ownership labels
+		// but a different workload role: they are never Deployment pods and
+		// must not break convergence evidence. Skipped before the ownership
+		// check so legacy selectors that still match them stay harmless.
+		switch p.Labels[LabelWorkloadRole] {
+		case WorkloadRoleHook, WorkloadRoleCron:
+			continue
+		}
 		if err := owns(p, labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName), ""); err != nil {
 			return e, fmt.Errorf("%w: pod %s", err, p.Name)
 		}
