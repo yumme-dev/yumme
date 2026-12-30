@@ -27,3 +27,5 @@ description: 在 Yumme 中设计、修改或评审后端 API、业务领域、�
 ## 实例配置分层
 
 新增、修改、删除或评审配置项时，加载 [yumme-config](../yumme-config/SKILL.md)。先确定配置归属和实际消费者，再实现维护方启动配置或全局管理员可即时修改的运行时策略。
+
+- 出口访问统一使用 `internal/lib/netguard`；OpenAPI 使用 `internal/lib/openapi`，平台操作与隧道分别使用现有 `platformops`、`tunnel` 相关包。新增接口检查 MCP、OpenAPI 的适用边界，2FA 与连接明文排除 MCP，worker 网关排除 OpenAPI。

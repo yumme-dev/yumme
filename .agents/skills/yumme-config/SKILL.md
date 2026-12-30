@@ -19,3 +19,5 @@ description: 在 Yumme 新增、修改、删除或评审配置项时使用。适
 2. 运行时策略使用共享数据库统一 `settings` 表按作用域与配置键逐行存储（`(scope_type, scope_id, setting_key)` 唯一键、`value`、`revision`）：`INSTANCE` 行固定 `scope_id = 0`；后续需要下放工作空间配置时，`WORKSPACE` 行以 `scope_id = workspaces.id` 稀疏保存覆盖项（删除即恢复跟随全局），并由配置注册表显式声明合并规则（`INSTANCE_ONLY` 仅实例级 / `WORKSPACE_OVERRIDE` 空间覆盖全局 / `CLAMP_MAX` 空间不超过全局上限）。实例策略经 `store.ReadInstancePolicy` 读取，多层继承经 `store.ResolveScopedSettings` 合并为类型化结果（领域/接口层维持强类型契约）。只在行不存在时采用默认值，读取失败或值损坏时不得放宽权限。不要增加启动覆盖、引导种子、进程内配置快照或透传无类型 JSON 对象。
 3. 服务端检查权限、范围和并发版本，更新与审计同事务。密钥加密保存，响应和审计不得泄露明文。同步 Web、Connect、MCP 的适用入口，核对查看、修改、启停、撤销和审计。保留管理员恢复访问的路径。
 4. 在真正执行操作时读取策略。说明对已签发凭据、进行中任务和下次后台执行的影响。覆盖默认值、非法输入、越权、并发冲突、跨请求生效、重启持久化及相关消费者。按涉及领域加载仓库技能，更新产品和技术文档，执行仓库验证门禁。
+
+- 出口私网例外是维护方启动配置：`outbound-allow-private-cidrs`、`outbound-allow-hosts` 按用途隔离；worker 的 `ingress-namespace`、`ingress-pod-selector`、`disable-network-policy` 控制入站策略。镜像仓库及其 `cache_mode` 由全局管理员管理，应用不能选择输出仓库。

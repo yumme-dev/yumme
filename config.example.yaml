@@ -20,6 +20,11 @@ worker-addr: "127.0.0.1:8443"        # worker mTLS 网关
 # 只列反向代理自身的地址（单机写 /32 或 /128），不要写客户端所在的网段；前缀长度 0 会被拒绝。
 # trusted-proxy-cidrs: ["10.0.1.5/32"]
 
+# ---- 出口私网例外（按用途隔离，默认不放行私网） ----
+# outbound-allow-private-cidrs: ["storage=10.0.0.0/8"]
+# outbound-allow-hosts: ["smtp=.mail.internal"]
+# 用途支持 storage、notification、smtp、registry；修改后需重启。
+
 # ---- 实例主密钥（Base64 编码的 32 字节随机值，推荐通过 MASTER_KEY 注入） ----
 # 所有副本必须使用同一主密钥。请单独安全备份，恢复数据库时必须使用原值。
 # 会话、CSRF 和 OAuth 密钥按用途自动派生。
