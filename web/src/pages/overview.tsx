@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { toast } from "sonner";
 import { Link, useParams } from "@tanstack/react-router";
 import { Activity, ArrowRight, Eye, Hammer, LoaderCircle, Rocket, SlidersHorizontal, Terminal, UploadCloud } from "lucide-react";
 import type { Application, ApplicationDeployment, ApplicationEnvironment } from "../gen/platform/v1/resources_pb";
@@ -35,6 +36,7 @@ function prefixedIdDisplay(prefix: string, id: string): string | undefined {
 
 export function ApplicationOverview() {
   const app = useApplication();
+  const [triggeringCron, setTriggeringCron] = useState(false);
   const { activeEnvironment, activeEnvironmentId, loading: envLoading } = useApplicationEnvironment();
   const { activeDeployment, activeDeploymentName, deployments, loading: deployLoading } = useApplicationDeployment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
@@ -53,7 +55,7 @@ export function ApplicationOverview() {
       applicationId: app.id,
       environmentId: activeEnvironmentId,
       deploymentName: activeDeploymentName,
-      limit: 1,
+      limit: 100,
     },
     { enabled: can(app, "deployment:read"), refetchInterval: 5000 },
   );
@@ -71,6 +73,7 @@ export function ApplicationOverview() {
   const latestBuild = builds.data?.builds[0];
   const latestRelease = releases.data?.deployments[0];
   const status = runtime.data?.status;
+  const servingRelease = releases.data?.deployments.find((item) => item.release?.id === status?.servingReleaseId)?.release;
   const summary = app.summary;
   const servingConfigRev =
     activeDeployment || activeEnvironment
@@ -107,6 +110,16 @@ export function ApplicationOverview() {
 
   return (
     <div className="stack">
+      {servingRelease?.placement?.runtimeType === "CRONJOB" && status?.servingReleaseId && can(app, "deployment:write") && (
+        <Button disabled={triggeringCron} onClick={async () => {
+          setTriggeringCron(true);
+          try {
+            await platform.deployments.triggerCronJob({ workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId, deploymentName: activeDeploymentName, idempotencyKey: crypto.randomUUID() });
+            toast.success("已触发定时任务执行。");
+            await runtime.refetch();
+          } catch (reason) { toast.error(errorMessage(reason)); } finally { setTriggeringCron(false); }
+        }}>立即触发</Button>
+      )}
       {needsConfirmation && (
         <Notice tone="warning">
           <div className="flex flex-wrap items-center justify-between gap-3">

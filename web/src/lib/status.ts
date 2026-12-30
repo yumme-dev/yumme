@@ -57,6 +57,8 @@ export function runtimeTypeLabel(type?: string): string {
       return "内网服务";
     case "WORKER":
       return "后台进程";
+    case "CRONJOB":
+      return "定时任务";
     default:
       return "未配置形态";
   }
@@ -259,6 +261,29 @@ export function auditResultMeta(result?: string): StatusMeta {
 }
 
 const auditActionMap: Record<string, string> = {
+  "account.totp.setup.begin": "开始设置双重认证",
+  "account.totp.enable": "启用双重认证",
+  "account.totp.disable": "停用双重认证",
+  "instance.user.totp.reset": "重置用户双重认证",
+  "instance.admin.totp.reset": "重置管理员双重认证",
+  "notification.channel.create": "创建通知渠道",
+  "notification.channel.update": "更新通知渠道",
+  "notification.channel.delete": "删除通知渠道",
+  "notification.channel.test": "测试通知渠道",
+  "storage.target.create": "创建备份存储",
+  "storage.target.update": "更新备份存储",
+  "storage.target.delete": "删除备份存储",
+  "storage.target.test": "测试备份存储",
+  "instance.shared_variable.upsert": "保存实例共享变量",
+  "instance.shared_variable.delete": "删除实例共享变量",
+  "workspace.shared_variable.upsert": "保存空间共享变量",
+  "workspace.shared_variable.delete": "删除空间共享变量",
+  "instance.registry.delete": "删除输出仓库",
+  "application.cronjob.trigger": "触发定时任务",
+  "tunnel.opened": "打开隧道",
+  "tunnel.denied": "拒绝隧道",
+  "tunnel.closed": "关闭隧道",
+
   "account.login": "登录控制台",
   "account.logout": "退出登录",
   "account.activate": "激活账户",
@@ -413,6 +438,11 @@ export function auditActionLabel(action: string): string {
 }
 
 const auditObjectTypeMap: Record<string, string> = {
+  notification_channel: "通知渠道",
+  storage_target: "备份存储",
+  shared_variable: "共享变量",
+  deployment: "部署",
+  tunnel: "隧道",
   user: "用户",
   access_token: "访问令牌",
   workspace: "工作空间",

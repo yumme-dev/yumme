@@ -157,6 +157,7 @@ export function DeploymentsPage() {
   // Mount the lazy xterm.js terminal only after first activation, then keep it alive across tab switches.
   const [terminalVisited, setTerminalVisited] = useState(() => search.tab === "terminal");
   const [pollingStatus, setPollingStatus] = useState(false);
+  const [triggeringCron, setTriggeringCron] = useState(false);
   const [expandActiveSignal, setExpandActiveSignal] = useState(0);
   // Shared single-pod context for Logs and Terminal; seeded from URL and reset on scope switch.
   const [focusedPodName, setFocusedPodName] = useState(() => search.pod ?? "");
@@ -198,6 +199,8 @@ export function DeploymentsPage() {
     { enabled: can(app, "runtime:read"), refetchInterval: pollingStatus ? 5000 : false },
   );
   const statusData = status.data?.status;
+  const releasesForRuntime = useRPC(DeploymentService.method.listDeployments, { workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId, deploymentName: activeDeploymentName, limit: 100 }, { enabled: can(app, "deployment:read") && Boolean(statusData?.servingReleaseId) });
+  const servingRuntimeType = releasesForRuntime.data?.deployments.find((item) => item.release?.id === statusData?.servingReleaseId)?.release?.placement?.runtimeType;
   const shouldPollStatus = Boolean(
     statusData &&
       (statusData.observedGeneration !== statusData.generation ||
@@ -384,11 +387,22 @@ export function DeploymentsPage() {
   return (
     <div className="stack">
       {deploySubNav(app, workspaceSlug, "observation", contextSearchParams(activeEnvironment, activeDeploymentName))}
+      {servingRuntimeType === "CRONJOB" && statusData?.servingReleaseId && can(app, "deployment:write") && (
+        <Button disabled={triggeringCron} onClick={async () => {
+          setTriggeringCron(true);
+          try {
+            await platform.deployments.triggerCronJob({ workspaceId: app.workspaceId, applicationId: app.id, environmentId: activeEnvironmentId, deploymentName: activeDeploymentName, idempotencyKey: crypto.randomUUID() });
+            toast.success("已触发定时任务执行。");
+            await status.refetch();
+          } catch (reason) { toast.error(errorMessage(reason)); } finally { setTriggeringCron(false); }
+        }}>立即触发</Button>
+      )}
 
       {can(app, "runtime:read") ? (
         <>
           <DeploymentsPodTable
             deployments={deployments}
+            activeRuntimeType={servingRuntimeType}
             activeDeploymentName={activeDeploymentName}
             onSelectDeployment={setDeploymentName}
             activeStatus={statusData}

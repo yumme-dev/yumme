@@ -110,6 +110,7 @@ export function CommandPalette({
       list.push(
         { id: "ws-settings", group: "工作空间管理", label: "空间设置", keywords: "workspace settings 工作空间 空间设置", icon: Settings2, onSelect: () => go("/w/$workspaceSlug/manage/settings", wsParams) },
         { id: "ws-members", group: "工作空间管理", label: "空间成员与角色", keywords: "workspace members roles 成员 角色", icon: UserRound, onSelect: () => go("/w/$workspaceSlug/manage/members", wsParams) },
+        { id: "ws-variables", group: "工作空间管理", label: "共享变量", icon: Settings2, onSelect: () => go("/w/$workspaceSlug/manage/variables", wsParams) },
         { id: "ws-audit", group: "工作空间管理", label: "空间审计", keywords: "workspace audit 审计", icon: Shield, onSelect: () => go("/w/$workspaceSlug/manage/audit", wsParams) },
       );
     }
@@ -149,6 +150,10 @@ export function CommandPalette({
     if (user.instanceAdmin) {
       list.push(
         { id: "plat-ws", group: "全局管理", label: "全局管理 · 工作空间", icon: Shield, onSelect: () => go("/platform/workspaces") },
+        { id: "plat-variables", group: "全局管理", label: "全局管理 · 共享变量", icon: Shield, onSelect: () => go("/platform/variables") },
+        { id: "plat-storage", group: "全局管理", label: "全局管理 · 备份存储", icon: Shield, onSelect: () => go("/platform/storage") },
+        { id: "plat-notifications", group: "全局管理", label: "全局管理 · 通知中心", icon: Shield, onSelect: () => go("/platform/notifications") },
+        { id: "plat-api-docs", group: "全局管理", label: "全局管理 · API 文档", icon: Shield, onSelect: () => go("/platform/api-docs") },
         { id: "plat-users", group: "全局管理", label: "全局管理 · 用户与安全", icon: Shield, onSelect: () => go("/platform/users") },
         { id: "plat-clusters", group: "全局管理", label: "全局管理 · 集群管理与集群节点", icon: Shield, onSelect: () => go("/platform/clusters") },
         { id: "plat-reg", group: "全局管理", label: "全局管理 · 输出仓库", icon: Shield, onSelect: () => go("/platform/registries") },
