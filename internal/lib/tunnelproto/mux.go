@@ -110,7 +110,11 @@ func localStreamIDSeed(direction uint8) uint32 {
 
 // remoteStreamParityOK reports whether id carries the parity that remote
 // initiators must use for this endpoint (opposite of the local parity).
+// StreamID 0 is reserved and always rejected.
 func (m *Mux) remoteStreamParityOK(id uint32) bool {
+	if id == 0 {
+		return false
+	}
 	localOdd := m.direction == DirectionClientToWorker
 	return isEven(id) == localOdd // remote parity is the opposite of local
 }
@@ -172,6 +176,9 @@ func (m *Mux) Receive(frameBytes []byte) error {
 	}
 	if frame.Direction != m.peerDirection {
 		return fmt.Errorf("%w: incoming frame direction %d does not match peer direction %d", ErrInvalidFrame, frame.Direction, m.peerDirection)
+	}
+	if frame.Type.streamScoped() && frame.StreamID == 0 {
+		return fmt.Errorf("%w: %s requires a non-zero stream id", ErrInvalidFrame, frame.Type)
 	}
 
 	switch frame.Type {
@@ -261,11 +268,15 @@ func (m *Mux) handleWindowUpdate(frame *Frame) error {
 	if len(frame.Payload) != controlPayloadBytes {
 		return fmt.Errorf("%w: WINDOW_UPDATE payload must be %d bytes, got %d", ErrInvalidFrame, controlPayloadBytes, len(frame.Payload))
 	}
+	credit := binary.BigEndian.Uint32(frame.Payload)
+	if credit == 0 {
+		return fmt.Errorf("%w: WINDOW_UPDATE credit must be positive", ErrInvalidFrame)
+	}
 	s := m.lookup(frame.StreamID)
 	if s == nil {
 		return nil
 	}
-	s.addSendWindow(binary.BigEndian.Uint32(frame.Payload))
+	s.addSendWindow(credit)
 	return nil
 }
 
@@ -546,7 +557,8 @@ func (s *Stream) Read(p []byte) (int, error) {
 			var grant uint32
 			s.recvConsumed += uint64(n)
 			// Replenish promptly on drain, otherwise batch to reduce chatter.
-			if s.recvConsumed >= windowUpdateThreshold || len(s.recvBuf) == 0 {
+			// Skip once the peer has half-closed; no further DATA can arrive.
+			if !s.remoteHalfClosed && (s.recvConsumed >= windowUpdateThreshold || len(s.recvBuf) == 0) {
 				grant = uint32(s.recvConsumed)
 				s.recvGranted += uint64(grant)
 				s.recvConsumed = 0

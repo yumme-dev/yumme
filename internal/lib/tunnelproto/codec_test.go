@@ -444,6 +444,47 @@ func TestTamperedHeaderFieldsAreRejected(t *testing.T) {
 	}
 }
 
+func TestAEADAuthenticatesFullHeader(t *testing.T) {
+	sender, receiver := newSharedAEADPair(t, "full-header-aad")
+	wire, err := sender.Encode(&Frame{
+		Type:      FrameData,
+		Direction: DirectionClientToWorker,
+		StreamID:  7,
+		Payload:   []byte("secret payload"),
+	})
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		mutate func([]byte)
+	}{
+		{"frameType", func(b []byte) { b[1] = byte(FramePing) }},
+		{"flags", func(b []byte) { b[2] ^= 0x01 }},
+		{"streamID", func(b []byte) { b[7] ^= 0x01 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tampered := append([]byte(nil), wire...)
+			tc.mutate(tampered)
+			if _, err := receiver.Decode(tampered); !errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("tampered %s error = %v, want ErrAuthFailed", tc.name, err)
+			}
+		})
+	}
+
+	// None of the rejected frames may have advanced recvSeq; the original
+	// untampered frame at seq 1 must still decode cleanly.
+	decoded, err := receiver.Decode(wire)
+	if err != nil {
+		t.Fatalf("untampered frame after rejected header tampers failed: %v", err)
+	}
+	if decoded.Seq != 1 || decoded.Type != FrameData || decoded.StreamID != 7 || string(decoded.Payload) != "secret payload" {
+		t.Fatalf("unexpected decoded frame: %+v", decoded)
+	}
+}
+
 func TestPlainModeDoesNotAuthenticatePayload(t *testing.T) {
 	sender, _ := NewPlainCodec("plain")
 	receiver, _ := NewPlainCodec("plain")

@@ -88,10 +88,11 @@ func newSPDYPortForwardDialer(client kubernetes.Interface, restConfig *rest.Conf
 }
 
 type spdyStream struct {
-	conn      httpstream.Connection
-	data      httpstream.Stream
-	errStream httpstream.Stream
-	closeOnce sync.Once
+	conn          httpstream.Connection
+	data          httpstream.Stream
+	errStream     httpstream.Stream
+	dataCloseOnce sync.Once
+	closeOnce     sync.Once
 }
 
 func (s *spdyStream) Read(p []byte) (int, error) {
@@ -102,10 +103,20 @@ func (s *spdyStream) Write(p []byte) (int, error) {
 	return s.data.Write(p)
 }
 
+// CloseWrite closes the SPDY data stream to deliver a half-close FIN to the
+// target pod while keeping errStream and conn alive until Close runs.
+func (s *spdyStream) CloseWrite() error {
+	var err error
+	s.dataCloseOnce.Do(func() {
+		err = s.data.Close()
+	})
+	return err
+}
+
 func (s *spdyStream) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
-		err = s.data.Close()
+		err = s.CloseWrite()
 		_ = s.errStream.Close()
 		_ = s.conn.Close()
 	})

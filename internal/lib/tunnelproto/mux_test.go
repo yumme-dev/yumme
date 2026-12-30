@@ -599,6 +599,43 @@ func TestMuxReceiveWindowStaysBoundedAfterConsumingBytes(t *testing.T) {
 	}
 }
 
+func TestMuxRejectsZeroStreamID(t *testing.T) {
+	endpoints := []struct {
+		name      string
+		localDir  uint8
+		remoteDir uint8
+	}{
+		{"client", DirectionClientToWorker, DirectionWorkerToClient},
+		{"worker", DirectionWorkerToClient, DirectionClientToWorker},
+	}
+	frameTypes := []struct {
+		name    string
+		typ     FrameType
+		payload []byte
+	}{
+		{"OPEN", FrameOpen, nil},
+		{"DATA", FrameData, []byte("x")},
+		{"WINDOW_UPDATE", FrameWindowUpdate, appendUint32(nil, 16)},
+	}
+	for _, ep := range endpoints {
+		for _, ft := range frameTypes {
+			t.Run(ep.name+"/"+ft.name, func(t *testing.T) {
+				mux := newTestMux(t, ep.localDir, func(s *Stream) { <-s.mux.Done() })
+				peer := newPeerCodec(t, "manual")
+				wire := mustEncode(t, peer, &Frame{
+					Type:      ft.typ,
+					Direction: ep.remoteDir,
+					StreamID:  0,
+					Payload:   ft.payload,
+				})
+				if err := mux.Receive(wire); !errors.Is(err, ErrInvalidFrame) {
+					t.Fatalf("%s receiving %s with StreamID=0: err=%v, want ErrInvalidFrame", ep.name, ft.name, err)
+				}
+			})
+		}
+	}
+}
+
 func TestMuxWindowUpdatePayloadValidation(t *testing.T) {
 	worker := newTestMux(t, DirectionWorkerToClient, func(s *Stream) {
 		<-s.mux.Done()
@@ -609,7 +646,68 @@ func TestMuxWindowUpdatePayloadValidation(t *testing.T) {
 	}
 	err := worker.Receive(mustEncode(t, peer, &Frame{Type: FrameWindowUpdate, StreamID: 1, Payload: []byte{1, 2, 3}}))
 	if !errors.Is(err, ErrInvalidFrame) {
-		t.Fatalf("error = %v, want ErrInvalidFrame", err)
+		t.Fatalf("short payload error = %v, want ErrInvalidFrame", err)
+	}
+	err = worker.Receive(mustEncode(t, peer, &Frame{Type: FrameWindowUpdate, StreamID: 1, Payload: appendUint32(nil, 0)}))
+	if !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("zero credit error = %v, want ErrInvalidFrame", err)
+	}
+}
+
+func TestMuxReadSkipsWindowUpdateAfterRemoteHalfClose(t *testing.T) {
+	var mu sync.Mutex
+	var sentTypes []FrameType
+	peer := newPeerCodec(t, "halfclose-wu")
+	decoder := mustPlainCodec(t, "halfclose-wu")
+
+	ready := make(chan *Stream, 1)
+	worker, err := NewMux(MuxConfig{
+		Codec:     mustPlainCodec(t, "halfclose-wu"),
+		Direction: DirectionWorkerToClient,
+		Send: func(frame []byte) error {
+			f, decErr := decoder.Decode(frame)
+			if decErr != nil {
+				return decErr
+			}
+			mu.Lock()
+			sentTypes = append(sentTypes, f.Type)
+			mu.Unlock()
+			return nil
+		},
+		OnStream: func(s *Stream) {
+			ready <- s
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewMux: %v", err)
+	}
+	t.Cleanup(func() { _ = worker.Close() })
+
+	if err := worker.Receive(mustEncode(t, peer, &Frame{Type: FrameOpen, StreamID: 1})); err != nil {
+		t.Fatalf("OPEN: %v", err)
+	}
+	if err := worker.Receive(mustEncode(t, peer, &Frame{Type: FrameData, StreamID: 1, Payload: []byte("hello")})); err != nil {
+		t.Fatalf("DATA: %v", err)
+	}
+	if err := worker.Receive(mustEncode(t, peer, &Frame{Type: FrameHalfClose, StreamID: 1})); err != nil {
+		t.Fatalf("HALF_CLOSE: %v", err)
+	}
+
+	s := <-ready
+	got, err := io.ReadAll(s)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if string(got) != "hello" {
+		t.Fatalf("got %q, want %q", got, "hello")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, typ := range sentTypes {
+		if typ == FrameWindowUpdate {
+			t.Fatalf("must not emit WINDOW_UPDATE after remote HALF_CLOSE; sent=%v", sentTypes)
+		}
 	}
 }
 

@@ -20,8 +20,9 @@
 //     enforces strict per-direction sequence monotonicity and length checks.
 //   - AEAD mode (NewCodec) encrypts the payload with AES-256-GCM under a
 //     12-byte deterministic nonce derived from (direction, seq). The AAD
-//     binds sessionID, direction and seq, so frames cannot be replayed into
-//     another session, another direction or another sequence position.
+//     binds a length-prefixed sessionID and the full 20-byte frame header, so
+//     frames cannot be replayed into another session, direction, stream,
+//     frame type, flags value, length or sequence position.
 //
 // # Stream multiplexing
 //
@@ -124,6 +125,17 @@ const (
 // valid reports whether t is a defined frame type.
 func (t FrameType) valid() bool {
 	return t >= FrameOpen && t <= FrameSessionClose
+}
+
+// streamScoped reports whether t operates on a logical stream and therefore
+// requires a non-zero StreamID.
+func (t FrameType) streamScoped() bool {
+	switch t {
+	case FrameOpen, FrameOpenAck, FrameData, FrameWindowUpdate, FrameHalfClose, FrameReset:
+		return true
+	default:
+		return false
+	}
 }
 
 // String returns the protocol name of the frame type.
@@ -320,13 +332,18 @@ func deriveNonce(direction uint8, seq uint64) []byte {
 	return nonce
 }
 
-// aadBytes builds the AEAD associated data binding the session ID, the
-// frame direction and its sequence position:
+// aadBytes builds the AEAD associated data binding the session ID (4-byte
+// big-endian length prefix + raw bytes) together with the exact 20-byte wire
+// header:
 //
-//	sessionID + "|" + direction + "|" + seq
+//	len(sessionID)(4B BE) | sessionID | header(20B)
 //
-// Frames therefore cannot be replayed into another session, another
-// direction or another sequence position without failing authentication.
-func aadBytes(sessionID string, direction uint8, seq uint64) []byte {
-	return []byte(fmt.Sprintf("%s|%d|%d", sessionID, direction, seq))
+// Authenticating the entire header prevents tampering with version, frameType,
+// flags, direction, streamID, seq or payloadLen without failing AES-GCM.
+func aadBytes(sessionID string, header []byte) []byte {
+	aad := make([]byte, 0, 4+len(sessionID)+len(header))
+	aad = appendUint32(aad, uint32(len(sessionID)))
+	aad = append(aad, sessionID...)
+	aad = append(aad, header...)
+	return aad
 }

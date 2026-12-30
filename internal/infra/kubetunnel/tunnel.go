@@ -106,8 +106,9 @@ type Manager struct {
 	maxSessions int
 	idleTimeout time.Duration
 
-	mu       sync.Mutex
-	sessions map[string]*tunnelSession
+	mu         sync.Mutex
+	sessions   map[string]*tunnelSession
+	teardownWG sync.WaitGroup
 }
 
 type tunnelSession struct {
@@ -116,13 +117,13 @@ type tunnelSession struct {
 	podName   string
 	port      int32
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	emit   *safeEmitter
+	ctx      context.Context
+	cancel   context.CancelFunc
+	emit     *safeEmitter
+	activity chan struct{} // buffered (cap 1); signals frame activity to idle watchdog
 
 	mu     sync.Mutex
 	mux    *tunnelproto.Mux
-	idle   *time.Timer
 	closed bool
 
 	closeOnce sync.Once
@@ -305,7 +306,7 @@ func (m *Manager) handleFrame(cmd *platformv1.WorkerTunnelCommand) error {
 		return nil
 	}
 
-	session.touch(m.idleTimeout)
+	session.touch()
 	if err := mux.Receive(cmd.Frame); err != nil {
 		if errors.Is(err, tunnelproto.ErrClosed) {
 			m.terminateSession(session, KindClosed, "")
@@ -334,8 +335,8 @@ func (m *Manager) handleClose(cmd *platformv1.WorkerTunnelCommand) error {
 	return nil
 }
 
-// CloseAll terminates every active session and waits for session watchers and
-// stream bridges to unwind.
+// CloseAll terminates every active session and waits for session watchers,
+// stream bridges, and async teardown goroutines to unwind.
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
 	sessions := make([]*tunnelSession, 0, len(m.sessions))
@@ -348,6 +349,7 @@ func (m *Manager) CloseAll() {
 	for _, s := range sessions {
 		s.terminate(KindClosed, CodeShutdown)
 	}
+	m.teardownWG.Wait()
 }
 
 // ActiveSessions reports the number of currently active (or opening) sessions.
@@ -368,10 +370,11 @@ func (m *Manager) reserve(parent context.Context, sessionID string, emit *safeEm
 	}
 	ctx, cancel := context.WithCancel(parent)
 	s := &tunnelSession{
-		id:     sessionID,
-		ctx:    ctx,
-		cancel: cancel,
-		emit:   emit,
+		id:       sessionID,
+		ctx:      ctx,
+		cancel:   cancel,
+		emit:     emit,
+		activity: make(chan struct{}, 1),
 	}
 	m.sessions[sessionID] = s
 	return s, nil
@@ -386,14 +389,17 @@ func (m *Manager) release(s *tunnelSession) {
 
 	s.mu.Lock()
 	s.closed = true
-	timer := s.idle
-	s.idle = nil
 	s.mu.Unlock()
 
-	if timer != nil {
-		timer.Stop()
-	}
 	s.cancel()
+}
+
+func (m *Manager) spawnTerminate(s *tunnelSession, emitKind, errCode string) {
+	m.teardownWG.Add(1)
+	go func() {
+		defer m.teardownWG.Done()
+		m.terminateSession(s, emitKind, errCode)
+	}()
 }
 
 func (m *Manager) lookup(sessionID string) *tunnelSession {
@@ -417,13 +423,8 @@ func (s *tunnelSession) terminate(emitKind, errCode string) {
 		s.mu.Lock()
 		s.closed = true
 		mux := s.mux
-		timer := s.idle
-		s.idle = nil
 		s.mu.Unlock()
 
-		if timer != nil {
-			timer.Stop()
-		}
 		s.cancel()
 		if mux != nil {
 			_ = mux.Close()
@@ -443,30 +444,43 @@ func (s *tunnelSession) terminate(emitKind, errCode string) {
 }
 
 func (s *tunnelSession) startWatchers(m *Manager, idleTimeout time.Duration) {
-	timer := time.NewTimer(idleTimeout)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		timer.Stop()
 		return
 	}
-	s.idle = timer
 	mux := s.mux
 	s.mu.Unlock()
 
-	// Idle timeout watchdog using Stop+drain in touch() to avoid AfterFunc races.
+	// Idle timeout watchdog: this goroutine owns timer exclusively; touch()
+	// signals activity via the buffered channel to avoid concurrent Timer calls.
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		select {
-		case <-timer.C:
-			go m.terminateSession(s, KindError, CodeIdleTimeout)
-		case <-s.ctx.Done():
+		timer := time.NewTimer(idleTimeout)
+		defer func() {
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
 				default:
 				}
+			}
+		}()
+		for {
+			select {
+			case <-s.activity:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(idleTimeout)
+			case <-timer.C:
+				m.spawnTerminate(s, KindError, CodeIdleTimeout)
+				return
+			case <-s.ctx.Done():
+				return
 			}
 		}
 	}()
@@ -478,28 +492,20 @@ func (s *tunnelSession) startWatchers(m *Manager, idleTimeout time.Duration) {
 			defer s.wg.Done()
 			select {
 			case <-mux.Done():
-				// Spawn teardown out-of-band so s.wg.Wait inside terminate
-				// does not deadlock against this watcher goroutine.
-				go m.terminateSession(s, KindClosed, "")
+				// Spawn tracked teardown out-of-band so s.wg.Wait inside
+				// terminate does not deadlock against this watcher goroutine.
+				m.spawnTerminate(s, KindClosed, "")
 			case <-s.ctx.Done():
 			}
 		}()
 	}
 }
 
-func (s *tunnelSession) touch(idleTimeout time.Duration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.idle == nil || s.closed {
-		return
+func (s *tunnelSession) touch() {
+	select {
+	case s.activity <- struct{}{}:
+	default:
 	}
-	if !s.idle.Stop() {
-		select {
-		case <-s.idle.C:
-		default:
-		}
-	}
-	s.idle.Reset(idleTimeout)
 }
 
 func (m *Manager) bridgeStream(session *tunnelSession, stream *tunnelproto.Stream) {
@@ -662,7 +668,7 @@ func (m *Manager) verifyDeploymentOwnerChain(ctx context.Context, namespace stri
 	if err != nil {
 		return fmt.Errorf("%w: owning ReplicaSet not accessible", ErrForbidden)
 	}
-	if rsRef.UID != "" && rs.UID != "" && rs.UID != rsRef.UID {
+	if rsRef.UID != "" && rs.UID != rsRef.UID {
 		return fmt.Errorf("%w: ReplicaSet UID mismatch", ErrForbidden)
 	}
 	if !ownsLabels(rs.Labels, ownership) || isForbiddenWorkloadRole(rs.Labels) {
@@ -680,7 +686,7 @@ func (m *Manager) verifyDeploymentOwnerChain(ctx context.Context, namespace stri
 	if err != nil {
 		return fmt.Errorf("%w: owning Deployment not accessible", ErrForbidden)
 	}
-	if depRef.UID != "" && dep.UID != "" && dep.UID != depRef.UID {
+	if depRef.UID != "" && dep.UID != depRef.UID {
 		return fmt.Errorf("%w: Deployment UID mismatch", ErrForbidden)
 	}
 	if !ownsLabels(dep.Labels, ownership) || isForbiddenWorkloadRole(dep.Labels) {

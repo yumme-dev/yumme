@@ -121,23 +121,31 @@ func (c *Codec) Encode(frame *Frame) ([]byte, error) {
 	frame.Flags = 0
 	frame.Seq = seq
 
-	wirePayload := frame.Payload
+	wirePayloadLen := len(frame.Payload)
 	if c.aead != nil {
-		// The nonce is deterministic from (direction, seq) and never sent;
-		// the AAD binds session identity, direction and sequence position.
-		wirePayload = c.aead.Seal(nil, deriveNonce(dir, seq), frame.Payload, aadBytes(c.sessionID, dir, seq))
+		wirePayloadLen += c.aead.Overhead()
 	}
 
-	out := make([]byte, 0, HeaderSize+len(wirePayload))
-	out = appendHeader(out, frameHeader{
+	header := make([]byte, 0, HeaderSize)
+	header = appendHeader(header, frameHeader{
 		version:    ProtocolVersion,
 		frameType:  frame.Type,
 		flags:      0,
 		direction:  dir,
 		streamID:   frame.StreamID,
 		seq:        seq,
-		payloadLen: uint32(len(wirePayload)),
+		payloadLen: uint32(wirePayloadLen),
 	})
+
+	wirePayload := frame.Payload
+	if c.aead != nil {
+		// The nonce is deterministic from (direction, seq) and never sent;
+		// the AAD binds sessionID and the full 20-byte wire header.
+		wirePayload = c.aead.Seal(nil, deriveNonce(dir, seq), frame.Payload, aadBytes(c.sessionID, header))
+	}
+
+	out := make([]byte, 0, HeaderSize+len(wirePayload))
+	out = append(out, header...)
 	out = append(out, wirePayload...)
 	return out, nil
 }
@@ -153,7 +161,7 @@ func (c *Codec) Encode(frame *Frame) ([]byte, error) {
 //     payload bytes) return ErrInvalidFrame;
 //   - sequence gaps, replays or reorders return ErrOutOfOrder;
 //   - AEAD verification failures (wrong key, wrong session ID, tampered
-//     ciphertext, direction/seq mismatch) return ErrAuthFailed.
+//     ciphertext or tampered header fields) return ErrAuthFailed.
 //
 // The receive sequence for the direction is only advanced on a fully
 // successful decode, so a tampered frame does not burn its sequence slot.
@@ -191,7 +199,7 @@ func (c *Codec) Decode(data []byte) (*Frame, error) {
 		if uint32(len(wirePayload)) < uint32(c.aead.Overhead()) {
 			return nil, fmt.Errorf("%w: ciphertext of %d bytes is shorter than the AEAD tag", ErrAuthFailed, len(wirePayload))
 		}
-		plain, openErr := c.aead.Open(nil, deriveNonce(h.direction, h.seq), wirePayload, aadBytes(c.sessionID, h.direction, h.seq))
+		plain, openErr := c.aead.Open(nil, deriveNonce(h.direction, h.seq), wirePayload, aadBytes(c.sessionID, data[:HeaderSize]))
 		if openErr != nil {
 			return nil, fmt.Errorf("%w: AEAD verification failed for seq %d direction %d", ErrAuthFailed, h.seq, h.direction)
 		}

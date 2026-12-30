@@ -353,6 +353,22 @@ func TestOwnershipDenialMatrix(t *testing.T) {
 			wantCode: CodeForbidden,
 		},
 		{
+			name: "replicaset empty uid fails closed",
+			setup: func(d *appsv1.Deployment, r *appsv1.ReplicaSet, p *corev1.Pod) []runtime.Object {
+				r.UID = ""
+				return []runtime.Object{d, r, p}
+			},
+			wantCode: CodeForbidden,
+		},
+		{
+			name: "deployment empty uid fails closed",
+			setup: func(d *appsv1.Deployment, r *appsv1.ReplicaSet, p *corev1.Pod) []runtime.Object {
+				d.UID = ""
+				return []runtime.Object{d, r, p}
+			},
+			wantCode: CodeForbidden,
+		},
+		{
 			name: "missing replicaset object",
 			setup: func(d *appsv1.Deployment, _ *appsv1.ReplicaSet, p *corev1.Pod) []runtime.Object {
 				return []runtime.Object{d, p}
@@ -617,6 +633,95 @@ func TestIdleTimeoutEnforced(t *testing.T) {
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for mgr.ActiveSessions() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if mgr.ActiveSessions() != 0 {
+		t.Fatalf("idle session was not removed: %d", mgr.ActiveSessions())
+	}
+}
+
+func TestIdleTimerConcurrentActivityRace(t *testing.T) {
+	dep, rs, pod := validObjects()
+	client := fake.NewClientset(dep, rs, pod)
+	mgr, err := NewManager(Options{
+		Client:      client,
+		IdleTimeout: 35 * time.Millisecond,
+		DialTarget:  noopDialer,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	const sessionID = "s-idle-race"
+	out := newOutputCollector()
+	if err := mgr.Handle(context.Background(), validOpenCmd(sessionID), out.emit); err != nil {
+		t.Fatalf("OPEN: %v", err)
+	}
+	out.waitForKind(t, KindOpened)
+
+	clientCodec, err := tunnelproto.NewPlainCodec(sessionID)
+	if err != nil {
+		t.Fatalf("NewPlainCodec: %v", err)
+	}
+
+	// Drive rapid sequential PING frames (serialized per sequence order) plus
+	// concurrent touch calls over > 3x idleTimeout to verify the session stays
+	// alive under active traffic with zero timer races.
+	sess := mgr.lookup(sessionID)
+	if sess == nil {
+		t.Fatal("expected live session")
+	}
+	stopTouch := make(chan struct{})
+	var touchWG sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		touchWG.Add(1)
+		go func() {
+			defer touchWG.Done()
+			for {
+				select {
+				case <-stopTouch:
+					return
+				default:
+					sess.touch()
+					time.Sleep(2 * time.Millisecond)
+				}
+			}
+		}()
+	}
+
+	deadline := time.Now().Add(120 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		wire, encErr := clientCodec.Encode(&tunnelproto.Frame{
+			Type:      tunnelproto.FramePing,
+			Direction: tunnelproto.DirectionClientToWorker,
+		})
+		if encErr != nil {
+			t.Fatalf("Encode PING: %v", encErr)
+		}
+		if err := mgr.Handle(context.Background(), &platformv1.WorkerTunnelCommand{
+			SessionId: sessionID,
+			Kind:      KindFrame,
+			Frame:     wire,
+		}, out.emit); err != nil {
+			t.Fatalf("Handle FRAME: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(stopTouch)
+	touchWG.Wait()
+
+	if mgr.ActiveSessions() != 1 {
+		t.Fatalf("session terminated prematurely while active; active=%d", mgr.ActiveSessions())
+	}
+
+	// Once traffic stops, the idle watchdog must terminate cleanly with IDLE_TIMEOUT.
+	msg := out.waitForKind(t, KindError)
+	if msg.ErrorCode != CodeIdleTimeout {
+		t.Fatalf("error code = %q, want %q", msg.ErrorCode, CodeIdleTimeout)
+	}
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for mgr.ActiveSessions() != 0 && time.Now().Before(waitDeadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if mgr.ActiveSessions() != 0 {
