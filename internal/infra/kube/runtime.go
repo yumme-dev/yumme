@@ -226,8 +226,9 @@ func validateMaterialized(c RuntimeChange, m runtimeconfig.Materialized) error {
 	}
 	// Replicas rides into the shared contract validation so the worker side
 	// re-enforces the 1..16 bounds and the read-write-once volume exclusivity
-	// (fail closed) even when the control plane validation regresses.
-	input := runtimeconfig.Input{Type: v.Type, Port: v.Port, Probe: v.Probe, Command: slices.Clone(v.Command), Args: slices.Clone(v.Args), Volumes: slices.Clone(v.Volumes), Domains: slices.Clone(v.Domains), ExtraPorts: slices.Clone(v.ExtraPorts), Resources: v.Resources, Replicas: v.Replicas, Confirmed: v.Confirmed}
+	// (fail closed) even when the control plane validation regresses. The
+	// pre-deploy hook and cron schedule ride along for the same reason.
+	input := runtimeconfig.Input{Type: v.Type, Port: v.Port, Probe: v.Probe, Command: slices.Clone(v.Command), Args: slices.Clone(v.Args), Volumes: slices.Clone(v.Volumes), Domains: slices.Clone(v.Domains), ExtraPorts: slices.Clone(v.ExtraPorts), PreDeployHook: v.PreDeployHook, Cron: v.Cron, Resources: v.Resources, Replicas: v.Replicas, Confirmed: v.Confirmed}
 	if len(m.Variables) != len(v.Variables) || len(m.Files) != len(v.Files) {
 		return fmt.Errorf("%w: materialized字段数量不一致", ErrInvalid)
 	}
@@ -316,43 +317,36 @@ type Route struct {
 	HTTPS         bool
 }
 
-func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route Route) (runtimeObjects, error) {
-	a := r.adapter
+// releaseConfigObjects bundles the release-scoped configuration objects
+// (ConfigMap, Secret, optional pull Secret) plus the derived container env,
+// file volumes and mounts shared by Deployments, pre-deploy hook Jobs and
+// CronJobs. Sensitive values only ever land in the Secret; PVC claims are
+// built separately because they need the adapter's StorageClass.
+type releaseConfigObjects struct {
+	configMap  *corev1.ConfigMap
+	secret     *corev1.Secret
+	pullSecret *corev1.Secret
+	env        []corev1.EnvVar
+	volumes    []corev1.Volume
+	mounts     []corev1.VolumeMount
+}
+
+// releaseConfig builds the release-scoped ConfigMap/Secret/pull Secret and
+// the derived container env/file volumes from the materialized snapshot.
+// Kubernetes单个Secret/ConfigMap有1MiB上限；提前拒绝而不是在变更一半后失败。
+func (a *Adapter) releaseConfig(c RuntimeChange, m runtimeconfig.Materialized, ns string) (releaseConfigObjects, error) {
+	cfg := releaseConfigObjects{}
 	v := m.View
-	ns := a.runtimeNamespace(c)
 	name := DeployedNameForRelease(c.Release)
 	configName := name + "-" + shortHash(c.Release.ID)[:12]
-	objects := runtimeObjects{}
-	replicas := runtimeconfig.EffectiveReplicas(v.Replicas)
-	// Fail closed even when the control-plane contract validation somehow
-	// passed: read-write-once volumes cannot mount on multiple nodes.
-	if len(v.Volumes) > 0 && replicas > 1 {
-		return objects, fmt.Errorf("%w: 挂载持久卷的应用暂仅支持 1 副本", ErrInvalid)
-	}
 	cm := &corev1.ConfigMap{ObjectMeta: runtimeMeta(configName, ns, c), Immutable: ptr(true), Data: map[string]string{}}
 	secret := &corev1.Secret{ObjectMeta: runtimeMeta(configName, ns, c), Immutable: ptr(true), Type: corev1.SecretTypeOpaque, Data: map[string][]byte{}}
 	cm.Annotations = map[string]string{annotationSnapshot: fingerprint(c.Release)}
 	secret.Annotations = map[string]string{annotationSnapshot: fingerprint(c.Release)}
-	container := corev1.Container{Name: "app", Image: c.Release.Image, ImagePullPolicy: corev1.PullIfNotPresent, Command: slices.Clone(v.Command), Args: slices.Clone(v.Args),
-		SecurityContext: containerSecurity(), Resources: runtimeResources(v.Resources)}
-	pod := corev1.PodSpec{AutomountServiceAccountToken: ptr(false), SecurityContext: podSecurity(), EnableServiceLinks: ptr(false), RestartPolicy: corev1.RestartPolicyAlways}
-	// Never pin NodeName: kube-scheduler spreads pods across every Ready node
-	// matching the frozen release platform. An omitted platform keeps the
-	// default linux/amd64 selector.
-	osName, arch := "linux", "amd64"
-	if c.Release.Platform != "" {
-		parsedOS, parsedArch, ok := platform.Parse(c.Release.Platform)
-		if !ok {
-			return objects, fmt.Errorf("%w: 不支持的运行平台 %q", ErrInvalid, c.Release.Platform)
-		}
-		osName, arch = parsedOS, parsedArch
-	}
-	pod.NodeSelector = map[string]string{"kubernetes.io/os": osName, "kubernetes.io/arch": arch}
 	if len(c.Release.RegistryDockerConfig) > 0 {
 		pullName := configName + "-pull"
-		objects.pullSecret = &corev1.Secret{ObjectMeta: runtimeMeta(pullName, ns, c), Type: corev1.SecretTypeDockerConfigJson, Immutable: ptr(true), Data: map[string][]byte{corev1.DockerConfigJsonKey: slices.Clone(c.Release.RegistryDockerConfig)}}
-		objects.pullSecret.Annotations = map[string]string{annotationSnapshot: fingerprint(c.Release)}
-		pod.ImagePullSecrets = []corev1.LocalObjectReference{{Name: pullName}}
+		cfg.pullSecret = &corev1.Secret{ObjectMeta: runtimeMeta(pullName, ns, c), Type: corev1.SecretTypeDockerConfigJson, Immutable: ptr(true), Data: map[string][]byte{corev1.DockerConfigJsonKey: slices.Clone(c.Release.RegistryDockerConfig)}}
+		cfg.pullSecret.Annotations = map[string]string{annotationSnapshot: fingerprint(c.Release)}
 	}
 	for _, variable := range v.Variables {
 		env := corev1.EnvVar{Name: variable.Name}
@@ -363,7 +357,7 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 		} else {
 			env.Value = m.Variables[variable.Name]
 		}
-		container.Env = append(container.Env, env)
+		cfg.env = append(cfg.env, env)
 	}
 	for i, file := range v.Files {
 		key := fmt.Sprintf("file-%d", i)
@@ -376,30 +370,78 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 			cm.Data[key] = m.Files[file.Path]
 			volume.ConfigMap = &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: configName}, DefaultMode: ptr(int32(0444)), Items: []corev1.KeyToPath{{Key: key, Path: "content"}}}
 		}
-		pod.Volumes = append(pod.Volumes, volume)
-		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: volName, MountPath: file.Path, SubPath: "content", ReadOnly: true})
+		cfg.volumes = append(cfg.volumes, volume)
+		cfg.mounts = append(cfg.mounts, corev1.VolumeMount{Name: volName, MountPath: file.Path, SubPath: "content", ReadOnly: true})
 	}
 	if len(secret.Data) > 0 {
-		objects.secret = secret
+		cfg.secret = secret
 	}
 	if len(cm.Data) > 0 {
-		objects.configMap = cm
+		cfg.configMap = cm
 	}
-	// Kubernetes单个Secret/ConfigMap有1MiB上限；提前拒绝而不是在变更一半后失败。
 	size := 0
 	for k, val := range secret.Data {
 		size += len(k) + len(val)
 	}
 	if size > 900<<10 {
-		return objects, fmt.Errorf("%w: Secret配置过大", ErrInvalid)
+		return cfg, fmt.Errorf("%w: Secret配置过大", ErrInvalid)
 	}
 	size = 0
 	for k, val := range cm.Data {
 		size += len(k) + len(val)
 	}
 	if size > 900<<10 {
-		return objects, fmt.Errorf("%w: ConfigMap配置过大", ErrInvalid)
+		return cfg, fmt.Errorf("%w: ConfigMap配置过大", ErrInvalid)
 	}
+	return cfg, nil
+}
+
+// platformNodeSelector derives the scheduler NodeSelector for one release
+// platform. An omitted platform keeps the default linux/amd64 selector.
+func platformNodeSelector(releasePlatform string) (map[string]string, error) {
+	osName, arch := "linux", "amd64"
+	if releasePlatform != "" {
+		parsedOS, parsedArch, ok := platform.Parse(releasePlatform)
+		if !ok {
+			return nil, fmt.Errorf("%w: 不支持的运行平台 %q", ErrInvalid, releasePlatform)
+		}
+		osName, arch = parsedOS, parsedArch
+	}
+	return map[string]string{"kubernetes.io/os": osName, "kubernetes.io/arch": arch}, nil
+}
+
+func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route Route) (runtimeObjects, error) {
+	a := r.adapter
+	v := m.View
+	ns := a.runtimeNamespace(c)
+	name := DeployedNameForRelease(c.Release)
+	objects := runtimeObjects{}
+	replicas := runtimeconfig.EffectiveReplicas(v.Replicas)
+	// Fail closed even when the control-plane contract validation somehow
+	// passed: read-write-once volumes cannot mount on multiple nodes.
+	if len(v.Volumes) > 0 && replicas > 1 {
+		return objects, fmt.Errorf("%w: 挂载持久卷的应用暂仅支持 1 副本", ErrInvalid)
+	}
+	cfg, err := a.releaseConfig(c, m, ns)
+	if err != nil {
+		return objects, err
+	}
+	objects.configMap, objects.secret, objects.pullSecret = cfg.configMap, cfg.secret, cfg.pullSecret
+	container := corev1.Container{Name: "app", Image: c.Release.Image, ImagePullPolicy: corev1.PullIfNotPresent, Command: slices.Clone(v.Command), Args: slices.Clone(v.Args), Env: cfg.env,
+		SecurityContext: containerSecurity(), Resources: runtimeResources(v.Resources)}
+	pod := corev1.PodSpec{AutomountServiceAccountToken: ptr(false), SecurityContext: podSecurity(), EnableServiceLinks: ptr(false), RestartPolicy: corev1.RestartPolicyAlways}
+	// Never pin NodeName: kube-scheduler spreads pods across every Ready node
+	// matching the frozen release platform.
+	nodeSelector, err := platformNodeSelector(c.Release.Platform)
+	if err != nil {
+		return objects, err
+	}
+	pod.NodeSelector = nodeSelector
+	if objects.pullSecret != nil {
+		pod.ImagePullSecrets = []corev1.LocalObjectReference{{Name: objects.pullSecret.Name}}
+	}
+	pod.Volumes = append(pod.Volumes, cfg.volumes...)
+	container.VolumeMounts = append(container.VolumeMounts, cfg.mounts...)
 	for _, volume := range v.Volumes {
 		if a.config.StorageClass == "" {
 			return objects, fmt.Errorf("%w: 未配置固定StorageClass", ErrNotReady)
@@ -413,7 +455,8 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 	}
 	// Deployment and Service selectors include the deployment slot label so
 	// traffic and ReplicaSets of one deployment never match another slot's pods.
-	selector := labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName)
+	// The workload role label keeps hook/cron pods out of the app selector.
+	selector := labelsForWorkload(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.DeploymentName, WorkloadRoleApp)
 	strategy := appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: ptr(intstr.FromInt32(1)), MaxUnavailable: ptr(intstr.FromInt32(0))}}
 	if len(v.Volumes) > 0 {
 		strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
@@ -484,8 +527,54 @@ func (r *Runtime) objects(c RuntimeChange, m runtimeconfig.Materialized, route R
 		return objects, fmt.Errorf("%w: 后台进程不创建入口", ErrInvalid)
 	}
 	pod.Containers = []corev1.Container{container}
-	objects.deployment = &appsv1.Deployment{ObjectMeta: runtimeMeta(name, ns, c), Spec: appsv1.DeploymentSpec{Replicas: ptr(replicas), Selector: &metav1.LabelSelector{MatchLabels: selector}, Strategy: strategy, RevisionHistoryLimit: ptr(int32(2)), ProgressDeadlineSeconds: ptr(int32(600)), Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: runtimeLabels(c), Annotations: map[string]string{"yumme.dev/operation": c.OperationID, annotationSnapshot: fingerprint(c.Release)}}, Spec: pod}}}
+	templateLabels := runtimeLabels(c)
+	templateLabels[LabelWorkloadRole] = WorkloadRoleApp
+	objects.deployment = &appsv1.Deployment{ObjectMeta: runtimeMeta(name, ns, c), Spec: appsv1.DeploymentSpec{Replicas: ptr(replicas), Selector: &metav1.LabelSelector{MatchLabels: selector}, Strategy: strategy, RevisionHistoryLimit: ptr(int32(2)), ProgressDeadlineSeconds: ptr(int32(600)), Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: templateLabels, Annotations: map[string]string{"yumme.dev/operation": c.OperationID, annotationSnapshot: fingerprint(c.Release)}}, Spec: pod}}}
 	return objects, nil
+}
+
+// ApplyConfig creates or verifies the release-scoped immutable ConfigMap,
+// Secret and pull Secret (release env vars and config files) before a
+// pre-deploy hook Job runs. It never touches Deployments, Services,
+// Ingresses, PVCs, CronJobs or Jobs.
+func (r *Runtime) ApplyConfig(ctx context.Context, c RuntimeChange, m runtimeconfig.Materialized) error {
+	if err := r.before(ctx, c); err != nil {
+		return err
+	}
+	if err := r.adapter.capability("runtime"); err != nil {
+		return err
+	}
+	if err := validateMaterialized(c, m); err != nil {
+		return err
+	}
+	a := r.adapter
+	ns := a.runtimeNamespace(c)
+	cfg, err := a.releaseConfig(c, m, ns)
+	if err != nil {
+		return err
+	}
+	if cfg.configMap != nil {
+		api := a.client.CoreV1().ConfigMaps(ns)
+		_, err = putObject(ctx, r, c, cfg.configMap, api.Get, api.Create, api.Update, func(g, w *corev1.ConfigMap) bool {
+			return g.Immutable != nil && *g.Immutable && equality.Semantic.DeepEqual(g.Data, w.Data) && g.Annotations[annotationSnapshot] == w.Annotations[annotationSnapshot]
+		})
+		if err != nil {
+			return err
+		}
+	}
+	for _, desiredSecret := range []*corev1.Secret{cfg.secret, cfg.pullSecret} {
+		if desiredSecret == nil {
+			continue
+		}
+		api := a.client.CoreV1().Secrets(ns)
+		_, err = putObject(ctx, r, c, desiredSecret, api.Get, api.Create, api.Update, func(g, w *corev1.Secret) bool {
+			return g.Immutable != nil && *g.Immutable && equality.Semantic.DeepEqual(g.Data, w.Data) && g.Annotations[annotationSnapshot] == w.Annotations[annotationSnapshot]
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Apply 只推进Kubernetes期望资源，绝不宣告业务URL或发布成功；PVC永不删除。
@@ -519,29 +608,23 @@ func (r *Runtime) Apply(ctx context.Context, c RuntimeChange, m runtimeconfig.Ma
 		if err := runtimeOwned(current, c); err != nil {
 			return "", err
 		}
+		// Deployment selectors are immutable: a pre-v0.4.0 Deployment whose
+		// selector lacks the workload role label cannot be forced onto the new
+		// selector. Preserve the existing selector ONLY when it equals the
+		// legacy ownership set; the pod template below still carries the role
+		// label (selectors match label supersets, so pods keep matching).
+		if current.Spec.Selector != nil && current.Spec.Selector.MatchLabels[LabelWorkloadRole] == "" {
+			legacy := labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.EffectiveDeploymentName())
+			if !equality.Semantic.DeepEqual(current.Spec.Selector.MatchLabels, legacy) {
+				return "", fmt.Errorf("%w: deployment %s selector与平台归属不一致", ErrOwnership, current.Name)
+			}
+			objects.deployment.Spec.Selector = current.Spec.Selector.DeepCopy()
+		}
 	} else if !apierrors.IsNotFound(checkErr) {
 		return "", checkErr
 	}
-	if objects.configMap != nil {
-		api := a.client.CoreV1().ConfigMaps(ns)
-		_, err = putObject(ctx, r, c, objects.configMap, api.Get, api.Create, api.Update, func(g, w *corev1.ConfigMap) bool {
-			return g.Immutable != nil && *g.Immutable && equality.Semantic.DeepEqual(g.Data, w.Data) && g.Annotations[annotationSnapshot] == w.Annotations[annotationSnapshot]
-		})
-		if err != nil {
-			return "", err
-		}
-	}
-	for _, desiredSecret := range []*corev1.Secret{objects.secret, objects.pullSecret} {
-		if desiredSecret == nil {
-			continue
-		}
-		api := a.client.CoreV1().Secrets(ns)
-		_, err = putObject(ctx, r, c, desiredSecret, api.Get, api.Create, api.Update, func(g, w *corev1.Secret) bool {
-			return g.Immutable != nil && *g.Immutable && equality.Semantic.DeepEqual(g.Data, w.Data) && g.Annotations[annotationSnapshot] == w.Annotations[annotationSnapshot]
-		})
-		if err != nil {
-			return "", err
-		}
+	if err := r.ApplyConfig(ctx, c, m); err != nil {
+		return "", err
 	}
 	for _, pvc := range objects.pvcs {
 		api := a.client.CoreV1().PersistentVolumeClaims(ns)
@@ -684,6 +767,7 @@ func (r *Runtime) scale(ctx context.Context, c RuntimeChange, replicas int32, re
 	d.Spec.Replicas = ptr(replicas)
 	if replicas > 0 {
 		d.Spec.Template.Labels = runtimeLabels(c)
+		d.Spec.Template.Labels[LabelWorkloadRole] = WorkloadRoleApp
 		if d.Spec.Template.Annotations == nil {
 			d.Spec.Template.Annotations = map[string]string{}
 		}

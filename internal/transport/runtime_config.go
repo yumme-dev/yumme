@@ -49,8 +49,36 @@ func probeOverrideInput(ov *platformv1.RuntimeProbeOverride) *runtimeconfig.Prob
 	}
 }
 
+func preDeployHookMessage(h *runtimeconfig.PreDeployHook) *platformv1.PreDeployHook {
+	if h == nil {
+		return nil
+	}
+	return &platformv1.PreDeployHook{Command: h.Command, Args: h.Args, TimeoutSeconds: h.TimeoutSeconds, WorkingDir: h.WorkingDir}
+}
+
+func preDeployHookInput(h *platformv1.PreDeployHook) *runtimeconfig.PreDeployHook {
+	if h == nil {
+		return nil
+	}
+	return &runtimeconfig.PreDeployHook{Command: h.Command, Args: h.Args, TimeoutSeconds: h.TimeoutSeconds, WorkingDir: h.WorkingDir}
+}
+
+func cronScheduleMessage(c *runtimeconfig.CronSchedule) *platformv1.CronSchedule {
+	if c == nil {
+		return nil
+	}
+	return &platformv1.CronSchedule{Schedule: c.Schedule, TimeZone: c.TimeZone, ConcurrencyPolicy: c.ConcurrencyPolicy, Suspended: c.Suspended, ActiveDeadlineSeconds: c.ActiveDeadlineSeconds, StartingDeadlineSeconds: c.StartingDeadlineSeconds, SuccessfulJobsHistoryLimit: c.SuccessfulJobsHistoryLimit, FailedJobsHistoryLimit: c.FailedJobsHistoryLimit}
+}
+
+func cronScheduleInput(c *platformv1.CronSchedule) *runtimeconfig.CronSchedule {
+	if c == nil {
+		return nil
+	}
+	return &runtimeconfig.CronSchedule{Schedule: c.Schedule, TimeZone: c.TimeZone, ConcurrencyPolicy: c.ConcurrencyPolicy, Suspended: c.Suspended, ActiveDeadlineSeconds: c.ActiveDeadlineSeconds, StartingDeadlineSeconds: c.StartingDeadlineSeconds, SuccessfulJobsHistoryLimit: c.SuccessfulJobsHistoryLimit, FailedJobsHistoryLimit: c.FailedJobsHistoryLimit}
+}
+
 func runtimeMessage(v runtimeconfig.View, environmentID string) *platformv1.RuntimeConfig {
-	result := &platformv1.RuntimeConfig{WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: environmentID, DeploymentName: v.DeploymentName, Revision: v.Revision, Confirmed: v.Confirmed, Type: v.Type, Port: v.Port, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Command: v.Command, Args: v.Args, Domains: v.Domains, CreatedAt: timestamp(v.CreatedAt),
+	result := &platformv1.RuntimeConfig{WorkspaceId: v.WorkspaceID, ApplicationId: v.ApplicationID, EnvironmentId: environmentID, DeploymentName: v.DeploymentName, Revision: v.Revision, Confirmed: v.Confirmed, Type: v.Type, Port: v.Port, Replicas: runtimeconfig.EffectiveReplicas(v.Replicas), Command: v.Command, Args: v.Args, Domains: v.Domains, PreDeployHook: preDeployHookMessage(v.PreDeployHook), Cron: cronScheduleMessage(v.Cron), CreatedAt: timestamp(v.CreatedAt),
 		Probe: &platformv1.RuntimeProbe{
 			Path:                v.Probe.Path,
 			InitialDelaySeconds: v.Probe.InitialDelaySeconds,
@@ -101,7 +129,7 @@ func (h *RuntimeConfigHandler) SaveRuntimeConfig(ctx context.Context, req *conne
 		return nil, RPCError(h.Log, err)
 	}
 	msg := req.Msg
-	input := runtimeconfig.Input{Type: msg.Type, Port: msg.Port, Replicas: msg.Replicas, ExpectedRevision: msg.ExpectedRevision, Confirmed: msg.Confirmed, IdempotencyKey: msg.IdempotencyKey, Command: msg.Command, Args: msg.Args, Domains: msg.Domains}
+	input := runtimeconfig.Input{Type: msg.Type, Port: msg.Port, Replicas: msg.Replicas, ExpectedRevision: msg.ExpectedRevision, Confirmed: msg.Confirmed, IdempotencyKey: msg.IdempotencyKey, Command: msg.Command, Args: msg.Args, Domains: msg.Domains, PreDeployHook: preDeployHookInput(msg.PreDeployHook), Cron: cronScheduleInput(msg.Cron)}
 	if msg.Probe != nil {
 		input.Probe = runtimeconfig.Probe{
 			Path:                msg.Probe.Path,

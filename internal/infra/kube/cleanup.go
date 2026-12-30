@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/yumme-dev/yumme/internal/lib/naming"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -32,6 +33,14 @@ const cleanupDeleteConcurrency = 4
 type cleanupTarget struct {
 	object metav1.Object
 	remove func(context.Context, string, metav1.DeleteOptions) error
+}
+
+// cleanupCronTarget pairs one owned CronJob with its typed object so cleanup
+// can suspend it before deletion (stopping the CronJob controller from
+// scheduling new trigger jobs mid-cleanup).
+type cleanupCronTarget struct {
+	cronJob *batchv1.CronJob
+	remove  func(context.Context, string, metav1.DeleteOptions) error
 }
 
 type cleanupList func(context.Context, metav1.ListOptions) ([]cleanupTarget, error)
@@ -164,6 +173,7 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 	}
 	core := a.client.CoreV1()
 	var workload, volumes []cleanupTarget
+	var crons []cleanupCronTarget
 	pendingEndpoints := false
 	if buildExists {
 		jobs, pods, secrets := a.client.BatchV1().Jobs(build), core.Pods(build), core.Secrets(build)
@@ -178,6 +188,7 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 		deployments, replicas, pods := apps.Deployments(runtimeNS), apps.ReplicaSets(runtimeNS), core.Pods(runtimeNS)
 		ingresses, services := a.client.NetworkingV1().Ingresses(runtimeNS), core.Services(runtimeNS)
 		configs, secrets := core.ConfigMaps(runtimeNS), core.Secrets(runtimeNS)
+		cronjobs, jobs := a.client.BatchV1().CronJobs(runtimeNS), a.client.BatchV1().Jobs(runtimeNS)
 		var owner map[string]string
 		if wholeApplication {
 			// Whole-application cleanup sweeps every deployment slot of the app:
@@ -226,6 +237,11 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 			if err := checkCleanupName(ctx, name, owner, ingresses.Get); err != nil {
 				return false, false, err
 			}
+			// The CronJob shares the canonical deployed name; verify ownership
+			// before any deletion so a foreign object with the same name fails closed.
+			if err := checkCleanupName(ctx, name, owner, cronjobs.Get); err != nil {
+				return false, false, err
+			}
 			// EndpointSlice 由 Kubernetes 回收。旧入口未消失时继续保留本部署。
 			slices, err := a.client.DiscoveryV1().EndpointSlices(runtimeNS).List(ctx, metav1.ListOptions{LabelSelector: labels.Set{discoveryv1.LabelServiceName: name}.String()})
 			if err != nil {
@@ -233,10 +249,28 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 			}
 			pendingEndpoints = len(slices.Items) != 0
 		}
+		// Owned CronJobs are suspended and deleted FIRST (strict owns() re-check
+		// per object) so the CronJob controller stops scheduling new trigger jobs
+		// before the Jobs and pods below are removed.
+		cronList, err := cronjobs.List(ctx, metav1.ListOptions{LabelSelector: labels.Set(owner).String()})
+		if err != nil {
+			return false, false, err
+		}
+		for i := range cronList.Items {
+			item := &cronList.Items[i]
+			if err := owns(item, owner, ""); err != nil {
+				return false, false, err
+			}
+			if item.UID == "" || item.ResourceVersion == "" {
+				return false, false, fmt.Errorf("%w: 清理对象缺少 UID 或 resourceVersion", ErrOwnership)
+			}
+			crons = append(crons, cleanupCronTarget{cronJob: item, remove: cronjobs.Delete})
+		}
 		runtime, err := collectCleanup(ctx, owner,
 			cleanupKind(deployments.List, deployments.Delete), cleanupKind(replicas.List, replicas.Delete),
 			cleanupKind(pods.List, pods.Delete), cleanupKind(ingresses.List, ingresses.Delete),
-			cleanupKind(services.List, services.Delete), cleanupKind(configs.List, configs.Delete), cleanupKind(secrets.List, secrets.Delete))
+			cleanupKind(services.List, services.Delete), cleanupKind(configs.List, configs.Delete), cleanupKind(secrets.List, secrets.Delete),
+			cleanupKind(jobs.List, jobs.Delete))
 		if err != nil {
 			return false, false, err
 		}
@@ -250,6 +284,16 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 	}
 
 	hasVolumes = len(volumes) > 0
+	if len(crons) > 0 {
+		if err := before(ctx); err != nil {
+			return false, hasVolumes, err
+		}
+		for _, target := range crons {
+			if err := a.suspendAndDeleteCronJob(ctx, target); err != nil {
+				return false, hasVolumes, err
+			}
+		}
+	}
 	if len(workload) > 0 {
 		if _, err := removeCleanupTargets(ctx, workload, before); err != nil {
 			return false, hasVolumes, err
@@ -266,6 +310,35 @@ func (a *Adapter) CleanupApplication(ctx context.Context, t CleanupTask, before 
 		return false, true, nil
 	}
 	return true, hasVolumes, nil
+}
+
+// suspendAndDeleteCronJob suspends one owned CronJob (stopping the controller
+// from scheduling new trigger jobs) and then deletes it, both with UID and
+// resourceVersion preconditions. NotFound at either step is already done.
+func (a *Adapter) suspendAndDeleteCronJob(ctx context.Context, target cleanupCronTarget) error {
+	cronJob := target.cronJob
+	if cronJob.DeletionTimestamp != nil {
+		return nil
+	}
+	api := a.client.BatchV1().CronJobs(cronJob.Namespace)
+	current, err := api.Get(ctx, cronJob.Name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err == nil && current.UID == cronJob.UID {
+		uid := current.UID
+		resourceVersion := current.ResourceVersion
+		current.Spec.Suspend = ptr(true)
+		_, err = api.Update(ctx, current, metav1.UpdateOptions{})
+		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return err
+		}
+		err = api.Delete(ctx, cronJob.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &resourceVersion}, PropagationPolicy: ptr(metav1.DeletePropagationBackground)})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 func removeCleanupTargets(ctx context.Context, targets []cleanupTarget, before func(context.Context) error) (int, error) {

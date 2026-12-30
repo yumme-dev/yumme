@@ -62,6 +62,8 @@ func (s *Service) CompareForSlot(ctx context.Context, p authorization.Principal,
 			{"domains", !slices.Equal(a.Domains, b.Domains)}, {"resources", a.Resources != b.Resources},
 			{"volumes", !slices.Equal(a.Volumes, b.Volumes)}, {"confirmed", base.Confirmed != target.Confirmed},
 			{"replicas", runtimeconfig.EffectiveReplicas(a.Replicas) != runtimeconfig.EffectiveReplicas(b.Replicas)},
+			{"pre_deploy_hook", !preDeployHookEqual(a.PreDeployHook, b.PreDeployHook)},
+			{"cron", !cronScheduleEqual(a.Cron, b.Cron)},
 		} {
 			if field.changed {
 				changes = append(changes, Change{Field: field.name, Operation: "UPDATED"})
@@ -132,6 +134,24 @@ func (s *Service) CompareForSlot(ctx context.Context, p authorization.Principal,
 }
 
 func probeOverrideEqual(a, b *runtimeconfig.ProbeOverride) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// preDeployHookEqual compares optional pre-deploy hook specs field by field;
+// slices make the structs non-comparable with ==.
+func preDeployHookEqual(a, b *runtimeconfig.PreDeployHook) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.TimeoutSeconds == b.TimeoutSeconds && a.WorkingDir == b.WorkingDir &&
+		slices.Equal(a.Command, b.Command) && slices.Equal(a.Args, b.Args)
+}
+
+// cronScheduleEqual compares optional cron schedules; all fields are scalars.
+func cronScheduleEqual(a, b *runtimeconfig.CronSchedule) bool {
 	if a == nil || b == nil {
 		return a == b
 	}

@@ -592,13 +592,22 @@ func (m *Manager) resolveTargetPod(ctx context.Context, cmd *platformv1.WorkerEx
 		if !ownsPod(fetched, ownership) || fetched.Status.Phase != corev1.PodRunning {
 			return "", "", "", ErrForbidden
 		}
+		if !terminalAllowedPod(fetched) {
+			return "", "", "", ErrForbidden
+		}
 		pod = fetched
 	} else {
 		pods, listErr := m.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.SelectorFromSet(ownership).String()})
 		if listErr != nil {
 			return "", "", "", fmt.Errorf("list terminal pods: %w", listErr)
 		}
-		chosen := pickTerminalPod(pods.Items)
+		candidates := make([]corev1.Pod, 0, len(pods.Items))
+		for i := range pods.Items {
+			if terminalAllowedPod(&pods.Items[i]) {
+				candidates = append(candidates, pods.Items[i])
+			}
+		}
+		chosen := pickTerminalPod(candidates)
 		if chosen == nil {
 			return "", "", "", ErrNotFound
 		}
@@ -650,6 +659,26 @@ func resolveContainer(pod *corev1.Pod, requested string) (string, error) {
 func ownsPod(pod *corev1.Pod, expected labels.Set) bool {
 	for key, value := range expected {
 		if pod.Labels[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+// terminalAllowedPod denies terminal access to auxiliary workloads: pre-deploy
+// hook pods, cron pods, and any Job-owned pod (including legacy Job-owned pods
+// without a workload-role label). Regular app pods and legacy pods without
+// the role label stay attachable.
+func terminalAllowedPod(pod *corev1.Pod) bool {
+	if pod == nil {
+		return false
+	}
+	switch pod.Labels[kube.LabelWorkloadRole] {
+	case kube.WorkloadRoleHook, kube.WorkloadRoleCron:
+		return false
+	}
+	for _, owner := range pod.OwnerReferences {
+		if owner.Kind == "Job" {
 			return false
 		}
 	}

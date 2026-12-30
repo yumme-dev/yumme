@@ -1,6 +1,7 @@
 package runtimeconfig
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -388,5 +389,153 @@ func TestValidateProbeOverridesAndResolveProbes(t *testing.T) {
 	mustFail(t, wBad)
 	if wr, wl, ws := ResolveProbes(View{Type: TypeWorker}); wr != nil || wl != nil || ws != nil {
 		t.Fatalf("worker must resolve no probes: r=%+v l=%+v s=%+v", wr, wl, ws)
+	}
+}
+
+func cronBase() Input {
+	in := workerBase()
+	in.Type = TypeCronJob
+	in.Cron = &CronSchedule{Schedule: "*/5 * * * *"}
+	return in
+}
+
+func hookBase() *PreDeployHook {
+	return &PreDeployHook{Command: []string{"/app/migrate"}, Args: []string{"--up"}, TimeoutSeconds: 120}
+}
+
+func TestValidateCronJobAcceptsBaseAndNormalizes(t *testing.T) {
+	out := mustOK(t, cronBase())
+	if out.Replicas != 1 || out.Cron.ConcurrencyPolicy != "Forbid" {
+		t.Fatalf("cron normalization failed: %+v", out)
+	}
+	in := cronBase()
+	in.Replicas = 1
+	in.Cron.ConcurrencyPolicy = "Replace"
+	in.Cron.TimeZone = "Asia/Shanghai"
+	in.Cron.ActiveDeadlineSeconds = 600
+	in.Cron.StartingDeadlineSeconds = 30
+	in.Cron.SuccessfulJobsHistoryLimit = 5
+	in.Cron.FailedJobsHistoryLimit = 20
+	out = mustOK(t, in)
+	if out.Cron.ConcurrencyPolicy != "Replace" || out.Cron.TimeZone != "Asia/Shanghai" || out.Cron.FailedJobsHistoryLimit != 20 {
+		t.Fatalf("cron fields lost: %+v", out.Cron)
+	}
+}
+
+func TestValidateCronJobRejectsServiceSurface(t *testing.T) {
+	for _, mutate := range []func(*Input){
+		func(in *Input) { in.Port = 8080 },
+		func(in *Input) { in.Probe.Path = "/health" },
+		func(in *Input) { in.Probe.Readiness = &ProbeOverride{Disabled: true} },
+		func(in *Input) { in.Probe.Liveness = &ProbeOverride{Disabled: true} },
+		func(in *Input) { in.Probe.Startup = &ProbeOverride{Disabled: true} },
+		func(in *Input) { in.Domains = []string{"cron.example.com"} },
+		func(in *Input) { in.ExtraPorts = []ExtraPort{{Name: "admin", Port: 8081}} },
+		func(in *Input) { in.PreDeployHook = hookBase() },
+		func(in *Input) { in.Replicas = 2 },
+		func(in *Input) { in.Replicas = -1 },
+		func(in *Input) { in.Cron = nil },
+	} {
+		in := cronBase()
+		mutate(&in)
+		mustFail(t, in)
+	}
+}
+
+func TestValidateCronJobScheduleAndLimits(t *testing.T) {
+	for _, cron := range []CronSchedule{
+		{Schedule: "61 * * * *"},
+		{Schedule: "* * *"},
+		{Schedule: ""},
+		{Schedule: "*/5 * * * *", TimeZone: "Local"},
+		{Schedule: "*/5 * * * *", TimeZone: "Asia/Shanghai "},
+		{Schedule: "*/5 * * * *", TimeZone: strings.Repeat("a", 65)},
+		{Schedule: "*/5 * * * *", TimeZone: "Mars/Olympus"},
+		{Schedule: "*/5 * * * *", ConcurrencyPolicy: "Always"},
+		{Schedule: "*/5 * * * *", ActiveDeadlineSeconds: 9},
+		{Schedule: "*/5 * * * *", ActiveDeadlineSeconds: 86401},
+		{Schedule: "*/5 * * * *", StartingDeadlineSeconds: 5},
+		{Schedule: "*/5 * * * *", StartingDeadlineSeconds: 100000},
+		{Schedule: "*/5 * * * *", SuccessfulJobsHistoryLimit: 21},
+		{Schedule: "*/5 * * * *", FailedJobsHistoryLimit: -1},
+	} {
+		in := cronBase()
+		in.Cron = &cron
+		mustFail(t, in)
+	}
+	// Boundary values stay accepted.
+	for _, cron := range []CronSchedule{
+		{Schedule: "0 0 1 1 0", ActiveDeadlineSeconds: 10, StartingDeadlineSeconds: 86400},
+		{Schedule: "*/5 * * * *", SuccessfulJobsHistoryLimit: 20, FailedJobsHistoryLimit: 0},
+		{Schedule: "*/5 * * * *", TimeZone: "UTC"},
+	} {
+		in := cronBase()
+		in.Cron = &cron
+		mustOK(t, in)
+	}
+}
+
+func TestValidateOtherTypesRejectCron(t *testing.T) {
+	for _, in := range []Input{httpBase(), tcpBase(), workerBase()} {
+		in.Cron = &CronSchedule{Schedule: "*/5 * * * *"}
+		mustFail(t, in)
+	}
+}
+
+// rep129Args builds 129 arguments to exceed the hook argument-count limit.
+func rep129Args() []string {
+	args := make([]string, 129)
+	for i := range args {
+		args[i] = "a"
+	}
+	return args
+}
+
+func TestValidatePreDeployHook(t *testing.T) {
+	// Valid on worker with normalization of the omitted timeout.
+	in := workerBase()
+	in.PreDeployHook = hookBase()
+	out := mustOK(t, in)
+	if out.PreDeployHook.TimeoutSeconds != 120 {
+		t.Fatalf("hook timeout lost: %+v", out.PreDeployHook)
+	}
+	in.PreDeployHook = &PreDeployHook{Command: []string{"/app/migrate"}}
+	out = mustOK(t, in)
+	if out.PreDeployHook.TimeoutSeconds != 300 {
+		t.Fatalf("hook timeout default: %+v", out.PreDeployHook)
+	}
+	in.PreDeployHook = &PreDeployHook{Command: []string{"/app/migrate"}, WorkingDir: "/work"}
+	mustOK(t, in)
+
+	// Also valid on HTTP and TCP.
+	h := httpBase()
+	h.PreDeployHook = hookBase()
+	mustOK(t, h)
+	tc := tcpBase()
+	tc.PreDeployHook = hookBase()
+	mustOK(t, tc)
+
+	// Invalid shapes.
+	for _, hook := range []PreDeployHook{
+		{Command: nil},
+		{Command: []string{}},
+		{Command: []string{"  "}},
+		{Command: []string{"/bin/sh", "x"}, Args: rep129Args()},
+		{Command: []string{"\x00cmd"}},
+		{Command: []string{"cmd"}, Args: []string{"\x00"}},
+		{Command: []string{strings.Repeat("a", 8193)}},
+		{Command: []string{string([]byte{0xff, 0xfe})}},
+		{Command: []string{"/app/migrate"}, TimeoutSeconds: 9},
+		{Command: []string{"/app/migrate"}, TimeoutSeconds: 1801},
+		{Command: []string{"/app/migrate"}, TimeoutSeconds: -5},
+		{Command: []string{"/app/migrate"}, WorkingDir: "relative/dir"},
+		{Command: []string{"/app/migrate"}, WorkingDir: "/work/../etc"},
+		{Command: []string{"/app/migrate"}, WorkingDir: "/work/\x00"},
+		{Command: []string{"/app/migrate"}, WorkingDir: "/work\n"},
+		{Command: []string{"/app/migrate"}, WorkingDir: "/" + strings.Repeat("a", 512)},
+	} {
+		in := workerBase()
+		in.PreDeployHook = &hook
+		mustFail(t, in)
 	}
 }

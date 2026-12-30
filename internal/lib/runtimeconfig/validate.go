@@ -7,9 +7,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/net/idna"
+
+	"github.com/yumme-dev/yumme/internal/lib/cronexpr"
 )
 
 var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -23,12 +26,15 @@ func DefaultInput() Input {
 
 func Validate(input Input) (Input, error) {
 	switch input.Type {
-	case TypeHTTP, TypeTCP, TypeWorker:
+	case TypeHTTP, TypeTCP, TypeWorker, TypeCronJob:
 	default:
-		return input, errors.New("运行类型必须为HTTP、TCP或后台进程")
+		return input, errors.New("运行类型必须为HTTP、TCP、后台进程或定时任务")
 	}
 	if input.ExpectedRevision < 0 {
 		return input, errors.New("配置版本不能为负数")
+	}
+	if input.Type != TypeCronJob && input.Cron != nil {
+		return input, errors.New("只有定时任务能配置调度表达式")
 	}
 	if input.Type == TypeHTTP {
 		if input.Port < 1 || input.Port > 65535 {
@@ -72,8 +78,48 @@ func Validate(input Input) (Input, error) {
 		if err := validateExtraPorts(input.Port, input.ExtraPorts); err != nil {
 			return input, err
 		}
-	} else if input.Port != 0 || input.Probe.Path != "" || input.Probe.Readiness != nil || input.Probe.Liveness != nil || input.Probe.Startup != nil || len(input.Domains) > 0 || len(input.ExtraPorts) > 0 {
-		return input, errors.New("后台进程不能配置HTTP端口、探针、域名或附加端口")
+	} else if input.Type == TypeCronJob {
+		// CronJob workloads are strictly scheduled batch processes: no long-running
+		// service surface, no probes, no pre-deploy hook.
+		if input.Port != 0 || input.Probe.Path != "" || input.Probe.Readiness != nil || input.Probe.Liveness != nil || input.Probe.Startup != nil || len(input.Domains) > 0 || len(input.ExtraPorts) > 0 {
+			return input, errors.New("定时任务不能配置端口、探针、域名、附加端口或探针覆盖")
+		}
+		if input.PreDeployHook != nil {
+			return input, errors.New("定时任务不能配置预部署钩子")
+		}
+		if input.Replicas != 0 && input.Replicas != 1 {
+			return input, errors.New("定时任务副本数只能为1")
+		}
+		if input.Cron == nil {
+			return input, errors.New("定时任务必须配置调度表达式")
+		}
+		if _, err := cronexpr.Parse(input.Cron.Schedule); err != nil {
+			return input, errors.New("调度表达式必须为5段cron表达式")
+		}
+		switch input.Cron.ConcurrencyPolicy {
+		case "":
+			input.Cron.ConcurrencyPolicy = "Forbid"
+		case "Allow", "Forbid", "Replace":
+		default:
+			return input, errors.New("并发策略只允许Allow、Forbid或Replace")
+		}
+		if err := validateCronTimeZone(input.Cron.TimeZone); err != nil {
+			return input, err
+		}
+		if (input.Cron.ActiveDeadlineSeconds != 0 && (input.Cron.ActiveDeadlineSeconds < 10 || input.Cron.ActiveDeadlineSeconds > 86400)) ||
+			(input.Cron.StartingDeadlineSeconds != 0 && (input.Cron.StartingDeadlineSeconds < 10 || input.Cron.StartingDeadlineSeconds > 86400)) {
+			return input, errors.New("调度或运行截止时间必须为0或10～86400秒")
+		}
+		if input.Cron.SuccessfulJobsHistoryLimit < 0 || input.Cron.SuccessfulJobsHistoryLimit > 20 || input.Cron.FailedJobsHistoryLimit < 0 || input.Cron.FailedJobsHistoryLimit > 20 {
+			return input, errors.New("历史任务保留数量必须为0～20")
+		}
+	} else {
+		if input.Port != 0 || input.Probe.Path != "" || input.Probe.Readiness != nil || input.Probe.Liveness != nil || input.Probe.Startup != nil || len(input.Domains) > 0 || len(input.ExtraPorts) > 0 {
+			return input, errors.New("后台进程不能配置HTTP端口、探针、域名或附加端口")
+		}
+		if err := validatePreDeployHook(input.PreDeployHook); err != nil {
+			return input, err
+		}
 	}
 	r := input.Resources
 	if r.CPURequestMilli < 10 || r.CPULimitMilli < r.CPURequestMilli || r.CPULimitMilli > 16000 || r.MemoryRequestMiB < 32 || r.MemoryLimitMiB < r.MemoryRequestMiB || r.MemoryLimitMiB > 32768 {
@@ -284,6 +330,59 @@ func validateExtraPorts(primary int32, extra []ExtraPort) error {
 		}
 		names[p.Name] = true
 		ports[p.Port] = true
+	}
+	return nil
+}
+
+// validateCronTimeZone validates the optional IANA time zone of a CronJob
+// schedule: "Local" is never accepted (it would make the schedule depend on
+// the node's local zone), whitespace/NUL and over-long names fail closed,
+// and any other value must resolve via time.LoadLocation.
+func validateCronTimeZone(value string) error {
+	if value == "" {
+		return nil
+	}
+	if value == "Local" || len(value) > 64 || strings.TrimSpace(value) == "" || strings.ContainsAny(value, " \t\r\n\x00") {
+		return errors.New("时区必须为有效的IANA时区名称")
+	}
+	if _, err := time.LoadLocation(value); err != nil {
+		return errors.New("时区必须为有效的IANA时区名称")
+	}
+	return nil
+}
+
+// validatePreDeployHook validates the optional pre-deployment hook contract
+// for HTTP/TCP/WORKER workloads: a 1..64 command with a non-blank argv[0], up
+// to 128 args, each part bounded at 8 KiB of valid UTF-8 without NUL, a
+// timeout of 0 (defaulting to 300s) or 10..1800s, and an optional clean
+// absolute POSIX working directory (path.Clean already rejects any remaining
+// ".." path elements).
+func validatePreDeployHook(hook *PreDeployHook) error {
+	if hook == nil {
+		return nil
+	}
+	if len(hook.Command) < 1 || len(hook.Command) > 64 || strings.TrimSpace(hook.Command[0]) == "" {
+		return errors.New("预部署钩子命令必须为1～64个元素且首个元素非空白")
+	}
+	if len(hook.Args) > 128 {
+		return errors.New("预部署钩子参数过多")
+	}
+	for _, part := range append(slices.Clone(hook.Command), hook.Args...) {
+		if len(part) > 8192 || !utf8.ValidString(part) || strings.ContainsRune(part, 0) {
+			return errors.New("预部署钩子命令或参数格式无效")
+		}
+	}
+	if hook.TimeoutSeconds == 0 {
+		hook.TimeoutSeconds = 300
+	}
+	if hook.TimeoutSeconds < 10 || hook.TimeoutSeconds > 1800 {
+		return errors.New("预部署钩子超时必须为10～1800秒")
+	}
+	if hook.WorkingDir == "" {
+		return nil
+	}
+	if len(hook.WorkingDir) > 512 || strings.ContainsAny(hook.WorkingDir, "\x00\r\n") || !path.IsAbs(hook.WorkingDir) || path.Clean(hook.WorkingDir) != hook.WorkingDir {
+		return errors.New("预部署钩子工作目录必须为干净的绝对POSIX路径")
 	}
 	return nil
 }

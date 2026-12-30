@@ -33,7 +33,17 @@ const (
 	LabelRelease       = "yumme.dev/release"
 	LabelGeneration    = "yumme.dev/generation"
 	LabelOperation     = "yumme.dev/operation"
+	LabelWorkloadRole  = "yumme.dev/workload-role"
 	annotationSnapshot = "yumme.dev/snapshot-sha256"
+)
+
+// Workload roles distinguish the long-running application workload from its
+// auxiliary workloads inside the same runtime namespace. The role label keeps
+// exec, restart, log listing, and Observe away from hook/cron pods.
+const (
+	WorkloadRoleApp  = "app"
+	WorkloadRoleHook = "pre-deploy-hook"
+	WorkloadRoleCron = "cronjob"
 )
 
 const (
@@ -44,12 +54,16 @@ const (
 )
 
 var (
-	ErrInvalid          = errors.New("Kubernetes执行参数无效")
-	ErrOwnership        = errors.New("Kubernetes资源身份不匹配，拒绝接管")
-	ErrNotReady         = errors.New("节点未启用所需能力")
-	ErrGeneration       = errors.New("操作已被新的期望generation替代")
-	digestPattern       = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-	certResolverPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
+	ErrInvalid    = errors.New("Kubernetes执行参数无效")
+	ErrOwnership  = errors.New("Kubernetes资源身份不匹配，拒绝接管")
+	ErrNotReady   = errors.New("节点未启用所需能力")
+	ErrGeneration = errors.New("操作已被新的期望generation替代")
+	// ErrHookOutcomeUnknown reports that the pre-deploy hook job cannot be
+	// observed at all (absent or no longer owned): the caller must never
+	// recreate or guess the outcome from this state.
+	ErrHookOutcomeUnknown = errors.New("PRE_DEPLOY_HOOK_OUTCOME_UNKNOWN")
+	digestPattern         = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	certResolverPattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 )
 
 type NodeTarget struct {
@@ -257,6 +271,15 @@ func labelsFor(workspace, app string, node types.UID) map[string]string {
 func labelsForDeployment(workspace, app string, node types.UID, deploymentSlug string) map[string]string {
 	l := labelsFor(workspace, app, node)
 	l[LabelDeployment] = naming.NormalizeDeploymentSlug(deploymentSlug)
+	return l
+}
+
+// labelsForWorkload extends the deployment ownership labels with the
+// workload role (app / pre-deploy-hook / cronjob). It is the single source
+// of truth for LabelWorkloadRole on pod template selectors and workloads.
+func labelsForWorkload(ws, app string, node types.UID, deployment, role string) map[string]string {
+	l := labelsForDeployment(ws, app, node, deployment)
+	l[LabelWorkloadRole] = role
 	return l
 }
 func copyLabels(source map[string]string) map[string]string {

@@ -64,8 +64,13 @@ type storedSpec struct {
 	// ExtraPorts are additional internal ClusterIP TCP ports on the same
 	// Service (dual-port middleware); they never create public Ingress.
 	ExtraPorts []runtimeconfig.ExtraPort `json:"extraPorts,omitempty"`
-	Resources  runtimeconfig.Resources   `json:"resources"`
-	Replicas   int32                     `json:"replicas,omitempty"`
+	// PreDeployHook optionally runs a one-off pre-deploy job before the
+	// workload rollout; Cron configures CRONJOB workloads. Both round-trip
+	// through the stored spec verbatim.
+	PreDeployHook *runtimeconfig.PreDeployHook `json:"preDeployHook,omitempty"`
+	Cron          *runtimeconfig.CronSchedule  `json:"cron,omitempty"`
+	Resources     runtimeconfig.Resources      `json:"resources"`
+	Replicas      int32                        `json:"replicas,omitempty"`
 }
 
 type Service struct {
@@ -152,7 +157,7 @@ func latest(tx *gorm.DB, workspaceID, applicationID, envID, deploymentName strin
 }
 
 func asView(value record, spec storedSpec) runtimeconfig.View {
-	result := runtimeconfig.View{WorkspaceID: value.WorkspaceID, ApplicationID: value.ApplicationID, DeploymentName: naming.NormalizeDeploymentSlug(value.DeploymentName), Revision: value.Revision, Confirmed: value.Confirmed, Type: spec.Type, Port: spec.Port, Probe: spec.Probe, Command: spec.Command, Args: spec.Args, Resources: spec.Resources, Replicas: runtimeconfig.EffectiveReplicas(spec.Replicas), Domains: spec.Domains, ExtraPorts: spec.ExtraPorts, Volumes: spec.Volumes, CreatedAt: value.CreatedAt, Variables: make([]runtimeconfig.Variable, 0, len(spec.Variables)), Files: make([]runtimeconfig.ConfigFile, 0, len(spec.Files))}
+	result := runtimeconfig.View{WorkspaceID: value.WorkspaceID, ApplicationID: value.ApplicationID, DeploymentName: naming.NormalizeDeploymentSlug(value.DeploymentName), Revision: value.Revision, Confirmed: value.Confirmed, Type: spec.Type, Port: spec.Port, Probe: spec.Probe, Command: spec.Command, Args: spec.Args, Resources: spec.Resources, Replicas: runtimeconfig.EffectiveReplicas(spec.Replicas), Domains: spec.Domains, ExtraPorts: spec.ExtraPorts, PreDeployHook: spec.PreDeployHook, Cron: spec.Cron, Volumes: spec.Volumes, CreatedAt: value.CreatedAt, Variables: make([]runtimeconfig.Variable, 0, len(spec.Variables)), Files: make([]runtimeconfig.ConfigFile, 0, len(spec.Files))}
 	for _, v := range spec.Variables {
 		plain := v.Value
 		if v.Sensitive {
@@ -384,7 +389,7 @@ func (s *Service) save(ctx context.Context, p authorization.Principal, workspace
 		}
 		// Runtime type immutability after first successful deployment is verified by the deployment domain under the same application lock.
 		revision := previous.Revision + 1
-		spec := storedSpec{Type: input.Type, Port: input.Port, Probe: input.Probe, Command: input.Command, Args: input.Args, Resources: input.Resources, Replicas: runtimeconfig.EffectiveReplicas(input.Replicas), Domains: input.Domains, ExtraPorts: input.ExtraPorts, Volumes: input.Volumes}
+		spec := storedSpec{Type: input.Type, Port: input.Port, Probe: input.Probe, Command: input.Command, Args: input.Args, Resources: input.Resources, Replicas: runtimeconfig.EffectiveReplicas(input.Replicas), Domains: input.Domains, ExtraPorts: input.ExtraPorts, PreDeployHook: input.PreDeployHook, Cron: input.Cron, Volumes: input.Volumes}
 		for _, variable := range input.Variables {
 			value, err := s.prepareSecret(workspaceID, applicationID, slot.ID, "variable", variable.Name, revision, previous.Revision, variable.Value, variable.Sensitive, variable.KeepExisting, oldSpec.Variables)
 			if err != nil {
