@@ -29,6 +29,11 @@ const (
 	backupScheduleLeaseTTL  = 3 * time.Minute
 	backupReconcileInterval = 2 * time.Minute
 	backupReconcileLeaseTTL = 5 * time.Minute
+	// 通知投递 outbox 按 5 秒推进：投递是外部网络操作且逐条守卫，30 秒租约
+	// 覆盖单批上限，多副本抢不到租约的副本下一轮重试即可（Wave 1C：唯一新增
+	// 的常驻循环，不含任何告警引擎）。
+	notificationDispatchInterval = 5 * time.Second
+	notificationDispatchLeaseTTL = 30 * time.Second
 )
 
 // Lease TTLs keep singleton loops single-owner across replicas: roughly 3x
@@ -135,6 +140,17 @@ func (s *Server) startLifecycle() *lifecycle {
 	run("backup.reconcile", backupReconcileInterval, backupReconcileLeaseTTL, func(ctx context.Context) {
 		report("backup.reconcile")(func() error { _, err := s.Backups.ReconcileStale(ctx, time.Now().UTC()); return err }())
 	})
+	// 通知投递出站批处理：租约保证单副本投递，每个实例 ID 一批，最多 20 条；
+	// 通知服务未装配（理论上不可能）时静默跳过。这里只有 dispatch 循环——
+	// 没有告警引擎、告警表或告警判定循环。
+	if s.Notifications != nil {
+		run("notification.dispatch", notificationDispatchInterval, notificationDispatchLeaseTTL, func(ctx context.Context) {
+			report("notification.dispatch")(func() error {
+				_, err := s.Notifications.DispatchBatch(ctx, s.instanceID, 20)
+				return err
+			}())
+		})
+	}
 	// 授权请求清理：authorize 允许匿名发起，过期 oauth_requests 若不清理会无界增长。
 	if s.OAuth != nil {
 		run("oauth.cleanup", cleanupInterval, cleanupLeaseTTL, func(ctx context.Context) {

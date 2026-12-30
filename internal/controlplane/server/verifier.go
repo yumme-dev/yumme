@@ -13,6 +13,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/infra/registryclient"
+	"github.com/yumme-dev/yumme/internal/lib/netguard"
 	"gorm.io/gorm"
 )
 
@@ -24,6 +25,9 @@ type artifactReader struct {
 	inventory   *inventory.Service
 	authHosts   map[string][]string
 	deniedHosts []string
+	// netPolicy 是实例装配固化的出口网络策略：跨主机 blob 重定向目标由它单独
+	// 裁决（nil 即默认 fail-closed：仅公网 HTTPS）。
+	netPolicy *netguard.Policy
 }
 
 // testRegistryTLS lets white-box tests in this package trust the self-signed
@@ -46,7 +50,7 @@ func (r *artifactReader) read(ctx context.Context, registryID, repository, diges
 	if err != nil || origin.Scheme != "https" || !strings.HasPrefix(repository, origin.Host+"/") {
 		return registryclient.Artifact{}, registryclient.ErrInvalid
 	}
-	client, err := registryclient.New(registryclient.Config{URL: credential.URL, Username: credential.Username, Password: string(credential.Password), AllowPrivate: true, AllowedAuthHosts: r.authHosts[registryID], DeniedHosts: r.deniedHosts, TLSConfig: testRegistryTLS})
+	client, err := registryclient.New(registryclient.Config{URL: credential.URL, Username: credential.Username, Password: string(credential.Password), AllowPrivate: true, AllowedAuthHosts: r.authHosts[registryID], DeniedHosts: r.deniedHosts, TLSConfig: testRegistryTLS, Netguard: r.netPolicy})
 	if err != nil {
 		return registryclient.Artifact{}, err
 	}
@@ -91,7 +95,7 @@ func (r *artifactReader) delete(ctx context.Context, registryID, repository, dig
 	if err != nil || origin.Scheme != "https" || !strings.HasPrefix(repository, origin.Host+"/") {
 		return registryclient.ErrInvalid
 	}
-	client, err := registryclient.New(registryclient.Config{URL: credential.URL, Username: credential.Username, Password: string(credential.Password), AllowPrivate: true, AllowedAuthHosts: r.authHosts[registryID], DeniedHosts: r.deniedHosts, TLSConfig: testRegistryTLS})
+	client, err := registryclient.New(registryclient.Config{URL: credential.URL, Username: credential.Username, Password: string(credential.Password), AllowPrivate: true, AllowedAuthHosts: r.authHosts[registryID], DeniedHosts: r.deniedHosts, TLSConfig: testRegistryTLS, Netguard: r.netPolicy})
 	if err != nil {
 		return err
 	}

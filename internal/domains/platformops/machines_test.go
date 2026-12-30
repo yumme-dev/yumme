@@ -10,13 +10,16 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 )
 
-// withResolver injects a scriptable explicit-cluster resolver.
-func withResolver(fn func(ctx context.Context, p authorization.Principal, clusterID string) (string, error)) envOption {
+// withResolver injects a scriptable explicit-cluster resolver (4-arg
+// signature carrying the write flag: false for read-only resolution, true
+// for mutating operations). Tests pin the flag with their own local capture
+// inside fn.
+func withResolver(fn func(ctx context.Context, p authorization.Principal, clusterID string, write bool) (string, error)) envOption {
 	return func(cfg *Config, env *testEnv) {
-		cfg.ResolveAdminCluster = func(ctx context.Context, p authorization.Principal, clusterID string) (string, error) {
+		cfg.ResolveAdminCluster = func(ctx context.Context, p authorization.Principal, clusterID string, write bool) (string, error) {
 			env.access.resolverCalls++
 			env.access.resolverClusterIDs = append(env.access.resolverClusterIDs, clusterID)
-			return fn(ctx, p, clusterID)
+			return fn(ctx, p, clusterID, write)
 		}
 	}
 }
@@ -63,10 +66,12 @@ func TestPruneBuildCacheClusterAndNodeUIDForwarding(t *testing.T) {
 	})
 
 	t.Run("非默认cluster_id解析为指定集群", func(t *testing.T) {
-		env := newTestEnv(t, withResolver(func(_ context.Context, _ authorization.Principal, clusterID string) (string, error) {
+		var resolverWrites []bool
+		env := newTestEnv(t, withResolver(func(_ context.Context, _ authorization.Principal, clusterID string, write bool) (string, error) {
 			if clusterID != "cluster-b" {
 				t.Fatalf("resolver 收到=%q", clusterID)
 			}
+			resolverWrites = append(resolverWrites, write)
 			return "resolved-b", nil
 		}))
 		if _, err := env.service.PruneBuildCache(context.Background(), principal, &platformv1.PruneBuildCacheRequest{
@@ -80,8 +85,11 @@ func TestPruneBuildCacheClusterAndNodeUIDForwarding(t *testing.T) {
 		if len(env.pruneCalls) != 1 || env.pruneCalls[0].clusterID != "resolved-b" {
 			t.Fatalf("中继集群=%#v", env.pruneCalls)
 		}
-		if env.pruneCalls[0].req.GetExpectedNodeUid() != "uid-b" {
+		if got := env.pruneCalls[0].req.GetExpectedNodeUid(); got != "uid-b" {
 			t.Fatalf("expected_node_uid=%q", env.pruneCalls[0].req.GetExpectedNodeUid())
+		}
+		if len(resolverWrites) != 1 || !resolverWrites[0] {
+			t.Fatalf("写操作应以 write=true 解析=%#v", resolverWrites)
 		}
 		if len(env.audit.pruneCalls) != 1 {
 			t.Fatalf("成功后应写审计=%#v", env.audit.pruneCalls)
@@ -163,7 +171,9 @@ func TestPruneBuildCacheWorkerErrorCodesAndAuditSkipped(t *testing.T) {
 // TestConfigureClusterMachineBuildForwarding pins cluster_id and
 // expected_node_uid forwarding plus audit-after-confirmation semantics.
 func TestConfigureClusterMachineBuildForwarding(t *testing.T) {
-	env := newTestEnv(t, withResolver(func(_ context.Context, _ authorization.Principal, _ string) (string, error) {
+	var configureResolverWrites []bool
+	env := newTestEnv(t, withResolver(func(_ context.Context, _ authorization.Principal, _ string, write bool) (string, error) {
+		configureResolverWrites = append(configureResolverWrites, write)
 		return "resolved-b", nil
 	}))
 	env.stubConfigure(func() (*platformv1.WorkerMachineBuildConfigResponse, error) {
@@ -177,6 +187,9 @@ func TestConfigureClusterMachineBuildForwarding(t *testing.T) {
 	}
 	if len(env.configureCalls) != 1 || env.configureCalls[0].clusterID != "resolved-b" {
 		t.Fatalf("中继=%#v", env.configureCalls)
+	}
+	if len(configureResolverWrites) != 1 || !configureResolverWrites[0] {
+		t.Fatalf("机器构建配置应以 write=true 解析=%#v", configureResolverWrites)
 	}
 	relayed := env.configureCalls[0].req
 	if relayed.GetMachineName() != "node-1" || relayed.GetBuildRole() != "DEDICATED" || relayed.GetConcurrencyMode() != "MANUAL" || relayed.GetManualConcurrency() != 2 {
@@ -272,7 +285,9 @@ func TestConfigureAndPruneFailClosedOnUnknownWorkerCodes(t *testing.T) {
 // reason contract for the read-only machine report.
 func TestListClusterMachinesForwarding(t *testing.T) {
 	t.Run("转发指定集群", func(t *testing.T) {
-		env := newTestEnv(t, withResolver(func(_ context.Context, _ authorization.Principal, _ string) (string, error) {
+		var listResolverWrites []bool
+		env := newTestEnv(t, withResolver(func(_ context.Context, _ authorization.Principal, _ string, write bool) (string, error) {
+			listResolverWrites = append(listResolverWrites, write)
 			return "resolved-b", nil
 		}))
 		_, err := env.service.ListClusterMachines(context.Background(), principal, "cluster-b")
@@ -284,6 +299,9 @@ func TestListClusterMachinesForwarding(t *testing.T) {
 		}
 		if env.access.resolverClusterIDs[len(env.access.resolverClusterIDs)-1] != "cluster-b" {
 			t.Fatalf("resolver 入参=%#v", env.access.resolverClusterIDs)
+		}
+		if len(listResolverWrites) != 1 || listResolverWrites[0] {
+			t.Fatalf("只读列表应以 write=false 解析=%#v", listResolverWrites)
 		}
 	})
 	t.Run("空cluster_id默认集群", func(t *testing.T) {

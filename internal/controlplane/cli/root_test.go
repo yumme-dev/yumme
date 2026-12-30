@@ -84,3 +84,58 @@ func TestServeMaintenanceFlags(t *testing.T) {
 		t.Fatalf("expected CLI flag to beat config file and env, got %q", got)
 	}
 }
+
+// Wave 1C: admin reset-totp must be registered on NewRoot, and the two
+// per-purpose outbound private-network allowlist flags must exist on serve
+// and bind into viper (maintainer startup configuration).
+func TestAdminResetTOTPRegisteredAndOutboundAllowFlagsBind(t *testing.T) {
+	root := NewRoot(nil, nil)
+	admin, _, err := root.Find([]string{"admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reset := admin.Commands(); len(reset) == 0 {
+		t.Fatal("admin 缺少子命令")
+	}
+	found := false
+	for _, sub := range admin.Commands() {
+		if sub.Name() == "reset-totp" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("admin reset-totp 未注册")
+	}
+
+	rootCfgRoot, rootCfg := newRootWithConfig(nil, nil)
+	serve, _, err := rootCfgRoot.Find([]string{"serve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"outbound-allow-private-cidrs", "outbound-allow-hosts"} {
+		definition := serve.Flags().Lookup(flag)
+		if definition == nil {
+			t.Fatalf("serve 缺少 --%s", flag)
+		}
+		if definition.DefValue != "[]" {
+			t.Fatalf("--%s 默认值应为空列表，实际 %q", flag, definition.DefValue)
+		}
+	}
+	// Setting the flags must surface through the bound viper keys.
+	if err := serve.Flags().Set("outbound-allow-private-cidrs", "storage=10.0.0.0/8,registry=192.168.1.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	if err := serve.Flags().Set("outbound-allow-hosts", "smtp=.mail.internal,notification=nas.internal"); err != nil {
+		t.Fatal(err)
+	}
+	// BindPFlag is live: a changed flag value is returned directly by viper.
+	cidrs := rootCfg.GetStringSlice("outbound-allow-private-cidrs")
+	hosts := rootCfg.GetStringSlice("outbound-allow-hosts")
+	if len(cidrs) != 2 || cidrs[0] != "storage=10.0.0.0/8" || cidrs[1] != "registry=192.168.1.0/24" {
+		t.Fatalf("outbound-allow-private-cidrs 绑定错误=%#v", cidrs)
+	}
+	if len(hosts) != 2 || hosts[0] != "smtp=.mail.internal" || hosts[1] != "notification=nas.internal" {
+		t.Fatalf("outbound-allow-hosts 绑定错误=%#v", hosts)
+	}
+}

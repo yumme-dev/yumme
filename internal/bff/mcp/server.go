@@ -13,6 +13,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/domains/oauth"
+	"github.com/yumme-dev/yumme/internal/domains/platformops"
 	"github.com/yumme-dev/yumme/internal/domains/source"
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 	"github.com/yumme-dev/yumme/internal/infra/store"
@@ -99,6 +100,22 @@ func failure(err error) *sdk.CallToolResult {
 		return toolError("SOURCE_NOT_READY", "源码快照尚不可用")
 	case errors.Is(err, inventory.ErrNotReady), errors.Is(err, deployment.ErrNotReady):
 		return toolError("NOT_READY", "执行资源尚未就绪，请联系管理员")
+	case errors.Is(err, platformops.ErrInvalidArgument):
+		return toolError("INVALID_ARGUMENT", err.Error())
+	case errors.Is(err, platformops.ErrNotFound):
+		return toolError("NOT_FOUND", err.Error())
+	case errors.Is(err, platformops.ErrForbidden):
+		return toolError("PERMISSION_DENIED", err.Error())
+	case errors.Is(err, platformops.ErrUnavailable):
+		return toolError("UNAVAILABLE", err.Error())
+	case errors.Is(err, platformops.ErrMigrationFailed),
+		errors.Is(err, platformops.ErrPreconditionFailed),
+		errors.Is(err, platformops.ErrSystemStatusDisabled),
+		errors.Is(err, platformops.ErrGatewayUnavailable),
+		errors.Is(err, platformops.ErrClusterSelectorUnsupported):
+		return toolError("FAILED_PRECONDITION", err.Error())
+	case errors.Is(err, platformops.ErrCanceled), errors.Is(err, platformops.ErrDeadlineExceeded):
+		return toolError("REQUEST_INTERRUPTED", "请求中断；若写入已经受理，请使用原幂等键查询或重试")
 	case errors.Is(err, deployment.ErrVerification), errors.Is(err, deployment.ErrArtifactInvalid), errors.Is(err, build.ErrVerification):
 		return toolError("VERIFICATION_FAILED", "产物校验未通过")
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
@@ -155,6 +172,9 @@ func newServer(s scope) *sdk.Server {
 	}
 	if s.services.Notifications != nil {
 		registerNotificationTools(server, s)
+	}
+	if s.services.PlatformOps != nil {
+		registerPlatformOpsTools(server, s)
 	}
 	registerPlatformTools(server, s)
 	return server

@@ -91,7 +91,7 @@ func newRootWithConfig(assets fs.FS, settings map[string]any) (*cobra.Command, *
 	initAdmin.Flags().StringVar(&username, "username", "", "管理员用户名")
 	initAdmin.Flags().BoolVar(&passwordStdin, "password-stdin", false, "从标准输入读取密码，避免命令历史或进程参数泄露")
 	_ = initAdmin.MarkFlagRequired("username")
-	admin.AddCommand(initAdmin, newBootstrapClusterCommand(config), newAdminHtpasswdCommand())
+	admin.AddCommand(initAdmin, newBootstrapClusterCommand(config), newAdminHtpasswdCommand(), NewAdminResetTOTPCommand())
 	serve := &cobra.Command{Use: "serve", Short: "启动正式产品控制面", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		obs, err := observability.Start(cmd.Context(), observability.Options{ServiceName: "yumme-control-plane", OTLPEndpoint: config.GetString("otel-endpoint"), MetricsPull: config.GetBool("metrics-pull"), LogLevel: config.GetString("log-level")})
 		if err != nil {
@@ -104,7 +104,7 @@ func newRootWithConfig(assets fs.FS, settings map[string]any) (*cobra.Command, *
 			defer cancel()
 			_ = obs.Shutdown(shutdownCtx)
 		}()
-		product, err := server.Open(cmd.Context(), server.Config{DatabaseURL: config.GetString("database-url"), RedisAddress: config.GetString("redis-addr"), PublicBaseURL: config.GetString("public-base-url"), MasterKey: config.GetString("master-key"), ObjectStoreEndpoint: config.GetString("object-store-endpoint"), ObjectStoreBucket: config.GetString("object-store-bucket"), ObjectStoreRegion: config.GetString("object-store-region"), ObjectStoreAccessKey: config.GetString("object-store-access-key"), ObjectStoreSecretKey: config.GetString("object-store-secret-key"), VictoriaLogsURL: config.GetString("victoria-logs-url"), VictoriaMetricsURL: config.GetString("victoria-metrics-url"), VictoriaToken: config.GetString("victoria-token"), WorkerCACertificatePath: config.GetString("worker-ca-cert"), WorkerCAPrivateKeyPath: config.GetString("worker-ca-key"), AllowLocalHTTP: config.GetBool("allow-local-http"), BehindTLSProxy: config.GetBool("behind-tls-proxy"), DisableSystemStatus: config.GetBool("disable-system-status"), UpgradeImagePrefix: config.GetString("upgrade-image-prefix"), UpgradeCheckDisabled: config.GetBool("disable-upgrade-check"), TrustedProxyCIDRs: config.GetStringSlice("trusted-proxy-cidrs"), Obs: obs}, assets)
+		product, err := server.Open(cmd.Context(), server.Config{DatabaseURL: config.GetString("database-url"), RedisAddress: config.GetString("redis-addr"), PublicBaseURL: config.GetString("public-base-url"), MasterKey: config.GetString("master-key"), ObjectStoreEndpoint: config.GetString("object-store-endpoint"), ObjectStoreBucket: config.GetString("object-store-bucket"), ObjectStoreRegion: config.GetString("object-store-region"), ObjectStoreAccessKey: config.GetString("object-store-access-key"), ObjectStoreSecretKey: config.GetString("object-store-secret-key"), VictoriaLogsURL: config.GetString("victoria-logs-url"), VictoriaMetricsURL: config.GetString("victoria-metrics-url"), VictoriaToken: config.GetString("victoria-token"), WorkerCACertificatePath: config.GetString("worker-ca-cert"), WorkerCAPrivateKeyPath: config.GetString("worker-ca-key"), AllowLocalHTTP: config.GetBool("allow-local-http"), BehindTLSProxy: config.GetBool("behind-tls-proxy"), DisableSystemStatus: config.GetBool("disable-system-status"), UpgradeImagePrefix: config.GetString("upgrade-image-prefix"), UpgradeCheckDisabled: config.GetBool("disable-upgrade-check"), TrustedProxyCIDRs: config.GetStringSlice("trusted-proxy-cidrs"), OutboundAllowPrivateCIDRs: config.GetStringSlice("outbound-allow-private-cidrs"), OutboundAllowHosts: config.GetStringSlice("outbound-allow-hosts"), Obs: obs}, assets)
 		if err != nil {
 			return err
 		}
@@ -224,6 +224,12 @@ func newRootWithConfig(assets fs.FS, settings map[string]any) (*cobra.Command, *
 	_ = config.BindPFlag("disable-upgrade-check", serve.Flags().Lookup("disable-upgrade-check"))
 	serve.Flags().StringSlice("trusted-proxy-cidrs", nil, "可信反向代理网段（CIDR，逗号分隔或可重复）：命中时登录与匿名端点频控按 X-Forwarded-For 右起第一个不可信地址计数")
 	_ = config.BindPFlag("trusted-proxy-cidrs", serve.Flags().Lookup("trusted-proxy-cidrs"))
+	// 出口私网例外按用途隔离（storage/notification/smtp/registry）：默认只放行公网
+	// HTTPS，登记条目仅解封对应用途的私网地址/主机，格式 <purpose>=<cidr|host>。
+	serve.Flags().StringSlice("outbound-allow-private-cidrs", nil, "出口私网网段例外（逗号分隔或可重复，格式 <purpose>=<cidr>，purpose 取 storage/notification/smtp/registry）：仅解封对应用途的私网目标")
+	_ = config.BindPFlag("outbound-allow-private-cidrs", serve.Flags().Lookup("outbound-allow-private-cidrs"))
+	serve.Flags().StringSlice("outbound-allow-hosts", nil, "出口私网主机例外（逗号分隔或可重复，格式 <purpose>=<host>，支持精确主机或 .后缀 / *.后缀）：仅解封对应用途的私网主机")
+	_ = config.BindPFlag("outbound-allow-hosts", serve.Flags().Lookup("outbound-allow-hosts"))
 	versionCmd := &cobra.Command{Use: "version", Short: "输出控制面版本信息", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), buildinfo.String())
 		return err

@@ -21,6 +21,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/domains/notification"
 	"github.com/yumme-dev/yumme/internal/domains/oauth"
+	"github.com/yumme-dev/yumme/internal/domains/platformops"
 	runtimeconfigdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/domains/source"
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
@@ -256,6 +257,20 @@ type Notifications interface {
 	ListDeliveries(context.Context, authorization.Principal, string, int, string) (notification.DeliveryPage, error)
 }
 
+// PlatformOps exposes the shared platform-operations orchestration (the same
+// *platformops.Service the ConnectRPC transport uses) so MCP tools and RPC
+// keep identical multi-cluster resolution, worker relay validation and audit
+// rules.
+type PlatformOps interface {
+	ListClusterMachines(context.Context, authorization.Principal, string) (*platformv1.ListClusterMachinesResponse, error)
+	ConfigureClusterMachineBuild(context.Context, authorization.Principal, *platformv1.ConfigureClusterMachineBuildRequest) (*platformv1.ConfigureClusterMachineBuildResponse, error)
+	PruneBuildCache(context.Context, authorization.Principal, *platformv1.PruneBuildCacheRequest) (*platformv1.PruneBuildCacheResponse, error)
+	ListSystemComponents(context.Context, authorization.Principal, string) (*platformv1.ListSystemComponentsResponse, error)
+	ReadSystemComponentLogs(context.Context, authorization.Principal, *platformv1.ReadSystemComponentLogsRequest) (*platformv1.ReadSystemComponentLogsResponse, error)
+	CheckPlatformUpgrade(context.Context, authorization.Principal, bool) (*platformv1.CheckPlatformUpgradeResponse, error)
+	TriggerPlatformUpgrade(context.Context, authorization.Principal, string) (*platformv1.TriggerPlatformUpgradeResponse, error)
+}
+
 // Services wires the domain services; each operation re-checks live permissions.
 // Unwired services are not registered as fake tools. Catalog and Backups tools
 // are skipped when their pointers are nil.
@@ -276,6 +291,7 @@ type Services struct {
 	OAuthAdmin     OAuthAdmin
 	OIDCProviders  OIDCProviders
 	Notifications  Notifications
+	PlatformOps    PlatformOps
 	Catalog        *catalogdomain.Service
 	Backups        *backup.Service
 }
@@ -289,4 +305,5 @@ var (
 	_ Inventory      = (*inventory.Service)(nil)
 	_ OAuthAdmin     = (*oauth.Service)(nil)
 	_ Notifications  = (*notification.Service)(nil)
+	_ PlatformOps    = (*platformops.Service)(nil)
 )

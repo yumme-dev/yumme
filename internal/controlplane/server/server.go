@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,10 +28,14 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/gitsource"
 	"github.com/yumme-dev/yumme/internal/domains/identity"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/domains/notification"
 	"github.com/yumme-dev/yumme/internal/domains/oauth"
+	"github.com/yumme-dev/yumme/internal/domains/platformops"
 	"github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/domains/session"
+	"github.com/yumme-dev/yumme/internal/domains/sharedvar"
 	"github.com/yumme-dev/yumme/internal/domains/source"
+	"github.com/yumme-dev/yumme/internal/domains/storage"
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
 	"github.com/yumme-dev/yumme/internal/infra/objectstore"
 	"github.com/yumme-dev/yumme/internal/infra/store"
@@ -38,12 +43,15 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/buildinfo"
 	"github.com/yumme-dev/yumme/internal/lib/clientip"
+	"github.com/yumme-dev/yumme/internal/lib/netguard"
 	"github.com/yumme-dev/yumme/internal/lib/observability"
+	"github.com/yumme-dev/yumme/internal/lib/openapi"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"github.com/yumme-dev/yumme/internal/transport"
 	"github.com/yumme-dev/yumme/internal/transport/terminal"
 	"github.com/yumme-dev/yumme/internal/transport/workergateway"
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"gorm.io/gorm"
 )
 
@@ -71,6 +79,15 @@ type Config struct {
 	// TrustedProxyCIDRs 声明可信反向代理网段；命中时登录与匿名端点频控按
 	// X-Forwarded-For 右起第一个不可信地址计数（docs/operations.md §4、§5）。
 	TrustedProxyCIDRs []string
+	// OutboundAllowPrivateCIDRs / OutboundAllowHosts 是按用途隔离的出口私网
+	// 例外（<purpose>=<cidr|host>，purpose 取 storage/notification/smtp/
+	// registry）。默认全部拒绝私网目标（公网 HTTPS + 强制 SMTP TLS）；登记条目
+	// 只解封对应用途的私网地址或主机。启动即解析，非法条目快速失败。
+	OutboundAllowPrivateCIDRs []string
+	OutboundAllowHosts        []string
+	// NetPolicy 直接注入编译好的出口网络策略（测试覆盖用）；nil 时按上面两个
+	// Allow 列表构建。
+	NetPolicy *netguard.Policy
 	// Obs 三信号运行时（logger/tracer/meter），由装配层注入；测试等未注入时
 	// 进程内自建一套（无 OTLP push、无 pull），保证 logger 永不为 nil。
 	Obs *observability.Runtime
@@ -95,31 +112,40 @@ type Config struct {
 }
 
 type Server struct {
-	Handler          http.Handler // 公共业务入口：页面、API、OAuth、MCP 与 /transfer 大文件传输
-	AdminHandler     http.Handler // 管理入口：/healthz 与 /metrics，默认只绑回环，不与业务同端口
-	WorkerHandler    http.Handler
-	WorkerGateway    *workergateway.Gateway
-	lifecycle        *lifecycle
-	Sources          *source.Service
-	Backups          *backup.Service
-	Inventory        *inventory.Service
-	Builds           *build.Service
-	BuildSecrets     *buildsecret.Service
-	RuntimeConfigs   *runtimeconfig.Service
-	Catalog          *catalogdomain.Service
-	Deployments      *deployment.Service
-	GitSources       *gitsource.Service
-	Enrollment       *enrollment.Service
-	OAuth            *oauth.Service
+	Handler        http.Handler // 公共业务入口：页面、API、OAuth、MCP 与 /transfer 大文件传输
+	AdminHandler   http.Handler // 管理入口：/healthz 与 /metrics，默认只绑回环，不与业务同端口
+	WorkerHandler  http.Handler
+	WorkerGateway  *workergateway.Gateway
+	lifecycle      *lifecycle
+	Sources        *source.Service
+	Backups        *backup.Service
+	Inventory      *inventory.Service
+	Builds         *build.Service
+	BuildSecrets   *buildsecret.Service
+	RuntimeConfigs *runtimeconfig.Service
+	Catalog        *catalogdomain.Service
+	Deployments    *deployment.Service
+	GitSources     *gitsource.Service
+	Enrollment     *enrollment.Service
+	OAuth          *oauth.Service
+	// Notifications / StorageTargets / SharedVariables / PlatformOps 是 Wave 1C
+	// 装配的领域服务引用：lifecycle 的 notification.dispatch 循环读取实例 ID 与
+	// 通知服务，OpenAPI 文档与测试需要平台运维服务的同源实例。
+	Notifications    *notification.Service
+	StorageTargets   *storage.Service
+	SharedVariables  *sharedvar.Service
+	PlatformOps      *platformops.Service
+	instanceID       string
 	artifactVerifier buildArtifactVerifier
-	artifactDeleter  build.ArtifactDeleter
-	DB               *gorm.DB
-	Identity         *identity.Service
-	Access           *authorization.Access
-	Sessions         *session.Manager
-	Log              *zap.Logger
-	obs              *observability.Runtime
-	ownObs           bool // 未注入 Obs 而由本包自建时，Close 负责回收
+
+	artifactDeleter build.ArtifactDeleter
+	DB              *gorm.DB
+	Identity        *identity.Service
+	Access          *authorization.Access
+	Sessions        *session.Manager
+	Log             *zap.Logger
+	obs             *observability.Runtime
+	ownObs          bool // 未注入 Obs 而由本包自建时，Close 负责回收
 	// ownedStore 是按 ObjectStore* 配置自建的对象存储客户端，Close 负责释放；注入的 SourceStore 不在此列。
 	ownedStore *objectstore.S3
 	// ownedRedis is the shared go-redis client built unconditionally from
@@ -151,6 +177,17 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		_ = store.Close(db)
 		return nil, errors.New("平台自升级镜像前缀配置无效")
 	}
+	// 出口网络策略启动即编译：按用途隔离的私网例外只解封 storage/notification/
+	// smtp/registry 四个用途，任何非法条目（缺 =、未知用途、非法 CIDR）快速失败。
+	// 测试可用 NetPolicy 直接注入编译好的策略。
+	netPolicy := config.NetPolicy
+	if netPolicy == nil {
+		var policyErr error
+		if netPolicy, policyErr = buildOutboundNetPolicy(config.OutboundAllowPrivateCIDRs, config.OutboundAllowHosts); policyErr != nil {
+			_ = store.Close(db)
+			return nil, policyErr
+		}
+	}
 	obs := config.Obs
 	ownObs := obs == nil
 	if ownObs {
@@ -161,6 +198,13 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		}
 	}
 	log := obs.Logger
+	// 实例级稳定 ID：notification.dispatch 等后台循环的租约与投递记录以此标识
+	// 本副本，重启后新生成（租约随之转移，历史投递仍可追溯来源副本 ID）。
+	instanceID, instanceIDErr := security.NewID("srv")
+	if instanceIDErr != nil {
+		_ = store.Close(db)
+		return nil, instanceIDErr
+	}
 	// Shared Redis client for every cross-replica coordination point (OAuth
 	// ephemeral state, worker gateway relay, deployment backoff, webhook
 	// rate limiting, lifecycle leases, /readyz). Built whenever a Redis
@@ -221,30 +265,44 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		return nil, err
 	}
 	identityService.EnableContacts(instanceKeys)
+	// TOTP 事件与密钥加密共用实例密钥箱：启用后登录可要求两步验证，管理端可重置。
+	identityService.EnableTOTP(box)
 	// VictoriaLogs/VictoriaMetrics 抽象：任一外部地址配置即用同一客户端承载日志与
 	// 指标（未配置一侧的操作返回 ErrNotConfigured）；两者皆缺省时回退共享内存存储。
 	var logStore victoria.LogStore
 	var metricStore victoria.MetricStore
+	// nodeMetricStore 承载集群节点指标（GetClusterNodeMetrics 与 worker 上报）。
+	// *victoria.Client 与 *victoria.MemoryStore 都实现 NodeMetricStore。
+	var nodeMetricStore victoria.NodeMetricStore
 	if config.VictoriaLogsURL != "" || config.VictoriaMetricsURL != "" {
 		client, clientErr := victoria.NewClient(victoria.Config{LogsURL: config.VictoriaLogsURL, MetricsURL: config.VictoriaMetricsURL, BearerToken: config.VictoriaToken})
 		if clientErr != nil {
 			_ = store.Close(db)
 			return nil, clientErr
 		}
-		logStore, metricStore = client, client
+		logStore, metricStore, nodeMetricStore = client, client, client
 	} else {
 		memory := victoria.NewMemoryStore(0)
-		logStore, metricStore = memory, memory
+		logStore, metricStore, nodeMetricStore = memory, memory, memory
 	}
 	// OAuth 资源登记校验依赖应用域存在性查询；先把不依赖会话与源码存储的领域
 	// 服务构造完成（均为 db+access+box 的纯构造），oauth.NewService 才能拿到
 	// 完整的 ApplicationLookup 实现。
 	inventoryService := inventory.NewService(db, access, box)
+	// 出口网络护栏供库存域登记仓库校验（VerifyRegistry 的 webhook/仓库探测）与
+	// 后续注册表重定向使用；策略启动即固化，运行期不可变。
+	inventoryService.EnableNetguard(netPolicy)
 	configService := runtimeconfig.NewService(db, access, box)
+	// 共享变量域与运行配置槽位互相接线：冻结发布环境快照解析共享变量层，
+	// 共享变量跨应用引用解析应用槽位已确认变量。
+	sharedvarService := sharedvar.NewService(db, access, box)
+	configService.WithSharedVariables(sharedvarService)
+	sharedvarService.WithSlotVariables(configService)
+	notificationService := notification.NewService(db, access, box, netPolicy)
 	secretService := buildsecret.NewService(db, access, box)
 	buildService := build.NewService(db, access, configService).WithLogStore(logStore)
 	buildService.SetSecretResolver(secretService)
-	reader := &artifactReader{db: db, inventory: inventoryService, authHosts: config.RegistryAuthHosts, deniedHosts: config.RegistryDeniedHosts}
+	reader := &artifactReader{db: db, inventory: inventoryService, authHosts: config.RegistryAuthHosts, deniedHosts: config.RegistryDeniedHosts, netPolicy: netPolicy}
 	buildVerifier := buildArtifactVerifier{reader: reader}
 	buildDeleter := buildArtifactDeleter{reader: reader}
 	deploymentService := deployment.NewService(db, access, configService, buildService, deploymentArtifactVerifier{reader: reader}).WithObservability(logStore, metricStore).WithRedis(sharedRedis)
@@ -284,10 +342,13 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		_ = store.Close(db)
 		return nil, err
 	}
-	// 数据库备份域：与源码归档共用对象存储与密钥箱；Catalog/RuntimeConfigs
-	// 缺席时领域内自回退（内置模板注册表 / 无运行配置读取），Store 为 nil 仍
-	// 可受理策略与列表，仅负载操作返回 ErrUnavailable。
-	backupService, err := backup.NewService(backup.Config{DB: db, Access: access, Catalog: catalogService, RuntimeConfigs: configService, Store: sourceStore, Box: box})
+	// 内置存储目标服务与源码归档共用同一对象存储客户端与密钥箱；BuiltinInfo
+	// 只携带非敏感展示元数据（端点/区域/桶来自启动配置，凭据绝不入内）。
+	storageService := storage.NewService(db, access, box, netPolicy, sourceStore, storage.BuiltinInfo{Name: "内置对象存储", Provider: "BUILTIN", Endpoint: config.ObjectStoreEndpoint, Region: config.ObjectStoreRegion, Bucket: config.ObjectStoreBucket})
+	// 数据库备份域：与源码归档共用对象存储与密钥箱；存储目标解析走存储目标域
+	//（内置目标兜底），冻结发布环境快照走共享变量接线的运行配置域（缺席即
+	// fail-closed），日志用于备份循环观测。Catalog 缺席时领域内自回退内置模板。
+	backupService, err := backup.NewService(backup.Config{DB: db, Access: access, Catalog: catalogService, RuntimeConfigs: configService, Store: sourceStore, Box: box, StorageTargets: storageService, FrozenReleaseEnvs: configService, Log: log})
 	if err != nil {
 		_ = sources.Close()
 		closeOwnedStore()
@@ -317,7 +378,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		// OnExecOutput 先注册占位闭包，终端 Broker 在网关构造完成后回填；
 		// 终端未装配时（不可能出现在本分支）静默丢弃输出帧。OnDisconnect 同理：
 		// 节点唯一连接从会话表移除时立即终结该节点的全部浏览器终端会话。
-		gateway, err = newWorkerGateway(workergateway.Config{DB: db, Peers: enrollmentService, Builds: buildService, BuildMaterial: materials, Deployments: deploymentService, DeploymentMaterial: materials, Guard: workerGenerationGuard{service: deploymentService}, ApplicationCleanup: applicationService, Backups: backupService, PublicBaseURL: config.PublicBaseURL, Redis: sharedRedis, OnExecOutput: func(out *platformv1.WorkerExecOutput) error {
+		gateway, err = newWorkerGateway(workergateway.Config{DB: db, Peers: enrollmentService, Builds: buildService, BuildMaterial: materials, Deployments: deploymentService, DeploymentMaterial: materials, Guard: workerGenerationGuard{service: deploymentService}, ApplicationCleanup: applicationService, Backups: backupService, PublicBaseURL: config.PublicBaseURL, Redis: sharedRedis, NodeMetrics: nodeMetricStore, OnExecOutput: func(out *platformv1.WorkerExecOutput) error {
 			if terminalBroker == nil {
 				return nil
 			}
@@ -365,7 +426,24 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	// 工作空间服务共用前面创建的数据密钥环：按空间加载数据密钥并缓存派生加密器，
 	// 供空间内可搜索加密字段与等值查询使用。
 	workspaceService := workspace.NewService(db, access)
+	// Wave 1C 生命周期清理钩子启动即断言：应用删除、共享变量回收与通知退订的
+	// 协作服务必须在装配期就位，任何一环缺席都拒绝启动（清理半途的归档空间
+	// 没有安全的降级路径）。
+	if workspaceService == nil || applicationService == nil || sharedvarService == nil || notificationService == nil {
+		if gateway != nil {
+			gateway.Close()
+			gateway.Wait()
+		}
+		_ = sources.Close()
+		closeOwnedStore()
+		_ = sessions.Close()
+		_ = store.Close(db)
+		return nil, errors.New("生命周期清理钩子装配不完整：应用/共享变量/通知服务缺席")
+	}
 	workspaceService.ApplicationCleanup = applicationService
+	workspaceService.SharedVariableCleanup = sharedvarService
+	workspaceService.NotificationCleanup = notificationService
+	applicationService.SharedVariableCleanup = sharedvarService
 	appSummaries := bffconsole.NewAppSummaryProvider(configService, deploymentService, inventoryService, workspaceSlugReader{db: db}).WithCatalog(catalogService)
 	mount(transport.NewWorkspaceHandler(workspaceService, log, rpcOptions...))
 	mount(transport.NewApplicationHandler(applicationService, appSummaries, log, rpcOptions...))
@@ -378,6 +456,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		UpgradeImagePrefix:   strings.TrimSpace(config.UpgradeImagePrefix),
 		UpgradeCheckDisabled: config.UpgradeCheckDisabled,
 		UpgradeReleasesURL:   strings.TrimSpace(config.UpgradeReleasesURL),
+		NodeMetrics:          nodeMetricStore,
 	}
 	if gateway != nil {
 		observer.ReadClusterMachines = gateway.ClusterMachines
@@ -387,6 +466,54 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		observer.PruneBuildCache = gateway.PruneBuildCache
 		observer.TriggerPlatformUpgrade = gateway.TriggerPlatformUpgrade
 	}
+	// Wave 1C：装配期构建唯一的共享 platformops 服务——ConnectRPC 与 MCP 用同
+	// 一实例，多集群解析（inventory.ResolveAdminCluster，读写分流）与发布源
+	// 10 分钟 TTL 缓存（互斥锁保护，force 越过缓存）完全同源。
+	var releaseMu sync.Mutex
+	var releaseCache *platformops.ReleaseSnapshot
+	fetchLatestRelease := func(ctx context.Context, releasesURL string, force bool) platformops.ReleaseSnapshot {
+		releaseMu.Lock()
+		defer releaseMu.Unlock()
+		if !force && releaseCache != nil && time.Since(releaseCache.FetchedAt) < platformops.UpgradeCacheTTL {
+			return *releaseCache
+		}
+		snap, fetchErr := platformops.FetchRelease(ctx, observer.UpgradeHTTPClient, releasesURL)
+		if fetchErr == nil {
+			releaseCache = &snap
+		}
+		return snap
+	}
+	platformOpsService, err := platformops.NewService(platformops.Config{
+		Access: inventoryService,
+		Audit:  inventoryService,
+		Observer: platformops.Observer{
+			ReadClusterMachines:          observer.ReadClusterMachines,
+			ReadSystemComponents:         observer.ReadSystemComponents,
+			ReadSystemComponentLogs:      observer.ReadSystemComponentLogs,
+			ConfigureClusterMachineBuild: observer.ConfigureClusterMachineBuild,
+			PruneBuildCache:              observer.PruneBuildCache,
+			TriggerPlatformUpgrade:       observer.TriggerPlatformUpgrade,
+			SystemStatusEnabled:          observer.SystemStatusEnabled,
+			UpgradeImagePrefix:           observer.UpgradeImagePrefix,
+			UpgradeCheckDisabled:         observer.UpgradeCheckDisabled,
+			UpgradeReleasesURL:           observer.UpgradeReleasesURL,
+			UpgradeHTTPClient:            observer.UpgradeHTTPClient,
+		},
+		ResolveAdminCluster: inventoryService.ResolveAdminCluster,
+		FetchLatestRelease:  fetchLatestRelease,
+	})
+	if err != nil {
+		if gateway != nil {
+			gateway.Close()
+			gateway.Wait()
+		}
+		_ = sources.Close()
+		closeOwnedStore()
+		_ = sessions.Close()
+		_ = store.Close(db)
+		return nil, err
+	}
+	observer.PlatformOps = platformOpsService
 	mount(transport.NewInventoryHandler(inventoryService, log, observer, rpcOptions...))
 	mount(transport.NewBuildHandler(buildService, log, rpcOptions...))
 	mount(transport.NewBuildSecretHandler(secretService, log, rpcOptions...))
@@ -401,6 +528,71 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	mount(transport.NewEnrollmentHandler(enrollmentService, log, rpcOptions...))
 	// Management and revocation stay available while new sign-ins are suspended.
 	mount(transport.NewOAuthAdminHandler(oauthService, log, rpcOptions...))
+	// Wave 1C：通知中心 / 存储目标 / 共享变量三组 ConnectRPC。
+	mount(transport.NewNotificationHandler(notificationService, log, rpcOptions...))
+	mount(transport.NewStorageTargetHandler(storageService, log, rpcOptions...))
+	mount(transport.NewSharedVariableHandler(sharedvarService, log, rpcOptions...))
+	// OpenAPI 3.1.0 文档：显式白名单列举全部公开 platform.v1 ConnectRPC 服务
+	//（WorkerGateway 明确排除），非 Connect 的 HTTP/WS 关键端点以 ExtraRoutes
+	// 补充。文档在装配期构建一次并强 ETag 缓存，GET/HEAD 双路由。
+	openspecServices := make([]protoreflect.ServiceDescriptor, 0, 24)
+	for _, file := range []protoreflect.FileDescriptor{
+		platformv1.File_platform_v1_audit_proto,
+		platformv1.File_platform_v1_backup_proto,
+		platformv1.File_platform_v1_build_proto,
+		platformv1.File_platform_v1_build_secret_proto,
+		platformv1.File_platform_v1_catalog_proto,
+		platformv1.File_platform_v1_deployment_proto,
+		platformv1.File_platform_v1_enrollment_proto,
+		platformv1.File_platform_v1_gitsource_proto,
+		platformv1.File_platform_v1_identity_proto,
+		platformv1.File_platform_v1_inventory_proto,
+		platformv1.File_platform_v1_notification_proto,
+		platformv1.File_platform_v1_oauth_admin_proto,
+		platformv1.File_platform_v1_resources_proto,
+		platformv1.File_platform_v1_runtime_config_proto,
+		platformv1.File_platform_v1_shared_variable_proto,
+		platformv1.File_platform_v1_source_proto,
+		platformv1.File_platform_v1_storage_target_proto,
+	} {
+		for i := range file.Services().Len() {
+			openspecServices = append(openspecServices, file.Services().Get(i))
+		}
+	}
+	openspecExtras := []openapi.ExtraRoute{
+		{Method: http.MethodGet, Path: "/api/openapi.json", Summary: "本文档（OpenAPI 3.1.0 JSON，强 ETag 缓存）", Tag: "平台"},
+		{Method: http.MethodPost, Path: mcp.ResourcePath, Summary: "远程 MCP（模型上下文协议）入口；Bearer PAT/OAuth 鉴权", Tag: "平台", RequestContentType: "application/json", Security: []string{openapi.SecuritySchemeBearer}},
+		{Method: http.MethodGet, Path: mcp.MetadataPath, Summary: "MCP OAuth 受保护资源元数据", Tag: "平台"},
+		{Method: http.MethodGet, Path: "/.well-known/oauth-authorization-server", Summary: "OAuth 2.0 授权服务器元数据", Tag: "平台"},
+		{Method: http.MethodGet, Path: "/auth/csrf", Summary: "读取当前 CSRF 令牌（会话 Cookie 同源）", Tag: "平台"},
+		{Method: http.MethodGet, Path: "/auth/oidc/status", Summary: "外部 OIDC 登录可用状态", Tag: "平台"},
+		{Method: http.MethodPost, Path: "/auth/oidc/start", Summary: "发起外部 OIDC 登录", Tag: "平台", RequestContentType: "application/json"},
+		{Method: http.MethodGet, Path: transport.OIDCCallbackPath, Summary: "外部 OIDC 登录回调", Tag: "平台"},
+		{Method: http.MethodPost, Path: "/webhooks/git/{token}", Summary: "Git 提供商 webhook 回调（token+HMAC 鉴权）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "token", In: "path"}}, RequestContentType: "application/json"},
+		{Method: http.MethodPut, Path: "/transfer/w/{workspace}/apps/{app}/uploads/{upload}", Summary: "源码归档大文件上传（会话鉴权，10 分钟截止）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "upload", In: "path"}}, RequestContentType: "application/gzip", Security: []string{openapi.SecuritySchemeSessionCookie}},
+		{Method: http.MethodGet, Path: "/transfer/w/{workspace}/apps/{app}/backups/{backup}", Summary: "数据库备份下载（会话鉴权）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "backup", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie}},
+		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/terminal", Summary: "容器 Web 终端 WebSocket", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie}},
+	}
+	openspec, openspecErr := openapi.Handler(openapi.SpecOptions{
+		Title:       "Yumme Platform API",
+		Version:     buildinfo.String(),
+		ServerURL:   strings.TrimRight(config.PublicBaseURL, "/"),
+		Services:    openspecServices,
+		ExtraRoutes: openspecExtras,
+	})
+	if openspecErr != nil {
+		if gateway != nil {
+			gateway.Close()
+			gateway.Wait()
+		}
+		_ = sources.Close()
+		closeOwnedStore()
+		_ = sessions.Close()
+		_ = store.Close(db)
+		return nil, openspecErr
+	}
+	router.GET("/api/openapi.json", gin.WrapH(openspec))
+	router.HEAD("/api/openapi.json", gin.WrapH(openspec))
 	oidcLogin := transport.NewOIDCLogin(oauthService, sessions, strings.HasPrefix(config.PublicBaseURL, "https://"))
 	// Git webhook 公共入口：token+HMAC 即凭证，运行在 Cookie 会话与 CSRF 之外，
 	// 由入口分流器在受保护路由之前直接接住（见下方 entry handler）。频控来源
@@ -458,6 +650,8 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		Audit:          auditService,
 		Catalog:        catalogService,
 		Backups:        backupService,
+		Notifications:  notificationService,
+		PlatformOps:    platformOpsService,
 	}
 	if enrollmentService != nil {
 		mcpServices.Enrollment = enrollmentService
@@ -636,7 +830,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	if obs.MetricsHandler != nil {
 		admin.Handle("/metrics", obs.MetricsHandler)
 	}
-	product = &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Backups: backupService, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Catalog: catalogService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, artifactVerifier: buildVerifier, artifactDeleter: buildDeleter, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: sharedRedis, terminalBroker: terminalBroker}
+	product = &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Backups: backupService, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Catalog: catalogService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, Notifications: notificationService, StorageTargets: storageService, SharedVariables: sharedvarService, PlatformOps: platformOpsService, instanceID: instanceID, artifactVerifier: buildVerifier, artifactDeleter: buildDeleter, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: sharedRedis, terminalBroker: terminalBroker}
 	// 请求外后台循环与 Server 同生命周期；Close 时先停循环再释放数据库与会话。
 	product.lifecycle = product.startLifecycle()
 	// Assembly fully succeeded: disarm the deferred shared-Redis close.
@@ -726,6 +920,76 @@ func auditRetentionCutoff(ctx context.Context, db *gorm.DB, now time.Time) (time
 		return time.Time{}, err
 	}
 	return now.AddDate(0, 0, -int(setting.AuditRetentionDays)), nil
+}
+
+// buildOutboundNetPolicy compiles the per-purpose maintainer allowlists into
+// an immutable netguard policy. Every entry must read <purpose>=<value> with
+// purpose ∈ {storage, notification, smtp, registry} (case-insensitive,
+// trimmed): a missing '=', an empty value or an unknown purpose is a startup
+// configuration error, as is any CIDR netguard.ParseCIDRs rejects. Hosts
+// accept exact names and '.suffix' / '*.suffix' entries. AllowHTTP stays
+// false: the default posture is public HTTPS only (and mandatory SMTP TLS);
+// the entries merely un-block allowlisted private targets for their specific
+// purpose and never widen the definition of a public address.
+func buildOutboundNetPolicy(cidrs, hosts []string) (*netguard.Policy, error) {
+	if len(cidrs) == 0 && len(hosts) == 0 {
+		return netguard.NewPolicy(nil), nil
+	}
+	parsePurpose := func(raw string) (netguard.Purpose, error) {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "storage":
+			return netguard.PurposeStorage, nil
+		case "notification":
+			return netguard.PurposeNotification, nil
+		case "smtp":
+			return netguard.PurposeSMTP, nil
+		case "registry":
+			return netguard.PurposeRegistry, nil
+		default:
+			return 0, errors.New("出口私网例外用途无效（仅支持 storage/notification/smtp/registry）")
+		}
+	}
+	allowlists := map[netguard.Purpose]netguard.Allowlist{}
+	apply := func(entries []string, into func(*netguard.Allowlist, string) error) error {
+		for _, entry := range entries {
+			purposeRaw, value, found := strings.Cut(entry, "=")
+			if !found {
+				return errors.New("出口私网例外缺少 purpose= 前缀（格式 <purpose>=<value>）")
+			}
+			value = strings.TrimSpace(value)
+			if value == "" {
+				return errors.New("出口私网例外值不能为空")
+			}
+			purpose, err := parsePurpose(purposeRaw)
+			if err != nil {
+				return err
+			}
+			allowlist := allowlists[purpose]
+			if err := into(&allowlist, value); err != nil {
+				return err
+			}
+			allowlists[purpose] = allowlist
+		}
+		return nil
+	}
+	if err := apply(cidrs, func(allowlist *netguard.Allowlist, value string) error {
+		prefixes, err := netguard.ParseCIDRs([]string{value})
+		if err != nil {
+			return errors.New("出口私网网段例外 CIDR 无效: " + err.Error())
+		}
+		allowlist.PrivateCIDRs = append(allowlist.PrivateCIDRs, prefixes...)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := apply(hosts, func(allowlist *netguard.Allowlist, value string) error {
+		// '*.suffix' is accepted as the documented spelling of '.suffix'.
+		allowlist.PrivateHosts = append(allowlist.PrivateHosts, strings.TrimPrefix(strings.ToLower(value), "*"))
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return netguard.NewPolicy(&netguard.Config{Allowlists: allowlists}), nil
 }
 
 // openSourceStore 返回源码归档使用的对象存储。注入的 SourceStore 原样使用；否则按

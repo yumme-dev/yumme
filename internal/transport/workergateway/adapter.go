@@ -67,6 +67,24 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		return g.receiveMachineBuildConfigResponse(s, payload.MachineBuildConfigResponse)
 	case *platformv1.WorkerEnvelope_Heartbeat:
 		return g.heartbeat(ctx, s, payload.Heartbeat)
+	case *platformv1.WorkerEnvelope_NodeMetricBatch:
+		value := payload.NodeMetricBatch
+		if value == nil {
+			return workerprotocol.ErrProtocol
+		}
+		// 与 heartbeat 相同模式查询已登记 cluster_uid：尚未通过 nonce 资格检查的
+		// worker（cluster_uid 为空）上报的批次被安全忽略，绝不让未验证的 worker
+		// 持久化节点指标；已资格化的批次绑定其登记 UID 严格校验后入库。
+		var registered struct {
+			ClusterUID string
+		}
+		if err := g.config.DB.WithContext(ctx).Table("clusters").Select("cluster_uid").Where("id = ?", s.identity.ClusterID).Take(&registered).Error; err != nil {
+			return err
+		}
+		if registered.ClusterUID == "" {
+			return nil
+		}
+		return IngestNodeMetricBatch(ctx, s.identity.ClusterID, registered.ClusterUID, value, g.config.NodeMetrics)
 	case *platformv1.WorkerEnvelope_Qualification:
 		return g.qualification(ctx, s, payload.Qualification)
 	case *platformv1.WorkerEnvelope_ExecOutput:
@@ -253,7 +271,7 @@ func (g *Gateway) sendBuild(ctx context.Context, s *session, value build.Dispatc
 	if value.SourceType == build.SourceTypeGit {
 		buildMethod = value.Config.Method
 	}
-	message := &platformv1.WorkerBuildCommand{BuildId: value.BuildID, AttemptId: value.AttemptID, WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, NodeId: value.ClusterID, WorkerId: value.WorkerID, Action: value.Command, StableJobName: value.JobName, JobUid: value.JobUID, SourceSnapshotId: value.SourceSnapshotID, SourceSha256: value.SourceSHA256, Dockerfile: value.Config.Dockerfile, ContextPath: value.Config.Context, BuildMethod: buildMethod, Target: value.Config.Target, BuildArgs: value.Config.Args, Repository: value.Repository, Tag: value.Tag, Platform: value.Platform, DeadlineUnix: value.DeadlineAt.Unix(), SpaceSlug: value.SpaceSlug}
+	message := &platformv1.WorkerBuildCommand{BuildId: value.BuildID, AttemptId: value.AttemptID, WorkspaceId: value.WorkspaceID, ApplicationId: value.ApplicationID, NodeId: value.ClusterID, WorkerId: value.WorkerID, Action: value.Command, StableJobName: value.JobName, JobUid: value.JobUID, SourceSnapshotId: value.SourceSnapshotID, SourceSha256: value.SourceSHA256, Dockerfile: value.Config.Dockerfile, ContextPath: value.Config.Context, BuildMethod: buildMethod, Target: value.Config.Target, BuildArgs: value.Config.Args, Repository: value.Repository, Tag: value.Tag, Platform: value.Platform, RegistryCacheMode: value.RegistryCacheMode, DeadlineUnix: value.DeadlineAt.Unix(), SpaceSlug: value.SpaceSlug}
 	if value.Command == "RUN" {
 		if g.config.BuildMaterial == nil {
 			return workerprotocol.ErrQualification
