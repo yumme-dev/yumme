@@ -170,6 +170,7 @@ func (a *clientApp) buildCommand() *cobra.Command {
 		var snapshot, key, serving string
 		var configRev, policyRev, runtimeRev int64
 		var auto bool
+		var disableCache bool
 		cmd := &cobra.Command{Use: kind, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			c, p, e := a.client()
 			if e != nil {
@@ -180,6 +181,9 @@ func (a *clientApp) buildCommand() *cobra.Command {
 				return e
 			}
 			in := &platformv1.BuildInput{SourceSnapshotId: snapshot, ConfigRevision: configRev, ExpectedPolicyRevision: policyRev, AutoDeploy: auto, RuntimeConfigRevision: runtimeRev, ExpectedServingRelease: serving}
+			if cmd.Flags().Changed("disable-cache") {
+				in.DisableCache = &disableCache
+			}
 			if kind == "preview" {
 				r, e := c.build.PreviewBuild(cmd.Context(), auth(c.token, &platformv1.PreviewBuildRequest{WorkspaceId: w, ApplicationId: id, Input: in}))
 				if e != nil {
@@ -215,6 +219,7 @@ func (a *clientApp) buildCommand() *cobra.Command {
 		cmd.Flags().StringVar(&serving, "expected-serving-release", "", "预期当前发布 ID")
 		if kind != "preview" {
 			cmd.Flags().StringVar(&key, "idempotency-key", "", "重试沿用同一键与输入")
+			cmd.Flags().BoolVar(&disableCache, "disable-cache", false, "跳过本次构建的 BuildKit 缓存")
 		}
 		return cmd
 	}

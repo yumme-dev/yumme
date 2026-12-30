@@ -182,6 +182,10 @@ func (a *clientApp) logsCommand() *cobra.Command {
 	var tail int32
 	var previous, follow, asJSON bool
 	cmd := &cobra.Command{Use: "logs", Short: "读取当前目录关联应用的日志", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		// 旧版默认输出原始日志文本；--json 与显式 --output json 输出完整响应。
+		if cmd.Flags().Changed("output") && outputFormat(cmd) == "json" {
+			asJSON = true
+		}
 		c, ws, app, err := a.currentProject()
 		if err != nil {
 			return err
