@@ -201,13 +201,22 @@ func runTerminalSession(cmd *cobra.Command, conn *websocket.Conn) error {
 	if tty {
 		winch := make(chan os.Signal, 1)
 		signal.Notify(winch, syscall.SIGWINCH)
-		defer signal.Stop(winch)
+		done := make(chan struct{})
+		defer func() {
+			signal.Stop(winch)
+			close(done)
+		}()
 		go func() {
-			for range winch {
-				if file, ok := stdin.(*os.File); ok {
-					if width, height, err := term.GetSize(int(file.Fd())); err == nil {
-						payload, _ := json.Marshal(terminalClientFrame{Type: "resize", Cols: int64(width), Rows: int64(height)})
-						_ = writeFrame(websocket.TextMessage, payload)
+			for {
+				select {
+				case <-done:
+					return
+				case <-winch:
+					if file, ok := stdin.(*os.File); ok {
+						if width, height, err := term.GetSize(int(file.Fd())); err == nil {
+							payload, _ := json.Marshal(terminalClientFrame{Type: "resize", Cols: int64(width), Rows: int64(height)})
+							_ = writeFrame(websocket.TextMessage, payload)
+						}
 					}
 				}
 			}
@@ -249,35 +258,8 @@ func runTerminalSession(cmd *cobra.Command, conn *websocket.Conn) error {
 		}
 	}()
 
-	// terminalError converts a terminal outcome into the CLI error contract.
-	terminalError := func(result outcome) error {
-		if result.reason != "" && result.exitCode == nil {
-			return fail("TERMINAL_ERROR", 1, false, "终端会话结束："+result.reason)
-		}
-		code := int32(0)
-		if result.exitCode != nil {
-			code = *result.exitCode
-		}
-		if code == 0 {
-			return nil
-		}
-		return &Error{Code: "CONTAINER_EXIT", Message: fmt.Sprintf("容器退出，退出码 %d", code), Retryable: false, Exit: int(code)}
-	}
-	waitCompletion := func() error {
-		select {
-		case result := <-outcomeCh:
-			return terminalError(result)
-		case <-readerDone:
-			return fail("UNAVAILABLE", 7, true, "终端连接中断")
-		case <-cmd.Context().Done():
-			return rpcError(cmd.Context().Err())
-		}
-	}
-
 	stdinFailed := make(chan error, 1)
-	stdinDone := make(chan struct{})
 	go func() {
-		defer close(stdinDone)
 		buffer := make([]byte, 4096)
 		for {
 			n, err := stdin.Read(buffer)
@@ -296,14 +278,52 @@ func runTerminalSession(cmd *cobra.Command, conn *websocket.Conn) error {
 		}
 	}()
 
-	select {
-	case err := <-stdinFailed:
-		return fail("INVALID_ARGUMENT", 2, false, "读取标准输入失败："+err.Error())
-	case <-stdinDone:
-		// Standard input closed (script pipe finished); keep streaming server
-		// output until the container exits.
-		return waitCompletion()
-	default:
+	// terminalError converts a terminal outcome into the CLI error contract.
+	terminalError := func(result outcome) error {
+		if result.reason != "" && result.exitCode == nil {
+			return fail("TERMINAL_ERROR", 1, false, "终端会话结束："+result.reason)
+		}
+		code := int32(0)
+		if result.exitCode != nil {
+			code = *result.exitCode
+		}
+		if code == 0 {
+			return nil
+		}
+		return &Error{Code: "CONTAINER_EXIT", Message: fmt.Sprintf("容器退出，退出码 %d", code), Retryable: false, Exit: int(code)}
 	}
+	// exitOutcome drains one pending outcome so the container exit always wins
+	// over a broken stdin pipe or a dropped connection that raced with it.
+	exitOutcome := func() (outcome, bool) {
+		select {
+		case result := <-outcomeCh:
+			return result, true
+		default:
+			return outcome{}, false
+		}
+	}
+	waitCompletion := func() error {
+		select {
+		case result := <-outcomeCh:
+			return terminalError(result)
+		case <-readerDone:
+			if result, ok := exitOutcome(); ok {
+				return terminalError(result)
+			}
+			return fail("UNAVAILABLE", 7, true, "终端连接中断")
+		case err := <-stdinFailed:
+			if result, ok := exitOutcome(); ok {
+				return terminalError(result)
+			}
+			return fail("INVALID_ARGUMENT", 2, false, "读取标准输入失败："+err.Error())
+		case <-cmd.Context().Done():
+			return rpcError(cmd.Context().Err())
+		}
+	}
+
+	// Wait until the terminal finishes: a clean stdin EOF just removes the
+	// pump from the picture and the loop keeps streaming server output until
+	// the container exits; stdin read errors propagate unless the container
+	// already exited, in which case the exit outcome takes priority.
 	return waitCompletion()
 }

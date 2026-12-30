@@ -3,6 +3,7 @@ package clientcli
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
@@ -81,8 +82,8 @@ func (a *clientApp) varCommand() *cobra.Command {
 	list.Flags().StringVar(&listScope, "scope", varScopeWorkspace, "作用域：instance 或 workspace")
 	list.Flags().StringVar(&listEnv, "env", "", "按覆盖环境筛选（ID 或 slug）；留空列出全部")
 
-	var setScope, setEnv, setValue, setValueStdin, consumerMode, allowedTargets, description string
-	var sensitive bool
+	var setScope, setEnv, setValue, consumerMode, allowedTargets, description string
+	var valueStdin, sensitive bool
 	var expectedRevision int64
 	var variableID string
 	set := &cobra.Command{Use: "set NAME", Short: "创建或更新共享变量", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -90,7 +91,7 @@ func (a *clientApp) varCommand() *cobra.Command {
 		if name == "" {
 			return fail("INVALID_ARGUMENT", 2, false, "变量名不能为空")
 		}
-		if setValue != "" && cmd.Flags().Changed("value-stdin") {
+		if cmd.Flags().Changed("value") && valueStdin {
 			return fail("INVALID_ARGUMENT", 2, false, "--value 与 --value-stdin 只能提供一个")
 		}
 		scopeType, err := varScopeType(setScope)
@@ -118,13 +119,14 @@ func (a *clientApp) varCommand() *cobra.Command {
 			ExpectedRevision: expectedRevision, VariableId: strings.TrimSpace(variableID),
 		}
 		switch {
-		case cmd.Flags().Changed("value-stdin"):
-			value, err := readStdinSecret(cmd, "变量值")
+		case valueStdin:
+			value, err := readStdinVariableValue(cmd)
 			if err != nil {
 				return err
 			}
 			input.Value = &value
-		case setValue != "":
+		case cmd.Flags().Changed("value"):
+			// 显式 --value（含空串）必须覆盖已存值；完全省略才保留原值。
 			input.Value = &setValue
 		}
 		for _, target := range strings.Split(allowedTargets, ",") {
@@ -141,7 +143,7 @@ func (a *clientApp) varCommand() *cobra.Command {
 	set.Flags().StringVar(&setScope, "scope", varScopeWorkspace, "作用域：instance 或 workspace")
 	set.Flags().StringVar(&setEnv, "env", "", "环境覆盖（ID 或 slug）；留空作用于全部环境")
 	set.Flags().StringVar(&setValue, "value", "", "变量值；未提供时保留已存值")
-	set.Flags().StringVar(&setValueStdin, "value-stdin", "", "从标准输入读取变量值；传任意非空值启用（如 --value-stdin=1）")
+	set.Flags().BoolVar(&valueStdin, "value-stdin", false, "从标准输入读取变量值")
 	set.Flags().BoolVar(&sensitive, "sensitive", false, "敏感变量：值加密存储且不再返回")
 	set.Flags().StringVar(&consumerMode, "consumer-mode", "", "消费范围：ALL、SELECTED_WORKSPACES 或 SELECTED_APPS")
 	set.Flags().StringVar(&allowedTargets, "allowed-targets", "", "授权目标列表，逗号分隔的工作空间或应用 ID")
@@ -197,4 +199,29 @@ func (a *clientApp) varCommand() *cobra.Command {
 
 	root.AddCommand(list, set, deleteCmd, preview)
 	return root
+}
+
+// readStdinVariableValue reads one shared-variable value from standard input:
+// bounded at 64KiB, it trims exactly one trailing "\r\n" or "\n", rejects NUL
+// bytes and invalid UTF-8, and preserves internal spaces, tabs and newlines
+// (JVM flags, JSON payloads, PEM certificates). Unlike readStdinSecret it does
+// not collapse whitespace.
+func readStdinVariableValue(cmd *cobra.Command) (string, error) {
+	data, err := readBounded(cmd.InOrStdin(), 64<<10)
+	if err != nil {
+		return "", fail("INVALID_ARGUMENT", 2, false, "读取变量值失败")
+	}
+	value := string(data)
+	if strings.HasSuffix(value, "\r\n") {
+		value = strings.TrimSuffix(value, "\r\n")
+	} else {
+		value = strings.TrimSuffix(value, "\n")
+	}
+	if strings.ContainsRune(value, '\x00') {
+		return "", fail("INVALID_ARGUMENT", 2, false, "变量值不能包含 NUL 字节")
+	}
+	if !utf8.ValidString(value) {
+		return "", fail("INVALID_ARGUMENT", 2, false, "变量值必须是有效的 UTF-8 文本")
+	}
+	return value, nil
 }

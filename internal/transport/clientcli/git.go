@@ -30,7 +30,8 @@ func (a *clientApp) gitCommand() *cobra.Command {
 		return output(cmd, r.Msg)
 	}}
 
-	var repo, branch, authType, username, tokenStdin string
+	var repo, branch, authType, username string
+	var tokenStdin bool
 	var autoDeploy, webhookEnabled bool
 	save := &cobra.Command{Use: "save", Short: "保存或更新 Git 仓库接入", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		c, p, err := a.client()
@@ -50,7 +51,7 @@ func (a *clientApp) gitCommand() *cobra.Command {
 			Branch: strings.TrimSpace(branch), AuthType: strings.TrimSpace(authType), Username: strings.TrimSpace(username),
 			AutoDeploy: autoDeploy, WebhookEnabled: webhookEnabled,
 		}
-		if cmd.Flags().Changed("token-stdin") {
+		if tokenStdin {
 			token, err := readStdinSecret(cmd, "Git 访问令牌")
 			if err != nil {
 				return err
@@ -67,7 +68,7 @@ func (a *clientApp) gitCommand() *cobra.Command {
 	save.Flags().StringVar(&branch, "branch", "", "跟踪分支")
 	save.Flags().StringVar(&authType, "auth-type", "", "认证方式：none、password 或 token")
 	save.Flags().StringVar(&username, "username", "", "认证用户名")
-	save.Flags().StringVar(&tokenStdin, "token-stdin", "", "从标准输入读取访问令牌；传任意非空值启用（如 --token-stdin=1）")
+	save.Flags().BoolVar(&tokenStdin, "token-stdin", false, "从标准输入读取访问令牌")
 	save.Flags().BoolVar(&autoDeploy, "auto-deploy", false, "推送后自动构建部署")
 	save.Flags().BoolVar(&webhookEnabled, "webhook-enabled", false, "启用 webhook 推送事件")
 	_ = save.MarkFlagRequired("repo")

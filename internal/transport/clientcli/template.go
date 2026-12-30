@@ -1,7 +1,6 @@
 package clientcli
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -48,6 +47,11 @@ func (a *clientApp) templateCommand() *cobra.Command {
 		if name == "" {
 			return fail("INVALID_ARGUMENT", 2, false, "必须提供 --name 应用名称")
 		}
+		if strings.TrimSpace(deployEnv) != "" {
+			// CatalogService.DeployTemplate 没有环境选择字段；宁可拒绝也不要把
+			// 显式指定的目标静默落到实例默认（生产）环境。
+			return fail("INVALID_ARGUMENT", 2, false, "模板一键部署当前固定使用实例默认环境，暂不支持指定 --env")
+		}
 		overrides := make(map[string]string, len(params))
 		for _, param := range params {
 			key, value, found := strings.Cut(param, "=")
@@ -65,9 +69,6 @@ func (a *clientApp) templateCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if strings.TrimSpace(deployEnv) != "" {
-			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "模板一键部署当前固定使用实例默认环境；--env 值暂不参与目标选择。")
-		}
 		key, err := mutationKey(cmd, idempotencyKey)
 		if err != nil {
 			return err
@@ -81,7 +82,7 @@ func (a *clientApp) templateCommand() *cobra.Command {
 		return output(cmd, r.Msg)
 	}}
 	deploy.Flags().StringVar(&deployName, "name", "", "新应用名称")
-	deploy.Flags().StringVar(&deployEnv, "env", "", "可选环境标识；模板部署当前固定使用实例默认环境")
+	deploy.Flags().StringVar(&deployEnv, "env", "", "目标环境标识；模板一键部署暂不支持指定环境，提供即拒绝")
 	deploy.Flags().StringArrayVar(&params, "param", nil, "模板变量覆盖，格式 key=value，可重复")
 	deploy.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "重试沿用同一键与输入")
 	_ = deploy.MarkFlagRequired("name")

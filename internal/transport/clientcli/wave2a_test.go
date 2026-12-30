@@ -69,8 +69,9 @@ func mountHandlers(t *testing.T, mounts ...struct {
 // fakeCatalog implements CatalogService for the template command tests.
 type fakeCatalog struct {
 	platformv1connect.UnimplementedCatalogServiceHandler
-	mu        sync.Mutex
-	deployReq *platformv1.DeployTemplateRequest
+	mu          sync.Mutex
+	deployReq   *platformv1.DeployTemplateRequest
+	deployCalls int
 }
 
 func (f *fakeCatalog) ListTemplates(_ context.Context, r *connect.Request[platformv1.ListTemplatesRequest]) (*connect.Response[platformv1.ListTemplatesResponse], error) {
@@ -96,6 +97,7 @@ func (f *fakeCatalog) GetTemplate(_ context.Context, r *connect.Request[platform
 func (f *fakeCatalog) DeployTemplate(_ context.Context, r *connect.Request[platformv1.DeployTemplateRequest]) (*connect.Response[platformv1.DeployTemplateResponse], error) {
 	f.mu.Lock()
 	f.deployReq = r.Msg
+	f.deployCalls++
 	f.mu.Unlock()
 	return connect.NewResponse(&platformv1.DeployTemplateResponse{
 		Application: &platformv1.Application{Id: "a9", Name: "my-cache", WorkspaceId: "w1"},
@@ -147,6 +149,14 @@ func TestTemplateCommands(t *testing.T) {
 	}
 	if catalog.deployReq.GetOverrides()["REDIS_PASSWORD"] != "secret123" || catalog.deployReq.GetOverrides()["memory"] != "256" || len(catalog.deployReq.GetOverrides()) != 2 {
 		t.Fatalf("unexpected overrides: %v", catalog.deployReq.GetOverrides())
+	}
+	// --env must fail closed: exit 2 and no DeployTemplate RPC at all.
+	before := catalog.deployCalls
+	if _, _, err = runCLI(ctx, dir, server.URL, "template", "deploy", "redis", "--name", "x", "--env", "staging"); err == nil || ExitCode(err) != 2 {
+		t.Fatalf("deploy with --env must exit 2, got %v", err)
+	}
+	if catalog.deployCalls != before {
+		t.Fatalf("--env must not reach DeployTemplate: %d extra calls", catalog.deployCalls-before)
 	}
 }
 
@@ -426,8 +436,9 @@ func TestGitCommands(t *testing.T) {
 			t.Errorf("git table missing %q in %q", want, out)
 		}
 	}
-	// save with --token-stdin forwards the token but never echoes it.
-	out, diag, err := runCLIStdin(ctx, dir, server.URL, "git-access-token\n", "git", "save", "--repo", "https://git.example.com/acme/app.git", "--branch", "main", "--auth-type", "token", "--username", "bot", "--token-stdin", "=1", "--auto-deploy", "--webhook-enabled")
+	// save with --token-stdin as a boolean flag forwards the token read from
+	// stdin but never echoes it.
+	out, diag, err := runCLIStdin(ctx, dir, server.URL, "git-access-token\n", "git", "save", "--repo", "https://git.example.com/acme/app.git", "--branch", "main", "--auth-type", "token", "--username", "bot", "--token-stdin", "--auto-deploy", "--webhook-enabled")
 	if err != nil {
 		t.Fatalf("git save: %v", err)
 	}
@@ -598,9 +609,13 @@ func TestVarCommands(t *testing.T) {
 	if err != nil || !strings.Contains(out, "HAS_VALUE") || !strings.Contains(out, "IMAGE_TAG") {
 		t.Fatalf("var list table: %s %v", out, err)
 	}
-	// --value and --value-stdin are mutually exclusive.
-	if _, _, err = runCLIStdin(ctx, dir, server.URL, "x", "var", "set", "NAME", "--value", "v", "--value-stdin", "=1"); err == nil || ExitCode(err) != 2 {
+	// --value and --value-stdin are mutually exclusive, including the explicit
+	// empty-string case.
+	if _, _, err = runCLIStdin(ctx, dir, server.URL, "x", "var", "set", "NAME", "--value", "v", "--value-stdin"); err == nil || ExitCode(err) != 2 {
 		t.Fatalf("mutually exclusive value flags: %v", err)
+	}
+	if _, _, err = runCLIStdin(ctx, dir, server.URL, "x", "var", "set", "NAME", "--value", "", "--value-stdin"); err == nil || ExitCode(err) != 2 {
+		t.Fatalf("--value \"\" with --value-stdin must exit 2: %v", err)
 	}
 	if _, _, err = runCLI(ctx, dir, server.URL, "var", "set", "IMAGE_TAG", "--value", "v2"); err != nil {
 		t.Fatalf("var set: %v", err)
@@ -608,11 +623,38 @@ func TestVarCommands(t *testing.T) {
 	if upsert := variables.upsert; upsert.GetName() != "IMAGE_TAG" || upsert.Value == nil || *upsert.Value != "v2" || upsert.GetScopeType() != "WORKSPACE" || upsert.GetScopeId() != "w1" {
 		t.Fatalf("unexpected upsert request: %v", upsert)
 	}
-	if _, _, err = runCLIStdin(ctx, dir, server.URL, "stdin-value", "var", "set", "IMAGE_TAG", "--value-stdin", "=1", "--sensitive", "--consumer-mode", "SELECTED_APPS", "--allowed-targets", "a1,a2", "--description", "镜像标签"); err != nil {
+	if _, _, err = runCLIStdin(ctx, dir, server.URL, "stdin-value", "var", "set", "IMAGE_TAG", "--value-stdin", "--sensitive", "--consumer-mode", "SELECTED_APPS", "--allowed-targets", "a1,a2", "--description", "镜像标签"); err != nil {
 		t.Fatalf("var set stdin: %v", err)
 	}
 	if upsert := variables.upsert; upsert.Value == nil || *upsert.Value != "stdin-value" || !upsert.GetSensitive() || upsert.GetConsumerScopeMode() != "SELECTED_APPS" || len(upsert.GetAllowedTargetIds()) != 2 || upsert.GetDescription() != "镜像标签" {
 		t.Fatalf("unexpected stdin upsert: %v", upsert)
+	}
+	// --value-stdin preserves spaces, tabs and internal newlines (JVM flags,
+	// JSON, PEM blocks) and trims exactly one trailing newline.
+	multiline := "JVM_OPTS=-Xmx2g -XX:+UseG1GC -Dnote=hello world\nsecond line\ttabbed\n"
+	if _, _, err = runCLIStdin(ctx, dir, server.URL, multiline, "var", "set", "JVM_OPTS", "--value-stdin"); err != nil {
+		t.Fatalf("var set multiline stdin: %v", err)
+	}
+	if upsert := variables.upsert; upsert.Value == nil || *upsert.Value != "JVM_OPTS=-Xmx2g -XX:+UseG1GC -Dnote=hello world\nsecond line\ttabbed" {
+		t.Fatalf("multiline value mangled: %q", upsert.GetValue())
+	}
+	// NUL bytes are rejected with exit 2.
+	if _, _, err = runCLIStdin(ctx, dir, server.URL, "bad\x00value", "var", "set", "BROKEN", "--value-stdin"); err == nil || ExitCode(err) != 2 {
+		t.Fatalf("NUL byte value must exit 2, got %v", err)
+	}
+	// --value "" explicitly clears the stored value (non-nil empty pointer).
+	if _, _, err = runCLI(ctx, dir, server.URL, "var", "set", "IMAGE_TAG", "--value", ""); err != nil {
+		t.Fatalf("var set empty value: %v", err)
+	}
+	if upsert := variables.upsert; upsert.Value == nil || *upsert.Value != "" {
+		t.Fatalf("explicit --value \"\" must send an empty Value pointer: %v", upsert.Value)
+	}
+	// Omitting both flags preserves the stored value (Value stays unset).
+	if _, _, err = runCLI(ctx, dir, server.URL, "var", "set", "IMAGE_TAG"); err != nil {
+		t.Fatalf("var set without value: %v", err)
+	}
+	if upsert := variables.upsert; upsert.Value != nil {
+		t.Fatalf("omitted --value must keep Value unset: %v", upsert.Value)
 	}
 	if _, _, err = runCLI(ctx, dir, server.URL, "var", "delete", "2", "--scope", "workspace", "--expected-revision", "7"); err != nil {
 		t.Fatalf("var delete: %v", err)
