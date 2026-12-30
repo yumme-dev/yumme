@@ -533,7 +533,7 @@ export function DeploymentsPodTable({
                     stopReason={stopReason}
                     restartReason={restartReason}
                     canWriteRuntime={can(app, "runtime:write")}
-                    canWriteDeploy={can(app, "deployment:write") && isActive && !!activeRuntimeType && activeRuntimeType !== "CRONJOB"}
+                    canWriteDeploy={can(app, "deployment:write") && !(isActive && activeRuntimeType === "CRONJOB")}
                     canReadConfig={can(app, "config:read")}
                     canReadDeploy={can(app, "deployment:read")}
                     workspaceSlug={workspaceSlug}

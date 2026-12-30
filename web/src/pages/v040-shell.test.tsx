@@ -22,14 +22,14 @@ describe("v0.4 shell routes and labels", () => {
 
 import { create } from "@bufbuild/protobuf";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, vi } from "vitest";
 import { platform } from "../lib/platform";
 import { sessionOptions } from "../session";
 import { TriggerCronJobResponseSchema } from "../gen/platform/v1/deployment_pb";
-import { GetSessionResponseSchema, ResetUserTOTPResponseSchema } from "../gen/platform/v1/identity_pb";
+import { GetSessionResponseSchema, ResetUserTOTPResponseSchema, UserSchema } from "../gen/platform/v1/identity_pb";
 
 vi.mock("./shared-variables", () => ({ SharedVariablesPage: (props: { scopeType: string; workspaceId?: string }) => <div>变量范围 {props.scopeType} {props.workspaceId}</div> }));
 vi.mock("./storage", () => ({ StorageTargetsPage: () => <div>存储页面</div> }));
@@ -90,4 +90,34 @@ describe("scheduled deployment actions", () => {
     await waitFor(() => expect(trigger).toHaveBeenCalledWith(expect.objectContaining({ applicationId: "a1" })));
     expect(screen.queryByRole("button", { name: "重启" })).toBeNull();
   });
+});
+
+
+import { DeploymentsPodTable } from "../components/runtime-pods";
+import { ApplicationSchema, ApplicationDeploymentSchema } from "../gen/platform/v1/resources_pb";
+import * as workspaceHooks from "./workspaces";
+import { SessionContext } from "../lib/queries";
+import { TooltipProvider } from "../components/ui/tooltip";
+
+describe("deployment restart visibility", () => {
+  it.each([["CRONJOB", false], ["HTTP", true], [undefined, true]])(
+    "renders the active restart for %s: %s and preserves inactive restart", async (runtimeType, activeVisible) => {
+      vi.spyOn(workspaceHooks, "useApplication").mockReturnValue(create(ApplicationSchema, { id: "a1", workspaceId: "w1", name: "app", capabilities: ["deployment:write"] }));
+      const deployments = [
+        create(ApplicationDeploymentSchema, { slug: "default", name: "Primary", servingReleaseId: "r1", observedState: "RUNNING" }),
+        create(ApplicationDeploymentSchema, { slug: "other", name: "Secondary", servingReleaseId: "r2", observedState: "RUNNING" }),
+      ];
+      const noop = () => {};
+      const root = createRootRoute({ component: () => <DeploymentsPodTable deployments={deployments} activeDeploymentName="default" activeRuntimeType={runtimeType} onSelectDeployment={noop} activePods={[]} activePodsQuery={{ refetch: noop }} podColorMap={new Map()} focusedPodName="" activeWorkbenchTab="metrics" onOpenLogs={noop} onOpenMetrics={noop} onOpenTerminal={noop} onOpenEvents={noop} onOpenDetail={noop} onOpenRestartPod={noop} onDeploymentAction={noop} /> });
+      const instance = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ["/"] }) });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+      client.setQueryData(sessionOptions.queryKey, create(GetSessionResponseSchema, { user: { id: "u1", username: "admin", status: "ACTIVE" } }));
+      vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+      render(<QueryClientProvider client={client}><SessionContext.Provider value={create(UserSchema, { id: "u1", username: "admin", status: "ACTIVE" })}><TooltipProvider><RouterProvider router={instance} /></TooltipProvider></SessionContext.Provider></QueryClientProvider>);
+      const activeRow = (await screen.findByText("Primary")).closest("tr")!;
+      const otherRow = screen.getByText("Secondary").closest("tr")!;
+      expect(Boolean(within(activeRow).queryByRole("button", { name: "重启" }))).toBe(activeVisible);
+      expect(within(otherRow).getByRole("button", { name: "重启" })).toBeTruthy();
+    },
+  );
 });
