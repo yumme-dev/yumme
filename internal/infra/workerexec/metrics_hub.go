@@ -25,6 +25,17 @@ type MetricsSource interface {
 	Collect(ctx context.Context) ([]kube.MetricSample, error)
 }
 
+// NodeMetricsSource abstracts the cluster-wide node collector
+// (kube.MetricsCollector.CollectNodes) behind the hub. The hub type-asserts
+// it once at construction; hubs built over a source that does not implement
+// it serve empty node snapshots without error.
+type NodeMetricsSource interface {
+	CollectNodes(ctx context.Context) ([]kube.NodeMetricSample, error)
+}
+
+// Compile-time check: the production collector satisfies both hub sources.
+var _ NodeMetricsSource = (*kube.MetricsCollector)(nil)
+
 // metricsHub is a single-flight TTL cache over one cluster scrape per observe
 // interval.
 type metricsHub struct {
@@ -42,13 +53,25 @@ type metricsHub struct {
 	// collector's counter baseline only advances on successful scrapes.
 	lastScrapeAt  time.Time
 	lastSuccessAt time.Time
+
+	// Node snapshot state mirrors the pod state above but is fully independent
+	// (own scrape mutex and freshness timestamp) so pod and node scrapes never
+	// starve or mask each other. nodeSource is nil when the constructed source
+	// does not implement NodeMetricsSource.
+	nodeSource       NodeMetricsSource
+	nodeScrapeMu     sync.Mutex
+	nodeSnapshot     map[types.UID]kube.NodeMetricSample
+	nodeObservedAt   time.Time
+	nodeLastScrapeAt time.Time
+	nodeScrapeErr    error
 }
 
 func newMetricsHub(metrics MetricsSource, interval time.Duration) *metricsHub {
 	if interval <= 0 {
 		interval = time.Second
 	}
-	return &metricsHub{metrics: metrics, interval: interval}
+	nodeSource, _ := metrics.(NodeMetricsSource)
+	return &metricsHub{metrics: metrics, interval: interval, nodeSource: nodeSource}
 }
 
 // isFreshLocked reports whether the cached snapshot (or cached failure) is
@@ -138,4 +161,72 @@ func (h *metricsHub) Sample(ctx context.Context, podUID types.UID) (kube.MetricS
 		return kube.MetricSample{}, time.Time{}, 0, err
 	}
 	return snapshot[podUID], observedAt, windowMillis, nil
+}
+
+// isNodeFreshLocked reports whether the cached node snapshot (or cached
+// failure) is still within the observe interval.
+func (h *metricsHub) isNodeFreshLocked() bool {
+	return !h.nodeLastScrapeAt.IsZero() && time.Since(h.nodeLastScrapeAt) < h.interval
+}
+
+// LatestNodes returns the cluster-wide node snapshot keyed by NodeUID,
+// scraping at most once per observe interval with the same single-flight
+// coalescing as Latest but on its own scrape mutex and freshness timestamp, so
+// pod and node collection never starve or mask each other. On scrape failure
+// the error is cached for the rest of the interval. When the constructed
+// source does not implement NodeMetricsSource it returns (nil, zero, nil).
+func (h *metricsHub) LatestNodes(ctx context.Context) (map[types.UID]kube.NodeMetricSample, time.Time, error) {
+	if h == nil || h.nodeSource == nil {
+		return nil, time.Time{}, nil
+	}
+	h.mu.Lock()
+	if h.isNodeFreshLocked() {
+		snapshot, observedAt, scrapeErr := h.nodeSnapshot, h.nodeObservedAt, h.nodeScrapeErr
+		h.mu.Unlock()
+		return snapshot, observedAt, scrapeErr
+	}
+	h.mu.Unlock()
+	// Single-flight: wait for any in-flight node scrape, then re-check
+	// freshness so concurrent callers share the winner's result.
+	h.nodeScrapeMu.Lock()
+	defer h.nodeScrapeMu.Unlock()
+	h.mu.Lock()
+	if h.isNodeFreshLocked() {
+		snapshot, observedAt, scrapeErr := h.nodeSnapshot, h.nodeObservedAt, h.nodeScrapeErr
+		h.mu.Unlock()
+		return snapshot, observedAt, scrapeErr
+	}
+	h.mu.Unlock()
+
+	now := time.Now().UTC()
+	samples, err := h.nodeSource.CollectNodes(ctx)
+	h.mu.Lock()
+	h.nodeLastScrapeAt = now
+	if err != nil {
+		h.nodeScrapeErr = err
+		h.mu.Unlock()
+		return nil, time.Time{}, err
+	}
+	snapshot := make(map[types.UID]kube.NodeMetricSample, len(samples))
+	for _, sample := range samples {
+		snapshot[sample.NodeUID] = sample
+	}
+	h.nodeSnapshot = snapshot
+	h.nodeObservedAt = now
+	h.nodeScrapeErr = nil
+	h.mu.Unlock()
+	return snapshot, now, nil
+}
+
+// CachedNodeSnapshot returns the latest cached node snapshot without
+// triggering a scrape. A nil hub yields (nil, zero). Callers must treat the
+// returned map as read-only; it is the same map the hub replaces on the next
+// successful scrape, so consumers copy any values they keep.
+func (h *metricsHub) CachedNodeSnapshot() (map[types.UID]kube.NodeMetricSample, time.Time) {
+	if h == nil {
+		return nil, time.Time{}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.nodeSnapshot, h.nodeObservedAt
 }
