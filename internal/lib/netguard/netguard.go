@@ -350,6 +350,18 @@ func (p *Policy) resolveAndValidate(ctx context.Context, purpose Purpose, host s
 	return addrs, nil
 }
 
+// ResolveAndValidate resolves host and validates every returned address for
+// purpose: a single non-allowlisted private record among public ones rejects
+// the host (defeating dual-record DNS attacks), literal IP hosts skip the
+// resolver and are validated directly, and per-purpose Allowlist exceptions
+// (PrivateCIDRs and PrivateHosts) are honored. Exported so transports that
+// run their own dial paths can re-validate the DNS answer with the same
+// policy immediately before dialing, closing the window where a flapping DNS
+// answer could otherwise bypass a validation that already happened earlier.
+func (p *Policy) ResolveAndValidate(ctx context.Context, purpose Purpose, host string) ([]netip.Addr, error) {
+	return p.resolveAndValidate(ctx, purpose, host)
+}
+
 // allAddressesRestricted reports whether every address is an otherwise-blocked
 // (private) one, i.e. the target cannot be reached from the public internet.
 func allAddressesRestricted(addrs []netip.Addr) bool {

@@ -14,6 +14,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+
+	"github.com/yumme-dev/yumme/internal/lib/netguard"
 )
 
 var (
@@ -38,6 +40,11 @@ type Config struct {
 	TLSConfig        *tls.Config
 	Timeout          time.Duration
 	MaxMetadataBytes int64
+	// Netguard optionally supplies the outbound network policy for cross-host
+	// blob redirects; nil uses the default fail-closed policy (public HTTPS
+	// only). Redirect targets are decided by this policy alone and never by
+	// AllowPrivate.
+	Netguard *netguard.Policy
 }
 
 type Client struct {
@@ -74,6 +81,14 @@ func New(config Config) (*Client, error) {
 		}
 		allowed[strings.ToLower(authHost)] = true
 	}
+	// Docker Hub token exchange always lands on auth.docker.io, so it is added
+	// to the allowlist automatically (explicit :443 normalizes to the same
+	// origin); DeniedHosts still wins: the candidate validation below returns
+	// ErrUnsafeTarget for denied hosts.
+	hostname, port := strings.ToLower(parsed.Hostname()), parsed.Port()
+	if (hostname == "registry-1.docker.io" || hostname == "index.docker.io") && (port == "" || port == "443") {
+		allowed["auth.docker.io"] = true
+	}
 	denied := make(map[string]bool, len(config.DeniedHosts))
 	for _, value := range config.DeniedHosts {
 		denied[strings.ToLower(value)] = true
@@ -100,9 +115,20 @@ func New(config Config) (*Client, error) {
 	}
 	base := &http.Transport{Proxy: nil, DialContext: guard.dialContext, TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second, IdleConnTimeout: 30 * time.Second, MaxIdleConns: 4, MaxIdleConnsPerHost: 2, ForceAttemptHTTP2: true}
 	guard.inner = base
+	// Redirect targets are decided strictly by the netguard policy, never by
+	// AllowPrivate: the default policy rejects loopback/link-local/metadata/
+	// RFC1918 targets and plain HTTP.
+	guard.policy = config.Netguard
+	if guard.policy == nil {
+		guard.policy = netguard.NewPolicy(nil)
+	}
+	guard.redirects = newRedirectClient(guard, tlsConfig, config.Timeout)
 	return &Client{host: host, username: config.Username, password: config.Password, timeout: config.Timeout, transport: guard, base: base}, nil
 }
-func (c *Client) Close() { c.base.CloseIdleConnections() }
+func (c *Client) Close() {
+	c.base.CloseIdleConnections()
+	c.transport.redirects.CloseIdleConnections()
+}
 func (c *Client) options(ctx context.Context) []remote.Option {
 	return []remote.Option{remote.WithContext(ctx), remote.WithAuth(&authn.Basic{Username: c.username, Password: c.password}), remote.WithTransport(c.transport), remote.WithRetryBackoff(remote.Backoff{Duration: time.Millisecond, Factor: 1, Steps: 1})}
 }

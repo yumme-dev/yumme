@@ -1080,3 +1080,38 @@ func listenerPort(l net.Listener) int {
 	}
 	return p
 }
+
+// TestResolveAndValidateExported pins the exported dial-path helper on the
+// same contract as the internal resolveAndValidate: full-answer validation
+// (mixed DNS fails closed), per-purpose allowlists, and literal IP hosts.
+func TestResolveAndValidateExported(t *testing.T) {
+	resolver := &fakeResolver{answers: map[string][]net.IPAddr{
+		"allowed.test": ipList("10.1.2.3"),
+		"mixed.test":   ipList("10.1.2.3", "127.0.0.1"),
+		"public.test":  ipList("93.184.216.34"),
+	}}
+	policy := NewPolicy(&Config{
+		Allowlists: map[Purpose]Allowlist{PurposeRegistry: {PrivateCIDRs: mustCIDRs(t, "10.0.0.0/8")}},
+		Resolver:   resolver,
+	})
+	addrs, err := policy.ResolveAndValidate(context.Background(), PurposeRegistry, "allowed.test")
+	if err != nil || len(addrs) != 1 || addrs[0] != mustAddr(t, "10.1.2.3") {
+		t.Fatalf("allowlisted host = %v, %v", addrs, err)
+	}
+	if _, err := policy.ResolveAndValidate(context.Background(), PurposeRegistry, "public.test"); err != nil {
+		t.Fatalf("public host rejected: %v", err)
+	}
+	if _, err := policy.ResolveAndValidate(context.Background(), PurposeRegistry, "mixed.test"); err == nil {
+		t.Fatal("mixed DNS answer must fail closed")
+	}
+	addrs, err = policy.ResolveAndValidate(context.Background(), PurposeRegistry, "10.9.9.9")
+	if err != nil || len(addrs) != 1 || addrs[0] != mustAddr(t, "10.9.9.9") {
+		t.Fatalf("literal IP host = %v, %v", addrs, err)
+	}
+	if _, err := policy.ResolveAndValidate(context.Background(), PurposeRegistry, "127.0.0.1"); err == nil {
+		t.Fatal("blocked literal IP must fail closed")
+	}
+	if _, err := policy.ResolveAndValidate(context.Background(), PurposeStorage, "allowed.test"); err == nil {
+		t.Fatal("purpose isolation broken")
+	}
+}
