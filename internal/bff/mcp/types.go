@@ -19,6 +19,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/gitsource"
 	"github.com/yumme-dev/yumme/internal/domains/identity"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/domains/notification"
 	"github.com/yumme-dev/yumme/internal/domains/oauth"
 	runtimeconfigdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/domains/source"
@@ -242,6 +243,19 @@ type RuntimeLogReader interface {
 	RestartRuntimePod(context.Context, string, *platformv1.WorkerRuntimePodRestartRequest) (*platformv1.WorkerRuntimePodRestartResponse, error)
 }
 
+// Notifications manages the notification center channels and the delivery
+// outbox history; instance administrators only. The channel config is
+// write-only — reads return masked summaries and never round-trip secrets.
+type Notifications interface {
+	ListChannels(context.Context, authorization.Principal) ([]notification.ChannelView, error)
+	GetChannel(context.Context, authorization.Principal, string) (notification.ChannelView, error)
+	CreateChannel(context.Context, authorization.Principal, notification.CreateChannelInput) (notification.ChannelView, error)
+	UpdateChannel(context.Context, authorization.Principal, string, notification.UpdateChannelInput) (notification.ChannelView, error)
+	DeleteChannel(context.Context, authorization.Principal, string) error
+	TestChannel(context.Context, authorization.Principal, string, string, string, int64) (notification.TestResult, error)
+	ListDeliveries(context.Context, authorization.Principal, string, int, string) (notification.DeliveryPage, error)
+}
+
 // Services wires the domain services; each operation re-checks live permissions.
 // Unwired services are not registered as fake tools. Catalog and Backups tools
 // are skipped when their pointers are nil.
@@ -261,6 +275,7 @@ type Services struct {
 	Audit          Audit
 	OAuthAdmin     OAuthAdmin
 	OIDCProviders  OIDCProviders
+	Notifications  Notifications
 	Catalog        *catalogdomain.Service
 	Backups        *backup.Service
 }
@@ -273,4 +288,5 @@ var (
 	_ Deployments    = (*deployment.Service)(nil)
 	_ Inventory      = (*inventory.Service)(nil)
 	_ OAuthAdmin     = (*oauth.Service)(nil)
+	_ Notifications  = (*notification.Service)(nil)
 )
