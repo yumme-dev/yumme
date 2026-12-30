@@ -42,6 +42,9 @@ type WorkerConfig struct {
 	TLS                                      *tls.Config
 	Journal                                  *Journal
 	Executor                                 Executor
+	Tunnel                                   TunnelCommandHandler
+	TriggerCronJob                           func(context.Context, *platformv1.WorkerCronTriggerCommand) (*platformv1.WorkerCronTriggerResult, error)
+	NodeMetrics                              func(context.Context) *platformv1.WorkerNodeMetricBatch
 	Cleanup                                  func(context.Context, *platformv1.WorkerCleanupCommand, func(context.Context) error) (done, hasVolumes bool, errorCode string)
 	SystemLogs                               func(context.Context, *platformv1.WorkerSystemLogRequest) *platformv1.WorkerSystemLogResponse
 	ReadRuntimeLogs                          func(context.Context, *platformv1.WorkerRuntimeLogRequest) *platformv1.WorkerRuntimeLogResponse
@@ -68,12 +71,29 @@ type WorkerConfig struct {
 	// 两个网关 client 构造点都会附加。
 	Instrumentation []connect.ClientOption
 }
+type deployHookStage struct {
+	skip          bool
+	authorizedUID string
+}
+
+func (s deployHookStage) rank() int {
+	if s.skip {
+		return 2
+	}
+	if s.authorizedUID != "" {
+		return 1
+	}
+	return 0
+}
+
 type WorkerClient struct {
 	config        WorkerConfig
 	http          *http.Client
 	transport     *http.Transport
 	mu            sync.Mutex
 	active        map[string]bool
+	hookStages    map[string]deployHookStage
+	pendingDeploy map[string]*platformv1.WorkerDeploymentCommand
 	systemLogSem  chan struct{}
 	runtimeLogSem chan struct{}
 	// runtimePodSem bounds concurrent pod listing / event / restart relay
@@ -209,6 +229,22 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 		}
 	}
 	receiveErrors := make(chan error, 1)
+	tunnelDispatcher := NewTunnelDispatcher(c.config.Tunnel, func(out *platformv1.WorkerTunnelOutput) error { return c.sendTunnelOutput(ctx, out, outbound) })
+	defer tunnelDispatcher.CloseAll()
+	tunnelCommands := make(chan *platformv1.WorkerTunnelCommand, outboundBuffer)
+	cronTriggerSem := make(chan struct{}, 8)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case command := <-tunnelCommands:
+				if err := c.handleTunnelCommand(ctx, command, tunnelDispatcher, outbound); err != nil {
+					c.report(err)
+				}
+			}
+		}
+	}()
 	// Exec commands run on a dedicated goroutine so Kubernetes API calls
 	// (OPEN) and terminal relays never stall stream.Receive(); per-stream
 	// command order is preserved and the pipeline is bounded, so a saturated
@@ -280,6 +316,22 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 					receiveErrors <- err
 					return
 				}
+			case *platformv1.ControlEnvelope_TunnelCommand:
+				if value.TunnelCommand == nil {
+					receiveErrors <- workerprotocol.ErrProtocol
+					return
+				}
+				select {
+				case tunnelCommands <- value.TunnelCommand:
+				default:
+					c.report(fmt.Errorf("tunnel command dropped: pipeline saturated"))
+				}
+			case *platformv1.ControlEnvelope_CronTrigger:
+				if value.CronTrigger == nil {
+					receiveErrors <- workerprotocol.ErrProtocol
+					return
+				}
+				c.handleCronTrigger(ctx, value.CronTrigger, cronTriggerSem, outbound)
 			case *platformv1.ControlEnvelope_ExecCommand:
 				if value.ExecCommand == nil {
 					receiveErrors <- workerprotocol.ErrProtocol
@@ -392,6 +444,18 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 				return ctx.Err()
 			case outbound <- &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Heartbeat{Heartbeat: value}}:
 			}
+			if c.config.NodeMetrics != nil {
+				metricCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				batch := c.config.NodeMetrics(metricCtx)
+				cancel()
+				if batch != nil && len(batch.Samples) > 0 {
+					select {
+					case outbound <- &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_NodeMetricBatch{NodeMetricBatch: batch}}:
+					default:
+						c.report(fmt.Errorf("node metrics dropped: pipeline saturated"))
+					}
+				}
+			}
 		case <-retransmit.C:
 			if err := pending(); err != nil {
 				return err
@@ -480,7 +544,7 @@ func (c *WorkerClient) startDeployment(ctx context.Context, command *platformv1.
 	if err != nil {
 		return err
 	}
-	if err := c.config.Journal.generation(command.WorkspaceId+":"+command.ApplicationId, command.Generation); err != nil {
+	if err := c.config.Journal.generationForSlot(command.DeploymentId, command.WorkspaceId+":"+command.ApplicationId, command.Generation); err != nil {
 		return err
 	}
 	// Stateless workers (k3s) restart with an empty observation journal: the
@@ -502,9 +566,71 @@ func (c *WorkerClient) startDeployment(ctx context.Context, command *platformv1.
 	if command.Action == "RECONCILE" {
 		key += ":RECONCILE"
 	}
-	return c.start(ctx, key, command.Action, fingerprint, func(reconcile bool, emitter workerexec.Emitter) error {
-		return c.config.Executor.Deploy(ctx, command, reconcile, emitter)
-	})
+	return c.startDeployExecution(ctx, key, fingerprint, command)
+}
+func (c *WorkerClient) startDeployExecution(ctx context.Context, key, fingerprint string, command *platformv1.WorkerDeploymentCommand) error {
+	activeKey := "deployment:" + command.OperationId
+	stage := deployHookStage{command.SkipPreDeployHook, command.AuthorizedHookJobUid}
+	c.mu.Lock()
+	if c.hookStages == nil {
+		c.hookStages = make(map[string]deployHookStage)
+		c.pendingDeploy = make(map[string]*platformv1.WorkerDeploymentCommand)
+	}
+	if c.active[activeKey] {
+		highest := c.hookStages[activeKey].rank()
+		if pending := c.pendingDeploy[activeKey]; pending != nil {
+			pendingRank := (deployHookStage{pending.SkipPreDeployHook, pending.AuthorizedHookJobUid}).rank()
+			if pendingRank > highest {
+				highest = pendingRank
+			}
+		}
+		if stage.rank() > highest {
+			c.pendingDeploy[activeKey] = command
+		}
+		c.mu.Unlock()
+		return nil
+	}
+	if len(c.active) >= c.config.MaxExecutions {
+		c.mu.Unlock()
+		return workerprotocol.ErrSpoolFull
+	}
+	reconcile, done, err := c.config.Journal.begin(key, fingerprint)
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if done && command.Action != "RECONCILE" {
+		c.mu.Unlock()
+		return nil
+	}
+	c.active[activeKey] = true
+	c.hookStages[activeKey] = stage
+	c.mu.Unlock()
+	go func() {
+		for {
+			emitter := &journalEmitter{journal: c.config.Journal}
+			if err := c.config.Executor.Deploy(ctx, command, reconcile || done, emitter); err != nil {
+				c.report(err)
+			} else if err := emitter.failure(); err != nil {
+				c.report(err)
+			}
+			c.mu.Lock()
+			next := c.pendingDeploy[activeKey]
+			delete(c.pendingDeploy, activeKey)
+			if next == nil {
+				delete(c.active, activeKey)
+				delete(c.hookStages, activeKey)
+				c.mu.Unlock()
+				return
+			}
+			c.hookStages[activeKey] = deployHookStage{next.SkipPreDeployHook, next.AuthorizedHookJobUid}
+			command = next
+			reconcile = true
+			done = false
+			c.mu.Unlock()
+		}
+	}()
+	return nil
 }
 func (c *WorkerClient) start(ctx context.Context, key, action, fingerprint string, execute func(bool, workerexec.Emitter) error) error {
 	activeKey := key

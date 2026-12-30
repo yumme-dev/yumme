@@ -518,3 +518,20 @@ func (e *Executor) RestartRuntimePod(ctx context.Context, req *platformv1.Worker
 	}
 	return RestartRuntimePod(ctx, e.options.Client, req)
 }
+
+// ReadClusterMachines returns the cluster inventory with cached node usage.
+func (e *Executor) ReadClusterMachines(ctx context.Context) *platformv1.ClusterMachinesReport {
+	return ReadClusterMachinesWithUsage(ctx, e.options.Client, e.buildPool, e.metricsHub)
+}
+
+// CollectNodeMetricBatch collects the latest node metrics for upload.
+func (e *Executor) CollectNodeMetricBatch(ctx context.Context, clusterNodeUID string) *platformv1.WorkerNodeMetricBatch {
+	if e.metricsHub == nil {
+		return nil
+	}
+	samples, _, err := e.metricsHub.LatestNodes(ctx)
+	if err != nil {
+		return nil
+	}
+	return BuildNodeMetricBatch(clusterNodeUID, samples)
+}

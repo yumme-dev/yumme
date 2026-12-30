@@ -32,8 +32,8 @@ type DeploymentBackend interface {
 	ApplyRuntimeMetric(context.Context, deployment.WorkerIdentity, deployment.RuntimeMetricInput) (deployment.Ack, error)
 }
 type GenerationCheck struct {
-	WorkspaceID, ApplicationID, OperationID, ReleaseID, ClusterUID string
-	Generation                                                     int64
+	WorkspaceID, ApplicationID, DeploymentID, OperationID, ReleaseID, ClusterUID string
+	Generation                                                                   int64
 }
 type GenerationChecker interface {
 	Check(context.Context, deployment.WorkerIdentity, GenerationCheck) error
