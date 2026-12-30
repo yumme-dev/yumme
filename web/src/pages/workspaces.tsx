@@ -89,6 +89,7 @@ import { can, errorMessage, platform, roleLabel } from "../lib/platform";
 import { invalidateMethods, useRPC, useUser } from "../lib/queries";
 import { activeStatusMeta, catalogCategoryLabel, deployModeLabel, runtimeStateMeta, runtimeTypeLabel } from "../lib/status";
 import { AuditEvents } from "./audit";
+import { SharedVariablesPage } from "./shared-variables";
 
 const WorkspaceContext = createContext<Workspace | undefined>(undefined);
 const ApplicationContext = createContext<Application | undefined>(undefined);
@@ -1348,7 +1349,7 @@ export function ApplicationsPage() {
                               {runtimeTypeLabel(application.summary?.runtimeType)}
                             </p>
                             {application.summary?.runtimeType !== "TCP" &&
-                            application.summary?.runtimeType !== "WORKER" &&
+                            application.summary?.runtimeType !== "WORKER" && application.summary?.runtimeType !== "CRONJOB" &&
                             application.summary?.defaultDomain ? (
                               <code className="text-foreground">{application.summary.defaultDomain}</code>
                             ) : (
@@ -1425,7 +1426,7 @@ function ApplicationCard({ workspaceSlug, application }: { workspaceSlug: string
     summary &&
     summary.servingConfigRevision > 0n &&
     summary.latestConfigRevision > summary.servingConfigRevision;
-  const isHttpRuntime = summary?.runtimeType !== "TCP" && summary?.runtimeType !== "WORKER";
+  const isHttpRuntime = summary?.runtimeType !== "TCP" && summary?.runtimeType !== "WORKER" && summary?.runtimeType !== "CRONJOB";
 
   return (
     <div className="group flex min-w-0 flex-col rounded-lg border bg-card p-5 shadow-[0_1px_2px_rgba(0,0,0,0.025)] transition-all hover:border-border-strong hover:shadow-xs">
@@ -1860,7 +1861,7 @@ function AppIdentityHeader({
   const [editingDeployment, setEditingDeployment] = useState<ApplicationDeployment>();
   const [deletingDeployment, setDeletingDeployment] = useState<ApplicationDeployment>();
   const summary = application.summary;
-  const isHttpRuntime = summary?.runtimeType !== "TCP" && summary?.runtimeType !== "WORKER";
+  const isHttpRuntime = summary?.runtimeType !== "TCP" && summary?.runtimeType !== "WORKER" && summary?.runtimeType !== "CRONJOB";
   const isSourceApp = application.deployMode !== "IMAGE" && application.deployMode !== "TEMPLATE";
   // Deployment slot facts first; public HTTPS domains only apply to HTTP apps, never TCP or WORKER.
   const domain = isHttpRuntime
@@ -3273,7 +3274,7 @@ export function ApplicationAccess() {
   );
 }
 
-export function WorkspaceManagement({ tab }: { tab: "settings" | "members" | "audit" }) {
+export function WorkspaceManagement({ tab }: { tab: "settings" | "members" | "variables" | "audit" }) {
   const workspace = useWorkspace();
   const allowed = can(workspace, "workspace:write");
   if (!allowed) {
@@ -3305,6 +3306,7 @@ export function WorkspaceManagement({ tab }: { tab: "settings" | "members" | "au
           items: [
             { to: "/w/$workspaceSlug/manage/settings", params, label: "空间设置", icon: Settings2, active: tab === "settings" },
             { to: "/w/$workspaceSlug/manage/members", params, label: "成员与授权", icon: Users, active: tab === "members" },
+            { to: "/w/$workspaceSlug/manage/variables", params, label: "共享变量", icon: Settings2, active: tab === "variables" },
             { to: "/w/$workspaceSlug/manage/audit", params, label: "空间审计", icon: FileClock, active: tab === "audit" },
           ],
         },
@@ -3314,6 +3316,8 @@ export function WorkspaceManagement({ tab }: { tab: "settings" | "members" | "au
         <WorkspaceSettings />
       ) : tab === "members" ? (
         <WorkspaceMembers />
+      ) : tab === "variables" ? (
+        <SharedVariablesPage scopeType="WORKSPACE" workspaceId={workspace.id} workspaceSlug={workspace.slug} />
       ) : (
         <WorkspaceAudit workspaceId={workspace.id} />
       )}

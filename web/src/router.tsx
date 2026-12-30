@@ -163,6 +163,11 @@ const globalAudit = createRoute({
   component: lazyRouteComponent(() => import("./pages/platform"), "PlatformAuditRoute"),
 });
 
+const globalVariables = createRoute({ getParentRoute: () => authenticated, path: "/platform/variables", component: lazyRouteComponent(() => import("./pages/platform"), "PlatformVariablesRoute") });
+const globalNotifications = createRoute({ getParentRoute: () => authenticated, path: "/platform/notifications", component: lazyRouteComponent(() => import("./pages/platform"), "PlatformNotificationsRoute") });
+const globalStorage = createRoute({ getParentRoute: () => authenticated, path: "/platform/storage", component: lazyRouteComponent(() => import("./pages/platform"), "PlatformStorageRoute") });
+const globalApiDocs = createRoute({ getParentRoute: () => authenticated, path: "/platform/api-docs", component: lazyRouteComponent(() => import("./pages/platform"), "PlatformApiDocsRoute") });
+
 const workspace = createRoute({ getParentRoute: () => authenticated, path: "/w/$workspaceSlug", component: WorkspaceLayout });
 const apps = createRoute({ getParentRoute: () => workspace, path: "apps", validateSearch: search, component: ApplicationsPage });
 const app = createRoute({ getParentRoute: () => workspace, path: "apps/$applicationSlug", component: ApplicationLayout });
@@ -242,6 +247,7 @@ const manageIndex = createRoute({
 });
 const settings = createRoute({ getParentRoute: () => manage, path: "settings", component: () => <WorkspaceManagement tab="settings" /> });
 const members = createRoute({ getParentRoute: () => manage, path: "members", validateSearch: search, component: () => <WorkspaceManagement tab="members" /> });
+const workspaceVariables = createRoute({ getParentRoute: () => manage, path: "variables", component: () => <WorkspaceManagement tab="variables" /> });
 const workspaceAudit = createRoute({ getParentRoute: () => manage, path: "audit", validateSearch: search, component: () => <WorkspaceManagement tab="audit" /> });
 
 const routeTree = root.addChildren([
@@ -265,6 +271,7 @@ const routeTree = root.addChildren([
     globalOIDC,
     globalOAuthClients,
     globalAudit,
+    globalVariables, globalNotifications, globalStorage, globalApiDocs,
     workspace.addChildren([
       apps,
       app.addChildren([
@@ -282,7 +289,7 @@ const routeTree = root.addChildren([
         deploymentDetail,
         backups,
       ]),
-      manage.addChildren([manageIndex, settings, members, workspaceAudit]),
+      manage.addChildren([manageIndex, settings, members, workspaceVariables, workspaceAudit]),
     ]),
   ]),
 ]);

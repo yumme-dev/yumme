@@ -276,6 +276,7 @@ type DeploymentTableRowModel = {
 export function DeploymentsPodTable({
   deployments,
   activeDeploymentName,
+  activeRuntimeType,
   onSelectDeployment,
   activeStatus,
   activeStatusPending,
@@ -298,6 +299,7 @@ export function DeploymentsPodTable({
 }: {
   deployments: readonly ApplicationDeployment[];
   activeDeploymentName: string;
+  activeRuntimeType?: string;
   onSelectDeployment: (slug: string) => void;
   activeStatus?: RuntimeStatus;
   activeStatusPending?: boolean;
@@ -531,7 +533,7 @@ export function DeploymentsPodTable({
                     stopReason={stopReason}
                     restartReason={restartReason}
                     canWriteRuntime={can(app, "runtime:write")}
-                    canWriteDeploy={can(app, "deployment:write")}
+                    canWriteDeploy={can(app, "deployment:write") && !(isActive && activeRuntimeType === "CRONJOB")}
                     canReadConfig={can(app, "config:read")}
                     canReadDeploy={can(app, "deployment:read")}
                     workspaceSlug={workspaceSlug}

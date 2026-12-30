@@ -3,6 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  Bell, Database, Braces, BookOpen,
   Blocks,
   Container,
   FileClock,
@@ -65,12 +66,17 @@ import { EnvironmentsPage } from "./environments";
 import { SystemStatusPage } from "./system-status";
 import { TemplatesPage } from "./templates";
 
+import { SharedVariablesPage } from "./shared-variables";
+import { StorageTargetsPage } from "./storage";
+import { NotificationsPage } from "./notifications";
+import { ApiDocsPage } from "./api-docs";
+
 export function PlatformPage({
   users = false,
   tab,
 }: {
   users?: boolean;
-  tab?: "clusters" | "registries" | "environments" | "templates" | "system" | "settings" | "oidc" | "oauth-clients" | "audit";
+  tab?: "clusters" | "registries" | "environments" | "templates" | "system" | "settings" | "oidc" | "oauth-clients" | "audit" | "variables" | "storage" | "notifications" | "api-docs";
 }) {
   const user = useUser();
   const session = useQuery(sessionOptions);
@@ -88,6 +94,10 @@ export function PlatformPage({
     { to: "/platform/clusters", label: "集群管理", icon: Server, active: activeKey === "clusters" },
     { to: "/platform/registries", label: "输出仓库", icon: Container, active: activeKey === "registries" },
     { to: "/platform/environments", label: "环境与集群", icon: Layers, active: activeKey === "environments" },
+    { to: "/platform/variables", label: "共享变量", icon: Braces, active: activeKey === "variables" },
+    { to: "/platform/storage", label: "备份存储", icon: Database, active: activeKey === "storage" },
+    { to: "/platform/notifications", label: "通知中心", icon: Bell, active: activeKey === "notifications" },
+    { to: "/platform/api-docs", label: "API 文档", icon: BookOpen, active: activeKey === "api-docs" },
     { to: "/platform/templates", label: "应用模板", icon: Blocks, active: activeKey === "templates" },
     ...(showSystemStatus
       ? [{ to: "/platform/system", label: "系统状态", icon: Activity, active: activeKey === "system" }]
@@ -128,6 +138,14 @@ export function PlatformPage({
     >
       {users ? (
         <Users />
+      ) : tab === "variables" ? (
+        <SharedVariablesPage scopeType="INSTANCE" />
+      ) : tab === "storage" ? (
+        <StorageTargetsPage />
+      ) : tab === "notifications" ? (
+        <NotificationsPage />
+      ) : tab === "api-docs" ? (
+        <ApiDocsPage />
       ) : tab === "clusters" ? (
         <ClustersPage />
       ) : tab === "registries" ? (
@@ -153,6 +171,10 @@ export function PlatformPage({
   );
 }
 
+export const PlatformVariablesRoute = () => <PlatformPage tab="variables" />;
+export const PlatformStorageRoute = () => <PlatformPage tab="storage" />;
+export const PlatformNotificationsRoute = () => <PlatformPage tab="notifications" />;
+export const PlatformApiDocsRoute = () => <PlatformPage tab="api-docs" />;
 export const PlatformWorkspacesRoute = () => <PlatformPage />;
 export const PlatformUsersRoute = () => <PlatformPage users />;
 export const PlatformClustersRoute = () => <PlatformPage tab="clusters" />;
@@ -695,6 +717,11 @@ function Users() {
                   cell: (user) => <StatusFromMeta meta={activeStatusMeta(user.status)} />,
                 },
                 {
+                  id: "totp",
+                  title: "双重认证",
+                  cell: (user) => <Badge variant="outline">{user.totpEnabled ? "已开启 2FA" : "未开启"}</Badge>,
+                },
+                {
                   id: "actions",
                   title: "安全操作",
                   cell: (user) => {
@@ -750,6 +777,22 @@ function Users() {
                             绑定团队身份
                           </Button>
                         )}
+                        <ConfirmAction
+                          label="重置 2FA"
+                          disabled={!user.totpEnabled || user.status !== "ACTIVE"}
+                          destructive
+                          description={`重置 ${user.username} 的 2FA 将移除 TOTP，并立即使其会话和 PAT 失效。`}
+                          onConfirm={async () => {
+                            await platform.identity.resetUserTOTP({ userId: user.id });
+                            if (user.id === current.id) {
+                              await client.cancelQueries();
+                              client.clear();
+                              window.location.assign("/login");
+                            } else {
+                              await refresh();
+                            }
+                          }}
+                        />
                         <ConfirmAction
                           label="重置密码"
                           disabled={user.status !== "ACTIVE"}
