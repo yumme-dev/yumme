@@ -112,6 +112,7 @@ const (
 
 // RPC request kinds carried on yumme:gw:v1:cluster:<clusterID>:rpc.
 const (
+	rpcKindCronTrigger        = "cron_trigger"
 	rpcKindMachineBuildConfig = "machine_build_config"
 	rpcKindSystemLog          = "system_log"
 	rpcKindRuntimeLog         = "runtime_log"
@@ -523,6 +524,8 @@ func (g *Gateway) handleClusterRPCRelay(parent context.Context, s *session, payl
 		// headroom above their remote wait timeout for the reply publish.
 		callTimeout := relayRPCCallTimeout
 		switch envelope.Kind {
+		case rpcKindCronTrigger:
+			callTimeout = 20 * time.Second
 		case rpcKindRuntimeLog:
 			callTimeout = runtimeLogRelayCallTimeout
 		case rpcKindRuntimePods, rpcKindRuntimePodEvents, rpcKindRuntimePodRestart:
@@ -536,6 +539,23 @@ func (g *Gateway) handleClusterRPCRelay(parent context.Context, s *session, payl
 		defer cancel()
 		reply := rpcReplyEnvelope{}
 		switch envelope.Kind {
+		case rpcKindCronTrigger:
+			var request platformv1.WorkerCronTriggerCommand
+			if err := proto.Unmarshal(envelope.Payload, &request); err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			response, err := g.triggerCron(ctx, s.identity.ClusterID, &request)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			data, err := proto.Marshal(response)
+			if err != nil {
+				reply.Error = err.Error()
+				break
+			}
+			reply.Payload = data
 		case rpcKindMachineBuildConfig:
 			var request platformv1.WorkerMachineBuildConfigRequest
 			if err := proto.Unmarshal(envelope.Payload, &request); err != nil {

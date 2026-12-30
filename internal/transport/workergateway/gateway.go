@@ -25,6 +25,7 @@ type streamTransport struct {
 	stop func()
 }
 type session struct {
+	cronTriggerWaiters map[string]chan *platformv1.WorkerCronTriggerResult
 	identity           enrollment.Identity
 	certificate        *x509.Certificate
 	epoch              int64
@@ -409,6 +410,11 @@ func (g *Gateway) Connect(ctx context.Context, stream *connect.BidiStream[platfo
 		// Serve this cluster's cross-replica relay channels while this replica
 		// owns the session; it exits with the stream context.
 		g.relay.track(func() { g.runClusterRelay(s) })
+		if g.hasTunnelKeyProtector() {
+			if err := g.StartTunnelRelayConsumer(s.ctx, identity.ClusterID); err != nil {
+				g.report(err)
+			}
+		}
 	}
 	defer func() {
 		replaced := false
@@ -574,7 +580,7 @@ func (g *Gateway) CheckGeneration(ctx context.Context, request *connect.Request[
 	if value.Generation < 1 || value.WorkspaceId == "" || value.ApplicationId == "" || value.OperationId == "" || value.ReleaseId == "" || value.ClusterNodeUid == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, workerprotocol.ErrProtocol)
 	}
-	err = g.config.Guard.Check(ctx, deploymentIdentity(identity, certificate), GenerationCheck{WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, OperationID: value.OperationId, ReleaseID: value.ReleaseId, ClusterUID: value.ClusterNodeUid, Generation: value.Generation})
+	err = g.config.Guard.Check(ctx, deploymentIdentity(identity, certificate), GenerationCheck{DeploymentID: value.DeploymentId, WorkspaceID: value.WorkspaceId, ApplicationID: value.ApplicationId, OperationID: value.OperationId, ReleaseID: value.ReleaseId, ClusterUID: value.ClusterNodeUid, Generation: value.Generation})
 	if err != nil {
 		return nil, connect.NewError(connect.CodeAborted, workerprotocol.ErrIdentity)
 	}

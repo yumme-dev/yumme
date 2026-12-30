@@ -94,7 +94,12 @@ type gatewayTunnelState struct {
 	onOutput      func(*platformv1.WorkerTunnelOutput) error
 	clientRelays  map[string]*remoteTunnelClient
 	workerRelays  map[string]*remoteTunnelWorker
-	consumerStops map[string]context.CancelFunc
+	consumerStops map[string]*tunnelConsumer
+}
+
+type tunnelConsumer struct {
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 type remoteTunnelClient struct {
@@ -122,7 +127,7 @@ func getTunnelState(g *Gateway) *gatewayTunnelState {
 	created := &gatewayTunnelState{
 		clientRelays:  make(map[string]*remoteTunnelClient),
 		workerRelays:  make(map[string]*remoteTunnelWorker),
-		consumerStops: make(map[string]context.CancelFunc),
+		consumerStops: make(map[string]*tunnelConsumer),
 	}
 	actual, _ := tunnelStates.LoadOrStore(g, created)
 	return actual.(*gatewayTunnelState)
@@ -135,6 +140,13 @@ func (g *Gateway) SetTunnelKeyProtector(p SessionKeyProtector) {
 	st.mu.Lock()
 	st.protector = p
 	st.mu.Unlock()
+}
+
+func (g *Gateway) hasTunnelKeyProtector() bool {
+	st := getTunnelState(g)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.protector != nil
 }
 
 // SetTunnelOutputHandler registers the callback that receives tunnel outputs
@@ -318,57 +330,93 @@ func (g *Gateway) StartTunnelRelayConsumer(ctx context.Context, clusterID string
 	}
 	st := getTunnelState(g)
 	st.mu.Lock()
-	protector := st.protector
-	if _, exists := st.consumerStops[clusterID]; exists {
-		st.mu.Unlock()
-		return nil
-	}
-	if protector == nil {
+	if st.protector == nil {
 		st.mu.Unlock()
 		return ErrTunnelKeyProtectorRequired
 	}
+	if old := st.consumerStops[clusterID]; old != nil && old.ctx.Err() == nil {
+		st.mu.Unlock()
+		return nil
+	}
 	subCtx, cancel := context.WithCancel(ctx)
-	st.consumerStops[clusterID] = cancel
+	consumer := &tunnelConsumer{ctx: subCtx, cancel: cancel}
+	st.consumerStops[clusterID] = consumer
 	st.mu.Unlock()
-
-	confirmCtx, confirmCancel := context.WithTimeout(subCtx, tunnelSubscribeTimeout)
-	pubsub := g.config.Redis.Subscribe(confirmCtx, tunnelOpenChannel(clusterID))
-	_, err := pubsub.Receive(confirmCtx)
-	confirmCancel()
-	if err != nil {
-		_ = pubsub.Close()
+	cleanup := func() {
 		cancel()
 		st.mu.Lock()
-		delete(st.consumerStops, clusterID)
+		if st.consumerStops[clusterID] == consumer {
+			delete(st.consumerStops, clusterID)
+		}
 		st.mu.Unlock()
+	}
+	var stopRelay func() bool
+	if g.relay != nil {
+		stopRelay = context.AfterFunc(g.relay.ctx, cancel)
+	} else {
+		stopRelay = func() bool { return false }
+	}
+	subscribe := func() (*goredis.PubSub, <-chan *goredis.Message, error) {
+		confirmCtx, done := context.WithTimeout(subCtx, tunnelSubscribeTimeout)
+		defer done()
+		pubsub := g.config.Redis.Subscribe(confirmCtx, tunnelOpenChannel(clusterID))
+		if _, err := pubsub.Receive(confirmCtx); err != nil {
+			_ = pubsub.Close()
+			return nil, nil, err
+		}
+		return pubsub, pubsub.Channel(), nil
+	}
+	pubsub, messages, err := subscribe()
+	if err != nil {
+		stopRelay()
+		cleanup()
 		return err
 	}
-
-	messages := pubsub.Channel()
-	go func() {
-		defer func() {
-			_ = pubsub.Close()
-			cancel()
-			st.mu.Lock()
-			delete(st.consumerStops, clusterID)
-			st.mu.Unlock()
-		}()
+	run := func() {
+		defer stopRelay()
+		defer cleanup()
+		var workers sync.WaitGroup
+		defer workers.Wait()
+		defer func() { _ = pubsub.Close() }()
 		for {
 			select {
 			case <-subCtx.Done():
 				return
 			case msg, ok := <-messages:
 				if !ok {
-					return
-				}
-				sessionID := msg.Payload
-				if sessionID == "" {
+					_ = pubsub.Close()
+					for {
+						if !waitRelayBackoff(subCtx, time.Second) {
+							return
+						}
+						var err error
+						pubsub, messages, err = subscribe()
+						if err == nil {
+							break
+						}
+						if subCtx.Err() == nil {
+							g.report(err)
+						}
+					}
 					continue
 				}
-				go g.serveRemoteTunnelWorker(subCtx, clusterID, sessionID)
+				if msg.Payload != "" {
+					workers.Add(1)
+					go func(id string) { defer workers.Done(); g.serveRemoteTunnelWorker(subCtx, clusterID, id) }(msg.Payload)
+				}
 			}
 		}
-	}()
+	}
+	if g.relay != nil {
+		if !g.relay.track(run) {
+			_ = pubsub.Close()
+			stopRelay()
+			cleanup()
+			return workerprotocol.ErrIdentity
+		}
+	} else {
+		go run()
+	}
 	return nil
 }
 

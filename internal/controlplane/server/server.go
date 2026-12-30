@@ -49,6 +49,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"github.com/yumme-dev/yumme/internal/transport"
 	"github.com/yumme-dev/yumme/internal/transport/terminal"
+	"github.com/yumme-dev/yumme/internal/transport/tunnel"
 	"github.com/yumme-dev/yumme/internal/transport/workergateway"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -160,6 +161,7 @@ type Server struct {
 	draining atomic.Bool
 	// terminalBroker 是容器 Web 终端的会话中枢；Close 时先终结全部会话再关网关。
 	terminalBroker *terminal.Broker
+	tunnelBroker   *tunnel.Broker
 }
 
 func Open(ctx context.Context, config Config, assets fs.FS) (*Server, error) {
@@ -305,7 +307,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	reader := &artifactReader{db: db, inventory: inventoryService, authHosts: config.RegistryAuthHosts, deniedHosts: config.RegistryDeniedHosts, netPolicy: netPolicy}
 	buildVerifier := buildArtifactVerifier{reader: reader}
 	buildDeleter := buildArtifactDeleter{reader: reader}
-	deploymentService := deployment.NewService(db, access, configService, buildService, deploymentArtifactVerifier{reader: reader}).WithObservability(logStore, metricStore).WithRedis(sharedRedis)
+	deploymentService := deployment.NewService(db, access, configService, buildService, deploymentArtifactVerifier{reader: reader}).WithObservability(logStore, metricStore).WithRedis(sharedRedis).WithFrozenConfig(configService)
 	// WithConfigCloner 让 CreateApplicationDeployment(clone_from_deployment)
 	// 从源槽位复制最新配置草稿到新槽位（runtimeconfig.Service 实现克隆接口）。
 	applicationService := application.NewService(db, access, deploymentService, buildService).WithConfigCloner(configService)
@@ -361,6 +363,8 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	var gateway *workergateway.Gateway
 	var workerHTTP http.Handler
 	var terminalBroker *terminal.Broker
+	var tunnelBroker *tunnel.Broker
+	var tunnelHandler *tunnel.Handler
 	var terminalHandler *terminal.Handler
 	if config.WorkerCACertificatePath != "" || config.WorkerCAPrivateKeyPath != "" {
 		enrollmentService, err = enrollment.NewService(db, access, enrollment.Config{CACertificatePath: config.WorkerCACertificatePath, CAPrivateKeyPath: config.WorkerCAPrivateKeyPath, OnRevoke: func(identity enrollment.Identity) {
@@ -387,6 +391,9 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 			if terminalBroker != nil {
 				terminalBroker.CloseNodeSessions(clusterID)
 			}
+			if tunnelBroker != nil {
+				tunnelBroker.HandleClusterDisconnect(clusterID)
+			}
 		}, OnError: func(error) { log.Error("worker 网关调度或状态更新失败") }})
 		if err != nil {
 			_ = sources.Close()
@@ -407,7 +414,21 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 			_ = store.Close(db)
 			return nil, handlerErr
 		}
+		deploymentService.WithCronTrigger(gateway)
 		terminalBroker = terminalHandler.Broker()
+		gateway.SetTunnelKeyProtector(workergateway.SecretBoxKeyProtector(box))
+		tunnelHandler, handlerErr = tunnel.NewHandler(tunnel.Config{PublicBaseURL: config.PublicBaseURL, Resolver: tunnelTargets{db: db, access: access}, Transport: gateway.TunnelTransport(), Auditor: tunnelAuditor{db: db}})
+		if handlerErr != nil {
+			gateway.Close()
+			gateway.Wait()
+			_ = sources.Close()
+			closeOwnedStore()
+			_ = sessions.Close()
+			_ = store.Close(db)
+			return nil, handlerErr
+		}
+		tunnelBroker = tunnelHandler.Broker()
+		gateway.SetTunnelOutputHandler(tunnelBroker.DeliverOutput)
 		workerHTTP = workerHandler(enrollmentService, gateway)
 	}
 	router := gin.New()
@@ -572,6 +593,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		{Method: http.MethodPut, Path: "/transfer/w/{workspace}/apps/{app}/uploads/{upload}", Summary: "源码归档大文件上传（会话鉴权，10 分钟截止）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "upload", In: "path"}}, RequestContentType: "application/gzip", Security: []string{openapi.SecuritySchemeSessionCookie}},
 		{Method: http.MethodGet, Path: "/transfer/w/{workspace}/apps/{app}/backups/{backup}", Summary: "数据库备份下载（会话鉴权）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "backup", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie}},
 		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/terminal", Summary: "容器 Web 终端 WebSocket", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie}},
+		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/tunnel", Summary: "应用隧道 WebSocket", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie, openapi.SecuritySchemeBearer}},
 	}
 	openspec, openspecErr := openapi.Handler(openapi.SpecOptions{
 		Title:       "Yumme Platform API",
@@ -786,7 +808,14 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	if terminalHandler != nil {
 		// Mount WebSocket terminal outside http.TimeoutHandler so gorilla/websocket
 		// can hijack the underlying connection; idle limits are enforced by terminal.Broker.
-		public.Handle("/ws/", observability.TraceResponseHeader(sessions.Middleware(terminalHandler)))
+		wsMux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/tunnel") {
+				tunnelHandler.ServeHTTP(w, r)
+			} else {
+				terminalHandler.ServeHTTP(w, r)
+			}
+		})
+		public.Handle("/ws/", observability.TraceResponseHeader(sessions.Middleware(wsMux)))
 	}
 	public.Handle("/", http.TimeoutHandler(handler, 30*time.Second, "请求处理超时"))
 	// 管理入口与业务分离：healthz、readyz 与 /metrics 只在管理监听暴露，公网不可达；
@@ -830,7 +859,7 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	if obs.MetricsHandler != nil {
 		admin.Handle("/metrics", obs.MetricsHandler)
 	}
-	product = &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Backups: backupService, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Catalog: catalogService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, Notifications: notificationService, StorageTargets: storageService, SharedVariables: sharedvarService, PlatformOps: platformOpsService, instanceID: instanceID, artifactVerifier: buildVerifier, artifactDeleter: buildDeleter, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: sharedRedis, terminalBroker: terminalBroker}
+	product = &Server{Handler: public, AdminHandler: admin, WorkerHandler: workerHTTP, WorkerGateway: gateway, Sources: sources, Backups: backupService, Inventory: inventoryService, Builds: buildService, BuildSecrets: secretService, RuntimeConfigs: configService, Catalog: catalogService, Deployments: deploymentService, GitSources: gitSourceService, Enrollment: enrollmentService, OAuth: oauthService, Notifications: notificationService, StorageTargets: storageService, SharedVariables: sharedvarService, PlatformOps: platformOpsService, instanceID: instanceID, artifactVerifier: buildVerifier, artifactDeleter: buildDeleter, DB: db, Identity: identityService, Access: access, Sessions: sessions, Log: log, obs: obs, ownObs: ownObs, ownedStore: ownedStore, ownedRedis: sharedRedis, terminalBroker: terminalBroker, tunnelBroker: tunnelBroker}
 	// 请求外后台循环与 Server 同生命周期；Close 时先停循环再释放数据库与会话。
 	product.lifecycle = product.startLifecycle()
 	// Assembly fully succeeded: disarm the deferred shared-Redis close.
@@ -1018,6 +1047,9 @@ func openSourceStore(config Config) (objectstore.Store, *objectstore.S3, error) 
 // WorkerGateway.Close so the CLOSE frames actually reach the workers; Close()
 // below follows that order, and the broker's CloseAll is idempotent.
 func (s *Server) CloseTerminals() {
+	if s.tunnelBroker != nil {
+		s.tunnelBroker.CloseAll()
+	}
 	if s.terminalBroker != nil {
 		s.terminalBroker.CloseAll()
 	}

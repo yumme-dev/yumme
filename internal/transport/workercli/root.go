@@ -18,6 +18,7 @@ import (
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
 	"github.com/yumme-dev/yumme/internal/infra/kubeexec"
+	"github.com/yumme-dev/yumme/internal/infra/kubetunnel"
 	"github.com/yumme-dev/yumme/internal/infra/workerexec"
 	"github.com/yumme-dev/yumme/internal/lib/buildinfo"
 	"github.com/yumme-dev/yumme/internal/lib/observability"
@@ -237,12 +238,18 @@ func newRoot(settings map[string]any) *cobra.Command {
 		// The container web terminal operates inside prod-<slug> namespaces;
 		// the runtime capability is always self-probed ready for a running worker.
 		var execManager *kubeexec.Manager
+		var tunnelManager *kubetunnel.Manager
 		if capabilities.Runtime {
 			execManager, err = kubeexec.NewManager(kubeexec.Options{Client: client, RESTConfig: restConfig})
 			if err != nil {
 				return err
 			}
 			runOptions.Exec = execManager
+			tunnelManager, err = kubetunnel.NewManager(kubetunnel.Options{Client: client, RestConfig: restConfig})
+			if err != nil {
+				return err
+			}
+			defer tunnelManager.CloseAll()
 		}
 		// Metrics stay fail-closed: ProbeCapabilities only reports metrics with a
 		// collector path (cluster-wide scraping in cluster mode, or an explicit
@@ -280,10 +287,21 @@ func newRoot(settings map[string]any) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		var tunnelHandler workerclient.TunnelCommandHandler
+		if tunnelManager != nil {
+			tunnelHandler = tunnelManager
+		}
 		workerClient, err := workerclient.NewWorkerClient(workerclient.WorkerConfig{
 			URL: runServer, NodeID: identity.NodeID, WorkerID: identity.WorkerID, Version: workerAgentVersion(),
 			TLS:     &tls.Config{MinVersion: tls.VersionTLS12, GetClientCertificate: holder.GetClientCertificate, RootCAs: rootCAs},
 			Journal: journal, Executor: executor,
+			Tunnel: tunnelHandler, TriggerCronJob: executor.TriggerCronJob,
+			NodeMetrics: func(ctx context.Context) *platformv1.WorkerNodeMetricBatch {
+				if !capabilities.Metrics {
+					return nil
+				}
+				return executor.CollectNodeMetricBatch(ctx, facts.UID)
+			},
 			Cleanup: func(ctx context.Context, request *platformv1.WorkerCleanupCommand, check func(context.Context) error) (bool, bool, string) {
 				return cleanupApplication(ctx, adapter, node, request, check)
 			},
@@ -323,7 +341,7 @@ func newRoot(settings map[string]any) *cobra.Command {
 				probeContext, cancel := context.WithTimeout(cmd.Context(), 2*time.Second)
 				defer cancel()
 				executor.RefreshBuildPool(probeContext)
-				report := workerexec.ReadClusterMachinesWithPool(probeContext, client, executor.BuildPool())
+				report := executor.ReadClusterMachines(probeContext)
 				systemReport := workerexec.ReadSystemComponents(probeContext, client)
 				return &platformv1.WorkerHeartbeat{ClusterNodeUid: facts.UID, Os: facts.OS, Arch: facts.Arch, ClusterMachines: report, SystemComponents: systemReport, ReportedBuildCapacity: int32(executor.ReportedBuildCapacity())}
 			},

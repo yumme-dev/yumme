@@ -475,3 +475,70 @@ func TestTunnelRedisRelayPreservesTerminalErrorOnWorkerTeardown(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+func TestTunnelConsumerReconnectAndGatewayWait(t *testing.T) {
+	addr := os.Getenv("TEST_REDIS_ADDR")
+	if addr == "" {
+		t.Skip("TEST_REDIS_ADDR not set")
+	}
+	name := fmt.Sprintf("tunnel-life-%d", time.Now().UnixNano())
+	redisClient := goredis.NewClient(&goredis.Options{Addr: addr, ClientName: name})
+	defer redisClient.Close()
+	gw := &Gateway{config: Config{Redis: redisClient, ServerID: name}, sessions: map[string]*session{}, closing: make(chan struct{})}
+	gw.relay = newGatewayRelay(gw)
+	gw.SetTunnelKeyProtector(SecretBoxKeyProtector(newTestSecretBox(t)))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cluster := name + "-cluster"
+	if err := gw.StartTunnelRelayConsumer(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int64 {
+		result, err := redisClient.PubSubNumSub(context.Background(), tunnelOpenChannel(cluster)).Result()
+		if err != nil {
+			return 0
+		}
+		return result[tunnelOpenChannel(cluster)]
+	}
+	if count() != 1 {
+		t.Fatal("tunnel subscription absent")
+	}
+	clients, err := redisClient.ClientList(context.Background()).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	killed := 0
+	for _, line := range strings.Split(clients, "\n") {
+		if !strings.Contains(line, "name="+name+" ") || !strings.Contains(line, "sub=1 ") {
+			continue
+		}
+		for _, field := range strings.Fields(line) {
+			if strings.HasPrefix(field, "id=") {
+				id := strings.TrimPrefix(field, "id=")
+				if err := redisClient.Do(context.Background(), "CLIENT", "KILL", "ID", id).Err(); err != nil {
+					t.Fatal(err)
+				}
+				killed++
+			}
+		}
+	}
+	if killed == 0 {
+		t.Fatal("could not find dedicated pubsub connection")
+	}
+	waitUntil(t, func() bool { return count() == 1 })
+	gw.Close()
+	done := make(chan struct{})
+	go func() { gw.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("gateway Wait did not drain tunnel consumer")
+	}
+	st := getTunnelState(gw)
+	st.mu.Lock()
+	remaining := len(st.consumerStops)
+	st.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("consumer remains after Wait: %d", remaining)
+	}
+}
