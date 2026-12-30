@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -15,8 +16,9 @@ import (
 	"github.com/yumme-dev/yumme/internal/lib/netguard"
 )
 
-// maxRedirectHops caps redirect hops followed for one blob fetch, mirroring
-// netguard's own redirect client limit.
+// maxRedirectHops caps the total redirect hops followed for one blob fetch:
+// the registry's own 3xx response is hop 1 (the redirect client starts with
+// an empty via chain), so at most 4 further chained hops are added.
 const maxRedirectHops = 5
 
 // redirectCredentialHeaders are stripped from every redirected blob request so
@@ -141,7 +143,7 @@ func (g *guardTransport) redirectResponse(request *http.Request, response *http.
 // followRedirect is the redirect client's CheckRedirect: hop limit, GET/HEAD
 // only, per-hop target validation, and credential stripping before each hop.
 func (g *guardTransport) followRedirect(request *http.Request, via []*http.Request) error {
-	if len(via) > maxRedirectHops {
+	if len(via) >= maxRedirectHops {
 		return ErrUnsafeTarget
 	}
 	if request.Method != http.MethodGet && request.Method != http.MethodHead {
@@ -170,11 +172,12 @@ func (g *guardTransport) checkRedirectTarget(ctx context.Context, target *url.UR
 	return nil
 }
 
-// redirectDialContext dials validated literal IPs for redirect hops: every
-// candidate address is checked structurally, against the deny list, and
-// against the netguard PurposeRegistry policy on its own literal value, so a
-// DNS answer that flips between validation and dial cannot bypass the guard
-// while TLS keeps the hostname from the URL.
+// redirectDialContext dials validated literal IPs for redirect hops: the
+// whole DNS answer is re-resolved through the netguard policy (honoring
+// PrivateHosts and custom resolvers) and every address is verified —
+// structurally and against the registry deny list — BEFORE any dial, so a
+// flapping or mixed DNS answer fails closed instead of dialing the first
+// acceptable address, while TLS keeps the hostname from the URL.
 func (g *guardTransport) redirectDialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	host, portStr, err := net.SplitHostPort(address)
 	if err != nil {
@@ -187,43 +190,52 @@ func (g *guardTransport) redirectDialContext(ctx context.Context, network, addre
 	if g.denied[strings.ToLower(host)] {
 		return nil, ErrUnsafeTarget
 	}
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil || len(ips) == 0 {
-		return nil, ErrNetwork
+	addrs, err := g.policy.ResolveAndValidate(ctx, netguard.PurposeRegistry, host)
+	if err != nil {
+		// ResolveAndValidate already fails closed on any blocked or
+		// non-allowlisted address (mixed DNS): reject before dialing.
+		return nil, ErrUnsafeTarget
+	}
+	// First pass over ALL addresses BEFORE dialing any IP: every address must
+	// be structurally safe and free of the registry deny list, otherwise the
+	// whole answer is rejected.
+	validated := make([]netip.Addr, 0, len(addrs))
+	for _, addr := range addrs {
+		a := addr.Unmap()
+		if !redirectAddrStructurallySafe(a) || g.denied[a.String()] {
+			return nil, ErrUnsafeTarget
+		}
+		validated = append(validated, a)
 	}
 	dialer := net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
 	var last error
-	for _, entry := range ips {
-		ip := entry.IP
-		if !redirectIPStructurallySafe(ip) || g.denied[ip.String()] || !g.policyAllowsAddr(ctx, ip, port) {
-			return nil, ErrUnsafeTarget
+	for _, a := range validated {
+		if network == "tcp4" && !a.Is4() {
+			continue
 		}
-		connection, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), portStr))
+		if network == "tcp6" && !a.Is6() {
+			continue
+		}
+		dialNetwork := "tcp4"
+		if a.Is6() {
+			dialNetwork = "tcp6"
+		}
+		connection, dialErr := dialer.DialContext(ctx, dialNetwork, netip.AddrPortFrom(a, uint16(port)).String())
 		if dialErr == nil {
 			return connection, nil
 		}
 		last = dialErr
 	}
+	if last == nil {
+		return nil, ErrNetwork
+	}
 	return nil, last
 }
 
-// redirectIPStructurallySafe rejects address shapes that are never legitimate
-// redirect targets regardless of policy: unspecified, multicast and
-// link-local (cloud metadata) addresses.
-func redirectIPStructurallySafe(ip net.IP) bool {
-	return ip != nil && !ip.IsUnspecified() && !ip.IsMulticast() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.Equal(net.ParseIP("100.100.100.200"))
-}
-
-// policyAllowsAddr validates one literal address against the netguard
-// PurposeRegistry policy. Private-network exceptions must be granted as CIDR
-// entries: host-entry-only exceptions are deliberately not honored here
-// because validating the dialed IP literal is what keeps a DNS flip between
-// resolution and dial from bypassing the guard.
-func (g *guardTransport) policyAllowsAddr(ctx context.Context, ip net.IP, port int) bool {
-	literal := ip.String()
-	if ip.To4() == nil {
-		literal = "[" + literal + "]"
-	}
-	_, err := g.policy.ValidateURL(ctx, netguard.PurposeRegistry, "https://"+literal+":"+strconv.Itoa(port)+"/")
-	return err == nil
+// redirectAddrStructurallySafe rejects address shapes that are never
+// legitimate redirect targets regardless of policy: unspecified, multicast
+// and link-local (cloud metadata) addresses. This is a hard floor below the
+// netguard policy: an allowlist entry can never un-block these shapes.
+func redirectAddrStructurallySafe(a netip.Addr) bool {
+	return a.IsValid() && !a.IsUnspecified() && !a.IsMulticast() && !a.IsLinkLocalUnicast() && !a.IsLinkLocalMulticast() && a != netip.MustParseAddr("100.100.100.200")
 }

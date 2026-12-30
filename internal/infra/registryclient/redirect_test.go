@@ -2,10 +2,16 @@ package registryclient
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -13,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yumme-dev/yumme/internal/lib/netguard"
 )
@@ -84,6 +91,77 @@ func rootsWith(certs ...*x509.Certificate) *x509.CertPool {
 		roots.AddCert(cert)
 	}
 	return roots
+}
+
+// tlsServerWithSAN starts a local TLS server whose self-signed certificate
+// covers the given DNS names and IPs, so tests can exercise hostname-based
+// redirect targets (cdn.internal) that httptest's default certificate would
+// fail TLS verification for.
+func tlsServerWithSAN(t *testing.T, dnsNames []string, ips []net.IP, handler http.Handler) *httptest.Server {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "redirect-test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		DNSNames:              dnsNames,
+		IPAddresses:           ips,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(handler)
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server
+}
+
+// fakeResolver answers hostnames from canned tables so tests never touch real
+// DNS; when flip is set for a host, its answer is returned on every call
+// after the first, simulating a DNS answer that flips between validation and
+// dial.
+type fakeResolver struct {
+	answers map[string][]net.IPAddr
+	flip    map[string][]net.IPAddr
+	mu      sync.Mutex
+	calls   map[string]int
+}
+
+func (r *fakeResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	host = strings.ToLower(host)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	answer, ok := r.answers[host]
+	if !ok {
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	if r.calls == nil {
+		r.calls = map[string]int{}
+	}
+	r.calls[host]++
+	if flip, ok := r.flip[host]; ok && r.calls[host] > 1 {
+		answer = flip
+	}
+	return append([]net.IPAddr(nil), answer...), nil
+}
+
+// ipAddrs builds resolver answers from IP literals.
+func ipAddrs(addrs ...string) []net.IPAddr {
+	out := make([]net.IPAddr, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, net.IPAddr{IP: net.ParseIP(a)})
+	}
+	return out
 }
 
 // redirectRegistryHandler 307s every request to the CDN, with the status code
@@ -171,6 +249,23 @@ func TestDockerHubAuthHostAutoAllowAndDenyOverride(t *testing.T) {
 			t.Fatalf("%s 拒绝auth.docker.io未生效: %v", host, err)
 		}
 	}
+	// Explicit :443 normalizes to the same origin and also auto-allows
+	// auth.docker.io; a non-443 port does not.
+	for _, host := range []string{"registry-1.docker.io:443", "index.docker.io:443"} {
+		client, err := New(Config{URL: "https://" + host})
+		if err != nil {
+			t.Fatalf("%s 默认配置被拒: %v", host, err)
+		}
+		client.Close()
+		if _, err := New(Config{URL: "https://" + host, DeniedHosts: []string{"auth.docker.io"}}); !errors.Is(err, ErrUnsafeTarget) {
+			t.Fatalf("%s 拒绝auth.docker.io未生效: %v", host, err)
+		}
+	}
+	client, err := New(Config{URL: "https://registry-1.docker.io:8443", DeniedHosts: []string{"auth.docker.io"}})
+	if err != nil {
+		t.Fatalf("非443端口不得自动加入auth.docker.io: %v", err)
+	}
+	client.Close()
 	// GHCR token exchange lands on ghcr.io itself: denying ghcr.io must fail
 	// the configuration.
 	if _, err := New(Config{URL: "https://ghcr.io", DeniedHosts: []string{"ghcr.io"}}); !errors.Is(err, ErrUnsafeTarget) {
@@ -526,6 +621,272 @@ func TestBlobRedirectHonorsRegistryDeniedHosts(t *testing.T) {
 	}
 	if cdnHits.total() != 0 {
 		t.Fatalf("被拒绝主机收到请求: %d", cdnHits.total())
+	}
+}
+
+// redirectChainCDN returns a handler that walks a self-referential redirect
+// chain /blobPath?n=k&limit=L: hops below the limit 307 to the next hop, the
+// hop at the limit answers 200 with the payload, recording every request.
+func redirectChainCDN(log *hitLog, payload []byte) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.add(redirectHit{method: r.Method, path: r.URL.Path})
+		n, _ := strconv.Atoi(r.URL.Query().Get("n"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit > 0 && n < limit {
+			http.Redirect(w, r, r.URL.Path+"?n="+strconv.Itoa(n+1)+"&limit="+strconv.Itoa(limit), http.StatusTemporaryRedirect)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(payload)
+	})
+}
+
+// TestBlobRedirectHopLimitCountsRegistryHopAsFirst proves the total hop
+// budget: the registry's own 3xx is hop 1, so exactly 5 followed redirects
+// succeed and the 6th is refused with ErrUnsafeTarget.
+func TestBlobRedirectHopLimitCountsRegistryHopAsFirst(t *testing.T) {
+	payload := []byte("hop-limit-payload")
+	for _, test := range []struct {
+		name     string
+		limit    int
+		wantErr  bool
+		wantHits int
+	}{{"five-total-hops-succeed", 5, false, 5}, {"six-total-hops-fail", 6, true, 5}} {
+		t.Run(test.name, func(t *testing.T) {
+			var cdnHits hitLog
+			var cdn *httptest.Server
+			cdn = tlsServerWithSAN(t, nil, []net.IP{net.ParseIP("127.0.0.1")}, redirectChainCDN(&cdnHits, payload))
+			cdnPort := cdn.URL[strings.LastIndex(cdn.URL, ":")+1:]
+			registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Hop 1: the registry itself redirects to the CDN chain.
+				http.Redirect(w, r, "https://127.0.0.1:"+cdnPort+blobPath+"?n=1&limit="+strconv.Itoa(test.limit), http.StatusTemporaryRedirect)
+			}))
+			t.Cleanup(registry.Close)
+			client := newRedirectClientFor(t, registry, cdn, nil)
+			request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://"+client.host+blobPath, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := client.transport.RoundTrip(request)
+			if test.wantErr {
+				if !errors.Is(err, ErrUnsafeTarget) {
+					t.Fatalf("six-total-hop chain must fail with ErrUnsafeTarget: %v", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("five-total-hop chain must succeed: %v", err)
+				}
+				body, err := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				if err != nil || string(body) != string(payload) {
+					t.Fatalf("chain payload = %q, %v", body, err)
+				}
+			}
+			if hits := cdnHits.total(); hits != test.wantHits {
+				t.Fatalf("CDN请求数=%d want %d", hits, test.wantHits)
+			}
+		})
+	}
+}
+
+// TestBlobRedirectDialFailsClosedOnMixedDNS simulates a DNS answer that flips
+// between validation ([127.0.0.1]) and dial ([127.0.0.1, 10.9.9.9]): the dial
+// path must fail closed with ErrUnsafeTarget before dialing anything, never
+// dial the first acceptable address.
+func TestBlobRedirectDialFailsClosedOnMixedDNS(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		answers []string
+		flip    []string
+	}{
+		{"mixed-dns-flip", []string{"127.0.0.1"}, []string{"127.0.0.1", "10.9.9.9"}},
+		{"mixed-dns-stable", []string{"127.0.0.1", "10.9.9.9"}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := imageFixture(t, "linux", "amd64")
+			var cdnHits hitLog
+			var cdn *httptest.Server
+			cdn = tlsServerWithSAN(t, []string{"cdn.flip.test"}, []net.IP{net.ParseIP("127.0.0.1")}, recordingCDN(&cdnHits, fixture.config))
+			cdnPort := cdn.URL[strings.LastIndex(cdn.URL, ":")+1:]
+			location := "https://cdn.flip.test:" + cdnPort + blobPath
+			registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, location, http.StatusTemporaryRedirect)
+			}))
+			t.Cleanup(registry.Close)
+			resolver := &fakeResolver{answers: map[string][]net.IPAddr{"cdn.flip.test": ipAddrs(test.answers...)}}
+			if test.flip != nil {
+				resolver.flip = map[string][]net.IPAddr{"cdn.flip.test": ipAddrs(test.flip...)}
+			}
+			policy := netguard.NewPolicy(&netguard.Config{
+				Allowlists: map[netguard.Purpose]netguard.Allowlist{
+					netguard.PurposeRegistry: {PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}},
+				},
+				Resolver: resolver,
+			})
+			client, err := New(Config{
+				URL:          registry.URL,
+				AllowPrivate: true,
+				TLSConfig:    &tls.Config{RootCAs: rootsWith(registry.Certificate(), cdn.Certificate()), MinVersion: tls.VersionTLS12},
+				Netguard:     policy,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://"+client.host+blobPath, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer registry-credential")
+			if _, err := client.transport.RoundTrip(request); !errors.Is(err, ErrUnsafeTarget) {
+				t.Fatalf("mixed DNS answer must fail closed: %v", err)
+			}
+			if cdnHits.total() != 0 {
+				t.Fatalf("mixed DNS answer must not dial: %d hits", cdnHits.total())
+			}
+		})
+	}
+}
+
+// TestBlobRedirectDialRejectsStructurallyUnsafeDespiteAllowlist proves the
+// structural hard floor below the netguard policy: an allowlist entry for
+// link-local ranges can never let a cloud-metadata address be dialed.
+func TestBlobRedirectDialRejectsStructurallyUnsafeDespiteAllowlist(t *testing.T) {
+	fixture := imageFixture(t, "linux", "amd64")
+	var cdnHits hitLog
+	var cdn *httptest.Server
+	cdn = tlsServerWithSAN(t, []string{"cdn.flip.test"}, []net.IP{net.ParseIP("127.0.0.1")}, recordingCDN(&cdnHits, fixture.config))
+	cdnPort := cdn.URL[strings.LastIndex(cdn.URL, ":")+1:]
+	location := "https://cdn.flip.test:" + cdnPort + blobPath
+	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, location, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(registry.Close)
+	policy := netguard.NewPolicy(&netguard.Config{
+		Allowlists: map[netguard.Purpose]netguard.Allowlist{
+			// Deliberately (mis)allow the whole link-local range: the dial path
+			// must still refuse metadata endpoints structurally.
+			netguard.PurposeRegistry: {PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("169.254.0.0/16")}},
+		},
+		Resolver: &fakeResolver{answers: map[string][]net.IPAddr{"cdn.flip.test": ipAddrs("169.254.169.254")}},
+	})
+	client, err := New(Config{
+		URL:          registry.URL,
+		AllowPrivate: true,
+		TLSConfig:    &tls.Config{RootCAs: rootsWith(registry.Certificate(), cdn.Certificate()), MinVersion: tls.VersionTLS12},
+		Netguard:     policy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://"+client.host+blobPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.transport.RoundTrip(request); !errors.Is(err, ErrUnsafeTarget) {
+		t.Fatalf("allowlisted link-local address must stay rejected: %v", err)
+	}
+	if cdnHits.total() != 0 {
+		t.Fatalf("metadata target must not be dialed: %d hits", cdnHits.total())
+	}
+}
+
+// TestBlobRedirectHonorsPrivateHostsAllowlist proves maintainer host-entry
+// exceptions and custom resolvers work end-to-end: cdn.internal resolves (via
+// the injected resolver) to a loopback address permitted by its PrivateHosts
+// entry, and the redirect completes cleanly without credentials.
+func TestBlobRedirectHonorsPrivateHostsAllowlist(t *testing.T) {
+	fixture := imageFixture(t, "linux", "amd64")
+	var cdnHits hitLog
+	var cdn *httptest.Server
+	cdn = tlsServerWithSAN(t, []string{"cdn.internal"}, []net.IP{net.ParseIP("127.0.0.1")}, recordingCDN(&cdnHits, fixture.config))
+	cdnPort := cdn.URL[strings.LastIndex(cdn.URL, ":")+1:]
+	location := "https://cdn.internal:" + cdnPort + blobPath
+	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, location, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(registry.Close)
+	policy := netguard.NewPolicy(&netguard.Config{
+		Allowlists: map[netguard.Purpose]netguard.Allowlist{
+			netguard.PurposeRegistry: {PrivateHosts: []string{"cdn.internal"}},
+		},
+		Resolver: &fakeResolver{answers: map[string][]net.IPAddr{"cdn.internal": ipAddrs("127.0.0.1")}},
+	})
+	client, err := New(Config{
+		URL:          registry.URL,
+		AllowPrivate: true,
+		TLSConfig:    &tls.Config{RootCAs: rootsWith(registry.Certificate(), cdn.Certificate()), MinVersion: tls.VersionTLS12},
+		Netguard:     policy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://"+client.host+blobPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer registry-credential")
+	request.Header.Set("Cookie", "session=registry-session")
+	response, err := client.transport.RoundTrip(request)
+	if err != nil {
+		t.Fatalf("PrivateHosts exception must complete the redirect: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || string(body) != string(fixture.config) {
+		t.Fatalf("redirected payload = %q, %v", body, err)
+	}
+	if cdnHits.total() != 1 {
+		t.Fatalf("CDN请求数=%d want 1", cdnHits.total())
+	}
+	if hit := cdnHits.snapshot()[0]; hit.authorization != "" || hit.cookie != "" {
+		t.Fatalf("重定向请求携带凭据: %#v", hit)
+	}
+}
+
+// TestBlobRedirectDeniesResolvedIPBeforeDial proves the registry deny list
+// also applies to IPs that a hostname resolves to: the address is policy-
+// allowed (RFC1918 CIDR exception) but denied by DeniedHosts, so the dial
+// path must reject before dialing anything.
+func TestBlobRedirectDeniesResolvedIPBeforeDial(t *testing.T) {
+	fixture := imageFixture(t, "linux", "amd64")
+	var cdnHits hitLog
+	var cdn *httptest.Server
+	cdn = tlsServerWithSAN(t, []string{"cdn.example.test"}, []net.IP{net.ParseIP("127.0.0.1")}, recordingCDN(&cdnHits, fixture.config))
+	cdnPort := cdn.URL[strings.LastIndex(cdn.URL, ":")+1:]
+	location := "https://cdn.example.test:" + cdnPort + blobPath
+	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, location, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(registry.Close)
+	policy := netguard.NewPolicy(&netguard.Config{
+		Allowlists: map[netguard.Purpose]netguard.Allowlist{
+			netguard.PurposeRegistry: {PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}},
+		},
+		Resolver: &fakeResolver{answers: map[string][]net.IPAddr{"cdn.example.test": ipAddrs("10.9.9.9")}},
+	})
+	client, err := New(Config{
+		URL:          registry.URL,
+		AllowPrivate: true,
+		TLSConfig:    &tls.Config{RootCAs: rootsWith(registry.Certificate(), cdn.Certificate()), MinVersion: tls.VersionTLS12},
+		Netguard:     policy,
+		DeniedHosts:  []string{"10.9.9.9"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://"+client.host+blobPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.transport.RoundTrip(request); !errors.Is(err, ErrUnsafeTarget) {
+		t.Fatalf("denied resolved IP must reject before dialing: %v", err)
+	}
+	if cdnHits.total() != 0 {
+		t.Fatalf("denied target must not be dialed: %d hits", cdnHits.total())
 	}
 }
 

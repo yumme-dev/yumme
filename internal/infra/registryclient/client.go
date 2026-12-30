@@ -82,9 +82,11 @@ func New(config Config) (*Client, error) {
 		allowed[strings.ToLower(authHost)] = true
 	}
 	// Docker Hub token exchange always lands on auth.docker.io, so it is added
-	// to the allowlist automatically; DeniedHosts still wins: the candidate
-	// validation below returns ErrUnsafeTarget for denied hosts.
-	if host == "registry-1.docker.io" || host == "index.docker.io" {
+	// to the allowlist automatically (explicit :443 normalizes to the same
+	// origin); DeniedHosts still wins: the candidate validation below returns
+	// ErrUnsafeTarget for denied hosts.
+	hostname, port := strings.ToLower(parsed.Hostname()), parsed.Port()
+	if (hostname == "registry-1.docker.io" || hostname == "index.docker.io") && (port == "" || port == "443") {
 		allowed["auth.docker.io"] = true
 	}
 	denied := make(map[string]bool, len(config.DeniedHosts))
