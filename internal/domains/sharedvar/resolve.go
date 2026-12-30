@@ -2,7 +2,6 @@ package sharedvar
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -307,6 +306,11 @@ func (r *resolver) resolveKey(appID, slot, name string, depth int) (resolvedValu
 	if referencePattern.MatchString(value) {
 		var resolveErr error
 		value = referencePattern.ReplaceAllStringFunc(value, func(token string) string {
+			// A previous failed token skips the remaining ones: the value is
+			// discarded with the error anyway.
+			if resolveErr != nil {
+				return token
+			}
 			parts := referencePattern.FindStringSubmatch(token)
 			appName, slotRef, key := parts[1], parts[2], parts[3]
 			if slotRef == "" {
@@ -321,7 +325,11 @@ func (r *resolver) resolveKey(appID, slot, name string, depth int) (resolvedValu
 				resolveErr = fmt.Errorf("引用的应用 %s 不存在或未启用", appName)
 				return token
 			}
-			if err := r.requireReferenceAccess(targetID, source.Sensitive); err != nil {
+			// Referencing the target application always requires ConfigRead;
+			// the secret-level check runs AFTER the reference resolves so the
+			// TARGET value's effective sensitivity gates the write, never the
+			// referencing variable's own declared sensitivity.
+			if err := r.requireReferenceAccess(targetID, false); err != nil {
 				resolveErr = fmt.Errorf("无权引用应用 %s", appName)
 				return token
 			}
@@ -336,6 +344,12 @@ func (r *resolver) resolveKey(appID, slot, name string, depth int) (resolvedValu
 				return token
 			}
 			if resolved.Sensitive {
+				// The reference carries a sensitive target value: require the
+				// secret-level authorization on the target application.
+				if err := r.requireReferenceAccess(targetID, true); err != nil {
+					resolveErr = fmt.Errorf("无权引用应用 %s 的敏感变量", appName)
+					return token
+				}
 				sensitive = true
 			}
 			refs = append(refs, appName+":"+slotRef)
@@ -432,8 +446,15 @@ func (s *Service) ResolveForDeploymentSlot(tx *gorm.DB, opts ResolveOptions) (Re
 			SourceEnvironmentID: cand.SourceEnvironmentID,
 			Sensitive:           cand.Sensitive, Authorized: true,
 		}
-		if cand.Layer == layerApplicationIndex {
+		// A candidate wins its name when it sits on the highest visible
+		// layer — not merely because it lives in the application layer: a
+		// shared variable not overridden by the slot is that name's winner.
+		winner := winners[cand.Name]
+		isWinner := cand.Layer == winner.Layer
+		if isWinner {
 			if resolved, ok := r.memo[opts.ApplicationID+"/"+slot+"/"+cand.Name]; ok {
+				// Winners carry the resolved (cross-app substituted) value and
+				// effective sensitivity; sensitive plaintext never returns.
 				item.Sensitive = resolved.Sensitive
 				if !resolved.Sensitive {
 					item.PlainValue = resolved.Value
@@ -446,8 +467,9 @@ func (s *Service) ResolveForDeploymentSlot(tx *gorm.DB, opts ResolveOptions) (Re
 				}
 			}
 		} else {
-			// Shadowed shared entries always have a same-name winner above.
-			item.ShadowedBy = cand.Name
+			// Shadowed entries carry the name of the winning variable that
+			// shadowed them.
+			item.ShadowedBy = winner.Name
 			if !cand.Sensitive {
 				item.PlainValue = cand.RawValue
 			}
@@ -494,45 +516,4 @@ func (s *Service) PreviewResolvedVariables(ctx context.Context, p authorization.
 		return PreviewView{}, err
 	}
 	return result, nil
-}
-
-// frozenPayload is the encrypted resolved-env snapshot format stored on
-// application releases (version 1).
-type frozenPayload struct {
-	Version int                  `json:"version"`
-	Vars    map[string]frozenVar `json:"vars"`
-}
-
-type frozenVar struct {
-	Value     string `json:"value"`
-	Sensitive bool   `json:"sensitive"`
-}
-
-// marshalFrozenPayload serializes the frozen snapshot; never fails for these
-// in-memory shapes.
-func marshalFrozenPayload(vars map[string]string, sensitive map[string]bool) []byte {
-	payload := frozenPayload{Version: 1, Vars: make(map[string]frozenVar, len(vars))}
-	for name, value := range vars {
-		payload.Vars[name] = frozenVar{Value: value, Sensitive: sensitive[name]}
-	}
-	data, _ := json.Marshal(payload)
-	return data
-}
-
-// unmarshalFrozenPayload parses a frozen snapshot.
-func unmarshalFrozenPayload(data []byte) (map[string]string, map[string]bool, error) {
-	var payload frozenPayload
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return nil, nil, err
-	}
-	if payload.Version != 1 {
-		return nil, nil, fmt.Errorf("冻结变量快照版本无效: %d", payload.Version)
-	}
-	values := make(map[string]string, len(payload.Vars))
-	sensitive := make(map[string]bool, len(payload.Vars))
-	for name, value := range payload.Vars {
-		values[name] = value.Value
-		sensitive[name] = value.Sensitive
-	}
-	return values, sensitive, nil
 }

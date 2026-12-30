@@ -9,6 +9,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/sharedvar"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"gorm.io/gorm"
@@ -386,5 +387,108 @@ func TestFreezeWithoutSharedVariablesStillWorks(t *testing.T) {
 func TestReleaseResolvedEnvIdentity(t *testing.T) {
 	if got := releaseResolvedEnvIdentity(42); got != "application_release/42/resolved_env" {
 		t.Fatalf("身份 = %q", got)
+	}
+}
+
+// TestResolveAndFreezeWithPrincipalGatesSecretReferences exercises the
+// exported actor-aware freeze: a non-sensitive gateway variable referencing a
+// sensitive sidecar variable is rejected when the actor cannot write secrets
+// on the target application, and succeeds once authorized. The principal-free
+// ResolveAndFreeze keeps working for internal/recovery callers.
+func TestResolveAndFreezeWithPrincipalGatesSecretReferences(t *testing.T) {
+	s, db, p, shared := setupFrozen(t)
+	ctx := context.Background()
+
+	// Seed the sidecar app with its default slot and a confirmed secret.
+	if err := db.Create(&model.Application{ID: "302", WorkspaceID: "201", Name: "sidecar"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO application_environments (workspace_id, application_id, environment_id) VALUES ('201','302','10')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO application_deployments (workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix) VALUES ('201','302','10','501','default','Default','s302d1')").Error; err != nil {
+		t.Fatal(err)
+	}
+	sidecarInput := runtimeconfig.DefaultInput()
+	sidecarInput.Confirmed = true
+	sidecarInput.Variables = []runtimeconfig.VariableInput{{Name: "TARGET_SECRET", Value: "target-s3cret", Sensitive: true}}
+	if _, _, err := s.SaveForSlot(ctx, p, "201", "302", "", "default", sidecarInput); err != nil {
+		t.Fatal(err)
+	}
+	// The gateway references it through a NON-sensitive variable.
+	saveConfirmed(t, s, p, []runtimeconfig.VariableInput{{Name: "STOLEN", Value: "${{sidecar.TARGET_SECRET}}"}})
+	insertRelease(t, db, "1", 1)
+
+	// Bob reads both apps but cannot write secrets on the sidecar.
+	if err := db.Create(&model.User{ID: "102", Username: "bob", PasswordHash: "hash", AuthVersion: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.WorkspaceMember{WorkspaceID: "201", UserID: "102", Role: "member"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "102", Role: "viewer"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ApplicationMember{WorkspaceID: "201", ApplicationID: "302", UserID: "102", Role: "viewer"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	bob := authorization.Principal{UserID: "102", AuthVersion: 1}
+
+	err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := s.ResolveAndFreezeWithPrincipal(tx, bob, "1", "201", "301", "", "default", 1)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "共享变量解析失败") {
+		t.Fatalf("缺 SecretWrite 必须冻结失败: %v", err)
+	}
+	// The failed freeze wrote nothing: the release stays snapshot-free.
+	err = db.Transaction(func(tx *gorm.DB) error {
+		_, err := s.ReadFrozenReleaseEnv(tx, 1)
+		return err
+	})
+	if !errors.Is(err, ErrMissingFrozenEnvSnapshot) {
+		t.Fatalf("失败冻结不得写快照: %v", err)
+	}
+
+	// Promote Bob to maintainer on the sidecar: the freeze now succeeds and
+	// carries the referenced value with effective sensitivity.
+	if err := db.Model(&model.ApplicationMember{}).Where("workspace_id = ? AND application_id = ? AND user_id = ?", "201", "302", "102").Update("role", "maintainer").Error; err != nil {
+		t.Fatal(err)
+	}
+	frozen := func(t *testing.T) runtimeconfig.Materialized {
+		t.Helper()
+		var result runtimeconfig.Materialized
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			result, err = s.ResolveAndFreezeWithPrincipal(tx, bob, "1", "201", "301", "", "default", 1)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	authorized := frozen(t)
+	if authorized.Variables["STOLEN"] != "target-s3cret" {
+		t.Fatalf("授权冻结 = %#v", authorized.Variables)
+	}
+	for _, v := range authorized.View.Variables {
+		if v.Name == "STOLEN" && (!v.Sensitive || v.Value != "") {
+			t.Fatalf("授权视图 = %#v", v)
+		}
+	}
+	if got := readFrozen(t, s, db, 1); got.Variables["STOLEN"] != "target-s3cret" {
+		t.Fatalf("回读 = %#v", got.Variables)
+	}
+
+	// The principal-free internal path stays available for recovery callers.
+	if _, err := shared.Upsert(ctx, p, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeInstance, Name: "GLOBAL_URL", Value: &[]string{"https://v2"}[0]}); err != nil {
+		t.Fatal(err)
+	}
+	insertRelease(t, db, "2", 1)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := s.ResolveAndFreeze(tx, "2", "201", "301", "", "default", 1)
+		return err
+	}); err != nil {
+		t.Fatalf("内部免主体冻结 = %v", err)
 	}
 }

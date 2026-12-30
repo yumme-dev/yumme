@@ -348,6 +348,11 @@ func lockEnvironment(tx *gorm.DB, envID int64) error {
 // SELECTED_WORKSPACES targets, and owning workspaces of SELECTED_APPS
 // targets) is locked together in one ascending pass before any application.
 func lockScopeAndTargets(tx *gorm.DB, scopeType string, scopeID int64, envID int64, mode string, targets []string) error {
+	// Collect EVERY referenced workspace — the scope workspace of WORKSPACE
+	// rows, the SELECTED_WORKSPACES targets, and the owning workspaces of
+	// SELECTED_APPS targets — and lock them all in ONE ascending pass BEFORE
+	// any application row. Splitting the pass (scope first, owners later)
+	// creates an AB-BA deadlock window against concurrent writers.
 	workspaceIDs := make([]string, 0)
 	if scopeType == ScopeWorkspace {
 		workspaceIDs = append(workspaceIDs, strconv.FormatInt(scopeID, 10))
@@ -355,28 +360,22 @@ func lockScopeAndTargets(tx *gorm.DB, scopeType string, scopeID int64, envID int
 	if mode == ConsumerSelectedWorkspaces {
 		workspaceIDs = append(workspaceIDs, targets...)
 	}
+	if mode == ConsumerSelectedApps && len(targets) > 0 {
+		var apps []applicationRef
+		if err := tx.Where("id IN ?", targets).Find(&apps).Error; err != nil {
+			return err
+		}
+		if len(apps) != len(targets) {
+			return authorization.ErrNotFound
+		}
+		for _, app := range apps {
+			workspaceIDs = append(workspaceIDs, app.WorkspaceID)
+		}
+	}
 	if err := lockWorkspaceTargets(tx, workspaceIDs); err != nil {
 		return err
 	}
 	if mode == ConsumerSelectedApps {
-		if len(targets) > 0 {
-			// Owning workspaces join the same ascending pass BEFORE the
-			// applications themselves are locked.
-			var apps []applicationRef
-			if err := tx.Where("id IN ?", targets).Find(&apps).Error; err != nil {
-				return err
-			}
-			if len(apps) != len(targets) {
-				return authorization.ErrNotFound
-			}
-			owners := make([]string, 0, len(apps))
-			for _, app := range apps {
-				owners = append(owners, app.WorkspaceID)
-			}
-			if err := lockWorkspaceTargets(tx, owners); err != nil {
-				return err
-			}
-		}
 		if err := lockApplicationTargets(tx, targets, scopeID); err != nil {
 			return err
 		}
@@ -408,8 +407,10 @@ func finalConsumerState(input UpsertInput, storedSensitivityKnown bool, existing
 }
 
 // buildRowState materializes the row the request describes (before any
-// locking): scope coordinates, value binding and consumer authorization.
-func (s *Service) buildRowState(input UpsertInput, existing variableRecord, found bool, current authorization.Principal) (variableRecord, error) {
+// locking): scope coordinates, value binding and consumer authorization. The
+// authorization runs on the ACTIVE transaction (tx), never on the service's
+// root handle — s.DB would open a second connection outside Access.Do.
+func (s *Service) buildRowState(tx *gorm.DB, input UpsertInput, existing variableRecord, found bool, current authorization.Principal) (variableRecord, error) {
 	scopeIDValue, err := parseScopeID(input.ScopeType, input.ScopeID)
 	if err != nil {
 		return variableRecord{}, err
@@ -421,10 +422,10 @@ func (s *Service) buildRowState(input UpsertInput, existing variableRecord, foun
 	// Early authorization keeps invalid callers out before target locks; the
 	// locked re-read below re-verifies against the REAL stored coordinates.
 	if found {
-		if err := s.requireVariableWriteAuthorization(s.DB, current, existing.ScopeType, existing.ScopeID, existing.Sensitive || input.Sensitive); err != nil {
+		if err := s.requireVariableWriteAuthorization(tx, current, existing.ScopeType, existing.ScopeID, existing.Sensitive || input.Sensitive); err != nil {
 			return variableRecord{}, err
 		}
-	} else if err := s.requireVariableWriteAuthorization(s.DB, current, input.ScopeType, scopeIDValue, input.Sensitive); err != nil {
+	} else if err := s.requireVariableWriteAuthorization(tx, current, input.ScopeType, scopeIDValue, input.Sensitive); err != nil {
 		return variableRecord{}, err
 	}
 	row := variableRecord{
@@ -528,7 +529,7 @@ func (s *Service) Upsert(ctx context.Context, p authorization.Principal, input U
 			}
 		}
 
-		row, err := s.buildRowState(input, existing, found, current)
+		row, err := s.buildRowState(tx, input, existing, found, current)
 		if err != nil {
 			return err
 		}
@@ -563,6 +564,12 @@ func (s *Service) Upsert(ctx context.Context, p authorization.Principal, input U
 		if locked.ID != "" {
 			if locked.ScopeType != row.ScopeType || locked.ScopeID != row.ScopeID {
 				return invalid("变量真实作用域与请求不符")
+			}
+			// Re-authorize against the locked row's REAL coordinates: a
+			// concurrent plain→sensitive transition must never let a caller
+			// without the secret scopes through the pre-lock check.
+			if err := s.requireVariableWriteAuthorization(tx, current, locked.ScopeType, locked.ScopeID, locked.Sensitive || input.Sensitive); err != nil {
+				return err
 			}
 			if input.ExpectedRevision <= 0 {
 				return fmt.Errorf("%w: 更新请求必须携带预期修订号", authorization.ErrConflict)
@@ -602,7 +609,9 @@ func (s *Service) Upsert(ctx context.Context, p authorization.Principal, input U
 					"revision": locked.Revision + 1, "updated_by": current.UserID,
 				})
 				if applied.Error != nil {
-					return applied.Error
+					// Rename / environment-move unique collisions surface as a
+					// 409 instead of an internal error.
+					return conflict(applied.Error)
 				}
 				var fresh variableRecord
 				if err := store.WithFieldEncryption(tx, s.box).Where("id = ?", locked.ID).Take(&fresh).Error; err != nil {

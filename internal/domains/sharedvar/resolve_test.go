@@ -12,6 +12,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/domains/sharedvar"
+	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"gorm.io/gorm"
 )
@@ -274,5 +275,166 @@ func TestCrossAppReferences(t *testing.T) {
 		return out
 	}(), ""), "shared-hush") {
 		t.Fatalf("未授权跳泄漏明文 = %#v", leakPreview)
+	}
+}
+
+// TestWinningSharedVariablesAreNotMarkedShadowed locks the winner/shadowed
+// semantics: a shared variable not overridden by the application slot IS the
+// winner of its name (ShadowedBy empty, resolved value and effective
+// sensitivity), while lower layers of the same name stay shadowed.
+func TestWinningSharedVariablesAreNotMarkedShadowed(t *testing.T) {
+	db, service, rtService, root, alice, _ := resolveFixture(t)
+	ctx := context.Background()
+
+	// The target app exposes a plain and a sensitive slot variable.
+	saveSlotVariables(t, db, rtService, alice, spaceAID, appA2ID, []libruntimeconfig.VariableInput{
+		{Name: "TARGET_URL", Value: "http://target"},
+		{Name: "TARGET_SECRET", Value: "target-s3cret", Sensitive: true},
+	})
+
+	// INSTANCE-only and WORKSPACE-only winners, plus shared winners carrying
+	// cross-app references (plain and sensitive).
+	for _, spec := range []struct {
+		input sharedvar.UpsertInput
+		root_ bool
+	}{
+		{input: sharedvar.UpsertInput{ScopeType: sharedvar.ScopeInstance, Name: "ONLY_GLOBAL", Value: plainValue("global-value")}, root_: true},
+		{input: sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "WS_ONLY", Value: plainValue("ws-value")}},
+		{input: sharedvar.UpsertInput{ScopeType: sharedvar.ScopeInstance, Name: "GLOBAL_REF", Value: plainValue("${{sidecar.TARGET_URL}}")}, root_: true},
+		{input: sharedvar.UpsertInput{ScopeType: sharedvar.ScopeInstance, Name: "GLOBAL_SECRET_REF", Value: plainValue("${{sidecar.TARGET_SECRET}}")}, root_: true},
+	} {
+		principal := alice
+		if spec.root_ {
+			principal = root
+		}
+		if _, err := service.Upsert(ctx, principal, spec.input); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	preview, err := service.PreviewResolvedVariables(ctx, alice, spaceAID, appA1ID, envProdID, "default")
+	if err != nil || len(preview.Errors) != 0 {
+		t.Fatalf("预览 = %#v %v", preview, err)
+	}
+	if preview.TotalCount != 4 {
+		t.Fatalf("计数 = %d (%#v)", preview.TotalCount, preview.Items)
+	}
+	// (c) shadowed lower layers carry non-empty ShadowedBy: shadow the
+	// INSTANCE winner of ONLY_GLOBAL with a WORKSPACE-layer same-name var.
+	type PreviewItemAlias = struct {
+		ShadowedBy string
+		PlainValue string
+		Sensitive  bool
+	}
+	items := map[string]PreviewItemAlias{}
+	for _, item := range preview.Items {
+		items[item.Name] = PreviewItemAlias{ShadowedBy: item.ShadowedBy, PlainValue: item.PlainValue, Sensitive: item.Sensitive}
+	}
+	// (a) INSTANCE-only / WORKSPACE-only winners are never marked shadowed.
+	for name, wantValue := range map[string]string{
+		"ONLY_GLOBAL": "global-value",
+		"WS_ONLY":     "ws-value",
+	} {
+		item, ok := items[name]
+		if !ok || item.ShadowedBy != "" || item.PlainValue != wantValue || item.Sensitive {
+			t.Fatalf("%s = %#v", name, item)
+		}
+	}
+	// (b) Winning shared variables resolve cross-app references and carry the
+	// effective sensitivity (plaintext blanked when sensitive).
+	if item := items["GLOBAL_REF"]; item.ShadowedBy != "" || item.PlainValue != "http://target" || item.Sensitive {
+		t.Fatalf("GLOBAL_REF = %#v", item)
+	}
+	if item := items["GLOBAL_SECRET_REF"]; item.ShadowedBy != "" || item.PlainValue != "" || !item.Sensitive {
+		t.Fatalf("GLOBAL_SECRET_REF = %#v", item)
+	}
+	blob, _ := json.Marshal(preview)
+	if strings.Contains(string(blob), "target-s3cret") {
+		t.Fatalf("预览泄漏敏感明文: %s", blob)
+	}
+}
+
+// TestCrossAppSensitiveReferenceRequiresTargetSecretWrite is the load-bearing
+// security regression for the reference authz bypass: a NON-sensitive
+// variable in App A referencing a SENSITIVE variable in App B must be gated
+// by the TARGET value's effective sensitivity — the caller's declared
+// sensitivity must never weaken the check.
+func TestCrossAppSensitiveReferenceRequiresTargetSecretWrite(t *testing.T) {
+	db, service, rtService, _, alice, _ := resolveFixture(t)
+	ctx := context.Background()
+
+	// App B (sidecar) exposes a sensitive slot variable.
+	saveSlotVariables(t, db, rtService, alice, spaceAID, appA2ID, []libruntimeconfig.VariableInput{
+		{Name: "TARGET_SECRET", Value: "target-s3cret", Sensitive: true},
+	})
+	// App A (gateway) references it through a NON-sensitive variable.
+	saveSlotVariables(t, db, rtService, alice, spaceAID, appA1ID, []libruntimeconfig.VariableInput{
+		{Name: "STOLEN", Value: "${{sidecar.TARGET_SECRET}}"},
+	})
+
+	// Bob reads both apps (viewer passes ConfigRead) but cannot write secrets.
+	if err := db.Create(&model.ApplicationMember{WorkspaceID: spaceAID, ApplicationID: appA1ID, UserID: bobUserID, Role: "viewer"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ApplicationMember{WorkspaceID: spaceAID, ApplicationID: appA2ID, UserID: bobUserID, Role: "viewer"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	bobPrincipal := authorization.Principal{UserID: bobUserID, AuthVersion: 1}
+
+	// Freeze-style resolution with the secret-write requirement: rejected.
+	// Reference errors surface on ResolvedEnv.Errors — the freeze path fails
+	// closed on any entry — while the function itself returns the result.
+	var rejected sharedvar.ResolvedEnv
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		rejected, err = service.ResolveForDeploymentSlot(tx, sharedvar.ResolveOptions{
+			WorkspaceID: spaceAID, ApplicationID: appA1ID, EnvironmentID: envProdID, DeploymentName: "default",
+			Principal: &bobPrincipal, RequireTargetSecretWrite: true,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rejected.Errors) == 0 || !strings.Contains(strings.Join(rejected.Errors, ";"), "无权引用应用 sidecar 的敏感变量") {
+		t.Fatalf("缺 SecretWrite 必须拒绝: %#v", rejected.Errors)
+	}
+	if _, ok := rejected.Variables["STOLEN"]; ok {
+		t.Fatalf("被拒绝的引用不得产出变量: %#v", rejected.Variables)
+	}
+
+	// Promote Bob to maintainer on the target app: authorized, the reference
+	// resolves with effective sensitivity.
+	if err := db.Model(&model.ApplicationMember{}).Where("workspace_id = ? AND application_id = ? AND user_id = ?", spaceAID, appA2ID, bobUserID).Update("role", "maintainer").Error; err != nil {
+		t.Fatal(err)
+	}
+	var authorized sharedvar.ResolvedEnv
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		authorized, err = service.ResolveForDeploymentSlot(tx, sharedvar.ResolveOptions{
+			WorkspaceID: spaceAID, ApplicationID: appA1ID, EnvironmentID: envProdID, DeploymentName: "default",
+			Principal: &bobPrincipal, RequireTargetSecretWrite: true,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if authorized.Variables["STOLEN"] != "target-s3cret" || !authorized.Sensitive["STOLEN"] {
+		t.Fatalf("授权解析 = %#v %#v", authorized.Variables, authorized.Sensitive)
+	}
+
+	// Preview never requires secret writes: the viewer gets the sensitive
+	// fact with the plaintext blanked, no error.
+	preview, err := service.PreviewResolvedVariables(ctx, bobPrincipal, spaceAID, appA1ID, envProdID, "default")
+	if err != nil || len(preview.Errors) != 0 {
+		t.Fatalf("预览 = %#v %v", preview, err)
+	}
+	for _, item := range preview.Items {
+		if item.Name == "STOLEN" && (!item.Sensitive || item.PlainValue != "") {
+			t.Fatalf("预览敏感条目 = %#v", item)
+		}
+	}
+	blob, _ := json.Marshal(preview)
+	if strings.Contains(string(blob), "target-s3cret") {
+		t.Fatalf("预览泄漏明文: %s", blob)
 	}
 }

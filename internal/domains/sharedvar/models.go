@@ -44,9 +44,6 @@ const (
 // (48..87428 characters after base64 expansion).
 const sensitiveValueLimit = 65536
 
-// layerApplicationIndex is the APPLICATION layer's index in layerOrder.
-const layerApplicationIndex = 4
-
 // maxReferenceHops bounds cross-application reference chains.
 const maxReferenceHops = 5
 

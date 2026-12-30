@@ -176,6 +176,20 @@ func (s *Service) SlotVariables(tx *gorm.DB, workspaceID, applicationID, envID, 
 // caller's transaction. Actor authorization for cross-application secret
 // references is performed by the deployment acceptance path before calling.
 func (s *Service) ResolveAndFreeze(tx *gorm.DB, releaseID string, workspaceID, applicationID, envID, deploymentSlug string, revision int64) (runtimeconfig.Materialized, error) {
+	return s.resolveAndFreeze(tx, nil, false, releaseID, workspaceID, applicationID, envID, deploymentSlug, revision)
+}
+
+// ResolveAndFreezeWithPrincipal freezes on behalf of an authorized actor:
+// cross-application references resolving to sensitive values additionally
+// require the principal to hold ConfigWrite + SecretWrite with the app:secret
+// bearer scope on each referenced application. Internal/recovery callers
+// without an actor use ResolveAndFreeze, whose caller transaction must have
+// verified actor authorization upstream.
+func (s *Service) ResolveAndFreezeWithPrincipal(tx *gorm.DB, p authorization.Principal, releaseID string, workspaceID, applicationID, envID, deploymentSlug string, revision int64) (runtimeconfig.Materialized, error) {
+	return s.resolveAndFreeze(tx, &p, true, releaseID, workspaceID, applicationID, envID, deploymentSlug, revision)
+}
+
+func (s *Service) resolveAndFreeze(tx *gorm.DB, principal *authorization.Principal, requireTargetSecretWrite bool, releaseID string, workspaceID, applicationID, envID, deploymentSlug string, revision int64) (runtimeconfig.Materialized, error) {
 	if !store.ValidID(releaseID) {
 		return runtimeconfig.Materialized{}, invalid("发布 ID 无效")
 	}
@@ -226,6 +240,7 @@ func (s *Service) ResolveAndFreeze(tx *gorm.DB, releaseID string, workspaceID, a
 		resolved, err := s.sharedVars.ResolveForDeploymentSlot(tx, sharedvar.ResolveOptions{
 			WorkspaceID: workspaceID, ApplicationID: applicationID, EnvironmentID: resolvedEnvID,
 			DeploymentName: slot, AppVariables: vars, AppSensitive: sensitive,
+			Principal: principal, RequireTargetSecretWrite: requireTargetSecretWrite,
 		})
 		if err != nil {
 			return runtimeconfig.Materialized{}, err
