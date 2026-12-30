@@ -46,7 +46,7 @@ function mount(path: string, cron = false) {
       : cron && method.name === "ListApplicationDeployments" ? { deployments: [{ id: "d1", environmentId: "env1", slug: "default", name: "Default", status: "ACTIVE", servingReleaseId: "r1", observedState: "RUNNING" }] }
       : cron && method.name === "GetRuntimeStatus" ? { status: { servingReleaseId: "r1", observedState: "RUNNING", generation: 1n, observedGeneration: 1n } }
       : cron && method.name === "ListDeployments" ? { deployments: [{ release: { id: "r1", placement: { runtimeType: "CRONJOB" } }, operation: { id: "op1", state: "SUCCEEDED" } }] }
-      : method.name === "ListUsers" ? { users: [{ id: "u2", username: "other", status: "ACTIVE", totpEnabled: true }] }
+      : method.name === "ListUsers" ? { users: [{ id: "u1", username: "admin", status: "ACTIVE", instanceAdmin: true, totpEnabled: true }, { id: "u2", username: "other", status: "ACTIVE", totpEnabled: true }] }
       : method.name === "GetWorkspace" ? { workspace: { id: "w1", slug: "team", name: "Team", capabilities: ["workspace:read", "workspace:write"] } } : {};
     return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(), message: create(method.output, values) };
   });
@@ -71,12 +71,16 @@ describe("management shell", () => {
   it("confirms and resets an active user's 2FA", async () => {
     const reset = vi.spyOn(platform.identity, "resetUserTOTP").mockResolvedValue(create(ResetUserTOTPResponseSchema, {}));
     mount("/platform/users");
-    expect(await screen.findByText("已开启 2FA")).toBeTruthy();
+    const own = await screen.findByRole("row", { name: /admin/ });
+    expect((within(own).getByRole("button", { name: "重置 2FA" }) as HTMLButtonElement).disabled).toBe(true);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "重置 2FA" }));
+    await user.click(within(screen.getByRole("row", { name: /other/ })).getByRole("button", { name: "重置 2FA" }));
     expect(screen.getByText(/将移除 TOTP/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "确认" }));
-    await waitFor(() => expect(reset).toHaveBeenCalledWith({ userId: "u2" }));
+    expect(reset).not.toHaveBeenCalled();
+    await user.type(screen.getByLabelText("管理员密码"), "admin-password");
+    await user.click(screen.getByRole("button", { name: "确认" }));
+    await waitFor(() => expect(reset).toHaveBeenCalledWith({ userId: "u2", password: "admin-password" }));
   });
 });
 

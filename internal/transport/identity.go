@@ -102,10 +102,17 @@ func RPCError(log *zap.Logger, err error) error {
 	var pgError *pgconn.PgError
 	var scopeErr authorization.ScopeDeniedError
 	switch {
-	case errors.Is(err, authorization.ErrUnauthenticated), errors.Is(err, identity.ErrCredentials):
+	case errors.Is(err, authorization.ErrUnauthenticated):
 		return connect.NewError(connect.CodeUnauthenticated, errors.New("账号、密码或登录凭证无效"))
-	case errors.Is(err, session.ErrMFAChallengeInvalid):
-		return connect.NewError(connect.CodeUnauthenticated, session.ErrMFAChallengeInvalid)
+	case errors.Is(err, identity.ErrCredentials), errors.Is(err, session.ErrMFAChallengeInvalid):
+		// Like csrf_invalid, this marker distinguishes supplied credential failures from expired sessions.
+		cause := error(errors.New("账号、密码或登录凭证无效"))
+		if errors.Is(err, session.ErrMFAChallengeInvalid) {
+			cause = session.ErrMFAChallengeInvalid
+		}
+		cErr := connect.NewError(connect.CodeUnauthenticated, cause)
+		cErr.Meta().Set("X-Yumme-Error", "invalid_credentials")
+		return cErr
 	case errors.Is(err, identity.ErrTOTPDisabled):
 		return connect.NewError(connect.CodeFailedPrecondition, identity.ErrTOTPDisabled)
 	case errors.As(err, &scopeErr):

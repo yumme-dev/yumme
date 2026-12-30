@@ -289,3 +289,15 @@ func TestWorkspaceAndApplicationHandlers(t *testing.T) {
 		t.Fatalf("ArchiveWorkspace: %v", err)
 	}
 }
+
+func TestCredentialErrorMarker(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		marker string
+	}{{authorization.ErrUnauthenticated, ""}, {identity.ErrCredentials, "invalid_credentials"}, {session.ErrMFAChallengeInvalid, "invalid_credentials"}} {
+		var mapped *connect.Error
+		if err := RPCError(zap.NewNop(), tc.err); !errors.As(err, &mapped) || mapped.Code() != connect.CodeUnauthenticated || mapped.Meta().Get("X-Yumme-Error") != tc.marker {
+			t.Fatalf("unexpected mapping for %v: %v", tc.err, err)
+		}
+	}
+}

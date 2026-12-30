@@ -77,10 +77,16 @@ while [ "$admin_port" = "$public_port" ]; do
   admin_port=$(find_free_port)
 done
 
+worker_port=$(find_free_port)
+while [ "$worker_port" = "$public_port" ] || [ "$worker_port" = "$admin_port" ]; do
+  worker_port=$(find_free_port)
+done
+
 dsn="postgres://${pg_user}:${pg_password}@${pg_host}:${pg_port}/${database}?sslmode=disable"
 public_base="http://127.0.0.1:${public_port}"
 admin_base="http://127.0.0.1:${admin_port}"
 server_log=$(mktemp)
+tls_dir=$(mktemp -d)
 server_pid=""
 
 cleanup() {
@@ -90,10 +96,38 @@ cleanup() {
   fi
   run_pg_sql "DROP DATABASE IF EXISTS \"$database\" WITH (FORCE)" >/dev/null 2>&1 || true
   flush_redis_db >/dev/null 2>&1 || true
+  rm -rf "$tls_dir"
   rm -f "$server_log"
   rm -rf web/test-results
 }
 trap cleanup EXIT INT TERM
+
+cat > "$tls_dir/ca.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+x509_extensions = ca_ext
+prompt = no
+[dn]
+CN = E2E Worker CA
+[ca_ext]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+EOF
+cat > "$tls_dir/server.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = E2E Worker Server
+[server_ext]
+subjectAltName = IP:127.0.0.1
+keyUsage = digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+EOF
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 -config "$tls_dir/ca.cnf" -keyout "$tls_dir/worker-ca.key" -out "$tls_dir/worker-ca.crt" >/dev/null 2>&1
+openssl req -new -newkey rsa:2048 -nodes -config "$tls_dir/server.cnf" -keyout "$tls_dir/worker.key" -out "$tls_dir/worker.csr" >/dev/null 2>&1
+openssl x509 -req -in "$tls_dir/worker.csr" -CA "$tls_dir/worker-ca.crt" -CAkey "$tls_dir/worker-ca.key" -CAcreateserial -days 365 -extfile "$tls_dir/server.cnf" -extensions server_ext -out "$tls_dir/worker.crt" >/dev/null 2>&1
+chmod 0600 "$tls_dir/worker-ca.key" "$tls_dir/worker-ca.crt" "$tls_dir/worker.key" "$tls_dir/worker.crt"
 
 MASTER_KEY=$(openssl rand -base64 32)
 export MASTER_KEY
@@ -112,6 +146,12 @@ printf '%s' "$password" | "$server_bin" admin init --database-url "$dsn" --usern
   --redis-addr "redis://${redis_host}:${redis_port}/${redis_db}" \
   --public-addr "127.0.0.1:${public_port}" \
   --admin-addr "127.0.0.1:${admin_port}" \
+  --worker-addr "127.0.0.1:${worker_port}" \
+  --worker-ca-cert "${tls_dir}/worker-ca.crt" \
+  --worker-ca-key "${tls_dir}/worker-ca.key" \
+  --worker-cert "${tls_dir}/worker.crt" \
+  --worker-key "${tls_dir}/worker.key" \
+  --trusted-proxy-cidrs "127.0.0.1/32,::1/128" \
   --public-base-url "$public_base" \
   --object-store-endpoint "$object_store_endpoint" \
   --object-store-bucket "$object_store_bucket" \

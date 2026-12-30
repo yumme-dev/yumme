@@ -22,7 +22,8 @@ export type OAuthConnection = { id: string; clientId: string; resource: string; 
 // and no secret is ever written to browser storage.
 const CSRF_MAX_AGE_MS = 30 * 60 * 1000;
 const TAB_IDLE_REFRESH_MS = 5 * 60 * 1000;
-const CSRF_INVALID_HEADER = "x-yumme-error";
+const YUMME_ERROR_HEADER = "x-yumme-error";
+const INVALID_CREDENTIALS_MARKER = "invalid_credentials";
 const CSRF_INVALID_MARKER = "csrf_invalid";
 
 // Explicit CSRF rejection signature from the session middleware: HTTP 403 with
@@ -30,7 +31,14 @@ const CSRF_INVALID_MARKER = "csrf_invalid";
 // headers on ConnectError.metadata as lowercase keys). Business RBAC denials
 // carry no such header, so they are never mistaken for CSRF failures.
 function isCsrfConnectError(error: unknown): boolean {
-  return error instanceof ConnectError && error.metadata.get(CSRF_INVALID_HEADER) === CSRF_INVALID_MARKER;
+  return error instanceof ConnectError && error.metadata.get(YUMME_ERROR_HEADER) === CSRF_INVALID_MARKER;
+}
+
+function isCredentialsConnectError(error: unknown): boolean {
+  return error instanceof ConnectError && error.code === Code.Unauthenticated && error.metadata.get(YUMME_ERROR_HEADER) === INVALID_CREDENTIALS_MARKER;
+}
+function isSessionExpiredConnectError(error: unknown): boolean {
+  return error instanceof ConnectError && error.code === Code.Unauthenticated && !isCredentialsConnectError(error);
 }
 
 // Same detection for raw fetch responses; only 403 responses are inspected so
@@ -126,13 +134,14 @@ export function createPlatformConnection(fetcher?: typeof fetch) {
           if (isCsrfConnectError(retryError)) {
             // Still rejected: drop the cache so a later manual retry fetches fresh.
             resetCsrf();
-          } else if (retryError instanceof ConnectError && retryError.code === Code.Unauthenticated && typeof window !== "undefined") {
+          } else if (isSessionExpiredConnectError(retryError) && typeof window !== "undefined") {
+            resetCsrf();
             window.dispatchEvent(new Event("yumme:session-expired"));
           }
           throw retryError;
         }
       }
-      if (error instanceof ConnectError && error.code === Code.Unauthenticated && typeof window !== "undefined") {
+      if (isSessionExpiredConnectError(error) && typeof window !== "undefined") {
         resetCsrf();
         window.dispatchEvent(new Event("yumme:session-expired"));
       }
@@ -206,6 +215,7 @@ export function errorMessage(error: unknown): string {
   if (error instanceof ConnectError) {
     const detail = error.rawMessage;
     if (isCsrfConnectError(error)) return "安全校验已失效，请重试或刷新页面（如持续出现请检查浏览器 Cookie 设置）。";
+    if (isCredentialsConnectError(error)) return detail || "账号、密码或登录凭证无效";
     if (error.code === Code.Unauthenticated) return "会话已过期，请重新登录。";
     if (error.code === Code.PermissionDenied) return `没有执行此操作的权限。${detail}`;
     if (error.code === Code.NotFound) return "资源不存在、已归档，或当前账户无权访问。";
