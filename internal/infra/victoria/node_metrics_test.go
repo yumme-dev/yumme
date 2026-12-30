@@ -267,8 +267,11 @@ func TestClientNodeMetricExportRoundTrip(t *testing.T) {
 	if params.Get("start") != strconv.FormatInt(base.Add(-time.Second).Unix(), 10) {
 		t.Fatalf("start = %q", params.Get("start"))
 	}
-	if params.Get("end") != strconv.FormatInt(base.Add(time.Second).Unix(), 10) {
-		t.Fatalf("end = %q", params.Get("end"))
+	// Until = 1700000001.123 carries nanoseconds, so the seconds-granular end
+	// bound is extended to 1700000002 and the exact millisecond filter keeps
+	// the inclusive sub-second bound.
+	if params.Get("end") != "1700000002" {
+		t.Fatalf("end = %q (sub-second Until must extend to the next second)", params.Get("end"))
 	}
 }
 
@@ -397,5 +400,46 @@ func TestNodeMetricsMemoryClientParity(t *testing.T) {
 			t.Fatalf("parity mismatch at %d: %#v vs %#v", i, want, got)
 		}
 		mustEqualTime(t, want.SampledAt, got.SampledAt, fmt.Sprintf("parity[%d].SampledAt", i))
+	}
+}
+
+// TestClientNodeMetricExportSubSecondUntil proves a sub-second Until extends
+// the seconds-granular export `end` bound by one second so samples inside
+// (floor(Until), Until] survive export-side clipping before Go's exact
+// inclusive millisecond filter re-applies the true bound, while a whole-second
+// Until sends the exact second without extension.
+func TestClientNodeMetricExportSubSecondUntil(t *testing.T) {
+	var rawQuery string
+	// Sample exactly at Until = 1700000002.5: inside (floor(Until), Until].
+	sample := nodeSample("c1", "u1", "node-1", 10, time.UnixMilli(1700000002500))
+	server := httptest.NewServer(exportHandler(t, &rawQuery, nodeExportLines(sample)))
+	t.Cleanup(server.Close)
+	client, err := NewClient(Config{MetricsURL: server.URL})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ctx := context.Background()
+	until := time.Unix(1700000002, int64(500*time.Millisecond))
+	got, err := client.QueryNodeMetrics(ctx, NodeMetricQuery{ClusterID: "c1", Until: until})
+	if err != nil || len(got) != 1 || got[0].CPUUtilization != 10 {
+		t.Fatalf("样本恰在亚秒Until处必须被保留: %#v %v", got, err)
+	}
+	params, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		t.Fatalf("parse export query: %v", err)
+	}
+	if params.Get("end") != "1700000003" {
+		t.Fatalf("亚秒Until必须把end扩到下一秒: %q", params.Get("end"))
+	}
+	// Whole-second Until sends the exact second, no extension.
+	if _, err := client.QueryNodeMetrics(ctx, NodeMetricQuery{ClusterID: "c1", Until: time.Unix(1700000005, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	params, err = url.ParseQuery(rawQuery)
+	if err != nil {
+		t.Fatalf("parse export query: %v", err)
+	}
+	if params.Get("end") != "1700000005" {
+		t.Fatalf("整秒Until不得扩展: %q", params.Get("end"))
 	}
 }

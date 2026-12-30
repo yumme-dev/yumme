@@ -9,11 +9,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -441,5 +443,100 @@ func TestStatsSummaryEndpointOverride(t *testing.T) {
 	defer noOverride.Close()
 	if got := noOverride.statsSummaryEndpoint("10.0.0.3"); got != "https://10.0.0.3:10350/stats/summary" {
 		t.Fatalf("默认应从节点IP与端口构造: %s", got)
+	}
+}
+
+// TestNodeNetworkRatesCounterResetNeverNegative proves a node network counter
+// reset (rx/tx below the previous sample) yields 0 — never a negative rate —
+// while the advancing direction stays valid, including extreme rollbacks that
+// would overflow int64 if the sign were flipped.
+func TestNodeNetworkRatesCounterResetNeverNegative(t *testing.T) {
+	at := time.Unix(100, 0)
+	prev := nodeNetPoint{rx: 600, tx: 300, at: at}
+	// rx rolls back below prev (600 → 100) while tx advances (300 → 400):
+	// rx rate must be exactly 0, tx rate 10 B/s.
+	rxRate, txRate := nodeNetworkRates(100, 400, prev, true, at.Add(10*time.Second))
+	if rxRate != 0 {
+		t.Fatalf("rx回滚必须产出0而不是负速率: %d", rxRate)
+	}
+	if txRate != 10 {
+		t.Fatalf("tx增量应为10 B/s: %d", txRate)
+	}
+	// A rollback so extreme the rounded rate would overflow int64 if negative:
+	// still 0 in both directions.
+	huge := nodeNetPoint{rx: math.MaxFloat64, tx: math.MaxFloat64, at: at}
+	rxRate, txRate = nodeNetworkRates(0, math.MaxFloat64/2, huge, true, at.Add(time.Second))
+	if rxRate != 0 || txRate != 0 {
+		t.Fatalf("极端回滚必须产出0: rx=%d tx=%d", rxRate, txRate)
+	}
+	if got := nodeRatePerSec(-50); got != 0 {
+		t.Fatalf("负速率必须被nodeRatePerSec拒绝: %d", got)
+	}
+}
+
+// TestCollectNodesCarriesBaselineOverTransientFailure proves a still-Ready node
+// whose scrape transiently fails keeps its counter baseline: the baseline maps
+// still contain BOTH node UIDs after the partially failed pass, and the next
+// successful pass derives its CPU utilization from the carried baseline (50%)
+// instead of falling back to the instantaneous reading (12.5%).
+func TestCollectNodesCarriesBaselineOverTransientFailure(t *testing.T) {
+	a, client, _ := fixture(t)
+	_ = client.Tracker().Add(summaryNode("node-a", "uid-a", "10.0.0.1", true, 4000, 16<<20))
+	_ = client.Tracker().Add(summaryNode("node-b", "uid-b", "10.0.0.2", true, 4000, 16<<20))
+	// Calls 1-2 (pass 1): both succeed — baseline counter 100e9 @ T0, rx=150 tx=225.
+	// Calls 3-4 (pass 2): exactly one request fails (which node is irrelevant —
+	// both outcomes are symmetric), the other succeeds at T+5s (counter 110e9).
+	// Calls 5-6 (pass 3): both succeed at T+10s (counter 120e9, usageNanoCores
+	// 0.5e9 so the FALLBACK path would read 12.5% and is distinguishable from
+	// the delta path's 50%).
+	server, _ := summaryServer(t, func(call int) (int, []byte) {
+		switch call {
+		case 1, 2:
+			ifaces := interfacesJSON(`{"name":"eth0","rxBytes":100,"txBytes":200}`, `{"name":"cni0","rxBytes":50,"txBytes":25}`)
+			return http.StatusOK, summaryBody("node", "2024-01-01T00:00:00Z", 1e9, 100e9, 2048, 1000, 2000, 1000, 2000, ifaces)
+		case 3:
+			return http.StatusInternalServerError, nil
+		case 4:
+			ifaces := interfacesJSON(`{"name":"eth0","rxBytes":200,"txBytes":300}`, `{"name":"cni0","rxBytes":50,"txBytes":25}`)
+			return http.StatusOK, summaryBody("node", "2024-01-01T00:00:05Z", 2e9, 110e9, 2048, 1000, 2000, 1000, 2000, ifaces)
+		case 5, 6:
+			ifaces := interfacesJSON(`{"name":"eth0","rxBytes":250,"txBytes":425}`, `{"name":"cni0","rxBytes":50,"txBytes":25}`)
+			return http.StatusOK, summaryBody("node", "2024-01-01T00:00:10Z", 0.5e9, 120e9, 2048, 1000, 2000, 1000, 2000, ifaces)
+		default:
+			return http.StatusInternalServerError, nil
+		}
+	})
+	m := newSummaryCollector(t, a, server, nil)
+
+	first, err := m.CollectNodes(ctx)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("首轮两个节点都应产出采样: %v %v", first, err)
+	}
+	second, err := m.CollectNodes(ctx)
+	if err != nil || len(second) != 1 {
+		t.Fatalf("单个节点瞬态失败后仍应返回另一节点的采样: %v %v", second, err)
+	}
+	m.mu.Lock()
+	_, hasA := m.previousNodeCPU[types.UID("uid-a")]
+	_, hasB := m.previousNodeCPU[types.UID("uid-b")]
+	cpuLen, netLen := len(m.previousNodeCPU), len(m.previousNodeNet)
+	m.mu.Unlock()
+	if cpuLen != 2 || netLen != 2 || !hasA || !hasB {
+		t.Fatalf("瞬态失败节点的基线必须被保留: cpu=%d net=%d hasA=%t hasB=%t", cpuLen, netLen, hasA, hasB)
+	}
+	third, err := m.CollectNodes(ctx)
+	if err != nil || len(third) != 2 {
+		t.Fatalf("恢复轮应返回两个采样: %v %v", third, err)
+	}
+	byUID := map[types.UID]NodeMetricSample{}
+	for _, s := range third {
+		byUID[s.NodeUID] = s
+	}
+	for uid, s := range byUID {
+		if s.CPUUtilization != 50 {
+			// 12.5% would mean the failed node's baseline was dropped and the
+			// instantaneous fallback was used instead of the carried delta.
+			t.Fatalf("节点%s应从保留基线推导出50%%: %v", uid, s.CPUUtilization)
+		}
 	}
 }

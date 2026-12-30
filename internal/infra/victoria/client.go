@@ -1171,7 +1171,15 @@ func (c *Client) QueryNodeMetrics(ctx context.Context, q NodeMetricQuery) ([]Nod
 		params.Set("start", strconv.FormatInt(q.Since.Unix(), 10))
 	}
 	if !q.Until.IsZero() {
-		params.Set("end", strconv.FormatInt(q.Until.Unix(), 10))
+		// The export window bound is seconds-granular; a sub-second Until would
+		// clip samples inside (floor(Until), Until] before the exact inclusive
+		// millisecond filter below runs. Extend end by one second in that case;
+		// the exact filter re-applies the true bound.
+		end := q.Until.Unix()
+		if q.Until.Nanosecond() > 0 {
+			end++
+		}
+		params.Set("end", strconv.FormatInt(end, 10))
 	}
 	target.RawQuery = params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)

@@ -308,8 +308,9 @@ func nodeNetworkBytes(net *kubeletNetworkStats) (rx, tx float64) {
 }
 
 // nodeNetworkRates derives byte/sec rates from cumulative counter deltas.
-// First observation, elapsed <= 0, or a counter reset (delta < 0) yields 0 —
-// rates are never negative.
+// First observation, elapsed <= 0, or a per-direction counter reset (delta < 0)
+// yields 0 — rates are never negative, and each direction is judged
+// independently so a rollback in one direction does not zero the other.
 func nodeNetworkRates(rx, tx float64, prev nodeNetPoint, hasPrev bool, at time.Time) (rxRate, txRate int64) {
 	if !hasPrev || !at.After(prev.at) {
 		return 0, 0
@@ -318,14 +319,21 @@ func nodeNetworkRates(rx, tx float64, prev nodeNetPoint, hasPrev bool, at time.T
 	if elapsed <= 0 {
 		return 0, 0
 	}
-	return nodeRatePerSec((rx - prev.rx) / elapsed), nodeRatePerSec((tx - prev.tx) / elapsed)
+	if rx >= prev.rx {
+		rxRate = nodeRatePerSec((rx - prev.rx) / elapsed)
+	}
+	if tx >= prev.tx {
+		txRate = nodeRatePerSec((tx - prev.tx) / elapsed)
+	}
+	return rxRate, txRate
 }
 
-// nodeRatePerSec rounds one per-second rate into an int64 byte count, guarding
-// against non-finite values and int64 overflow (treated as 0).
+// nodeRatePerSec rounds one per-second rate into an int64 byte count. Negative
+// rates (counter reset upstream), non-finite values and int64 overflow all
+// collapse to 0 — rates are never negative.
 func nodeRatePerSec(ratePerSec float64) int64 {
 	rate := math.Round(ratePerSec)
-	if !finite(rate) || rate > float64(math.MaxInt64) {
+	if !finite(rate) || rate < 0 || rate > float64(math.MaxInt64) {
 		return 0
 	}
 	return int64(rate)
@@ -374,6 +382,16 @@ func (m *MetricsCollector) CollectNodes(ctx context.Context) ([]NodeMetricSample
 	parseFailures := 0
 	for i, target := range targets {
 		if payloads[i] == nil {
+			// Transiently failed still-Ready node: carry its existing baseline
+			// forward so the next successful scrape still derives deltas from
+			// the last observed counters. UIDs no longer in targets (departed
+			// nodes) stay pruned because only carried entries survive here.
+			if prev, ok := m.previousNodeCPU[target.node.UID]; ok {
+				nextCPU[target.node.UID] = prev
+			}
+			if prev, ok := m.previousNodeNet[target.node.UID]; ok {
+				nextNet[target.node.UID] = prev
+			}
 			continue
 		}
 		summary, err := parseStatsSummary(payloads[i])
