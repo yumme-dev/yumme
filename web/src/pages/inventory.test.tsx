@@ -176,6 +176,8 @@ describe("全局管理 · 统一镜像仓库管理", () => {
     await screen.findByText("GHCR 输出仓库");
     await user.click(screen.getByRole("button", { name: "添加仓库" }));
     const createDialog = await screen.findByRole("dialog");
+    const cacheModeCombo = within(createDialog).getByRole("combobox", { name: "构建缓存模式" });
+    expect(cacheModeCombo.textContent).toBe("off");
     const providerCombo = within(createDialog).getByRole("combobox", { name: "仓库类型" }) as HTMLButtonElement;
     expect(providerCombo.disabled).toBe(false);
     await user.click(providerCombo);

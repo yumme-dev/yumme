@@ -419,7 +419,7 @@ export function RegistriesPage() {
   const [editing, setEditing] = useState<RegistryConnection | "new">();
   const [replace, setReplace] = useState(false);
   const [provider, setProvider] = useState("CUSTOM");
-  const [cacheMode, setCacheMode] = useState("min");
+  const [cacheMode, setCacheMode] = useState("off");
   const client = useQueryClient();
   const [verifying, setVerifying] = useState<RegistryConnection>();
 
@@ -434,7 +434,7 @@ export function RegistriesPage() {
   function openNewRegistry() {
     setVerifying(undefined);
     setProvider("CUSTOM");
-    setCacheMode("min");
+    setCacheMode("off");
     setReplace(true);
     setEditing("new");
   }
@@ -442,7 +442,7 @@ export function RegistriesPage() {
   function openEditRegistry(registry: RegistryConnection) {
     setVerifying(undefined);
     setProvider(registry.provider || (registry.isBuiltin ? "BUILTIN" : "CUSTOM"));
-    setCacheMode(registry.cacheMode || "min");
+    setCacheMode(registry.cacheMode || "off");
     setReplace(false);
     setEditing(registry);
   }
