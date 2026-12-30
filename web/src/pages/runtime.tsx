@@ -6,6 +6,7 @@ import { z } from "zod";
 import { DeploymentService } from "../gen/platform/v1/deployment_pb";
 import { InventoryService } from "../gen/platform/v1/inventory_pb";
 import { RuntimeConfigService, type RuntimeConfig, type RuntimeProbeOverride } from "../gen/platform/v1/runtime_config_pb";
+import { SharedVariableService } from "../gen/platform/v1/shared_variable_pb";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import { Link, useBlocker, useNavigate, useParams } from "@tanstack/react-router";
 import { can, errorMessage, platform } from "../lib/platform";
@@ -393,6 +394,39 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
   const [extraPorts, setExtraPorts] = useState<{ name: string; port: string; key: string }[]>(() =>
     config.extraPorts.map((port) => ({ name: port.name, port: String(port.port), key: crypto.randomUUID() })),
   );
+  const [cron, setCron] = useState(() => ({
+    schedule: config.cron?.schedule ?? "",
+    timeZone: config.cron?.timeZone ?? "",
+    concurrencyPolicy: config.cron?.concurrencyPolicy || "Forbid",
+    suspended: Boolean(config.cron?.suspended),
+    activeDeadlineSeconds:
+      config.cron?.activeDeadlineSeconds && config.cron.activeDeadlineSeconds > 0n
+        ? config.cron.activeDeadlineSeconds.toString()
+        : "",
+    startingDeadlineSeconds:
+      config.cron?.startingDeadlineSeconds && config.cron.startingDeadlineSeconds > 0n
+        ? config.cron.startingDeadlineSeconds.toString()
+        : "",
+    successfulJobsHistoryLimit:
+      config.cron?.successfulJobsHistoryLimit && config.cron.successfulJobsHistoryLimit > 0
+        ? String(config.cron.successfulJobsHistoryLimit)
+        : "",
+    failedJobsHistoryLimit:
+      config.cron?.failedJobsHistoryLimit && config.cron.failedJobsHistoryLimit > 0
+        ? String(config.cron.failedJobsHistoryLimit)
+        : "",
+  }));
+  const [preDeployHook, setPreDeployHook] = useState(() => ({
+    command: JSON.stringify(config.preDeployHook?.command ?? []),
+    args: JSON.stringify(config.preDeployHook?.args ?? []),
+    timeoutSeconds: String(
+      config.preDeployHook?.timeoutSeconds && config.preDeployHook.timeoutSeconds > 0
+        ? config.preDeployHook.timeoutSeconds
+        : 300,
+    ),
+    workingDir: config.preDeployHook?.workingDir ?? "",
+  }));
+  const [triggeringCron, setTriggeringCron] = useState(false);
   const [probeAdvancedOpen, setProbeAdvancedOpen] = useState(
     () =>
       hasOverrideConfig(config.probe?.startup) ||
@@ -465,10 +499,62 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
     setFiles(config.files.map((f) => ({ ...f, key: crypto.randomUUID(), keepExisting: f.sensitive && f.configured })));
     setVolumes(config.volumes.map((v) => ({ ...v, key: crypto.randomUUID(), sizeGiB: v.sizeGib.toString() })));
     setExtraPorts(config.extraPorts.map((port) => ({ name: port.name, port: String(port.port), key: crypto.randomUUID() })));
+    setCron({
+      schedule: config.cron?.schedule ?? "",
+      timeZone: config.cron?.timeZone ?? "",
+      concurrencyPolicy: config.cron?.concurrencyPolicy || "Forbid",
+      suspended: Boolean(config.cron?.suspended),
+      activeDeadlineSeconds:
+        config.cron?.activeDeadlineSeconds && config.cron.activeDeadlineSeconds > 0n
+          ? config.cron.activeDeadlineSeconds.toString()
+          : "",
+      startingDeadlineSeconds:
+        config.cron?.startingDeadlineSeconds && config.cron.startingDeadlineSeconds > 0n
+          ? config.cron.startingDeadlineSeconds.toString()
+          : "",
+      successfulJobsHistoryLimit:
+        config.cron?.successfulJobsHistoryLimit && config.cron.successfulJobsHistoryLimit > 0
+          ? String(config.cron.successfulJobsHistoryLimit)
+          : "",
+      failedJobsHistoryLimit:
+        config.cron?.failedJobsHistoryLimit && config.cron.failedJobsHistoryLimit > 0
+          ? String(config.cron.failedJobsHistoryLimit)
+          : "",
+    });
+    setPreDeployHook({
+      command: JSON.stringify(config.preDeployHook?.command ?? []),
+      args: JSON.stringify(config.preDeployHook?.args ?? []),
+      timeoutSeconds: String(
+        config.preDeployHook?.timeoutSeconds && config.preDeployHook.timeoutSeconds > 0
+          ? config.preDeployHook.timeoutSeconds
+          : 300,
+      ),
+      workingDir: config.preDeployHook?.workingDir ?? "",
+    });
     setActiveTemplate("");
     setFormError("");
     setFieldErrors({});
     setDirty(false);
+  }
+
+  async function triggerCronNow() {
+    if (triggeringCron || !can(app, "deployment:write")) return;
+    setTriggeringCron(true);
+    try {
+      await platform.deployments.triggerCronJob({
+        workspaceId: app.workspaceId,
+        applicationId: app.id,
+        environmentId: activeEnvironmentId,
+        deploymentName: activeDeploymentName,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      toast.success("已触发定时任务执行，请在部署页查看运行状态。");
+      await invalidateMethods(client, ["GetRuntimeStatus", "ListDeployments", "ListAuditEvents"]);
+    } catch (reason) {
+      toast.error(errorMessage(reason));
+    } finally {
+      setTriggeringCron(false);
+    }
   }
 
   async function save(confirmConfig: boolean) {
@@ -533,6 +619,39 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
       if (!cmdResult.success) errors["runtime-command"] = `启动命令：${cmdResult.error.issues[0]?.message}`;
       const argsResult = stringListSchema.safeParse(args);
       if (!argsResult.success) errors["runtime-args"] = `启动参数：${argsResult.error.issues[0]?.message}`;
+      if (type === "CRONJOB") {
+        const trimmedSchedule = cron.schedule.trim();
+        if (!trimmedSchedule) {
+          errors["cron-schedule"] = "请填写 5 段 Cron 表达式（例如 0 */6 * * *）。";
+        } else if (trimmedSchedule.split(/\s+/).length !== 5) {
+          errors["cron-schedule"] = "Cron 表达式必须为 5 段格式（分 时 日 月 周），例如 0 */6 * * *。";
+        }
+        if (cron.activeDeadlineSeconds.trim() && (!/^\d+$/.test(cron.activeDeadlineSeconds.trim()) || Number(cron.activeDeadlineSeconds.trim()) < 1)) {
+          errors["cron-active-deadline"] = "单次运行超时须为正整数秒，或留空表示不限制。";
+        }
+        if (cron.startingDeadlineSeconds.trim() && (!/^\d+$/.test(cron.startingDeadlineSeconds.trim()) || Number(cron.startingDeadlineSeconds.trim()) < 1)) {
+          errors["cron-starting-deadline"] = "启动宽限时间须为正整数秒，或留空表示不限制。";
+        }
+        if (cron.successfulJobsHistoryLimit.trim() && (!/^\d+$/.test(cron.successfulJobsHistoryLimit.trim()) || Number(cron.successfulJobsHistoryLimit.trim()) < 0 || Number(cron.successfulJobsHistoryLimit.trim()) > 100)) {
+          errors["cron-success-history"] = "成功历史保留数须为 0～100 的整数。";
+        }
+        if (cron.failedJobsHistoryLimit.trim() && (!/^\d+$/.test(cron.failedJobsHistoryLimit.trim()) || Number(cron.failedJobsHistoryLimit.trim()) < 0 || Number(cron.failedJobsHistoryLimit.trim()) > 100)) {
+          errors["cron-failed-history"] = "失败历史保留数须为 0～100 的整数。";
+        }
+      } else {
+        const hookCmdRes = stringListSchema.safeParse(preDeployHook.command);
+        if (!hookCmdRes.success) errors["hook-command"] = `部署前钩子命令：${hookCmdRes.error.issues[0]?.message}`;
+        const hookArgsRes = stringListSchema.safeParse(preDeployHook.args);
+        if (!hookArgsRes.success) errors["hook-args"] = `部署前钩子参数：${hookArgsRes.error.issues[0]?.message}`;
+        const hookCmdList = hookCmdRes.success ? parseList(preDeployHook.command) : [];
+        if (hookCmdList.length > 0) {
+          const timeoutTrimmed = preDeployHook.timeoutSeconds.trim();
+          const timeoutVal = Number(timeoutTrimmed);
+          if (!/^\d+$/.test(timeoutTrimmed) || !Number.isInteger(timeoutVal) || timeoutVal < 10 || timeoutVal > 1800) {
+            errors["hook-timeout"] = "钩子超时时间须为 10～1800 秒的整数。";
+          }
+        }
+      }
       const cpuReqErr = validateResourceField("cpuRequest");
       if (cpuReqErr) errors["runtime-cpu-request"] = cpuReqErr;
       const cpuLimErr = validateResourceField("cpuLimit");
@@ -656,6 +775,31 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
             : [],
         command: parseList(command),
         args: parseList(args),
+        ...(type === "CRONJOB"
+          ? {
+              cron: {
+                schedule: cron.schedule.trim(),
+                timeZone: cron.timeZone.trim(),
+                concurrencyPolicy: cron.concurrencyPolicy || "Forbid",
+                suspended: cron.suspended,
+                activeDeadlineSeconds: cron.activeDeadlineSeconds.trim() ? BigInt(cron.activeDeadlineSeconds.trim()) : 0n,
+                startingDeadlineSeconds: cron.startingDeadlineSeconds.trim() ? BigInt(cron.startingDeadlineSeconds.trim()) : 0n,
+                successfulJobsHistoryLimit: cron.successfulJobsHistoryLimit.trim() ? Number(cron.successfulJobsHistoryLimit.trim()) : 0,
+                failedJobsHistoryLimit: cron.failedJobsHistoryLimit.trim() ? Number(cron.failedJobsHistoryLimit.trim()) : 0,
+              },
+            }
+          : (() => {
+              const hookCommand = parseList(preDeployHook.command);
+              if (hookCommand.length === 0) return {};
+              return {
+                preDeployHook: {
+                  command: hookCommand,
+                  args: parseList(preDeployHook.args),
+                  timeoutSeconds: Number(preDeployHook.timeoutSeconds.trim() || 300),
+                  workingDir: preDeployHook.workingDir.trim(),
+                },
+              };
+            })()),
         resources: {
           cpuRequestMilli: BigInt(resource.cpuRequest),
           cpuLimitMilli: BigInt(resource.cpuLimit),
@@ -733,13 +877,16 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
 
   const anchors = [
     { id: "sec-entry", label: "服务与访问入口" },
+    ...(type === "CRONJOB" ? [{ id: "sec-cron", label: "定时调度（Cron）" }] : []),
     ...(type === "HTTP" || type === "TCP"
       ? [{ id: "sec-health", label: type === "TCP" ? "健康检查（TCP）" : "健康检查" }]
       : []),
     ...(type === "HTTP" || type === "TCP" ? [{ id: "sec-extra-ports", label: `附加内网端口 (${extraPorts.length})` }] : []),
     { id: "sec-startup", label: "启动方式" },
+    ...(type !== "CRONJOB" ? [{ id: "sec-hook", label: "部署前钩子" }] : []),
     { id: "sec-resources", label: "资源限额" },
     { id: "sec-env", label: `环境变量 (${variables.length})` },
+    { id: "sec-shared-vars", label: "变量继承预览" },
     { id: "sec-files", label: `配置文件 (${files.length})` },
     { id: "sec-volumes", label: `持久卷 (${volumes.length})` },
   ];
@@ -766,27 +913,47 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
               : `最新已保存配置 v${config.revision}。保存配置与部署生效相互独立，修改后需在部署页发布生效。`}
           </p>
         </div>
-        {config.revision > 0n &&
-          (app.deployMode !== "IMAGE" && app.deployMode !== "TEMPLATE" && can(app, "build:read") ? (
-            <Button variant="outline" size="sm" asChild>
-              <Link
-                to="/w/$workspaceSlug/apps/$applicationSlug/builds/source"
-                params={{ workspaceSlug, applicationSlug: app.name }}
-              >
-                前往上传源码 →
-              </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          {config.type === "CRONJOB" && config.revision > 0n && can(app, "deployment:write") && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={triggeringCron}
+              onClick={() => void triggerCronNow()}
+            >
+              {triggeringCron ? (
+                <>
+                  <LoaderCircle className="animate-spin" />
+                  正在触发…
+                </>
+              ) : (
+                "立即触发"
+              )}
             </Button>
-          ) : can(app, "deployment:read") ? (
-            <Button variant="outline" size="sm" asChild>
-              <Link
-                to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
-                params={{ workspaceSlug, applicationSlug: app.name }}
-                search={contextSearchParams(activeEnvironment, activeDeploymentName) as never}
-              >
-                前往部署运行 →
-              </Link>
-            </Button>
-          ) : null)}
+          )}
+          {config.revision > 0n &&
+            (app.deployMode !== "IMAGE" && app.deployMode !== "TEMPLATE" && can(app, "build:read") ? (
+              <Button variant="outline" size="sm" asChild>
+                <Link
+                  to="/w/$workspaceSlug/apps/$applicationSlug/builds/source"
+                  params={{ workspaceSlug, applicationSlug: app.name }}
+                >
+                  前往上传源码 →
+                </Link>
+              </Button>
+            ) : can(app, "deployment:read") ? (
+              <Button variant="outline" size="sm" asChild>
+                <Link
+                  to="/w/$workspaceSlug/apps/$applicationSlug/deployments"
+                  params={{ workspaceSlug, applicationSlug: app.name }}
+                  search={contextSearchParams(activeEnvironment, activeDeploymentName) as never}
+                >
+                  前往部署运行 →
+                </Link>
+              </Button>
+            ) : null)}
+        </div>
       </div>
 
       {readOnly && <Notice>当前账户仅有查看权限，敏感内容不回显。</Notice>}
@@ -878,14 +1045,16 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                 <dl className="grid gap-3 text-xs sm:grid-cols-4">
                   <div>
                     <dt className="text-muted-foreground">
-                      {type === "TCP" ? "内网地址" : type === "WORKER" ? "访问入口" : "默认地址"}
+                      {type === "TCP" ? "内网地址" : type === "WORKER" || type === "CRONJOB" ? "访问入口" : "默认地址"}
                     </dt>
                     <dd className="mt-0.5 break-all font-mono font-medium">
                       {type === "TCP"
                         ? activeDeployment?.internalHost || (activeDeploymentName === "default" && activeEnvironment?.internalHost) || "仅集群内访问"
                         : type === "WORKER"
                           ? "无（后台进程）"
-                          : execution.data.summary.defaultDomain || "尚未配置"}
+                          : type === "CRONJOB"
+                            ? "无（定时任务）"
+                            : execution.data.summary.defaultDomain || "尚未配置"}
                     </dd>
                   </div>
                   <div>
@@ -938,6 +1107,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                     <SelectItem value="HTTP">HTTP 服务（对外网页 / API）</SelectItem>
                     <SelectItem value="TCP">内网服务（TCP，仅集群内访问）</SelectItem>
                     <SelectItem value="WORKER">后台进程（消费者 / 定时任务）</SelectItem>
+                    <SelectItem value="CRONJOB">定时任务（CronJob，按计划执行）</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -998,6 +1168,150 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                 <p className="text-xs text-muted-foreground">
                   仅保存域名声明，不自动创建 DNS 或证书；需由安装方配置 DNS 与入口 TLS。
                 </p>
+              </div>
+            )}
+            {type === "CRONJOB" && (
+              <div id="sec-cron" className="scroll-mt-28 space-y-4 rounded-lg border bg-surface-subtle/40 p-4">
+                <div>
+                  <h4 className="text-sm font-semibold">定时调度配置（CronJob）</h4>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    定时任务不分配公网域名或监听端口，按计划拉起容器执行完毕后退出。
+                  </p>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <EditorInput
+                    id="cron-schedule"
+                    label="Cron 表达式"
+                    required
+                    value={cron.schedule}
+                    disabled={readOnly}
+                    placeholder="0 */6 * * *"
+                    error={fieldErrors["cron-schedule"]}
+                    onChange={(schedule) => {
+                      setCron((prev) => ({ ...prev, schedule }));
+                      setDirty(true);
+                      if (fieldErrors["cron-schedule"]) clearFieldError("cron-schedule");
+                    }}
+                    onBlur={() => {
+                      const trimmed = cron.schedule.trim();
+                      setFieldError(
+                        "cron-schedule",
+                        !trimmed
+                          ? "请填写 5 段 Cron 表达式（例如 0 */6 * * *）。"
+                          : trimmed.split(/\s+/).length !== 5
+                            ? "Cron 表达式必须为 5 段格式（分 时 日 月 周），例如 0 */6 * * *。"
+                            : undefined,
+                      );
+                    }}
+                  />
+                  <EditorInput
+                    id="cron-timezone"
+                    label="时区（选填）"
+                    value={cron.timeZone}
+                    disabled={readOnly}
+                    placeholder="例如 Asia/Shanghai 或 UTC"
+                    onChange={(timeZone) => {
+                      setCron((prev) => ({ ...prev, timeZone }));
+                      setDirty(true);
+                    }}
+                  />
+                  <div className="space-y-1.5">
+                    <Label htmlFor="cron-concurrency-policy">并发策略</Label>
+                    <Select
+                      value={cron.concurrencyPolicy}
+                      disabled={readOnly}
+                      onValueChange={(concurrencyPolicy) => {
+                        setCron((prev) => ({ ...prev, concurrencyPolicy }));
+                        setDirty(true);
+                      }}
+                    >
+                      <SelectTrigger id="cron-concurrency-policy">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="Forbid">Forbid（禁止并发，跳过本次）</SelectItem>
+                        <SelectItem value="Allow">Allow（允许并发执行）</SelectItem>
+                        <SelectItem value="Replace">Replace（替换未完成的旧任务）</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 rounded-md border bg-card px-3 py-2">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="cron-suspended" className="cursor-pointer text-sm font-medium">
+                        暂停调度
+                      </Label>
+                      <p className="text-xs text-muted-foreground">开启后不会自动按计划创建任务，仍可手动触发。</p>
+                    </div>
+                    <Switch
+                      id="cron-suspended"
+                      checked={cron.suspended}
+                      disabled={readOnly}
+                      data-config-edit=""
+                      onCheckedChange={(suspended) => {
+                        setCron((prev) => ({ ...prev, suspended }));
+                        setDirty(true);
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <EditorInput
+                    id="cron-active-deadline"
+                    label="单次运行超时（秒，选填）"
+                    type="number"
+                    value={cron.activeDeadlineSeconds}
+                    disabled={readOnly}
+                    placeholder="不限制"
+                    error={fieldErrors["cron-active-deadline"]}
+                    onChange={(activeDeadlineSeconds) => {
+                      setCron((prev) => ({ ...prev, activeDeadlineSeconds }));
+                      setDirty(true);
+                      clearFieldError("cron-active-deadline");
+                    }}
+                  />
+                  <EditorInput
+                    id="cron-starting-deadline"
+                    label="启动宽限时间（秒，选填）"
+                    type="number"
+                    value={cron.startingDeadlineSeconds}
+                    disabled={readOnly}
+                    placeholder="不限制"
+                    error={fieldErrors["cron-starting-deadline"]}
+                    onChange={(startingDeadlineSeconds) => {
+                      setCron((prev) => ({ ...prev, startingDeadlineSeconds }));
+                      setDirty(true);
+                      clearFieldError("cron-starting-deadline");
+                    }}
+                  />
+                  <EditorInput
+                    id="cron-success-history"
+                    label="成功历史保留数（选填）"
+                    type="number"
+                    value={cron.successfulJobsHistoryLimit}
+                    disabled={readOnly}
+                    placeholder="默认 3"
+                    error={fieldErrors["cron-success-history"]}
+                    onChange={(successfulJobsHistoryLimit) => {
+                      setCron((prev) => ({ ...prev, successfulJobsHistoryLimit }));
+                      setDirty(true);
+                      clearFieldError("cron-success-history");
+                    }}
+                  />
+                  <EditorInput
+                    id="cron-failed-history"
+                    label="失败历史保留数（选填）"
+                    type="number"
+                    value={cron.failedJobsHistoryLimit}
+                    disabled={readOnly}
+                    placeholder="默认 1"
+                    error={fieldErrors["cron-failed-history"]}
+                    onChange={(failedJobsHistoryLimit) => {
+                      setCron((prev) => ({ ...prev, failedJobsHistoryLimit }));
+                      setDirty(true);
+                      clearFieldError("cron-failed-history");
+                    }}
+                  />
+                </div>
               </div>
             )}
           </section>
@@ -1535,6 +1849,88 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
             </div>
           </section>
 
+          {/* 3b. 部署前钩子（HTTP / TCP / WORKER 可选） */}
+          {type !== "CRONJOB" && (
+            <section id="sec-hook" className="section scroll-mt-28 space-y-4">
+              <div>
+                <h3 className="section-title">部署前钩子（Pre-deploy Hook，选填）</h3>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  在主工作负载滚动更新前以一次性任务执行（例如数据库迁移）。请务必保证脚本幂等，平台会注入环境变量{" "}
+                  <code className="inline-code">YUMME_OPERATION_ID</code> 供重试与去重使用。
+                </p>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <StringListEditor
+                  id="hook-command"
+                  label="钩子命令"
+                  value={preDeployHook.command}
+                  disabled={readOnly}
+                  placeholder="/app/migrate"
+                  jsonPlaceholder='["/app/migrate"]'
+                  emptyHint="留空表示不启用部署前钩子"
+                  addLabel="添加命令项"
+                  error={fieldErrors["hook-command"]}
+                  onChange={(next) => {
+                    setPreDeployHook((prev) => ({ ...prev, command: next }));
+                    setDirty(true);
+                    clearFieldError("hook-command");
+                  }}
+                />
+                <StringListEditor
+                  id="hook-args"
+                  label="钩子参数"
+                  value={preDeployHook.args}
+                  disabled={readOnly}
+                  placeholder="up"
+                  jsonPlaceholder='["up"]'
+                  emptyHint="留空表示无额外参数"
+                  addLabel="添加参数项"
+                  error={fieldErrors["hook-args"]}
+                  onChange={(next) => {
+                    setPreDeployHook((prev) => ({ ...prev, args: next }));
+                    setDirty(true);
+                    clearFieldError("hook-args");
+                  }}
+                />
+                <EditorInput
+                  id="hook-timeout"
+                  label="超时时间（秒，10～1800）"
+                  type="number"
+                  value={preDeployHook.timeoutSeconds}
+                  disabled={readOnly}
+                  placeholder="300"
+                  error={fieldErrors["hook-timeout"]}
+                  onChange={(timeoutSeconds) => {
+                    setPreDeployHook((prev) => ({ ...prev, timeoutSeconds }));
+                    setDirty(true);
+                    clearFieldError("hook-timeout");
+                  }}
+                  onBlur={() => {
+                    const trimmed = preDeployHook.timeoutSeconds.trim();
+                    const num = Number(trimmed);
+                    setFieldError(
+                      "hook-timeout",
+                      trimmed && (!/^\d+$/.test(trimmed) || num < 10 || num > 1800)
+                        ? "钩子超时时间须为 10～1800 秒的整数。"
+                        : undefined,
+                    );
+                  }}
+                />
+                <EditorInput
+                  id="hook-working-dir"
+                  label="工作目录（选填）"
+                  value={preDeployHook.workingDir}
+                  disabled={readOnly}
+                  placeholder="/app"
+                  onChange={(workingDir) => {
+                    setPreDeployHook((prev) => ({ ...prev, workingDir }));
+                    setDirty(true);
+                  }}
+                />
+              </div>
+            </section>
+          )}
+
           {/* 4. Resource limits */}
           <section id="sec-resources" className="section scroll-mt-28 space-y-4">
             <div>
@@ -1713,6 +2109,14 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
             />
             {fieldErrors["sec-env"] && <Notice tone="error">{fieldErrors["sec-env"]}</Notice>}
           </section>
+
+          {/* 5b. 5 层共享变量继承预览 */}
+          <SharedVariablePreviewSection
+            workspaceId={app.workspaceId}
+            applicationId={app.id}
+            environmentId={activeEnvironmentId}
+            deploymentName={activeDeploymentName}
+          />
 
           {/* 6. 配置文件 */}
           <section id="sec-files" className="section scroll-mt-28 space-y-4">
@@ -2165,6 +2569,122 @@ function StringListEditor({
         </p>
       )}
     </div>
+  );
+}
+
+const sharedScopeBadgeLabel: Record<string, string> = {
+  INSTANCE: "INSTANCE",
+  INSTANCE_ENVIRONMENT: "INSTANCE_ENV",
+  WORKSPACE: "WORKSPACE",
+  WORKSPACE_ENVIRONMENT: "WORKSPACE_ENV",
+  APPLICATION: "APP",
+};
+
+function SharedVariablePreviewSection({
+  workspaceId,
+  applicationId,
+  environmentId,
+  deploymentName,
+}: {
+  workspaceId: string;
+  applicationId: string;
+  environmentId: string;
+  deploymentName: string;
+}) {
+  const query = useRPC(SharedVariableService.method.previewResolvedVariables, {
+    workspaceId,
+    applicationId,
+    environmentId,
+    deploymentName,
+  });
+  const items = query.data?.variables ?? [];
+  const errors = query.data?.errors ?? [];
+
+  return (
+    <section id="sec-shared-vars" aria-label="共享变量继承预览" className="section scroll-mt-28 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="section-title">5 层共享变量继承预览</h3>
+          <p className="mt-1 text-xs text-muted-foreground">
+            按优先级 <code className="inline-code">INSTANCE</code> → <code className="inline-code">INSTANCE_ENV</code> →{" "}
+            <code className="inline-code">WORKSPACE</code> → <code className="inline-code">WORKSPACE_ENV</code> →{" "}
+            <code className="inline-code">APP</code> 解析当前部署生效变量。
+          </p>
+        </div>
+        {query.data && (
+          <Badge variant="outline" className="tabular-nums">
+            共 {query.data.totalCount} 项
+          </Badge>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        跨应用引用语法：在变量值中使用 <code className="inline-code">${`{{app.KEY}}`}</code> 或{" "}
+        <code className="inline-code">${`{{app:slot.KEY}}`}</code> 可引用同环境其他应用的变量或输出。
+      </p>
+      {errors.length > 0 && (
+        <Notice tone="warning">
+          变量解析存在问题：{errors.join("；")}
+        </Notice>
+      )}
+      <QueryState query={query}>
+        {items.length === 0 ? (
+          <div className="rounded-md border border-dashed bg-surface-subtle/40 px-4 py-6 text-center text-sm text-muted-foreground">
+            当前部署暂无可预览的共享或应用变量。
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b bg-surface-subtle/60 text-muted-foreground">
+                <tr>
+                  <th className="px-3 py-2 font-medium">变量名</th>
+                  <th className="px-3 py-2 font-medium">来源层级</th>
+                  <th className="px-3 py-2 font-medium">值</th>
+                  <th className="px-3 py-2 font-medium">状态 / 覆盖</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {items.map((item, idx) => {
+                  const badgeLabel = sharedScopeBadgeLabel[item.sourceScope] ?? item.sourceScope;
+                  const shadowed = Boolean(item.shadowedBy);
+                  return (
+                    <tr
+                      key={`${item.name}:${item.sourceScope}:${item.sourceEnvironmentId}:${idx}`}
+                      className={shadowed ? "bg-surface-subtle/30 text-muted-foreground" : undefined}
+                    >
+                      <td className="px-3 py-2 font-mono font-medium">{item.name}</td>
+                      <td className="px-3 py-2">
+                        <Badge variant={shadowed ? "outline" : "secondary"} className="font-mono text-[11px]">
+                          {badgeLabel}
+                        </Badge>
+                      </td>
+                      <td className="px-3 py-2 font-mono">
+                        {item.sensitive ? (
+                          <span className="inline-flex items-center gap-1 text-muted-foreground">
+                            <Lock className="size-3" aria-hidden="true" />
+                            ••••••
+                          </span>
+                        ) : (
+                          item.plainValue || "—"
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        {shadowed ? (
+                          <span className="text-muted-foreground">
+                            已被 <code className="inline-code">{item.shadowedBy}</code> 覆盖
+                          </span>
+                        ) : (
+                          <span className="font-medium text-success">生效中</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </QueryState>
+    </section>
   );
 }
 

@@ -236,9 +236,20 @@ function LoginForm({ onSuccess }: { onSuccess: () => Promise<void> }) {
   const [showPassword, setShowPassword] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [challengeToken, setChallengeToken] = useState("");
+  const [totpCode, setTotpCode] = useState("");
+  const [totpTouched, setTotpTouched] = useState(false);
 
   const usernameError = touched.username && !username.trim() ? "请填写用户名。" : "";
   const passwordError = touched.password && !password ? "请填写密码。" : "";
+  const trimmedCode = totpCode.trim();
+  const totpError = totpTouched
+    ? !trimmedCode
+      ? "请输入验证器应用当前显示的 6 位数字验证码。"
+      : !/^\d{6}$/.test(trimmedCode)
+        ? "验证码必须为 6 位数字，请核对验证器应用后重新输入。"
+        : ""
+    : "";
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -254,13 +265,112 @@ function LoginForm({ onSuccess }: { onSuccess: () => Promise<void> }) {
     setPending(true);
     setError("");
     try {
-      await platform.identity.login({ username: username.trim(), password });
+      const response = await platform.identity.login({ username: username.trim(), password });
+      if (response.mfaRequired && response.challengeToken) {
+        setChallengeToken(response.challengeToken);
+        setTotpCode("");
+        setTotpTouched(false);
+        return;
+      }
       await onSuccess();
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
       setPending(false);
     }
+  }
+
+  async function submitTotp(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    setTotpTouched(true);
+    if (!/^\d{6}$/.test(totpCode.trim())) {
+      const form = event.currentTarget;
+      requestAnimationFrame(() => {
+        form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+      });
+      return;
+    }
+    setPending(true);
+    setError("");
+    try {
+      await platform.identity.verifyLoginTOTP({ challengeToken, code: totpCode.trim() });
+      await onSuccess();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  if (challengeToken) {
+    return (
+      <form className="space-y-4" noValidate onSubmit={(event) => void submitTotp(event)}>
+        <Notice tone="info">该账户已开启两步验证，请输入验证器应用生成的 6 位动态验证码完成登录。</Notice>
+        <div className="space-y-1.5">
+          <div className="flex items-center">
+            <Label htmlFor={`${id}-totp`}>6 位动态验证码</Label>
+            <span className="ml-0.5 text-destructive" aria-hidden="true">
+              *
+            </span>
+          </div>
+          <Input
+            id={`${id}-totp`}
+            name="totp"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            placeholder="123456"
+            value={totpCode}
+            autoFocus
+            aria-required="true"
+            aria-invalid={!!totpError}
+            aria-describedby={totpError ? `${id}-totp-error` : undefined}
+            onBlur={() => setTotpTouched(true)}
+            onChange={(event) => {
+              setTotpCode(event.target.value.replace(/[^\d]/g, "").slice(0, 6));
+              if (error) setError("");
+            }}
+            disabled={pending}
+            className="font-mono tracking-[0.4em]"
+          />
+          {totpError && (
+            <p id={`${id}-totp-error`} role="alert" className="text-xs leading-relaxed text-destructive">
+              {totpError}
+            </p>
+          )}
+        </div>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          若验证器设备丢失无法获取验证码，请联系全局管理员在平台中重置两步验证；运维人员也可在服务器执行{" "}
+          <code className="inline-code">yumme-server admin reset-totp</code> 进行重置。
+        </p>
+        {error && <Notice tone="error">{error}</Notice>}
+        <Button type="submit" disabled={pending} className="w-full">
+          {pending ? (
+            <>
+              <LoaderCircle className="animate-spin" />
+              正在验证…
+            </>
+          ) : (
+            "验证并登录"
+          )}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={pending}
+          className="w-full"
+          onClick={() => {
+            setChallengeToken("");
+            setTotpCode("");
+            setTotpTouched(false);
+            setError("");
+          }}
+        >
+          <ArrowLeft className="size-4" />
+          返回登录
+        </Button>
+      </form>
+    );
   }
 
   return (

@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Download, LoaderCircle, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { BackupService, type BackupPolicy, type BackupRecord, type RestoreRecord } from "../gen/platform/v1/backup_pb";
+import { StorageTargetService, type StorageTargetSummary } from "../gen/platform/v1/storage_target_pb";
 import type { Application } from "../gen/platform/v1/resources_pb";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
@@ -70,6 +71,12 @@ export function BackupsPage() {
     { workspaceId: app.workspaceId, applicationId: app.id, deploymentId: activeDeploymentId },
     { enabled: Boolean(activeDeploymentId) && can(app, "runtime:read") },
   );
+  const targetsQuery = useRPC(
+    StorageTargetService.method.listAvailableStorageTargets,
+    {},
+    { enabled: Boolean(activeDeploymentId) && can(app, "runtime:read") },
+  );
+  const availableTargets: StorageTargetSummary[] = targetsQuery.data?.targets ?? [];
 
   if (!can(app, "runtime:read")) return <Notice>没有查看备份与恢复的权限。</Notice>;
 
@@ -118,9 +125,18 @@ export function BackupsPage() {
                 key={`${activeDeploymentId}:${policy?.revision.toString() ?? "new"}`}
                 application={app}
                 deploymentId={activeDeploymentId}
-                policy={policy} engine={policyQuery.data?.engine ?? ""}
+                policy={policy}
+                engine={policyQuery.data?.engine ?? ""}
+                storageTargets={availableTargets}
               />
-              <BackupRecordsSection key={activeDeploymentId} application={app} deploymentId={activeDeploymentId} />
+              <BackupRecordsSection
+                key={activeDeploymentId}
+                application={app}
+                deploymentId={activeDeploymentId}
+                defaultStorageTargetId={policy?.storageTargetId || "builtin"}
+                defaultEncryptBackups={Boolean(policy?.encryptBackups)}
+                storageTargets={availableTargets}
+              />
               <RestoreRecordsSection key={activeDeploymentId} application={app} deploymentId={activeDeploymentId} />
             </>
           )
@@ -131,28 +147,55 @@ export function BackupsPage() {
   );
 }
 
+function targetDisplayLabel(target: StorageTargetSummary): string {
+  const kind = target.isBuiltin ? "内置" : target.provider || "外部";
+  return `${target.name}（${kind}）`;
+}
+
+function resolveTarget(storageTargets: StorageTargetSummary[], targetId: string): StorageTargetSummary | undefined {
+  if (!targetId) return storageTargets.find((t) => t.isBuiltin || t.id === "builtin");
+  return storageTargets.find((t) => t.id === targetId);
+}
+
 // Draft form for the schedule policy. Keyed by deployment and server revision in the parent so
 // switching deployments or refetching a changed policy resets local edits.
 function PolicyCard({
   application,
   deploymentId,
-  policy, engine,
+  policy,
+  engine,
+  storageTargets,
 }: {
   application: Application;
   deploymentId: string;
-  policy?: BackupPolicy; engine: string;
+  policy?: BackupPolicy;
+  engine: string;
+  storageTargets: StorageTargetSummary[];
 }) {
   const client = useQueryClient();
   const initialCron = policy?.cronExpr || cronPresets[0].value;
   const initialRetention = String((policy?.retentionCount ?? 0) > 0 ? policy?.retentionCount : 7);
+  const initialStorageTargetId = policy?.storageTargetId || "builtin";
+  const initialEncryptBackups = Boolean(policy?.encryptBackups);
   const [enabled, setEnabled] = useState((policy?.enabled ?? false));
   const [cron, setCron] = useState(initialCron);
   const [retention, setRetention] = useState(initialRetention);
+  const [storageTargetId, setStorageTargetId] = useState(initialStorageTargetId);
+  const [encryptBackups, setEncryptBackups] = useState(initialEncryptBackups);
   const [saving, setSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<{ cron?: string; retention?: string }>({});
-  const dirty = !justSaved && (enabled !== (policy?.enabled ?? false) || cron !== initialCron || retention !== initialRetention);
+  const selectedTarget = resolveTarget(storageTargets, storageTargetId);
+  const encryptionRequired = selectedTarget?.encryptionMode === "REQUIRED";
+  const effectiveEncryptBackups = encryptionRequired ? true : encryptBackups;
+  const dirty =
+    !justSaved &&
+    (enabled !== (policy?.enabled ?? false) ||
+      cron !== initialCron ||
+      retention !== initialRetention ||
+      storageTargetId !== initialStorageTargetId ||
+      effectiveEncryptBackups !== initialEncryptBackups);
   const navigation = useBlocker({ shouldBlockFn: () => dirty, enableBeforeUnload: dirty, withResolver: true });
 
   function validateCron(value: string): string | undefined {
@@ -202,6 +245,8 @@ function PolicyCard({
         cronExpr: cron.trim(),
         retentionCount,
         expectedRevision: policy?.revision ?? 0n,
+        storageTargetId: storageTargetId || "builtin",
+        encryptBackups: effectiveEncryptBackups,
       });
       setJustSaved(true);
       toast.success("备份策略已保存。");
@@ -317,6 +362,59 @@ function PolicyCard({
             <p className="text-xs text-muted-foreground">保留最近 1～90 份备份，超出上限自动清理。</p>
           )}
         </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="backup-storage-target">存储目标</Label>
+          <Select
+            value={storageTargetId}
+            disabled={saving}
+            onValueChange={(next) => {
+              setJustSaved(false);
+              setStorageTargetId(next);
+              const nextTarget = resolveTarget(storageTargets, next);
+              if (nextTarget?.encryptionMode === "REQUIRED") {
+                setEncryptBackups(true);
+              }
+            }}
+          >
+            <SelectTrigger id="backup-storage-target">
+              <SelectValue placeholder="选择备份存储目标" />
+            </SelectTrigger>
+            <SelectContent>
+              {storageTargets.length > 0 ? (
+                storageTargets.map((target) => (
+                  <SelectItem key={target.id} value={target.id}>
+                    {targetDisplayLabel(target)}
+                    {target.encryptionMode === "REQUIRED" ? " · 强制加密" : ""}
+                  </SelectItem>
+                ))
+              ) : (
+                <SelectItem value="builtin">内置默认存储（内置）</SelectItem>
+              )}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-start justify-between gap-3 rounded-md border bg-surface-subtle/40 px-3 py-2.5 sm:col-span-2">
+          <div className="space-y-0.5">
+            <Label htmlFor="backup-encrypt-switch" className="cursor-pointer font-medium">
+              加密备份文件
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              {encryptionRequired
+                ? "该存储目标强制要求加密备份（REQUIRED），已自动开启且不可关闭。"
+                : "开启后备份在上传前进行服务端加密，未加密的历史备份不受影响。"}
+            </p>
+          </div>
+          <Switch
+            id="backup-encrypt-switch"
+            checked={effectiveEncryptBackups}
+            disabled={saving || encryptionRequired}
+            onCheckedChange={(checked) => {
+              if (encryptionRequired) return;
+              setJustSaved(false);
+              setEncryptBackups(checked);
+            }}
+          />
+        </div>
       </div>
       <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted-foreground">
         <span>
@@ -358,8 +456,23 @@ function PolicyCard({
   );
 }
 
-function BackupRecordsSection({ application, deploymentId }: { application: Application; deploymentId: string }) {
+function BackupRecordsSection({
+  application,
+  deploymentId,
+  defaultStorageTargetId,
+  defaultEncryptBackups,
+  storageTargets,
+}: {
+  application: Application;
+  deploymentId: string;
+  defaultStorageTargetId: string;
+  defaultEncryptBackups: boolean;
+  storageTargets: StorageTargetSummary[];
+}) {
   const client = useQueryClient();
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualTargetId, setManualTargetId] = useState(defaultStorageTargetId || "builtin");
+  const [manualEncrypt, setManualEncrypt] = useState(defaultEncryptBackups);
   const [creating, setCreating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [restoreTarget, setRestoreTarget] = useState<BackupRecord | null>(null);
@@ -378,12 +491,32 @@ function BackupRecordsSection({ application, deploymentId }: { application: Appl
   }, [anyActive]);
 
   const canWrite = can(application, "runtime:write");
+  const selectedManualTarget = resolveTarget(storageTargets, manualTargetId);
+  const manualEncryptionRequired = selectedManualTarget?.encryptionMode === "REQUIRED";
+  const effectiveManualEncrypt = manualEncryptionRequired ? true : manualEncrypt;
 
-  async function createBackup() {
+  function openManualDialog() {
+    const initialTarget = defaultStorageTargetId || "builtin";
+    const resolved = resolveTarget(storageTargets, initialTarget);
+    setManualTargetId(initialTarget);
+    setManualEncrypt(resolved?.encryptionMode === "REQUIRED" ? true : defaultEncryptBackups);
+    setManualOpen(true);
+  }
+
+  async function createBackup(targetId = defaultStorageTargetId || "builtin", encrypt?: boolean) {
+    const resolved = resolveTarget(storageTargets, targetId);
+    const shouldEncrypt = resolved?.encryptionMode === "REQUIRED" ? true : (encrypt ?? defaultEncryptBackups);
     setCreating(true);
     try {
-      await platform.backups.createBackup({ workspaceId: application.workspaceId, applicationId: application.id, deploymentId });
+      await platform.backups.createBackup({
+        workspaceId: application.workspaceId,
+        applicationId: application.id,
+        deploymentId,
+        storageTargetId: targetId,
+        encryptBackups: shouldEncrypt,
+      });
       toast.success("已创建备份任务，请稍候查看执行结果。");
+      setManualOpen(false);
       await invalidateMethods(client, ["ListBackups"]);
     } catch (reason) {
       toast.error(errorMessage(reason));
@@ -412,6 +545,9 @@ function BackupRecordsSection({ application, deploymentId }: { application: Appl
             {creating ? <LoaderCircle className="animate-spin" /> : <Plus />}
             立即备份
           </Button>
+          <Button variant="outline" size="sm" disabled={!canWrite || creating} onClick={openManualDialog}>
+            指定目标备份
+          </Button>
           <Button
             variant="outline"
             size="sm"
@@ -426,7 +562,7 @@ function BackupRecordsSection({ application, deploymentId }: { application: Appl
           </Button>
         </div>
       </div>
-      <QueryState query={query} fallback={<TableSkeleton rows={3} cols={5} />}>
+      <QueryState query={query} fallback={<TableSkeleton rows={3} cols={6} />}>
         {backups.length ? (
           <DataTable
             label="备份记录"
@@ -449,6 +585,20 @@ function BackupRecordsSection({ application, deploymentId }: { application: Appl
                   const meta = stateMeta(backupStateMeta, backup.state);
                   return <StatusBadge label={meta.label} tone={meta.tone} pulse={meta.pulse} />;
                 },
+              },
+              {
+                id: "storage",
+                title: "存储目标 / 加密",
+                cell: (backup) => (
+                  <div className="min-w-0 space-y-1 text-xs">
+                    <span className="block break-all font-medium">
+                      {backup.storageTargetName || backup.storageTargetId || "内置默认存储"}
+                    </span>
+                    <Badge variant={backup.isEncrypted ? "success" : "outline"}>
+                      {backup.isEncrypted ? "已加密" : "未加密"}
+                    </Badge>
+                  </div>
+                ),
               },
               {
                 id: "size",
@@ -519,6 +669,93 @@ function BackupRecordsSection({ application, deploymentId }: { application: Appl
           />
         )}
       </QueryState>
+      {manualOpen && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !creating) setManualOpen(false);
+          }}
+        >
+          <DialogContent className="w-[calc(100%-2rem)] sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>立即创建手动备份</DialogTitle>
+              <DialogDescription>选择本次手动备份使用的存储目标与是否启用加密。</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="manual-backup-storage-target">存储目标</Label>
+                <Select
+                  value={manualTargetId}
+                  disabled={creating}
+                  onValueChange={(next) => {
+                    setManualTargetId(next);
+                    const nextTarget = resolveTarget(storageTargets, next);
+                    if (nextTarget?.encryptionMode === "REQUIRED") {
+                      setManualEncrypt(true);
+                    }
+                  }}
+                >
+                  <SelectTrigger id="manual-backup-storage-target">
+                    <SelectValue placeholder="选择备份存储目标" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {storageTargets.length > 0 ? (
+                      storageTargets.map((target) => (
+                        <SelectItem key={target.id} value={target.id}>
+                          {targetDisplayLabel(target)}
+                          {target.encryptionMode === "REQUIRED" ? " · 强制加密" : ""}
+                        </SelectItem>
+                      ))
+                    ) : (
+                      <SelectItem value="builtin">内置默认存储（内置）</SelectItem>
+                    )}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex items-start justify-between gap-3 rounded-md border bg-surface-subtle/40 px-3 py-2.5">
+                <div className="space-y-0.5">
+                  <Label htmlFor="manual-backup-encrypt-switch" className="cursor-pointer font-medium">
+                    加密备份文件
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    {manualEncryptionRequired
+                      ? "该存储目标强制要求加密备份（REQUIRED），已自动开启且不可关闭。"
+                      : "开启后本次备份文件在上传前加密。"}
+                  </p>
+                </div>
+                <Switch
+                  id="manual-backup-encrypt-switch"
+                  checked={effectiveManualEncrypt}
+                  disabled={creating || manualEncryptionRequired}
+                  onCheckedChange={(checked) => {
+                    if (manualEncryptionRequired) return;
+                    setManualEncrypt(checked);
+                  }}
+                />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={creating} onClick={() => setManualOpen(false)}>
+                取消
+              </Button>
+              <Button
+                type="button"
+                disabled={creating}
+                onClick={() => void createBackup(manualTargetId || "builtin", effectiveManualEncrypt)}
+              >
+                {creating ? (
+                  <>
+                    <LoaderCircle className="animate-spin" />
+                    正在提交…
+                  </>
+                ) : (
+                  "确认备份"
+                )}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
       {restoreTarget && (
         <RestoreDialog
           application={application}

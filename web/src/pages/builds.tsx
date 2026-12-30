@@ -37,7 +37,7 @@ import { invalidateMethods, useRPC } from "../lib/queries";
 import { can, errorMessage, platform } from "../lib/platform";
 import { formatBytes, formatRelativeTime, shortCommit, shortValue } from "../lib/format";
 import { artifactStateMeta, buildQueueReasonLabel, buildStateMeta, buildStopReasonLabel, secretStatusMeta } from "../lib/status";
-import { useApplication, useCursor } from "./workspaces";
+import { useApplication, useApplicationEnvironment, useCursor } from "./workspaces";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
 import { Input } from "../components/ui/input";
@@ -369,6 +369,7 @@ export function BuildsPage() {
 // 双栏所见即所得「创建构建」页：左侧选快照与覆盖项，右侧粘性预览卡并直接一步确认创建。
 export function NewBuildPage() {
   const app = useApplication();
+  const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const navigate = useNavigate();
   const client = useQueryClient();
@@ -387,9 +388,34 @@ export function NewBuildPage() {
   );
   const policy = useRPC(
     InventoryService.method.resolveExecution,
-    { workspaceId: app.workspaceId, applicationId: app.id, expectedPolicyRevision: 0n, runtime: false },
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      environmentId: activeEnvironmentId,
+      expectedPolicyRevision: 0n,
+      runtime: false,
+    },
     { enabled: !blocked && can(app, "build:write") },
   );
+  const resolvedEnvId = activeEnvironmentId || policy.data?.summary?.environmentId || "";
+  const environmentsQuery = useRPC(
+    InventoryService.method.listEnvironments,
+    {},
+    { enabled: !blocked && can(app, "build:write") },
+  );
+  const targetEnv = useMemo(() => {
+    const envs = environmentsQuery.data?.environments ?? [];
+    if (resolvedEnvId) return envs.find((item) => item.id === resolvedEnvId);
+    if (activeEnvironment?.environmentSlug) return envs.find((item) => item.slug === activeEnvironment.environmentSlug);
+    return undefined;
+  }, [environmentsQuery.data?.environments, resolvedEnvId, activeEnvironment?.environmentSlug]);
+  const targetRegistryId = targetEnv?.registryId ?? "";
+  const registryQuery = useRPC(
+    InventoryService.method.getRegistry,
+    { registryId: targetRegistryId },
+    { enabled: !blocked && Boolean(targetRegistryId) },
+  );
+  const targetRegistry = registryQuery.data?.registry;
   const snapshots = useRPC(
     SourceService.method.listSourceSnapshots,
     { workspaceId: app.workspaceId, applicationId: app.id, limit: 24, readyOnly: true },
@@ -402,6 +428,7 @@ export function NewBuildPage() {
   const [dockerfile, setDockerfile] = useState("");
   const [contextDir, setContextDir] = useState("");
   const [target, setTarget] = useState("");
+  const [disableCache, setDisableCache] = useState(false);
   const [autoDeploy, setAutoDeploy] = useState(can(app, "deployment:write"));
   const autoDeployTouched = useRef(false);
   const [previewing, setPreviewing] = useState(false);
@@ -464,6 +491,7 @@ export function NewBuildPage() {
       const execution = await platform.inventory.resolveExecution({
         workspaceId: app.workspaceId,
         applicationId: app.id,
+        environmentId: activeEnvironmentId,
         expectedPolicyRevision: 0n,
         runtime: false,
       });
@@ -478,6 +506,7 @@ export function NewBuildPage() {
           ...(dockerfile.trim() ? { dockerfile: dockerfile.trim() } : {}),
           ...(contextDir.trim() ? { context: contextDir.trim() } : {}),
           ...(target.trim() ? { target: target.trim() } : {}),
+          ...(disableCache ? { disableCache: true } : {}),
         },
         autoDeploy,
         runtimeConfigRevision: runtimeRevision,
@@ -536,7 +565,7 @@ export function NewBuildPage() {
     if (!config.isSuccess || !runtime.isSuccess || !policy.data?.summary?.ready) return;
     const confirmed = Boolean(runtime.data?.config?.revision && runtime.data.config.confirmed);
     if (autoDeploy && !confirmed) return;
-    const fingerprint = `${snapshotId.trim()}|${dockerfile.trim()}|${contextDir.trim()}|${target.trim()}|${autoDeploy}`;
+    const fingerprint = `${snapshotId.trim()}|${dockerfile.trim()}|${contextDir.trim()}|${target.trim()}|${autoDeploy}|${disableCache}|${activeEnvironmentId}`;
     if (autoPreviewKey.current === fingerprint) return;
     const timer = window.setTimeout(() => {
       autoPreviewKey.current = fingerprint;
@@ -552,6 +581,8 @@ export function NewBuildPage() {
     contextDir,
     target,
     autoDeploy,
+    disableCache,
+    activeEnvironmentId,
     config.isSuccess,
     runtime.isSuccess,
     runtime.data?.config?.revision,
@@ -700,6 +731,25 @@ export function NewBuildPage() {
 
             <div className="flex items-center justify-between gap-4 rounded-lg border bg-surface-subtle/60 p-3.5 text-sm">
               <div className="min-w-0">
+                <Label htmlFor="build-disable-cache" className="cursor-pointer font-medium">
+                  本次跳过构建缓存
+                </Label>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  强制忽略 BuildKit 缓存层重新构建（仅影响本次构建）。
+                </p>
+              </div>
+              <Switch
+                id="build-disable-cache"
+                checked={disableCache}
+                onCheckedChange={(checked) => {
+                  setDisableCache(checked);
+                  clearPreview();
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 rounded-lg border bg-surface-subtle/60 p-3.5 text-sm">
+              <div className="min-w-0">
                 <Label htmlFor="build-auto-deploy" className="cursor-pointer font-medium">
                   构建成功后尝试自动部署
                 </Label>
@@ -756,6 +806,24 @@ export function NewBuildPage() {
         {/* 右侧粘性预览与确认卡 */}
         <aside className="section space-y-4 lg:sticky lg:top-28 lg:col-span-5">
           <h3 className="section-title">执行资源与冻结确认</h3>
+          <div className="rounded-lg border bg-surface-subtle/50 px-3.5 py-2.5 text-xs" aria-label="目标镜像仓库">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground">目标镜像仓库（只读）</span>
+              {activeEnvironment?.environmentName && (
+                <Badge variant="outline" className="font-normal">
+                  环境：{activeEnvironment.environmentName}
+                </Badge>
+              )}
+            </div>
+            <p className="mt-1 break-all font-mono font-medium">
+              {targetRegistry
+                ? `${targetRegistry.name}${targetRegistry.url ? ` · ${targetRegistry.url}` : ""}`
+                : targetRegistryId || "由当前环境平台策略统一解析"}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              镜像仓库由全局管理员按环境统一绑定，单次构建不可覆盖。
+            </p>
+          </div>
           <QueryState query={policy}>
             {policy.data?.summary && (
               <Notice tone={policy.data.summary.ready ? "info" : "warning"}>
@@ -1430,6 +1498,7 @@ function GitSourceEditor({
   onSecretRevealed: (reveal: { secret: string; url: string }) => void;
 }) {
   const app = useApplication();
+  const { activeEnvironmentId } = useApplicationEnvironment();
   const client = useQueryClient();
   const navigate = useNavigate();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
@@ -1445,6 +1514,7 @@ function GitSourceEditor({
   const [token, setToken] = useState("");
   const [autoDeploy, setAutoDeploy] = useState(source?.autoDeploy ?? true);
   const [webhookEnabled, setWebhookEnabled] = useState(source?.webhookEnabled ?? true);
+  const [disableCache, setDisableCache] = useState(false);
   const [saving, setSaving] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [triggering, setTriggering] = useState(false);
@@ -1548,6 +1618,7 @@ function GitSourceEditor({
       const execution = await platform.inventory.resolveExecution({
         workspaceId: app.workspaceId,
         applicationId: app.id,
+        environmentId: activeEnvironmentId,
         expectedPolicyRevision: 0n,
         runtime: false,
       });
@@ -1563,6 +1634,7 @@ function GitSourceEditor({
         runtimeConfigRevision: runtimeRevision,
         expectedPolicyRevision: execution.summary.policyRevision,
         idempotencyKey: crypto.randomUUID(),
+        ...(disableCache ? { disableCache: true } : {}),
       });
       if (!response.build) throw new Error("未返回构建记录，请刷新构建记录确认。");
       await invalidateMethods(client, ["ListBuilds", "GetGitSource"]);
@@ -1765,19 +1837,31 @@ function GitSourceEditor({
             </Button>
           )}
           {source && canTriggerBuild && (
-            <Button type="button" variant="secondary" disabled={triggering} onClick={() => void triggerBuild()}>
-              {triggering ? (
-                <>
-                  <LoaderCircle className="animate-spin" />
-                  正在发起构建…
-                </>
-              ) : (
-                <>
-                  <GitBranch className="size-4" />
-                  从 Git 构建
-                </>
-              )}
-            </Button>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2 text-xs">
+                <Switch
+                  id="git-disable-cache"
+                  checked={disableCache}
+                  onCheckedChange={setDisableCache}
+                />
+                <Label htmlFor="git-disable-cache" className="cursor-pointer font-normal text-muted-foreground">
+                  本次跳过构建缓存
+                </Label>
+              </div>
+              <Button type="button" variant="secondary" disabled={triggering} onClick={() => void triggerBuild()}>
+                {triggering ? (
+                  <>
+                    <LoaderCircle className="animate-spin" />
+                    正在发起构建…
+                  </>
+                ) : (
+                  <>
+                    <GitBranch className="size-4" />
+                    从 Git 构建
+                  </>
+                )}
+              </Button>
+            </div>
           )}
           {source && !readOnly && (
             <ConfirmAction

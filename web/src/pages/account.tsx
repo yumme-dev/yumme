@@ -5,6 +5,8 @@ import { z } from "zod";
 import { IdentityService } from "../gen/platform/v1/identity_pb";
 import { ConnectionGuide } from "../components/connection-guide";
 import { ScopeSelector } from "../components/scope-selector";
+import { TotpSetupCard } from "../components/totp-setup";
+import { sessionOptions } from "../session";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
@@ -57,80 +59,87 @@ export function AccountPage({ credentials = false }: { credentials?: boolean }) 
       {credentials ? (
         <CredentialsPage />
       ) : (
-        <div className="grid items-start gap-6 xl:grid-cols-2">
-          <section className="section space-y-5">
-            <div>
-              <h2 className="section-title">账户资料</h2>
-              <p className="mt-1 text-sm text-muted-foreground">本地身份资料由实例管理，当前不支持修改用户名。</p>
-            </div>
-            <dl className="metadata">
+        <div className="space-y-6">
+          <div className="grid items-start gap-6 xl:grid-cols-2">
+            <section className="section space-y-5">
               <div>
-                <dt>用户名</dt>
-                <dd className="font-medium">{user.username}</dd>
+                <h2 className="section-title">账户资料</h2>
+                <p className="mt-1 text-sm text-muted-foreground">本地身份资料由实例管理，当前不支持修改用户名。</p>
               </div>
-              <div>
-                <dt>账户类型</dt>
-                <dd>{user.instanceAdmin ? "全局管理员" : "普通用户"}</dd>
-              </div>
-              <div>
-                <dt>账户 ID</dt>
-                <dd>
-                  <CopyableValue value={user.id} label="账户 ID" truncate={false} />
-                </dd>
-              </div>
-              <div>
-                <dt>状态</dt>
-                <dd>
-                  <StatusFromMeta meta={activeStatusMeta(user.status)} />
-                </dd>
-              </div>
-            </dl>
-          </section>
+              <dl className="metadata">
+                <div>
+                  <dt>用户名</dt>
+                  <dd className="font-medium">{user.username}</dd>
+                </div>
+                <div>
+                  <dt>账户类型</dt>
+                  <dd>{user.instanceAdmin ? "全局管理员" : "普通用户"}</dd>
+                </div>
+                <div>
+                  <dt>账户 ID</dt>
+                  <dd>
+                    <CopyableValue value={user.id} label="账户 ID" truncate={false} />
+                  </dd>
+                </div>
+                <div>
+                  <dt>状态</dt>
+                  <dd>
+                    <StatusFromMeta meta={activeStatusMeta(user.status)} />
+                  </dd>
+                </div>
+              </dl>
+            </section>
 
-          <section className="section space-y-5">
-            <div>
-              <h2 className="section-title">修改密码</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                修改成功后，现有会话与个人访问令牌将立即失效，需重新登录。
-              </p>
-            </div>
-            <DataForm
-              fields={[
-                {
-                  name: "oldPassword",
-                  label: "当前密码",
-                  type: "password",
-                  required: true,
-                  schema: z.string().min(1, "请填写当前密码。"),
-                  autoComplete: "current-password",
-                },
-                {
-                  name: "newPassword",
-                  label: "新密码",
-                  type: "password",
-                  required: true,
-                  schema: passwordSchema,
-                  hint: "12～128 个字节。",
-                  autoComplete: "new-password",
-                },
-                {
-                  name: "confirm",
-                  label: "确认新密码",
-                  type: "password",
-                  required: true,
-                  schema: z.string().min(1, "请再次输入新密码以确认。"),
-                  autoComplete: "new-password",
-                },
-              ]}
-              submitLabel="更新密码并重新登录"
-              onSubmit={async (values) => {
-                await platform.identity.changePassword(values);
-                await client.cancelQueries();
-                client.clear();
-                window.location.assign("/login");
-              }}
-            />
-          </section>
+            <section className="section space-y-5">
+              <div>
+                <h2 className="section-title">修改密码</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  修改成功后，现有会话与个人访问令牌将立即失效，需重新登录。
+                </p>
+              </div>
+              <DataForm
+                fields={[
+                  {
+                    name: "oldPassword",
+                    label: "当前密码",
+                    type: "password",
+                    required: true,
+                    schema: z.string().min(1, "请填写当前密码。"),
+                    autoComplete: "current-password",
+                  },
+                  {
+                    name: "newPassword",
+                    label: "新密码",
+                    type: "password",
+                    required: true,
+                    schema: passwordSchema,
+                    hint: "12～128 个字节。",
+                    autoComplete: "new-password",
+                  },
+                  {
+                    name: "confirm",
+                    label: "确认新密码",
+                    type: "password",
+                    required: true,
+                    schema: z.string().min(1, "请再次输入新密码以确认。"),
+                    autoComplete: "new-password",
+                  },
+                ]}
+                submitLabel="更新密码并重新登录"
+                onSubmit={async (values) => {
+                  await platform.identity.changePassword(values);
+                  await client.cancelQueries();
+                  client.clear();
+                  window.location.assign("/login");
+                }}
+              />
+            </section>
+          </div>
+          <TotpSetupCard
+            enabled={Boolean(user.totpEnabled)}
+            username={user.username}
+            onChanged={() => void client.invalidateQueries({ queryKey: sessionOptions.queryKey })}
+          />
         </div>
       )}
     </AccountLayout>
