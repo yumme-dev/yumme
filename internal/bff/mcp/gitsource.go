@@ -25,6 +25,7 @@ type gitSourceSaveInput struct {
 }
 
 type gitBuildTriggerInput struct {
+	DisableCache bool `json:"disableCache,omitempty"`
 	appTarget
 	Branch                 string `json:"branch,omitempty" jsonschema:"可选分支覆盖；省略时使用已保存分支"`
 	CommitSHA              string `json:"commitSha,omitempty" jsonschema:"可选提交 SHA 钉住"`
@@ -110,7 +111,7 @@ func registerGitSourceTools(server *sdk.Server, s scope) {
 			branch = source.Branch
 		}
 		v, err := s.services.Builds.CreateGitBuild(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, build.GitBuildInput{
-			RepoURL: source.RepoURL, Branch: branch, CommitSHA: in.CommitSHA,
+			RepoURL: source.RepoURL, Branch: branch, CommitSHA: in.CommitSHA, DisableCache: in.DisableCache,
 			AutoDeploy: in.AutoDeploy, RuntimeConfigRevision: in.RuntimeConfigRevision,
 			ExpectedPolicyRevision: in.ExpectedPolicyRevision, IdempotencyKey: in.IdempotencyKey,
 		})

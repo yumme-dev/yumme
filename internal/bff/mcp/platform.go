@@ -68,11 +68,19 @@ type workerCertRevokeInput struct {
 	Serial string `json:"serial" jsonschema:"Worker 证书序列号"`
 }
 
+type nodeMetricsInput struct {
+	ClusterID   string `json:"clusterId"`
+	MachineName string `json:"machineName,omitempty"`
+	Window      string `json:"window,omitempty"`
+}
+
 type registryIDInput struct {
 	RegistryID string `json:"registryId"`
 }
 
 type registryCreateInput struct {
+	Provider         string `json:"provider,omitempty"`
+	CacheMode        string `json:"cacheMode,omitempty"`
 	Name             string `json:"name"`
 	URL              string `json:"url"`
 	RepositoryPrefix string `json:"repositoryPrefix,omitempty"`
@@ -81,6 +89,8 @@ type registryCreateInput struct {
 }
 
 type registryUpdateInput struct {
+	Provider         string  `json:"provider,omitempty"`
+	CacheMode        string  `json:"cacheMode,omitempty"`
 	RegistryID       string  `json:"registryId"`
 	Name             string  `json:"name"`
 	URL              string  `json:"url"`
@@ -89,6 +99,11 @@ type registryUpdateInput struct {
 	ExpectedRevision int64   `json:"expectedRevision"`
 	Username         *string `json:"username,omitempty"`
 	Password         *string `json:"password,omitempty"`
+}
+
+type registryDeleteInput struct {
+	RegistryID       string `json:"registryId"`
+	ExpectedRevision int64  `json:"expectedRevision"`
 }
 
 type registryVerifyInput struct {
@@ -390,7 +405,7 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 		})
 		typedTool(server, "platform_registry_create", "创建输出镜像仓库配置（仅全局管理员）。", annotations(false, false, false, false), func(ctx context.Context, in registryCreateInput) (any, *sdk.CallToolResult) {
 			out, err := s.services.Inventory.CreateRegistry(ctx, s.caller(ctx), inventory.RegistryInput{
-				Name: in.Name, URL: in.URL, RepositoryPrefix: in.RepositoryPrefix, Username: in.Username, Password: in.Password,
+				Name: in.Name, URL: in.URL, RepositoryPrefix: in.RepositoryPrefix, Username: in.Username, Password: in.Password, Provider: in.Provider, CacheMode: in.CacheMode,
 			})
 			if err != nil {
 				return nil, failure(err)
@@ -402,9 +417,31 @@ func registerPlatformTools(server *sdk.Server, s scope) {
 				return nil, toolError("INVALID_ARGUMENT", "仓库 ID 或版本号无效")
 			}
 			out, err := s.services.Inventory.UpdateRegistry(ctx, s.caller(ctx), in.RegistryID, inventory.UpdateRegistryInput{
-				Name: in.Name, URL: in.URL, RepositoryPrefix: in.RepositoryPrefix, Status: in.Status,
+				Name: in.Name, URL: in.URL, RepositoryPrefix: in.RepositoryPrefix, Status: in.Status, Provider: in.Provider, CacheMode: in.CacheMode,
 				ExpectedRevision: in.ExpectedRevision, Username: in.Username, Password: in.Password,
 			})
+			if err != nil {
+				return nil, failure(err)
+			}
+			return out, nil
+		})
+		typedTool(server, "platform_registry_delete", "Delete a registry.", annotations(false, true, true, false), func(ctx context.Context, in registryDeleteInput) (any, *sdk.CallToolResult) {
+			if !validID(in.RegistryID) || in.ExpectedRevision < 1 {
+				return nil, toolError("INVALID_ARGUMENT", "Invalid registry ID or revision")
+			}
+			if err := s.services.Inventory.DeleteRegistry(ctx, s.caller(ctx), in.RegistryID, in.ExpectedRevision); err != nil {
+				return nil, failure(err)
+			}
+			return map[string]bool{"deleted": true}, nil
+		})
+		typedTool(server, "platform_cluster_node_metrics", "Query cluster node metrics.", annotations(true, false, true, false), func(ctx context.Context, in nodeMetricsInput) (any, *sdk.CallToolResult) {
+			if !validID(in.ClusterID) {
+				return nil, toolError("INVALID_ARGUMENT", "Invalid cluster ID")
+			}
+			if s.services.NodeMetrics == nil {
+				return nil, toolError("UNAVAILABLE", "Node metrics unavailable")
+			}
+			out, err := s.services.Inventory.QueryClusterNodeMetrics(ctx, s.caller(ctx), s.services.NodeMetrics, in.ClusterID, in.MachineName, in.Window)
 			if err != nil {
 				return nil, failure(err)
 			}

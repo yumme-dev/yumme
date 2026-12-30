@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"strings"
@@ -22,11 +23,15 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/domains/oauth"
 	runtimeconfigdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/domains/sharedvar"
 	"github.com/yumme-dev/yumme/internal/domains/source"
+	"github.com/yumme-dev/yumme/internal/domains/storage"
 	"github.com/yumme-dev/yumme/internal/infra/sourcearchive"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
+	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/authscope"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 )
 
@@ -387,6 +392,23 @@ func TestMCPAllRemainingToolsWithFakes(t *testing.T) {
 	registered := map[string]bool{}
 	for _, tool := range list.Tools {
 		registered[tool.Name] = true
+		lower := strings.ToLower(tool.Name)
+		for _, forbidden := range []string{"totp", "reset_totp", "connection_reveal", "reveal_application_connection"} {
+			if strings.Contains(lower, forbidden) {
+				t.Errorf("forbidden tool: %s", tool.Name)
+			}
+		}
+		if tool.Name == "build_create" || tool.Name == "build_retry" || tool.Name == "git_build_trigger" {
+			data, err := json.Marshal(tool.InputSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lowerSchema := strings.ToLower(string(data))
+			if strings.Contains(lowerSchema, "registryid") || strings.Contains(lowerSchema, "registry_id") {
+				t.Errorf("registry override in %s schema: %s", tool.Name, data)
+			}
+		}
+
 	}
 	for _, name := range []string{
 		// Browser/account security redlines.
@@ -696,5 +718,210 @@ func TestMCPBackupToolsCoverage(t *testing.T) {
 		if !res.IsError {
 			t.Fatalf("%s expected domain error on missing/unsupported deployment, got %s", tc.tool, contentJSON(t, res))
 		}
+	}
+}
+
+func (f *fakeDeployments) TriggerCronJob(context.Context, authorization.Principal, string, string, string, string, string) (deployment.Operation, error) {
+	return deployment.Operation{}, nil
+}
+func (f *fakeInventory) DeleteRegistry(context.Context, authorization.Principal, string, int64) error {
+	return nil
+}
+func (f *fakeInventory) QueryClusterNodeMetrics(context.Context, authorization.Principal, victoria.NodeMetricStore, string, string, string) ([]victoria.NodeMetricSample, error) {
+	return nil, nil
+}
+
+type fakeStorageTargets struct{}
+
+func (*fakeStorageTargets) List(context.Context, authorization.Principal) ([]storage.Target, error) {
+	return []storage.Target{{ID: "12", AccessKeyHint: "...1234"}}, nil
+}
+func (*fakeStorageTargets) Get(context.Context, authorization.Principal, string) (storage.Target, error) {
+	return storage.Target{ID: "12"}, nil
+}
+func (*fakeStorageTargets) Create(context.Context, authorization.Principal, storage.CreateInput) (storage.Target, error) {
+	return storage.Target{ID: "12"}, nil
+}
+func (*fakeStorageTargets) Update(context.Context, authorization.Principal, string, storage.UpdateInput) (storage.Target, error) {
+	return storage.Target{ID: "12"}, nil
+}
+func (*fakeStorageTargets) Delete(context.Context, authorization.Principal, string, int64) error {
+	return nil
+}
+func (*fakeStorageTargets) Test(context.Context, authorization.Principal, storage.TestInput) (storage.TestResult, error) {
+	return storage.TestResult{OK: true}, nil
+}
+
+type fakeSharedVariables struct{}
+
+func (*fakeSharedVariables) List(context.Context, authorization.Principal, string, string, string) ([]sharedvar.VariableView, error) {
+	return []sharedvar.VariableView{{Sensitive: true, Value: "secret-value"}}, nil
+}
+func (*fakeSharedVariables) Upsert(context.Context, authorization.Principal, sharedvar.UpsertInput) (sharedvar.VariableView, error) {
+	return sharedvar.VariableView{Sensitive: true, Value: "secret-value"}, nil
+}
+func (*fakeSharedVariables) Delete(context.Context, authorization.Principal, string, string, string, int64) error {
+	return nil
+}
+func (*fakeSharedVariables) PreviewResolvedVariables(context.Context, authorization.Principal, string, string, string, string) (sharedvar.PreviewView, error) {
+	return sharedvar.PreviewView{Items: []sharedvar.PreviewItem{{Sensitive: true, PlainValue: "secret-value"}}}, nil
+}
+
+func TestNewMCPToolsAndMasking(t *testing.T) {
+	auth := func(_ context.Context, _, audience string) (authorization.Principal, error) {
+		return authorization.Principal{UserID: "101", AuthVersion: 1, InstanceAdmin: true, TokenID: "9001", Scopes: authscope.AllBusinessScopes(), Audience: audience}, nil
+	}
+	handler, err := NewHTTPHandler(Config{PublicBaseURL: "https://public.example", AuthenticatePAT: auth}, Services{StorageTargets: &fakeStorageTargets{}, SharedVariables: &fakeSharedVariables{}, Inventory: &fakeInventory{}, Deployments: &fakeDeployments{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	session := connectClient(t, ts.URL+ResourcePath, "ym_pat_test")
+	cases := []struct {
+		name string
+		args map[string]any
+	}{
+		{"storage_target_list", map[string]any{}}, {"storage_target_get", map[string]any{"storageTargetId": "12"}},
+		{"storage_target_create", map[string]any{"name": "a", "provider": "S3", "endpoint": "https://example.com", "bucket": "b", "accessKey": "secret-value", "secretKey": "secret-value"}},
+		{"storage_target_update", map[string]any{"storageTargetId": "12", "name": "a", "endpoint": "https://example.com", "bucket": "b", "status": "ACTIVE", "expectedRevision": 1, "secretKey": "secret-value"}},
+		{"storage_target_delete", map[string]any{"storageTargetId": "12", "expectedRevision": 1}}, {"storage_target_test", map[string]any{"storageTargetId": "12"}},
+		{"shared_variable_list", map[string]any{"scopeType": "INSTANCE"}}, {"shared_variable_upsert", map[string]any{"scopeType": "INSTANCE", "name": "A", "sensitive": true, "value": "secret-value"}},
+		{"shared_variable_delete", map[string]any{"scopeType": "INSTANCE", "variableId": "12", "expectedRevision": 1}}, {"shared_variable_preview", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a"}},
+		{"platform_registry_delete", map[string]any{"registryId": "12", "expectedRevision": 1}}, {"deployment_cron_trigger", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "idempotencyKey": "abc"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := call(t, session, tc.name, tc.args)
+			body := contentJSON(t, res)
+			if res.IsError || strings.Contains(body, "secret-value") {
+				t.Fatalf("unexpected response: %s", body)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{{"storage_target_get", map[string]any{"storageTargetId": "!"}}, {"shared_variable_delete", map[string]any{"scopeType": "INSTANCE", "variableId": "12", "expectedRevision": 0}}, {"platform_cluster_node_metrics", map[string]any{"clusterId": "12"}}} {
+		if res := call(t, session, tc.name, tc.args); !res.IsError {
+			t.Errorf("%s should fail", tc.name)
+		}
+	}
+}
+
+type metricsInventory struct{ *fakeInventory }
+
+func (f *metricsInventory) QueryClusterNodeMetrics(ctx context.Context, _ authorization.Principal, store victoria.NodeMetricStore, cluster, machine, window string) ([]victoria.NodeMetricSample, error) {
+	return store.QueryNodeMetrics(ctx, victoria.NodeMetricQuery{ClusterID: cluster, MachineName: machine})
+}
+
+func TestMCPBoundaryGuardsAndOptions(t *testing.T) {
+	auth := func(_ context.Context, _, audience string) (authorization.Principal, error) {
+		return authorization.Principal{UserID: "101", AuthVersion: 1, InstanceAdmin: true, TokenID: "9001", Scopes: authscope.AllBusinessScopes(), Audience: audience}, nil
+	}
+	store := victoria.NewMemoryStore(10)
+	if err := store.WriteNodeMetric(context.Background(), victoria.NodeMetricSample{ClusterID: "12", MachineUID: "node-uid", MachineName: "node-one", SampledAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	db := testkit.OpenDatabase(t)
+	for _, row := range []any{&model.User{ID: "101", Username: "boundary-root", PasswordHash: "hash", InstanceAdmin: true}, &model.AccessToken{ID: "9001", UserID: "101", Name: "boundary", TokenHash: strings.Repeat("f", 64), AuthVersion: 1, Scopes: authscope.AllBusinessScopes(), ExpiresAt: time.Now().Add(time.Hour)}, &model.Workspace{ID: "201", Name: "Boundary", Slug: "boundary"}, &model.Application{ID: "301", WorkspaceID: "201", Name: "database", DeployMode: "TEMPLATE", TemplateID: "postgres"}} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	access, err := authorization.NewAccess(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := security.NewSecretBox(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := catalogdomain.NewService(db, access)
+	if err := catalog.SeedBuiltins(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	inventoryService := inventory.NewService(db, access, box)
+	principal := authorization.Principal{UserID: "101", AuthVersion: 1}
+	cluster, err := inventoryService.CreateCluster(context.Background(), principal, inventory.ClusterInput{Name: "cluster", WorkerID: "worker", Capacity: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := inventoryService.CreateRegistry(context.Background(), principal, inventory.RegistryInput{Name: "registry", URL: "https://registry.example.com", RepositoryPrefix: "tenant", Username: "robot", Password: "password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = inventoryService.CreateEnvironment(context.Background(), principal, inventory.CreateEnvironmentInput{Slug: "prod", Name: "prod", ClusterIDs: []string{cluster.ID}, DefaultClusterID: cluster.ID, BuildClusterID: cluster.ID, RegistryID: registry.ID, BaseDomain: "apps.example.com", ResourceDefault: inventory.Resources{CPUMillis: 100, MemoryMiB: 128}, ResourceLimits: inventory.Resources{CPUMillis: 2000, MemoryMiB: 2048}, IsDefault: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.SeedDeployments(t, db)
+	dep := testkit.DeploymentID(t, db, "301", "", "default")
+	testkit.SeedServingDatabase(t, db, dep)
+	if err := db.Exec(`INSERT INTO storage_targets (id,name,provider,endpoint,bucket,encrypted_credentials,encryption_mode,status) VALUES (?,?,?,?,?,?,?,?)`, "401", "external", "S3", "https://s3.example.com", "bucket-one", "ENC(v1."+strings.Repeat("A", 40)+")", "OPTIONAL", "ACTIVE").Error; err != nil {
+		t.Fatal(err)
+	}
+	configService := runtimeconfigdomain.NewService(db, access, box)
+	backups, err := backupdomain.NewService(backupdomain.Config{DB: db, Access: access, Catalog: catalog, RuntimeConfigs: configService, Store: testkit.NewMemoryObjectStore(), Box: box})
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs := &fakeConfig{}
+	handler, err := NewHTTPHandler(Config{PublicBaseURL: "https://public.example", AuthenticatePAT: auth}, Services{Inventory: &metricsInventory{&fakeInventory{}}, NodeMetrics: store, RuntimeConfigs: configs, Backups: backups})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	session := connectClient(t, ts.URL+ResourcePath, "ym_pat_test")
+	list, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range list.Tools {
+		if strings.HasPrefix(tool.Name, "storage_target_") || strings.HasPrefix(tool.Name, "shared_variable_") || tool.Name == "deployment_cron_trigger" {
+			t.Errorf("unexpected tool %s", tool.Name)
+		}
+	}
+	policy := call(t, session, "backup_policy_save", map[string]any{"workspaceId": "201", "applicationId": "301", "deploymentId": dep, "enabled": false, "cronExpr": "0 2 * * *", "retentionCount": 1, "storageTargetId": "401", "encryptBackups": true})
+	if policy.IsError {
+		t.Fatalf("policy: %s", contentJSON(t, policy))
+	}
+	created := call(t, session, "backup_create", map[string]any{"workspaceId": "201", "applicationId": "301", "deploymentId": dep, "storageTargetId": "401", "encryptBackups": true})
+	if created.IsError {
+		t.Fatalf("backup: %s", contentJSON(t, created))
+	}
+	for _, table := range []string{"database_backup_policies", "database_backups"} {
+		var row struct {
+			StorageTargetID string
+			EncryptBackups  bool
+			IsEncrypted     bool
+		}
+		if err := db.Table(table).Select("*").Take(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if row.StorageTargetID != "401" || (table == "database_backup_policies" && !row.EncryptBackups) || (table == "database_backups" && !row.IsEncrypted) {
+			t.Fatalf("%s options: %+v", table, row)
+		}
+	}
+	result := call(t, session, "platform_cluster_node_metrics", map[string]any{"clusterId": "12"})
+	if result.IsError || !strings.Contains(contentJSON(t, result), "node-one") {
+		t.Fatalf("metrics: %s", contentJSON(t, result))
+	}
+	result = call(t, session, "platform_cluster_node_metrics", map[string]any{"clusterId": "bad id!"})
+	if !result.IsError || !strings.Contains(contentJSON(t, result), "INVALID_ARGUMENT") {
+		t.Fatalf("invalid metrics: %s", contentJSON(t, result))
+	}
+	cfg := runtimeconfig.DefaultInput()
+	cfg.Type = "CRONJOB"
+	cfg.Cron = &runtimeconfig.CronSchedule{Schedule: "*/5 * * * *"}
+	cfg.IdempotencyKey = "cron-test"
+	result = call(t, session, "runtime_config_save", map[string]any{"workspaceId": "ws_a", "applicationId": "app_a", "config": cfg})
+	if result.IsError {
+		t.Fatalf("cron save: %s", contentJSON(t, result))
+	}
+	saved := configs.saved["env_prod::cron-test"]
+	if saved.Type != "CRONJOB" || saved.Cron == nil || saved.Cron.Schedule != "*/5 * * * *" {
+		t.Fatalf("cron not forwarded: %+v", saved)
 	}
 }

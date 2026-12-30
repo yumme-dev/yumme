@@ -170,6 +170,12 @@ func newServer(s scope) *sdk.Server {
 	if s.services.Backups != nil {
 		registerBackupTools(server, s)
 	}
+	if s.services.StorageTargets != nil {
+		registerStorageTools(server, s)
+	}
+	if s.services.SharedVariables != nil {
+		registerSharedVariableTools(server, s)
+	}
 	if s.services.Notifications != nil {
 		registerNotificationTools(server, s)
 	}
