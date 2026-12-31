@@ -21,6 +21,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/gorilla/websocket"
+	"github.com/redis/go-redis/v9"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
 	"github.com/yumme-dev/yumme/internal/domains/enrollment"
@@ -31,6 +32,31 @@ import (
 	"github.com/yumme-dev/yumme/internal/transport/workerclient"
 	"github.com/yumme-dev/yumme/internal/transport/workergateway"
 )
+
+type w2cRedisWriteHook struct {
+	mu     sync.Mutex
+	writes map[string][]string
+}
+
+func (h *w2cRedisWriteHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (h *w2cRedisWriteHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (h *w2cRedisWriteHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
+		args := cmd.Args()
+		if err == nil && len(args) >= 5 && cmd.Name() == "eval" && strings.Contains(fmt.Sprint(args[1]), "XADD") {
+			key := fmt.Sprint(args[3])
+			if strings.HasPrefix(key, "yumme:tunnel:c2w:") || strings.HasPrefix(key, "yumme:tunnel:w2c:") {
+				h.mu.Lock()
+				h.writes[key] = append(h.writes[key], fmt.Sprint(args[5:]))
+				h.mu.Unlock()
+			}
+		}
+		return err
+	}
+}
 
 type w2cNoopExecutor struct{}
 
@@ -88,6 +114,8 @@ func w2cWait(t *testing.T, condition func() bool) {
 }
 func TestTunnelTwoReplicaWorkerClientEndToEnd(t *testing.T) {
 	b := openV040Bootstrap(t, true, nil)
+	hook := &w2cRedisWriteHook{writes: make(map[string][]string)}
+	b.product.ownedRedis.AddHook(hook)
 	cluster := seedExecutionFixture(t, b.fixture(), true)
 	insertRuntimeStatePlacement(t, b.fixture(), cluster)
 	ctx := context.Background()
@@ -198,17 +226,33 @@ func TestTunnelTwoReplicaWorkerClientEndToEnd(t *testing.T) {
 	if err != nil || !bytes.Equal(frame.Payload, payload) {
 		t.Fatalf("frame=%v error=%v", frame, err)
 	}
-	entries, err := b.product.ownedRedis.XRange(ctx, "yumme:tunnel:c2w:"+id, "-", "+").Result()
-	if err != nil || len(entries) == 0 {
-		t.Fatalf("missing relay entries: %v", err)
-	}
-	for _, entry := range entries {
-		for _, v := range entry.Values {
-			if strings.Contains(fmt.Sprint(v), string(payload)) {
-				t.Fatal("relay stored plaintext")
+	c2wKey := "yumme:tunnel:c2w:" + id
+	w2cKey := "yumme:tunnel:w2c:" + id
+	w2cWait(t, func() bool {
+		hook.mu.Lock()
+		defer hook.mu.Unlock()
+		return len(hook.writes[c2wKey]) > 0 && len(hook.writes[w2cKey]) > 0
+	})
+	hook.mu.Lock()
+	for _, key := range []string{c2wKey, w2cKey} {
+		writes := hook.writes[key]
+		if len(writes) == 0 {
+			hook.mu.Unlock()
+			t.Fatalf("missing encrypted relay writes for %s", key)
+		}
+		for _, write := range writes {
+			if strings.Contains(write, string(payload)) {
+				hook.mu.Unlock()
+				t.Fatalf("relay stored plaintext in %s", key)
 			}
 		}
 	}
+	hook.mu.Unlock()
+	w2cWait(t, func() bool {
+		c2w, c2wErr := b.product.ownedRedis.XLen(ctx, c2wKey).Result()
+		w2c, w2cErr := b.product.ownedRedis.XLen(ctx, w2cKey).Result()
+		return c2wErr == nil && w2cErr == nil && c2w == 0 && w2c == 0
+	})
 	w2cWait(t, func() bool {
 		var n int64
 		b.product.DB.Table("audit_events").Where("action = ? AND application_id = ?", "tunnel.opened", b.app).Count(&n)
@@ -222,6 +266,10 @@ func TestTunnelTwoReplicaWorkerClientEndToEnd(t *testing.T) {
 	if _, _, err = conn.ReadMessage(); err == nil {
 		t.Fatal("disconnect did not close tunnel")
 	}
+	w2cWait(t, func() bool {
+		n, err := b.product.ownedRedis.Exists(ctx, c2wKey, c2wKey+":bytes", w2cKey, w2cKey+":bytes", "yumme:tunnel:key:"+id).Result()
+		return err == nil && n == 0
+	})
 	w2cWait(t, func() bool {
 		var n int64
 		b.product.DB.Table("audit_events").Where("action = ? AND application_id = ?", "tunnel.closed", b.app).Count(&n)
