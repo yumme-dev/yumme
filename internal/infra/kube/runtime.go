@@ -336,6 +336,9 @@ type releaseConfigObjects struct {
 // Kubernetes单个Secret/ConfigMap有1MiB上限；提前拒绝而不是在变更一半后失败。
 func (a *Adapter) releaseConfig(c RuntimeChange, m runtimeconfig.Materialized, ns string) (releaseConfigObjects, error) {
 	cfg := releaseConfigObjects{}
+	if err := runtimeconfig.ValidateMaterialized(m); err != nil {
+		return cfg, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
 	v := m.View
 	name := DeployedNameForRelease(c.Release)
 	configName := name + "-" + shortHash(c.Release.ID)[:12]
@@ -378,20 +381,6 @@ func (a *Adapter) releaseConfig(c RuntimeChange, m runtimeconfig.Materialized, n
 	}
 	if len(cm.Data) > 0 {
 		cfg.configMap = cm
-	}
-	size := 0
-	for k, val := range secret.Data {
-		size += len(k) + len(val)
-	}
-	if size > 900<<10 {
-		return cfg, fmt.Errorf("%w: Secret配置过大", ErrInvalid)
-	}
-	size = 0
-	for k, val := range cm.Data {
-		size += len(k) + len(val)
-	}
-	if size > 900<<10 {
-		return cfg, fmt.Errorf("%w: ConfigMap配置过大", ErrInvalid)
 	}
 	return cfg, nil
 }

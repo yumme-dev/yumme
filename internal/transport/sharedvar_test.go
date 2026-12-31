@@ -139,6 +139,23 @@ func TestSharedVariableRPCListUpsertDelete(t *testing.T) {
 		t.Fatalf("空白名单默认 = %+v", workspaceSecret.Msg.Variable)
 	}
 
+	preserved, err := alice.UpsertSharedVariable(ctx, connect.NewRequest(&platformv1.UpsertSharedVariableRequest{ScopeType: "WORKSPACE", ScopeId: "201", Name: "API_KEY", Description: "updated", ExpectedRevision: 1}))
+	if err != nil || !preserved.Msg.Variable.Sensitive || !preserved.Msg.Variable.HasValue {
+		t.Fatalf("omitted sensitivity: %v", err)
+	}
+	if _, err := alice.UpsertSharedVariable(ctx, connect.NewRequest(&platformv1.UpsertSharedVariableRequest{ScopeType: "WORKSPACE", ScopeId: "201", Name: "API_KEY", Sensitive: ptrBool(false), ExpectedRevision: 2})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("downgrade without value: %v", err)
+	}
+	empty := ""
+	downgraded, err := alice.UpsertSharedVariable(ctx, connect.NewRequest(&platformv1.UpsertSharedVariableRequest{ScopeType: "WORKSPACE", ScopeId: "201", Name: "API_KEY", Sensitive: ptrBool(false), Value: &empty, ExpectedRevision: 2}))
+	if err != nil || downgraded.Msg.Variable.Sensitive {
+		t.Fatalf("downgrade with value: %v", err)
+	}
+	workspaceSecret, err = alice.UpsertSharedVariable(ctx, connect.NewRequest(&platformv1.UpsertSharedVariableRequest{ScopeType: "WORKSPACE", ScopeId: "201", Name: "API_KEY", Sensitive: ptrBool(true), Value: &secret, ExpectedRevision: 3}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// Listing hides sensitive plaintext on every read path.
 	for _, client := range []platformv1connect.SharedVariableServiceClient{admin, alice} {
 		list, err := client.ListSharedVariables(ctx, connect.NewRequest(&platformv1.ListSharedVariablesRequest{ScopeType: "WORKSPACE", ScopeId: "201"}))
@@ -173,10 +190,10 @@ func TestSharedVariableRPCListUpsertDelete(t *testing.T) {
 	if _, err := alice.DeleteSharedVariable(ctx, connect.NewRequest(&platformv1.DeleteSharedVariableRequest{VariableId: variable.Id, ScopeType: "INSTANCE", ScopeId: "0", ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("空间管理员删除全局变量: %v", err)
 	}
-	if _, err := alice.DeleteSharedVariable(ctx, connect.NewRequest(&platformv1.DeleteSharedVariableRequest{VariableId: workspaceSecret.Msg.Variable.Id, ScopeType: "WORKSPACE", ScopeId: "201", ExpectedRevision: 1})); err != nil {
+	if _, err := alice.DeleteSharedVariable(ctx, connect.NewRequest(&platformv1.DeleteSharedVariableRequest{VariableId: workspaceSecret.Msg.Variable.Id, ScopeType: "WORKSPACE", ScopeId: "201", ExpectedRevision: 4})); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if _, err := alice.DeleteSharedVariable(ctx, connect.NewRequest(&platformv1.DeleteSharedVariableRequest{VariableId: workspaceSecret.Msg.Variable.Id, ScopeType: "WORKSPACE", ScopeId: "201", ExpectedRevision: 1})); connect.CodeOf(err) != connect.CodeNotFound {
+	if _, err := alice.DeleteSharedVariable(ctx, connect.NewRequest(&platformv1.DeleteSharedVariableRequest{VariableId: workspaceSecret.Msg.Variable.Id, ScopeType: "WORKSPACE", ScopeId: "201", ExpectedRevision: 4})); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("重复删除: %v", err)
 	}
 }

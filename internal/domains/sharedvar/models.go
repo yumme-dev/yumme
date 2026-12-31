@@ -109,17 +109,18 @@ type VariableView struct {
 // (scope_type, scope_id, environment_id, name). Value is write-only: unset
 // (nil) keeps the stored value on update; set (including empty) replaces it.
 type UpsertInput struct {
-	VariableID        string
-	ScopeType         string
-	ScopeID           string
-	EnvironmentID     string
-	Name              string
-	Sensitive         bool
-	Value             *string
-	ConsumerScopeMode string
-	AllowedTargetIDs  []string
-	Description       string
-	ExpectedRevision  int64
+	VariableID          string
+	ScopeType           string
+	ScopeID             string
+	EnvironmentID       string
+	Name                string
+	Sensitive           bool
+	PreserveSensitivity bool
+	Value               *string
+	ConsumerScopeMode   string
+	AllowedTargetIDs    []string
+	Description         string
+	ExpectedRevision    int64
 }
 
 // PreviewItem is one row of the deterministic preview output. Shadowed

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -395,7 +396,7 @@ func TestCrossAppSensitiveReferenceRequiresTargetSecretWrite(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(rejected.Errors) == 0 || !strings.Contains(strings.Join(rejected.Errors, ";"), "无权引用应用 sidecar 的敏感变量") {
+	if len(rejected.Errors) == 0 || !strings.Contains(strings.Join(rejected.Errors, ";"), "引用的应用不可用") {
 		t.Fatalf("缺 SecretWrite 必须拒绝: %#v", rejected.Errors)
 	}
 	if _, ok := rejected.Variables["STOLEN"]; ok {
@@ -437,4 +438,63 @@ func TestCrossAppSensitiveReferenceRequiresTargetSecretWrite(t *testing.T) {
 	if strings.Contains(string(blob), "target-s3cret") {
 		t.Fatalf("预览泄漏明文: %s", blob)
 	}
+}
+
+func TestReferenceMissingAndUnauthorizedAreIdentical(t *testing.T) {
+	db, service, _, _, _, bob := resolveFixture(t)
+	for _, reference := range []string{"${{sidecar.KEY}}", "${{sidecar:default.KEY}}"} {
+		opts := sharedvar.ResolveOptions{WorkspaceID: spaceAID, ApplicationID: appA1ID, EnvironmentID: envProdID, DeploymentName: "default", AppVariables: map[string]string{"REF": reference}, Principal: &bob}
+		unauthorized, err := service.ResolveForDeploymentSlot(db, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("UPDATE applications SET status = ? WHERE id = ?", "ARCHIVED", appA2ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		missing, err := service.ResolveForDeploymentSlot(db, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("UPDATE applications SET status = ? WHERE id = ?", "ACTIVE", appA2ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		a, _ := json.Marshal(unauthorized)
+		b, _ := json.Marshal(missing)
+		if string(a) != string(b) || len(unauthorized.Errors) == 0 {
+			t.Fatalf("different results: %s vs %s", a, b)
+		}
+	}
+}
+
+func TestReferenceDepthAndExpansionBudgetsBothPaths(t *testing.T) {
+	db, service, rt, _, alice, _ := resolveFixture(t)
+	check := func(variables []libruntimeconfig.VariableInput, marker string) {
+		t.Helper()
+		saveSlotVariables(t, db, rt, alice, spaceAID, appA1ID, variables)
+		preview, err := service.PreviewResolvedVariables(context.Background(), alice, spaceAID, appA1ID, envProdID, "default")
+		if err != nil || !strings.Contains(strings.Join(preview.Errors, ";"), marker) {
+			t.Fatalf("preview: %#v %v", preview.Errors, err)
+		}
+		resolved, err := service.ResolveForDeploymentSlot(db, sharedvar.ResolveOptions{WorkspaceID: spaceAID, ApplicationID: appA1ID, EnvironmentID: envProdID, DeploymentName: "default", Principal: &alice})
+		if err != nil || !strings.Contains(strings.Join(resolved.Errors, ";"), marker) {
+			t.Fatalf("resolve: %#v %v", resolved.Errors, err)
+		}
+	}
+	for _, reverse := range []bool{false, true} {
+		vars := make([]libruntimeconfig.VariableInput, 7)
+		for i := range vars {
+			vars[i].Name = fmt.Sprintf("D%d", i)
+			next := i + 1
+			if reverse {
+				next = i - 1
+			}
+			if next < 0 || next >= len(vars) {
+				vars[i].Value = "end"
+			} else {
+				vars[i].Value = fmt.Sprintf("${{gateway.D%d}}", next)
+			}
+		}
+		check(vars, "引用嵌套超过")
+	}
+	check([]libruntimeconfig.VariableInput{{Name: "BASE", Value: strings.Repeat("x", 64<<10)}, {Name: "EXPANDED", Value: strings.Repeat("${{gateway.BASE}}", 15)}}, "引用展开值超过预算")
 }

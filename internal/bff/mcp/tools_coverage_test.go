@@ -752,12 +752,15 @@ func (*fakeStorageTargets) Test(context.Context, authorization.Principal, storag
 	return storage.TestResult{OK: true}, nil
 }
 
-type fakeSharedVariables struct{}
+type fakeSharedVariables struct{ inputs chan sharedvar.UpsertInput }
 
 func (*fakeSharedVariables) List(context.Context, authorization.Principal, string, string, string) ([]sharedvar.VariableView, error) {
 	return []sharedvar.VariableView{{Sensitive: true, Value: "secret-value"}}, nil
 }
-func (*fakeSharedVariables) Upsert(context.Context, authorization.Principal, sharedvar.UpsertInput) (sharedvar.VariableView, error) {
+func (f *fakeSharedVariables) Upsert(_ context.Context, _ authorization.Principal, in sharedvar.UpsertInput) (sharedvar.VariableView, error) {
+	if f.inputs != nil {
+		f.inputs <- in
+	}
 	return sharedvar.VariableView{Sensitive: true, Value: "secret-value"}, nil
 }
 func (*fakeSharedVariables) Delete(context.Context, authorization.Principal, string, string, string, int64) error {
@@ -805,6 +808,37 @@ func TestNewMCPToolsAndMasking(t *testing.T) {
 	}{{"storage_target_get", map[string]any{"storageTargetId": "!"}}, {"shared_variable_delete", map[string]any{"scopeType": "INSTANCE", "variableId": "12", "expectedRevision": 0}}, {"platform_cluster_node_metrics", map[string]any{"clusterId": "12"}}} {
 		if res := call(t, session, tc.name, tc.args); !res.IsError {
 			t.Errorf("%s should fail", tc.name)
+		}
+	}
+}
+
+func TestMCPSharedVariableSensitivityPresence(t *testing.T) {
+	auth := func(_ context.Context, _, audience string) (authorization.Principal, error) {
+		return authorization.Principal{UserID: "101", AuthVersion: 1, InstanceAdmin: true, TokenID: "9001", Scopes: authscope.AllBusinessScopes(), Audience: audience}, nil
+	}
+	fake := &fakeSharedVariables{inputs: make(chan sharedvar.UpsertInput, 3)}
+	handler, err := NewHTTPHandler(Config{PublicBaseURL: "https://public.example", AuthenticatePAT: auth}, Services{SharedVariables: fake})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	session := connectClient(t, ts.URL+ResourcePath, "ym_pat_test")
+	for _, tc := range []struct {
+		args                map[string]any
+		preserve, sensitive bool
+		value               *string
+	}{
+		{map[string]any{"scopeType": "INSTANCE", "name": "A"}, true, false, nil},
+		{map[string]any{"scopeType": "INSTANCE", "name": "A", "sensitive": false}, false, false, nil},
+		{map[string]any{"scopeType": "INSTANCE", "name": "A", "sensitive": false, "value": ""}, false, false, new(string)},
+	} {
+		if res := call(t, session, "shared_variable_upsert", tc.args); res.IsError {
+			t.Fatalf("tool error: %s", contentJSON(t, res))
+		}
+		in := <-fake.inputs
+		if in.PreserveSensitivity != tc.preserve || in.Sensitive != tc.sensitive || (in.Value == nil) != (tc.value == nil) {
+			t.Fatalf("wrong input: %#v", in)
 		}
 	}
 }

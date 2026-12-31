@@ -137,24 +137,33 @@ func normalizeUpsert(input UpsertInput) (UpsertInput, error) {
 	if input.Value != nil && input.Sensitive && len(*input.Value) > sensitiveValueLimit {
 		return input, invalid("敏感值超过 64KiB 限制")
 	}
-	if mode := input.ConsumerScopeMode; mode != "" && !validConsumerMode(input.ScopeType, input.Sensitive, mode) {
-		return input, invalid("消费范围模式与作用域或敏感性不匹配")
-	}
 	targets, err := normalizeTargets(input.AllowedTargetIDs)
 	if err != nil {
 		return input, err
 	}
-	if !input.Sensitive && len(targets) > 0 {
-		return input, invalid("非敏感变量的授权目标必须为空")
-	}
-	if input.Sensitive && input.ConsumerScopeMode == ConsumerAll && len(targets) > 0 {
-		return input, invalid("ALL 模式不接受授权目标")
+	if !input.PreserveSensitivity {
+		if err := validateConsumerPolicy(input.ScopeType, input.Sensitive, input.ConsumerScopeMode, targets); err != nil {
+			return input, err
+		}
 	}
 	input.AllowedTargetIDs = targets
 	if len(input.Description) > 2000 {
 		return input, invalid("说明不超过2000字符")
 	}
 	return input, nil
+}
+
+func validateConsumerPolicy(scopeType string, sensitive bool, mode string, targets []string) error {
+	if mode != "" && !validConsumerMode(scopeType, sensitive, mode) {
+		return invalid("消费范围模式与作用域或敏感性不匹配")
+	}
+	if !sensitive && len(targets) > 0 {
+		return invalid("非敏感变量的授权目标必须为空")
+	}
+	if sensitive && mode == ConsumerAll && len(targets) > 0 {
+		return invalid("ALL 模式不接受授权目标")
+	}
+	return nil
 }
 
 // recordColumns lists every column except encrypted_value so metadata reads
@@ -411,6 +420,9 @@ func finalConsumerState(input UpsertInput, storedSensitivityKnown bool, existing
 // authorization runs on the ACTIVE transaction (tx), never on the service's
 // root handle — s.DB would open a second connection outside Access.Do.
 func (s *Service) buildRowState(tx *gorm.DB, input UpsertInput, existing variableRecord, found bool, current authorization.Principal) (variableRecord, error) {
+	if err := validateConsumerPolicy(input.ScopeType, input.Sensitive, input.ConsumerScopeMode, input.AllowedTargetIDs); err != nil {
+		return variableRecord{}, err
+	}
 	scopeIDValue, err := parseScopeID(input.ScopeType, input.ScopeID)
 	if err != nil {
 		return variableRecord{}, err
@@ -488,6 +500,9 @@ func auditVariable(tx *gorm.DB, actorID, action, variableID string, scopeType st
 // against the REAL stored (scope_type, scope_id), rejecting forged scope
 // requests.
 func (s *Service) Upsert(ctx context.Context, p authorization.Principal, input UpsertInput) (VariableView, error) {
+	if input.PreserveSensitivity {
+		input.Sensitive = false
+	}
 	input, err := normalizeUpsert(input)
 	if err != nil {
 		return VariableView{}, err
@@ -529,6 +544,9 @@ func (s *Service) Upsert(ctx context.Context, p authorization.Principal, input U
 			}
 		}
 
+		if input.PreserveSensitivity && found {
+			input.Sensitive = existing.Sensitive
+		}
 		row, err := s.buildRowState(tx, input, existing, found, current)
 		if err != nil {
 			return err
@@ -570,6 +588,12 @@ func (s *Service) Upsert(ctx context.Context, p authorization.Principal, input U
 			// without the secret scopes through the pre-lock check.
 			if err := s.requireVariableWriteAuthorization(tx, current, locked.ScopeType, locked.ScopeID, locked.Sensitive || input.Sensitive); err != nil {
 				return err
+			}
+			if input.PreserveSensitivity && input.Sensitive != locked.Sensitive {
+				return authorization.ErrConflict
+			}
+			if !input.PreserveSensitivity && locked.Sensitive && !input.Sensitive && input.Value == nil {
+				return fmt.Errorf("%w: 将敏感变量降级为普通变量必须显式提供替换值", authorization.ErrInvalid)
 			}
 			if input.ExpectedRevision <= 0 {
 				return fmt.Errorf("%w: 更新请求必须携带预期修订号", authorization.ErrConflict)
@@ -725,6 +749,9 @@ func (s *Service) Delete(ctx context.Context, p authorization.Principal, variabl
 		}
 		if locked.ScopeType != scopeType || locked.ScopeID != requestScopeID {
 			return invalid("变量真实作用域与请求不符")
+		}
+		if err := s.requireVariableWriteAuthorization(tx, current, locked.ScopeType, locked.ScopeID, locked.Sensitive); err != nil {
+			return err
 		}
 		if locked.Revision != expectedRevision {
 			return authorization.ErrConflict
