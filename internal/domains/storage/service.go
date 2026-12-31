@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -389,7 +390,8 @@ func (s *Service) Update(ctx context.Context, p authorization.Principal, id stri
 	if id == BuiltinTargetID {
 		return Target{}, errBuiltinImmutable
 	}
-	if !store.ValidID(id) {
+	targetID, parseErr := strconv.ParseInt(id, 10, 64)
+	if !store.ValidID(id) || parseErr != nil {
 		return Target{}, invalid("存储目标 ID 无效")
 	}
 	if input.Name == reservedName {
@@ -448,7 +450,7 @@ func (s *Service) Update(ctx context.Context, p authorization.Principal, id stri
 		locationChanged := input.Endpoint != row.Endpoint || region != row.Region || input.Bucket != row.Bucket || prefix != row.Prefix || input.PathStyle != row.PathStyle
 		if locationChanged {
 			var references int64
-			if err := tx.Table("database_backups").Where("storage_target_id = ?::bigint AND state <> 'DELETED'", row.ID).Count(&references).Error; err != nil {
+			if err := tx.Table("database_backups").Where("storage_target_id = ? AND state <> 'DELETED'", targetID).Count(&references).Error; err != nil {
 				return err
 			}
 			if references > 0 {
@@ -504,7 +506,8 @@ func (s *Service) Delete(ctx context.Context, p authorization.Principal, id stri
 	if id == BuiltinTargetID {
 		return errBuiltinImmutable
 	}
-	if !store.ValidID(id) {
+	targetID, parseErr := strconv.ParseInt(id, 10, 64)
+	if !store.ValidID(id) || parseErr != nil {
 		return invalid("存储目标 ID 无效")
 	}
 	return s.access.Do(ctx, p, true, func(tx *gorm.DB, current authorization.Principal) error {
@@ -520,14 +523,14 @@ func (s *Service) Delete(ctx context.Context, p authorization.Principal, id stri
 			return fmt.Errorf("%w: 存储目标已被其他修改更新，请刷新后重试", authorization.ErrConflict)
 		}
 		var policies int64
-		if err := tx.Table("database_backup_policies").Where("storage_target_id = ?::bigint", row.ID).Count(&policies).Error; err != nil {
+		if err := tx.Table("database_backup_policies").Where("storage_target_id = ?", targetID).Count(&policies).Error; err != nil {
 			return err
 		}
 		if policies > 0 {
 			return fmt.Errorf("%w: 仍有备份计划指向该存储目标，先删除或改绑计划后再删除目标", authorization.ErrConflict)
 		}
 		var backups int64
-		if err := tx.Table("database_backups").Where("storage_target_id = ?::bigint AND state <> 'DELETED'", row.ID).Count(&backups).Error; err != nil {
+		if err := tx.Table("database_backups").Where("storage_target_id = ? AND state <> 'DELETED'", targetID).Count(&backups).Error; err != nil {
 			return err
 		}
 		if backups > 0 {

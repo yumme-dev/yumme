@@ -26,8 +26,8 @@ const (
 
 	// defaultBatchSize bounds one DispatchBatch claim when callers pass a
 	// non-positive size; maxBatchSize is the hard cap.
-	defaultBatchSize = 20
-	maxBatchSize     = 100
+	defaultBatchSize = 1
+	maxBatchSize     = 1
 
 	// dedupKeyLimit bounds the idempotency key carried by one event.
 	dedupKeyLimit = 512
@@ -271,6 +271,13 @@ func (s *Service) processClaimed(ctx context.Context, delivery claimedDelivery) 
 		return
 	}
 	message := payloadToMessage(payload)
+	now := time.Now()
+	result := s.db.WithContext(ctx).Model(&deliveryRecord{}).
+		Where("id = ? AND state = ? AND claim_token = ? AND claim_expires_at > ?", delivery.record.ID, StateSending, delivery.token, now).
+		Update("claim_expires_at", now.Add(leaseTTL))
+	if result.Error != nil || result.RowsAffected != 1 {
+		return
+	}
 	sendErr := s.sendNow(ctx, channelType, configJSON, message)
 	if sendErr != nil {
 		s.finalize(ctx, delivery, false, sanitizeSendError(sendErr))

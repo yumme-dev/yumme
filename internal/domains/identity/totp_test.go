@@ -507,3 +507,30 @@ func TestAdminResetTOTPSystemBreakGlass(t *testing.T) {
 		t.Fatalf("重复熔断重置失败: %v", err)
 	}
 }
+
+func TestVerifyLoginTOTPConsumeFailureRollsBack(t *testing.T) {
+	f := setupTOTP(t)
+	ctx := f.ctx()
+	user, p := newTOTPUser(t, f, "consume-rollback")
+	step := currentTOTPStep()
+	setup, err := f.service.BeginTOTPSetup(ctx, p, "Yumme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.ConfirmTOTPSetup(ctx, p, totpCode(t, setup.Secret, step)); err != nil {
+		t.Fatal(err)
+	}
+	before := totpCredentialRow(t, f, user.ID).LastUsedStep
+	audits := countAuditEvents(t, f.fixture, "account.login", user.ID)
+	consumeErr := errors.New("challenge expired")
+	_, _, err = f.service.VerifyLoginTOTPWithConsume(ctx, user.ID, user.AuthVersion, totpCode(t, setup.Secret, currentTOTPStep()+1), func(context.Context) error { return consumeErr })
+	if !errors.Is(err, consumeErr) {
+		t.Fatalf("consume error: %v", err)
+	}
+	if got := totpCredentialRow(t, f, user.ID).LastUsedStep; got != before {
+		t.Fatalf("step changed: %d -> %d", before, got)
+	}
+	if got := countAuditEvents(t, f.fixture, "account.login", user.ID); got != audits {
+		t.Fatalf("audit count changed: %d -> %d", audits, got)
+	}
+}

@@ -611,6 +611,9 @@ func (s *Service) DeleteDeployment(ctx context.Context, p authorization.Principa
 			return err
 		}
 
+		if err := checkBackupRecords(tx, applicationID, row.ID); err != nil {
+			return err
+		}
 		if err := checkDatabaseTasks(tx, applicationID, row.ID); err != nil {
 			return err
 		}
@@ -756,6 +759,21 @@ func checkDatabaseTasks(tx *gorm.DB, app, slot string) error {
 		if n > 0 {
 			return fmt.Errorf("%w: 存在进行中的备份或恢复任务", authorization.ErrConflict)
 		}
+	}
+	return nil
+}
+
+func checkBackupRecords(tx *gorm.DB, app, slot string) error {
+	q := tx.Table("database_backups").Where("application_id = ? AND state <> ?", app, "DELETED")
+	if slot != "" {
+		q = q.Where("deployment_id = ?", slot)
+	}
+	var count int64
+	if err := q.Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return fmt.Errorf("%w: 请先删除备份记录", authorization.ErrConflict)
 	}
 	return nil
 }

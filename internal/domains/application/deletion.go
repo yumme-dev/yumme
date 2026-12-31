@@ -135,6 +135,9 @@ func (s *Service) requestDeletion(ctx context.Context, p authorization.Principal
 		if row.Status != model.ResourceArchived || row.Revision != expectedRevision {
 			return authorization.ErrConflict
 		}
+		if err := checkBackupRecords(tx, id, ""); err != nil {
+			return err
+		}
 		var jobs []cleanupJob
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id = ? AND application_id = ?", ws, id).Order("id").Find(&jobs).Error; err != nil {
 			return err

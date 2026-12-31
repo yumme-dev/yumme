@@ -321,6 +321,12 @@ func TestDispatchBatchFencingToken(t *testing.T) {
 		t.Fatalf("row after reclaim = %+v", fresh)
 	}
 
+	// A stale holder must not send after another replica reclaimed the row.
+	env.service.processClaimed(ctx, claimedDelivery{record: deliveryRecord{ID: row.ID}, token: "stale-token"})
+	if captured.hits() != 1 {
+		t.Fatalf("stale holder sent duplicate: %d hits", captured.hits())
+	}
+
 	// The stale worker now tries to finalize its success under the old token:
 	// the fencing UPDATE must not touch the reclaimed-and-delivered row.
 	env.service.finalize(ctx, claimedDelivery{record: deliveryRecord{ID: row.ID}, token: "stale-token"}, true, "")
