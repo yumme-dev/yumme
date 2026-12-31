@@ -204,17 +204,22 @@ func TestMachineAuditDistinguishesClustersAndScopes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := env.service.RecordBuildCachePruneAuditScoped(ctx, env.root, "202", "", "", true, 2, 99); err != nil {
+	for _, item := range []struct{ cluster, uid string }{{"101", "uid-a"}, {"202", "uid-b"}} {
+		if err := env.service.RecordBuildCachePruneAuditScoped(ctx, env.root, item.cluster, item.uid, "same-node", true, 1, 99); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := env.service.RecordBuildCachePruneAuditScoped(ctx, env.root, "202", "", "", false, 2, 99); err != nil {
 		t.Fatal(err)
 	}
 	var rows []model.AuditEvent
 	if err := env.db.Where("action IN ?", []string{"instance.machine.build_config", "instance.buildkit.prune"}).Order("id").Find(&rows).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 3 {
+	if len(rows) != 5 {
 		t.Fatalf("audit rows = %d", len(rows))
 	}
-	for i, want := range []map[string]string{{"cluster_id": "101", "node_uid": "uid-a", "scope": "single"}, {"cluster_id": "202", "node_uid": "uid-b", "scope": "single"}, {"cluster_id": "202", "node_uid": "", "scope": "all"}} {
+	for i, want := range []map[string]string{{"cluster_id": "101", "node_uid": "uid-a", "scope": "single"}, {"cluster_id": "202", "node_uid": "uid-b", "scope": "single"}, {"cluster_id": "101", "node_uid": "uid-a", "scope": "single"}, {"cluster_id": "202", "node_uid": "uid-b", "scope": "single"}, {"cluster_id": "202", "node_uid": "", "scope": "all"}} {
 		for key, value := range want {
 			if rows[i].Metadata[key] != value {
 				t.Fatalf("row %d %s = %v", i, key, rows[i].Metadata[key])

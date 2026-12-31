@@ -18,6 +18,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
+	"github.com/yumme-dev/yumme/internal/lib/netguard"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
 )
@@ -27,23 +28,25 @@ import (
 // instance IDs are gone in the baseline schema: cluster readiness is self-probed
 // by the worker, and the execution policy is instance-global.
 type BootstrapClusterInput struct {
-	DatabaseURL      string
-	MasterKey        string
-	WorkerCACert     string
-	WorkerCAKey      string
-	AdminUsername    string
-	ClusterUID       string
-	WorkerID         string
-	ClusterName      string
-	AppDomain        string
-	RegistryName     string
-	RegistryURL      string
-	RegistryPrefix   string
-	RegistryUsername string
-	RegistryPassword string
-	VerifyRegistry   bool
-	WorkspaceSlug    string
-	WorkspaceName    string
+	OutboundAllowPrivateCIDRs []string
+	OutboundAllowHosts        []string
+	DatabaseURL               string
+	MasterKey                 string
+	WorkerCACert              string
+	WorkerCAKey               string
+	AdminUsername             string
+	ClusterUID                string
+	WorkerID                  string
+	ClusterName               string
+	AppDomain                 string
+	RegistryName              string
+	RegistryURL               string
+	RegistryPrefix            string
+	RegistryUsername          string
+	RegistryPassword          string
+	VerifyRegistry            bool
+	WorkspaceSlug             string
+	WorkspaceName             string
 }
 
 // BootstrapClusterResult is the structured result printed for install scripts.
@@ -111,7 +114,12 @@ func runBootstrapClusterWithDB(ctx context.Context, db *gorm.DB, in BootstrapClu
 	if err != nil {
 		return BootstrapClusterResult{}, fmt.Errorf("解析管理员 %q 失败: %w", in.AdminUsername, err)
 	}
+	policy, err := buildBootstrapOutboundNetPolicy(in.OutboundAllowPrivateCIDRs, in.OutboundAllowHosts)
+	if err != nil {
+		return BootstrapClusterResult{}, err
+	}
 	invSvc := inventory.NewService(db, access, box)
+	invSvc.EnableNetguard(policy)
 	enrollSvc, err := enrollment.NewService(db, access, enrollment.Config{
 		CACertificatePath: in.WorkerCACert,
 		CAPrivateKeyPath:  in.WorkerCAKey,
@@ -304,6 +312,14 @@ func newBootstrapClusterCommand(config *viper.Viper) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			in.DatabaseURL = config.GetString("database-url")
+			in.OutboundAllowPrivateCIDRs = config.GetStringSlice("outbound-allow-private-cidrs")
+			in.OutboundAllowHosts = config.GetStringSlice("outbound-allow-hosts")
+			if cmd.Flags().Changed("outbound-allow-private-cidrs") {
+				in.OutboundAllowPrivateCIDRs, _ = cmd.Flags().GetStringSlice("outbound-allow-private-cidrs")
+			}
+			if cmd.Flags().Changed("outbound-allow-hosts") {
+				in.OutboundAllowHosts, _ = cmd.Flags().GetStringSlice("outbound-allow-hosts")
+			}
 			if in.MasterKey == "" {
 				in.MasterKey = config.GetString("master-key")
 			}
@@ -332,6 +348,8 @@ func newBootstrapClusterCommand(config *viper.Viper) *cobra.Command {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 		},
 	}
+	cmd.Flags().StringSlice("outbound-allow-private-cidrs", nil, "出口私网网段例外")
+	cmd.Flags().StringSlice("outbound-allow-hosts", nil, "出口私网主机例外")
 	cmd.Flags().StringVar(&in.MasterKey, "master-key", "", "主密钥（缺省读取配置文件或 MASTER_KEY 环境变量）")
 	cmd.Flags().StringVar(&in.WorkerCACert, "worker-ca-cert", "", "worker CA 证书路径（缺省读取配置文件或环境变量）")
 	cmd.Flags().StringVar(&in.WorkerCAKey, "worker-ca-key", "", "worker CA 私钥路径（缺省读取配置文件或环境变量）")
@@ -352,4 +370,65 @@ func newBootstrapClusterCommand(config *viper.Viper) *cobra.Command {
 	cmd.Flags().StringVar(&in.WorkspaceSlug, "workspace-slug", "default", "默认工作空间标识（留空跳过创建）")
 	cmd.Flags().StringVar(&in.WorkspaceName, "workspace-name", "默认工作空间", "默认工作空间显示名称")
 	return cmd
+}
+
+func buildBootstrapOutboundNetPolicy(cidrs, hosts []string) (*netguard.Policy, error) {
+	if len(cidrs) == 0 && len(hosts) == 0 {
+		return netguard.NewPolicy(nil), nil
+	}
+	parsePurpose := func(raw string) (netguard.Purpose, error) {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "storage":
+			return netguard.PurposeStorage, nil
+		case "notification":
+			return netguard.PurposeNotification, nil
+		case "smtp":
+			return netguard.PurposeSMTP, nil
+		case "registry":
+			return netguard.PurposeRegistry, nil
+		default:
+			return 0, errors.New("出口私网例外用途无效（仅支持 storage/notification/smtp/registry）")
+		}
+	}
+	allowlists := map[netguard.Purpose]netguard.Allowlist{}
+	apply := func(entries []string, into func(*netguard.Allowlist, string) error) error {
+		for _, entry := range entries {
+			purposeRaw, value, found := strings.Cut(entry, "=")
+			if !found {
+				return errors.New("出口私网例外缺少 purpose= 前缀（格式 <purpose>=<value>）")
+			}
+			value = strings.TrimSpace(value)
+			if value == "" {
+				return errors.New("出口私网例外值不能为空")
+			}
+			purpose, err := parsePurpose(purposeRaw)
+			if err != nil {
+				return err
+			}
+			allowlist := allowlists[purpose]
+			if err := into(&allowlist, value); err != nil {
+				return err
+			}
+			allowlists[purpose] = allowlist
+		}
+		return nil
+	}
+	if err := apply(cidrs, func(allowlist *netguard.Allowlist, value string) error {
+		prefixes, err := netguard.ParseCIDRs([]string{value})
+		if err != nil {
+			return errors.New("出口私网网段例外 CIDR 无效: " + err.Error())
+		}
+		allowlist.PrivateCIDRs = append(allowlist.PrivateCIDRs, prefixes...)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := apply(hosts, func(allowlist *netguard.Allowlist, value string) error {
+		// '*.suffix' is accepted as the documented spelling of '.suffix'.
+		allowlist.PrivateHosts = append(allowlist.PrivateHosts, strings.TrimPrefix(strings.ToLower(value), "*"))
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return netguard.NewPolicy(&netguard.Config{Allowlists: allowlists}), nil
 }

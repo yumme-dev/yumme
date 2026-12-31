@@ -8,11 +8,18 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,5 +155,98 @@ func TestAdminHtpasswdCommand(t *testing.T) {
 	badCmd.SetArgs([]string{"--username", "yumme"})
 	if err := badCmd.Execute(); err == nil {
 		t.Fatal("缺少 --password-stdin 未报错")
+	}
+}
+
+func TestBootstrapClusterCLIPrivateRegistry(t *testing.T) {
+	if raw := os.Getenv("YUMME_TEST_BOOTSTRAP_ARGS"); raw != "" {
+		roots := x509.NewCertPool()
+		certPEM, err := os.ReadFile(os.Getenv("SSL_CERT_FILE"))
+		if err != nil || !roots.AppendCertsFromPEM(certPEM) {
+			t.Fatal("cannot load registry certificate", err)
+		}
+		x509.SetFallbackRoots(roots)
+		var args []string
+		if err := json.Unmarshal([]byte(raw), &args); err != nil {
+			t.Fatal(err)
+		}
+		if err := Execute(context.Background(), args, nil); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	db := testkit.OpenDatabase(t)
+	access, err := authorization.NewAccess(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := identity.NewService(db, access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ids.InitializeAdmin(context.Background(), "admin", "StrongPass123!"); err != nil {
+		t.Fatal(err)
+	}
+	var schema string
+	if err := db.Raw("SELECT current_schema()").Scan(&schema).Error; err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := dsn.Query()
+	q.Set("search_path", schema)
+	dsn.RawQuery = q.Encode()
+	var hits atomic.Int64
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if user, pass, ok := r.BasicAuth(); !ok || user != "user" || pass != "pass" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "registry.crt")
+	if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key, err := security.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, caKey := writeTempWorkerCA(t)
+	for _, tc := range []struct {
+		name, policy string
+		success      bool
+	}{{"empty", "", false}, {"wrong-purpose", "storage=127.0.0.1/32", false}, {"registry", "registry=127.0.0.1/32", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := filepath.Join(dir, tc.name+".yaml")
+			yaml := fmt.Sprintf("database-url: %q\noutbound-allow-private-cidrs: [%q]\n", dsn.String(), tc.policy)
+			if tc.policy == "" {
+				yaml = fmt.Sprintf("database-url: %q\noutbound-allow-private-cidrs: []\n", dsn.String())
+			}
+			if err := os.WriteFile(config, []byte(yaml), 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--config", config, "admin", "bootstrap-cluster", "--master-key", key, "--worker-ca-cert", caCert, "--worker-ca-key", caKey, "--registry-url", server.URL, "--registry-username", "user", "--registry-password", "pass", "--app-domain", "apps.example.com"}
+			data, _ := json.Marshal(args)
+			cmd := exec.Command(os.Args[0], "-test.run=^TestBootstrapClusterCLIPrivateRegistry$")
+			cmd.Env = append(os.Environ(), "YUMME_TEST_BOOTSTRAP_ARGS="+string(data), "SSL_CERT_FILE="+cert, "SSL_CERT_DIR="+dir, "GODEBUG=x509usefallbackroots=1")
+			before := hits.Load()
+			output, err := cmd.CombinedOutput()
+			if (err == nil) != tc.success {
+				t.Fatalf("success=%v error=%v output=%s", tc.success, err, output)
+			}
+			if tc.success && hits.Load() == before {
+				t.Fatal("allowed registry was not reached")
+			}
+			if !tc.success && (hits.Load() != before || !strings.Contains(string(output), "输出镜像仓库校验未通过")) {
+				t.Fatalf("policy rejection: %s", output)
+			}
+		})
 	}
 }

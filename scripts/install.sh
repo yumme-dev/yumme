@@ -1271,7 +1271,7 @@ _t_boot_start="$(date +%s)"
 CLUSTER_UID="$(k3s kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')"
 QUAL_ID="all-in-one-${CLUSTER_UID}"
 BOOTSTRAP_ARGS=(
-  /usr/local/bin/yumme-server admin bootstrap-cluster
+  /usr/local/bin/yumme-server --config /etc/yumme/control.yaml admin bootstrap-cluster
   --admin-username "${ADMIN_USERNAME}"
   --cluster-uid "${CLUSTER_UID}"
   --worker-id cluster-default

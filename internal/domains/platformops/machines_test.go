@@ -332,3 +332,38 @@ func TestListClusterMachinesForwarding(t *testing.T) {
 		}
 	})
 }
+
+type scopedAuditCapture struct {
+	*stubAudit
+	cluster, uid, machine string
+	all                   bool
+}
+
+func (a *scopedAuditCapture) RecordBuildCachePruneAuditScoped(_ context.Context, _ authorization.Principal, cluster, uid, machine string, all bool, _ int, _ int64) error {
+	a.cluster, a.uid, a.machine, a.all = cluster, uid, machine, all
+	return nil
+}
+func TestPruneAuditUsesWorkerConfirmedUID(t *testing.T) {
+	env := newTestEnv(t, withResolver(func(_ context.Context, _ authorization.Principal, id string, _ bool) (string, error) { return id, nil }))
+	audit := &scopedAuditCapture{stubAudit: env.audit}
+	env.service.audit = audit
+	env.stubPrune(func() (*platformv1.WorkerBuildCachePruneResponse, error) {
+		return &platformv1.WorkerBuildCachePruneResponse{Results: []*platformv1.BuildCachePruneTarget{{NodeUid: "confirmed"}}}, nil
+	})
+	for _, cluster := range []string{"a", "b"} {
+		_, err := env.service.PruneBuildCache(context.Background(), principal, &platformv1.PruneBuildCacheRequest{ClusterId: cluster, MachineName: "same-node", All: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if audit.cluster != cluster || audit.uid != "confirmed" || audit.machine != "same-node" || !audit.all {
+			t.Fatalf("audit: %+v", audit)
+		}
+	}
+	_, err := env.service.PruneBuildCache(context.Background(), principal, &platformv1.PruneBuildCacheRequest{ClusterId: "b", All: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if audit.machine != "" || audit.uid != "" || audit.all {
+		t.Fatalf("fleet audit: %+v", audit)
+	}
+}

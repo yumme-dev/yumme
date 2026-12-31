@@ -27,21 +27,42 @@ const defaultMemoryCap = 10000
 // content is last-writer-wins). When a kind grows beyond its cap, the oldest
 // entries are trimmed.
 type MemoryStore struct {
-	mu          sync.RWMutex
-	maxPerKind  int
-	buildLogs   []BuildLogEntry
-	events      []EventEntry
-	metrics     []RuntimeMetricSample
-	nodeMetrics []NodeMetricSample
+	mu             sync.RWMutex
+	maxPerKind     int
+	buildLogs      []BuildLogEntry
+	events         []EventEntry
+	metrics        []RuntimeMetricSample
+	nodeMetrics    map[nodeMetricKey]*nodeMetricSeries
+	nodeMetricFlat []NodeMetricSample
+	smallNodeCap   bool
+}
+
+const nodeMetricMaxNodes = 512
+const nodeMetricRawCapacity = 360
+const nodeMetricRollupCapacity = 673
+
+type nodeMetricKey struct{ cluster, uid, name string }
+type nodeMetricSeries struct {
+	raw      []NodeMetricSample
+	rawIndex map[int64]int
+	next     int
+	rollups  map[int64]rollupBucket
+	latest   time.Time
+}
+
+type rollupBucket struct {
+	first, last NodeMetricSample
+	hasLast     bool
 }
 
 // NewMemoryStore returns an empty MemoryStore. A non-positive
 // maxEntriesPerKind falls back to defaultMemoryCap (10000) entries per kind.
 func NewMemoryStore(maxEntriesPerKind int) *MemoryStore {
+	small := maxEntriesPerKind > 0 && maxEntriesPerKind < nodeMetricRawCapacity
 	if maxEntriesPerKind <= 0 {
 		maxEntriesPerKind = defaultMemoryCap
 	}
-	return &MemoryStore{maxPerKind: maxEntriesPerKind}
+	return &MemoryStore{maxPerKind: maxEntriesPerKind, smallNodeCap: small}
 }
 
 // trim keeps at most max recent entries, dropping the oldest ones. The
@@ -324,20 +345,82 @@ func (s *MemoryStore) WriteNodeMetric(_ context.Context, samples ...NodeMetricSa
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, sample := range samples {
-		replaced := false
-		for i := range s.nodeMetrics {
-			if sameNodeMetricKey(s.nodeMetrics[i], sample) {
-				s.nodeMetrics[i] = sample
-				replaced = true
-				break
+	if s.smallNodeCap {
+		for _, sample := range samples {
+			found := false
+			for i := range s.nodeMetricFlat {
+				if sameNodeMetricKey(s.nodeMetricFlat[i], sample) {
+					s.nodeMetricFlat[i] = sample
+					found = true
+					break
+				}
+			}
+			if !found {
+				s.nodeMetricFlat = append(s.nodeMetricFlat, sample)
 			}
 		}
-		if !replaced {
-			s.nodeMetrics = append(s.nodeMetrics, sample)
+		s.nodeMetricFlat = trimEntries(s.nodeMetricFlat, s.maxPerKind)
+		return nil
+	}
+	if s.nodeMetrics == nil {
+		s.nodeMetrics = make(map[nodeMetricKey]*nodeMetricSeries)
+	}
+	for _, sample := range samples {
+		key := nodeMetricKey{sample.ClusterID, sample.MachineUID, sample.MachineName}
+		series := s.nodeMetrics[key]
+		if series == nil {
+			if len(s.nodeMetrics) >= nodeMetricMaxNodes {
+				var oldest nodeMetricKey
+				var oldestTime time.Time
+				for k, v := range s.nodeMetrics {
+					if oldestTime.IsZero() || v.latest.Before(oldestTime) {
+						oldest, oldestTime = k, v.latest
+					}
+				}
+				delete(s.nodeMetrics, oldest)
+			}
+			series = &nodeMetricSeries{rawIndex: make(map[int64]int), rollups: make(map[int64]rollupBucket)}
+			s.nodeMetrics[key] = series
+		}
+		previousBucket := series.latest.Unix() / 900
+		if sample.SampledAt.After(series.latest) {
+			series.latest = sample.SampledAt
+		}
+		stamp := sample.SampledAt.UnixMilli()
+		if i, ok := series.rawIndex[stamp]; ok {
+			series.raw[i] = sample
+		} else if len(series.raw) < nodeMetricRawCapacity {
+			series.rawIndex[stamp] = len(series.raw)
+			series.raw = append(series.raw, sample)
+		} else {
+			delete(series.rawIndex, series.raw[series.next].SampledAt.UnixMilli())
+			series.raw[series.next] = sample
+			series.rawIndex[stamp] = series.next
+			series.next = (series.next + 1) % nodeMetricRawCapacity
+		}
+		bucket := sample.SampledAt.Unix() / 900
+		cutoff := series.latest.Unix()/900 - nodeMetricRollupCapacity + 1
+		if bucket >= cutoff {
+			old, ok := series.rollups[bucket]
+			if !ok {
+				old.first = sample
+			} else if !sample.SampledAt.After(old.first.SampledAt) {
+				old.first = sample
+			} else if !old.hasLast || !sample.SampledAt.Before(old.last.SampledAt) {
+				old.last = sample
+				old.hasLast = true
+			}
+			series.rollups[bucket] = old
+		}
+		if series.latest.Unix()/900 != previousBucket {
+			for b := range series.rollups {
+				if b < cutoff {
+					delete(series.rollups, b)
+				}
+			}
 		}
 	}
-	s.nodeMetrics = trimEntries(s.nodeMetrics, s.maxPerKind)
+
 	return nil
 }
 
@@ -356,22 +439,42 @@ func (s *MemoryStore) QueryNodeMetrics(_ context.Context, q NodeMetricQuery) ([]
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]NodeMetricSample, 0, len(s.nodeMetrics))
-	for _, sample := range s.nodeMetrics {
-		if sample.ClusterID != q.ClusterID {
-			continue
+	out := make([]NodeMetricSample, 0)
+	if s.smallNodeCap {
+		for _, sample := range s.nodeMetricFlat {
+			if sample.ClusterID == q.ClusterID && (q.MachineName == "" || sample.MachineName == q.MachineName) && (q.Since.IsZero() || !sample.SampledAt.Before(q.Since)) && (q.Until.IsZero() || !sample.SampledAt.After(q.Until)) {
+				out = append(out, sample)
+			}
 		}
-		if q.MachineName != "" && sample.MachineName != q.MachineName {
-			continue
-		}
-		if !q.Since.IsZero() && sample.SampledAt.Before(q.Since) {
-			continue
-		}
-		if !q.Until.IsZero() && sample.SampledAt.After(q.Until) {
-			continue
-		}
-		out = append(out, sample)
+		sortNodeMetrics(out)
+		return downsampleNodeMetrics(out, q.Since, q.Until, limit), nil
 	}
+	for key, series := range s.nodeMetrics {
+		if key.cluster != q.ClusterID || (q.MachineName != "" && key.name != q.MachineName) {
+			continue
+		}
+		seen := make(map[int64]bool)
+		appendSample := func(sample NodeMetricSample) {
+			if (!q.Since.IsZero() && sample.SampledAt.Before(q.Since)) || (!q.Until.IsZero() && sample.SampledAt.After(q.Until)) {
+				return
+			}
+			stamp := sample.SampledAt.UnixMilli()
+			if !seen[stamp] {
+				seen[stamp] = true
+				out = append(out, sample)
+			}
+		}
+		for _, sample := range series.raw {
+			appendSample(sample)
+		}
+		for _, bucket := range series.rollups {
+			appendSample(bucket.first)
+			if bucket.hasLast {
+				appendSample(bucket.last)
+			}
+		}
+	}
+
 	sortNodeMetrics(out)
 	out = downsampleNodeMetrics(out, q.Since, q.Until, limit)
 	return out, nil

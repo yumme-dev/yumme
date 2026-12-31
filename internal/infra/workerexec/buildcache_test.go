@@ -406,3 +406,16 @@ func TestPruneBuildCacheLiveNodeUIDCheck(t *testing.T) {
 		}
 	})
 }
+
+func TestPruneSingleReturnsConfirmedUIDWithoutExpectedUID(t *testing.T) {
+	pool := prunePoolFixture(t)
+	response := PruneBuildCache(context.Background(), pool, BuildCachePruneOptions{Prune: func(_ context.Context, _ string, all bool) (string, error) {
+		if !all {
+			t.Error("all flag lost")
+		}
+		return "Total: 0B", nil
+	}}, &platformv1.WorkerBuildCachePruneRequest{RequestId: "confirmed", MachineName: "build-a", All: true})
+	if response.GetErrorCode() != "" || len(response.GetResults()) != 1 || response.GetResults()[0].GetNodeUid() != "uid-build-a" {
+		t.Fatalf("response: %+v", response)
+	}
+}
