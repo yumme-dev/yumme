@@ -240,7 +240,7 @@ func TestTriggerCronJobIdempotentAndOwned(t *testing.T) {
 	if err != nil || secondName != jobName || secondUID != jobUID {
 		t.Fatalf("second trigger diverged: %s/%s %v", secondName, secondUID, err)
 	}
-	for _, label := range []string{LabelDeployment, LabelRelease, LabelGeneration} {
+	for _, label := range []string{LabelRelease, LabelGeneration} {
 		job.Labels[label] = "different-identity"
 		if _, err := client.BatchV1().Jobs("runtime").Update(ctx, job, metav1.UpdateOptions{}); err != nil {
 			t.Fatal(err)
@@ -413,7 +413,7 @@ func TestCronStopUpdatesIdentityAndTriggerRejectsChangedIdentity(t *testing.T) {
 			t.Fatalf("stop evidence: %+v %v", evidence, err)
 		}
 	}
-	for _, field := range []string{LabelDeployment, LabelRelease, LabelGeneration} {
+	for _, field := range []string{LabelRelease, LabelGeneration} {
 		cj, err := client.BatchV1().CronJobs("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)

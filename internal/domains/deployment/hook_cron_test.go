@@ -735,9 +735,51 @@ func TestStartRejectsUnfinishedHook(t *testing.T) {
 					t.Fatalf("rollback accepted unfinished hook: %v", err)
 				}
 			}
+			if _, err := e.service.Restart(ctx, e.root, "201", "301", ChangeInput{Expected: expected(st, rev), IdempotencyKey: "restart-hook"}); !errors.Is(err, authorization.ErrInvalid) {
+				t.Fatalf("restart accepted unfinished hook: %v", err)
+			}
 			if _, err := e.service.Start(ctx, e.root, "201", "301", ChangeInput{Expected: expected(st, rev), IdempotencyKey: "start-hook"}); !errors.Is(err, authorization.ErrInvalid) {
 				t.Fatalf("start accepted unfinished hook: %v", err)
 			}
 		})
+	}
+}
+
+func TestServedHookLifecycle(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	rev := setupHookConfig(t, e)
+	d, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{ArtifactID: e.artifact, RuntimeConfigRevision: rev, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: rev}, IdempotencyKey: "served-hook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishHTTP(t, e, d)
+	stop, err := e.service.Stop(ctx, e.root, "201", "301", ChangeInput{Expected: expected(status(t, e), rev), IdempotencyKey: "served-stop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := readyEvent(stop, 1)
+	ev.Kind = Stopped
+	ev.Replicas = 0
+	ev.ReadyReplicas = 0
+	ev.OldPodsGone = true
+	if _, err := e.service.ApplyObservation(ctx, e.worker, ev); err != nil {
+		t.Fatal(err)
+	}
+	start, err := e.service.Start(ctx, e.root, "201", "301", ChangeInput{Expected: expected(status(t, e), rev), IdempotencyKey: "served-start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishHTTP(t, e, start)
+	restart, err := e.service.Restart(ctx, e.root, "201", "301", ChangeInput{Expected: expected(status(t, e), rev), IdempotencyKey: "served-restart"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishHTTP(t, e, restart)
+	if _, err := e.service.Preview(ctx, e.root, "201", "301", CreateInput{Expected: expected(status(t, e), rev), ExpectedPolicyRevision: 1}, d.Release.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.service.Rollback(ctx, e.root, "201", "301", RollbackInput{TargetReleaseID: d.Release.ID, Expected: expected(status(t, e), rev), ExpectedPolicyRevision: 1, IdempotencyKey: "served-rollback"}); err != nil {
+		t.Fatal(err)
 	}
 }

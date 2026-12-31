@@ -155,7 +155,7 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 			}
 			material, materialErr := s.materializeForSlot(tx, ws, app, env.ID, deploy, selected.RuntimeConfigRevision)
 			err = materialErr
-			if err == nil && action == Start && state.ServingReleaseID == nil && material.View.PreDeployHook != nil && material.View.Type != runtimeconfig.TypeCronJob {
+			if err == nil && (action == Start || action == Restart) && state.ServingReleaseID == nil && material.View.PreDeployHook != nil && material.View.Type != runtimeconfig.TypeCronJob {
 				return invalid("该发布配置了部署前钩子且尚未完成发布，请重新发起部署")
 			}
 		}
