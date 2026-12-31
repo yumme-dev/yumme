@@ -423,8 +423,9 @@ func TestStopPreemptionDuringHookNoDeploymentAndOldDeployment(t *testing.T) {
 	}
 
 	// Case 2: existing serving Deployment (ServingReleaseID != nil) MUST reject empty DeploymentUID.
-	started, err := e.service.Start(ctx, e.root, "201", "301", ChangeInput{
-		Expected: Expected{Generation: 2, ConfigRevision: rev}, IdempotencyKey: "start-after-stop-1",
+	started, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{
+		ArtifactID: e.artifact, RuntimeConfigRevision: rev, ExpectedPolicyRevision: 1,
+		Expected: Expected{Generation: 2, ConfigRevision: rev}, IdempotencyKey: "redeploy-after-stop-1",
 	})
 	if err != nil {
 		t.Fatalf("start after stop1: %v", err)
