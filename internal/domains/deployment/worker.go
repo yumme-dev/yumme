@@ -706,10 +706,13 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			if err = tx.SavePoint("auto_recovery").Error; err != nil {
 				return err
 			}
-			if err = s.scheduleRecovery(tx, &state, op, release); err != nil {
+			recoveryState := state
+			if err = s.scheduleRecovery(tx, &recoveryState, op, release); err != nil {
 				if rollbackErr := tx.RollbackTo("auto_recovery").Error; rollbackErr != nil {
 					return rollbackErr
 				}
+			} else {
+				state = recoveryState
 			}
 		}
 		if err := captureEvent(); err != nil {

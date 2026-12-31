@@ -468,7 +468,7 @@ func (e *Executor) cronObservation(command *platformv1.WorkerDeploymentCommand, 
 // CronJob. The CronJob's labels supply the current release/generation/operation
 // metadata required by kube.Runtime.TriggerCronJob's ownership checks.
 func (e *Executor) TriggerCronJob(ctx context.Context, req *platformv1.WorkerCronTriggerCommand) (*platformv1.WorkerCronTriggerResult, error) {
-	if req == nil || req.OperationId == "" || req.WorkspaceId == "" || req.ApplicationId == "" || req.CronjobName == "" {
+	if req == nil || req.DeploymentName == "" || req.ReleaseId == "" || req.Generation < 1 || req.OperationId == "" || req.WorkspaceId == "" || req.ApplicationId == "" || req.CronjobName == "" {
 		return &platformv1.WorkerCronTriggerResult{
 			ErrorCode: "INVALID_ARGUMENT",
 			Message:   "missing required cron trigger fields",

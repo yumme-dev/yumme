@@ -121,7 +121,7 @@ func TestDeployCronJobLifecycleAndTrigger(t *testing.T) {
 		ApplicationId:  testApplication,
 		OperationId:    "trig-op-1",
 		CronjobName:    expectedDeploymentName(),
-		DeploymentName: cmd.DeploymentName,
+		DeploymentName: "default",
 		ReleaseId:      cmd.ReleaseId,
 		Generation:     cmd.Generation,
 	})

@@ -33,7 +33,7 @@ type cronTestGuard struct{}
 func (cronTestGuard) Check(context.Context, kube.RuntimeChange) error { return nil }
 func cronTestRuntime(t *testing.T, uid string) (*workerexec.Executor, *fake.Clientset) {
 	t.Helper()
-	labels := map[string]string{kube.LabelManaged: "worker", kube.LabelWorkspace: "201", kube.LabelApplication: "301", kube.LabelNodeUID: uid, kube.LabelDeployment: "default", kube.LabelGeneration: "1", kube.LabelOperation: "deploy-op", kube.LabelRelease: "release", kube.LabelWorkloadRole: kube.WorkloadRoleCron}
+	labels := map[string]string{kube.LabelManaged: "worker", kube.LabelWorkspace: "201", kube.LabelApplication: "301", kube.LabelNodeUID: uid, kube.LabelDeployment: "default", kube.LabelGeneration: "1", kube.LabelOperation: "deploy-op", kube.LabelRelease: "7001", kube.LabelWorkloadRole: kube.WorkloadRoleCron}
 	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "one-default", Namespace: "prod-space", UID: "cron-uid", Labels: labels}, Spec: batchv1.CronJobSpec{JobTemplate: batchv1.JobTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "registry.example.com/team/app:v1"}}}}}}}}
 	client := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID(uid)}}, cron)
 	client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, kruntime.Object, error) {
@@ -169,5 +169,16 @@ func TestReceiveCronTriggerResultBoundsCleanupAndClone(t *testing.T) {
 	case <-ch:
 		t.Fatal("duplicate result delivered")
 	default:
+	}
+}
+
+func TestCronTriggerRejectsMissingIdentity(t *testing.T) {
+	valid := deployment.CronTriggerRequest{ClusterID: "cluster", OperationID: "op", WorkspaceID: "201", ApplicationID: "301", EnvironmentSlug: "prod", SpaceSlug: "space", AppName: "one", CronJobName: "one-default", DeploymentName: "default", ReleaseID: "7001", Generation: 1}
+	for _, mutate := range []func(*deployment.CronTriggerRequest){func(r *deployment.CronTriggerRequest) { r.DeploymentName = "" }, func(r *deployment.CronTriggerRequest) { r.ReleaseID = "" }, func(r *deployment.CronTriggerRequest) { r.Generation = 0 }} {
+		req := valid
+		mutate(&req)
+		if _, err := (&Gateway{}).TriggerCronJob(context.Background(), req); !errors.Is(err, workerprotocol.ErrProtocol) {
+			t.Fatalf("missing identity accepted: %+v %v", req, err)
+		}
 	}
 }
