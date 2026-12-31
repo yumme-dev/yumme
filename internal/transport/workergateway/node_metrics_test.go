@@ -322,3 +322,24 @@ func TestSendBuildForwardsRegistryCacheMode(t *testing.T) {
 		t.Fatalf("构建命令映射不正确: %+v", command)
 	}
 }
+
+type failingNodeMetricStore struct{ victoria.NodeMetricStore }
+
+func (f failingNodeMetricStore) WriteNodeMetric(context.Context, ...victoria.NodeMetricSample) error {
+	return errors.New("storage unavailable")
+}
+
+func TestReceiveNodeMetricStorageErrorDoesNotDisconnect(t *testing.T) {
+	env := setupTLS(t, nil)
+	env.gateway.config.NodeMetrics = failingNodeMetricStore{}
+	if err := env.db.Exec(`UPDATE clusters SET cluster_uid = 'uid-real' WHERE id = 301`).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := &session{ctx: context.Background(), identity: env.identity}
+	if err := env.gateway.receive(context.Background(), s, &platformv1.WorkerEnvelope{Payload: receiveNodeMetricBatchFixture("uid-real")}); err != nil {
+		t.Fatalf("storage failure must not close stream: %v", err)
+	}
+	if err := env.gateway.receive(context.Background(), s, &platformv1.WorkerEnvelope{Payload: receiveNodeMetricBatchFixture("uid-forged")}); !errors.Is(err, workerprotocol.ErrProtocol) {
+		t.Fatalf("forged identity must be rejected: %v", err)
+	}
+}

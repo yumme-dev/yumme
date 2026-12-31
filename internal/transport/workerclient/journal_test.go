@@ -391,3 +391,67 @@ func TestJournalCoalescedFlushReloadsPendingEntriesAndSequences(t *testing.T) {
 		t.Fatalf("ack after reload must drain exactly one entry: %d", len(pending))
 	}
 }
+
+func TestDeploymentAckAndSupersessionCompactJournal(t *testing.T) {
+	directory := journalDirectory(t)
+	journal, err := OpenJournal(directory, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	for i := 0; i < 1030; i++ {
+		id := fmt.Sprintf("deploy-%d", i)
+		key := "deployment:" + id
+		if _, _, err := journal.begin(key, "fingerprint"); err != nil {
+			t.Fatalf("begin %d: %v", i, err)
+		}
+		if err := journal.bindDeployment(key, "slot", int64(i+1)); err != nil {
+			t.Fatal(err)
+		}
+		event := &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: id, Kind: "OBSERVED"}}}
+		if err := journal.append(event); err != nil {
+			t.Fatal(err)
+		}
+		if err := journal.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: id, Seq: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := journal.begin("build:after", "fingerprint"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := journal.begin("deployment:after", "fingerprint"); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.bindDeployment("deployment:after", "slot", 1031); err != nil {
+		t.Fatal(err)
+	}
+	hook := &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "after", Kind: "APPLYING", HookPhase: "PREPARED"}}}
+	if err := journal.append(hook); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: "after", Seq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if journal.state.Executions["deployment:after"].Done {
+		t.Fatal("hook stage sealed before terminal evidence")
+	}
+	pending := &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "after", Kind: "OBSERVED"}}}
+	if err := journal.append(pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.bindDeployment("deployment:new", "slot", 1032); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := OpenJournal(directory, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	replay, err := restarted.pending()
+	if err != nil || len(replay) != 1 {
+		t.Fatalf("unacked replay lost: %d %v", len(replay), err)
+	}
+}

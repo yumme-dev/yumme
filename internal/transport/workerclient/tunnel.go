@@ -91,3 +91,23 @@ func (c *WorkerClient) sendTunnelOutput(ctx context.Context, out *platformv1.Wor
 		return nil
 	}
 }
+
+const tunnelCommandEnqueueTimeout = 100 * time.Millisecond
+
+func enqueueTunnelCommand(ctx context.Context, queue chan<- *platformv1.WorkerTunnelCommand, cmd *platformv1.WorkerTunnelCommand) error {
+	timer := time.NewTimer(tunnelCommandEnqueueTimeout)
+	defer timer.Stop()
+	select {
+	case queue <- cmd:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return workerprotocol.ErrSpoolFull
+	}
+}
+
+func (c *WorkerClient) failSaturatedTunnel(ctx context.Context, sessionID string, dispatcher *TunnelDispatcher, outbound chan<- *platformv1.WorkerEnvelope) {
+	_ = c.sendTunnelOutput(ctx, &platformv1.WorkerTunnelOutput{SessionId: sessionID, Kind: kubetunnel.KindError, ErrorCode: "RESOURCE_EXHAUSTED", Message: "tunnel command queue saturated"}, outbound)
+	_ = dispatcher.HandleCommand(ctx, &platformv1.WorkerTunnelCommand{SessionId: sessionID, Kind: kubetunnel.KindClose})
+}

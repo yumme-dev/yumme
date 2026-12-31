@@ -42,6 +42,8 @@ type journalEntry struct {
 }
 type journalExecution struct {
 	Fingerprint string
+	Slot        string
+	Generation  int64
 	Done        bool
 	// Order is a monotonic completion counter identifying the most recently
 	// completed executions during compaction. Legacy snapshots carry Order 0
@@ -418,6 +420,21 @@ func (j *Journal) ack(value *platformv1.WorkerAck) error {
 	if index < 0 {
 		return nil
 	}
+	if value.Channel == "deployment" {
+		var envelope platformv1.WorkerEnvelope
+		if proto.Unmarshal(j.state.Entries[index].Payload, &envelope) == nil {
+			obs := envelope.GetDeploymentObservation()
+			if obs != nil && (obs.Kind == "OBSERVED" || obs.Kind == "STOPPED" || obs.Kind == "FAILED") {
+				for _, key := range []string{"deployment:" + value.ExecutionId, "deployment:" + value.ExecutionId + ":RECONCILE"} {
+					if execution, ok := j.state.Executions[key]; ok && !execution.Done {
+						j.completedCounter++
+						execution.Done, execution.Order = true, j.completedCounter
+						j.state.Executions[key] = execution
+					}
+				}
+			}
+		}
+	}
 	old := j.state.Entries
 	j.state.Entries = append(append([]journalEntry(nil), old[:index]...), old[index+1:]...)
 	lastForStream := true
@@ -541,6 +558,23 @@ func (j *Journal) begin(key, fingerprint string) (bool, bool, error) {
 		return false, false, err
 	}
 	return false, false, nil
+}
+func (j *Journal) bindDeployment(key, slot string, generation int64) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for k, execution := range j.state.Executions {
+		if k != key && execution.Slot == slot && execution.Generation > 0 && execution.Generation < generation && !execution.Done {
+			j.completedCounter++
+			execution.Done, execution.Order = true, j.completedCounter
+			j.state.Executions[k] = execution
+		}
+	}
+	if execution, ok := j.state.Executions[key]; ok {
+		execution.Slot, execution.Generation = slot, generation
+		j.state.Executions[key] = execution
+	}
+	j.pruneCompletedLocked()
+	return j.save()
 }
 func (j *Journal) done(key string) error {
 	j.mu.Lock()

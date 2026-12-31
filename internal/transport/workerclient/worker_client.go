@@ -232,6 +232,12 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 	tunnelDispatcher := NewTunnelDispatcher(c.config.Tunnel, func(out *platformv1.WorkerTunnelOutput) error { return c.sendTunnelOutput(ctx, out, outbound) })
 	defer tunnelDispatcher.CloseAll()
 	tunnelCommands := make(chan *platformv1.WorkerTunnelCommand, outboundBuffer)
+	var failedTunnels sync.Map
+	var tunnelLocks sync.Map
+	tunnelLock := func(id string) *sync.Mutex {
+		value, _ := tunnelLocks.LoadOrStore(id, &sync.Mutex{})
+		return value.(*sync.Mutex)
+	}
 	cronTriggerSem := make(chan struct{}, 8)
 	go func() {
 		for {
@@ -239,9 +245,14 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 			case <-ctx.Done():
 				return
 			case command := <-tunnelCommands:
-				if err := c.handleTunnelCommand(ctx, command, tunnelDispatcher, outbound); err != nil {
-					c.report(err)
+				lock := tunnelLock(command.SessionId)
+				lock.Lock()
+				if _, failed := failedTunnels.Load(command.SessionId); !failed {
+					if err := c.handleTunnelCommand(ctx, command, tunnelDispatcher, outbound); err != nil {
+						c.report(err)
+					}
 				}
+				lock.Unlock()
 			}
 		}
 	}()
@@ -321,10 +332,22 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 					receiveErrors <- workerprotocol.ErrProtocol
 					return
 				}
-				select {
-				case tunnelCommands <- value.TunnelCommand:
-				default:
-					c.report(fmt.Errorf("tunnel command dropped: pipeline saturated"))
+				command := value.TunnelCommand
+				if _, failed := failedTunnels.Load(command.SessionId); failed {
+					continue
+				}
+				if err := enqueueTunnelCommand(ctx, tunnelCommands, command); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					if _, loaded := failedTunnels.LoadOrStore(command.SessionId, struct{}{}); !loaded {
+						go func() {
+							lock := tunnelLock(command.SessionId)
+							lock.Lock()
+							defer lock.Unlock()
+							c.failSaturatedTunnel(ctx, command.SessionId, tunnelDispatcher, outbound)
+						}()
+					}
 				}
 			case *platformv1.ControlEnvelope_CronTrigger:
 				if value.CronTrigger == nil {
@@ -448,11 +471,13 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 				metricCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				batch := c.config.NodeMetrics(metricCtx)
 				cancel()
-				if batch != nil && len(batch.Samples) > 0 {
-					select {
-					case outbound <- &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_NodeMetricBatch{NodeMetricBatch: batch}}:
-					default:
-						c.report(fmt.Errorf("node metrics dropped: pipeline saturated"))
+				if batch != nil {
+					for _, chunk := range splitNodeMetricBatch(batch) {
+						select {
+						case outbound <- &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_NodeMetricBatch{NodeMetricBatch: chunk}}:
+						default:
+							c.report(fmt.Errorf("node metrics dropped: pipeline saturated"))
+						}
 					}
 				}
 			}
@@ -594,8 +619,16 @@ func (c *WorkerClient) startDeployExecution(ctx context.Context, key, fingerprin
 		c.mu.Unlock()
 		return workerprotocol.ErrSpoolFull
 	}
+	if err := c.config.Journal.bindDeployment(key, generationKey(command.DeploymentId, command.WorkspaceId+":"+command.ApplicationId), command.Generation); err != nil {
+		c.mu.Unlock()
+		return err
+	}
 	reconcile, done, err := c.config.Journal.begin(key, fingerprint)
 	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if err := c.config.Journal.bindDeployment(key, generationKey(command.DeploymentId, command.WorkspaceId+":"+command.ApplicationId), command.Generation); err != nil {
 		c.mu.Unlock()
 		return err
 	}
@@ -725,4 +758,16 @@ func (e *journalEmitter) RuntimeMetric(value *platformv1.WorkerRuntimeMetric) er
 		return workerprotocol.ErrProtocol
 	}
 	return e.persist(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeMetric{RuntimeMetric: value}})
+}
+
+func splitNodeMetricBatch(batch *platformv1.WorkerNodeMetricBatch) []*platformv1.WorkerNodeMetricBatch {
+	if batch == nil {
+		return nil
+	}
+	var result []*platformv1.WorkerNodeMetricBatch
+	for start := 0; start < len(batch.Samples); start += workerprotocol.ClusterMachineLimit {
+		end := min(start+workerprotocol.ClusterMachineLimit, len(batch.Samples))
+		result = append(result, &platformv1.WorkerNodeMetricBatch{ClusterNodeUid: batch.ClusterNodeUid, Samples: batch.Samples[start:end]})
+	}
+	return result
 }
