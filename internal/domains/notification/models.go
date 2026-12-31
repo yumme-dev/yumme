@@ -766,6 +766,13 @@ func preserveSameDestinationSecret(channelType, oldJSON, newJSON string) (string
 	if err != nil {
 		return "", err
 	}
+	if channelType == TypeEmail {
+		currentUser, _ := current["username"].(string)
+		previousUser, _ := previous["username"].(string)
+		if strings.TrimSpace(currentUser) == "" || currentUser != previousUser {
+			return newJSON, nil
+		}
+	}
 	if !secretPresentIn(previous, key) {
 		return newJSON, nil
 	}

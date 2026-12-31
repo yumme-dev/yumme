@@ -108,13 +108,13 @@ func TestMemoryStoreNodeMetricsQuery(t *testing.T) {
 		t.Fatalf("Since filter mismatch: %#v %v", exclusive, err)
 	}
 
-	// Tail Limit keeps the newest samples in ascending order.
+	// The limit selects nodes deterministically when there are more nodes than slots.
 	tail, err := store.QueryNodeMetrics(ctx, NodeMetricQuery{ClusterID: "c1", Limit: 2})
 	if err != nil || len(tail) != 2 {
 		t.Fatalf("tail limit size mismatch: %#v %v", tail, err)
 	}
-	if tail[0].MachineName != "n2" || tail[1].MachineName != "n0" {
-		t.Fatalf("tail limit must keep the NEWEST samples ascending: %#v", tail)
+	if tail[0].MachineName != "n1" || tail[1].MachineName != "n2" {
+		t.Fatalf("limited node selection: %#v", tail)
 	}
 
 	// Idempotent rewrite on the same key replaces in place.
@@ -293,12 +293,12 @@ func TestClientNodeMetricExportFilteringAndLimit(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// Limit keeps the newest samples of the window, in ascending order.
+	// Limit preserves both ends of the window.
 	got, err := client.QueryNodeMetrics(ctx, NodeMetricQuery{ClusterID: "c1", Limit: 2})
 	if err != nil {
 		t.Fatalf("QueryNodeMetrics: %v", err)
 	}
-	if len(got) != 2 || got[0].CPUUtilization != 11 || got[1].CPUUtilization != 12 {
+	if len(got) != 2 || got[0].CPUUtilization != 10 || got[1].CPUUtilization != 12 {
 		t.Fatalf("limit semantics mismatch: %#v", got)
 	}
 
@@ -482,6 +482,68 @@ func TestNodeMetricSevenDayDownsamplePreservesCoverageAndGaps(t *testing.T) {
 				if item.SampledAt.After(base.Add(700*5*time.Minute)) && item.SampledAt.Before(base.Add(1000*5*time.Minute)) {
 					t.Fatalf("fabricated sample in gap: %v", item.SampledAt)
 				}
+			}
+		})
+	}
+}
+
+func TestNodeMetricDownsampleRetainsEachNodeAndGap(t *testing.T) {
+	base := time.Unix(1700000000, 0).UTC()
+	end := base.Add(7 * 24 * time.Hour)
+	for _, count := range []int{2001, 201} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			samples := make([]NodeMetricSample, 0, count*3)
+			lines := make([]string, 0, count*3)
+			for node := 0; node < 3; node++ {
+				uid := fmt.Sprintf("u%d", node)
+				name := fmt.Sprintf("node%d", node)
+				for i := 0; i < count; i++ {
+					if i > count/3 && i < count/2 {
+						continue
+					}
+					at := base.Add(time.Duration(int64(end.Sub(base)) * int64(i) / int64(count-1))).Truncate(time.Millisecond)
+					samples = append(samples, nodeSample("c1", uid, name, 10, at))
+					lines = append(lines, nodeExportSeries(MetricNodeCPUUtilization, "c1", uid, name, "10", at.UnixMilli()))
+				}
+			}
+			store := NewMemoryStore(10000)
+			if err := store.WriteNodeMetric(context.Background(), samples...); err != nil {
+				t.Fatal(err)
+			}
+			var query string
+			server := httptest.NewServer(exportHandler(t, &query, lines))
+			defer server.Close()
+			client, err := NewClient(Config{MetricsURL: server.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, source := range map[string]NodeMetricStore{"memory": store, "client": client} {
+				t.Run(name, func(t *testing.T) {
+					got, err := source.QueryNodeMetrics(context.Background(), NodeMetricQuery{ClusterID: "c1", Since: base, Until: end, Limit: 100})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(got) > 100 {
+						t.Fatalf("too many samples: %d", len(got))
+					}
+					byNode := map[string][]NodeMetricSample{}
+					for _, sample := range got {
+						byNode[sample.MachineUID] = append(byNode[sample.MachineUID], sample)
+					}
+					for node := 0; node < 3; node++ {
+						uid := fmt.Sprintf("u%d", node)
+						rows := byNode[uid]
+						if len(rows) == 0 || !rows[0].SampledAt.Equal(base) || !rows[len(rows)-1].SampledAt.Equal(end) {
+							t.Fatalf("node %s lost coverage: %+v", uid, rows)
+						}
+						for _, row := range rows {
+							elapsed := row.SampledAt.Sub(base)
+							if elapsed > end.Sub(base)*time.Duration(count/3)/time.Duration(count-1) && elapsed < end.Sub(base)*time.Duration(count/2)/time.Duration(count-1)-time.Millisecond {
+								t.Fatalf("sample in gap: %v", row.SampledAt)
+							}
+						}
+					}
+				})
 			}
 		})
 	}

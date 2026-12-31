@@ -711,7 +711,7 @@ func TestEmailCredentialChangeRule(t *testing.T) {
 	// not be silently reused (or dropped) against a new server.
 	revision := created.Revision
 	changedHostNoCreds, _ := json.Marshal(map[string]any{
-		"host": "smtp-two.internal.test", "port": 465, "start_tls": false, "username": "robot2",
+		"host": "smtp-two.internal.test", "port": 465, "start_tls": false,
 		"from": "noreply@yumme.example", "to": []string{"ops@yumme.example"},
 	})
 	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
@@ -752,7 +752,7 @@ func TestEmailCredentialChangeRule(t *testing.T) {
 	// change, so dropping the credentials is allowed.
 	revision++
 	sameHostNoCreds, _ := json.Marshal(map[string]any{
-		"host": "smtp-two.internal.test", "port": 465, "start_tls": false, "username": "robot2",
+		"host": "smtp-two.internal.test", "port": 465, "start_tls": false,
 		"from": "noreply@yumme.example", "to": []string{"ops@yumme.example"},
 	})
 	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
@@ -762,7 +762,7 @@ func TestEmailCredentialChangeRule(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("same-host credential-free replacement must pass: %v", err)
 	}
-	if fresh := decryptedChannelConfig[emailConfig](t, env, created.ID); fresh.Host != "smtp-two.internal.test" || fresh.Password != "pass-two" || fresh.Username != "robot2" {
+	if fresh := decryptedChannelConfig[emailConfig](t, env, created.ID); fresh.Host != "smtp-two.internal.test" || fresh.Password != "" || fresh.Username != "" {
 		t.Fatalf("credential-free stored config = %+v", fresh)
 	}
 
@@ -914,5 +914,25 @@ func TestSameDestinationEditPreservesOutboundSignature(t *testing.T) {
 		if header.Get("X-Yumme-Signature-256") != "sha256="+hex.EncodeToString(mac.Sum(nil)) {
 			t.Fatal("signature missing or invalid")
 		}
+	}
+}
+
+func TestEmailSameHostSecretRetentionFollowsUsername(t *testing.T) {
+	old := emailTestConfig("smtp.example.com", 465, false, "robot", "secret")
+	for _, tc := range []struct{ name, username, want string }{{"same", "robot", "secret"}, {"cleared", "", ""}, {"changed", "other", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := emailTestConfig("smtp.example.com", 465, false, tc.username, "")
+			merged, err := preserveSameDestinationSecret(TypeEmail, old, next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := decodeConfig[emailConfig](merged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Password != tc.want {
+				t.Fatalf("password retained incorrectly for %s", tc.name)
+			}
+		})
 	}
 }

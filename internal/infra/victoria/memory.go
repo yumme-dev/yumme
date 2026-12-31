@@ -395,11 +395,8 @@ func downsampleNodeMetrics(samples []NodeMetricSample, since, until time.Time, l
 	if len(samples) <= limit {
 		return samples
 	}
-	if len(samples) <= 1000 {
-		return samples[len(samples)-limit:]
-	}
-	if limit <= 1 {
-		return samples[len(samples)-1:]
+	if limit <= 0 {
+		return nil
 	}
 	if since.IsZero() {
 		since = samples[0].SampledAt
@@ -407,26 +404,48 @@ func downsampleNodeMetrics(samples []NodeMetricSample, since, until time.Time, l
 	if until.IsZero() {
 		until = samples[len(samples)-1].SampledAt
 	}
-	span := until.Sub(since)
-	if span <= 0 {
-		return samples[:limit]
-	}
-	out := make([]NodeMetricSample, 0, limit)
-	lastBucket := -1
+	groups := make(map[string][]NodeMetricSample)
+	keys := make([]string, 0)
 	for _, sample := range samples {
-		bucket := int(float64(sample.SampledAt.Sub(since)) / float64(span) * float64(limit-1))
-		if bucket < 0 {
-			bucket = 0
+		key := "uid:" + sample.MachineUID
+		if sample.MachineUID == "" {
+			key = "name:" + sample.MachineName
 		}
-		if bucket >= limit {
-			bucket = limit - 1
+		if _, ok := groups[key]; !ok {
+			keys = append(keys, key)
 		}
-		if bucket != lastBucket {
-			out = append(out, sample)
-			lastBucket = bucket
-		} else if bucket != 0 {
-			out[len(out)-1] = sample
+		groups[key] = append(groups[key], sample)
+	}
+	slices.Sort(keys)
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
+	perNode := max(1, limit/len(keys))
+	span := until.Sub(since)
+	out := make([]NodeMetricSample, 0, limit)
+	for _, key := range keys {
+		group := groups[key]
+		if len(group) <= perNode {
+			out = append(out, group...)
+			continue
+		}
+		if perNode == 1 || span <= 0 {
+			out = append(out, group[0])
+			continue
+		}
+		start := len(out)
+		lastBucket := -1
+		for _, sample := range group {
+			bucket := int(float64(sample.SampledAt.Sub(since)) / float64(span) * float64(perNode-1))
+			bucket = max(0, min(perNode-1, bucket))
+			if bucket != lastBucket {
+				out = append(out, sample)
+				lastBucket = bucket
+			} else if bucket != 0 && len(out) > start {
+				out[len(out)-1] = sample
+			}
 		}
 	}
+	sortNodeMetrics(out)
 	return out
 }

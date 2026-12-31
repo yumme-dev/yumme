@@ -26,8 +26,8 @@ const (
 
 	// defaultBatchSize bounds one DispatchBatch claim when callers pass a
 	// non-positive size; maxBatchSize is the hard cap.
-	defaultBatchSize = 1
-	maxBatchSize     = 1
+	defaultBatchSize = 5
+	maxBatchSize     = 20
 
 	// dedupKeyLimit bounds the idempotency key carried by one event.
 	dedupKeyLimit = 512
