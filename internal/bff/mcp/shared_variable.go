@@ -15,7 +15,7 @@ type sharedUpsertInput struct {
 	sharedScopeInput
 	VariableID        string   `json:"variableId,omitempty"`
 	Name              string   `json:"name"`
-	Sensitive         bool     `json:"sensitive"`
+	Sensitive         *bool    `json:"sensitive,omitempty"`
 	Value             *string  `json:"value,omitempty"`
 	ConsumerScopeMode string   `json:"consumerScopeMode,omitempty"`
 	AllowedTargetIDs  []string `json:"allowedTargetIds,omitempty"`
@@ -57,7 +57,8 @@ func registerSharedVariableTools(server *sdk.Server, s scope) {
 		if in.ExpectedRevision < 0 {
 			return nil, toolError("INVALID_ARGUMENT", "Invalid revision")
 		}
-		out, err := s.services.SharedVariables.Upsert(ctx, s.caller(ctx), sharedvar.UpsertInput{VariableID: in.VariableID, ScopeType: in.ScopeType, ScopeID: in.ScopeID, EnvironmentID: in.EnvironmentID, Name: in.Name, Sensitive: in.Sensitive, Value: in.Value, ConsumerScopeMode: in.ConsumerScopeMode, AllowedTargetIDs: in.AllowedTargetIDs, Description: in.Description, ExpectedRevision: in.ExpectedRevision})
+		sensitive := in.Sensitive != nil && *in.Sensitive
+		out, err := s.services.SharedVariables.Upsert(ctx, s.caller(ctx), sharedvar.UpsertInput{VariableID: in.VariableID, ScopeType: in.ScopeType, ScopeID: in.ScopeID, EnvironmentID: in.EnvironmentID, Name: in.Name, Sensitive: sensitive, PreserveSensitivity: in.Sensitive == nil, Value: in.Value, ConsumerScopeMode: in.ConsumerScopeMode, AllowedTargetIDs: in.AllowedTargetIDs, Description: in.Description, ExpectedRevision: in.ExpectedRevision})
 		if err != nil {
 			return nil, failure(err)
 		}

@@ -215,6 +215,16 @@ func TestUpsertUpdateValuePreservationAndRevisions(t *testing.T) {
 		t.Fatal("Value 缺省时密文必须保持不变")
 	}
 
+	// Omission keeps sensitivity and the ciphertext, while downgrade needs a value.
+	preserved, err := service.Upsert(ctx, alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "API_KEY", PreserveSensitivity: true, Description: "updated", ExpectedRevision: 2})
+	if err != nil || !preserved.Sensitive || readCiphertext(t, db, secret.ID) != ciphertextBefore {
+		t.Fatalf("preserved sensitive value: %#v, %v", preserved, err)
+	}
+	if _, err := service.Upsert(ctx, alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "API_KEY", ExpectedRevision: preserved.Revision}); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("downgrade without value: %v", err)
+	}
+	updated = preserved
+
 	// Wrong expected revision conflicts.
 	if _, err := service.Upsert(ctx, alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "API_KEY", Sensitive: true, ExpectedRevision: 1}); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("过期修订 = %v", err)
@@ -222,7 +232,7 @@ func TestUpsertUpdateValuePreservationAndRevisions(t *testing.T) {
 
 	// Sensitive empty value: Value set to empty string encrypts a non-nil
 	// pointer (serializer:encrypted_null distinguishes nil vs &"").
-	emptied, err := service.Upsert(ctx, alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "API_KEY", Sensitive: true, Value: plainValue(""), ExpectedRevision: 2})
+	emptied, err := service.Upsert(ctx, alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "API_KEY", Sensitive: true, Value: plainValue(""), ExpectedRevision: updated.Revision})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +244,7 @@ func TestUpsertUpdateValuePreservationAndRevisions(t *testing.T) {
 	}
 
 	// Sensitive → mode omitted keeps the stored authorization.
-	authorized, err := service.Upsert(ctx, alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "API_KEY", Sensitive: true, ConsumerScopeMode: sharedvar.ConsumerSelectedApps, AllowedTargetIDs: []string{appA1ID}, Value: plainValue("secret-2"), ExpectedRevision: 3})
+	authorized, err := service.Upsert(ctx, alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "API_KEY", Sensitive: true, ConsumerScopeMode: sharedvar.ConsumerSelectedApps, AllowedTargetIDs: []string{appA1ID}, Value: plainValue("secret-2"), ExpectedRevision: emptied.Revision})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,5 +469,62 @@ func TestListRBACFiltersAndPlaintextGuarantee(t *testing.T) {
 	// Cross-workspace admin is rejected (no membership in space-b).
 	if _, err := service.List(ctx, alice, sharedvar.ScopeWorkspace, spaceBID, ""); err == nil {
 		t.Fatal("他空间列表必须拒绝")
+	}
+}
+
+func TestDeleteReauthorizesAfterConcurrentSensitivityUpgrade(t *testing.T) {
+	db, service, _, alice, _ := fixture(t)
+	value := "original"
+	row, err := service.Upsert(context.Background(), alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "RACE", Value: &value})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited := bearerFor(t, db, aliceUserID, []string{authscope.ScopeWorkspaceWrite, authscope.ScopeAppConfig})
+	ciphertext, err := newBox(t).EncryptField([]byte("upgraded"), "shared_variable/"+row.ID+"/encrypted_value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	if err := tx.Exec("UPDATE shared_variables SET sensitive = ?, plain_value = ?, encrypted_value = ?, consumer_scope_mode = ?, allowed_target_ids = ?, revision = ? WHERE id = ?", true, "", ciphertext, sharedvar.ConsumerSelectedApps, "[]", 2, row.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	locked := make(chan struct{}, 1)
+	callback := "test:delete-lock"
+	if err := db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "shared_variables" {
+			if _, ok := tx.Statement.Clauses["FOR"]; ok {
+				select {
+				case locked <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Callback().Query().Remove(callback)
+	result := make(chan error, 1)
+	go func() {
+		result <- service.Delete(context.Background(), limited, row.ID, sharedvar.ScopeWorkspace, spaceAID, 2)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("delete did not reach row lock")
+	}
+	if err := tx.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, authorization.ErrScopeDenied) {
+			t.Fatalf("delete after upgrade: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("delete did not finish")
 	}
 }

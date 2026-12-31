@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -490,5 +491,98 @@ func TestResolveAndFreezeWithPrincipalGatesSecretReferences(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatalf("内部免主体冻结 = %v", err)
+	}
+}
+
+func TestCopyFrozenReleaseEnv(t *testing.T) {
+	s, db, p, shared := setupFrozen(t)
+	saveConfirmed(t, s, p, nil)
+	original := "original"
+	v, err := shared.Upsert(context.Background(), p, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: "201", Name: "COPIED", Value: &original})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertRelease(t, db, "1", 1)
+	insertRelease(t, db, "2", 1)
+	insertRelease(t, db, "3", 1)
+	freezeRelease(t, s, db, "1", 1)
+	if err := db.Transaction(func(tx *gorm.DB) error { return s.CopyFrozenReleaseEnv(tx, "3", "2") }); !errors.Is(err, ErrMissingFrozenEnvSnapshot) {
+		t.Fatalf("missing source: %v", err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error { return s.CopyFrozenReleaseEnv(tx, "1", "2") }); err != nil {
+		t.Fatal(err)
+	}
+	replacement := "changed"
+	v, err = shared.Upsert(context.Background(), p, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: "201", Name: "COPIED", Sensitive: true, Value: &replacement, ExpectedRevision: v.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := shared.Delete(context.Background(), p, v.ID, sharedvar.ScopeWorkspace, "201", v.Revision); err != nil {
+		t.Fatal(err)
+	}
+	got := readFrozen(t, s, db, 2)
+	if got.Variables["COPIED"] != original {
+		t.Fatalf("copy changed: %#v", got.Variables)
+	}
+	if err := db.Exec("UPDATE application_releases SET application_id = ? WHERE id = ?", "302", "3").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error { return s.CopyFrozenReleaseEnv(tx, "1", "3") }); !errors.Is(err, authorization.ErrConflict) {
+		t.Fatalf("mismatched coordinates: %v", err)
+	}
+}
+
+type fixedFrozenResolver struct{ value sharedvar.ResolvedEnv }
+
+func (f fixedFrozenResolver) ResolveForDeploymentSlot(*gorm.DB, sharedvar.ResolveOptions) (sharedvar.ResolvedEnv, error) {
+	return f.value, nil
+}
+
+func TestFreezeRejectsMaterializedVariableLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		vars map[string]string
+	}{
+		{"count", func() map[string]string {
+			vars := map[string]string{}
+			for i := 0; i < 201; i++ {
+				vars[fmt.Sprintf("V%d", i)] = "x"
+			}
+			return vars
+		}()},
+		{"expanded", map[string]string{"EXPANDED": strings.Repeat("x", (64<<10)+1)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db, p, _ := setupFrozen(t)
+			saveConfirmed(t, s, p, nil)
+			insertRelease(t, db, "1", 1)
+			s.WithSharedVariables(fixedFrozenResolver{value: sharedvar.ResolvedEnv{Variables: tc.vars}})
+			err := db.Transaction(func(tx *gorm.DB) error {
+				_, err := s.ResolveAndFreeze(tx, "1", "201", "301", "", "default", 1)
+				return err
+			})
+			if !errors.Is(err, authorization.ErrInvalid) {
+				t.Fatalf("expected invalid: %v", err)
+			}
+		})
+	}
+}
+
+func TestFreezeRejectsCombinedSecretBudget(t *testing.T) {
+	s, db, p, _ := setupFrozen(t)
+	input := runtimeconfig.DefaultInput()
+	input.Confirmed = true
+	input.Files = []runtimeconfig.FileInput{{Path: "/app/secret", Content: strings.Repeat("f", 900<<10), Sensitive: true}}
+	if _, _, err := s.SaveForSlot(context.Background(), p, "201", "301", "", "default", input); err != nil {
+		t.Fatal(err)
+	}
+	insertRelease(t, db, "1", 1)
+	s.WithSharedVariables(fixedFrozenResolver{value: sharedvar.ResolvedEnv{Variables: map[string]string{"TOKEN": "x"}, Sensitive: map[string]bool{"TOKEN": true}}})
+	err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := s.ResolveAndFreeze(tx, "1", "201", "301", "", "default", 1)
+		return err
+	})
+	if !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("expected combined Secret budget error: %v", err)
 	}
 }

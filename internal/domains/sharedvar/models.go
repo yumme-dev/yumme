@@ -88,20 +88,21 @@ func (r variableRecord) EncryptionIdentity(column string) string {
 // values never carry plaintext: Value stays empty and HasValue reports
 // whether a stored value exists.
 type VariableView struct {
-	ID                string
-	ScopeType         string
-	ScopeID           string
-	EnvironmentID     string
-	Name              string
-	Sensitive         bool
-	Value             string
-	HasValue          bool
-	ConsumerScopeMode string
-	AllowedTargetIDs  []string
-	Description       string
-	Revision          int64
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	ID                  string
+	ScopeType           string
+	ScopeID             string
+	EnvironmentID       string
+	Name                string
+	Sensitive           bool
+	PreserveSensitivity bool
+	Value               string
+	HasValue            bool
+	ConsumerScopeMode   string
+	AllowedTargetIDs    []string
+	Description         string
+	Revision            int64
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 // UpsertInput addresses a variable either by VariableID (authorization still
@@ -109,17 +110,18 @@ type VariableView struct {
 // (scope_type, scope_id, environment_id, name). Value is write-only: unset
 // (nil) keeps the stored value on update; set (including empty) replaces it.
 type UpsertInput struct {
-	VariableID        string
-	ScopeType         string
-	ScopeID           string
-	EnvironmentID     string
-	Name              string
-	Sensitive         bool
-	Value             *string
-	ConsumerScopeMode string
-	AllowedTargetIDs  []string
-	Description       string
-	ExpectedRevision  int64
+	VariableID          string
+	ScopeType           string
+	ScopeID             string
+	EnvironmentID       string
+	Name                string
+	Sensitive           bool
+	PreserveSensitivity bool
+	Value               *string
+	ConsumerScopeMode   string
+	AllowedTargetIDs    []string
+	Description         string
+	ExpectedRevision    int64
 }
 
 // PreviewItem is one row of the deterministic preview output. Shadowed

@@ -137,14 +137,14 @@ func normalizeUpsert(input UpsertInput) (UpsertInput, error) {
 	if input.Value != nil && input.Sensitive && len(*input.Value) > sensitiveValueLimit {
 		return input, invalid("敏感值超过 64KiB 限制")
 	}
-	if mode := input.ConsumerScopeMode; mode != "" && !validConsumerMode(input.ScopeType, input.Sensitive, mode) {
+	if mode := input.ConsumerScopeMode; mode != "" && !input.PreserveSensitivity && !validConsumerMode(input.ScopeType, input.Sensitive, mode) {
 		return input, invalid("消费范围模式与作用域或敏感性不匹配")
 	}
 	targets, err := normalizeTargets(input.AllowedTargetIDs)
 	if err != nil {
 		return input, err
 	}
-	if !input.Sensitive && len(targets) > 0 {
+	if !input.PreserveSensitivity && !input.Sensitive && len(targets) > 0 {
 		return input, invalid("非敏感变量的授权目标必须为空")
 	}
 	if input.Sensitive && input.ConsumerScopeMode == ConsumerAll && len(targets) > 0 {
@@ -488,6 +488,9 @@ func auditVariable(tx *gorm.DB, actorID, action, variableID string, scopeType st
 // against the REAL stored (scope_type, scope_id), rejecting forged scope
 // requests.
 func (s *Service) Upsert(ctx context.Context, p authorization.Principal, input UpsertInput) (VariableView, error) {
+	if input.PreserveSensitivity {
+		input.Sensitive = false
+	}
 	input, err := normalizeUpsert(input)
 	if err != nil {
 		return VariableView{}, err
@@ -529,6 +532,9 @@ func (s *Service) Upsert(ctx context.Context, p authorization.Principal, input U
 			}
 		}
 
+		if input.PreserveSensitivity && found {
+			input.Sensitive = existing.Sensitive
+		}
 		row, err := s.buildRowState(tx, input, existing, found, current)
 		if err != nil {
 			return err
@@ -570,6 +576,12 @@ func (s *Service) Upsert(ctx context.Context, p authorization.Principal, input U
 			// without the secret scopes through the pre-lock check.
 			if err := s.requireVariableWriteAuthorization(tx, current, locked.ScopeType, locked.ScopeID, locked.Sensitive || input.Sensitive); err != nil {
 				return err
+			}
+			if input.PreserveSensitivity && input.Sensitive != locked.Sensitive {
+				return authorization.ErrConflict
+			}
+			if !input.PreserveSensitivity && locked.Sensitive && !input.Sensitive && input.Value == nil {
+				return fmt.Errorf("%w: 将敏感变量降级为普通变量必须显式提供替换值", authorization.ErrInvalid)
 			}
 			if input.ExpectedRevision <= 0 {
 				return fmt.Errorf("%w: 更新请求必须携带预期修订号", authorization.ErrConflict)
@@ -725,6 +737,9 @@ func (s *Service) Delete(ctx context.Context, p authorization.Principal, variabl
 		}
 		if locked.ScopeType != scopeType || locked.ScopeID != requestScopeID {
 			return invalid("变量真实作用域与请求不符")
+		}
+		if err := s.requireVariableWriteAuthorization(tx, current, locked.ScopeType, locked.ScopeID, locked.Sensitive); err != nil {
+			return err
 		}
 		if locked.Revision != expectedRevision {
 			return authorization.ErrConflict

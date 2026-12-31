@@ -261,6 +261,14 @@ func (s *Service) resolveAndFreeze(tx *gorm.DB, principal *authorization.Princip
 		sensitive = map[string]bool{}
 	}
 
+	materialized.Variables = vars
+	materialized.View.Variables = make([]runtimeconfig.Variable, 0, len(vars))
+	for name := range vars {
+		materialized.View.Variables = append(materialized.View.Variables, runtimeconfig.Variable{Name: name, Sensitive: sensitive[name]})
+	}
+	if err := runtimeconfig.ValidateMaterialized(materialized); err != nil {
+		return runtimeconfig.Materialized{}, invalid(err.Error())
+	}
 	if err := checkFrozenBudgets(vars, sensitive); err != nil {
 		return runtimeconfig.Materialized{}, err
 	}
@@ -319,6 +327,53 @@ func (s *Service) resolveAndFreeze(tx *gorm.DB, principal *authorization.Princip
 	}
 	materialized.View.Variables = viewVars
 	return materialized, nil
+}
+
+// CopyFrozenReleaseEnv copies the exact encrypted payload to another release identity.
+func (s *Service) CopyFrozenReleaseEnv(tx *gorm.DB, sourceReleaseID, targetReleaseID string) error {
+	ids := []string{sourceReleaseID, targetReleaseID}
+	parsed := make([]int64, 2)
+	rows := make([]releaseRecord, 2)
+	for i, id := range ids {
+		n, err := strconv.ParseInt(id, 10, 64)
+		if !store.ValidID(id) || err != nil || n <= 0 {
+			return invalid("发布 ID 无效")
+		}
+		parsed[i] = n
+		if err := tx.Take(&rows[i], "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return authorization.ErrNotFound
+			}
+			return err
+		}
+	}
+	source, target := rows[0], rows[1]
+	if source.WorkspaceID != target.WorkspaceID || source.ApplicationID != target.ApplicationID || source.DeploymentID != target.DeploymentID {
+		return authorization.ErrConflict
+	}
+	if source.EncryptedResolvedEnv == nil || *source.EncryptedResolvedEnv == "" {
+		return ErrMissingFrozenEnvSnapshot
+	}
+	plain, err := s.box.DecryptField(*source.EncryptedResolvedEnv, releaseResolvedEnvIdentity(parsed[0]))
+	if err != nil {
+		return err
+	}
+	defer clear(plain)
+	ciphertext, err := s.box.EncryptField(plain, releaseResolvedEnvIdentity(parsed[1]))
+	if err != nil {
+		return err
+	}
+	if err := checkFrozenCiphertext(len(ciphertext)); err != nil {
+		return err
+	}
+	result := tx.Model(&releaseRecord{}).Where("id = ?", targetReleaseID).Updates(map[string]any{"encrypted_resolved_env": ciphertext, "resolved_env_refs": source.ResolvedEnvRefs})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return authorization.ErrConflict
+	}
+	return nil
 }
 
 // ReadFrozenReleaseEnv restores the frozen resolved environment of one

@@ -75,6 +75,7 @@ type resolvedValue struct {
 	Sensitive bool
 	Refs      []string
 	Source    candidate
+	maxDepth  int
 }
 
 type resolver struct {
@@ -281,6 +282,9 @@ func (r *resolver) requireReferenceAccess(appID string, targetSensitive bool) er
 func (r *resolver) resolveKey(appID, slot, name string, depth int) (resolvedValue, error) {
 	memoKey := appID + "/" + slot + "/" + name
 	if cached, ok := r.memo[memoKey]; ok {
+		if depth+cached.maxDepth > maxReferenceHops {
+			return resolvedValue{}, fmt.Errorf("引用嵌套超过 %d 层", maxReferenceHops)
+		}
 		return cached, nil
 	}
 	if r.visiting[memoKey] {
@@ -303,63 +307,74 @@ func (r *resolver) resolveKey(appID, slot, name string, depth int) (resolvedValu
 	value := source.RawValue
 	sensitive := source.Sensitive
 	refs := slices.Clone(source.References)
-	if referencePattern.MatchString(value) {
-		var resolveErr error
-		value = referencePattern.ReplaceAllStringFunc(value, func(token string) string {
-			// A previous failed token skips the remaining ones: the value is
-			// discarded with the error anyway.
-			if resolveErr != nil {
-				return token
-			}
-			parts := referencePattern.FindStringSubmatch(token)
-			appName, slotRef, key := parts[1], parts[2], parts[3]
-			if slotRef == "" {
-				slotRef = "default"
-			}
-			targetID, err := r.lookupAppID(appName)
-			if err != nil {
-				resolveErr = err
-				return token
-			}
-			if targetID == "" {
-				resolveErr = fmt.Errorf("引用的应用 %s 不存在或未启用", appName)
-				return token
-			}
-			// Referencing the target application always requires ConfigRead;
-			// the secret-level check runs AFTER the reference resolves so the
-			// TARGET value's effective sensitivity gates the write, never the
-			// referencing variable's own declared sensitivity.
-			if err := r.requireReferenceAccess(targetID, false); err != nil {
-				resolveErr = fmt.Errorf("无权引用应用 %s", appName)
-				return token
-			}
-			normalizedSlot, err := normalizeDeploymentSlug(slotRef)
-			if err != nil {
-				resolveErr = err
-				return token
-			}
-			resolved, err := r.resolveKey(targetID, normalizedSlot, key, depth+1)
-			if err != nil {
-				resolveErr = err
-				return token
-			}
-			if resolved.Sensitive {
-				// The reference carries a sensitive target value: require the
-				// secret-level authorization on the target application.
-				if err := r.requireReferenceAccess(targetID, true); err != nil {
-					resolveErr = fmt.Errorf("无权引用应用 %s 的敏感变量", appName)
-					return token
-				}
-				sensitive = true
-			}
-			refs = append(refs, appName+":"+slotRef)
-			return resolved.Value
-		})
-		if resolveErr != nil {
-			return resolvedValue{}, resolveErr
+	maxDepth := 0
+	var expanded strings.Builder
+	const expandedLimit = 900 << 10
+	appendBounded := func(part string) error {
+		if len(part) > expandedLimit-expanded.Len() {
+			return fmt.Errorf("引用展开值超过预算")
 		}
+		expanded.WriteString(part)
+		return nil
 	}
-	result := resolvedValue{Value: value, Sensitive: sensitive, Refs: refs, Source: source}
+	last := 0
+	for {
+		loc := referencePattern.FindStringSubmatchIndex(value[last:])
+		if loc == nil {
+			break
+		}
+		for i := range loc {
+			if loc[i] >= 0 {
+				loc[i] += last
+			}
+		}
+		if err := appendBounded(value[last:loc[0]]); err != nil {
+			return resolvedValue{}, err
+		}
+		appName, slotRef, key := value[loc[2]:loc[3]], "", value[loc[6]:loc[7]]
+		if loc[4] >= 0 {
+			slotRef = value[loc[4]:loc[5]]
+		}
+		if slotRef == "" {
+			slotRef = "default"
+		}
+		targetID, err := r.lookupAppID(appName)
+		if err != nil {
+			return resolvedValue{}, err
+		}
+		if targetID == "" {
+			return resolvedValue{}, fmt.Errorf("引用的应用不可用")
+		}
+		if err := r.requireReferenceAccess(targetID, false); err != nil {
+			return resolvedValue{}, fmt.Errorf("引用的应用不可用")
+		}
+		normalizedSlot, err := normalizeDeploymentSlug(slotRef)
+		if err != nil {
+			return resolvedValue{}, err
+		}
+		resolved, err := r.resolveKey(targetID, normalizedSlot, key, depth+1)
+		if err != nil {
+			return resolvedValue{}, err
+		}
+		if resolved.Sensitive {
+			if err := r.requireReferenceAccess(targetID, true); err != nil {
+				return resolvedValue{}, fmt.Errorf("引用的应用不可用")
+			}
+			sensitive = true
+		}
+		if resolved.maxDepth+1 > maxDepth {
+			maxDepth = resolved.maxDepth + 1
+		}
+		refs = append(refs, appName+":"+slotRef)
+		if err := appendBounded(resolved.Value); err != nil {
+			return resolvedValue{}, err
+		}
+		last = loc[1]
+	}
+	if err := appendBounded(value[last:]); err != nil {
+		return resolvedValue{}, err
+	}
+	result := resolvedValue{Value: expanded.String(), Sensitive: sensitive, Refs: refs, Source: source, maxDepth: maxDepth}
 	r.memo[memoKey] = result
 	return result, nil
 }
