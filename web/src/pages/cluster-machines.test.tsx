@@ -139,7 +139,7 @@ const machines = [
   },
 ];
 
-function mountClustersPage(handlers: Record<string, Handler> = {}) {
+function mountClustersPage(handlers: Record<string, Handler> = {}, onClient?: (client: QueryClient) => void) {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   const calls: Record<string, Message[]> = {};
   const mergedHandlers: Record<string, Handler> = {
@@ -160,6 +160,7 @@ function mountClustersPage(handlers: Record<string, Handler> = {}) {
     };
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  onClient?.(client);
   client.setQueryData(
     sessionOptions.queryKey,
     create(GetSessionResponseSchema, {
@@ -389,6 +390,34 @@ describe("全局管理 · BuildKit 构建缓存清理", () => {
     await user.click(within(dialog).getByRole("button", { name: "确认清理" }));
     await waitFor(() => expect(calls.PruneBuildCache).toHaveLength(1));
     expect(calls.PruneBuildCache![0]).toMatchObject({ machineName: "", all: true });
+  });
+});
+
+describe("构建缓存清理目标快照", () => {
+  it.each(["replacement", "disappeared", "cluster"]) ("刷新后拒绝陈旧目标：%s", async (change) => {
+    let currentMachines = machines;
+    let clusters = [{ id: "c1", name: "alpha", status: "ACTIVE" }, { id: "c2", name: "beta", status: "ACTIVE" }];
+    let client!: QueryClient;
+    const calls = mountClustersPage({
+      ListClusters: () => ({ clusters }),
+      ListClusterMachines: () => ({ machines: currentMachines }),
+      PruneBuildCache: () => ({ results: [] }),
+    }, (value) => { client = value; });
+    const user = userEvent.setup();
+    await waitFor(() => expect(machineRow("shared-node")).toBeTruthy());
+    await user.click(within(machineRow("shared-node")).getByRole("button", { name: "清理缓存" }));
+    if (change === "replacement") currentMachines = machines.map((node) => node.name === "shared-node" ? { ...node, uid: "replacement" } : node);
+    if (change === "disappeared") currentMachines = machines.filter((node) => node.name !== "shared-node");
+    if (change === "cluster") clusters = clusters.slice(1);
+    await client.invalidateQueries();
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toContain("重新确认"));
+    expect((within(dialog).getByRole("button", { name: "确认清理" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(calls.PruneBuildCache ?? []).toHaveLength(0);
+    currentMachines = machines;
+    clusters = [{ id: "c1", name: "alpha", status: "ACTIVE" }, { id: "c2", name: "beta", status: "ACTIVE" }];
+    await client.invalidateQueries();
+    expect((within(dialog).getByRole("button", { name: "确认清理" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

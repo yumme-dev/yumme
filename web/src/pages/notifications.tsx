@@ -109,7 +109,7 @@ function draftConfigJson(channelType: string, values: Record<string, string>, em
   return JSON.stringify(config);
 }
 
-function validateField(id: string, value: string, channelType: string, values?: Record<string, string>): string {
+function validateField(id: string, value: string, channelType: string, values?: Record<string, string>, editing = false): string {
   const trimmed = value.trim();
   if (id === "name") {
     if (!trimmed) return "请输入渠道名称（1～64 个字符）。";
@@ -120,6 +120,7 @@ function validateField(id: string, value: string, channelType: string, values?: 
     const key = id.slice("config.".length);
     const spec = channelTypeSpec(channelType).fields.find((field) => field.key === key) as ConfigFieldSpec | undefined;
     if (!spec) return "";
+    if (editing && spec.secret && !trimmed) return "";
     if (spec.kind === "url") {
       if (!trimmed) return spec.required ? `请填写${spec.label}，需以 http:// 或 https:// 开头。` : "";
       if (!/^https?:\/\/\S+$/.test(trimmed)) return `${spec.label}必须以 http:// 或 https:// 开头，请填写完整地址。`;
@@ -146,7 +147,7 @@ function validateField(id: string, value: string, channelType: string, values?: 
     if (channelType === "EMAIL" && (key === "username" || key === "password") && values) {
       const otherKey = key === "username" ? "config.password" : "config.username";
       const otherValue = (values[otherKey] ?? "").trim();
-      if (!trimmed && otherValue) return "SMTP 用户名与密码必须同时填写或同时留空。";
+      if (!trimmed && otherValue && !editing) return "SMTP 用户名与密码必须同时填写或同时留空。";
     }
     if (spec.required && !trimmed) return `请填写${spec.label}。`;
     return "";
@@ -168,6 +169,7 @@ function TextConfigField({
   channelType,
   values,
   touched,
+  editing,
   onChange,
   onBlur,
 }: {
@@ -175,11 +177,12 @@ function TextConfigField({
   channelType: string;
   values: Record<string, string>;
   touched: Record<string, boolean>;
+  editing: boolean;
   onChange: (id: string, value: string) => void;
   onBlur: (id: string) => void;
 }) {
   const id = `config.${field.key}`;
-  const error = touched[id] ? validateField(id, values[id] ?? "", channelType, values) : undefined;
+  const error = touched[id] ? validateField(id, values[id] ?? "", channelType, values, editing) : undefined;
   return (
     <div className="space-y-1.5">
       <div className="flex items-center">
@@ -253,7 +256,7 @@ function ChannelFormDialog({
     if (touched[id]) setTouched((prev) => ({ ...prev, [id]: true }));
   };
   const markTouched = (id: string) => setTouched((prev) => ({ ...prev, [id]: true }));
-  const fieldError = (id: string) => (touched[id] ? validateField(id, values[id] ?? "", channelType, values) : undefined);
+  const fieldError = (id: string) => (touched[id] ? validateField(id, values[id] ?? "", channelType, values, editing) : undefined);
 
   const eventsError = eventsTouched && events.length === 0 ? "请至少选择一个订阅事件，否则任何事件都不会触发通知。" : "";
   const workspacesError = workspaceTouched && scopeMode === "SELECTED_WORKSPACES" && workspaceIds.length === 0
@@ -274,7 +277,7 @@ function ChannelFormDialog({
     if (nameError) errors.push(nameError);
     if (fillingConfig) {
       for (const field of spec.fields) {
-        const message = validateField(`config.${field.key}`, values[`config.${field.key}`] ?? "", channelType, values);
+        const message = validateField(`config.${field.key}`, values[`config.${field.key}`] ?? "", channelType, values, editing);
         if (message) errors.push(message);
       }
     }
@@ -302,7 +305,7 @@ function ChannelFormDialog({
           scopeMode,
           events,
           workspaceIds: effectiveWorkspaceIds,
-          // 空串表示保留已存配置；非空 JSON 整体替换。
+          // Empty config preserves the stored configuration; omitted secrets are retained for the same destination.
           configJson,
           expectedRevision: channel.revision,
         });
@@ -512,7 +515,7 @@ function ChannelFormDialog({
             <Label>渠道配置</Label>
             <div className="grid gap-4 sm:grid-cols-2">
               {spec.fields.map((field) => (
-                <TextConfigField key={field.key} field={field} channelType={channelType} values={values} touched={touched} onChange={setValue} onBlur={markTouched} />
+                <TextConfigField key={field.key} field={field} channelType={channelType} values={values} touched={touched} editing={editing} onChange={setValue} onBlur={markTouched} />
               ))}
             </div>
             {channelType === "EMAIL" && (

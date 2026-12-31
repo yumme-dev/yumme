@@ -337,7 +337,7 @@ run_join "${CASE_DIR}/run" "${CASE_MOCK_DIR}" \
   --worker-build-concurrency 4
 assert_rc 0 "$?" "existing-k8s real run against mocks exits 0"
 
-MANIFEST="${CASE_APPLY_DIR}/manifest-01.yaml"
+MANIFEST="${CASE_APPLY_DIR}/manifest-02.yaml"
 if [[ -f "${MANIFEST}" ]]; then
   pass "worker manifest rendered and applied via mocked kubectl"
 else
@@ -360,12 +360,12 @@ if [[ -f "${MANIFEST}" ]]; then
   fi
 fi
 KLOG="${CASE_DIR}/kubectl.log"
-assert_contains "${KLOG}" "00-rbac.yaml" "RBAC manifest applied first"
+assert_contains "${CASE_APPLY_DIR}/manifest-01.yaml" "kind: ClusterRole" "RBAC manifest applied first"
 assert_contains "${KLOG}" "secret yumme-worker-bootstrap" "bootstrap token secret created"
 assert_contains "${KLOG}" "secret yumme-ca-bundle" "CA bundle secret created with --ca-file"
-RBAC_LINE="$(grep -n '00-rbac.yaml' "${KLOG}" | head -1 | cut -d: -f1)"
+RBAC_LINE="$(grep -n 'applied rendered manifest #1' "${KLOG}" | head -1 | cut -d: -f1)"
 SECRET_LINE="$(grep -n 'secret yumme-worker-bootstrap' "${KLOG}" | head -1 | cut -d: -f1)"
-MANIFEST_LINE="$(grep -n 'applied rendered manifest' "${KLOG}" | head -1 | cut -d: -f1)"
+MANIFEST_LINE="$(grep -n 'applied rendered manifest #2' "${KLOG}" | head -1 | cut -d: -f1)"
 if [[ -n "${RBAC_LINE}" && -n "${SECRET_LINE}" && -n "${MANIFEST_LINE}" \
   && "${RBAC_LINE}" -lt "${SECRET_LINE}" && "${SECRET_LINE}" -lt "${MANIFEST_LINE}" ]]; then
   pass "apply order: RBAC -> secrets -> worker manifest"
@@ -379,6 +379,35 @@ if ! grep -rqF "${SENTINEL}" "${CASE_APPLY_DIR}" 2>/dev/null; then
 else
   fail "token sentinel leaked into applied manifests"
 fi
+
+# Custom namespaces must apply to RBAC, worker identity, and secrets.
+case_setup "custom-namespace"
+make_mock_dir "${CASE_MOCK_DIR}"
+printf 'mock-ca\n' > "${CASE_DIR}/ca.crt"
+run_join "${CASE_DIR}/run" "${CASE_MOCK_DIR}" \
+  MOCK_KUBECTL_LOG="${CASE_DIR}/kubectl.log" MOCK_APPLY_DIR="${CASE_APPLY_DIR}" -- \
+  --mode existing-k8s --server https://cp.example.com:8443 --token sentinel \
+  --ca-file "${CASE_DIR}/ca.crt" --namespace custom-yumme
+assert_rc 0 "$?" "custom namespace run succeeds"
+assert_not_contains "${CASE_APPLY_DIR}/manifest-01.yaml" "yumme-system" "RBAC has no default namespace"
+assert_not_contains "${CASE_APPLY_DIR}/manifest-02.yaml" "yumme-system" "worker has no default namespace"
+assert_contains "${CASE_APPLY_DIR}/manifest-01.yaml" "namespace: custom-yumme" "RBAC uses custom namespace"
+assert_contains "${CASE_APPLY_DIR}/manifest-01.yaml" "name: custom-yumme" "Namespace uses custom name"
+assert_contains "${CASE_APPLY_DIR}/manifest-02.yaml" "custom-yumme/yumme-worker-identity" "worker identity uses custom namespace"
+assert_contains "${CASE_DIR}/kubectl.log" "-n custom-yumme create secret generic yumme-worker-bootstrap" "bootstrap secret uses custom namespace"
+assert_contains "${CASE_DIR}/kubectl.log" "-n custom-yumme create secret generic yumme-ca-bundle" "CA secret uses custom namespace"
+
+# Exercise the exact registry configuration block from the installer.
+INSTALL_CONFIG_BLOCK="${WORK}/install-config-block.sh"
+# Isolate the relevant block rather than evaluating other installer branches.
+awk '/outbound-allow-hosts/ { print previous; print; remaining=2; next } remaining > 0 { print; remaining--; next } { previous=$0 }' "${ROOT_DIR}/scripts/install.sh" > "${INSTALL_CONFIG_BLOCK}"
+mkdir -p "${WORK}/install/rendered"
+YUMME_ETC="${WORK}/install" DETECTED_IP="192.0.2.4" ENABLE_INTERNAL_REGISTRY=true bash "${INSTALL_CONFIG_BLOCK}"
+assert_contains "${WORK}/install/rendered/control.yaml" 'outbound-allow-hosts: ["registry=yumme-registry.yumme-system.svc.cluster.local"]' "installer allows internal registry host"
+assert_contains "${WORK}/install/rendered/control.yaml" 'outbound-allow-private-cidrs: ["registry=192.0.2.4/32"]' "installer allows registry node IP"
+rm "${WORK}/install/rendered/control.yaml"
+YUMME_ETC="${WORK}/install" DETECTED_IP="192.0.2.4" ENABLE_INTERNAL_REGISTRY=false bash "${INSTALL_CONFIG_BLOCK}"
+if [[ ! -e "${WORK}/install/rendered/control.yaml" ]]; then pass "external registry adds no installer exception"; else fail "external registry added an exception"; fi
 
 # ------------------------------------------------------------ scenario H: token-file redaction
 case_setup "token-file-redaction"

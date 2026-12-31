@@ -23,6 +23,7 @@ worker-addr: "127.0.0.1:8443"        # worker mTLS 网关
 # ---- 出口私网例外（按用途隔离，默认不放行私网） ----
 # outbound-allow-private-cidrs: ["storage=10.0.0.0/8"]
 # outbound-allow-hosts: ["smtp=.mail.internal"]
+# 内置仓库安装由安装脚本按 registry 用途配置首跳域名和节点 IP。
 # 用途支持 storage、notification、smtp、registry；修改后需重启。
 
 # ---- 实例主密钥（Base64 编码的 32 字节随机值，推荐通过 MASTER_KEY 注入） ----
