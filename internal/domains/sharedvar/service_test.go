@@ -528,3 +528,31 @@ func TestDeleteReauthorizesAfterConcurrentSensitivityUpgrade(t *testing.T) {
 		t.Fatal("delete did not finish")
 	}
 }
+
+func TestPreserveSensitivityRejectsInvalidConsumerPolicy(t *testing.T) {
+	_, service, _, alice, _ := fixture(t)
+	secret := "secret"
+	row, err := service.Upsert(context.Background(), alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "POLICY", Sensitive: true, Value: &secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mode    string
+		targets []string
+	}{{sharedvar.ConsumerSelectedWorkspaces, nil}, {"BOGUS", nil}, {sharedvar.ConsumerAll, []string{appA1ID}}} {
+		_, err := service.Upsert(context.Background(), alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "POLICY", PreserveSensitivity: true, ConsumerScopeMode: tc.mode, AllowedTargetIDs: tc.targets, ExpectedRevision: row.Revision})
+		if !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("%s: %v", tc.mode, err)
+		}
+	}
+	plain, err := service.Upsert(context.Background(), alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "PLAIN_POLICY", Value: &secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"", sharedvar.ConsumerSelectedApps} {
+		_, err := service.Upsert(context.Background(), alice, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "PLAIN_POLICY", PreserveSensitivity: true, ConsumerScopeMode: mode, AllowedTargetIDs: []string{appA1ID}, ExpectedRevision: plain.Revision})
+		if !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("%s: %v", mode, err)
+		}
+	}
+}

@@ -32,3 +32,18 @@ func TestValidateMaterializedBudgets(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateMaterializedValueEncodingAndTotal(t *testing.T) {
+	for _, value := range []string{"bad\x00value", string([]byte{0xff})} {
+		if ValidateMaterialized(Materialized{Variables: map[string]string{"A": value}}) == nil {
+			t.Fatal("invalid encoding accepted")
+		}
+	}
+	m := Materialized{Variables: map[string]string{}, Files: map[string]string{}}
+	for i := 0; i < 33; i++ {
+		m.Variables[fmt.Sprint(i)] = strings.Repeat("a", 64<<10)
+	}
+	if ValidateMaterialized(m) == nil {
+		t.Fatal("oversized total accepted")
+	}
+}
