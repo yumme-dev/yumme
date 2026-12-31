@@ -120,7 +120,7 @@ func New(config Config) (*Gateway, error) {
 	return gateway, nil
 }
 func (g *Gateway) Handler() (string, http.Handler) {
-	path, handler := platformv1connect.NewWorkerGatewayHandler(g, connect.WithReadMaxBytes(1<<20), connect.WithSendMaxBytes(1<<20))
+	path, handler := platformv1connect.NewWorkerGatewayHandler(g, connect.WithReadMaxBytes(workerprotocol.MaxStreamMessageBytes), connect.WithSendMaxBytes(workerprotocol.MaxStreamMessageBytes))
 	return path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || len(r.TLS.VerifiedChains) == 0 {
 			http.Error(w, "需要已验证的客户端证书", http.StatusUnauthorized)

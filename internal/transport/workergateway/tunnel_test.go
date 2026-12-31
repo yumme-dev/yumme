@@ -581,6 +581,9 @@ func TestTunnelStreamCapAndDeliveredCleanup(t *testing.T) {
 	gw := &Gateway{config: Config{Redis: redisClient}}
 	defer gw.deleteTunnelKeys(id)
 	key := tunnelW2CStreamKey(id)
+	if err := redisClient.Set(context.Background(), tunnelSessionKeyRedisKey(id), "key", tunnelSessionKeyTTL).Err(); err != nil {
+		t.Fatal(err)
+	}
 	cipher, err := newTunnelRelayCipher(id, make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
@@ -716,6 +719,9 @@ func TestTunnelUnreadByteCapAndRecovery(t *testing.T) {
 	gw := &Gateway{config: Config{Redis: r}}
 	defer gw.deleteTunnelKeys(id)
 	key := tunnelC2WStreamKey(id)
+	if err := r.Set(context.Background(), tunnelSessionKeyRedisKey(id), "key", tunnelSessionKeyTTL).Err(); err != nil {
+		t.Fatal(err)
+	}
 	c, err := newTunnelRelayCipher(id, make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
@@ -797,5 +803,59 @@ func TestTunnelClientCloseCleansRelaysWithoutWorkerOutput(t *testing.T) {
 			t.Fatal("relay or keys remain after CLOSE")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestTunnelRedisActivityRenewsSessionAndCloseRemovesKeys(t *testing.T) {
+	client := newTunnelTestRedis(t)
+	oldSession, oldStream := tunnelSessionKeyTTL, tunnelStreamTTL
+	tunnelSessionKeyTTL, tunnelStreamTTL = 300*time.Millisecond, 300*time.Millisecond
+	defer func() { tunnelSessionKeyTTL, tunnelStreamTTL = oldSession, oldStream }()
+	ctx := context.Background()
+	gw := &Gateway{config: Config{Redis: client}}
+	for _, mode := range []string{"bidirectional", "unidirectional", "idle"} {
+		t.Run(mode, func(t *testing.T) {
+			id := fmt.Sprintf("ttl-%s-%d", mode, time.Now().UnixNano())
+			defer gw.deleteTunnelKeys(id)
+			if err := client.Set(ctx, tunnelSessionKeyRedisKey(id), "key", tunnelSessionKeyTTL).Err(); err != nil {
+				t.Fatal(err)
+			}
+			cipher, err := newTunnelRelayCipher(id, make([]byte, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "idle" {
+				time.Sleep(700 * time.Millisecond)
+				if client.Exists(ctx, tunnelSessionKeyRedisKey(id)).Val() != 0 {
+					t.Fatal("idle session survived")
+				}
+				return
+			}
+			for i := 0; i < 8; i++ {
+				if err := gw.xaddEncrypted(ctx, tunnelC2WStreamKey(id), cipher, tunnelDirC2W, []byte("frame")); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "bidirectional" {
+					if err := gw.xaddEncrypted(ctx, tunnelW2CStreamKey(id), cipher, tunnelDirW2C, []byte("frame")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			if client.Exists(ctx, tunnelSessionKeyRedisKey(id)).Val() != 1 {
+				t.Fatal("live session expired")
+			}
+			gw.teardownClientRelay(id, true)
+			keys := []string{tunnelSessionKeyRedisKey(id), tunnelC2WStreamKey(id), tunnelC2WStreamKey(id) + ":bytes", tunnelW2CStreamKey(id), tunnelW2CStreamKey(id) + ":bytes"}
+			if n := client.Exists(ctx, keys...).Val(); n != 0 {
+				t.Fatalf("%d keys remain", n)
+			}
+			if err := gw.xaddEncrypted(ctx, tunnelW2CStreamKey(id), cipher, tunnelDirW2C, []byte("late")); !errors.Is(err, workerprotocol.ErrIdentity) {
+				t.Fatalf("late output: %v", err)
+			}
+			if n := client.Exists(ctx, keys...).Val(); n != 0 {
+				t.Fatalf("late output recreated %d keys", n)
+			}
+		})
 	}
 }

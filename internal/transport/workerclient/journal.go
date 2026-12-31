@@ -420,18 +420,12 @@ func (j *Journal) ack(value *platformv1.WorkerAck) error {
 	if index < 0 {
 		return nil
 	}
-	if value.Channel == "deployment" {
-		var envelope platformv1.WorkerEnvelope
-		if proto.Unmarshal(j.state.Entries[index].Payload, &envelope) == nil {
-			obs := envelope.GetDeploymentObservation()
-			if obs != nil && (obs.Kind == "OBSERVED" || obs.Kind == "STOPPED" || obs.Kind == "FAILED" || obs.Kind == "LOST") {
-				for _, key := range []string{"deployment:" + value.ExecutionId, "deployment:" + value.ExecutionId + ":RECONCILE"} {
-					if execution, ok := j.state.Executions[key]; ok && !execution.Done {
-						j.completedCounter++
-						execution.Done, execution.Order = true, j.completedCounter
-						j.state.Executions[key] = execution
-					}
-				}
+	if value.Channel == "deployment" && (value.State == "SUCCEEDED" || value.State == "FAILED" || value.State == "CANCELED" || value.State == "STOPPED") {
+		for _, key := range []string{"deployment:" + value.ExecutionId, "deployment:" + value.ExecutionId + ":RECONCILE"} {
+			if execution, ok := j.state.Executions[key]; ok && !execution.Done {
+				j.completedCounter++
+				execution.Done, execution.Order = true, j.completedCounter
+				j.state.Executions[key] = execution
 			}
 		}
 	}
@@ -454,6 +448,10 @@ func (j *Journal) ack(value *platformv1.WorkerAck) error {
 	// redelivered at-least-once, which the control plane deduplicates.
 	j.markDirtyLocked()
 	return nil
+}
+
+func (j *Journal) discard(channel, executionID string, seq int64) error {
+	return j.ack(&platformv1.WorkerAck{Channel: channel, ExecutionId: executionID, Seq: seq})
 }
 
 // seedSequence advances a stream's next sequence to nextSeq-1 so the first
@@ -655,11 +653,12 @@ func (j *Journal) pruneCompletedLocked() {
 	sort.Slice(evictableExecutions, func(a, b int) bool { return evictableExecutions[a].order < evictableExecutions[b].order })
 	for _, candidate := range evictableExecutions[:len(evictableExecutions)-completedDedupWindow] {
 		delete(j.state.Executions, candidate.key)
-		delete(j.state.LogBytes, candidate.id)
-		delete(j.state.Truncated, candidate.id)
-		delete(j.state.Sequences, "build-event:"+candidate.id)
-		delete(j.state.Sequences, "build-log:"+candidate.id)
-		if _, a := j.state.Executions["deployment:"+candidate.id]; !a {
+		if strings.HasPrefix(candidate.key, "build:") {
+			delete(j.state.LogBytes, candidate.id)
+			delete(j.state.Truncated, candidate.id)
+			delete(j.state.Sequences, "build-event:"+candidate.id)
+			delete(j.state.Sequences, "build-log:"+candidate.id)
+		} else if _, a := j.state.Executions["deployment:"+candidate.id]; !a {
 			if _, b := j.state.Executions["deployment:"+candidate.id+":RECONCILE"]; !b {
 				delete(j.state.Sequences, "deployment:"+candidate.id)
 			}

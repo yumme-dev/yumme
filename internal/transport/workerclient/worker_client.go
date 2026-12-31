@@ -16,6 +16,7 @@ import (
 	"connectrpc.com/connect"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
+	"github.com/yumme-dev/yumme/internal/infra/kubetunnel"
 	"github.com/yumme-dev/yumme/internal/infra/workerexec"
 	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	"google.golang.org/protobuf/proto"
@@ -195,7 +196,7 @@ func (c *WorkerClient) Run(ctx context.Context) error {
 func (c *WorkerClient) runOnce(parent context.Context) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	client := platformv1connect.NewWorkerGatewayClient(c.http, c.config.URL, append(c.config.Instrumentation, connect.WithGRPC(), connect.WithReadMaxBytes(1<<20), connect.WithSendMaxBytes(1<<20))...)
+	client := platformv1connect.NewWorkerGatewayClient(c.http, c.config.URL, append(c.config.Instrumentation, connect.WithGRPC(), connect.WithReadMaxBytes(workerprotocol.MaxStreamMessageBytes), connect.WithSendMaxBytes(workerprotocol.MaxStreamMessageBytes))...)
 	stream := client.Connect(ctx)
 	defer stream.CloseRequest()
 	defer stream.CloseResponse()
@@ -237,15 +238,27 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 		}
 	}
 	receiveErrors := make(chan error, 1)
-	tunnelDispatcher := NewTunnelDispatcher(c.config.Tunnel, func(out *platformv1.WorkerTunnelOutput) error { return c.sendTunnelOutput(ctx, out, outbound) })
+	var tunnelMu sync.Mutex
+	tunnelSessions := make(map[string]*tunnelSessionState)
+	tunnelDispatcher := NewTunnelDispatcher(c.config.Tunnel, func(out *platformv1.WorkerTunnelOutput) error {
+		if out.Kind == kubetunnel.KindClosed || out.Kind == kubetunnel.KindError {
+			tunnelMu.Lock()
+			if state := tunnelSessions[out.SessionId]; state != nil {
+				state.failedFlag.Store(true)
+				if tunnelSessions[out.SessionId] == state {
+					delete(tunnelSessions, out.SessionId)
+				}
+			}
+			tunnelMu.Unlock()
+		}
+		return c.sendTunnelOutput(ctx, out, outbound)
+	})
 	defer tunnelDispatcher.CloseAll()
 	type tunnelCommandEntry struct {
 		command *platformv1.WorkerTunnelCommand
 		state   *tunnelSessionState
 	}
 	tunnelCommands := make(chan tunnelCommandEntry, outboundBuffer)
-	var tunnelMu sync.Mutex
-	tunnelSessions := make(map[string]*tunnelSessionState)
 	removeTunnel := func(id string, state *tunnelSessionState) {
 		tunnelMu.Lock()
 		defer tunnelMu.Unlock()
@@ -542,7 +555,7 @@ func (c *WorkerClient) handleRejection(rejection *platformv1.WorkerRejection) {
 		if err := c.config.Journal.resyncSequence(rejection.Channel, rejection.ExecutionId, rejection.ExpectedNextSeq); err != nil {
 			c.report(fmt.Errorf("worker序号重同步失败: %w", err))
 		}
-	} else if err := c.config.Journal.ack(&platformv1.WorkerAck{Channel: rejection.Channel, ExecutionId: rejection.ExecutionId, Seq: rejection.Seq}); err != nil {
+	} else if err := c.config.Journal.discard(rejection.Channel, rejection.ExecutionId, rejection.Seq); err != nil {
 		c.report(fmt.Errorf("worker拒绝条目丢弃失败: %w", err))
 	}
 	c.report(fmt.Errorf("worker被拒绝: channel=%s code=%s execution=%s seq=%d expected_next_seq=%d", rejection.Channel, rejection.Code, rejection.ExecutionId, rejection.Seq, rejection.ExpectedNextSeq))
@@ -554,7 +567,7 @@ func (c *WorkerClient) CheckGeneration(ctx context.Context, request *platformv1.
 	if request == nil {
 		return workerprotocol.ErrProtocol
 	}
-	client := platformv1connect.NewWorkerGatewayClient(c.http, c.config.URL, append(c.config.Instrumentation, connect.WithGRPC(), connect.WithReadMaxBytes(1<<20), connect.WithSendMaxBytes(1<<20))...)
+	client := platformv1connect.NewWorkerGatewayClient(c.http, c.config.URL, append(c.config.Instrumentation, connect.WithGRPC(), connect.WithReadMaxBytes(workerprotocol.MaxStreamMessageBytes), connect.WithSendMaxBytes(workerprotocol.MaxStreamMessageBytes))...)
 	response, err := client.CheckGeneration(ctx, connect.NewRequest(request))
 	if err != nil {
 		return err
