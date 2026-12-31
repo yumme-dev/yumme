@@ -443,3 +443,46 @@ func TestClientNodeMetricExportSubSecondUntil(t *testing.T) {
 		t.Fatalf("整秒Until不得扩展: %q", params.Get("end"))
 	}
 }
+
+func TestNodeMetricSevenDayDownsamplePreservesCoverageAndGaps(t *testing.T) {
+	base := time.Unix(1700000000, 0).UTC()
+	end := base.Add(7 * 24 * time.Hour)
+	samples := make([]NodeMetricSample, 0, 2017)
+	lines := make([]string, 0, 2017)
+	for i := 0; i <= 2016; i++ {
+		at := base.Add(time.Duration(i) * 5 * time.Minute)
+		if i > 700 && i < 1000 {
+			continue
+		}
+		sample := nodeSample("c1", "u1", "node", 10, at)
+		samples = append(samples, sample)
+		lines = append(lines, nodeExportSeries(MetricNodeCPUUtilization, "c1", "u1", "node", "10", at.UnixMilli()))
+	}
+	store := NewMemoryStore(3000)
+	if err := store.WriteNodeMetric(context.Background(), samples...); err != nil {
+		t.Fatal(err)
+	}
+	var query string
+	server := httptest.NewServer(exportHandler(t, &query, lines))
+	defer server.Close()
+	client, err := NewClient(Config{MetricsURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, source := range map[string]NodeMetricStore{"memory": store, "client": client} {
+		t.Run(name, func(t *testing.T) {
+			got, err := source.QueryNodeMetrics(context.Background(), NodeMetricQuery{ClusterID: "c1", Since: base, Until: end, Limit: 1000})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) > 1000 || len(got) == 0 || !got[0].SampledAt.Equal(base) || !got[len(got)-1].SampledAt.Equal(end) {
+				t.Fatalf("coverage/count: %d", len(got))
+			}
+			for _, item := range got {
+				if item.SampledAt.After(base.Add(700*5*time.Minute)) && item.SampledAt.Before(base.Add(1000*5*time.Minute)) {
+					t.Fatalf("fabricated sample in gap: %v", item.SampledAt)
+				}
+			}
+		})
+	}
+}

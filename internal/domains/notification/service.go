@@ -30,6 +30,7 @@ type Service struct {
 	access *authorization.Access
 	box    *security.SecretBox
 	policy *netguard.Policy
+	clock  func() time.Time
 
 	// smtpTrust optionally adds in-memory root CAs to SMTP TLS configs. It
 	// stays nil in production (system roots only) and exists solely for
@@ -44,7 +45,7 @@ func NewService(db *gorm.DB, access *authorization.Access, box *security.SecretB
 	if netPolicy == nil {
 		netPolicy = netguard.NewPolicy(nil)
 	}
-	return &Service{db: db, access: access, box: box, policy: netPolicy}
+	return &Service{db: db, access: access, box: box, policy: netPolicy, clock: time.Now}
 }
 
 func invalid(message string) error { return fmt.Errorf("%w: %s", authorization.ErrInvalid, message) }
@@ -310,7 +311,11 @@ func (s *Service) UpdateChannel(ctx context.Context, p authorization.Principal, 
 		if newConfigJSONRaw != "" {
 			// Config validation needs the stored channel type, which is only
 			// known after the locked read, so it runs inside the transaction.
-			canonical, _, err := validateConfig(record.ChannelType, newConfigJSONRaw)
+			merged, err := preserveSameDestinationSecret(record.ChannelType, oldConfigJSON, newConfigJSONRaw)
+			if err != nil {
+				return err
+			}
+			canonical, _, err := validateConfig(record.ChannelType, merged)
 			if err != nil {
 				return err
 			}

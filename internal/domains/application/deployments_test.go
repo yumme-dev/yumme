@@ -939,6 +939,15 @@ func TestDeletedBackupRecordsAllowApplicationAndDeploymentDeletion(t *testing.T)
 			if _, err := service.DeleteDeployment(ctx, root, spaceAID, app.ID, dev.ID, "worker", false); !errors.Is(err, authorization.ErrConflict) {
 				t.Fatalf("deployment deletion: %v", err)
 			}
+			if err := db.Exec(`UPDATE database_backups SET state = 'DELETED' WHERE application_id = ?`, app.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.DeleteDeployment(ctx, root, spaceAID, app.ID, dev.ID, "worker", false); err != nil {
+				t.Fatalf("deployment deletion after backup removal: %v", err)
+			}
+			if err := db.Exec(`UPDATE database_backups SET state = ? WHERE application_id = ?`, state, app.ID).Error; err != nil {
+				t.Fatal(err)
+			}
 			if err := service.Archive(ctx, root, spaceAID, app.ID, 1); err != nil {
 				t.Fatal(err)
 			}

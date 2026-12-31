@@ -711,7 +711,7 @@ func TestEmailCredentialChangeRule(t *testing.T) {
 	// not be silently reused (or dropped) against a new server.
 	revision := created.Revision
 	changedHostNoCreds, _ := json.Marshal(map[string]any{
-		"host": "smtp-two.internal.test", "port": 465, "start_tls": false,
+		"host": "smtp-two.internal.test", "port": 465, "start_tls": false, "username": "robot2",
 		"from": "noreply@yumme.example", "to": []string{"ops@yumme.example"},
 	})
 	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
@@ -752,7 +752,7 @@ func TestEmailCredentialChangeRule(t *testing.T) {
 	// change, so dropping the credentials is allowed.
 	revision++
 	sameHostNoCreds, _ := json.Marshal(map[string]any{
-		"host": "smtp-two.internal.test", "port": 465, "start_tls": false,
+		"host": "smtp-two.internal.test", "port": 465, "start_tls": false, "username": "robot2",
 		"from": "noreply@yumme.example", "to": []string{"ops@yumme.example"},
 	})
 	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
@@ -762,7 +762,7 @@ func TestEmailCredentialChangeRule(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("same-host credential-free replacement must pass: %v", err)
 	}
-	if fresh := decryptedChannelConfig[emailConfig](t, env, created.ID); fresh.Host != "smtp-two.internal.test" || fresh.Password != "" || fresh.Username != "" {
+	if fresh := decryptedChannelConfig[emailConfig](t, env, created.ID); fresh.Host != "smtp-two.internal.test" || fresh.Password != "pass-two" || fresh.Username != "robot2" {
 		t.Fatalf("credential-free stored config = %+v", fresh)
 	}
 
@@ -888,5 +888,31 @@ func TestEmailDeadlineStopsHangingServer(t *testing.T) {
 	}
 	if elapsed < 200*time.Millisecond {
 		t.Fatalf("send failed after %v — deadline not enforced (err=%v)", elapsed, sendErr)
+	}
+}
+
+func TestSameDestinationEditPreservesOutboundSignature(t *testing.T) {
+	env := setup(t)
+	ctx := context.Background()
+	server, captured := startCaptureServer(t, http.StatusOK)
+	created := mustChannelCreate(t, env, CreateChannelInput{Name: "signed-edit", ChannelType: TypeWebhook, Enabled: true, ScopeMode: ScopeAll, Events: []string{EventDeployFailed}, ConfigJSON: webhookChannelConfig(t, server.URL, "retained-secret")})
+	for _, config := range []string{webhookChannelConfig(t, server.URL, ""), `{"url":"` + server.URL + `","secret":""}`} {
+		updated, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprint(created.ID), UpdateChannelInput{Name: "signed-edit", Enabled: true, ScopeMode: ScopeAll, Events: []string{EventDeployFailed}, ConfigJSON: config, ExpectedRevision: created.Revision})
+		if err != nil {
+			t.Fatal(err)
+		}
+		created.Revision = updated.Revision
+		if err := EnqueueInTx(env.db, Event{EventType: EventDeployFailed, DedupKey: fmt.Sprint(updated.Revision)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.service.DispatchBatch(ctx, "test", 1); err != nil {
+			t.Fatal(err)
+		}
+		_, header, body := captured.snapshot()
+		mac := hmac.New(sha256.New, []byte("retained-secret"))
+		mac.Write([]byte(body))
+		if header.Get("X-Yumme-Signature-256") != "sha256="+hex.EncodeToString(mac.Sum(nil)) {
+			t.Fatal("signature missing or invalid")
+		}
 	}
 }

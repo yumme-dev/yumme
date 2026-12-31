@@ -50,7 +50,7 @@ func (r *artifactReader) read(ctx context.Context, registryID, repository, diges
 	if err != nil || origin.Scheme != "https" || !strings.HasPrefix(repository, origin.Host+"/") {
 		return registryclient.Artifact{}, registryclient.ErrInvalid
 	}
-	client, err := registryclient.New(registryclient.Config{URL: credential.URL, Username: credential.Username, Password: string(credential.Password), AllowPrivate: true, AllowedAuthHosts: r.authHosts[registryID], DeniedHosts: r.deniedHosts, TLSConfig: testRegistryTLS, Netguard: r.netPolicy})
+	client, err := registryclient.New(registryclient.Config{URL: credential.URL, Username: credential.Username, Password: string(credential.Password), AllowedAuthHosts: r.authHosts[registryID], DeniedHosts: r.deniedHosts, TLSConfig: testRegistryTLS, Netguard: r.netPolicy})
 	if err != nil {
 		return registryclient.Artifact{}, err
 	}
@@ -95,7 +95,7 @@ func (r *artifactReader) delete(ctx context.Context, registryID, repository, dig
 	if err != nil || origin.Scheme != "https" || !strings.HasPrefix(repository, origin.Host+"/") {
 		return registryclient.ErrInvalid
 	}
-	client, err := registryclient.New(registryclient.Config{URL: credential.URL, Username: credential.Username, Password: string(credential.Password), AllowPrivate: true, AllowedAuthHosts: r.authHosts[registryID], DeniedHosts: r.deniedHosts, TLSConfig: testRegistryTLS, Netguard: r.netPolicy})
+	client, err := registryclient.New(registryclient.Config{URL: credential.URL, Username: credential.Username, Password: string(credential.Password), AllowedAuthHosts: r.authHosts[registryID], DeniedHosts: r.deniedHosts, TLSConfig: testRegistryTLS, Netguard: r.netPolicy})
 	if err != nil {
 		return err
 	}

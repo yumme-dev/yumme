@@ -25,7 +25,7 @@ type RegistryProbeView struct {
 // reads; it never writes verified_at. The worker-side real push and pull of
 // the same probe artifact remains a necessary build-readiness condition.
 func (s *Service) ProbeRegistry(ctx context.Context, p authorization.Principal, id string, expectedRevision int64, readReference string) (RegistryProbeView, error) {
-	return s.probeRegistry(ctx, p, id, expectedRevision, readReference, registryclient.Config{AllowPrivate: true})
+	return s.probeRegistry(ctx, p, id, expectedRevision, readReference, registryclient.Config{})
 }
 func (s *Service) probeRegistry(ctx context.Context, p authorization.Principal, id string, expectedRevision int64, readReference string, config registryclient.Config) (RegistryProbeView, error) {
 	var snapshot registryRecord
@@ -131,7 +131,7 @@ func (s *Service) MaterializeRegistryCredential(tx *gorm.DB, registryID string) 
 // any failure closes off without marking. Build and deployment gate on that
 // mark. Updating credentials resets the mark and requires re-verification.
 func (s *Service) VerifyRegistry(ctx context.Context, p authorization.Principal, id string, expectedRevision int64, readReference string) (RegistryView, RegistryProbeView, bool, error) {
-	return s.verifyRegistry(ctx, p, id, expectedRevision, readReference, registryclient.Config{AllowPrivate: true})
+	return s.verifyRegistry(ctx, p, id, expectedRevision, readReference, registryclient.Config{})
 }
 
 func (s *Service) verifyRegistry(ctx context.Context, p authorization.Principal, id string, expectedRevision int64, readReference string, config registryclient.Config) (RegistryView, RegistryProbeView, bool, error) {

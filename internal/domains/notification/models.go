@@ -744,3 +744,35 @@ func deliveryView(record deliveryRecord) DeliveryView {
 	}
 	return view
 }
+
+// preserveSameDestinationSecret merges omitted credentials only for the same destination.
+func preserveSameDestinationSecret(channelType, oldJSON, newJSON string) (string, error) {
+	oldDestination, newDestination := destinationOf(channelType, oldJSON), destinationOf(channelType, newJSON)
+	if oldDestination == "" || oldDestination != newDestination {
+		return newJSON, nil
+	}
+	key := configSecretKeys[channelType]
+	if key == "" {
+		return newJSON, nil
+	}
+	current, err := parseConfigObject(channelType, newJSON)
+	if err != nil {
+		return "", err
+	}
+	if secretPresentIn(current, key) {
+		return newJSON, nil
+	}
+	previous, err := parseConfigObject(channelType, oldJSON)
+	if err != nil {
+		return "", err
+	}
+	if !secretPresentIn(previous, key) {
+		return newJSON, nil
+	}
+	current[key] = previous[key]
+	merged, err := json.Marshal(current)
+	if err != nil {
+		return "", err
+	}
+	return string(merged), nil
+}

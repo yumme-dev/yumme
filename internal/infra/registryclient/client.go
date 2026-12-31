@@ -99,8 +99,20 @@ func New(config Config) (*Client, error) {
 		if denied[candidate] || denied[strings.ToLower(value.Hostname())] {
 			return nil, ErrUnsafeTarget
 		}
-		if ip := net.ParseIP(value.Hostname()); ip != nil && !guard.safeIP(ip) {
-			return nil, ErrUnsafeTarget
+		if ip := net.ParseIP(value.Hostname()); ip != nil {
+			if config.AllowPrivate && config.Netguard == nil {
+				if !guard.safeIP(ip) {
+					return nil, ErrUnsafeTarget
+				}
+			} else {
+				policy := config.Netguard
+				if policy == nil {
+					policy = netguard.NewPolicy(nil)
+				}
+				if _, err := policy.ResolveAndValidate(context.Background(), netguard.PurposeRegistry, value.Hostname()); err != nil {
+					return nil, ErrUnsafeTarget
+				}
+			}
 		}
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
@@ -115,6 +127,7 @@ func New(config Config) (*Client, error) {
 	}
 	base := &http.Transport{Proxy: nil, DialContext: guard.dialContext, TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second, IdleConnTimeout: 30 * time.Second, MaxIdleConns: 4, MaxIdleConnsPerHost: 2, ForceAttemptHTTP2: true}
 	guard.inner = base
+	guard.enforcePolicy = !config.AllowPrivate || config.Netguard != nil
 	// Redirect targets are decided strictly by the netguard policy, never by
 	// AllowPrivate: the default policy rejects loopback/link-local/metadata/
 	// RFC1918 targets and plain HTTP.

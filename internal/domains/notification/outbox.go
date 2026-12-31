@@ -212,7 +212,7 @@ func (s *Service) DispatchBatch(ctx context.Context, instanceID string, batchSiz
 func (s *Service) claimDeliveries(ctx context.Context, instanceID string, batchSize int) ([]claimedDelivery, error) {
 	var claimed []claimedDelivery
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		now := time.Now()
+		now := s.clock()
 		// Reclaim crashed leases first so they compete fairly with fresh
 		// work in the same batch.
 		if err := tx.Exec(
@@ -271,7 +271,7 @@ func (s *Service) processClaimed(ctx context.Context, delivery claimedDelivery) 
 		return
 	}
 	message := payloadToMessage(payload)
-	now := time.Now()
+	now := s.clock()
 	result := s.db.WithContext(ctx).Model(&deliveryRecord{}).
 		Where("id = ? AND state = ? AND claim_token = ? AND claim_expires_at > ?", delivery.record.ID, StateSending, delivery.token, now).
 		Update("claim_expires_at", now.Add(leaseTTL))
@@ -414,7 +414,7 @@ func payloadToMessage(payload map[string]any) deliveryMessage {
 // attempt count and reschedules with backoff or gives up as FAILED.
 func (s *Service) finalize(ctx context.Context, delivery claimedDelivery, ok bool, sanitizedReason string) {
 	_ = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		now := time.Now()
+		now := s.clock()
 		clearClaims := map[string]any{
 			"claimed_by": "", "claim_token": "", "claim_expires_at": nil, "updated_at": now,
 		}

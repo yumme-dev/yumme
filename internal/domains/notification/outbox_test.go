@@ -546,3 +546,33 @@ func TestListDeliveriesPagination(t *testing.T) {
 		t.Fatal("malformed cursor must be rejected")
 	}
 }
+
+func TestSlowHolderSkipsSendAfterReplicaReclaims(t *testing.T) {
+	env := setup(t)
+	ctx := context.Background()
+	server, captured := startCaptureServer(t, http.StatusOK)
+	mustChannelCreate(t, env, CreateChannelInput{Name: "slow", ChannelType: TypeWebhook, Enabled: true, ScopeMode: ScopeAll, Events: []string{EventDeployFailed}, ConfigJSON: webhookChannelConfig(t, server.URL, "")})
+	if err := EnqueueInTx(env.db, Event{EventType: EventDeployFailed, DedupKey: "slow"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(time.Second)
+	env.service.clock = func() time.Time { return now }
+	claimed, err := env.service.claimDeliveries(ctx, "first", 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim: %v %v", claimed, err)
+	}
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() { defer close(done); <-release; env.service.processClaimed(ctx, claimed[0]) }()
+	now = now.Add(leaseTTL + time.Second)
+	replica := NewService(env.service.db, env.service.access, env.service.box, env.service.policy)
+	replica.clock = func() time.Time { return now }
+	if n, err := replica.DispatchBatch(ctx, "second", 1); err != nil || n != 1 {
+		t.Fatalf("reclaim: %d %v", n, err)
+	}
+	close(release)
+	<-done
+	if hits := captured.hits(); hits != 1 {
+		t.Fatalf("outbound sends = %d, want 1", hits)
+	}
+}
