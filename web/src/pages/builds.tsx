@@ -33,7 +33,7 @@ import { RuntimeConfigService } from "../gen/platform/v1/runtime_config_pb";
 import { DeploymentService } from "../gen/platform/v1/deployment_pb";
 import { InventoryService } from "../gen/platform/v1/inventory_pb";
 import { SourceService } from "../gen/platform/v1/source_pb";
-import { invalidateMethods, useRPC } from "../lib/queries";
+import { invalidateMethods, useRPC, useUser } from "../lib/queries";
 import { can, errorMessage, platform } from "../lib/platform";
 import { formatBytes, formatRelativeTime, shortCommit, shortValue } from "../lib/format";
 import { artifactStateMeta, buildQueueReasonLabel, buildStateMeta, buildStopReasonLabel, secretStatusMeta } from "../lib/status";
@@ -368,6 +368,7 @@ export function BuildsPage() {
 
 // 双栏所见即所得「创建构建」页：左侧选快照与覆盖项，右侧粘性预览卡并直接一步确认创建。
 export function NewBuildPage() {
+  const currentUser = useUser();
   const app = useApplication();
   const { activeEnvironment, activeEnvironmentId } = useApplicationEnvironment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
@@ -413,7 +414,7 @@ export function NewBuildPage() {
   const registryQuery = useRPC(
     InventoryService.method.getRegistry,
     { registryId: targetRegistryId },
-    { enabled: !blocked && Boolean(targetRegistryId) },
+    { enabled: !blocked && currentUser.instanceAdmin && Boolean(targetRegistryId) },
   );
   const targetRegistry = registryQuery.data?.registry;
   const snapshots = useRPC(
@@ -732,10 +733,10 @@ export function NewBuildPage() {
             <div className="flex items-center justify-between gap-4 rounded-lg border bg-surface-subtle/60 p-3.5 text-sm">
               <div className="min-w-0">
                 <Label htmlFor="build-disable-cache" className="cursor-pointer font-medium">
-                  本次跳过构建缓存
+                  本次停用镜像仓库缓存
                 </Label>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  强制忽略 BuildKit 缓存层重新构建（仅影响本次构建）。
+                  仅停用本次构建的镜像仓库缓存导入与导出。
                 </p>
               </div>
               <Switch
@@ -1845,7 +1846,7 @@ function GitSourceEditor({
                   onCheckedChange={setDisableCache}
                 />
                 <Label htmlFor="git-disable-cache" className="cursor-pointer font-normal text-muted-foreground">
-                  本次跳过构建缓存
+                  本次停用镜像仓库缓存
                 </Label>
               </div>
               <Button type="button" variant="secondary" disabled={triggering} onClick={() => void triggerBuild()}>

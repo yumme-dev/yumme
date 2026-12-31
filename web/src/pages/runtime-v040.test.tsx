@@ -1,3 +1,4 @@
+import { validCronHistoryLimit, validCronStartingDeadline } from "./runtime";
 import { defaultDeploymentFixture } from "./deployment-fixture";
 import { create } from "@bufbuild/protobuf";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -129,5 +130,14 @@ describe("运行配置 v0.40 能力", () => {
     expect(preview.textContent).not.toContain("SHOULD_NOT_SHOW");
     expect(preview.textContent).toContain("${{app.KEY}}");
     expect(preview.textContent).toContain("${{app:slot.KEY}}");
+  });
+});
+
+describe("CronJob 数值边界", () => {
+  it.each([["", true], ["0", true], ["9", false], ["10", true], ["86400", true], ["86401", false], ["-1", false]])("启动宽限 %s", (value, valid) => {
+    expect(validCronStartingDeadline(value as string)).toBe(valid);
+  });
+  it.each([["", true], ["0", true], ["20", true], ["21", false], ["-1", false]])("历史保留 %s", (value, valid) => {
+    expect(validCronHistoryLimit(value as string)).toBe(valid);
   });
 });

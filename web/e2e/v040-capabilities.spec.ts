@@ -136,7 +136,7 @@ test("instance and workspace variables remain masked after reload", async ({ pag
   await page.getByRole("link", { name: "创建构建" }).first().click();
   await expect(page.getByLabel("目标镜像仓库")).toContainText("只读");
   await expect(page.getByRole("combobox", { name: /镜像仓库/ })).toHaveCount(0);
-  await expect(page.getByRole("switch", { name: /本次跳过构建缓存/ })).toBeVisible();
+  await expect(page.getByRole("switch", { name: /本次停用镜像仓库缓存/ })).toBeVisible();
   await page.goto("/platform/variables");
   for (const scope of ["instance", "workspace"] as const) {
     if (scope === "workspace") await page.goto(`/w/${slug}/manage/variables`);

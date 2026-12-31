@@ -347,6 +347,68 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 			t.Fatalf("文档缺少关键端点 %s", path)
 		}
 	}
+	backupPath := "/transfer/w/{workspace}/apps/{app}/deployments/{deployment}/backups/{backup}"
+	if _, ok := document.Paths[backupPath]; !ok {
+		t.Fatalf("missing backup path %s", backupPath)
+	}
+	var contract map[string]any
+	if err := json.Unmarshal(body, &contract); err != nil {
+		t.Fatal(err)
+	}
+	components := contract["components"].(map[string]any)
+	schemes := components["securitySchemes"].(map[string]any)
+	if got := schemes["sessionCookie"].(map[string]any)["name"]; got != "yumme_session" {
+		t.Fatalf("cookie name = %v", got)
+	}
+	var tunnel struct {
+		Get struct {
+			Parameters []struct {
+				Name     string `json:"name"`
+				In       string `json:"in"`
+				Required bool   `json:"required"`
+			} `json:"parameters"`
+		} `json:"get"`
+	}
+	if err := json.Unmarshal(document.Paths["/ws/workspaces/{workspace}/apps/{app}/tunnel"], &tunnel); err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, p := range tunnel.Get.Parameters {
+		if p.In == "query" {
+			if p.Name == "port" && p.Required {
+				found[p.Name] = true
+			}
+			if p.Name == "deployment" && !p.Required {
+				found[p.Name] = true
+			}
+		}
+	}
+	if !found["port"] || !found["deployment"] {
+		t.Fatalf("tunnel parameters = %+v", tunnel.Get.Parameters)
+	}
+	for _, method := range []string{"Login", "CompletePasswordReset", "VerifyLoginTOTP", "BeginTOTPSetup", "ConfirmTOTPSetup", "DisableTOTP", "ResetUserTOTP"} {
+		var operation struct {
+			Post struct {
+				Security []map[string][]string `json:"security"`
+			} `json:"post"`
+		}
+		if err := json.Unmarshal(document.Paths["/platform.v1.IdentityService/"+method], &operation); err != nil {
+			t.Fatal(err)
+		}
+		security := operation.Post.Security
+		if method == "Login" || method == "CompletePasswordReset" || method == "VerifyLoginTOTP" {
+			if len(security) != 0 {
+				t.Fatalf("%s security = %v", method, security)
+			}
+			continue
+		}
+		if len(security) != 1 {
+			t.Fatalf("%s security = %v", method, security)
+		}
+		if _, ok := security[0]["sessionCookie"]; !ok {
+			t.Fatalf("%s security = %v", method, security)
+		}
+	}
 	// 条件请求：If-None-Match 命中 ETag → 304。
 	request, _ := http.NewRequest(http.MethodGet, b.base+"/api/openapi.json", nil)
 	request.Header.Set("If-None-Match", etag)

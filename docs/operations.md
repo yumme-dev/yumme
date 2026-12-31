@@ -80,7 +80,7 @@ worker TLS、可观测性），键名与命令行 flag 一致，完整示例见�
 
 `yumme-server` 无状态，支持 `replicas >= 2` 多副本部署以消除控制面单点。所有副本共用同一 PostgreSQL、Redis 与对象存储，跨副本协调全部走 Redis，控制台会话不需要粘滞路由：任一副本都能服务 Web、API、CLI 与远程 MCP。
 
-- **副本间协调**：授权请求在普通数据库事务内经 `Refresh` 实时读取最新权限事实（无全局咨询锁，跨空间并发互不阻塞，撤销提交后对后续事务即时生效）；10 个单例后台循环（构建对账、产物验证、自动发布、观察收敛、源码清理、镜像产物回收、备份调度、备份对账、OAuth 清理、瞬态清理）经 Redis 租约（`yumme:lease:<scope>`）保证每轮至多一个副本执行，副本优雅停机立即释放租约交还存活副本；Redis 短暂不可用时循环整轮跳过（fail-closed），不会多副本重复执行外部清理或对账。
+- **副本间协调**：授权请求在普通数据库事务内经 `Refresh` 实时读取最新权限事实（无全局咨询锁，跨空间并发互不阻塞，撤销提交后对后续事务即时生效）；11 个单例后台循环（通知分发、构建对账、产物验证、自动发布、观察收敛、源码清理、镜像产物回收、备份调度、备份对账、OAuth 清理、瞬态清理）经 Redis 租约（`yumme:lease:<scope>`）保证每轮至多一个副本执行，副本优雅停机立即释放租约交还存活副本；Redis 短暂不可用时循环整轮跳过（fail-closed），不会多副本重复执行外部清理或对账。
 - **探针与排空**：管理监听 `/healthz` 是轻量存活探针（恒 200，不探依赖），`/readyz` 是就绪探针（先查排空标记，再在 2 秒预算内 ping PostgreSQL 与 Redis，排空或依赖失败返回 503）。副本收到退出信号先置 `/readyz` 为 503 再排空，进行中的请求处理完后退出，k8s Service 与负载均衡按 `/readyz` 摘除流量；健康检查应指向管理监听，不进反向代理。
 - **扩缩容**：All-in-One 安装编辑 `profiles/2c4g.env` / `profiles/standard.env` 中的 `SERVER_REPLICAS`（默认 `1`，HA 设 `2+`）后执行安装，或对已装实例直接 `kubectl -n yumme-system scale deployment/yumme-server --replicas=<N>`；清单内置按主机名的软反亲和，多副本尽量分散到不同节点（单节点多副本仍可运行），生产 HA 建议至少 2 个节点。worker 网关跨副本中继、Git Webhook 频控（30 次/分钟/(IP, token)）与发布退避在多副本下自动经共享 Redis 键生效，无需额外配置。
 
@@ -207,3 +207,5 @@ v0.2.0 起的 worker 能力边界：容器化 worker 镜像（[worker Dockerfile
 - 加入脚本 `join.sh` 与一键安装脚本 `install.sh` 均已支持 `linux/amd64` 与 `linux/arm64` 主机（其他架构预检报错退出，`--force` 可跳过检查），`join.sh` 并可通过 `--build-role <none|shared|dedicated>`（默认 `none`）在加入时声明构建角色；控制面 / worker 镜像与应用、构建的平台调度已支持 `linux/amd64` + `linux/arm64`。
 - rootless BuildKit 不构成对任意陌生租户代码的强隔离承诺；节点权限最小 RBAC 与 NetworkPolicy 是否生效仍取决于安装侧 CNI 与集群配置。
 - 已知权衡：自动化 E2E 连续全量运行前需清理登录/授权频控键或等待频控窗口。测试与自动化验证入口见 [技术文档](technical.md#8-测试与验证入口)。
+
+远程集群可使用 `join-cluster.sh --namespace <命名空间>` 指定 worker、RBAC 和引导 Secret 的命名空间。启用内置仓库时安装脚本为 registry 用途配置集群内域名与节点 IP 的出站例外。

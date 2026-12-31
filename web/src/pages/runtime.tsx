@@ -142,6 +142,19 @@ const templates = [
   { id: "worker", name: "后台进程", summary: "无端口与 HTTP 入口", type: "WORKER", port: "", probePath: "" },
 ] as const;
 
+export function validCronStartingDeadline(value: string): boolean {
+  const raw = value.trim();
+  if (!raw) return true;
+  if (!/^\d+$/.test(raw)) return false;
+  const number = Number(raw);
+  return number === 0 || (number >= 10 && number <= 86400);
+}
+
+export function validCronHistoryLimit(value: string): boolean {
+  const raw = value.trim();
+  return !raw || (/^\d+$/.test(raw) && Number(raw) <= 20);
+}
+
 export function RuntimePage() {
   const app = useApplication();
   const { activeEnvironment, activeEnvironmentId, loading: loadingEnv } = useApplicationEnvironment();
@@ -629,14 +642,14 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
         if (cron.activeDeadlineSeconds.trim() && (!/^\d+$/.test(cron.activeDeadlineSeconds.trim()) || Number(cron.activeDeadlineSeconds.trim()) < 1)) {
           errors["cron-active-deadline"] = "单次运行超时须为正整数秒，或留空表示不限制。";
         }
-        if (cron.startingDeadlineSeconds.trim() && (!/^\d+$/.test(cron.startingDeadlineSeconds.trim()) || Number(cron.startingDeadlineSeconds.trim()) < 1)) {
-          errors["cron-starting-deadline"] = "启动宽限时间须为正整数秒，或留空表示不限制。";
+        if (!validCronStartingDeadline(cron.startingDeadlineSeconds)) {
+          errors["cron-starting-deadline"] = "启动宽限时间须为 0 或 10～86400 秒，留空表示不限制。";
         }
-        if (cron.successfulJobsHistoryLimit.trim() && (!/^\d+$/.test(cron.successfulJobsHistoryLimit.trim()) || Number(cron.successfulJobsHistoryLimit.trim()) < 0 || Number(cron.successfulJobsHistoryLimit.trim()) > 100)) {
-          errors["cron-success-history"] = "成功历史保留数须为 0～100 的整数。";
+        if (!validCronHistoryLimit(cron.successfulJobsHistoryLimit)) {
+          errors["cron-success-history"] = "成功历史保留数须为 0～20 的整数。";
         }
-        if (cron.failedJobsHistoryLimit.trim() && (!/^\d+$/.test(cron.failedJobsHistoryLimit.trim()) || Number(cron.failedJobsHistoryLimit.trim()) < 0 || Number(cron.failedJobsHistoryLimit.trim()) > 100)) {
-          errors["cron-failed-history"] = "失败历史保留数须为 0～100 的整数。";
+        if (!validCronHistoryLimit(cron.failedJobsHistoryLimit)) {
+          errors["cron-failed-history"] = "失败历史保留数须为 0～20 的整数。";
         }
       } else {
         const hookCmdRes = stringListSchema.safeParse(preDeployHook.command);
@@ -1271,7 +1284,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                   />
                   <EditorInput
                     id="cron-starting-deadline"
-                    label="启动宽限时间（秒，选填）"
+                    label="启动宽限时间（秒，0 或 10～86400）"
                     type="number"
                     value={cron.startingDeadlineSeconds}
                     disabled={readOnly}
@@ -1285,7 +1298,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                   />
                   <EditorInput
                     id="cron-success-history"
-                    label="成功历史保留数（选填）"
+                    label="成功历史保留数（0～20）"
                     type="number"
                     value={cron.successfulJobsHistoryLimit}
                     disabled={readOnly}
@@ -1299,7 +1312,7 @@ function RuntimeEditor({ config, workspaceSlug }: { config: RuntimeConfig; works
                   />
                   <EditorInput
                     id="cron-failed-history"
-                    label="失败历史保留数（选填）"
+                    label="失败历史保留数（0～20）"
                     type="number"
                     value={cron.failedJobsHistoryLimit}
                     disabled={readOnly}

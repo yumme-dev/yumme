@@ -48,8 +48,10 @@ afterEach(() => {
 describe("构建页 v0.40 能力", () => {
   it("非默认环境下展示该环境真实的只读目标仓库且无任何仓库选择器，支持 disableCache 跳过缓存", async () => {
     const resolveCalls: unknown[] = [];
+    const registryCalls: unknown[] = [];
     vi.spyOn(platform.transport, "unary").mockImplementation(async (method, _s, _t, _h, input) => {
       if (method.name === "ResolveExecution") resolveCalls.push(input);
+      if (method.name === "GetRegistry") registryCalls.push(input);
       const values =
         method.name === "GetWorkspace"
           ? { workspace: { id: "w1", slug: "w1", name: "空间", capabilities: ["workspace:read"] } }
@@ -122,14 +124,14 @@ describe("构建页 v0.40 能力", () => {
 
     mount("/w/w1/apps/a1/builds/new?env=staging");
     const registryCard = await screen.findByLabelText("目标镜像仓库");
-    await waitFor(() => expect(registryCard.textContent).toContain("预发专用仓库"));
-    expect(registryCard.textContent).toContain("ghcr.io/staging-org");
+    await waitFor(() => expect(registryCard.textContent).toContain("reg-staging"));
+    expect(registryCalls).toHaveLength(0);
     expect(registryCard.textContent).not.toContain("默认生产仓库");
     expect(resolveCalls.some((c) => (c as { environmentId?: string }).environmentId === "env-staging")).toBe(true);
     expect(screen.queryByLabelText(/选择.*仓库|覆盖.*仓库/)).toBeNull();
 
     const user = userEvent.setup();
-    const skipCache = screen.getByRole("switch", { name: "本次跳过构建缓存" });
+    const skipCache = screen.getByRole("switch", { name: "本次停用镜像仓库缓存" });
     await user.click(skipCache);
     await user.click(screen.getByRole("button", { name: "预览冻结输入" }));
     await waitFor(() => expect(previewSpy).toHaveBeenCalled());

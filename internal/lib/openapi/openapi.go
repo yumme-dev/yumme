@@ -99,6 +99,8 @@ type SpecOptions struct {
 	Services []protoreflect.ServiceDescriptor
 	// ExtraRoutes lists non-Connect HTTP/WS endpoints to include.
 	ExtraRoutes []ExtraRoute
+	// MethodSecurity overrides the default security by full RPC path.
+	MethodSecurity map[string][]string
 	// ExcludedServices lists additional service full names to skip even if
 	// they appear in Services.
 	ExcludedServices []string
@@ -276,6 +278,13 @@ func Build(opts SpecOptions) (*Document, []byte, error) {
 			}
 			inputRef := reg.messageSchema(md.Input())
 			outputRef := reg.messageSchema(md.Output())
+			security := defaultSecurity
+			if schemes, ok := opts.MethodSecurity[path]; ok {
+				security = make([]map[string][]string, 0, len(schemes))
+				for _, scheme := range schemes {
+					security = append(security, map[string][]string{scheme: {}})
+				}
+			}
 			item.Post = &operationDoc{
 				OperationID: svc.name + "_" + string(md.Name()),
 				Tags:        []string{svc.name},
@@ -301,7 +310,7 @@ func Build(opts SpecOptions) (*Document, []byte, error) {
 						},
 					},
 				},
-				Security: defaultSecurity,
+				Security: security,
 			}
 			paths[path] = item
 		}
@@ -413,7 +422,7 @@ func Build(opts SpecOptions) (*Document, []byte, error) {
 				},
 				SecuritySchemeSessionCookie: {
 					Type:        "apiKey",
-					Name:        "session",
+					Name:        "yumme_session",
 					In:          "cookie",
 					Description: "Browser session cookie authentication.",
 				},

@@ -353,6 +353,7 @@ render_worker_manifest() {
   local file="${PKG_DIR}/10-yumme-worker.yaml"
   local content
   content="$(cat "${file}")"
+  content="${content//yumme-system/${NAMESPACE}}"
   local netpol="false"
   [[ "${DISABLE_NETWORK_POLICY}" == "true" ]] && netpol="true"
   content="${content//\$\{IMAGE_YUMME_WORKER\}/${IMAGE}}"
@@ -374,7 +375,10 @@ render_worker_manifest() {
 
 apply_rbac() {
   log "应用 RBAC: ${PKG_DIR}/00-rbac.yaml"
-  kc apply -f "${PKG_DIR}/00-rbac.yaml" >/dev/null || die 6 "应用 RBAC 清单失败"
+  local content
+  content="$(cat "${PKG_DIR}/00-rbac.yaml")"
+  content="${content//yumme-system/${NAMESPACE}}"
+  printf '%s\n' "${content}" | kc apply -f - >/dev/null || die 6 "应用 RBAC 清单失败"
 }
 
 apply_worker() {

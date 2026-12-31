@@ -290,6 +290,19 @@ describe("通知渠道页面", () => {
     }));
   });
 
+  it("编辑时发送目的地址并省略留空的密钥", async () => {
+    transport();
+    const update = vi.spyOn(platform.notifications, "updateNotificationChannel").mockResolvedValue(create(UpdateNotificationChannelResponseSchema, { channel: channelRecord() }));
+    mountPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "编辑" }));
+    const dialog = screen.getByRole("dialog");
+    await user.type(within(dialog).getByLabelText("飞书 Webhook 地址"), "https://open.feishu.cn/hook/same");
+    await user.click(within(dialog).getByRole("button", { name: "保存更改" }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(update.mock.calls[0]![0].configJson ?? "")).toEqual({ url: "https://open.feishu.cn/hook/same" });
+  });
+
   it("弹窗草稿发送测试走 draft 参数，不落库", async () => {
     transport((name) => (name === "ListNotificationChannels" ? { channels: [] } : name === "ListNotificationDeliveries" ? { deliveries: [], nextCursor: "" } : {}));
     const testChannel = vi.spyOn(platform.notifications, "testNotificationChannel").mockResolvedValue(

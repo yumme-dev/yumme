@@ -591,9 +591,9 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		{Method: http.MethodGet, Path: transport.OIDCCallbackPath, Summary: "外部 OIDC 登录回调", Tag: "平台"},
 		{Method: http.MethodPost, Path: "/webhooks/git/{token}", Summary: "Git 提供商 webhook 回调（token+HMAC 鉴权）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "token", In: "path"}}, RequestContentType: "application/json"},
 		{Method: http.MethodPut, Path: "/transfer/w/{workspace}/apps/{app}/uploads/{upload}", Summary: "源码归档大文件上传（会话鉴权，10 分钟截止）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "upload", In: "path"}}, RequestContentType: "application/gzip", Security: []string{openapi.SecuritySchemeSessionCookie}},
-		{Method: http.MethodGet, Path: "/transfer/w/{workspace}/apps/{app}/backups/{backup}", Summary: "数据库备份下载（会话鉴权）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "backup", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie}},
+		{Method: http.MethodGet, Path: "/transfer/w/{workspace}/apps/{app}/deployments/{deployment}/backups/{backup}", Summary: "数据库备份下载（会话鉴权）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "deployment", In: "path"}, {Name: "backup", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie}},
 		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/terminal", Summary: "容器 Web 终端 WebSocket", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie}},
-		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/tunnel", Summary: "应用隧道 WebSocket", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie, openapi.SecuritySchemeBearer}},
+		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/tunnel", Summary: "应用隧道 WebSocket", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "port", In: "query", Required: true}, {Name: "deployment", In: "query"}}, Security: []string{openapi.SecuritySchemeSessionCookie, openapi.SecuritySchemeBearer}},
 	}
 	openspec, openspecErr := openapi.Handler(openapi.SpecOptions{
 		Title:       "Yumme Platform API",
@@ -601,6 +601,15 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		ServerURL:   strings.TrimRight(config.PublicBaseURL, "/"),
 		Services:    openspecServices,
 		ExtraRoutes: openspecExtras,
+		MethodSecurity: map[string][]string{
+			"/platform.v1.IdentityService/Login":                 {},
+			"/platform.v1.IdentityService/CompletePasswordReset": {},
+			"/platform.v1.IdentityService/VerifyLoginTOTP":       {},
+			"/platform.v1.IdentityService/BeginTOTPSetup":        {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/ConfirmTOTPSetup":      {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/DisableTOTP":           {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/ResetUserTOTP":         {openapi.SecuritySchemeSessionCookie},
+		},
 	})
 	if openspecErr != nil {
 		if gateway != nil {

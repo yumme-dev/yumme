@@ -56,12 +56,13 @@ make smoke
 
 调用 [smoke-product.sh](../../../scripts/smoke-product.sh)（同时构建 `bin/yumme-server` 与 `bin/yumme`，在存在 `psql` 时直连、否则回退 `docker exec`），在临时库 `yumme_smoke` 上串行验证：Goose 迁移 -> `admin init` -> 启动控制面 -> `/healthz` -> CSRF Cookie 登录 -> 创建工作空间 -> `/.well-known/oauth-authorization-server` 元数据 -> 签发临时全权 PAT -> 实测 `bin/yumme` CLI（`workspace list/create`、`app list`）-> 实测远程 `/mcp`（受保护资源元数据、未鉴权 `401`、`initialize`、`tools/list`、`workspace_list`、`runtime_setting_get/update`）-> 撤销 PAT 并确认 `/mcp` 立即返回 `401`；退出时自动清库与停服，绝不打印明文令牌或密钥。
 
-## L4 · 本机与 CI 一键 Playwright E2E（9 组 spec）
+## L4 · 本机与 CI 一键 Playwright E2E（11 组 spec）
 
-Playwright 配置（[playwright.config.ts](../../../web/playwright.config.ts)）只连接外部已启动的真实 `yumme-server`，按 3 个顺序依赖 project 运行（`workers: 1`）以避免全局状态互相污染：
+Playwright 配置（[playwright.config.ts](../../../web/playwright.config.ts)）只连接外部已启动的真实 `yumme-server`，按 4 个顺序依赖 project 运行（`workers: 1`）以避免全局状态互相污染：
 - `chromium`：`console`、`admin`、`member-permission`、`source-upload`、`workspace-app`、`oauth-flow`、`catalog-lifecycle`（假设 `oauth_enabled=true` 且零环境）；
 - `chromium-global-settings`：`admin-settings-oidc`（切换全局 OAuth/OIDC 策略、校验实时 `404`/`200` 与匿名登录页按钮联动、审计筛选，并在 `finally` 中恢复默认）；
-- `chromium-environments`：`environments-deployments`（集群/仓库/环境 CRUD 及多环境/多部署切换与单目标自动隐藏；因默认环境不可删，最后执行）。
+- `chromium-environments`：`environments-deployments`（集群/仓库/环境 CRUD 及多环境/多部署切换与单目标自动隐藏；因默认环境不可删，随后执行）；
+- `chromium-v040`：`v040-*` 两组 v0.4.0 能力用例（最后执行）。
 
 一键执行入口（自动分配空闲回环端口、临时 PG 库 `yumme_e2e_$$`、专用 Redis DB `13` 并在前后清空频控键，退出自动停服删库并清理 `web/test-results/`）：
 

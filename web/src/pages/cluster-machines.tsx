@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { RefreshCw } from "lucide-react";
@@ -134,15 +134,20 @@ export function ClusterMachines() {
   const client = useQueryClient();
   const [draft, setDraft] = useState<BuildConfigDraft>();
   const [submitting, setSubmitting] = useState(false);
-  // Target of the prune dialog: undefined = closed, "" = all ready BuildKit nodes,
-  // otherwise the machine name from the per-row action.
-  const [pruneTarget, setPruneTarget] = useState<string>();
+  // Capture the cluster and node identity when opening the confirmation.
+  const [pruneTarget, setPruneTarget] = useState<{ clusterId: string; machineName: string; nodeUid: string }>();
+  const [pruneInvalidated, setPruneInvalidated] = useState(false);
   const [pruneAll, setPruneAll] = useState(false);
   const [pruneSubmitting, setPruneSubmitting] = useState(false);
   const [metricsWindow, setMetricsWindow] = useState<MetricsWindow>("1h");
   const [metricsNodeName, setMetricsNodeName] = useState<string>("");
 
   const machines = query.data?.machines ?? [];
+  const pruneChanged = !!pruneTarget && (pruneTarget.clusterId !== activeClusterId || (!!pruneTarget.machineName && (!pruneTarget.nodeUid || !machines.some((node) => node.name === pruneTarget.machineName && node.uid === pruneTarget.nodeUid))));
+  const pruneStale = pruneChanged || pruneInvalidated;
+  useEffect(() => {
+    if (pruneChanged) setPruneInvalidated(true);
+  }, [pruneChanged]);
   const anyBuildkitReady = machines.some((node) => node.buildkitReady);
   const activeMetricsNodeName =
     metricsNodeName && machines.some((node) => node.name === metricsNodeName)
@@ -221,22 +226,20 @@ export function ClusterMachines() {
   // Opens the prune confirmation dialog; target "" means all ready BuildKit nodes.
   function openPrune(target: string) {
     setPruneAll(false);
-    setPruneTarget(target);
+    setPruneInvalidated(false);
+    setPruneTarget({ clusterId: activeClusterId, machineName: target, nodeUid: target ? (machines.find((node) => node.name === target)?.uid ?? "") : "" });
   }
 
   // Runs the BuildKit cache prune for the dialog target and reports the
   // reclaimed space; partial failures stay visible without masking successes.
   async function submitPruneCache() {
-    if (pruneTarget === undefined || pruneSubmitting) return;
+    if (pruneTarget === undefined || pruneSubmitting || pruneStale) return;
     setPruneSubmitting(true);
     try {
-      const targetNodeUid = pruneTarget
-        ? (machines.find((node) => node.name === pruneTarget)?.uid ?? "")
-        : "";
       const response = await platform.inventory.pruneBuildCache({
-        clusterId: activeClusterId,
-        machineName: pruneTarget,
-        expectedNodeUid: targetNodeUid,
+        clusterId: pruneTarget.clusterId,
+        machineName: pruneTarget.machineName,
+        expectedNodeUid: pruneTarget.nodeUid,
         all: pruneAll,
       });
       const succeeded = response.results.filter((target) => target.ok);
@@ -490,7 +493,7 @@ export function ClusterMachines() {
       <Dialog open={pruneTarget !== undefined} onOpenChange={(open) => !open && setPruneTarget(undefined)}>
         <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>清理构建缓存 · {pruneTarget === "" ? "全部就绪构建节点" : pruneTarget}</DialogTitle>
+            <DialogTitle>清理构建缓存 · {pruneTarget?.machineName === "" ? "全部就绪构建节点" : pruneTarget?.machineName}</DialogTitle>
             <DialogDescription>
               通过 buildctl prune 释放不再被引用的 BuildKit 层缓存，不会中断正在运行的应用。
             </DialogDescription>
@@ -514,7 +517,8 @@ export function ClusterMachines() {
               <Button variant="outline" disabled={pruneSubmitting} onClick={() => setPruneTarget(undefined)}>
                 取消
               </Button>
-              <Button disabled={pruneSubmitting} onClick={() => void submitPruneCache()}>
+              {pruneStale && <p role="alert">目标节点或集群已变化，请关闭后重新确认。</p>}
+              <Button disabled={pruneSubmitting || pruneStale} onClick={() => void submitPruneCache()}>
                 {pruneSubmitting ? "正在清理…" : "确认清理"}
               </Button>
             </DialogFooter>

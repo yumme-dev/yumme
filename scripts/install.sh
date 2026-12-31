@@ -1112,6 +1112,10 @@ worker-cert: "/etc/yumme/tls/worker.crt"
 worker-key: "/etc/yumme/tls/worker.key"
 log-level: "info"
 EOF
+if [[ "${ENABLE_INTERNAL_REGISTRY}" == "true" ]]; then
+  printf 'outbound-allow-hosts: ["registry=yumme-registry.yumme-system.svc.cluster.local"]\n' >> "${YUMME_ETC}/rendered/control.yaml"
+  printf 'outbound-allow-private-cidrs: ["registry=%s/32"]\n' "${DETECTED_IP}" >> "${YUMME_ETC}/rendered/control.yaml"
+fi
 k3s kubectl -n yumme-system create configmap yumme-server-config \
   --from-file=control.yaml="${YUMME_ETC}/rendered/control.yaml" \
   --dry-run=client -o yaml | k3s kubectl apply -f - >&2
