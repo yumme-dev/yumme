@@ -379,3 +379,43 @@ func TestTriggerCronJobAlreadyExistsVerifiesOperationAndOwner(t *testing.T) {
 		t.Fatalf("existing job with wrong owner UID must fail with ErrOwnership, got %v", err)
 	}
 }
+
+func TestCronStopUpdatesIdentityAndTriggerRejectsChangedIdentity(t *testing.T) {
+	r, client, c, _ := runtimeFixture(t)
+	if _, err := r.ApplyCronJob(ctx, c, cronMaterialized(c)); err != nil {
+		t.Fatal(err)
+	}
+	stop := c
+	stop.OperationID = "stop-new"
+	stop.ExpectedGeneration++
+	for i := 0; i < 2; i++ {
+		if err := r.SuspendCronJob(ctx, stop, true); err != nil {
+			t.Fatal(err)
+		}
+		evidence, err := r.ObserveCronJob(ctx, stop)
+		if err != nil || !evidence.Suspended || !evidence.CorrectGeneration {
+			t.Fatalf("stop evidence: %+v %v", evidence, err)
+		}
+	}
+	for _, field := range []string{LabelDeployment, LabelRelease, LabelGeneration} {
+		cj, err := client.BatchV1().CronJobs("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		original := cj.Labels[field]
+		cj.Labels[field] = "changed"
+		if _, err = client.BatchV1().CronJobs("runtime").Update(ctx, cj, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = r.TriggerCronJob(ctx, stop, "test-trigger"); err == nil {
+			t.Fatalf("trigger accepted mismatched %s", field)
+		}
+		cj.Labels[field] = original
+		if _, err = client.BatchV1().CronJobs("runtime").Update(ctx, cj, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := r.TriggerCronJob(ctx, stop, "test-trigger"); err != nil {
+		t.Fatal(err)
+	}
+}

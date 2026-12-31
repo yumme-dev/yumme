@@ -3,6 +3,8 @@ package deployment
 import (
 	"context"
 	"errors"
+	"fmt"
+	"gorm.io/gorm"
 	"strings"
 	"testing"
 	"time"
@@ -534,6 +536,12 @@ func TestCronJobLifecycleAndTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stop cronjob: %v", err)
 	}
+	if _, err := e.service.TriggerCronJob(ctx, e.root, "201", "301", "", "default", "during-stop"); !errors.Is(err, authorization.ErrConflict) {
+		t.Fatalf("trigger during active operation: %v", err)
+	}
+	if trigger.calls[0].ReleaseID != deployed.Release.ID || trigger.calls[0].Generation != 1 || trigger.calls[0].DeploymentName != "default" {
+		t.Fatalf("trigger identity: %+v", trigger.calls[0])
+	}
 	ackStop, err := e.service.ApplyObservation(ctx, e.worker, Observation{
 		WorkspaceID: "201", ApplicationID: "301",
 		OperationID: stopped.Operation.ID, ReleaseID: stopped.Release.ID,
@@ -579,5 +587,134 @@ func TestLostNotificationEnqueuedOnce(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("expected 1 LOST notification delivery, got %d", count)
+	}
+}
+
+type copyFrozenProbe struct {
+	FrozenConfigService
+	sources []string
+	targets []string
+	copyErr error
+}
+
+func (f *copyFrozenProbe) CopyFrozenReleaseEnv(tx *gorm.DB, source, target string) error {
+	f.sources = append(f.sources, source)
+	f.targets = append(f.targets, target)
+	return f.copyErr
+}
+
+func TestRecoveryCopiesFrozenEnvironmentAndPreservesFailure(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			e := setup(t)
+			ctx := context.Background()
+			one := create(t, e, "one")
+			finishHTTP(t, e, one)
+			mustExec(t, e.db, "UPDATE environments SET auto_recovery_enabled = TRUE WHERE is_default = TRUE")
+			in := createInput("two")
+			in.Expected = expected(status(t, e), 1)
+			two, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe := &copyFrozenProbe{FrozenConfigService: e.configs}
+			if fail {
+				probe.copyErr = errors.New("copy failed")
+			}
+			e.service.WithFrozenConfig(probe)
+			failure := readyEvent(two, 1)
+			failure.Kind = "FAILED"
+			failure.ErrorCode = "IMAGE_PULL_FAILED"
+			ack, err := e.service.ApplyObservation(ctx, e.worker, failure)
+			if err != nil || ack.State != Failed {
+				t.Fatalf("failure: %+v %v", ack, err)
+			}
+			v := status(t, e)
+			if len(probe.sources) != 1 || probe.sources[0] != one.Release.ID {
+				t.Fatalf("copy calls: %+v", probe.sources)
+			}
+			if fail && (v.ActiveOperationID != "" || v.Generation != 2) {
+				t.Fatalf("failed recovery persisted: %+v", v)
+			}
+			if !fail && (v.ActiveOperationID == "" || v.Generation != 3) {
+				t.Fatalf("recovery missing: %+v", v)
+			}
+		})
+	}
+}
+
+func (f *copyFrozenProbe) ResolveAndFreezeWithPrincipal(*gorm.DB, authorization.Principal, string, string, string, string, string, int64) (runtimeconfig.Materialized, error) {
+	panic("rollback must not resolve live environment")
+}
+func (f *copyFrozenProbe) ResolveAndFreeze(*gorm.DB, string, string, string, string, string, int64) (runtimeconfig.Materialized, error) {
+	panic("recovery must not resolve live environment")
+}
+
+func TestRollbackCopiesFrozenEnvironment(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	one := create(t, e, "one")
+	finishHTTP(t, e, one)
+	in := createInput("two")
+	in.Expected = expected(status(t, e), 1)
+	two, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishHTTP(t, e, two)
+	probe := &copyFrozenProbe{FrozenConfigService: e.configs}
+	e.service.WithFrozenConfig(probe)
+	result, err := e.service.Rollback(ctx, e.root, "201", "301", RollbackInput{TargetReleaseID: one.Release.ID, ExpectedPolicyRevision: 1, Expected: expected(status(t, e), 1), IdempotencyKey: "rollback-copy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(probe.sources) != 1 || probe.sources[0] != one.Release.ID || probe.targets[0] != result.Release.ID {
+		t.Fatalf("copy: %+v -> %+v", probe.sources, probe.targets)
+	}
+}
+
+func TestStartRejectsUnfinishedHook(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprint(failed), func(t *testing.T) {
+			e := setup(t)
+			ctx := context.Background()
+			rev := setupHookConfig(t, e)
+			d, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{ArtifactID: e.artifact, RuntimeConfigRevision: rev, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: rev}, IdempotencyKey: "hook-start"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := Observation{WorkspaceID: "201", ApplicationID: "301", OperationID: d.Operation.ID, ReleaseID: d.Release.ID, Generation: 1, Seq: 1, ClusterUID: "node-uid", Kind: Applying, HookPhase: HookPhasePrepared, HookJobUID: "hook-uid", CollectedAt: time.Now().UTC()}
+			if _, err := e.service.ApplyObservation(ctx, e.worker, event); err != nil {
+				t.Fatal(err)
+			}
+			if failed {
+				event.Seq++
+				event.Kind = Failed
+				event.ErrorCode = HookErrorCodeFailed
+				event.HookPhase = HookPhaseFailed
+				if _, err := e.service.ApplyObservation(ctx, e.worker, event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st := status(t, e)
+			if !failed {
+				stopped, err := e.service.Stop(ctx, e.root, "201", "301", ChangeInput{Expected: expected(st, rev), IdempotencyKey: "stop-hook"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stopEvent := readyEvent(stopped, 1)
+				stopEvent.Kind = Stopped
+				stopEvent.Replicas = 0
+				stopEvent.ReadyReplicas = 0
+				stopEvent.OldPodsGone = true
+				if _, err := e.service.ApplyObservation(ctx, e.worker, stopEvent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st = status(t, e)
+			if _, err := e.service.Start(ctx, e.root, "201", "301", ChangeInput{Expected: expected(st, rev), IdempotencyKey: "start-hook"}); !errors.Is(err, authorization.ErrInvalid) {
+				t.Fatalf("start accepted unfinished hook: %v", err)
+			}
+		})
 	}
 }

@@ -15,7 +15,7 @@ func (g *Gateway) TriggerCronJob(ctx context.Context, req deployment.CronTrigger
 	if req.ClusterID == "" || req.OperationID == "" || req.WorkspaceID == "" || req.ApplicationID == "" || req.EnvironmentSlug == "" || req.SpaceSlug == "" || req.AppName == "" || req.CronJobName == "" {
 		return deployment.CronTriggerResult{}, workerprotocol.ErrProtocol
 	}
-	cmd := &platformv1.WorkerCronTriggerCommand{OperationId: req.OperationID, WorkspaceId: req.WorkspaceID, ApplicationId: req.ApplicationID, EnvironmentSlug: req.EnvironmentSlug, SpaceSlug: req.SpaceSlug, AppName: req.AppName, CronjobName: req.CronJobName}
+	cmd := &platformv1.WorkerCronTriggerCommand{OperationId: req.OperationID, WorkspaceId: req.WorkspaceID, ApplicationId: req.ApplicationID, EnvironmentSlug: req.EnvironmentSlug, SpaceSlug: req.SpaceSlug, AppName: req.AppName, CronjobName: req.CronJobName, DeploymentName: req.DeploymentName, ReleaseId: req.ReleaseID, Generation: req.Generation}
 	result, err := g.triggerCron(ctx, req.ClusterID, cmd)
 	if err != nil {
 		return deployment.CronTriggerResult{}, err

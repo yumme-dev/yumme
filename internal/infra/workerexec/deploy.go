@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
@@ -397,7 +396,7 @@ func (e *Executor) observeCronLoop(ctx context.Context, command *platformv1.Work
 		kind := observationKindWaitingReady
 		switch {
 		case stop:
-			if evidence.Suspended {
+			if evidence.Suspended && evidence.CorrectGeneration {
 				kind = observationKindStopped
 			} else {
 				kind = observationKindApplying
@@ -501,38 +500,26 @@ func (e *Executor) TriggerCronJob(ctx context.Context, req *platformv1.WorkerCro
 		res.Message = "cronjob ownership verification failed"
 		return res, nil
 	}
-	gen, err := strconv.ParseInt(cronJob.Labels[kube.LabelGeneration], 10, 64)
-	if err != nil || gen < 1 {
-		res.ErrorCode = "INVALID_ARGUMENT"
-		res.Message = "cronjob generation label invalid"
-		return res, nil
-	}
-	deployName := naming.NormalizeDeploymentSlug(cronJob.Labels[kube.LabelDeployment])
-	if deployName == "" && req.AppName != "" {
-		if trimmed, ok := strings.CutPrefix(req.CronjobName, req.AppName+"-"); ok && trimmed != "" {
-			deployName = naming.NormalizeDeploymentSlug(trimmed)
-		}
-	}
 	image := ""
 	if len(cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers) == 1 {
 		image = cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Image
 	}
 	change := kube.RuntimeChange{
 		Release: kube.Release{
-			ID:              cronJob.Labels[kube.LabelRelease],
+			ID:              req.ReleaseId,
 			WorkspaceID:     req.WorkspaceId,
 			ApplicationID:   req.ApplicationId,
 			SpaceSlug:       req.SpaceSlug,
 			AppName:         req.AppName,
 			EnvironmentSlug: req.EnvironmentSlug,
-			DeploymentName:  deployName,
+			DeploymentName:  req.DeploymentName,
 			Image:           image,
 			DirectImage:     true,
 			ConfigRevision:  1,
 			Placement:       e.options.Node,
 		},
 		OperationID:        cronJob.Labels[kube.LabelOperation],
-		ExpectedGeneration: gen,
+		ExpectedGeneration: req.Generation,
 	}
 	jobName, jobUID, err := e.runtime.TriggerCronJob(ctx, change, req.OperationId)
 	if err != nil {

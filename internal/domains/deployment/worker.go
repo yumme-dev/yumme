@@ -703,8 +703,13 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			return err
 		}
 		if (event.Kind == "FAILED" || hookFailed) && !hookFailed && !isHookErrorCode(op.ErrorCode) && release.AutoRecoveryEnabled && release.PreviousServingID != nil && (op.Action == Deploy || op.Action == Rollback) {
-			if err = s.scheduleRecovery(tx, &state, op, release); err != nil {
+			if err = tx.SavePoint("auto_recovery").Error; err != nil {
 				return err
+			}
+			if err = s.scheduleRecovery(tx, &state, op, release); err != nil {
+				if rollbackErr := tx.RollbackTo("auto_recovery").Error; rollbackErr != nil {
+					return rollbackErr
+				}
 			}
 		}
 		if err := captureEvent(); err != nil {
@@ -877,7 +882,11 @@ func (s *Service) scheduleRecovery(tx *gorm.DB, state *stateRecord, failed opera
 		return err
 	}
 	if s.frozenConfigs != nil {
-		if _, err = s.frozenConfigs.ResolveAndFreeze(tx, recovery.ID, recovery.WorkspaceID, recovery.ApplicationID, recovery.EnvironmentID, recovery.DeploymentName, recovery.RuntimeConfigRevision); err != nil {
+		copier, ok := s.frozenConfigs.(FrozenEnvCopier)
+		if !ok {
+			return fmt.Errorf("frozen config service cannot copy release environment")
+		}
+		if err = copier.CopyFrozenReleaseEnv(tx, previous.ID, recovery.ID); err != nil {
 			return err
 		}
 	}

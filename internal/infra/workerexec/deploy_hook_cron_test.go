@@ -116,11 +116,14 @@ func TestDeployCronJobLifecycleAndTrigger(t *testing.T) {
 
 	// TriggerCronJob creates an owned one-off Job.
 	res, err := executor.TriggerCronJob(ctx, &platformv1.WorkerCronTriggerCommand{
-		RequestId:     "req-1",
-		WorkspaceId:   testWorkspace,
-		ApplicationId: testApplication,
-		OperationId:   "trig-op-1",
-		CronjobName:   expectedDeploymentName(),
+		RequestId:      "req-1",
+		WorkspaceId:    testWorkspace,
+		ApplicationId:  testApplication,
+		OperationId:    "trig-op-1",
+		CronjobName:    expectedDeploymentName(),
+		DeploymentName: cmd.DeploymentName,
+		ReleaseId:      cmd.ReleaseId,
+		Generation:     cmd.Generation,
 	})
 	if err != nil {
 		t.Fatalf("TriggerCronJob: %v", err)
@@ -134,7 +137,7 @@ func TestDeployCronJobLifecycleAndTrigger(t *testing.T) {
 	stopCmd.DeploymentId = "slot-cron-1"
 	stopCmd.Config.Type = "CRONJOB"
 	stopCmd.Config.Cron = cmd.Config.Cron
-	// Align CronJob generation/op labels so SuspendCronJob ownership passes.
+	// The STOP command must update stale operation and generation labels.
 	cj, err := client.BatchV1().CronJobs(testRuntimeNamespace).Get(ctx, expectedDeploymentName(), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)

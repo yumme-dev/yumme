@@ -153,7 +153,11 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 					return err
 				}
 			}
-			_, err = s.materializeForSlot(tx, ws, app, env.ID, deploy, selected.RuntimeConfigRevision)
+			material, materialErr := s.materializeForSlot(tx, ws, app, env.ID, deploy, selected.RuntimeConfigRevision)
+			err = materialErr
+			if err == nil && action == Start && state.ServingReleaseID == nil && material.View.PreDeployHook != nil && material.View.Type != runtimeconfig.TypeCronJob {
+				return invalid("该发布配置了部署前钩子且尚未完成发布，请重新发起部署")
+			}
 		}
 		return err
 	}
@@ -554,6 +558,9 @@ func (s *Service) TriggerCronJob(ctx context.Context, p authorization.Principal,
 		if err != nil {
 			return err
 		}
+		if state.ActiveOperationID != nil {
+			return authorization.ErrConflict
+		}
 		if !placementFrozen(state) || state.ServingReleaseID == nil || *state.ServingReleaseID == "" {
 			return invalid("定时任务尚未部署")
 		}
@@ -583,6 +590,9 @@ func (s *Service) TriggerCronJob(ctx context.Context, p authorization.Principal,
 	cronJobName := appName + "-" + deploy
 	res, err := s.cronTrigger.TriggerCronJob(ctx, CronTriggerRequest{
 		ClusterID:       clusterID,
+		DeploymentName:  deploy,
+		ReleaseID:       releaseID,
+		Generation:      gen,
 		OperationID:     opID,
 		WorkspaceID:     ws,
 		ApplicationID:   app,

@@ -227,13 +227,19 @@ func (r *Runtime) SuspendCronJob(ctx context.Context, c RuntimeChange, suspend b
 		return err
 	}
 	currentSuspended := cronJob.Spec.Suspend != nil && *cronJob.Spec.Suspend
-	if currentSuspended == suspend {
+	if currentSuspended == suspend && cronJob.Labels[LabelOperation] == c.OperationID && cronJob.Labels[LabelRelease] == c.Release.ID && cronJob.Labels[LabelGeneration] == strconv.FormatInt(c.ExpectedGeneration, 10) {
 		return nil
 	}
 	if err := r.before(ctx, c); err != nil {
 		return err
 	}
 	cronJob.Spec.Suspend = ptr(suspend)
+	if cronJob.Labels == nil {
+		cronJob.Labels = map[string]string{}
+	}
+	cronJob.Labels[LabelOperation] = c.OperationID
+	cronJob.Labels[LabelRelease] = c.Release.ID
+	cronJob.Labels[LabelGeneration] = strconv.FormatInt(c.ExpectedGeneration, 10)
 	_, err = api.Update(ctx, cronJob, metav1.UpdateOptions{})
 	return err
 }
@@ -299,6 +305,9 @@ func (r *Runtime) TriggerCronJob(ctx context.Context, c RuntimeChange, triggerOp
 	}
 	if err := verifyCronJobOwnership(cronJob, c); err != nil {
 		return "", "", fmt.Errorf("%w: cronjob %s", err, name)
+	}
+	if cronJob.Labels[LabelDeployment] != cronLabels(c)[LabelDeployment] || cronJob.Labels[LabelRelease] != c.Release.ID || cronJob.Labels[LabelGeneration] != strconv.FormatInt(c.ExpectedGeneration, 10) {
+		return "", "", fmt.Errorf("%w: cronjob release identity mismatch", ErrInvalid)
 	}
 	jobName := "yc-" + shortHash(triggerOperationID)
 	if len(validation.IsDNS1123Subdomain(jobName)) != 0 {

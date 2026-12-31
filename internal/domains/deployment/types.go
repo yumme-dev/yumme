@@ -221,9 +221,16 @@ type FrozenConfigService interface {
 	ReadFrozenReleaseEnv(tx *gorm.DB, releaseID int64) (runtimeconfig.Materialized, error)
 }
 
+type FrozenEnvCopier interface {
+	CopyFrozenReleaseEnv(tx *gorm.DB, sourceReleaseID, targetReleaseID string) error
+}
+
 // CronTriggerRequest carries the resolved cluster and workload identity for
 // triggering one CRONJOB slot on demand.
 type CronTriggerRequest struct {
+	DeploymentName  string
+	ReleaseID       string
+	Generation      int64
 	ClusterID       string
 	OperationID     string
 	WorkspaceID     string
