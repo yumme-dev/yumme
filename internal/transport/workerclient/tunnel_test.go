@@ -1,9 +1,16 @@
 package workerclient
 
 import (
+	"connectrpc.com/connect"
 	"context"
 	"errors"
+	"fmt"
+	"github.com/yumme-dev/yumme/gen/go/platform/v1/platformv1connect"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/kubetunnel"
@@ -103,4 +110,149 @@ func TestSplitNodeMetricBatch(t *testing.T) {
 	if len(chunks) != 2 || len(chunks[0].Samples) != 256 || len(chunks[1].Samples) != 1 || chunks[1].ClusterNodeUid != "cluster" {
 		t.Fatalf("bad chunks: %+v", chunks)
 	}
+}
+
+type saturationTunnelHandler struct {
+	started chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	kinds   []string
+}
+
+func (h *saturationTunnelHandler) Handle(ctx context.Context, cmd *platformv1.WorkerTunnelCommand, _ kubetunnel.EmitFunc) error {
+	h.mu.Lock()
+	h.kinds = append(h.kinds, cmd.Kind)
+	h.mu.Unlock()
+	if cmd.Kind == kubetunnel.KindOpen {
+		close(h.started)
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+func (h *saturationTunnelHandler) CloseAll() {}
+
+type saturationGateway struct {
+	platformv1connect.UnimplementedWorkerGatewayHandler
+	handler *saturationTunnelHandler
+	result  chan error
+}
+
+func (g *saturationGateway) Connect(ctx context.Context, stream *connect.BidiStream[platformv1.WorkerEnvelope, platformv1.ControlEnvelope]) error {
+	_, err := stream.Receive()
+	if err != nil {
+		return err
+	}
+	if err := stream.Send(&platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_Welcome{Welcome: &platformv1.WorkerWelcome{NodeId: "node", WorkerId: "worker", ConnectionEpoch: 1, QualificationNonce: "nonce"}}}); err != nil {
+		return err
+	}
+	send := func(cmd *platformv1.WorkerTunnelCommand) error {
+		return stream.Send(&platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_TunnelCommand{TunnelCommand: cmd}})
+	}
+	if err := send(&platformv1.WorkerTunnelCommand{SessionId: "saturated", Kind: kubetunnel.KindOpen}); err != nil {
+		return err
+	}
+	select {
+	case <-g.handler.started:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	for i := 0; i < outboundBuffer+3; i++ {
+		if err := send(&platformv1.WorkerTunnelCommand{SessionId: "saturated", Kind: kubetunnel.KindFrame}); err != nil {
+			return err
+		}
+	}
+	if err := stream.Send(&platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_MachineBuildConfigRequest{MachineBuildConfigRequest: &platformv1.WorkerMachineBuildConfigRequest{RequestId: "other"}}}); err != nil {
+		return err
+	}
+	for {
+		msg, err := stream.Receive()
+		if err != nil {
+			return err
+		}
+		if msg.GetMachineBuildConfigResponse().GetRequestId() == "other" {
+			break
+		}
+	}
+	close(g.handler.release)
+	for {
+		msg, err := stream.Receive()
+		if err != nil {
+			return err
+		}
+		if out := msg.GetTunnelOutput(); out != nil && out.Kind == kubetunnel.KindError && out.ErrorCode == "RESOURCE_EXHAUSTED" {
+			break
+		}
+	}
+	if err := send(&platformv1.WorkerTunnelCommand{SessionId: "saturated", Kind: kubetunnel.KindFrame}); err != nil {
+		return err
+	}
+	if err := stream.Send(&platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_MachineBuildConfigRequest{MachineBuildConfigRequest: &platformv1.WorkerMachineBuildConfigRequest{RequestId: "after"}}}); err != nil {
+		return err
+	}
+	for {
+		msg, err := stream.Receive()
+		if err != nil {
+			return err
+		}
+		if msg.GetMachineBuildConfigResponse().GetRequestId() == "after" {
+			break
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		g.handler.mu.Lock()
+		kinds := append([]string(nil), g.handler.kinds...)
+		g.handler.mu.Unlock()
+		if len(kinds) >= 2 {
+			if len(kinds) != 2 || kinds[0] != kubetunnel.KindOpen || kinds[1] != kubetunnel.KindClose {
+				g.result <- fmt.Errorf("unexpected commands: %v", kinds)
+			} else {
+				g.result <- nil
+			}
+			<-ctx.Done()
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("close not delivered")
+		}
+		time.Sleep(time.Millisecond * 10)
+	}
+}
+
+func TestWorkerClientTunnelSaturationKeepsControlStreamAlive(t *testing.T) {
+	handler := &saturationTunnelHandler{started: make(chan struct{}), release: make(chan struct{})}
+	gateway := &saturationGateway{handler: handler, result: make(chan error, 1)}
+	path, service := platformv1connect.NewWorkerGatewayHandler(gateway)
+	mux := http.NewServeMux()
+	mux.Handle(path, service)
+	server := httptest.NewUnstartedServer(mux)
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	journal, err := OpenJournal(journalDirectory(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	client := &WorkerClient{http: server.Client(), config: WorkerConfig{URL: server.URL, NodeID: "node", WorkerID: "worker", Journal: journal, Tunnel: handler, HeartbeatInterval: time.Hour, RetransmitInterval: time.Hour}, active: map[string]bool{}}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.runOnce(ctx) }()
+	select {
+	case err := <-gateway.result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case err := <-done:
+		t.Fatalf("stream ended early: %v", err)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for unrelated response and tunnel close")
+	}
+	cancel()
+	<-done
 }

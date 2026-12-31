@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect"
@@ -36,6 +37,13 @@ const retransmitCooldown = 5 * time.Second
 // outboundBuffer absorbs send bursts (log chunks, observations, heartbeats)
 // without blocking the receive/select loop on a momentarily slow link.
 const outboundBuffer = 64
+
+type tunnelSessionState struct {
+	mu         sync.Mutex
+	failOnce   sync.Once
+	failedFlag atomic.Bool
+	failed     bool
+}
 
 type WorkerConfig struct {
 	URL, NodeID, WorkerID, Version, ServerID string
@@ -231,12 +239,19 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 	receiveErrors := make(chan error, 1)
 	tunnelDispatcher := NewTunnelDispatcher(c.config.Tunnel, func(out *platformv1.WorkerTunnelOutput) error { return c.sendTunnelOutput(ctx, out, outbound) })
 	defer tunnelDispatcher.CloseAll()
-	tunnelCommands := make(chan *platformv1.WorkerTunnelCommand, outboundBuffer)
-	var failedTunnels sync.Map
-	var tunnelLocks sync.Map
-	tunnelLock := func(id string) *sync.Mutex {
-		value, _ := tunnelLocks.LoadOrStore(id, &sync.Mutex{})
-		return value.(*sync.Mutex)
+	type tunnelCommandEntry struct {
+		command *platformv1.WorkerTunnelCommand
+		state   *tunnelSessionState
+	}
+	tunnelCommands := make(chan tunnelCommandEntry, outboundBuffer)
+	var tunnelMu sync.Mutex
+	tunnelSessions := make(map[string]*tunnelSessionState)
+	removeTunnel := func(id string, state *tunnelSessionState) {
+		tunnelMu.Lock()
+		defer tunnelMu.Unlock()
+		if tunnelSessions[id] == state {
+			delete(tunnelSessions, id)
+		}
 	}
 	cronTriggerSem := make(chan struct{}, 8)
 	go func() {
@@ -244,15 +259,19 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 			select {
 			case <-ctx.Done():
 				return
-			case command := <-tunnelCommands:
-				lock := tunnelLock(command.SessionId)
-				lock.Lock()
-				if _, failed := failedTunnels.Load(command.SessionId); !failed {
+			case entry := <-tunnelCommands:
+				command, state := entry.command, entry.state
+				state.mu.Lock()
+				if !state.failed && !state.failedFlag.Load() {
 					if err := c.handleTunnelCommand(ctx, command, tunnelDispatcher, outbound); err != nil {
 						c.report(err)
 					}
 				}
-				lock.Unlock()
+				if command.Kind == "CLOSE" {
+					state.failed = true
+					removeTunnel(command.SessionId, state)
+				}
+				state.mu.Unlock()
 			}
 		}
 	}()
@@ -333,22 +352,42 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 					return
 				}
 				command := value.TunnelCommand
-				if _, failed := failedTunnels.Load(command.SessionId); failed {
+				tunnelMu.Lock()
+				state := tunnelSessions[command.SessionId]
+				if state == nil && command.Kind == "OPEN" && len(tunnelSessions) < 256 {
+					state = &tunnelSessionState{}
+					tunnelSessions[command.SessionId] = state
+				}
+				tunnelMu.Unlock()
+				if state == nil {
+					if command.Kind == "OPEN" {
+						go c.failSaturatedTunnel(ctx, command.SessionId, tunnelDispatcher, outbound)
+					}
 					continue
 				}
-				if err := enqueueTunnelCommand(ctx, tunnelCommands, command); err != nil {
-					if ctx.Err() != nil {
-						return
-					}
-					if _, loaded := failedTunnels.LoadOrStore(command.SessionId, struct{}{}); !loaded {
-						go func() {
-							lock := tunnelLock(command.SessionId)
-							lock.Lock()
-							defer lock.Unlock()
-							c.failSaturatedTunnel(ctx, command.SessionId, tunnelDispatcher, outbound)
-						}()
-					}
+				if state.failedFlag.Load() {
+					continue
 				}
+				timer := time.NewTimer(tunnelCommandEnqueueTimeout)
+				select {
+				case tunnelCommands <- tunnelCommandEntry{command, state}:
+					timer.Stop()
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+					state.failOnce.Do(func() {
+						state.failedFlag.Store(true)
+						go func() {
+							state.mu.Lock()
+							state.failed = true
+							c.failSaturatedTunnel(ctx, command.SessionId, tunnelDispatcher, outbound)
+							removeTunnel(command.SessionId, state)
+							state.mu.Unlock()
+						}()
+					})
+				}
+
 			case *platformv1.ControlEnvelope_CronTrigger:
 				if value.CronTrigger == nil {
 					receiveErrors <- workerprotocol.ErrProtocol

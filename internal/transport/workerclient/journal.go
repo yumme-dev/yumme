@@ -424,7 +424,7 @@ func (j *Journal) ack(value *platformv1.WorkerAck) error {
 		var envelope platformv1.WorkerEnvelope
 		if proto.Unmarshal(j.state.Entries[index].Payload, &envelope) == nil {
 			obs := envelope.GetDeploymentObservation()
-			if obs != nil && (obs.Kind == "OBSERVED" || obs.Kind == "STOPPED" || obs.Kind == "FAILED") {
+			if obs != nil && (obs.Kind == "OBSERVED" || obs.Kind == "STOPPED" || obs.Kind == "FAILED" || obs.Kind == "LOST") {
 				for _, key := range []string{"deployment:" + value.ExecutionId, "deployment:" + value.ExecutionId + ":RECONCILE"} {
 					if execution, ok := j.state.Executions[key]; ok && !execution.Done {
 						j.completedCounter++
@@ -659,7 +659,11 @@ func (j *Journal) pruneCompletedLocked() {
 		delete(j.state.Truncated, candidate.id)
 		delete(j.state.Sequences, "build-event:"+candidate.id)
 		delete(j.state.Sequences, "build-log:"+candidate.id)
-		delete(j.state.Sequences, "deployment:"+candidate.id)
+		if _, a := j.state.Executions["deployment:"+candidate.id]; !a {
+			if _, b := j.state.Executions["deployment:"+candidate.id+":RECONCILE"]; !b {
+				delete(j.state.Sequences, "deployment:"+candidate.id)
+			}
+		}
 	}
 }
 

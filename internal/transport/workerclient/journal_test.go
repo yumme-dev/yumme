@@ -455,3 +455,45 @@ func TestDeploymentAckAndSupersessionCompactJournal(t *testing.T) {
 		t.Fatalf("unacked replay lost: %d %v", len(replay), err)
 	}
 }
+
+func TestDeploymentLostAckSealsExecution(t *testing.T) {
+	journal, err := OpenJournal(journalDirectory(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	if _, _, err := journal.begin("deployment:lost", "fingerprint"); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "lost", Kind: "LOST"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: "lost", Seq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !journal.state.Executions["deployment:lost"].Done {
+		t.Fatal("LOST acknowledgement did not seal execution")
+	}
+}
+
+func TestPruneDeploymentKeepsSiblingSequence(t *testing.T) {
+	j, err := OpenJournal(journalDirectory(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	j.mu.Lock()
+	j.state.Executions["deployment:shared"] = journalExecution{Done: true, Order: 1}
+	j.state.Executions["deployment:shared:RECONCILE"] = journalExecution{Done: false}
+	j.state.Sequences["deployment:shared"] = 12
+	for i := 0; i < completedDedupWindow; i++ {
+		j.state.Executions[fmt.Sprintf("build:extra-%d", i)] = journalExecution{Done: true, Order: uint64(i + 2)}
+	}
+	j.pruneCompletedLocked()
+	_, evicted := j.state.Executions["deployment:shared"]
+	seq := j.state.Sequences["deployment:shared"]
+	j.mu.Unlock()
+	if evicted || seq != 12 {
+		t.Fatalf("sibling sequence lost: evicted=%v seq=%d", !evicted, seq)
+	}
+}
