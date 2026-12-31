@@ -48,7 +48,7 @@ func (s *Service) prepareRelease(tx *gorm.DB, ws, app string, env envSpec, deplo
 			return selected, snapshot, runtimeconfig.View{}, err
 		}
 		var successful int64
-		if err := tx.Model(&operationRecord{}).Where("workspace_id = ? AND application_id = ? AND deployment_id = ? AND release_id = ? AND state = ?", ws, app, selected.DeploymentID, target, Succeeded).Count(&successful).Error; err != nil {
+		if err := tx.Model(&operationRecord{}).Where("workspace_id = ? AND application_id = ? AND deployment_id = ? AND release_id = ? AND action IN ? AND state = ?", ws, app, selected.DeploymentID, target, []string{Deploy, Rollback, Recovery}, Succeeded).Count(&successful).Error; err != nil {
 			return selected, snapshot, runtimeconfig.View{}, err
 		}
 		if successful == 0 {

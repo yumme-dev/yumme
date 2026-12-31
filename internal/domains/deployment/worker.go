@@ -16,6 +16,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -710,6 +711,11 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 			if err = s.scheduleRecovery(tx, &recoveryState, op, release); err != nil {
 				if rollbackErr := tx.RollbackTo("auto_recovery").Error; rollbackErr != nil {
 					return rollbackErr
+				}
+				const errorClass = "enqueue_failed"
+				zap.L().Warn("auto recovery enqueue failed", zap.String("workspace_id", op.WorkspaceID), zap.String("application_id", op.ApplicationID), zap.String("operation_id", op.ID), zap.String("release_id", release.ID), zap.String("error_class", errorClass))
+				if auditErr := audit.RecordWithMetadata(tx, op.CreatedBy, "deployment.recovery.failed", "deployment_operation", op.ID, &op.WorkspaceID, &op.ApplicationID, map[string]any{"source_release_id": release.ID, "error_class": errorClass}); auditErr != nil {
+					return auditErr
 				}
 			} else {
 				state = recoveryState

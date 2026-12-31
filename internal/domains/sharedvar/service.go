@@ -154,6 +154,9 @@ func normalizeUpsert(input UpsertInput) (UpsertInput, error) {
 }
 
 func validateConsumerPolicy(scopeType string, sensitive bool, mode string, targets []string) error {
+	if mode == "" && len(targets) > 0 {
+		return invalid("指定授权目标时必须明确指定消费范围模式")
+	}
 	if mode != "" && !validConsumerMode(scopeType, sensitive, mode) {
 		return invalid("消费范围模式与作用域或敏感性不匹配")
 	}
