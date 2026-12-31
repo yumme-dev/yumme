@@ -3,15 +3,18 @@ package workergateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/deployment"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	configdomain "github.com/yumme-dev/yumme/internal/domains/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/infra/workerexec"
+	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	"github.com/yumme-dev/yumme/internal/transport/workerclient"
 	batchv1 "k8s.io/api/batch/v1"
@@ -33,7 +36,7 @@ type cronTestGuard struct{}
 func (cronTestGuard) Check(context.Context, kube.RuntimeChange) error { return nil }
 func cronTestRuntime(t *testing.T, uid string) (*workerexec.Executor, *fake.Clientset) {
 	t.Helper()
-	labels := map[string]string{kube.LabelManaged: "worker", kube.LabelWorkspace: "201", kube.LabelApplication: "301", kube.LabelNodeUID: uid, kube.LabelDeployment: "default", kube.LabelGeneration: "1", kube.LabelOperation: "deploy-op", kube.LabelRelease: "release", kube.LabelWorkloadRole: kube.WorkloadRoleCron}
+	labels := map[string]string{kube.LabelManaged: "worker", kube.LabelWorkspace: "201", kube.LabelApplication: "301", kube.LabelNodeUID: uid, kube.LabelDeployment: "default", kube.LabelGeneration: "1", kube.LabelOperation: "deploy-op", kube.LabelRelease: "7001", kube.LabelWorkloadRole: kube.WorkloadRoleCron}
 	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "one-default", Namespace: "prod-space", UID: "cron-uid", Labels: labels}, Spec: batchv1.CronJobSpec{JobTemplate: batchv1.JobTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "registry.example.com/team/app:v1"}}}}}}}}
 	client := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID(uid)}}, cron)
 	client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, kruntime.Object, error) {
@@ -169,5 +172,133 @@ func TestReceiveCronTriggerResultBoundsCleanupAndClone(t *testing.T) {
 	case <-ch:
 		t.Fatal("duplicate result delivered")
 	default:
+	}
+}
+
+func TestCronTriggerRejectsMissingIdentity(t *testing.T) {
+	valid := deployment.CronTriggerRequest{ClusterID: "cluster", OperationID: "op", WorkspaceID: "201", ApplicationID: "301", EnvironmentSlug: "prod", SpaceSlug: "space", AppName: "one", CronJobName: "one-default", DeploymentName: "default", ReleaseID: "7001", Generation: 1}
+	for _, mutate := range []func(*deployment.CronTriggerRequest){func(r *deployment.CronTriggerRequest) { r.DeploymentName = "" }, func(r *deployment.CronTriggerRequest) { r.ReleaseID = "" }, func(r *deployment.CronTriggerRequest) { r.Generation = 0 }} {
+		req := valid
+		mutate(&req)
+		if _, err := (&Gateway{}).TriggerCronJob(context.Background(), req); !errors.Is(err, workerprotocol.ErrProtocol) {
+			t.Fatalf("missing identity accepted: %+v %v", req, err)
+		}
+	}
+}
+
+type cronStopEmitter struct {
+	t            *testing.T
+	service      *deployment.Service
+	identity     deployment.WorkerIdentity
+	seq          int64
+	ack          deployment.Ack
+	observations []*platformv1.WorkerDeploymentObservation
+}
+
+func (*cronStopEmitter) BuildEvent(*platformv1.WorkerBuildEvent) error       { return nil }
+func (*cronStopEmitter) BuildLog(*platformv1.WorkerBuildLog) error           { return nil }
+func (*cronStopEmitter) RuntimeMetric(*platformv1.WorkerRuntimeMetric) error { return nil }
+func (e *cronStopEmitter) Observation(v *platformv1.WorkerDeploymentObservation) error {
+	e.seq++
+	v.Seq = e.seq
+	e.observations = append(e.observations, v)
+	c := v.CronObservation
+	ack, err := e.service.ApplyObservation(context.Background(), e.identity, deployment.Observation{WorkspaceID: v.WorkspaceId, ApplicationID: v.ApplicationId, EnvironmentID: v.EnvironmentId, DeploymentID: v.DeploymentId, DeploymentName: v.DeploymentName, OperationID: v.OperationId, ReleaseID: v.ReleaseId, Generation: v.Generation, Seq: v.Seq, ClusterUID: v.ClusterNodeUid, DeploymentUID: v.DeploymentUid, Digest: v.Digest, CorrectGeneration: v.CorrectGeneration, Kind: v.Kind, ErrorCode: v.ErrorCode, CollectedAt: time.UnixMilli(v.CollectedUnixMilli).UTC(), CronObservation: &deployment.CronObservation{CronJobName: c.CronjobName, Suspended: c.Suspended, ActiveJobs: c.ActiveJobs}})
+	e.ack = ack
+	return err
+}
+
+func TestCronJobStopWorkerObservationConvergesInControlPlane(t *testing.T) {
+	for _, preSuspended := range []bool{false, true} {
+		t.Run(fmt.Sprintf("preSuspended=%t", preSuspended), func(t *testing.T) {
+			ctx := context.Background()
+			db := testkit.OpenDatabase(t)
+			if err := db.Create(&model.User{ID: "101", Username: "root", PasswordHash: "hash", InstanceAdmin: true}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec("INSERT INTO clusters(id,name,worker_id) VALUES(801, 'cluster', 'worker-1')").Error; err != nil {
+				t.Fatal(err)
+			}
+			pair := &relayPair{db: db, clusterID: "801", clusterUID: "node-uid"}
+			access, principal := seedCronService(t, pair)
+			for _, q := range []string{"DELETE FROM application_runtime_states WHERE application_id=301", "DELETE FROM application_releases WHERE id=7001", "UPDATE clusters SET cluster_uid='node-uid',os='linux',arch='amd64',last_seen=NOW(),runtime_ready=TRUE,ingress_ready=TRUE,build_ready=TRUE,metrics_ready=TRUE WHERE id=801", "INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES (601,'a1',801,'worker-1','" + strings.Repeat("1", 64) + "',NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')"} {
+				if err := db.Exec(q).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			configs := configdomain.NewService(db, access, newTestSecretBox(t))
+			input := runtimeconfig.DefaultInput()
+			input.Type = runtimeconfig.TypeCronJob
+			input.Port = 0
+			input.Probe = runtimeconfig.Probe{}
+			input.Domains = nil
+			input.ExtraPorts = nil
+			input.Confirmed = true
+			input.Cron = &runtimeconfig.CronSchedule{Schedule: "*/5 * * * *", ConcurrencyPolicy: "Forbid"}
+			saved, err := configs.Save(ctx, principal, "201", "301", input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc := deployment.NewService(db, access, configs, nil, nil).WithFrozenConfig(configs)
+			result, err := svc.CreateDeployment(ctx, principal, "201", "301", deployment.CreateInput{ImageRef: "registry.example.com/team/app:v1", RuntimeConfigRevision: saved.Revision, ExpectedPolicyRevision: 1, Expected: deployment.Expected{ConfigRevision: saved.Revision}, IdempotencyKey: "cron-deploy"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			identity := deployment.WorkerIdentity{ClusterID: "801", WorkerID: "worker-1", CertificateSerial: "a1", CertificateSHA256: strings.Repeat("1", 64)}
+			executor, client := hookFakeRuntime(t, pair.clusterUID)
+			dispatch, err := svc.ClaimPending(ctx, identity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			em := &cronStopEmitter{t: t, service: svc, identity: identity}
+			if err = executor.Deploy(ctx, deploymentCommand(dispatch), false, em); err != nil {
+				t.Fatal(err)
+			}
+			if em.ack.State != deployment.Succeeded {
+				t.Fatalf("deploy ack: %+v", em.ack)
+			}
+			if preSuspended {
+				cj, err := client.BatchV1().CronJobs("prod-space").Get(ctx, "one-default", metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				suspended := true
+				cj.Spec.Suspend = &suspended
+				if _, err = client.BatchV1().CronJobs("prod-space").Update(ctx, cj, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stopped, err := svc.Stop(ctx, principal, "201", "301", deployment.ChangeInput{Expected: deployment.Expected{Generation: 1, ServingReleaseID: result.Release.ID, ConfigRevision: saved.Revision}, IdempotencyKey: "cron-stop"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dispatch, err = svc.ClaimPending(ctx, identity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := deploymentCommand(dispatch)
+			for attempt := 0; attempt < 2; attempt++ {
+				em = &cronStopEmitter{t: t, service: svc, identity: identity, seq: int64(attempt)}
+				if err = executor.Deploy(ctx, cmd, false, em); err != nil {
+					t.Fatal(err)
+				}
+				if len(em.observations) == 0 || em.ack.State != deployment.Succeeded {
+					t.Fatalf("stop %d: %+v", attempt, em.ack)
+				}
+				for _, o := range em.observations {
+					if !o.CorrectGeneration || o.CronObservation == nil || !o.CronObservation.Suspended {
+						t.Fatalf("bad observation: %+v", o)
+					}
+				}
+			}
+			got, err := svc.Get(ctx, principal, "201", "301", stopped.Operation.ID)
+			if err != nil || got.Operation.State != deployment.Succeeded {
+				t.Fatalf("operation: %+v %v", got, err)
+			}
+			status, err := svc.GetStatus(ctx, principal, "201", "301")
+			if err != nil || status.ObservedState != deployment.Stopped {
+				t.Fatalf("status: %+v %v", status, err)
+			}
+		})
 	}
 }

@@ -58,3 +58,18 @@ func TestCronTriggerUnavailableAndBoundedConcurrency(t *testing.T) {
 		<-out
 	}
 }
+
+func TestCronTriggerForwardsReleaseIdentity(t *testing.T) {
+	received := make(chan *platformv1.WorkerCronTriggerCommand, 1)
+	c := &WorkerClient{config: WorkerConfig{TriggerCronJob: func(_ context.Context, cmd *platformv1.WorkerCronTriggerCommand) (*platformv1.WorkerCronTriggerResult, error) {
+		received <- cmd
+		return &platformv1.WorkerCronTriggerResult{}, nil
+	}}}
+	out := make(chan *platformv1.WorkerEnvelope, 1)
+	c.handleCronTrigger(context.Background(), &platformv1.WorkerCronTriggerCommand{RequestId: "req", OperationId: "op", DeploymentName: "default", ReleaseId: "7001", Generation: 3}, make(chan struct{}, 1), out)
+	cmd := <-received
+	if cmd.DeploymentName != "default" || cmd.ReleaseId != "7001" || cmd.Generation != 3 {
+		t.Fatalf("identity lost: %+v", cmd)
+	}
+	<-out
+}

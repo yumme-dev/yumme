@@ -513,7 +513,15 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 			return err
 		}
 		if s.frozenConfigs != nil {
-			if _, err = s.frozenConfigs.ResolveAndFreezeWithPrincipal(tx, current, release.ID, ws, app, env.ID, deploy, release.RuntimeConfigRevision); err != nil {
+			if action == Rollback {
+				copier, ok := s.frozenConfigs.(FrozenEnvCopier)
+				if !ok {
+					return fmt.Errorf("frozen config service cannot copy release environment")
+				}
+				if err = copier.CopyFrozenReleaseEnv(tx, selected.ID, release.ID); err != nil {
+					return err
+				}
+			} else if _, err = s.frozenConfigs.ResolveAndFreezeWithPrincipal(tx, current, release.ID, ws, app, env.ID, deploy, release.RuntimeConfigRevision); err != nil {
 				return err
 			}
 		}
