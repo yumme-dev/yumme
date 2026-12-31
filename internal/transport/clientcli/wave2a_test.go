@@ -642,6 +642,18 @@ func TestVarCommands(t *testing.T) {
 	if _, _, err = runCLIStdin(ctx, dir, server.URL, "bad\x00value", "var", "set", "BROKEN", "--value-stdin"); err == nil || ExitCode(err) != 2 {
 		t.Fatalf("NUL byte value must exit 2, got %v", err)
 	}
+	if _, _, err = runCLI(ctx, dir, server.URL, "var", "set", "IMAGE_TAG", "--id", "2", "--expected-revision", "7", "--description", "updated"); err != nil {
+		t.Fatalf("var metadata update: %v", err)
+	}
+	if upsert := variables.upsert; upsert.Sensitive != nil || upsert.Value != nil {
+		t.Fatalf("metadata update must omit sensitive and value: %v", upsert)
+	}
+	if _, _, err = runCLI(ctx, dir, server.URL, "var", "set", "IMAGE_TAG", "--sensitive=false"); err != nil {
+		t.Fatalf("var set sensitive false: %v", err)
+	}
+	if upsert := variables.upsert; upsert.Sensitive == nil || *upsert.Sensitive {
+		t.Fatalf("explicit false must be present: %v", upsert)
+	}
 	// --value "" explicitly clears the stored value (non-nil empty pointer).
 	if _, _, err = runCLI(ctx, dir, server.URL, "var", "set", "IMAGE_TAG", "--value", ""); err != nil {
 		t.Fatalf("var set empty value: %v", err)
@@ -830,5 +842,14 @@ func TestBuildDisableCacheAndDeploymentTriggerCron(t *testing.T) {
 	}
 	if cron := deployment.triggerCron; cron.GetWorkspaceId() != "w1" || cron.GetApplicationId() != "a1" || cron.GetEnvironmentId() != "staging" || cron.GetDeploymentName() != "nightly" || cron.GetIdempotencyKey() != "cron-1" {
 		t.Fatalf("unexpected trigger cron request: %v", cron)
+	}
+}
+
+func TestDisableCacheHelpWording(t *testing.T) {
+	for _, path := range [][]string{{"build", "create"}, {"build", "retry"}, {"git", "trigger"}} {
+		cmd := findSubcommand(Command(), path...)
+		if cmd == nil || cmd.Flags().Lookup("disable-cache") == nil || cmd.Flags().Lookup("disable-cache").Usage != "本次停用镜像仓库缓存" {
+			t.Fatalf("unexpected disable-cache help for %v", path)
+		}
 	}
 }
