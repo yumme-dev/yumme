@@ -292,7 +292,9 @@ type UpsertSharedVariableRequest struct {
 	ScopeId       string `protobuf:"bytes,2,opt,name=scope_id,json=scopeId,proto3" json:"scope_id,omitempty"`
 	EnvironmentId string `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	Name          string `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
-	Sensitive     bool   `protobuf:"varint,5,opt,name=sensitive,proto3" json:"sensitive,omitempty"`
+	// Unset preserves sensitivity on update and defaults to false on create.
+	// The server rejects downgrading sensitivity without a replacement value.
+	Sensitive *bool `protobuf:"varint,5,opt,name=sensitive,proto3,oneof" json:"sensitive,omitempty"`
 	// Write-only. Unset keeps the stored value; set (including empty) replaces
 	// it. Sensitive values are encrypted at rest and never returned.
 	Value             *string  `protobuf:"bytes,6,opt,name=value,proto3,oneof" json:"value,omitempty"`
@@ -367,8 +369,8 @@ func (x *UpsertSharedVariableRequest) GetName() string {
 }
 
 func (x *UpsertSharedVariableRequest) GetSensitive() bool {
-	if x != nil {
-		return x.Sensitive
+	if x != nil && x.Sensitive != nil {
+		return *x.Sensitive
 	}
 	return false
 }
@@ -825,22 +827,24 @@ const file_platform_v1_shared_variable_proto_rawDesc = "" +
 	"\bscope_id\x18\x02 \x01(\tR\ascopeId\x12%\n" +
 	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\"X\n" +
 	"\x1bListSharedVariablesResponse\x129\n" +
-	"\tvariables\x18\x01 \x03(\v2\x1b.platform.v1.SharedVariableR\tvariables\"\xa3\x03\n" +
+	"\tvariables\x18\x01 \x03(\v2\x1b.platform.v1.SharedVariableR\tvariables\"\xb6\x03\n" +
 	"\x1bUpsertSharedVariableRequest\x12\x1d\n" +
 	"\n" +
 	"scope_type\x18\x01 \x01(\tR\tscopeType\x12\x19\n" +
 	"\bscope_id\x18\x02 \x01(\tR\ascopeId\x12%\n" +
 	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12\x12\n" +
-	"\x04name\x18\x04 \x01(\tR\x04name\x12\x1c\n" +
-	"\tsensitive\x18\x05 \x01(\bR\tsensitive\x12\x19\n" +
-	"\x05value\x18\x06 \x01(\tH\x00R\x05value\x88\x01\x01\x12.\n" +
+	"\x04name\x18\x04 \x01(\tR\x04name\x12!\n" +
+	"\tsensitive\x18\x05 \x01(\bH\x00R\tsensitive\x88\x01\x01\x12\x19\n" +
+	"\x05value\x18\x06 \x01(\tH\x01R\x05value\x88\x01\x01\x12.\n" +
 	"\x13consumer_scope_mode\x18\a \x01(\tR\x11consumerScopeMode\x12,\n" +
 	"\x12allowed_target_ids\x18\b \x03(\tR\x10allowedTargetIds\x12 \n" +
 	"\vdescription\x18\t \x01(\tR\vdescription\x12+\n" +
 	"\x11expected_revision\x18\n" +
 	" \x01(\x03R\x10expectedRevision\x12\x1f\n" +
 	"\vvariable_id\x18\v \x01(\tR\n" +
-	"variableIdB\b\n" +
+	"variableIdB\f\n" +
+	"\n" +
+	"_sensitiveB\b\n" +
 	"\x06_value\"W\n" +
 	"\x1cUpsertSharedVariableResponse\x127\n" +
 	"\bvariable\x18\x01 \x01(\v2\x1b.platform.v1.SharedVariableR\bvariable\"\xa5\x01\n" +

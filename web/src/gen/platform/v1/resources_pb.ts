@@ -2087,4 +2087,3 @@ export const ApplicationService: GenService<{
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_resources, 1);
-

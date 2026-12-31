@@ -5597,9 +5597,12 @@ type WorkerCronTriggerCommand struct {
 	SpaceSlug       string                 `protobuf:"bytes,6,opt,name=space_slug,json=spaceSlug,proto3" json:"space_slug,omitempty"`
 	AppName         string                 `protobuf:"bytes,7,opt,name=app_name,json=appName,proto3" json:"app_name,omitempty"`
 	// CronJob workload name: <app_name>-<deployment_name>.
-	CronjobName   string `protobuf:"bytes,8,opt,name=cronjob_name,json=cronjobName,proto3" json:"cronjob_name,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	CronjobName    string `protobuf:"bytes,8,opt,name=cronjob_name,json=cronjobName,proto3" json:"cronjob_name,omitempty"`
+	DeploymentName string `protobuf:"bytes,9,opt,name=deployment_name,json=deploymentName,proto3" json:"deployment_name,omitempty"`
+	ReleaseId      string `protobuf:"bytes,10,opt,name=release_id,json=releaseId,proto3" json:"release_id,omitempty"`
+	Generation     int64  `protobuf:"varint,11,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *WorkerCronTriggerCommand) Reset() {
@@ -5686,6 +5689,27 @@ func (x *WorkerCronTriggerCommand) GetCronjobName() string {
 		return x.CronjobName
 	}
 	return ""
+}
+
+func (x *WorkerCronTriggerCommand) GetDeploymentName() string {
+	if x != nil {
+		return x.DeploymentName
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerCommand) GetReleaseId() string {
+	if x != nil {
+		return x.ReleaseId
+	}
+	return ""
+}
+
+func (x *WorkerCronTriggerCommand) GetGeneration() int64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
 }
 
 // Worker completion report for a WorkerCronTriggerCommand.
@@ -6565,7 +6589,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x12last_schedule_time\x18\x04 \x01(\tR\x10lastScheduleTime\x120\n" +
 	"\x14last_successful_time\x18\x05 \x01(\tR\x12lastSuccessfulTime\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\x06 \x01(\tR\terrorCode\"\xae\x02\n" +
+	"error_code\x18\x06 \x01(\tR\terrorCode\"\x96\x03\n" +
 	"\x18WorkerCronTriggerCommand\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12!\n" +
@@ -6576,7 +6600,14 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\n" +
 	"space_slug\x18\x06 \x01(\tR\tspaceSlug\x12\x19\n" +
 	"\bapp_name\x18\a \x01(\tR\aappName\x12!\n" +
-	"\fcronjob_name\x18\b \x01(\tR\vcronjobName\"\xc8\x01\n" +
+	"\fcronjob_name\x18\b \x01(\tR\vcronjobName\x12'\n" +
+	"\x0fdeployment_name\x18\t \x01(\tR\x0edeploymentName\x12\x1d\n" +
+	"\n" +
+	"release_id\x18\n" +
+	" \x01(\tR\treleaseId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\v \x01(\x03R\n" +
+	"generation\"\xc8\x01\n" +
 	"\x17WorkerCronTriggerResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12!\n" +

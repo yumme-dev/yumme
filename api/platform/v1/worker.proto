@@ -507,6 +507,9 @@ message WorkerCronTriggerCommand {
   string app_name = 7;
   // CronJob workload name: <app_name>-<deployment_name>.
   string cronjob_name = 8;
+  string deployment_name = 9;
+  string release_id = 10;
+  int64 generation = 11;
 }
 // Worker completion report for a WorkerCronTriggerCommand.
 message WorkerCronTriggerResult {

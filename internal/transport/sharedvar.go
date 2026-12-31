@@ -68,7 +68,7 @@ func (h *SharedVariableHandler) UpsertSharedVariable(ctx context.Context, req *c
 	}
 	variable, err := h.Service.Upsert(ctx, p, sharedvar.UpsertInput{
 		VariableID: req.Msg.VariableId, ScopeType: req.Msg.ScopeType, ScopeID: req.Msg.ScopeId,
-		EnvironmentID: req.Msg.EnvironmentId, Name: req.Msg.Name, Sensitive: req.Msg.Sensitive,
+		EnvironmentID: req.Msg.EnvironmentId, Name: req.Msg.Name, Sensitive: req.Msg.GetSensitive(),
 		Value: req.Msg.Value, ConsumerScopeMode: req.Msg.ConsumerScopeMode,
 		AllowedTargetIDs: req.Msg.AllowedTargetIds, Description: req.Msg.Description,
 		ExpectedRevision: req.Msg.ExpectedRevision,

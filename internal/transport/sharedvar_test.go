@@ -112,7 +112,7 @@ func TestSharedVariableRPCListUpsertDelete(t *testing.T) {
 	// The admin creates an INSTANCE secret; the response never carries the
 	// plaintext.
 	created, err := admin.UpsertSharedVariable(ctx, connect.NewRequest(&platformv1.UpsertSharedVariableRequest{
-		ScopeType: "INSTANCE", Name: "GLOBAL_TOKEN", Sensitive: true, Value: &secret,
+		ScopeType: "INSTANCE", Name: "GLOBAL_TOKEN", Sensitive: ptrBool(true), Value: &secret,
 		ConsumerScopeMode: "SELECTED_WORKSPACES", AllowedTargetIds: []string{"201"},
 	}))
 	if err != nil {
@@ -130,7 +130,7 @@ func TestSharedVariableRPCListUpsertDelete(t *testing.T) {
 	// The workspace admin creates a workspace variable with a blank-allowlist
 	// sensitive default.
 	workspaceSecret, err := alice.UpsertSharedVariable(ctx, connect.NewRequest(&platformv1.UpsertSharedVariableRequest{
-		ScopeType: "WORKSPACE", ScopeId: "201", Name: "API_KEY", Sensitive: true, Value: &secret,
+		ScopeType: "WORKSPACE", ScopeId: "201", Name: "API_KEY", Sensitive: ptrBool(true), Value: &secret,
 	}))
 	if err != nil {
 		t.Fatalf("workspace upsert: %v", err)
@@ -160,7 +160,7 @@ func TestSharedVariableRPCListUpsertDelete(t *testing.T) {
 
 	// Updates enforce the optimistic revision.
 	if _, err := alice.UpsertSharedVariable(ctx, connect.NewRequest(&platformv1.UpsertSharedVariableRequest{
-		ScopeType: "WORKSPACE", ScopeId: "201", Name: "API_KEY", Sensitive: true, ExpectedRevision: 99,
+		ScopeType: "WORKSPACE", ScopeId: "201", Name: "API_KEY", Sensitive: ptrBool(true), ExpectedRevision: 99,
 	})); connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("过期修订: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestSharedVariableRPCPreview(t *testing.T) {
 	ctx := context.Background()
 	// Seed an INSTANCE secret that authorizes only app 302.
 	if _, err := admin.UpsertSharedVariable(ctx, connect.NewRequest(&platformv1.UpsertSharedVariableRequest{
-		ScopeType: "INSTANCE", Name: "HIDDEN", Sensitive: true, Value: ptrString("hush"),
+		ScopeType: "INSTANCE", Name: "HIDDEN", Sensitive: ptrBool(true), Value: ptrString("hush"),
 		ConsumerScopeMode: "SELECTED_APPS", AllowedTargetIds: []string{"302"},
 	})); err != nil {
 		t.Fatal(err)
@@ -252,8 +252,10 @@ func TestSharedVariableRPCScopeCeiling(t *testing.T) {
 	limited := clientFor(authorization.Principal{UserID: "102", AuthVersion: 1, TokenID: token.ID, Scopes: token.Scopes})
 	secret := "v"
 	if _, err := limited.UpsertSharedVariable(context.Background(), connect.NewRequest(&platformv1.UpsertSharedVariableRequest{
-		ScopeType: "WORKSPACE", ScopeId: "201", Name: "NEEDS_SECRET", Sensitive: true, Value: &secret,
+		ScopeType: "WORKSPACE", ScopeId: "201", Name: "NEEDS_SECRET", Sensitive: ptrBool(true), Value: &secret,
 	})); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("缺 app:secret 令牌: %v", err)
 	}
 }
+
+func ptrBool(v bool) *bool { return &v }

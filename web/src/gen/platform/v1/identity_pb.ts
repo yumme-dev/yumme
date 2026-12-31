@@ -945,4 +945,3 @@ export const IdentityService: GenService<{
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_identity, 0);
-

@@ -189,4 +189,3 @@ export const EnrollmentService: GenService<{
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_enrollment, 0);
-
