@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/domains/backup"
 	"github.com/yumme-dev/yumme/internal/domains/build"
@@ -84,7 +86,13 @@ func (g *Gateway) receive(ctx context.Context, s *session, message *platformv1.W
 		if registered.ClusterUID == "" {
 			return nil
 		}
-		return IngestNodeMetricBatch(ctx, s.identity.ClusterID, registered.ClusterUID, value, g.config.NodeMetrics)
+		err := IngestNodeMetricBatch(ctx, s.identity.ClusterID, registered.ClusterUID, value, g.config.NodeMetrics)
+		var storageErr *nodeMetricStorageError
+		if errors.As(err, &storageErr) {
+			zap.L().Warn("node metric storage failed", zap.Error(err))
+			return nil
+		}
+		return err
 	case *platformv1.WorkerEnvelope_Qualification:
 		return g.qualification(ctx, s, payload.Qualification)
 	case *platformv1.WorkerEnvelope_ExecOutput:

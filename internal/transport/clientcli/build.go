@@ -219,7 +219,7 @@ func (a *clientApp) buildCommand() *cobra.Command {
 		cmd.Flags().StringVar(&serving, "expected-serving-release", "", "预期当前发布 ID")
 		if kind != "preview" {
 			cmd.Flags().StringVar(&key, "idempotency-key", "", "重试沿用同一键与输入")
-			cmd.Flags().BoolVar(&disableCache, "disable-cache", false, "跳过本次构建的 BuildKit 缓存")
+			cmd.Flags().BoolVar(&disableCache, "disable-cache", false, "本次停用镜像仓库缓存")
 		}
 		return cmd
 	}

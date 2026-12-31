@@ -177,3 +177,66 @@ func TestTunnelEndToEndTCPOverWSEchoAndHalfClose(t *testing.T) {
 		t.Fatal("timed out waiting for runTunnelCLI teardown")
 	}
 }
+
+func TestTunnelCancelAfterRemoteHalfClose(t *testing.T) {
+	const sessionID = "tun-idle"
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, http.Header{tunnelSessionIDHeader: []string{sessionID}})
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		codec, _ := tunnelproto.NewPlainCodec(sessionID)
+		mux, err := tunnelproto.NewMux(tunnelproto.MuxConfig{
+			Codec: codec, Direction: tunnelproto.DirectionWorkerToClient,
+			Send:     func(frame []byte) error { return conn.WriteMessage(websocket.BinaryMessage, frame) },
+			OnStream: func(s *tunnelproto.Stream) { _ = s.CloseWrite() },
+		})
+		if err != nil {
+			return
+		}
+		defer mux.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			if mux.Receive(data) != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- runTunnelCLI(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), "token", netip.MustParseAddr("127.0.0.1"), 0, pw)
+	}()
+	addr, err := bufio.NewReader(pr).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.Dial("tcp", strings.TrimSpace(addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadAll(c); err != nil {
+		t.Fatalf("remote half-close: %v", err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("tunnel did not exit after cancellation")
+	}
+}

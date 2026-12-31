@@ -32,6 +32,8 @@ const (
 	tunnelRedisOpTimeout   = 5 * time.Second
 	tunnelSubscribeTimeout = 5 * time.Second
 	tunnelMaxRelaySessions = 256
+	tunnelStreamMaxEntries = 1024
+	tunnelStreamMaxBytes   = 4 << 20
 
 	tunnelDirC2W uint8 = tunnelproto.DirectionClientToWorker
 	tunnelDirW2C uint8 = tunnelproto.DirectionWorkerToClient
@@ -103,6 +105,7 @@ type tunnelConsumer struct {
 }
 
 type remoteTunnelClient struct {
+	mu        sync.Mutex
 	clusterID string
 	sessionID string
 	cipher    *tunnelRelayCipher
@@ -111,6 +114,7 @@ type remoteTunnelClient struct {
 }
 
 type remoteTunnelWorker struct {
+	mu                 sync.Mutex
 	clusterID          string
 	sessionID          string
 	cipher             *tunnelRelayCipher
@@ -259,6 +263,10 @@ func (g *Gateway) CloseTunnel(ctx context.Context, clusterID, sessionID string) 
 	if g.hasClientRelay(sessionID) {
 		err := g.sendRemoteTunnelCommand(ctx, sessionID, cmd)
 		g.teardownClientRelay(sessionID, false)
+		opCtx, cancel := context.WithTimeout(context.Background(), tunnelRedisOpTimeout)
+		defer cancel()
+		key := tunnelW2CStreamKey(sessionID)
+		_ = g.config.Redis.Del(opCtx, key, key+":bytes").Err()
 		return err
 	}
 	if s != nil {
@@ -269,9 +277,7 @@ func (g *Gateway) CloseTunnel(ctx context.Context, clusterID, sessionID string) 
 	if g.config.Redis == nil {
 		return workerprotocol.ErrIdentity
 	}
-	err := g.sendRemoteTunnelCommand(ctx, sessionID, cmd)
-	g.teardownClientRelay(sessionID, false)
-	return err
+	return g.sendRemoteTunnelCommand(ctx, sessionID, cmd)
 }
 
 func (g *Gateway) hasClientRelay(sessionID string) bool {
@@ -282,7 +288,12 @@ func (g *Gateway) hasClientRelay(sessionID string) bool {
 	st.mu.Lock()
 	r := st.clientRelays[sessionID]
 	st.mu.Unlock()
-	return r != nil && !r.closed
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.closed
 }
 
 // HandleTunnelOutput routes one WorkerTunnelOutput from a local worker stream:
@@ -299,15 +310,29 @@ func (g *Gateway) HandleTunnelOutput(out *platformv1.WorkerTunnelOutput) error {
 	st.mu.Unlock()
 
 	if workerRelay != nil {
+		workerRelay.mu.Lock()
+		if workerRelay.closed {
+			workerRelay.mu.Unlock()
+			return workerprotocol.ErrIdentity
+		}
 		payload, err := proto.Marshal(out)
 		if err != nil {
+			workerRelay.mu.Unlock()
 			return err
 		}
 		err = g.xaddEncrypted(context.Background(), tunnelW2CStreamKey(out.SessionId), workerRelay.cipher, tunnelDirW2C, payload)
+		workerRelay.mu.Unlock()
+		if err != nil {
+			g.report(err)
+			_ = g.enqueueNonFatal(workerRelay.session, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_TunnelCommand{TunnelCommand: &platformv1.WorkerTunnelCommand{SessionId: out.SessionId, Kind: tunnelKindClose}}})
+			g.teardownWorkerRelay(out.SessionId)
+			g.deleteTunnelKeys(out.SessionId)
+			return nil
+		}
 		if out.Kind == tunnelKindClosed || out.Kind == tunnelKindError {
-			st.mu.Lock()
+			workerRelay.mu.Lock()
 			workerRelay.terminalOutputSent = true
-			st.mu.Unlock()
+			workerRelay.mu.Unlock()
 			g.teardownWorkerRelay(out.SessionId)
 		}
 		return err
@@ -505,14 +530,23 @@ func (g *Gateway) sendRemoteTunnelCommand(ctx context.Context, sessionID string,
 	st.mu.Lock()
 	clientRelay := st.clientRelays[sessionID]
 	st.mu.Unlock()
-	if clientRelay == nil || clientRelay.closed {
+	if clientRelay == nil {
+		return workerprotocol.ErrIdentity
+	}
+	clientRelay.mu.Lock()
+	if clientRelay.closed {
+		clientRelay.mu.Unlock()
 		return workerprotocol.ErrIdentity
 	}
 	payload, err := proto.Marshal(cmd)
-	if err != nil {
-		return err
+	if err == nil {
+		err = g.xaddEncrypted(ctx, tunnelC2WStreamKey(sessionID), clientRelay.cipher, tunnelDirC2W, payload)
 	}
-	return g.xaddEncrypted(ctx, tunnelC2WStreamKey(sessionID), clientRelay.cipher, tunnelDirC2W, payload)
+	clientRelay.mu.Unlock()
+	if err != nil {
+		g.teardownClientRelay(sessionID, true)
+	}
+	return err
 }
 
 func (g *Gateway) consumeRemoteTunnelOutput(ctx context.Context, clientRelay *remoteTunnelClient) {
@@ -531,6 +565,11 @@ func (g *Gateway) consumeRemoteTunnelOutput(ctx context.Context, clientRelay *re
 		}).Result()
 		if err != nil {
 			if errors.Is(err, goredis.Nil) {
+				if exists, existsErr := g.config.Redis.Exists(ctx, tunnelSessionKeyRedisKey(clientRelay.sessionID)).Result(); existsErr == nil && exists == 0 {
+					g.emitTunnelError(clientRelay.sessionID, "RELAY_ERROR", "tunnel relay session ended")
+					g.deleteTunnelKeys(clientRelay.sessionID)
+					return
+				}
 				continue
 			}
 			if ctx.Err() != nil {
@@ -561,7 +600,16 @@ func (g *Gateway) consumeRemoteTunnelOutput(ctx context.Context, clientRelay *re
 				onOutput := st.onOutput
 				st.mu.Unlock()
 				if onOutput != nil {
-					_ = onOutput(&out)
+					if err := onOutput(&out); err != nil {
+						g.report(err)
+						g.deleteTunnelKeys(clientRelay.sessionID)
+						return
+					}
+				}
+				if err := g.xdelTunnelEntry(ctx, streamKey, msg.ID); err != nil {
+					g.report(err)
+					g.deleteTunnelKeys(clientRelay.sessionID)
+					return
 				}
 				if out.Kind == tunnelKindClosed || out.Kind == tunnelKindError {
 					g.deleteTunnelKeys(clientRelay.sessionID)
@@ -641,9 +689,9 @@ func (g *Gateway) serveRemoteTunnelWorker(parent context.Context, clusterID, ses
 	lastID := "0-0"
 	for {
 		if loopCtx.Err() != nil {
-			st.mu.Lock()
+			workerRelay.mu.Lock()
 			skipClose := workerRelay.terminalOutputSent
-			st.mu.Unlock()
+			workerRelay.mu.Unlock()
 			if !skipClose {
 				_ = g.enqueueNonFatal(s, &platformv1.ControlEnvelope{
 					Payload: &platformv1.ControlEnvelope_TunnelCommand{
@@ -660,6 +708,10 @@ func (g *Gateway) serveRemoteTunnelWorker(parent context.Context, clusterID, ses
 		}).Result()
 		if err != nil {
 			if errors.Is(err, goredis.Nil) {
+				if exists, existsErr := g.config.Redis.Exists(loopCtx, tunnelSessionKeyRedisKey(sessionID)).Result(); existsErr == nil && exists == 0 {
+					_ = g.enqueueNonFatal(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_TunnelCommand{TunnelCommand: &platformv1.WorkerTunnelCommand{SessionId: sessionID, Kind: tunnelKindClose}}})
+					return
+				}
 				continue
 			}
 			if loopCtx.Err() != nil {
@@ -695,7 +747,12 @@ func (g *Gateway) serveRemoteTunnelWorker(parent context.Context, clusterID, ses
 				}); err != nil {
 					return
 				}
+				if err := g.xdelTunnelEntry(loopCtx, streamKey, msg.ID); err != nil {
+					g.report(err)
+					return
+				}
 				if cmd.Kind == tunnelKindClose {
+					g.deleteTunnelKeys(sessionID)
 					return
 				}
 			}
@@ -717,18 +774,21 @@ func (g *Gateway) xaddEncrypted(ctx context.Context, streamKey string, c *tunnel
 	}
 	opCtx, cancel := context.WithTimeout(ctx, tunnelRedisOpTimeout)
 	defer cancel()
-	pipe := g.config.Redis.Pipeline()
-	pipe.XAdd(opCtx, &goredis.XAddArgs{
-		Stream: streamKey,
-		Values: map[string]any{
-			"dir": strconv.Itoa(int(dir)),
-			"seq": strconv.FormatUint(seq, 10),
-			"ct":  ctB64,
-		},
-	})
-	pipe.Expire(opCtx, streamKey, tunnelStreamTTL)
-	_, err = pipe.Exec(opCtx)
+	result, err := g.config.Redis.Eval(opCtx, `
+if redis.call('XLEN', KEYS[1]) >= tonumber(ARGV[1]) or tonumber(redis.call('GET', KEYS[2]) or '0') + string.len(ARGV[4]) > tonumber(ARGV[6]) then return 0 end
+redis.call('XADD', KEYS[1], '*', 'dir', ARGV[2], 'seq', ARGV[3], 'ct', ARGV[4])
+redis.call('INCRBY', KEYS[2], string.len(ARGV[4]))
+redis.call('PEXPIRE', KEYS[1], ARGV[5])
+redis.call('PEXPIRE', KEYS[2], ARGV[5])
+return 1`, []string{streamKey, streamKey + ":bytes"}, tunnelStreamMaxEntries, strconv.Itoa(int(dir)), strconv.FormatUint(seq, 10), ctB64, tunnelStreamTTL.Milliseconds(), tunnelStreamMaxBytes).Int()
+	if err == nil && result == 0 {
+		return workerprotocol.ErrSpoolFull
+	}
 	return err
+}
+
+func (g *Gateway) xdelTunnelEntry(ctx context.Context, key, id string) error {
+	return g.config.Redis.Eval(ctx, `local e = redis.call('XRANGE', KEYS[1], ARGV[1], ARGV[1]); if #e == 0 then return 0 end; local fields = e[1][2]; local size = 0; for i = 1, #fields, 2 do if fields[i] == 'ct' then size = string.len(fields[i+1]) end end; if redis.call('XDEL', KEYS[1], ARGV[1]) == 1 then local n = redis.call('GET', KEYS[2]); if n then redis.call('SET', KEYS[2], math.max(0, tonumber(n)-size), 'KEEPTTL') end; return 1 end; return 0`, []string{key, key + ":bytes"}, id).Err()
 }
 
 func (g *Gateway) emitTunnelError(sessionID, code, msg string) {
@@ -751,12 +811,16 @@ func (g *Gateway) teardownClientRelay(sessionID string, deleteKeys bool) {
 	st.mu.Lock()
 	r := st.clientRelays[sessionID]
 	if r != nil {
-		r.closed = true
 		delete(st.clientRelays, sessionID)
 	}
 	st.mu.Unlock()
-	if r != nil && r.cancel != nil {
-		r.cancel()
+	if r != nil {
+		r.mu.Lock()
+		r.closed = true
+		if r.cancel != nil {
+			r.cancel()
+		}
+		r.mu.Unlock()
 	}
 	if deleteKeys {
 		g.deleteTunnelKeys(sessionID)
@@ -768,12 +832,16 @@ func (g *Gateway) teardownWorkerRelay(sessionID string) {
 	st.mu.Lock()
 	r := st.workerRelays[sessionID]
 	if r != nil {
-		r.closed = true
 		delete(st.workerRelays, sessionID)
 	}
 	st.mu.Unlock()
-	if r != nil && r.cancel != nil {
-		r.cancel()
+	if r != nil {
+		r.mu.Lock()
+		r.closed = true
+		if r.cancel != nil {
+			r.cancel()
+		}
+		r.mu.Unlock()
 	}
 }
 
@@ -785,8 +853,8 @@ func (g *Gateway) deleteTunnelKeys(sessionID string) {
 	defer cancel()
 	_ = g.config.Redis.Del(ctx,
 		tunnelSessionKeyRedisKey(sessionID),
-		tunnelC2WStreamKey(sessionID),
-		tunnelW2CStreamKey(sessionID),
+		tunnelC2WStreamKey(sessionID), tunnelC2WStreamKey(sessionID)+":bytes",
+		tunnelW2CStreamKey(sessionID), tunnelW2CStreamKey(sessionID)+":bytes",
 	).Err()
 }
 
@@ -798,7 +866,7 @@ func (g *Gateway) deleteWorkerTunnelKeys(sessionID string) {
 	defer cancel()
 	_ = g.config.Redis.Del(ctx,
 		tunnelSessionKeyRedisKey(sessionID),
-		tunnelC2WStreamKey(sessionID),
+		tunnelC2WStreamKey(sessionID), tunnelC2WStreamKey(sessionID)+":bytes",
 	).Err()
 }
 

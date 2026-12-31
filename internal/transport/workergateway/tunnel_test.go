@@ -15,6 +15,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/lib/security"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 )
 
 func newTestSecretBox(t *testing.T) *security.SecretBox {
@@ -178,8 +179,8 @@ func TestTunnelRedisRelayEncryptedOrderedAndTamperProof(t *testing.T) {
 
 	// Verify raw Redis stream entries NEVER contain plaintext bytes.
 	entries, err := redisClient.XRange(context.Background(), tunnelC2WStreamKey(sessionID), "-", "+").Result()
-	if err != nil || len(entries) != 4 {
-		t.Fatalf("expected 4 encrypted C2W stream entries, got %d (err=%v)", len(entries), err)
+	if err != nil {
+		t.Fatalf("read encrypted entries: %v", err)
 	}
 	for _, entry := range entries {
 		raw := fmt.Sprintf("%v", entry.Values)
@@ -571,5 +572,230 @@ func TestTunnelConsumerCancelAfterFailedReconnect(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("consumer did not stop after cancellation")
+	}
+}
+
+func TestTunnelStreamCapAndDeliveredCleanup(t *testing.T) {
+	redisClient := newTunnelTestRedis(t)
+	id := fmt.Sprintf("bounded-%d", time.Now().UnixNano())
+	gw := &Gateway{config: Config{Redis: redisClient}}
+	defer gw.deleteTunnelKeys(id)
+	key := tunnelW2CStreamKey(id)
+	cipher, err := newTunnelRelayCipher(id, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < tunnelStreamMaxEntries; i++ {
+		if err := gw.xaddEncrypted(context.Background(), key, cipher, tunnelDirW2C, []byte("frame")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := gw.xaddEncrypted(context.Background(), key, cipher, tunnelDirW2C, []byte("overflow")); !errors.Is(err, workerprotocol.ErrSpoolFull) {
+		t.Fatalf("expected cap, got %v", err)
+	}
+	if n := redisClient.XLen(context.Background(), key).Val(); n != tunnelStreamMaxEntries {
+		t.Fatalf("length = %d", n)
+	}
+	gw.deleteTunnelKeys(id)
+	if n := redisClient.Exists(context.Background(), key).Val(); n != 0 {
+		t.Fatal("stream still exists")
+	}
+}
+
+func TestTunnelRelayConcurrentSendAndClose(t *testing.T) {
+	client := newTunnelTestRedis(t)
+	id := fmt.Sprintf("race-%d", time.Now().UnixNano())
+	gw := &Gateway{config: Config{Redis: client}}
+	cipher, err := newTunnelRelayCipher(id, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	relay := &remoteTunnelClient{sessionID: id, cipher: cipher, cancel: cancel}
+	st := getTunnelState(gw)
+	st.mu.Lock()
+	st.clientRelays[id] = relay
+	st.mu.Unlock()
+	if err := client.Set(ctx, tunnelSessionKeyRedisKey(id), "key", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	loopDone := make(chan struct{})
+	go func() { defer close(loopDone); gw.consumeRemoteTunnelOutput(ctx, relay) }()
+	if err := client.XAdd(ctx, &goredis.XAddArgs{Stream: tunnelW2CStreamKey(id), Values: map[string]any{"dir": "2", "seq": "1", "ct": "bad"}}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_ = gw.sendRemoteTunnelCommand(ctx, id, &platformv1.WorkerTunnelCommand{SessionId: id, Kind: tunnelKindFrame})
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() { defer wg.Done(); gw.teardownClientRelay(id, true) }()
+	wg.Wait()
+	select {
+	case <-loopDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay reader did not exit")
+	}
+}
+
+func TestTunnelRedisStreamsDrainAcrossWindows(t *testing.T) {
+	r := newTunnelTestRedis(t)
+	id := fmt.Sprintf("windows-%d", time.Now().UnixNano())
+	cluster := "cluster-" + id
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	queue := make(chan *platformv1.ControlEnvelope, 128)
+	worker := &Gateway{config: Config{Redis: r}, sessions: map[string]*session{cluster: {ctx: ctx, queue: queue}}}
+	client := &Gateway{config: Config{Redis: r}, sessions: map[string]*session{}}
+	protector := SecretBoxKeyProtector(newTestSecretBox(t))
+	worker.SetTunnelKeyProtector(protector)
+	client.SetTunnelKeyProtector(protector)
+	outputs := make(chan *platformv1.WorkerTunnelOutput, 128)
+	client.SetTunnelOutputHandler(func(out *platformv1.WorkerTunnelOutput) error { outputs <- out; return nil })
+	if err := worker.StartTunnelRelayConsumer(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
+	defer client.teardownClientRelay(id, true)
+	if err := client.OpenTunnel(ctx, cluster, &platformv1.WorkerTunnelCommand{SessionId: id, Kind: tunnelKindOpen}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-queue:
+	case <-time.After(5 * time.Second):
+		t.Fatal("open timeout")
+	}
+	for i := 0; i < 1100; i++ {
+		if err := client.SendTunnelFrame(ctx, cluster, id, []byte("frame")); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-queue:
+		case <-time.After(5 * time.Second):
+			t.Fatal("command timeout")
+		}
+		if err := worker.HandleTunnelOutput(&platformv1.WorkerTunnelOutput{SessionId: id, Kind: tunnelKindFrame, Frame: []byte("reply")}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-outputs:
+		case <-time.After(5 * time.Second):
+			t.Fatal("output timeout")
+		}
+		for _, key := range []string{tunnelC2WStreamKey(id), tunnelW2CStreamKey(id)} {
+			if n := r.XLen(ctx, key).Val(); n > 16 {
+				t.Fatalf("stream grew to %d", n)
+			}
+		}
+	}
+	if err := worker.HandleTunnelOutput(&platformv1.WorkerTunnelOutput{SessionId: id, Kind: tunnelKindClosed}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-outputs:
+	case <-time.After(5 * time.Second):
+		t.Fatal("terminal timeout")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for r.Exists(ctx, tunnelC2WStreamKey(id), tunnelW2CStreamKey(id)).Val() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("stream keys remain")
+		}
+		time.Sleep(time.Millisecond * 10)
+	}
+}
+
+func TestTunnelUnreadByteCapAndRecovery(t *testing.T) {
+	r := newTunnelTestRedis(t)
+	id := fmt.Sprintf("byte-cap-%d", time.Now().UnixNano())
+	gw := &Gateway{config: Config{Redis: r}}
+	defer gw.deleteTunnelKeys(id)
+	key := tunnelC2WStreamKey(id)
+	c, err := newTunnelRelayCipher(id, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for ; count < tunnelStreamMaxEntries; count++ {
+		err = gw.xaddEncrypted(context.Background(), key, c, tunnelDirC2W, make([]byte, 64<<10))
+		if errors.Is(err, workerprotocol.ErrSpoolFull) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count == 0 || count >= tunnelStreamMaxEntries {
+		t.Fatalf("byte cap did not reject early: %d", count)
+	}
+	entries, err := r.XRange(context.Background(), key, "-", "+").Result()
+	if err != nil || len(entries) != count {
+		t.Fatalf("unread entries trimmed: %d/%d %v", len(entries), count, err)
+	}
+	if err := gw.xdelTunnelEntry(context.Background(), key, entries[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.xaddEncrypted(context.Background(), key, c, tunnelDirC2W, make([]byte, 64<<10)); err != nil {
+		t.Fatalf("budget not recovered: %v", err)
+	}
+}
+
+func TestTunnelClientCloseCleansRelaysWithoutWorkerOutput(t *testing.T) {
+	r := newTunnelTestRedis(t)
+	id := fmt.Sprintf("close-%d", time.Now().UnixNano())
+	cluster := "cluster-" + id
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	queue := make(chan *platformv1.ControlEnvelope, 8)
+	worker := &Gateway{config: Config{Redis: r}, sessions: map[string]*session{cluster: {ctx: ctx, queue: queue}}}
+	client := &Gateway{config: Config{Redis: r}, sessions: map[string]*session{}}
+	protector := SecretBoxKeyProtector(newTestSecretBox(t))
+	worker.SetTunnelKeyProtector(protector)
+	client.SetTunnelKeyProtector(protector)
+	if err := worker.StartTunnelRelayConsumer(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
+	defer client.deleteTunnelKeys(id)
+	if err := client.OpenTunnel(ctx, cluster, &platformv1.WorkerTunnelCommand{SessionId: id, Kind: tunnelKindOpen}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-queue:
+	case <-time.After(5 * time.Second):
+		t.Fatal("open timeout")
+	}
+	if err := client.CloseTunnel(ctx, cluster, id); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-queue:
+		if msg.GetTunnelCommand().Kind != tunnelKindClose {
+			t.Fatal("expected CLOSE")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("close timeout")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		cs := getTunnelState(client)
+		cs.mu.Lock()
+		_, c := cs.clientRelays[id]
+		cs.mu.Unlock()
+		ws := getTunnelState(worker)
+		ws.mu.Lock()
+		_, w := ws.workerRelays[id]
+		ws.mu.Unlock()
+		if !c && !w && r.Exists(ctx, tunnelSessionKeyRedisKey(id), tunnelC2WStreamKey(id), tunnelC2WStreamKey(id)+":bytes", tunnelW2CStreamKey(id), tunnelW2CStreamKey(id)+":bytes").Val() == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("relay or keys remain after CLOSE")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

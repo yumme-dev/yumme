@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect"
@@ -36,6 +37,13 @@ const retransmitCooldown = 5 * time.Second
 // outboundBuffer absorbs send bursts (log chunks, observations, heartbeats)
 // without blocking the receive/select loop on a momentarily slow link.
 const outboundBuffer = 64
+
+type tunnelSessionState struct {
+	mu         sync.Mutex
+	failOnce   sync.Once
+	failedFlag atomic.Bool
+	failed     bool
+}
 
 type WorkerConfig struct {
 	URL, NodeID, WorkerID, Version, ServerID string
@@ -231,17 +239,39 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 	receiveErrors := make(chan error, 1)
 	tunnelDispatcher := NewTunnelDispatcher(c.config.Tunnel, func(out *platformv1.WorkerTunnelOutput) error { return c.sendTunnelOutput(ctx, out, outbound) })
 	defer tunnelDispatcher.CloseAll()
-	tunnelCommands := make(chan *platformv1.WorkerTunnelCommand, outboundBuffer)
+	type tunnelCommandEntry struct {
+		command *platformv1.WorkerTunnelCommand
+		state   *tunnelSessionState
+	}
+	tunnelCommands := make(chan tunnelCommandEntry, outboundBuffer)
+	var tunnelMu sync.Mutex
+	tunnelSessions := make(map[string]*tunnelSessionState)
+	removeTunnel := func(id string, state *tunnelSessionState) {
+		tunnelMu.Lock()
+		defer tunnelMu.Unlock()
+		if tunnelSessions[id] == state {
+			delete(tunnelSessions, id)
+		}
+	}
 	cronTriggerSem := make(chan struct{}, 8)
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case command := <-tunnelCommands:
-				if err := c.handleTunnelCommand(ctx, command, tunnelDispatcher, outbound); err != nil {
-					c.report(err)
+			case entry := <-tunnelCommands:
+				command, state := entry.command, entry.state
+				state.mu.Lock()
+				if !state.failed && !state.failedFlag.Load() {
+					if err := c.handleTunnelCommand(ctx, command, tunnelDispatcher, outbound); err != nil {
+						c.report(err)
+					}
 				}
+				if command.Kind == "CLOSE" {
+					state.failed = true
+					removeTunnel(command.SessionId, state)
+				}
+				state.mu.Unlock()
 			}
 		}
 	}()
@@ -321,11 +351,43 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 					receiveErrors <- workerprotocol.ErrProtocol
 					return
 				}
-				select {
-				case tunnelCommands <- value.TunnelCommand:
-				default:
-					c.report(fmt.Errorf("tunnel command dropped: pipeline saturated"))
+				command := value.TunnelCommand
+				tunnelMu.Lock()
+				state := tunnelSessions[command.SessionId]
+				if state == nil && command.Kind == "OPEN" && len(tunnelSessions) < 256 {
+					state = &tunnelSessionState{}
+					tunnelSessions[command.SessionId] = state
 				}
+				tunnelMu.Unlock()
+				if state == nil {
+					if command.Kind == "OPEN" {
+						go c.failSaturatedTunnel(ctx, command.SessionId, tunnelDispatcher, outbound)
+					}
+					continue
+				}
+				if state.failedFlag.Load() {
+					continue
+				}
+				timer := time.NewTimer(tunnelCommandEnqueueTimeout)
+				select {
+				case tunnelCommands <- tunnelCommandEntry{command, state}:
+					timer.Stop()
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+					state.failOnce.Do(func() {
+						state.failedFlag.Store(true)
+						go func() {
+							state.mu.Lock()
+							state.failed = true
+							c.failSaturatedTunnel(ctx, command.SessionId, tunnelDispatcher, outbound)
+							removeTunnel(command.SessionId, state)
+							state.mu.Unlock()
+						}()
+					})
+				}
+
 			case *platformv1.ControlEnvelope_CronTrigger:
 				if value.CronTrigger == nil {
 					receiveErrors <- workerprotocol.ErrProtocol
@@ -448,11 +510,13 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 				metricCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				batch := c.config.NodeMetrics(metricCtx)
 				cancel()
-				if batch != nil && len(batch.Samples) > 0 {
-					select {
-					case outbound <- &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_NodeMetricBatch{NodeMetricBatch: batch}}:
-					default:
-						c.report(fmt.Errorf("node metrics dropped: pipeline saturated"))
+				if batch != nil {
+					for _, chunk := range splitNodeMetricBatch(batch) {
+						select {
+						case outbound <- &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_NodeMetricBatch{NodeMetricBatch: chunk}}:
+						default:
+							c.report(fmt.Errorf("node metrics dropped: pipeline saturated"))
+						}
 					}
 				}
 			}
@@ -594,8 +658,16 @@ func (c *WorkerClient) startDeployExecution(ctx context.Context, key, fingerprin
 		c.mu.Unlock()
 		return workerprotocol.ErrSpoolFull
 	}
+	if err := c.config.Journal.bindDeployment(key, generationKey(command.DeploymentId, command.WorkspaceId+":"+command.ApplicationId), command.Generation); err != nil {
+		c.mu.Unlock()
+		return err
+	}
 	reconcile, done, err := c.config.Journal.begin(key, fingerprint)
 	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if err := c.config.Journal.bindDeployment(key, generationKey(command.DeploymentId, command.WorkspaceId+":"+command.ApplicationId), command.Generation); err != nil {
 		c.mu.Unlock()
 		return err
 	}
@@ -725,4 +797,16 @@ func (e *journalEmitter) RuntimeMetric(value *platformv1.WorkerRuntimeMetric) er
 		return workerprotocol.ErrProtocol
 	}
 	return e.persist(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_RuntimeMetric{RuntimeMetric: value}})
+}
+
+func splitNodeMetricBatch(batch *platformv1.WorkerNodeMetricBatch) []*platformv1.WorkerNodeMetricBatch {
+	if batch == nil {
+		return nil
+	}
+	var result []*platformv1.WorkerNodeMetricBatch
+	for start := 0; start < len(batch.Samples); start += workerprotocol.ClusterMachineLimit {
+		end := min(start+workerprotocol.ClusterMachineLimit, len(batch.Samples))
+		result = append(result, &platformv1.WorkerNodeMetricBatch{ClusterNodeUid: batch.ClusterNodeUid, Samples: batch.Samples[start:end]})
+	}
+	return result
 }

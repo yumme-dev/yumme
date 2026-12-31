@@ -391,3 +391,109 @@ func TestJournalCoalescedFlushReloadsPendingEntriesAndSequences(t *testing.T) {
 		t.Fatalf("ack after reload must drain exactly one entry: %d", len(pending))
 	}
 }
+
+func TestDeploymentAckAndSupersessionCompactJournal(t *testing.T) {
+	directory := journalDirectory(t)
+	journal, err := OpenJournal(directory, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	for i := 0; i < 1030; i++ {
+		id := fmt.Sprintf("deploy-%d", i)
+		key := "deployment:" + id
+		if _, _, err := journal.begin(key, "fingerprint"); err != nil {
+			t.Fatalf("begin %d: %v", i, err)
+		}
+		if err := journal.bindDeployment(key, "slot", int64(i+1)); err != nil {
+			t.Fatal(err)
+		}
+		event := &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: id, Kind: "OBSERVED"}}}
+		if err := journal.append(event); err != nil {
+			t.Fatal(err)
+		}
+		if err := journal.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: id, Seq: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := journal.begin("build:after", "fingerprint"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := journal.begin("deployment:after", "fingerprint"); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.bindDeployment("deployment:after", "slot", 1031); err != nil {
+		t.Fatal(err)
+	}
+	hook := &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "after", Kind: "APPLYING", HookPhase: "PREPARED"}}}
+	if err := journal.append(hook); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: "after", Seq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if journal.state.Executions["deployment:after"].Done {
+		t.Fatal("hook stage sealed before terminal evidence")
+	}
+	pending := &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "after", Kind: "OBSERVED"}}}
+	if err := journal.append(pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.bindDeployment("deployment:new", "slot", 1032); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := OpenJournal(directory, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	replay, err := restarted.pending()
+	if err != nil || len(replay) != 1 {
+		t.Fatalf("unacked replay lost: %d %v", len(replay), err)
+	}
+}
+
+func TestDeploymentLostAckSealsExecution(t *testing.T) {
+	journal, err := OpenJournal(journalDirectory(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	if _, _, err := journal.begin("deployment:lost", "fingerprint"); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "lost", Kind: "LOST"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: "lost", Seq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !journal.state.Executions["deployment:lost"].Done {
+		t.Fatal("LOST acknowledgement did not seal execution")
+	}
+}
+
+func TestPruneDeploymentKeepsSiblingSequence(t *testing.T) {
+	j, err := OpenJournal(journalDirectory(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	j.mu.Lock()
+	j.state.Executions["deployment:shared"] = journalExecution{Done: true, Order: 1}
+	j.state.Executions["deployment:shared:RECONCILE"] = journalExecution{Done: false}
+	j.state.Sequences["deployment:shared"] = 12
+	for i := 0; i < completedDedupWindow; i++ {
+		j.state.Executions[fmt.Sprintf("build:extra-%d", i)] = journalExecution{Done: true, Order: uint64(i + 2)}
+	}
+	j.pruneCompletedLocked()
+	_, evicted := j.state.Executions["deployment:shared"]
+	seq := j.state.Sequences["deployment:shared"]
+	j.mu.Unlock()
+	if evicted || seq != 12 {
+		t.Fatalf("sibling sequence lost: evicted=%v seq=%d", !evicted, seq)
+	}
+}

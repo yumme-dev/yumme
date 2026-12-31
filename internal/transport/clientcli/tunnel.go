@@ -226,6 +226,18 @@ func runTunnelCLI(parent context.Context, endpoint, token string, bindAddr netip
 		go func(c net.Conn) {
 			defer connWG.Done()
 			defer func() { _ = c.Close() }()
+			connectionDone := make(chan struct{})
+			defer close(connectionDone)
+			stopClose := context.AfterFunc(ctx, func() { _ = c.Close() })
+			defer stopClose()
+			go func() {
+				select {
+				case <-mux.Done():
+					_ = c.Close()
+				case <-ctx.Done():
+				case <-connectionDone:
+				}
+			}()
 			stream, openErr := mux.OpenStream()
 			if openErr != nil {
 				return

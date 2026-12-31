@@ -2,6 +2,7 @@ package workergateway
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
@@ -40,7 +41,7 @@ func IngestNodeMetricBatch(ctx context.Context, clusterID, expectedClusterUID st
 	if len(batch.GetSamples()) > workerprotocol.ClusterMachineLimit {
 		return workerprotocol.ErrProtocol
 	}
-	if sink == nil || len(batch.GetSamples()) == 0 {
+	if len(batch.GetSamples()) == 0 {
 		return nil
 	}
 	samples := make([]victoria.NodeMetricSample, 0, len(batch.GetSamples()))
@@ -69,5 +70,16 @@ func IngestNodeMetricBatch(ctx context.Context, clusterID, expectedClusterUID st
 			SampledAt:            sampledAt.UTC(),
 		})
 	}
-	return sink.WriteNodeMetric(ctx, samples...)
+	if sink == nil {
+		return nil
+	}
+	if err := sink.WriteNodeMetric(ctx, samples...); err != nil {
+		return &nodeMetricStorageError{err}
+	}
+	return nil
 }
+
+type nodeMetricStorageError struct{ err error }
+
+func (e *nodeMetricStorageError) Error() string { return fmt.Sprintf("node metric storage: %v", e.err) }
+func (e *nodeMetricStorageError) Unwrap() error { return e.err }

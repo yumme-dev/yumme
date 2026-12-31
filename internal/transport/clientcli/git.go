@@ -139,7 +139,7 @@ func (a *clientApp) gitCommand() *cobra.Command {
 	trigger.Flags().StringVar(&triggerBranch, "branch", "", "构建分支；留空使用接入配置的分支")
 	trigger.Flags().StringVar(&triggerCommit, "commit", "", "构建提交 SHA；留空使用分支最新提交")
 	trigger.Flags().BoolVar(&triggerAutoDeploy, "auto-deploy", false, "构建成功后部署")
-	trigger.Flags().BoolVar(&disableCache, "disable-cache", false, "跳过本次构建的 BuildKit 缓存")
+	trigger.Flags().BoolVar(&disableCache, "disable-cache", false, "本次停用镜像仓库缓存")
 	trigger.Flags().Int64Var(&runtimeRevision, "runtime-revision", 0, "要发布的运行配置版本；0 表示使用最新已确认配置")
 	trigger.Flags().Int64Var(&policyRevision, "policy-revision", 0, "预期执行策略版本")
 	trigger.Flags().StringVar(&triggerKey, "idempotency-key", "", "重试沿用同一键与输入")
