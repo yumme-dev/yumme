@@ -2,6 +2,7 @@ package kube
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -239,6 +240,19 @@ func TestTriggerCronJobIdempotentAndOwned(t *testing.T) {
 	if err != nil || secondName != jobName || secondUID != jobUID {
 		t.Fatalf("second trigger diverged: %s/%s %v", secondName, secondUID, err)
 	}
+	for _, label := range []string{LabelRelease, LabelGeneration} {
+		job.Labels[label] = "different-identity"
+		if _, err := client.BatchV1().Jobs("runtime").Update(ctx, job, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := r.TriggerCronJob(ctx, c, "trigger-operation-1"); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("mismatched %s: %v", label, err)
+		}
+		job.Labels[label] = cronLabels(c)[label]
+		if _, err := client.BatchV1().Jobs("runtime").Update(ctx, job, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Invalid operation id rejected.
 	if _, _, err := r.TriggerCronJob(ctx, c, "bad operation!"); err == nil {
 		t.Fatal("invalid trigger operation id must fail")
@@ -352,6 +366,8 @@ func TestTriggerCronJobAlreadyExistsVerifiesOperationAndOwner(t *testing.T) {
 	opID := "trigger-op-conflict"
 	jobName := "yc-" + shortHash(opID)
 	baseLabels := labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.EffectiveDeploymentName())
+	baseLabels[LabelRelease] = c.Release.ID
+	baseLabels[LabelGeneration] = strconv.FormatInt(c.ExpectedGeneration, 10)
 	baseLabels[LabelWorkloadRole] = WorkloadRoleCron
 	baseLabels[LabelOperation] = "other-op"
 	wrongOpJob := &batchv1.Job{
@@ -397,7 +413,7 @@ func TestCronStopUpdatesIdentityAndTriggerRejectsChangedIdentity(t *testing.T) {
 			t.Fatalf("stop evidence: %+v %v", evidence, err)
 		}
 	}
-	for _, field := range []string{LabelDeployment, LabelRelease, LabelGeneration} {
+	for _, field := range []string{LabelRelease, LabelGeneration} {
 		cj, err := client.BatchV1().CronJobs("runtime").Get(ctx, DeployedNameForRelease(c.Release), metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)

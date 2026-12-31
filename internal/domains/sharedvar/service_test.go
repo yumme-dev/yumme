@@ -556,3 +556,39 @@ func TestPreserveSensitivityRejectsInvalidConsumerPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestOmittedConsumerModeRejectsTargetsWithoutMutation(t *testing.T) {
+	db, service, _, alice, _ := fixture(t)
+	ctx := context.Background()
+	for _, mode := range []string{sharedvar.ConsumerAll, sharedvar.ConsumerSelectedApps} {
+		t.Run(mode, func(t *testing.T) {
+			secret := "original-secret"
+			input := sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: "OMITTED_" + mode, Sensitive: true, Value: &secret, ConsumerScopeMode: mode}
+			if mode == sharedvar.ConsumerSelectedApps {
+				input.AllowedTargetIDs = []string{appA1ID}
+			}
+			row, err := service.Upsert(ctx, alice, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ciphertext := readCiphertext(t, db, row.ID)
+			for _, rotate := range []bool{false, true} {
+				update := sharedvar.UpsertInput{ScopeType: sharedvar.ScopeWorkspace, ScopeID: spaceAID, Name: input.Name, PreserveSensitivity: true, AllowedTargetIDs: []string{appA1ID}, ExpectedRevision: row.Revision, Description: "changed"}
+				if rotate {
+					value := "rotated-secret"
+					update.Value = &value
+				}
+				if _, err := service.Upsert(ctx, alice, update); !errors.Is(err, authorization.ErrInvalid) {
+					t.Fatalf("rotate=%v: %v", rotate, err)
+				}
+				var stored struct{ Revision int64 }
+				if err := db.Table("shared_variables").Select("revision").Where("id = ?", row.ID).Take(&stored).Error; err != nil {
+					t.Fatal(err)
+				}
+				if stored.Revision != row.Revision || readCiphertext(t, db, row.ID) != ciphertext {
+					t.Fatal("rejected update mutated variable")
+				}
+			}
+		})
+	}
+}

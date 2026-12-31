@@ -340,6 +340,9 @@ func (r *Runtime) TriggerCronJob(ctx context.Context, c RuntimeChange, triggerOp
 		if err := owns(got, labelsForDeployment(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.Placement.UID, c.Release.EffectiveDeploymentName()), ""); err != nil {
 			return "", "", fmt.Errorf("%w: job %s", err, jobName)
 		}
+		if got.Labels[LabelDeployment] != cronLabels(c)[LabelDeployment] || got.Labels[LabelRelease] != c.Release.ID || got.Labels[LabelGeneration] != strconv.FormatInt(c.ExpectedGeneration, 10) {
+			return "", "", fmt.Errorf("%w: existing trigger job release identity mismatch", ErrInvalid)
+		}
 		if got.Labels[LabelWorkloadRole] != WorkloadRoleCron || got.Labels[LabelOperation] != triggerOperationID {
 			return "", "", ErrOwnership
 		}
