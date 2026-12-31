@@ -294,4 +294,3 @@ export const BuildSecretService: GenService<{
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_build_secret, 0);
-

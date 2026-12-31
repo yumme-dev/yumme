@@ -937,4 +937,3 @@ export const RuntimeConfigService: GenService<{
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_runtime_config, 0);
-

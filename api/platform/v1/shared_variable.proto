@@ -55,7 +55,9 @@ message UpsertSharedVariableRequest {
   string scope_id = 2;
   string environment_id = 3;
   string name = 4;
-  bool sensitive = 5;
+  // Unset preserves sensitivity on update and defaults to false on create.
+  // The server rejects downgrading sensitivity without a replacement value.
+  optional bool sensitive = 5;
   // Write-only. Unset keeps the stored value; set (including empty) replaces
   // it. Sensitive values are encrypted at rest and never returned.
   optional string value = 6;

@@ -983,4 +983,3 @@ export const CatalogService: GenService<{
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_catalog, 0);
-

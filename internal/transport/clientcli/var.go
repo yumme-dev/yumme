@@ -115,8 +115,11 @@ func (a *clientApp) varCommand() *cobra.Command {
 		}
 		input := &platformv1.UpsertSharedVariableRequest{
 			ScopeType: scopeType, ScopeId: scopeID, EnvironmentId: envID, Name: name,
-			Sensitive: sensitive, ConsumerScopeMode: strings.TrimSpace(consumerMode), Description: description,
+			ConsumerScopeMode: strings.TrimSpace(consumerMode), Description: description,
 			ExpectedRevision: expectedRevision, VariableId: strings.TrimSpace(variableID),
+		}
+		if cmd.Flags().Changed("sensitive") {
+			input.Sensitive = &sensitive
 		}
 		switch {
 		case valueStdin:

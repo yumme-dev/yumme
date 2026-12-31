@@ -422,4 +422,3 @@ export const GitSourceService: GenService<{
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_gitsource, 0);
-

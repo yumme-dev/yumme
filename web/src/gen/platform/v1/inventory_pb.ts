@@ -2525,4 +2525,3 @@ export const InventoryService: GenService<{
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_inventory, 0);
-

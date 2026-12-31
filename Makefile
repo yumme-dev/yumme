@@ -29,6 +29,7 @@ generate:
 		--es_out=web/src/gen \
 		--es_opt=target=ts \
 		api/platform/v1/*.proto
+	python3 -c "from pathlib import Path; [(p.write_bytes(p.read_bytes().rstrip(b'\\n') + b'\\n')) for p in Path('web/src/gen/platform/v1').glob('*.ts')]"
 
 web-build:
 	pnpm --dir web build

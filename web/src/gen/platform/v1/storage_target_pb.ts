@@ -643,4 +643,3 @@ export const StorageTargetService: GenService<{
   },
 }> = /*@__PURE__*/
   serviceDesc(file_platform_v1_storage_target, 0);
-
