@@ -109,6 +109,11 @@ func (s *Service) VerifyCredentials(ctx context.Context, username, password stri
 // persisted last_used_step), records the deferred account.login audit, and
 // only then hands back the session principal.
 func (s *Service) VerifyLoginTOTP(ctx context.Context, userID string, expectedAuthVersion int64, code string) (UserView, authorization.Principal, error) {
+	return s.VerifyLoginTOTPWithConsume(ctx, userID, expectedAuthVersion, code, nil)
+}
+
+// VerifyLoginTOTPWithConsume consumes the challenge before committing the login.
+func (s *Service) VerifyLoginTOTPWithConsume(ctx context.Context, userID string, expectedAuthVersion int64, code string, consume func(context.Context) error) (UserView, authorization.Principal, error) {
 	if s.box == nil {
 		return UserView{}, authorization.Principal{}, ErrTOTPDisabled
 	}
@@ -144,6 +149,9 @@ func (s *Service) VerifyLoginTOTP(ctx context.Context, userID string, expectedAu
 		}
 		if err := audit.RecordWithMetadata(tx, user.ID, "account.login", "user", user.ID, nil, nil, map[string]any{"mfa": "totp"}); err != nil {
 			return err
+		}
+		if consume != nil {
+			return consume(ctx)
 		}
 		return nil
 	})

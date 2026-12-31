@@ -3,6 +3,11 @@ package identity
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"sync"
+
+	redis "github.com/redis/go-redis/v9"
 	"strings"
 	"testing"
 	"time"
@@ -505,5 +510,126 @@ func TestAdminResetTOTPSystemBreakGlass(t *testing.T) {
 	// Repeat runs stay usable for a genuinely locked-out maintainer.
 	if _, err := f.service.AdminResetTOTP(ctx, "sole-admin"); err != nil {
 		t.Fatalf("重复熔断重置失败: %v", err)
+	}
+}
+
+func TestVerifyLoginTOTPConsumeFailureRollsBack(t *testing.T) {
+	f := setupTOTP(t)
+	ctx := f.ctx()
+	user, p := newTOTPUser(t, f, "consume-rollback")
+	step := currentTOTPStep()
+	setup, err := f.service.BeginTOTPSetup(ctx, p, "Yumme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.ConfirmTOTPSetup(ctx, p, totpCode(t, setup.Secret, step)); err != nil {
+		t.Fatal(err)
+	}
+	before := totpCredentialRow(t, f, user.ID).LastUsedStep
+	audits := countAuditEvents(t, f.fixture, "account.login", user.ID)
+	consumeErr := errors.New("challenge expired")
+	_, _, err = f.service.VerifyLoginTOTPWithConsume(ctx, user.ID, user.AuthVersion, totpCode(t, setup.Secret, currentTOTPStep()+1), func(context.Context) error { return consumeErr })
+	if !errors.Is(err, consumeErr) {
+		t.Fatalf("consume error: %v", err)
+	}
+	if got := totpCredentialRow(t, f, user.ID).LastUsedStep; got != before {
+		t.Fatalf("step changed: %d -> %d", before, got)
+	}
+	if got := countAuditEvents(t, f.fixture, "account.login", user.ID); got != audits {
+		t.Fatalf("audit count changed: %d -> %d", audits, got)
+	}
+}
+
+func TestLoginTOTPRedisChallengeRollbackAndConcurrency(t *testing.T) {
+	addr := os.Getenv("TEST_REDIS_ADDR")
+	if addr == "" {
+		t.Skip("TEST_REDIS_ADDR is required")
+	}
+	if !strings.Contains(addr, "://") {
+		addr = "redis://" + addr
+	}
+	opts, err := redis.ParseURL(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := redis.NewClient(opts)
+	defer client.Close()
+	for _, scenario := range []string{"expired_after_peek", "redis_error", "concurrent_consume"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := setupTOTP(t)
+			ctx := f.ctx()
+			user, p := newTOTPUser(t, f, "redis-challenge")
+			step := currentTOTPStep()
+			setup, err := f.service.BeginTOTPSetup(ctx, p, "Yumme")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.service.ConfirmTOTPSetup(ctx, p, totpCode(t, setup.Secret, step)); err != nil {
+				t.Fatal(err)
+			}
+			before := totpCredentialRow(t, f, user.ID).LastUsedStep
+			audits := countAuditEvents(t, f.fixture, "account.login", user.ID)
+			key := fmt.Sprintf("yumme:test:mfa:%s:%d", scenario, time.Now().UnixNano())
+			defer client.Del(ctx, key)
+			if err := client.Set(ctx, key, "challenge", time.Minute).Err(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Get(ctx, key).Result(); err != nil {
+				t.Fatal(err)
+			}
+			consume := func(ctx context.Context) error {
+				value, err := client.GetDel(ctx, key).Result()
+				if errors.Is(err, redis.Nil) || value == "" {
+					return errors.New("expired challenge")
+				}
+				return err
+			}
+			if scenario == "expired_after_peek" {
+				if err := client.Del(ctx, key).Err(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "redis_error" {
+				consume = func(ctx context.Context) error {
+					closed := redis.NewClient(opts)
+					_ = closed.Close()
+					return closed.GetDel(ctx, key).Err()
+				}
+			}
+			code := totpCode(t, setup.Secret, currentTOTPStep()+1)
+			if scenario == "concurrent_consume" {
+				results := make(chan error, 2)
+				var ready sync.WaitGroup
+				ready.Add(2)
+				start := make(chan struct{})
+				for i := 0; i < 2; i++ {
+					go func() {
+						ready.Done()
+						<-start
+						_, _, err := f.service.VerifyLoginTOTPWithConsume(ctx, user.ID, user.AuthVersion, code, consume)
+						results <- err
+					}()
+				}
+				ready.Wait()
+				close(start)
+				first, second := <-results, <-results
+				if (first == nil) == (second == nil) {
+					t.Fatalf("two attempts: %v, %v", first, second)
+				}
+				if got := countAuditEvents(t, f.fixture, "account.login", user.ID); got != audits+1 {
+					t.Fatalf("audit count %d", got)
+				}
+				return
+			}
+			if _, _, err := f.service.VerifyLoginTOTPWithConsume(ctx, user.ID, user.AuthVersion, code, consume); err == nil {
+				t.Fatal("consume must fail")
+			}
+			if got := totpCredentialRow(t, f, user.ID).LastUsedStep; got != before {
+				t.Fatalf("step changed %d to %d", before, got)
+			}
+			if got := countAuditEvents(t, f.fixture, "account.login", user.ID); got != audits {
+				t.Fatalf("audit count %d", got)
+			}
+		})
 	}
 }

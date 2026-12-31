@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -47,6 +48,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/catalog"
+	"github.com/yumme-dev/yumme/internal/lib/netguard"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"github.com/yumme-dev/yumme/internal/transport"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -110,7 +112,7 @@ func TestProductHTTPSourceConfigurationBuildAndDeploymentBoundaries(t *testing.T
 	web := httptest.NewUnstartedServer(nil)
 	base := "http://" + web.Listener.Addr().String()
 	key := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
-	product, err := openWithDatabase(context.Background(), db, Config{RedisAddress: redis, PublicBaseURL: base, MasterKey: key(23), SourceStore: testkit.NewMemoryObjectStore(), AllowLocalHTTP: true}, nil)
+	product, err := openWithDatabase(context.Background(), db, Config{RedisAddress: redis, PublicBaseURL: base, MasterKey: key(23), NetPolicy: testLoopbackRegistryPolicy(), SourceStore: testkit.NewMemoryObjectStore(), AllowLocalHTTP: true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1495,7 +1497,7 @@ func TestBuildArtifactDeleterDeletesThroughGuardedRegistryClient(t *testing.T) {
 	testRegistryTLS = &tls.Config{RootCAs: registryTrust, MinVersion: tls.VersionTLS12}
 	t.Cleanup(func() { testRegistryTLS = nil })
 
-	reader := &artifactReader{db: db, inventory: inv}
+	reader := &artifactReader{db: db, inventory: inv, netPolicy: testLoopbackRegistryPolicy()}
 	deleter := buildArtifactDeleter{reader: reader}
 	var acceptedRegistryID, acceptedRepository string
 	for name, server := range servers {
@@ -1777,4 +1779,8 @@ func TestRuntimeAuthenticationPolicy(t *testing.T) {
 			t.Fatalf("unexpected login status: %v %v", status, err)
 		}
 	}
+}
+
+func testLoopbackRegistryPolicy() *netguard.Policy {
+	return netguard.NewPolicy(&netguard.Config{Allowlists: map[netguard.Purpose]netguard.Allowlist{netguard.PurposeRegistry: {PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("::1/128")}}}})
 }

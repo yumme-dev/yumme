@@ -766,7 +766,7 @@ func TestBlobRedirectDialRejectsStructurallyUnsafeDespiteAllowlist(t *testing.T)
 		Allowlists: map[netguard.Purpose]netguard.Allowlist{
 			// Deliberately (mis)allow the whole link-local range: the dial path
 			// must still refuse metadata endpoints structurally.
-			netguard.PurposeRegistry: {PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("169.254.0.0/16")}},
+			netguard.PurposeRegistry: {PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("127.0.0.1/32")}},
 		},
 		Resolver: &fakeResolver{answers: map[string][]net.IPAddr{"cdn.flip.test": ipAddrs("169.254.169.254")}},
 	})
@@ -809,7 +809,7 @@ func TestBlobRedirectHonorsPrivateHostsAllowlist(t *testing.T) {
 	t.Cleanup(registry.Close)
 	policy := netguard.NewPolicy(&netguard.Config{
 		Allowlists: map[netguard.Purpose]netguard.Allowlist{
-			netguard.PurposeRegistry: {PrivateHosts: []string{"cdn.internal"}},
+			netguard.PurposeRegistry: {PrivateHosts: []string{"cdn.internal"}, PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}},
 		},
 		Resolver: &fakeResolver{answers: map[string][]net.IPAddr{"cdn.internal": ipAddrs("127.0.0.1")}},
 	})
@@ -863,7 +863,7 @@ func TestBlobRedirectDeniesResolvedIPBeforeDial(t *testing.T) {
 	t.Cleanup(registry.Close)
 	policy := netguard.NewPolicy(&netguard.Config{
 		Allowlists: map[netguard.Purpose]netguard.Allowlist{
-			netguard.PurposeRegistry: {PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}},
+			netguard.PurposeRegistry: {PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("127.0.0.1/32")}},
 		},
 		Resolver: &fakeResolver{answers: map[string][]net.IPAddr{"cdn.example.test": ipAddrs("10.9.9.9")}},
 	})
@@ -956,5 +956,40 @@ func TestRedirectedBlobSizeBounded(t *testing.T) {
 				t.Fatalf("恰好限长的响应应完整读取: %d,%v", len(body), err)
 			}
 		})
+	}
+}
+
+func TestRegistryAndAuthDialUsePurposePolicyAndRevalidateDNS(t *testing.T) {
+	resolver := &fakeResolver{answers: map[string][]net.IPAddr{"registry.example": ipAddrs("127.0.0.1"), "auth.example": ipAddrs("8.8.8.8", "10.0.0.1")}}
+	policy := netguard.NewPolicy(&netguard.Config{Resolver: resolver, Allowlists: map[netguard.Purpose]netguard.Allowlist{netguard.PurposeStorage: {PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8")}}}})
+	client, err := New(Config{URL: "https://registry.example", AllowedAuthHosts: []string{"auth.example"}, Netguard: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, host := range []string{"registry.example:443", "auth.example:443"} {
+		if conn, err := client.transport.dialContext(context.Background(), "tcp", host); !errors.Is(err, ErrUnsafeTarget) {
+			if conn != nil {
+				conn.Close()
+			}
+			t.Fatalf("%s: %v", host, err)
+		}
+	}
+	resolver2 := &fakeResolver{answers: map[string][]net.IPAddr{"registry.example": ipAddrs("127.0.0.1")}, flip: map[string][]net.IPAddr{"registry.example": ipAddrs("10.0.0.1")}}
+	allowed := netguard.NewPolicy(&netguard.Config{Resolver: resolver2, Allowlists: map[netguard.Purpose]netguard.Allowlist{netguard.PurposeRegistry: {PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}}})
+	c, err := New(Config{URL: "https://registry.example", Netguard: allowed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	conn, err := c.transport.dialContext(context.Background(), "tcp", "registry.example:1")
+	if conn != nil {
+		conn.Close()
+	}
+	if errors.Is(err, ErrUnsafeTarget) {
+		t.Fatalf("allowed first answer: %v", err)
+	}
+	if _, err := c.transport.dialContext(context.Background(), "tcp", "registry.example:1"); !errors.Is(err, ErrUnsafeTarget) {
+		t.Fatalf("rebound answer: %v", err)
 	}
 }

@@ -82,6 +82,10 @@ func (s *Service) RequireAdminRead(ctx context.Context, p authorization.Principa
 // prune applied via the worker mTLS stream. machineName empty with all=true
 // denotes a cluster-wide prune and is audited under the "all" object ID.
 func (s *Service) RecordBuildCachePruneAudit(ctx context.Context, p authorization.Principal, machineName string, all bool, targetCount int, totalReclaimedBytes int64) error {
+	return s.RecordBuildCachePruneAuditScoped(ctx, p, "", "", machineName, all, targetCount, totalReclaimedBytes)
+}
+
+func (s *Service) RecordBuildCachePruneAuditScoped(ctx context.Context, p authorization.Principal, clusterID, nodeUID, machineName string, all bool, targetCount int, totalReclaimedBytes int64) error {
 	if machineName != "" && len(machineName) > 253 {
 		return authorization.ErrInvalid
 	}
@@ -94,6 +98,9 @@ func (s *Service) RecordBuildCachePruneAudit(ctx context.Context, p authorizatio
 			return err
 		}
 		return audit.RecordWithMetadata(tx, current.UserID, "instance.buildkit.prune", "buildkit_cache", objectID, nil, nil, map[string]any{
+			"cluster_id":      clusterID,
+			"node_uid":        nodeUID,
+			"scope":           machineScope(all),
 			"machine_name":    machineName,
 			"all":             all,
 			"target_count":    targetCount,
@@ -128,6 +135,10 @@ func (s *Service) RecordPlatformUpgradeAudit(ctx context.Context, p authorizatio
 // audited here instead of inside the worker stream so the actor identity and
 // metadata follow the same conventions as every other instance audit entry.
 func (s *Service) RecordMachineBuildConfigAudit(ctx context.Context, p authorization.Principal, machineName, buildRole, concurrencyMode string, manualConcurrency int) error {
+	return s.RecordMachineBuildConfigAuditScoped(ctx, p, "", "", machineName, buildRole, concurrencyMode, manualConcurrency)
+}
+
+func (s *Service) RecordMachineBuildConfigAuditScoped(ctx context.Context, p authorization.Principal, clusterID, nodeUID, machineName, buildRole, concurrencyMode string, manualConcurrency int) error {
 	if machineName == "" || len(machineName) > 253 || !buildconcurrency.ValidBuildRole(buildRole) || !buildconcurrency.ValidConcurrencyMode(concurrencyMode) || manualConcurrency < 0 || manualConcurrency > buildconcurrency.MaxManualConcurrency {
 		return authorization.ErrInvalid
 	}
@@ -136,6 +147,9 @@ func (s *Service) RecordMachineBuildConfigAudit(ctx context.Context, p authoriza
 			return err
 		}
 		return audit.RecordWithMetadata(tx, current.UserID, "instance.machine.build_config", "cluster_machine", machineName, nil, nil, map[string]any{
+			"cluster_id":         clusterID,
+			"node_uid":           nodeUID,
+			"scope":              "single",
 			"machine_name":       machineName,
 			"build_role":         buildRole,
 			"concurrency_mode":   concurrencyMode,
@@ -237,4 +251,11 @@ func (s *Service) QueryClusterNodeMetrics(ctx context.Context, p authorization.P
 		Until:       now,
 		Limit:       1000,
 	})
+}
+
+func machineScope(all bool) string {
+	if all {
+		return "all"
+	}
+	return "single"
 }

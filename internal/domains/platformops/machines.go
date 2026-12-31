@@ -103,7 +103,15 @@ func (s *Service) ConfigureClusterMachineBuild(ctx context.Context, p authorizat
 	if resp.GetMachine() == nil {
 		return nil, typed(ErrUnavailable, "worker 未返回应用后的机器快照，请稍后重试。")
 	}
-	if err := s.audit.RecordMachineBuildConfigAudit(ctx, p, machineName, req.GetBuildRole(), req.GetConcurrencyMode(), manual); err != nil {
+	auditErr := error(nil)
+	if scoped, ok := s.audit.(interface {
+		RecordMachineBuildConfigAuditScoped(context.Context, authorization.Principal, string, string, string, string, string, int) error
+	}); ok {
+		auditErr = scoped.RecordMachineBuildConfigAuditScoped(ctx, p, runtimeClusterID, resp.GetMachine().GetUid(), machineName, req.GetBuildRole(), req.GetConcurrencyMode(), manual)
+	} else {
+		auditErr = s.audit.RecordMachineBuildConfigAudit(ctx, p, machineName, req.GetBuildRole(), req.GetConcurrencyMode(), manual)
+	}
+	if err := auditErr; err != nil {
 		return nil, err
 	}
 	return &platformv1.ConfigureClusterMachineBuildResponse{Machine: resp.GetMachine()}, nil
@@ -154,7 +162,15 @@ func (s *Service) PruneBuildCache(ctx context.Context, p authorization.Principal
 			return nil, typed(ErrUnavailable, "worker 返回了未知的失败状态（"+code+"），请稍后重试。")
 		}
 	}
-	if err := s.audit.RecordBuildCachePruneAudit(ctx, p, machineName, req.GetAll(), len(resp.GetResults()), resp.GetTotalReclaimedBytes()); err != nil {
+	auditErr := error(nil)
+	if scoped, ok := s.audit.(interface {
+		RecordBuildCachePruneAuditScoped(context.Context, authorization.Principal, string, string, string, bool, int, int64) error
+	}); ok {
+		auditErr = scoped.RecordBuildCachePruneAuditScoped(ctx, p, runtimeClusterID, strings.TrimSpace(req.GetExpectedNodeUid()), machineName, req.GetAll(), len(resp.GetResults()), resp.GetTotalReclaimedBytes())
+	} else {
+		auditErr = s.audit.RecordBuildCachePruneAudit(ctx, p, machineName, req.GetAll(), len(resp.GetResults()), resp.GetTotalReclaimedBytes())
+	}
+	if err := auditErr; err != nil {
 		return nil, err
 	}
 	return &platformv1.PruneBuildCacheResponse{Results: resp.GetResults(), TotalReclaimedBytes: resp.GetTotalReclaimedBytes()}, nil

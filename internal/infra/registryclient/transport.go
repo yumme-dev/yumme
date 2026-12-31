@@ -12,12 +12,13 @@ import (
 )
 
 type guardTransport struct {
-	registry     string
-	allowed      map[string]bool
-	denied       map[string]bool
-	allowPrivate bool
-	maxBytes     int64
-	inner        http.RoundTripper
+	registry      string
+	allowed       map[string]bool
+	denied        map[string]bool
+	allowPrivate  bool
+	enforcePolicy bool
+	maxBytes      int64
+	inner         http.RoundTripper
 	// policy decides cross-host blob redirect targets; redirects is the
 	// dedicated credential-free redirect client.
 	policy    *netguard.Policy
@@ -43,6 +44,27 @@ func (g *guardTransport) dialContext(ctx context.Context, network, address strin
 	}
 	if !g.allowed[strings.ToLower(address)] && !g.allowed[strings.ToLower(host)] {
 		return nil, ErrUnsafeTarget
+	}
+	if g.enforcePolicy {
+		ips, err := g.policy.ResolveAndValidate(ctx, netguard.PurposeRegistry, host)
+		if err != nil {
+			return nil, ErrUnsafeTarget
+		}
+		for _, ip := range ips {
+			if g.denied[ip.Unmap().String()] {
+				return nil, ErrUnsafeTarget
+			}
+		}
+		dialer := net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+		var last error
+		for _, ip := range ips {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			last = err
+		}
+		return nil, last
 	}
 	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {

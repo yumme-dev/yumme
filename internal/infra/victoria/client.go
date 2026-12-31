@@ -1216,10 +1216,10 @@ func (c *Client) QueryNodeMetrics(ctx context.Context, q NodeMetricQuery) ([]Nod
 	}
 	sortNodeMetrics(filtered)
 	limit := clampLimit(q.Limit)
-	if len(filtered) > limit {
-		// Keep the newest limit samples; the ascending order is preserved.
-		filtered = filtered[len(filtered)-limit:]
+	if limit > 1000 {
+		limit = 1000
 	}
+	filtered = downsampleNodeMetrics(filtered, q.Since, q.Until, limit)
 	return filtered, nil
 }
 

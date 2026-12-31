@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -32,10 +34,10 @@ const (
 	testAKSecret   = "test-ak-secret-5678"
 	testCronPolicy = `INSERT INTO database_backup_policies
 		(workspace_id, application_id, environment_id, deployment_id, engine, enabled, cron_expr, retention_count, storage_target_id)
-		VALUES (1, 1, 1, 1, 'POSTGRES', FALSE, '0 2 * * *', 7, ?::bigint)`
+		VALUES (1, 1, 1, 1, 'POSTGRES', FALSE, '0 2 * * *', 7, ?)`
 	testInsertBackup = `INSERT INTO database_backups
 		(workspace_id, application_id, environment_id, deployment_id, cluster_id, engine, state, storage_target_id)
-		VALUES (1, 1, 1, 1, 1, 'POSTGRES', ?, ?::bigint)`
+		VALUES (1, 1, 1, 1, 1, 'POSTGRES', ?, ?)`
 )
 
 // fakeS3 是只覆盖 Check 所需路由的最小 S3 服务器：HeadBucket 与单次 Put/Get/Head/Delete。
@@ -344,7 +346,7 @@ func TestCreateValidationAndEncryption(t *testing.T) {
 		t.Fatalf("掩码提示不符: %q", target.AccessKeyHint)
 	}
 	var ciphertext string
-	if err := env.db.Raw(`SELECT encrypted_credentials FROM storage_targets WHERE id = ?::bigint`, target.ID).Row().Scan(&ciphertext); err != nil {
+	if err := env.db.Raw(`SELECT encrypted_credentials FROM storage_targets WHERE id = ?`, target.ID).Row().Scan(&ciphertext); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(ciphertext, "ENC(v1.") || !strings.HasSuffix(ciphertext, ")") || strings.Contains(ciphertext, testAKSecret) {
@@ -421,7 +423,7 @@ func TestUpdateLocationImmutabilityAndRotation(t *testing.T) {
 		t.Fatalf("轮换结果=%+v", updated)
 	}
 	// 备份进入 DELETED 后位置可以变更，但必须同时提供新凭据。
-	if err := env.db.Exec(`UPDATE database_backups SET state = 'DELETED' WHERE storage_target_id = ?::bigint`, target.ID).Error; err != nil {
+	if err := env.db.Exec(`UPDATE database_backups SET state = 'DELETED' WHERE storage_target_id = ?`, target.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rotate("改端点无凭据", func(i *UpdateInput) { i.Endpoint = other }); !errors.Is(err, authorization.ErrInvalid) {
@@ -509,7 +511,7 @@ func TestDeleteGuards(t *testing.T) {
 	if err := env.service.Delete(ctx, env.admin, target.ID, target.Revision); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("计划引用应阻止删除: %v", err)
 	}
-	if err := env.db.Exec(`DELETE FROM database_backup_policies WHERE storage_target_id = ?::bigint`, target.ID).Error; err != nil {
+	if err := env.db.Exec(`DELETE FROM database_backup_policies WHERE storage_target_id = ?`, target.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	// 未删除备份引用 → 拒绝；修订过期 → 拒绝。
@@ -521,7 +523,7 @@ func TestDeleteGuards(t *testing.T) {
 		t.Fatalf("删除的过期修订应冲突: %v", err)
 	}
 	// 已删除备份不再占用目标。
-	if err := env.db.Exec(`UPDATE database_backups SET state = 'DELETED' WHERE storage_target_id = ?::bigint`, target.ID).Error; err != nil {
+	if err := env.db.Exec(`UPDATE database_backups SET state = 'DELETED' WHERE storage_target_id = ?`, target.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := env.service.Delete(ctx, env.admin, target.ID, target.Revision); err != nil {
@@ -723,5 +725,21 @@ func insertBackupRow(t *testing.T, db *gorm.DB, targetID, state string) {
 	t.Helper()
 	if err := db.Exec(testInsertBackup, state, targetID).Error; err != nil {
 		t.Fatalf("插入备份引用: %v", err)
+	}
+}
+
+func TestStorageQueriesAvoidPostgresBigintCast(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte("?"+"::bigint")) {
+			t.Errorf("PostgreSQL cast in %s", file)
+		}
 	}
 }

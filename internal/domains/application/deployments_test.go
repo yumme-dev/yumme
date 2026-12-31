@@ -915,3 +915,51 @@ func TestCleanupSeparatesSameSlugAndWaitsForAllClusters(t *testing.T) {
 		})
 	}
 }
+
+func TestDeletedBackupRecordsAllowApplicationAndDeploymentDeletion(t *testing.T) {
+	for _, state := range []string{"SUCCEEDED", "FAILED"} {
+		t.Run(state, func(t *testing.T) {
+			db, service, root, _ := fixture(t)
+			ctx := context.Background()
+			_, dev, _ := setupEnvironments(t, db, root)
+			app, err := service.Create(ctx, root, spaceAID, application.CreateInput{Name: "backup-guard", IdempotencyKey: "backup-guard"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.EnableEnvironment(ctx, root, spaceAID, app.ID, "dev"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.CreateDeployment(ctx, root, spaceAID, app.ID, application.CreateDeploymentInput{EnvironmentID: dev.ID, Slug: "worker", Name: "worker"}); err != nil {
+				t.Fatal(err)
+			}
+			deployment := testkit.DeploymentID(t, db, app.ID, dev.ID, "worker")
+			if err := db.Exec(`INSERT INTO database_backups (workspace_id, application_id, environment_id, deployment_id, cluster_id, engine, state) VALUES (?, ?, ?, ?, ?, 'POSTGRES', ?)`, spaceAID, app.ID, dev.ID, deployment, dev.DefaultClusterID, state).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.DeleteDeployment(ctx, root, spaceAID, app.ID, dev.ID, "worker", false); !errors.Is(err, authorization.ErrConflict) {
+				t.Fatalf("deployment deletion: %v", err)
+			}
+			if err := db.Exec(`UPDATE database_backups SET state = 'DELETED' WHERE application_id = ?`, app.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.DeleteDeployment(ctx, root, spaceAID, app.ID, dev.ID, "worker", false); err != nil {
+				t.Fatalf("deployment deletion after backup removal: %v", err)
+			}
+			if err := db.Exec(`UPDATE database_backups SET state = ? WHERE application_id = ?`, state, app.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := service.Archive(ctx, root, spaceAID, app.ID, 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.Delete(ctx, root, spaceAID, app.ID, 2); !errors.Is(err, authorization.ErrConflict) {
+				t.Fatalf("application deletion: %v", err)
+			}
+			if err := db.Exec(`UPDATE database_backups SET state = 'DELETED' WHERE application_id = ?`, app.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.Delete(ctx, root, spaceAID, app.ID, 2); err != nil {
+				t.Fatalf("application deletion after backup removal: %v", err)
+			}
+		})
+	}
+}

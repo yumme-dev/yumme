@@ -343,7 +343,10 @@ func (h *IdentityHandler) VerifyLoginTOTP(ctx context.Context, req *connect.Requ
 	if err != nil {
 		return nil, RPCError(h.Log, err)
 	}
-	user, p, err := h.Service.VerifyLoginTOTP(ctx, userID, authVersion, req.Msg.Code)
+	user, p, err := h.Service.VerifyLoginTOTPWithConsume(ctx, userID, authVersion, req.Msg.Code, func(ctx context.Context) error {
+		_, _, err := h.Sessions.ConsumeMFAChallenge(ctx, req.Msg.ChallengeToken)
+		return err
+	})
 	if err != nil {
 		if errors.Is(err, identity.ErrCredentials) {
 			// Best effort: losing the Redis failure record must not shadow the
@@ -352,9 +355,6 @@ func (h *IdentityHandler) VerifyLoginTOTP(ctx context.Context, req *connect.Requ
 				h.Log.Warn("记录二次验证失败次数失败", zap.Error(failErr))
 			}
 		}
-		return nil, RPCError(h.Log, err)
-	}
-	if _, _, err := h.Sessions.ConsumeMFAChallenge(ctx, req.Msg.ChallengeToken); err != nil {
 		return nil, RPCError(h.Log, err)
 	}
 	if err := h.Sessions.Establish(ctx, p); err != nil {

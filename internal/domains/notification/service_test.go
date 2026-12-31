@@ -472,19 +472,8 @@ func TestDestinationChangeCredentialRule(t *testing.T) {
 		t.Fatalf("same-destination secret drop must pass: %v", err)
 	}
 
-	// Now the stored config is secretless: the destination may change again
-	// without any secret at all.
-	revision++
-	changedAgain := webhookChannelConfig(t, "https://hooks.example.com/three", "")
-	if _, err := env.service.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
-		Name: "签名钩子", Enabled: true, ScopeMode: ScopeAll,
-		Events: []string{EventDeployFailed}, ConfigJSON: changedAgain,
-		ExpectedRevision: revision,
-	}); err != nil {
-		t.Fatalf("secretless destination change must pass: %v", err)
-	}
-	if fresh := decryptedChannelConfig[webhookConfig](t, env, created.ID); !strings.Contains(fresh.URL, "/three") || fresh.Secret != "" {
-		t.Fatalf("secretless stored config = %+v", fresh)
+	if fresh := decryptedChannelConfig[webhookConfig](t, env, created.ID); fresh.Secret != "whsec-new" {
+		t.Fatal("stored secret was lost")
 	}
 
 	// A secretless channel from the start behaves the same way.

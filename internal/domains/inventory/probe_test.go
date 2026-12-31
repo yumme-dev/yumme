@@ -3,8 +3,10 @@ package inventory
 import (
 	"context"
 	"errors"
+	"github.com/yumme-dev/yumme/internal/lib/netguard"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -33,7 +35,7 @@ func TestRegistryProbeProtocolOnlyAndNeverMarksVerified(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := registryclient.Config{AllowPrivate: true, TLSConfig: server.Client().Transport.(*http.Transport).TLSClientConfig}
+	config := registryclient.Config{Netguard: registryTestPolicy(), TLSConfig: server.Client().Transport.(*http.Transport).TLSClientConfig}
 	probe, err := env.service.probeRegistry(ctx, env.root, registry.ID, 1, "", config)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +137,7 @@ func TestVerifyRegistryMarksVerifiedOnlyAfterRealProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := registryclient.Config{AllowPrivate: true, TLSConfig: server.Client().Transport.(*http.Transport).TLSClientConfig}
+	config := registryclient.Config{Netguard: registryTestPolicy(), TLSConfig: server.Client().Transport.(*http.Transport).TLSClientConfig}
 
 	// Success path: network+auth pass (no read reference) → mark verified.
 	registryView, probe, ok, err := env.service.verifyRegistry(ctx, env.root, registry.ID, 1, "", config)
@@ -193,4 +195,8 @@ func TestVerifyRegistryMarksVerifiedOnlyAfterRealProbe(t *testing.T) {
 		t.Fatalf("过期expectedRevision必须冲突: %v", err)
 	}
 	_ = registryView
+}
+
+func registryTestPolicy() *netguard.Policy {
+	return netguard.NewPolicy(&netguard.Config{Allowlists: map[netguard.Purpose]netguard.Allowlist{netguard.PurposeRegistry: {PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("::1/128")}}}})
 }

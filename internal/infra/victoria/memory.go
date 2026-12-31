@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // defaultMemoryCap is the per-kind entry cap used when NewMemoryStore receives
@@ -291,7 +292,6 @@ func (s *MemoryStore) QueryRuntimeMetrics(_ context.Context, q RuntimeMetricQuer
 	}
 	sortMetrics(out)
 	if len(out) > limit {
-		// Keep the newest limit samples; the ascending order is preserved.
 		out = out[len(out)-limit:]
 	}
 	return out, nil
@@ -351,6 +351,9 @@ func (s *MemoryStore) QueryNodeMetrics(_ context.Context, q NodeMetricQuery) ([]
 		return nil, ErrMissingClusterScope
 	}
 	limit := clampLimit(q.Limit)
+	if limit > 1000 {
+		limit = 1000
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]NodeMetricSample, 0, len(s.nodeMetrics))
@@ -370,10 +373,7 @@ func (s *MemoryStore) QueryNodeMetrics(_ context.Context, q NodeMetricQuery) ([]
 		out = append(out, sample)
 	}
 	sortNodeMetrics(out)
-	if len(out) > limit {
-		// Keep the newest limit samples; the ascending order is preserved.
-		out = out[len(out)-limit:]
-	}
+	out = downsampleNodeMetrics(out, q.Since, q.Until, limit)
 	return out, nil
 }
 
@@ -387,5 +387,65 @@ func copyPayload(payload map[string]any) map[string]any {
 	for k, v := range payload {
 		out[k] = v
 	}
+	return out
+}
+
+// downsampleNodeMetrics selects one real sample per time bucket without filling gaps.
+func downsampleNodeMetrics(samples []NodeMetricSample, since, until time.Time, limit int) []NodeMetricSample {
+	if len(samples) <= limit {
+		return samples
+	}
+	if limit <= 0 {
+		return nil
+	}
+	if since.IsZero() {
+		since = samples[0].SampledAt
+	}
+	if until.IsZero() {
+		until = samples[len(samples)-1].SampledAt
+	}
+	groups := make(map[string][]NodeMetricSample)
+	keys := make([]string, 0)
+	for _, sample := range samples {
+		key := "uid:" + sample.MachineUID
+		if sample.MachineUID == "" {
+			key = "name:" + sample.MachineName
+		}
+		if _, ok := groups[key]; !ok {
+			keys = append(keys, key)
+		}
+		groups[key] = append(groups[key], sample)
+	}
+	slices.Sort(keys)
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
+	perNode := max(1, limit/len(keys))
+	span := until.Sub(since)
+	out := make([]NodeMetricSample, 0, limit)
+	for _, key := range keys {
+		group := groups[key]
+		if len(group) <= perNode {
+			out = append(out, group...)
+			continue
+		}
+		if perNode == 1 || span <= 0 {
+			out = append(out, group[0])
+			continue
+		}
+		start := len(out)
+		lastBucket := -1
+		for _, sample := range group {
+			bucket := int(float64(sample.SampledAt.Sub(since)) / float64(span) * float64(perNode-1))
+			bucket = max(0, min(perNode-1, bucket))
+			if bucket != lastBucket {
+				out = append(out, sample)
+				lastBucket = bucket
+			} else if bucket != 0 && len(out) > start {
+				out[len(out)-1] = sample
+			}
+		}
+	}
+	sortNodeMetrics(out)
 	return out
 }
