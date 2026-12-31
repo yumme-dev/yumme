@@ -378,21 +378,21 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 			if p.Name == "port" && p.Required {
 				found[p.Name] = true
 			}
-			if p.Name == "deployment" && !p.Required {
+			if (p.Name == "deployment" || p.Name == "env" || p.Name == "environment_id") && !p.Required {
 				found[p.Name] = true
 			}
 		}
 	}
-	if !found["port"] || !found["deployment"] {
+	if !found["port"] || !found["deployment"] || !found["env"] || !found["environment_id"] {
 		t.Fatalf("tunnel parameters = %+v", tunnel.Get.Parameters)
 	}
-	for _, method := range []string{"Login", "CompletePasswordReset", "VerifyLoginTOTP", "BeginTOTPSetup", "ConfirmTOTPSetup", "DisableTOTP", "ResetUserTOTP"} {
+	for _, method := range []string{"Login", "CompletePasswordReset", "VerifyLoginTOTP", "BeginTOTPSetup", "ConfirmTOTPSetup", "DisableTOTP", "ResetUserTOTP", "CreateAccessToken", "ListAccessTokens", "RevokeAccessToken", "ChangePassword", "Logout"} {
 		var operation struct {
 			Post struct {
 				Security []map[string][]string `json:"security"`
 			} `json:"post"`
 		}
-		if err := json.Unmarshal(document.Paths["/platform.v1.IdentityService/"+method], &operation); err != nil {
+		if err := json.Unmarshal(document.Paths["/api/platform.v1.IdentityService/"+method], &operation); err != nil {
 			t.Fatal(err)
 		}
 		security := operation.Post.Security
@@ -408,6 +408,93 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 		if _, ok := security[0]["sessionCookie"]; !ok {
 			t.Fatalf("%s security = %v", method, security)
 		}
+	}
+	identity := platformv1connect.NewIdentityServiceClient(b.client, b.base+"/api", b.csrf)
+	pat, err := identity.CreateAccessToken(context.Background(), connect.NewRequest(&platformv1.CreateAccessTokenRequest{Name: "openapi-contract", Scopes: []string{"workspace", "app", "platform"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar, _ := cookiejar.New(nil)
+	anonymous := &http.Client{Jar: jar}
+	anonymousCSRF := v040CSRFToken(t, anonymous, b.base)
+	requestRPC := func(path string, client *http.Client, bearer bool) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, b.base+path, strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		csrf := b.csrfToken
+		if client == anonymous {
+			csrf = anonymousCSRF
+		}
+		req.Header.Set("X-CSRF-Token", csrf)
+		if bearer {
+			req.Header.Set("Authorization", "Bearer "+pat.Msg.Plaintext)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, method := range []string{"Login", "CompletePasswordReset", "VerifyLoginTOTP"} {
+		path := "/api/platform.v1.IdentityService/" + method
+		if status := requestRPC(path, anonymous, false); status == http.StatusForbidden || status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
+			t.Errorf("anonymous %s: %d", path, status)
+		}
+	}
+	for _, method := range []string{"BeginTOTPSetup", "ConfirmTOTPSetup", "DisableTOTP", "ResetUserTOTP", "CreateAccessToken", "ListAccessTokens", "RevokeAccessToken", "ChangePassword", "Logout"} {
+		path := "/api/platform.v1.IdentityService/" + method
+		if status := requestRPC(path, anonymous, true); status != http.StatusForbidden {
+			t.Errorf("bearer %s: %d", path, status)
+		}
+	}
+	const sessionPath = "/api/platform.v1.IdentityService/ListAccessTokens"
+	if status := requestRPC(sessionPath, b.client, false); status != http.StatusOK {
+		t.Errorf("cookie %s: %d", sessionPath, status)
+	}
+	const sharedPath = "/api/platform.v1.WorkspaceService/ListWorkspaces"
+	if _, ok := document.Paths[sharedPath]; !ok {
+		t.Fatalf("missing %s", sharedPath)
+	}
+	var shared struct {
+		Post struct {
+			Security []map[string][]string `json:"security"`
+		} `json:"post"`
+	}
+	if err := json.Unmarshal(document.Paths[sharedPath], &shared); err != nil {
+		t.Fatal(err)
+	}
+	if len(shared.Post.Security) != 2 {
+		t.Fatalf("shared security: %v", shared.Post.Security)
+	}
+	for _, tc := range []struct {
+		client *http.Client
+		bearer bool
+	}{{b.client, false}, {anonymous, true}} {
+		if status := requestRPC(sharedPath, tc.client, tc.bearer); status != http.StatusOK {
+			t.Errorf("shared auth bearer=%v: %d", tc.bearer, status)
+		}
+	}
+	backupURL := strings.NewReplacer("{workspace}", b.ws, "{app}", b.app, "{deployment}", "missing", "{backup}", "missing").Replace(backupPath)
+	backupResponse, err := b.client.Get(b.base + backupURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupResponse.Body.Close()
+	if backupResponse.StatusCode == http.StatusMethodNotAllowed {
+		t.Fatalf("backup route: %d", backupResponse.StatusCode)
+	}
+	tunnelURL := "/ws/workspaces/" + b.ws + "/apps/" + b.app + "/tunnel?port=5432&deployment=default&env=default&environment_id=missing"
+	tunnelResponse, err := b.client.Get(b.base + tunnelURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tunnelResponse.Body.Close()
+	if tunnelResponse.StatusCode == http.StatusMethodNotAllowed {
+		t.Fatalf("tunnel route: %d", tunnelResponse.StatusCode)
 	}
 	// 条件请求：If-None-Match 命中 ETag → 304。
 	request, _ := http.NewRequest(http.MethodGet, b.base+"/api/openapi.json", nil)

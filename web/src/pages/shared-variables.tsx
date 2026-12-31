@@ -82,7 +82,6 @@ function VariableFormDialog({
   const [consumerScopeMode, setConsumerScopeMode] = useState("ALL");
   const [allowedTargetIds, setAllowedTargetIds] = useState<string[]>([]);
   const [targetsTouched, setTargetsTouched] = useState(false);
-  const [valueTouched, setValueTouched] = useState(false);
   const [pending, setPending] = useState(false);
   const [formError, setFormError] = useState("");
 
@@ -92,7 +91,6 @@ function VariableFormDialog({
     if (open) {
       setValues({ name: variable?.name ?? "", value: variable && !variable.sensitive ? variable.value : "", description: variable?.description ?? "" });
       setTouched({});
-      setValueTouched(false);
       setEnvironmentId(variable?.environmentId || ALL_ENVIRONMENTS_VALUE);
       const editingSensitive = variable?.sensitive === true;
       setSensitive(editingSensitive);
@@ -130,7 +128,6 @@ function VariableFormDialog({
 
   const setValue = (id: string, value: string) => {
     setValues((prev) => ({ ...prev, [id]: value }));
-    if (id === "value") setValueTouched(true);
     if (touched[id]) setTouched((prev) => ({ ...prev, [id]: true }));
   };
   const markTouched = (id: string) => setTouched((prev) => ({ ...prev, [id]: true }));
@@ -175,7 +172,7 @@ function VariableFormDialog({
     try {
       const rawValue = values.value ?? "";
       // 敏感值 write-only：编辑时留空（value 未设置）保留已存值；填写即替换。
-      const value = valueRequired || valueTouched ? rawValue : undefined;
+      const value = editing && sensitive && rawValue === "" ? undefined : rawValue;
       await platform.sharedVariables.upsertSharedVariable({
         variableId: variable?.id ?? "",
         scopeType,

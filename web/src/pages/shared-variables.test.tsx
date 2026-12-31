@@ -307,7 +307,7 @@ describe("共享变量页面（实例级）", () => {
     expect(payload?.value).toBeUndefined();
   });
 
-  it.each(["  secret  ", "   "])("编辑敏感值时原样保留空格：%s", async (value) => {
+  it.each(["  secret  ", "   ", "new-secret"])("编辑敏感值时原样保留空格：%s", async (value) => {
     transport((name) => name === "ListSharedVariables" ? { variables: [variableRecord({ name: "SMTP_PASSWORD", sensitive: true, value: "", hasValue: true, consumerScopeMode: "SELECTED_WORKSPACES", allowedTargetIds: ["ws-a"] })] } : undefined);
     const upsert = vi.spyOn(platform.sharedVariables, "upsertSharedVariable").mockResolvedValue(create(UpsertSharedVariableResponseSchema, { variable: variableRecord() }));
     mountPage(<SharedVariablesPage scopeType="INSTANCE" />);
@@ -319,6 +319,22 @@ describe("共享变量页面（实例级）", () => {
     await user.click(within(dialog).getByRole("button", { name: "保存更改" }));
     await waitFor(() => expect(upsert).toHaveBeenCalledTimes(1));
     expect(upsert.mock.calls[0]?.[0].value).toBe(value);
+  });
+
+  it("编辑敏感变量输入后清空仍保留原值", async () => {
+    transport((name) => name === "ListSharedVariables" ? { variables: [variableRecord({ name: "SMTP_PASSWORD", sensitive: true, value: "", hasValue: true, consumerScopeMode: "SELECTED_WORKSPACES", allowedTargetIds: ["ws-a"] })] } : undefined);
+    const upsert = vi.spyOn(platform.sharedVariables, "upsertSharedVariable").mockResolvedValue(create(UpsertSharedVariableResponseSchema, { variable: variableRecord() }));
+    mountPage(<SharedVariablesPage scopeType="INSTANCE" />);
+    const user = userEvent.setup();
+    const row = (await screen.findByText("SMTP_PASSWORD")).closest("tr")!;
+    await user.click(within(row as HTMLElement).getByRole("button", { name: "编辑" }));
+    const dialog = screen.getByRole("dialog");
+    const input = within(dialog).getByLabelText("变量值");
+    await user.type(input, "temporary");
+    await user.clear(input);
+    await user.click(within(dialog).getByRole("button", { name: "保存更改" }));
+    await waitFor(() => expect(upsert).toHaveBeenCalledTimes(1));
+    expect(upsert.mock.calls[0]?.[0].value).toBeUndefined();
   });
 
   it("编辑非敏感变量回显明文值并可修改", async () => {
