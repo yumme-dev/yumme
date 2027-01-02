@@ -246,3 +246,52 @@ func TestHandleRejectionReportsRejectionAndKeepsStreamAlive(t *testing.T) {
 		t.Fatalf("next observation after resync must carry seq 4: %#v", pending)
 	}
 }
+
+func TestRetryLaterPreservesPendingEntryWithoutSealingDone(t *testing.T) {
+	reports := make(chan error, 4)
+	journal, err := OpenJournal(journalDirectory(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	client := &WorkerClient{config: WorkerConfig{NodeID: "node", WorkerID: "worker", Journal: journal, OnError: func(err error) { reports <- err }, MaxExecutions: 4}, active: map[string]bool{}}
+
+	if _, _, err := journal.begin("deployment:op-retry", "fp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "op-retry", Kind: "FAILED"}}}); err != nil {
+		t.Fatal(err)
+	}
+	client.handleRejection(&platformv1.WorkerRejection{Channel: "deployment", Code: "RETRY_LATER", ExecutionId: "op-retry", Seq: 1})
+	pending, err := journal.pending()
+	if err != nil || len(pending) != 1 || pending[0].GetDeploymentObservation().Seq != 1 {
+		t.Fatalf("RETRY_LATER must keep pending entry: %#v %v", pending, err)
+	}
+	if journal.state.Executions["deployment:op-retry"].Done {
+		t.Fatal("RETRY_LATER must not seal Done")
+	}
+
+	// Real business rejection discards the entry without sealing Done.
+	if _, _, err := journal.begin("deployment:op-reject", "fp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "op-reject", Kind: "FAILED"}}}); err != nil {
+		t.Fatal(err)
+	}
+	client.handleRejection(&platformv1.WorkerRejection{Channel: "deployment", Code: "REJECTED", ExecutionId: "op-reject", Seq: 1})
+	pending, err = journal.pending()
+	if err != nil || len(pending) != 1 || pending[0].GetDeploymentObservation().OperationId != "op-retry" {
+		t.Fatalf("REJECTED must discard only the rejected entry: %#v %v", pending, err)
+	}
+	if journal.state.Executions["deployment:op-reject"].Done {
+		t.Fatal("REJECTED must not seal Done")
+	}
+
+	// Non-terminal RECONCILING ack (from LOST) must not seal Done.
+	if err := journal.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: "op-retry", Seq: 1, State: "RECONCILING"}); err != nil {
+		t.Fatal(err)
+	}
+	if journal.state.Executions["deployment:op-retry"].Done {
+		t.Fatal("RECONCILING ack must not seal Done")
+	}
+}

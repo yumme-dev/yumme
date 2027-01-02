@@ -1,7 +1,9 @@
 package deployment
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
@@ -9,10 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/notification"
+	"github.com/yumme-dev/yumme/internal/domains/sharedvar"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
+	"github.com/yumme-dev/yumme/internal/lib/security"
 )
 
 type fakeCronTrigger struct {
@@ -635,12 +640,37 @@ func TestRecoveryCopiesFrozenEnvironmentAndPreservesFailure(t *testing.T) {
 				t.Fatalf("copy calls: %+v", probe.sources)
 			}
 			if fail {
-				var metadata string
-				if err := e.db.Raw("SELECT metadata::text FROM audit_events WHERE action = ? AND object_id = ?", "deployment.recovery.failed", two.Operation.ID).Scan(&metadata).Error; err != nil {
+				var row struct {
+					Result   string
+					Metadata string
+				}
+				if err := e.db.Raw("SELECT result, metadata::text AS metadata FROM audit_events WHERE action = ? AND object_id = ?", "deployment.recovery.failed", two.Operation.ID).Scan(&row).Error; err != nil {
 					t.Fatal(err)
 				}
-				if !strings.Contains(metadata, two.Release.ID) || !strings.Contains(metadata, "enqueue_failed") || strings.Contains(metadata, "private-recovery-secret") {
-					t.Fatalf("invalid recovery audit: %s", metadata)
+				if row.Result != "FAILED" {
+					t.Fatalf("recovery audit result = %q, want FAILED", row.Result)
+				}
+				if !strings.Contains(row.Metadata, two.Release.ID) || !strings.Contains(row.Metadata, "enqueue_failed") || strings.Contains(row.Metadata, "private-recovery-secret") {
+					t.Fatalf("invalid recovery audit: %s", row.Metadata)
+				}
+				access, err := authorization.NewAccess(e.db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				audits := audit.NewService(access)
+				failedPage, err := audits.ListFiltered(ctx, e.root, audit.ListFilter{WorkspaceID: "201", Action: "deployment.recovery.failed", Result: "FAILED"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(failedPage.Events) != 1 || failedPage.Events[0].ObjectID != two.Operation.ID || failedPage.Events[0].Result != "FAILED" {
+					t.Fatalf("expected FAILED audit in ListFiltered: %+v", failedPage.Events)
+				}
+				successPage, err := audits.ListFiltered(ctx, e.root, audit.ListFilter{WorkspaceID: "201", Action: "deployment.recovery.failed", Result: "SUCCESS"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(successPage.Events) != 0 {
+					t.Fatalf("expected 0 SUCCESS audits for recovery failure: %+v", successPage.Events)
 				}
 				var persisted operationRecord
 				if err := e.db.First(&persisted, "id = ?", two.Operation.ID).Error; err != nil || persisted.State != Failed {
@@ -781,5 +811,208 @@ func TestServedHookLifecycle(t *testing.T) {
 	}
 	if _, err := e.service.Rollback(ctx, e.root, "201", "301", RollbackInput{TargetReleaseID: d.Release.ID, Expected: expected(status(t, e), rev), ExpectedPolicyRevision: 1, IdempotencyKey: "served-rollback"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDispatchBudgetRejectsOversizeBeforeEnqueueAndAllowsNearBoundary(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	access, err := authorization.NewAccess(e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := security.NewSecretBox(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := sharedvar.NewService(e.db, access, box).WithSlotVariables(e.configs)
+	e.configs.WithSharedVariables(shared)
+	e.service.WithFrozenConfig(e.configs)
+
+	for i := 0; i < 5; i++ {
+		val := strings.Repeat("v", 60<<10)
+		if _, err := shared.Upsert(ctx, e.root, sharedvar.UpsertInput{
+			ScopeType: sharedvar.ScopeInstance,
+			Name:      fmt.Sprintf("SHARED_%d", i),
+			Value:     &val,
+		}); err != nil {
+			t.Fatalf("upsert shared var %d: %v", i, err)
+		}
+	}
+	part := strings.Repeat("a", 8<<10)
+	cmd := make([]string, 63)
+	args := make([]string, 128)
+	for i := range cmd {
+		cmd[i] = part
+	}
+	for i := range args {
+		args[i] = part
+	}
+	oversize := runtimeconfig.DefaultInput()
+	oversize.ExpectedRevision = 1
+	oversize.Type = runtimeconfig.TypeWorker
+	oversize.Port = 0
+	oversize.Probe = runtimeconfig.Probe{}
+	oversize.Domains = nil
+	oversize.ExtraPorts = nil
+	oversize.Confirmed = true
+	oversize.Command = cmd
+	oversize.Args = args
+	oversize.PreDeployHook = &runtimeconfig.PreDeployHook{Command: cmd, Args: args, TimeoutSeconds: 300}
+	oversize.Files = []runtimeconfig.FileInput{{Path: "/app/blob", Content: strings.Repeat("f", 800<<10)}}
+	savedOversize, err := e.configs.Save(ctx, e.root, "201", "301", oversize)
+	if err != nil {
+		t.Fatalf("save oversize worker config: %v", err)
+	}
+	if _, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{
+		ArtifactID:             e.artifact,
+		RuntimeConfigRevision:  savedOversize.Revision,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: savedOversize.Revision},
+		IdempotencyKey:         "oversize-deploy",
+	}); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for oversize dispatch, got %v", err)
+	}
+	st := status(t, e)
+	if st.ActiveOperationID != "" || st.Generation != 0 {
+		t.Fatalf("oversize deploy left dangling state: %+v", st)
+	}
+	var releaseCount int64
+	if err := e.db.Model(&releaseRecord{}).Where("application_id = ?", "301").Count(&releaseCount).Error; err != nil || releaseCount != 0 {
+		t.Fatalf("oversize deploy left release rows: count=%d err=%v", releaseCount, err)
+	}
+
+	// Trim the hook command/args so the full materialized payload sits near
+	// but strictly within the 3.5 MiB dispatch budget.
+	near := oversize
+	near.ExpectedRevision = savedOversize.Revision
+	near.PreDeployHook = &runtimeconfig.PreDeployHook{Command: cmd[:16], Args: args[:32], TimeoutSeconds: 300}
+	savedNear, err := e.configs.Save(ctx, e.root, "201", "301", near)
+	if err != nil {
+		t.Fatalf("save near-boundary config: %v", err)
+	}
+	deployed, err := e.service.CreateDeployment(ctx, e.root, "201", "301", CreateInput{
+		ArtifactID:             e.artifact,
+		RuntimeConfigRevision:  savedNear.Revision,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: savedNear.Revision},
+		IdempotencyKey:         "near-boundary-deploy",
+	})
+	if err != nil {
+		t.Fatalf("near-boundary deploy failed: %v", err)
+	}
+	if deployed.Operation.State != Queued {
+		t.Fatalf("expected QUEUED operation, got %+v", deployed.Operation)
+	}
+}
+
+func TestFailOversizeDispatchMarksTerminalWithoutAutoRecovery(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	one := create(t, e, "one")
+	finishHTTP(t, e, one)
+	mustExec(t, e.db, "UPDATE environments SET auto_recovery_enabled = TRUE WHERE is_default = TRUE")
+	in := createInput("two")
+	in.Expected = expected(status(t, e), 1)
+	two, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.service.FailOversizeDispatch(ctx, e.worker, two.Operation.ID, two.Operation.Generation); err != nil {
+		t.Fatalf("FailOversizeDispatch: %v", err)
+	}
+	// Repeating the call after terminal state is a safe idempotent no-op.
+	if err := e.service.FailOversizeDispatch(ctx, e.worker, two.Operation.ID, two.Operation.Generation); err != nil {
+		t.Fatalf("second FailOversizeDispatch: %v", err)
+	}
+	var op operationRecord
+	if err := e.db.First(&op, "id = ?", two.Operation.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if op.State != Failed || op.ErrorCode != "DISPATCH_PAYLOAD_TOO_LARGE" || op.FinishedAt == nil {
+		t.Fatalf("unexpected operation after oversize failure: %+v", op)
+	}
+	st := status(t, e)
+	if st.ActiveOperationID != "" || st.Generation != two.Operation.Generation || st.ServingReleaseID != one.Release.ID {
+		t.Fatalf("unexpected status (must clear active op and skip auto-recovery): %+v", st)
+	}
+	var row struct {
+		Result   string
+		Metadata string
+	}
+	if err := e.db.Raw("SELECT result, metadata::text AS metadata FROM audit_events WHERE action = ? AND object_id = ?", "application.deployment.failed", two.Operation.ID).Scan(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.Result != "FAILED" || !strings.Contains(row.Metadata, "DISPATCH_PAYLOAD_TOO_LARGE") {
+		t.Fatalf("unexpected audit row: %+v", row)
+	}
+}
+
+func TestRollbackEligibilityIncludesStartAndRestartThatServed(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		preempted bool
+		via       string
+	}{
+		{"first-deploy-failed-then-start", false, Start},
+		{"first-deploy-stopped-then-start", true, Start},
+		{"first-deploy-failed-then-restart", false, Restart},
+		{"first-deploy-stopped-then-restart", true, Restart},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setup(t)
+			ctx := context.Background()
+			r1 := create(t, e, "r1")
+			if tc.preempted {
+				stop, err := e.service.Stop(ctx, e.root, "201", "301", ChangeInput{Expected: expected(status(t, e), 1), IdempotencyKey: "preempt-stop"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ev := readyEvent(stop, 1)
+				ev.Kind = Stopped
+				ev.Replicas = 0
+				ev.ReadyReplicas = 0
+				ev.OldPodsGone = true
+				if _, err := e.service.ApplyObservation(ctx, e.worker, ev); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				ev := readyEvent(r1, 1)
+				ev.Kind = Failed
+				ev.ErrorCode = "IMAGE_PULL_FAILED"
+				if _, err := e.service.ApplyObservation(ctx, e.worker, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var served Result
+			var err error
+			if tc.via == Start {
+				served, err = e.service.Start(ctx, e.root, "201", "301", ChangeInput{Expected: expected(status(t, e), 1), IdempotencyKey: "recover-start"})
+			} else {
+				served, err = e.service.Restart(ctx, e.root, "201", "301", ChangeInput{Expected: expected(status(t, e), 1), IdempotencyKey: "recover-restart"})
+			}
+			if err != nil {
+				t.Fatalf("%s failed: %v", tc.via, err)
+			}
+			finishHTTP(t, e, served)
+			if status(t, e).ServingReleaseID != r1.Release.ID {
+				t.Fatalf("expected r1 serving after %s, got %+v", tc.via, status(t, e))
+			}
+
+			in := createInput("r2")
+			in.Expected = expected(status(t, e), 1)
+			r2, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finishHTTP(t, e, r2)
+
+			if _, err := e.service.Preview(ctx, e.root, "201", "301", CreateInput{Expected: expected(status(t, e), 1), ExpectedPolicyRevision: 1}, r1.Release.ID); err != nil {
+				t.Fatalf("preview rollback to r1 failed: %v", err)
+			}
+			if _, err := e.service.Rollback(ctx, e.root, "201", "301", RollbackInput{TargetReleaseID: r1.Release.ID, Expected: expected(status(t, e), 1), ExpectedPolicyRevision: 1, IdempotencyKey: "rollback-to-r1"}); err != nil {
+				t.Fatalf("rollback to r1 failed: %v", err)
+			}
+		})
 	}
 }

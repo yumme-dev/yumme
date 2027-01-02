@@ -499,6 +499,10 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 			state.DefaultDomain = placement.DefaultDomain
 		}
 		domains := releaseDomains(material.View, placement)
+		material.View.Domains = domains
+		if err = runtimeconfig.ValidateMaterialized(material); err != nil {
+			return invalid(err.Error())
+		}
 		if err = claimDomains(tx, ws, app, env.ID, slot.ID, deploy, placement.DefaultDomain, domains); err != nil {
 			return err
 		}

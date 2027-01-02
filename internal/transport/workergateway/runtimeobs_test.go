@@ -33,6 +33,9 @@ func (f *fakeRuntimeBackend) ApplyRuntimeMetric(_ context.Context, _ deployment.
 	f.metrics = append(f.metrics, value)
 	return deployment.Ack{Seq: value.CollectedAt.UnixMilli()}, nil
 }
+func (f *fakeRuntimeBackend) FailOversizeDispatch(context.Context, deployment.WorkerIdentity, string, int64) error {
+	return nil
+}
 
 func TestGatewayRoutesRuntimeMetricAndObservation(t *testing.T) {
 	backend := &fakeRuntimeBackend{}

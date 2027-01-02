@@ -26,7 +26,7 @@ func TraceID(ctx context.Context) string {
 // SQL NULL for system and worker events, and metadata defaults to an empty
 // JSON object.
 func Record(tx *gorm.DB, actorID, action, objectType, objectID string, workspaceID, applicationID *string) error {
-	return RecordWithMetadata(tx, actorID, action, objectType, objectID, workspaceID, applicationID, nil)
+	return RecordWithResult(tx, actorID, action, objectType, objectID, "SUCCESS", workspaceID, applicationID, nil)
 }
 
 // RecordWithMetadata writes one audit fact with additional public metadata in
@@ -35,12 +35,25 @@ func Record(tx *gorm.DB, actorID, action, objectType, objectID string, workspace
 // CHECK always holds. Metadata must not carry passwords, credentials, or raw
 // request bodies.
 func RecordWithMetadata(tx *gorm.DB, actorID, action, objectType, objectID string, workspaceID, applicationID *string, metadata map[string]any) error {
+	return RecordWithResult(tx, actorID, action, objectType, objectID, "SUCCESS", workspaceID, applicationID, metadata)
+}
+
+// RecordWithResult writes one audit fact with an explicit result string and
+// additional public metadata in the caller's transaction. An empty result
+// defaults to "SUCCESS", empty actorID becomes SQL NULL (system/worker events),
+// and nil metadata defaults to map[string]any{} so the JSONB object CHECK
+// always holds. Metadata must not carry passwords, credentials, or raw request
+// bodies.
+func RecordWithResult(tx *gorm.DB, actorID, action, objectType, objectID, result string, workspaceID, applicationID *string, metadata map[string]any) error {
+	if result == "" {
+		result = "SUCCESS"
+	}
 	if metadata == nil {
 		metadata = map[string]any{}
 	}
 	return tx.Create(&model.AuditEvent{
 		ActorID: actorID, Action: action, ObjectType: objectType, ObjectID: objectID,
-		WorkspaceID: workspaceID, ApplicationID: applicationID, Result: "SUCCESS",
+		WorkspaceID: workspaceID, ApplicationID: applicationID, Result: result,
 		Metadata: metadata, TraceID: TraceID(tx.Statement.Context),
 	}).Error
 }

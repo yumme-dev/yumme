@@ -163,9 +163,13 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		if err != nil {
 			return err
 		}
-		_, _, _, nodePlatform, err := s.placement(tx, workspaceID, applicationID, targetEnv, tgtDeploy, targetState, input.ExpectedPolicyRevision, material.View)
+		placement, _, _, nodePlatform, err := s.placement(tx, workspaceID, applicationID, targetEnv, tgtDeploy, targetState, input.ExpectedPolicyRevision, material.View)
 		if err != nil {
 			return err
+		}
+		material.View.Domains = releaseDomains(material.View, placement)
+		if err = runtimeconfig.ValidateMaterialized(material); err != nil {
+			return invalid(err.Error())
 		}
 		if sourceRelease.Platform != nodePlatform {
 			return fmt.Errorf("%w: 源发布平台 %s 与目标环境运行节点平台 %s 不一致", ErrArtifactInvalid, sourceRelease.Platform, nodePlatform)
@@ -287,6 +291,10 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			targetState.DefaultDomain = placement.DefaultDomain
 		}
 		domains := releaseDomains(material.View, placement)
+		material.View.Domains = domains
+		if err = runtimeconfig.ValidateMaterialized(material); err != nil {
+			return invalid(err.Error())
+		}
 		if err = claimDomains(tx, workspaceID, applicationID, targetEnv.ID, slot.ID, tgtDeploy, placement.DefaultDomain, domains); err != nil {
 			return err
 		}

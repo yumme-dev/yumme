@@ -890,13 +890,18 @@ func TestTunnelLateOutputDuringWorkerRelayTeardown(t *testing.T) {
 	defer gw.teardownWorkerRelay(first)
 
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	joined := false
 	tunnelOutputTestHook = func() { close(arrived); <-release }
 	go func() {
 		done <- gw.receive(ctx, s, &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_TunnelOutput{TunnelOutput: &platformv1.WorkerTunnelOutput{SessionId: first, Kind: tunnelKindFrame}}})
 	}()
 	defer func() {
-		close(release)
-		<-done
+		closeRelease()
+		if !joined {
+			<-done
+		}
 		tunnelOutputTestHook = nil
 	}()
 	select {
@@ -911,13 +916,12 @@ func TestTunnelLateOutputDuringWorkerRelayTeardown(t *testing.T) {
 	if !closed {
 		t.Fatal("relay was not closed")
 	}
-	close(release)
-	if err := <-done; err != nil {
+	closeRelease()
+	err := <-done
+	joined = true
+	if err != nil {
 		t.Fatalf("late output: %v", err)
 	}
-	// Keep the deferred cleanup safe after explicitly releasing and joining.
-	release = make(chan struct{})
-	done <- nil
 	tunnelOutputTestHook = nil
 	if err := gw.receive(ctx, s, &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Heartbeat{Heartbeat: &platformv1.WorkerHeartbeat{}}}); err != nil {
 		t.Fatalf("heartbeat after teardown: %v", err)

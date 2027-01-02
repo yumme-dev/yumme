@@ -551,6 +551,14 @@ func (c *WorkerClient) runOnce(parent context.Context) error {
 // and only wholesale resync prevents cascading conflicts. Reporting keeps the
 // stream alive.
 func (c *WorkerClient) handleRejection(rejection *platformv1.WorkerRejection) {
+	if rejection.Code == "RETRY_LATER" {
+		// The control plane asked to retry this exact sequence later (for
+		// example after a transient post-commit log store failure): keep the
+		// entry pending in the journal so retransmission replays the same seq
+		// and seals Done only after a terminal ack.
+		c.report(fmt.Errorf("worker暂缓重试: channel=%s code=%s execution=%s seq=%d", rejection.Channel, rejection.Code, rejection.ExecutionId, rejection.Seq))
+		return
+	}
 	if rejection.Code == "SEQUENCE_CONFLICT" && rejection.ExpectedNextSeq > 0 && rejection.Channel == "deployment" {
 		if err := c.config.Journal.resyncSequence(rejection.Channel, rejection.ExecutionId, rejection.ExpectedNextSeq); err != nil {
 			c.report(fmt.Errorf("worker序号重同步失败: %w", err))

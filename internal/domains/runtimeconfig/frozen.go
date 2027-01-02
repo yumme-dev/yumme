@@ -66,8 +66,20 @@ type releaseRecord struct {
 	DeploymentID          string  `gorm:"column:deployment_id"`
 	DeploymentName        string  `gorm:"column:deployment_name"`
 	RuntimeConfigRevision int64   `gorm:"column:runtime_config_revision"`
+	Domains               []byte  `gorm:"column:domains;type:jsonb"`
 	EncryptedResolvedEnv  *string `gorm:"column:encrypted_resolved_env"`
 	ResolvedEnvRefs       []byte  `gorm:"column:resolved_env_refs;type:jsonb"`
+}
+
+func releaseDomainsFromJSON(raw []byte) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var domains []string
+	if err := json.Unmarshal(raw, &domains); err != nil {
+		return nil
+	}
+	return domains
 }
 
 func (releaseRecord) TableName() string { return "application_releases" }
@@ -266,6 +278,9 @@ func (s *Service) resolveAndFreeze(tx *gorm.DB, principal *authorization.Princip
 	for name := range vars {
 		materialized.View.Variables = append(materialized.View.Variables, runtimeconfig.Variable{Name: name, Sensitive: sensitive[name]})
 	}
+	if domains := releaseDomainsFromJSON(release.Domains); len(domains) > 0 {
+		materialized.View.Domains = domains
+	}
 	if err := runtimeconfig.ValidateMaterialized(materialized); err != nil {
 		return runtimeconfig.Materialized{}, invalid(err.Error())
 	}
@@ -359,6 +374,18 @@ func (s *Service) CopyFrozenReleaseEnv(tx *gorm.DB, sourceReleaseID, targetRelea
 		return err
 	}
 	defer clear(plain)
+	materialized, err := s.readFrozenReleaseRecord(tx, source, plain)
+	if err != nil {
+		return err
+	}
+	if domains := releaseDomainsFromJSON(target.Domains); len(domains) > 0 {
+		materialized.View.Domains = domains
+	} else if domains := releaseDomainsFromJSON(source.Domains); len(domains) > 0 {
+		materialized.View.Domains = domains
+	}
+	if err := runtimeconfig.ValidateMaterialized(materialized); err != nil {
+		return invalid(err.Error())
+	}
 	ciphertext, err := s.box.EncryptField(plain, releaseResolvedEnvIdentity(parsed[1]))
 	if err != nil {
 		return err
@@ -399,6 +426,11 @@ func (s *Service) ReadFrozenReleaseEnv(tx *gorm.DB, releaseID int64) (runtimecon
 	if err != nil {
 		return runtimeconfig.Materialized{}, err
 	}
+	defer clear(plain)
+	return s.readFrozenReleaseRecord(tx, release, plain)
+}
+
+func (s *Service) readFrozenReleaseRecord(tx *gorm.DB, release releaseRecord, plain []byte) (runtimeconfig.Materialized, error) {
 	vars, sensitive, err := unmarshalFrozenPayload(plain)
 	if err != nil {
 		return runtimeconfig.Materialized{}, err

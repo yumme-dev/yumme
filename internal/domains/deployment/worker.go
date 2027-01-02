@@ -714,7 +714,7 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 				}
 				const errorClass = "enqueue_failed"
 				zap.L().Warn("auto recovery enqueue failed", zap.String("workspace_id", op.WorkspaceID), zap.String("application_id", op.ApplicationID), zap.String("operation_id", op.ID), zap.String("release_id", release.ID), zap.String("error_class", errorClass))
-				if auditErr := audit.RecordWithMetadata(tx, op.CreatedBy, "deployment.recovery.failed", "deployment_operation", op.ID, &op.WorkspaceID, &op.ApplicationID, map[string]any{"source_release_id": release.ID, "error_class": errorClass}); auditErr != nil {
+				if auditErr := audit.RecordWithResult(tx, op.CreatedBy, "deployment.recovery.failed", "deployment_operation", op.ID, "FAILED", &op.WorkspaceID, &op.ApplicationID, map[string]any{"source_release_id": release.ID, "error_class": errorClass}); auditErr != nil {
 					return auditErr
 				}
 			} else {
@@ -731,16 +731,79 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 		return ack, err
 	}
 	if emitCaptured {
-		// Post-commit stream write: a failure returns an error so the worker
-		// retries the whole delivery; the state facts above are already
-		// committed and the exact-seq duplicate replay re-emits the same entry
-		// (key-idempotent upsert) to repair the stream. VictoriaLogs latency
-		// therefore never holds application row locks.
-		if err := s.logs.WriteEvent(ctx, pendingEvent); err != nil {
-			return ack, err
+		// Post-commit stream write: a failure returns ErrPostCommitLogWrite so
+		// the worker keeps the entry pending and retries the exact same seq; the
+		// state facts above are already committed and the idempotent duplicate
+		// replay re-emits the same entry (key-idempotent upsert) to repair the
+		// stream. Metrics-only deployments (victoria.ErrNotConfigured) return
+		// the committed ack cleanly.
+		if err := s.logs.WriteEvent(ctx, pendingEvent); err != nil && !errors.Is(err, victoria.ErrNotConfigured) {
+			return ack, fmt.Errorf("%w: %v", ErrPostCommitLogWrite, err)
 		}
 	}
 	return ack, nil
+}
+
+// FailOversizeDispatch terminates an active operation whose materialized
+// dispatch envelope exceeded the worker stream message limit so it never
+// loops every dispatch interval blocking the slot. It intentionally does not
+// schedule auto-recovery.
+func (s *Service) FailOversizeDispatch(ctx context.Context, worker WorkerIdentity, opID string, generation int64) error {
+	if !store.ValidID(opID) || generation < 1 {
+		return authorization.ErrInvalid
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := authenticateWorker(tx, worker); err != nil {
+			return err
+		}
+		var target operationRecord
+		if err := tx.Select("id", "workspace_id", "application_id").First(&target, "id = ?", opID).Error; err != nil {
+			return missing(err)
+		}
+		if err := lockApplication(tx, target.WorkspaceID, target.ApplicationID); err != nil {
+			return err
+		}
+		var op operationRecord
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&op, "id = ? AND workspace_id = ? AND application_id = ?", opID, target.WorkspaceID, target.ApplicationID).Error; err != nil {
+			return missing(err)
+		}
+		if op.Generation != generation || !slices.Contains(model.ActiveDeploymentStates(), op.State) {
+			return nil
+		}
+		state, found, err := readStateByDeploymentID(tx, op.WorkspaceID, op.ApplicationID, op.DeploymentID)
+		if err != nil {
+			return err
+		}
+		if !found || state.DeploymentID != op.DeploymentID || state.Generation != generation || text(state.ActiveOperationID) != op.ID {
+			return nil
+		}
+		release, err := readRelease(tx, op.WorkspaceID, op.ApplicationID, op.ReleaseID)
+		if err != nil {
+			return err
+		}
+		if release.PlacementSnapshot.ClusterID != worker.ClusterID || release.PlacementSnapshot.WorkerID != worker.WorkerID {
+			return authorization.ErrDenied
+		}
+		var cluster clusterRecord
+		if err := tx.First(&cluster, "id = ?", worker.ClusterID).Error; err != nil {
+			return err
+		}
+		if cluster.ClusterUID != release.PlacementSnapshot.ClusterUID {
+			return authorization.ErrDenied
+		}
+		op.ErrorCode = "DISPATCH_PAYLOAD_TOO_LARGE"
+		if err := finishWithAudit(tx, &state, &op, Failed, "FAILED", map[string]any{
+			"error_code": op.ErrorCode,
+			"release_id": op.ReleaseID,
+		}); err != nil {
+			return err
+		}
+		state.ObservedState = "UNHEALTHY"
+		if state.ServingReleaseID != nil {
+			state.ObservedState = Unknown
+		}
+		return tx.Save(&state).Error
+	})
 }
 
 // observationReady requires Kubernetes evidence plus ServiceEndpoints for
@@ -808,6 +871,10 @@ func serve(state *stateRecord, op *operationRecord) {
 	state.ObservedState = "RUNNING"
 }
 func finish(tx *gorm.DB, state *stateRecord, op *operationRecord, result string) error {
+	return finishWithAudit(tx, state, op, result, "SUCCESS", nil)
+}
+
+func finishWithAudit(tx *gorm.DB, state *stateRecord, op *operationRecord, result, auditResult string, metadata map[string]any) error {
 	wasActive := slices.Contains(model.ActiveDeploymentStates(), op.State)
 	now := time.Now().UTC()
 	op.State = result
@@ -860,7 +927,7 @@ func finish(tx *gorm.DB, state *stateRecord, op *operationRecord, result string)
 			}
 		}
 	}
-	return audit.Record(tx, op.CreatedBy, "application.deployment."+stringLower(result), "deployment_operation", op.ID, &op.WorkspaceID, &op.ApplicationID)
+	return audit.RecordWithResult(tx, op.CreatedBy, "application.deployment."+stringLower(result), "deployment_operation", op.ID, auditResult, &op.WorkspaceID, &op.ApplicationID, metadata)
 }
 func stringLower(value string) string {
 	switch value {
@@ -897,6 +964,15 @@ func (s *Service) scheduleRecovery(tx *gorm.DB, state *stateRecord, failed opera
 		}
 		if err = copier.CopyFrozenReleaseEnv(tx, previous.ID, recovery.ID); err != nil {
 			return err
+		}
+	} else {
+		material, err := s.materializeForSlot(tx, recovery.WorkspaceID, recovery.ApplicationID, recovery.EnvironmentID, recovery.DeploymentName, recovery.RuntimeConfigRevision)
+		if err != nil {
+			return err
+		}
+		material.View.Domains = append([]string{}, recovery.Domains...)
+		if err = runtimeconfig.ValidateMaterialized(material); err != nil {
+			return invalid(err.Error())
 		}
 	}
 	idempAction := idempotencyAction(Recovery, recovery.DeploymentID)
