@@ -167,7 +167,7 @@ export function SystemStatusPage() {
             </p>
             {query.data?.observedAt && (
               <p className="mt-1 text-xs text-muted-foreground">
-                worker 最近上报于 <RelativeTime value={query.data.observedAt} />
+                worker 最近上报于 <RelativeTime value={query.data.observedAt} clampFuture />
               </p>
             )}
           </div>

@@ -10,12 +10,18 @@ export function formatBytes(value: number | bigint | undefined): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
-export function formatRelativeTime(value?: string): string {
+export type RelativeTimeOptions = {
+  // Clamp future clock skew to "刚刚" for past-only timestamps (e.g. last reported/observed).
+  clampFuture?: boolean;
+};
+
+export function formatRelativeTime(value?: string, options?: RelativeTimeOptions): string {
   if (!value) return "—";
   const parsed = Date.parse(value);
   if (!Number.isFinite(parsed)) return "—";
   const diffSec = Math.round((Date.now() - parsed) / 1000);
   if (diffSec < 0) {
+    if (options?.clampFuture) return "刚刚";
     const abs = Math.abs(diffSec);
     if (abs < 60) return `${abs} 秒后`;
     if (abs < 3600) return `${Math.floor(abs / 60)} 分钟后`;

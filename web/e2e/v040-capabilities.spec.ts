@@ -521,3 +521,198 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
     }
   }
 });
+
+test("cluster node metrics tooltips stay high-contrast in dark and light themes and clamp future clock skew", async ({ page }) => {
+  test.setTimeout(90_000);
+  test.skip(!username || !password, "Requires E2E admin credentials");
+
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  const cspViolations: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      const store = ((window as unknown as Record<string, string[]>).__cspViolations ??= []);
+      store.push(`${event.violatedDirective}: ${event.blockedURI}`);
+    });
+  });
+
+  // Return a realistic 5-point series ending at 21:04 local-equivalent UTC offset.
+  const baseMs = Date.parse("2026-12-30T13:04:00Z");
+  const samplePoints = [0, 1, 2, 3, 4].map((idx) => ({
+    cpuUtilization: 18 + idx * 9.5,
+    memoryUsedBytes: String((2 + idx * 0.5) * 1024 * 1024 * 1024),
+    memoryCapacityBytes: String(8 * 1024 * 1024 * 1024),
+    diskUsedBytes: String((20 + idx * 2) * 1024 * 1024 * 1024),
+    diskCapacityBytes: String(100 * 1024 * 1024 * 1024),
+    networkRxBytesPerSec: String((120 + idx * 45) * 1024),
+    networkTxBytesPerSec: String((60 + idx * 20) * 1024),
+    sampledAt: new Date(baseMs - (4 - idx) * 5 * 60_000).toISOString(),
+  }));
+
+  await page.route("**/api/platform.v1.InventoryService/ListClusters", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        clusters: [{ id: "c-metrics-1", name: "metrics-e2e-cluster", workerId: "w-metrics-1", status: "ACTIVE", capacity: 2, revision: "1" }],
+        nextCursor: "",
+      }),
+    });
+  });
+
+  await page.route("**/api/platform.v1.InventoryService/ListClusterMachines", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        // Simulate a 3-second ahead worker clock skew relative to the browser.
+        observedAt: new Date(Date.now() + 3_000).toISOString(),
+        machines: [
+          {
+            uid: "m-metrics-1",
+            name: "metrics-node-01",
+            os: "linux",
+            arch: "amd64",
+            kubeletVersion: "1.30.1",
+            ready: true,
+            schedulable: true,
+            cpuMillis: "4000",
+            memoryMib: "8192",
+            buildRole: "SHARED",
+            recommendedBuildConcurrency: 2,
+            effectiveBuildConcurrency: 2,
+            activeBuilds: 0,
+            buildkitReady: true,
+            usage: samplePoints[samplePoints.length - 1],
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route("**/api/platform.v1.InventoryService/GetClusterNodeMetrics", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ points: samplePoints }),
+    });
+  });
+
+  await page.goto("/login");
+  await page.getByLabel("用户名").fill(username!);
+  await page.getByLabel("密码", { exact: true }).fill(password!);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "你的工作空间" })).toBeVisible();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  for (const theme of ["dark", "light"] as const) {
+    await page.evaluate((nextTheme) => {
+      localStorage.setItem("yumme:theme", nextTheme);
+    }, theme);
+    await page.goto("/platform/clusters");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.getByText("节点监控趋势")).toBeVisible();
+    await expect(page.getByText("worker 刚刚上报")).toBeVisible();
+    await expect(page.getByText(/秒后/)).toHaveCount(0);
+
+    for (const panel of [
+      { key: "utilization", expectedUnit: "%" },
+      { key: "network", expectedUnit: "KB/s" },
+    ] as const) {
+      const chartContainer = page.locator(`[data-chart-panel="${panel.key}"] .recharts-wrapper`);
+      await expect(chartContainer).toBeVisible();
+      await chartContainer.scrollIntoViewIfNeeded();
+      const box = await chartContainer.boundingBox();
+      expect(box, `missing bounding box for ${panel.key} chart in ${theme}`).not.toBeNull();
+      // Sweep pointer across the plot area to reliably activate Recharts hover state.
+      await page.mouse.move(box!.x + box!.width * 0.35, box!.y + box!.height * 0.45, { steps: 3 });
+      await page.mouse.move(box!.x + box!.width * 0.55, box!.y + box!.height * 0.45, { steps: 5 });
+
+      const tooltip = page.locator(`[data-chart-panel="${panel.key}"] [data-slot="chart-tooltip-content"]`);
+      await expect(tooltip, `tooltip not visible for ${panel.key} in ${theme}`).toBeVisible();
+
+      const metrics = await tooltip.evaluate((el) => {
+        const parseRgba = (css: string): [number, number, number, number] => {
+          const match = css.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)/i);
+          if (!match) return [0, 0, 0, 1];
+          return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+        };
+        const compositeBg = (node: HTMLElement): [number, number, number] => {
+          const stack: [number, number, number, number][] = [];
+          let cur: HTMLElement | null = node;
+          while (cur) {
+            const c = parseRgba(getComputedStyle(cur).backgroundColor);
+            if (c[3] > 0) stack.push(c);
+            if (c[3] >= 0.999) break;
+            cur = cur.parentElement;
+          }
+          let r = 255;
+          let g = 255;
+          let b = 255;
+          for (let i = stack.length - 1; i >= 0; i -= 1) {
+            const [sr, sg, sb, sa] = stack[i]!;
+            r = sr * sa + r * (1 - sa);
+            g = sg * sa + g * (1 - sa);
+            b = sb * sa + b * (1 - sa);
+          }
+          return [Math.round(r), Math.round(g), Math.round(b)];
+        };
+        const luminance = ([r, g, b]: [number, number, number]): number => {
+          const chan = (v: number) => {
+            const s = v / 255;
+            return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+          };
+          return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b);
+        };
+        const contrastRatio = (l1: number, l2: number) =>
+          (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+
+        const bg = compositeBg(el as HTMLElement);
+        const bgLum = luminance(bg);
+
+        const titleEl = Array.from(el.querySelectorAll("div, p, span")).find((node) =>
+          /^\d{2}:\d{2}$/.test((node.textContent ?? "").trim()),
+        ) as HTMLElement | undefined;
+        const fgRgba = parseRgba(getComputedStyle(titleEl ?? el).color);
+        const fgRgb: [number, number, number] = [Math.round(fgRgba[0]), Math.round(fgRgba[1]), Math.round(fgRgba[2])];
+        const fgLum = luminance(fgRgb);
+
+        return {
+          text: (el.textContent ?? "").trim(),
+          titleText: (titleEl?.textContent ?? "").trim(),
+          bgCss: `rgb(${bg.join(", ")})`,
+          fgCss: `rgb(${fgRgb.join(", ")})`,
+          bgLuminance: bgLum,
+          fgLuminance: fgLum,
+          contrast: contrastRatio(fgLum, bgLum),
+        };
+      });
+
+      console.log(
+        `[tooltip-contrast] theme=${theme} panel=${panel.key} title=${metrics.titleText} bg=${metrics.bgCss} (L=${metrics.bgLuminance.toFixed(4)}) fg=${metrics.fgCss} (L=${metrics.fgLuminance.toFixed(4)}) contrast=${metrics.contrast.toFixed(2)}:1`,
+      );
+      expect(metrics.titleText).toMatch(/^\d{2}:\d{2}$/);
+      expect(metrics.text).toContain(panel.expectedUnit);
+      if (theme === "dark") {
+        expect(metrics.bgLuminance, `dark tooltip background too bright: ${JSON.stringify(metrics)}`).toBeLessThan(0.2);
+      } else {
+        expect(metrics.bgLuminance, `light tooltip background too dark: ${JSON.stringify(metrics)}`).toBeGreaterThan(0.8);
+      }
+      expect(metrics.contrast, `tooltip WCAG contrast below 4.5:1: ${JSON.stringify(metrics)}`).toBeGreaterThanOrEqual(4.5);
+    }
+
+    await expectCleanResponsiveLayout(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const violations = await page.evaluate(() => ((window as unknown as Record<string, string[]>).__cspViolations ?? []));
+    cspViolations.push(...violations);
+  }
+
+  expect(pageErrors, `page errors: ${pageErrors.join("; ")}`).toEqual([]);
+  expect(consoleErrors, `console errors: ${consoleErrors.join("; ")}`).toEqual([]);
+  expect(cspViolations, `CSP violations: ${cspViolations.join("; ")}`).toEqual([]);
+});

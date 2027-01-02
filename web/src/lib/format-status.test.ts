@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { entityInitial, formatBytes, shortValue, suggestSlug } from "./format";
+import { describe, expect, it, vi } from "vitest";
+import { entityInitial, formatBytes, formatRelativeTime, shortValue, suggestSlug } from "./format";
 import {
   auditActionLabel,
   auditResultMeta,
@@ -27,6 +27,33 @@ describe("格式化与状态词典工具", () => {
     expect(shortValue("short", 6, 4)).toBe("short");
     expect(entityInitial("demo")).toBe("D");
     expect(entityInitial("核心业务")).toBe("核");
+  });
+
+  it("formatRelativeTime 支持仅对过去时间类字段钳制未来时钟偏移，不影响到期倒计时", () => {
+    const base = Date.parse("2026-12-30T13:04:00Z");
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(base);
+    try {
+      const plus3s = new Date(base + 3_000).toISOString();
+      const plus45s = new Date(base + 45_000).toISOString();
+      const minus5s = new Date(base - 5_000).toISOString();
+      const minus30s = new Date(base - 30_000).toISOString();
+      const minus5m = new Date(base - 5 * 60_000).toISOString();
+
+      // Past-only timestamps (e.g. worker last reported) clamp future skew to "刚刚".
+      expect(formatRelativeTime(plus3s, { clampFuture: true })).toBe("刚刚");
+      expect(formatRelativeTime(plus45s, { clampFuture: true })).toBe("刚刚");
+      expect(formatRelativeTime(minus5s, { clampFuture: true })).toBe("刚刚");
+      expect(formatRelativeTime(minus30s, { clampFuture: true })).toBe("30 秒前");
+      expect(formatRelativeTime(minus5m, { clampFuture: true })).toBe("5 分钟前");
+
+      // Default mode preserves genuine future countdown strings for expiry / next run.
+      expect(formatRelativeTime(plus3s)).toBe("3 秒后");
+      expect(formatRelativeTime(plus45s)).toBe("45 秒后");
+      expect(formatRelativeTime(minus30s)).toBe("30 秒前");
+      expect(formatRelativeTime(minus5m)).toBe("5 分钟前");
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it("状态词典为所有主状态提供中文标签与语义色阶，未知值原样回退", () => {
