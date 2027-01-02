@@ -106,23 +106,31 @@ import { TooltipProvider } from "../components/ui/tooltip";
 
 describe("deployment restart visibility", () => {
   it.each([["CRONJOB", false], ["HTTP", true], [undefined, true]])(
-    "renders the active restart for %s: %s and preserves inactive restart", async (runtimeType, activeVisible) => {
+    "renders only the active deployment and sets restart visibility for %s: %s", async (runtimeType, activeVisible) => {
       vi.spyOn(workspaceHooks, "useApplication").mockReturnValue(create(ApplicationSchema, { id: "a1", workspaceId: "w1", name: "app", capabilities: ["deployment:write"] }));
       const deployments = [
         create(ApplicationDeploymentSchema, { slug: "default", name: "Primary", servingReleaseId: "r1", observedState: "RUNNING" }),
         create(ApplicationDeploymentSchema, { slug: "other", name: "Secondary", servingReleaseId: "r2", observedState: "RUNNING" }),
       ];
       const noop = () => {};
-      const root = createRootRoute({ component: () => <DeploymentsPodTable deployments={deployments} activeDeploymentName="default" activeRuntimeType={runtimeType} onSelectDeployment={noop} activePods={[]} activePodsQuery={{ refetch: noop }} podColorMap={new Map()} focusedPodName="" activeWorkbenchTab="metrics" onOpenLogs={noop} onOpenMetrics={noop} onOpenTerminal={noop} onOpenEvents={noop} onOpenDetail={noop} onOpenRestartPod={noop} onDeploymentAction={noop} /> });
-      const instance = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ["/"] }) });
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-      client.setQueryData(sessionOptions.queryKey, create(GetSessionResponseSchema, { user: { id: "u1", username: "admin", status: "ACTIVE" } }));
-      vi.spyOn(window, "scrollTo").mockImplementation(() => {});
-      render(<QueryClientProvider client={client}><SessionContext.Provider value={create(UserSchema, { id: "u1", username: "admin", status: "ACTIVE" })}><TooltipProvider><RouterProvider router={instance} /></TooltipProvider></SessionContext.Provider></QueryClientProvider>);
+      const renderFor = (activeSlug: string) => {
+        const root = createRootRoute({ component: () => <DeploymentsPodTable deployments={deployments} activeDeploymentName={activeSlug} activeRuntimeType={runtimeType} activePods={[]} activePodsQuery={{ refetch: noop }} podColorMap={new Map()} focusedPodName="" activeWorkbenchTab="metrics" onOpenLogs={noop} onOpenMetrics={noop} onOpenTerminal={noop} onOpenEvents={noop} onOpenDetail={noop} onOpenRestartPod={noop} onDeploymentAction={noop} /> });
+        const instance = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ["/"] }) });
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+        client.setQueryData(sessionOptions.queryKey, create(GetSessionResponseSchema, { user: { id: "u1", username: "admin", status: "ACTIVE" } }));
+        vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+        return render(<QueryClientProvider client={client}><SessionContext.Provider value={create(UserSchema, { id: "u1", username: "admin", status: "ACTIVE" })}><TooltipProvider><RouterProvider router={instance} /></TooltipProvider></SessionContext.Provider></QueryClientProvider>);
+      };
+      const first = renderFor("default");
       const activeRow = (await screen.findByText("Primary")).closest("tr")!;
-      const otherRow = screen.getByText("Secondary").closest("tr")!;
+      expect(screen.queryByText("Secondary")).toBeNull();
       expect(Boolean(within(activeRow).queryByRole("button", { name: "重启" }))).toBe(activeVisible);
-      expect(within(otherRow).getByRole("button", { name: "重启" })).toBeTruthy();
+      first.unmount();
+
+      renderFor("other");
+      const otherRow = (await screen.findByText("Secondary")).closest("tr")!;
+      expect(screen.queryByText("Primary")).toBeNull();
+      expect(Boolean(within(otherRow).queryByRole("button", { name: "重启" }))).toBe(activeVisible);
     },
   );
 });

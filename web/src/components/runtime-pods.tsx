@@ -31,6 +31,7 @@ import {
   useApplicationEnvironment,
 } from "../pages/workspaces";
 import { can, errorMessage, formatTime, platform } from "../lib/platform";
+import { formatRelativeTime } from "../lib/format";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import {
   filterRuntimePods,
@@ -271,13 +272,38 @@ type DeploymentTableRowModel = {
   isVirtual: boolean;
 };
 
-// Expandable deployments table with nested per-deployment pod sub-tables.
-// Single deployments auto-expand; additional deployments fetch pod lists lazily only when expanded.
+// Past-only relative time for "last observed": clamps minor future clock skew to "刚刚"
+// while keeping the exact timestamp in the tooltip and dateTime attribute.
+function ObservedRelativeTime({
+  value,
+  fallback = "尚无样本",
+}: {
+  value?: string;
+  fallback?: string;
+}) {
+  const parsed = value ? Date.parse(value) : Number.NaN;
+  if (!value || !Number.isFinite(parsed)) {
+    return <span className="tabular-nums text-muted-foreground">{fallback}</span>;
+  }
+  const rel = parsed > Date.now() ? "刚刚" : formatRelativeTime(value);
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <time dateTime={value} className="whitespace-nowrap tabular-nums">
+          {rel}
+        </time>
+      </TooltipTrigger>
+      <TooltipContent className="tabular-nums">{formatTime(value)}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+// Single-deployment expandable card scoped strictly to the top context bar's active slot.
+// Switching deployment slot resets the expanded state so the target slot's pod table opens immediately.
 export function DeploymentsPodTable({
   deployments,
   activeDeploymentName,
   activeRuntimeType,
-  onSelectDeployment,
   activeStatus,
   activeStatusPending,
   activePods,
@@ -300,7 +326,6 @@ export function DeploymentsPodTable({
   deployments: readonly ApplicationDeployment[];
   activeDeploymentName: string;
   activeRuntimeType?: string;
-  onSelectDeployment: (slug: string) => void;
   activeStatus?: RuntimeStatus;
   activeStatusPending?: boolean;
   activePods: readonly RuntimePod[];
@@ -324,276 +349,172 @@ export function DeploymentsPodTable({
   const { activeEnvironment } = useApplicationEnvironment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const resolvedActiveSlug = activeDeploymentName || "default";
-  const [search, setSearch] = useState("");
-  // Keep explicit user toggles so changing active deployment only expands slots not manually collapsed.
-  const [expandedSlugs, setExpandedSlugs] = useState<Record<string, boolean>>(() => ({
-    [resolvedActiveSlug]: true,
-  }));
-  const [manuallyCollapsed, setManuallyCollapsed] = useState<Record<string, boolean>>({});
+  // Track manual collapse scoped to the current slug so switching slots immediately renders expanded.
+  const [collapseState, setCollapseState] = useState<{ slug: string; collapsed: boolean } | null>(null);
+  const expanded = !(collapseState && collapseState.slug === resolvedActiveSlug && collapseState.collapsed);
 
   useEffect(() => {
-    if (manuallyCollapsed[resolvedActiveSlug]) return;
-    setExpandedSlugs((prev) => (prev[resolvedActiveSlug] ? prev : { ...prev, [resolvedActiveSlug]: true }));
-  }, [resolvedActiveSlug, manuallyCollapsed]);
+    setCollapseState((prev) => (prev && prev.slug !== resolvedActiveSlug ? null : prev));
+  }, [resolvedActiveSlug]);
 
   useEffect(() => {
     if (!expandActiveSignal) return;
-    setManuallyCollapsed((prev) => {
-      if (!prev[resolvedActiveSlug]) return prev;
-      const next = { ...prev };
-      delete next[resolvedActiveSlug];
-      return next;
-    });
-    setExpandedSlugs((prev) => (prev[resolvedActiveSlug] ? prev : { ...prev, [resolvedActiveSlug]: true }));
-  }, [expandActiveSignal, resolvedActiveSlug]);
+    setCollapseState(null);
+  }, [expandActiveSignal]);
 
-  function toggleRow(slug: string) {
-    setExpandedSlugs((prev) => {
-      const nextExpanded = !prev[slug];
-      setManuallyCollapsed((collapsed) => {
-        if (nextExpanded) {
-          if (!collapsed[slug]) return collapsed;
-          const copy = { ...collapsed };
-          delete copy[slug];
-          return copy;
-        }
-        return { ...collapsed, [slug]: true };
-      });
-      return { ...prev, [slug]: nextExpanded };
-    });
+  function toggleRow() {
+    setCollapseState({ slug: resolvedActiveSlug, collapsed: expanded });
   }
 
-  const rows = useMemo<DeploymentTableRowModel[]>(() => {
-    if (deployments.length === 0) {
-      return [
-        {
-          slug: resolvedActiveSlug,
-          name: resolvedActiveSlug === "default" ? "默认部署" : resolvedActiveSlug,
-          clusterName: activeClusterName || "",
-          observedState: activeStatus?.observedState ?? "",
-          desiredState: activeStatus?.desiredState ?? "",
-          servingReleaseId: servingReleaseId || activeStatus?.servingReleaseId || "",
-          desiredReplicas: activeStatus?.desiredReplicas ?? 0,
-          readyReplicas: activeStatus?.readyReplicas ?? 0,
-          configRevision: activeStatus?.servingConfigRevision ?? 0n,
-          servingConfigRevision: activeStatus?.servingConfigRevision ?? 0n,
-          lastObservedAt: activeStatus?.lastObservedAt ?? "",
-          updatedAt: "",
-          generation: activeStatus?.generation ?? 0n,
-          observedGeneration: activeStatus?.observedGeneration ?? 0n,
-          isVirtual: true,
-        },
-      ];
-    }
-    return deployments.map((item) => {
-      const isActive = item.slug === resolvedActiveSlug;
+  const row = useMemo<DeploymentTableRowModel>(() => {
+    const activeItem = deployments.find((item) => item.slug === resolvedActiveSlug);
+    if (!activeItem) {
       return {
-        slug: item.slug,
-        name: item.name || item.slug,
-        clusterName: (isActive && activeClusterName) || item.clusterName || "",
-        observedState: (isActive && activeStatus?.observedState) || item.observedState || "",
-        desiredState: isActive ? (activeStatus?.desiredState ?? "") : "",
-        servingReleaseId: (isActive && (servingReleaseId || activeStatus?.servingReleaseId)) || item.servingReleaseId || "",
-        desiredReplicas: isActive && activeStatus ? activeStatus.desiredReplicas : item.desiredReplicas,
-        readyReplicas: isActive && activeStatus ? activeStatus.readyReplicas : item.readyReplicas,
-        configRevision: item.latestConfigRevision,
-        servingConfigRevision: isActive && activeStatus ? activeStatus.servingConfigRevision : 0n,
-        lastObservedAt: isActive ? (activeStatus?.lastObservedAt ?? "") : "",
-        updatedAt: item.updatedAt,
-        generation: isActive ? (activeStatus?.generation ?? 0n) : 0n,
-        observedGeneration: isActive ? (activeStatus?.observedGeneration ?? 0n) : 0n,
-        isVirtual: false,
+        slug: resolvedActiveSlug,
+        name: resolvedActiveSlug === "default" ? "默认部署" : resolvedActiveSlug,
+        clusterName: activeClusterName || "",
+        observedState: activeStatus?.observedState ?? "",
+        desiredState: activeStatus?.desiredState ?? "",
+        servingReleaseId: servingReleaseId || activeStatus?.servingReleaseId || "",
+        desiredReplicas: activeStatus?.desiredReplicas ?? 0,
+        readyReplicas: activeStatus?.readyReplicas ?? 0,
+        configRevision: activeStatus?.servingConfigRevision ?? 0n,
+        servingConfigRevision: activeStatus?.servingConfigRevision ?? 0n,
+        lastObservedAt: activeStatus?.lastObservedAt ?? "",
+        updatedAt: "",
+        generation: activeStatus?.generation ?? 0n,
+        observedGeneration: activeStatus?.observedGeneration ?? 0n,
+        isVirtual: true,
       };
-    });
+    }
+    return {
+      slug: activeItem.slug,
+      name: activeItem.name || activeItem.slug,
+      clusterName: activeClusterName || activeItem.clusterName || "",
+      observedState: activeStatus?.observedState || activeItem.observedState || "",
+      desiredState: activeStatus?.desiredState ?? "",
+      servingReleaseId: servingReleaseId || activeStatus?.servingReleaseId || activeItem.servingReleaseId || "",
+      desiredReplicas: activeStatus ? activeStatus.desiredReplicas : activeItem.desiredReplicas,
+      readyReplicas: activeStatus ? activeStatus.readyReplicas : activeItem.readyReplicas,
+      configRevision: activeItem.latestConfigRevision,
+      servingConfigRevision: activeStatus ? activeStatus.servingConfigRevision : 0n,
+      lastObservedAt: activeStatus?.lastObservedAt ?? "",
+      updatedAt: activeItem.updatedAt,
+      generation: activeStatus?.generation ?? 0n,
+      observedGeneration: activeStatus?.observedGeneration ?? 0n,
+      isVirtual: false,
+    };
   }, [deployments, resolvedActiveSlug, activeClusterName, activeStatus, servingReleaseId]);
 
-  const term = search.trim().toLocaleLowerCase();
-  const visibleRows = useMemo(() => {
-    if (!term) return rows;
-    return rows.filter(
-      (row) =>
-        row.name.toLocaleLowerCase().includes(term) ||
-        row.slug.toLocaleLowerCase().includes(term) ||
-        row.clusterName.toLocaleLowerCase().includes(term),
-    );
-  }, [rows, term]);
+  const hasServing = Boolean(row.servingReleaseId) || (row.observedState !== "" && row.observedState !== "NOT_DEPLOYED");
+  const canStart = can(app, "runtime:write") && hasServing && row.observedState === "STOPPED";
+  const canStop =
+    can(app, "runtime:write") &&
+    hasServing &&
+    row.observedState !== "STOPPED" &&
+    row.observedState !== "NOT_DEPLOYED";
+  const canRestart =
+    can(app, "deployment:write") &&
+    hasServing &&
+    row.observedState !== "STOPPED" &&
+    row.observedState !== "NOT_DEPLOYED";
+  const startReason = !hasServing
+    ? "尚未部署，请先部署新版本"
+    : row.observedState !== "STOPPED"
+      ? "应用未处于停止状态，无需启动"
+      : undefined;
+  const restartReason = !hasServing
+    ? "尚未部署，请先部署新版本"
+    : row.observedState === "STOPPED"
+      ? "应用已停止，请先启动"
+      : undefined;
+  const stopReason = !hasServing
+    ? "尚未部署，无运行中的实例可停止"
+    : row.observedState === "STOPPED"
+      ? "应用已处于停止状态"
+      : undefined;
+  const linkSearch = contextSearchParams(activeEnvironment, row.slug) as never;
+  const outOfSync = row.observedGeneration !== row.generation && row.generation > 0n;
 
   return (
     <section className="section space-y-3" aria-label="部署与运行实例">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="section-title">部署与运行实例</h2>
-            {rows.length > 1 && (
-              <Badge variant="outline" className="tabular-nums">
-                {rows.length} 个部署
-              </Badge>
-            )}
-          </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            展开部署查看运行实例；点击实例操作直接联动下方监控、日志与终端。
-          </p>
-        </div>
-        {rows.length > 1 && (
-          <div className="relative min-w-0 w-full sm:w-56">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              type="search"
-              aria-label="筛选部署名称或集群"
-              placeholder="搜索部署名或集群"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              className="h-8 pl-8 pr-8 text-xs [&::-webkit-search-cancel-button]:hidden"
-            />
-            {search && (
-              <button
-                type="button"
-                aria-label="清空部署筛选"
-                onClick={() => setSearch("")}
-                className="absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <X className="size-3.5" />
-              </button>
-            )}
-          </div>
-        )}
+      <div className="min-w-0">
+        <h2 className="section-title">部署与运行实例</h2>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          展开部署查看运行实例；点击实例操作直接联动下方监控、日志与终端。
+        </p>
       </div>
 
-      {visibleRows.length === 0 ? (
-        <Empty title="没有匹配的部署" description="调整搜索关键词后再试。">
-          <Button type="button" variant="outline" size="sm" onClick={() => setSearch("")}>
-            重置
-          </Button>
-        </Empty>
-      ) : (
-        <div className="min-w-0 overflow-hidden rounded-lg border">
-          <Table aria-label="部署列表">
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-10" aria-label="展开状态" />
-                <TableHead className="whitespace-nowrap">部署名称</TableHead>
-                <TableHead className="whitespace-nowrap">部署集群</TableHead>
-                <TableHead className="whitespace-nowrap">实例数</TableHead>
-                <TableHead className="whitespace-nowrap">状态</TableHead>
-                <TableHead className="whitespace-nowrap">服务版本 / 配置</TableHead>
-                <TableHead className="whitespace-nowrap">最后观测</TableHead>
-                <TableHead className="whitespace-nowrap text-right">操作</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {visibleRows.map((row) => {
-                const isActive = row.slug === resolvedActiveSlug;
-                const expanded = Boolean(expandedSlugs[row.slug]);
-                const hasServing = Boolean(row.servingReleaseId) || (row.observedState !== "" && row.observedState !== "NOT_DEPLOYED");
-                const canStart = can(app, "runtime:write") && hasServing && row.observedState === "STOPPED";
-                const canStop =
-                  can(app, "runtime:write") &&
-                  hasServing &&
-                  row.observedState !== "STOPPED" &&
-                  row.observedState !== "NOT_DEPLOYED";
-                const canRestart =
-                  can(app, "deployment:write") &&
-                  hasServing &&
-                  row.observedState !== "STOPPED" &&
-                  row.observedState !== "NOT_DEPLOYED";
-                const startReason = !hasServing
-                  ? "尚未部署，请先部署新版本"
-                  : row.observedState !== "STOPPED"
-                    ? "应用未处于停止状态，无需启动"
-                    : undefined;
-                const restartReason = !hasServing
-                  ? "尚未部署，请先部署新版本"
-                  : row.observedState === "STOPPED"
-                    ? "应用已停止，请先启动"
-                    : undefined;
-                const stopReason = !hasServing
-                  ? "尚未部署，无运行中的实例可停止"
-                  : row.observedState === "STOPPED"
-                    ? "应用已处于停止状态"
-                    : undefined;
-                const linkSearch = contextSearchParams(activeEnvironment, row.slug) as never;
-                const outOfSync = isActive && row.observedGeneration !== row.generation && row.generation > 0n;
-
-                return (
-                  <DeploymentRowGroup
-                    key={row.slug}
-                    row={row}
-                    isActive={isActive}
-                    showActiveBadge={rows.length > 1}
-                    expanded={expanded}
-                    outOfSync={outOfSync}
-                    onToggle={() => toggleRow(row.slug)}
-                    onSelect={() => {
-                      if (!isActive) onSelectDeployment(row.slug);
-                    }}
-                    canStart={canStart}
-                    canStop={canStop}
-                    canRestart={canRestart}
-                    startReason={startReason}
-                    stopReason={stopReason}
-                    restartReason={restartReason}
-                    canWriteRuntime={can(app, "runtime:write")}
-                    canWriteDeploy={can(app, "deployment:write") && !(isActive && activeRuntimeType === "CRONJOB")}
-                    canReadConfig={can(app, "config:read")}
-                    canReadDeploy={can(app, "deployment:read")}
-                    workspaceSlug={workspaceSlug}
-                    applicationSlug={app.name}
-                    linkSearch={linkSearch}
-                    onDeploymentAction={onDeploymentAction}
-                  >
-                    {isActive ? (
-                      <DeploymentPodsSubPanel
-                        deploymentSlug={row.slug}
-                        isActiveDeployment
-                        status={activeStatus}
-                        statusPending={activeStatusPending}
-                        pods={activePods}
-                        podsQuery={activePodsQuery}
-                        clusterName={row.clusterName}
-                        servingReleaseId={servingReleaseId || activeStatus?.servingReleaseId}
-                        desiredReleaseId={desiredReleaseId}
-                        podColorMap={podColorMap}
-                        focusedPodName={focusedPodName}
-                        activeWorkbenchTab={activeWorkbenchTab}
-                        onOpenLogs={onOpenLogs}
-                        onOpenMetrics={onOpenMetrics}
-                        onOpenTerminal={onOpenTerminal}
-                        onOpenEvents={onOpenEvents}
-                        onOpenDetail={onOpenDetail}
-                        onOpenRestartPod={onOpenRestartPod}
-                      />
-                    ) : (
-                      <LazyDeploymentPodsSubPanel
-                        deploymentSlug={row.slug}
-                        fallbackClusterName={row.clusterName}
-                        activeWorkbenchTab={activeWorkbenchTab}
-                        onOpenLogs={onOpenLogs}
-                        onOpenMetrics={onOpenMetrics}
-                        onOpenTerminal={onOpenTerminal}
-                        onOpenEvents={onOpenEvents}
-                        onOpenDetail={onOpenDetail}
-                        onOpenRestartPod={onOpenRestartPod}
-                      />
-                    )}
-                  </DeploymentRowGroup>
-                );
-              })}
-            </TableBody>
-          </Table>
-        </div>
-      )}
+      <div className="min-w-0 overflow-hidden rounded-lg border">
+        <Table aria-label="部署列表">
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-10" aria-label="展开状态" />
+              <TableHead className="whitespace-nowrap">部署名称</TableHead>
+              <TableHead className="whitespace-nowrap">部署集群</TableHead>
+              <TableHead className="whitespace-nowrap">实例数</TableHead>
+              <TableHead className="whitespace-nowrap">状态</TableHead>
+              <TableHead className="whitespace-nowrap">服务版本 / 配置</TableHead>
+              <TableHead className="whitespace-nowrap">最后观测</TableHead>
+              <TableHead className="whitespace-nowrap text-right">操作</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <DeploymentRowGroup
+              key={row.slug}
+              row={row}
+              expanded={expanded}
+              outOfSync={outOfSync}
+              onToggle={toggleRow}
+              canStart={canStart}
+              canStop={canStop}
+              canRestart={canRestart}
+              startReason={startReason}
+              stopReason={stopReason}
+              restartReason={restartReason}
+              canWriteRuntime={can(app, "runtime:write")}
+              canWriteDeploy={can(app, "deployment:write") && activeRuntimeType !== "CRONJOB"}
+              canReadConfig={can(app, "config:read")}
+              canReadDeploy={can(app, "deployment:read")}
+              workspaceSlug={workspaceSlug}
+              applicationSlug={app.name}
+              linkSearch={linkSearch}
+              onDeploymentAction={onDeploymentAction}
+            >
+              <DeploymentPodsSubPanel
+                key={row.slug}
+                deploymentSlug={row.slug}
+                isActiveDeployment
+                status={activeStatus}
+                statusPending={activeStatusPending}
+                pods={activePods}
+                podsQuery={activePodsQuery}
+                clusterName={row.clusterName}
+                servingReleaseId={servingReleaseId || activeStatus?.servingReleaseId}
+                desiredReleaseId={desiredReleaseId}
+                podColorMap={podColorMap}
+                focusedPodName={focusedPodName}
+                activeWorkbenchTab={activeWorkbenchTab}
+                onOpenLogs={onOpenLogs}
+                onOpenMetrics={onOpenMetrics}
+                onOpenTerminal={onOpenTerminal}
+                onOpenEvents={onOpenEvents}
+                onOpenDetail={onOpenDetail}
+                onOpenRestartPod={onOpenRestartPod}
+              />
+            </DeploymentRowGroup>
+          </TableBody>
+        </Table>
+      </div>
     </section>
   );
 }
 
 function DeploymentRowGroup({
   row,
-  isActive,
-  showActiveBadge,
   expanded,
   outOfSync,
   onToggle,
-  onSelect,
   canStart,
   canStop,
   canRestart,
@@ -611,12 +532,9 @@ function DeploymentRowGroup({
   children,
 }: {
   row: DeploymentTableRowModel;
-  isActive: boolean;
-  showActiveBadge: boolean;
   expanded: boolean;
   outOfSync: boolean;
   onToggle: () => void;
-  onSelect: () => void;
   canStart: boolean;
   canStop: boolean;
   canRestart: boolean;
@@ -635,10 +553,7 @@ function DeploymentRowGroup({
 }) {
   return (
     <>
-      <TableRow
-        data-state={isActive && showActiveBadge ? "selected" : undefined}
-        className={isActive && showActiveBadge ? "bg-brand-soft/25" : undefined}
-      >
+      <TableRow>
         <TableCell className="w-10 pr-0">
           <Tooltip>
             <TooltipTrigger asChild>
@@ -663,25 +578,10 @@ function DeploymentRowGroup({
         </TableCell>
         <TableCell className="min-w-[8.5rem] whitespace-nowrap">
           <div className="flex flex-wrap items-center gap-1.5">
-            {showActiveBadge && !isActive ? (
-              <button
-                type="button"
-                onClick={onSelect}
-                className="text-left font-medium text-foreground underline-offset-2 hover:text-primary hover:underline"
-              >
-                {row.name}
-              </button>
-            ) : (
-              <span className="font-medium text-foreground">{row.name}</span>
-            )}
+            <span className="font-medium text-foreground">{row.name}</span>
             <Badge variant="outline" className="font-mono text-[10px]">
               {row.slug}
             </Badge>
-            {showActiveBadge && isActive && (
-              <Badge variant="secondary" className="text-[10px]">
-                当前观测
-              </Badge>
-            )}
           </div>
         </TableCell>
         <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
@@ -735,7 +635,7 @@ function DeploymentRowGroup({
           </div>
         </TableCell>
         <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-          <RelativeTime value={row.lastObservedAt || row.updatedAt} fallback="尚无样本" />
+          <ObservedRelativeTime value={row.lastObservedAt || row.updatedAt} fallback="尚无样本" />
         </TableCell>
         <TableCell className="whitespace-nowrap text-right">
           <div className="flex flex-nowrap items-center justify-end gap-1 whitespace-nowrap">
@@ -869,76 +769,6 @@ function DeploymentRowGroup({
         </TableRow>
       )}
     </>
-  );
-}
-
-// Lazily loads pod and status data only while a non-active deployment row is expanded.
-function LazyDeploymentPodsSubPanel({
-  deploymentSlug,
-  fallbackClusterName,
-  activeWorkbenchTab,
-  onOpenLogs,
-  onOpenMetrics,
-  onOpenTerminal,
-  onOpenEvents,
-  onOpenDetail,
-  onOpenRestartPod,
-}: {
-  deploymentSlug: string;
-  fallbackClusterName: string;
-  activeWorkbenchTab: WorkbenchTab;
-  onOpenLogs: (deploymentSlug: string, podName: string) => void;
-  onOpenMetrics: (deploymentSlug: string, podUid: string) => void;
-  onOpenTerminal: (deploymentSlug: string, podName: string) => void;
-  onOpenEvents: (deploymentSlug: string, pod: RuntimePod) => void;
-  onOpenDetail: (deploymentSlug: string, pod: RuntimePod) => void;
-  onOpenRestartPod: (deploymentSlug: string, pod: RuntimePod, singleReplicaRisk: boolean) => void;
-}) {
-  const app = useApplication();
-  const { activeEnvironmentId } = useApplicationEnvironment();
-  const statusQuery = useRPC(
-    DeploymentService.method.getRuntimeStatus,
-    {
-      workspaceId: app.workspaceId,
-      applicationId: app.id,
-      environmentId: activeEnvironmentId,
-      deploymentName: deploymentSlug,
-    },
-    { enabled: can(app, "runtime:read") },
-  );
-  const statusData = statusQuery.data?.status;
-  const podsQuery = useRPC(
-    DeploymentService.method.listRuntimePods,
-    {
-      workspaceId: app.workspaceId,
-      applicationId: app.id,
-      environmentId: activeEnvironmentId,
-      deploymentName: deploymentSlug,
-    },
-    { enabled: can(app, "runtime:read") && isRuntimeActive(statusData) },
-  );
-
-  return (
-    <DeploymentPodsSubPanel
-      deploymentSlug={deploymentSlug}
-      isActiveDeployment={false}
-      status={statusData}
-      statusPending={statusQuery.isPending}
-      pods={podsQuery.data?.pods ?? []}
-      podsQuery={podsQuery}
-      clusterName={podsQuery.data?.clusterName || fallbackClusterName}
-      servingReleaseId={podsQuery.data?.servingReleaseId || statusData?.servingReleaseId}
-      desiredReleaseId={podsQuery.data?.desiredReleaseId}
-      podColorMap={new Map()}
-      focusedPodName=""
-      activeWorkbenchTab={activeWorkbenchTab}
-      onOpenLogs={onOpenLogs}
-      onOpenMetrics={onOpenMetrics}
-      onOpenTerminal={onOpenTerminal}
-      onOpenEvents={onOpenEvents}
-      onOpenDetail={onOpenDetail}
-      onOpenRestartPod={onOpenRestartPod}
-    />
   );
 }
 

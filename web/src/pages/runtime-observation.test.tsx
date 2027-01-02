@@ -436,7 +436,7 @@ describe("部署展开 Pod 表格与筛选", () => {
     expect(document.body.textContent).not.toContain("命名空间");
   });
 
-  it("多部署仅对已展开的非当前部署懒加载 Pod 列表", async () => {
+  it("多部署仅渲染顶部已选部署实例，切换后默认展开对应 Pod 列表", async () => {
     const user = userEvent.setup();
     const defaultDep = create(ApplicationDeploymentSchema, {
       id: "dep-1",
@@ -453,53 +453,114 @@ describe("部署展开 Pod 表格与筛选", () => {
       readyReplicas: 1,
       servingReleaseId: "rel-1",
     });
-    const canaryDep = create(ApplicationDeploymentSchema, {
+    const tttDep = create(ApplicationDeploymentSchema, {
       id: "dep-2",
       workspaceId: "w1",
       applicationId: "a1",
       environmentId: "env-1",
       environmentSlug: "prod",
       clusterId: "c2",
-      clusterName: "canary-k3s",
-      slug: "canary",
-      name: "金丝雀",
+      clusterName: "ttt-k3s",
+      slug: "ttt",
+      name: "ttt",
       observedState: "RUNNING",
       desiredReplicas: 1,
       readyReplicas: 1,
       servingReleaseId: "rel-2",
     });
-    const calls = mount({
-      ...baseHandlers("RUNNING", { desiredReplicas: 1, readyReplicas: 1 }),
-      ListApplicationEnvironments: () =>
-        create(ListApplicationEnvironmentsResponseSchema, {
-          environments: [
-            {
-              environmentId: "env-1",
-              environmentSlug: "prod",
-              environmentName: "生产环境",
+    const calls = mount(
+      {
+        ...baseHandlers("RUNNING", { desiredReplicas: 1, readyReplicas: 1 }),
+        GetApplication: () =>
+          create(GetApplicationResponseSchema, {
+            application: {
+              id: "a1",
+              workspaceId: "w1",
+              name: "a1",
               status: "ACTIVE",
-              isDefault: true,
+              revision: 3n,
+              capabilities: ["application:read", "deployment:read", "runtime:read", "logs:read"],
             },
-          ],
-        }),
-      ListApplicationDeployments: () => create(ListApplicationDeploymentsResponseSchema, { deployments: [defaultDep, canaryDep] }),
-      ListRuntimePods: (message) =>
-        create(ListRuntimePodsResponseSchema, {
-          pods: [
-            message.deploymentName === "canary"
-              ? makePod("canary-pod-0", { podIp: "10.42.9.9" })
-              : makePod("default-pod-0", { podIp: "10.42.0.1" }),
-          ],
+          }),
+        ListApplicationEnvironments: () =>
+          create(ListApplicationEnvironmentsResponseSchema, {
+            environments: [
+              {
+                environmentId: "env-1",
+                environmentSlug: "prod",
+                environmentName: "生产环境",
+                status: "ACTIVE",
+                isDefault: true,
+              },
+            ],
+          }),
+        ListApplicationDeployments: () => create(ListApplicationDeploymentsResponseSchema, { deployments: [defaultDep, tttDep] }),
+        ListRuntimePods: (message) =>
+          create(ListRuntimePodsResponseSchema, {
+            pods: [
+              message.deploymentName === "ttt"
+                ? makePod("ttt-pod-0", { podIp: "10.42.9.9" })
+                : makePod("default-pod-0", { podIp: "10.42.0.1" }),
+            ],
+          }),
+      },
+      "/w/w1/apps/a1/deployments?deployment=ttt",
+    );
+
+    const deployTable = await screen.findByRole("table", { name: "部署列表" });
+    expect(within(deployTable).getAllByText("ttt")).toHaveLength(2);
+    expect(within(deployTable).queryByText("默认部署")).toBeNull();
+    expect(screen.queryByText("2 个部署")).toBeNull();
+    expect(screen.queryByPlaceholderText("搜索部署名或集群")).toBeNull();
+    expect(screen.queryByText("当前观测")).toBeNull();
+    expect(await screen.findByText("ttt-pod-0")).toBeTruthy();
+    expect(screen.queryByText("default-pod-0")).toBeNull();
+    expect(deployTable.querySelectorAll(":scope > tbody > tr")).toHaveLength(2);
+    expect(calls.ListRuntimePods?.some((m) => m.deploymentName === "default")).toBe(false);
+
+    // Collapse ttt, then switch back to default via the top switcher; default must auto-expand.
+    await user.click(screen.getByRole("button", { name: "收起 Pod 实例" }));
+    expect(screen.queryByRole("table", { name: "运行实例列表" })).toBeNull();
+
+    const switcher = screen.getByRole("combobox", { name: "切换部署实例" });
+    await user.click(switcher);
+    await user.click(await screen.findByRole("option", { name: /默认部署 \(default\)/ }));
+
+    expect(await screen.findByText("default-pod-0")).toBeTruthy();
+    expect(within(deployTable).getByText("默认部署")).toBeTruthy();
+    expect(within(deployTable).queryByText("ttt")).toBeNull();
+    expect(screen.queryByText("ttt-pod-0")).toBeNull();
+    expect(deployTable.querySelectorAll(":scope > tbody > tr")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "收起 Pod 实例" })).toBeTruthy();
+  });
+
+  it("最后观测时间略微超前于当前时间时显示刚刚而非秒后", async () => {
+    const futureObservedAt = new Date(Date.now() + 3000).toISOString();
+    mount({
+      ...baseHandlers("RUNNING", { desiredReplicas: 1, readyReplicas: 1 }),
+      GetRuntimeStatus: () =>
+        create(GetRuntimeStatusResponseSchema, {
+          status: {
+            workspaceId: "w1",
+            applicationId: "a1",
+            generation: 2n,
+            desiredState: "RUN",
+            observedState: "RUNNING",
+            servingReleaseId: "rel-1",
+            observedGeneration: 2n,
+            desiredReplicas: 1,
+            readyReplicas: 1,
+            lastObservedAt: futureObservedAt,
+          },
         }),
     });
 
-    expect(await screen.findByText("default-pod-0")).toBeTruthy();
-    expect(calls.ListRuntimePods?.some((m) => m.deploymentName === "canary")).toBe(false);
-
-    const canaryRow = screen.getByRole("button", { name: "金丝雀" }).closest("tr") as HTMLElement;
-    await user.click(within(canaryRow).getByRole("button", { name: "展开 Pod 实例" }));
-    expect(await screen.findByText("canary-pod-0")).toBeTruthy();
-    expect(calls.ListRuntimePods?.some((m) => m.deploymentName === "canary")).toBe(true);
+    const deployTable = await screen.findByRole("table", { name: "部署列表" });
+    await waitFor(() => {
+      const timeEl = deployTable.querySelector(`time[datetime="${futureObservedAt}"]`);
+      expect(timeEl?.textContent).toBe("刚刚");
+    });
+    expect(deployTable.textContent).not.toContain("秒后");
   });
 
   it("实例表格搜索框按名称/IP 过滤并支持状态与可用区筛选及重置", async () => {
@@ -1233,7 +1294,7 @@ describe("Pod ↔ 监控 ↔ 日志 ↔ 终端强联动", () => {
     expect(calls.ListRuntimePods?.length).toBeGreaterThan(0);
   });
 
-  it("跨部署展开 canary 点击 Pod 日志后保留目标 deployment 与 podName", async () => {
+  it("切换至 canary 部署后默认展开并保留目标 deployment 与 podName", async () => {
     const user = userEvent.setup();
     const defaultDep = create(ApplicationDeploymentSchema, {
       id: "dep-1",
@@ -1274,7 +1335,7 @@ describe("Pod ↔ 监控 ↔ 日志 ↔ 终端强联动", () => {
           application: {
             id: "a1",
             workspaceId: "w1",
-            name: "应用",
+            name: "a1",
             status: "ACTIVE",
             revision: 3n,
             capabilities: ["application:read", "deployment:read", "deployment:write", "runtime:read", "logs:read"],
@@ -1316,8 +1377,9 @@ describe("Pod ↔ 监控 ↔ 日志 ↔ 终端强联动", () => {
         }),
     });
 
-    const canaryRow = (await screen.findByRole("button", { name: "金丝雀" })).closest("tr") as HTMLElement;
-    await user.click(within(canaryRow).getByRole("button", { name: "展开 Pod 实例" }));
+    const switcher = await screen.findByRole("combobox", { name: "切换部署实例" });
+    await user.click(switcher);
+    await user.click(await screen.findByRole("option", { name: /金丝雀 \(canary\)/ }));
     const canaryPodRow = (await screen.findByText("canary-pod-1")).closest("tr") as HTMLElement;
     await user.click(within(canaryPodRow).getByRole("button", { name: "日志" }));
 
