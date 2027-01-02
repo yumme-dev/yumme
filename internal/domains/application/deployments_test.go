@@ -976,3 +976,54 @@ func TestBackupDeletionUnblocksApplicationAndStorage(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupDeletionUnblocksDeploymentSlot(t *testing.T) {
+	for _, state := range []string{"SUCCEEDED", "FAILED"} {
+		t.Run(state, func(t *testing.T) {
+			db, apps, root, _ := fixture(t)
+			ctx := context.Background()
+			_, dev, _ := setupEnvironments(t, db, root)
+			app, err := apps.Create(ctx, root, spaceAID, application.CreateInput{Name: "slot-backup-guard", IdempotencyKey: "slot-backup-guard"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := apps.EnableEnvironment(ctx, root, spaceAID, app.ID, "dev"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := apps.CreateDeployment(ctx, root, spaceAID, app.ID, application.CreateDeploymentInput{EnvironmentID: dev.ID, Slug: "worker", Name: "worker"}); err != nil {
+				t.Fatal(err)
+			}
+			deployment := testkit.DeploymentID(t, db, app.ID, dev.ID, "worker")
+			key, err := security.GenerateKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			box, err := security.NewSecretBox(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			storages := storage.NewService(db, apps.Access, box, nil, nil, storage.BuiltinInfo{})
+			target, err := storages.Create(ctx, root, storage.CreateInput{Name: "slot-backup-target", Provider: "RUSTFS", Endpoint: "https://storage.example.com", Bucket: "test-bucket", AccessKey: "access-key", SecretKey: "secret-key"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var id string
+			if err := db.Raw(`INSERT INTO database_backups (workspace_id, application_id, environment_id, deployment_id, cluster_id, engine, state, storage_target_id) VALUES (?, ?, ?, ?, ?, 'POSTGRES', ?, ?) RETURNING id`, spaceAID, app.ID, dev.ID, deployment, dev.DefaultClusterID, state, target.ID).Scan(&id).Error; err != nil {
+				t.Fatal(err)
+			}
+			backups, err := backup.NewService(backup.Config{DB: db, Access: apps.Access, Box: box, Catalog: catalog.NewService(db, apps.Access)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := apps.DeleteDeployment(ctx, root, spaceAID, app.ID, dev.ID, "worker", false); !errors.Is(err, authorization.ErrConflict) {
+				t.Fatalf("deployment deletion with backup: %v", err)
+			}
+			if err := backups.DeleteBackup(ctx, root, spaceAID, app.ID, deployment, id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := apps.DeleteDeployment(ctx, root, spaceAID, app.ID, dev.ID, "worker", false); err != nil {
+				t.Fatalf("deployment deletion after backup removal: %v", err)
+			}
+		})
+	}
+}

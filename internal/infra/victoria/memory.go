@@ -27,14 +27,14 @@ const defaultMemoryCap = 10000
 // content is last-writer-wins). When a kind grows beyond its cap, the oldest
 // entries are trimmed.
 type MemoryStore struct {
-	mu             sync.RWMutex
-	maxPerKind     int
-	buildLogs      []BuildLogEntry
-	events         []EventEntry
-	metrics        []RuntimeMetricSample
-	nodeMetrics    map[nodeMetricKey]*nodeMetricSeries
-	nodeMetricFlat []NodeMetricSample
-	smallNodeCap   bool
+	mu              sync.RWMutex
+	maxPerKind      int
+	buildLogs       []BuildLogEntry
+	events          []EventEntry
+	metrics         []RuntimeMetricSample
+	nodeMetrics     map[nodeMetricKey]*nodeMetricSeries
+	nodeMetricFlat  []NodeMetricSample
+	explicitNodeCap bool
 }
 
 const nodeMetricMaxNodes = 512
@@ -58,11 +58,11 @@ type rollupBucket struct {
 // NewMemoryStore returns an empty MemoryStore. A non-positive
 // maxEntriesPerKind falls back to defaultMemoryCap (10000) entries per kind.
 func NewMemoryStore(maxEntriesPerKind int) *MemoryStore {
-	small := maxEntriesPerKind > 0 && maxEntriesPerKind < nodeMetricRawCapacity
+	explicit := maxEntriesPerKind > 0
 	if maxEntriesPerKind <= 0 {
 		maxEntriesPerKind = defaultMemoryCap
 	}
-	return &MemoryStore{maxPerKind: maxEntriesPerKind, smallNodeCap: small}
+	return &MemoryStore{maxPerKind: maxEntriesPerKind, explicitNodeCap: explicit}
 }
 
 // trim keeps at most max recent entries, dropping the oldest ones. The
@@ -345,7 +345,7 @@ func (s *MemoryStore) WriteNodeMetric(_ context.Context, samples ...NodeMetricSa
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.smallNodeCap {
+	if s.explicitNodeCap {
 		for _, sample := range samples {
 			found := false
 			for i := range s.nodeMetricFlat {
@@ -404,7 +404,13 @@ func (s *MemoryStore) WriteNodeMetric(_ context.Context, samples ...NodeMetricSa
 			old, ok := series.rollups[bucket]
 			if !ok {
 				old.first = sample
-			} else if !sample.SampledAt.After(old.first.SampledAt) {
+			} else if sample.SampledAt.Before(old.first.SampledAt) {
+				if !old.hasLast {
+					old.last = old.first
+					old.hasLast = true
+				}
+				old.first = sample
+			} else if sample.SampledAt.Equal(old.first.SampledAt) {
 				old.first = sample
 			} else if !old.hasLast || !sample.SampledAt.Before(old.last.SampledAt) {
 				old.last = sample
@@ -440,7 +446,7 @@ func (s *MemoryStore) QueryNodeMetrics(_ context.Context, q NodeMetricQuery) ([]
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]NodeMetricSample, 0)
-	if s.smallNodeCap {
+	if s.explicitNodeCap {
 		for _, sample := range s.nodeMetricFlat {
 			if sample.ClusterID == q.ClusterID && (q.MachineName == "" || sample.MachineName == q.MachineName) && (q.Since.IsZero() || !sample.SampledAt.Before(q.Since)) && (q.Until.IsZero() || !sample.SampledAt.After(q.Until)) {
 				out = append(out, sample)
