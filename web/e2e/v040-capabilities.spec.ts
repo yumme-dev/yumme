@@ -279,19 +279,19 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
 
   // Create a workspace and app to render the real DeploymentsPodTable with expanded pod row.
   await page.goto("/platform/workspaces");
-  await page.getByRole("button", { name: "创建工作空间" }).first().click();
+  await page.getByRole("button", { name: "创建空间" }).first().click();
   let dialog = page.getByRole("dialog");
-  await dialog.getByLabel("空间名称").fill(`Geo WS ${suffix}`);
+  await dialog.getByLabel("工作空间名称").fill(`Geo WS ${suffix}`);
   await dialog.getByLabel("空间标识").fill(wsSlug);
-  await dialog.getByRole("button", { name: "创建空间" }).click();
-  await expect(dialog).toBeHidden();
+  await dialog.getByRole("button", { name: "创建工作空间" }).click();
+  await expect(dialog).toHaveCount(0, { timeout: 10000 });
 
   await page.goto(`/w/${wsSlug}/apps`);
   await page.getByRole("button", { name: "创建应用" }).first().click();
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("应用名称").fill(appName);
-  await dialog.getByRole("button", { name: "创建应用" }).click();
-  await expect(page).toHaveURL(new RegExp(`/w/${wsSlug}/apps/${appName}`));
+  await dialog.getByRole("button", { name: "创建并配置" }).click();
+  await page.waitForURL(/\/deployments\/runtime-config$/, { timeout: 15000 });
 
   await page.route("**/api/platform.v1.DeploymentService/GetRuntimeStatus", async (route) => {
     await route.fulfill({
