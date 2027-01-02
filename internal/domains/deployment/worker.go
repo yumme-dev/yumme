@@ -341,9 +341,11 @@ func (s *Service) claimResume(ctx context.Context, tx *gorm.DB, worker WorkerIde
 }
 
 func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, event Observation) (Ack, error) {
-	if event.Generation < 1 || event.Seq < 1 || event.CollectedAt.IsZero() || event.CollectedAt.After(time.Now().Add(30*time.Second)) || time.Since(event.CollectedAt) > 5*time.Minute || len(event.DeploymentUID) > 256 || len(event.PodUID) > 256 || len(event.ClusterUID) > 256 || len(event.HookJobUID) > 256 || event.Replicas < 0 || event.ReadyReplicas < 0 || event.Replicas > 1000 || event.ReadyReplicas > 1000 {
+	now := s.currentTime()
+	if event.Generation < 1 || event.Seq < 1 || event.CollectedAt.IsZero() || event.CollectedAt.After(now.Add(30*time.Second)) || len(event.DeploymentUID) > 256 || len(event.PodUID) > 256 || len(event.ClusterUID) > 256 || len(event.HookJobUID) > 256 || event.Replicas < 0 || event.ReadyReplicas < 0 || event.Replicas > 1000 || event.ReadyReplicas > 1000 {
 		return Ack{}, authorization.ErrInvalid
 	}
+	expired := now.Sub(event.CollectedAt) > 5*time.Minute
 	switch event.HookPhase {
 	case "", HookPhasePrepared, HookPhaseRunning, HookPhaseSucceeded, HookPhaseFailed:
 	default:
@@ -424,24 +426,24 @@ func (s *Service) ApplyObservation(ctx context.Context, worker WorkerIdentity, e
 		}
 		// Deduplication lives on the operation row itself (event_seq +
 		// last_event_hash); the runtime_observations table is gone from the
-		// schema. Same seq with the same payload hash is an
-		// idempotent ack, same seq with drifted content asks the worker to
-		// resync, strictly older seqs replay the stored ack unchanged.
+		// schema. Exact-seq matching-hash replays remain accepted even after
+		// the 5-minute freshness window so post-commit log outages can repair
+		// VictoriaLogs and deliver the committed terminal ack.
+		if event.Seq == op.EventSeq && op.LastEventHash == hash {
+			ack = Ack{Seq: event.Seq, Duplicate: true, State: op.State}
+			if err := captureEvent(); err != nil {
+				return err
+			}
+			return nil
+		}
+		if expired {
+			return authorization.ErrInvalid
+		}
 		if event.Seq <= op.EventSeq {
 			if event.Seq == op.EventSeq && op.LastEventHash != hash {
 				return &SequenceConflictError{ExpectedNextSeq: op.EventSeq + 1}
 			}
 			ack = Ack{Seq: event.Seq, Duplicate: true, State: op.State}
-			if event.Seq == op.EventSeq {
-				// The accepted delivery committed its state earlier; its
-				// post-commit stream write may have failed, so the replayed
-				// event re-emits the same entry below to repair the stream
-				// (WriteEvent is key-idempotent). Strictly older seqs keep the
-				// plain duplicate ack.
-				if err := captureEvent(); err != nil {
-					return err
-				}
-			}
 			return nil
 		}
 		monitoring := op.State == Succeeded && state.ActiveOperationID == nil

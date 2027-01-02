@@ -226,6 +226,13 @@ type FrozenEnvCopier interface {
 	CopyFrozenReleaseEnv(tx *gorm.DB, sourceReleaseID, targetReleaseID string) error
 }
 
+// FrozenEnvPreviewer performs read-only resolution, decryption, and budget
+// validation of release environments without writing database rows.
+type FrozenEnvPreviewer interface {
+	PreviewResolvedReleaseEnv(tx *gorm.DB, p authorization.Principal, workspaceID, applicationID, envID, deploymentSlug string, revision int64, domains []string) (runtimeconfig.Materialized, error)
+	PreviewCopiedReleaseEnv(tx *gorm.DB, sourceReleaseID string, targetDomains []string) (runtimeconfig.Materialized, error)
+}
+
 // CronTriggerRequest carries the resolved cluster and workload identity for
 // triggering one CRONJOB slot on demand.
 type CronTriggerRequest struct {

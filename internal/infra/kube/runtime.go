@@ -228,7 +228,11 @@ func validateMaterialized(c RuntimeChange, m runtimeconfig.Materialized) error {
 	// re-enforces the 1..16 bounds and the read-write-once volume exclusivity
 	// (fail closed) even when the control plane validation regresses. The
 	// pre-deploy hook and cron schedule ride along for the same reason.
-	input := runtimeconfig.Input{Type: v.Type, Port: v.Port, Probe: v.Probe, Command: slices.Clone(v.Command), Args: slices.Clone(v.Args), Volumes: slices.Clone(v.Volumes), Domains: slices.Clone(v.Domains), ExtraPorts: slices.Clone(v.ExtraPorts), PreDeployHook: v.PreDeployHook, Cron: v.Cron, Resources: v.Resources, Replicas: v.Replicas, Confirmed: v.Confirmed}
+	// Pass nil Domains into user-input validation (capped at MaxUserDomains=10)
+	// and validate the materialized release domain list separately so HTTP
+	// releases with 10 distinct custom domains plus 1 platform default domain
+	// (11 total) pass fail-closed parity checks.
+	input := runtimeconfig.Input{Type: v.Type, Port: v.Port, Probe: v.Probe, Command: slices.Clone(v.Command), Args: slices.Clone(v.Args), Volumes: slices.Clone(v.Volumes), Domains: nil, ExtraPorts: slices.Clone(v.ExtraPorts), PreDeployHook: v.PreDeployHook, Cron: v.Cron, Resources: v.Resources, Replicas: v.Replicas, Confirmed: v.Confirmed}
 	if len(m.Variables) != len(v.Variables) || len(m.Files) != len(v.Files) {
 		return fmt.Errorf("%w: materialized字段数量不一致", ErrInvalid)
 	}
@@ -248,6 +252,9 @@ func validateMaterialized(c RuntimeChange, m runtimeconfig.Materialized) error {
 	}
 	if _, err := runtimeconfig.Validate(input); err != nil {
 		return err
+	}
+	if err := runtimeconfig.ValidateReleaseDomains(v.Type, v.Domains); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	// The frozen release replica count must agree with the materialized view
 	// whenever the command carries one; disagreement means a stale or mixed

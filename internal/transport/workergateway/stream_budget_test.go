@@ -788,3 +788,303 @@ func (*scaleTerminalBackend) ApplyRuntimeMetric(context.Context, deployment.Work
 func (*scaleTerminalBackend) FailOversizeDispatch(context.Context, deployment.WorkerIdentity, string, int64) error {
 	return nil
 }
+
+func TestPostCommitLogWriteFailureOverFiveMinutesReplayAndCompaction(t *testing.T) {
+	pair := setupRelayPair(t)
+	access, principal := seedCronService(t, pair)
+	ctx := context.Background()
+	if err := pair.db.Exec("DELETE FROM application_runtime_states WHERE application_id=301").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := pair.db.Exec("DELETE FROM application_releases WHERE id=7001").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := pair.db.Exec("UPDATE clusters SET cluster_uid=?,os='linux',arch='amd64',last_seen=NOW(),runtime_ready=TRUE,ingress_ready=TRUE,build_ready=TRUE,metrics_ready=TRUE WHERE id=?", pair.clusterUID, pair.clusterID).Error; err != nil {
+		t.Fatal(err)
+	}
+	configs := configdomain.NewService(pair.db, access, newTestSecretBox(t))
+	input := runtimeconfig.DefaultInput()
+	input.Type = runtimeconfig.TypeWorker
+	input.Port = 0
+	input.Probe = runtimeconfig.Probe{}
+	input.Domains = nil
+	input.ExtraPorts = nil
+	input.Confirmed = true
+	saved, err := configs.Save(ctx, principal, "201", "301", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var clockMu sync.Mutex
+	baseTime := time.Now().UTC().Truncate(time.Millisecond)
+	currentTime := baseTime
+	setClock := func(ts time.Time) {
+		clockMu.Lock()
+		currentTime = ts
+		clockMu.Unlock()
+	}
+	getClock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return currentTime
+	}
+
+	logStore := &toggleableLogStore{LogStore: victoria.NewMemoryStore(1024)}
+	service := deployment.NewService(pair.db, access, configs, nil, nil).
+		WithFrozenConfig(configs).
+		WithObservability(logStore, victoria.NewMemoryStore(1024)).
+		WithClock(getClock)
+	pair.a.gateway.config.Deployments = service
+	pair.a.gateway.config.DeploymentMaterial = budgetMaterializer{}
+
+	journalDir := filepath.Join(t.TempDir(), "journal-5m")
+	journal, err := workerclient.OpenJournal(journalDir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if journal != nil {
+			_ = journal.Close()
+		}
+	}()
+
+	var mu sync.Mutex
+	reports := make([]string, 0, 16)
+	var emitMode atomic.Value
+	emitMode.Store("FAILED")
+	exec := &budgetExecutor{onDeploy: func(cmd *platformv1.WorkerDeploymentCommand, out workerexec.Emitter) error {
+		kind, _ := emitMode.Load().(string)
+		ts := getClock().UnixMilli()
+		switch kind {
+		case "FAILED":
+			return out.Observation(&platformv1.WorkerDeploymentObservation{
+				WorkspaceId: "201", ApplicationId: "301", OperationId: cmd.OperationId, ReleaseId: cmd.ReleaseId,
+				Generation: cmd.Generation, ClusterNodeUid: pair.clusterUID, Kind: "FAILED", ErrorCode: "IMAGE_PULL_FAILED",
+				CollectedUnixMilli: ts,
+			})
+		case "STOPPED":
+			return out.Observation(&platformv1.WorkerDeploymentObservation{
+				WorkspaceId: "201", ApplicationId: "301", OperationId: cmd.OperationId, ReleaseId: cmd.ReleaseId,
+				Generation: cmd.Generation, ClusterNodeUid: pair.clusterUID, Kind: "STOPPED",
+				CorrectGeneration: true, Replicas: 0, ReadyReplicas: 0, OldPodsGone: true,
+				CollectedUnixMilli: ts,
+			})
+		case "LOST":
+			return out.Observation(&platformv1.WorkerDeploymentObservation{
+				WorkspaceId: "201", ApplicationId: "301", OperationId: cmd.OperationId, ReleaseId: cmd.ReleaseId,
+				Generation: cmd.Generation, ClusterNodeUid: pair.clusterUID, Kind: "LOST",
+				CollectedUnixMilli: ts,
+			})
+		case "REJECTED":
+			return out.Observation(&platformv1.WorkerDeploymentObservation{
+				WorkspaceId: "201", ApplicationId: "301", OperationId: cmd.OperationId, ReleaseId: cmd.ReleaseId,
+				Generation: cmd.Generation, ClusterNodeUid: pair.clusterUID, Kind: "STOPPED",
+				CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: false,
+				CollectedUnixMilli: ts,
+			})
+		default:
+			return out.Observation(&platformv1.WorkerDeploymentObservation{
+				WorkspaceId: "201", ApplicationId: "301", OperationId: cmd.OperationId, ReleaseId: cmd.ReleaseId,
+				Generation: cmd.Generation, ClusterNodeUid: pair.clusterUID, Kind: "OBSERVED",
+				DeploymentUid: "dep-" + cmd.OperationId, PodUid: "pod-" + cmd.OperationId,
+				CorrectGeneration: true, Replicas: 1, ReadyReplicas: 1, OldPodsGone: true,
+				CollectedUnixMilli: ts,
+			})
+		}
+	}}
+	newClient := func(j *workerclient.Journal) (*workerclient.WorkerClient, error) {
+		return workerclient.NewWorkerClient(workerclient.WorkerConfig{
+			URL: pair.a.url, NodeID: pair.clusterID, WorkerID: "worker-1",
+			TLS:     pair.a.client.Transport.(*http.Transport).TLSClientConfig,
+			Journal: j, Executor: exec,
+			HeartbeatInterval: 100 * time.Millisecond, ReconnectDelay: 100 * time.Millisecond, RetransmitInterval: 100 * time.Millisecond,
+			Qualification: func(nonce string) *platformv1.WorkerQualification {
+				return &platformv1.WorkerQualification{Nonce: nonce, ClusterNodeUid: pair.clusterUID, Os: "linux", Arch: "amd64", Build: true, Runtime: true, Ingress: true, Metrics: true}
+			},
+			Heartbeat: func() *platformv1.WorkerHeartbeat {
+				return &platformv1.WorkerHeartbeat{ClusterNodeUid: pair.clusterUID, Os: "linux", Arch: "amd64"}
+			},
+			OnError: func(err error) {
+				mu.Lock()
+				reports = append(reports, err.Error())
+				mu.Unlock()
+			},
+		})
+	}
+	hasReport := func(substr string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, r := range reports {
+			if strings.Contains(r, substr) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var cancel context.CancelFunc
+	var done chan error
+	stopClient := func() {
+		if cancel != nil {
+			cancel()
+			<-done
+			cancel = nil
+			waitUntil(t, func() bool {
+				var owner string
+				pair.a.gateway.mu.Lock()
+				noSession := pair.a.gateway.sessions[pair.clusterID] == nil
+				pair.a.gateway.mu.Unlock()
+				return noSession && pair.db.Raw("SELECT connection_owner FROM clusters WHERE id = ?", pair.clusterID).Scan(&owner).Error == nil && owner == ""
+			})
+		}
+	}
+	defer stopClient()
+	startClient := func() {
+		client, err := newClient(journal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var prevEpoch int64
+		if err := pair.db.Raw("SELECT connection_epoch FROM clusters WHERE id = ?", pair.clusterID).Scan(&prevEpoch).Error; err != nil {
+			t.Fatal(err)
+		}
+		var runCtx context.Context
+		runCtx, cancel = context.WithCancel(ctx)
+		done = make(chan error, 1)
+		go func() { done <- client.Run(runCtx) }()
+		waitUntil(t, func() bool {
+			var ready bool
+			pair.a.gateway.mu.Lock()
+			hasSession := pair.a.gateway.sessions[pair.clusterID] != nil
+			pair.a.gateway.mu.Unlock()
+			return hasSession && pair.db.Raw("SELECT connection_epoch > ? AND runtime_ready AND metrics_ready FROM clusters WHERE id = ?", prevEpoch, pair.clusterID).Scan(&ready).Error == nil && ready
+		})
+	}
+	startClient()
+
+	// 1. FAILED during VictoriaLogs outage, advance clock >5m, reopen journal,
+	// reconnect and recover VictoriaLogs -> exact-seq replay succeeds & seals Done.
+	logStore.setError(errors.New("victoria logs >5m outage"))
+	emitMode.Store("FAILED")
+	failedOp, err := service.CreateDeployment(ctx, principal, "201", "301", deployment.CreateInput{
+		ImageRef: "registry.example.com/team/app:v1", RuntimeConfigRevision: saved.Revision,
+		ExpectedPolicyRevision: 1, Expected: deployment.Expected{ConfigRevision: saved.Revision}, IdempotencyKey: "gt5m-failed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		return hasReport("code=RETRY_LATER") && hasReport("execution="+failedOp.Operation.ID)
+	})
+	stopClient()
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	journal, err = workerclient.OpenJournal(journalDir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setClock(baseTime.Add(10 * time.Minute))
+	logStore.setError(nil)
+	startClient()
+	waitUntil(t, func() bool {
+		_ = journal.Flush()
+		p := readPersistedJournal(t, journalDir)
+		return len(p.Entries) == 0 && p.Executions["deployment:"+failedOp.Operation.ID].Done
+	})
+
+	// 2. STOPPED during VictoriaLogs outage, advance clock >5m, reopen journal,
+	// reconnect and recover VictoriaLogs -> exact-seq replay succeeds & seals Done.
+	emitMode.Store("STOPPED")
+	logStore.setError(errors.New("victoria logs >5m outage stop"))
+	stoppedOp, err := service.Stop(ctx, principal, "201", "301", deployment.ChangeInput{
+		Expected: deployment.Expected{Generation: failedOp.Operation.Generation, ConfigRevision: saved.Revision}, IdempotencyKey: "gt5m-stopped",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		return hasReport("code=RETRY_LATER") && hasReport("execution="+stoppedOp.Operation.ID)
+	})
+	stopClient()
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	journal, err = workerclient.OpenJournal(journalDir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setClock(baseTime.Add(20 * time.Minute))
+	logStore.setError(nil)
+	startClient()
+	waitUntil(t, func() bool {
+		_ = journal.Flush()
+		p := readPersistedJournal(t, journalDir)
+		return len(p.Entries) == 0 && p.Executions["deployment:"+stoppedOp.Operation.ID].Done
+	})
+
+	// 3. Contrast: OBSERVED -> LOST stays open (Done=false), REJECTED discards (Done=false).
+	emitMode.Store("OBSERVED")
+	servedOp, err := service.CreateDeployment(ctx, principal, "201", "301", deployment.CreateInput{
+		ImageRef: "registry.example.com/team/app:v2", RuntimeConfigRevision: saved.Revision,
+		ExpectedPolicyRevision: 1, Expected: deployment.Expected{Generation: stoppedOp.Operation.Generation, ConfigRevision: saved.Revision}, IdempotencyKey: "gt5m-served",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		_ = journal.Flush()
+		p := readPersistedJournal(t, journalDir)
+		return len(p.Entries) == 0 && p.Executions["deployment:"+servedOp.Operation.ID].Done
+	})
+	emitMode.Store("LOST")
+	lostOp, err := service.CreateDeployment(ctx, principal, "201", "301", deployment.CreateInput{
+		ImageRef: "registry.example.com/team/app:v3", RuntimeConfigRevision: saved.Revision,
+		ExpectedPolicyRevision: 1, Expected: deployment.Expected{Generation: servedOp.Operation.Generation, ServingReleaseID: servedOp.Release.ID, ConfigRevision: saved.Revision}, IdempotencyKey: "gt5m-lost",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		st, err := service.GetStatus(ctx, principal, "201", "301")
+		return err == nil && st.ObservedState == deployment.Unknown && st.ActiveOperationID == lostOp.Operation.ID
+	})
+	_ = journal.Flush()
+	if readPersistedJournal(t, journalDir).Executions["deployment:"+lostOp.Operation.ID].Done {
+		t.Fatal("LOST must not seal Done")
+	}
+	emitMode.Store("REJECTED")
+	rejOp, err := service.Stop(ctx, principal, "201", "301", deployment.ChangeInput{
+		Expected: deployment.Expected{Generation: lostOp.Operation.Generation, ServingReleaseID: servedOp.Release.ID, ConfigRevision: saved.Revision}, IdempotencyKey: "gt5m-rejected",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		return hasReport("code=REJECTED") && hasReport("execution="+rejOp.Operation.ID)
+	})
+	_ = journal.Flush()
+	snap := readPersistedJournal(t, journalDir)
+	for _, entry := range snap.Entries {
+		if entry.ExecutionID == rejOp.Operation.ID {
+			t.Fatalf("REJECTED entry was not discarded: %+v", snap.Entries)
+		}
+	}
+	if snap.Executions["deployment:"+rejOp.Operation.ID].Done {
+		t.Fatal("REJECTED must not seal Done")
+	}
+
+	// Verify both >5m repaired executions persisted Done=true across final reopen.
+	stopClient()
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	journal, err = workerclient.OpenJournal(journalDir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap = readPersistedJournal(t, journalDir)
+	if !snap.Executions["deployment:"+failedOp.Operation.ID].Done || !snap.Executions["deployment:"+stoppedOp.Operation.ID].Done {
+		t.Fatalf(">5m Done flags did not persist across reopen: %+v", snap.Executions)
+	}
+}

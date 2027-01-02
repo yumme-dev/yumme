@@ -156,8 +156,33 @@ func (s *Service) Preview(ctx context.Context, p authorization.Principal, ws, ap
 		} else {
 			prepared.Platform = nodePlatform
 		}
+		domains := releaseDomains(config, placement)
+		if s.frozenConfigs != nil {
+			previewer, ok := s.frozenConfigs.(FrozenEnvPreviewer)
+			if !ok {
+				return fmt.Errorf("frozen config service cannot preview release environment")
+			}
+			if target != "" {
+				if _, err := previewer.PreviewCopiedReleaseEnv(tx, selected.ID, domains); err != nil {
+					return err
+				}
+			} else {
+				if _, err := previewer.PreviewResolvedReleaseEnv(tx, current, ws, app, env.ID, deploy, in.RuntimeConfigRevision, domains); err != nil {
+					return err
+				}
+			}
+		} else {
+			material, err := s.materializeForSlot(tx, ws, app, env.ID, deploy, in.RuntimeConfigRevision)
+			if err != nil {
+				return err
+			}
+			material.View.Domains = domains
+			if err := runtimeconfig.ValidateMaterialized(material); err != nil {
+				return invalid(err.Error())
+			}
+		}
 		snapshot = prepared
-		result = PreviewResult{Artifact: prepared, DeploymentName: deploy, RuntimeConfigRevision: in.RuntimeConfigRevision, Domains: releaseDomains(config, placement)}
+		result = PreviewResult{Artifact: prepared, DeploymentName: deploy, RuntimeConfigRevision: in.RuntimeConfigRevision, Domains: domains}
 		result.TLSStatus, err = previewDomainClaims(tx, ws, app, state.DeploymentID, result.Domains)
 		return err
 	})

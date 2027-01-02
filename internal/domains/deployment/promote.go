@@ -167,9 +167,20 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		if err != nil {
 			return err
 		}
-		material.View.Domains = releaseDomains(material.View, placement)
-		if err = runtimeconfig.ValidateMaterialized(material); err != nil {
-			return invalid(err.Error())
+		domains := releaseDomains(material.View, placement)
+		if s.frozenConfigs != nil {
+			previewer, ok := s.frozenConfigs.(FrozenEnvPreviewer)
+			if !ok {
+				return fmt.Errorf("frozen config service cannot preview release environment")
+			}
+			if _, err = previewer.PreviewResolvedReleaseEnv(tx, current, workspaceID, applicationID, targetEnv.ID, tgtDeploy, targetConfigRev, domains); err != nil {
+				return err
+			}
+		} else {
+			material.View.Domains = domains
+			if err = runtimeconfig.ValidateMaterialized(material); err != nil {
+				return invalid(err.Error())
+			}
 		}
 		if sourceRelease.Platform != nodePlatform {
 			return fmt.Errorf("%w: 源发布平台 %s 与目标环境运行节点平台 %s 不一致", ErrArtifactInvalid, sourceRelease.Platform, nodePlatform)
@@ -291,9 +302,11 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			targetState.DefaultDomain = placement.DefaultDomain
 		}
 		domains := releaseDomains(material.View, placement)
-		material.View.Domains = domains
-		if err = runtimeconfig.ValidateMaterialized(material); err != nil {
-			return invalid(err.Error())
+		if s.frozenConfigs == nil {
+			material.View.Domains = domains
+			if err = runtimeconfig.ValidateMaterialized(material); err != nil {
+				return invalid(err.Error())
+			}
 		}
 		if err = claimDomains(tx, workspaceID, applicationID, targetEnv.ID, slot.ID, tgtDeploy, placement.DefaultDomain, domains); err != nil {
 			return err
