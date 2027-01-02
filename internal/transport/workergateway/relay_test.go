@@ -387,6 +387,25 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 			comp.DiskReadBytesPerSec == nil
 	})
 
+	// Stale metrics stored in Redis relay snapshot are pruned on replica B read path.
+	staleCPU := int64(42)
+	pair.a.gateway.relay.storeSnapshot(syscompSnapshotKey(pair.clusterID), &platformv1.SystemComponentsReport{
+		Components: []*platformv1.SystemComponent{{
+			Uid: "u-stale", Namespace: "kube-system", Name: "traefik", PodName: "traefik-stale",
+			WorkloadKind: "Deployment", WorkloadName: "traefik",
+			CpuUsageMilli:      &staleCPU,
+			MetricsCollectedAt: time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339),
+		}},
+	}, time.Now().UTC())
+	waitUntil(t, func() bool {
+		value, _ := pair.b.gateway.SystemComponents(pair.clusterID)
+		if value == nil || len(value.GetComponents()) != 1 {
+			return false
+		}
+		comp := value.GetComponents()[0]
+		return comp.GetPodName() == "traefik-stale" && comp.CpuUsageMilli == nil && comp.MetricsCollectedAt == ""
+	})
+
 	// From here on the fake worker answers control-plane requests.
 	go serveRelayWorker(stream)
 

@@ -466,8 +466,15 @@ describe("ApiDocsTryItPanel 交互行为", () => {
         type: "object",
         properties: {
           key: { type: "string" },
-          value: { type: "string" },
+          value: { type: "string", "x-optional": true },
           sensitive: { type: "boolean", "x-optional": true },
+          nested: {
+            type: "object",
+            properties: {
+              keep: { type: "string" },
+              skipMe: { type: "string", "x-optional": true },
+            },
+          },
         },
       },
     };
@@ -478,8 +485,10 @@ describe("ApiDocsTryItPanel 交互行为", () => {
     expect("password" in regSkeleton).toBe(false);
 
     const varSkeleton = buildSchemaSkeleton({ $ref: "#/components/schemas/UpsertSharedVariableRequest" }, schemas) as Record<string, unknown>;
-    expect(varSkeleton).toEqual({ key: "", value: "" });
+    expect(varSkeleton).toEqual({ key: "", nested: { keep: "" } });
+    expect("value" in varSkeleton).toBe(false);
     expect("sensitive" in varSkeleton).toBe(false);
+    expect("skipMe" in (varSkeleton.nested as Record<string, unknown>)).toBe(false);
 
     let sentBody = "";
     const fetchWithCsrf = vi.fn(async (_url: string, buildInit: (token: string) => RequestInit) => {

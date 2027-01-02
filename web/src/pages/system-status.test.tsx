@@ -668,6 +668,77 @@ describe("全局管理 · 系统组件只读观测与日志", () => {
     expect(screen.getByText("1 / 4")).toBeTruthy();
   });
 
+  it("冷启动 Init:ContainerCreating / Init:PodInitializing / PodInitializing 显示「启动中」，Init 错误显示「异常」，日志下拉保持一致", async () => {
+    const user = userEvent.setup();
+    mountSystemPage({
+      ListSystemComponents: () => ({
+        observedAt: "2026-12-30T13:04:00Z",
+        components: [
+          {
+            uid: "c1", namespace: "yumme-system", name: "cold-init-cc", podName: "cold-init-cc-1",
+            container: "c", image: "img:1", phase: "Init:ContainerCreating", ready: false, restarts: 0,
+            workloadKind: "Deployment", workloadName: "cold-init-cc", readyReplicas: 0, desiredReplicas: 1,
+          },
+          {
+            uid: "c2", namespace: "yumme-system", name: "cold-init-pi", podName: "cold-init-pi-1",
+            container: "c", image: "img:1", phase: "Init:PodInitializing", ready: false, restarts: 0,
+            workloadKind: "Deployment", workloadName: "cold-init-pi", readyReplicas: 0, desiredReplicas: 1,
+          },
+          {
+            uid: "c3", namespace: "yumme-system", name: "cold-pi", podName: "cold-pi-1",
+            container: "c", image: "img:1", phase: "PodInitializing", ready: false, restarts: 0,
+            workloadKind: "Deployment", workloadName: "cold-pi", readyReplicas: 0, desiredReplicas: 1,
+          },
+          {
+            uid: "c4", namespace: "yumme-system", name: "bad-pull", podName: "bad-pull-1",
+            container: "c", image: "img:1", phase: "Init:ImagePullBackOff", ready: false, restarts: 1,
+            workloadKind: "Deployment", workloadName: "bad-pull", readyReplicas: 0, desiredReplicas: 1,
+          },
+          // Multi-replica with 2/2 ready + 1 Init:ContainerCreating => 部分就绪, log dialog shows 启动中 & 异常.
+          {
+            uid: "m1", namespace: "yumme-system", name: "rolling-init", podName: "rolling-init-1",
+            container: "c", image: "img:1", phase: "Running", ready: true, restarts: 0,
+            workloadKind: "Deployment", workloadName: "rolling-init", readyReplicas: 2, desiredReplicas: 2,
+          },
+          {
+            uid: "m2", namespace: "yumme-system", name: "rolling-init", podName: "rolling-init-2",
+            container: "c", image: "img:1", phase: "Init:ContainerCreating", ready: false, restarts: 0,
+            workloadKind: "Deployment", workloadName: "rolling-init", readyReplicas: 2, desiredReplicas: 2,
+          },
+          {
+            uid: "m3", namespace: "yumme-system", name: "rolling-init", podName: "rolling-init-3",
+            container: "c", image: "img:1", phase: "Init:CrashLoopBackOff", ready: false, restarts: 3,
+            workloadKind: "Deployment", workloadName: "rolling-init", readyReplicas: 2, desiredReplicas: 2,
+          },
+        ],
+      }),
+      CheckPlatformUpgrade: () => ({
+        currentVersion: "v0.4.0", currentCommit: "1a2b3c4d", latestVersion: "v0.4.0",
+        releaseUrl: "", publishedAt: "", upgradeAvailable: false, checkDisabled: false,
+        checkError: "", imagePrefix: "ghcr.io/yumme-dev", workerReady: true, workerReason: "",
+      }),
+      ReadSystemComponentLogs: () => ({ content: "ok\n", truncated: false }),
+    });
+
+    const table = await screen.findByRole("table", { name: "系统组件运行状态列表" });
+    for (const name of ["cold-init-cc", "cold-init-pi", "cold-pi"]) {
+      const row = within(table).getByText(name).closest("tr")!;
+      expect(within(row).getByText("启动中").parentElement!.className, name).toContain("text-warning");
+    }
+    const pullRow = within(table).getByText("bad-pull").closest("tr")!;
+    expect(within(pullRow).getByText("Init:ImagePullBackOff").parentElement!.className).toContain("text-destructive");
+
+    const rollRow = within(table).getByText("rolling-init").closest("tr")!;
+    expect(within(rollRow).getByText("部分就绪").parentElement!.className).toContain("text-warning");
+
+    // Verify log dialog instance selector uses the same Init status classification.
+    await user.click(within(rollRow).getByRole("button", { name: "查看日志" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("combobox", { name: "选择实例" }));
+    expect(await screen.findByRole("option", { name: /rolling-init-2.*启动中/ })).toBeTruthy();
+    expect(await screen.findByRole("option", { name: /rolling-init-3.*Init:CrashLoopBackOff/ })).toBeTruthy();
+  });
+
   it("紧凑数值格式化函数正确处理缺失值、真实零与单位进位", () => {
     expect(formatCompactCpuMilli(undefined)).toBe("—");
     expect(formatCompactCpuMilli(0n)).toBe("0m");

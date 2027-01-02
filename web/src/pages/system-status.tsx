@@ -49,12 +49,33 @@ function shortImageTag(image: string): string {
   return lastSlash >= 0 ? withoutDigest.slice(lastSlash + 1) : withoutDigest;
 }
 
+const NORMAL_INIT_PHASE_RE = /^Init:\d+\/\d+$/;
+
+function isTerminalPhase(phase: string): boolean {
+  return phase === "Succeeded" || phase === "Failed";
+}
+
+function isInitializingPhase(phase: string): boolean {
+  return (
+    phase === "Pending" ||
+    phase === "ContainerCreating" ||
+    phase === "PodInitializing" ||
+    phase === "Init:ContainerCreating" ||
+    phase === "Init:PodInitializing" ||
+    NORMAL_INIT_PHASE_RE.test(phase)
+  );
+}
+
+function isInitFailurePhase(phase: string): boolean {
+  return phase.startsWith("Init:") && !isInitializingPhase(phase);
+}
+
 function componentStatusMeta(item: SystemComponent): { label: string; tone: StatusTone } {
   if (item.phase === "Succeeded") return { label: "已完成", tone: "neutral" };
   if (item.ready && item.phase === "Running") return { label: "就绪", tone: "success" };
-  if (item.phase === "Running" || item.phase === "Pending" || item.phase.startsWith("Init:")) {
-    return { label: item.phase === "Pending" || item.phase.startsWith("Init:") ? "启动中" : "未就绪", tone: "warning" };
-  }
+  if (isInitFailurePhase(item.phase)) return { label: item.phase || "异常", tone: "danger" };
+  if (isInitializingPhase(item.phase)) return { label: "启动中", tone: "warning" };
+  if (item.phase === "Running") return { label: "未就绪", tone: "warning" };
   return { label: item.phase || "异常", tone: "danger" };
 }
 
@@ -120,20 +141,6 @@ export type SystemComponentGroup = {
   metricsCollectedAt: string;
   uniqueNodes: string[];
 };
-
-const NORMAL_INIT_PHASE_RE = /^Init:\d+\/\d+$/;
-
-function isTerminalPhase(phase: string): boolean {
-  return phase === "Succeeded" || phase === "Failed";
-}
-
-function isInitializingPhase(phase: string): boolean {
-  return phase === "Pending" || phase === "ContainerCreating" || NORMAL_INIT_PHASE_RE.test(phase);
-}
-
-function isInitFailurePhase(phase: string): boolean {
-  return phase.startsWith("Init:") && !NORMAL_INIT_PHASE_RE.test(phase);
-}
 
 function sumOptionalBigInt(values: Array<bigint | undefined>): { sum?: bigint; count: number } {
   let total = 0n;

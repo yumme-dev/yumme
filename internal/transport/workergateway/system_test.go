@@ -73,6 +73,8 @@ func TestPruneStaleSystemComponentMetrics(t *testing.T) {
 	now := time.Now().UTC()
 	cpu, mem, rx, tx, dr, dw := int64(50), int64(1024), int64(10), int64(20), int64(30), int64(40)
 	fresh := now.Add(-10 * time.Second).Format(time.RFC3339)
+	slightFuture := now.Add(5 * time.Second).Format(time.RFC3339)
+	farFuture := now.Add(10 * time.Minute).Format(time.RFC3339)
 	stale := now.Add(-systemMetricsFreshnessWindow - time.Second).Format(time.RFC3339)
 	report := &platformv1.SystemComponentsReport{
 		Components: []*platformv1.SystemComponent{
@@ -91,6 +93,14 @@ func TestPruneStaleSystemComponentMetrics(t *testing.T) {
 				PodName: "invalid-ts-pod", WorkloadKind: "Deployment", WorkloadName: "traefik",
 				CpuUsageMilli: &cpu, MetricsCollectedAt: "invalid",
 			},
+			{
+				PodName: "slight-future-pod", WorkloadKind: "Deployment", WorkloadName: "yumme-redis",
+				CpuUsageMilli: &cpu, MemoryWorkingSetBytes: &mem, MetricsCollectedAt: slightFuture,
+			},
+			{
+				PodName: "far-future-pod", WorkloadKind: "Deployment", WorkloadName: "yumme-registry",
+				CpuUsageMilli: &cpu, MemoryWorkingSetBytes: &mem, MetricsCollectedAt: farFuture,
+			},
 		},
 	}
 	pruneStaleSystemComponentMetrics(report, now)
@@ -98,13 +108,16 @@ func TestPruneStaleSystemComponentMetrics(t *testing.T) {
 	if report.Components[0].CpuUsageMilli == nil || *report.Components[0].CpuUsageMilli != 50 {
 		t.Fatalf("fresh metrics should be preserved: %+v", report.Components[0])
 	}
-	for _, idx := range []int{1, 2} {
+	if report.Components[3].CpuUsageMilli == nil || *report.Components[3].CpuUsageMilli != 50 {
+		t.Fatalf("slight future (+5s) metrics should be preserved: %+v", report.Components[3])
+	}
+	for _, idx := range []int{1, 2, 4} {
 		c := report.Components[idx]
 		if c.CpuUsageMilli != nil || c.MemoryWorkingSetBytes != nil ||
 			c.NetworkRxBytesPerSec != nil || c.NetworkTxBytesPerSec != nil ||
 			c.DiskReadBytesPerSec != nil || c.DiskWriteBytesPerSec != nil ||
 			c.MetricsCollectedAt != "" {
-			t.Fatalf("stale/invalid metrics must be cleared while preserving identity: %+v", c)
+			t.Fatalf("stale/invalid/far-future metrics must be cleared while preserving identity: %+v", c)
 		}
 		if c.WorkloadKind != "Deployment" || c.WorkloadName == "" {
 			t.Fatalf("workload metadata must be preserved: %+v", c)

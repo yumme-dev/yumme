@@ -783,6 +783,36 @@ func TestSystemComponentsAndLogsOverSession(t *testing.T) {
 	}
 	<-done
 
+	// 过期或严重正偏移负载指标在读取时被清空，但保留工作负载与 Pod 身份。
+	staleCPU := int64(30)
+	gateway.storeSystemComponents(s, "kube-system-uid", &platformv1.SystemComponentsReport{
+		Components: []*platformv1.SystemComponent{
+			{
+				Uid: "u-stale", Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-stale",
+				Container: "server", Phase: "Running", Ready: true,
+				WorkloadKind: "Deployment", WorkloadName: "yumme-server",
+				CpuUsageMilli:      &staleCPU,
+				MetricsCollectedAt: time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339),
+			},
+			{
+				Uid: "u-skew", Namespace: "yumme-system", Name: "yumme-worker", PodName: "yumme-worker-skew",
+				Container: "worker", Phase: "Running", Ready: true,
+				WorkloadKind: "Deployment", WorkloadName: "yumme-worker",
+				CpuUsageMilli:      &staleCPU,
+				MetricsCollectedAt: time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339),
+			},
+		},
+	})
+	pruned, _ := gateway.SystemComponents("cluster-node")
+	if pruned == nil || len(pruned.Components) != 2 {
+		t.Fatalf("expected 2 components preserved after metric pruning: %+v", pruned)
+	}
+	for _, c := range pruned.Components {
+		if c.CpuUsageMilli != nil || c.MetricsCollectedAt != "" || c.WorkloadName == "" {
+			t.Fatalf("expected stale/future-skew metric cleared on local gateway read: %+v", c)
+		}
+	}
+
 	// 断开后不再返回旧快照。
 	cancel()
 	if stale, _ := gateway.SystemComponents("cluster-node"); stale != nil {

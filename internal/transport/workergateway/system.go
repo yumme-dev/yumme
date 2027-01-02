@@ -12,12 +12,13 @@ import (
 )
 
 const (
-	maxSystemLogWaitersPerSession = 16
-	systemLogWaitTimeout          = 10 * time.Second
-	maxSystemComponentReplicas    = 10000
-	maxSystemComponentCPUMilli    = int64(1_000_000_000) // 1,000,000 cores
-	maxSystemComponentBytes       = int64(1 << 50)       // 1 PiB or 1 PiB/s (< JS Number.MAX_SAFE_INTEGER)
-	systemMetricsFreshnessWindow  = 90 * time.Second
+	maxSystemLogWaitersPerSession    = 16
+	systemLogWaitTimeout             = 10 * time.Second
+	maxSystemComponentReplicas       = 10000
+	maxSystemComponentCPUMilli       = int64(1_000_000_000) // 1,000,000 cores
+	maxSystemComponentBytes          = int64(1 << 50)       // 1 PiB or 1 PiB/s (< JS Number.MAX_SAFE_INTEGER)
+	systemMetricsFreshnessWindow     = 90 * time.Second
+	systemMetricsFutureSkewTolerance = 30 * time.Second
 )
 
 // isDNS1123Subdomain validates a Kubernetes DNS-1123 subdomain name using pure
@@ -73,7 +74,7 @@ func pruneStaleSystemComponentMetrics(report *platformv1.SystemComponentsReport,
 			continue
 		}
 		ts, err := time.Parse(time.RFC3339Nano, comp.MetricsCollectedAt)
-		if err != nil || now.Sub(ts) > systemMetricsFreshnessWindow {
+		if err != nil || now.Sub(ts) > systemMetricsFreshnessWindow || ts.Sub(now) > systemMetricsFutureSkewTolerance {
 			comp.CpuUsageMilli = nil
 			comp.MemoryWorkingSetBytes = nil
 			comp.NetworkRxBytesPerSec = nil

@@ -92,92 +92,106 @@ func desiredReplicasOrDefault(spec *int32) int32 {
 	return *spec
 }
 
+func selectControllerOwner(refs []metav1.OwnerReference) (metav1.OwnerReference, bool) {
+	// Prefer an explicit Controller: true owner (aligned with metav1.GetControllerOf);
+	// fall back to Controller == nil only when no explicit controller exists (legacy fixtures).
+	for _, owner := range refs {
+		if owner.Controller != nil && *owner.Controller {
+			return owner, true
+		}
+	}
+	for _, owner := range refs {
+		if owner.Controller == nil {
+			return owner, true
+		}
+	}
+	return metav1.OwnerReference{}, false
+}
+
 func attachWorkloadMetadata(comp *platformv1.SystemComponent, pod corev1.Pod, idx workloadIndex) {
-	for _, owner := range pod.OwnerReferences {
-		// Ignore non-controller owner references when matching workload ownership.
-		if owner.Controller != nil && !*owner.Controller {
-			continue
+	owner, hasOwner := selectControllerOwner(pod.OwnerReferences)
+	if !hasOwner {
+		return
+	}
+	switch owner.Kind {
+	case "Job":
+		comp.WorkloadKind = "Job"
+		if workerprotocol.ValidKubeObjectName(owner.Name) {
+			comp.WorkloadName = owner.Name
 		}
-		switch owner.Kind {
-		case "Job":
-			comp.WorkloadKind = "Job"
-			if workerprotocol.ValidKubeObjectName(owner.Name) {
-				comp.WorkloadName = owner.Name
-			}
-			return
-		case "DaemonSet":
-			comp.WorkloadKind = "DaemonSet"
-			if workerprotocol.ValidKubeObjectName(owner.Name) {
-				comp.WorkloadName = owner.Name
-			}
-			ds, ok := idx.daemonSetsByUID[owner.UID]
-			if !ok {
-				if candidate, nameOK := idx.daemonSetsByName[owner.Name]; nameOK {
-					// If the pod carries a controller UID and the same-name DaemonSet was recreated
-					// with a different UID, never attach the new object's replica counts.
-					if owner.UID == "" || candidate.UID == owner.UID {
-						ds, ok = candidate, true
-					}
+		return
+	case "DaemonSet":
+		comp.WorkloadKind = "DaemonSet"
+		if workerprotocol.ValidKubeObjectName(owner.Name) {
+			comp.WorkloadName = owner.Name
+		}
+		ds, ok := idx.daemonSetsByUID[owner.UID]
+		if !ok {
+			if candidate, nameOK := idx.daemonSetsByName[owner.Name]; nameOK {
+				// If the pod carries a controller UID and the same-name DaemonSet was recreated
+				// with a different UID, never attach the new object's replica counts.
+				if owner.UID == "" || candidate.UID == owner.UID {
+					ds, ok = candidate, true
 				}
 			}
-			if ok {
-				ready := ds.Status.NumberReady
-				desired := ds.Status.DesiredNumberScheduled
-				comp.ReadyReplicas = &ready
-				comp.DesiredReplicas = &desired
-			}
-			return
-		case "StatefulSet":
-			comp.WorkloadKind = "StatefulSet"
-			if workerprotocol.ValidKubeObjectName(owner.Name) {
-				comp.WorkloadName = owner.Name
-			}
-			sts, ok := idx.statefulSetsByUID[owner.UID]
-			if !ok {
-				if candidate, nameOK := idx.statefulSetsByName[owner.Name]; nameOK {
-					if owner.UID == "" || candidate.UID == owner.UID {
-						sts, ok = candidate, true
-					}
+		}
+		if ok {
+			ready := ds.Status.NumberReady
+			desired := ds.Status.DesiredNumberScheduled
+			comp.ReadyReplicas = &ready
+			comp.DesiredReplicas = &desired
+		}
+		return
+	case "StatefulSet":
+		comp.WorkloadKind = "StatefulSet"
+		if workerprotocol.ValidKubeObjectName(owner.Name) {
+			comp.WorkloadName = owner.Name
+		}
+		sts, ok := idx.statefulSetsByUID[owner.UID]
+		if !ok {
+			if candidate, nameOK := idx.statefulSetsByName[owner.Name]; nameOK {
+				if owner.UID == "" || candidate.UID == owner.UID {
+					sts, ok = candidate, true
 				}
 			}
-			if ok {
-				ready := sts.Status.ReadyReplicas
-				desired := desiredReplicasOrDefault(sts.Spec.Replicas)
-				comp.ReadyReplicas = &ready
-				comp.DesiredReplicas = &desired
-			}
-			return
-		case "ReplicaSet":
-			comp.WorkloadKind = "Deployment"
-			podLabels := labels.Set(pod.Labels)
-			lastDash := strings.LastIndexByte(owner.Name, '-')
-			if lastDash <= 0 {
-				return
-			}
-			rsBaseName := owner.Name[:lastDash]
-			var matched *appsv1.Deployment
-			for i := range idx.deployments {
-				entry := &idx.deployments[i]
-				if entry.obj.Name != rsBaseName {
-					continue
-				}
-				if !entry.selector.Empty() && !entry.selector.Matches(podLabels) {
-					continue
-				}
-				matched = &entry.obj
-				break
-			}
-			if matched != nil {
-				if workerprotocol.ValidKubeObjectName(matched.Name) {
-					comp.WorkloadName = matched.Name
-				}
-				ready := matched.Status.ReadyReplicas
-				desired := desiredReplicasOrDefault(matched.Spec.Replicas)
-				comp.ReadyReplicas = &ready
-				comp.DesiredReplicas = &desired
-			}
+		}
+		if ok {
+			ready := sts.Status.ReadyReplicas
+			desired := desiredReplicasOrDefault(sts.Spec.Replicas)
+			comp.ReadyReplicas = &ready
+			comp.DesiredReplicas = &desired
+		}
+		return
+	case "ReplicaSet":
+		comp.WorkloadKind = "Deployment"
+		podLabels := labels.Set(pod.Labels)
+		lastDash := strings.LastIndexByte(owner.Name, '-')
+		if lastDash <= 0 {
 			return
 		}
+		rsBaseName := owner.Name[:lastDash]
+		var matched *appsv1.Deployment
+		for i := range idx.deployments {
+			entry := &idx.deployments[i]
+			if entry.obj.Name != rsBaseName {
+				continue
+			}
+			if !entry.selector.Empty() && !entry.selector.Matches(podLabels) {
+				continue
+			}
+			matched = &entry.obj
+			break
+		}
+		if matched != nil {
+			if workerprotocol.ValidKubeObjectName(matched.Name) {
+				comp.WorkloadName = matched.Name
+			}
+			ready := matched.Status.ReadyReplicas
+			desired := desiredReplicasOrDefault(matched.Spec.Replicas)
+			comp.ReadyReplicas = &ready
+			comp.DesiredReplicas = &desired
+		}
+		return
 	}
 }
 
