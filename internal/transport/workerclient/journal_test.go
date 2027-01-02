@@ -412,7 +412,7 @@ func TestDeploymentAckAndSupersessionCompactJournal(t *testing.T) {
 		if err := journal.append(event); err != nil {
 			t.Fatal(err)
 		}
-		if err := journal.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: id, Seq: 1}); err != nil {
+		if err := journal.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: id, Seq: 1, State: "SUCCEEDED"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -456,23 +456,53 @@ func TestDeploymentAckAndSupersessionCompactJournal(t *testing.T) {
 	}
 }
 
-func TestDeploymentLostAckSealsExecution(t *testing.T) {
-	journal, err := OpenJournal(journalDirectory(t), 0)
+func TestDeploymentLostAckDoesNotSealExecution(t *testing.T) {
+	j, err := OpenJournal(journalDirectory(t), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer journal.Close()
-	if _, _, err := journal.begin("deployment:lost", "fingerprint"); err != nil {
+	defer j.Close()
+	if _, _, err := j.begin("deployment:lost", "fingerprint"); err != nil {
 		t.Fatal(err)
 	}
-	if err := journal.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "lost", Kind: "LOST"}}}); err != nil {
+	event := func(kind string) {
+		t.Helper()
+		if err := j.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "lost", Kind: kind}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event("LOST")
+	if err := j.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: "lost", Seq: 1, State: "RECONCILING"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := journal.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: "lost", Seq: 1}); err != nil {
+	if j.state.Executions["deployment:lost"].Done {
+		t.Fatal("LOST sealed execution")
+	}
+	event("OBSERVED")
+	if err := j.ack(&platformv1.WorkerAck{Channel: "deployment", ExecutionId: "lost", Seq: 2, State: "SUCCEEDED"}); err != nil {
 		t.Fatal(err)
 	}
-	if !journal.state.Executions["deployment:lost"].Done {
-		t.Fatal("LOST acknowledgement did not seal execution")
+	if !j.state.Executions["deployment:lost"].Done {
+		t.Fatal("terminal ACK did not seal execution")
+	}
+}
+func TestDeploymentDiscardDoesNotSealExecution(t *testing.T) {
+	j, err := OpenJournal(journalDirectory(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if _, _, err := j.begin("deployment:rejected", "fingerprint"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.append(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_DeploymentObservation{DeploymentObservation: &platformv1.WorkerDeploymentObservation{OperationId: "rejected", Kind: "FAILED"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.discard("deployment", "rejected", 1); err != nil {
+		t.Fatal(err)
+	}
+	if j.state.Executions["deployment:rejected"].Done {
+		t.Fatal("discard sealed execution")
 	}
 }
 
@@ -495,5 +525,58 @@ func TestPruneDeploymentKeepsSiblingSequence(t *testing.T) {
 	j.mu.Unlock()
 	if evicted || seq != 12 {
 		t.Fatalf("sibling sequence lost: evicted=%v seq=%d", !evicted, seq)
+	}
+}
+
+func TestPruneCrossTypeExecutionPreservesActiveAccountingAfterRestart(t *testing.T) {
+	for _, active := range []string{"build", "deployment"} {
+		t.Run(active, func(t *testing.T) {
+			dir := journalDirectory(t)
+			j, err := OpenJournal(dir, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := "build"
+			if active == "build" {
+				other = "deployment"
+			}
+			j.mu.Lock()
+			j.state.Executions[active+":42"] = journalExecution{Fingerprint: "active"}
+			j.state.Executions[other+":42"] = journalExecution{Done: true, Order: 1}
+			j.state.LogBytes["42"] = 1234
+			j.state.Truncated["42"] = true
+			j.state.Sequences["build-event:42"] = 7
+			j.state.Sequences["build-log:42"] = 8
+			j.state.Sequences["deployment:42"] = 9
+			for i := 0; i < completedDedupWindow; i++ {
+				j.state.Executions[fmt.Sprintf("deployment:extra-%d", i)] = journalExecution{Done: true, Order: uint64(i + 2)}
+			}
+			j.pruneCompletedLocked()
+			if err := j.save(); err != nil {
+				j.mu.Unlock()
+				t.Fatal(err)
+			}
+			j.mu.Unlock()
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+			j, err = OpenJournal(dir, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			if _, ok := j.state.Executions[other+":42"]; ok {
+				t.Fatal("completed execution was not evicted")
+			}
+			if _, ok := j.state.Executions[active+":42"]; !ok {
+				t.Fatal("active execution lost")
+			}
+			if active == "build" && (j.state.LogBytes["42"] != 1234 || !j.state.Truncated["42"] || j.state.Sequences["build-event:42"] != 7 || j.state.Sequences["build-log:42"] != 8) {
+				t.Fatalf("build accounting lost: %+v", j.state)
+			}
+			if active == "deployment" && j.state.Sequences["deployment:42"] != 9 {
+				t.Fatal("deployment sequence lost")
+			}
+		})
 	}
 }

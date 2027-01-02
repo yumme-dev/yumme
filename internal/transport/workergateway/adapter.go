@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/domains/backup"
@@ -339,7 +340,12 @@ func (g *Gateway) sendDeployment(ctx context.Context, s *session, value deployme
 	if err := g.check(ctx, s); err != nil {
 		return err
 	}
-	return g.enqueue(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_DeploymentCommand{DeploymentCommand: message}})
+	envelope := &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_DeploymentCommand{DeploymentCommand: message}}
+	if proto.Size(envelope) > workerprotocol.MaxStreamMessageBytes {
+		zap.L().Warn("deployment command exceeds worker stream budget", zap.Int("bytes", proto.Size(envelope)))
+		return workerprotocol.ErrProtocol
+	}
+	return g.enqueue(s, envelope)
 }
 func probeOverrideProto(ov *runtimeconfig.ProbeOverride) *platformv1.RuntimeProbeOverride {
 	if ov == nil {

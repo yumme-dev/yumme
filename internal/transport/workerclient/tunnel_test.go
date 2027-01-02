@@ -256,3 +256,122 @@ func TestWorkerClientTunnelSaturationKeepsControlStreamAlive(t *testing.T) {
 	cancel()
 	<-done
 }
+
+type terminatingTunnelHandler struct {
+	mu     sync.Mutex
+	frames int
+}
+
+func (h *terminatingTunnelHandler) Handle(_ context.Context, cmd *platformv1.WorkerTunnelCommand, emit kubetunnel.EmitFunc) error {
+	if cmd.Kind == kubetunnel.KindFrame {
+		h.mu.Lock()
+		h.frames++
+		h.mu.Unlock()
+		return nil
+	}
+	if cmd.Kind == kubetunnel.KindOpen {
+		kind := kubetunnel.KindClosed
+		if cmd.SessionId == "session-0" {
+			kind = kubetunnel.KindError
+		}
+		return emit(&platformv1.WorkerTunnelOutput{SessionId: cmd.SessionId, Kind: kind})
+	}
+	return nil
+}
+func (*terminatingTunnelHandler) CloseAll() {}
+
+type terminatingGateway struct {
+	platformv1connect.UnimplementedWorkerGatewayHandler
+	result chan error
+}
+
+func (g *terminatingGateway) Connect(ctx context.Context, stream *connect.BidiStream[platformv1.WorkerEnvelope, platformv1.ControlEnvelope]) error {
+	_, err := stream.Receive()
+	if err != nil {
+		return err
+	}
+	if err := stream.Send(&platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_Welcome{Welcome: &platformv1.WorkerWelcome{NodeId: "node", WorkerId: "worker", ConnectionEpoch: 1, QualificationNonce: "nonce"}}}); err != nil {
+		return err
+	}
+	send := func(id, kind string) error {
+		return stream.Send(&platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_TunnelCommand{TunnelCommand: &platformv1.WorkerTunnelCommand{SessionId: id, Kind: kind}}})
+	}
+	for i := 0; i < 257; i++ {
+		id := fmt.Sprintf("session-%d", i)
+		if err := send(id, kubetunnel.KindOpen); err != nil {
+			return err
+		}
+		for {
+			msg, err := stream.Receive()
+			if err != nil {
+				return err
+			}
+			if out := msg.GetTunnelOutput(); out != nil && out.SessionId == id {
+				want := kubetunnel.KindClosed
+				if i == 0 {
+					want = kubetunnel.KindError
+				}
+				if out.Kind != want {
+					g.result <- fmt.Errorf("unexpected output: %v", out)
+					return nil
+				}
+				break
+			}
+		}
+		if err := send(id, kubetunnel.KindFrame); err != nil {
+			return err
+		}
+	}
+	if err := stream.Send(&platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_MachineBuildConfigRequest{MachineBuildConfigRequest: &platformv1.WorkerMachineBuildConfigRequest{RequestId: "after"}}}); err != nil {
+		return err
+	}
+	for {
+		msg, err := stream.Receive()
+		if err != nil {
+			return err
+		}
+		if msg.GetMachineBuildConfigResponse().GetRequestId() == "after" {
+			g.result <- nil
+			<-ctx.Done()
+			return nil
+		}
+	}
+}
+func TestWorkerTerminatedTunnelsReleaseCapacityAndDropLateFrames(t *testing.T) {
+	handler := &terminatingTunnelHandler{}
+	gateway := &terminatingGateway{result: make(chan error, 1)}
+	path, service := platformv1connect.NewWorkerGatewayHandler(gateway)
+	mux := http.NewServeMux()
+	mux.Handle(path, service)
+	server := httptest.NewUnstartedServer(mux)
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	journal, err := OpenJournal(journalDirectory(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	client := &WorkerClient{http: server.Client(), config: WorkerConfig{URL: server.URL, NodeID: "node", WorkerID: "worker", Journal: journal, Tunnel: handler, HeartbeatInterval: time.Hour, RetransmitInterval: time.Hour}, active: map[string]bool{}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.runOnce(ctx) }()
+	select {
+	case err := <-gateway.result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case err := <-done:
+		t.Fatalf("stream ended: %v", err)
+	case <-ctx.Done():
+		t.Fatal("timed out")
+	}
+	cancel()
+	<-done
+	handler.mu.Lock()
+	defer handler.mu.Unlock()
+	if handler.frames != 0 {
+		t.Fatalf("delivered %d late frames", handler.frames)
+	}
+}

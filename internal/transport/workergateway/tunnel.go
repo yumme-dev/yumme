@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,14 +21,17 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+var tunnelSessionKeyTTL = 20 * time.Minute
+var tunnelStreamTTL = 20 * time.Minute
+
+var tunnelOutputTestHook func()
+
 const (
 	tunnelKeyPrefix     = "yumme:tunnel:key:"
 	tunnelC2WPrefix     = "yumme:tunnel:c2w:"
 	tunnelW2CPrefix     = "yumme:tunnel:w2c:"
 	tunnelOpenChannelPx = "yumme:tunnel:open:"
 
-	tunnelKeyTTL           = 20 * time.Minute
-	tunnelStreamTTL        = 20 * time.Minute
 	tunnelStreamBlock      = 1 * time.Second
 	tunnelRedisOpTimeout   = 5 * time.Second
 	tunnelSubscribeTimeout = 5 * time.Second
@@ -310,10 +314,13 @@ func (g *Gateway) HandleTunnelOutput(out *platformv1.WorkerTunnelOutput) error {
 	st.mu.Unlock()
 
 	if workerRelay != nil {
+		if tunnelOutputTestHook != nil {
+			tunnelOutputTestHook()
+		}
 		workerRelay.mu.Lock()
 		if workerRelay.closed {
 			workerRelay.mu.Unlock()
-			return workerprotocol.ErrIdentity
+			return nil
 		}
 		payload, err := proto.Marshal(out)
 		if err != nil {
@@ -482,7 +489,7 @@ func (g *Gateway) openRemoteTunnel(ctx context.Context, clusterID string, cmd *p
 	}
 
 	opCtx, cancelOp := context.WithTimeout(ctx, tunnelRedisOpTimeout)
-	err = g.config.Redis.Set(opCtx, tunnelSessionKeyRedisKey(cmd.SessionId), base64.StdEncoding.EncodeToString(encryptedKey), tunnelKeyTTL).Err()
+	err = g.config.Redis.Set(opCtx, tunnelSessionKeyRedisKey(cmd.SessionId), base64.StdEncoding.EncodeToString(encryptedKey), tunnelSessionKeyTTL).Err()
 	cancelOp()
 	if err != nil {
 		return err
@@ -775,12 +782,17 @@ func (g *Gateway) xaddEncrypted(ctx context.Context, streamKey string, c *tunnel
 	opCtx, cancel := context.WithTimeout(ctx, tunnelRedisOpTimeout)
 	defer cancel()
 	result, err := g.config.Redis.Eval(opCtx, `
+if redis.call('EXISTS', KEYS[3]) == 0 then return -1 end
 if redis.call('XLEN', KEYS[1]) >= tonumber(ARGV[1]) or tonumber(redis.call('GET', KEYS[2]) or '0') + string.len(ARGV[4]) > tonumber(ARGV[6]) then return 0 end
 redis.call('XADD', KEYS[1], '*', 'dir', ARGV[2], 'seq', ARGV[3], 'ct', ARGV[4])
 redis.call('INCRBY', KEYS[2], string.len(ARGV[4]))
 redis.call('PEXPIRE', KEYS[1], ARGV[5])
 redis.call('PEXPIRE', KEYS[2], ARGV[5])
-return 1`, []string{streamKey, streamKey + ":bytes"}, tunnelStreamMaxEntries, strconv.Itoa(int(dir)), strconv.FormatUint(seq, 10), ctB64, tunnelStreamTTL.Milliseconds(), tunnelStreamMaxBytes).Int()
+redis.call('PEXPIRE', KEYS[3], ARGV[7])
+return 1`, []string{streamKey, streamKey + ":bytes", tunnelSessionKeyRedisKey(strings.TrimPrefix(strings.TrimPrefix(streamKey, tunnelC2WPrefix), tunnelW2CPrefix))}, tunnelStreamMaxEntries, strconv.Itoa(int(dir)), strconv.FormatUint(seq, 10), ctB64, tunnelStreamTTL.Milliseconds(), tunnelStreamMaxBytes, tunnelSessionKeyTTL.Milliseconds()).Int()
+	if err == nil && result == -1 {
+		return workerprotocol.ErrIdentity
+	}
 	if err == nil && result == 0 {
 		return workerprotocol.ErrSpoolFull
 	}
