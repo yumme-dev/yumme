@@ -562,7 +562,18 @@ test("cluster node metrics tooltips stay high-contrast in dark and light themes 
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        clusters: [{ id: "c-metrics-1", name: "metrics-e2e-cluster", workerId: "w-metrics-1", status: "ACTIVE", capacity: 2, revision: "1" }],
+        clusters: [
+          {
+            id: "c-metrics-1",
+            name: "metrics-e2e-cluster",
+            workerId: "w-metrics-1",
+            status: "ACTIVE",
+            capacity: 2,
+            revision: "1",
+            hasActiveCertificate: true,
+            lastSeen: new Date(Date.now() + 3_000).toISOString(),
+          },
+        ],
         nextCursor: "",
       }),
     });
@@ -716,93 +727,9 @@ test("cluster node metrics tooltips stay high-contrast in dark and light themes 
     cspViolations.push(...violations);
   }
 
-  expect(pageErrors, `page errors: ${pageErrors.join("; ")}`).toEqual([]);
-  expect(consoleErrors, `console errors: ${consoleErrors.join("; ")}`).toEqual([]);
-  expect(cspViolations, `CSP violations: ${cspViolations.join("; ")}`).toEqual([]);
-});
-
-test("rc6 UX audit regressions stay clean at 1440px across clusters, system status, notifications, and environments", async ({ page }) => {
-  test.setTimeout(90_000);
-  test.skip(!username || !password, "Requires E2E admin credentials");
-
+  // Fold rc6 UX audit geometry checks into this already-authenticated session to stay within the 20/15m login limit.
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/login");
-  await page.getByLabel("用户名").fill(username!);
-  await page.getByLabel("密码", { exact: true }).fill(password!);
-  await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "你的工作空间" })).toBeVisible();
-
   const futureMs = Date.now() + 3_000;
-  const samplePoints = [0, 1, 2].map((idx) => ({
-    cpuUtilization: 20 + idx * 10,
-    memoryUsedBytes: String((2 + idx) * 1024 * 1024 * 1024),
-    memoryCapacityBytes: String(8 * 1024 * 1024 * 1024),
-    diskUsedBytes: String((20 + idx * 5) * 1024 * 1024 * 1024),
-    diskCapacityBytes: String(100 * 1024 * 1024 * 1024),
-    networkRxBytesPerSec: String((100 + idx * 20) * 1024),
-    networkTxBytesPerSec: String((50 + idx * 10) * 1024),
-    sampledAt: new Date(Date.now() - (2 - idx) * 60_000).toISOString(),
-  }));
-
-  await page.route("**/api/platform.v1.InventoryService/ListClusters", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        clusters: [
-          {
-            id: "c-ux-1",
-            name: "ux-cluster",
-            workerId: "w-ux-1",
-            status: "ACTIVE",
-            capacity: 2,
-            revision: "1",
-            hasActiveCertificate: true,
-            lastSeen: new Date(futureMs).toISOString(),
-          },
-        ],
-        nextCursor: "",
-      }),
-    });
-  });
-
-  await page.route("**/api/platform.v1.InventoryService/ListClusterMachines", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        observedAt: new Date(futureMs).toISOString(),
-        machines: [
-          {
-            uid: "m-ux-1",
-            name: "vm-16-4-ubuntu",
-            os: "linux",
-            arch: "amd64",
-            kubeletVersion: "1.30.1",
-            ready: true,
-            schedulable: true,
-            cpuMillis: "4000",
-            memoryMib: "8192",
-            buildRole: "SHARED",
-            recommendedBuildConcurrency: 2,
-            effectiveBuildConcurrency: 2,
-            activeBuilds: 1,
-            buildkitReady: true,
-            usage: samplePoints[2],
-          },
-        ],
-      }),
-    });
-  });
-
-  await page.route("**/api/platform.v1.InventoryService/GetClusterNodeMetrics", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ points: samplePoints }),
-    });
-  });
-
   await page.route("**/api/platform.v1.InventoryService/ListSystemComponents", async (route) => {
     await route.fulfill({
       status: 200,
@@ -820,7 +747,7 @@ test("rc6 UX audit regressions stay clean at 1440px across clusters, system stat
             phase: "Succeeded",
             ready: false,
             restarts: 0,
-            nodeName: "vm-16-4-ubuntu",
+            nodeName: "metrics-node-01",
             startedAt: new Date(Date.now() - 120_000).toISOString(),
             workloadKind: "Job",
             workloadName: "yumme-server-bootstrap",
@@ -829,7 +756,6 @@ test("rc6 UX audit regressions stay clean at 1440px across clusters, system stat
       }),
     });
   });
-
   await page.route("**/api/platform.v1.InventoryService/ReadSystemComponentLogs", async (route) => {
     await route.fulfill({
       status: 200,
@@ -838,7 +764,7 @@ test("rc6 UX audit regressions stay clean at 1440px across clusters, system stat
     });
   });
 
-  // 1) Clusters + Cluster machines: clampFuture on heartbeat, 1440px zero horizontal scroll, legend order.
+  // 1) Clusters heartbeat clampFuture + cluster machines 1440px fit + legend order.
   await page.goto("/platform/clusters");
   await expect(page.getByText(/最近心跳：刚刚/)).toBeVisible();
   await expect(page.locator("body")).not.toContainText("秒后");
@@ -854,18 +780,13 @@ test("rc6 UX audit regressions stay clean at 1440px across clusters, system stat
       const r = btn?.getBoundingClientRect();
       return { label, visible: Boolean(r && r.right <= scrollerRect.right + 1) };
     });
-    return {
-      scrollWidth: scroller.scrollWidth,
-      clientWidth: scroller.clientWidth,
-      btns,
-    };
+    return { scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth, btns };
   });
   expect(machineFit.scrollWidth).toBeLessThanOrEqual(machineFit.clientWidth + 1);
   expect(machineFit.btns).toEqual([
     { label: "配置构建", visible: true },
     { label: "清理缓存", visible: true },
   ]);
-
   const legendLabels = await page.locator('[data-chart-panel="utilization"] .recharts-legend-wrapper').evaluate((el) =>
     Array.from(el.querySelectorAll("div.flex.items-center.gap-1\\.5")).map((item) => item.textContent?.trim() ?? ""),
   );
@@ -928,4 +849,8 @@ test("rc6 UX audit regressions stay clean at 1440px across clusters, system stat
     );
     expect(sameRow).toBe(true);
   }
+
+  expect(pageErrors, `page errors: ${pageErrors.join("; ")}`).toEqual([]);
+  expect(consoleErrors, `console errors: ${consoleErrors.join("; ")}`).toEqual([]);
+  expect(cspViolations, `CSP violations: ${cspViolations.join("; ")}`).toEqual([]);
 });
