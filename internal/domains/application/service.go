@@ -240,6 +240,7 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, workspa
 				return err
 			}
 			result = s.view(value, role, current)
+			result.WorkspaceSlug = workspace.Slug
 			return loadDefaultAddresses(tx, &result)
 		}
 		if templateID != "" {
@@ -287,6 +288,7 @@ func (s *Service) Create(ctx context.Context, p authorization.Principal, workspa
 			return err
 		}
 		result = s.view(value, role, current)
+		result.WorkspaceSlug = workspace.Slug
 		return loadDefaultAddresses(tx, &result)
 	})
 	return result, err

@@ -23,6 +23,7 @@ import { Label } from "../components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import {
   ConfirmAction,
   DataForm,
@@ -297,7 +298,10 @@ export function ClustersPage() {
                   title: "状态 / 心跳",
                   cell: (cluster) => (
                     <div className="space-y-1.5">
-                      <StatusFromMeta meta={nodeStatusMeta(cluster.status)} />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusFromMeta meta={nodeStatusMeta(cluster.status)} />
+                        {cluster.hasActiveCertificate && <StatusBadge label="已接入" tone="success" />}
+                      </div>
                       <p className="text-xs text-muted-foreground">
                         最近心跳：<RelativeTime value={cluster.lastSeen} fallback="尚未连接" />
                       </p>
@@ -335,17 +339,32 @@ export function ClustersPage() {
                       <Button variant="outline" size="sm" onClick={() => setEditing(cluster)}>
                         编辑
                       </Button>
-                      <ConfirmAction
-                        label="注册令牌"
-                        disabled={cluster.status === "DISABLED"}
-                        title={`为 ${cluster.name} 创建注册令牌`}
-                        description={`为 ${cluster.name} 创建短期一次性注册令牌。令牌仅用于注册该集群，不代表集群已通过资格检查。`}
-                        onConfirm={async () => {
-                          const result = await platform.enrollment.createClusterRegistration({ clusterId: cluster.id });
-                          if (!result.token) throw new Error("服务端未返回注册令牌");
-                          setRegistration(result.token);
-                        }}
-                      />
+                      {cluster.hasActiveCertificate ? (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span tabIndex={0}>
+                              <Button variant="outline" size="sm" disabled>
+                                注册令牌
+                              </Button>
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-xs">
+                            该集群已接入并持有有效节点证书，如需重新签发请先吊销现有证书或停用后重新启用。
+                          </TooltipContent>
+                        </Tooltip>
+                      ) : (
+                        <ConfirmAction
+                          label="注册令牌"
+                          disabled={cluster.status === "DISABLED"}
+                          title={`为 ${cluster.name} 创建注册令牌`}
+                          description={`为 ${cluster.name} 创建短期一次性注册令牌。令牌仅用于注册该集群，不代表集群已通过资格检查。`}
+                          onConfirm={async () => {
+                            const result = await platform.enrollment.createClusterRegistration({ clusterId: cluster.id });
+                            if (!result.token) throw new Error("服务端未返回注册令牌");
+                            setRegistration(result.token);
+                          }}
+                        />
+                      )}
                       <ConfirmAction
                         label={cluster.status === "DISABLED" ? "启用" : "停用"}
                         destructive={cluster.status !== "DISABLED"}

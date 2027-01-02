@@ -677,7 +677,7 @@ func TestEmailHeaderInjectionRejected(t *testing.T) {
 		t.Fatal("header injection in sender must be rejected")
 	}
 	// Structural validation rejects CRLF addresses before any send.
-	if _, _, err := validateConfig(TypeEmail, string(injected)); err == nil {
+	if _, _, err := validateConfig(TypeEmail, string(injected), nil); err == nil {
 		t.Fatal("validateConfig must reject CRLF recipients")
 	}
 	// The server must have seen no data at all.
@@ -685,10 +685,10 @@ func TestEmailHeaderInjectionRejected(t *testing.T) {
 		t.Fatalf("SMTP server received data despite injection: %q", data)
 	}
 	// Empty recipient list and missing password pairing are rejected.
-	if _, _, err := validateConfig(TypeEmail, `{"host":"h","port":25,"from":"a@b.c","to":[]}`); err == nil {
+	if _, _, err := validateConfig(TypeEmail, `{"host":"h","port":25,"from":"a@b.c","to":[]}`, nil); err == nil {
 		t.Fatal("empty recipient list must be rejected")
 	}
-	if _, _, err := validateConfig(TypeEmail, `{"host":"h","port":25,"from":"a@b.c","to":["d@e.f"],"username":"u"}`); err == nil {
+	if _, _, err := validateConfig(TypeEmail, `{"host":"h","port":25,"from":"a@b.c","to":["d@e.f"],"username":"u"}`, nil); err == nil {
 		t.Fatal("username without password must be rejected")
 	}
 	env.service.smtpTrust = nil

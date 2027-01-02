@@ -853,3 +853,35 @@ func TestDisableCacheHelpWording(t *testing.T) {
 		}
 	}
 }
+
+type fakeAppCreateHandler struct {
+	platformv1connect.UnimplementedApplicationServiceHandler
+}
+
+func (fakeAppCreateHandler) CreateApplication(_ context.Context, r *connect.Request[platformv1.CreateApplicationRequest]) (*connect.Response[platformv1.CreateApplicationResponse], error) {
+	return connect.NewResponse(&platformv1.CreateApplicationResponse{
+		Application:       &platformv1.Application{Id: "42", WorkspaceId: r.Msg.WorkspaceId, Name: r.Msg.Name},
+		ConfigurationPath: "/w/team-alpha/apps/" + r.Msg.Name + "/deployments/runtime-config",
+	}), nil
+}
+
+func TestAppCreateOutputsSlugConfigurationPath(t *testing.T) {
+	t.Setenv("YUMME_TOKEN", "app-token")
+	t.Setenv("YUMME_WORKSPACE", "10")
+	path, handler := platformv1connect.NewApplicationServiceHandler(fakeAppCreateHandler{})
+	server := mountHandlers(t, struct {
+		path    string
+		handler http.Handler
+	}{path, handler})
+	out, _, err := runCLI(context.Background(), configDir(t), server.URL, "app", "create", "demo-app", "--idempotency-key", "app-create-1")
+	if err != nil {
+		t.Fatalf("app create failed: %v", err)
+	}
+	want := "/w/team-alpha/apps/demo-app/deployments/runtime-config"
+	if !strings.Contains(out, want) {
+		t.Fatalf("app create output missing %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "/settings/runtime") {
+		t.Fatalf("app create output still contains legacy /settings/runtime path:\n%s", out)
+	}
+}

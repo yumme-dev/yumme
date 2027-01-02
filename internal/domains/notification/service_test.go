@@ -491,3 +491,101 @@ func TestDestinationChangeCredentialRule(t *testing.T) {
 		t.Fatalf("secretless channel destination change must pass: %v", err)
 	}
 }
+
+// TestChannelStaticSSRFValidation verifies that CreateChannel and UpdateChannel
+// reject loopback, localhost, link-local, RFC1918, unspecified, and non-HTTP(S)
+// URLs before writing to the database under the default fail-closed policy,
+// without performing any external DNS lookups.
+func TestChannelStaticSSRFValidation(t *testing.T) {
+	env := setup(t)
+	ctx := context.Background()
+
+	blockedURLs := []string{
+		"http://127.0.0.1:18080/hook",
+		"http://localhost/hook",
+		"http://sub.localhost/hook",
+		"http://[::1]/hook",
+		"https://[::ffff:127.0.0.1]/hook",
+		"http://169.254.169.254/latest/meta-data",
+		"http://10.0.0.1/hook",
+		"http://0.0.0.0/hook",
+		"ftp://hooks.example.com/hook",
+		"http://hooks.example.com/hook",
+	}
+
+	var beforeCount int64
+	if err := env.db.Model(&channelRecord{}).Count(&beforeCount).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	for i, badURL := range blockedURLs {
+		cfg := webhookChannelConfig(t, badURL, "")
+		if _, err := env.blocked.CreateChannel(ctx, env.root, CreateChannelInput{
+			Name:        fmt.Sprintf("ssrf-create-%d", i),
+			ChannelType: TypeWebhook,
+			Enabled:     true,
+			ScopeMode:   ScopeAll,
+			Events:      []string{EventDeployFailed},
+			ConfigJSON:  cfg,
+		}); err == nil || !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("CreateChannel(%s) = %v, want ErrInvalid", badURL, err)
+		}
+	}
+
+	var afterCreateCount int64
+	if err := env.db.Model(&channelRecord{}).Count(&afterCreateCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if afterCreateCount != beforeCount {
+		t.Fatalf("rejected CreateChannel calls wrote rows: before=%d after=%d", beforeCount, afterCreateCount)
+	}
+
+	// Valid public HTTPS URL succeeds without DNS resolution.
+	validURL := "https://hooks.example.com/valid-hook"
+	created, err := env.blocked.CreateChannel(ctx, env.root, CreateChannelInput{
+		Name:        "valid-public",
+		ChannelType: TypeWebhook,
+		Enabled:     true,
+		ScopeMode:   ScopeAll,
+		Events:      []string{EventDeployFailed},
+		ConfigJSON:  webhookChannelConfig(t, validURL, ""),
+	})
+	if err != nil {
+		t.Fatalf("CreateChannel(public https) failed: %v", err)
+	}
+
+	// Updating to any blocked URL must fail and leave revision/config untouched.
+	for _, badURL := range blockedURLs {
+		if _, err := env.blocked.UpdateChannel(ctx, env.root, fmt.Sprintf("%d", created.ID), UpdateChannelInput{
+			Name:             created.Name,
+			Enabled:          true,
+			ScopeMode:        ScopeAll,
+			Events:           []string{EventDeployFailed},
+			ConfigJSON:       webhookChannelConfig(t, badURL, ""),
+			ExpectedRevision: created.Revision,
+		}); err == nil || !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("UpdateChannel(%s) = %v, want ErrInvalid", badURL, err)
+		}
+	}
+
+	stored := decryptedChannelConfig[webhookConfig](t, env, created.ID)
+	if stored.URL != validURL {
+		t.Fatalf("rejected UpdateChannel mutated stored URL: got %q want %q", stored.URL, validURL)
+	}
+	got, err := env.blocked.GetChannel(ctx, env.root, fmt.Sprintf("%d", created.ID))
+	if err != nil || got.Revision != created.Revision {
+		t.Fatalf("rejected UpdateChannel changed revision: got %+v err=%v", got, err)
+	}
+
+	// Under an explicit private-network + HTTP allowlist, loopback HTTP is accepted.
+	if _, err := env.service.CreateChannel(ctx, env.root, CreateChannelInput{
+		Name:        "allowlisted-loopback",
+		ChannelType: TypeWebhook,
+		Enabled:     true,
+		ScopeMode:   ScopeAll,
+		Events:      []string{EventDeployFailed},
+		ConfigJSON:  webhookChannelConfig(t, "http://127.0.0.1:18080/hook", ""),
+	}); err != nil {
+		t.Fatalf("CreateChannel with allowlisted loopback failed: %v", err)
+	}
+}

@@ -1093,7 +1093,13 @@ describe("Pod ↔ 监控 ↔ 日志 ↔ 终端强联动", () => {
     });
 
     const podTable = await screen.findByRole("table", { name: "运行实例列表" });
+    const podHeaders = Array.from(podTable.querySelectorAll("thead th"));
+    expect(podHeaders.at(-1)?.textContent?.trim()).toBe("操作");
+    expect(podHeaders.at(-1)?.className).toContain("whitespace-nowrap");
     const row = within(podTable).getByText("api-alpha").closest("tr") as HTMLElement;
+    const actionGroup = within(row).getByRole("button", { name: "监控" }).parentElement!;
+    expect(actionGroup.className).toContain("flex-nowrap");
+    expect(actionGroup.className).toContain("whitespace-nowrap");
     await user.click(within(row).getByRole("button", { name: "监控" }));
     const section = await screen.findByRole("region", { name: "基础监控" });
     expect(section.textContent).toContain("已选中 1 / 2 个实例进行对比");

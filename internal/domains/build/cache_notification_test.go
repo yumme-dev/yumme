@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +28,7 @@ func seedBuildFailedChannel(t *testing.T, e environment) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config, err := json.Marshal(map[string]any{"url": httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})).URL, "secret": ""})
+	config, err := json.Marshal(map[string]any{"url": "https://hooks.example.com/build-failed", "secret": ""})
 	if err != nil {
 		t.Fatal(err)
 	}

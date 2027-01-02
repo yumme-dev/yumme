@@ -106,7 +106,7 @@ function NodeUtilizationCell({ usage }: { usage?: ClusterMachineUsage }) {
   const memPct = percentOrNull(usage.memoryUsedBytes, usage.memoryCapacityBytes);
   const diskPct = percentOrNull(usage.diskUsedBytes, usage.diskCapacityBytes);
   return (
-    <div className="space-y-0.5 text-xs tabular-nums">
+    <div className="space-y-0.5 whitespace-nowrap text-xs tabular-nums">
       <p>
         CPU {formatPercent(usage.cpuUtilization)} · 内存 {formatPercent(memPct)}
       </p>
@@ -309,19 +309,53 @@ export function ClusterMachines() {
               rows={machines}
               label="集群节点清单"
               columns={[
-                { id: "name", title: "机器", cell: (node) => <span className="break-all font-medium">{node.name}</span> },
-                { id: "platform", title: "系统与架构", cell: (node) => <code className="inline-code">{node.os}/{node.arch}</code> },
-                { id: "capacity", title: "规格", cell: (node) => <span className="tabular-nums text-xs">{formatNodeCapacity(node.cpuMillis, node.memoryMib)}</span> },
-                { id: "usage", title: "实时占用", cell: (node) => <NodeUtilizationCell usage={node.usage} /> },
-                { id: "kubelet", title: "Kubelet 版本", cell: (node) => <span className="tabular-nums text-xs">{node.kubeletVersion || "—"}</span> },
+                {
+                  id: "name",
+                  title: "机器",
+                  headerClassName: "px-3",
+                  className: "min-w-[11rem] whitespace-nowrap px-3",
+                  cell: (node) => <span className="whitespace-nowrap font-medium">{node.name}</span>,
+                },
+                {
+                  id: "platform",
+                  title: "系统与架构",
+                  headerClassName: "px-3",
+                  className: "whitespace-nowrap px-3",
+                  cell: (node) => <code className="inline-code whitespace-nowrap">{node.os}/{node.arch}</code>,
+                },
+                {
+                  id: "capacity",
+                  title: "规格",
+                  headerClassName: "px-3",
+                  className: "whitespace-nowrap px-3",
+                  cell: (node) => <span className="whitespace-nowrap text-xs tabular-nums">{formatNodeCapacity(node.cpuMillis, node.memoryMib)}</span>,
+                },
+                {
+                  id: "usage",
+                  title: "实时占用",
+                  headerClassName: "px-3",
+                  className: "whitespace-nowrap px-3",
+                  cell: (node) => <NodeUtilizationCell usage={node.usage} />,
+                },
+                {
+                  id: "kubelet",
+                  title: "Kubelet 版本",
+                  headerClassName: "px-3",
+                  className: "whitespace-nowrap px-3",
+                  cell: (node) => <span className="whitespace-nowrap text-xs tabular-nums">{node.kubeletVersion || "—"}</span>,
+                },
                 {
                   id: "ready",
                   title: "就绪状态",
+                  headerClassName: "px-3",
+                  className: "whitespace-nowrap px-3",
                   cell: (node) => <StatusBadge label={node.ready ? "就绪" : "未就绪"} tone={node.ready ? "success" : "warning"} />,
                 },
                 {
                   id: "schedule",
                   title: "调度状态",
+                  headerClassName: "px-3",
+                  className: "whitespace-nowrap px-3",
                   cell: (node) => (
                     <StatusBadge
                       label={node.schedulable ? "可调度" : "已封锁"}
@@ -332,10 +366,12 @@ export function ClusterMachines() {
                 {
                   id: "buildRole",
                   title: "构建角色",
+                  headerClassName: "px-3",
+                  className: "whitespace-nowrap px-3",
                   cell: (node) => {
                     const participates = node.buildRole !== "NONE";
                     return (
-                      <div className="space-y-1.5">
+                      <div className="flex flex-col items-start gap-1 whitespace-nowrap">
                         <StatusFromMeta meta={clusterMachineBuildRoleMeta(node.buildRole)} />
                         {participates && (
                           <StatusBadge
@@ -351,12 +387,14 @@ export function ClusterMachines() {
                 {
                   id: "buildConcurrency",
                   title: "构建并发",
+                  headerClassName: "px-3",
+                  className: "whitespace-nowrap px-3",
                   cell: (node) => {
                     if (node.buildRole === "NONE") return <span className="text-xs text-muted-foreground">—</span>;
                     const manual = node.buildConcurrencyOverride > 0;
                     return (
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <div className="space-y-1 whitespace-nowrap">
+                        <div className="flex flex-nowrap items-center gap-1.5 text-xs">
                           <span className="font-medium tabular-nums">{node.activeBuilds}/{node.effectiveBuildConcurrency}</span>
                           <Badge variant="outline" className="font-normal">{manual ? "手动" : "自动"}</Badge>
                         </div>
@@ -370,8 +408,10 @@ export function ClusterMachines() {
                 {
                   id: "buildConfig",
                   title: "操作",
+                  headerClassName: "px-3 text-right",
+                  className: "whitespace-nowrap px-3 text-right",
                   cell: (node) => (
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-nowrap items-center justify-end gap-1.5 whitespace-nowrap">
                       <Button variant="outline" size="sm" onClick={() => openBuildConfig(node)}>
                         配置构建
                       </Button>

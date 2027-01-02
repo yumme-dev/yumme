@@ -246,12 +246,60 @@ export function secretStatusMeta(status?: string): StatusMeta {
   return { label: status || "未知", tone: "neutral" };
 }
 
+export function hookStateMeta(state?: string): StatusMeta {
+  switch (state) {
+    case "ARMED":
+      return { label: "待执行（已创建）", tone: "info", pulse: true };
+    case "RUNNING":
+      return { label: "执行中", tone: "info", pulse: true };
+    case "SUCCEEDED":
+      return { label: "执行成功", tone: "success" };
+    case "FAILED":
+      return { label: "执行失败", tone: "danger" };
+    default:
+      return { label: state || "未执行", tone: "neutral" };
+  }
+}
+
+export function hookErrorLabel(code?: string): string {
+  switch (code) {
+    case "PRE_DEPLOY_HOOK_FAILED":
+      return "钩子命令执行失败";
+    case "PRE_DEPLOY_HOOK_TIMEOUT":
+      return "钩子执行超时";
+    case "PRE_DEPLOY_HOOK_OUTCOME_UNKNOWN":
+      return "钩子 Job 失联或被删除，执行结果未知";
+    default:
+      return code || "";
+  }
+}
+
 export function auditResultMeta(result?: string): StatusMeta {
   switch (result) {
     case "SUCCESS":
+    case "OK":
       return { label: "成功", tone: "success" };
     case "DENIED":
+    case "DENIED_UPGRADE":
       return { label: "已拒绝", tone: "warning" };
+    case "REAUTH_DENIED":
+      return { label: "重新鉴权拒绝", tone: "warning" };
+    case "CLOSED":
+      return { label: "已关闭", tone: "neutral" };
+    case "DISCONNECTED":
+      return { label: "已断开", tone: "neutral" };
+    case "IDLE_TIMEOUT":
+      return { label: "空闲超时", tone: "warning" };
+    case "BACKPRESSURE":
+      return { label: "背压断开", tone: "warning" };
+    case "SHUTDOWN":
+      return { label: "服务关闭", tone: "neutral" };
+    case "WORKER_OFFLINE":
+      return { label: "节点离线", tone: "warning" };
+    case "OPEN_FAILED":
+      return { label: "打开失败", tone: "danger" };
+    case "BROKEN":
+      return { label: "连接中断", tone: "danger" };
     case "FAILED":
     case "ERROR":
       return { label: "失败", tone: "danger" };

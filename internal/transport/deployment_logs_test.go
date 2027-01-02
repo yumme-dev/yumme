@@ -592,3 +592,86 @@ func TestDeploymentHandlerGetRuntimeMetricsPodUID(t *testing.T) {
 		t.Fatalf("unexpected samples: %+v", resp.Msg.Samples)
 	}
 }
+
+func TestDeploymentHandlerHookStatusAndLogs(t *testing.T) {
+	h, reader, _, db, clusterID, envID := newPodsFixture(t)
+	root := authorization.Principal{UserID: "101", AuthVersion: 1}
+	ctx := authorization.WithPrincipal(context.Background(), root)
+
+	// Seed a release + operation belonging to the deployed default slot.
+	var deploymentID string
+	if err := db.Raw(`SELECT id FROM application_deployments WHERE workspace_id = 201 AND application_id = 301 AND environment_id = ? AND slug = 'default'`, envID).Scan(&deploymentID).Error; err != nil || deploymentID == "" {
+		t.Fatalf("resolve default deployment id = %q, err = %v", deploymentID, err)
+	}
+	placement := `{"workspaceId":"201","applicationId":"301","clusterId":"` + clusterID + `","workerId":"w1","clusterUid":"cluster-uid-1","policyRevision":1,"runtimeType":"HTTP","defaultDomain":"web-axk101.prod.example.com"}`
+	if err := db.Exec(`INSERT INTO application_releases (id, workspace_id, application_id, environment_id, deployment_id, deployment_name, runtime_config_revision, repository, digest, platform, image_ref, replicas, placement_snapshot, domains, source, auto_recovery_enabled, created_by) VALUES (9010, 201, 301, ?, ?, 'default', 1, 'docker.io/library/nginx', 'sha256:0000000000000000000000000000000000000000000000000000000000000001', 'linux/amd64', 'nginx:alpine', 1, ?::jsonb, '[]'::jsonb, 'DEPLOY', false, 101)`, envID, deploymentID, placement).Error; err != nil {
+		t.Fatalf("seed release: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO deployment_operations (id, workspace_id, application_id, environment_id, deployment_id, deployment_name, release_id, generation, action, state, next_dispatch_at, created_by) VALUES (9020, 201, 301, ?, ?, 'default', 9010, 1, 'DEPLOY', 'SUCCEEDED', NOW(), 101)`, envID, deploymentID).Error; err != nil {
+		t.Fatalf("seed operation: %v", err)
+	}
+	opID := "9020"
+
+	// Without hook state, GetDeployment leaves hook fields empty and hook logs report unavailable.
+	plain, err := h.GetDeployment(ctx, connect.NewRequest(&platformv1.GetDeploymentRequest{
+		WorkspaceId: "201", ApplicationId: "301", OperationId: opID,
+	}))
+	if err != nil {
+		t.Fatalf("GetDeployment: %v", err)
+	}
+	if plain.Msg.Deployment.Operation.HookState != "" || plain.Msg.Deployment.Operation.HookJobName != "" {
+		t.Fatalf("unexpected hook fields on plain op: %+v", plain.Msg.Deployment.Operation)
+	}
+	noHookLogs, err := h.GetDeploymentHookLogs(ctx, connect.NewRequest(&platformv1.GetDeploymentHookLogsRequest{
+		WorkspaceId: "201", ApplicationId: "301", OperationId: opID,
+	}))
+	if err != nil || noHookLogs.Msg.Available {
+		t.Fatalf("expected unavailable hook logs for plain op, got (%+v, %v)", noHookLogs, err)
+	}
+
+	// Populate hook state + UID and verify GetDeployment + GetDeploymentHookLogs round-trip.
+	if err := db.Table("deployment_operations").Where("id = ?", opID).Updates(map[string]any{
+		"hook_state":   deployment.HookStateSucceeded,
+		"hook_job_uid": "hook-job-uid-99",
+	}).Error; err != nil {
+		t.Fatalf("update hook fields: %v", err)
+	}
+	got, err := h.GetDeployment(ctx, connect.NewRequest(&platformv1.GetDeploymentRequest{
+		WorkspaceId: "201", ApplicationId: "301", OperationId: opID,
+	}))
+	if err != nil {
+		t.Fatalf("GetDeployment with hook: %v", err)
+	}
+	opMsg := got.Msg.Deployment.Operation
+	if opMsg.HookState != deployment.HookStateSucceeded || opMsg.HookJobUid != "hook-job-uid-99" || !strings.HasPrefix(opMsg.HookJobName, "yh-") {
+		t.Fatalf("unexpected hook fields: %+v", opMsg)
+	}
+
+	reader.resp = &platformv1.WorkerRuntimeLogResponse{
+		Content:   []byte("migration applied\n"),
+		PodName:   opMsg.HookJobName + "-xyz",
+		PodUid:    "hook-pod-uid-1",
+		Container: "app",
+	}
+	logsResp, err := h.GetDeploymentHookLogs(ctx, connect.NewRequest(&platformv1.GetDeploymentHookLogsRequest{
+		WorkspaceId: "201", ApplicationId: "301", OperationId: opID, TailLines: 100,
+	}))
+	if err != nil {
+		t.Fatalf("GetDeploymentHookLogs: %v", err)
+	}
+	if !logsResp.Msg.Available || string(logsResp.Msg.Content) != "migration applied\n" || logsResp.Msg.JobName != opMsg.HookJobName {
+		t.Fatalf("unexpected hook logs resp: %+v", logsResp.Msg)
+	}
+	if reader.lastReq == nil || reader.lastReq.HookJobName != opMsg.HookJobName || reader.lastReq.HookJobUid != "hook-job-uid-99" || reader.lastReq.OperationId != opID {
+		t.Fatalf("worker log request missing hook filter: %+v", reader.lastReq)
+	}
+
+	// NOT_FOUND from worker (cleaned-up hook Job/pod) maps cleanly to available=false.
+	reader.resp = &platformv1.WorkerRuntimeLogResponse{ErrorCode: "NOT_FOUND"}
+	missingResp, err := h.GetDeploymentHookLogs(ctx, connect.NewRequest(&platformv1.GetDeploymentHookLogsRequest{
+		WorkspaceId: "201", ApplicationId: "301", OperationId: opID,
+	}))
+	if err != nil || missingResp.Msg.Available || missingResp.Msg.UnavailableReason == "" {
+		t.Fatalf("expected clean unavailable response on NOT_FOUND, got (%+v, %v)", missingResp, err)
+	}
+}

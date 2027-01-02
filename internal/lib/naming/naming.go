@@ -5,7 +5,10 @@
 package naming
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -112,4 +115,14 @@ func NormalizeDeploymentSlug(slug string) string {
 		return DefaultDeploymentSlug
 	}
 	return trimmed
+}
+
+// PreDeployHookJobName derives the deterministic DNS-1123 Kubernetes Job name
+// for a deployment operation's pre-deploy hook. Both worker execution and
+// control-plane read paths share this formula so retries and log queries
+// address the exact same object.
+func PreDeployHookJobName(workspaceID, applicationID, deploymentSlug, operationID string, generation int64) string {
+	identity := workspaceID + "/" + applicationID + "/" + NormalizeDeploymentSlug(deploymentSlug) + "/" + operationID + "/" + strconv.FormatInt(generation, 10)
+	sum := sha256.Sum256([]byte(identity))
+	return "yh-" + hex.EncodeToString(sum[:])[:32]
 }

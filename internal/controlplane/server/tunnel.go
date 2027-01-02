@@ -58,7 +58,7 @@ func (a tunnelAuditor) RecordTunnelEvent(ctx context.Context, event string, p au
 		return
 	}
 	if reason == "" {
-		reason = "OK"
+		reason = "SUCCESS"
 	}
 	_ = a.db.WithContext(ctx).Create(&model.AuditEvent{ActorID: p.UserID, Action: event, ObjectType: "application", ObjectID: app, WorkspaceID: &ws, ApplicationID: &app, Result: reason, TraceID: audit.TraceID(ctx)}).Error
 }

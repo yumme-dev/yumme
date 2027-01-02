@@ -212,7 +212,7 @@ func (s *Service) CreateChannel(ctx context.Context, p authorization.Principal, 
 	if err != nil {
 		return ChannelView{}, err
 	}
-	configJSON, _, err := validateConfig(input.ChannelType, input.ConfigJSON)
+	configJSON, _, err := validateConfig(input.ChannelType, input.ConfigJSON, s.policy)
 	if err != nil {
 		return ChannelView{}, err
 	}
@@ -315,7 +315,7 @@ func (s *Service) UpdateChannel(ctx context.Context, p authorization.Principal, 
 			if err != nil {
 				return err
 			}
-			canonical, _, err := validateConfig(record.ChannelType, merged)
+			canonical, _, err := validateConfig(record.ChannelType, merged, s.policy)
 			if err != nil {
 				return err
 			}
@@ -424,7 +424,9 @@ func (s *Service) TestChannel(ctx context.Context, p authorization.Principal, ch
 	if !channelTypes[channelType] {
 		return result, invalid("不支持的渠道类型")
 	}
-	validated, _, err := validateConfig(channelType, configJSON)
+	// Draft test validates structure here and delegates SSRF enforcement to
+	// sendNow so blocked drafts return ok=false with a sanitized netguard reason.
+	validated, _, err := validateConfigStructural(channelType, configJSON)
 	if err != nil {
 		return result, err
 	}

@@ -267,6 +267,11 @@ message WorkerRuntimeLogRequest {
   string since_time = 11;
   bool previous = 12;
   bool timestamps = 13;
+  // Optional pre-deploy hook job filter: when hook_job_name is set, logs are
+  // resolved strictly from the Job-owned pod carrying the pre-deploy-hook role.
+  string hook_job_name = 14;
+  string hook_job_uid = 15;
+  string operation_id = 16;
 }
 // Metadata for a runtime pod belonging to the target deployment slot.
 message RuntimePodInfo {

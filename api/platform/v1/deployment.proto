@@ -25,6 +25,9 @@ service DeploymentService {
   // Immediately triggers one suspended-or-idle CRONJOB workload; the run
   // travels through a normal deployment operation for audit and observation.
   rpc TriggerCronJob(TriggerCronJobRequest) returns (TriggerCronJobResponse);
+  // Reads logs on demand from the pre-deploy hook Job pod for one operation
+  // under logs:read permission without persisting raw logs to the database.
+  rpc GetDeploymentHookLogs(GetDeploymentHookLogsRequest) returns (GetDeploymentHookLogsResponse);
 }
 message ExpectedRuntime { int64 generation = 1; string serving_release_id = 2; int64 config_revision = 3; }
 message Placement { string cluster_id = 1; int64 policy_revision = 2; string runtime_type = 3; string default_domain = 4; string created_at = 5; }
@@ -45,6 +48,11 @@ message DeploymentOperation {
   string environment_id = 14; string environment_slug = 15;
   // Deployment slot this operation targets; "" resolves to the built-in default deployment.
   string deployment_name = 16;
+  // Pre-deploy hook execution state (ARMED | RUNNING | SUCCEEDED | FAILED);
+  // empty when no pre-deploy hook was recorded for this operation.
+  string hook_state = 17;
+  string hook_job_uid = 18;
+  string hook_job_name = 19;
 }
 message Deployment { Release release = 1; DeploymentOperation operation = 2; }
 message RuntimeStatus {
@@ -292,4 +300,22 @@ message TriggerCronJobRequest {
 }
 message TriggerCronJobResponse {
   DeploymentOperation operation = 1;
+}
+message GetDeploymentHookLogsRequest {
+  string workspace_id = 1;
+  string application_id = 2;
+  string operation_id = 3;
+  int32 tail_lines = 4;
+  int64 since_seconds = 5;
+}
+message GetDeploymentHookLogsResponse {
+  bytes content = 1;
+  bool truncated = 2;
+  string job_name = 3;
+  string job_uid = 4;
+  string pod_name = 5;
+  string pod_uid = 6;
+  string container = 7;
+  bool available = 8;
+  string unavailable_reason = 9;
 }

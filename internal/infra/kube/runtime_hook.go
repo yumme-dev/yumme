@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/yumme-dev/yumme/internal/lib/naming"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -48,7 +49,7 @@ type HookEvidence struct {
 // generation) tuple always maps to the same job, so retries converge on the
 // existing object instead of creating duplicates.
 func HookJobName(c RuntimeChange) string {
-	return "yh-" + shortHash(c.Release.WorkspaceID+"/"+c.Release.ApplicationID+"/"+c.Release.EffectiveDeploymentName()+"/"+c.OperationID+"/"+strconv.FormatInt(c.ExpectedGeneration, 10))
+	return naming.PreDeployHookJobName(c.Release.WorkspaceID, c.Release.ApplicationID, c.Release.EffectiveDeploymentName(), c.OperationID, c.ExpectedGeneration)
 }
 
 // verifyHookJobOwnership enforces the full ownership contract on a fetched

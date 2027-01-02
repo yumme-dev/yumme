@@ -235,7 +235,15 @@ func (h *ApplicationHandler) CreateApplication(ctx context.Context, req *connect
 		}
 		return nil, RPCError(h.Log, err)
 	}
-	return connect.NewResponse(&platformv1.CreateApplicationResponse{Application: applicationMessage(v), ConfigurationPath: "/w/" + v.WorkspaceID + "/apps/" + v.ID + "/settings/runtime"}), nil
+	wsSegment := v.WorkspaceSlug
+	if wsSegment == "" {
+		wsSegment = v.WorkspaceID
+	}
+	appSegment := v.Name
+	if appSegment == "" {
+		appSegment = v.ID
+	}
+	return connect.NewResponse(&platformv1.CreateApplicationResponse{Application: applicationMessage(v), ConfigurationPath: "/w/" + wsSegment + "/apps/" + appSegment + "/deployments/runtime-config"}), nil
 }
 func (h *ApplicationHandler) UpdateApplication(ctx context.Context, req *connect.Request[platformv1.UpdateApplicationRequest]) (*connect.Response[platformv1.UpdateApplicationResponse], error) {
 	p, err := authorization.FromContext(ctx)

@@ -75,6 +75,9 @@ const (
 	// DeploymentServiceTriggerCronJobProcedure is the fully-qualified name of the DeploymentService's
 	// TriggerCronJob RPC.
 	DeploymentServiceTriggerCronJobProcedure = "/platform.v1.DeploymentService/TriggerCronJob"
+	// DeploymentServiceGetDeploymentHookLogsProcedure is the fully-qualified name of the
+	// DeploymentService's GetDeploymentHookLogs RPC.
+	DeploymentServiceGetDeploymentHookLogsProcedure = "/platform.v1.DeploymentService/GetDeploymentHookLogs"
 )
 
 // DeploymentServiceClient is a client for the platform.v1.DeploymentService service.
@@ -102,6 +105,9 @@ type DeploymentServiceClient interface {
 	// Immediately triggers one suspended-or-idle CRONJOB workload; the run
 	// travels through a normal deployment operation for audit and observation.
 	TriggerCronJob(context.Context, *connect.Request[v1.TriggerCronJobRequest]) (*connect.Response[v1.TriggerCronJobResponse], error)
+	// Reads logs on demand from the pre-deploy hook Job pod for one operation
+	// under logs:read permission without persisting raw logs to the database.
+	GetDeploymentHookLogs(context.Context, *connect.Request[v1.GetDeploymentHookLogsRequest]) (*connect.Response[v1.GetDeploymentHookLogsResponse], error)
 }
 
 // NewDeploymentServiceClient constructs a client for the platform.v1.DeploymentService service. By
@@ -199,25 +205,32 @@ func NewDeploymentServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(deploymentServiceMethods.ByName("TriggerCronJob")),
 			connect.WithClientOptions(opts...),
 		),
+		getDeploymentHookLogs: connect.NewClient[v1.GetDeploymentHookLogsRequest, v1.GetDeploymentHookLogsResponse](
+			httpClient,
+			baseURL+DeploymentServiceGetDeploymentHookLogsProcedure,
+			connect.WithSchema(deploymentServiceMethods.ByName("GetDeploymentHookLogs")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // deploymentServiceClient implements DeploymentServiceClient.
 type deploymentServiceClient struct {
-	previewDeployment    *connect.Client[v1.PreviewDeploymentRequest, v1.PreviewDeploymentResponse]
-	createDeployment     *connect.Client[v1.CreateDeploymentRequest, v1.CreateDeploymentResponse]
-	getDeployment        *connect.Client[v1.GetDeploymentRequest, v1.GetDeploymentResponse]
-	listDeployments      *connect.Client[v1.ListDeploymentsRequest, v1.ListDeploymentsResponse]
-	getRuntimeStatus     *connect.Client[v1.GetRuntimeStatusRequest, v1.GetRuntimeStatusResponse]
-	rollbackDeployment   *connect.Client[v1.RollbackDeploymentRequest, v1.RollbackDeploymentResponse]
-	changeRuntime        *connect.Client[v1.ChangeRuntimeRequest, v1.ChangeRuntimeResponse]
-	getRuntimeLogs       *connect.Client[v1.GetRuntimeLogsRequest, v1.GetRuntimeLogsResponse]
-	listRuntimePods      *connect.Client[v1.ListRuntimePodsRequest, v1.ListRuntimePodsResponse]
-	listRuntimePodEvents *connect.Client[v1.ListRuntimePodEventsRequest, v1.ListRuntimePodEventsResponse]
-	restartRuntimePod    *connect.Client[v1.RestartRuntimePodRequest, v1.RestartRuntimePodResponse]
-	getRuntimeMetrics    *connect.Client[v1.GetRuntimeMetricsRequest, v1.GetRuntimeMetricsResponse]
-	promoteDeployment    *connect.Client[v1.PromoteDeploymentRequest, v1.PromoteDeploymentResponse]
-	triggerCronJob       *connect.Client[v1.TriggerCronJobRequest, v1.TriggerCronJobResponse]
+	previewDeployment     *connect.Client[v1.PreviewDeploymentRequest, v1.PreviewDeploymentResponse]
+	createDeployment      *connect.Client[v1.CreateDeploymentRequest, v1.CreateDeploymentResponse]
+	getDeployment         *connect.Client[v1.GetDeploymentRequest, v1.GetDeploymentResponse]
+	listDeployments       *connect.Client[v1.ListDeploymentsRequest, v1.ListDeploymentsResponse]
+	getRuntimeStatus      *connect.Client[v1.GetRuntimeStatusRequest, v1.GetRuntimeStatusResponse]
+	rollbackDeployment    *connect.Client[v1.RollbackDeploymentRequest, v1.RollbackDeploymentResponse]
+	changeRuntime         *connect.Client[v1.ChangeRuntimeRequest, v1.ChangeRuntimeResponse]
+	getRuntimeLogs        *connect.Client[v1.GetRuntimeLogsRequest, v1.GetRuntimeLogsResponse]
+	listRuntimePods       *connect.Client[v1.ListRuntimePodsRequest, v1.ListRuntimePodsResponse]
+	listRuntimePodEvents  *connect.Client[v1.ListRuntimePodEventsRequest, v1.ListRuntimePodEventsResponse]
+	restartRuntimePod     *connect.Client[v1.RestartRuntimePodRequest, v1.RestartRuntimePodResponse]
+	getRuntimeMetrics     *connect.Client[v1.GetRuntimeMetricsRequest, v1.GetRuntimeMetricsResponse]
+	promoteDeployment     *connect.Client[v1.PromoteDeploymentRequest, v1.PromoteDeploymentResponse]
+	triggerCronJob        *connect.Client[v1.TriggerCronJobRequest, v1.TriggerCronJobResponse]
+	getDeploymentHookLogs *connect.Client[v1.GetDeploymentHookLogsRequest, v1.GetDeploymentHookLogsResponse]
 }
 
 // PreviewDeployment calls platform.v1.DeploymentService.PreviewDeployment.
@@ -290,6 +303,11 @@ func (c *deploymentServiceClient) TriggerCronJob(ctx context.Context, req *conne
 	return c.triggerCronJob.CallUnary(ctx, req)
 }
 
+// GetDeploymentHookLogs calls platform.v1.DeploymentService.GetDeploymentHookLogs.
+func (c *deploymentServiceClient) GetDeploymentHookLogs(ctx context.Context, req *connect.Request[v1.GetDeploymentHookLogsRequest]) (*connect.Response[v1.GetDeploymentHookLogsResponse], error) {
+	return c.getDeploymentHookLogs.CallUnary(ctx, req)
+}
+
 // DeploymentServiceHandler is an implementation of the platform.v1.DeploymentService service.
 type DeploymentServiceHandler interface {
 	PreviewDeployment(context.Context, *connect.Request[v1.PreviewDeploymentRequest]) (*connect.Response[v1.PreviewDeploymentResponse], error)
@@ -315,6 +333,9 @@ type DeploymentServiceHandler interface {
 	// Immediately triggers one suspended-or-idle CRONJOB workload; the run
 	// travels through a normal deployment operation for audit and observation.
 	TriggerCronJob(context.Context, *connect.Request[v1.TriggerCronJobRequest]) (*connect.Response[v1.TriggerCronJobResponse], error)
+	// Reads logs on demand from the pre-deploy hook Job pod for one operation
+	// under logs:read permission without persisting raw logs to the database.
+	GetDeploymentHookLogs(context.Context, *connect.Request[v1.GetDeploymentHookLogsRequest]) (*connect.Response[v1.GetDeploymentHookLogsResponse], error)
 }
 
 // NewDeploymentServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -408,6 +429,12 @@ func NewDeploymentServiceHandler(svc DeploymentServiceHandler, opts ...connect.H
 		connect.WithSchema(deploymentServiceMethods.ByName("TriggerCronJob")),
 		connect.WithHandlerOptions(opts...),
 	)
+	deploymentServiceGetDeploymentHookLogsHandler := connect.NewUnaryHandler(
+		DeploymentServiceGetDeploymentHookLogsProcedure,
+		svc.GetDeploymentHookLogs,
+		connect.WithSchema(deploymentServiceMethods.ByName("GetDeploymentHookLogs")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/platform.v1.DeploymentService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case DeploymentServicePreviewDeploymentProcedure:
@@ -438,6 +465,8 @@ func NewDeploymentServiceHandler(svc DeploymentServiceHandler, opts ...connect.H
 			deploymentServicePromoteDeploymentHandler.ServeHTTP(w, r)
 		case DeploymentServiceTriggerCronJobProcedure:
 			deploymentServiceTriggerCronJobHandler.ServeHTTP(w, r)
+		case DeploymentServiceGetDeploymentHookLogsProcedure:
+			deploymentServiceGetDeploymentHookLogsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -501,4 +530,8 @@ func (UnimplementedDeploymentServiceHandler) PromoteDeployment(context.Context, 
 
 func (UnimplementedDeploymentServiceHandler) TriggerCronJob(context.Context, *connect.Request[v1.TriggerCronJobRequest]) (*connect.Response[v1.TriggerCronJobResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.DeploymentService.TriggerCronJob is not implemented"))
+}
+
+func (UnimplementedDeploymentServiceHandler) GetDeploymentHookLogs(context.Context, *connect.Request[v1.GetDeploymentHookLogsRequest]) (*connect.Response[v1.GetDeploymentHookLogsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("platform.v1.DeploymentService.GetDeploymentHookLogs is not implemented"))
 }

@@ -770,7 +770,7 @@ export function Pager({
 }
 
 const features = tableFeatures({});
-export type DisplayColumn<T> = { id: string; title: string; cell: (row: T) => ReactNode; className?: string };
+export type DisplayColumn<T> = { id: string; title: string; cell: (row: T) => ReactNode; className?: string; headerClassName?: string };
 export function DataTable<T extends object>({
   rows,
   columns,
@@ -835,8 +835,8 @@ export function DataTable<T extends object>({
           <TableHeader>
             {table.getHeaderGroups().map((group) => (
               <TableRow key={group.id} className="hover:bg-transparent">
-                {group.headers.map((header) => (
-                  <TableHead key={header.id} className="h-9 whitespace-nowrap px-4 text-xs font-medium">
+                {group.headers.map((header, index) => (
+                  <TableHead key={header.id} className={cn("h-9 whitespace-nowrap px-4 text-xs font-medium", columns[index]?.headerClassName)}>
                     <table.FlexRender header={header} />
                   </TableHead>
                 ))}

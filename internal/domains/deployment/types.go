@@ -323,6 +323,9 @@ type Operation struct {
 	ActorID         string     `json:"actorId"`
 	ErrorCode       string     `json:"errorCode"`
 	RecoveryOf      string     `json:"recoveryOf"`
+	HookState       string     `json:"hookState,omitempty"`
+	HookJobUID      string     `json:"hookJobUid,omitempty"`
+	HookJobName     string     `json:"hookJobName,omitempty"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	FinishedAt      *time.Time `json:"finishedAt,omitempty"`
 }
@@ -489,6 +492,23 @@ type RuntimeLogTarget struct {
 	// RuntimeType is the frozen runtime type (e.g. HTTP) from the runtime state.
 	RuntimeType string
 	NotDeployed bool
+}
+
+// HookLogTarget identifies the cluster, namespace, and deterministic pre-deploy
+// hook Job metadata used to read hook pod logs on demand.
+type HookLogTarget struct {
+	WorkspaceID     string
+	ApplicationID   string
+	EnvironmentID   string
+	EnvironmentSlug string
+	DeploymentName  string
+	OperationID     string
+	Generation      int64
+	HookState       string
+	HookJobUID      string
+	HookJobName     string
+	ClusterID       string
+	Namespace       string
 }
 
 // RuntimeMetricSample 是基础监控采样点的对外只读投影；存储与查询经

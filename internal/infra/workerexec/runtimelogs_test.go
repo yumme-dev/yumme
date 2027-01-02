@@ -373,3 +373,63 @@ func TestReadRuntimeLogsPreviousStartingAndOptions(t *testing.T) {
 		}
 	})
 }
+
+func TestReadRuntimeLogsPreDeployHookJobFilter(t *testing.T) {
+	client := fake.NewClientset()
+	appPod := newOwnedPod("pod-app", "ws-1", "app-1", "default", func(pod *corev1.Pod) {
+		pod.Labels[kube.LabelWorkloadRole] = kube.WorkloadRoleApp
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	})
+	hookPod := newOwnedPod("pod-hook", "ws-1", "app-1", "default", func(pod *corev1.Pod) {
+		pod.Labels[kube.LabelWorkloadRole] = kube.WorkloadRoleHook
+		pod.Labels[kube.LabelOperation] = "op-123"
+		pod.OwnerReferences = []metav1.OwnerReference{{Kind: "Job", Name: "yh-abc", UID: "job-uid-1"}}
+		pod.Status.Phase = corev1.PodSucceeded
+	})
+	createPodOrFail(t, client, appPod)
+	createPodOrFail(t, client, hookPod)
+
+	// Matching hook job selects only the hook pod.
+	resp := ReadRuntimeLogs(context.Background(), client, &platformv1.WorkerRuntimeLogRequest{
+		RequestId:      "req-hook",
+		Namespace:      testPodNamespace,
+		WorkspaceId:    "ws-1",
+		ApplicationId:  "app-1",
+		DeploymentSlot: "default",
+		HookJobName:    "yh-abc",
+		HookJobUid:     "job-uid-1",
+		OperationId:    "op-123",
+	})
+	if resp.ErrorCode != "" || resp.PodName != "pod-hook" {
+		t.Fatalf("expected hook pod log match, got %+v", resp)
+	}
+
+	// Mismatched UID or job name returns NOT_FOUND and never falls back to appPod.
+	miss := ReadRuntimeLogs(context.Background(), client, &platformv1.WorkerRuntimeLogRequest{
+		RequestId:      "req-hook-miss",
+		Namespace:      testPodNamespace,
+		WorkspaceId:    "ws-1",
+		ApplicationId:  "app-1",
+		DeploymentSlot: "default",
+		HookJobName:    "yh-abc",
+		HookJobUid:     "wrong-uid",
+		OperationId:    "op-123",
+	})
+	if miss.ErrorCode != "NOT_FOUND" || miss.PodName != "" {
+		t.Fatalf("expected NOT_FOUND without app pod fallback, got %+v", miss)
+	}
+
+	// Invalid hook job name is rejected.
+	bad := ReadRuntimeLogs(context.Background(), client, &platformv1.WorkerRuntimeLogRequest{
+		RequestId:      "req-hook-bad",
+		Namespace:      testPodNamespace,
+		WorkspaceId:    "ws-1",
+		ApplicationId:  "app-1",
+		DeploymentSlot: "default",
+		HookJobName:    "INVALID/NAME",
+	})
+	if bad.ErrorCode != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT, got %+v", bad)
+	}
+}

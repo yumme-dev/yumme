@@ -54,6 +54,7 @@ message Cluster {
   bool build_ready = 10; bool runtime_ready = 11; bool ingress_ready = 12; bool metrics_ready = 13;
   string readiness_reason = 14; int32 capacity = 15; int64 revision = 16;
   string concurrency_mode = 17; int32 auto_capacity = 18; int32 effective_capacity = 19;
+  bool has_active_certificate = 20;
 }
 message RegistryConnection {
   string id = 1; string name = 2; string url = 3; string repository_prefix = 4; string status = 5;

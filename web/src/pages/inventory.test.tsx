@@ -6,7 +6,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { router } from "../router";
-import { platform } from "../lib/platform";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { errorMessage, platform } from "../lib/platform";
 import { sessionOptions } from "../session";
 import { GetSessionResponseSchema } from "../gen/platform/v1/identity_pb";
 
@@ -220,5 +221,31 @@ describe("全局管理 · 集群接入命令向导", () => {
     expect(screen.getAllByText(/--mode existing-k8s/).length).toBeGreaterThan(0);
     expect(screen.getByText(/--ingress-namespace/)).toBeTruthy();
     expect(screen.getByText(/--ingress-pod-selector/)).toBeTruthy();
+  });
+
+  it("已接入集群禁用注册令牌按钮并展示已接入状态，冲突错误文案不重复拼接", async () => {
+    mountPage("/platform/clusters", {
+      ListClusters: () => ({
+        clusters: [{
+          id: "c1", name: "enrolled-1", workerId: "w1", status: "ACTIVE",
+          capacity: 1, revision: 1n, hasActiveCertificate: true,
+        }],
+        nextCursor: "",
+      }),
+      ListClusterMachines: () => ({ observedAt: "", machines: [] }),
+      GetClusterNodeMetrics: () => ({ points: [] }),
+    });
+
+    const clusterTable = await screen.findByRole("table", { name: "实例集群列表" });
+    const row = within(clusterTable).getByText("enrolled-1").closest("tr")!;
+    expect(within(row).getByText("已接入")).toBeTruthy();
+    const tokenBtn = within(row).getByRole("button", { name: "注册令牌" }) as HTMLButtonElement;
+    expect(tokenBtn.disabled).toBe(true);
+
+    // 冲突错误提示不得出现重复的“数据发生冲突...数据已变化...”
+    expect(errorMessage(new ConnectError("数据已变化，请刷新后重试", Code.Aborted))).toBe("数据发生冲突，请刷新后重试。");
+    expect(errorMessage(new ConnectError("该集群已接入并持有有效节点证书，如需重新签发请先吊销现有证书或停用后重新启用", Code.Aborted))).toBe(
+      "该集群已接入并持有有效节点证书，如需重新签发请先吊销现有证书或停用后重新启用",
+    );
   });
 });

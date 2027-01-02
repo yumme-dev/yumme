@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -71,6 +72,70 @@ func (p *Policy) ValidateURL(ctx context.Context, purpose Purpose, rawURL string
 	if u.Scheme == "http" {
 		if err := requirePlainHTTPTarget(p.allowlistFor(purpose), u.Hostname(), addrs); err != nil {
 			return nil, err
+		}
+	}
+	return u, nil
+}
+
+// ValidateURLStatic validates rawURL against the purpose policy without
+// performing any DNS lookup. It is intended for config write paths
+// (create/update) that must reject forbidden schemes, credentials, empty
+// hosts, localhost, and disallowed literal IPs before persisting, while
+// remaining usable offline. Outbound sends must still use ValidateURL and
+// NewHTTPClient to enforce DNS resolution checks and prevent DNS rebinding.
+func (p *Policy) ValidateURLStatic(purpose Purpose, rawURL string) (*url.URL, error) {
+	if strings.ContainsAny(rawURL, "\r\n") {
+		return nil, errors.New("netguard: URL must not contain newline characters")
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, errors.New("netguard: URL is not parseable")
+	}
+	if u.User != nil {
+		return nil, errors.New("netguard: URL must not embed userinfo credentials")
+	}
+	if u.Hostname() == "" {
+		return nil, errors.New("netguard: URL has no host")
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+	default:
+		return nil, fmt.Errorf("netguard: scheme %q is not allowed; use https", u.Scheme)
+	}
+	if port := u.Port(); port != "" {
+		if _, err := parsePort(port); err != nil {
+			return nil, err
+		}
+	}
+	al := p.allowlistFor(purpose)
+	host := canonicalHost(u.Hostname())
+	if host == "" {
+		return nil, errors.New("netguard: URL has no host")
+	}
+	if a, err := netip.ParseAddr(host); err == nil {
+		a = a.Unmap()
+		restricted := classifyIP(a)
+		if restricted != "" && !al.matchesHost(host) && !al.permitsAddr(a) {
+			return nil, fmt.Errorf("netguard: %s address %s for host %s is not allowed for purpose %s",
+				restricted, a, host, purpose)
+		}
+		if u.Scheme == "http" {
+			if err := requirePlainHTTPTarget(al, host, []netip.Addr{a}); err != nil {
+				return nil, err
+			}
+		}
+		return u, nil
+	}
+	if (host == "localhost" || strings.HasSuffix(host, ".localhost")) && !al.matchesHost(host) {
+		return nil, fmt.Errorf("netguard: loopback host %s is not allowed for purpose %s", host, purpose)
+	}
+	if u.Scheme == "http" {
+		if !al.AllowHTTP {
+			return nil, errors.New("netguard: plain http is not allowed; use https")
+		}
+		if !al.matchesHost(host) {
+			return nil, fmt.Errorf("netguard: plain http is only allowed for explicitly allowlisted private targets (host %s)", host)
 		}
 	}
 	return u, nil

@@ -499,5 +499,85 @@ describe("直接镜像部署与 Git 自动部署", () => {
     expect(await screen.findByText("main-3e1e042-b12")).toBeTruthy();
     expect(screen.getByText("main")).toBeTruthy();
     expect(screen.getByText("3e1e042")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Pre-deploy Hook" })).toBeNull();
+  });
+
+  it("发布详情页在配置 Pre-deploy Hook 时展示成功/失败状态与日志", async () => {
+    const release = {
+      id: "r-hook",
+      workspaceId: "w1",
+      applicationId: "a1",
+      runtimeConfigRevision: 5n,
+      placement: { clusterId: "c1", policyRevision: 7n, runtimeType: "HTTP" },
+      artifact: {
+        id: "12",
+        repository: "registry.example.com/a1",
+        digest: "sha256:11111111111111112222222222222222",
+        platform: "linux/amd64",
+      },
+    };
+    const encoder = new TextEncoder();
+    // 成功场景
+    transport({
+      GetDeployment: {
+        deployment: {
+          operation: {
+            id: "op-hook-ok",
+            releaseId: "r-hook",
+            state: "SUCCEEDED",
+            action: "DEPLOY",
+            hookState: "SUCCEEDED",
+            hookJobName: "yh-0123456789abcdef0123456789abcdef",
+            hookJobUid: "job-uid-ok-1",
+            createdAt: "2025-01-01T00:00:00Z",
+          },
+          release,
+        },
+      },
+      GetDeploymentHookLogs: {
+        content: encoder.encode("migration ok: 3 tables updated\n"),
+        available: true,
+        jobName: "yh-0123456789abcdef0123456789abcdef",
+        jobUid: "job-uid-ok-1",
+        podName: "yh-0123456789abcdef0123456789abcdef-pod1",
+      },
+    });
+    mount("/w/w1/apps/a1/deployments/op-hook-ok");
+    const hookOk = await screen.findByRole("region", { name: "Pre-deploy Hook" });
+    expect(within(hookOk).getByText("执行成功")).toBeTruthy();
+    expect(await within(hookOk).findByText(/migration ok: 3 tables updated/)).toBeTruthy();
+
+    // 失败场景
+    cleanup();
+    transport({
+      GetDeployment: {
+        deployment: {
+          operation: {
+            id: "op-hook-fail",
+            releaseId: "r-hook",
+            state: "FAILED",
+            action: "DEPLOY",
+            errorCode: "PRE_DEPLOY_HOOK_FAILED",
+            hookState: "FAILED",
+            hookJobName: "yh-fedcba9876543210fedcba9876543210",
+            hookJobUid: "job-uid-fail-1",
+            createdAt: "2025-01-01T00:00:00Z",
+          },
+          release,
+        },
+      },
+      GetDeploymentHookLogs: {
+        content: encoder.encode("ERR: syntax error in migration\n"),
+        available: true,
+        jobName: "yh-fedcba9876543210fedcba9876543210",
+        jobUid: "job-uid-fail-1",
+        podName: "yh-fedcba9876543210fedcba9876543210-pod1",
+      },
+    });
+    mount("/w/w1/apps/a1/deployments/op-hook-fail");
+    const hookFail = await screen.findByRole("region", { name: "Pre-deploy Hook" });
+    expect(within(hookFail).getByText("执行失败")).toBeTruthy();
+    expect(within(hookFail).getByText(/钩子命令执行失败/)).toBeTruthy();
+    expect(await within(hookFail).findByText(/ERR: syntax error in migration/)).toBeTruthy();
   });
 });

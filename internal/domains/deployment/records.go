@@ -211,5 +211,10 @@ func operationView(v operationRecord) Operation {
 }
 
 func operationViewWithSlug(v operationRecord, envSlug string) Operation {
-	return Operation{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: naming.NormalizeDeploymentSlug(v.DeploymentName), ReleaseID: v.ReleaseID, Generation: v.Generation, Action: v.Action, State: v.State, Active: slices.Contains(model.ActiveDeploymentStates(), v.State), ActorID: v.CreatedBy, ErrorCode: v.ErrorCode, RecoveryOf: text(v.RecoveryOf), CreatedAt: v.CreatedAt, FinishedAt: v.FinishedAt}
+	deploymentName := naming.NormalizeDeploymentSlug(v.DeploymentName)
+	hookJobName := ""
+	if v.HookState != "" || v.HookJobUID != "" {
+		hookJobName = naming.PreDeployHookJobName(v.WorkspaceID, v.ApplicationID, deploymentName, v.ID, v.Generation)
+	}
+	return Operation{ID: v.ID, WorkspaceID: v.WorkspaceID, ApplicationID: v.ApplicationID, EnvironmentID: v.EnvironmentID, EnvironmentSlug: envSlug, DeploymentName: deploymentName, ReleaseID: v.ReleaseID, Generation: v.Generation, Action: v.Action, State: v.State, Active: slices.Contains(model.ActiveDeploymentStates(), v.State), ActorID: v.CreatedBy, ErrorCode: v.ErrorCode, RecoveryOf: text(v.RecoveryOf), HookState: v.HookState, HookJobUID: v.HookJobUID, HookJobName: hookJobName, CreatedAt: v.CreatedAt, FinishedAt: v.FinishedAt}
 }

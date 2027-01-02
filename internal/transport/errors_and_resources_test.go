@@ -261,6 +261,10 @@ func TestWorkspaceAndApplicationHandlers(t *testing.T) {
 	if app == nil || app.Name != "tr-app" {
 		t.Fatalf("unexpected app: %+v", app)
 	}
+	wantConfigPath := "/w/" + ws.Slug + "/apps/" + app.Name + "/deployments/runtime-config"
+	if createdApp.Msg.ConfigurationPath != wantConfigPath {
+		t.Fatalf("ConfigurationPath = %q, want %q", createdApp.Msg.ConfigurationPath, wantConfigPath)
+	}
 	if _, err := appH.CreateApplication(ctx, connect.NewRequest(&platformv1.CreateApplicationRequest{
 		WorkspaceId: ws.Id, Name: "tr-app", IdempotencyKey: "tr-app-2",
 	})); connect.CodeOf(err) != connect.CodeAlreadyExists {

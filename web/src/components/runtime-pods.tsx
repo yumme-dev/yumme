@@ -466,18 +466,18 @@ export function DeploymentsPodTable({
           </Button>
         </Empty>
       ) : (
-        <div className="overflow-hidden rounded-lg border">
+        <div className="min-w-0 overflow-hidden rounded-lg border">
           <Table aria-label="部署列表">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-10" aria-label="展开状态" />
-                <TableHead>部署名称</TableHead>
-                <TableHead>部署集群</TableHead>
-                <TableHead>实例数</TableHead>
-                <TableHead>状态</TableHead>
-                <TableHead>服务版本 / 配置</TableHead>
-                <TableHead>最后观测</TableHead>
-                <TableHead className="text-right">操作</TableHead>
+                <TableHead className="whitespace-nowrap">部署名称</TableHead>
+                <TableHead className="whitespace-nowrap">部署集群</TableHead>
+                <TableHead className="whitespace-nowrap">实例数</TableHead>
+                <TableHead className="whitespace-nowrap">状态</TableHead>
+                <TableHead className="whitespace-nowrap">服务版本 / 配置</TableHead>
+                <TableHead className="whitespace-nowrap">最后观测</TableHead>
+                <TableHead className="whitespace-nowrap text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -661,7 +661,7 @@ function DeploymentRowGroup({
             <TooltipContent>{expanded ? "收起 Pod 实例" : "展开 Pod 实例"}</TooltipContent>
           </Tooltip>
         </TableCell>
-        <TableCell className="min-w-[10rem]">
+        <TableCell className="min-w-[8.5rem] whitespace-nowrap">
           <div className="flex flex-wrap items-center gap-1.5">
             {showActiveBadge && !isActive ? (
               <button
@@ -737,8 +737,8 @@ function DeploymentRowGroup({
         <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
           <RelativeTime value={row.lastObservedAt || row.updatedAt} fallback="尚无样本" />
         </TableCell>
-        <TableCell className="text-right">
-          <div className="flex flex-wrap items-center justify-end gap-1">
+        <TableCell className="whitespace-nowrap text-right">
+          <div className="flex flex-nowrap items-center justify-end gap-1 whitespace-nowrap">
             {canWriteRuntime && (
               canStart ? (
                 <Button
@@ -861,8 +861,8 @@ function DeploymentRowGroup({
       </TableRow>
       {expanded && (
         <TableRow className="hover:bg-transparent">
-          <TableCell colSpan={8} className="bg-surface-subtle/30 p-0">
-            <div className="border-l-2 border-l-primary/70 p-3 sm:p-4">
+          <TableCell colSpan={8} className="min-w-0 bg-surface-subtle/30 p-0">
+            <div className="min-w-0 border-l-2 border-l-primary/70 p-3 sm:p-4">
               {children}
             </div>
           </TableCell>
@@ -1021,8 +1021,8 @@ function DeploymentPodsSubPanel({
   }
 
   return (
-    <div className="space-y-3" role="region" aria-label="实例">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="min-w-0 space-y-3" role="region" aria-label="实例">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
           {clusterName && (
             <span>
@@ -1041,8 +1041,8 @@ function DeploymentPodsSubPanel({
             </span>
           )}
         </div>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          <div className="relative min-w-0 w-full sm:w-56">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+          <div className="relative min-w-0 w-full sm:w-48">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
@@ -1115,7 +1115,7 @@ function DeploymentPodsSubPanel({
             <RefreshCw className={`size-3.5 ${podsQuery.isFetching && !podsQuery.isPending ? "motion-safe:animate-spin" : ""}`} />
             刷新
           </Button>
-          <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+          <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">
             {filterActive ? `显示 ${filtered.length} / ${pods.length} 个实例` : `共 ${pods.length} 个实例`}
           </span>
         </div>
@@ -1159,18 +1159,18 @@ function DeploymentPodsSubPanel({
           </Button>
         </Empty>
       ) : (
-        <div className="overflow-hidden rounded-md border bg-card">
+        <div className="min-w-0 overflow-hidden rounded-md border bg-card">
           <Table aria-label="运行实例列表">
             <TableHeader>
               <TableRow>
-                <TableHead>实例名称</TableHead>
-                <TableHead>状态</TableHead>
-                <TableHead>运行信息</TableHead>
-                <TableHead>节点 / 可用区</TableHead>
-                <TableHead>Pod IP</TableHead>
-                <TableHead>镜像</TableHead>
-                <TableHead>启动时间</TableHead>
-                <TableHead className="text-right">操作</TableHead>
+                <TableHead className="whitespace-nowrap px-2.5">实例名称</TableHead>
+                <TableHead className="whitespace-nowrap px-2.5">状态</TableHead>
+                <TableHead className="whitespace-nowrap px-2.5">运行信息</TableHead>
+                <TableHead className="whitespace-nowrap px-2.5">节点 / 可用区</TableHead>
+                <TableHead className="whitespace-nowrap px-2.5">Pod IP</TableHead>
+                <TableHead className="whitespace-nowrap px-2.5">镜像</TableHead>
+                <TableHead className="whitespace-nowrap px-2.5">启动时间</TableHead>
+                <TableHead className="whitespace-nowrap px-2.5 text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1189,7 +1189,7 @@ function DeploymentPodsSubPanel({
                     key={pod.uid || pod.name}
                     className={isFocused ? "bg-brand-soft/50 hover:bg-brand-soft/60" : undefined}
                   >
-                    <TableCell className="min-w-[12rem]">
+                    <TableCell className="min-w-[10rem] px-2.5">
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {color && (
@@ -1199,7 +1199,7 @@ function DeploymentPodsSubPanel({
                               aria-hidden="true"
                             />
                           )}
-                          <CopyableValue value={pod.name} label="实例名称" head={18} tail={4} />
+                          <CopyableValue value={pod.name} label="实例名称" head={14} tail={4} />
                           {releaseBadge(pod, servingReleaseId, desiredReleaseId)}
                           {isFocused && (
                             <Badge variant="outline" className="border-brand-border bg-brand-soft text-[10px] text-foreground">
@@ -1214,7 +1214,7 @@ function DeploymentPodsSubPanel({
                         )}
                       </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="whitespace-nowrap px-2.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <StatusFromMeta meta={runtimePodStatusMeta(pod)} />
                         {pod.servingTraffic && <Badge variant="secondary">流量已接入</Badge>}
@@ -1238,7 +1238,7 @@ function DeploymentPodsSubPanel({
                         )}
                       </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="whitespace-nowrap px-2.5">
                       <div className="min-w-0 whitespace-nowrap text-xs tabular-nums">
                         <p>
                           {hasUsage ? (
@@ -1258,23 +1258,23 @@ function DeploymentPodsSubPanel({
                         )}
                       </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="max-w-[10rem] px-2.5">
                       <div className="min-w-0 text-xs">
-                        <p className="truncate font-mono">{pod.nodeName || "—"}</p>
+                        <p className="truncate font-mono" title={pod.nodeName || undefined}>{pod.nodeName || "—"}</p>
                         {pod.zone && <p className="text-[11px] text-muted-foreground">{pod.zone}</p>}
                       </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="whitespace-nowrap px-2.5">
                       <CopyableValue value={pod.podIp} label="Pod IP" head={14} tail={4} />
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="whitespace-nowrap px-2.5">
                       <CopyableValue value={pod.image} label="镜像" head={22} tail={8} />
                     </TableCell>
-                    <TableCell className="whitespace-nowrap">
+                    <TableCell className="whitespace-nowrap px-2.5">
                       <RelativeTime value={pod.startedAt || pod.createdAt} className="text-xs text-muted-foreground" />
                     </TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex flex-wrap items-center justify-end gap-1">
+                    <TableCell className="whitespace-nowrap px-2.5 text-right">
+                      <div className="flex flex-nowrap items-center justify-end gap-1 whitespace-nowrap">
                         {can(app, "logs:read") && (
                           <Button
                             type="button"

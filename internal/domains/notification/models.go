@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/infra/store"
+	"github.com/yumme-dev/yumme/internal/lib/netguard"
 )
 
 // Channel types supported at v0.4.0.
@@ -281,9 +282,18 @@ func decodeConfig[T any](configJSON string) (T, error) {
 	return out, nil
 }
 
-// validateConfig validates the full plaintext config for channelType and
-// returns the canonical compact JSON that gets encrypted.
-func validateConfig(channelType, configJSON string) (string, any, error) {
+// validateConfig validates the full plaintext config for channelType. When
+// policy is provided via validateConfigWithPolicy, webhook URLs also pass
+// static netguard SSRF checks (without DNS resolution).
+func validateConfig(channelType, configJSON string, policy *netguard.Policy) (string, any, error) {
+	return validateConfigWithOptions(channelType, configJSON, policy, true)
+}
+
+func validateConfigStructural(channelType, configJSON string) (string, any, error) {
+	return validateConfigWithOptions(channelType, configJSON, nil, false)
+}
+
+func validateConfigWithOptions(channelType, configJSON string, policy *netguard.Policy, checkNetguard bool) (string, any, error) {
 	raw, err := parseConfigObject(channelType, configJSON)
 	if err != nil {
 		return "", nil, err
@@ -298,7 +308,7 @@ func validateConfig(channelType, configJSON string) (string, any, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		if err := validateWebhookLikeURL(cfg.URL); err != nil {
+		if err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard); err != nil {
 			return "", nil, err
 		}
 		return string(canonical), cfg, nil
@@ -307,7 +317,7 @@ func validateConfig(channelType, configJSON string) (string, any, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		if err := validateWebhookLikeURL(cfg.URL); err != nil {
+		if err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard); err != nil {
 			return "", nil, err
 		}
 		return string(canonical), cfg, nil
@@ -316,7 +326,7 @@ func validateConfig(channelType, configJSON string) (string, any, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		if err := validateWebhookLikeURL(cfg.URL); err != nil {
+		if err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard); err != nil {
 			return "", nil, err
 		}
 		return string(canonical), cfg, nil
@@ -325,7 +335,7 @@ func validateConfig(channelType, configJSON string) (string, any, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		if err := validateWebhookLikeURL(cfg.URL); err != nil {
+		if err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard); err != nil {
 			return "", nil, err
 		}
 		return string(canonical), cfg, nil
@@ -337,7 +347,7 @@ func validateConfig(channelType, configJSON string) (string, any, error) {
 		if cfg.APIBase == "" {
 			cfg.APIBase = defaultTelegramAPIBase()
 		}
-		if err := validateWebhookLikeURL(cfg.APIBase); err != nil {
+		if err := validateWebhookLikeURL(cfg.APIBase, policy, checkNetguard); err != nil {
 			return "", nil, err
 		}
 		if strings.TrimSpace(cfg.ChatID) == "" {
@@ -389,12 +399,18 @@ func validateConfig(channelType, configJSON string) (string, any, error) {
 	}
 }
 
-// validateWebhookLikeURL keeps URL validation structural (scheme + host +
-// no credentials); the outbound trust boundary is enforced by netguard at
-// send time, and error messages never echo the URL.
-func validateWebhookLikeURL(rawURL string) error {
-	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || parsed.Host == "" {
+// validateWebhookLikeURL enforces both structural validity and (when
+// checkNetguard is true, on create/update persistence paths) the static
+// netguard SSRF policy without DNS resolution. Outbound sends and draft test
+// sends continue to run full DNS-resolved netguard checks inside sendNow.
+// Error messages never echo the raw URL.
+func validateWebhookLikeURL(rawURL string, policy *netguard.Policy, checkNetguard bool) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if strings.ContainsAny(trimmed, "\r\n") {
+		return invalid("URL 不能包含换行")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Hostname() == "" {
 		return invalid("URL 缺少主机或无法解析")
 	}
 	if parsed.User != nil {
@@ -403,8 +419,10 @@ func validateWebhookLikeURL(rawURL string) error {
 	if parsed.Scheme != "https" && parsed.Scheme != "http" {
 		return invalid("URL 只支持 http/https")
 	}
-	if strings.Contains(rawURL, "\r") || strings.Contains(rawURL, "\n") {
-		return invalid("URL 不能包含换行")
+	if checkNetguard {
+		if _, err := policy.ValidateURLStatic(netguard.PurposeNotification, trimmed); err != nil {
+			return invalid("URL 未通过安全策略校验：" + err.Error())
+		}
 	}
 	return nil
 }

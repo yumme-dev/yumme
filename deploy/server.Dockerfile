@@ -36,6 +36,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
 FROM ${RUNTIME_IMAGE}
 # ca-certificates 用于 HTTPS 仓库、外部 OIDC 与对象存储校验；
 # 若使用私有 CA，请挂载 PEM 证书并设置 SSL_CERT_FILE=/etc/yumme/certs/ca.pem。
+ENV GIN_MODE=release
 RUN apk add --no-cache ca-certificates tzdata \
  && addgroup -S -g 10001 yumme \
  && adduser -S -D -H -u 10001 -G yumme yumme

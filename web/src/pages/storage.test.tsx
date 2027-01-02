@@ -168,6 +168,8 @@ describe("备份存储目标页面", () => {
     mountPage();
     const card = await screen.findByRole("region", { name: "系统内置存储" });
     expect(within(card).getByText("系统内置（只读）")).toBeTruthy();
+    expect(within(card).getByText("已就绪")).toBeTruthy();
+    expect(within(card).queryByText("未验证")).toBeNull();
     expect(within(card).getByText(/控制面主存储/)).toBeTruthy();
     expect(within(card).getByText(/builtin@local/)).toBeTruthy();
     expect(within(card).queryByRole("button", { name: "编辑" })).toBeNull();

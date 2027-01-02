@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import { entityInitial, formatBytes, shortValue, suggestSlug } from "./format";
 import {
   auditActionLabel,
+  auditResultMeta,
   buildStateMeta,
   deploymentStateMeta,
+  hookErrorLabel,
+  hookStateMeta,
   runtimeStateMeta,
   snapshotStateMeta,
 } from "./status";
@@ -36,5 +39,21 @@ describe("格式化与状态词典工具", () => {
     expect(snapshotStateMeta("READY")).toMatchObject({ label: "可用", tone: "success" });
     expect(auditActionLabel("application.archive")).toBe("归档应用");
     expect(auditActionLabel("custom.unknown.action")).toBe("custom.unknown.action");
+    // 隧道审计结果统一中文标签
+    expect(auditResultMeta("OK")).toMatchObject({ label: "成功", tone: "success" });
+    expect(auditResultMeta("DISCONNECTED")).toMatchObject({ label: "已断开", tone: "neutral" });
+    expect(auditResultMeta("CLOSED")).toMatchObject({ label: "已关闭", tone: "neutral" });
+    expect(auditResultMeta("IDLE_TIMEOUT")).toMatchObject({ label: "空闲超时", tone: "warning" });
+    expect(auditResultMeta("WORKER_OFFLINE")).toMatchObject({ label: "节点离线", tone: "warning" });
+    expect(auditResultMeta("OPEN_FAILED")).toMatchObject({ label: "打开失败", tone: "danger" });
+    expect(auditResultMeta("REAUTH_DENIED")).toMatchObject({ label: "重新鉴权拒绝", tone: "warning" });
+    // Pre-deploy Hook 状态与错误文案
+    expect(hookStateMeta("ARMED")).toMatchObject({ label: "待执行（已创建）", tone: "info" });
+    expect(hookStateMeta("RUNNING")).toMatchObject({ label: "执行中", tone: "info" });
+    expect(hookStateMeta("SUCCEEDED")).toMatchObject({ label: "执行成功", tone: "success" });
+    expect(hookStateMeta("FAILED")).toMatchObject({ label: "执行失败", tone: "danger" });
+    expect(hookErrorLabel("PRE_DEPLOY_HOOK_FAILED")).toContain("失败");
+    expect(hookErrorLabel("PRE_DEPLOY_HOOK_TIMEOUT")).toContain("超时");
+    expect(hookErrorLabel("PRE_DEPLOY_HOOK_OUTCOME_UNKNOWN")).toContain("未知");
   });
 });

@@ -333,3 +333,34 @@ func TestResolvePlatformFollowsClusterArch(t *testing.T) {
 		t.Fatalf("不受支持的架构应拒绝=%#v,%v", summary, err)
 	}
 }
+
+func TestClusterHasActiveCertificate(t *testing.T) {
+	env := setup(t)
+	ctx := context.Background()
+	cluster, err := env.service.CreateCluster(ctx, env.root, ClusterInput{Name: "cert-cluster", WorkerID: "worker-cert", Capacity: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := env.service.GetCluster(ctx, env.root, cluster.ID)
+	if err != nil || got.HasActiveCertificate {
+		t.Fatalf("expected no active cert before enrollment, got %+v err=%v", got, err)
+	}
+	if err := env.db.Exec("INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES (901,'a901',?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", cluster.ID, cluster.WorkerID, strings.Repeat("a", 64)).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err = env.service.GetCluster(ctx, env.root, cluster.ID)
+	if err != nil || !got.HasActiveCertificate {
+		t.Fatalf("expected active cert on GetCluster, got %+v err=%v", got, err)
+	}
+	page, err := env.service.ListClusters(ctx, env.root, 20, "")
+	if err != nil || len(page.Clusters) != 1 || !page.Clusters[0].HasActiveCertificate {
+		t.Fatalf("expected active cert on ListClusters, got %+v err=%v", page, err)
+	}
+	if err := env.db.Exec("UPDATE worker_certificates SET revoked_at=NOW() WHERE serial='a901'").Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err = env.service.GetCluster(ctx, env.root, cluster.ID)
+	if err != nil || got.HasActiveCertificate {
+		t.Fatalf("expected revoked cert to clear HasActiveCertificate, got %+v err=%v", got, err)
+	}
+}

@@ -5,6 +5,7 @@ import "time"
 type View struct {
 	ID              string `json:"id"`
 	WorkspaceID     string `json:"workspaceId"`
+	WorkspaceSlug   string `json:"-"`
 	Name            string `json:"name"`
 	AddressSuffix   string `json:"-"`
 	DefaultDomain   string `json:"-"`

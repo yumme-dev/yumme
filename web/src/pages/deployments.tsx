@@ -10,6 +10,7 @@ import {
   Hammer,
   History,
   LoaderCircle,
+  RefreshCw,
   Rocket,
   RotateCcw,
   SlidersHorizontal,
@@ -35,6 +36,8 @@ import { formatGitRef, formatRelativeTime, shortCommit, shortValue } from "../li
 import {
   deploymentActionLabel,
   deploymentStateMeta,
+  hookErrorLabel,
+  hookStateMeta,
 } from "../lib/status";
 import {
   useApplication,
@@ -1990,6 +1993,134 @@ function DeployModal({
   );
 }
 
+function PreDeployHookSection({
+  operationId,
+  hookState,
+  hookJobName,
+  hookJobUid,
+  errorCode,
+}: {
+  operationId: string;
+  hookState: string;
+  hookJobName: string;
+  hookJobUid: string;
+  errorCode: string;
+}) {
+  const app = useApplication();
+  const canReadLogs = can(app, "logs:read");
+  const isHookRunning = hookState === "ARMED" || hookState === "RUNNING";
+  const logsQuery = useRPC(
+    DeploymentService.method.getDeploymentHookLogs,
+    {
+      workspaceId: app.workspaceId,
+      applicationId: app.id,
+      operationId,
+      tailLines: 200,
+    },
+    {
+      enabled: canReadLogs && Boolean(hookState || hookJobUid || hookJobName),
+      refetchInterval: isHookRunning ? 4000 : false,
+    },
+  );
+  const logText = useMemo(() => {
+    const raw = logsQuery.data?.content;
+    if (!raw || raw.length === 0) return "";
+    return new TextDecoder("utf-8", { fatal: false }).decode(raw);
+  }, [logsQuery.data?.content]);
+
+  const hookError = errorCode.startsWith("PRE_DEPLOY_HOOK_") ? errorCode : "";
+
+  return (
+    <section className="section space-y-4" aria-label="Pre-deploy Hook">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="section-title">Pre-deploy Hook</h3>
+            <StatusFromMeta meta={hookStateMeta(hookState || (hookError ? "FAILED" : ""))} />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            发布前一次性钩子任务执行状态与按需读取的容器日志。
+          </p>
+        </div>
+        {canReadLogs && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={logsQuery.isFetching}
+            onClick={() => void logsQuery.refetch()}
+          >
+            <RefreshCw className={`size-3.5 ${logsQuery.isFetching ? "motion-safe:animate-spin" : ""}`} aria-hidden="true" />
+            刷新日志
+          </Button>
+        )}
+      </div>
+
+      {hookError && (
+        <Notice tone="error">
+          {hookErrorLabel(hookError)}
+          <span className="ml-2 font-mono text-xs opacity-80">({hookError})</span>
+        </Notice>
+      )}
+
+      <dl className="metadata border-t pt-4">
+        <div>
+          <dt>Hook Job 名称</dt>
+          <dd>
+            {hookJobName ? (
+              <CopyableValue value={hookJobName} label="Hook Job 名称" head={18} tail={6} />
+            ) : (
+              "—"
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Hook Job UID</dt>
+          <dd>
+            {hookJobUid ? (
+              <CopyableValue value={hookJobUid} label="Hook Job UID" head={14} tail={6} />
+            ) : (
+              "—"
+            )}
+          </dd>
+        </div>
+      </dl>
+
+      <div className="space-y-2 border-t pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-muted-foreground">Hook 执行日志</span>
+          <div className="flex flex-wrap items-center gap-2">
+            {logsQuery.data?.podName && (
+              <CopyableValue value={logsQuery.data.podName} label="Hook Pod" head={16} tail={4} />
+            )}
+            {logsQuery.data?.truncated && <Badge variant="warning">仅展示末尾片段</Badge>}
+          </div>
+        </div>
+        {!canReadLogs ? (
+          <p className="text-xs text-muted-foreground">当前账户没有日志读取权限（logs:read），无法查看 Hook 日志。</p>
+        ) : logsQuery.isPending ? (
+          <p className="rounded-md border bg-surface-subtle/50 p-3 text-xs text-muted-foreground">正在读取 Hook 日志…</p>
+        ) : logsQuery.error ? (
+          <Notice tone="error">读取 Hook 日志失败：{errorMessage(logsQuery.error)}</Notice>
+        ) : !logsQuery.data?.available ? (
+          <p className="rounded-md border bg-surface-subtle/50 p-3 text-xs text-muted-foreground">
+            {logsQuery.data?.unavailableReason || "Hook Job 或对应 Pod 暂无可用日志。"}
+          </p>
+        ) : logText ? (
+          <pre
+            aria-label="Pre-deploy Hook 日志内容"
+            className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-surface-subtle/60 p-3 font-mono text-xs leading-relaxed"
+          >
+            {logText}
+          </pre>
+        ) : (
+          <p className="rounded-md border bg-surface-subtle/50 p-3 text-xs text-muted-foreground">Hook Pod 暂未输出日志内容。</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function DeploymentDetailPage() {
   const app = useApplication();
   const { activeEnvironment, environments } = useApplicationEnvironment();
@@ -2144,6 +2275,21 @@ export function DeploymentDetailPage() {
                 </div>
               </dl>
             </section>
+
+            {Boolean(
+              deployment.operation?.hookState ||
+                deployment.operation?.hookJobUid ||
+                deployment.operation?.hookJobName ||
+                deployment.operation?.errorCode?.startsWith("PRE_DEPLOY_HOOK_"),
+            ) && (
+              <PreDeployHookSection
+                operationId={operationId}
+                hookState={deployment.operation?.hookState ?? ""}
+                hookJobName={deployment.operation?.hookJobName ?? ""}
+                hookJobUid={deployment.operation?.hookJobUid ?? ""}
+                errorCode={deployment.operation?.errorCode ?? ""}
+              />
+            )}
 
             {promoteOpen && deployment.release && (
               <PromoteDialog release={deployment.release} onClose={() => setPromoteOpen(false)} />

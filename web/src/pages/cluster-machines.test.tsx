@@ -507,4 +507,24 @@ describe("全局管理 · 多集群切换与节点监控趋势", () => {
       expect(calls.GetClusterNodeMetrics?.some((req) => req.window === "7d" && req.clusterId === "c1")).toBe(true),
     );
   });
+
+  it("长连字符主机名、系统架构与实时占用单元格使用防折行样式", async () => {
+    const longHost = "k3s-prod-worker-region-01";
+    const longMachines = [{ ...machines[0]!, name: longHost, usage: usageSample }];
+    mountClustersPage({
+      ListClusters: () => ({ clusters, nextCursor: "" }),
+      ListClusterMachines: () => ({ observedAt: "2026-12-30T11:00:00Z", machines: longMachines }),
+      GetClusterNodeMetrics: () => ({ points: [] }),
+    });
+
+    await waitFor(() => expect(machineRow(longHost)).toBeTruthy());
+    const row = machineRow(longHost);
+    const hostEl = within(row).getByText(longHost);
+    expect(hostEl.className).toContain("whitespace-nowrap");
+    expect(hostEl.className).not.toContain("break-all");
+    const platformEl = within(row).getByText("linux/amd64");
+    expect(platformEl.className).toContain("whitespace-nowrap");
+    const usageCell = within(row).getByText(/CPU 42\.5%/).closest("div")!;
+    expect(usageCell.className).toContain("whitespace-nowrap");
+  });
 });

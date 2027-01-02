@@ -105,6 +105,11 @@ func (s *Service) GetCluster(ctx context.Context, p authorization.Principal, id 
 			return missing(err)
 		}
 		result = clusterView(value)
+		var activeCount int64
+		if err := tx.Table("worker_certificates").Where("cluster_id = ? AND revoked_at IS NULL", id).Count(&activeCount).Error; err != nil {
+			return err
+		}
+		result.HasActiveCertificate = activeCount > 0
 		return nil
 	})
 	return result, err
@@ -132,8 +137,24 @@ func (s *Service) ListClusters(ctx context.Context, p authorization.Principal, l
 			result.NextCursor = store.NextCursor(scope, values[limit-1].ID)
 			values = values[:limit]
 		}
+		ids := make([]string, 0, len(values))
 		for _, value := range values {
-			result.Clusters = append(result.Clusters, clusterView(value))
+			ids = append(ids, value.ID)
+		}
+		activeCerts := map[string]bool{}
+		if len(ids) > 0 {
+			var certifiedIDs []string
+			if err := tx.Table("worker_certificates").Distinct("cluster_id").Where("cluster_id IN ? AND revoked_at IS NULL", ids).Pluck("cluster_id", &certifiedIDs).Error; err != nil {
+				return err
+			}
+			for _, clusterID := range certifiedIDs {
+				activeCerts[clusterID] = true
+			}
+		}
+		for _, value := range values {
+			view := clusterView(value)
+			view.HasActiveCertificate = activeCerts[value.ID]
+			result.Clusters = append(result.Clusters, view)
 		}
 		return nil
 	})

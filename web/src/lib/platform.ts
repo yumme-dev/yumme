@@ -219,7 +219,10 @@ export function errorMessage(error: unknown): string {
     if (error.code === Code.Unauthenticated) return "会话已过期，请重新登录。";
     if (error.code === Code.PermissionDenied) return `没有执行此操作的权限。${detail}`;
     if (error.code === Code.NotFound) return "资源不存在、已归档，或当前账户无权访问。";
-    if (error.code === Code.Aborted || error.code === Code.AlreadyExists) return `数据发生冲突，请刷新后重试。${detail}`;
+    if (error.code === Code.Aborted || error.code === Code.AlreadyExists) {
+      if (!detail || detail === "数据已变化，请刷新后重试") return "数据发生冲突，请刷新后重试。";
+      return detail;
+    }
     if (error.code === Code.Unavailable) return "暂时无法连接控制面，请检查网络后重试。";
     return detail || "请求未完成，请重试。";
   }

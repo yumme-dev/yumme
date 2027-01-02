@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { ConfirmAction, DataTable, Empty, Heading, Notice, QueryState, type DisplayColumn } from "../components/console-kit";
 import { RelativeTime } from "../components/relative-time";
 import { TableSkeleton } from "../components/skeletons";
+import { StatusBadge } from "../components/status-badge";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
@@ -611,7 +612,7 @@ export function StorageTargetsPage() {
                     <RelativeTime value={builtin.verifiedAt} />
                   </div>
                 ) : (
-                  "未验证"
+                  <StatusBadge label="已就绪" tone="success" />
                 )}
               </div>
             </div>

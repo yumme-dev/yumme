@@ -54,7 +54,7 @@ func deploymentMessage(v deployment.Result) *platformv1.Deployment {
 			Placement: &platformv1.Placement{ClusterId: r.Placement.ClusterID, PolicyRevision: r.Placement.PolicyRevision, RuntimeType: r.Placement.RuntimeType, DefaultDomain: r.Placement.DefaultDomain},
 			Domains:   r.Domains, PreviousServingId: r.PreviousServingID, RollbackOf: r.RollbackOf, Source: r.Source, ActorId: r.ActorID, CreatedAt: timestamp(r.CreatedAt),
 		},
-		Operation: &platformv1.DeploymentOperation{Id: o.ID, WorkspaceId: o.WorkspaceID, ApplicationId: o.ApplicationID, EnvironmentId: o.EnvironmentID, EnvironmentSlug: o.EnvironmentSlug, DeploymentName: o.DeploymentName, ReleaseId: o.ReleaseID, Generation: o.Generation, Action: o.Action, State: o.State, Active: o.Active, ActorId: o.ActorID, ErrorCode: o.ErrorCode, RecoveryOf: o.RecoveryOf, CreatedAt: timestamp(o.CreatedAt), FinishedAt: optionalTimestamp(o.FinishedAt)},
+		Operation: &platformv1.DeploymentOperation{Id: o.ID, WorkspaceId: o.WorkspaceID, ApplicationId: o.ApplicationID, EnvironmentId: o.EnvironmentID, EnvironmentSlug: o.EnvironmentSlug, DeploymentName: o.DeploymentName, ReleaseId: o.ReleaseID, Generation: o.Generation, Action: o.Action, State: o.State, Active: o.Active, ActorId: o.ActorID, ErrorCode: o.ErrorCode, RecoveryOf: o.RecoveryOf, HookState: o.HookState, HookJobUid: o.HookJobUID, HookJobName: o.HookJobName, CreatedAt: timestamp(o.CreatedAt), FinishedAt: optionalTimestamp(o.FinishedAt)},
 	}
 }
 
@@ -610,6 +610,80 @@ func (h *DeploymentHandler) TriggerCronJob(ctx context.Context, r *connect.Reque
 			RecoveryOf:      op.RecoveryOf,
 			CreatedAt:       timestamp(op.CreatedAt),
 			FinishedAt:      optionalTimestamp(op.FinishedAt),
+			HookState:       op.HookState,
+			HookJobUid:      op.HookJobUID,
+			HookJobName:     op.HookJobName,
 		},
+	}), nil
+}
+
+func (h *DeploymentHandler) GetDeploymentHookLogs(ctx context.Context, r *connect.Request[platformv1.GetDeploymentHookLogsRequest]) (*connect.Response[platformv1.GetDeploymentHookLogsResponse], error) {
+	p, err := authorization.FromContext(ctx)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	if r.Msg.TailLines < 0 || r.Msg.SinceSeconds < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("tail_lines 与 since_seconds 不能为负数"))
+	}
+	target, err := h.Service.ResolveDeploymentHookLogTarget(ctx, p, r.Msg.WorkspaceId, r.Msg.ApplicationId, r.Msg.OperationId)
+	if err != nil {
+		return nil, deploymentError(h.Log, err)
+	}
+	if target.HookState == "" && target.HookJobUID == "" {
+		return connect.NewResponse(&platformv1.GetDeploymentHookLogsResponse{
+			Available:         false,
+			UnavailableReason: "该发布操作未配置或尚未执行 Pre-deploy Hook。",
+		}), nil
+	}
+	if target.ClusterID == "" {
+		return connect.NewResponse(&platformv1.GetDeploymentHookLogsResponse{
+			JobName:           target.HookJobName,
+			JobUid:            target.HookJobUID,
+			Available:         false,
+			UnavailableReason: "目标集群尚未就绪，暂时无法读取 Hook 日志。",
+		}), nil
+	}
+	if h.RuntimeLogs == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 网关未启用"))
+	}
+	resp, err := h.RuntimeLogs.ReadRuntimeLogs(ctx, target.ClusterID, &platformv1.WorkerRuntimeLogRequest{
+		Namespace:      target.Namespace,
+		WorkspaceId:    target.WorkspaceID,
+		ApplicationId:  target.ApplicationID,
+		DeploymentSlot: target.DeploymentName,
+		HookJobName:    target.HookJobName,
+		HookJobUid:     target.HookJobUID,
+		OperationId:    target.OperationID,
+		Container:      "app",
+		TailLines:      r.Msg.TailLines,
+		SinceSeconds:   r.Msg.SinceSeconds,
+		Timestamps:     true,
+	})
+	if err != nil {
+		return nil, connect.NewError(connect.CodeUnavailable, err)
+	}
+	if resp == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("集群 worker 返回空日志响应"))
+	}
+	if resp.ErrorCode == "NOT_FOUND" {
+		return connect.NewResponse(&platformv1.GetDeploymentHookLogsResponse{
+			JobName:           target.HookJobName,
+			JobUid:            target.HookJobUID,
+			Available:         false,
+			UnavailableReason: "Hook Job 或对应 Pod 尚未创建或已被清理，暂无可读取日志。",
+		}), nil
+	}
+	if resp.ErrorCode != "" {
+		return nil, workerRuntimeLogError(resp.ErrorCode)
+	}
+	return connect.NewResponse(&platformv1.GetDeploymentHookLogsResponse{
+		Content:   resp.Content,
+		Truncated: resp.Truncated,
+		JobName:   target.HookJobName,
+		JobUid:    target.HookJobUID,
+		PodName:   resp.PodName,
+		PodUid:    resp.PodUid,
+		Container: resp.Container,
+		Available: true,
 	}), nil
 }

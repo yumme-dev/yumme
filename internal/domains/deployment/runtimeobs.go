@@ -454,3 +454,56 @@ func (s *Service) ListRuntimeEventsForSlot(ctx context.Context, p authorization.
 		Limit:          limit,
 	})
 }
+
+// ResolveDeploymentHookLogTarget authorizes LogsRead on the application and
+// resolves the cluster, runtime namespace, and deterministic pre-deploy hook
+// Job identity for one deployment operation. Raw hook logs never persist in
+// the database; callers read them on demand from the cluster worker.
+func (s *Service) ResolveDeploymentHookLogTarget(ctx context.Context, p authorization.Principal, ws, app, operationID string) (HookLogTarget, error) {
+	if operationID == "" {
+		return HookLogTarget{}, authorization.ErrInvalid
+	}
+	var target HookLogTarget
+	err := s.access.Authorize(ctx, p, func(tx *gorm.DB, current authorization.Principal) error {
+		if _, _, err := s.access.Application(tx, current, ws, app, authorization.LogsRead); err != nil {
+			return err
+		}
+		var op operationRecord
+		if err := tx.First(&op, "workspace_id = ? AND application_id = ? AND id = ?", ws, app, operationID).Error; err != nil {
+			return missing(err)
+		}
+		release, err := readRelease(tx, ws, app, op.ReleaseID)
+		if err != nil {
+			return err
+		}
+		var spaceSlug string
+		if err := tx.Table("workspaces").Select("slug").Where("id = ?", ws).Take(&spaceSlug).Error; err != nil {
+			return missing(err)
+		}
+		envSlug := envSlugByID(tx, op.EnvironmentID)
+		deploymentName := naming.NormalizeDeploymentSlug(op.DeploymentName)
+		hookJobName := ""
+		if op.HookState != "" || op.HookJobUID != "" {
+			hookJobName = naming.PreDeployHookJobName(op.WorkspaceID, op.ApplicationID, deploymentName, op.ID, op.Generation)
+		}
+		target = HookLogTarget{
+			WorkspaceID:     op.WorkspaceID,
+			ApplicationID:   op.ApplicationID,
+			EnvironmentID:   op.EnvironmentID,
+			EnvironmentSlug: envSlug,
+			DeploymentName:  deploymentName,
+			OperationID:     op.ID,
+			Generation:      op.Generation,
+			HookState:       op.HookState,
+			HookJobUID:      op.HookJobUID,
+			HookJobName:     hookJobName,
+			ClusterID:       release.PlacementSnapshot.ClusterID,
+			Namespace:       naming.RuntimeNamespace(envSlug, spaceSlug),
+		}
+		return nil
+	})
+	if err != nil {
+		return HookLogTarget{}, err
+	}
+	return target, nil
+}

@@ -56,6 +56,16 @@ func ReadRuntimeLogs(ctx context.Context, client kubernetes.Interface, req *plat
 		resp.ErrorCode = "FORBIDDEN"
 		return resp
 	}
+	hookJobName := strings.TrimSpace(req.GetHookJobName())
+	hookJobUID := strings.TrimSpace(req.GetHookJobUid())
+	if hookJobName != "" && !workerprotocol.ValidKubeObjectName(hookJobName) {
+		resp.ErrorCode = "INVALID_ARGUMENT"
+		return resp
+	}
+	if len(hookJobUID) > 128 {
+		resp.ErrorCode = "INVALID_ARGUMENT"
+		return resp
+	}
 
 	if req.SinceSeconds < 0 {
 		resp.ErrorCode = "INVALID_ARGUMENT"
@@ -105,6 +115,11 @@ func ReadRuntimeLogs(ctx context.Context, client kubernetes.Interface, req *plat
 	}
 
 	pods := slices.Clone(podList.Items)
+	if hookJobName != "" {
+		pods = slices.DeleteFunc(pods, func(pod corev1.Pod) bool {
+			return !podMatchesPreDeployHookJob(pod, hookJobName, hookJobUID, strings.TrimSpace(req.GetOperationId()))
+		})
+	}
 	slices.SortFunc(pods, compareRuntimePods)
 	if len(pods) > workerprotocol.RuntimePodLimit {
 		pods = pods[:workerprotocol.RuntimePodLimit]
@@ -116,7 +131,7 @@ func ReadRuntimeLogs(ctx context.Context, client kubernetes.Interface, req *plat
 	}
 
 	if len(pods) == 0 {
-		if req.PodName != "" {
+		if req.PodName != "" || hookJobName != "" {
 			resp.ErrorCode = "NOT_FOUND"
 		}
 		return resp
@@ -302,4 +317,28 @@ func podToRuntimePodInfo(pod corev1.Pod) *platformv1.RuntimePodInfo {
 		ReleaseId:    pod.Labels[kube.LabelRelease],
 		StartedAt:    startedAt,
 	}
+}
+
+// podMatchesPreDeployHookJob verifies that a pod belongs to the exact
+// pre-deploy hook Job requested, refusing to fall back to application pods.
+func podMatchesPreDeployHookJob(pod corev1.Pod, jobName, jobUID, operationID string) bool {
+	if pod.Labels[kube.LabelWorkloadRole] != kube.WorkloadRoleHook {
+		return false
+	}
+	if operationID != "" && pod.Labels[kube.LabelOperation] != operationID {
+		return false
+	}
+	for _, owner := range pod.OwnerReferences {
+		if owner.Kind == "Job" && owner.Name == jobName {
+			if jobUID == "" || string(owner.UID) == jobUID {
+				return true
+			}
+		}
+	}
+	if jobUID == "" {
+		if pod.Labels["batch.kubernetes.io/job-name"] == jobName || pod.Labels["job-name"] == jobName {
+			return true
+		}
+	}
+	return false
 }
