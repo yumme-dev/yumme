@@ -151,7 +151,7 @@ export function CommandPalette({
       list.push(
         { id: "plat-ws", group: "全局管理", label: "全局管理 · 工作空间", icon: Shield, onSelect: () => go("/platform/workspaces") },
         { id: "plat-variables", group: "全局管理", label: "全局管理 · 共享变量", icon: Shield, onSelect: () => go("/platform/variables") },
-        { id: "plat-storage", group: "全局管理", label: "全局管理 · 备份存储", icon: Shield, onSelect: () => go("/platform/storage") },
+        { id: "plat-storage", group: "全局管理", label: "全局管理 · 对象存储", keywords: "storage S3 R2 B2 RustFS MinIO 对象存储 存储目标 备份", icon: Shield, onSelect: () => go("/platform/storage") },
         { id: "plat-notifications", group: "全局管理", label: "全局管理 · 通知中心", icon: Shield, onSelect: () => go("/platform/notifications") },
         { id: "plat-api-docs", group: "全局管理", label: "全局管理 · API 文档", icon: Shield, onSelect: () => go("/platform/api-docs") },
         { id: "plat-users", group: "全局管理", label: "全局管理 · 用户与安全", icon: Shield, onSelect: () => go("/platform/users") },

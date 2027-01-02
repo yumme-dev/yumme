@@ -572,8 +572,8 @@ export function StorageTargetsPage() {
   return (
     <div className="stack">
       <Heading
-        title="备份存储目标"
-        description="管理备份使用的对象存储目标：内置系统存储只读展示，外部 S3 兼容存储可新建、编辑与验证。"
+        title="对象存储"
+        description="管理平台内置与外部 S3 兼容对象存储目标：内置存储只读展示并默认承载源码归档与数据库备份，外部目标支持新建、编辑与连通性验证，用于数据库备份与异地保留。"
         action={
           <Button type="button" onClick={() => { setEditing(undefined); setDialogOpen(true); }}>
             <Plus aria-hidden="true" />

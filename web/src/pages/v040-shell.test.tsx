@@ -61,9 +61,10 @@ describe("management shell", () => {
   it.each([["variables", "变量范围 INSTANCE"], ["storage", "存储页面"], ["notifications", "通知页面"], ["api-docs", "文档页面"]])("renders platform %s and all navigation labels", async (path, content) => {
     mount(`/platform/${path}`);
     expect(await screen.findByText(content)).toBeTruthy();
-    for (const label of ["工作空间", "用户与安全", "OIDC 身份源", "OAuth 客户端", "集群管理", "输出仓库", "环境与集群", "应用模板", "系统状态", "运行时设置", "全局审计", "共享变量", "备份存储", "通知中心", "API 文档"]) {
+    for (const label of ["工作空间", "用户与安全", "OIDC 身份源", "OAuth 客户端", "集群管理", "输出仓库", "环境与集群", "应用模板", "系统状态", "运行时设置", "全局审计", "共享变量", "对象存储", "通知中心", "API 文档"]) {
       expect(screen.getByRole("link", { name: label })).toBeTruthy();
     }
+    expect(screen.queryByRole("link", { name: /备份存储/ })).toBeNull();
   });
   it("renders workspace-scoped variables", async () => {
     mount("/w/team/manage/variables");

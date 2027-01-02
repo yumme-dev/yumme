@@ -45,6 +45,10 @@ test("notification and storage management, API documentation and responsive layo
   await expectCleanResponsiveLayout(page);
 
   await page.goto("/platform/storage");
+  await expect(page.getByRole("link", { name: "对象存储", exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: /备份存储/ })).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1, name: "对象存储" })).toBeVisible();
+  await expect(page.locator("body")).not.toContainText("备份存储");
   await expect(page.getByRole("region", { name: "系统内置存储" })).toContainText("只读");
   await page.getByRole("button", { name: "新建存储目标" }).first().click();
   dialog = page.getByRole("dialog");

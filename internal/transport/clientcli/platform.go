@@ -25,8 +25,8 @@ func (a *clientApp) platformCommand() *cobra.Command {
 	}}
 	machines.Flags().StringVar(&cluster, "cluster", "", "集群 ID；留空使用默认集群")
 
-	storage := &cobra.Command{Use: "storage", Short: "备份存储目标"}
-	storageList := &cobra.Command{Use: "list", Short: "列出备份存储目标（含内置主存储）", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	storage := &cobra.Command{Use: "storage", Short: "对象存储"}
+	storageList := &cobra.Command{Use: "list", Short: "列出对象存储目标（含内置主存储）", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		c, _, err := a.client()
 		if err != nil {
 			return err

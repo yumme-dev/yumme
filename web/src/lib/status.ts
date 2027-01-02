@@ -361,10 +361,10 @@ const auditActionMap: Record<string, string> = {
   "notification.channel.update": "更新通知渠道",
   "notification.channel.delete": "删除通知渠道",
   "notification.channel.test": "测试通知渠道",
-  "storage.target.create": "创建备份存储",
-  "storage.target.update": "更新备份存储",
-  "storage.target.delete": "删除备份存储",
-  "storage.target.test": "测试备份存储",
+  "storage.target.create": "创建对象存储",
+  "storage.target.update": "更新对象存储",
+  "storage.target.delete": "删除对象存储",
+  "storage.target.test": "测试对象存储",
   "instance.shared_variable.upsert": "保存实例共享变量",
   "instance.shared_variable.delete": "删除实例共享变量",
   "workspace.shared_variable.upsert": "保存空间共享变量",
@@ -531,7 +531,7 @@ export function auditActionLabel(action: string): string {
 
 const auditObjectTypeMap: Record<string, string> = {
   notification_channel: "通知渠道",
-  storage_target: "备份存储",
+  storage_target: "对象存储",
   shared_variable: "共享变量",
   deployment: "部署",
   tunnel: "隧道",
