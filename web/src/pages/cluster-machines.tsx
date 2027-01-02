@@ -4,20 +4,27 @@ import { toast } from "sonner";
 import { RefreshCw } from "lucide-react";
 import {
   CartesianGrid,
-  Legend,
   Line,
   LineChart,
-  ResponsiveContainer,
-  Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
+import type { TooltipValueType } from "recharts";
 import { InventoryService, type ClusterMachine, type ClusterMachineUsage } from "../gen/platform/v1/inventory_pb";
+import { formatRelativeTime } from "../lib/format";
 import { errorMessage, platform } from "../lib/platform";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import { clusterMachineBuildRoleMeta } from "../lib/status";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import {
+  ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from "../components/ui/chart";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
@@ -76,6 +83,65 @@ function parseManualConcurrency(value: string): number {
 
 const METRICS_WINDOWS = ["1h", "6h", "24h", "7d"] as const;
 type MetricsWindow = (typeof METRICS_WINDOWS)[number];
+
+const UTILIZATION_CHART_CONFIG = {
+  cpu: { label: "CPU", color: "var(--chart-1)" },
+  memory: { label: "内存", color: "var(--chart-2)" },
+  disk: { label: "磁盘", color: "var(--chart-3)" },
+} satisfies ChartConfig;
+
+const NETWORK_CHART_CONFIG = {
+  rxKB: { label: "RX (KB/s)", color: "var(--chart-6)" },
+  txKB: { label: "TX (KB/s)", color: "var(--chart-4)" },
+} satisfies ChartConfig;
+
+function formatChartMetricValue(value: TooltipValueType | undefined, unit: string): string {
+  const numeric = typeof value === "number" ? value : Number(value);
+  if (Number.isFinite(numeric)) {
+    return `${numeric.toFixed(1)}${unit}`;
+  }
+  return value === undefined ? "—" : String(value);
+}
+
+function renderMetricTooltipRow(
+  value: TooltipValueType | undefined,
+  color: string | undefined,
+  label: string,
+  unit: string,
+) {
+  return (
+    <>
+      <span
+        className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
+        style={color ? { backgroundColor: color } : undefined}
+        aria-hidden="true"
+      />
+      <div className="flex flex-1 items-center justify-between gap-4 leading-none">
+        <span className="text-muted-foreground">{label}</span>
+        <span className="font-mono font-medium tabular-nums text-popover-foreground">
+          {formatChartMetricValue(value, unit)}
+        </span>
+      </div>
+    </>
+  );
+}
+
+function WorkerObservedAt({ value }: { value: string }) {
+  const rel = formatRelativeTime(value, { clampFuture: true });
+  return (
+    <p className="mt-0.5 text-xs text-muted-foreground">
+      {rel === "刚刚" ? (
+        <>
+          worker <RelativeTime value={value} clampFuture />上报
+        </>
+      ) : (
+        <>
+          worker 最近上报于 <RelativeTime value={value} clampFuture />
+        </>
+      )}
+    </p>
+  );
+}
 
 function percentOrNull(used: bigint, capacity: bigint): number | null {
   if (capacity <= 0n) return null;
@@ -265,11 +331,7 @@ export function ClusterMachines() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="section-title">集群节点</h3>
-          {query.data?.observedAt && (
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              worker 最近上报于 <RelativeTime value={query.data.observedAt} />
-            </p>
-          )}
+          {query.data?.observedAt && <WorkerObservedAt value={query.data.observedAt} />}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {clusters.length > 0 && (
@@ -470,38 +532,90 @@ export function ClusterMachines() {
                 <p className="py-6 text-center text-xs text-muted-foreground">当前时间范围暂无监控采样数据。</p>
               ) : (
                 <div className="grid gap-4 lg:grid-cols-2">
-                  <div className="space-y-2">
+                  <div className="space-y-2" data-chart-panel="utilization">
                     <p className="text-xs font-medium text-muted-foreground">CPU / 内存 / 磁盘利用率（%）</p>
-                    <div className="h-56 w-full">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <LineChart data={chartData}>
-                          <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                          <XAxis dataKey="time" tick={{ fontSize: 11 }} />
-                          <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} unit="%" />
-                          <Tooltip />
-                          <Legend />
-                          <Line type="monotone" dataKey="cpu" name="CPU %" stroke="#10b981" strokeWidth={2} dot={false} />
-                          <Line type="monotone" dataKey="memory" name="内存 %" stroke="#3b82f6" strokeWidth={2} dot={false} />
-                          <Line type="monotone" dataKey="disk" name="磁盘 %" stroke="#f59e0b" strokeWidth={2} dot={false} />
-                        </LineChart>
-                      </ResponsiveContainer>
-                    </div>
+                    <ChartContainer config={UTILIZATION_CHART_CONFIG} className="aspect-auto h-56 w-full">
+                      <LineChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                        <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 3" />
+                        <XAxis
+                          dataKey="time"
+                          tickLine={false}
+                          axisLine={false}
+                          tickMargin={6}
+                          tick={{ fontSize: 11 }}
+                        />
+                        <YAxis
+                          domain={[0, 100]}
+                          tickLine={false}
+                          axisLine={false}
+                          tickMargin={4}
+                          tick={{ fontSize: 11 }}
+                          unit="%"
+                        />
+                        <ChartTooltip
+                          cursor={{ stroke: "var(--border-strong)" }}
+                          content={
+                            <ChartTooltipContent
+                              className="min-w-[9.5rem]"
+                              labelClassName="font-mono tabular-nums"
+                              formatter={(value, name, item) =>
+                                renderMetricTooltipRow(
+                                  value,
+                                  item.color,
+                                  UTILIZATION_CHART_CONFIG[name as keyof typeof UTILIZATION_CHART_CONFIG]?.label ?? String(name),
+                                  "%",
+                                )
+                              }
+                            />
+                          }
+                        />
+                        <ChartLegend content={<ChartLegendContent />} />
+                        <Line type="monotone" dataKey="cpu" name="cpu" stroke="var(--color-cpu)" strokeWidth={2} dot={false} />
+                        <Line type="monotone" dataKey="memory" name="memory" stroke="var(--color-memory)" strokeWidth={2} dot={false} />
+                        <Line type="monotone" dataKey="disk" name="disk" stroke="var(--color-disk)" strokeWidth={2} dot={false} />
+                      </LineChart>
+                    </ChartContainer>
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-2" data-chart-panel="network">
                     <p className="text-xs font-medium text-muted-foreground">网络吞吐（KB/s）</p>
-                    <div className="h-56 w-full">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <LineChart data={chartData}>
-                          <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                          <XAxis dataKey="time" tick={{ fontSize: 11 }} />
-                          <YAxis tick={{ fontSize: 11 }} />
-                          <Tooltip />
-                          <Legend />
-                          <Line type="monotone" dataKey="rxKB" name="RX (KB/s)" stroke="#06b6d4" strokeWidth={2} dot={false} />
-                          <Line type="monotone" dataKey="txKB" name="TX (KB/s)" stroke="#8b5cf6" strokeWidth={2} dot={false} />
-                        </LineChart>
-                      </ResponsiveContainer>
-                    </div>
+                    <ChartContainer config={NETWORK_CHART_CONFIG} className="aspect-auto h-56 w-full">
+                      <LineChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                        <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 3" />
+                        <XAxis
+                          dataKey="time"
+                          tickLine={false}
+                          axisLine={false}
+                          tickMargin={6}
+                          tick={{ fontSize: 11 }}
+                        />
+                        <YAxis
+                          tickLine={false}
+                          axisLine={false}
+                          tickMargin={4}
+                          tick={{ fontSize: 11 }}
+                        />
+                        <ChartTooltip
+                          cursor={{ stroke: "var(--border-strong)" }}
+                          content={
+                            <ChartTooltipContent
+                              className="min-w-[10.5rem]"
+                              labelClassName="font-mono tabular-nums"
+                              formatter={(value, name, item) =>
+                                renderMetricTooltipRow(
+                                  value,
+                                  item.color,
+                                  NETWORK_CHART_CONFIG[name as keyof typeof NETWORK_CHART_CONFIG]?.label ?? String(name),
+                                  " KB/s",
+                                )
+                              }
+                            />
+                          }
+                        />
+                        <ChartLegend content={<ChartLegendContent />} />
+                        <Line type="monotone" dataKey="rxKB" name="rxKB" stroke="var(--color-rxKB)" strokeWidth={2} dot={false} />
+                        <Line type="monotone" dataKey="txKB" name="txKB" stroke="var(--color-txKB)" strokeWidth={2} dot={false} />
+                      </LineChart>
+                    </ChartContainer>
                   </div>
                 </div>
               )}

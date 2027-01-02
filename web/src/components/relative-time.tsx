@@ -7,18 +7,20 @@ export function RelativeTime({
   value,
   fallback = "—",
   prefix,
+  clampFuture = false,
   className,
 }: {
   value?: string;
   fallback?: string;
   prefix?: string;
+  clampFuture?: boolean;
   className?: string;
 }) {
   if (!value || !Number.isFinite(Date.parse(value))) {
     return <span className={cn("tabular-nums text-muted-foreground", className)}>{fallback}</span>;
   }
   const exact = formatTime(value);
-  const rel = formatRelativeTime(value);
+  const rel = formatRelativeTime(value, { clampFuture });
   return (
     <Tooltip>
       <TooltipTrigger asChild>

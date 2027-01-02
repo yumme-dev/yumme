@@ -630,13 +630,13 @@ export function RuntimeMetricsCard({
                       const pt = payload[0]?.payload as MetricPoint | undefined;
                       if (!pt) return null;
                       return (
-                        <div className="min-w-[10rem] rounded-lg border bg-popover px-3 py-2 text-xs shadow-md">
-                          <p className="mb-1.5 font-mono font-medium text-foreground">
+                        <div data-slot="chart-tooltip-content" className="min-w-[10rem] rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg">
+                          <p className="mb-1.5 font-mono font-medium text-popover-foreground">
                             {formatMetricClock(pt.time, true)}
                           </p>
                           <div className="flex items-center justify-between gap-3">
                             <span className="text-muted-foreground">CPU 使用</span>
-                            <span className="font-mono font-medium tabular-nums">{formatMilliCores(pt.cpu)}</span>
+                            <span className="font-mono font-medium text-popover-foreground tabular-nums">{formatMilliCores(pt.cpu)}</span>
                           </div>
                         </div>
                       );
@@ -715,13 +715,13 @@ export function RuntimeMetricsCard({
                       const pt = payload[0]?.payload as MetricPoint | undefined;
                       if (!pt) return null;
                       return (
-                        <div className="min-w-[10rem] rounded-lg border bg-popover px-3 py-2 text-xs shadow-md">
-                          <p className="mb-1.5 font-mono font-medium text-foreground">
+                        <div data-slot="chart-tooltip-content" className="min-w-[10rem] rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg">
+                          <p className="mb-1.5 font-mono font-medium text-popover-foreground">
                             {formatMetricClock(pt.time, true)}
                           </p>
                           <div className="flex items-center justify-between gap-3">
                             <span className="text-muted-foreground">内存工作集</span>
-                            <span className="font-mono font-medium tabular-nums">{formatMib(pt.memory)}</span>
+                            <span className="font-mono font-medium text-popover-foreground tabular-nums">{formatMib(pt.memory)}</span>
                           </div>
                         </div>
                       );
@@ -893,8 +893,8 @@ function MultiPodChartCard({
                       return bv - av;
                     });
                   return (
-                    <div className="min-w-[14rem] max-w-[22rem] rounded-lg border bg-popover px-3 py-2 text-xs shadow-md">
-                      <p className="mb-1.5 font-mono font-medium text-foreground">
+                    <div data-slot="chart-tooltip-content" className="min-w-[14rem] max-w-[22rem] rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg">
+                      <p className="mb-1.5 font-mono font-medium text-popover-foreground">
                         {formatMetricClock(row.time, true)}
                       </p>
                       <div className="space-y-1">
@@ -908,7 +908,7 @@ function MultiPodChartCard({
                               />
                               <span className="truncate font-mono">{desc.label}</span>
                             </span>
-                            <span className="shrink-0 font-mono font-medium tabular-nums text-foreground">
+                            <span className="shrink-0 font-mono font-medium tabular-nums text-popover-foreground">
                               {value === null || value === undefined ? "—" : spec.valueFormatter(value)}
                             </span>
                           </div>
@@ -1134,8 +1134,8 @@ function DualIoChartCard({
                   const pt = payload[0]?.payload as IoMetricPoint | undefined;
                   if (!pt) return null;
                   return (
-                    <div className="min-w-[11rem] rounded-lg border bg-popover px-3 py-2 text-xs shadow-md">
-                      <p className="mb-1.5 font-mono font-medium text-foreground">
+                    <div data-slot="chart-tooltip-content" className="min-w-[11rem] rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg">
+                      <p className="mb-1.5 font-mono font-medium text-popover-foreground">
                         {formatMetricClock(pt.time, true)}
                       </p>
                       {[first, second].map((entry) => {
@@ -1150,7 +1150,7 @@ function DualIoChartCard({
                               />
                               {entry.label}
                             </span>
-                            <span className="font-mono font-medium tabular-nums">
+                            <span className="font-mono font-medium text-popover-foreground tabular-nums">
                               {raw === null ? "—" : formatBytesPerSec(raw)}
                             </span>
                           </div>

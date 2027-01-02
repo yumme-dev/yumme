@@ -60,17 +60,78 @@ vi.mock("../components/ui/select", async () => {
 
 vi.mock("recharts", async () => {
   const React = await import("react");
+  type SeriesMeta = { dataKey: string; name?: string; stroke?: string };
+  type MockChartState = { data: Record<string, unknown>[]; series: SeriesMeta[] };
+  const ChartMockContext = React.createContext<MockChartState>({ data: [], series: [] });
   const passthrough = (name: string) => ({ children }: { children?: ReactNode }) =>
     React.createElement("div", { "data-chart": name }, children);
+  const LineChart = ({
+    data = [],
+    children,
+  }: {
+    data?: Record<string, unknown>[];
+    children?: ReactNode;
+  }) => {
+    const series: SeriesMeta[] = [];
+    React.Children.forEach(children, (child) => {
+      if (!React.isValidElement(child)) return;
+      const props = child.props as Record<string, unknown>;
+      if (typeof props.dataKey === "string" && typeof props.stroke === "string") {
+        series.push({
+          dataKey: props.dataKey,
+          name: typeof props.name === "string" ? props.name : props.dataKey,
+          stroke: props.stroke,
+        });
+      }
+    });
+    return React.createElement(
+      ChartMockContext.Provider,
+      { value: { data, series } },
+      React.createElement("div", { "data-chart": "LineChart" }, children),
+    );
+  };
+  const Line = ({ dataKey, stroke }: { dataKey?: string; stroke?: string }) =>
+    React.createElement("div", { "data-series-key": dataKey, "data-series-stroke": stroke });
+  const Tooltip = ({ content }: { content?: ReactNode }) => {
+    const state = React.useContext(ChartMockContext);
+    if (!content || state.data.length === 0) return null;
+    const row = state.data[0]!;
+    const payload = state.series.map((item) => ({
+      dataKey: item.dataKey,
+      name: item.name ?? item.dataKey,
+      color: item.stroke,
+      value: row[item.dataKey],
+      payload: row,
+    }));
+    const tooltipProps = {
+      active: true,
+      label: typeof row.time === "string" ? row.time : "",
+      payload,
+    };
+    if (React.isValidElement(content)) {
+      return React.cloneElement(content as React.ReactElement<Record<string, unknown>>, tooltipProps);
+    }
+    return null;
+  };
+  const Legend = ({ content }: { content?: ReactNode }) => {
+    const state = React.useContext(ChartMockContext);
+    if (!content || !React.isValidElement(content)) return null;
+    const payload = state.series.map((item) => ({
+      dataKey: item.dataKey,
+      value: item.name ?? item.dataKey,
+      color: item.stroke,
+    }));
+    return React.cloneElement(content as React.ReactElement<Record<string, unknown>>, { payload });
+  };
   return {
     ResponsiveContainer: passthrough("ResponsiveContainer"),
-    LineChart: passthrough("LineChart"),
-    Line: () => null,
+    LineChart,
+    Line,
     XAxis: () => null,
     YAxis: () => null,
     CartesianGrid: () => null,
-    Tooltip: () => null,
-    Legend: () => null,
+    Tooltip,
+    Legend,
   };
 });
 
@@ -526,5 +587,73 @@ describe("全局管理 · 多集群切换与节点监控趋势", () => {
     expect(platformEl.className).toContain("whitespace-nowrap");
     const usageCell = within(row).getByText(/CPU 42\.5%/).closest("div")!;
     expect(usageCell.className).toContain("whitespace-nowrap");
+  });
+
+  it("节点监控图表 Tooltip 使用语义 popover 样式、无硬编码白底，并展示时间与单位", async () => {
+    const withUsage = machines.map((m, idx) => (idx === 0 ? { ...m, usage: usageSample } : m));
+    const sampledAt = "2026-12-30T13:04:00Z";
+    const sampleDate = new Date(sampledAt);
+    const expectedTime = `${String(sampleDate.getHours()).padStart(2, "0")}:${String(sampleDate.getMinutes()).padStart(2, "0")}`;
+
+    mountClustersPage({
+      ListClusters: () => ({ clusters, nextCursor: "" }),
+      ListClusterMachines: () => ({ observedAt: sampledAt, machines: withUsage }),
+      GetClusterNodeMetrics: () => ({ points: [{ ...usageSample, sampledAt }] }),
+    });
+
+    await waitFor(() => expect(document.querySelectorAll('[data-slot="chart-tooltip-content"]').length).toBe(2));
+
+    const tooltips = Array.from(document.querySelectorAll('[data-slot="chart-tooltip-content"]')) as HTMLElement[];
+    for (const tip of tooltips) {
+      expect(tip.className).toContain("bg-popover");
+      expect(tip.className).toContain("text-popover-foreground");
+      expect(tip.className).toContain("border-border");
+      expect(tip.className).not.toContain("bg-white");
+      expect(tip.getAttribute("style") ?? "").not.toMatch(/#fff|rgb\(255,\s*255,\s*255\)/i);
+      expect(within(tip).getByText(expectedTime)).toBeTruthy();
+    }
+
+    const utilTip = tooltips[0]!;
+    expect(within(utilTip).getByText("CPU")).toBeTruthy();
+    expect(within(utilTip).getByText("42.5%")).toBeTruthy();
+    expect(within(utilTip).getByText("内存")).toBeTruthy();
+    expect(within(utilTip).getByText("50.0%")).toBeTruthy();
+    expect(within(utilTip).getByText("磁盘")).toBeTruthy();
+    expect(within(utilTip).getByText("20.0%")).toBeTruthy();
+
+    const netTip = tooltips[1]!;
+    expect(within(netTip).getByText("RX (KB/s)")).toBeTruthy();
+    expect(within(netTip).getByText("2.0 KB/s")).toBeTruthy();
+    expect(within(netTip).getByText("TX (KB/s)")).toBeTruthy();
+    expect(within(netTip).getByText("1.0 KB/s")).toBeTruthy();
+
+    // Ensure no chart series line uses hardcoded hex stroke values.
+    const seriesEls = Array.from(document.querySelectorAll("[data-series-stroke]"));
+    expect(seriesEls.length).toBe(5);
+    for (const el of seriesEls) {
+      expect(el.getAttribute("data-series-stroke")).toMatch(/^var\(--color-/);
+    }
+  });
+
+  it("worker 上报时间略超前于本地时钟时显示「worker 刚刚上报」，正常过去时间不受影响", async () => {
+    const base = Date.parse("2026-12-30T13:04:00Z");
+    vi.spyOn(Date, "now").mockReturnValue(base);
+
+    const cases: Array<{ offsetMs: number; expected: string }> = [
+      { offsetMs: 3_000, expected: "worker 刚刚上报" },
+      { offsetMs: -30_000, expected: "worker 最近上报于 30 秒前" },
+      { offsetMs: -5 * 60_000, expected: "worker 最近上报于 5 分钟前" },
+    ];
+
+    for (const tc of cases) {
+      const observedAt = new Date(base + tc.offsetMs).toISOString();
+      mountClustersPage({
+        ListClusters: () => ({ clusters, nextCursor: "" }),
+        ListClusterMachines: () => ({ observedAt, machines }),
+      });
+      await waitFor(() => expect(screen.getByText((_, node) => node?.tagName === "P" && node.textContent === tc.expected)).toBeTruthy());
+      expect(screen.queryByText(/秒后/)).toBeNull();
+      cleanup();
+    }
   });
 });
