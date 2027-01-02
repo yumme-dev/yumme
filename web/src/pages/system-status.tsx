@@ -811,7 +811,7 @@ export function SystemStatusPage() {
                         <div className="text-xs">
                           <div className="whitespace-nowrap font-medium text-foreground">{label}</div>
                           <div className="text-[11px] text-muted-foreground">
-                            {startedAt ? <RelativeTime value={startedAt} /> : "—"}
+                            {startedAt ? <RelativeTime value={startedAt} clampFuture /> : "—"}
                           </div>
                         </div>
                       );

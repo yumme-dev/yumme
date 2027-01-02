@@ -31,7 +31,6 @@ import {
   useApplicationEnvironment,
 } from "../pages/workspaces";
 import { can, errorMessage, formatTime, platform } from "../lib/platform";
-import { formatRelativeTime } from "../lib/format";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import {
   filterRuntimePods,
@@ -271,32 +270,6 @@ type DeploymentTableRowModel = {
   observedGeneration: bigint;
   isVirtual: boolean;
 };
-
-// Past-only relative time for "last observed": clamps minor future clock skew to "刚刚"
-// while keeping the exact timestamp in the tooltip and dateTime attribute.
-function ObservedRelativeTime({
-  value,
-  fallback = "尚无样本",
-}: {
-  value?: string;
-  fallback?: string;
-}) {
-  const parsed = value ? Date.parse(value) : Number.NaN;
-  if (!value || !Number.isFinite(parsed)) {
-    return <span className="tabular-nums text-muted-foreground">{fallback}</span>;
-  }
-  const rel = parsed > Date.now() ? "刚刚" : formatRelativeTime(value);
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <time dateTime={value} className="whitespace-nowrap tabular-nums">
-          {rel}
-        </time>
-      </TooltipTrigger>
-      <TooltipContent className="tabular-nums">{formatTime(value)}</TooltipContent>
-    </Tooltip>
-  );
-}
 
 // Single-deployment expandable card scoped strictly to the top context bar's active slot.
 // Switching deployment slot resets the expanded state so the target slot's pod table opens immediately.
@@ -635,7 +608,7 @@ function DeploymentRowGroup({
           </div>
         </TableCell>
         <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-          <ObservedRelativeTime value={row.lastObservedAt || row.updatedAt} fallback="尚无样本" />
+          <RelativeTime value={row.lastObservedAt || row.updatedAt} fallback="尚无样本" clampFuture />
         </TableCell>
         <TableCell className="whitespace-nowrap text-right">
           <div className="flex flex-nowrap items-center justify-end gap-1 whitespace-nowrap">
