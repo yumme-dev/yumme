@@ -182,7 +182,7 @@ export function groupSystemComponents(components: readonly SystemComponent[]): S
     } else if (desiredReplicas !== undefined && readyReplicas !== undefined) {
       if (readyReplicas >= desiredReplicas && desiredReplicas > 0 && !hasProblemPod) {
         status = { label: "就绪", tone: "success" };
-      } else if (readyReplicas > 0 && readyReplicas < desiredReplicas) {
+      } else if (readyReplicas > 0 && (readyReplicas < desiredReplicas || hasProblemPod)) {
         status = { label: "部分就绪", tone: "warning" };
       } else if (readyReplicas === 0 && hasPendingPod) {
         status = { label: "启动中", tone: "warning" };

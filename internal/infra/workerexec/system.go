@@ -137,17 +137,36 @@ func attachWorkloadMetadata(comp *platformv1.SystemComponent, pod corev1.Pod, id
 			comp.WorkloadKind = "Deployment"
 			podLabels := labels.Set(pod.Labels)
 			var matched *appsv1.Deployment
+			var prefixMatched *appsv1.Deployment
+			var selectorMatched *appsv1.Deployment
+			rsBaseName := ""
+			if lastDash := strings.LastIndexByte(owner.Name, '-'); lastDash > 0 {
+				rsBaseName = owner.Name[:lastDash]
+			}
 			for i := range idx.deployments {
 				entry := &idx.deployments[i]
 				if !entry.selector.Matches(podLabels) {
 					continue
 				}
-				if strings.HasPrefix(owner.Name, entry.obj.Name+"-") {
+				if rsBaseName != "" && entry.obj.Name == rsBaseName {
 					matched = &entry.obj
 					break
 				}
-				if matched == nil {
-					matched = &entry.obj
+				if strings.HasPrefix(owner.Name, entry.obj.Name+"-") {
+					if prefixMatched == nil || len(entry.obj.Name) > len(prefixMatched.Name) {
+						prefixMatched = &entry.obj
+					}
+					continue
+				}
+				if selectorMatched == nil || len(entry.obj.Name) > len(selectorMatched.Name) {
+					selectorMatched = &entry.obj
+				}
+			}
+			if matched == nil {
+				if prefixMatched != nil {
+					matched = prefixMatched
+				} else {
+					matched = selectorMatched
 				}
 			}
 			if matched != nil {

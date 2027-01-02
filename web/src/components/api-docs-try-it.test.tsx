@@ -182,6 +182,7 @@ describe("evaluateTryItEligibility", () => {
       evaluateTryItEligibility("post", "/custom", { security: [{ unknownAuth: [] }] }),
       evaluateTryItEligibility("options", "/api/test", {}),
       evaluateTryItEligibility("get", "https://example.com/api", {}),
+      evaluateTryItEligibility("get", "/\\evil.example", {}),
       evaluateTryItEligibility("get", "/ws/workspaces/{ws}/apps/{app}/terminal", { security: [{ sessionCookie: [] }] }),
       evaluateTryItEligibility("get", "/api/events", { responses: { "200": { content: { "text/event-stream": {} } } } }),
       evaluateTryItEligibility("get", "/api/binary", { responses: { "200": { content: { "application/octet-stream": {} } } } }),
@@ -358,6 +359,45 @@ describe("ApiDocsTryItPanel 交互行为", () => {
     await waitFor(() => {
       expect(screen.getByText(/已取消请求/)).toBeTruthy();
     });
+  });
+
+  it("在途请求切换路由触发 abort 后，旧请求的 AbortError 不污染新路由状态", async () => {
+    const mockFetch = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        const err = new Error("aborted on route change");
+        err.name = "AbortError";
+        reject(err);
+      });
+    }));
+
+    const { rerender } = renderPanel({
+      method: "get",
+      path: "/.well-known/oauth-authorization-server",
+      operation: {},
+      fetcher: mockFetch,
+    });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "发送请求" }));
+    expect(await screen.findByRole("button", { name: "取消请求" })).toBeTruthy();
+
+    // Switch to another operation while the first request is in flight.
+    rerender(
+      <TooltipProvider>
+        <ApiDocsTryItPanel
+          method="get"
+          path="/api/openapi.json"
+          operation={{}}
+          schemas={{}}
+          fetcher={mockFetch}
+        />
+      </TooltipProvider>,
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText(/已取消请求/)).toBeNull();
+    expect(screen.queryByRole("region", { name: "调试响应结果" })).toBeNull();
+    expect(screen.getByRole("button", { name: "发送请求" })).toBeTruthy();
   });
 
   it("不可直调路由渲染中文说明且无发送按钮", () => {

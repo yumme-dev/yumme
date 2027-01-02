@@ -153,7 +153,7 @@ export function evaluateTryItEligibility(method: string, path: string, operation
   if (!ALLOWED_METHODS.has(lowerMethod)) {
     return { allowed: false, reason: `暂不支持在页内调试 ${method.toUpperCase()} 方法，请使用上方 cURL 示例。` };
   }
-  if (!path.startsWith("/") || path.startsWith("//")) {
+  if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\")) {
     return { allowed: false, reason: "仅支持同源相对路径接口的页内调试，请使用上方 cURL 示例。" };
   }
   if (normalizedPath.startsWith("/ws/") || normalizedPath.includes("/ws/") || /\bwebsocket\b/.test(summaryText)) {
@@ -609,6 +609,19 @@ export function ApiDocsTryItPanel({
       return;
     }
 
+    const currentOrigin = window.location.origin;
+    let parsedTarget: URL;
+    try {
+      parsedTarget = new URL(resolvedUrl, currentOrigin);
+    } catch {
+      setResult({ kind: "error", durationMs: 0, message: "目标请求地址无效，已拒绝发起请求。" });
+      return;
+    }
+    if (parsedTarget.origin !== currentOrigin) {
+      setResult({ kind: "error", durationMs: 0, message: "仅允许调用当前控制台同源接口，已拦截跨源请求。" });
+      return;
+    }
+
     const controller = new AbortController();
     abortRef.current = controller;
     setInFlight(true);
@@ -651,6 +664,7 @@ export function ApiDocsTryItPanel({
         });
       }
 
+      if (abortRef.current !== controller) return;
       const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
       const traceId = response.headers.get("X-Trace-Id") ?? "";
 
@@ -670,6 +684,7 @@ export function ApiDocsTryItPanel({
       }
 
       const rawText = await response.text();
+      if (abortRef.current !== controller) return;
       const formatted = formatResponseText(rawText, response.headers.get("Content-Type"));
       setResult({
         kind: "response",
@@ -683,6 +698,7 @@ export function ApiDocsTryItPanel({
         totalChars: formatted.totalChars,
       });
     } catch (error) {
+      if (abortRef.current !== controller) return;
       const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
       if (error instanceof DOMException && error.name === "AbortError") {
         setResult({ kind: "aborted", durationMs });
@@ -696,9 +712,8 @@ export function ApiDocsTryItPanel({
         });
       }
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
+      if (abortRef.current !== controller) return;
+      abortRef.current = null;
       setInFlight(false);
       // Reset write confirmation after every attempt to prevent accidental repeat mutations.
       setWriteConfirmed(false);

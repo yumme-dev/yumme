@@ -490,6 +490,108 @@ describe("全局管理 · 系统组件只读观测与日志", () => {
     expect(tooltip.textContent).not.toContain("2026-12-30T13:03:00Z");
   });
 
+  it("滚动更新 maxSurge 显示「部分就绪」，ready=0 失败实例显示「异常」", async () => {
+    mountSystemPage({
+      ListSystemComponents: () => ({
+        observedAt: "2026-12-30T13:04:00Z",
+        components: [
+          // Rolling update maxSurge: desired=2, ready=2, plus 1 new not-yet-ready pod.
+          {
+            uid: "roll-1",
+            namespace: "yumme-system",
+            name: "yumme-server",
+            podName: "yumme-server-old-1",
+            container: "server",
+            image: "ghcr.io/yumme-dev/yumme-server:v0.4.0",
+            phase: "Running",
+            ready: true,
+            restarts: 0,
+            nodeName: "node-1",
+            startedAt: "2026-12-30T12:00:00Z",
+            workloadKind: "Deployment",
+            workloadName: "yumme-server",
+            readyReplicas: 2,
+            desiredReplicas: 2,
+          },
+          {
+            uid: "roll-2",
+            namespace: "yumme-system",
+            name: "yumme-server",
+            podName: "yumme-server-old-2",
+            container: "server",
+            image: "ghcr.io/yumme-dev/yumme-server:v0.4.0",
+            phase: "Running",
+            ready: true,
+            restarts: 0,
+            nodeName: "node-2",
+            startedAt: "2026-12-30T12:00:00Z",
+            workloadKind: "Deployment",
+            workloadName: "yumme-server",
+            readyReplicas: 2,
+            desiredReplicas: 2,
+          },
+          {
+            uid: "roll-3",
+            namespace: "yumme-system",
+            name: "yumme-server",
+            podName: "yumme-server-new-1",
+            container: "server",
+            image: "ghcr.io/yumme-dev/yumme-server:v0.4.1",
+            phase: "Running",
+            ready: false,
+            restarts: 0,
+            nodeName: "node-1",
+            startedAt: "2026-12-30T13:03:00Z",
+            workloadKind: "Deployment",
+            workloadName: "yumme-server",
+            readyReplicas: 2,
+            desiredReplicas: 2,
+          },
+          // Failed workload: ready=0 and failing pod.
+          {
+            uid: "fail-1",
+            namespace: "yumme-system",
+            name: "yumme-worker",
+            podName: "yumme-worker-bad-1",
+            container: "worker",
+            image: "ghcr.io/yumme-dev/yumme-worker:v0.4.0",
+            phase: "Failed",
+            ready: false,
+            restarts: 3,
+            nodeName: "node-1",
+            startedAt: "2026-12-30T12:50:00Z",
+            workloadKind: "Deployment",
+            workloadName: "yumme-worker",
+            readyReplicas: 0,
+            desiredReplicas: 1,
+          },
+        ],
+      }),
+      CheckPlatformUpgrade: () => ({
+        currentVersion: "v0.4.0",
+        currentCommit: "1a2b3c4d",
+        latestVersion: "v0.4.0",
+        releaseUrl: "",
+        publishedAt: "",
+        upgradeAvailable: false,
+        checkDisabled: false,
+        checkError: "",
+        imagePrefix: "ghcr.io/yumme-dev",
+        workerReady: true,
+        workerReason: "",
+      }),
+    });
+
+    const table = await screen.findByRole("table", { name: "系统组件运行状态列表" });
+    const serverRow = within(table).getByText("yumme-server").closest("tr")!;
+    const surgeBadge = within(serverRow).getByText("部分就绪").parentElement!;
+    expect(surgeBadge.className).toContain("text-warning");
+
+    const workerRow = within(table).getByText("yumme-worker").closest("tr")!;
+    const failBadge = within(workerRow).getByText("异常").parentElement!;
+    expect(failBadge.className).toContain("text-destructive");
+  });
+
   it("紧凑数值格式化函数正确处理缺失值、真实零与单位进位", () => {
     expect(formatCompactCpuMilli(undefined)).toBe("—");
     expect(formatCompactCpuMilli(0n)).toBe("0m");

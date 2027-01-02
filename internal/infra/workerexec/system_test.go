@@ -316,3 +316,56 @@ func TestReadSystemComponentsWithMetricsWorkloadsAndRBACFallback(t *testing.T) {
 		t.Fatalf("DaemonSet/StatefulSet replicas must degrade to nil on 403: bk=%+v pg=%+v", dByPod["yumme-buildkit-node1"], dByPod["yumme-postgres-0"])
 	}
 }
+
+func TestAttachWorkloadMetadataPrefersExactReplicaSetDeploymentName(t *testing.T) {
+	desiredFoo := int32(1)
+	desiredCanary := int32(3)
+	client := fake.NewSimpleClientset(
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "foo",
+				Namespace: "yumme-system",
+			},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: &desiredFoo,
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+			},
+			Status: appsv1.DeploymentStatus{ReadyReplicas: 1},
+		},
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "foo-canary",
+				Namespace: "yumme-system",
+			},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: &desiredCanary,
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web", "track": "canary"}},
+			},
+			Status: appsv1.DeploymentStatus{ReadyReplicas: 2},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID:       types.UID("uid-canary-1"),
+				Name:      "foo-canary-7f8d9c6b5d-abcde",
+				Namespace: "yumme-system",
+				Labels:    map[string]string{"app": "web", "track": "canary"},
+				OwnerReferences: []metav1.OwnerReference{
+					{Kind: "ReplicaSet", Name: "foo-canary-7f8d9c6b5d"},
+				},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		},
+	)
+
+	report := ReadSystemComponentsWithMetrics(context.Background(), client, nil)
+	if report.GetErrorCode() != "" || len(report.Components) != 1 {
+		t.Fatalf("unexpected report: err=%s count=%d", report.GetErrorCode(), len(report.Components))
+	}
+	comp := report.Components[0]
+	if comp.WorkloadKind != "Deployment" || comp.WorkloadName != "foo-canary" {
+		t.Fatalf("expected Deployment foo-canary, got %s/%s", comp.WorkloadKind, comp.WorkloadName)
+	}
+	if comp.ReadyReplicas == nil || *comp.ReadyReplicas != 2 || comp.DesiredReplicas == nil || *comp.DesiredReplicas != 3 {
+		t.Fatalf("expected canary replicas 2/3, got %v/%v", comp.ReadyReplicas, comp.DesiredReplicas)
+	}
+}

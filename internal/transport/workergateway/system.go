@@ -15,6 +15,8 @@ const (
 	maxSystemLogWaitersPerSession = 16
 	systemLogWaitTimeout          = 10 * time.Second
 	maxSystemComponentReplicas    = 10000
+	maxSystemComponentCPUMilli    = int64(1_000_000_000) // 1,000,000 cores
+	maxSystemComponentBytes       = int64(1 << 50)       // 1 PiB or 1 PiB/s (< JS Number.MAX_SAFE_INTEGER)
 )
 
 func validSystemWorkloadKind(kind string) bool {
@@ -30,8 +32,8 @@ func validOptionalReplicas(v *int32) bool {
 	return v == nil || (*v >= 0 && *v <= maxSystemComponentReplicas)
 }
 
-func validOptionalNonNegativeInt64(v *int64) bool {
-	return v == nil || *v >= 0
+func validOptionalBoundedInt64(v *int64, max int64) bool {
+	return v == nil || (*v >= 0 && *v <= max)
 }
 
 func validOptionalRFC3339(ts string) bool {
@@ -77,12 +79,12 @@ func (g *Gateway) storeSystemComponents(s *session, uid string, report *platform
 				(comp.WorkloadName != "" && !workerprotocol.ValidKubeObjectName(comp.WorkloadName)) ||
 				!validOptionalReplicas(comp.ReadyReplicas) ||
 				!validOptionalReplicas(comp.DesiredReplicas) ||
-				!validOptionalNonNegativeInt64(comp.CpuUsageMilli) ||
-				!validOptionalNonNegativeInt64(comp.MemoryWorkingSetBytes) ||
-				!validOptionalNonNegativeInt64(comp.NetworkRxBytesPerSec) ||
-				!validOptionalNonNegativeInt64(comp.NetworkTxBytesPerSec) ||
-				!validOptionalNonNegativeInt64(comp.DiskReadBytesPerSec) ||
-				!validOptionalNonNegativeInt64(comp.DiskWriteBytesPerSec) ||
+				!validOptionalBoundedInt64(comp.CpuUsageMilli, maxSystemComponentCPUMilli) ||
+				!validOptionalBoundedInt64(comp.MemoryWorkingSetBytes, maxSystemComponentBytes) ||
+				!validOptionalBoundedInt64(comp.NetworkRxBytesPerSec, maxSystemComponentBytes) ||
+				!validOptionalBoundedInt64(comp.NetworkTxBytesPerSec, maxSystemComponentBytes) ||
+				!validOptionalBoundedInt64(comp.DiskReadBytesPerSec, maxSystemComponentBytes) ||
+				!validOptionalBoundedInt64(comp.DiskWriteBytesPerSec, maxSystemComponentBytes) ||
 				!validOptionalRFC3339(comp.MetricsCollectedAt) {
 				return
 			}
