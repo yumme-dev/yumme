@@ -386,7 +386,7 @@ func TestEnrollmentAndAuditHandlers(t *testing.T) {
 		TargetID:  cluster.ID,
 		TokenHash: strings.Repeat("e", 64),
 		ExpiresAt: time.Now().UTC().Add(time.Hour),
-		CreatedBy: "101",
+		CreatedBy: admin.ID,
 	}
 	if err := db.Create(pendingTok).Error; err != nil {
 		t.Fatal(err)
@@ -395,7 +395,7 @@ func TestEnrollmentAndAuditHandlers(t *testing.T) {
 	if err := db.Model(&model.OneTimeToken{}).Where("purpose = ? AND target_id = ?", model.TokenPurposeWorkerRegister, cluster.ID).Count(&tokenBefore).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ?", "instance.cluster.registration.create", cluster.ID).Count(&auditBefore).Error; err != nil {
+	if err := db.Model(&model.AuditEvent{}).Where("action = ?", "instance.cluster.registration.create").Count(&auditBefore).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -419,7 +419,7 @@ func TestEnrollmentAndAuditHandlers(t *testing.T) {
 		t.Fatal(err)
 	}
 	var auditAfter int64
-	if err := db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ?", "instance.cluster.registration.create", cluster.ID).Count(&auditAfter).Error; err != nil {
+	if err := db.Model(&model.AuditEvent{}).Where("action = ?", "instance.cluster.registration.create").Count(&auditAfter).Error; err != nil {
 		t.Fatal(err)
 	}
 	if tokenCount != tokenBefore || revokedPending != 0 || auditAfter != auditBefore {

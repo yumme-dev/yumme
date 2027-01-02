@@ -415,7 +415,8 @@ describe("部署展开 Pod 表格与筛选", () => {
     expect(screen.getAllByText("CrashLoopBackOff").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("共 2 个实例")).toBeTruthy();
     const table = screen.getByRole("table", { name: "运行实例列表" });
-    expect(table.textContent).toContain("registry.example.com/app:v1");
+    expect(table.textContent).toContain("registry.e…pp:v1");
+    expect(table.querySelector('[title="registry.example.com/app:v1"]')).toBeTruthy();
     expect(table.textContent).toContain("250 毫核");
     expect(table.textContent).toContain("128 MiB");
     expect(table.textContent).toContain("CPU 上限 500 毫核");

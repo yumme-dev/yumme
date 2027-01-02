@@ -1163,14 +1163,14 @@ function DeploymentPodsSubPanel({
           <Table aria-label="运行实例列表">
             <TableHeader>
               <TableRow>
-                <TableHead className="whitespace-nowrap px-2.5">实例名称</TableHead>
-                <TableHead className="whitespace-nowrap px-2.5">状态</TableHead>
-                <TableHead className="whitespace-nowrap px-2.5">运行信息</TableHead>
-                <TableHead className="whitespace-nowrap px-2.5">节点 / 可用区</TableHead>
-                <TableHead className="whitespace-nowrap px-2.5">Pod IP</TableHead>
-                <TableHead className="whitespace-nowrap px-2.5">镜像</TableHead>
-                <TableHead className="whitespace-nowrap px-2.5">启动时间</TableHead>
-                <TableHead className="whitespace-nowrap px-2.5 text-right">操作</TableHead>
+                <TableHead className="whitespace-nowrap px-2">实例名称</TableHead>
+                <TableHead className="whitespace-nowrap px-1.5">状态</TableHead>
+                <TableHead className="whitespace-nowrap px-1.5">运行信息</TableHead>
+                <TableHead className="whitespace-nowrap px-1.5">节点 / 可用区</TableHead>
+                <TableHead className="whitespace-nowrap px-1.5">Pod IP</TableHead>
+                <TableHead className="whitespace-nowrap px-1.5">镜像</TableHead>
+                <TableHead className="whitespace-nowrap px-1.5">启动时间</TableHead>
+                <TableHead className="whitespace-nowrap px-1.5 text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1189,9 +1189,9 @@ function DeploymentPodsSubPanel({
                     key={pod.uid || pod.name}
                     className={isFocused ? "bg-brand-soft/50 hover:bg-brand-soft/60" : undefined}
                   >
-                    <TableCell className="min-w-[10rem] px-2.5">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                    <TableCell className="max-w-[11rem] px-2">
+                      <div className="min-w-0 space-y-0.5" title={pod.name}>
+                        <div className="flex min-w-0 items-center gap-1">
                           {color && (
                             <span
                               className="size-2 shrink-0 rounded-full"
@@ -1199,7 +1199,9 @@ function DeploymentPodsSubPanel({
                               aria-hidden="true"
                             />
                           )}
-                          <CopyableValue value={pod.name} label="实例名称" head={14} tail={4} />
+                          <CopyableValue value={pod.name} label="实例名称" head={10} tail={4} className="min-w-0" />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
                           {releaseBadge(pod, servingReleaseId, desiredReleaseId)}
                           {isFocused && (
                             <Badge variant="outline" className="border-brand-border bg-brand-soft text-[10px] text-foreground">
@@ -1214,10 +1216,10 @@ function DeploymentPodsSubPanel({
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap px-2.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                    <TableCell className="max-w-[6.5rem] px-1.5">
+                      <div className="flex flex-col items-start gap-1">
                         <StatusFromMeta meta={runtimePodStatusMeta(pod)} />
-                        {pod.servingTraffic && <Badge variant="secondary">流量已接入</Badge>}
+                        {pod.servingTraffic && <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">流量已接入</Badge>}
                         {pod.restartCount > 0 && (
                           <Tooltip>
                             <TooltipTrigger asChild>
@@ -1238,49 +1240,53 @@ function DeploymentPodsSubPanel({
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap px-2.5">
-                      <div className="min-w-0 whitespace-nowrap text-xs tabular-nums">
-                        <p>
-                          {hasUsage ? (
-                            <>
-                              CPU {pod.cpuUsageMilli !== undefined ? formatMilliCores(Number(pod.cpuUsageMilli)) : "—"}
-                              {" · 内存 "}
+                    <TableCell className="whitespace-nowrap px-1.5">
+                      <div className="min-w-0 text-[11px] leading-4 tabular-nums">
+                        {hasUsage ? (
+                          <>
+                            <p>CPU {pod.cpuUsageMilli !== undefined ? formatMilliCores(Number(pod.cpuUsageMilli)) : "—"}</p>
+                            <p>
+                              内存{" "}
                               {pod.memoryWorkingSetBytes !== undefined
                                 ? formatMib(Number(pod.memoryWorkingSetBytes) / (1024 * 1024))
                                 : "—"}
-                            </>
-                          ) : (
-                            <span className="text-muted-foreground">—</span>
-                          )}
-                        </p>
+                            </p>
+                          </>
+                        ) : (
+                          <p className="text-muted-foreground">—</p>
+                        )}
                         {quotas.length > 0 && (
-                          <p className="whitespace-normal text-[11px] text-muted-foreground">{quotas.join(" · ")}</p>
+                          <p className="whitespace-normal text-[10px] text-muted-foreground" title={quotas.join(" · ")}>
+                            {quotas.join(" · ")}
+                          </p>
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="max-w-[10rem] px-2.5">
+                    <TableCell className="max-w-[7.5rem] px-1.5">
                       <div className="min-w-0 text-xs">
                         <p className="truncate font-mono" title={pod.nodeName || undefined}>{pod.nodeName || "—"}</p>
-                        {pod.zone && <p className="text-[11px] text-muted-foreground">{pod.zone}</p>}
+                        {pod.zone && <p className="truncate text-[11px] text-muted-foreground" title={pod.zone}>{pod.zone}</p>}
                       </div>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap px-2.5">
-                      <CopyableValue value={pod.podIp} label="Pod IP" head={14} tail={4} />
+                    <TableCell className="whitespace-nowrap px-1.5">
+                      <CopyableValue value={pod.podIp} label="Pod IP" head={11} tail={4} />
                     </TableCell>
-                    <TableCell className="whitespace-nowrap px-2.5">
-                      <CopyableValue value={pod.image} label="镜像" head={22} tail={8} />
+                    <TableCell className="max-w-[9.5rem] px-1.5">
+                      <div className="min-w-0" title={pod.image || undefined}>
+                        <CopyableValue value={pod.image} label="镜像" head={10} tail={5} className="min-w-0" />
+                      </div>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap px-2.5">
+                    <TableCell className="whitespace-nowrap px-1.5">
                       <RelativeTime value={pod.startedAt || pod.createdAt} className="text-xs text-muted-foreground" />
                     </TableCell>
-                    <TableCell className="whitespace-nowrap px-2.5 text-right">
+                    <TableCell className="whitespace-nowrap px-1.5 text-right">
                       <div className="flex flex-nowrap items-center justify-end gap-1 whitespace-nowrap">
                         {can(app, "logs:read") && (
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
-                            className="h-7 px-2 text-xs"
+                            className="h-7 px-1.5 text-xs"
                             onClick={() => onOpenLogs(deploymentSlug, pod.name)}
                           >
                             日志
@@ -1290,7 +1296,7 @@ function DeploymentPodsSubPanel({
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="h-7 px-2 text-xs"
+                          className="h-7 px-1.5 text-xs"
                           onClick={() => onOpenMetrics(deploymentSlug, pod.uid)}
                         >
                           监控
@@ -1300,7 +1306,7 @@ function DeploymentPodsSubPanel({
                             type="button"
                             variant="outline"
                             size="sm"
-                            className="h-7 px-2 text-xs"
+                            className="h-7 px-1.5 text-xs"
                             onClick={() => onOpenTerminal(deploymentSlug, pod.name)}
                           >
                             终端
@@ -1310,10 +1316,9 @@ function DeploymentPodsSubPanel({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="h-7 gap-1 px-2 text-xs"
+                          className="h-7 px-1.5 text-xs"
                           onClick={() => onOpenEvents(deploymentSlug, pod)}
                         >
-                          <ScrollText className="size-3.5" aria-hidden="true" />
                           事件
                         </Button>
                         <DropdownMenu>
@@ -1322,7 +1327,7 @@ function DeploymentPodsSubPanel({
                               type="button"
                               variant="ghost"
                               size="sm"
-                              className="size-7 px-0"
+                              className="size-6 px-0"
                               aria-label={`更多操作：${pod.name}`}
                             >
                               <MoreHorizontal className="size-3.5" aria-hidden="true" />

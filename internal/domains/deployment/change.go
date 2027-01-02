@@ -215,6 +215,9 @@ func (s *Service) change(ctx context.Context, p authorization.Principal, ws, app
 }
 
 func (s *Service) Get(ctx context.Context, p authorization.Principal, ws, app, operationID string) (Result, error) {
+	if !store.ValidID(operationID) {
+		return Result{}, authorization.ErrInvalid
+	}
 	var result Result
 	err := s.access.Do(ctx, p, false, func(tx *gorm.DB, current authorization.Principal) error {
 		if _, _, err := s.access.Application(tx, current, ws, app, authorization.DeploymentRead); err != nil {

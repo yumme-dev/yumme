@@ -7,6 +7,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"gorm.io/gorm"
 )
@@ -104,6 +105,9 @@ func (s *Service) RevokeCertificate(ctx context.Context, principal authorization
 // status is restored a fresh registration token and a real readiness report
 // are still required.
 func (s *Service) EnableCluster(ctx context.Context, principal authorization.Principal, clusterID string) error {
+	if !store.ValidID(clusterID) {
+		return authorization.ErrInvalid
+	}
 	return s.access.Do(ctx, principal, true, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.access.RequireInstance(current); err != nil {
 			return err
@@ -115,19 +119,20 @@ func (s *Service) EnableCluster(ctx context.Context, principal authorization.Pri
 		if cluster.Status != "DISABLED" {
 			return authorization.ErrConflict
 		}
+		canonicalID := cluster.ID
 		now := s.now()
 		// Fail closed for any prior state: a historically unhooks-disabled
 		// path must not let enabling revive old certificates.
-		if err := tx.Model(&certificateRecord{}).Where("cluster_id = ? AND revoked_at IS NULL", clusterID).Update("revoked_at", now).Error; err != nil {
+		if err := tx.Model(&certificateRecord{}).Where("cluster_id = ? AND revoked_at IS NULL", canonicalID).Update("revoked_at", now).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&model.OneTimeToken{}).Where("purpose = ? AND target_id = ? AND consumed_at IS NULL AND revoked_at IS NULL", model.TokenPurposeWorkerRegister, clusterID).Update("revoked_at", now).Error; err != nil {
+		if err := tx.Model(&model.OneTimeToken{}).Where("purpose = ? AND target_id = ? AND consumed_at IS NULL AND revoked_at IS NULL", model.TokenPurposeWorkerRegister, canonicalID).Update("revoked_at", now).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&clusterRecord{}).Where("id = ?", clusterID).Updates(map[string]any{"status": "ACTIVE", "revision": gorm.Expr("revision + 1"), "updated_at": now, "connected_at": nil, "build_ready": false, "runtime_ready": false, "ingress_ready": false, "metrics_ready": false, "readiness_reason": "集群已启用，需要重新登记并验证原集群身份"}).Error; err != nil {
+		if err := tx.Model(&clusterRecord{}).Where("id = ?", canonicalID).Updates(map[string]any{"status": "ACTIVE", "revision": gorm.Expr("revision + 1"), "updated_at": now, "connected_at": nil, "build_ready": false, "runtime_ready": false, "ingress_ready": false, "metrics_ready": false, "readiness_reason": "集群已启用，需要重新登记并验证原集群身份"}).Error; err != nil {
 			return err
 		}
-		return audit.Record(tx, current.UserID, "instance.cluster.enable", "cluster", clusterID, nil, nil)
+		return audit.Record(tx, current.UserID, "instance.cluster.enable", "cluster", canonicalID, nil, nil)
 	})
 }
 
@@ -136,32 +141,37 @@ func (s *Service) EnableCluster(ctx context.Context, principal authorization.Pri
 // after the commit. Flipping the cluster back to ACTIVE never restores revoked
 // certificates; a new registration token must be generated.
 func (s *Service) DisableCluster(ctx context.Context, principal authorization.Principal, clusterID string) error {
+	if !store.ValidID(clusterID) {
+		return authorization.ErrInvalid
+	}
 	var revoked []Identity
 	err := s.access.Do(ctx, principal, true, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.access.RequireInstance(current); err != nil {
 			return err
 		}
-		if _, err := lockedCluster(tx, clusterID); err != nil {
+		cluster, err := lockedCluster(tx, clusterID)
+		if err != nil {
 			return err
 		}
+		canonicalID := cluster.ID
 		now := s.now()
 		var certificates []certificateRecord
-		if err := tx.Where("cluster_id = ? AND revoked_at IS NULL", clusterID).Find(&certificates).Error; err != nil {
+		if err := tx.Where("cluster_id = ? AND revoked_at IS NULL", canonicalID).Find(&certificates).Error; err != nil {
 			return err
 		}
 		for _, value := range certificates {
 			revoked = append(revoked, identity(value))
 		}
-		if err := tx.Model(&certificateRecord{}).Where("cluster_id = ? AND revoked_at IS NULL", clusterID).Update("revoked_at", now).Error; err != nil {
+		if err := tx.Model(&certificateRecord{}).Where("cluster_id = ? AND revoked_at IS NULL", canonicalID).Update("revoked_at", now).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&model.OneTimeToken{}).Where("purpose = ? AND target_id = ? AND consumed_at IS NULL AND revoked_at IS NULL", model.TokenPurposeWorkerRegister, clusterID).Update("revoked_at", now).Error; err != nil {
+		if err := tx.Model(&model.OneTimeToken{}).Where("purpose = ? AND target_id = ? AND consumed_at IS NULL AND revoked_at IS NULL", model.TokenPurposeWorkerRegister, canonicalID).Update("revoked_at", now).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&clusterRecord{}).Where("id = ?", clusterID).Updates(map[string]any{"status": "DISABLED", "revision": gorm.Expr("revision + 1"), "updated_at": now, "connected_at": nil, "build_ready": false, "runtime_ready": false, "ingress_ready": false, "metrics_ready": false, "readiness_reason": "集群已停用，登记证书已撤销"}).Error; err != nil {
+		if err := tx.Model(&clusterRecord{}).Where("id = ?", canonicalID).Updates(map[string]any{"status": "DISABLED", "revision": gorm.Expr("revision + 1"), "updated_at": now, "connected_at": nil, "build_ready": false, "runtime_ready": false, "ingress_ready": false, "metrics_ready": false, "readiness_reason": "集群已停用，登记证书已撤销"}).Error; err != nil {
 			return err
 		}
-		return audit.Record(tx, current.UserID, "instance.cluster.disable", "cluster", clusterID, nil, nil)
+		return audit.Record(tx, current.UserID, "instance.cluster.disable", "cluster", canonicalID, nil, nil)
 	})
 	if err == nil && s.onRevoke != nil {
 		for _, value := range revoked {

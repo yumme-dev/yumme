@@ -361,7 +361,7 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
         servingReleaseId: "rel-geo-1",
         pods: [
           {
-            name: `${appName}-default-7d9f-alpha`,
+            name: `${appName}-default-7d9f8c6b5-alpha-01`,
             uid: "uid-geo-1",
             phase: "Running",
             ready: true,
@@ -369,7 +369,7 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
             servingTraffic: true,
             nodeName: longHost,
             podIp: "10.42.0.11",
-            image: "registry.example.com/app:v1",
+            image: "ghcr.io/example-org/production-web-service:v1.23.4-amd64",
             startedAt: "2026-12-30T10:00:00Z",
             cpuUsageMilli: "250",
             memoryWorkingSetBytes: "134217728",
@@ -392,6 +392,32 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
     const pods = document.querySelector('table[aria-label="运行实例列表"]');
     const deployHeader = Array.from(deploy?.querySelectorAll(":scope > thead > tr > th") ?? []).at(-1);
     const deployScroller = deploy?.parentElement;
+    const podHeader = Array.from(pods?.querySelectorAll(":scope > thead > tr > th") ?? []).at(-1);
+    const podScroller = pods?.parentElement;
+    if (podScroller) podScroller.scrollLeft = 0;
+
+    const clipBounds = (el: Element | null) => {
+      let left = 0;
+      let right = window.innerWidth;
+      let cur = el?.parentElement ?? null;
+      while (cur) {
+        const ov = getComputedStyle(cur).overflowX;
+        if (ov !== "visible") {
+          const cr = cur.getBoundingClientRect();
+          left = Math.max(left, cr.left);
+          right = Math.min(right, cr.right);
+        }
+        cur = cur.parentElement;
+      }
+      return { left, right };
+    };
+    const isFullyVisible = (el: Element | null | undefined) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const b = clipBounds(el);
+      return r.width > 0 && r.height > 0 && r.left >= b.left - 1 && r.right <= b.right + 1;
+    };
+
     const actionHeaderRect = deployHeader?.getBoundingClientRect();
     const scrollerRect = deployScroller?.getBoundingClientRect();
     const deployRect = deploy?.getBoundingClientRect();
@@ -399,6 +425,19 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
     const podRow = pods?.querySelector(":scope > tbody > tr");
     const lastCell = podRow?.querySelector(":scope > td:last-child");
     const buttons = Array.from(lastCell?.querySelectorAll("button") ?? []);
+    const namedButtons = ["日志", "监控", "终端", "事件"].map((label) => {
+      const btn = buttons.find((b) => b.textContent?.trim() === label);
+      const r = btn?.getBoundingClientRect();
+      return {
+        label,
+        found: Boolean(btn),
+        visible: isFullyVisible(btn),
+        height: r ? Math.round(r.height) : 0,
+        centerY: r ? Math.round(r.top + r.height / 2) : 0,
+      };
+    });
+    const namedCenters = namedButtons.map((b) => b.centerY);
+    const maxNamedSpread = namedCenters.length ? Math.max(...namedCenters) - Math.min(...namedCenters) : 999;
     const centers = buttons.map((btn) => {
       const r = btn.getBoundingClientRect();
       return Math.round(r.top + r.height / 2);
@@ -406,6 +445,12 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
     const maxSpread = centers.length ? Math.max(...centers) - Math.min(...centers) : 999;
     return {
       actionHeaderVisible: Boolean(actionHeaderRect && scrollerRect && actionHeaderRect.right <= scrollerRect.right + 1),
+      podScrollLeft: podScroller ? podScroller.scrollLeft : -1,
+      podScrollWidth: podScroller ? podScroller.scrollWidth : 0,
+      podClientWidth: podScroller ? podScroller.clientWidth : 0,
+      podActionHeaderVisible: isFullyVisible(podHeader),
+      namedButtons,
+      maxNamedSpread,
       buttonCount: buttons.length,
       maxVerticalSpread: maxSpread,
       deployTableWidth: deployRect ? Math.round(deployRect.width) : 0,
@@ -421,6 +466,14 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
     };
   });
   expect(podGeo.actionHeaderVisible, JSON.stringify(podGeo)).toBe(true);
+  expect(podGeo.podScrollWidth, JSON.stringify(podGeo)).toBeLessThanOrEqual(podGeo.podClientWidth);
+  expect(podGeo.podScrollLeft, JSON.stringify(podGeo)).toBe(0);
+  expect(podGeo.podActionHeaderVisible, JSON.stringify(podGeo)).toBe(true);
+  for (const nb of podGeo.namedButtons) {
+    expect(nb.found && nb.visible, `pod action button ${nb.label} not fully visible at 1440px: ${JSON.stringify(podGeo)}`).toBe(true);
+    expect(nb.height, `pod action button ${nb.label} wrapped vertically at 1440px: ${JSON.stringify(podGeo)}`).toBeLessThanOrEqual(32);
+  }
+  expect(podGeo.maxNamedSpread, JSON.stringify(podGeo)).toBeLessThanOrEqual(2);
   expect(podGeo.buttonCount, JSON.stringify(podGeo)).toBeGreaterThanOrEqual(4);
   expect(podGeo.maxVerticalSpread, JSON.stringify(podGeo)).toBeLessThanOrEqual(6);
 
