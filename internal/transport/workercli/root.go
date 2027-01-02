@@ -275,6 +275,7 @@ func newRoot(settings map[string]any) *cobra.Command {
 		// Bind persistent collectors to the worker process lifecycle so shutdown
 		// tears them down deterministically via StopAllCollectors.
 		executor.SetLifecycleContext(cmd.Context())
+		executor.PrimeMetrics()
 		if journalDir == "" {
 			journalDir = filepath.Join(runStateDir, "journal")
 		}
@@ -342,7 +343,7 @@ func newRoot(settings map[string]any) *cobra.Command {
 				defer cancel()
 				executor.RefreshBuildPool(probeContext)
 				report := executor.ReadClusterMachines(probeContext)
-				systemReport := workerexec.ReadSystemComponents(probeContext, client)
+				systemReport := executor.ReadSystemComponents(probeContext)
 				return &platformv1.WorkerHeartbeat{ClusterNodeUid: facts.UID, Os: facts.OS, Arch: facts.Arch, ClusterMachines: report, SystemComponents: systemReport, ReportedBuildCapacity: int32(executor.ReportedBuildCapacity())}
 			},
 			Qualification: func(nonce string) *platformv1.WorkerQualification {

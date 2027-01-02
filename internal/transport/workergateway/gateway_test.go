@@ -705,16 +705,53 @@ func TestSystemComponentsAndLogsOverSession(t *testing.T) {
 		t.Fatalf("非白名单命名空间不应被存储：%+v", got)
 	}
 
-	// 合法白名单组件应成功存储且读取返回副本。
+	// 非法 workload_kind、越界副本数、负数负载与非法采样时间均须被拒绝。
+	neg := int64(-1)
+	overReplicas := int32(10001)
+	negReplicas := int32(-1)
+	badCases := []*platformv1.SystemComponent{
+		{Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", WorkloadKind: "Pod"},
+		{Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", WorkloadName: "INVALID_NAME"},
+		{Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", ReadyReplicas: &negReplicas},
+		{Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", DesiredReplicas: &overReplicas},
+		{Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", CpuUsageMilli: &neg},
+		{Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", MemoryWorkingSetBytes: &neg},
+		{Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", NetworkRxBytesPerSec: &neg},
+		{Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", NetworkTxBytesPerSec: &neg},
+		{Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", DiskReadBytesPerSec: &neg},
+		{Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", DiskWriteBytesPerSec: &neg},
+		{Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", MetricsCollectedAt: "not-a-timestamp"},
+	}
+	for i, bad := range badCases {
+		gateway.storeSystemComponents(s, "kube-system-uid", &platformv1.SystemComponentsReport{Components: []*platformv1.SystemComponent{bad}})
+		if got, _ := gateway.SystemComponents("cluster-node"); got != nil {
+			t.Fatalf("case %d: invalid system component should be rejected: %+v", i, bad)
+		}
+	}
+
+	// 合法白名单组件（含新老字段组合）应成功存储且读取返回副本。
+	ready2, desired2 := int32(2), int32(2)
+	cpu, mem, rx := int64(25), int64(64<<20), int64(0)
 	gateway.storeSystemComponents(s, "kube-system-uid", &platformv1.SystemComponentsReport{
 		Components: []*platformv1.SystemComponent{
-			{Uid: "u1", Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1", Container: "server", Phase: "Running", Ready: true},
+			{
+				Uid: "u1", Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1",
+				Container: "server", Phase: "Running", Ready: true,
+				WorkloadKind: "Deployment", WorkloadName: "yumme-server",
+				ReadyReplicas: &ready2, DesiredReplicas: &desired2,
+				CpuUsageMilli: &cpu, MemoryWorkingSetBytes: &mem, NetworkRxBytesPerSec: &rx,
+				MetricsCollectedAt: "2026-12-12T16:00:00Z",
+			},
+			// Legacy worker without fields 12..22 remains accepted.
 			{Uid: "u2", Namespace: "kube-system", Name: "traefik", PodName: "traefik-1", Container: "traefik", Phase: "Running", Ready: true},
 		},
 	})
 	got, observed := gateway.SystemComponents("cluster-node")
 	if got == nil || len(got.Components) != 2 || observed.IsZero() {
 		t.Fatalf("系统组件快照未存储：%+v", got)
+	}
+	if got.Components[0].GetReadyReplicas() != 2 || got.Components[0].GetCpuUsageMilli() != 25 || got.Components[0].NetworkRxBytesPerSec == nil || *got.Components[0].NetworkRxBytesPerSec != 0 || got.Components[0].DiskReadBytesPerSec != nil {
+		t.Fatalf("系统组件新字段丢失或错误：%+v", got.Components[0])
 	}
 	got.Components[0].Name = "corrupt"
 	if again, _ := gateway.SystemComponents("cluster-node"); again.Components[0].Name != "yumme-server" {

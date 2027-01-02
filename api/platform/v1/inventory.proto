@@ -188,6 +188,29 @@ message SystemComponent {
   int32 restarts = 9;
   string node_name = 10;
   string started_at = 11;
+
+  // Owning Kubernetes workload metadata for replica counts and UI grouping:
+  // "Deployment" | "StatefulSet" | "DaemonSet" | "Job" | "" (standalone/legacy).
+  string workload_kind = 12;
+  // Owning workload object name (e.g. "yumme-server", "yumme-buildkit-dedicated").
+  string workload_name = 13;
+  // Explicit-presence replica counts from the owning Deployment/StatefulSet/DaemonSet.
+  // Unset for Jobs, standalone pods, RBAC-degraded lookups, or legacy workers.
+  optional int32 ready_replicas = 14;
+  optional int32 desired_replicas = 15;
+
+  // Real-time pod load from the worker's kubelet metrics hub
+  // (/metrics/resource + /metrics/cadvisor). Explicit presence (proto3 optional):
+  // unset means not collected / warming up / unavailable and MUST render as "—",
+  // never fabricated as 0.
+  optional int64 cpu_usage_milli = 16;          // millicores (1000 = 1 vCPU)
+  optional int64 memory_working_set_bytes = 17; // bytes
+  optional int64 network_rx_bytes_per_sec = 18; // bytes/sec (sum across non-lo NICs)
+  optional int64 network_tx_bytes_per_sec = 19; // bytes/sec (sum across non-lo NICs)
+  optional int64 disk_read_bytes_per_sec = 20;  // bytes/sec (cAdvisor block I/O)
+  optional int64 disk_write_bytes_per_sec = 21; // bytes/sec (cAdvisor block I/O)
+  // RFC3339 timestamp of the kubelet snapshot backing fields 16..21; empty when absent.
+  string metrics_collected_at = 22;
 }
 message ListSystemComponentsRequest {}
 message ListSystemComponentsResponse {

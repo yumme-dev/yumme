@@ -80,7 +80,7 @@ func registerPlatformOpsTools(server *sdk.Server, s scope) {
 		}
 		return resp, nil
 	})
-	typedTool(server, "platform_system_component_list", "列出默认运行集群的平台系统组件状态（仅全局管理员，platform:read）；实例关闭系统观测时拒绝。", annotations(true, false, true, false), func(ctx context.Context, _ emptyInput) (any, *sdk.CallToolResult) {
+	typedTool(server, "platform_system_component_list", "列出默认运行集群的平台系统组件状态、工作负载副本数与实时资源负载（CPU/内存/网络/磁盘 IO，仅全局管理员，platform:read）；未采集或不可用指标留空不伪造 0，实例关闭系统观测时拒绝。", annotations(true, false, true, false), func(ctx context.Context, _ emptyInput) (any, *sdk.CallToolResult) {
 		resp, err := s.services.PlatformOps.ListSystemComponents(ctx, s.caller(ctx), "")
 		if err != nil {
 			return nil, failure(err)

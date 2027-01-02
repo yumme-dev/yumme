@@ -14,7 +14,36 @@ import (
 const (
 	maxSystemLogWaitersPerSession = 16
 	systemLogWaitTimeout          = 10 * time.Second
+	maxSystemComponentReplicas    = 10000
 )
+
+func validSystemWorkloadKind(kind string) bool {
+	switch kind {
+	case "", "Deployment", "StatefulSet", "DaemonSet", "Job":
+		return true
+	default:
+		return false
+	}
+}
+
+func validOptionalReplicas(v *int32) bool {
+	return v == nil || (*v >= 0 && *v <= maxSystemComponentReplicas)
+}
+
+func validOptionalNonNegativeInt64(v *int64) bool {
+	return v == nil || *v >= 0
+}
+
+func validOptionalRFC3339(ts string) bool {
+	if ts == "" {
+		return true
+	}
+	if len(ts) > 64 {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, ts)
+	return err == nil
+}
 
 func (g *Gateway) storeSystemComponents(s *session, uid string, report *platformv1.SystemComponentsReport) {
 	g.mu.Lock()
@@ -43,7 +72,18 @@ func (g *Gateway) storeSystemComponents(s *session, uid string, report *platform
 				len(comp.Image) > 512 ||
 				len(comp.Phase) > 128 ||
 				len(comp.NodeName) > 253 ||
-				len(comp.StartedAt) > 64 {
+				len(comp.StartedAt) > 64 ||
+				!validSystemWorkloadKind(comp.WorkloadKind) ||
+				(comp.WorkloadName != "" && !workerprotocol.ValidKubeObjectName(comp.WorkloadName)) ||
+				!validOptionalReplicas(comp.ReadyReplicas) ||
+				!validOptionalReplicas(comp.DesiredReplicas) ||
+				!validOptionalNonNegativeInt64(comp.CpuUsageMilli) ||
+				!validOptionalNonNegativeInt64(comp.MemoryWorkingSetBytes) ||
+				!validOptionalNonNegativeInt64(comp.NetworkRxBytesPerSec) ||
+				!validOptionalNonNegativeInt64(comp.NetworkTxBytesPerSec) ||
+				!validOptionalNonNegativeInt64(comp.DiskReadBytesPerSec) ||
+				!validOptionalNonNegativeInt64(comp.DiskWriteBytesPerSec) ||
+				!validOptionalRFC3339(comp.MetricsCollectedAt) {
 				return
 			}
 			key := comp.Namespace + "/" + comp.PodName

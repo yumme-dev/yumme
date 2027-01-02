@@ -81,6 +81,11 @@ rules:
   - apiGroups: [apps]
     resources: [deployments, replicasets]
     verbs: [get, list, create, update, delete]
+  # Read-only workload replica counts for system components (yumme-buildkit
+  # DaemonSets and optional StatefulSet-backed infra); never grant write verbs.
+  - apiGroups: [apps]
+    resources: [daemonsets, statefulsets]
+    verbs: [get, list]
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
     verbs: [get, list, create, update, delete]

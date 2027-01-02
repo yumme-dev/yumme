@@ -87,6 +87,18 @@ func (o *recordingObserver) options() platformops.Observer {
 		ReadClusterMachines: func(string) (*platformv1.ClusterMachinesReport, time.Time) {
 			return &platformv1.ClusterMachinesReport{Machines: []*platformv1.ClusterMachine{{Name: "node-1", Os: "linux", Arch: "amd64"}}}, time.Now()
 		},
+		ReadSystemComponents: func(string) (*platformv1.SystemComponentsReport, time.Time) {
+			ready, desired := int32(2), int32(2)
+			cpu, mem, rx, tx := int64(37), int64(64<<20), int64(1024), int64(512)
+			return &platformv1.SystemComponentsReport{Components: []*platformv1.SystemComponent{{
+				Uid: "u1", Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-1",
+				WorkloadKind: "Deployment", WorkloadName: "yumme-server",
+				ReadyReplicas: &ready, DesiredReplicas: &desired,
+				CpuUsageMilli: &cpu, MemoryWorkingSetBytes: &mem,
+				NetworkRxBytesPerSec: &rx, NetworkTxBytesPerSec: &tx,
+				MetricsCollectedAt: "2026-12-12T16:00:00Z",
+			}}}, time.Now()
+		},
 		ConfigureClusterMachineBuild: func(_ context.Context, _ string, req *platformv1.WorkerMachineBuildConfigRequest) (*platformv1.WorkerMachineBuildConfigResponse, error) {
 			o.configureUID = req.GetExpectedNodeUid()
 			o.configureRole = req.GetBuildRole()
@@ -235,6 +247,13 @@ func TestMCPPlatformOpsToolsEndToEnd(t *testing.T) {
 	// platform_system_component_list / logs happy paths.
 	if res := call(t, session, "platform_system_component_list", map[string]any{}); res.IsError {
 		t.Fatalf("platform_system_component_list failed: %s", contentJSON(t, res))
+	} else {
+		body := contentJSON(t, res)
+		for _, want := range []string{`"workload_kind":"Deployment"`, `"workload_name":"yumme-server"`, `"ready_replicas":2`, `"desired_replicas":2`, `"cpu_usage_milli":37`, `"memory_working_set_bytes":67108864`, `"network_rx_bytes_per_sec":1024`, `"network_tx_bytes_per_sec":512`, `"metrics_collected_at":"2026-12-12T16:00:00Z"`} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("platform_system_component_list missing %s: %s", want, body)
+			}
+		}
 	}
 	if res := call(t, session, "platform_system_component_logs", map[string]any{
 		"namespace": "kube-system", "podName": "coredns-1", "container": "coredns", "tailLines": 50, "previous": true,

@@ -21,6 +21,7 @@ import (
 
 	"github.com/prometheus/common/expfmt"
 	prommodel "github.com/prometheus/common/model"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -54,6 +55,11 @@ type MetricsCollector struct {
 	previous        map[metricIdentity]cpuPoint
 	previousNet     map[types.UID]netIOPoint
 	previousDisk    map[metricIdentity]diskIOPoint
+	// Independent baselines for system component pods (yumme-system and
+	// kube-system/traefik), physically isolated from user app baselines.
+	previousSys     map[metricIdentity]cpuPoint
+	previousSysNet  map[types.UID]netIOPoint
+	previousSysDisk map[metricIdentity]diskIOPoint
 	// Node counter baselines shared with the cluster-wide /stats/summary
 	// collector (metrics_node.go): cumulative CPU core-nanoseconds and network
 	// byte counters per node UID. Guarded by mu, rebuilt per pass.
@@ -90,6 +96,20 @@ type MetricSample struct {
 	NetworkTxBytesPerSec                  *int64
 	DiskReadBytesPerSec                   *int64
 	DiskWriteBytesPerSec                  *int64
+}
+
+// SystemPodMetricSample carries pod-level real-time load for a whitelisted
+// system component (yumme-system or kube-system/traefik), aggregated across
+// regular spec.containers (init containers excluded).
+type SystemPodMetricSample struct {
+	CollectedAt           time.Time
+	PodUID                types.UID
+	CPUCores              *float64
+	MemoryWorkingSetBytes *int64
+	NetworkRxBytesPerSec  *int64
+	NetworkTxBytesPerSec  *int64
+	DiskReadBytesPerSec   *int64
+	DiskWriteBytesPerSec  *int64
 }
 
 func (a *Adapter) Metrics(config MetricsConfig) (*MetricsCollector, error) {
@@ -136,6 +156,9 @@ func (a *Adapter) Metrics(config MetricsConfig) (*MetricsCollector, error) {
 		previous:        map[metricIdentity]cpuPoint{},
 		previousNet:     map[types.UID]netIOPoint{},
 		previousDisk:    map[metricIdentity]diskIOPoint{},
+		previousSys:     map[metricIdentity]cpuPoint{},
+		previousSysNet:  map[types.UID]netIOPoint{},
+		previousSysDisk: map[metricIdentity]diskIOPoint{},
 		previousNodeCPU: map[types.UID]nodeCPUPoint{},
 		previousNodeNet: map[types.UID]nodeNetPoint{},
 	}, nil
@@ -292,22 +315,35 @@ func cadvisorEndpoint(resourceEndpoint string) string {
 }
 
 func (m *MetricsCollector) Collect(ctx context.Context) ([]MetricSample, error) {
+	samples, _, err := m.collect(ctx, false)
+	return samples, err
+}
+
+// CollectWithSystem scrapes /metrics/resource and /metrics/cadvisor once and
+// returns both managed application pod samples and whitelisted system component
+// pod samples (yumme-system + kube-system/traefik) without extra kubelet HTTP
+// requests.
+func (m *MetricsCollector) CollectWithSystem(ctx context.Context) ([]MetricSample, []SystemPodMetricSample, error) {
+	return m.collect(ctx, true)
+}
+
+func (m *MetricsCollector) collect(ctx context.Context, includeSystem bool) ([]MetricSample, []SystemPodMetricSample, error) {
 	if err := m.adapter.capability("metrics"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := m.adapter.checkNode(ctx, m.adapter.config.Node); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	endpoints, err := m.clusterEndpoints(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	payloads, scrapeErr := scrapeEndpointsConcurrently(ctx, endpoints, 8, 10*time.Second, m.fetchEndpoint)
 	if len(payloads) == 0 {
 		if scrapeErr == nil {
 			scrapeErr = fmt.Errorf("%w: 没有节点成功返回metrics", ErrNotReady)
 		}
-		return nil, scrapeErr
+		return nil, nil, scrapeErr
 	}
 	// Scrape /metrics/cadvisor only after /metrics/resource succeeds so auth
 	// rotation (401 retry) and unreachable-node failures are never duplicated.
@@ -323,7 +359,7 @@ func (m *MetricsCollector) Collect(ctx context.Context) ([]MetricSample, error) 
 		// without failing CPU/memory collection.
 		cadvisorPayloads, _ = scrapeEndpointsConcurrently(ctx, cadvisorEndpoints, 8, 10*time.Second, m.fetchCadvisorEndpoint)
 	}
-	return m.samplesWithCadvisor(ctx, payloads, cadvisorPayloads, time.Now().UTC())
+	return m.samplesWithCadvisorAndSystem(ctx, payloads, cadvisorPayloads, time.Now().UTC(), includeSystem)
 }
 
 // scrapeEndpointsConcurrently fetches all endpoints in parallel with bounded
@@ -420,8 +456,19 @@ const (
 // kubelet /metrics/cadvisor Prometheus text. Unrelated families and malformed
 // lines are skipped without failing the scrape.
 func parseCadvisorIO(data []byte, runtimeNamespace string) (map[podKey]*netValues, map[scrapeKey]*diskValues) {
+	nets, disks, _, _ := parseCadvisorIOWithSystem(data, runtimeNamespace, false)
+	return nets, disks
+}
+
+func parseCadvisorIOWithSystem(data []byte, runtimeNamespace string, includeSystem bool) (map[podKey]*netValues, map[scrapeKey]*diskValues, map[podKey]*netValues, map[scrapeKey]*diskValues) {
 	nets := map[podKey]*netValues{}
 	disks := map[scrapeKey]*diskValues{}
+	var sysNets map[podKey]*netValues
+	var sysDisks map[scrapeKey]*diskValues
+	if includeSystem {
+		sysNets = map[podKey]*netValues{}
+		sysDisks = map[scrapeKey]*diskValues{}
+	}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	// cAdvisor lines carry long pod/id/device labels; allow up to 1 MiB per line.
 	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
@@ -444,10 +491,12 @@ func parseCadvisorIO(data []byte, runtimeNamespace string) (map[podKey]*netValue
 			continue
 		}
 		namespace, pod, container, iface, value, ok := parseCadvisorLine(line[len(metricName)+1:])
-		if !ok || !finite(value) {
+		if !ok || !finite(value) || pod == "" {
 			continue
 		}
-		if (!ValidRuntimeNamespace(namespace) && namespace != runtimeNamespace) || pod == "" {
+		isAppNS := ValidRuntimeNamespace(namespace) || namespace == runtimeNamespace
+		isSysNS := includeSystem && workerprotocol.AllowedSystemNamespace(namespace)
+		if !isAppNS && !isSysNS {
 			continue
 		}
 		switch metricName {
@@ -457,39 +506,70 @@ func parseCadvisorIO(data []byte, runtimeNamespace string) (map[podKey]*netValue
 				continue
 			}
 			pk := podKey{namespace: namespace, pod: pod}
-			entry := nets[pk]
-			if entry == nil {
-				entry = &netValues{}
-				nets[pk] = entry
+			if isAppNS {
+				entry := nets[pk]
+				if entry == nil {
+					entry = &netValues{}
+					nets[pk] = entry
+				}
+				if metricName == metricNetRx {
+					entry.rx += value
+					entry.hasRx = true
+				} else {
+					entry.tx += value
+					entry.hasTx = true
+				}
 			}
-			if metricName == metricNetRx {
-				entry.rx += value
-				entry.hasRx = true
-			} else {
-				entry.tx += value
-				entry.hasTx = true
+			if isSysNS {
+				entry := sysNets[pk]
+				if entry == nil {
+					entry = &netValues{}
+					sysNets[pk] = entry
+				}
+				if metricName == metricNetRx {
+					entry.rx += value
+					entry.hasRx = true
+				} else {
+					entry.tx += value
+					entry.hasTx = true
+				}
 			}
 		case metricDiskRead, metricDiskWrite:
-			// Disk IO counters live on the application container (container="app"), summed across devices.
-			if container != "app" {
-				continue
+			if isAppNS && container == "app" {
+				// Disk IO counters live on the application container (container="app"), summed across devices.
+				sk := scrapeKey{namespace: namespace, pod: pod, container: "app"}
+				entry := disks[sk]
+				if entry == nil {
+					entry = &diskValues{}
+					disks[sk] = entry
+				}
+				if metricName == metricDiskRead {
+					entry.read += value
+					entry.hasRead = true
+				} else {
+					entry.write += value
+					entry.hasWrite = true
+				}
 			}
-			sk := scrapeKey{namespace: namespace, pod: pod, container: "app"}
-			entry := disks[sk]
-			if entry == nil {
-				entry = &diskValues{}
-				disks[sk] = entry
-			}
-			if metricName == metricDiskRead {
-				entry.read += value
-				entry.hasRead = true
-			} else {
-				entry.write += value
-				entry.hasWrite = true
+			if isSysNS && container != "" && container != "POD" {
+				// System pods use component-specific container names (server, worker, postgres, ...).
+				sk := scrapeKey{namespace: namespace, pod: pod, container: container}
+				entry := sysDisks[sk]
+				if entry == nil {
+					entry = &diskValues{}
+					sysDisks[sk] = entry
+				}
+				if metricName == metricDiskRead {
+					entry.read += value
+					entry.hasRead = true
+				} else {
+					entry.write += value
+					entry.hasWrite = true
+				}
 			}
 		}
 	}
-	return nets, disks
+	return nets, disks, sysNets, sysDisks
 }
 
 // parseCadvisorLine parses `<labels>} <value>[ <timestamp>]` starting right after `{`.
@@ -580,13 +660,26 @@ func (m *MetricsCollector) samples(ctx context.Context, payloads [][]byte, at ti
 }
 
 func (m *MetricsCollector) samplesWithCadvisor(ctx context.Context, payloads [][]byte, cadvisorPayloads [][]byte, at time.Time) ([]MetricSample, error) {
+	samples, _, err := m.samplesWithCadvisorAndSystem(ctx, payloads, cadvisorPayloads, at, false)
+	return samples, err
+}
+
+func (m *MetricsCollector) samplesWithCadvisorAndSystem(ctx context.Context, payloads [][]byte, cadvisorPayloads [][]byte, at time.Time, includeSystem bool) ([]MetricSample, []SystemPodMetricSample, error) {
 	values := map[scrapeKey]*resourceValues{}
+	var sysValues map[scrapeKey]*resourceValues
+	if includeSystem {
+		sysValues = map[scrapeKey]*resourceValues{}
+	}
 	for _, data := range payloads {
 		nodeValues := map[scrapeKey]*resourceValues{}
+		var nodeSysValues map[scrapeKey]*resourceValues
+		if includeSystem {
+			nodeSysValues = map[scrapeKey]*resourceValues{}
+		}
 		parser := expfmt.NewTextParser(prommodel.LegacyValidation)
 		families, err := parser.TextToMetricFamilies(bytes.NewReader(data))
 		if err != nil {
-			return nil, fmt.Errorf("kubelet Prometheus文本无效: %w", err)
+			return nil, nil, fmt.Errorf("kubelet Prometheus文本无效: %w", err)
 		}
 		for _, name := range []string{"container_cpu_usage_seconds_total", "container_memory_working_set_bytes", "container_start_time_seconds"} {
 			family := families[name]
@@ -605,9 +698,14 @@ func (m *MetricsCollector) samplesWithCadvisor(ctx context.Context, payloads [][
 						key.container = label.GetValue()
 					}
 				}
+				if key.pod == "" || key.container == "" || key.container == "POD" {
+					continue
+				}
 				// Match pods in any valid environment-scoped runtime namespace
 				// (<env>-<space>) as well as the legacy fixed RuntimeNamespace.
-				if (!ValidRuntimeNamespace(key.namespace) && key.namespace != m.adapter.config.RuntimeNamespace) || key.pod == "" || key.container != "app" {
+				isApp := (ValidRuntimeNamespace(key.namespace) || key.namespace == m.adapter.config.RuntimeNamespace) && key.container == "app"
+				isSys := includeSystem && workerprotocol.AllowedSystemNamespace(key.namespace)
+				if !isApp && !isSys {
 					continue
 				}
 				var value float64
@@ -625,27 +723,50 @@ func (m *MetricsCollector) samplesWithCadvisor(ctx context.Context, payloads [][
 				if !finite(value) {
 					continue
 				}
-				entry := nodeValues[key]
-				if entry == nil {
-					entry = &resourceValues{}
-					nodeValues[key] = entry
+				if isApp {
+					entry := nodeValues[key]
+					if entry == nil {
+						entry = &resourceValues{}
+						nodeValues[key] = entry
+					}
+					switch name {
+					case "container_cpu_usage_seconds_total":
+						if entry.cpu != nil {
+							return nil, nil, fmt.Errorf("重复CPU指标身份")
+						}
+						entry.cpu = ptr(value)
+					case "container_memory_working_set_bytes":
+						if entry.memory != nil {
+							return nil, nil, fmt.Errorf("重复内存指标身份")
+						}
+						entry.memory = ptr(value)
+					case "container_start_time_seconds":
+						if entry.start != nil {
+							return nil, nil, fmt.Errorf("重复启动指标身份")
+						}
+						entry.start = ptr(value)
+					}
 				}
-				switch name {
-				case "container_cpu_usage_seconds_total":
-					if entry.cpu != nil {
-						return nil, fmt.Errorf("重复CPU指标身份")
+				if isSys {
+					entry := nodeSysValues[key]
+					if entry == nil {
+						entry = &resourceValues{}
+						nodeSysValues[key] = entry
 					}
-					entry.cpu = ptr(value)
-				case "container_memory_working_set_bytes":
-					if entry.memory != nil {
-						return nil, fmt.Errorf("重复内存指标身份")
+					switch name {
+					case "container_cpu_usage_seconds_total":
+						if entry.cpu == nil {
+							entry.cpu = ptr(value)
+						}
+					case "container_memory_working_set_bytes":
+						if entry.memory == nil {
+							entry.memory = ptr(value)
+						}
+					case "container_start_time_seconds":
+						if entry.start == nil {
+							entry.start = ptr(value)
+						}
 					}
-					entry.memory = ptr(value)
-				case "container_start_time_seconds":
-					if entry.start != nil {
-						return nil, fmt.Errorf("重复启动指标身份")
-					}
-					entry.start = ptr(value)
 				}
 			}
 		}
@@ -654,11 +775,22 @@ func (m *MetricsCollector) samplesWithCadvisor(ctx context.Context, payloads [][
 				values[key] = entry
 			}
 		}
+		for key, entry := range nodeSysValues {
+			if _, exists := sysValues[key]; !exists {
+				sysValues[key] = entry
+			}
+		}
 	}
 	netMap := map[podKey]*netValues{}
 	diskMap := map[scrapeKey]*diskValues{}
+	var sysNetMap map[podKey]*netValues
+	var sysDiskMap map[scrapeKey]*diskValues
+	if includeSystem {
+		sysNetMap = map[podKey]*netValues{}
+		sysDiskMap = map[scrapeKey]*diskValues{}
+	}
 	for _, data := range cadvisorPayloads {
-		nodeNets, nodeDisks := parseCadvisorIO(data, m.adapter.config.RuntimeNamespace)
+		nodeNets, nodeDisks, nodeSysNets, nodeSysDisks := parseCadvisorIOWithSystem(data, m.adapter.config.RuntimeNamespace, includeSystem)
 		for key, entry := range nodeNets {
 			if _, exists := netMap[key]; !exists {
 				netMap[key] = entry
@@ -669,11 +801,32 @@ func (m *MetricsCollector) samplesWithCadvisor(ctx context.Context, payloads [][
 				diskMap[key] = entry
 			}
 		}
+		for key, entry := range nodeSysNets {
+			if _, exists := sysNetMap[key]; !exists {
+				sysNetMap[key] = entry
+			}
+		}
+		for key, entry := range nodeSysDisks {
+			if _, exists := sysDiskMap[key]; !exists {
+				sysDiskMap[key] = entry
+			}
+		}
 	}
 	// 受管 pod 可能分布在按空间派生的多个运行命名空间：按平台标签集群级列出。
 	pods, err := m.adapter.client.CoreV1().Pods("").List(ctx, metav1.ListOptions{LabelSelector: labels.SelectorFromSet(map[string]string{LabelManaged: "worker", LabelNodeUID: string(m.adapter.config.Node.UID)}).String()})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	var sysPods []corev1.Pod
+	if includeSystem {
+		if listed, listErr := m.adapter.client.CoreV1().Pods(workerprotocol.SystemNamespace).List(ctx, metav1.ListOptions{Limit: workerprotocol.SystemComponentLimit}); listErr == nil {
+			sysPods = append(sysPods, listed.Items...)
+		}
+		// Best-effort Traefik observation: any 403 or transient error in kube-system
+		// is silently ignored so yumme-system and user app metrics stay unaffected.
+		if traefik, tErr := m.adapter.client.CoreV1().Pods(workerprotocol.KubeSystemNamespace).List(ctx, metav1.ListOptions{LabelSelector: workerprotocol.TraefikLabelSelector, Limit: 16}); tErr == nil {
+			sysPods = append(sysPods, traefik.Items...)
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -738,5 +891,123 @@ func (m *MetricsCollector) samplesWithCadvisor(ctx context.Context, payloads [][
 	m.previous = next
 	m.previousNet = nextNet
 	m.previousDisk = nextDisk
-	return result, nil
+
+	if !includeSystem {
+		return result, nil, nil
+	}
+	if m.previousSys == nil {
+		m.previousSys = map[metricIdentity]cpuPoint{}
+	}
+	if m.previousSysNet == nil {
+		m.previousSysNet = map[types.UID]netIOPoint{}
+	}
+	if m.previousSysDisk == nil {
+		m.previousSysDisk = map[metricIdentity]diskIOPoint{}
+	}
+	nextSys := map[metricIdentity]cpuPoint{}
+	nextSysNet := map[types.UID]netIOPoint{}
+	nextSysDisk := map[metricIdentity]diskIOPoint{}
+	sysResult := make([]SystemPodMetricSample, 0, len(sysPods))
+	for _, pod := range sysPods {
+		if pod.UID == "" || terminalPod(&pod) {
+			continue
+		}
+		sample := SystemPodMetricSample{CollectedAt: at, PodUID: pod.UID}
+		var (
+			cpuSum       float64
+			hasCPU       bool
+			memSum       int64
+			hasMem       bool
+			readSum      int64
+			hasRead      bool
+			writeSum     int64
+			hasWrite     bool
+			sawContainer bool
+		)
+		// Sum only regular spec.containers (explicitly exclude init containers).
+		for _, c := range pod.Spec.Containers {
+			if c.Name == "" || c.Name == "POD" {
+				continue
+			}
+			sk := scrapeKey{pod.Namespace, pod.Name, c.Name}
+			entry := sysValues[sk]
+			key := metricIdentity{pod.UID, c.Name}
+			if entry != nil {
+				sawContainer = true
+				if entry.memory != nil && *entry.memory < float64(math.MaxInt64) {
+					memVal := int64(*entry.memory)
+					if memSum <= math.MaxInt64-memVal {
+						memSum += memVal
+						hasMem = true
+					}
+				}
+				if entry.cpu != nil && entry.start != nil && *entry.start > 0 {
+					point := cpuPoint{value: *entry.cpu, start: *entry.start, at: at}
+					if prev, ok := m.previousSys[key]; ok && prev.start == point.start && point.value >= prev.value {
+						elapsed := at.Sub(prev.at).Seconds()
+						if elapsed > 0 {
+							cores := (point.value - prev.value) / elapsed
+							if finite(cores) {
+								cpuSum += cores
+								hasCPU = true
+							}
+						}
+					}
+					nextSys[key] = point
+				}
+			}
+			if diskEntry := sysDiskMap[sk]; diskEntry != nil && entry != nil && entry.start != nil && *entry.start > 0 && (diskEntry.hasRead || diskEntry.hasWrite) {
+				point := diskIOPoint{read: diskEntry.read, write: diskEntry.write, hasRead: diskEntry.hasRead, hasWrite: diskEntry.hasWrite, start: *entry.start, at: at}
+				if prev, ok := m.previousSysDisk[key]; ok && prev.start == point.start {
+					elapsed := at.Sub(prev.at).Seconds()
+					if diskEntry.hasRead && prev.hasRead {
+						if r := ratePerSec(diskEntry.read, prev.read, elapsed); r != nil && readSum <= math.MaxInt64-*r {
+							readSum += *r
+							hasRead = true
+						}
+					}
+					if diskEntry.hasWrite && prev.hasWrite {
+						if w := ratePerSec(diskEntry.write, prev.write, elapsed); w != nil && writeSum <= math.MaxInt64-*w {
+							writeSum += *w
+							hasWrite = true
+						}
+					}
+				}
+				nextSysDisk[key] = point
+			}
+		}
+		if netEntry := sysNetMap[podKey{pod.Namespace, pod.Name}]; netEntry != nil && (netEntry.hasRx || netEntry.hasTx) {
+			point := netIOPoint{rx: netEntry.rx, tx: netEntry.tx, hasRx: netEntry.hasRx, hasTx: netEntry.hasTx, at: at}
+			if prev, ok := m.previousSysNet[pod.UID]; ok {
+				elapsed := at.Sub(prev.at).Seconds()
+				if netEntry.hasRx && prev.hasRx {
+					sample.NetworkRxBytesPerSec = ratePerSec(netEntry.rx, prev.rx, elapsed)
+				}
+				if netEntry.hasTx && prev.hasTx {
+					sample.NetworkTxBytesPerSec = ratePerSec(netEntry.tx, prev.tx, elapsed)
+				}
+			}
+			nextSysNet[pod.UID] = point
+		}
+		if hasCPU && finite(cpuSum) {
+			sample.CPUCores = ptr(cpuSum)
+		}
+		if hasMem {
+			sample.MemoryWorkingSetBytes = ptr(memSum)
+		}
+		if hasRead {
+			sample.DiskReadBytesPerSec = ptr(readSum)
+		}
+		if hasWrite {
+			sample.DiskWriteBytesPerSec = ptr(writeSum)
+		}
+		if !sawContainer && sample.NetworkRxBytesPerSec == nil && sample.NetworkTxBytesPerSec == nil {
+			continue
+		}
+		sysResult = append(sysResult, sample)
+	}
+	m.previousSys = nextSys
+	m.previousSysNet = nextSysNet
+	m.previousSysDisk = nextSysDisk
+	return result, sysResult, nil
 }

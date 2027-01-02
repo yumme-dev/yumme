@@ -6,10 +6,16 @@ import (
 	"time"
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
+	"github.com/yumme-dev/yumme/internal/infra/kube"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestReadSystemComponentsSortsCoreFirstAndIncludesTraefikOnly(t *testing.T) {
@@ -149,5 +155,164 @@ func TestReadSystemComponentLogsEnforcesNamespaceAndTraefikAllowlist(t *testing.
 	})
 	if r4.ErrorCode != "" || r4.RequestId != "req-4" {
 		t.Fatalf("合法 yumme-system Pod 拉取失败: %+v", r4)
+	}
+}
+
+func TestReadSystemComponentsWithMetricsWorkloadsAndRBACFallback(t *testing.T) {
+	now := metav1.NewTime(time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC))
+	replicas2 := int32(2)
+	client := fake.NewSimpleClientset(
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "yumme-server", Namespace: "yumme-system", UID: "dep-srv"},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: &replicas2,
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "yumme-server"}},
+			},
+			Status: appsv1.DeploymentStatus{ReadyReplicas: 2},
+		},
+		&appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "yumme-postgres", Namespace: "yumme-system", UID: "sts-pg"},
+			// nil Spec.Replicas defaults to 1 per Kubernetes semantics.
+			Spec:   appsv1.StatefulSetSpec{Replicas: nil},
+			Status: appsv1.StatefulSetStatus{ReadyReplicas: 1},
+		},
+		&appsv1.DaemonSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "yumme-buildkit", Namespace: "yumme-system", UID: "ds-bk"},
+			Status:     appsv1.DaemonSetStatus{NumberReady: 3, DesiredNumberScheduled: 3},
+		},
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "traefik", Namespace: "kube-system", UID: "dep-tf", Labels: map[string]string{"app.kubernetes.io/name": "traefik"}},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: nil, // defaults to 1
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "traefik"}},
+			},
+			Status: appsv1.DeploymentStatus{ReadyReplicas: 1},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID: "uid-srv", Name: "yumme-server-abc-1", Namespace: "yumme-system",
+				Labels:          map[string]string{"app.kubernetes.io/name": "yumme-server"},
+				OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "yumme-server-abc"}},
+			},
+			Spec:   corev1.PodSpec{NodeName: "node-1", Containers: []corev1.Container{{Name: "server"}}},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, StartTime: &now, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID: "uid-pg", Name: "yumme-postgres-0", Namespace: "yumme-system",
+				Labels:          map[string]string{"app.kubernetes.io/name": "yumme-postgres"},
+				OwnerReferences: []metav1.OwnerReference{{Kind: "StatefulSet", Name: "yumme-postgres", UID: "sts-pg"}},
+			},
+			Spec:   corev1.PodSpec{NodeName: "node-1", Containers: []corev1.Container{{Name: "postgres"}}},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, StartTime: &now, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID: "uid-bk", Name: "yumme-buildkit-node1", Namespace: "yumme-system",
+				Labels:          map[string]string{"app.kubernetes.io/name": "yumme-buildkit"},
+				OwnerReferences: []metav1.OwnerReference{{Kind: "DaemonSet", Name: "yumme-buildkit", UID: "ds-bk"}},
+			},
+			Spec:   corev1.PodSpec{NodeName: "node-1", Containers: []corev1.Container{{Name: "buildkitd"}}},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, StartTime: &now, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID: "uid-job", Name: "yumme-rustfs-init-xyz", Namespace: "yumme-system",
+				Labels:          map[string]string{"job-name": "yumme-rustfs-init"},
+				OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: "yumme-rustfs-init"}},
+			},
+			Spec:   corev1.PodSpec{NodeName: "node-1", Containers: []corev1.Container{{Name: "init"}}},
+			Status: corev1.PodStatus{Phase: corev1.PodSucceeded, StartTime: &now},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID: "uid-tf", Name: "traefik-abc-1", Namespace: "kube-system",
+				Labels:          map[string]string{"app.kubernetes.io/name": "traefik"},
+				OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "traefik-abc"}},
+			},
+			Spec:   corev1.PodSpec{NodeName: "node-1", Containers: []corev1.Container{{Name: "traefik"}}},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, StartTime: &now, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+		},
+	)
+
+	cpu := 0.0426
+	mem := int64(128 << 20)
+	rx := int64(4096)
+	zero := int64(0)
+	hub := &metricsHub{
+		systemSnapshot: map[types.UID]kube.SystemPodMetricSample{
+			"uid-srv": {CollectedAt: now.Time, PodUID: "uid-srv", CPUCores: &cpu, MemoryWorkingSetBytes: &mem, NetworkRxBytesPerSec: &rx, DiskWriteBytesPerSec: &zero},
+			// Terminal job pods must never have metrics attached even if present.
+			"uid-job": {CollectedAt: now.Time, PodUID: "uid-job", MemoryWorkingSetBytes: &mem},
+		},
+		systemObservedAt: now.Time,
+	}
+
+	report := ReadSystemComponentsWithMetrics(context.Background(), client, hub)
+	if report.GetErrorCode() != "" {
+		t.Fatalf("unexpected error code: %s", report.GetErrorCode())
+	}
+	byPod := map[string]*platformv1.SystemComponent{}
+	for _, comp := range report.Components {
+		byPod[comp.PodName] = comp
+	}
+
+	srv := byPod["yumme-server-abc-1"]
+	if srv.WorkloadKind != "Deployment" || srv.WorkloadName != "yumme-server" || srv.ReadyReplicas == nil || *srv.ReadyReplicas != 2 || srv.DesiredReplicas == nil || *srv.DesiredReplicas != 2 {
+		t.Fatalf("unexpected deployment metadata: %+v", srv)
+	}
+	if srv.CpuUsageMilli == nil || *srv.CpuUsageMilli != 43 {
+		t.Fatalf("expected rounded cpu_usage_milli=43, got %v", srv.CpuUsageMilli)
+	}
+	if srv.MemoryWorkingSetBytes == nil || *srv.MemoryWorkingSetBytes != 128<<20 {
+		t.Fatalf("unexpected memory: %v", srv.MemoryWorkingSetBytes)
+	}
+	if srv.NetworkRxBytesPerSec == nil || *srv.NetworkRxBytesPerSec != 4096 || srv.NetworkTxBytesPerSec != nil {
+		t.Fatalf("unexpected network IO: rx=%v tx=%v", srv.NetworkRxBytesPerSec, srv.NetworkTxBytesPerSec)
+	}
+	if srv.DiskReadBytesPerSec != nil || srv.DiskWriteBytesPerSec == nil || *srv.DiskWriteBytesPerSec != 0 {
+		t.Fatalf("unexpected disk IO: read=%v write=%v", srv.DiskReadBytesPerSec, srv.DiskWriteBytesPerSec)
+	}
+	if srv.MetricsCollectedAt != now.Time.UTC().Format(time.RFC3339) {
+		t.Fatalf("unexpected metricsCollectedAt: %q", srv.MetricsCollectedAt)
+	}
+
+	pg := byPod["yumme-postgres-0"]
+	if pg.WorkloadKind != "StatefulSet" || pg.ReadyReplicas == nil || *pg.ReadyReplicas != 1 || pg.DesiredReplicas == nil || *pg.DesiredReplicas != 1 {
+		t.Fatalf("expected StatefulSet nil Spec.Replicas to default to 1: %+v", pg)
+	}
+	bk := byPod["yumme-buildkit-node1"]
+	if bk.WorkloadKind != "DaemonSet" || bk.ReadyReplicas == nil || *bk.ReadyReplicas != 3 || bk.DesiredReplicas == nil || *bk.DesiredReplicas != 3 {
+		t.Fatalf("unexpected DaemonSet metadata: %+v", bk)
+	}
+	job := byPod["yumme-rustfs-init-xyz"]
+	if job.WorkloadKind != "Job" || job.ReadyReplicas != nil || job.DesiredReplicas != nil || job.MemoryWorkingSetBytes != nil {
+		t.Fatalf("Job pod must omit replica counts and metrics: %+v", job)
+	}
+	tf := byPod["traefik-abc-1"]
+	if tf.WorkloadKind != "Deployment" || tf.WorkloadName != "traefik" || tf.DesiredReplicas == nil || *tf.DesiredReplicas != 1 {
+		t.Fatalf("unexpected traefik metadata: %+v", tf)
+	}
+
+	// Simulate legacy cluster RBAC returning 403 for DaemonSets and StatefulSets.
+	client.PrependReactor("list", "daemonsets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, "", nil)
+	})
+	client.PrependReactor("list", "statefulsets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "statefulsets"}, "", nil)
+	})
+	degraded := ReadSystemComponentsWithMetrics(context.Background(), client, hub)
+	if degraded.GetErrorCode() != "" {
+		t.Fatalf("403 on DaemonSet/StatefulSet must degrade silently, got %s", degraded.GetErrorCode())
+	}
+	dByPod := map[string]*platformv1.SystemComponent{}
+	for _, comp := range degraded.Components {
+		dByPod[comp.PodName] = comp
+	}
+	if dByPod["yumme-server-abc-1"].ReadyReplicas == nil || *dByPod["yumme-server-abc-1"].ReadyReplicas != 2 {
+		t.Fatalf("Deployment replicas must still work during RBAC degradation: %+v", dByPod["yumme-server-abc-1"])
+	}
+	if dByPod["yumme-buildkit-node1"].ReadyReplicas != nil || dByPod["yumme-postgres-0"].ReadyReplicas != nil {
+		t.Fatalf("DaemonSet/StatefulSet replicas must degrade to nil on 403: bk=%+v pg=%+v", dByPod["yumme-buildkit-node1"], dByPod["yumme-postgres-0"])
 	}
 }
