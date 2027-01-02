@@ -5,6 +5,47 @@ import { shortValue } from "../lib/format";
 import { cn } from "../lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
+// Icon-only copy trigger for values that are already visibly rendered beside it.
+export function CopyIconButton({
+  value,
+  label = "内容",
+  className,
+}: {
+  value: string;
+  label?: string;
+  className?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      toast.success(`已复制${label}`);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      toast.error("无法访问剪贴板，请手动选中复制");
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      aria-label={`复制${label}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        void copy();
+      }}
+      className={cn(
+        "inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+        className,
+      )}
+    >
+      {copied ? <Check className="size-3.5 text-success" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+    </button>
+  );
+}
+
 export function CopyableValue({
   value,
   display,
@@ -24,20 +65,8 @@ export function CopyableValue({
   mono?: boolean;
   className?: string;
 }) {
-  const [copied, setCopied] = useState(false);
   if (!value) return <span className="text-muted-foreground">—</span>;
   const shown = display ?? (truncate ? shortValue(value, head, tail) : value);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      toast.success(`已复制${label}`);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      toast.error("无法访问剪贴板，请手动选中复制");
-    }
-  }
 
   return (
     <span className={cn("inline-flex max-w-full items-center gap-1 align-middle", className)}>
@@ -47,17 +76,7 @@ export function CopyableValue({
         </TooltipTrigger>
         <TooltipContent className="break-all font-mono text-[11px]">{value}</TooltipContent>
       </Tooltip>
-      <button
-        type="button"
-        aria-label={`复制${label}`}
-        onClick={(event) => {
-          event.stopPropagation();
-          void copy();
-        }}
-        className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-      >
-        {copied ? <Check className="size-3.5 text-success" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
-      </button>
+      <CopyIconButton value={value} label={label} />
     </span>
   );
 }

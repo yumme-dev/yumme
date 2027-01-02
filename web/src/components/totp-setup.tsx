@@ -2,7 +2,8 @@ import { useRef, useState } from "react";
 import { KeyRound, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Notice } from "./console-kit";
-import { CopyableValue } from "./copyable-value";
+import { CopyIconButton } from "./copyable-value";
+import { QrCodeSvg } from "./qr-code";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -151,72 +152,83 @@ export function TotpSetupCard({
           </Button>
         </div>
       ) : setup ? (
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <Label htmlFor="totp-secret">密钥（Base32）</Label>
-            <div className="flex flex-wrap items-center gap-2">
-              <code id="totp-secret" className="inline-code break-all">{setup.secret}</code>
-              <CopyableValue value={setup.secret} label="密钥" truncate={false} />
-            </div>
+        <div className="grid gap-5 md:grid-cols-[auto_minmax(0,1fr)] md:items-start">
+          <div className="flex flex-col items-center gap-2 md:items-start">
+            <QrCodeSvg value={setup.otpauthUrl} label="两步验证二维码" />
+            <p className="text-center text-xs text-muted-foreground md:w-full md:text-center">浏览器本地离线生成</p>
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="totp-otpauth">otpauth 绑定链接</Label>
-            <div className="flex flex-wrap items-center gap-2">
-              <code id="totp-otpauth" className="inline-code break-all">{setup.otpauthUrl}</code>
-              <CopyableValue value={setup.otpauthUrl} label="otpauth 链接" truncate={false} />
-            </div>
+          <div className="min-w-0 space-y-4">
             <p className="text-xs leading-relaxed text-muted-foreground">
-              在验证器应用中「手动输入密钥」粘贴上方 Base32 密钥，或复制整条 otpauth:// 链接导入。请使用本页复制按钮，不要扫描外部来源生成的二维码。
+              使用验证器应用直接扫描二维码（窄屏位于上方，宽屏位于左侧），或手动复制下方 Base32 密钥 / otpauth:// 链接导入。
+              二维码在浏览器本地生成，密钥不会发送给第三方服务。
               {setup.expiresAt && ` 该绑定密钥将于 ${formatTime(setup.expiresAt)} 过期，过期后请重新生成。`}
             </p>
-          </div>
-          <div className="space-y-1.5">
-            <div className="flex items-center">
-              <Label htmlFor="totp-code">验证码</Label>
-              <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
+            <div className="space-y-1.5">
+              <Label htmlFor="totp-secret">密钥（Base32）</Label>
+              <div className="flex min-w-0 items-center justify-between gap-2 rounded-md border bg-surface-subtle/60 px-3 py-2">
+                <code id="totp-secret" className="min-w-0 flex-1 select-all break-all font-mono text-[13px] tracking-wider text-foreground">
+                  {setup.secret}
+                </code>
+                <CopyIconButton value={setup.secret} label="密钥" />
+              </div>
             </div>
-            <Input
-              ref={codeInputRef}
-              id="totp-code"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              className="max-w-40 font-mono tracking-[0.4em]"
-              value={code}
-              placeholder="123456"
-              aria-invalid={codeError ? true : undefined}
-              aria-describedby={codeError ? "totp-code-error" : undefined}
-              onChange={(event) => {
-                setCode(event.target.value.replace(/[^\d]/g, "").slice(0, 6));
-                if (codeTouched) setCodeTouched(true);
-              }}
-              onBlur={() => setCodeTouched(true)}
-            />
-            {codeError && (
-              <div id="totp-code-error" role="alert" className="text-xs leading-relaxed text-destructive">{codeError}</div>
-            )}
-          </div>
-          {setupError && <Notice tone="error">{setupError}</Notice>}
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" disabled={confirmPending} onClick={() => void confirmSetup()}>
-              <KeyRound aria-hidden="true" />
-              确认开启
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={beginPending || confirmPending}
-              onClick={() => {
-                setSetup(null);
-                setCode("");
-                setCodeTouched(false);
-                setSetupError("");
-              }}
-            >
-              取消
-            </Button>
-            <Button type="button" variant="outline" disabled={beginPending || confirmPending} onClick={() => void beginSetup()}>
-              重新生成密钥
-            </Button>
+            <div className="space-y-1.5">
+              <Label htmlFor="totp-otpauth">otpauth 绑定链接</Label>
+              <div className="flex min-w-0 items-start justify-between gap-2 rounded-md border bg-surface-subtle/60 px-3 py-2">
+                <code id="totp-otpauth" className="min-w-0 flex-1 select-all break-all font-mono text-xs leading-relaxed text-muted-foreground">
+                  {setup.otpauthUrl}
+                </code>
+                <CopyIconButton value={setup.otpauthUrl} label="otpauth 链接" />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex items-center">
+                <Label htmlFor="totp-code">验证码</Label>
+                <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
+              </div>
+              <Input
+                ref={codeInputRef}
+                id="totp-code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                className="max-w-40 font-mono tracking-[0.4em]"
+                value={code}
+                placeholder="123456"
+                aria-invalid={codeError ? true : undefined}
+                aria-describedby={codeError ? "totp-code-error" : undefined}
+                onChange={(event) => {
+                  setCode(event.target.value.replace(/[^\d]/g, "").slice(0, 6));
+                  if (codeTouched) setCodeTouched(true);
+                }}
+                onBlur={() => setCodeTouched(true)}
+              />
+              {codeError && (
+                <div id="totp-code-error" role="alert" className="text-xs leading-relaxed text-destructive">{codeError}</div>
+              )}
+            </div>
+            {setupError && <Notice tone="error">{setupError}</Notice>}
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" disabled={confirmPending} onClick={() => void confirmSetup()}>
+                <KeyRound aria-hidden="true" />
+                确认开启
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={beginPending || confirmPending}
+                onClick={() => {
+                  setSetup(null);
+                  setCode("");
+                  setCodeTouched(false);
+                  setSetupError("");
+                }}
+              >
+                取消
+              </Button>
+              <Button type="button" variant="outline" disabled={beginPending || confirmPending} onClick={() => void beginSetup()}>
+                重新生成密钥
+              </Button>
+            </div>
           </div>
         </div>
       ) : (
