@@ -813,6 +813,30 @@ func TestSystemComponentsAndLogsOverSession(t *testing.T) {
 		}
 	}
 
+	// 合法 64 字符工作负载名与正常组件同批上报时，整批完整入缓存，不丢弃任何健康组件。
+	longWorkload := "a" + "1234567890" + "1234567890" + "1234567890" + "1234567890" + "1234567890" + "1234567890" + "bcd"
+	if len(longWorkload) != 64 {
+		t.Fatalf("expected 64-char workload name, got %d", len(longWorkload))
+	}
+	gateway.storeSystemComponents(s, "kube-system-uid", &platformv1.SystemComponentsReport{
+		Components: []*platformv1.SystemComponent{
+			{
+				Uid: "u-long", Namespace: "yumme-system", Name: "long-comp", PodName: "long-comp-1",
+				Container: "c", Phase: "Running", Ready: true,
+				WorkloadKind: "Deployment", WorkloadName: longWorkload,
+			},
+			{
+				Uid: "u-healthy", Namespace: "yumme-system", Name: "yumme-server", PodName: "yumme-server-ok",
+				Container: "server", Phase: "Running", Ready: true,
+				WorkloadKind: "Deployment", WorkloadName: "yumme-server",
+			},
+		},
+	})
+	batch, _ := gateway.SystemComponents("cluster-node")
+	if batch == nil || len(batch.Components) != 2 {
+		t.Fatalf("expected full batch with 64-char workload name stored, got %+v", batch)
+	}
+
 	// 断开后不再返回旧快照。
 	cancel()
 	if stale, _ := gateway.SystemComponents("cluster-node"); stale != nil {

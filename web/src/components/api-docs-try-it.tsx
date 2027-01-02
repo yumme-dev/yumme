@@ -85,7 +85,28 @@ const BINARY_CONTENT_TYPE_RE =
   /^(?:multipart\/form-data|application\/octet-stream|application\/gzip|application\/x-gzip|application\/zip|application\/x-tar|application\/pdf|image\/|audio\/|video\/)/i;
 const STREAMING_CONTENT_TYPE_RE = /^(?:text\/event-stream|application\/x-ndjson|application\/connect\+proto|application\/grpc)/i;
 const SENSITIVE_JSON_KEY_RE =
-  /^(?:csrfToken|csrf_token|set-cookie|cookie|authorization|x-csrf-token|plaintext|token|accessToken|access_token|refreshToken|refresh_token|idToken|id_token|secret|clientSecret|client_secret|webhookSecret|webhook_secret|password|connectionUrl|connection_url|otpauthUrl|otpauth_url|registrationToken|registration_token|activationToken|activation_token|resetToken|reset_token|privateKey|private_key|signingKey|signing_key|apiKey|api_key)$/i;
+  /^(?:csrfToken|csrf_token|set-cookie|cookie|authorization|x-csrf-token|plaintext|token|accessToken|access_token|refreshToken|refresh_token|idToken|id_token|challengeToken|challenge_token|secret|clientSecret|client_secret|webhookSecret|webhook_secret|password|connectionUrl|connection_url|otpauthUrl|otpauth_url|registrationToken|registration_token|activationToken|activation_token|resetToken|reset_token|privateKey|private_key|signingKey|signing_key|apiKey|api_key)$/i;
+
+const SENSITIVE_ENTRY_VALUE_KEY_RE = /^(?:value|defaultValue|default_value|content)$/i;
+const SPEC_JSON_KEY_RE = /^(?:specJson|spec_json)$/i;
+
+const BUILD_SECRET_RPC_PATHS = new Set([
+  "/api/platform.v1.BuildSecretService/CreateBuildSecret",
+  "/api/platform.v1.BuildSecretService/ReplaceBuildSecret",
+]);
+
+// Safe metadata fields of platform.v1.BuildSecret (api/platform/v1/build_secret.proto).
+const BUILD_SECRET_SAFE_KEYS = new Set([
+  "id",
+  "name",
+  "purpose",
+  "status",
+  "configured",
+  "createdAt",
+  "created_at",
+  "updatedAt",
+  "updated_at",
+]);
 
 const SESSION_MUTATING_RPC_PATHS = new Set([
   "/api/platform.v1.IdentityService/Login",
@@ -93,6 +114,8 @@ const SESSION_MUTATING_RPC_PATHS = new Set([
   "/api/platform.v1.IdentityService/Logout",
   "/api/platform.v1.IdentityService/ChangePassword",
   "/api/platform.v1.IdentityService/CompletePasswordReset",
+  "/api/platform.v1.IdentityService/SetUserStatus",
+  "/api/platform.v1.IdentityService/SetUserInstanceAdmin",
 ]);
 
 const SECRET_RPC_BLOCKLIST_PATHS = new Set([
@@ -219,7 +242,7 @@ export function evaluateTryItEligibility(method: string, path: string, operation
   if (lowerMethod === "post" && SESSION_MUTATING_RPC_PATHS.has(path)) {
     return {
       allowed: false,
-      reason: "该接口会创建、切换或注销当前浏览器会话；为避免控制台缓存与真实 Cookie 身份错位，请使用登录或账户页面，或参考上方 cURL 示例。",
+      reason: "该接口会创建、切换、注销当前浏览器会话或变更自身访问权限；为避免控制台缓存与真实 Cookie 身份错位，请使用登录、账户或「用户与安全」管理页面，或参考上方 cURL 示例。",
     };
   }
   if (lowerMethod === "post" && SECRET_RPC_BLOCKLIST_PATHS.has(path)) {
@@ -408,20 +431,49 @@ export function buildSchemaSkeleton(
   return buildSkeletonInternal(schema, schemas, new Set(), 0, maxDepth);
 }
 
-// Defensively mask sensitive token/header/credential fields if an API ever returns them in JSON.
-export function redactSensitiveJson(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => redactSensitiveJson(item));
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function redactBuildSecretMetadata(secret: Record<string, unknown>): Record<string, unknown> {
+  const projected: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(secret)) {
+    if (BUILD_SECRET_SAFE_KEYS.has(key)) {
+      projected[key] = redactSensitiveJson(entry);
+    } else {
+      projected[key] = "[已隐藏]";
+    }
   }
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    const isSensitiveEntry = record.sensitive === true;
+  return projected;
+}
+
+// Defensively mask sensitive token/header/credential fields if an API ever returns them in JSON.
+export function redactSensitiveJson(value: unknown, requestPath?: string): unknown {
+  return redactSensitiveJsonInternal(value, requestPath, true);
+}
+
+function redactSensitiveJsonInternal(value: unknown, requestPath: string | undefined, isTopLevel: boolean): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSensitiveJsonInternal(item, requestPath, false));
+  }
+  if (isPlainObject(value)) {
+    const isSensitiveEntry = value.sensitive === true;
+    const allowBuildSecretMeta = isTopLevel && Boolean(requestPath && BUILD_SECRET_RPC_PATHS.has(requestPath));
     const next: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(record)) {
-      if (SENSITIVE_JSON_KEY_RE.test(key) || (isSensitiveEntry && key === "value")) {
+    for (const [key, entry] of Object.entries(value)) {
+      if (allowBuildSecretMeta && key === "secret" && isPlainObject(entry)) {
+        next[key] = redactBuildSecretMetadata(entry);
+      } else if (SENSITIVE_JSON_KEY_RE.test(key) || (isSensitiveEntry && SENSITIVE_ENTRY_VALUE_KEY_RE.test(key))) {
         next[key] = "[已隐藏]";
+      } else if (SPEC_JSON_KEY_RE.test(key) && typeof entry === "string") {
+        try {
+          const parsedSpec: unknown = JSON.parse(entry);
+          next[key] = JSON.stringify(redactSensitiveJsonInternal(parsedSpec, undefined, false));
+        } catch {
+          next[key] = "[已隐藏]";
+        }
       } else {
-        next[key] = redactSensitiveJson(entry);
+        next[key] = redactSensitiveJsonInternal(entry, undefined, false);
       }
     }
     return next;
@@ -433,6 +485,7 @@ export function formatResponseText(
   raw: string,
   contentType: string | null,
   maxChars = MAX_RESPONSE_CHARS,
+  requestPath?: string,
 ): { text: string; isJson: boolean; truncated: boolean; totalChars: number } {
   const normalizedType = (contentType ?? "").toLowerCase();
   const declaresJson = normalizedType.includes("json");
@@ -443,7 +496,7 @@ export function formatResponseText(
   if (raw && (looksJson || isUnknownType)) {
     try {
       const parsed: unknown = JSON.parse(raw);
-      formatted = JSON.stringify(redactSensitiveJson(parsed), null, 2);
+      formatted = JSON.stringify(redactSensitiveJson(parsed, requestPath), null, 2);
       isJson = true;
     } catch {
       // Never leak unredacted text to DOM or clipboard when JSON parsing fails on JSON or unknown responses.
@@ -785,7 +838,7 @@ export function ApiDocsTryItPanel({
 
       const rawText = await response.text();
       if (abortRef.current !== controller) return;
-      const formatted = formatResponseText(rawText, response.headers.get("Content-Type"));
+      const formatted = formatResponseText(rawText, response.headers.get("Content-Type"), MAX_RESPONSE_CHARS, path);
       setResult({
         kind: "response",
         status: response.status,

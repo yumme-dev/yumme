@@ -337,6 +337,15 @@ func ReadSystemComponentsWithMetrics(ctx context.Context, client kubernetes.Inte
 				report.Components = append(report.Components, comp)
 			}
 		}
+	} else if !report.Truncated {
+		// When yumme-system fills the cap exactly without Continue, probe for any Traefik pod
+		// so the caller still knows the combined system report is truncated.
+		if probe, tErr := client.CoreV1().Pods(workerprotocol.KubeSystemNamespace).List(ctx, metav1.ListOptions{
+			LabelSelector: workerprotocol.TraefikLabelSelector,
+			Limit:         1,
+		}); tErr == nil && (len(probe.Items) > 0 || probe.Continue != "") {
+			report.Truncated = true
+		}
 	}
 
 	slices.SortFunc(report.Components, func(a, b *platformv1.SystemComponent) int {

@@ -7,6 +7,7 @@ import (
 
 	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 	"github.com/yumme-dev/yumme/internal/infra/kube"
+	"github.com/yumme-dev/yumme/internal/lib/workerprotocol"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -467,5 +468,109 @@ func TestReadSystemComponentsMarksTraefikContinueAsTruncated(t *testing.T) {
 	report := ReadSystemComponentsWithMetrics(context.Background(), client, nil)
 	if !report.GetTruncated() {
 		t.Fatalf("expected Truncated=true when traefik pod list returns Continue token")
+	}
+}
+
+func TestSelectControllerOwnerAndSelectorMismatch(t *testing.T) {
+	isFalse := false
+	isTrue := true
+	desired := int32(2)
+	client := fake.NewSimpleClientset(
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "yumme-system"},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: &desired,
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+			},
+			Status: appsv1.DeploymentStatus{ReadyReplicas: 2},
+		},
+		// Controller=nil precedes Controller=true, plus explicit Controller=false before both.
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID:       types.UID("uid-ctrl"),
+				Name:      "web-abc-1",
+				Namespace: "yumme-system",
+				Labels:    map[string]string{"app": "web"},
+				OwnerReferences: []metav1.OwnerReference{
+					{Kind: "Job", Name: "wrong-false", Controller: &isFalse},
+					{Kind: "DaemonSet", Name: "wrong-nil", Controller: nil},
+					{Kind: "ReplicaSet", Name: "web-abc", Controller: &isTrue},
+				},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		},
+		// Exact-name Deployment match with mismatched selector must be rejected.
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID:       types.UID("uid-mismatch"),
+				Name:      "web-xyz-1",
+				Namespace: "yumme-system",
+				Labels:    map[string]string{"app": "other"},
+				OwnerReferences: []metav1.OwnerReference{
+					{Kind: "ReplicaSet", Name: "web-xyz", Controller: &isTrue},
+				},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		},
+	)
+	report := ReadSystemComponentsWithMetrics(context.Background(), client, nil)
+	byPod := map[string]*platformv1.SystemComponent{}
+	for _, c := range report.Components {
+		byPod[c.PodName] = c
+	}
+	if got := byPod["web-abc-1"]; got.WorkloadKind != "Deployment" || got.WorkloadName != "web" || got.GetReadyReplicas() != 2 {
+		t.Fatalf("expected Controller=true ReplicaSet web-abc to win, got %+v", got)
+	}
+	if got := byPod["web-xyz-1"]; got.WorkloadName != "" || got.ReadyReplicas != nil || got.DesiredReplicas != nil {
+		t.Fatalf("expected selector mismatch to reject Deployment web, got %+v", got)
+	}
+}
+
+func TestReadSystemComponentsTraefikEmptyContinueAndExactLimitProbe(t *testing.T) {
+	// Case 1: Traefik returns 0 items with Continue != "" => Truncated = true.
+	client1 := fake.NewSimpleClientset()
+	client1.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.(k8stesting.ListAction).GetNamespace() == "kube-system" {
+			return true, &corev1.PodList{ListMeta: metav1.ListMeta{Continue: "more-traefik"}}, nil
+		}
+		return false, nil, nil
+	})
+	if r := ReadSystemComponentsWithMetrics(context.Background(), client1, nil); !r.GetTruncated() {
+		t.Fatal("expected Truncated=true when traefik returns 0 items with Continue token")
+	}
+
+	// Case 2: yumme-system fills exact limit (64) without Continue, kube-system has 1 Traefik pod => Truncated = true.
+	client2 := fake.NewSimpleClientset()
+	full := make([]corev1.Pod, workerprotocol.SystemComponentLimit)
+	for i := range full {
+		full[i] = corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID:       types.UID("uid-full-" + string(rune('a'+(i%26))) + string(rune('0'+(i/26)))),
+				Name:      "sys-" + string(rune('a'+(i%26))) + "-" + string(rune('0'+(i/26))),
+				Namespace: "yumme-system",
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+	}
+	client2.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		ns := action.(k8stesting.ListAction).GetNamespace()
+		if ns == "yumme-system" {
+			return true, &corev1.PodList{Items: full}, nil
+		}
+		if ns == "kube-system" {
+			return true, &corev1.PodList{Items: []corev1.Pod{{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "traefik-extra",
+					Namespace: "kube-system",
+					Labels:    map[string]string{"app.kubernetes.io/name": "traefik"},
+				},
+			}}}, nil
+		}
+		return false, nil, nil
+	})
+	r2 := ReadSystemComponentsWithMetrics(context.Background(), client2, nil)
+	if !r2.GetTruncated() || len(r2.Components) != workerprotocol.SystemComponentLimit {
+		t.Fatalf("expected Truncated=true and %d items when yumme-system hits limit and traefik exists, got truncated=%v len=%d",
+			workerprotocol.SystemComponentLimit, r2.GetTruncated(), len(r2.Components))
 	}
 }

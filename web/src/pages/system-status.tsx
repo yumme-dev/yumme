@@ -168,10 +168,31 @@ function latestTimestamp(values: string[]): string {
 }
 
 export function groupSystemComponents(components: readonly SystemComponent[]): SystemComponentGroup[] {
+  const verifiedWorkloadKeys = new Set<string>();
+  for (const comp of components) {
+    if (!comp.workloadName) continue;
+    if (comp.desiredReplicas !== undefined || comp.readyReplicas !== undefined) {
+      verifiedWorkloadKeys.add(`${comp.namespace}/${comp.workloadKind || "Pod"}/${comp.workloadName}`);
+    }
+  }
+
   const buckets = new Map<string, SystemComponent[]>();
   const order: string[] = [];
   for (const comp of components) {
-    const key = `${comp.namespace}/${comp.workloadKind || "Pod"}/${comp.workloadName || comp.name}`;
+    let key: string;
+    if (!comp.workloadName) {
+      // Keep unverified/orphan pods isolated per pod so shared labels never merge into a healthy workload.
+      key = `${comp.namespace}/Pod/${comp.podName}`;
+    } else {
+      const baseKey = `${comp.namespace}/${comp.workloadKind || "Pod"}/${comp.workloadName}`;
+      if (comp.desiredReplicas === undefined && comp.readyReplicas === undefined && verifiedWorkloadKeys.has(baseKey)) {
+        // Isolate UID-mismatched old DS/STS pods from a verified same-name workload while keeping
+        // legacy/403-degraded workloads (where every pod lacks replica counts) grouped normally.
+        key = `${baseKey}:unverified`;
+      } else {
+        key = baseKey;
+      }
+    }
     let list = buckets.get(key);
     if (!list) {
       list = [];
@@ -557,6 +578,8 @@ export function SystemStatusPage() {
                 </Button>
               </div>
             </div>
+          ) : groups.length === 0 && query.data?.truncated ? (
+            <Notice tone="warning">系统组件 Pod 列表已被截断，本页未返回完整结果。</Notice>
           ) : groups.length === 0 ? (
             <Empty
               title="未发现平台系统组件"

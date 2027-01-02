@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { router } from "../router";
 import { platform } from "../lib/platform";
+import { invalidateMethods } from "../lib/queries";
 import {
   buildMultiPodMetricSeries,
   buildPodColorMap,
@@ -612,6 +613,98 @@ describe("部署展开 Pod 表格与筛选", () => {
     await user.click(screen.getByRole("combobox", { name: "切换部署环境" }));
     await user.click(await screen.findByRole("option", { name: /生产环境/ }));
     expect(await screen.findByText("prod-pod-0")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "收起 Pod 实例" })).toBeTruthy();
+  });
+
+  it("同环境同 default slug 仅更换 deployment.id 时亦重置折叠与筛选，且兼容加载期空列表切至真实 id", async () => {
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const user = userEvent.setup();
+    const makeDep = (id: string) =>
+      create(ApplicationDeploymentSchema, {
+        id, workspaceId: "w1", applicationId: "a1", environmentId: "env-prod", environmentSlug: "prod",
+        clusterId: "c1", clusterName: "cluster-a", slug: "default", name: "默认部署",
+        observedState: "RUNNING", desiredReplicas: 1, readyReplicas: 1, servingReleaseId: "rel-1",
+      });
+    const base: Record<string, Handler> = {
+      ...baseHandlers("RUNNING", { desiredReplicas: 1, readyReplicas: 1 }),
+      GetSession: () =>
+        create(GetSessionResponseSchema, {
+          csrfToken: "csrf",
+          user: { id: "user-current", username: "current", status: "ACTIVE", instanceAdmin: false, authVersion: 1n },
+        }),
+      GetApplication: () =>
+        create(GetApplicationResponseSchema, {
+          application: {
+            id: "a1", workspaceId: "w1", name: "a1", status: "ACTIVE", revision: 3n,
+            capabilities: ["application:read", "deployment:read", "runtime:read", "logs:read"],
+          },
+        }),
+      ListApplicationEnvironments: () =>
+        create(ListApplicationEnvironmentsResponseSchema, {
+          environments: [
+            { environmentId: "env-prod", environmentSlug: "prod", environmentName: "生产环境", status: "ACTIVE", isDefault: true },
+          ],
+        }),
+      ListRuntimePods: () => create(ListRuntimePodsResponseSchema, { pods: [makePod("same-pod-0", { podIp: "10.42.1.1" })] }),
+    };
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    client.setQueryData(
+      sessionOptions.queryKey,
+      create(GetSessionResponseSchema, {
+        csrfToken: "csrf",
+        user: { id: "user-current", username: "current", status: "ACTIVE", instanceAdmin: false, authVersion: 1n },
+      }),
+    );
+    let currentDeps = [] as ReturnType<typeof makeDep>[];
+    let deployListCalls = 0;
+    vi.spyOn(platform.transport, "unary").mockImplementation(async (method, _s, _t, _h, message) => {
+      const handler =
+        method.name === "ListApplicationDeployments"
+          ? () => {
+              deployListCalls += 1;
+              return create(ListApplicationDeploymentsResponseSchema, { deployments: currentDeps });
+            }
+          : base[method.name];
+      if (!handler) throw new Error(`测试未处理方法 ${method.name}`);
+      return {
+        stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(),
+        message: create(method.output, handler(message as unknown as Message) as never),
+      };
+    });
+    const instance = createRouter({
+      routeTree: router.options.routeTree,
+      history: createMemoryHistory({ initialEntries: ["/w/w1/apps/a1/deployments"] }),
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={instance} />
+      </QueryClientProvider>,
+    );
+
+    // Loading/empty deployments list renders virtual default row first, then resolves to real dep-1.
+    expect(await screen.findByText("same-pod-0")).toBeTruthy();
+    const initialCalls = deployListCalls;
+    currentDeps = [makeDep("dep-1")];
+    await invalidateMethods(client, ["ListApplicationDeployments"]);
+    await waitFor(() => expect(deployListCalls).toBeGreaterThan(initialCalls));
+    const deployTable = screen.getByRole("table", { name: "部署列表" });
+    await waitFor(() => expect(within(deployTable).getAllByText("cluster-a").length).toBeGreaterThan(0));
+    expect(screen.getByRole("button", { name: "收起 Pod 实例" })).toBeTruthy();
+
+    // Filter & collapse dep-1.
+    const searchBox = screen.getByRole("searchbox", { name: "筛选 Pod 名称或 IP" });
+    await user.type(searchBox, "same-pod");
+    await user.click(screen.getByRole("button", { name: "收起 Pod 实例" }));
+    expect(screen.queryByRole("table", { name: "运行实例列表" })).toBeNull();
+
+    // Same env, same slug "default", new id dep-2 => auto-expands and clears filter.
+    const beforeRebuildCalls = deployListCalls;
+    currentDeps = [makeDep("dep-2")];
+    await invalidateMethods(client, ["ListApplicationDeployments"]);
+    await waitFor(() => expect(deployListCalls).toBeGreaterThan(beforeRebuildCalls));
+    expect(await screen.findByText("same-pod-0")).toBeTruthy();
+    expect(screen.getByRole("searchbox", { name: "筛选 Pod 名称或 IP" })).toHaveProperty("value", "");
     expect(screen.getByRole("button", { name: "收起 Pod 实例" })).toBeTruthy();
   });
 

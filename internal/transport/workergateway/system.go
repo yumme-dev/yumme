@@ -48,9 +48,6 @@ func isDNS1123Subdomain(s string) bool {
 			return false
 		}
 		labelLen++
-		if labelLen > 63 {
-			return false
-		}
 		prev = c
 	}
 	return labelLen > 0 && prev != '-'

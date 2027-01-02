@@ -57,8 +57,9 @@ func TestIsDNS1123Subdomain(t *testing.T) {
 		{name: "leading dot", in: ".foo", want: false},
 		{name: "trailing dot", in: "foo.", want: false},
 		{name: "uppercase", in: "Foo-bar", want: false},
-		{name: "over 253 bytes", in: strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 63), want: false},
-		{name: "label over 63 bytes", in: strings.Repeat("a", 64), want: false},
+		{name: "over 253 bytes", in: strings.Repeat("a", 254), want: false},
+		{name: "exact 253 bytes", in: strings.Repeat("a", 253), want: true},
+		{name: "64-char single label accepted", in: strings.Repeat("a", 64), want: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

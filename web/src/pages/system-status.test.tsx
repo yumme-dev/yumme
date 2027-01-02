@@ -739,6 +739,109 @@ describe("全局管理 · 系统组件只读观测与日志", () => {
     expect(await screen.findByRole("option", { name: /rolling-init-3.*Init:CrashLoopBackOff/ })).toBeTruthy();
   });
 
+  it("隔离空 workloadName 孤儿 Pod 与 UID 失配 DS/STS，且截断空页不显示「未发现平台系统组件」", async () => {
+    const user = userEvent.setup();
+    mountSystemPage({
+      ListSystemComponents: () => ({
+        observedAt: "2026-12-30T13:04:00Z",
+        components: [
+          // Healthy Deployment foo + orphan RS pod with label app=foo (empty workloadName).
+          {
+            uid: "foo-ok", namespace: "yumme-system", name: "foo", podName: "foo-1",
+            container: "c", image: "img:1", phase: "Running", ready: true, restarts: 0,
+            workloadKind: "Deployment", workloadName: "foo", readyReplicas: 1, desiredReplicas: 1,
+            cpuUsageMilli: 10n,
+          },
+          {
+            uid: "foo-orphan", namespace: "yumme-system", name: "foo", podName: "foo-canary-orphan-1",
+            container: "c", image: "img:2", phase: "Running", ready: false, restarts: 0,
+            workloadKind: "Deployment", workloadName: "",
+            cpuUsageMilli: 99n,
+          },
+          // Verified DS + UID-mismatched old DS (same workloadName, no replica counts).
+          {
+            uid: "ds-new", namespace: "yumme-system", name: "yumme-buildkit", podName: "bk-new-1",
+            container: "bk", image: "bk:2", phase: "Running", ready: true, restarts: 0,
+            workloadKind: "DaemonSet", workloadName: "yumme-buildkit", readyReplicas: 2, desiredReplicas: 2,
+          },
+          {
+            uid: "ds-old", namespace: "yumme-system", name: "yumme-buildkit", podName: "bk-old-1",
+            container: "bk", image: "bk:1", phase: "Running", ready: true, restarts: 0,
+            workloadKind: "DaemonSet", workloadName: "yumme-buildkit",
+          },
+          // Standalone ContainerCreating + 3/2 with 3 real ready pods + complementary network IO.
+          {
+            uid: "cc-1", namespace: "yumme-system", name: "init-cc", podName: "init-cc-1",
+            container: "c", image: "img:1", phase: "ContainerCreating", ready: false, restarts: 0,
+            workloadKind: "Deployment", workloadName: "init-cc", readyReplicas: 0, desiredReplicas: 1,
+          },
+          {
+            uid: "s-1", namespace: "yumme-system", name: "net-comp", podName: "net-comp-1",
+            container: "c", image: "img:1", phase: "Running", ready: true, restarts: 0,
+            workloadKind: "Deployment", workloadName: "net-comp", readyReplicas: 3, desiredReplicas: 2,
+            networkRxBytesPerSec: 0n,
+          },
+          {
+            uid: "s-2", namespace: "yumme-system", name: "net-comp", podName: "net-comp-2",
+            container: "c", image: "img:1", phase: "Running", ready: true, restarts: 0,
+            workloadKind: "Deployment", workloadName: "net-comp", readyReplicas: 3, desiredReplicas: 2,
+            networkTxBytesPerSec: 512n,
+          },
+          {
+            uid: "s-3", namespace: "yumme-system", name: "net-comp", podName: "net-comp-3",
+            container: "c", image: "img:1", phase: "Running", ready: true, restarts: 0,
+            workloadKind: "Deployment", workloadName: "net-comp", readyReplicas: 3, desiredReplicas: 2,
+          },
+        ],
+      }),
+      CheckPlatformUpgrade: () => ({
+        currentVersion: "v0.4.0", currentCommit: "1a2b3c4d", latestVersion: "v0.4.0",
+        releaseUrl: "", publishedAt: "", upgradeAvailable: false, checkDisabled: false,
+        checkError: "", imagePrefix: "ghcr.io/yumme-dev", workerReady: true, workerReason: "",
+      }),
+    });
+
+    const table = await screen.findByRole("table", { name: "系统组件运行状态列表" });
+    // 1 header + 6 distinct rows (foo, foo-orphan, bk-new, bk-old, init-cc, net-comp).
+    expect(within(table).getAllByRole("row")).toHaveLength(7);
+
+    const fooRows = within(table).getAllByText("foo").map((el) => el.closest("tr")!);
+    expect(fooRows).toHaveLength(2);
+    expect(within(fooRows[0]!).getByText("1/1")).toBeTruthy();
+    expect(within(fooRows[0]!).getByText("10m")).toBeTruthy();
+    expect(within(fooRows[1]!).getByText("99m")).toBeTruthy();
+    expect(within(fooRows[1]!).queryByText("1/1")).toBeNull();
+
+    const bkRows = within(table).getAllByText("yumme-buildkit").map((el) => el.closest("tr")!);
+    expect(bkRows).toHaveLength(2);
+    expect(within(bkRows[0]!).getByText("2/2")).toBeTruthy();
+    expect(within(bkRows[1]!).queryByText("2/2")).toBeNull();
+
+    const ccRow = within(table).getByText("init-cc").closest("tr")!;
+    expect(within(ccRow).getByText("启动中").parentElement!.className).toContain("text-warning");
+
+    const netRow = within(table).getByText("net-comp").closest("tr")!;
+    expect(within(netRow).getByText("就绪").parentElement!.className).toContain("text-success");
+    expect(within(netRow).getByText("RX 1/3 · TX 1/3")).toBeTruthy();
+    expect(within(netRow).getByText("↓0B ↑512B/s")).toBeTruthy();
+    await user.hover(within(netRow).getByText("↓0B ↑512B/s"));
+    const tip = await screen.findByRole("tooltip");
+    expect(tip.textContent).toContain("RX 1/3 · TX 1/3");
+
+    // Truncated empty page must render truncation warning instead of "未发现平台系统组件".
+    cleanup();
+    mountSystemPage({
+      ListSystemComponents: () => ({ observedAt: "2026-12-30T13:04:00Z", components: [], truncated: true }),
+      CheckPlatformUpgrade: () => ({
+        currentVersion: "v0.4.0", currentCommit: "1a2b3c4d", latestVersion: "v0.4.0",
+        releaseUrl: "", publishedAt: "", upgradeAvailable: false, checkDisabled: false,
+        checkError: "", imagePrefix: "ghcr.io/yumme-dev", workerReady: true, workerReason: "",
+      }),
+    });
+    expect(await screen.findByText(/系统组件 Pod 列表已被截断/)).toBeTruthy();
+    expect(screen.queryByText("未发现平台系统组件")).toBeNull();
+  });
+
   it("紧凑数值格式化函数正确处理缺失值、真实零与单位进位", () => {
     expect(formatCompactCpuMilli(undefined)).toBe("—");
     expect(formatCompactCpuMilli(0n)).toBe("0m");

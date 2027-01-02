@@ -387,24 +387,47 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 			comp.DiskReadBytesPerSec == nil
 	})
 
-	// Stale metrics stored in Redis relay snapshot are pruned on replica B read path.
+	// Stale and far-future metrics stored in Redis relay snapshot are pruned on replica B read path,
+	// while slight future (+5s) metrics are preserved and the original struct is never mutated.
 	staleCPU := int64(42)
-	pair.a.gateway.relay.storeSnapshot(syscompSnapshotKey(pair.clusterID), &platformv1.SystemComponentsReport{
-		Components: []*platformv1.SystemComponent{{
-			Uid: "u-stale", Namespace: "kube-system", Name: "traefik", PodName: "traefik-stale",
-			WorkloadKind: "Deployment", WorkloadName: "traefik",
-			CpuUsageMilli:      &staleCPU,
-			MetricsCollectedAt: time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339),
-		}},
-	}, time.Now().UTC())
+	freshFutureTS := time.Now().UTC().Add(5 * time.Second).Format(time.RFC3339)
+	farFutureTS := time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339)
+	origReport := &platformv1.SystemComponentsReport{
+		Components: []*platformv1.SystemComponent{
+			{
+				Uid: "u-slight", Namespace: "kube-system", Name: "traefik", PodName: "traefik-slight",
+				WorkloadKind: "Deployment", WorkloadName: "traefik",
+				CpuUsageMilli:      &staleCPU,
+				MetricsCollectedAt: freshFutureTS,
+			},
+			{
+				Uid: "u-far", Namespace: "kube-system", Name: "traefik", PodName: "traefik-far",
+				WorkloadKind: "Deployment", WorkloadName: "traefik",
+				CpuUsageMilli:      &staleCPU,
+				MetricsCollectedAt: farFutureTS,
+			},
+			{
+				Uid: "u-stale", Namespace: "kube-system", Name: "traefik", PodName: "traefik-stale",
+				WorkloadKind: "Deployment", WorkloadName: "traefik",
+				CpuUsageMilli:      &staleCPU,
+				MetricsCollectedAt: time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339),
+			},
+		},
+	}
+	pair.a.gateway.relay.storeSnapshot(syscompSnapshotKey(pair.clusterID), origReport, time.Now().UTC())
 	waitUntil(t, func() bool {
 		value, _ := pair.b.gateway.SystemComponents(pair.clusterID)
-		if value == nil || len(value.GetComponents()) != 1 {
+		if value == nil || len(value.GetComponents()) != 3 {
 			return false
 		}
-		comp := value.GetComponents()[0]
-		return comp.GetPodName() == "traefik-stale" && comp.CpuUsageMilli == nil && comp.MetricsCollectedAt == ""
+		slight, far, stale := value.GetComponents()[0], value.GetComponents()[1], value.GetComponents()[2]
+		return slight.GetPodName() == "traefik-slight" && slight.GetCpuUsageMilli() == 42 && slight.MetricsCollectedAt == freshFutureTS &&
+			far.GetPodName() == "traefik-far" && far.CpuUsageMilli == nil && far.MetricsCollectedAt == "" &&
+			stale.GetPodName() == "traefik-stale" && stale.CpuUsageMilli == nil && stale.MetricsCollectedAt == ""
 	})
+	if origReport.Components[1].CpuUsageMilli == nil || origReport.Components[2].CpuUsageMilli == nil {
+		t.Fatal("original cached snapshot struct must not be mutated in place")
+	}
 
 	// From here on the fake worker answers control-plane requests.
 	go serveRelayWorker(stream)
