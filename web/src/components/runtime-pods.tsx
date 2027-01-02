@@ -862,7 +862,7 @@ function DeploymentRowGroup({
       {expanded && (
         <TableRow className="hover:bg-transparent">
           <TableCell colSpan={8} className="min-w-0 bg-surface-subtle/30 p-0">
-            <div className="min-w-0 border-l-2 border-l-primary/70 p-3 sm:p-4">
+            <div className="w-0 min-w-full border-l-2 border-l-primary/70 p-3 sm:p-4">
               {children}
             </div>
           </TableCell>

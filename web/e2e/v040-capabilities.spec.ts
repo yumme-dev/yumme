@@ -349,12 +349,15 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
   const podGeo = await page.evaluate(() => {
     const deploy = document.querySelector('table[aria-label="部署列表"]');
     const pods = document.querySelector('table[aria-label="运行实例列表"]');
-    const deployHeader = Array.from(deploy?.querySelectorAll("thead th") ?? []).at(-1);
+    const deployHeader = Array.from(deploy?.querySelectorAll(":scope > thead > tr > th") ?? []).at(-1);
     const deployScroller = deploy?.parentElement;
     const actionHeaderRect = deployHeader?.getBoundingClientRect();
     const scrollerRect = deployScroller?.getBoundingClientRect();
-    const podRow = pods?.querySelector("tbody tr");
-    const buttons = Array.from(podRow?.querySelectorAll("td:last-child button") ?? []);
+    const deployRect = deploy?.getBoundingClientRect();
+    const podRect = pods?.getBoundingClientRect();
+    const podRow = pods?.querySelector(":scope > tbody > tr");
+    const lastCell = podRow?.querySelector(":scope > td:last-child");
+    const buttons = Array.from(lastCell?.querySelectorAll("button") ?? []);
     const centers = buttons.map((btn) => {
       const r = btn.getBoundingClientRect();
       return Math.round(r.top + r.height / 2);
@@ -364,9 +367,19 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
       actionHeaderVisible: Boolean(actionHeaderRect && scrollerRect && actionHeaderRect.right <= scrollerRect.right + 1),
       buttonCount: buttons.length,
       maxVerticalSpread: maxSpread,
+      deployTableWidth: deployRect ? Math.round(deployRect.width) : 0,
+      scrollerWidth: scrollerRect ? Math.round(scrollerRect.width) : 0,
+      scrollerScrollWidth: deployScroller ? deployScroller.scrollWidth : 0,
+      podTableWidth: podRect ? Math.round(podRect.width) : 0,
+      actionHeaderRight: actionHeaderRect ? Math.round(actionHeaderRect.right) : 0,
+      scrollerRight: scrollerRect ? Math.round(scrollerRect.right) : 0,
+      colWidths: Array.from(deploy?.querySelectorAll(":scope > thead > tr > th") ?? []).map((th) => ({
+        text: th.textContent?.trim(),
+        w: Math.round(th.getBoundingClientRect().width),
+      })),
     };
   });
-  expect(podGeo.actionHeaderVisible).toBe(true);
-  expect(podGeo.buttonCount).toBeGreaterThanOrEqual(4);
-  expect(podGeo.maxVerticalSpread).toBeLessThanOrEqual(6);
+  expect(podGeo.actionHeaderVisible, JSON.stringify(podGeo)).toBe(true);
+  expect(podGeo.buttonCount, JSON.stringify(podGeo)).toBeGreaterThanOrEqual(4);
+  expect(podGeo.maxVerticalSpread, JSON.stringify(podGeo)).toBeLessThanOrEqual(6);
 });
