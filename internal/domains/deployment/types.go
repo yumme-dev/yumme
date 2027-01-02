@@ -63,10 +63,11 @@ var (
 	// 不符、目标被拒、凭据版本不存在），与暂态的 ErrVerification（仓库暂不可用
 	// 等网络错误）区分：自动发布据此把候选记成终态关停，手动发布统一按不可
 	// 受理呈现（transport 与 ErrVerification 同映射）。
-	ErrArtifactInvalid  = errors.New("发布产物或其冻结凭据已永久不可用")
-	ErrStaleObservation = errors.New("运行观察已被新操作取代")
-	ErrSequence         = errors.New("运行观察序号不连续或内容冲突")
-	ErrNoPending        = errors.New("没有可领取的运行操作")
+	ErrArtifactInvalid    = errors.New("发布产物或其冻结凭据已永久不可用")
+	ErrStaleObservation   = errors.New("运行观察已被新操作取代")
+	ErrSequence           = errors.New("运行观察序号不连续或内容冲突")
+	ErrNoPending          = errors.New("没有可领取的运行操作")
+	ErrPostCommitLogWrite = errors.New("部署观察状态已提交但日志写入失败")
 )
 
 // SequenceConflictError wraps ErrSequence with the next sequence expected by

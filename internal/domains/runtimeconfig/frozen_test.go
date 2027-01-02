@@ -586,3 +586,96 @@ func TestFreezeRejectsCombinedSecretBudget(t *testing.T) {
 		t.Fatalf("expected combined Secret budget error: %v", err)
 	}
 }
+
+func TestFreezeAndCopyEnforceFullDispatchPayloadBudget(t *testing.T) {
+	s, db, p, shared := setupFrozen(t)
+	ctx := context.Background()
+	part := strings.Repeat("a", 8<<10)
+	cmd := make([]string, 63)
+	args := make([]string, 128)
+	for i := range cmd {
+		cmd[i] = part
+	}
+	for i := range args {
+		args[i] = part
+	}
+	input := runtimeconfig.DefaultInput()
+	input.Type = runtimeconfig.TypeWorker
+	input.Port = 0
+	input.Probe = runtimeconfig.Probe{}
+	input.Domains = nil
+	input.ExtraPorts = nil
+	input.Confirmed = true
+	input.Command = cmd
+	input.Args = args
+	input.PreDeployHook = &runtimeconfig.PreDeployHook{Command: cmd, Args: args, TimeoutSeconds: 300}
+	input.Files = []runtimeconfig.FileInput{{Path: "/app/blob", Content: strings.Repeat("f", 800<<10)}}
+	if _, _, err := s.SaveForSlot(ctx, p, "201", "301", "", "default", input); err != nil {
+		t.Fatalf("save oversize worker config: %v", err)
+	}
+	for i := 0; i < 5; i++ {
+		val := strings.Repeat("v", 60<<10)
+		if _, err := shared.Upsert(ctx, p, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeInstance, Name: fmt.Sprintf("SHARED_%d", i), Value: &val}); err != nil {
+			t.Fatalf("upsert shared var %d: %v", i, err)
+		}
+	}
+	insertRelease(t, db, "1", 1)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := s.ResolveAndFreeze(tx, "1", "201", "301", "", "default", 1)
+		return err
+	})
+	if !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("expected ResolveAndFreeze to reject oversized dispatch payload: %v", err)
+	}
+
+	// Verify a near-boundary valid config succeeds and CopyFrozenReleaseEnv
+	// also enforces ValidateMaterialized (including target domains).
+	near := input
+	near.ExpectedRevision = 1
+	near.PreDeployHook = &runtimeconfig.PreDeployHook{Command: cmd[:16], Args: args[:32], TimeoutSeconds: 300}
+	if _, _, err := s.SaveForSlot(ctx, p, "201", "301", "", "default", near); err != nil {
+		t.Fatalf("save near-boundary config: %v", err)
+	}
+	insertRelease(t, db, "2", 2)
+	freezeRelease(t, s, db, "2", 2)
+	insertRelease(t, db, "3", 2)
+	if err := db.Transaction(func(tx *gorm.DB) error { return s.CopyFrozenReleaseEnv(tx, "2", "3") }); err != nil {
+		t.Fatalf("expected valid CopyFrozenReleaseEnv to succeed: %v", err)
+	}
+	// Push revision 2 strictly below the cap only before huge domain list:
+	// fill a fresh release whose command+args+file+vars leave very little room,
+	// then give target a domain list that crosses MaxDispatchPayloadBytes.
+	tight := runtimeconfig.DefaultInput()
+	tight.Type = runtimeconfig.TypeWorker
+	tight.Port = 0
+	tight.Probe = runtimeconfig.Probe{}
+	tight.Domains = nil
+	tight.ExtraPorts = nil
+	tight.Confirmed = true
+	tight.ExpectedRevision = 2
+	tight.Command = cmd
+	tight.Args = args
+	tight.PreDeployHook = &runtimeconfig.PreDeployHook{Command: cmd[:56], Args: args[:24], TimeoutSeconds: 300}
+	tight.Files = []runtimeconfig.FileInput{{Path: "/app/blob", Content: strings.Repeat("f", 800<<10)}}
+	if _, _, err := s.SaveForSlot(ctx, p, "201", "301", "", "default", tight); err != nil {
+		t.Fatalf("save tight config: %v", err)
+	}
+	insertRelease(t, db, "4", 3)
+	frozen4 := freezeRelease(t, s, db, "4", 3)
+	slack := runtimeconfig.MaxDispatchPayloadBytes - runtimeconfig.EstimatedMaterializedDispatchBytes(frozen4)
+	if slack < 0 {
+		t.Fatalf("expected slack >= 0, got %d", slack)
+	}
+	hugeDomains := make([]string, 0, (slack/200)+20)
+	for i := 0; i < cap(hugeDomains); i++ {
+		hugeDomains = append(hugeDomains, fmt.Sprintf("d%d-%s.example.com", i, strings.Repeat("x", 180)))
+	}
+	domainsJSON, _ := json.Marshal(hugeDomains)
+	insertRelease(t, db, "5", 3)
+	if err := db.Exec("UPDATE application_releases SET domains = ?::jsonb WHERE id = '5'", string(domainsJSON)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error { return s.CopyFrozenReleaseEnv(tx, "4", "5") }); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("expected CopyFrozenReleaseEnv to reject oversize target domains: %v", err)
+	}
+}

@@ -201,6 +201,8 @@ func (g *Gateway) reject(s *session, channel, id string, seq int64, err error) e
 		if errors.As(err, &seqErr) {
 			expectedNext = seqErr.ExpectedNextSeq
 		}
+	} else if errors.Is(err, deployment.ErrPostCommitLogWrite) {
+		code = "RETRY_LATER"
 	}
 	return g.enqueue(s, &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_Rejection{Rejection: &platformv1.WorkerRejection{Channel: channel, ExecutionId: id, Seq: seq, Code: code, ExpectedNextSeq: expectedNext}}})
 }
@@ -342,7 +344,12 @@ func (g *Gateway) sendDeployment(ctx context.Context, s *session, value deployme
 	}
 	envelope := &platformv1.ControlEnvelope{Payload: &platformv1.ControlEnvelope_DeploymentCommand{DeploymentCommand: message}}
 	if proto.Size(envelope) > workerprotocol.MaxStreamMessageBytes {
-		zap.L().Warn("deployment command exceeds worker stream budget", zap.Int("bytes", proto.Size(envelope)))
+		zap.L().Warn("deployment command exceeds worker stream budget", zap.Int("bytes", proto.Size(envelope)), zap.String("operation_id", value.OperationID), zap.Int64("generation", value.Generation), zap.String("action", value.Action))
+		if g.config.Deployments != nil && value.Action != deployment.Reconcile && value.OperationID != "" {
+			if failErr := g.config.Deployments.FailOversizeDispatch(ctx, deploymentIdentity(s.identity, s.certificate), value.OperationID, value.Generation); failErr != nil {
+				zap.L().Warn("failed to mark oversize deployment dispatch as failed", zap.String("operation_id", value.OperationID), zap.Error(failErr))
+			}
+		}
 		return workerprotocol.ErrProtocol
 	}
 	return g.enqueue(s, envelope)
