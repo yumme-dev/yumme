@@ -726,7 +726,7 @@ describe("全局管理 · 系统组件只读观测与日志", () => {
       expect(within(row).getByText("启动中").parentElement!.className, name).toContain("text-warning");
     }
     const pullRow = within(table).getByText("bad-pull").closest("tr")!;
-    expect(within(pullRow).getByText("Init:ImagePullBackOff").parentElement!.className).toContain("text-destructive");
+    expect(within(pullRow).getByText("异常").parentElement!.className).toContain("text-destructive");
 
     const rollRow = within(table).getByText("rolling-init").closest("tr")!;
     expect(within(rollRow).getByText("部分就绪").parentElement!.className).toContain("text-warning");
