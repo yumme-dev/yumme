@@ -95,7 +95,7 @@ export function PlatformPage({
     { to: "/platform/registries", label: "输出仓库", icon: Container, active: activeKey === "registries" },
     { to: "/platform/environments", label: "环境与集群", icon: Layers, active: activeKey === "environments" },
     { to: "/platform/variables", label: "共享变量", icon: Braces, active: activeKey === "variables" },
-    { to: "/platform/storage", label: "备份存储", icon: Database, active: activeKey === "storage" },
+    { to: "/platform/storage", label: "对象存储", icon: Database, active: activeKey === "storage" },
     { to: "/platform/notifications", label: "通知中心", icon: Bell, active: activeKey === "notifications" },
     { to: "/platform/api-docs", label: "API 文档", icon: BookOpen, active: activeKey === "api-docs" },
     { to: "/platform/templates", label: "应用模板", icon: Blocks, active: activeKey === "templates" },

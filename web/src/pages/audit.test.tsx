@@ -83,6 +83,11 @@ describe("audit status mappings", () => {
     expect(auditObjectTypeLabel("runtime_pod")).toBe("运行实例");
     expect(auditObjectTypeLabel("database_backup")).toBe("数据库备份");
     expect(auditObjectTypeLabel("environment")).toBe("运行环境");
+    expect(auditActionLabel("storage.target.create")).toBe("创建对象存储");
+    expect(auditActionLabel("storage.target.update")).toBe("更新对象存储");
+    expect(auditActionLabel("storage.target.delete")).toBe("删除对象存储");
+    expect(auditActionLabel("storage.target.test")).toBe("测试对象存储");
+    expect(auditObjectTypeLabel("storage_target")).toBe("对象存储");
   });
 
   it("unifies APP template category label with templates.tsx", () => {

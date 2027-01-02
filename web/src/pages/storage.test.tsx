@@ -162,10 +162,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("备份存储目标页面", () => {
-  it("内置系统存储单独展示只读卡片，不带编辑与删除入口", async () => {
+describe("对象存储页面", () => {
+  it("渲染对象存储标题且内置系统存储单独展示只读卡片，不带编辑与删除入口", async () => {
     transport();
     mountPage();
+    expect(await screen.findByRole("heading", { level: 1, name: "对象存储" })).toBeTruthy();
+    expect(screen.queryByText(/备份存储/)).toBeNull();
     const card = await screen.findByRole("region", { name: "系统内置存储" });
     expect(within(card).getByText("系统内置（只读）")).toBeTruthy();
     expect(within(card).getByText("平台维护")).toBeTruthy();
