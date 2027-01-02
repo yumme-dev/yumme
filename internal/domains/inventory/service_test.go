@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/enrollment"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/testkit"
 	"github.com/yumme-dev/yumme/internal/lib/authscope"
@@ -387,5 +388,55 @@ func TestClusterHasActiveCertificate(t *testing.T) {
 	got, err = env.service.GetCluster(ctx, env.root, cluster.ID)
 	if err != nil || got.HasActiveCertificate || got.HasUnrevokedCertificate || got.CertificateExpired || got.CertificateNotYetValid {
 		t.Fatalf("expected revoked cert to clear all cert flags, got %+v err=%v", got, err)
+	}
+}
+
+func TestClusterCertificateBoundaryClock(t *testing.T) {
+	env := setup(t)
+	ctx := context.Background()
+	cluster, err := env.service.CreateCluster(ctx, env.root, ClusterInput{Name: "clock-cluster", WorkerID: "worker-clock", Capacity: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notBefore := time.Date(2027, 1, 10, 12, 0, 0, 0, time.UTC)
+	notAfter := notBefore.Add(24 * time.Hour)
+	if err := env.db.Exec("INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES (902,'a902',?,?,?,?,?)",
+		cluster.ID, cluster.WorkerID, strings.Repeat("b", 64), notBefore, notAfter).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Just before not_before -> not yet valid.
+	states, err := enrollment.ClusterCertificateStates(env.db, []string{cluster.ID}, notBefore.Add(-time.Nanosecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := states[cluster.ID]; !st.HasUnrevoked || st.HasValid || st.Expired || !st.NotYetValid {
+		t.Fatalf("before not_before: got %+v", st)
+	}
+	// Exactly at not_before -> valid (closed left bound).
+	states, err = enrollment.ClusterCertificateStates(env.db, []string{cluster.ID}, notBefore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := states[cluster.ID]; !st.HasUnrevoked || !st.HasValid || st.Expired || st.NotYetValid {
+		t.Fatalf("at not_before: got %+v", st)
+	}
+	// Exactly at not_after -> expired (open right bound).
+	states, err = enrollment.ClusterCertificateStates(env.db, []string{cluster.ID}, notAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := states[cluster.ID]; !st.HasUnrevoked || st.HasValid || !st.Expired || st.NotYetValid {
+		t.Fatalf("at not_after: got %+v", st)
+	}
+	// After revocation, no flags remain set even inside [not_before, not_after).
+	if err := env.db.Exec("UPDATE worker_certificates SET revoked_at=? WHERE serial='a902'", notBefore.Add(time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	states, err = enrollment.ClusterCertificateStates(env.db, []string{cluster.ID}, notBefore.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := states[cluster.ID]; st.HasUnrevoked || st.HasValid || st.Expired || st.NotYetValid {
+		t.Fatalf("after revoke: got %+v", st)
 	}
 }

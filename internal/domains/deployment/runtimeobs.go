@@ -9,6 +9,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
 	"github.com/yumme-dev/yumme/internal/domains/workspace"
+	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
@@ -461,7 +462,7 @@ func (s *Service) ListRuntimeEventsForSlot(ctx context.Context, p authorization.
 // Job identity for one deployment operation. Raw hook logs never persist in
 // the database; callers read them on demand from the cluster worker.
 func (s *Service) ResolveDeploymentHookLogTarget(ctx context.Context, p authorization.Principal, ws, app, operationID string) (HookLogTarget, error) {
-	if operationID == "" {
+	if !store.ValidID(operationID) {
 		return HookLogTarget{}, authorization.ErrInvalid
 	}
 	var target HookLogTarget

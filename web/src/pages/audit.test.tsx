@@ -120,7 +120,7 @@ describe("AuditEvents", () => {
     });
 
     await user.click(screen.getByRole("combobox", { name: "按结果筛选" }));
-    await user.click(await screen.findByRole("option", { name: "已拒绝" }));
+    await user.click(await screen.findByRole("option", { name: "已拒绝（DENIED）" }));
     await waitFor(() => {
       expect(calls.at(-1)).toMatchObject({
         actor: "root",

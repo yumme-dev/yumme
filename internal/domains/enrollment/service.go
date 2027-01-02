@@ -69,12 +69,12 @@ func (s *Service) CreateClusterRegistration(ctx context.Context, principal autho
 		if cluster.Status != "ACTIVE" {
 			return ErrRegistration
 		}
-		var count int64
-		if err := tx.Model(&certificateRecord{}).Where("cluster_id = ? AND revoked_at IS NULL", clusterID).Count(&count).Error; err != nil {
+		states, err := ClusterCertificateStates(tx, []string{clusterID}, s.now())
+		if err != nil {
 			return err
 		}
-		if count != 0 {
-			return fmt.Errorf("%w: 该集群已接入并持有有效节点证书，如需重新签发请先吊销现有证书或停用后重新启用", authorization.ErrConflict)
+		if states[clusterID].HasUnrevoked {
+			return fmt.Errorf("%w: 该集群仍持有未吊销的节点证书，如需重新签发请先吊销现有证书或停用后重新启用", authorization.ErrConflict)
 		}
 		now := s.now()
 		// Replacing a token revokes every outstanding one for the cluster first.

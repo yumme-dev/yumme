@@ -213,6 +213,8 @@ func TestListAuditEventsFiltered(t *testing.T) {
 		{ID: "707", WorkspaceID: &space, Action: "tunnel.closed", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "DISCONNECTED", TraceID: "trace-t3", CreatedAt: at},
 		{ID: "708", WorkspaceID: &space, Action: "tunnel.closed", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "ERROR", TraceID: "trace-t4", CreatedAt: at},
 		{ID: "709", WorkspaceID: &space, Action: "application.deployment.failed", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "FAILED", TraceID: "trace-t5", CreatedAt: at},
+		{ID: "710", WorkspaceID: &space, Action: "tunnel.closed", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "NOT_FOUND", TraceID: "trace-t6", CreatedAt: at},
+		{ID: "711", WorkspaceID: &space, Action: "tunnel.closed", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "NOT_FOUND", TraceID: "trace-t7", CreatedAt: at.Add(-time.Minute)},
 	}
 	for _, row := range extra {
 		if err := db.Create(row).Error; err != nil {
@@ -233,6 +235,15 @@ func TestListAuditEventsFiltered(t *testing.T) {
 		if err != nil || len(got.Events) != 1 || got.Events[0].ID != tc.wantID {
 			t.Fatalf("result=%s got %#v, %v", tc.result, got, err)
 		}
+	}
+	// Verify pagination over exact tunnel close reason (NOT_FOUND).
+	page1, err := service.ListFiltered(ctx, root, audit.ListFilter{Result: "NOT_FOUND", Limit: 1})
+	if err != nil || len(page1.Events) != 1 || page1.Events[0].ID != "710" || page1.NextCursor == "" {
+		t.Fatalf("NOT_FOUND page1 got %#v, %v", page1, err)
+	}
+	page2, err := service.ListFiltered(ctx, root, audit.ListFilter{Result: "NOT_FOUND", Cursor: page1.NextCursor, Limit: 1})
+	if err != nil || len(page2.Events) != 1 || page2.Events[0].ID != "711" || page2.NextCursor != "" {
+		t.Fatalf("NOT_FOUND page2 got %#v, %v", page2, err)
 	}
 	// SUCCESS filter must not include historical OK rows.
 	successOnly, err := service.ListFiltered(ctx, root, audit.ListFilter{Result: "SUCCESS", Limit: 10})

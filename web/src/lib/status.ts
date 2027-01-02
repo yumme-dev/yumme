@@ -315,6 +315,22 @@ export function auditResultMeta(result?: string): StatusMeta {
       return { label: "失败", tone: "danger" };
     case "ERROR":
       return { label: "错误", tone: "danger" };
+    case "NOT_FOUND":
+      return { label: "目标不存在", tone: "warning" };
+    case "FORBIDDEN":
+      return { label: "节点拒绝访问", tone: "warning" };
+    case "UNAVAILABLE":
+      return { label: "节点不可用", tone: "warning" };
+    case "RESOURCE_EXHAUSTED":
+      return { label: "节点资源耗尽", tone: "warning" };
+    case "INVALID_ARGUMENT":
+      return { label: "参数无效", tone: "warning" };
+    case "DEADLINE_EXCEEDED":
+      return { label: "连接超时", tone: "warning" };
+    case "INTERNAL":
+      return { label: "节点内部错误", tone: "danger" };
+    case "CANCELED":
+      return { label: "已取消", tone: "neutral" };
     default:
       if (result && /^DENIED_\d{3}$/.test(result)) {
         return { label: `已拒绝（${result.slice(7)}）`, tone: "warning" };

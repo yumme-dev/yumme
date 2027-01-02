@@ -149,7 +149,12 @@ export function AuditEvents({
             <SelectItem value={ALL_FILTER_VALUE}>全部结果</SelectItem>
             <SelectItem value="SUCCESS">成功</SelectItem>
             <SelectItem value="OK">成功（历史）</SelectItem>
-            <SelectItem value="DENIED">已拒绝</SelectItem>
+            <SelectItem value="DENIED">已拒绝（DENIED）</SelectItem>
+            <SelectItem value="DENIED_PORT">端口无效被拒</SelectItem>
+            <SelectItem value="DENIED_DEPLOYMENT">部署标识无效被拒</SelectItem>
+            <SelectItem value="DENIED_SCOPE">缺少权限范围被拒</SelectItem>
+            <SelectItem value="DENIED_CAPACITY">超出容量被拒</SelectItem>
+            <SelectItem value="NOT_FOUND">目标不存在</SelectItem>
             <SelectItem value="FAILED">失败</SelectItem>
             <SelectItem value="ERROR">错误</SelectItem>
             <SelectItem value="DISCONNECTED">已断开</SelectItem>

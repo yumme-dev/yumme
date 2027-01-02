@@ -351,6 +351,45 @@ func TestEnrollmentAndAuditHandlers(t *testing.T) {
 	if _, err := enrH.RevokeWorkerCertificate(ctx, connect.NewRequest(&platformv1.RevokeWorkerCertificateRequest{Serial: "deadbeef"})); err == nil {
 		t.Fatal("expected unknown cert revoke to fail")
 	}
+	// Expired and not-yet-valid unrevoked certificates conflict accurately without claiming valid.
+	for _, tc := range []struct {
+		name     string
+		id       string
+		serial   string
+		rangeSQL string
+	}{
+		{"expired", "991", "aa01", "NOW()-INTERVAL '2 day', NOW()-INTERVAL '1 minute'"},
+		{"not_yet_valid", "992", "aa02", "NOW()+INTERVAL '1 hour', NOW()+INTERVAL '2 day'"},
+	} {
+		if err := db.Exec("DELETE FROM worker_certificates WHERE cluster_id = ?", cluster.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES (?,?,?,?,?, "+tc.rangeSQL+")",
+			tc.id, tc.serial, cluster.ID, cluster.WorkerID, strings.Repeat("c", 64)).Error; err != nil {
+			t.Fatal(err)
+		}
+		_, err := enrH.CreateClusterRegistration(ctx, connect.NewRequest(&platformv1.CreateClusterRegistrationRequest{ClusterId: cluster.ID}))
+		if connect.CodeOf(err) != connect.CodeAborted || !strings.Contains(err.Error(), "未吊销") || strings.Contains(err.Error(), "有效节点证书") {
+			t.Fatalf("%s unrevoked cert registration: got (%v, code=%v)", tc.name, err, connect.CodeOf(err))
+		}
+	}
+	// Revoking allows re-issuing a registration token.
+	if _, err := enrH.RevokeWorkerCertificate(ctx, connect.NewRequest(&platformv1.RevokeWorkerCertificateRequest{Serial: "aa02"})); err != nil {
+		t.Fatalf("RevokeWorkerCertificate: %v", err)
+	}
+	if _, err := enrH.CreateClusterRegistration(ctx, connect.NewRequest(&platformv1.CreateClusterRegistrationRequest{ClusterId: cluster.ID})); err != nil {
+		t.Fatalf("expected re-issue after revoke to succeed, got %v", err)
+	}
+	// Non-ACTIVE cluster maps ErrRegistration to FailedPrecondition (never Internal).
+	if _, err := enrH.DisableCluster(ctx, connect.NewRequest(&platformv1.DisableClusterRequest{ClusterId: cluster.ID})); err != nil {
+		t.Fatalf("DisableCluster: %v", err)
+	}
+	if _, err := enrH.CreateClusterRegistration(ctx, connect.NewRequest(&platformv1.CreateClusterRegistrationRequest{ClusterId: cluster.ID})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("disabled cluster CreateClusterRegistration: got %v (code=%v), want FailedPrecondition", err, connect.CodeOf(err))
+	}
+	if _, err := enrH.EnableCluster(ctx, connect.NewRequest(&platformv1.EnableClusterRequest{ClusterId: cluster.ID})); err != nil {
+		t.Fatalf("EnableCluster: %v", err)
+	}
 
 	// AuditHandler with username resolution and metadata JSON.
 	ws := &model.Workspace{Name: "Audit WS", Slug: "audit-ws"}

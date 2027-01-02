@@ -454,7 +454,7 @@ func TestRegisterSingleUseAndAuthoritativeClusterIdentity(t *testing.T) {
 	if _, err := e.service.Register(ctx, RegisterInput{Token: token.Token, CSRPEM: request, Transport: Transport{TLS: true}}); !errors.Is(err, ErrRegistration) {
 		t.Fatalf("重复使用token: %v", err)
 	}
-	if _, err := e.service.CreateClusterRegistration(ctx, e.admin, "301"); !errors.Is(err, authorization.ErrConflict) || !strings.Contains(err.Error(), "该集群已接入并持有有效节点证书") {
+	if _, err := e.service.CreateClusterRegistration(ctx, e.admin, "301"); !errors.Is(err, authorization.ErrConflict) || !strings.Contains(err.Error(), "该集群仍持有未吊销的节点证书") {
 		t.Fatalf("已有证书重复登记: %v", err)
 	}
 	// Credential facts land in audit_events with public metadata; the

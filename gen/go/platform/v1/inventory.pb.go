@@ -22,32 +22,37 @@ const (
 )
 
 type Cluster struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	Id                   string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name                 string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	WorkerId             string                 `protobuf:"bytes,3,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
-	Status               string                 `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
-	ClusterUid           string                 `protobuf:"bytes,5,opt,name=cluster_uid,json=clusterUid,proto3" json:"cluster_uid,omitempty"`
-	Os                   string                 `protobuf:"bytes,6,opt,name=os,proto3" json:"os,omitempty"`
-	Arch                 string                 `protobuf:"bytes,7,opt,name=arch,proto3" json:"arch,omitempty"`
-	ConnectedAt          string                 `protobuf:"bytes,8,opt,name=connected_at,json=connectedAt,proto3" json:"connected_at,omitempty"`
-	LastSeen             string                 `protobuf:"bytes,9,opt,name=last_seen,json=lastSeen,proto3" json:"last_seen,omitempty"`
-	BuildReady           bool                   `protobuf:"varint,10,opt,name=build_ready,json=buildReady,proto3" json:"build_ready,omitempty"`
-	RuntimeReady         bool                   `protobuf:"varint,11,opt,name=runtime_ready,json=runtimeReady,proto3" json:"runtime_ready,omitempty"`
-	IngressReady         bool                   `protobuf:"varint,12,opt,name=ingress_ready,json=ingressReady,proto3" json:"ingress_ready,omitempty"`
-	MetricsReady         bool                   `protobuf:"varint,13,opt,name=metrics_ready,json=metricsReady,proto3" json:"metrics_ready,omitempty"`
-	ReadinessReason      string                 `protobuf:"bytes,14,opt,name=readiness_reason,json=readinessReason,proto3" json:"readiness_reason,omitempty"`
-	Capacity             int32                  `protobuf:"varint,15,opt,name=capacity,proto3" json:"capacity,omitempty"`
-	Revision             int64                  `protobuf:"varint,16,opt,name=revision,proto3" json:"revision,omitempty"`
-	ConcurrencyMode      string                 `protobuf:"bytes,17,opt,name=concurrency_mode,json=concurrencyMode,proto3" json:"concurrency_mode,omitempty"`
-	AutoCapacity         int32                  `protobuf:"varint,18,opt,name=auto_capacity,json=autoCapacity,proto3" json:"auto_capacity,omitempty"`
-	EffectiveCapacity    int32                  `protobuf:"varint,19,opt,name=effective_capacity,json=effectiveCapacity,proto3" json:"effective_capacity,omitempty"`
-	HasActiveCertificate bool                   `protobuf:"varint,20,opt,name=has_active_certificate,json=hasActiveCertificate,proto3" json:"has_active_certificate,omitempty"`
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Id                string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name              string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	WorkerId          string                 `protobuf:"bytes,3,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	Status            string                 `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
+	ClusterUid        string                 `protobuf:"bytes,5,opt,name=cluster_uid,json=clusterUid,proto3" json:"cluster_uid,omitempty"`
+	Os                string                 `protobuf:"bytes,6,opt,name=os,proto3" json:"os,omitempty"`
+	Arch              string                 `protobuf:"bytes,7,opt,name=arch,proto3" json:"arch,omitempty"`
+	ConnectedAt       string                 `protobuf:"bytes,8,opt,name=connected_at,json=connectedAt,proto3" json:"connected_at,omitempty"`
+	LastSeen          string                 `protobuf:"bytes,9,opt,name=last_seen,json=lastSeen,proto3" json:"last_seen,omitempty"`
+	BuildReady        bool                   `protobuf:"varint,10,opt,name=build_ready,json=buildReady,proto3" json:"build_ready,omitempty"`
+	RuntimeReady      bool                   `protobuf:"varint,11,opt,name=runtime_ready,json=runtimeReady,proto3" json:"runtime_ready,omitempty"`
+	IngressReady      bool                   `protobuf:"varint,12,opt,name=ingress_ready,json=ingressReady,proto3" json:"ingress_ready,omitempty"`
+	MetricsReady      bool                   `protobuf:"varint,13,opt,name=metrics_ready,json=metricsReady,proto3" json:"metrics_ready,omitempty"`
+	ReadinessReason   string                 `protobuf:"bytes,14,opt,name=readiness_reason,json=readinessReason,proto3" json:"readiness_reason,omitempty"`
+	Capacity          int32                  `protobuf:"varint,15,opt,name=capacity,proto3" json:"capacity,omitempty"`
+	Revision          int64                  `protobuf:"varint,16,opt,name=revision,proto3" json:"revision,omitempty"`
+	ConcurrencyMode   string                 `protobuf:"bytes,17,opt,name=concurrency_mode,json=concurrencyMode,proto3" json:"concurrency_mode,omitempty"`
+	AutoCapacity      int32                  `protobuf:"varint,18,opt,name=auto_capacity,json=autoCapacity,proto3" json:"auto_capacity,omitempty"`
+	EffectiveCapacity int32                  `protobuf:"varint,19,opt,name=effective_capacity,json=effectiveCapacity,proto3" json:"effective_capacity,omitempty"`
+	// True when the cluster holds an unrevoked certificate currently within
+	// the half-open validity window [not_before, not_after).
+	HasActiveCertificate bool `protobuf:"varint,20,opt,name=has_active_certificate,json=hasActiveCertificate,proto3" json:"has_active_certificate,omitempty"`
 	// True when the cluster holds an unrevoked certificate regardless of time window
 	// (blocks issuing a new registration token until revoked or disabled/re-enabled).
 	HasUnrevokedCertificate bool `protobuf:"varint,21,opt,name=has_unrevoked_certificate,json=hasUnrevokedCertificate,proto3" json:"has_unrevoked_certificate,omitempty"`
-	// True when the cluster holds an unrevoked certificate currently within [not_before, not_after].
-	CertificateExpired     bool `protobuf:"varint,22,opt,name=certificate_expired,json=certificateExpired,proto3" json:"certificate_expired,omitempty"`
+	// True when the cluster holds an unrevoked certificate with now >= not_after
+	// and no currently valid certificate.
+	CertificateExpired bool `protobuf:"varint,22,opt,name=certificate_expired,json=certificateExpired,proto3" json:"certificate_expired,omitempty"`
+	// True when the cluster holds an unrevoked certificate with now < not_before
+	// and no currently valid or expired certificate.
 	CertificateNotYetValid bool `protobuf:"varint,23,opt,name=certificate_not_yet_valid,json=certificateNotYetValid,proto3" json:"certificate_not_yet_valid,omitempty"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache

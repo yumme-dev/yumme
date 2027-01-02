@@ -21,12 +21,13 @@ export function useUser() {
   if (!user) throw new Error("需要登录后访问");
   return user;
 }
-export function useRPC<I extends DescMessage, O extends DescMessage>(method: DescMethodUnary<I, O>, input: MessageInitShape<I>, options?: { enabled?: boolean; refetchInterval?: number | false }) {
+export function useRPC<I extends DescMessage, O extends DescMessage>(method: DescMethodUnary<I, O>, input: MessageInitShape<I>, options?: { enabled?: boolean; refetchInterval?: number | false; queryKeySuffix?: readonly (string | number)[] }) {
   const user = useUser();
   const query = createQueryOptions(method, input, { transport: platform.transport });
   const scope = useContext(ScopeContext);
+  const suffix = options?.queryKeySuffix ?? [];
   return useQuery<MessageShape<O>>({
-    queryKey: ["scope", user.id, user.authVersion.toString(), scope, ...query.queryKey],
+    queryKey: ["scope", user.id, user.authVersion.toString(), scope, ...suffix, ...query.queryKey],
     queryFn: (context) => query.queryFn({ ...context, queryKey: query.queryKey }),
     structuralSharing: query.structuralSharing,
     enabled: options?.enabled,

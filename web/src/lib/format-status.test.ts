@@ -53,6 +53,14 @@ describe("格式化与状态词典工具", () => {
     expect(auditResultMeta("DENIED_SCOPE")).toMatchObject({ label: "缺少权限范围被拒", tone: "warning" });
     expect(auditResultMeta("DENIED_CAPACITY")).toMatchObject({ label: "超出容量被拒", tone: "warning" });
     expect(auditResultMeta("DENIED_503")).toMatchObject({ label: "已拒绝（503）", tone: "warning" });
+    expect(auditResultMeta("NOT_FOUND")).toMatchObject({ label: "目标不存在", tone: "warning" });
+    expect(auditResultMeta("FORBIDDEN")).toMatchObject({ label: "节点拒绝访问", tone: "warning" });
+    expect(auditResultMeta("UNAVAILABLE")).toMatchObject({ label: "节点不可用", tone: "warning" });
+    expect(auditResultMeta("RESOURCE_EXHAUSTED")).toMatchObject({ label: "节点资源耗尽", tone: "warning" });
+    expect(auditResultMeta("INVALID_ARGUMENT")).toMatchObject({ label: "参数无效", tone: "warning" });
+    expect(auditResultMeta("DEADLINE_EXCEEDED")).toMatchObject({ label: "连接超时", tone: "warning" });
+    expect(auditResultMeta("INTERNAL")).toMatchObject({ label: "节点内部错误", tone: "danger" });
+    expect(auditResultMeta("CANCELED")).toMatchObject({ label: "已取消", tone: "neutral" });
     expect(auditResultMeta("ERROR")).toMatchObject({ label: "错误", tone: "danger" });
     expect(auditResultMeta("FAILED")).toMatchObject({ label: "失败", tone: "danger" });
     // Pre-deploy hook state and error code labels.

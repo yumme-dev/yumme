@@ -137,6 +137,15 @@ func TestMCPDeploymentHookLogsTool(t *testing.T) {
 		t.Fatalf("no-hook should return available=false cleanly, got %+v err=%v", res, err)
 	}
 
+	// Invalid operation ID (non-numeric, overflow, zero) propagates as MCP tool error.
+	deps.err = authorization.ErrInvalid
+	for _, badOp := range []string{"not-a-number", "999999999999999999999999", "0"} {
+		badArgs := map[string]any{"workspaceId": "201", "applicationId": "301", "operationId": badOp, "tailLines": 50}
+		res, err = callHookLogsTool(t, scope{services: Services{Deployments: deps, RuntimeLogs: logs}}, badArgs)
+		if err != nil || !res.IsError {
+			t.Fatalf("invalid operationId %q must return tool error, got %+v err=%v", badOp, res, err)
+		}
+	}
 	// Permission denied propagates as MCP tool error.
 	deps.err = authorization.ErrDenied
 	res, err = callHookLogsTool(t, scope{services: Services{Deployments: deps, RuntimeLogs: logs}}, args)

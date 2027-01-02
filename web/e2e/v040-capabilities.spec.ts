@@ -258,6 +258,28 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
   await expect(machineTable).toBeVisible();
   await expectCleanResponsiveLayout(page);
 
+  // Verify the machine table stays reachable when scrolled to the right edge across all 4 breakpoints.
+  for (const width of [375, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(() => {
+      const scroller = document.querySelector('table[aria-label="集群节点清单"]')?.parentElement;
+      if (scroller) scroller.scrollLeft = scroller.scrollWidth;
+    });
+    const lastMachineBtn = machineTable.locator(":scope > tbody > tr").first().locator(":scope > td:last-child button").last();
+    if (await lastMachineBtn.count()) {
+      await lastMachineBtn.scrollIntoViewIfNeeded();
+      await lastMachineBtn.click({ trial: true });
+      const inside = await lastMachineBtn.evaluate((el) => {
+        const scroller = el.closest("table")?.parentElement;
+        if (!scroller) return false;
+        const r = el.getBoundingClientRect();
+        const s = scroller.getBoundingClientRect();
+        return r.left >= s.left - 1 && r.right <= s.right + 1;
+      });
+      expect(inside, `machine table last action unreachable at ${width}px`).toBe(true);
+    }
+  }
+
   await page.setViewportSize({ width: 1440, height: 900 });
   const machineMetrics = await page.evaluate((host) => {
     const table = document.querySelector('table[aria-label="集群节点清单"]');
@@ -382,4 +404,28 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
   expect(podGeo.actionHeaderVisible, JSON.stringify(podGeo)).toBe(true);
   expect(podGeo.buttonCount, JSON.stringify(podGeo)).toBeGreaterThanOrEqual(4);
   expect(podGeo.maxVerticalSpread, JSON.stringify(podGeo)).toBeLessThanOrEqual(6);
+
+  // Verify the rightmost action buttons on both deployment and expanded pod tables are
+  // reachable after scrolling horizontally at all 4 responsive breakpoints.
+  for (const width of [375, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const tableLabel of ["部署列表", "运行实例列表"]) {
+      const targetTable = page.getByRole("table", { name: tableLabel });
+      await page.evaluate((label) => {
+        const scroller = document.querySelector(`table[aria-label="${label}"]`)?.parentElement;
+        if (scroller) scroller.scrollLeft = scroller.scrollWidth;
+      }, tableLabel);
+      const lastBtn = targetTable.locator(":scope > tbody > tr").first().locator(":scope > td:last-child button").last();
+      await lastBtn.scrollIntoViewIfNeeded();
+      await lastBtn.click({ trial: true });
+      const inside = await lastBtn.evaluate((el) => {
+        const scroller = el.closest("table")?.parentElement;
+        if (!scroller) return false;
+        const r = el.getBoundingClientRect();
+        const s = scroller.getBoundingClientRect();
+        return r.left >= s.left - 1 && r.right <= s.right + 1;
+      });
+      expect(inside, `${tableLabel} last action unreachable at ${width}px`).toBe(true);
+    }
+  }
 });

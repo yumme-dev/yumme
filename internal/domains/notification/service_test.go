@@ -643,4 +643,104 @@ func TestChannelStaticSSRFValidation(t *testing.T) {
 	if storedTrimmed.URL != "https://hooks.example.com/clean" {
 		t.Fatalf("persisted URL was not normalized: got %q", storedTrimmed.URL)
 	}
+
+	// Strict EOF and per-channel JSON key allowlist (reject trailing syntax and Unicode folding aliases such as U+017F).
+	baseConfigs := map[string]string{
+		TypeWebhook:  `{"url":"https://hooks.example.com/base"}`,
+		TypeFeishu:   `{"url":"https://hooks.example.com/base"}`,
+		TypeSlack:    `{"url":"https://hooks.example.com/base"}`,
+		TypeTelegram: `{"chat_id":"1","token":"t"}`,
+		TypeEmail:    `{"host":"smtp.example.com","port":465,"start_tls":false,"from":"a@example.com","to":["b@example.com"]}`,
+	}
+	baseChannels := make(map[string]ChannelView, len(baseConfigs))
+	for chType, cfg := range baseConfigs {
+		ch, err := env.blocked.CreateChannel(ctx, env.root, CreateChannelInput{
+			Name:        "strict-base-" + strings.ToLower(chType),
+			ChannelType: chType,
+			Enabled:     true,
+			ScopeMode:   ScopeAll,
+			Events:      []string{EventDeployFailed},
+			ConfigJSON:  cfg,
+		})
+		if err != nil {
+			t.Fatalf("seed base channel %s: %v", chType, err)
+		}
+		baseChannels[chType] = ch
+	}
+	strictBad := []struct {
+		channelType string
+		rawJSON     string
+	}{
+		{TypeWebhook, `{"url":"https://hooks.example.com/ok"}}`},
+		{TypeWebhook, `{"url":"https://hooks.example.com/ok"}]`},
+		{TypeWebhook, `{"url":"https://hooks.example.com/ok","ſecret":"alias"}`},
+		{TypeFeishu, `{"url":"https://hooks.example.com/ok","ſecret":"alias"}`},
+		{TypeSlack, `{"url":"https://hooks.example.com/ok","secret":"extra"}`},
+		{TypeEmail, `{"host":"smtp.example.com","port":465,"start_tls":false,"from":"a@example.com","to":["b@example.com"]}}`},
+		{TypeTelegram, `{"chat_id":"1","token":"t","extra":1}`},
+	}
+	if err := env.db.Model(&channelRecord{}).Count(&countBeforeBad).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range strictBad {
+		base := baseChannels[tc.channelType]
+		baseID := fmt.Sprintf("%d", base.ID)
+		if _, err := env.blocked.CreateChannel(ctx, env.root, CreateChannelInput{
+			Name:        fmt.Sprintf("strict-bad-%d", i),
+			ChannelType: tc.channelType,
+			Enabled:     true,
+			ScopeMode:   ScopeAll,
+			Events:      []string{EventDeployFailed},
+			ConfigJSON:  tc.rawJSON,
+		}); err == nil || !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("CreateChannel(%s, %s) = %v, want ErrInvalid", tc.channelType, tc.rawJSON, err)
+		}
+		if _, err := env.blocked.UpdateChannel(ctx, env.root, baseID, UpdateChannelInput{
+			Name:             base.Name,
+			Enabled:          base.Enabled,
+			ScopeMode:        base.ScopeMode,
+			Events:           base.Events,
+			ConfigJSON:       tc.rawJSON,
+			ExpectedRevision: base.Revision,
+		}); err == nil || !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("UpdateChannel replace(%s, %s) = %v, want ErrInvalid", tc.channelType, tc.rawJSON, err)
+		}
+		if _, err := env.blocked.TestChannel(ctx, env.root, "", tc.channelType, tc.rawJSON, 0); err == nil || !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("TestChannel draft(%s, %s) = %v, want ErrInvalid", tc.channelType, tc.rawJSON, err)
+		}
+	}
+	if err := env.db.Model(&channelRecord{}).Count(&countAfterBad).Error; err != nil {
+		t.Fatal(err)
+	}
+	if countAfterBad != countBeforeBad {
+		t.Fatalf("strict JSON rejections wrote rows: before=%d after=%d", countBeforeBad, countAfterBad)
+	}
+	for chType, base := range baseChannels {
+		afterRev, err := env.blocked.GetChannel(ctx, env.root, fmt.Sprintf("%d", base.ID))
+		if err != nil || afterRev.Revision != base.Revision {
+			t.Fatalf("rejected UpdateChannel(%s) changed revision: before=%d after=%d err=%v", chType, base.Revision, afterRev.Revision, err)
+		}
+	}
+
+	// Trailing whitespace, valid UTF-8 values, and SMTP recipient arrays stay accepted.
+	if _, err := env.blocked.CreateChannel(ctx, env.root, CreateChannelInput{
+		Name:        "utf8-valid-email",
+		ChannelType: TypeEmail,
+		Enabled:     true,
+		ScopeMode:   ScopeAll,
+		Events:      []string{EventDeployFailed},
+		ConfigJSON:  `{"host":"smtp.example.com","port":465,"start_tls":false,"from":"ops@example.com","to":["a@example.com","b@example.com"]}   ` + "\n",
+	}); err != nil {
+		t.Fatalf("valid SMTP config with trailing whitespace rejected: %v", err)
+	}
+	if _, err := env.blocked.CreateChannel(ctx, env.root, CreateChannelInput{
+		Name:        "utf8-webhook-secret",
+		ChannelType: TypeWebhook,
+		Enabled:     true,
+		ScopeMode:   ScopeAll,
+		Events:      []string{EventDeployFailed},
+		ConfigJSON:  `{"url":"https://hooks.example.com/utf8","secret":"中文密钥-ok"}`,
+	}); err != nil {
+		t.Fatalf("valid webhook with UTF-8 secret rejected: %v", err)
+	}
 }

@@ -1146,15 +1146,69 @@ func TestIPv6ZoneRejectedAndStaticSkipsDNS(t *testing.T) {
 			t.Fatalf("ResolveAndValidate accepted zoned IPv6 host %s", host)
 		}
 	}
-	// Dial path must fail closed before dialing any socket.
+	// Dial path must fail closed before dialing any socket, wired directly into the dial hook.
 	var dialed int
-	dialer := &net.Dialer{}
-	_ = dialer
-	client := NewHTTPClient(defaultPolicy, PurposeNotification, time.Second)
-	if _, err := client.Get("https://[fe80::1%25en0]/hook"); err == nil {
-		t.Fatal("HTTP client dialed zoned IPv6 literal")
+	var lastDialAddr string
+	sentinelDial := errors.New("dial invoked")
+	rawDial := func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed++
+		lastDialAddr = addr
+		return nil, sentinelDial
 	}
-	_ = dialed
+	guardedDial := defaultPolicy.dialContextWith(PurposeNotification, rawDial)
+	client := &http.Client{
+		Transport: &guardRoundTripper{
+			base: &http.Transport{
+				Proxy:       nil,
+				DialContext: guardedDial,
+			},
+			policy:  defaultPolicy,
+			purpose: PurposeNotification,
+		},
+		Timeout: time.Second,
+	}
+	if _, err := client.Get("https://[fe80::1%25en0]/hook"); err == nil || errors.Is(err, sentinelDial) || !strings.Contains(err.Error(), "zone") {
+		t.Fatalf("HTTP client should fail closed with zone policy error, got %v", err)
+	}
+	if dialed != 0 {
+		t.Fatalf("expected zero underlying dials for zoned IPv6 literal, got %d (%s)", dialed, lastDialAddr)
+	}
+
+	// Resolver returning a non-empty ipAddr.Zone must reject the entire batch even with an explicit allowlist.
+	zonedResolver := &fakeResolver{
+		answers: map[string][]net.IPAddr{
+			"mixed-zone.example": {
+				{IP: net.ParseIP("93.184.216.34")},
+				{IP: net.ParseIP("2606:2800:220:1:248:1893:25c8:1946"), Zone: "en0"},
+			},
+			"allow-zone.example": {
+				{IP: net.ParseIP("10.0.0.8"), Zone: "eth0"},
+			},
+			"clean-public.example": {
+				{IP: net.ParseIP("93.184.216.34")},
+			},
+		},
+	}
+	allowPolicy := NewPolicy(&Config{
+		Resolver: zonedResolver,
+		Allowlists: map[Purpose]Allowlist{
+			PurposeNotification: {PrivateHosts: []string{"allow-zone.example"}, PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}},
+		},
+	})
+	for _, host := range []string{"mixed-zone.example", "allow-zone.example"} {
+		dialed = 0
+		if _, err := allowPolicy.dialContextWith(PurposeNotification, rawDial)(context.Background(), "tcp", net.JoinHostPort(host, "443")); err == nil || errors.Is(err, sentinelDial) || !strings.Contains(err.Error(), "zone") {
+			t.Fatalf("resolver zone for %s should fail closed with policy error, got %v", host, err)
+		}
+		if dialed != 0 {
+			t.Fatalf("expected zero dials for resolved zoned host %s, got %d", host, dialed)
+		}
+	}
+	// Clean unzoned resolution proceeds to the underlying dial hook with the validated literal IP.
+	dialed = 0
+	if _, err := allowPolicy.dialContextWith(PurposeNotification, rawDial)(context.Background(), "tcp", "clean-public.example:443"); !errors.Is(err, sentinelDial) || dialed != 1 || lastDialAddr != "93.184.216.34:443" {
+		t.Fatalf("clean public host dial mismatch: err=%v dialed=%d addr=%q", err, dialed, lastDialAddr)
+	}
 
 	// HTTPS negative cases prove static validation classifies addresses directly (not just HTTP rejection).
 	for _, rawURL := range []string{

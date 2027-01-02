@@ -2008,9 +2008,12 @@ function PreDeployHookSection({
 }) {
   const app = useApplication();
   const canReadLogs = can(app, "logs:read");
-  const hasJobIdentity = Boolean(hookJobUid || hookJobName);
+  const hasJobIdentity = Boolean(hookJobUid && hookJobName);
   const isHookRunning = hookState === "ARMED" || hookState === "RUNNING";
   const isHookTerminal = hookState === "SUCCEEDED" || hookState === "FAILED";
+  // Separate live and terminal cache keys so an in-flight ARMED/RUNNING request
+  // cannot be reused or overwrite trailing logs once the hook reaches a terminal state.
+  const logPhaseKey = isHookTerminal ? hookState : "live";
   const logsQuery = useRPC(
     DeploymentService.method.getDeploymentHookLogs,
     {
@@ -2022,19 +2025,9 @@ function PreDeployHookSection({
     {
       enabled: canReadLogs && hasJobIdentity,
       refetchInterval: isHookRunning ? 4000 : false,
+      queryKeySuffix: ["hook-logs-phase", logPhaseKey],
     },
   );
-  const prevHookStateRef = useRef(hookState);
-  useEffect(() => {
-    const prev = prevHookStateRef.current;
-    prevHookStateRef.current = hookState;
-    const wasNonTerminal = prev === "ARMED" || prev === "RUNNING" || prev === "";
-    if (canReadLogs && hasJobIdentity && wasNonTerminal && isHookTerminal) {
-      // Force one final read when the hook transitions to a terminal state so
-      // trailing output emitted right before exit is never missed.
-      void logsQuery.refetch();
-    }
-  }, [canReadLogs, hasJobIdentity, hookState, isHookTerminal, logsQuery.refetch]);
   const logText = useMemo(() => {
     const raw = logsQuery.data?.content;
     if (!raw || raw.length === 0) return "";

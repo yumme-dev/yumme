@@ -112,6 +112,9 @@ export type Cluster = Message<"platform.v1.Cluster"> & {
   effectiveCapacity: number;
 
   /**
+   * True when the cluster holds an unrevoked certificate currently within
+   * the half-open validity window [not_before, not_after).
+   *
    * @generated from field: bool has_active_certificate = 20;
    */
   hasActiveCertificate: boolean;
@@ -125,13 +128,17 @@ export type Cluster = Message<"platform.v1.Cluster"> & {
   hasUnrevokedCertificate: boolean;
 
   /**
-   * True when the cluster holds an unrevoked certificate currently within [not_before, not_after].
+   * True when the cluster holds an unrevoked certificate with now >= not_after
+   * and no currently valid certificate.
    *
    * @generated from field: bool certificate_expired = 22;
    */
   certificateExpired: boolean;
 
   /**
+   * True when the cluster holds an unrevoked certificate with now < not_before
+   * and no currently valid or expired certificate.
+   *
    * @generated from field: bool certificate_not_yet_valid = 23;
    */
   certificateNotYetValid: boolean;

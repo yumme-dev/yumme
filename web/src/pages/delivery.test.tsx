@@ -626,7 +626,7 @@ describe("直接镜像部署与 Git 自动部署", () => {
     expect(hookLogCalls).toBe(0);
   });
 
-  it("Pre-deploy Hook 从 ARMED 变为终态时自动补读末尾日志", async () => {
+  it("Pre-deploy Hook 在首次 ARMED 请求未返回时转终态会发出独立终态请求且不被迟到空响应覆盖", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const release = {
@@ -640,6 +640,7 @@ describe("直接镜像部署与 Git 自动部署", () => {
       const encoder = new TextEncoder();
       let detailCalls = 0;
       let logCalls = 0;
+      let releaseStaleFirstLog: (() => void) | undefined;
       const transSpy = transport();
       const origTrans = transSpy.getMockImplementation()!;
       transSpy.mockImplementation(async (method, signal, timeout, header, message) => {
@@ -667,11 +668,29 @@ describe("直接镜像部署与 Git 自动部署", () => {
         }
         if (method.name === "GetDeploymentHookLogs") {
           logCalls += 1;
+          if (logCalls === 1) {
+            await new Promise<void>((resolve) => {
+              releaseStaleFirstLog = resolve;
+            });
+            return {
+              stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(),
+              message: create(method.output, {
+                available: false,
+                unavailableReason: "stale-empty-response",
+                jobName: "yh-trans0123456789abcdef01234567",
+                jobUid: "job-uid-trans-1",
+              }),
+            };
+          }
           return {
             stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(),
-            message: create(method.output, logCalls === 1
-              ? { available: false, unavailableReason: "Hook Pod 尚未创建", jobName: "yh-trans0123456789abcdef01234567", jobUid: "job-uid-trans-1" }
-              : { available: true, content: encoder.encode("final hook line\n"), jobName: "yh-trans0123456789abcdef01234567", jobUid: "job-uid-trans-1", podName: "yh-trans-pod" }),
+            message: create(method.output, {
+              available: true,
+              content: encoder.encode("final hook line\n"),
+              jobName: "yh-trans0123456789abcdef01234567",
+              jobUid: "job-uid-trans-1",
+              podName: "yh-trans-pod",
+            }),
           };
         }
         return origTrans(method, signal, timeout, header, message);
@@ -679,11 +698,19 @@ describe("直接镜像部署与 Git 自动部署", () => {
 
       mount("/w/w1/apps/a1/deployments/op-hook-trans");
       const section = await screen.findByRole("region", { name: "Pre-deploy Hook" });
-      expect(await within(section).findByText("Hook Pod 尚未创建")).toBeTruthy();
+      expect(logCalls).toBe(1);
+      expect(releaseStaleFirstLog).toBeDefined();
 
+      // Transition detail to SUCCEEDED while the first ARMED log request is still in flight.
       await vi.advanceTimersByTimeAsync(4100);
+      expect(logCalls).toBe(2);
       expect(await within(section).findByText(/final hook line/)).toBeTruthy();
-      expect(logCalls).toBeGreaterThanOrEqual(2);
+
+      // Release the stale in-flight ARMED response; it must not overwrite the terminal trailing log.
+      releaseStaleFirstLog!();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(within(section).getByText(/final hook line/)).toBeTruthy();
+      expect(within(section).queryByText("stale-empty-response")).toBeNull();
     } finally {
       vi.useRealTimers();
     }

@@ -220,6 +220,10 @@ func NewHTTPClient(policy *Policy, purpose Purpose, timeout time.Duration) *http
 // directly. A DNS answer that flips between validation and dial cannot
 // bypass the guard because the validated address itself is dialed.
 func (p *Policy) dialContextFunc(purpose Purpose, dialer *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
+	return p.dialContextWith(purpose, dialer.DialContext)
+}
+
+func (p *Policy) dialContextWith(purpose Purpose, rawDial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -245,7 +249,7 @@ func (p *Policy) dialContextFunc(purpose Purpose, dialer *net.Dialer) func(conte
 			if a.Is6() {
 				dialNetwork = "tcp6"
 			}
-			conn, err := dialer.DialContext(ctx, dialNetwork, netip.AddrPortFrom(a, uint16(port)).String())
+			conn, err := rawDial(ctx, dialNetwork, netip.AddrPortFrom(a, uint16(port)).String())
 			if err == nil {
 				return conn, nil
 			}

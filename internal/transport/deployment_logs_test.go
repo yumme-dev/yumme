@@ -695,6 +695,32 @@ func TestDeploymentHandlerHookStatusAndLogs(t *testing.T) {
 		t.Fatalf("expected clean unavailable response on NOT_FOUND, got (%+v, %v)", missingResp, err)
 	}
 
+	// Invalid operation IDs (non-numeric, BIGINT overflow, zero, negative) must return InvalidArgument without calling worker.
+	for _, badOp := range []string{"abc", "999999999999999999999999", "0", "-1"} {
+		reader.lastReq = nil
+		if _, err := h.Service.ResolveDeploymentHookLogTarget(ctx, root, "201", "301", badOp); !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("ResolveDeploymentHookLogTarget(%q): got %v, want ErrInvalid", badOp, err)
+		}
+		if _, err := h.GetDeploymentHookLogs(ctx, connect.NewRequest(&platformv1.GetDeploymentHookLogsRequest{
+			WorkspaceId: "201", ApplicationId: "301", OperationId: badOp,
+		})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("bad operationId %q: got %v, want CodeInvalidArgument", badOp, err)
+		}
+		if reader.lastReq != nil {
+			t.Fatalf("bad operationId %q must never dispatch to worker, got %+v", badOp, reader.lastReq)
+		}
+	}
+	// Valid-format but missing operation ID returns NotFound without calling worker.
+	reader.lastReq = nil
+	if _, err := h.GetDeploymentHookLogs(ctx, connect.NewRequest(&platformv1.GetDeploymentHookLogsRequest{
+		WorkspaceId: "201", ApplicationId: "301", OperationId: "999999",
+	})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("missing operationId: got %v, want CodeNotFound", err)
+	}
+	if reader.lastReq != nil {
+		t.Fatalf("missing operationId must never dispatch to worker, got %+v", reader.lastReq)
+	}
+
 	// Missing environment must fail closed and never fall back to prod namespace or call worker.
 	reader.lastReq = nil
 	if err := db.Exec(`DELETE FROM environments WHERE id = ?`, envID).Error; err != nil {

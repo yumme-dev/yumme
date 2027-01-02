@@ -8,7 +8,9 @@ package notification
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"sort"
 	"strconv"
@@ -244,15 +246,35 @@ type emailConfig struct {
 
 func defaultTelegramAPIBase() string { return "https://api.telegram.org" }
 
+func allowedConfigKeys(channelType string) map[string]bool {
+	switch channelType {
+	case TypeWebhook, TypeFeishu:
+		return map[string]bool{"url": true, "secret": true}
+	case TypeSlack, TypeDiscord:
+		return map[string]bool{"url": true}
+	case TypeTelegram:
+		return map[string]bool{"api_base": true, "chat_id": true, "token": true}
+	case TypeEmail:
+		return map[string]bool{"host": true, "port": true, "start_tls": true, "username": true, "password": true, "from": true, "to": true}
+	default:
+		return nil
+	}
+}
+
 // parseConfigObject decodes strict JSON object text, rejecting duplicate or
-// case-colliding keys and trailing tokens so the validated typed config is
-// guaranteed to match what gets persisted.
+// non-canonical keys (including Unicode folding aliases such as U+017F),
+// unknown fields for channelType, and any trailing syntax or tokens other
+// than io.EOF so the validated typed config always matches what gets persisted.
 func parseConfigObject(channelType, configJSON string) (map[string]any, error) {
 	if strings.TrimSpace(configJSON) == "" {
 		return nil, invalid("配置不能为空")
 	}
 	if len(configJSON) > configJSONLimit {
 		return nil, invalid("配置超过大小限制")
+	}
+	allowed := allowedConfigKeys(channelType)
+	if allowed == nil {
+		return nil, invalid("不支持的渠道类型")
 	}
 	decoder := json.NewDecoder(strings.NewReader(configJSON))
 	decoder.UseNumber()
@@ -265,7 +287,7 @@ func parseConfigObject(channelType, configJSON string) (map[string]any, error) {
 		return nil, invalid("配置必须是合法的 JSON 对象")
 	}
 	raw := make(map[string]any)
-	seenLower := make(map[string]string)
+	seen := make(map[string]bool)
 	for decoder.More() {
 		keyToken, err := decoder.Token()
 		if err != nil {
@@ -275,14 +297,13 @@ func parseConfigObject(channelType, configJSON string) (map[string]any, error) {
 		if !ok {
 			return nil, invalid("配置键名必须是字符串")
 		}
-		lowerKey := strings.ToLower(key)
-		if prev, exists := seenLower[lowerKey]; exists {
-			return nil, invalid("配置包含重复或大小写冲突的字段：" + prev)
+		if !allowed[key] {
+			return nil, invalid("配置包含不支持或非规范的字段：" + key)
 		}
-		if key != lowerKey {
-			return nil, invalid("配置字段名必须使用规范小写：" + key)
+		if seen[key] {
+			return nil, invalid("配置包含重复字段：" + key)
 		}
-		seenLower[lowerKey] = key
+		seen[key] = true
 		var val any
 		if err := decoder.Decode(&val); err != nil {
 			return nil, invalid("配置必须是合法的 JSON 对象")
@@ -296,13 +317,9 @@ func parseConfigObject(channelType, configJSON string) (map[string]any, error) {
 	if endDelim, ok := endToken.(json.Delim); !ok || endDelim != '}' {
 		return nil, invalid("配置必须是合法的 JSON 对象")
 	}
-	if decoder.More() {
-		return nil, invalid("配置必须是一个 JSON 对象")
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, invalid("配置必须是一个合法的 JSON 对象")
 	}
-	if _, err := decoder.Token(); err == nil {
-		return nil, invalid("配置必须是一个 JSON 对象")
-	}
-	_ = channelType
 	return raw, nil
 }
 

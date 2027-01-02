@@ -32,6 +32,9 @@ func (h *EnrollmentHandler) CreateClusterRegistration(ctx context.Context, r *co
 	}
 	v, err := h.Service.CreateClusterRegistration(ctx, p, r.Msg.ClusterId)
 	if err != nil {
+		if errors.Is(err, enrollment.ErrRegistration) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("仅启用状态的集群可生成注册令牌"))
+		}
 		return nil, RPCError(h.Log, err)
 	}
 	return connect.NewResponse(&platformv1.CreateClusterRegistrationResponse{Id: v.ID, ClusterId: v.ClusterID, Token: v.Token, ExpiresAt: timestamp(v.ExpiresAt)}), nil

@@ -337,6 +337,9 @@ func (p *Policy) resolveAndValidate(ctx context.Context, purpose Purpose, host s
 			return nil, fmt.Errorf("netguard: host %s resolved to no addresses", host)
 		}
 		for _, ipAddr := range resolved {
+			if strings.TrimSpace(ipAddr.Zone) != "" {
+				return nil, fmt.Errorf("netguard: IPv6 zone identifier for resolved address of host %s is not allowed for purpose %s", host, purpose)
+			}
 			a, ok := netip.AddrFromSlice(ipAddr.IP)
 			if !ok {
 				return nil, fmt.Errorf("netguard: host %s resolved to an invalid address", host)

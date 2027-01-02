@@ -236,7 +236,11 @@ describe("全局管理 · 集群接入命令向导", () => {
             capacity: 1, revision: 1n, hasActiveCertificate: false, hasUnrevokedCertificate: true, certificateExpired: true,
           },
           {
-            id: "c3", name: "draining-1", workerId: "w3", status: "DRAINING",
+            id: "c3", name: "not-yet-1", workerId: "w3", status: "ACTIVE",
+            capacity: 1, revision: 1n, hasActiveCertificate: false, hasUnrevokedCertificate: true, certificateNotYetValid: true,
+          },
+          {
+            id: "c4", name: "draining-1", workerId: "w4", status: "DRAINING",
             capacity: 1, revision: 1n, hasActiveCertificate: false, hasUnrevokedCertificate: false,
           },
         ],
@@ -255,13 +259,17 @@ describe("全局管理 · 集群接入命令向导", () => {
     expect(within(expiredRow).getByText("证书已过期")).toBeTruthy();
     expect((within(expiredRow).getByRole("button", { name: "注册令牌" }) as HTMLButtonElement).disabled).toBe(true);
 
+    const notYetRow = within(clusterTable).getByText("not-yet-1").closest("tr")!;
+    expect(within(notYetRow).getByText("证书未生效")).toBeTruthy();
+    expect((within(notYetRow).getByRole("button", { name: "注册令牌" }) as HTMLButtonElement).disabled).toBe(true);
+
     const drainingRow = within(clusterTable).getByText("draining-1").closest("tr")!;
     expect((within(drainingRow).getByRole("button", { name: "注册令牌" }) as HTMLButtonElement).disabled).toBe(true);
 
-    // Ensure conflict error formatting never duplicates the generic prefix and preserves ErrConflict detail strings.
+    // Ensure conflict error formatting never duplicates the generic prefix and preserves exact detail strings.
     expect(errorMessage(new ConnectError("数据已变化，请刷新后重试", Code.Aborted))).toBe("数据发生冲突，请刷新后重试。");
-    expect(errorMessage(new ConnectError("数据已变化，请刷新后重试: 该集群已接入并持有有效节点证书，如需重新签发请先吊销现有证书或停用后重新启用", Code.Aborted))).toContain(
-      "该集群已接入并持有有效节点证书，如需重新签发请先吊销现有证书或停用后重新启用",
-    );
+    expect(
+      errorMessage(new ConnectError("数据已变化，请刷新后重试: 该集群仍持有未吊销的节点证书，如需重新签发请先吊销现有证书或停用后重新启用", Code.Aborted)),
+    ).toBe("数据已变化，请刷新后重试: 该集群仍持有未吊销的节点证书，如需重新签发请先吊销现有证书或停用后重新启用");
   });
 });

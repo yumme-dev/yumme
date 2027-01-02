@@ -777,30 +777,85 @@ func TestGetDeploymentHookLogsOpenAPIContract(t *testing.T) {
 		t.Fatalf("unmarshal OpenAPI doc: %v", err)
 	}
 	const route = "/api/platform.v1.DeploymentService/GetDeploymentHookLogs"
-	if doc.Paths[route]["post"] == nil {
+	op := doc.Paths[route]["post"]
+	if op == nil {
 		t.Fatalf("missing OpenAPI path %s", route)
 	}
-	// Verify default authenticated security schemes (bearer or session cookie).
-	sec := string(doc.Paths[route]["post"]["security"])
-	if sec == "[]" || sec == "" {
-		t.Errorf("GetDeploymentHookLogs must require authentication, got security=%q", sec)
+	// Strictly require bearerAuth or sessionCookie only (anonymous {} object forbidden).
+	if sec := string(op["security"]); sec != `[{"bearerAuth":[]},{"sessionCookie":[]}]` {
+		t.Errorf("GetDeploymentHookLogs security = %q, want [{\"bearerAuth\":[]},{\"sessionCookie\":[]}]", sec)
 	}
-	reqSchema := doc.Components.Schemas["platform.v1.GetDeploymentHookLogsRequest"]
-	for _, field := range []string{"workspaceId", "applicationId", "operationId", "tailLines", "sinceSeconds"} {
-		if _, ok := reqSchema.Properties[field]; !ok {
-			t.Errorf("GetDeploymentHookLogsRequest missing property %q (have %+v)", field, reqSchema.Properties)
+	// Verify exact request/response schema $ref targets.
+	var reqBody struct {
+		Content map[string]struct {
+			Schema struct {
+				Ref string `json:"$ref"`
+			} `json:"schema"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(op["requestBody"], &reqBody); err != nil {
+		t.Fatalf("unmarshal requestBody: %v", err)
+	}
+	if got := reqBody.Content["application/json"].Schema.Ref; got != "#/components/schemas/platform.v1.GetDeploymentHookLogsRequest" {
+		t.Errorf("request schema ref = %q", got)
+	}
+	var responses map[string]struct {
+		Content map[string]struct {
+			Schema struct {
+				Ref string `json:"$ref"`
+			} `json:"schema"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(op["responses"], &responses); err != nil {
+		t.Fatalf("unmarshal responses: %v", err)
+	}
+	if got := responses["200"].Content["application/json"].Schema.Ref; got != "#/components/schemas/platform.v1.GetDeploymentHookLogsResponse" {
+		t.Errorf("response 200 schema ref = %q", got)
+	}
+	assertTypes := func(schemaName string, want map[string]string) {
+		t.Helper()
+		schema, ok := doc.Components.Schemas[schemaName]
+		if !ok {
+			t.Fatalf("missing schema %s", schemaName)
+		}
+		for field, wantType := range want {
+			prop, ok := schema.Properties[field]
+			if !ok {
+				t.Errorf("%s missing property %q", schemaName, field)
+				continue
+			}
+			if prop.Type != wantType {
+				t.Errorf("%s.%s type = %q, want %q", schemaName, field, prop.Type, wantType)
+			}
 		}
 	}
-	opSchema := doc.Components.Schemas["platform.v1.DeploymentOperation"]
-	for _, field := range []string{"hookState", "hookJobUid", "hookJobName"} {
-		if _, ok := opSchema.Properties[field]; !ok {
-			t.Errorf("DeploymentOperation missing property %q", field)
-		}
-	}
-	respSchema := doc.Components.Schemas["platform.v1.GetDeploymentHookLogsResponse"]
-	for _, field := range []string{"content", "truncated", "jobName", "jobUid", "podName", "podUid", "container", "available", "unavailableReason"} {
-		if _, ok := respSchema.Properties[field]; !ok {
-			t.Errorf("GetDeploymentHookLogsResponse missing property %q", field)
-		}
-	}
+	assertTypes("platform.v1.GetDeploymentHookLogsRequest", map[string]string{
+		"workspaceId":   "string",
+		"applicationId": "string",
+		"operationId":   "string",
+		"tailLines":     "integer",
+		"sinceSeconds":  "string",
+	})
+	assertTypes("platform.v1.DeploymentOperation", map[string]string{
+		"hookState":   "string",
+		"hookJobUid":  "string",
+		"hookJobName": "string",
+	})
+	assertTypes("platform.v1.GetDeploymentHookLogsResponse", map[string]string{
+		"content":           "string",
+		"truncated":         "boolean",
+		"jobName":           "string",
+		"jobUid":            "string",
+		"podName":           "string",
+		"podUid":            "string",
+		"container":         "string",
+		"available":         "boolean",
+		"unavailableReason": "string",
+	})
+	assertTypes("platform.v1.Cluster", map[string]string{
+		"hasActiveCertificate":    "boolean",
+		"hasUnrevokedCertificate": "boolean",
+		"certificateExpired":      "boolean",
+		"certificateNotYetValid":  "boolean",
+	})
 }
