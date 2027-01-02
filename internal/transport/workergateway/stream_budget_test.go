@@ -477,24 +477,41 @@ func TestPostCommitLogWriteFailureRetryLaterAndJournalLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- client.Run(runCtx) }()
+	var cancel context.CancelFunc
+	var done chan error
 	stopClient := func() {
 		if cancel != nil {
 			cancel()
 			<-done
 			cancel = nil
+			waitUntil(t, func() bool {
+				var owner string
+				pair.a.gateway.mu.Lock()
+				noSession := pair.a.gateway.sessions[pair.clusterID] == nil
+				pair.a.gateway.mu.Unlock()
+				return noSession && pair.db.Raw("SELECT connection_owner FROM clusters WHERE id = ?", pair.clusterID).Scan(&owner).Error == nil && owner == ""
+			})
 		}
 	}
 	defer stopClient()
-	waitUntil(t, func() bool {
-		var ready bool
-		pair.a.gateway.mu.Lock()
-		hasSession := pair.a.gateway.sessions[pair.clusterID] != nil
-		pair.a.gateway.mu.Unlock()
-		return hasSession && pair.db.Raw("SELECT runtime_ready AND metrics_ready FROM clusters WHERE id = ?", pair.clusterID).Scan(&ready).Error == nil && ready
-	})
+	startClient := func() {
+		var prevEpoch int64
+		if err := pair.db.Raw("SELECT connection_epoch FROM clusters WHERE id = ?", pair.clusterID).Scan(&prevEpoch).Error; err != nil {
+			t.Fatal(err)
+		}
+		var runCtx context.Context
+		runCtx, cancel = context.WithCancel(ctx)
+		done = make(chan error, 1)
+		go func() { done <- client.Run(runCtx) }()
+		waitUntil(t, func() bool {
+			var ready bool
+			pair.a.gateway.mu.Lock()
+			hasSession := pair.a.gateway.sessions[pair.clusterID] != nil
+			pair.a.gateway.mu.Unlock()
+			return hasSession && pair.db.Raw("SELECT connection_epoch > ? AND runtime_ready AND metrics_ready FROM clusters WHERE id = ?", prevEpoch, pair.clusterID).Scan(&ready).Error == nil && ready
+		})
+	}
+	startClient()
 
 	// 1. First FAILED (no serving) with VictoriaLogs failing: RETRY_LATER keeps
 	// the entry pending, recovery replays exact seq and seals Done = true.
@@ -526,15 +543,7 @@ func TestPostCommitLogWriteFailureRetryLaterAndJournalLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runCtx2, cancel2 := context.WithCancel(ctx)
-	defer cancel2()
-	cancel = cancel2
-	done = make(chan error, 1)
-	go func() { done <- client.Run(runCtx2) }()
-	waitUntil(t, func() bool {
-		var ready bool
-		return pair.db.Raw("SELECT runtime_ready AND metrics_ready FROM clusters WHERE id = ?", pair.clusterID).Scan(&ready).Error == nil && ready
-	})
+	startClient()
 	waitUntil(t, func() bool {
 		_ = journal.Flush()
 		p := readPersistedJournal(t, journalDir)
@@ -596,15 +605,7 @@ func TestPostCommitLogWriteFailureRetryLaterAndJournalLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runCtx3, cancel3 := context.WithCancel(ctx)
-	defer cancel3()
-	cancel = cancel3
-	done = make(chan error, 1)
-	go func() { done <- client.Run(runCtx3) }()
-	waitUntil(t, func() bool {
-		var ready bool
-		return pair.db.Raw("SELECT runtime_ready AND metrics_ready FROM clusters WHERE id = ?", pair.clusterID).Scan(&ready).Error == nil && ready
-	})
+	startClient()
 	logStore.setError(victoria.ErrNotConfigured)
 	emitMode.Store("OBSERVED")
 	metricsOnly, err := service.CreateDeployment(ctx, principal, "201", "301", deployment.CreateInput{
