@@ -1,0 +1,355 @@
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createPlatformConnection } from "../lib/platform";
+import { TooltipProvider } from "./ui/tooltip";
+import {
+  ApiDocsTryItPanel,
+  buildSchemaSkeleton,
+  evaluateTryItEligibility,
+  formatResponseText,
+  MAX_SCHEMA_DEPTH,
+  redactSensitiveJson,
+  type OpenApiOperationLike,
+  type OpenApiSchemaLike,
+} from "./api-docs-try-it";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function renderPanel(props: {
+  method: string;
+  path: string;
+  operation: OpenApiOperationLike;
+  schemas?: Record<string, OpenApiSchemaLike>;
+  fetcher?: typeof fetch;
+  fetchWithCsrf?: (url: string, buildInit: (token: string) => RequestInit) => Promise<Response>;
+}) {
+  return render(
+    <TooltipProvider>
+      <ApiDocsTryItPanel
+        method={props.method}
+        path={props.path}
+        operation={props.operation}
+        schemas={props.schemas ?? {}}
+        fetcher={props.fetcher}
+        fetchWithCsrf={props.fetchWithCsrf}
+      />
+    </TooltipProvider>,
+  );
+}
+
+describe("buildSchemaSkeleton", () => {
+  it("递归展开 $ref，并在循环引用与最大深度处安全停止", () => {
+    const schemas: Record<string, OpenApiSchemaLike> = {
+      CreateInput: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          count: { type: "integer" },
+          bigId: { type: "string", format: "int64" },
+          enabled: { type: "boolean" },
+          meta: { $ref: "#/components/schemas/Meta" },
+          node: { $ref: "#/components/schemas/Node" },
+          mode: { type: "string", enum: ["FAST", "SAFE"] },
+          tags: { type: "array", items: { type: "string" } },
+        },
+        "x-oneofs": [{ name: "target", fields: ["name", "node"] }],
+      },
+      Meta: {
+        type: "object",
+        properties: {
+          label: { type: "string" },
+        },
+      },
+      Node: {
+        type: "object",
+        properties: {
+          child: { $ref: "#/components/schemas/Node" },
+          leaf: { type: "string" },
+        },
+      },
+      Deep1: { type: "object", properties: { next: { $ref: "#/components/schemas/Deep2" } } },
+      Deep2: { type: "object", properties: { next: { $ref: "#/components/schemas/Deep3" } } },
+      Deep3: { type: "object", properties: { next: { $ref: "#/components/schemas/Deep4" } } },
+      Deep4: { type: "object", properties: { next: { $ref: "#/components/schemas/Deep5" } } },
+      Deep5: { type: "object", properties: { next: { $ref: "#/components/schemas/Deep6" } } },
+      Deep6: { type: "object", properties: { value: { type: "string" } } },
+    };
+
+    const skeleton = buildSchemaSkeleton({ $ref: "#/components/schemas/CreateInput" }, schemas) as Record<string, unknown>;
+    expect(skeleton.name).toBe("");
+    expect(skeleton.count).toBe(0);
+    expect(skeleton.bigId).toBe("0");
+    expect(skeleton.enabled).toBe(false);
+    expect(skeleton.mode).toBe("FAST");
+    expect(skeleton.meta).toEqual({ label: "" });
+    expect(skeleton.tags).toEqual([""]);
+    // Secondary oneof field omitted to keep ProtoJSON requests valid.
+    expect("node" in skeleton).toBe(false);
+
+    const cyclic = buildSchemaSkeleton({ $ref: "#/components/schemas/Node" }, schemas) as Record<string, unknown>;
+    expect(cyclic).toEqual({ child: {}, leaf: "" });
+
+    const deep = buildSchemaSkeleton({ $ref: "#/components/schemas/Deep1" }, schemas, MAX_SCHEMA_DEPTH) as Record<string, unknown>;
+    expect(deep).toEqual({ next: { next: { next: { next: { next: {} } } } } });
+  });
+});
+
+describe("evaluateTryItEligibility", () => {
+  it("准确区分安全只读与 fail-safe 写操作", () => {
+    expect(evaluateTryItEligibility("get", "/.well-known/oauth-authorization-server", {})).toMatchObject({
+      allowed: true,
+      isConnectRpc: false,
+      isWrite: false,
+    });
+    expect(evaluateTryItEligibility("head", "/api/openapi.json", {})).toMatchObject({
+      allowed: true,
+      isConnectRpc: false,
+      isWrite: false,
+    });
+    for (const roMethod of [
+      "GetSession",
+      "ListWorkspaces",
+      "CheckPlatformUpgrade",
+      "PreviewBuild",
+      "ReadBuildLogs",
+      "DescribeThing",
+      "SearchItems",
+      "InspectNode",
+      "ExportData",
+      "ValidateConfig",
+    ]) {
+      expect(
+        evaluateTryItEligibility("post", `/api/platform.v1.TestService/${roMethod}`, {
+          security: [{ sessionCookie: [] }, { bearerAuth: [] }],
+        }),
+      ).toMatchObject({ allowed: true, isConnectRpc: true, isWrite: false });
+    }
+    for (const writeMethod of [
+      "TestNotificationChannel",
+      "TestStorageTarget",
+      "CreateWorkspace",
+      "UpdateApplication",
+      "DeleteBackup",
+      "RevokeAccessToken",
+      "ResetUserTOTP",
+      "EnableApplicationEnvironment",
+      "DisableCluster",
+      "TriggerCronJob",
+      "StopApp",
+      "StartApp",
+      "RestartRuntimePod",
+      "RollbackDeployment",
+      "PromoteDeployment",
+      "CleanTemp",
+      "UpgradePlatform",
+      "RevealApplicationConnection",
+      "CustomUnknownAction",
+      "CompareRuntimeConfigs",
+    ]) {
+      expect(
+        evaluateTryItEligibility("post", `/api/platform.v1.TestService/${writeMethod}`, {
+          security: [{ sessionCookie: [] }],
+        }),
+      ).toMatchObject({ allowed: true, isConnectRpc: true, isWrite: true });
+    }
+    expect(evaluateTryItEligibility("post", "/custom/unknown", {})).toMatchObject({
+      allowed: true,
+      isConnectRpc: false,
+      isWrite: true,
+    });
+  });
+
+  it("拦截 WebSocket、二进制、流式、OAuth 重定向、纯 Bearer、Webhook 与 CSRF 接口", () => {
+    expect(evaluateTryItEligibility("get", "/ws/workspaces/{ws}/apps/{app}/terminal", { security: [{ sessionCookie: [] }] })).toMatchObject({ allowed: false });
+    expect(evaluateTryItEligibility("get", "/ws/workspaces/{ws}/apps/{app}/tunnel", { security: [{ sessionCookie: [] }] })).toMatchObject({ allowed: false });
+    expect(evaluateTryItEligibility("put", "/transfer/w/{ws}/apps/{app}/uploads/{u}", { requestBody: { content: { "application/gzip": {} } }, security: [{ sessionCookie: [] }] })).toMatchObject({ allowed: false });
+    expect(evaluateTryItEligibility("post", "/api/upload", { requestBody: { content: { "multipart/form-data": {} } } })).toMatchObject({ allowed: false });
+    expect(evaluateTryItEligibility("get", "/api/binary", { responses: { "200": { content: { "application/octet-stream": {} } } } })).toMatchObject({ allowed: false });
+    expect(evaluateTryItEligibility("get", "/api/events", { responses: { "200": { content: { "text/event-stream": {} } } } })).toMatchObject({ allowed: false });
+    expect(evaluateTryItEligibility("get", "/auth/oidc/callback", {})).toMatchObject({ allowed: false });
+    expect(evaluateTryItEligibility("post", "/auth/oidc/start", {})).toMatchObject({ allowed: false });
+    expect(evaluateTryItEligibility("post", "/mcp", { security: [{ bearerAuth: [] }] })).toMatchObject({ allowed: false });
+    expect(evaluateTryItEligibility("get", "/auth/csrf", {})).toMatchObject({ allowed: false });
+    expect(evaluateTryItEligibility("post", "/webhooks/git/{token}", {})).toMatchObject({ allowed: false });
+  });
+});
+
+describe("response redaction and truncation", () => {
+  it("脱敏敏感字段并对超大响应安全截断", () => {
+    expect(redactSensitiveJson({ csrfToken: "secret-1", ok: true, nested: { cookie: "a=b" } })).toEqual({
+      csrfToken: "[已隐藏]",
+      ok: true,
+      nested: { cookie: "[已隐藏]" },
+    });
+    const big = JSON.stringify({ data: "x".repeat(200) });
+    const formatted = formatResponseText(big, "application/json", 64);
+    expect(formatted.isJson).toBe(true);
+    expect(formatted.truncated).toBe(true);
+    expect(formatted.text).toContain("已截断");
+  });
+});
+
+describe("ApiDocsTryItPanel 交互行为", () => {
+  it("Connect POST RPC 复用 same-origin、X-CSRF-Token、Connect 协议头，并在 CSRF 失效时自动刷新重试一次", async () => {
+    let csrfCounter = 0;
+    const seenRequests: { url: string; init?: RequestInit }[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      seenRequests.push({ url, init });
+      if (url === "/auth/csrf") {
+        csrfCounter += 1;
+        return new Response(JSON.stringify({ csrfToken: `tok-${csrfCounter}` }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const headers = new Headers(init?.headers);
+      if (headers.get("X-CSRF-Token") === "tok-1") {
+        return new Response(JSON.stringify({ code: "permission_denied", message: "csrf expired" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json", "X-Yumme-Error": "csrf_invalid" },
+        });
+      }
+      return new Response(JSON.stringify({ workspaces: [{ id: "ws-1" }], csrfToken: "must-hide" }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Trace-Id": "trace-abc-1234567890",
+          "Set-Cookie": "yumme_session=secret-cookie",
+        },
+      });
+    });
+
+    const conn = createPlatformConnection(mockFetch);
+    renderPanel({
+      method: "post",
+      path: "/api/platform.v1.WorkspaceService/ListWorkspaces",
+      operation: {
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }],
+        requestBody: { content: { "application/json": { schema: { type: "object", properties: {} } } } },
+      },
+      fetchWithCsrf: conn.fetchWithCsrf,
+    });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "发送请求" }));
+
+    const resultPanel = await screen.findByRole("region", { name: "调试响应结果" });
+    expect(within(resultPanel).getByText(/HTTP 200/)).toBeTruthy();
+    expect(within(resultPanel).getByText(/\d+\s*ms/)).toBeTruthy();
+    expect(within(resultPanel).getByText("X-Trace-Id:")).toBeTruthy();
+    expect(within(resultPanel).getByText(/"id": "ws-1"/)).toBeTruthy();
+    expect(resultPanel.textContent).not.toContain("secret-cookie");
+    expect(resultPanel.textContent).not.toContain("must-hide");
+    expect(resultPanel.textContent).toContain("[已隐藏]");
+
+    const rpcCalls = seenRequests.filter((item) => item.url === "/api/platform.v1.WorkspaceService/ListWorkspaces");
+    expect(rpcCalls).toHaveLength(2);
+    expect(rpcCalls[0]?.init?.credentials).toBe("same-origin");
+    const firstHeaders = new Headers(rpcCalls[0]?.init?.headers);
+    const secondHeaders = new Headers(rpcCalls[1]?.init?.headers);
+    expect(firstHeaders.get("X-CSRF-Token")).toBe("tok-1");
+    expect(secondHeaders.get("X-CSRF-Token")).toBe("tok-2");
+    expect(secondHeaders.get("Content-Type")).toBe("application/json");
+    expect(secondHeaders.get("Connect-Protocol-Version")).toBe("1");
+  });
+
+  it("非法 JSON 显示 role=alert + aria-invalid=true 并阻止发起请求", async () => {
+    const fetchWithCsrf = vi.fn();
+    renderPanel({
+      method: "post",
+      path: "/api/platform.v1.WorkspaceService/ListWorkspaces",
+      operation: {
+        security: [{ sessionCookie: [] }],
+        requestBody: { content: { "application/json": { schema: { type: "object", properties: {} } } } },
+      },
+      fetchWithCsrf,
+    });
+
+    const user = userEvent.setup();
+    const textarea = screen.getByLabelText("JSON 请求体");
+    await user.clear(textarea);
+    await user.type(textarea, "{{invalid");
+    await user.click(screen.getByRole("button", { name: "发送请求" }));
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(textarea.getAttribute("aria-invalid")).toBe("true");
+    expect(fetchWithCsrf).not.toHaveBeenCalled();
+  });
+
+  it("写操作默认未确认阻止发送，勾选后发送并在完成后自动重置确认状态", async () => {
+    const fetchWithCsrf = vi.fn(async () => new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    renderPanel({
+      method: "post",
+      path: "/api/platform.v1.NotificationService/TestNotificationChannel",
+      operation: {
+        security: [{ sessionCookie: [] }],
+        requestBody: { content: { "application/json": { schema: { type: "object", properties: { id: { type: "string" } } } } } },
+      },
+      fetchWithCsrf,
+    });
+
+    const user = userEvent.setup();
+    expect(screen.getByRole("status", { name: "写操作风险提示" })).toBeTruthy();
+    const sendButton = screen.getByRole("button", { name: "确认发送写请求" }) as HTMLButtonElement;
+    const confirmBox = screen.getByLabelText("我已知晓此操作将真实修改实例数据") as HTMLInputElement;
+
+    expect(confirmBox.checked).toBe(false);
+    expect(sendButton.disabled).toBe(true);
+    await user.click(sendButton);
+    expect(fetchWithCsrf).not.toHaveBeenCalled();
+
+    await user.click(confirmBox);
+    expect(sendButton.disabled).toBe(false);
+    await user.click(sendButton);
+
+    await screen.findByRole("region", { name: "调试响应结果" });
+    expect(fetchWithCsrf).toHaveBeenCalledTimes(1);
+    expect(confirmBox.checked).toBe(false);
+    expect(sendButton.disabled).toBe(true);
+  });
+
+  it("支持通过 AbortController 取消进行中的请求", async () => {
+    const mockFetch = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        const err = new Error("aborted");
+        err.name = "AbortError";
+        reject(err);
+      });
+    }));
+    renderPanel({
+      method: "get",
+      path: "/.well-known/oauth-authorization-server",
+      operation: {},
+      fetcher: mockFetch,
+    });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "发送请求" }));
+    const cancelButton = await screen.findByRole("button", { name: "取消请求" });
+    await user.click(cancelButton);
+
+    await waitFor(() => {
+      expect(screen.getByText(/已取消请求/)).toBeTruthy();
+    });
+  });
+
+  it("不可直调路由渲染中文说明且无发送按钮", () => {
+    renderPanel({
+      method: "post",
+      path: "/mcp",
+      operation: { security: [{ bearerAuth: [] }] },
+    });
+    expect(screen.getByText("不支持页内直接调试")).toBeTruthy();
+    expect(screen.getByText(/Bearer 令牌/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /发送/ })).toBeNull();
+  });
+});
