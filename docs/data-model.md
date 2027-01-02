@@ -1097,6 +1097,7 @@
 | --- | --- |
 | `uk_database_backup_policies_deployment` | `UNIQUE (deployment_id)` |
 | `idx_database_backup_policies_due` | `(next_run_at) WHERE ((enabled = true) AND (next_run_at IS NOT NULL))` |
+| `idx_database_backup_policies_storage_target` | `(storage_target_id) WHERE (storage_target_id IS NOT NULL)` |
 
 ### database_backups
 
@@ -1132,6 +1133,7 @@
 | --- | --- |
 | `idx_database_backups_app` | `(workspace_id, application_id, deployment_id, id DESC)` |
 | `idx_database_backups_dispatch` | `(cluster_id, state, id) WHERE (state = ANY (ARRAY['QUEUED', 'RUNNING']))` |
+| `idx_database_backups_storage_target` | `(storage_target_id) WHERE (storage_target_id IS NOT NULL)` |
 
 ### database_restores
 
@@ -1219,3 +1221,5 @@
 | --- | --- |
 | `uk_notification_deliveries_channel_dedup` | `UNIQUE (channel_id, dedup_key)` |
 | `idx_notification_deliveries_channel` | `(channel_id, id DESC)` |
+| `idx_notification_deliveries_due` | `(next_attempt_at, id) WHERE (state = 'PENDING')` |
+| `idx_notification_deliveries_sending_expiry` | `(claim_expires_at) WHERE (state = 'SENDING')` |
