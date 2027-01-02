@@ -1,6 +1,6 @@
 # Yumme 数据模型 ER 图
 
-[空库基线](../migrations/01_init.sql) 包含 **38 张业务表、559 列**。图中连线表示领域服务维护的逻辑关系，数据库不设外键。左端和右端分别标注基数，虚线表示非标识关系。字段、可空性和唯一约束见[数据字典](data-model.md)。
+[空库基线](../migrations/01_init.sql) 包含 **43 张业务表、652 列**（10 个 `encrypted_*` `TEXT` 密文列，**0 个物理外键**）。图中连线表示领域服务维护的逻辑关系，数据库不设外键。左端和右端分别标注基数，虚线表示非标识关系。字段、可空性和唯一约束见[数据字典](data-model.md)。
 
 ## 身份、授权与实例设置
 
@@ -12,6 +12,7 @@ erDiagram
     oauth_grants ||..o{ oauth_sessions : "grant_id"
     users ||..o{ oidc_identity_bindings : "user_id"
     oidc_providers o|..o{ oidc_identity_bindings : "bound_provider_id"
+    users ||..o| user_totp_credentials : "user_id"
     users o|..o{ audit_events : "actor_id"
     users ||..o{ idempotency_keys : "actor_id"
     users o|..o{ one_time_tokens : "账号激活或密码重置"
@@ -44,6 +45,8 @@ erDiagram
     clusters ||..o{ environment_clusters : "cluster_id"
     clusters o|..o{ environments : "build_cluster_id"
     registries ||..o{ environments : "registry_id"
+    workspaces o|..o{ shared_variables : "scope_id"
+    environments o|..o{ shared_variables : "environment_id"
     clusters ||..o{ worker_certificates : "cluster_id"
     application_environments ||..|{ application_deployments : "应用与环境"
     environment_clusters ||..o{ application_deployments : "环境与集群"
@@ -103,8 +106,22 @@ erDiagram
     application_deployments o|..o{ database_restores : "deployment_id"
     database_backup_policies o|..o{ database_backups : "policy_id"
     database_backups ||..o{ database_restores : "backup_id"
+    storage_targets o|..o{ database_backup_policies : "storage_target_id"
+    storage_targets o|..o{ database_backups : "storage_target_id"
     clusters ||..o{ database_backups : "cluster_id"
     clusters ||..o{ database_restores : "cluster_id"
 ```
 
-手动备份没有策略 ID，定时备份永久记录来源策略 ID。只允许把已成功的备份恢复到原部署。策略删除、部署删除或同名重建都不会重写历史来源。对象存储保存负载，数据库保存对象键、长度及摘要。
+手动备份没有策略 ID，定时备份永久记录来源策略 ID。只允许把已成功的备份恢复到原部署。策略删除、部署删除或同名重建都不会重写历史来源。对象存储保存负载，数据库保存对象键、长度、摘要及加密元数据（`storage_target_id` 为空指向内置主存储，非空冻结至外部 `storage_targets.id`）。
+
+## 通知中心
+
+```mermaid
+erDiagram
+    notification_channels ||..o{ notification_deliveries : "channel_id"
+    workspaces o|..o{ notification_deliveries : "workspace_id"
+    applications o|..o{ notification_deliveries : "application_id"
+    clusters o|..o{ notification_deliveries : "cluster_id"
+```
+
+通知渠道整块加密保存目的地址与认证配置，投递任务（Outbox）按 `(channel_id, dedup_key)` 幂等去重并记录多副本认领租约与重试状态；关联坐标均由应用层逻辑维护，数据库无物理外键。

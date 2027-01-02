@@ -1,6 +1,6 @@
 # Yumme 数据字典
 
-[Goose 空库基线](../migrations/01_init.sql) 定义 **38 张业务表、559 列**。另有迁移记录表 `goose_db_version`。本页列出每个字段的业务含义、可空性和默认值，表间关联见 [ER 图](data-model-er.md)，读写和生命周期见[技术文档](technical.md)。
+[Goose 空库基线](../migrations/01_init.sql) 定义 **43 张业务表、652 列**（含 10 个 `encrypted_*` `TEXT` 密文列，0 个物理外键）。另有迁移记录表 `goose_db_version`。本页列出每个字段的业务含义、可空性和默认值，表间关联见 [ER 图](data-model-er.md)，读写和生命周期见[技术文档](technical.md)。
 
 所有业务表以自增 `BIGINT id` 为主键。领域服务在事务内验证引用、归属、状态和并发条件，数据库不建外键。表内列出主键之外的唯一约束和索引，部分索引的条件限定被索引的行。完整检查约束以空库基线为准。`—` 表示未声明默认值。机器写入允许操作者为空。`audit_events`、`oauth_sessions`、`oidc_identity_bindings` 只有 `id` 和 `created_at` 两个公共字段。
 
@@ -8,20 +8,21 @@
 
 | 领域 | 业务表 |
 | --- | --- |
-| 身份与授权 | [`users`](#users)、[`access_tokens`](#access_tokens)、[`one_time_tokens`](#one_time_tokens)、[`idempotency_keys`](#idempotency_keys)、[`oauth_clients`](#oauth_clients)、[`oauth_grants`](#oauth_grants)、[`oauth_sessions`](#oauth_sessions)、[`oidc_providers`](#oidc_providers)、[`oidc_identity_bindings`](#oidc_identity_bindings) |
+| 身份与授权 | [`users`](#users)、[`access_tokens`](#access_tokens)、[`one_time_tokens`](#one_time_tokens)、[`idempotency_keys`](#idempotency_keys)、[`oauth_clients`](#oauth_clients)、[`oauth_grants`](#oauth_grants)、[`oauth_sessions`](#oauth_sessions)、[`oidc_providers`](#oidc_providers)、[`oidc_identity_bindings`](#oidc_identity_bindings)、[`user_totp_credentials`](#user_totp_credentials) |
 | 审计与运行时设置 | [`audit_events`](#audit_events)、[`settings`](#settings) |
-| 空间、应用与清理 | [`workspaces`](#workspaces)、[`workspace_members`](#workspace_members)、[`applications`](#applications)、[`application_members`](#application_members)、[`application_cleanup_jobs`](#application_cleanup_jobs) |
+| 空间、应用与清理 | [`workspaces`](#workspaces)、[`workspace_members`](#workspace_members)、[`applications`](#applications)、[`application_members`](#application_members)、[`application_cleanup_jobs`](#application_cleanup_jobs)、[`shared_variables`](#shared_variables) |
 | 集群、仓库与证书 | [`clusters`](#clusters)、[`registries`](#registries)、[`worker_certificates`](#worker_certificates) |
 | 源码与构建 | [`source_snapshots`](#source_snapshots)、[`application_git_sources`](#application_git_sources)、[`build_config_revisions`](#build_config_revisions)、[`application_build_secrets`](#application_build_secrets)、[`builds`](#builds)、[`build_attempts`](#build_attempts) |
 | 环境与部署绑定 | [`environments`](#environments)、[`environment_clusters`](#environment_clusters)、[`application_environments`](#application_environments)、[`application_deployments`](#application_deployments) |
 | 运行配置、发布与状态 | [`runtime_config_revisions`](#runtime_config_revisions)、[`application_releases`](#application_releases)、[`application_domain_claims`](#application_domain_claims)、[`deployment_operations`](#deployment_operations)、[`application_runtime_states`](#application_runtime_states) |
-| 模板与数据库备份 | [`catalog_templates`](#catalog_templates)、[`database_backup_policies`](#database_backup_policies)、[`database_backups`](#database_backups)、[`database_restores`](#database_restores) |
+| 模板与数据库备份 | [`catalog_templates`](#catalog_templates)、[`storage_targets`](#storage_targets)、[`database_backup_policies`](#database_backup_policies)、[`database_backups`](#database_backups)、[`database_restores`](#database_restores) |
+| 通知中心 | [`notification_channels`](#notification_channels)、[`notification_deliveries`](#notification_deliveries) |
 
 ## 身份与授权
 
 ### users
 
-每个账号一行。共 12 列。
+每个账号一行。共 13 列。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
 | --- | --- | --- | --- | --- |
@@ -31,6 +32,7 @@
 | `status` | TEXT | 否 | `'ACTIVE'` | 账号启用或停用，实时鉴权 |
 | `auth_version` | BIGINT | 否 | `1` | 账号凭证世代，改密等操作使旧凭证失效 |
 | `instance_admin` | BOOLEAN | 否 | `false` | 全局管理员资格，保护最后一位管理员 |
+| `totp_enabled` | BOOLEAN | 否 | `false` | 轻量 2FA 启用标记；TOTP 密钥存放在 `user_totp_credentials`，避免每次 `Access.Refresh` 解密开销 |
 | `email` | TEXT | 是 | — | 加密邮箱，支持等值匹配与唯一约束 |
 | `phone` | TEXT | 是 | — | 可选加密电话，个人资料读写 |
 | `created_at` | TIMESTAMPTZ | 否 | `now()` | 行建立时间，用于追溯创建时刻 |
@@ -227,6 +229,28 @@
 | `uk_oidc_identity_bindings_business_key` | `UNIQUE (issuer, subject)` |
 | `idx_oidc_identity_bindings_user` | `(user_id)` |
 
+### user_totp_credentials
+
+每个用户至多一条 TOTP 双因素认证凭据。`pending_expires_at` 与 `confirmed_at` 互斥且恰有一项非空。共 11 列。
+
+| 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
+| --- | --- | --- | --- | --- |
+| `id` | BIGINT | 否 | 自增 | 数据库生成的行主键，唯一定位此记录 |
+| `user_id` | BIGINT | 否 | — | 所属账号 ID（`> 0`） |
+| `encrypted_secret` | TEXT | 否 | — | Base32 TOTP 密钥的 AES-256-GCM 密文（`ENC(v1.…)`，长度 48～87428） |
+| `credential_version` | BIGINT | 否 | `1` | 凭据版本号（`>= 1`） |
+| `pending_expires_at` | TIMESTAMPTZ | 是 | — | 待确认绑定过期时间，与 `confirmed_at` 互斥 |
+| `confirmed_at` | TIMESTAMPTZ | 是 | — | 已确认生效时间，与 `pending_expires_at` 互斥 |
+| `last_used_step` | BIGINT | 否 | `0` | 最近成功匹配的时间步（`>= 0`），防止一次性验证码重放 |
+| `created_at` | TIMESTAMPTZ | 否 | `now()` | 行建立时间，用于追溯创建时刻 |
+| `updated_at` | TIMESTAMPTZ | 否 | `now()` | 最近变更时间，需由写路径维护 |
+| `created_by` | BIGINT | 是 | — | 创建记录的用户，无人操作时可空 |
+| `updated_by` | BIGINT | 是 | — | 最后修改记录的用户，机器写入可空 |
+
+| 约束或索引 | 定义 |
+| --- | --- |
+| `uk_user_totp_credentials_user_id` | `UNIQUE (user_id)` |
+
 ## 审计与实例设置
 
 ### audit_events
@@ -393,6 +417,34 @@
 | `uk_application_cleanup_jobs_cluster` | `UNIQUE (application_id, cluster_id) WHERE (deployment_id IS NULL)` |
 | `uk_application_cleanup_jobs_slot` | `UNIQUE (deployment_id) WHERE (deployment_id IS NOT NULL)` |
 
+### shared_variables
+
+实例级或工作空间级共享变量，支持按环境（`environment_id > 0`）覆盖；敏感值仅存密文（`plain_value` 保持 `''`），并支持按 `consumer_scope_mode` 与 `allowed_target_ids` 显式授权消费方。共 16 列。
+
+| 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
+| --- | --- | --- | --- | --- |
+| `id` | BIGINT | 否 | 自增 | 数据库生成的行主键，唯一定位此记录 |
+| `scope_type` | TEXT | 否 | — | 作用域类型：`INSTANCE` 或 `WORKSPACE` |
+| `scope_id` | BIGINT | 否 | `0` | `INSTANCE` 固定为 `0`，`WORKSPACE` 为 `workspaces.id`（`> 0`） |
+| `environment_id` | BIGINT | 否 | `0` | `0` 表示全环境通用值，`> 0` 表示指定环境覆盖 |
+| `name` | TEXT | 否 | — | 变量名（匹配 `^[A-Za-z_][A-Za-z0-9_]{0,127}$`） |
+| `sensitive` | BOOLEAN | 否 | — | 是否为敏感变量（决定明文/密文列互斥） |
+| `plain_value` | TEXT | 否 | `''` | 非敏感变量明文值；敏感变量固定为空串 |
+| `encrypted_value` | TEXT | 是 | — | 敏感变量 AES-256-GCM 密文（`ENC(v1.…)`，长度 48～87428）；非敏感为 NULL |
+| `consumer_scope_mode` | TEXT | 否 | — | 消费授权模式：非敏感固定 `ALL`；`INSTANCE` 敏感允许 `ALL`/`SELECTED_WORKSPACES`/`SELECTED_APPS`；`WORKSPACE` 敏感允许 `ALL`/`SELECTED_APPS` |
+| `allowed_target_ids` | JSONB | 否 | `'[]'` | 受限授权时的目标空间或应用 ID 数组 |
+| `description` | TEXT | 否 | `''` | 变量用途说明 |
+| `revision` | BIGINT | 否 | `1` | 并发修改乐观锁版本号（`>= 1`） |
+| `created_at` | TIMESTAMPTZ | 否 | `now()` | 行建立时间，用于追溯创建时刻 |
+| `updated_at` | TIMESTAMPTZ | 否 | `now()` | 最近变更时间，需由写路径维护 |
+| `created_by` | BIGINT | 是 | — | 创建记录的用户，无人操作时可空 |
+| `updated_by` | BIGINT | 是 | — | 最后修改记录的用户，机器写入可空 |
+
+| 约束或索引 | 定义 |
+| --- | --- |
+| `uk_shared_variables_scope_env_name` | `UNIQUE (scope_type, scope_id, environment_id, name)` |
+| `idx_shared_variables_lookup` | `(scope_type, scope_id, environment_id, id)` |
+
 ## 集群、仓库与证书
 
 ### clusters
@@ -432,13 +484,16 @@
 
 ### registries
 
-每个镜像仓库一行。共 14 列。
+每个镜像仓库一行。共 17 列。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
 | --- | --- | --- | --- | --- |
 | `id` | BIGINT | 否 | 自增 | 数据库生成的行主键，唯一定位此记录 |
 | `name` | TEXT | 否 | — | 仓库显示名 |
 | `url` | TEXT | 否 | — | 仓库源地址及凭据目标验证 |
+| `provider` | TEXT | 否 | `'CUSTOM'` | 仓库类型：`BUILTIN`、`DOCKER_HUB`、`GHCR`、`HARBOR`、`ACR`、`CUSTOM`；与 `is_builtin` 由 CHECK 约束保持同步 |
+| `is_builtin` | BOOLEAN | 否 | `false` | 是否为平台内置托管仓库（等价于 `provider = 'BUILTIN'`） |
+| `cache_mode` | TEXT | 否 | `'off'` | 路由到此仓库的 BuildKit 缓存模式：`off`、`min`、`max` |
 | `repository_prefix` | TEXT | 否 | `''` | 仓库级路径，与环境前缀拼接 |
 | `username` | TEXT | 否 | `''` | 可选认证用户 |
 | `encrypted_password` | TEXT | 是 | — | 仓库访问口令密文 |
@@ -810,7 +865,7 @@
 
 ### application_releases
 
-每次受理发布的不可变内容一行。共 27 列。
+每次受理发布的不可变内容一行。共 29 列。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
 | --- | --- | --- | --- | --- |
@@ -832,6 +887,8 @@
 | `platform` | TEXT | 否 | — | 发布目标架构 |
 | `placement_snapshot` | JSONB | 否 | — | 冻结位置、集群身份、运行类型和默认域名 |
 | `domains` | JSONB | 否 | — | 当次发布的完整域名集合 |
+| `encrypted_resolved_env` | TEXT | 是 | — | 发布时冻结的已解析变量密文快照（AES-256-GCM `ENC(v1.…)`，长度 48～1,400,000） |
+| `resolved_env_refs` | JSONB | 是 | — | 发布时冻结的变量引用来源元数据数组（供审计与溯源） |
 | `previous_serving_id` | BIGINT | 是 | — | 受理时正在服务的版本，供失败恢复 |
 | `rollback_of` | BIGINT | 是 | — | 回滚或恢复所取的历史版本 |
 | `source` | TEXT | 否 | — | 部署、回滚、恢复或晋级来源 |
@@ -875,7 +932,7 @@
 
 ### deployment_operations
 
-每次部署、回滚、启停或恢复命令一行。共 23 列。
+每次部署、回滚、启停或恢复命令一行。共 25 列。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
 | --- | --- | --- | --- | --- |
@@ -894,6 +951,8 @@
 | `event_seq` | BIGINT | 否 | `0` | 已接收的事件序号 |
 | `last_event_hash` | TEXT | 否 | `''` | 识别相同序号下不同事件 |
 | `deployment_uid` | TEXT | 否 | `''` | 跨事件核验 Deployment 身份 |
+| `hook_state` | TEXT | 否 | `''` | Pre-deploy Hook 两阶段屏障状态：`''`、`ARMED`、`RUNNING`、`SUCCEEDED`、`FAILED`；与 `hook_job_uid` 同空或同非空 |
+| `hook_job_uid` | TEXT | 否 | `''` | 已授权的唯一 Hook Job UID，与 `hook_state` 同空或同非空 |
 | `last_observed_at` | TIMESTAMPTZ | 是 | — | 拒绝时间倒退的观测 |
 | `next_dispatch_at` | TIMESTAMPTZ | 否 | `now()` | 可再次派发时刻 |
 | `dispatch_count` | INTEGER | 否 | `0` | 派发比较并交换所用计数 |
@@ -927,7 +986,7 @@
 | `worker_id` | TEXT | 否 | `''` | 首次运行冻结的 worker |
 | `cluster_uid` | TEXT | 否 | `''` | 首次运行冻结的集群 UID |
 | `policy_revision` | BIGINT | 是 | — | 首次放置的环境版本 |
-| `runtime_type` | TEXT | 否 | `''` | 首次运行后固定的 HTTP、TCP 或 WORKER |
+| `runtime_type` | TEXT | 否 | `''` | 首次运行后固定的 `HTTP`、`TCP`、`WORKER` 或 `CRONJOB`（CHECK 约束校验；仅 `HTTP` 持有 `default_domain`） |
 | `default_domain` | TEXT | 否 | `''` | 首次运行冻结的默认公网域名 |
 | `generation` | BIGINT | 否 | `0` | 最新受理的运行代次 |
 | `desired_state` | TEXT | 否 | `'RUN'` | 期望启动或停止 |
@@ -978,9 +1037,40 @@
 | `uk_catalog_templates_slug` | `UNIQUE (slug)` |
 | `idx_catalog_templates_category` | `(category, enabled, sort_order, id)` |
 
+### storage_targets
+
+外部 S3 兼容备份存储目标配置。`NULL` 目标 ID 指向平台内置主存储，正整数 ID 冻结至对应外部目标。共 19 列。
+
+| 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
+| --- | --- | --- | --- | --- |
+| `id` | BIGINT | 否 | 自增 | 数据库生成的行主键，唯一定位此记录 |
+| `name` | TEXT | 否 | — | 存储目标显示名（非空唯一） |
+| `provider` | TEXT | 否 | — | 服务商类型：`S3`、`R2`、`B2`、`RUSTFS`、`MINIO`、`CUSTOM_S3` |
+| `endpoint` | TEXT | 否 | — | S3 兼容 Endpoint（`http://` 或 `https://`） |
+| `region` | TEXT | 否 | `'us-east-1'` | 存储区域 |
+| `bucket` | TEXT | 否 | — | 目标 Bucket 名称（非空） |
+| `prefix` | TEXT | 否 | `''` | 对象键前缀 |
+| `path_style` | BOOLEAN | 否 | `true` | 是否使用 Path-style 访问 |
+| `access_key_hint` | TEXT | 否 | `''` | 非敏感展示提示（如 Access Key 后四位） |
+| `encrypted_credentials` | TEXT | 否 | — | `{access_key, secret_key}` 的 AES-256-GCM 密文（`ENC(v1.…)`，长度 48～87428） |
+| `encryption_mode` | TEXT | 否 | `'OPTIONAL'` | 备份加密策略：`OPTIONAL` 或 `REQUIRED`（`REQUIRED` 禁止跳过加密） |
+| `status` | TEXT | 否 | `'ACTIVE'` | 状态：`ACTIVE` 或 `DISABLED` |
+| `revision` | BIGINT | 否 | `1` | 并发修改乐观锁版本号（`>= 1`） |
+| `verified_at` | TIMESTAMPTZ | 是 | — | 最近连通性验证成功时间 |
+| `verified_revision` | BIGINT | 否 | `0` | 已通过验证的配置版本（与 `verified_at` 配对约束） |
+| `created_at` | TIMESTAMPTZ | 否 | `now()` | 行建立时间，用于追溯创建时刻 |
+| `updated_at` | TIMESTAMPTZ | 否 | `now()` | 最近变更时间，需由写路径维护 |
+| `created_by` | BIGINT | 是 | — | 创建记录的用户，无人操作时可空 |
+| `updated_by` | BIGINT | 是 | — | 最后修改记录的用户，机器写入可空 |
+
+| 约束或索引 | 定义 |
+| --- | --- |
+| `uk_storage_targets_name` | `UNIQUE (name)` |
+| `idx_storage_targets_status` | `(status, id)` |
+
 ### database_backup_policies
 
-每个部署至多一条定时备份策略。共 16 列。
+每个部署至多一条定时备份策略。共 18 列。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
 | --- | --- | --- | --- | --- |
@@ -993,6 +1083,8 @@
 | `enabled` | BOOLEAN | 否 | `false` | 是否参与定时扫描 |
 | `cron_expr` | TEXT | 否 | — | 定时表达式 |
 | `retention_count` | INTEGER | 否 | `7` | 保留的成功备份份数 |
+| `storage_target_id` | BIGINT | 是 | — | 备份目标存储 ID；`NULL` 为内置主存储，正整数为外部 `storage_targets.id` |
+| `encrypt_backups` | BOOLEAN | 否 | `false` | 是否对产出的备份执行流式加密 |
 | `next_run_at` | TIMESTAMPTZ | 是 | — | 已计算的下次触发时刻，供扫描排序 |
 | `last_evaluated_at` | TIMESTAMPTZ | 是 | — | 最近一次到期调度判断时间，包括跳过排队的情况 |
 | `revision` | BIGINT | 否 | `1` | 管理员保存策略的并发控制 |
@@ -1008,7 +1100,7 @@
 
 ### database_backups
 
-每次手动或定时备份的任务及产物一行。共 19 列。
+每次手动或定时备份的任务及产物一行。共 23 列。
 
 | 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
 | --- | --- | --- | --- | --- |
@@ -1021,10 +1113,14 @@
 | `cluster_id` | BIGINT | 否 | — | 领取备份任务的集群 |
 | `engine` | TEXT | 否 | — | 备份格式及工具选择 |
 | `state` | TEXT | 否 | — | 备份、完成与对象删除状态 |
+| `storage_target_id` | BIGINT | 是 | — | 冻结的备份目标存储 ID；`NULL` 为内置主存储，切换策略不改写历史 |
 | `object_key` | TEXT | 否 | `''` | 备份负载在对象存储的位置 |
 | `size_bytes` | BIGINT | 否 | `0` | 已上传字节数 |
 | `sha256` | TEXT | 否 | `''` | 备份负载完整性校验值 |
 | `error_message` | TEXT | 否 | `''` | 失败说明 |
+| `is_encrypted` | BOOLEAN | 否 | `false` | 备份负载是否已流式加密（列名不以 `encrypted` 开头，与密文列计数区分） |
+| `encryption_version` | TEXT | 否 | `''` | 加密算法版本标识；与 `is_encrypted` 配对约束 |
+| `ciphertext_size_bytes` | BIGINT | 否 | `0` | 加密后的密文字节数；未加密时固定为 `0` |
 | `started_at` | TIMESTAMPTZ | 是 | — | 开始执行时刻和超时扫描依据 |
 | `finished_at` | TIMESTAMPTZ | 是 | — | 任务结束时间 |
 | `created_at` | TIMESTAMPTZ | 否 | `CURRENT_TIMESTAMP` | 行建立时间，用于追溯创建时刻 |
@@ -1064,3 +1160,62 @@
 | --- | --- |
 | `idx_database_restores_app` | `(workspace_id, application_id, deployment_id, id DESC)` |
 | `idx_database_restores_dispatch` | `(cluster_id, state, id) WHERE (state = ANY (ARRAY['QUEUED', 'RUNNING']))` |
+
+## 通知中心
+
+### notification_channels
+
+每个通知渠道配置一行。配置内容整块以 AES-256-GCM 密文存储。共 13 列。
+
+| 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
+| --- | --- | --- | --- | --- |
+| `id` | BIGINT | 否 | 自增 | 数据库生成的行主键，唯一定位此记录 |
+| `name` | TEXT | 否 | — | 渠道显示名（非空唯一） |
+| `channel_type` | TEXT | 否 | — | 渠道类型：`WEBHOOK`、`FEISHU`、`SLACK`、`DISCORD`、`TELEGRAM`、`EMAIL` |
+| `enabled` | BOOLEAN | 否 | `true` | 是否启用投递 |
+| `scope_mode` | TEXT | 否 | `'ALL_WORKSPACES'` | 投递范围：`ALL_WORKSPACES` 或 `SELECTED_WORKSPACES`（归档空间仅移除 ID，不自动翻转模式） |
+| `events` | JSONB | 否 | `'[]'` | 订阅事件白名单数组（`DEPLOY_SUCCEEDED`、`DEPLOY_FAILED`、`BUILD_FAILED`、`BACKUP_SUCCEEDED`、`BACKUP_FAILED` 等） |
+| `workspace_ids` | JSONB | 否 | `'[]'` | `SELECTED_WORKSPACES` 模式下的空间 ID 数组 |
+| `encrypted_config` | TEXT | 否 | — | 规范化渠道配置的 AES-256-GCM 密文（`ENC(v1.…)`，长度 48～87428） |
+| `revision` | BIGINT | 否 | `1` | 并发修改乐观锁版本号（`>= 1`） |
+| `created_at` | TIMESTAMPTZ | 否 | `now()` | 行建立时间，用于追溯创建时刻 |
+| `updated_at` | TIMESTAMPTZ | 否 | `now()` | 最近变更时间，需由写路径维护 |
+| `created_by` | BIGINT | 是 | — | 创建记录的用户，无人操作时可空 |
+| `updated_by` | BIGINT | 是 | — | 最后修改记录的用户，机器写入可空 |
+
+| 约束或索引 | 定义 |
+| --- | --- |
+| `uk_notification_channels_name` | `UNIQUE (name)` |
+| `idx_notification_channels_enabled` | `(enabled, id)` |
+
+### notification_deliveries
+
+每条通知投递任务（Outbox）一行。按 `(channel_id, dedup_key)` 幂等去重，支持多副本认领租约与重试。共 20 列。
+
+| 字段 | PostgreSQL 类型 | 可空 | 默认值 | 用途 |
+| --- | --- | --- | --- | --- |
+| `id` | BIGINT | 否 | 自增 | 数据库生成的行主键，唯一定位此记录 |
+| `channel_id` | BIGINT | 否 | — | 目标通知渠道 ID（`> 0`） |
+| `event_type` | TEXT | 否 | — | 触发事件类型（非空） |
+| `workspace_id` | BIGINT | 是 | — | 关联空间 ID（非空时 `> 0`） |
+| `application_id` | BIGINT | 是 | — | 关联应用 ID（非空时 `> 0`） |
+| `cluster_id` | BIGINT | 是 | — | 关联集群 ID（非空时 `> 0`） |
+| `dedup_key` | TEXT | 否 | — | 渠道内幂等去重键（非空） |
+| `payload` | JSONB | 否 | `'{}'` | 投递事件结构化载荷对象 |
+| `state` | TEXT | 否 | — | 投递状态：`PENDING`、`SENDING`、`SUCCEEDED`、`FAILED` |
+| `attempt_count` | INTEGER | 否 | `0` | 已尝试投递次数（`>= 0`） |
+| `next_attempt_at` | TIMESTAMPTZ | 否 | `now()` | 下次可认领重试时间 |
+| `claimed_by` | TEXT | 否 | `''` | 当前认领副本标识 |
+| `claim_token` | TEXT | 否 | `''` | 当前认领令牌，防止过期写回覆盖 |
+| `claim_expires_at` | TIMESTAMPTZ | 是 | — | 认领租约过期时间 |
+| `last_error` | TEXT | 否 | `''` | 最近一次投递失败摘要 |
+| `sent_at` | TIMESTAMPTZ | 是 | — | 成功送达时间 |
+| `created_at` | TIMESTAMPTZ | 否 | `now()` | 行建立时间，用于追溯创建时刻 |
+| `updated_at` | TIMESTAMPTZ | 否 | `now()` | 最近变更时间，需由写路径维护 |
+| `created_by` | BIGINT | 是 | — | 创建记录的用户，无人操作时可空 |
+| `updated_by` | BIGINT | 是 | — | 最后修改记录的用户，机器写入可空 |
+
+| 约束或索引 | 定义 |
+| --- | --- |
+| `uk_notification_deliveries_channel_dedup` | `UNIQUE (channel_id, dedup_key)` |
+| `idx_notification_deliveries_channel` | `(channel_id, id DESC)` |
