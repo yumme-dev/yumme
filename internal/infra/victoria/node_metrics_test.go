@@ -596,3 +596,101 @@ func TestMemoryNodeMetricsSevenDaysTenNodes(t *testing.T) {
 		}
 	}
 }
+
+func TestMemoryStoreNodeMetricsExplicitCap(t *testing.T) {
+	ctx := context.Background()
+	base := time.Unix(1700000000, 0).UTC()
+	for _, cap := range []int{359, 360, 361} {
+		t.Run(fmt.Sprint(cap), func(t *testing.T) {
+			store := NewMemoryStore(cap)
+			for i := 0; i < 200; i++ {
+				at := base.Add(time.Duration(i) * time.Second)
+				s1 := nodeSample("c1", "u1", "n1", float64(i), at)
+				s2 := nodeSample("c1", "u2", "n2", float64(i), at)
+				if err := store.WriteNodeMetric(ctx, s1, s2); err != nil {
+					t.Fatalf("WriteNodeMetric: %v", err)
+				}
+			}
+			got, err := store.QueryNodeMetrics(ctx, NodeMetricQuery{ClusterID: "c1", Limit: 1000})
+			if err != nil {
+				t.Fatalf("QueryNodeMetrics: %v", err)
+			}
+			if len(got) > cap {
+				t.Fatalf("cap=%d exceeded: got %d samples", cap, len(got))
+			}
+			if len(got) != cap {
+				t.Fatalf("cap=%d: got %d samples, want %d", cap, len(got), cap)
+			}
+		})
+	}
+}
+
+func TestMemoryStoreNodeMetricsRollupOutOfOrderPreservesLaterEndpoint(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore(0)
+	// Align to a 15-minute bucket boundary (10:00:00 UTC).
+	bucketStart := time.Date(2025, 1, 1, 10, 0, 0, 0, time.UTC)
+	t1001 := bucketStart.Add(1 * time.Minute)
+	t1005 := bucketStart.Add(5 * time.Minute)
+	t1014 := bucketStart.Add(14 * time.Minute)
+	t1015 := bucketStart.Add(15 * time.Minute)
+	t1605 := bucketStart.Add(6*time.Hour + 5*time.Minute)
+
+	// Write 10:14 first, then out-of-order 10:01 in the same 15-min bucket,
+	// then rewrite 10:01 with an updated metric value (same timestamp).
+	if err := store.WriteNodeMetric(ctx, nodeSample("c1", "u1", "n1", 14, t1014)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteNodeMetric(ctx, nodeSample("c1", "u1", "n1", 1, t1001)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteNodeMetric(ctx, nodeSample("c1", "u1", "n1", 99, t1001)); err != nil {
+		t.Fatal(err)
+	}
+	// Write >360 newer points starting at 10:15 to evict the raw ring.
+	for i := 0; i <= nodeMetricRawCapacity; i++ {
+		at := t1015.Add(time.Duration(i) * time.Minute)
+		if err := store.WriteNodeMetric(ctx, nodeSample("c1", "u1", "n1", float64(50), at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Query [10:05, 16:05]: must still include 10:14.
+	laterWindow, err := store.QueryNodeMetrics(ctx, NodeMetricQuery{ClusterID: "c1", Since: t1005, Until: t1605, Limit: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found1014 := false
+	for _, s := range laterWindow {
+		if s.SampledAt.Equal(t1014) {
+			found1014 = true
+			if s.CPUUtilization != 14 {
+				t.Fatalf("10:14 CPU = %v, want 14", s.CPUUtilization)
+			}
+		}
+	}
+	if !found1014 {
+		t.Fatalf("[10:05, 16:05] missing 10:14 sample; got %d samples (first=%v)", len(laterWindow), laterWindow[0].SampledAt)
+	}
+
+	// Query [10:00, 10:15]: must return both updated 10:01 (CPU=99) and 10:14 (CPU=14).
+	bucketWindow, err := store.QueryNodeMetrics(ctx, NodeMetricQuery{ClusterID: "c1", Since: bucketStart, Until: t1015, Limit: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got1001, got1014 *NodeMetricSample
+	for i := range bucketWindow {
+		s := &bucketWindow[i]
+		if s.SampledAt.Equal(t1001) {
+			got1001 = s
+		} else if s.SampledAt.Equal(t1014) {
+			got1014 = s
+		}
+	}
+	if got1001 == nil || got1001.CPUUtilization != 99 {
+		t.Fatalf("[10:00, 10:15] want updated 10:01 CPU=99, got %+v (all=%+v)", got1001, bucketWindow)
+	}
+	if got1014 == nil || got1014.CPUUtilization != 14 {
+		t.Fatalf("[10:00, 10:15] want 10:14 CPU=14, got %+v (all=%+v)", got1014, bucketWindow)
+	}
+}
