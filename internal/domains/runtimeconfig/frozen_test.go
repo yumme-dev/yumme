@@ -679,3 +679,100 @@ func TestFreezeAndCopyEnforceFullDispatchPayloadBudget(t *testing.T) {
 		t.Fatalf("expected CopyFrozenReleaseEnv to reject oversize target domains: %v", err)
 	}
 }
+
+func TestPreviewResolvedAndCopiedReleaseEnv(t *testing.T) {
+	s, db, p, shared := setupFrozen(t)
+	ctx := context.Background()
+
+	// Seed sidecar app with a 1-byte secret.
+	if err := db.Create(&model.Application{ID: "302", WorkspaceID: "201", Name: "sidecar"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO application_environments (workspace_id, application_id, environment_id) VALUES ('201','302','10')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO application_deployments (workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix) VALUES ('201','302','10','501','default','Default','s302d1')").Error; err != nil {
+		t.Fatal(err)
+	}
+	sidecarInput := runtimeconfig.DefaultInput()
+	sidecarInput.Confirmed = true
+	sidecarInput.Variables = []runtimeconfig.VariableInput{{Name: "KEY", Value: "a", Sensitive: true}}
+	if _, _, err := s.SaveForSlot(ctx, p, "201", "302", "", "default", sidecarInput); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reference shortening: raw expression exceeds 900 KiB Secret cap when
+	// paired with a (900 KiB - 20 B) sensitive file, resolved value fits.
+	shortInput := runtimeconfig.DefaultInput()
+	shortInput.Confirmed = true
+	shortInput.Files = []runtimeconfig.FileInput{{Path: "/app/secret", Content: strings.Repeat("f", (900<<10)-20), Sensitive: true}}
+	shortInput.Variables = []runtimeconfig.VariableInput{{Name: "X", Value: "${{sidecar.KEY}}", Sensitive: true}}
+	if _, _, err := s.SaveForSlot(ctx, p, "201", "301", "", "default", shortInput); err != nil {
+		t.Fatal(err)
+	}
+
+	elevenDomains := make([]string, runtimeconfig.MaxReleaseDomains)
+	for i := range elevenDomains {
+		elevenDomains[i] = fmt.Sprintf("r%d.example.com", i)
+	}
+	previewed, err := s.PreviewResolvedReleaseEnv(db, p, "201", "301", "", "default", 1, elevenDomains)
+	if err != nil {
+		t.Fatalf("PreviewResolvedReleaseEnv with reference shortening + 11 domains failed: %v", err)
+	}
+	if previewed.Variables["X"] != "a" || len(previewed.View.Domains) != 11 {
+		t.Fatalf("unexpected preview result: x=%q domains=%d", previewed.Variables["X"], len(previewed.View.Domains))
+	}
+	twelveDomains := append(append([]string{}, elevenDomains...), "r11.example.com")
+	if _, err := s.PreviewResolvedReleaseEnv(db, p, "201", "301", "", "default", 1, twelveDomains); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("expected PreviewResolvedReleaseEnv to reject 12 domains, got %v", err)
+	}
+
+	// Preview wrote no release rows.
+	var relCount int64
+	if err := db.Table("application_releases").Count(&relCount).Error; err != nil || relCount != 0 {
+		t.Fatalf("PreviewResolvedReleaseEnv wrote releases: count=%d err=%v", relCount, err)
+	}
+
+	// Unauthorized actor referencing cross-app secret fails without leaking value.
+	if err := db.Create(&model.User{ID: "102", Username: "bob", PasswordHash: "hash", AuthVersion: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.WorkspaceMember{WorkspaceID: "201", UserID: "102", Role: "member"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "102", Role: "viewer"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ApplicationMember{WorkspaceID: "201", ApplicationID: "302", UserID: "102", Role: "viewer"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	bob := authorization.Principal{UserID: "102", AuthVersion: 1}
+	if _, err := s.PreviewResolvedReleaseEnv(db, bob, "201", "301", "", "default", 1, elevenDomains); err == nil || strings.Contains(err.Error(), "target") {
+		t.Fatalf("expected unauthorized cross-app secret preview rejection, got %v", err)
+	}
+
+	// Freeze release 1 and verify PreviewCopiedReleaseEnv matches it read-only.
+	insertRelease(t, db, "1", 1)
+	if _, err := s.ResolveAndFreezeWithPrincipal(db, p, "1", "201", "301", "", "default", 1); err != nil {
+		t.Fatalf("freeze release 1: %v", err)
+	}
+	copied, err := s.PreviewCopiedReleaseEnv(db, "1", elevenDomains)
+	if err != nil {
+		t.Fatalf("PreviewCopiedReleaseEnv with 11 domains failed: %v", err)
+	}
+	if copied.Variables["X"] != "a" || len(copied.View.Domains) != 11 {
+		t.Fatalf("unexpected PreviewCopiedReleaseEnv result: x=%q domains=%d", copied.Variables["X"], len(copied.View.Domains))
+	}
+	if _, err := s.PreviewCopiedReleaseEnv(db, "1", twelveDomains); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("expected PreviewCopiedReleaseEnv to reject 12 domains, got %v", err)
+	}
+
+	// Shared-layer expansion pushes Secret past 900 KiB -> preview rejects consistently.
+	extra := strings.Repeat("s", 100)
+	if _, err := shared.Upsert(ctx, p, sharedvar.UpsertInput{ScopeType: sharedvar.ScopeInstance, Name: "EXPAND_SECRET", Sensitive: true, Value: &extra, ConsumerScopeMode: sharedvar.ConsumerSelectedApps, AllowedTargetIDs: []string{"301"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PreviewResolvedReleaseEnv(db, p, "201", "301", "", "default", 1, nil); !errors.Is(err, authorization.ErrInvalid) {
+		t.Fatalf("expected shared-layer Secret expansion rejection in preview, got %v", err)
+	}
+}

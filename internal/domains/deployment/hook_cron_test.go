@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/notification"
 	"github.com/yumme-dev/yumme/internal/domains/sharedvar"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
+	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/runtimeconfig"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 )
@@ -1015,4 +1018,546 @@ func TestRollbackEligibilityIncludesStartAndRestartThatServed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func setupFrozenShared(t *testing.T, e environment) *sharedvar.Service {
+	t.Helper()
+	access, err := authorization.NewAccess(e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := security.NewSecretBox(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := sharedvar.NewService(e.db, access, box).WithSlotVariables(e.configs)
+	e.configs.WithSharedVariables(shared)
+	e.service.WithFrozenConfig(e.configs)
+	return shared
+}
+
+func TestDomainCountParityThroughPreviewAndCreate(t *testing.T) {
+	makeDomains := func(n int) []string {
+		out := make([]string, n)
+		for i := 0; i < n; i++ {
+			out[i] = fmt.Sprintf("custom-%d.example.com", i)
+		}
+		return out
+	}
+
+	t.Run("9 custom plus default succeeds", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		e.service.WithFrozenConfig(e.configs)
+		input := runtimeconfig.DefaultInput()
+		input.ExpectedRevision = 1
+		input.Confirmed = true
+		input.Domains = makeDomains(9)
+		saved, err := e.configs.Save(ctx, e.root, "201", "301", input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := CreateInput{ArtifactID: e.artifact, RuntimeConfigRevision: saved.Revision, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: saved.Revision}, IdempotencyKey: "dom-10"}
+		prev, err := e.service.Preview(ctx, e.root, "201", "301", in, "")
+		if err != nil || len(prev.Domains) != 10 {
+			t.Fatalf("preview 10 domains: len=%d err=%v", len(prev.Domains), err)
+		}
+		created, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in)
+		if err != nil || len(created.Release.Domains) != 10 {
+			t.Fatalf("create 10 domains: len=%d err=%v", len(created.Release.Domains), err)
+		}
+	})
+
+	t.Run("10 distinct custom plus default succeeds", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		e.service.WithFrozenConfig(e.configs)
+		input := runtimeconfig.DefaultInput()
+		input.ExpectedRevision = 1
+		input.Confirmed = true
+		input.Domains = makeDomains(runtimeconfig.MaxUserDomains)
+		saved, err := e.configs.Save(ctx, e.root, "201", "301", input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := CreateInput{ArtifactID: e.artifact, RuntimeConfigRevision: saved.Revision, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: saved.Revision}, IdempotencyKey: "dom-11"}
+		prev, err := e.service.Preview(ctx, e.root, "201", "301", in, "")
+		if err != nil || len(prev.Domains) != runtimeconfig.MaxReleaseDomains {
+			t.Fatalf("preview 11 domains: len=%d err=%v", len(prev.Domains), err)
+		}
+		created, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in)
+		if err != nil || len(created.Release.Domains) != runtimeconfig.MaxReleaseDomains {
+			t.Fatalf("create 11 domains: len=%d err=%v", len(created.Release.Domains), err)
+		}
+	})
+
+	t.Run("10 custom including default dedupes to 10", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		e.service.WithFrozenConfig(e.configs)
+		basePrev, err := e.service.Preview(ctx, e.root, "201", "301", CreateInput{
+			ArtifactID: e.artifact, RuntimeConfigRevision: 1, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: 1},
+		}, "")
+		if err != nil || len(basePrev.Domains) != 1 {
+			t.Fatalf("base preview: %+v %v", basePrev, err)
+		}
+		input := runtimeconfig.DefaultInput()
+		input.ExpectedRevision = 1
+		input.Confirmed = true
+		input.Domains = append(makeDomains(9), basePrev.Domains[0])
+		saved, err := e.configs.Save(ctx, e.root, "201", "301", input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := CreateInput{ArtifactID: e.artifact, RuntimeConfigRevision: saved.Revision, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: saved.Revision}, IdempotencyKey: "dom-dedup-10"}
+		prev, err := e.service.Preview(ctx, e.root, "201", "301", in, "")
+		if err != nil || len(prev.Domains) != 10 {
+			t.Fatalf("preview dedup 10 domains: len=%d err=%v", len(prev.Domains), err)
+		}
+		created, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in)
+		if err != nil || len(created.Release.Domains) != 10 {
+			t.Fatalf("create dedup 10 domains: len=%d err=%v", len(created.Release.Domains), err)
+		}
+	})
+
+	t.Run("12 domains rejected cleanly with zero dangling active op", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		e.service.WithFrozenConfig(e.configs)
+		// Inject 11 custom domains directly into a confirmed revision to simulate
+		// a persisted anomaly bypassing Save validation; adding default yields 12.
+		var specJSON string
+		if err := e.db.Raw("SELECT spec::text FROM runtime_config_revisions WHERE workspace_id='201' AND application_id='301' AND revision=1").Scan(&specJSON).Error; err != nil {
+			t.Fatal(err)
+		}
+		var spec map[string]any
+		if err := json.Unmarshal([]byte(specJSON), &spec); err != nil {
+			t.Fatal(err)
+		}
+		spec["domains"] = makeDomains(11)
+		updated, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, e.db, "UPDATE runtime_config_revisions SET spec = ?::jsonb WHERE workspace_id='201' AND application_id='301' AND revision=1", string(updated))
+		in := CreateInput{ArtifactID: e.artifact, RuntimeConfigRevision: 1, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: 1}, IdempotencyKey: "dom-12"}
+		if _, err := e.service.Preview(ctx, e.root, "201", "301", in, ""); !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("expected Preview ErrInvalid for 12 domains, got %v", err)
+		}
+		if _, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in); !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("expected CreateDeployment ErrInvalid for 12 domains, got %v", err)
+		}
+		st := status(t, e)
+		if st.ActiveOperationID != "" || st.Generation != 0 {
+			t.Fatalf("12-domain failure left dangling active op: %+v", st)
+		}
+		var relCount int64
+		if err := e.db.Model(&releaseRecord{}).Where("application_id = '301'").Count(&relCount).Error; err != nil || relCount != 0 {
+			t.Fatalf("12-domain failure left release rows: count=%d err=%v", relCount, err)
+		}
+	})
+}
+
+type controllableLogStore struct {
+	victoria.LogStore
+	failErr atomic.Pointer[error]
+	calls   atomic.Int64
+}
+
+func (s *controllableLogStore) setError(err error) {
+	if err == nil {
+		s.failErr.Store(nil)
+		return
+	}
+	s.failErr.Store(&err)
+}
+
+func (s *controllableLogStore) WriteEvent(ctx context.Context, entries ...victoria.EventEntry) error {
+	s.calls.Add(1)
+	if p := s.failErr.Load(); p != nil {
+		return *p
+	}
+	return s.LogStore.WriteEvent(ctx, entries...)
+}
+
+func TestApplyObservationOverFiveMinutesExactReplay(t *testing.T) {
+	for _, kind := range []string{Failed, Stopped} {
+		t.Run(kind, func(t *testing.T) {
+			e := setup(t)
+			ctx := context.Background()
+			base := time.Now().UTC().Truncate(time.Millisecond)
+			cur := base
+			logStore := &controllableLogStore{LogStore: victoria.NewMemoryStore(64)}
+			e.service.WithObservability(logStore, victoria.NewMemoryStore(64)).WithClock(func() time.Time { return cur })
+
+			var op Result
+			var ev Observation
+			var wantState string
+			if kind == Failed {
+				op = create(t, e, "replay-failed")
+				ev = Observation{
+					WorkspaceID: "201", ApplicationID: "301",
+					OperationID: op.Operation.ID, ReleaseID: op.Release.ID,
+					Generation: op.Operation.Generation, Seq: 1, ClusterUID: "node-uid",
+					Kind: Failed, ErrorCode: "IMAGE_PULL_FAILED", CollectedAt: base,
+				}
+				wantState = Failed
+			} else {
+				first := create(t, e, "replay-stop-seed")
+				finishHTTP(t, e, first)
+				var err error
+				op, err = e.service.Stop(ctx, e.root, "201", "301", ChangeInput{Expected: expected(status(t, e), 1), IdempotencyKey: "replay-stop"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ev = readyEvent(op, 1)
+				ev.Kind = Stopped
+				ev.Replicas = 0
+				ev.ReadyReplicas = 0
+				ev.OldPodsGone = true
+				ev.CollectedAt = base
+				wantState = Succeeded
+			}
+
+			// First delivery commits state but VictoriaLogs fails.
+			logStore.setError(errors.New("victoria logs outage"))
+			if _, err := e.service.ApplyObservation(ctx, e.worker, ev); !errors.Is(err, ErrPostCommitLogWrite) {
+				t.Fatalf("expected ErrPostCommitLogWrite, got %v", err)
+			}
+
+			// Within 5m: exact duplicate still returns ErrPostCommitLogWrite while log store is down.
+			cur = base.Add(2 * time.Minute)
+			if ack, err := e.service.ApplyObservation(ctx, e.worker, ev); !errors.Is(err, ErrPostCommitLogWrite) || !ack.Duplicate || ack.State != wantState {
+				t.Fatalf("within 5m replay while down: ack=%+v err=%v", ack, err)
+			}
+
+			// Past 5m: VictoriaLogs recovers -> exact-seq matching-hash replay succeeds and repairs log.
+			cur = base.Add(10 * time.Minute)
+			logStore.setError(nil)
+			callsBefore := logStore.calls.Load()
+			ack, err := e.service.ApplyObservation(ctx, e.worker, ev)
+			if err != nil {
+				t.Fatalf("expected >5m exact-seq replay to succeed after recovery, got %v", err)
+			}
+			if !ack.Duplicate || ack.Seq != ev.Seq || ack.State != wantState {
+				t.Fatalf("unexpected >5m replay ack: %+v want state=%s", ack, wantState)
+			}
+			if logStore.calls.Load() <= callsBefore {
+				t.Fatal("expected >5m replay to call WriteEvent and repair VictoriaLogs")
+			}
+
+			// Past 5m: content-drifted same-seq is rejected with ErrInvalid.
+			drifted := ev
+			drifted.ErrorCode = "OTHER_ERROR"
+			if _, err := e.service.ApplyObservation(ctx, e.worker, drifted); !errors.Is(err, authorization.ErrInvalid) {
+				t.Fatalf("expected ErrInvalid for >5m drifted same-seq, got %v", err)
+			}
+		})
+	}
+
+	t.Run("expired first observation and strictly older seq rejected", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		base := time.Now().UTC().Truncate(time.Millisecond)
+		cur := base
+		e.service.WithClock(func() time.Time { return cur })
+		op := create(t, e, "expired-first")
+
+		// Expired first observation (>5m) returns ErrInvalid.
+		cur = base.Add(6 * time.Minute)
+		ev1 := Observation{
+			WorkspaceID: "201", ApplicationID: "301",
+			OperationID: op.Operation.ID, ReleaseID: op.Release.ID,
+			Generation: 1, Seq: 1, ClusterUID: "node-uid",
+			Kind: Applying, CollectedAt: base,
+		}
+		if _, err := e.service.ApplyObservation(ctx, e.worker, ev1); !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("expected ErrInvalid for expired first observation, got %v", err)
+		}
+
+		// Commit seq 1 and seq 2 inside window, then advance past 5m and replay seq 1.
+		cur = base
+		if _, err := e.service.ApplyObservation(ctx, e.worker, ev1); err != nil {
+			t.Fatal(err)
+		}
+		ev2 := ev1
+		ev2.Seq = 2
+		ev2.CollectedAt = base.Add(time.Second)
+		if _, err := e.service.ApplyObservation(ctx, e.worker, ev2); err != nil {
+			t.Fatal(err)
+		}
+		// Within 5m: strictly older seq returns plain duplicate ACK.
+		if ack, err := e.service.ApplyObservation(ctx, e.worker, ev1); err != nil || !ack.Duplicate || ack.Seq != 1 {
+			t.Fatalf("within 5m older seq: ack=%+v err=%v", ack, err)
+		}
+		// Past 5m: strictly older seq returns ErrInvalid.
+		cur = base.Add(10 * time.Minute)
+		if _, err := e.service.ApplyObservation(ctx, e.worker, ev1); !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("expected ErrInvalid for >5m strictly older seq, got %v", err)
+		}
+	})
+}
+
+func TestReferenceShorteningThroughPreviewCreatePromoteAndRollback(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	setupFrozenShared(t, e)
+
+	// Sidecar app ("302") holds a 1-byte secret KEY = "a".
+	sidecarInput := runtimeconfig.DefaultInput()
+	sidecarInput.ExpectedRevision = 1
+	sidecarInput.Confirmed = true
+	sidecarInput.Variables = []runtimeconfig.VariableInput{{Name: "KEY", Value: "a", Sensitive: true}}
+	if _, err := e.configs.Save(ctx, e.root, "201", "302", sidecarInput); err != nil {
+		t.Fatal(err)
+	}
+
+	// App "301" has a sensitive file of (900 KiB - 20 B) plus sensitive var
+	// X = "${{two.KEY}}" (13 bytes, key "env-X" = 5 bytes -> raw exceeds 900 KiB,
+	// resolved X = "a" -> fits inside 900 KiB).
+	shortInput := runtimeconfig.DefaultInput()
+	shortInput.ExpectedRevision = 1
+	shortInput.Confirmed = true
+	shortInput.Files = []runtimeconfig.FileInput{{Path: "/app/secret", Content: strings.Repeat("f", (900<<10)-20), Sensitive: true}}
+	shortInput.Variables = []runtimeconfig.VariableInput{{Name: "X", Value: "${{two.KEY}}", Sensitive: true}}
+	saved, err := e.configs.Save(ctx, e.root, "201", "301", shortInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create canary deployment slot for PromoteDeployment parity.
+	var envID string
+	if err := e.db.Raw("SELECT id FROM environments WHERE is_default = TRUE").Scan(&envID).Error; err != nil || envID == "" {
+		t.Fatalf("resolve default env: %q %v", envID, err)
+	}
+	mustExec(t, e.db, `INSERT INTO application_deployments(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix, status) VALUES ('201', '301', ?, ?, 'canary', 'Canary', 'can001', 'ACTIVE')`, envID, e.cluster.ID)
+	canaryInput := shortInput
+	canaryInput.ExpectedRevision = 0
+	canarySaved, _, err := e.configs.SaveForSlot(ctx, e.root, "201", "301", "", "canary", canaryInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Preview succeeds.
+	in := CreateInput{ArtifactID: e.artifact, RuntimeConfigRevision: saved.Revision, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: saved.Revision}, IdempotencyKey: "short-create-1"}
+	if _, err := e.service.Preview(ctx, e.root, "201", "301", in, ""); err != nil {
+		t.Fatalf("Preview failed on reference shortening: %v", err)
+	}
+	// 2. CreateDeployment succeeds and freezes resolved X = "a".
+	r1, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in)
+	if err != nil {
+		t.Fatalf("CreateDeployment failed on reference shortening: %v", err)
+	}
+	finishHTTP(t, e, r1)
+	d1, err := e.service.ClaimPending(ctx, e.worker)
+	if err != nil && !errors.Is(err, ErrNoPending) {
+		t.Fatalf("unexpected ClaimPending error: %v", err)
+	}
+	_ = d1
+
+	// 3. PromoteDeployment into canary slot succeeds.
+	promoted, err := e.service.PromoteDeployment(ctx, e.root, "201", "301", PromoteInput{
+		SourceDeploymentName:   "default",
+		TargetDeploymentName:   "canary",
+		RuntimeConfigRevision:  canarySaved.Revision,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: canarySaved.Revision},
+		IdempotencyKey:         "short-promote-1",
+	})
+	if err != nil {
+		t.Fatalf("PromoteDeployment failed on reference shortening: %v", err)
+	}
+	if promoted.Release.Source != Promote {
+		t.Fatalf("expected PROMOTE release, got %+v", promoted.Release)
+	}
+
+	// 4. Deploy a second release, then Preview + Rollback to r1 both succeed.
+	in2 := CreateInput{ArtifactID: e.artifact, RuntimeConfigRevision: saved.Revision, ExpectedPolicyRevision: 1, Expected: expected(status(t, e), saved.Revision), IdempotencyKey: "short-create-2"}
+	r2, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in2)
+	if err != nil {
+		t.Fatalf("CreateDeployment r2 failed: %v", err)
+	}
+	finishHTTP(t, e, r2)
+	if _, err := e.service.Preview(ctx, e.root, "201", "301", CreateInput{Expected: expected(status(t, e), saved.Revision), ExpectedPolicyRevision: 1}, r1.Release.ID); err != nil {
+		t.Fatalf("Rollback Preview failed on reference shortening: %v", err)
+	}
+	if _, err := e.service.Rollback(ctx, e.root, "201", "301", RollbackInput{TargetReleaseID: r1.Release.ID, Expected: expected(status(t, e), saved.Revision), ExpectedPolicyRevision: 1, IdempotencyKey: "short-rollback-1"}); err != nil {
+		t.Fatalf("Rollback failed on reference shortening: %v", err)
+	}
+}
+
+func TestSharedLayerExpansionAndStaticOversizeParity(t *testing.T) {
+	t.Run("shared layer expansion rejected in preview create and promote", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		shared := setupFrozenShared(t, e)
+		input := runtimeconfig.DefaultInput()
+		input.ExpectedRevision = 1
+		input.Confirmed = true
+		input.Files = []runtimeconfig.FileInput{{Path: "/app/secret", Content: strings.Repeat("f", (900<<10)-16), Sensitive: true}}
+		saved, err := e.configs.Save(ctx, e.root, "201", "301", input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Seed serving baseline in default before expanding shared vars.
+		base := createInput("base-expand")
+		base.RuntimeConfigRevision = saved.Revision
+		base.Expected = Expected{ConfigRevision: saved.Revision}
+		r1, err := e.service.CreateDeployment(ctx, e.root, "201", "301", base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finishHTTP(t, e, r1)
+		var envID string
+		if err := e.db.Raw("SELECT id FROM environments WHERE is_default = TRUE").Scan(&envID).Error; err != nil || envID == "" {
+			t.Fatalf("resolve default env: %q %v", envID, err)
+		}
+		mustExec(t, e.db, `INSERT INTO application_deployments(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix, status) VALUES ('201', '301', ?, ?, 'canary', 'Canary', 'can002', 'ACTIVE')`, envID, e.cluster.ID)
+		canaryCfg := input
+		canaryCfg.ExpectedRevision = 0
+		canarySaved, _, err := e.configs.SaveForSlot(ctx, e.root, "201", "301", "", "canary", canaryCfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Expand shared Secret past 900 KiB.
+		secretVal := strings.Repeat("s", 100)
+		if _, err := shared.Upsert(ctx, e.root, sharedvar.UpsertInput{
+			ScopeType: sharedvar.ScopeInstance, Name: "EXPAND_TOK", Sensitive: true,
+			Value: &secretVal, ConsumerScopeMode: sharedvar.ConsumerSelectedApps, AllowedTargetIDs: []string{"301"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		in := CreateInput{ArtifactID: e.artifact, RuntimeConfigRevision: saved.Revision, ExpectedPolicyRevision: 1, Expected: expected(status(t, e), saved.Revision), IdempotencyKey: "expand-create"}
+		if _, err := e.service.Preview(ctx, e.root, "201", "301", in, ""); !errors.Is(err, authorization.ErrInvalid) || strings.Contains(err.Error(), secretVal) {
+			t.Fatalf("expected Preview rejection without secret leak, got %v", err)
+		}
+		var relBefore int64
+		_ = e.db.Model(&releaseRecord{}).Where("application_id = '301'").Count(&relBefore).Error
+		if _, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in); !errors.Is(err, authorization.ErrInvalid) || strings.Contains(err.Error(), secretVal) {
+			t.Fatalf("expected CreateDeployment rejection without secret leak, got %v", err)
+		}
+		if _, err := e.service.PromoteDeployment(ctx, e.root, "201", "301", PromoteInput{
+			SourceDeploymentName: "default", TargetDeploymentName: "canary",
+			RuntimeConfigRevision: canarySaved.Revision, ExpectedPolicyRevision: 1,
+			Expected: Expected{ConfigRevision: canarySaved.Revision}, IdempotencyKey: "expand-promote",
+		}); !errors.Is(err, authorization.ErrInvalid) || strings.Contains(err.Error(), secretVal) {
+			t.Fatalf("expected PromoteDeployment rejection without secret leak, got %v", err)
+		}
+		var relAfter int64
+		_ = e.db.Model(&releaseRecord{}).Where("application_id = '301'").Count(&relAfter).Error
+		if relAfter != relBefore {
+			t.Fatalf("rejected calls wrote release rows: before=%d after=%d", relBefore, relAfter)
+		}
+	})
+
+	t.Run("static oversize worker config rejected in both preview and create", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		e.service.WithFrozenConfig(e.configs)
+		part := strings.Repeat("a", 8<<10)
+		cmd := make([]string, 63)
+		args := make([]string, 128)
+		for i := range cmd {
+			cmd[i] = part
+		}
+		for i := range args {
+			args[i] = part
+		}
+		oversize := runtimeconfig.DefaultInput()
+		oversize.ExpectedRevision = 1
+		oversize.Type = runtimeconfig.TypeWorker
+		oversize.Port = 0
+		oversize.Probe = runtimeconfig.Probe{}
+		oversize.Domains = nil
+		oversize.ExtraPorts = nil
+		oversize.Confirmed = true
+		oversize.Command = cmd
+		oversize.Args = args
+		oversize.PreDeployHook = &runtimeconfig.PreDeployHook{Command: cmd, Args: args, TimeoutSeconds: 300}
+		oversize.Files = []runtimeconfig.FileInput{{Path: "/app/blob", Content: strings.Repeat("f", 600<<10)}}
+		saved, err := e.configs.Save(ctx, e.root, "201", "301", oversize)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := CreateInput{ArtifactID: e.artifact, RuntimeConfigRevision: saved.Revision, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: saved.Revision}, IdempotencyKey: "static-oversize"}
+		if _, err := e.service.Preview(ctx, e.root, "201", "301", in, ""); !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("expected Preview ErrInvalid for static oversize config, got %v", err)
+		}
+		var relCount int64
+		if err := e.db.Model(&releaseRecord{}).Where("application_id = '301'").Count(&relCount).Error; err != nil || relCount != 0 {
+			t.Fatalf("Preview wrote release rows: count=%d err=%v", relCount, err)
+		}
+		if _, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in); !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("expected CreateDeployment ErrInvalid for static oversize config, got %v", err)
+		}
+		if err := e.db.Model(&releaseRecord{}).Where("application_id = '301'").Count(&relCount).Error; err != nil || relCount != 0 {
+			t.Fatalf("CreateDeployment wrote release rows: count=%d err=%v", relCount, err)
+		}
+	})
+
+	t.Run("unauthorized cross-app secret ref rejected in both preview and create", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		setupFrozenShared(t, e)
+		secret := "ultra-secret-val"
+		sidecar := runtimeconfig.DefaultInput()
+		sidecar.ExpectedRevision = 1
+		sidecar.Confirmed = true
+		sidecar.Variables = []runtimeconfig.VariableInput{{Name: "TARGET_SECRET", Value: secret, Sensitive: true}}
+		if _, err := e.configs.Save(ctx, e.root, "201", "302", sidecar); err != nil {
+			t.Fatal(err)
+		}
+		appCfg := runtimeconfig.DefaultInput()
+		appCfg.ExpectedRevision = 1
+		appCfg.Confirmed = true
+		appCfg.Variables = []runtimeconfig.VariableInput{{Name: "LEAK", Value: "${{two.TARGET_SECRET}}"}}
+		saved, err := e.configs.Save(ctx, e.root, "201", "301", appCfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Bob is maintainer on 301 (can deploy) but viewer on 302 (no SecretWrite).
+		if err := e.db.Create(&model.User{ID: "104", Username: "bob-deploy", PasswordHash: "hash", AuthVersion: 1}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := e.db.Create(&model.WorkspaceMember{WorkspaceID: "201", UserID: "104", Role: "member"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := e.db.Create(&model.ApplicationMember{WorkspaceID: "201", ApplicationID: "301", UserID: "104", Role: "maintainer"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := e.db.Create(&model.ApplicationMember{WorkspaceID: "201", ApplicationID: "302", UserID: "104", Role: "viewer"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		bob := authorization.Principal{UserID: "104", AuthVersion: 1}
+		in := CreateInput{ArtifactID: e.artifact, RuntimeConfigRevision: saved.Revision, ExpectedPolicyRevision: 1, Expected: Expected{ConfigRevision: saved.Revision}, IdempotencyKey: "unauth-cross-app"}
+		if _, err := e.service.Preview(ctx, bob, "201", "301", in, ""); err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatalf("expected Preview rejection without secret leak, got %v", err)
+		}
+		if _, err := e.service.CreateDeployment(ctx, bob, "201", "301", in); err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatalf("expected CreateDeployment rejection without secret leak, got %v", err)
+		}
+	})
+
+	t.Run("rollback preview parity rejects missing frozen snapshot", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		e.service.WithFrozenConfig(e.configs)
+		r1 := create(t, e, "rb-prev-1")
+		finishHTTP(t, e, r1)
+		in2 := createInput("rb-prev-2")
+		in2.Expected = expected(status(t, e), 1)
+		r2, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finishHTTP(t, e, r2)
+		mustExec(t, e.db, "UPDATE application_releases SET encrypted_resolved_env = NULL WHERE id = ?", r1.Release.ID)
+		if _, err := e.service.Preview(ctx, e.root, "201", "301", CreateInput{Expected: expected(status(t, e), 1), ExpectedPolicyRevision: 1}, r1.Release.ID); !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("expected rollback Preview ErrInvalid for missing frozen snapshot, got %v", err)
+		}
+		if _, err := e.service.Rollback(ctx, e.root, "201", "301", RollbackInput{TargetReleaseID: r1.Release.ID, Expected: expected(status(t, e), 1), ExpectedPolicyRevision: 1, IdempotencyKey: "rb-missing-snap"}); !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("expected Rollback ErrInvalid for missing frozen snapshot, got %v", err)
+		}
+	})
 }

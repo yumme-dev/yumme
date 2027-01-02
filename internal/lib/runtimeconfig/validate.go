@@ -20,6 +20,13 @@ var volumeName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 var domainLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 var extraPortName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,14}$`)
 
+// MaxUserDomains caps user-configured custom domains on a runtime config.
+const MaxUserDomains = 10
+
+// MaxReleaseDomains caps materialized release domains: up to MaxUserDomains
+// custom domains plus one platform default domain for HTTP workloads.
+const MaxReleaseDomains = MaxUserDomains + 1
+
 func DefaultInput() Input {
 	return Input{Type: TypeHTTP, Port: 8080, Probe: Probe{Path: "/health", PeriodSeconds: 10, TimeoutSeconds: 2, FailureThreshold: 3}, Resources: Resources{CPURequestMilli: 100, CPULimitMilli: 500, MemoryRequestMiB: 128, MemoryLimitMiB: 512}, Replicas: DefaultReplicas}
 }
@@ -163,7 +170,7 @@ func Validate(input Input) (Input, error) {
 			return input, errors.New("启动参数格式无效")
 		}
 	}
-	if len(input.Variables) > 200 || len(input.Files) > 50 || len(input.Volumes) > 10 || len(input.Domains) > 10 {
+	if len(input.Variables) > 200 || len(input.Files) > 50 || len(input.Volumes) > 10 || len(input.Domains) > MaxUserDomains {
 		return input, errors.New("变量、文件、卷或域名数量超过限制")
 	}
 	seen := make(map[string]bool)

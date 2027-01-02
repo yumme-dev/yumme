@@ -54,6 +54,7 @@ type Service struct {
 	publishMu      sync.Mutex
 	publishBackoff map[string]time.Time
 	redis          *goredis.Client
+	now            func() time.Time
 	// metricStripes is the bounded in-process deduplication cache for the
 	// out-of-transaction runtime metric ingestion path. Entries are derived
 	// facts only (they re-seed from the victoria store), so the process stays
@@ -178,6 +179,22 @@ func (s *Service) WithCronTrigger(dispatcher CronTriggerDispatcher) *Service {
 		s.cronTrigger = dispatcher
 	}
 	return s
+}
+
+// WithClock overrides the wall clock used for observation freshness checks.
+// Assembly/test-only: never swap while requests are in flight.
+func (s *Service) WithClock(fn func() time.Time) *Service {
+	if fn != nil {
+		s.now = fn
+	}
+	return s
+}
+
+func (s *Service) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 func parseReleaseID(releaseID string) (int64, error) {
@@ -499,9 +516,11 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 			state.DefaultDomain = placement.DefaultDomain
 		}
 		domains := releaseDomains(material.View, placement)
-		material.View.Domains = domains
-		if err = runtimeconfig.ValidateMaterialized(material); err != nil {
-			return invalid(err.Error())
+		if s.frozenConfigs == nil {
+			material.View.Domains = domains
+			if err = runtimeconfig.ValidateMaterialized(material); err != nil {
+				return invalid(err.Error())
+			}
 		}
 		if err = claimDomains(tx, ws, app, env.ID, slot.ID, deploy, placement.DefaultDomain, domains); err != nil {
 			return err

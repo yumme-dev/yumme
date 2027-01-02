@@ -1,6 +1,7 @@
 package runtimeconfig
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -73,9 +74,43 @@ func EstimatedMaterializedDispatchBytes(m Materialized) int {
 	return total
 }
 
+// ValidateReleaseDomains checks the effective domain list attached to a
+// materialized release. Non-HTTP workloads must carry zero domains; HTTP
+// workloads allow up to MaxReleaseDomains (10 user custom domains plus 1
+// platform default domain), all canonical and unique.
+func ValidateReleaseDomains(runtimeType string, domains []string) error {
+	if len(domains) == 0 {
+		return nil
+	}
+	if runtimeType != TypeHTTP {
+		return errors.New("非HTTP服务不能绑定域名")
+	}
+	if len(domains) > MaxReleaseDomains {
+		return fmt.Errorf("发布域名数量超过 %d", MaxReleaseDomains)
+	}
+	seen := make(map[string]bool, len(domains))
+	for _, domain := range domains {
+		canonical, err := CanonicalDomain(domain)
+		if err != nil {
+			return err
+		}
+		if canonical != domain {
+			return errors.New("发布域名不是规范DNS名称")
+		}
+		if seen[canonical] {
+			return errors.New("域名重复")
+		}
+		seen[canonical] = true
+	}
+	return nil
+}
+
 // ValidateMaterialized checks the Kubernetes objects and worker dispatch
 // payload produced from a snapshot.
 func ValidateMaterialized(m Materialized) error {
+	if err := ValidateReleaseDomains(m.View.Type, m.View.Domains); err != nil {
+		return err
+	}
 	if len(m.Variables) > 200 {
 		return fmt.Errorf("变量数量超过 200")
 	}

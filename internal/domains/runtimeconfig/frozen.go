@@ -201,6 +201,128 @@ func (s *Service) ResolveAndFreezeWithPrincipal(tx *gorm.DB, p authorization.Pri
 	return s.resolveAndFreeze(tx, &p, true, releaseID, workspaceID, applicationID, envID, deploymentSlug, revision)
 }
 
+// PreviewResolvedReleaseEnv performs read-only resolution, cross-app secret
+// authorization, and materialized/frozen budget validation without writing any
+// database rows.
+func (s *Service) PreviewResolvedReleaseEnv(tx *gorm.DB, p authorization.Principal, workspaceID, applicationID, envID, deploymentSlug string, revision int64, domains []string) (runtimeconfig.Materialized, error) {
+	slot, err := normalizeDeployment(deploymentSlug)
+	if err != nil {
+		return runtimeconfig.Materialized{}, err
+	}
+	resolvedEnvID, err := resolveEnvironmentID(tx, envID)
+	if err != nil {
+		return runtimeconfig.Materialized{}, err
+	}
+	materialized, _, _, _, err := s.resolveAndValidateMaterialized(tx, &p, true, workspaceID, applicationID, resolvedEnvID, slot, revision, domains)
+	return materialized, err
+}
+
+// PreviewCopiedReleaseEnv performs read-only decryption and materialized
+// validation for a rollback target snapshot with targetDomains, without
+// writing any database rows.
+func (s *Service) PreviewCopiedReleaseEnv(tx *gorm.DB, sourceReleaseID string, targetDomains []string) (runtimeconfig.Materialized, error) {
+	n, err := strconv.ParseInt(sourceReleaseID, 10, 64)
+	if !store.ValidID(sourceReleaseID) || err != nil || n <= 0 {
+		return runtimeconfig.Materialized{}, invalid("发布 ID 无效")
+	}
+	var source releaseRecord
+	if err := tx.Take(&source, "id = ?", sourceReleaseID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return runtimeconfig.Materialized{}, authorization.ErrNotFound
+		}
+		return runtimeconfig.Materialized{}, err
+	}
+	if source.EncryptedResolvedEnv == nil || *source.EncryptedResolvedEnv == "" {
+		return runtimeconfig.Materialized{}, ErrMissingFrozenEnvSnapshot
+	}
+	plain, err := s.box.DecryptField(*source.EncryptedResolvedEnv, releaseResolvedEnvIdentity(n))
+	if err != nil {
+		return runtimeconfig.Materialized{}, err
+	}
+	defer clear(plain)
+	materialized, err := s.readFrozenReleaseRecord(tx, source, plain)
+	if err != nil {
+		return runtimeconfig.Materialized{}, err
+	}
+	if len(targetDomains) > 0 {
+		materialized.View.Domains = slices.Clone(targetDomains)
+	} else if domains := releaseDomainsFromJSON(source.Domains); len(domains) > 0 {
+		materialized.View.Domains = domains
+	}
+	if err := runtimeconfig.ValidateMaterialized(materialized); err != nil {
+		return runtimeconfig.Materialized{}, invalid(err.Error())
+	}
+	return materialized, nil
+}
+
+func (s *Service) resolveAndValidateMaterialized(tx *gorm.DB, principal *authorization.Principal, requireTargetSecretWrite bool, workspaceID, applicationID, resolvedEnvID, slot string, revision int64, domains []string) (runtimeconfig.Materialized, map[string]string, map[string]bool, []sharedvar.EnvRef, error) {
+	materialized, err := s.MaterializeForDeploymentSlot(tx, workspaceID, applicationID, resolvedEnvID, slot, revision)
+	if err != nil {
+		return runtimeconfig.Materialized{}, nil, nil, nil, err
+	}
+	vars := materialized.Variables
+	if vars == nil {
+		vars = map[string]string{}
+	}
+	sensitive := make(map[string]bool, len(materialized.View.Variables))
+	for _, v := range materialized.View.Variables {
+		sensitive[v.Name] = v.Sensitive
+	}
+	envRefs := make([]sharedvar.EnvRef, 0, len(vars))
+	if s.sharedVars != nil {
+		resolved, err := s.sharedVars.ResolveForDeploymentSlot(tx, sharedvar.ResolveOptions{
+			WorkspaceID: workspaceID, ApplicationID: applicationID, EnvironmentID: resolvedEnvID,
+			DeploymentName: slot, AppVariables: vars, AppSensitive: sensitive,
+			Principal: principal, RequireTargetSecretWrite: requireTargetSecretWrite,
+		})
+		if err != nil {
+			return runtimeconfig.Materialized{}, nil, nil, nil, err
+		}
+		// Freeze fails closed on unresolved references: the release must be
+		// exactly reproducible from its snapshot.
+		if len(resolved.Errors) > 0 {
+			return runtimeconfig.Materialized{}, nil, nil, nil, invalid("共享变量解析失败: " + strings.Join(resolved.Errors, "; "))
+		}
+		if resolved.Variables == nil {
+			resolved.Variables = map[string]string{}
+		}
+		vars = resolved.Variables
+		sensitive = resolved.Sensitive
+		envRefs = resolved.EnvRefs
+	}
+	if sensitive == nil {
+		sensitive = map[string]bool{}
+	}
+
+	// Synchronize the internal plaintext map and the public view so every
+	// key appears in View.Variables with its effective sensitivity.
+	materialized.Variables = vars
+	names := make([]string, 0, len(vars))
+	for name := range vars {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	viewVars := make([]runtimeconfig.Variable, 0, len(names))
+	for _, name := range names {
+		item := runtimeconfig.Variable{Name: name, Sensitive: sensitive[name], Configured: true}
+		if !sensitive[name] {
+			item.Value = vars[name]
+		}
+		viewVars = append(viewVars, item)
+	}
+	materialized.View.Variables = viewVars
+	if len(domains) > 0 {
+		materialized.View.Domains = slices.Clone(domains)
+	}
+	if err := runtimeconfig.ValidateMaterialized(materialized); err != nil {
+		return runtimeconfig.Materialized{}, nil, nil, nil, invalid(err.Error())
+	}
+	if err := checkFrozenBudgets(vars, sensitive); err != nil {
+		return runtimeconfig.Materialized{}, nil, nil, nil, err
+	}
+	return materialized, vars, sensitive, envRefs, nil
+}
+
 func (s *Service) resolveAndFreeze(tx *gorm.DB, principal *authorization.Principal, requireTargetSecretWrite bool, releaseID string, workspaceID, applicationID, envID, deploymentSlug string, revision int64) (runtimeconfig.Materialized, error) {
 	if !store.ValidID(releaseID) {
 		return runtimeconfig.Materialized{}, invalid("发布 ID 无效")
@@ -235,56 +357,8 @@ func (s *Service) resolveAndFreeze(tx *gorm.DB, principal *authorization.Princip
 		return runtimeconfig.Materialized{}, fmt.Errorf("%w: 发布坐标与冻结请求不符", authorization.ErrConflict)
 	}
 
-	materialized, err := s.MaterializeForDeploymentSlot(tx, workspaceID, applicationID, resolvedEnvID, slot, revision)
+	materialized, vars, sensitive, envRefs, err := s.resolveAndValidateMaterialized(tx, principal, requireTargetSecretWrite, workspaceID, applicationID, resolvedEnvID, slot, revision, releaseDomainsFromJSON(release.Domains))
 	if err != nil {
-		return runtimeconfig.Materialized{}, err
-	}
-	vars := materialized.Variables
-	if vars == nil {
-		vars = map[string]string{}
-	}
-	sensitive := make(map[string]bool, len(materialized.View.Variables))
-	for _, v := range materialized.View.Variables {
-		sensitive[v.Name] = v.Sensitive
-	}
-	envRefs := make([]sharedvar.EnvRef, 0, len(vars))
-	if s.sharedVars != nil {
-		resolved, err := s.sharedVars.ResolveForDeploymentSlot(tx, sharedvar.ResolveOptions{
-			WorkspaceID: workspaceID, ApplicationID: applicationID, EnvironmentID: resolvedEnvID,
-			DeploymentName: slot, AppVariables: vars, AppSensitive: sensitive,
-			Principal: principal, RequireTargetSecretWrite: requireTargetSecretWrite,
-		})
-		if err != nil {
-			return runtimeconfig.Materialized{}, err
-		}
-		// Freeze fails closed on unresolved references: the release must be
-		// exactly reproducible from its snapshot.
-		if len(resolved.Errors) > 0 {
-			return runtimeconfig.Materialized{}, invalid("共享变量解析失败: " + strings.Join(resolved.Errors, "; "))
-		}
-		if resolved.Variables == nil {
-			resolved.Variables = map[string]string{}
-		}
-		vars = resolved.Variables
-		sensitive = resolved.Sensitive
-		envRefs = resolved.EnvRefs
-	}
-	if sensitive == nil {
-		sensitive = map[string]bool{}
-	}
-
-	materialized.Variables = vars
-	materialized.View.Variables = make([]runtimeconfig.Variable, 0, len(vars))
-	for name := range vars {
-		materialized.View.Variables = append(materialized.View.Variables, runtimeconfig.Variable{Name: name, Sensitive: sensitive[name]})
-	}
-	if domains := releaseDomainsFromJSON(release.Domains); len(domains) > 0 {
-		materialized.View.Domains = domains
-	}
-	if err := runtimeconfig.ValidateMaterialized(materialized); err != nil {
-		return runtimeconfig.Materialized{}, invalid(err.Error())
-	}
-	if err := checkFrozenBudgets(vars, sensitive); err != nil {
 		return runtimeconfig.Materialized{}, err
 	}
 	// Public provenance metadata (never carries values): with the sharedvar
@@ -324,23 +398,6 @@ func (s *Service) resolveAndFreeze(tx *gorm.DB, principal *authorization.Princip
 		return runtimeconfig.Materialized{}, authorization.ErrConflict
 	}
 
-	// Synchronize the internal plaintext map and the public view so every
-	// key appears in View.Variables with its effective sensitivity.
-	materialized.Variables = vars
-	names := make([]string, 0, len(vars))
-	for name := range vars {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	viewVars := make([]runtimeconfig.Variable, 0, len(names))
-	for _, name := range names {
-		item := runtimeconfig.Variable{Name: name, Sensitive: sensitive[name], Configured: true}
-		if !sensitive[name] {
-			item.Value = vars[name]
-		}
-		viewVars = append(viewVars, item)
-	}
-	materialized.View.Variables = viewVars
 	return materialized, nil
 }
 

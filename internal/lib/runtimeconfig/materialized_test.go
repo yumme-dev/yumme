@@ -79,7 +79,7 @@ func TestEstimatedMaterializedDispatchBytesAndBudget(t *testing.T) {
 			},
 			Variables:  viewVars,
 			Files:      []ConfigFile{{Path: "/app/blob", Sensitive: false, Configured: true}},
-			Domains:    []string{"app.example.com"},
+			Domains:    nil,
 			Volumes:    []Volume{{Name: "data", MountPath: "/data", SizeGiB: 10}},
 			Probe:      Probe{Path: "/health", Readiness: &ProbeOverride{Path: "/ready"}},
 			ExtraPorts: []ExtraPort{{Name: "metrics", Port: 9090}},
@@ -108,5 +108,47 @@ func TestEstimatedMaterializedDispatchBytesAndBudget(t *testing.T) {
 	}
 	if err := ValidateMaterialized(nearBoundary); err != nil {
 		t.Fatalf("expected near-boundary config to pass: %v", err)
+	}
+}
+
+func TestValidateReleaseDomains(t *testing.T) {
+	domains := make([]string, MaxReleaseDomains)
+	for i := range domains {
+		domains[i] = fmt.Sprintf("d%d.example.com", i)
+	}
+	if err := ValidateReleaseDomains(TypeHTTP, domains[:9]); err != nil {
+		t.Fatalf("9 domains rejected: %v", err)
+	}
+	if err := ValidateReleaseDomains(TypeHTTP, domains[:MaxUserDomains]); err != nil {
+		t.Fatalf("10 domains rejected: %v", err)
+	}
+	if err := ValidateReleaseDomains(TypeHTTP, domains); err != nil {
+		t.Fatalf("11 release domains (10 custom + default) rejected: %v", err)
+	}
+	twelve := append(append([]string{}, domains...), "d11.example.com")
+	if err := ValidateReleaseDomains(TypeHTTP, twelve); err == nil {
+		t.Fatal("12 release domains accepted")
+	}
+	dup := append([]string{}, domains[:10]...)
+	dup = append(dup, domains[0])
+	if err := ValidateReleaseDomains(TypeHTTP, dup); err == nil {
+		t.Fatal("duplicate release domains accepted")
+	}
+	if err := ValidateReleaseDomains(TypeHTTP, []string{"APP.EXAMPLE.COM"}); err == nil {
+		t.Fatal("non-canonical release domain accepted")
+	}
+	for _, rt := range []string{TypeWorker, TypeTCP, TypeCronJob} {
+		if err := ValidateReleaseDomains(rt, nil); err != nil {
+			t.Fatalf("%s with 0 domains rejected: %v", rt, err)
+		}
+		if err := ValidateReleaseDomains(rt, []string{"d0.example.com"}); err == nil {
+			t.Fatalf("%s with domain accepted", rt)
+		}
+	}
+	if err := ValidateMaterialized(Materialized{View: View{Type: TypeHTTP, Domains: twelve}}); err == nil {
+		t.Fatal("ValidateMaterialized accepted 12 release domains")
+	}
+	if err := ValidateMaterialized(Materialized{View: View{Type: TypeWorker, Domains: []string{"d0.example.com"}}}); err == nil {
+		t.Fatal("ValidateMaterialized accepted domain on WORKER")
 	}
 }
