@@ -244,8 +244,9 @@ type emailConfig struct {
 
 func defaultTelegramAPIBase() string { return "https://api.telegram.org" }
 
-// parseConfigObject decodes strict JSON object text into a generic map for
-// presence checks and returns the canonical compact form.
+// parseConfigObject decodes strict JSON object text, rejecting duplicate or
+// case-colliding keys and trailing tokens so the validated typed config is
+// guaranteed to match what gets persisted.
 func parseConfigObject(channelType, configJSON string) (map[string]any, error) {
 	if strings.TrimSpace(configJSON) == "" {
 		return nil, invalid("配置不能为空")
@@ -255,15 +256,51 @@ func parseConfigObject(channelType, configJSON string) (map[string]any, error) {
 	}
 	decoder := json.NewDecoder(strings.NewReader(configJSON))
 	decoder.UseNumber()
-	var raw map[string]any
-	if err := decoder.Decode(&raw); err != nil {
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, invalid("配置必须是合法的 JSON 对象")
+	}
+	delim, ok := token.(json.Delim)
+	if !ok || delim != '{' {
+		return nil, invalid("配置必须是合法的 JSON 对象")
+	}
+	raw := make(map[string]any)
+	seenLower := make(map[string]string)
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return nil, invalid("配置必须是合法的 JSON 对象")
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return nil, invalid("配置键名必须是字符串")
+		}
+		lowerKey := strings.ToLower(key)
+		if prev, exists := seenLower[lowerKey]; exists {
+			return nil, invalid("配置包含重复或大小写冲突的字段：" + prev)
+		}
+		if key != lowerKey {
+			return nil, invalid("配置字段名必须使用规范小写：" + key)
+		}
+		seenLower[lowerKey] = key
+		var val any
+		if err := decoder.Decode(&val); err != nil {
+			return nil, invalid("配置必须是合法的 JSON 对象")
+		}
+		raw[key] = val
+	}
+	endToken, err := decoder.Token()
+	if err != nil {
+		return nil, invalid("配置必须是合法的 JSON 对象")
+	}
+	if endDelim, ok := endToken.(json.Delim); !ok || endDelim != '}' {
 		return nil, invalid("配置必须是合法的 JSON 对象")
 	}
 	if decoder.More() {
 		return nil, invalid("配置必须是一个 JSON 对象")
 	}
-	if raw == nil {
-		return nil, invalid("配置不能为空对象")
+	if _, err := decoder.Token(); err == nil {
+		return nil, invalid("配置必须是一个 JSON 对象")
 	}
 	_ = channelType
 	return raw, nil
@@ -282,9 +319,19 @@ func decodeConfig[T any](configJSON string) (T, error) {
 	return out, nil
 }
 
+func marshalCanonical(cfg any) (string, error) {
+	canonical, err := json.Marshal(cfg)
+	if err != nil {
+		return "", invalid("配置无法序列化")
+	}
+	return string(canonical), nil
+}
+
 // validateConfig validates the full plaintext config for channelType. When
-// policy is provided via validateConfigWithPolicy, webhook URLs also pass
-// static netguard SSRF checks (without DNS resolution).
+// policy is provided via validateConfigWithOptions, webhook URLs also pass
+// static netguard SSRF checks (without DNS resolution). The returned canonical
+// JSON is serialized from the normalized typed struct so stored bytes always
+// match the validated target.
 func validateConfig(channelType, configJSON string, policy *netguard.Policy) (string, any, error) {
 	return validateConfigWithOptions(channelType, configJSON, policy, true)
 }
@@ -294,13 +341,8 @@ func validateConfigStructural(channelType, configJSON string) (string, any, erro
 }
 
 func validateConfigWithOptions(channelType, configJSON string, policy *netguard.Policy, checkNetguard bool) (string, any, error) {
-	raw, err := parseConfigObject(channelType, configJSON)
-	if err != nil {
+	if _, err := parseConfigObject(channelType, configJSON); err != nil {
 		return "", nil, err
-	}
-	canonical, err := json.Marshal(raw)
-	if err != nil {
-		return "", nil, invalid("配置无法序列化")
 	}
 	switch channelType {
 	case TypeWebhook:
@@ -308,37 +350,61 @@ func validateConfigWithOptions(channelType, configJSON string, policy *netguard.
 		if err != nil {
 			return "", nil, err
 		}
-		if err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard); err != nil {
+		normalizedURL, err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard)
+		if err != nil {
 			return "", nil, err
 		}
-		return string(canonical), cfg, nil
+		cfg.URL = normalizedURL
+		canonical, err := marshalCanonical(cfg)
+		if err != nil {
+			return "", nil, err
+		}
+		return canonical, cfg, nil
 	case TypeFeishu:
 		cfg, err := decodeConfig[feishuConfig](configJSON)
 		if err != nil {
 			return "", nil, err
 		}
-		if err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard); err != nil {
+		normalizedURL, err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard)
+		if err != nil {
 			return "", nil, err
 		}
-		return string(canonical), cfg, nil
+		cfg.URL = normalizedURL
+		canonical, err := marshalCanonical(cfg)
+		if err != nil {
+			return "", nil, err
+		}
+		return canonical, cfg, nil
 	case TypeSlack:
 		cfg, err := decodeConfig[slackConfig](configJSON)
 		if err != nil {
 			return "", nil, err
 		}
-		if err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard); err != nil {
+		normalizedURL, err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard)
+		if err != nil {
 			return "", nil, err
 		}
-		return string(canonical), cfg, nil
+		cfg.URL = normalizedURL
+		canonical, err := marshalCanonical(cfg)
+		if err != nil {
+			return "", nil, err
+		}
+		return canonical, cfg, nil
 	case TypeDiscord:
 		cfg, err := decodeConfig[discordConfig](configJSON)
 		if err != nil {
 			return "", nil, err
 		}
-		if err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard); err != nil {
+		normalizedURL, err := validateWebhookLikeURL(cfg.URL, policy, checkNetguard)
+		if err != nil {
 			return "", nil, err
 		}
-		return string(canonical), cfg, nil
+		cfg.URL = normalizedURL
+		canonical, err := marshalCanonical(cfg)
+		if err != nil {
+			return "", nil, err
+		}
+		return canonical, cfg, nil
 	case TypeTelegram:
 		cfg, err := decodeConfig[telegramConfig](configJSON)
 		if err != nil {
@@ -347,7 +413,8 @@ func validateConfigWithOptions(channelType, configJSON string, policy *netguard.
 		if cfg.APIBase == "" {
 			cfg.APIBase = defaultTelegramAPIBase()
 		}
-		if err := validateWebhookLikeURL(cfg.APIBase, policy, checkNetguard); err != nil {
+		normalizedBase, err := validateWebhookLikeURL(cfg.APIBase, policy, checkNetguard)
+		if err != nil {
 			return "", nil, err
 		}
 		if strings.TrimSpace(cfg.ChatID) == "" {
@@ -361,8 +428,12 @@ func validateConfigWithOptions(channelType, configJSON string, policy *netguard.
 		}
 		cfg.ChatID = strings.TrimSpace(cfg.ChatID)
 		cfg.Token = strings.TrimSpace(cfg.Token)
-		cfg.APIBase = strings.TrimRight(cfg.APIBase, "/")
-		return string(canonical), cfg, nil
+		cfg.APIBase = strings.TrimRight(normalizedBase, "/")
+		canonical, err := marshalCanonical(cfg)
+		if err != nil {
+			return "", nil, err
+		}
+		return canonical, cfg, nil
 	case TypeEmail:
 		cfg, err := decodeConfig[emailConfig](configJSON)
 		if err != nil {
@@ -393,38 +464,42 @@ func validateConfigWithOptions(channelType, configJSON string, policy *netguard.
 		for i := range cfg.To {
 			cfg.To[i] = strings.TrimSpace(cfg.To[i])
 		}
-		return string(canonical), cfg, nil
+		canonical, err := marshalCanonical(cfg)
+		if err != nil {
+			return "", nil, err
+		}
+		return canonical, cfg, nil
 	default:
 		return "", nil, invalid("不支持的渠道类型")
 	}
 }
 
-// validateWebhookLikeURL enforces both structural validity and (when
-// checkNetguard is true, on create/update persistence paths) the static
-// netguard SSRF policy without DNS resolution. Outbound sends and draft test
-// sends continue to run full DNS-resolved netguard checks inside sendNow.
-// Error messages never echo the raw URL.
-func validateWebhookLikeURL(rawURL string, policy *netguard.Policy, checkNetguard bool) error {
-	trimmed := strings.TrimSpace(rawURL)
-	if strings.ContainsAny(trimmed, "\r\n") {
-		return invalid("URL 不能包含换行")
+// validateWebhookLikeURL rejects CR/LF in the raw input before trimming,
+// enforces structural validity, and (when checkNetguard is true on persistence
+// paths) checks the static netguard SSRF policy without DNS resolution.
+// Outbound sends and draft test sends continue to run full DNS-resolved
+// netguard checks inside sendNow. Error messages never echo the raw URL.
+func validateWebhookLikeURL(rawURL string, policy *netguard.Policy, checkNetguard bool) (string, error) {
+	if strings.ContainsAny(rawURL, "\r\n") {
+		return "", invalid("URL 不能包含换行")
 	}
+	trimmed := strings.TrimSpace(rawURL)
 	parsed, err := url.Parse(trimmed)
 	if err != nil || parsed.Hostname() == "" {
-		return invalid("URL 缺少主机或无法解析")
+		return "", invalid("URL 缺少主机或无法解析")
 	}
 	if parsed.User != nil {
-		return invalid("URL 不能内嵌账号密码")
+		return "", invalid("URL 不能内嵌账号密码")
 	}
 	if parsed.Scheme != "https" && parsed.Scheme != "http" {
-		return invalid("URL 只支持 http/https")
+		return "", invalid("URL 只支持 http/https")
 	}
 	if checkNetguard {
 		if _, err := policy.ValidateURLStatic(netguard.PurposeNotification, trimmed); err != nil {
-			return invalid("URL 未通过安全策略校验：" + err.Error())
+			return "", invalid("URL 未通过安全策略校验：" + err.Error())
 		}
 	}
-	return nil
+	return trimmed, nil
 }
 
 // validateEmailAddress enforces minimal addressing hygiene and rejects

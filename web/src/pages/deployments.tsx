@@ -2008,7 +2008,9 @@ function PreDeployHookSection({
 }) {
   const app = useApplication();
   const canReadLogs = can(app, "logs:read");
+  const hasJobIdentity = Boolean(hookJobUid || hookJobName);
   const isHookRunning = hookState === "ARMED" || hookState === "RUNNING";
+  const isHookTerminal = hookState === "SUCCEEDED" || hookState === "FAILED";
   const logsQuery = useRPC(
     DeploymentService.method.getDeploymentHookLogs,
     {
@@ -2018,10 +2020,21 @@ function PreDeployHookSection({
       tailLines: 200,
     },
     {
-      enabled: canReadLogs && Boolean(hookState || hookJobUid || hookJobName),
+      enabled: canReadLogs && hasJobIdentity,
       refetchInterval: isHookRunning ? 4000 : false,
     },
   );
+  const prevHookStateRef = useRef(hookState);
+  useEffect(() => {
+    const prev = prevHookStateRef.current;
+    prevHookStateRef.current = hookState;
+    const wasNonTerminal = prev === "ARMED" || prev === "RUNNING" || prev === "";
+    if (canReadLogs && hasJobIdentity && wasNonTerminal && isHookTerminal) {
+      // Force one final read when the hook transitions to a terminal state so
+      // trailing output emitted right before exit is never missed.
+      void logsQuery.refetch();
+    }
+  }, [canReadLogs, hasJobIdentity, hookState, isHookTerminal, logsQuery.refetch]);
   const logText = useMemo(() => {
     const raw = logsQuery.data?.content;
     if (!raw || raw.length === 0) return "";
@@ -2042,7 +2055,7 @@ function PreDeployHookSection({
             发布前一次性钩子任务执行状态与按需读取的容器日志。
           </p>
         </div>
-        {canReadLogs && (
+        {canReadLogs && hasJobIdentity && (
           <Button
             type="button"
             variant="outline"
@@ -2098,6 +2111,10 @@ function PreDeployHookSection({
         </div>
         {!canReadLogs ? (
           <p className="text-xs text-muted-foreground">当前账户没有日志读取权限（logs:read），无法查看 Hook 日志。</p>
+        ) : !hasJobIdentity ? (
+          <p className="rounded-md border bg-surface-subtle/50 p-3 text-xs text-muted-foreground">
+            暂无可读的 Hook Job 标识与日志。
+          </p>
         ) : logsQuery.isPending ? (
           <p className="rounded-md border bg-surface-subtle/50 p-3 text-xs text-muted-foreground">正在读取 Hook 日志…</p>
         ) : logsQuery.error ? (

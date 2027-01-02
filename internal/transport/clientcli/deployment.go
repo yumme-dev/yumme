@@ -167,7 +167,59 @@ func (a *clientApp) deploymentCommand() *cobra.Command {
 	preview.Flags().StringVar(&previewTargetRelease, "target-release", "", "回滚预检的目标 release ID")
 	preview.Flags().StringVar(&previewImage, "image", "", "直接发布预检的 OCI 镜像引用，替代 --artifact")
 	preview.Flags().StringVar(&previewRegistry, "registry", "", "托管镜像仓库 ID，为私有镜像提供拉取凭据；仅与 --image 搭配")
-	root.AddCommand(status, get, list, preview, create, rollback)
+	var hookTail int32
+	var hookSince string
+	var hookJSON bool
+	hookLogs := &cobra.Command{Use: "hook-logs OPERATION_ID", Short: "按操作 ID 读取发布 Pre-deploy Hook 日志", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if hookTail < 0 {
+			return fail("INVALID_ARGUMENT", 2, false, "--tail 不能为负数")
+		}
+		sinceSeconds, sinceTime, err := parseSinceFlag(hookSince)
+		if err != nil {
+			return err
+		}
+		if sinceTime != "" {
+			return fail("INVALID_ARGUMENT", 2, false, "hook-logs 仅支持相对时长（如 5m 或整数秒）")
+		}
+		c, p, e := a.client()
+		if e != nil {
+			return e
+		}
+		w, id, e := requireTarget(p)
+		if e != nil {
+			return e
+		}
+		r, e := c.deployment.GetDeploymentHookLogs(cmd.Context(), auth(c.token, &platformv1.GetDeploymentHookLogsRequest{
+			WorkspaceId:   w,
+			ApplicationId: id,
+			OperationId:   args[0],
+			TailLines:     hookTail,
+			SinceSeconds:  sinceSeconds,
+		}))
+		if e != nil {
+			return rpcError(e)
+		}
+		if hookJSON || (cmd.Flags().Changed("output") && outputFormat(cmd) == "json") {
+			return output(cmd, r.Msg)
+		}
+		if !r.Msg.GetAvailable() {
+			reason := r.Msg.GetUnavailableReason()
+			if reason == "" {
+				reason = "暂无可用 Hook 日志。"
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), reason)
+			return err
+		}
+		if len(r.Msg.GetContent()) > 0 {
+			_, err = fmt.Fprint(cmd.OutOrStdout(), string(r.Msg.GetContent()))
+			return err
+		}
+		return nil
+	}}
+	hookLogs.Flags().Int32Var(&hookTail, "tail", 200, "返回的尾部日志行数")
+	hookLogs.Flags().StringVar(&hookSince, "since", "", "整数秒数或相对时长（如 5m）")
+	hookLogs.Flags().BoolVar(&hookJSON, "json", false, "以 JSON 格式输出完整响应")
+	root.AddCommand(status, get, list, preview, create, rollback, hookLogs)
 	for _, action := range []string{"start", "stop", "restart"} {
 		action := action
 		var eflags expectedFlags

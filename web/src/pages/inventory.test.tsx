@@ -226,10 +226,20 @@ describe("全局管理 · 集群接入命令向导", () => {
   it("已接入集群禁用注册令牌按钮并展示已接入状态，冲突错误文案不重复拼接", async () => {
     mountPage("/platform/clusters", {
       ListClusters: () => ({
-        clusters: [{
-          id: "c1", name: "enrolled-1", workerId: "w1", status: "ACTIVE",
-          capacity: 1, revision: 1n, hasActiveCertificate: true,
-        }],
+        clusters: [
+          {
+            id: "c1", name: "enrolled-1", workerId: "w1", status: "ACTIVE",
+            capacity: 1, revision: 1n, hasActiveCertificate: true, hasUnrevokedCertificate: true,
+          },
+          {
+            id: "c2", name: "expired-1", workerId: "w2", status: "ACTIVE",
+            capacity: 1, revision: 1n, hasActiveCertificate: false, hasUnrevokedCertificate: true, certificateExpired: true,
+          },
+          {
+            id: "c3", name: "draining-1", workerId: "w3", status: "DRAINING",
+            capacity: 1, revision: 1n, hasActiveCertificate: false, hasUnrevokedCertificate: false,
+          },
+        ],
         nextCursor: "",
       }),
       ListClusterMachines: () => ({ observedAt: "", machines: [] }),
@@ -237,14 +247,20 @@ describe("全局管理 · 集群接入命令向导", () => {
     });
 
     const clusterTable = await screen.findByRole("table", { name: "实例集群列表" });
-    const row = within(clusterTable).getByText("enrolled-1").closest("tr")!;
-    expect(within(row).getByText("已接入")).toBeTruthy();
-    const tokenBtn = within(row).getByRole("button", { name: "注册令牌" }) as HTMLButtonElement;
-    expect(tokenBtn.disabled).toBe(true);
+    const enrolledRow = within(clusterTable).getByText("enrolled-1").closest("tr")!;
+    expect(within(enrolledRow).getByText("已接入")).toBeTruthy();
+    expect((within(enrolledRow).getByRole("button", { name: "注册令牌" }) as HTMLButtonElement).disabled).toBe(true);
 
-    // 冲突错误提示不得出现重复的“数据发生冲突...数据已变化...”
+    const expiredRow = within(clusterTable).getByText("expired-1").closest("tr")!;
+    expect(within(expiredRow).getByText("证书已过期")).toBeTruthy();
+    expect((within(expiredRow).getByRole("button", { name: "注册令牌" }) as HTMLButtonElement).disabled).toBe(true);
+
+    const drainingRow = within(clusterTable).getByText("draining-1").closest("tr")!;
+    expect((within(drainingRow).getByRole("button", { name: "注册令牌" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Ensure conflict error formatting never duplicates the generic prefix and preserves ErrConflict detail strings.
     expect(errorMessage(new ConnectError("数据已变化，请刷新后重试", Code.Aborted))).toBe("数据发生冲突，请刷新后重试。");
-    expect(errorMessage(new ConnectError("该集群已接入并持有有效节点证书，如需重新签发请先吊销现有证书或停用后重新启用", Code.Aborted))).toBe(
+    expect(errorMessage(new ConnectError("数据已变化，请刷新后重试: 该集群已接入并持有有效节点证书，如需重新签发请先吊销现有证书或停用后重新启用", Code.Aborted))).toContain(
       "该集群已接入并持有有效节点证书，如需重新签发请先吊销现有证书或停用后重新启用",
     );
   });

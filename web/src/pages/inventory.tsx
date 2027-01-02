@@ -300,7 +300,13 @@ export function ClustersPage() {
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <StatusFromMeta meta={nodeStatusMeta(cluster.status)} />
-                        {cluster.hasActiveCertificate && <StatusBadge label="已接入" tone="success" />}
+                        {cluster.hasActiveCertificate ? (
+                          <StatusBadge label="已接入" tone="success" />
+                        ) : cluster.certificateExpired ? (
+                          <StatusBadge label="证书已过期" tone="warning" />
+                        ) : cluster.certificateNotYetValid ? (
+                          <StatusBadge label="证书未生效" tone="warning" />
+                        ) : null}
                       </div>
                       <p className="text-xs text-muted-foreground">
                         最近心跳：<RelativeTime value={cluster.lastSeen} fallback="尚未连接" />
@@ -339,32 +345,45 @@ export function ClustersPage() {
                       <Button variant="outline" size="sm" onClick={() => setEditing(cluster)}>
                         编辑
                       </Button>
-                      {cluster.hasActiveCertificate ? (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span tabIndex={0}>
-                              <Button variant="outline" size="sm" disabled>
-                                注册令牌
-                              </Button>
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent className="max-w-xs">
-                            该集群已接入并持有有效节点证书，如需重新签发请先吊销现有证书或停用后重新启用。
-                          </TooltipContent>
-                        </Tooltip>
-                      ) : (
-                        <ConfirmAction
-                          label="注册令牌"
-                          disabled={cluster.status === "DISABLED"}
-                          title={`为 ${cluster.name} 创建注册令牌`}
-                          description={`为 ${cluster.name} 创建短期一次性注册令牌。令牌仅用于注册该集群，不代表集群已通过资格检查。`}
-                          onConfirm={async () => {
-                            const result = await platform.enrollment.createClusterRegistration({ clusterId: cluster.id });
-                            if (!result.token) throw new Error("服务端未返回注册令牌");
-                            setRegistration(result.token);
-                          }}
-                        />
-                      )}
+                      {(() => {
+                        const hasBlockingCert = cluster.hasUnrevokedCertificate || cluster.hasActiveCertificate;
+                        const nonActive = cluster.status !== "ACTIVE";
+                        if (hasBlockingCert || nonActive) {
+                          const reason = nonActive
+                            ? cluster.status === "DRAINING"
+                              ? "该集群当前处于排空状态，仅接收任务（ACTIVE）状态的集群可创建注册令牌。"
+                              : "该集群当前已停用，请先启用后再创建注册令牌。"
+                            : cluster.certificateExpired && !cluster.hasActiveCertificate
+                              ? "该集群仍持有已过期但未吊销的节点证书，如需重新签发请先吊销现有证书或停用后重新启用。"
+                              : cluster.certificateNotYetValid && !cluster.hasActiveCertificate
+                                ? "该集群仍持有尚未生效的节点证书，如需重新签发请先吊销现有证书或停用后重新启用。"
+                                : "该集群已接入并持有有效节点证书，如需重新签发请先吊销现有证书或停用后重新启用。";
+                          return (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span tabIndex={0}>
+                                  <Button variant="outline" size="sm" disabled>
+                                    注册令牌
+                                  </Button>
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent className="max-w-xs">{reason}</TooltipContent>
+                            </Tooltip>
+                          );
+                        }
+                        return (
+                          <ConfirmAction
+                            label="注册令牌"
+                            title={`为 ${cluster.name} 创建注册令牌`}
+                            description={`为 ${cluster.name} 创建短期一次性注册令牌。令牌仅用于注册该集群，不代表集群已通过资格检查。`}
+                            onConfirm={async () => {
+                              const result = await platform.enrollment.createClusterRegistration({ clusterId: cluster.id });
+                              if (!result.token) throw new Error("服务端未返回注册令牌");
+                              setRegistration(result.token);
+                            }}
+                          />
+                        );
+                      })()}
                       <ConfirmAction
                         label={cluster.status === "DISABLED" ? "启用" : "停用"}
                         destructive={cluster.status !== "DISABLED"}

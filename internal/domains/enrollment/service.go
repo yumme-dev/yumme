@@ -225,3 +225,47 @@ func peerError(err error) error {
 	}
 	return err
 }
+
+// ClusterCertificateState summarizes the certificate state of a cluster using
+// the caller transaction so inventory stays aligned with enrollment rules
+// without querying worker_certificates directly.
+type ClusterCertificateState struct {
+	HasUnrevoked bool
+	HasValid     bool
+	Expired      bool
+	NotYetValid  bool
+}
+
+// ClusterCertificateStates queries unrevoked certificate state in batch for
+// clusterIDs inside tx using now as the validity reference instant.
+func ClusterCertificateStates(tx *gorm.DB, clusterIDs []string, now time.Time) (map[string]ClusterCertificateState, error) {
+	states := make(map[string]ClusterCertificateState, len(clusterIDs))
+	if len(clusterIDs) == 0 {
+		return states, nil
+	}
+	var rows []struct {
+		ClusterID string
+		NotBefore time.Time
+		NotAfter  time.Time
+	}
+	if err := tx.Model(&certificateRecord{}).
+		Select("cluster_id, not_before, not_after").
+		Where("cluster_id IN ? AND revoked_at IS NULL", clusterIDs).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		st := states[row.ClusterID]
+		st.HasUnrevoked = true
+		switch {
+		case !row.NotAfter.After(now):
+			st.Expired = true
+		case now.Before(row.NotBefore):
+			st.NotYetValid = true
+		default:
+			st.HasValid = true
+		}
+		states[row.ClusterID] = st
+	}
+	return states, nil
+}

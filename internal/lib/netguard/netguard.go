@@ -276,9 +276,14 @@ func mustPrefix(s string) netip.Prefix {
 }
 
 // classifyIP returns the block reason for addr, or "" when the address is
-// public and allowed by default. IPv4-mapped IPv6 addresses are unmapped
+// public and allowed by default. IPv6 addresses carrying a zone identifier are
+// rejected before matching any CIDR because netip.Prefix.Contains always
+// returns false for zoned addresses. IPv4-mapped IPv6 addresses are unmapped
 // first so ::ffff:127.0.0.1 cannot bypass the IPv4 rules.
 func classifyIP(addr netip.Addr) string {
+	if addr.Zone() != "" {
+		return "IPv6 zone identifier is not allowed"
+	}
 	a := addr.Unmap()
 	if !a.IsValid() {
 		return "invalid address"
@@ -319,6 +324,9 @@ func (p *Policy) resolveAndValidate(ctx context.Context, purpose Purpose, host s
 
 	var addrs []netip.Addr
 	if a, err := netip.ParseAddr(host); err == nil {
+		if a.Zone() != "" {
+			return nil, fmt.Errorf("netguard: IPv6 zone identifier for host %s is not allowed for purpose %s", host, purpose)
+		}
 		addrs = []netip.Addr{a.Unmap()}
 	} else {
 		resolved, err := p.lookupIPAddr(ctx, host)

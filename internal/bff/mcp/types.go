@@ -153,6 +153,7 @@ type Deployments interface {
 	// and blank deployment slug resolves to the built-in "default" slot.
 	GetStatusForSlot(context.Context, authorization.Principal, string, string, string, string) (deployment.Status, error)
 	ResolveRuntimeLogTarget(context.Context, authorization.Principal, string, string, string, string) (deployment.RuntimeLogTarget, error)
+	ResolveDeploymentHookLogTarget(context.Context, authorization.Principal, string, string, string) (deployment.HookLogTarget, error)
 	ResolveRuntimePodTarget(context.Context, authorization.Principal, string, string, string, string) (deployment.RuntimeLogTarget, error)
 	ResolveRuntimePodRestartTarget(context.Context, authorization.Principal, string, string, string, string) (deployment.RuntimeLogTarget, error)
 	RecordRuntimePodRestartAudit(context.Context, authorization.Principal, deployment.RuntimeLogTarget, string, string) error

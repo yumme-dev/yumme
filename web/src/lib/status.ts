@@ -277,11 +277,22 @@ export function hookErrorLabel(code?: string): string {
 export function auditResultMeta(result?: string): StatusMeta {
   switch (result) {
     case "SUCCESS":
-    case "OK":
       return { label: "成功", tone: "success" };
+    case "OK":
+      return { label: "成功（历史）", tone: "success" };
     case "DENIED":
     case "DENIED_UPGRADE":
+    case "DENIED_ORIGIN":
+    case "DENIED_UNAUTHENTICATED":
       return { label: "已拒绝", tone: "warning" };
+    case "DENIED_PORT":
+      return { label: "端口无效被拒", tone: "warning" };
+    case "DENIED_DEPLOYMENT":
+      return { label: "部署标识无效被拒", tone: "warning" };
+    case "DENIED_SCOPE":
+      return { label: "缺少权限范围被拒", tone: "warning" };
+    case "DENIED_CAPACITY":
+      return { label: "超出容量被拒", tone: "warning" };
     case "REAUTH_DENIED":
       return { label: "重新鉴权拒绝", tone: "warning" };
     case "CLOSED":
@@ -301,9 +312,13 @@ export function auditResultMeta(result?: string): StatusMeta {
     case "BROKEN":
       return { label: "连接中断", tone: "danger" };
     case "FAILED":
-    case "ERROR":
       return { label: "失败", tone: "danger" };
+    case "ERROR":
+      return { label: "错误", tone: "danger" };
     default:
+      if (result && /^DENIED_\d{3}$/.test(result)) {
+        return { label: `已拒绝（${result.slice(7)}）`, tone: "warning" };
+      }
       return { label: result || "已记录", tone: "neutral" };
   }
 }

@@ -43,8 +43,14 @@ type Cluster struct {
 	AutoCapacity         int32                  `protobuf:"varint,18,opt,name=auto_capacity,json=autoCapacity,proto3" json:"auto_capacity,omitempty"`
 	EffectiveCapacity    int32                  `protobuf:"varint,19,opt,name=effective_capacity,json=effectiveCapacity,proto3" json:"effective_capacity,omitempty"`
 	HasActiveCertificate bool                   `protobuf:"varint,20,opt,name=has_active_certificate,json=hasActiveCertificate,proto3" json:"has_active_certificate,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// True when the cluster holds an unrevoked certificate regardless of time window
+	// (blocks issuing a new registration token until revoked or disabled/re-enabled).
+	HasUnrevokedCertificate bool `protobuf:"varint,21,opt,name=has_unrevoked_certificate,json=hasUnrevokedCertificate,proto3" json:"has_unrevoked_certificate,omitempty"`
+	// True when the cluster holds an unrevoked certificate currently within [not_before, not_after].
+	CertificateExpired     bool `protobuf:"varint,22,opt,name=certificate_expired,json=certificateExpired,proto3" json:"certificate_expired,omitempty"`
+	CertificateNotYetValid bool `protobuf:"varint,23,opt,name=certificate_not_yet_valid,json=certificateNotYetValid,proto3" json:"certificate_not_yet_valid,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *Cluster) Reset() {
@@ -213,6 +219,27 @@ func (x *Cluster) GetEffectiveCapacity() int32 {
 func (x *Cluster) GetHasActiveCertificate() bool {
 	if x != nil {
 		return x.HasActiveCertificate
+	}
+	return false
+}
+
+func (x *Cluster) GetHasUnrevokedCertificate() bool {
+	if x != nil {
+		return x.HasUnrevokedCertificate
+	}
+	return false
+}
+
+func (x *Cluster) GetCertificateExpired() bool {
+	if x != nil {
+		return x.CertificateExpired
+	}
+	return false
+}
+
+func (x *Cluster) GetCertificateNotYetValid() bool {
+	if x != nil {
+		return x.CertificateNotYetValid
 	}
 	return false
 }
@@ -4726,7 +4753,7 @@ var File_platform_v1_inventory_proto protoreflect.FileDescriptor
 
 const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\n" +
-	"\x1bplatform/v1/inventory.proto\x12\vplatform.v1\"\x8f\x05\n" +
+	"\x1bplatform/v1/inventory.proto\x12\vplatform.v1\"\xb7\x06\n" +
 	"\aCluster\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1b\n" +
@@ -4750,7 +4777,10 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x10concurrency_mode\x18\x11 \x01(\tR\x0fconcurrencyMode\x12#\n" +
 	"\rauto_capacity\x18\x12 \x01(\x05R\fautoCapacity\x12-\n" +
 	"\x12effective_capacity\x18\x13 \x01(\x05R\x11effectiveCapacity\x124\n" +
-	"\x16has_active_certificate\x18\x14 \x01(\bR\x14hasActiveCertificate\"\xdb\x02\n" +
+	"\x16has_active_certificate\x18\x14 \x01(\bR\x14hasActiveCertificate\x12:\n" +
+	"\x19has_unrevoked_certificate\x18\x15 \x01(\bR\x17hasUnrevokedCertificate\x12/\n" +
+	"\x13certificate_expired\x18\x16 \x01(\bR\x12certificateExpired\x129\n" +
+	"\x19certificate_not_yet_valid\x18\x17 \x01(\bR\x16certificateNotYetValid\"\xdb\x02\n" +
 	"\x12RegistryConnection\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x10\n" +

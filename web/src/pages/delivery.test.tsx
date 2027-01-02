@@ -517,7 +517,7 @@ describe("直接镜像部署与 Git 自动部署", () => {
       },
     };
     const encoder = new TextEncoder();
-    // 成功场景
+    // Success case.
     transport({
       GetDeployment: {
         deployment: {
@@ -547,7 +547,7 @@ describe("直接镜像部署与 Git 自动部署", () => {
     expect(within(hookOk).getByText("执行成功")).toBeTruthy();
     expect(await within(hookOk).findByText(/migration ok: 3 tables updated/)).toBeTruthy();
 
-    // 失败场景
+    // Failure case.
     cleanup();
     transport({
       GetDeployment: {
@@ -579,5 +579,113 @@ describe("直接镜像部署与 Git 自动部署", () => {
     expect(within(hookFail).getByText("执行失败")).toBeTruthy();
     expect(within(hookFail).getByText(/钩子命令执行失败/)).toBeTruthy();
     expect(await within(hookFail).findByText(/ERR: syntax error in migration/)).toBeTruthy();
+
+    // Error-only hook without job identity must render static hint and never issue a log RPC.
+    cleanup();
+    let hookLogCalls = 0;
+    const unarySpy = transport({
+      GetDeployment: {
+        deployment: {
+          operation: { id: "op-hook-noid", releaseId: "r-hook", state: "FAILED", action: "DEPLOY", errorCode: "PRE_DEPLOY_HOOK_OUTCOME_UNKNOWN", createdAt: "2025-01-01T00:00:00Z" },
+          release,
+        },
+      },
+    });
+    const origImpl = unarySpy.getMockImplementation()!;
+    unarySpy.mockImplementation(async (method, signal, timeout, header, message) => {
+      if (method.name === "GetDeploymentHookLogs") hookLogCalls += 1;
+      return origImpl(method, signal, timeout, header, message);
+    });
+    mount("/w/w1/apps/a1/deployments/op-hook-noid");
+    const hookNoId = await screen.findByRole("region", { name: "Pre-deploy Hook" });
+    expect(within(hookNoId).getByText("暂无可读的 Hook Job 标识与日志。")).toBeTruthy();
+    expect(hookLogCalls).toBe(0);
+
+    // Without logs:read permission, no hook log request is emitted.
+    cleanup();
+    hookLogCalls = 0;
+    const noLogsSpy = transport({
+      GetApplication: {
+        application: { id: "a1", workspaceId: "w1", name: "my-app", capabilities: ["application:read", "deployment:read"] },
+      },
+      GetDeployment: {
+        deployment: {
+          operation: { id: "op-hook-nologs", releaseId: "r-hook", state: "SUCCEEDED", action: "DEPLOY", hookState: "SUCCEEDED", hookJobName: "yh-0123", hookJobUid: "uid-1", createdAt: "2025-01-01T00:00:00Z" },
+          release,
+        },
+      },
+    });
+    const origNoLogs = noLogsSpy.getMockImplementation()!;
+    noLogsSpy.mockImplementation(async (method, signal, timeout, header, message) => {
+      if (method.name === "GetDeploymentHookLogs") hookLogCalls += 1;
+      return origNoLogs(method, signal, timeout, header, message);
+    });
+    mount("/w/w1/apps/a1/deployments/op-hook-nologs");
+    const hookNoPerm = await screen.findByRole("region", { name: "Pre-deploy Hook" });
+    expect(within(hookNoPerm).getByText(/没有日志读取权限/)).toBeTruthy();
+    expect(hookLogCalls).toBe(0);
+  });
+
+  it("Pre-deploy Hook 从 ARMED 变为终态时自动补读末尾日志", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const release = {
+        id: "r-hook-trans",
+        workspaceId: "w1",
+        applicationId: "a1",
+        runtimeConfigRevision: 1n,
+        placement: { clusterId: "c1", policyRevision: 1n, runtimeType: "HTTP" },
+        artifact: { id: "12", repository: "registry.example.com/a1", digest: "sha256:11111111111111112222222222222222", platform: "linux/amd64" },
+      };
+      const encoder = new TextEncoder();
+      let detailCalls = 0;
+      let logCalls = 0;
+      const transSpy = transport();
+      const origTrans = transSpy.getMockImplementation()!;
+      transSpy.mockImplementation(async (method, signal, timeout, header, message) => {
+        if (method.name === "GetDeployment") {
+          detailCalls += 1;
+          const terminal = detailCalls >= 2;
+          return {
+            stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(),
+            message: create(method.output, {
+              deployment: {
+                operation: {
+                  id: "op-hook-trans",
+                  releaseId: "r-hook-trans",
+                  state: terminal ? "SUCCEEDED" : "APPLYING",
+                  action: "DEPLOY",
+                  hookState: terminal ? "SUCCEEDED" : "ARMED",
+                  hookJobName: "yh-trans0123456789abcdef01234567",
+                  hookJobUid: "job-uid-trans-1",
+                  createdAt: "2025-01-01T00:00:00Z",
+                },
+                release,
+              },
+            }),
+          };
+        }
+        if (method.name === "GetDeploymentHookLogs") {
+          logCalls += 1;
+          return {
+            stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(),
+            message: create(method.output, logCalls === 1
+              ? { available: false, unavailableReason: "Hook Pod 尚未创建", jobName: "yh-trans0123456789abcdef01234567", jobUid: "job-uid-trans-1" }
+              : { available: true, content: encoder.encode("final hook line\n"), jobName: "yh-trans0123456789abcdef01234567", jobUid: "job-uid-trans-1", podName: "yh-trans-pod" }),
+          };
+        }
+        return origTrans(method, signal, timeout, header, message);
+      });
+
+      mount("/w/w1/apps/a1/deployments/op-hook-trans");
+      const section = await screen.findByRole("region", { name: "Pre-deploy Hook" });
+      expect(await within(section).findByText("Hook Pod 尚未创建")).toBeTruthy();
+
+      await vi.advanceTimersByTimeAsync(4100);
+      expect(await within(section).findByText(/final hook line/)).toBeTruthy();
+      expect(logCalls).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

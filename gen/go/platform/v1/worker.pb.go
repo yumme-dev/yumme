@@ -3598,18 +3598,22 @@ func (x *RuntimePodEventInfo) GetInvolvedFieldPath() string {
 
 // Worker response containing on-demand runtime log bytes and current pod list.
 type WorkerRuntimeLogResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Content       []byte                 `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
-	Truncated     bool                   `protobuf:"varint,3,opt,name=truncated,proto3" json:"truncated,omitempty"`
-	PodName       string                 `protobuf:"bytes,4,opt,name=pod_name,json=podName,proto3" json:"pod_name,omitempty"`
-	PodUid        string                 `protobuf:"bytes,5,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
-	Container     string                 `protobuf:"bytes,6,opt,name=container,proto3" json:"container,omitempty"`
-	ReleaseId     string                 `protobuf:"bytes,7,opt,name=release_id,json=releaseId,proto3" json:"release_id,omitempty"`
-	Pods          []*RuntimePodInfo      `protobuf:"bytes,8,rep,name=pods,proto3" json:"pods,omitempty"`
-	ErrorCode     string                 `protobuf:"bytes,9,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Content   []byte                 `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
+	Truncated bool                   `protobuf:"varint,3,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	PodName   string                 `protobuf:"bytes,4,opt,name=pod_name,json=podName,proto3" json:"pod_name,omitempty"`
+	PodUid    string                 `protobuf:"bytes,5,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
+	Container string                 `protobuf:"bytes,6,opt,name=container,proto3" json:"container,omitempty"`
+	ReleaseId string                 `protobuf:"bytes,7,opt,name=release_id,json=releaseId,proto3" json:"release_id,omitempty"`
+	Pods      []*RuntimePodInfo      `protobuf:"bytes,8,rep,name=pods,proto3" json:"pods,omitempty"`
+	ErrorCode string                 `protobuf:"bytes,9,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// Verified pre-deploy hook ownership proof stamped only by workers that
+	// strictly matched the controller-owned pre-deploy-hook Job pod.
+	VerifiedOperationId int64  `protobuf:"varint,10,opt,name=verified_operation_id,json=verifiedOperationId,proto3" json:"verified_operation_id,omitempty"`
+	VerifiedHookJobUid  string `protobuf:"bytes,11,opt,name=verified_hook_job_uid,json=verifiedHookJobUid,proto3" json:"verified_hook_job_uid,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *WorkerRuntimeLogResponse) Reset() {
@@ -3701,6 +3705,20 @@ func (x *WorkerRuntimeLogResponse) GetPods() []*RuntimePodInfo {
 func (x *WorkerRuntimeLogResponse) GetErrorCode() string {
 	if x != nil {
 		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *WorkerRuntimeLogResponse) GetVerifiedOperationId() int64 {
+	if x != nil {
+		return x.VerifiedOperationId
+	}
+	return 0
+}
+
+func (x *WorkerRuntimeLogResponse) GetVerifiedHookJobUid() string {
+	if x != nil {
+		return x.VerifiedHookJobUid
 	}
 	return ""
 }
@@ -6405,7 +6423,7 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"\x0ffirst_timestamp\x18\x05 \x01(\tR\x0efirstTimestamp\x12%\n" +
 	"\x0elast_timestamp\x18\x06 \x01(\tR\rlastTimestamp\x12)\n" +
 	"\x10source_component\x18\a \x01(\tR\x0fsourceComponent\x12.\n" +
-	"\x13involved_field_path\x18\b \x01(\tR\x11involvedFieldPath\"\xb2\x02\n" +
+	"\x13involved_field_path\x18\b \x01(\tR\x11involvedFieldPath\"\x99\x03\n" +
 	"\x18WorkerRuntimeLogResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
@@ -6418,7 +6436,10 @@ const file_platform_v1_worker_proto_rawDesc = "" +
 	"release_id\x18\a \x01(\tR\treleaseId\x12/\n" +
 	"\x04pods\x18\b \x03(\v2\x1b.platform.v1.RuntimePodInfoR\x04pods\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\t \x01(\tR\terrorCode\"\xf3\x01\n" +
+	"error_code\x18\t \x01(\tR\terrorCode\x122\n" +
+	"\x15verified_operation_id\x18\n" +
+	" \x01(\x03R\x13verifiedOperationId\x121\n" +
+	"\x15verified_hook_job_uid\x18\v \x01(\tR\x12verifiedHookJobUid\"\xf3\x01\n" +
 	"\x18WorkerRuntimePodsRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1c\n" +

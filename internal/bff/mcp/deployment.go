@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -282,6 +283,9 @@ type deploymentView struct {
 	Active          bool        `json:"active"`
 	Replayed        bool        `json:"replayed,omitempty"`
 	ErrorCode       string      `json:"errorCode,omitempty"`
+	HookState       string      `json:"hookState,omitempty"`
+	HookJobUID      string      `json:"hookJobUid,omitempty"`
+	HookJobName     string      `json:"hookJobName,omitempty"`
 	CreatedAt       time.Time   `json:"createdAt"`
 	FinishedAt      *time.Time  `json:"finishedAt,omitempty"`
 }
@@ -315,6 +319,9 @@ func safeDeployment(v deployment.Result) deploymentView {
 		Active:          v.Operation.Active,
 		Replayed:        v.Replayed,
 		ErrorCode:       v.Operation.ErrorCode,
+		HookState:       v.Operation.HookState,
+		HookJobUID:      v.Operation.HookJobUID,
+		HookJobName:     v.Operation.HookJobName,
 		CreatedAt:       v.Operation.CreatedAt,
 		FinishedAt:      v.Operation.FinishedAt,
 	}
@@ -389,7 +396,104 @@ type cronTriggerInput struct {
 	IdempotencyKey string `json:"idempotencyKey"`
 }
 
+type deploymentHookLogsInput struct {
+	appTarget
+	OperationID  string `json:"operationId" jsonschema:"发布操作 ID"`
+	TailLines    int32  `json:"tailLines,omitempty" jsonschema:"返回尾部行数（默认 200，最大 2000）"`
+	SinceSeconds int64  `json:"sinceSeconds,omitempty" jsonschema:"可选相对起始秒数"`
+}
+
+type deploymentHookLogsView struct {
+	Content           string `json:"content"`
+	Truncated         bool   `json:"truncated,omitempty"`
+	JobName           string `json:"jobName,omitempty"`
+	JobUID            string `json:"jobUid,omitempty"`
+	PodName           string `json:"podName,omitempty"`
+	PodUID            string `json:"podUid,omitempty"`
+	Container         string `json:"container,omitempty"`
+	Available         bool   `json:"available"`
+	UnavailableReason string `json:"unavailableReason,omitempty"`
+}
+
 func registerDeploymentTools(server *sdk.Server, s scope) {
+	typedTool(server, "deployment_hook_logs", "按操作 ID 读取指定发布 Pre-deploy Hook Job 的容器日志（只读，不落库；不接受任意 Job 名或 UID）。", annotations(true, false, true, false), func(ctx context.Context, in deploymentHookLogsInput) (any, *sdk.CallToolResult) {
+		if !validApp(in.appTarget) || !validID(in.OperationID) {
+			return nil, toolError("INVALID_ARGUMENT", "应用定位或操作 ID 无效")
+		}
+		if in.TailLines < 0 || in.SinceSeconds < 0 {
+			return nil, toolError("INVALID_ARGUMENT", "tailLines 与 sinceSeconds 不能为负数")
+		}
+		target, err := s.services.Deployments.ResolveDeploymentHookLogTarget(ctx, s.caller(ctx), in.WorkspaceID, in.ApplicationID, in.OperationID)
+		if err != nil {
+			return nil, failure(err)
+		}
+		if target.HookState == "" && target.HookJobUID == "" {
+			return deploymentHookLogsView{
+				Available:         false,
+				UnavailableReason: "该发布操作未配置或尚未执行 Pre-deploy Hook。",
+			}, nil
+		}
+		if target.ClusterID == "" {
+			return deploymentHookLogsView{
+				JobName:           target.HookJobName,
+				JobUID:            target.HookJobUID,
+				Available:         false,
+				UnavailableReason: "目标集群尚未就绪，暂时无法读取 Hook 日志。",
+			}, nil
+		}
+		if s.services.RuntimeLogs == nil {
+			return nil, toolError("UNAVAILABLE", "集群 worker 网关未启用")
+		}
+		resp, err := s.services.RuntimeLogs.ReadRuntimeLogs(ctx, target.ClusterID, &platformv1.WorkerRuntimeLogRequest{
+			Namespace:      target.Namespace,
+			WorkspaceId:    target.WorkspaceID,
+			ApplicationId:  target.ApplicationID,
+			DeploymentSlot: target.DeploymentName,
+			HookJobName:    target.HookJobName,
+			HookJobUid:     target.HookJobUID,
+			OperationId:    target.OperationID,
+			Container:      "app",
+			TailLines:      in.TailLines,
+			SinceSeconds:   in.SinceSeconds,
+			Timestamps:     true,
+		})
+		if err != nil || resp == nil {
+			return nil, toolError("UNAVAILABLE", "集群 worker 暂不可用，无法读取 Hook 日志")
+		}
+		if resp.ErrorCode == "NOT_FOUND" {
+			return deploymentHookLogsView{
+				JobName:           target.HookJobName,
+				JobUID:            target.HookJobUID,
+				Available:         false,
+				UnavailableReason: "Hook Job 或对应 Pod 尚未创建或已被清理，暂无可读取日志。",
+			}, nil
+		}
+		if resp.ErrorCode != "" {
+			switch resp.ErrorCode {
+			case "INVALID_ARGUMENT":
+				return nil, toolError("INVALID_ARGUMENT", "日志查询参数无效")
+			case "FORBIDDEN":
+				return nil, toolError("PERMISSION_DENIED", "worker 拒绝访问目标 Hook Pod 日志")
+			default:
+				return nil, toolError("UNAVAILABLE", "集群 worker 暂不可用，无法读取 Hook 日志")
+			}
+		}
+		expectedOpID, parseErr := strconv.ParseInt(target.OperationID, 10, 64)
+		if parseErr != nil || expectedOpID <= 0 || target.HookJobUID == "" ||
+			resp.GetVerifiedOperationId() != expectedOpID || resp.GetVerifiedHookJobUid() != target.HookJobUID {
+			return nil, toolError("FAILED_PRECONDITION", "节点 worker 版本不支持经校验的 Hook 日志隔离查询或返回归属不匹配")
+		}
+		return deploymentHookLogsView{
+			Content:   string(resp.Content),
+			Truncated: resp.Truncated,
+			JobName:   target.HookJobName,
+			JobUID:    target.HookJobUID,
+			PodName:   resp.PodName,
+			PodUID:    resp.PodUid,
+			Container: resp.Container,
+			Available: true,
+		}, nil
+	})
 	if s.services.Deployments != nil {
 		typedTool(server, "deployment_cron_trigger", "Trigger a CronJob.", annotations(false, false, true, true), func(ctx context.Context, in cronTriggerInput) (any, *sdk.CallToolResult) {
 			if !validApp(in.appTarget) || !validOptionalEnv(in.EnvironmentID) || !validKey(in.IdempotencyKey) {

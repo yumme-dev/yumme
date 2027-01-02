@@ -200,3 +200,173 @@ test("registry provider defaults and cluster join modes", async ({ page }) => {
     await expect(page.getByText(`--mode ${value}`, { exact: false }).first()).toBeVisible();
   }
 });
+
+test("cluster machines and runtime pods tables stay readable at 1440px and clean across 4 breakpoints", async ({ page }) => {
+  test.setTimeout(120_000);
+  test.skip(!username || !password, "Requires E2E admin credentials");
+  const suffix = Date.now().toString(36);
+  const wsSlug = `e2e-geo-${suffix}`;
+  const appName = `geo-app-${suffix}`;
+  const longHost = "k3s-prod-worker-us-west-01";
+
+  await page.goto("/login");
+  await page.getByLabel("用户名").fill(username!);
+  await page.getByLabel("密码", { exact: true }).fill(password!);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "你的工作空间" })).toBeVisible();
+
+  // Mock read-only cluster machine payload with long hyphenated hostname and full metrics.
+  await page.route("**/api/platform.v1.InventoryService/ListClusterMachines", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        observedAt: "2026-12-30T11:00:00Z",
+        machines: [
+          {
+            uid: "m-geo-1",
+            name: longHost,
+            os: "linux",
+            arch: "amd64",
+            kubeletVersion: "1.30.1",
+            ready: true,
+            schedulable: true,
+            cpuMillis: "4000",
+            memoryMib: "8192",
+            buildRole: "SHARED",
+            recommendedBuildConcurrency: 2,
+            effectiveBuildConcurrency: 2,
+            activeBuilds: 1,
+            buildkitReady: true,
+            usage: {
+              cpuUtilization: 42.5,
+              memoryUsedBytes: "4294967296",
+              memoryCapacityBytes: "8589934592",
+              diskUsedBytes: "21474836480",
+              diskCapacityBytes: "107374182400",
+              networkRxBytesPerSec: "102400",
+              networkTxBytesPerSec: "51200",
+            },
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.goto("/platform/clusters");
+  const machineTable = page.getByRole("table", { name: "集群节点清单" });
+  await expect(machineTable).toBeVisible();
+  await expectCleanResponsiveLayout(page);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const machineMetrics = await page.evaluate((host) => {
+    const table = document.querySelector('table[aria-label="集群节点清单"]');
+    if (!table) return null;
+    const textEls = Array.from(table.querySelectorAll("span, code"));
+    const hostEl = textEls.find((el) => el.textContent?.trim() === host);
+    const platEl = textEls.find((el) => el.textContent?.trim() === "linux/amd64");
+    const hostRect = hostEl?.getBoundingClientRect();
+    const platRect = platEl?.getBoundingClientRect();
+    return {
+      hostHeight: hostRect ? Math.round(hostRect.height) : 0,
+      platHeight: platRect ? Math.round(platRect.height) : 0,
+    };
+  }, longHost);
+  expect(machineMetrics?.hostHeight).toBeGreaterThan(0);
+  expect(machineMetrics?.hostHeight).toBeLessThanOrEqual(32);
+  expect(machineMetrics?.platHeight).toBeGreaterThan(0);
+  expect(machineMetrics?.platHeight).toBeLessThanOrEqual(32);
+
+  // Create a workspace and app to render the real DeploymentsPodTable with expanded pod row.
+  await page.goto("/platform/workspaces");
+  await page.getByRole("button", { name: "创建工作空间" }).first().click();
+  let dialog = page.getByRole("dialog");
+  await dialog.getByLabel("空间名称").fill(`Geo WS ${suffix}`);
+  await dialog.getByLabel("空间标识").fill(wsSlug);
+  await dialog.getByRole("button", { name: "创建空间" }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.goto(`/w/${wsSlug}/apps`);
+  await page.getByRole("button", { name: "创建应用" }).first().click();
+  dialog = page.getByRole("dialog");
+  await dialog.getByLabel("应用名称").fill(appName);
+  await dialog.getByRole("button", { name: "创建应用" }).click();
+  await expect(page).toHaveURL(new RegExp(`/w/${wsSlug}/apps/${appName}`));
+
+  await page.route("**/api/platform.v1.DeploymentService/GetRuntimeStatus", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: {
+          observedState: "RUNNING",
+          desiredState: "RUN",
+          servingReleaseId: "rel-geo-1",
+          desiredReplicas: 2,
+          readyReplicas: 2,
+          generation: "2",
+          observedGeneration: "2",
+          lastObservedAt: "2026-12-30T11:00:00Z",
+        },
+      }),
+    });
+  });
+  await page.route("**/api/platform.v1.DeploymentService/ListRuntimePods", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        clusterName: "prod-cluster",
+        servingReleaseId: "rel-geo-1",
+        pods: [
+          {
+            name: `${appName}-default-7d9f-alpha`,
+            uid: "uid-geo-1",
+            phase: "Running",
+            ready: true,
+            isCurrentRelease: true,
+            servingTraffic: true,
+            nodeName: longHost,
+            podIp: "10.42.0.11",
+            image: "registry.example.com/app:v1",
+            startedAt: "2026-12-30T10:00:00Z",
+            cpuUsageMilli: "250",
+            memoryWorkingSetBytes: "134217728",
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.goto(`/w/${wsSlug}/apps/${appName}/deployments`);
+  const deployTable = page.getByRole("table", { name: "部署列表" });
+  const podTable = page.getByRole("table", { name: "运行实例列表" });
+  await expect(deployTable).toBeVisible();
+  await expect(podTable).toBeVisible();
+  await expectCleanResponsiveLayout(page);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const podGeo = await page.evaluate(() => {
+    const deploy = document.querySelector('table[aria-label="部署列表"]');
+    const pods = document.querySelector('table[aria-label="运行实例列表"]');
+    const deployHeader = Array.from(deploy?.querySelectorAll("thead th") ?? []).at(-1);
+    const deployScroller = deploy?.parentElement;
+    const actionHeaderRect = deployHeader?.getBoundingClientRect();
+    const scrollerRect = deployScroller?.getBoundingClientRect();
+    const podRow = pods?.querySelector("tbody tr");
+    const buttons = Array.from(podRow?.querySelectorAll("td:last-child button") ?? []);
+    const centers = buttons.map((btn) => {
+      const r = btn.getBoundingClientRect();
+      return Math.round(r.top + r.height / 2);
+    });
+    const maxSpread = centers.length ? Math.max(...centers) - Math.min(...centers) : 999;
+    return {
+      actionHeaderVisible: Boolean(actionHeaderRect && scrollerRect && actionHeaderRect.right <= scrollerRect.right + 1),
+      buttonCount: buttons.length,
+      maxVerticalSpread: maxSpread,
+    };
+  });
+  expect(podGeo.actionHeaderVisible).toBe(true);
+  expect(podGeo.buttonCount).toBeGreaterThanOrEqual(4);
+  expect(podGeo.maxVerticalSpread).toBeLessThanOrEqual(6);
+});

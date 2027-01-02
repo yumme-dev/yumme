@@ -588,4 +588,59 @@ func TestChannelStaticSSRFValidation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateChannel with allowlisted loopback failed: %v", err)
 	}
+
+	// Raw leading/trailing CR/LF and duplicate/case-colliding keys must be rejected without writing.
+	badConfigs := []struct {
+		channelType string
+		rawJSON     string
+	}{
+		{TypeWebhook, `{"url":"https://hooks.example.com/ok\n"}`},
+		{TypeWebhook, `{"url":"\rhttps://hooks.example.com/ok"}`},
+		{TypeFeishu, `{"url":"https://hooks.example.com/ok\r\n"}`},
+		{TypeSlack, `{"url":"https://hooks.example.com/ok","URL":"https://127.0.0.1/bad"}`},
+		{TypeDiscord, `{"URL":"https://hooks.example.com/ok"}`},
+		{TypeWebhook, `{"url":"https://hooks.example.com/a","url":"https://hooks.example.com/b"}`},
+		{TypeTelegram, `{"api_base":"https://api.telegram.org\n","chat_id":"1","token":"t"}`},
+		{TypeTelegram, `{"api_base":"https://127.0.0.1/tg","chat_id":"1","token":"t"}`},
+	}
+	var countBeforeBad int64
+	if err := env.db.Model(&channelRecord{}).Count(&countBeforeBad).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range badConfigs {
+		if _, err := env.blocked.CreateChannel(ctx, env.root, CreateChannelInput{
+			Name:        fmt.Sprintf("bad-canon-%d", i),
+			ChannelType: tc.channelType,
+			Enabled:     true,
+			ScopeMode:   ScopeAll,
+			Events:      []string{EventDeployFailed},
+			ConfigJSON:  tc.rawJSON,
+		}); err == nil || !errors.Is(err, authorization.ErrInvalid) {
+			t.Fatalf("CreateChannel(%s, %s) = %v, want ErrInvalid", tc.channelType, tc.rawJSON, err)
+		}
+	}
+	var countAfterBad int64
+	if err := env.db.Model(&channelRecord{}).Count(&countAfterBad).Error; err != nil {
+		t.Fatal(err)
+	}
+	if countAfterBad != countBeforeBad {
+		t.Fatalf("rejected canonicalization cases wrote rows: before=%d after=%d", countBeforeBad, countAfterBad)
+	}
+
+	// Trimmed valid URL persists the exact normalized value (never raw untrimmed whitespace).
+	trimmed, err := env.blocked.CreateChannel(ctx, env.root, CreateChannelInput{
+		Name:        "trimmed-valid",
+		ChannelType: TypeWebhook,
+		Enabled:     true,
+		ScopeMode:   ScopeAll,
+		Events:      []string{EventDeployFailed},
+		ConfigJSON:  `{"url":"  https://hooks.example.com/clean  "}`,
+	})
+	if err != nil {
+		t.Fatalf("CreateChannel(trimmed valid) failed: %v", err)
+	}
+	storedTrimmed := decryptedChannelConfig[webhookConfig](t, env, trimmed.ID)
+	if storedTrimmed.URL != "https://hooks.example.com/clean" {
+		t.Fatalf("persisted URL was not normalized: got %q", storedTrimmed.URL)
+	}
 }

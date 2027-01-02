@@ -39,15 +39,23 @@ describe("格式化与状态词典工具", () => {
     expect(snapshotStateMeta("READY")).toMatchObject({ label: "可用", tone: "success" });
     expect(auditActionLabel("application.archive")).toBe("归档应用");
     expect(auditActionLabel("custom.unknown.action")).toBe("custom.unknown.action");
-    // 隧道审计结果统一中文标签
-    expect(auditResultMeta("OK")).toMatchObject({ label: "成功", tone: "success" });
+    // Tunnel and historical audit result labels remain distinct and localized.
+    expect(auditResultMeta("OK")).toMatchObject({ label: "成功（历史）", tone: "success" });
+    expect(auditResultMeta("SUCCESS")).toMatchObject({ label: "成功", tone: "success" });
     expect(auditResultMeta("DISCONNECTED")).toMatchObject({ label: "已断开", tone: "neutral" });
     expect(auditResultMeta("CLOSED")).toMatchObject({ label: "已关闭", tone: "neutral" });
     expect(auditResultMeta("IDLE_TIMEOUT")).toMatchObject({ label: "空闲超时", tone: "warning" });
     expect(auditResultMeta("WORKER_OFFLINE")).toMatchObject({ label: "节点离线", tone: "warning" });
     expect(auditResultMeta("OPEN_FAILED")).toMatchObject({ label: "打开失败", tone: "danger" });
     expect(auditResultMeta("REAUTH_DENIED")).toMatchObject({ label: "重新鉴权拒绝", tone: "warning" });
-    // Pre-deploy Hook 状态与错误文案
+    expect(auditResultMeta("DENIED_PORT")).toMatchObject({ label: "端口无效被拒", tone: "warning" });
+    expect(auditResultMeta("DENIED_DEPLOYMENT")).toMatchObject({ label: "部署标识无效被拒", tone: "warning" });
+    expect(auditResultMeta("DENIED_SCOPE")).toMatchObject({ label: "缺少权限范围被拒", tone: "warning" });
+    expect(auditResultMeta("DENIED_CAPACITY")).toMatchObject({ label: "超出容量被拒", tone: "warning" });
+    expect(auditResultMeta("DENIED_503")).toMatchObject({ label: "已拒绝（503）", tone: "warning" });
+    expect(auditResultMeta("ERROR")).toMatchObject({ label: "错误", tone: "danger" });
+    expect(auditResultMeta("FAILED")).toMatchObject({ label: "失败", tone: "danger" });
+    // Pre-deploy hook state and error code labels.
     expect(hookStateMeta("ARMED")).toMatchObject({ label: "待执行（已创建）", tone: "info" });
     expect(hookStateMeta("RUNNING")).toMatchObject({ label: "执行中", tone: "info" });
     expect(hookStateMeta("SUCCEEDED")).toMatchObject({ label: "执行成功", tone: "success" });

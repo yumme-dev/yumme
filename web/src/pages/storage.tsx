@@ -612,7 +612,7 @@ export function StorageTargetsPage() {
                     <RelativeTime value={builtin.verifiedAt} />
                   </div>
                 ) : (
-                  <StatusBadge label="已就绪" tone="success" />
+                  <StatusBadge label="平台维护" tone="neutral" />
                 )}
               </div>
             </div>

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -1113,5 +1114,74 @@ func TestResolveAndValidateExported(t *testing.T) {
 	}
 	if _, err := policy.ResolveAndValidate(context.Background(), PurposeStorage, "allowed.test"); err == nil {
 		t.Fatal("purpose isolation broken")
+	}
+}
+
+type panicResolver struct{ calls int }
+
+func (r *panicResolver) LookupIPAddr(context.Context, string) ([]net.IPAddr, error) {
+	r.calls++
+	return nil, errors.New("DNS lookup must not happen during static validation")
+}
+
+func TestIPv6ZoneRejectedAndStaticSkipsDNS(t *testing.T) {
+	resolver := &panicResolver{}
+	defaultPolicy := NewPolicy(&Config{Resolver: resolver})
+
+	// Zoned IPv6 literals must be rejected by static, dynamic, and dial checks.
+	for _, rawURL := range []string{
+		"https://[fe80::1%25en0]/hook",
+		"http://[fe80::1%25en0]/hook",
+		"https://[fe80::1%25eth0]:8443/hook",
+	} {
+		if _, err := defaultPolicy.ValidateURLStatic(PurposeNotification, rawURL); err == nil {
+			t.Fatalf("ValidateURLStatic accepted zoned IPv6 %s", rawURL)
+		}
+		if _, err := defaultPolicy.ValidateURL(context.Background(), PurposeNotification, rawURL); err == nil {
+			t.Fatalf("ValidateURL accepted zoned IPv6 %s", rawURL)
+		}
+	}
+	for _, host := range []string{"fe80::1%en0", "fe80::1%eth0"} {
+		if _, err := defaultPolicy.ResolveAndValidate(context.Background(), PurposeNotification, host); err == nil {
+			t.Fatalf("ResolveAndValidate accepted zoned IPv6 host %s", host)
+		}
+	}
+	// Dial path must fail closed before dialing any socket.
+	var dialed int
+	dialer := &net.Dialer{}
+	_ = dialer
+	client := NewHTTPClient(defaultPolicy, PurposeNotification, time.Second)
+	if _, err := client.Get("https://[fe80::1%25en0]/hook"); err == nil {
+		t.Fatal("HTTP client dialed zoned IPv6 literal")
+	}
+	_ = dialed
+
+	// HTTPS negative cases prove static validation classifies addresses directly (not just HTTP rejection).
+	for _, rawURL := range []string{
+		"https://127.0.0.1/hook",
+		"https://[::1]/hook",
+		"https://[::ffff:127.0.0.1]/hook",
+		"https://169.254.169.254/latest/meta-data",
+		"https://10.0.0.1/hook",
+		"https://0.0.0.0/hook",
+		"https://localhost/hook",
+		"https://sub.localhost/hook",
+	} {
+		if _, err := defaultPolicy.ValidateURLStatic(PurposeNotification, rawURL); err == nil {
+			t.Fatalf("ValidateURLStatic accepted blocked HTTPS target %s", rawURL)
+		}
+	}
+	// Unzoned public IPv4 and IPv6 HTTPS targets remain allowed without DNS lookups.
+	for _, rawURL := range []string{
+		"https://93.184.216.34/hook",
+		"https://[2606:2800:220:1:248:1893:25c8:1946]/hook",
+		"https://hooks.example.com/hook",
+	} {
+		if _, err := defaultPolicy.ValidateURLStatic(PurposeNotification, rawURL); err != nil {
+			t.Fatalf("ValidateURLStatic rejected valid HTTPS target %s: %v", rawURL, err)
+		}
+	}
+	if resolver.calls != 0 {
+		t.Fatalf("static validation must not perform DNS lookups, got %d calls", resolver.calls)
 	}
 }

@@ -55,6 +55,12 @@ message Cluster {
   string readiness_reason = 14; int32 capacity = 15; int64 revision = 16;
   string concurrency_mode = 17; int32 auto_capacity = 18; int32 effective_capacity = 19;
   bool has_active_certificate = 20;
+  // True when the cluster holds an unrevoked certificate regardless of time window
+  // (blocks issuing a new registration token until revoked or disabled/re-enabled).
+  bool has_unrevoked_certificate = 21;
+  // True when the cluster holds an unrevoked certificate currently within [not_before, not_after].
+  bool certificate_expired = 22;
+  bool certificate_not_yet_valid = 23;
 }
 message RegistryConnection {
   string id = 1; string name = 2; string url = 3; string repository_prefix = 4; string status = 5;

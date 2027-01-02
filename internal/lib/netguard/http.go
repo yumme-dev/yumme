@@ -114,6 +114,9 @@ func (p *Policy) ValidateURLStatic(purpose Purpose, rawURL string) (*url.URL, er
 		return nil, errors.New("netguard: URL has no host")
 	}
 	if a, err := netip.ParseAddr(host); err == nil {
+		if a.Zone() != "" {
+			return nil, fmt.Errorf("netguard: IPv6 zone identifier for host %s is not allowed for purpose %s", host, purpose)
+		}
 		a = a.Unmap()
 		restricted := classifyIP(a)
 		if restricted != "" && !al.matchesHost(host) && !al.permitsAddr(a) {

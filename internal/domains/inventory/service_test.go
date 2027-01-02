@@ -342,25 +342,50 @@ func TestClusterHasActiveCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := env.service.GetCluster(ctx, env.root, cluster.ID)
-	if err != nil || got.HasActiveCertificate {
-		t.Fatalf("expected no active cert before enrollment, got %+v err=%v", got, err)
+	if err != nil || got.HasActiveCertificate || got.HasUnrevokedCertificate {
+		t.Fatalf("expected no cert before enrollment, got %+v err=%v", got, err)
 	}
+	// Valid unrevoked certificate.
 	if err := env.db.Exec("INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES (901,'a901',?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')", cluster.ID, cluster.WorkerID, strings.Repeat("a", 64)).Error; err != nil {
 		t.Fatal(err)
 	}
 	got, err = env.service.GetCluster(ctx, env.root, cluster.ID)
-	if err != nil || !got.HasActiveCertificate {
-		t.Fatalf("expected active cert on GetCluster, got %+v err=%v", got, err)
+	if err != nil || !got.HasActiveCertificate || !got.HasUnrevokedCertificate || got.CertificateExpired || got.CertificateNotYetValid {
+		t.Fatalf("expected valid cert on GetCluster, got %+v err=%v", got, err)
 	}
 	page, err := env.service.ListClusters(ctx, env.root, 20, "")
-	if err != nil || len(page.Clusters) != 1 || !page.Clusters[0].HasActiveCertificate {
-		t.Fatalf("expected active cert on ListClusters, got %+v err=%v", page, err)
+	if err != nil || len(page.Clusters) != 1 || !page.Clusters[0].HasActiveCertificate || !page.Clusters[0].HasUnrevokedCertificate {
+		t.Fatalf("expected valid cert on ListClusters, got %+v err=%v", page, err)
 	}
+	// UpdateCluster must project the exact same certificate flags as Get/List.
+	updated, err := env.service.UpdateCluster(ctx, env.root, cluster.ID, UpdateClusterInput{
+		Name: "cert-cluster-renamed", Status: "ACTIVE", Capacity: 2, ExpectedRevision: got.Revision,
+	})
+	if err != nil || !updated.HasActiveCertificate || !updated.HasUnrevokedCertificate {
+		t.Fatalf("expected valid cert on UpdateCluster, got %+v err=%v", updated, err)
+	}
+	// Expired unrevoked certificate blocks re-enrollment without claiming valid.
+	if err := env.db.Exec("UPDATE worker_certificates SET not_before=NOW()-INTERVAL '2 day', not_after=NOW()-INTERVAL '1 minute' WHERE serial='a901'").Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err = env.service.GetCluster(ctx, env.root, cluster.ID)
+	if err != nil || got.HasActiveCertificate || !got.HasUnrevokedCertificate || !got.CertificateExpired {
+		t.Fatalf("expected expired unrevoked cert flags, got %+v err=%v", got, err)
+	}
+	// Not-yet-valid unrevoked certificate.
+	if err := env.db.Exec("UPDATE worker_certificates SET not_before=NOW()+INTERVAL '1 hour', not_after=NOW()+INTERVAL '2 day' WHERE serial='a901'").Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err = env.service.GetCluster(ctx, env.root, cluster.ID)
+	if err != nil || got.HasActiveCertificate || !got.HasUnrevokedCertificate || !got.CertificateNotYetValid {
+		t.Fatalf("expected not-yet-valid unrevoked cert flags, got %+v err=%v", got, err)
+	}
+	// Revoking clears all blocking/validity flags.
 	if err := env.db.Exec("UPDATE worker_certificates SET revoked_at=NOW() WHERE serial='a901'").Error; err != nil {
 		t.Fatal(err)
 	}
 	got, err = env.service.GetCluster(ctx, env.root, cluster.ID)
-	if err != nil || got.HasActiveCertificate {
-		t.Fatalf("expected revoked cert to clear HasActiveCertificate, got %+v err=%v", got, err)
+	if err != nil || got.HasActiveCertificate || got.HasUnrevokedCertificate || got.CertificateExpired || got.CertificateNotYetValid {
+		t.Fatalf("expected revoked cert to clear all cert flags, got %+v err=%v", got, err)
 	}
 }

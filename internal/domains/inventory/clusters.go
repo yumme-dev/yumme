@@ -2,9 +2,11 @@ package inventory
 
 import (
 	"context"
+	"time"
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/domains/enrollment"
 	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/lib/buildconcurrency"
 	"gorm.io/gorm"
@@ -12,6 +14,23 @@ import (
 
 func clusterView(value clusterRecord) ClusterView {
 	return ClusterView{ID: value.ID, Name: value.Name, WorkerID: value.WorkerID, Status: value.Status, ClusterUID: value.ClusterUID, OS: value.OS, Arch: value.Arch, ConnectedAt: value.ConnectedAt, LastSeen: value.LastSeen, BuildReady: value.BuildReady, RuntimeReady: value.RuntimeReady, IngressReady: value.IngressReady, MetricsReady: value.MetricsReady, ReadinessReason: value.ReadinessReason, Capacity: value.Capacity, ConcurrencyMode: value.ConcurrencyMode, AutoCapacity: value.AutoCapacity, EffectiveCapacity: buildconcurrency.EffectiveNodeCapacity(value.ConcurrencyMode, value.AutoCapacity, value.Capacity), Revision: value.Revision}
+}
+
+func applyClusterCertState(view *ClusterView, state enrollment.ClusterCertificateState) {
+	view.HasUnrevokedCertificate = state.HasUnrevoked
+	view.HasActiveCertificate = state.HasValid
+	view.CertificateExpired = state.HasUnrevoked && !state.HasValid && state.Expired
+	view.CertificateNotYetValid = state.HasUnrevoked && !state.HasValid && !state.Expired && state.NotYetValid
+}
+
+func loadClusterViewWithCert(tx *gorm.DB, value clusterRecord) (ClusterView, error) {
+	view := clusterView(value)
+	states, err := enrollment.ClusterCertificateStates(tx, []string{value.ID}, time.Now().UTC())
+	if err != nil {
+		return ClusterView{}, err
+	}
+	applyClusterCertState(&view, states[value.ID])
+	return view, nil
 }
 func (s *Service) CreateCluster(ctx context.Context, p authorization.Principal, input ClusterInput) (ClusterView, error) {
 	input, err := validateCluster(input)
@@ -89,8 +108,9 @@ func (s *Service) UpdateCluster(ctx context.Context, p authorization.Principal, 
 		if err := tx.First(&value, "id = ?", id).Error; err != nil {
 			return err
 		}
-		result = clusterView(value)
-		return nil
+		var loadErr error
+		result, loadErr = loadClusterViewWithCert(tx, value)
+		return loadErr
 	})
 	return result, err
 }
@@ -104,13 +124,9 @@ func (s *Service) GetCluster(ctx context.Context, p authorization.Principal, id 
 		if err := tx.First(&value, "id = ?", id).Error; err != nil {
 			return missing(err)
 		}
-		result = clusterView(value)
-		var activeCount int64
-		if err := tx.Table("worker_certificates").Where("cluster_id = ? AND revoked_at IS NULL", id).Count(&activeCount).Error; err != nil {
-			return err
-		}
-		result.HasActiveCertificate = activeCount > 0
-		return nil
+		var loadErr error
+		result, loadErr = loadClusterViewWithCert(tx, value)
+		return loadErr
 	})
 	return result, err
 }
@@ -141,19 +157,13 @@ func (s *Service) ListClusters(ctx context.Context, p authorization.Principal, l
 		for _, value := range values {
 			ids = append(ids, value.ID)
 		}
-		activeCerts := map[string]bool{}
-		if len(ids) > 0 {
-			var certifiedIDs []string
-			if err := tx.Table("worker_certificates").Distinct("cluster_id").Where("cluster_id IN ? AND revoked_at IS NULL", ids).Pluck("cluster_id", &certifiedIDs).Error; err != nil {
-				return err
-			}
-			for _, clusterID := range certifiedIDs {
-				activeCerts[clusterID] = true
-			}
+		states, err := enrollment.ClusterCertificateStates(tx, ids, time.Now().UTC())
+		if err != nil {
+			return err
 		}
 		for _, value := range values {
 			view := clusterView(value)
-			view.HasActiveCertificate = activeCerts[value.ID]
+			applyClusterCertState(&view, states[value.ID])
 			result.Clusters = append(result.Clusters, view)
 		}
 		return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"connectrpc.com/connect"
@@ -675,6 +676,15 @@ func (h *DeploymentHandler) GetDeploymentHookLogs(ctx context.Context, r *connec
 	}
 	if resp.ErrorCode != "" {
 		return nil, workerRuntimeLogError(resp.ErrorCode)
+	}
+	expectedOpID, parseErr := strconv.ParseInt(target.OperationID, 10, 64)
+	if parseErr != nil || expectedOpID <= 0 || target.HookJobUID == "" {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("节点 worker 版本不支持经校验的 Hook 日志隔离查询或返回归属不匹配"))
+	}
+	if resp.GetVerifiedOperationId() != expectedOpID || resp.GetVerifiedHookJobUid() != target.HookJobUID {
+		// Fail closed: never expose response content when the worker lacks or
+		// disagrees on the verified pre-deploy hook ownership proof.
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("节点 worker 版本不支持经校验的 Hook 日志隔离查询或返回归属不匹配"))
 	}
 	return connect.NewResponse(&platformv1.GetDeploymentHookLogsResponse{
 		Content:   resp.Content,

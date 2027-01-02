@@ -375,6 +375,8 @@ func TestReadRuntimeLogsPreviousStartingAndOptions(t *testing.T) {
 }
 
 func TestReadRuntimeLogsPreDeployHookJobFilter(t *testing.T) {
+	isController := true
+	notController := false
 	client := fake.NewClientset()
 	appPod := newOwnedPod("pod-app", "ws-1", "app-1", "default", func(pod *corev1.Pod) {
 		pod.Labels[kube.LabelWorkloadRole] = kube.WorkloadRoleApp
@@ -383,14 +385,40 @@ func TestReadRuntimeLogsPreDeployHookJobFilter(t *testing.T) {
 	})
 	hookPod := newOwnedPod("pod-hook", "ws-1", "app-1", "default", func(pod *corev1.Pod) {
 		pod.Labels[kube.LabelWorkloadRole] = kube.WorkloadRoleHook
-		pod.Labels[kube.LabelOperation] = "op-123"
-		pod.OwnerReferences = []metav1.OwnerReference{{Kind: "Job", Name: "yh-abc", UID: "job-uid-1"}}
+		pod.Labels[kube.LabelOperation] = "9020"
+		pod.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: "batch/v1",
+			Kind:       "Job",
+			Name:       "yh-abc",
+			UID:        "job-uid-1",
+			Controller: &isController,
+		}}
+		pod.Status.Phase = corev1.PodSucceeded
+	})
+	nonControllerHookPod := newOwnedPod("pod-hook-nonctl", "ws-1", "app-1", "default", func(pod *corev1.Pod) {
+		pod.Labels[kube.LabelWorkloadRole] = kube.WorkloadRoleHook
+		pod.Labels[kube.LabelOperation] = "9021"
+		pod.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: "batch/v1",
+			Kind:       "Job",
+			Name:       "yh-nonctl",
+			UID:        "job-uid-nonctl",
+			Controller: &notController,
+		}}
+		pod.Status.Phase = corev1.PodSucceeded
+	})
+	labelOnlyHookPod := newOwnedPod("pod-hook-labelonly", "ws-1", "app-1", "default", func(pod *corev1.Pod) {
+		pod.Labels[kube.LabelWorkloadRole] = kube.WorkloadRoleHook
+		pod.Labels[kube.LabelOperation] = "9022"
+		pod.Labels["batch.kubernetes.io/job-name"] = "yh-labelonly"
 		pod.Status.Phase = corev1.PodSucceeded
 	})
 	createPodOrFail(t, client, appPod)
 	createPodOrFail(t, client, hookPod)
+	createPodOrFail(t, client, nonControllerHookPod)
+	createPodOrFail(t, client, labelOnlyHookPod)
 
-	// Matching hook job selects only the hook pod.
+	// Matching controller-owned hook job selects only the hook pod and stamps ownership proof.
 	resp := ReadRuntimeLogs(context.Background(), client, &platformv1.WorkerRuntimeLogRequest{
 		RequestId:      "req-hook",
 		Namespace:      testPodNamespace,
@@ -399,37 +427,62 @@ func TestReadRuntimeLogsPreDeployHookJobFilter(t *testing.T) {
 		DeploymentSlot: "default",
 		HookJobName:    "yh-abc",
 		HookJobUid:     "job-uid-1",
-		OperationId:    "op-123",
+		OperationId:    "9020",
 	})
-	if resp.ErrorCode != "" || resp.PodName != "pod-hook" {
-		t.Fatalf("expected hook pod log match, got %+v", resp)
+	if resp.ErrorCode != "" || resp.PodName != "pod-hook" || resp.VerifiedOperationId != 9020 || resp.VerifiedHookJobUid != "job-uid-1" {
+		t.Fatalf("expected verified hook pod match, got %+v", resp)
 	}
 
-	// Mismatched UID or job name returns NOT_FOUND and never falls back to appPod.
-	miss := ReadRuntimeLogs(context.Background(), client, &platformv1.WorkerRuntimeLogRequest{
-		RequestId:      "req-hook-miss",
-		Namespace:      testPodNamespace,
-		WorkspaceId:    "ws-1",
-		ApplicationId:  "app-1",
-		DeploymentSlot: "default",
-		HookJobName:    "yh-abc",
-		HookJobUid:     "wrong-uid",
-		OperationId:    "op-123",
-	})
-	if miss.ErrorCode != "NOT_FOUND" || miss.PodName != "" {
-		t.Fatalf("expected NOT_FOUND without app pod fallback, got %+v", miss)
+	// Non-controller OwnerReference is rejected without app pod fallback.
+	if r := ReadRuntimeLogs(context.Background(), client, &platformv1.WorkerRuntimeLogRequest{
+		RequestId: "req-nonctl", Namespace: testPodNamespace, WorkspaceId: "ws-1", ApplicationId: "app-1",
+		DeploymentSlot: "default", HookJobName: "yh-nonctl", HookJobUid: "job-uid-nonctl", OperationId: "9021",
+	}); r.ErrorCode != "NOT_FOUND" || r.VerifiedOperationId != 0 || r.VerifiedHookJobUid != "" {
+		t.Fatalf("non-controller owner ref must fail closed, got %+v", r)
 	}
 
-	// Invalid hook job name is rejected.
-	bad := ReadRuntimeLogs(context.Background(), client, &platformv1.WorkerRuntimeLogRequest{
-		RequestId:      "req-hook-bad",
-		Namespace:      testPodNamespace,
-		WorkspaceId:    "ws-1",
-		ApplicationId:  "app-1",
-		DeploymentSlot: "default",
-		HookJobName:    "INVALID/NAME",
+	// Label-only pod without controller OwnerReference is rejected.
+	if r := ReadRuntimeLogs(context.Background(), client, &platformv1.WorkerRuntimeLogRequest{
+		RequestId: "req-labelonly", Namespace: testPodNamespace, WorkspaceId: "ws-1", ApplicationId: "app-1",
+		DeploymentSlot: "default", HookJobName: "yh-labelonly", HookJobUid: "any-uid", OperationId: "9022",
+	}); r.ErrorCode != "NOT_FOUND" || r.VerifiedOperationId != 0 {
+		t.Fatalf("label-only hook pod must fail closed, got %+v", r)
+	}
+
+	// Wrong UID or wrong operation ID returns NOT_FOUND and never falls back to appPod.
+	for _, tc := range []struct{ uid, op string }{
+		{"wrong-uid", "9020"},
+		{"job-uid-1", "9999"},
+	} {
+		miss := ReadRuntimeLogs(context.Background(), client, &platformv1.WorkerRuntimeLogRequest{
+			RequestId: "req-hook-miss", Namespace: testPodNamespace, WorkspaceId: "ws-1", ApplicationId: "app-1",
+			DeploymentSlot: "default", HookJobName: "yh-abc", HookJobUid: tc.uid, OperationId: tc.op,
+		})
+		if miss.ErrorCode != "NOT_FOUND" || miss.PodName != "" || miss.VerifiedOperationId != 0 || miss.VerifiedHookJobUid != "" {
+			t.Fatalf("expected NOT_FOUND without proof for (%s,%s), got %+v", tc.uid, tc.op, miss)
+		}
+	}
+
+	// Partial hook fields or non-numeric operation ID are rejected as INVALID_ARGUMENT.
+	for _, req := range []*platformv1.WorkerRuntimeLogRequest{
+		{RequestId: "p1", Namespace: testPodNamespace, WorkspaceId: "ws-1", ApplicationId: "app-1", DeploymentSlot: "default", HookJobName: "yh-abc"},
+		{RequestId: "p2", Namespace: testPodNamespace, WorkspaceId: "ws-1", ApplicationId: "app-1", DeploymentSlot: "default", HookJobUid: "job-uid-1"},
+		{RequestId: "p3", Namespace: testPodNamespace, WorkspaceId: "ws-1", ApplicationId: "app-1", DeploymentSlot: "default", OperationId: "9020"},
+		{RequestId: "p4", Namespace: testPodNamespace, WorkspaceId: "ws-1", ApplicationId: "app-1", DeploymentSlot: "default", HookJobName: "yh-abc", HookJobUid: "job-uid-1", OperationId: "not-a-number"},
+		{RequestId: "p5", Namespace: testPodNamespace, WorkspaceId: "ws-1", ApplicationId: "app-1", DeploymentSlot: "default", HookJobName: "INVALID/NAME", HookJobUid: "job-uid-1", OperationId: "9020"},
+	} {
+		if r := ReadRuntimeLogs(context.Background(), client, req); r.ErrorCode != "INVALID_ARGUMENT" {
+			t.Fatalf("partial/invalid hook request %+v got %+v, want INVALID_ARGUMENT", req, r)
+		}
+	}
+
+	// Reverse isolation: normal runtime log queries exclude pre-deploy hook pods even when only hook pods remain.
+	hookOnly := fake.NewClientset()
+	createPodOrFail(t, hookOnly, hookPod)
+	normalResp := ReadRuntimeLogs(context.Background(), hookOnly, &platformv1.WorkerRuntimeLogRequest{
+		RequestId: "req-normal-hookonly", Namespace: testPodNamespace, WorkspaceId: "ws-1", ApplicationId: "app-1", DeploymentSlot: "default",
 	})
-	if bad.ErrorCode != "INVALID_ARGUMENT" {
-		t.Fatalf("expected INVALID_ARGUMENT, got %+v", bad)
+	if len(normalResp.Pods) != 0 || normalResp.PodName != "" {
+		t.Fatalf("normal runtime log query must exclude hook pods, got %+v", normalResp)
 	}
 }

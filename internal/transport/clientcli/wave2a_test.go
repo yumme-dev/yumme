@@ -885,3 +885,53 @@ func TestAppCreateOutputsSlugConfigurationPath(t *testing.T) {
 		t.Fatalf("app create output still contains legacy /settings/runtime path:\n%s", out)
 	}
 }
+
+type fakeHookLogsDeploymentHandler struct {
+	platformv1connect.UnimplementedDeploymentServiceHandler
+	req *platformv1.GetDeploymentHookLogsRequest
+	res *platformv1.GetDeploymentHookLogsResponse
+}
+
+func (f *fakeHookLogsDeploymentHandler) GetDeploymentHookLogs(_ context.Context, r *connect.Request[platformv1.GetDeploymentHookLogsRequest]) (*connect.Response[platformv1.GetDeploymentHookLogsResponse], error) {
+	f.req = r.Msg
+	return connect.NewResponse(f.res), nil
+}
+
+func TestDeployHookLogsCommand(t *testing.T) {
+	t.Setenv("YUMME_TOKEN", "hook-token")
+	t.Setenv("YUMME_WORKSPACE", "10")
+	t.Setenv("YUMME_APPLICATION", "20")
+	svc := &fakeHookLogsDeploymentHandler{
+		res: &platformv1.GetDeploymentHookLogsResponse{
+			Available: true,
+			Content:   []byte("hook applied\n"),
+			JobName:   "yh-0123",
+			JobUid:    "uid-1",
+			PodName:   "yh-0123-pod",
+		},
+	}
+	path, handler := platformv1connect.NewDeploymentServiceHandler(svc)
+	server := mountHandlers(t, struct {
+		path    string
+		handler http.Handler
+	}{path, handler})
+	out, _, err := runCLI(context.Background(), configDir(t), server.URL, "deploy", "hook-logs", "9020", "--tail", "50", "--since", "5m")
+	if err != nil {
+		t.Fatalf("deploy hook-logs failed: %v", err)
+	}
+	if !strings.Contains(out, "hook applied") || svc.req.GetOperationId() != "9020" || svc.req.GetTailLines() != 50 || svc.req.GetSinceSeconds() != 300 {
+		t.Fatalf("unexpected output=%q req=%+v", out, svc.req)
+	}
+	jsonOut, _, err := runCLI(context.Background(), configDir(t), server.URL, "deploy", "hook-logs", "9020", "--json")
+	if err != nil || !strings.Contains(jsonOut, "yh-0123") {
+		t.Fatalf("deploy hook-logs --json failed: out=%q err=%v", jsonOut, err)
+	}
+	svc.res = &platformv1.GetDeploymentHookLogsResponse{Available: false, UnavailableReason: "Hook Pod 已清理"}
+	unavailOut, _, err := runCLI(context.Background(), configDir(t), server.URL, "deploy", "hook-logs", "9020")
+	if err != nil || !strings.Contains(unavailOut, "Hook Pod 已清理") {
+		t.Fatalf("deploy hook-logs unavailable failed: out=%q err=%v", unavailOut, err)
+	}
+	if _, _, err := runCLI(context.Background(), configDir(t), server.URL, "deploy", "hook-logs", "9020", "--tail", "-1"); err == nil {
+		t.Fatal("negative --tail must fail")
+	}
+}

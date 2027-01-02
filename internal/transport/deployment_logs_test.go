@@ -648,10 +648,12 @@ func TestDeploymentHandlerHookStatusAndLogs(t *testing.T) {
 	}
 
 	reader.resp = &platformv1.WorkerRuntimeLogResponse{
-		Content:   []byte("migration applied\n"),
-		PodName:   opMsg.HookJobName + "-xyz",
-		PodUid:    "hook-pod-uid-1",
-		Container: "app",
+		Content:             []byte("migration applied\n"),
+		PodName:             opMsg.HookJobName + "-xyz",
+		PodUid:              "hook-pod-uid-1",
+		Container:           "app",
+		VerifiedOperationId: 9020,
+		VerifiedHookJobUid:  "hook-job-uid-99",
 	}
 	logsResp, err := h.GetDeploymentHookLogs(ctx, connect.NewRequest(&platformv1.GetDeploymentHookLogsRequest{
 		WorkspaceId: "201", ApplicationId: "301", OperationId: opID, TailLines: 100,
@@ -666,6 +668,24 @@ func TestDeploymentHandlerHookStatusAndLogs(t *testing.T) {
 		t.Fatalf("worker log request missing hook filter: %+v", reader.lastReq)
 	}
 
+	// Legacy worker response lacking verified proof or disagreeing on UID/operation MUST fail closed without exposing Content.
+	for name, badResp := range map[string]*platformv1.WorkerRuntimeLogResponse{
+		"legacy_missing_proof": {Content: []byte("SECRET_APP_LOG"), PodName: "app-0"},
+		"wrong_op_id":          {Content: []byte("SECRET_APP_LOG"), VerifiedOperationId: 9999, VerifiedHookJobUid: "hook-job-uid-99"},
+		"wrong_job_uid":        {Content: []byte("SECRET_APP_LOG"), VerifiedOperationId: 9020, VerifiedHookJobUid: "other-uid"},
+	} {
+		reader.resp = badResp
+		res, err := h.GetDeploymentHookLogs(ctx, connect.NewRequest(&platformv1.GetDeploymentHookLogsRequest{
+			WorkspaceId: "201", ApplicationId: "301", OperationId: opID,
+		}))
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("%s: got (%+v, %v), want CodeFailedPrecondition", name, res, err)
+		}
+		if res != nil && len(res.Msg.Content) != 0 {
+			t.Fatalf("%s leaked response content: %q", name, string(res.Msg.Content))
+		}
+	}
+
 	// NOT_FOUND from worker (cleaned-up hook Job/pod) maps cleanly to available=false.
 	reader.resp = &platformv1.WorkerRuntimeLogResponse{ErrorCode: "NOT_FOUND"}
 	missingResp, err := h.GetDeploymentHookLogs(ctx, connect.NewRequest(&platformv1.GetDeploymentHookLogsRequest{
@@ -673,5 +693,19 @@ func TestDeploymentHandlerHookStatusAndLogs(t *testing.T) {
 	}))
 	if err != nil || missingResp.Msg.Available || missingResp.Msg.UnavailableReason == "" {
 		t.Fatalf("expected clean unavailable response on NOT_FOUND, got (%+v, %v)", missingResp, err)
+	}
+
+	// Missing environment must fail closed and never fall back to prod namespace or call worker.
+	reader.lastReq = nil
+	if err := db.Exec(`DELETE FROM environments WHERE id = ?`, envID).Error; err != nil {
+		t.Fatalf("delete env: %v", err)
+	}
+	if _, err := h.GetDeploymentHookLogs(ctx, connect.NewRequest(&platformv1.GetDeploymentHookLogsRequest{
+		WorkspaceId: "201", ApplicationId: "301", OperationId: opID,
+	})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("missing env should return NotFound, got %v", err)
+	}
+	if reader.lastReq != nil {
+		t.Fatalf("missing env must never dispatch to worker, got %+v", reader.lastReq)
 	}
 }

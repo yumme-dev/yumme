@@ -205,4 +205,43 @@ func TestListAuditEventsFiltered(t *testing.T) {
 	if err != nil || len(all.Events) != 4 {
 		t.Fatalf("empty filters must return all events: %#v, %v", all, err)
 	}
+
+	// Exact result filtering keeps historical OK, SUCCESS, DENIED_*, ERROR, and FAILED distinct.
+	extra := []*model.AuditEvent{
+		{ID: "705", WorkspaceID: &space, Action: "tunnel.opened", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "OK", TraceID: "trace-t1", CreatedAt: at},
+		{ID: "706", WorkspaceID: &space, Action: "tunnel.denied", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "DENIED_PORT", TraceID: "trace-t2", CreatedAt: at},
+		{ID: "707", WorkspaceID: &space, Action: "tunnel.closed", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "DISCONNECTED", TraceID: "trace-t3", CreatedAt: at},
+		{ID: "708", WorkspaceID: &space, Action: "tunnel.closed", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "ERROR", TraceID: "trace-t4", CreatedAt: at},
+		{ID: "709", WorkspaceID: &space, Action: "application.deployment.failed", ObjectType: "application", ObjectID: "301", ActorID: "102", Result: "FAILED", TraceID: "trace-t5", CreatedAt: at},
+	}
+	for _, row := range extra {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		result string
+		wantID string
+	}{
+		{"OK", "705"},
+		{"DENIED_PORT", "706"},
+		{"DISCONNECTED", "707"},
+		{"ERROR", "708"},
+		{"FAILED", "709"},
+	} {
+		got, err := service.ListFiltered(ctx, root, audit.ListFilter{Result: tc.result, Limit: 10})
+		if err != nil || len(got.Events) != 1 || got.Events[0].ID != tc.wantID {
+			t.Fatalf("result=%s got %#v, %v", tc.result, got, err)
+		}
+	}
+	// SUCCESS filter must not include historical OK rows.
+	successOnly, err := service.ListFiltered(ctx, root, audit.ListFilter{Result: "SUCCESS", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range successOnly.Events {
+		if ev.ID == "705" || ev.Result != "SUCCESS" {
+			t.Fatalf("SUCCESS filter leaked non-SUCCESS row: %+v", ev)
+		}
+	}
 }

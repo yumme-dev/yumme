@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,13 +59,24 @@ func ReadRuntimeLogs(ctx context.Context, client kubernetes.Interface, req *plat
 	}
 	hookJobName := strings.TrimSpace(req.GetHookJobName())
 	hookJobUID := strings.TrimSpace(req.GetHookJobUid())
-	if hookJobName != "" && !workerprotocol.ValidKubeObjectName(hookJobName) {
-		resp.ErrorCode = "INVALID_ARGUMENT"
-		return resp
-	}
-	if len(hookJobUID) > 128 {
-		resp.ErrorCode = "INVALID_ARGUMENT"
-		return resp
+	hookOpID := strings.TrimSpace(req.GetOperationId())
+	hookMode := hookJobName != "" || hookJobUID != "" || hookOpID != ""
+	var verifiedOpID int64
+	if hookMode {
+		if hookJobName == "" || hookJobUID == "" || hookOpID == "" {
+			resp.ErrorCode = "INVALID_ARGUMENT"
+			return resp
+		}
+		if !workerprotocol.ValidKubeObjectName(hookJobName) || len(hookJobUID) > 128 || !validLabelValue(hookOpID) {
+			resp.ErrorCode = "INVALID_ARGUMENT"
+			return resp
+		}
+		parsedOpID, err := strconv.ParseInt(hookOpID, 10, 64)
+		if err != nil || parsedOpID <= 0 {
+			resp.ErrorCode = "INVALID_ARGUMENT"
+			return resp
+		}
+		verifiedOpID = parsedOpID
 	}
 
 	if req.SinceSeconds < 0 {
@@ -115,9 +127,14 @@ func ReadRuntimeLogs(ctx context.Context, client kubernetes.Interface, req *plat
 	}
 
 	pods := slices.Clone(podList.Items)
-	if hookJobName != "" {
+	if hookMode {
 		pods = slices.DeleteFunc(pods, func(pod corev1.Pod) bool {
-			return !podMatchesPreDeployHookJob(pod, hookJobName, hookJobUID, strings.TrimSpace(req.GetOperationId()))
+			return !podMatchesPreDeployHookJob(pod, hookJobName, hookJobUID, hookOpID)
+		})
+	} else {
+		// Normal runtime log queries exclude pre-deploy hook pods to match ListRuntimePods.
+		pods = slices.DeleteFunc(pods, func(pod corev1.Pod) bool {
+			return pod.Labels[kube.LabelWorkloadRole] == kube.WorkloadRoleHook
 		})
 	}
 	slices.SortFunc(pods, compareRuntimePods)
@@ -131,7 +148,7 @@ func ReadRuntimeLogs(ctx context.Context, client kubernetes.Interface, req *plat
 	}
 
 	if len(pods) == 0 {
-		if req.PodName != "" || hookJobName != "" {
+		if req.PodName != "" || hookMode {
 			resp.ErrorCode = "NOT_FOUND"
 		}
 		return resp
@@ -190,6 +207,10 @@ func ReadRuntimeLogs(ctx context.Context, client kubernetes.Interface, req *plat
 				return resp
 			}
 			// Container is still starting (e.g. ContainerCreating): return empty logs cleanly.
+			if hookMode {
+				resp.VerifiedOperationId = verifiedOpID
+				resp.VerifiedHookJobUid = hookJobUID
+			}
 			return resp
 		}
 		resp.ErrorCode = "UNAVAILABLE"
@@ -207,6 +228,10 @@ func ReadRuntimeLogs(ctx context.Context, client kubernetes.Interface, req *plat
 		data = trimValidUTF8(data[:workerprotocol.RuntimeLogMaxBytes])
 	}
 	resp.Content = data
+	if hookMode {
+		resp.VerifiedOperationId = verifiedOpID
+		resp.VerifiedHookJobUid = hookJobUID
+	}
 	return resp
 }
 
@@ -319,24 +344,26 @@ func podToRuntimePodInfo(pod corev1.Pod) *platformv1.RuntimePodInfo {
 	}
 }
 
-// podMatchesPreDeployHookJob verifies that a pod belongs to the exact
-// pre-deploy hook Job requested, refusing to fall back to application pods.
+// podMatchesPreDeployHookJob strictly verifies that a pod is owned by a
+// controller batch/* Job matching the exact hook Job name, UID, role label,
+// and operation ID label. It never falls back to bare job-name labels or
+// application pods.
 func podMatchesPreDeployHookJob(pod corev1.Pod, jobName, jobUID, operationID string) bool {
+	if jobName == "" || jobUID == "" || operationID == "" {
+		return false
+	}
 	if pod.Labels[kube.LabelWorkloadRole] != kube.WorkloadRoleHook {
 		return false
 	}
-	if operationID != "" && pod.Labels[kube.LabelOperation] != operationID {
+	if pod.Labels[kube.LabelOperation] != operationID {
 		return false
 	}
 	for _, owner := range pod.OwnerReferences {
-		if owner.Kind == "Job" && owner.Name == jobName {
-			if jobUID == "" || string(owner.UID) == jobUID {
-				return true
-			}
-		}
-	}
-	if jobUID == "" {
-		if pod.Labels["batch.kubernetes.io/job-name"] == jobName || pod.Labels["job-name"] == jobName {
+		if owner.Controller != nil && *owner.Controller &&
+			strings.HasPrefix(owner.APIVersion, "batch/") &&
+			owner.Kind == "Job" &&
+			owner.Name == jobName &&
+			string(owner.UID) == jobUID {
 			return true
 		}
 	}

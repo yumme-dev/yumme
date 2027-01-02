@@ -8,6 +8,7 @@ import (
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
 	"github.com/yumme-dev/yumme/internal/domains/inventory"
+	"github.com/yumme-dev/yumme/internal/domains/workspace"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/infra/victoria"
 	"github.com/yumme-dev/yumme/internal/lib/naming"
@@ -476,11 +477,21 @@ func (s *Service) ResolveDeploymentHookLogTarget(ctx context.Context, p authoriz
 		if err != nil {
 			return err
 		}
-		var spaceSlug string
-		if err := tx.Table("workspaces").Select("slug").Where("id = ?", ws).Take(&spaceSlug).Error; err != nil {
-			return missing(err)
+		spaceSlug, err := workspace.ResolveSlug(tx, ws)
+		if err != nil {
+			return err
 		}
-		envSlug := envSlugByID(tx, op.EnvironmentID)
+		if op.EnvironmentID == "" {
+			return authorization.ErrNotFound
+		}
+		envView, found, err := inventory.ResolveEnvironment(tx, op.EnvironmentID)
+		if err != nil {
+			return err
+		}
+		if !found || envView.Slug == "" {
+			return authorization.ErrNotFound
+		}
+		envSlug := envView.Slug
 		deploymentName := naming.NormalizeDeploymentSlug(op.DeploymentName)
 		hookJobName := ""
 		if op.HookState != "" || op.HookJobUID != "" {

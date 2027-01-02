@@ -335,6 +335,10 @@ message WorkerRuntimeLogResponse {
   string release_id = 7;
   repeated RuntimePodInfo pods = 8;
   string error_code = 9;
+  // Verified pre-deploy hook ownership proof stamped only by workers that
+  // strictly matched the controller-owned pre-deploy-hook Job pod.
+  int64 verified_operation_id = 10;
+  string verified_hook_job_uid = 11;
 }
 // Server-to-worker request for pod-level runtime observation of one deployment slot.
 message WorkerRuntimePodsRequest {

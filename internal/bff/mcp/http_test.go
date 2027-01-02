@@ -526,6 +526,23 @@ func (f *fakeDeployments) ResolveRuntimeLogTarget(_ context.Context, _ authoriza
 	}, nil
 }
 
+func (f *fakeDeployments) ResolveDeploymentHookLogTarget(_ context.Context, _ authorization.Principal, ws, app, opID string) (deployment.HookLogTarget, error) {
+	return deployment.HookLogTarget{
+		WorkspaceID:     ws,
+		ApplicationID:   app,
+		EnvironmentID:   "env_prod",
+		EnvironmentSlug: "prod",
+		DeploymentName:  "default",
+		OperationID:     opID,
+		Generation:      1,
+		HookState:       deployment.HookStateSucceeded,
+		HookJobUID:      "hook-job-uid-1",
+		HookJobName:     "yh-0123",
+		ClusterID:       "cluster-1",
+		Namespace:       "prod-ws",
+	}, nil
+}
+
 func (f *fakeDeployments) ResolveRuntimePodTarget(ctx context.Context, p authorization.Principal, ws, app, env, deploy string) (deployment.RuntimeLogTarget, error) {
 	target, err := f.ResolveRuntimeLogTarget(ctx, p, ws, app, env, deploy)
 	target.ServingReleaseID = "rel_serving"

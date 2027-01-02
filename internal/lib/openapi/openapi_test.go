@@ -756,3 +756,51 @@ func TestMethodSecurityAnonymousAndOptional(t *testing.T) {
 		t.Errorf("/optional-extra security = %q, want [{},{\"bearerAuth\":[]}]", got)
 	}
 }
+
+func TestGetDeploymentHookLogsOpenAPIContract(t *testing.T) {
+	opts := testOptions(t, platformServices(t))
+	opts.ConnectPathPrefix = "/api"
+	_, body := mustBuild(t, opts)
+	resolveAllRefs(t, body)
+
+	var doc struct {
+		Paths      map[string]map[string]map[string]json.RawMessage `json:"paths"`
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					Type string `json:"type"`
+				} `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("unmarshal OpenAPI doc: %v", err)
+	}
+	const route = "/api/platform.v1.DeploymentService/GetDeploymentHookLogs"
+	if doc.Paths[route]["post"] == nil {
+		t.Fatalf("missing OpenAPI path %s", route)
+	}
+	// Verify default authenticated security schemes (bearer or session cookie).
+	sec := string(doc.Paths[route]["post"]["security"])
+	if sec == "[]" || sec == "" {
+		t.Errorf("GetDeploymentHookLogs must require authentication, got security=%q", sec)
+	}
+	reqSchema := doc.Components.Schemas["platform.v1.GetDeploymentHookLogsRequest"]
+	for _, field := range []string{"workspaceId", "applicationId", "operationId", "tailLines", "sinceSeconds"} {
+		if _, ok := reqSchema.Properties[field]; !ok {
+			t.Errorf("GetDeploymentHookLogsRequest missing property %q (have %+v)", field, reqSchema.Properties)
+		}
+	}
+	opSchema := doc.Components.Schemas["platform.v1.DeploymentOperation"]
+	for _, field := range []string{"hookState", "hookJobUid", "hookJobName"} {
+		if _, ok := opSchema.Properties[field]; !ok {
+			t.Errorf("DeploymentOperation missing property %q", field)
+		}
+	}
+	respSchema := doc.Components.Schemas["platform.v1.GetDeploymentHookLogsResponse"]
+	for _, field := range []string{"content", "truncated", "jobName", "jobUid", "podName", "podUid", "container", "available", "unavailableReason"} {
+		if _, ok := respSchema.Properties[field]; !ok {
+			t.Errorf("GetDeploymentHookLogsResponse missing property %q", field)
+		}
+	}
+}

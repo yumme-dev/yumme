@@ -234,6 +234,25 @@ func (s *Service) Slug(ctx context.Context, p authorization.Principal, id string
 	return slug, err
 }
 
+// ResolveSlug returns the workspace slug inside the caller's transaction so
+// sibling domains never query the workspaces table directly.
+func ResolveSlug(tx *gorm.DB, workspaceID string) (string, error) {
+	if !store.ValidID(workspaceID) {
+		return "", authorization.ErrNotFound
+	}
+	var value model.Workspace
+	if err := tx.Select("slug").First(&value, "id = ?", workspaceID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", authorization.ErrNotFound
+		}
+		return "", err
+	}
+	if value.Slug == "" {
+		return "", authorization.ErrNotFound
+	}
+	return value.Slug, nil
+}
+
 func (s *Service) Create(ctx context.Context, p authorization.Principal, input CreateInput) (View, error) {
 	input, err := validate(input)
 	if err != nil {

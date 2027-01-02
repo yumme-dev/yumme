@@ -148,8 +148,11 @@ export function AuditEvents({
           <SelectContent>
             <SelectItem value={ALL_FILTER_VALUE}>全部结果</SelectItem>
             <SelectItem value="SUCCESS">成功</SelectItem>
+            <SelectItem value="OK">成功（历史）</SelectItem>
             <SelectItem value="DENIED">已拒绝</SelectItem>
             <SelectItem value="FAILED">失败</SelectItem>
+            <SelectItem value="ERROR">错误</SelectItem>
+            <SelectItem value="DISCONNECTED">已断开</SelectItem>
           </SelectContent>
         </Select>
         <Input

@@ -47,11 +47,14 @@ type ClusterView struct {
 	Capacity        int        `json:"capacity"`
 	// Build concurrency facts: EffectiveCapacity is the derived slot count the
 	// scheduler uses (AUTO -> AutoCapacity, MANUAL -> Capacity).
-	ConcurrencyMode      string `json:"concurrencyMode"`
-	AutoCapacity         int    `json:"autoCapacity"`
-	EffectiveCapacity    int    `json:"effectiveCapacity"`
-	Revision             int64  `json:"revision"`
-	HasActiveCertificate bool   `json:"hasActiveCertificate"`
+	ConcurrencyMode         string `json:"concurrencyMode"`
+	AutoCapacity            int    `json:"autoCapacity"`
+	EffectiveCapacity       int    `json:"effectiveCapacity"`
+	Revision                int64  `json:"revision"`
+	HasActiveCertificate    bool   `json:"hasActiveCertificate"`
+	HasUnrevokedCertificate bool   `json:"hasUnrevokedCertificate"`
+	CertificateExpired      bool   `json:"certificateExpired"`
+	CertificateNotYetValid  bool   `json:"certificateNotYetValid"`
 }
 type ClusterPage struct {
 	Clusters   []ClusterView `json:"clusters"`
