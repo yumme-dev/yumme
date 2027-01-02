@@ -4,10 +4,57 @@ import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/rea
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import { router } from "../router";
 import { platform } from "../lib/platform";
 import { sessionOptions } from "../session";
 import { GetSessionResponseSchema } from "../gen/platform/v1/identity_pb";
+import { formatCompactCpuMilli, formatCompactMemoryBytes, formatCompactRate } from "./system-status";
+
+// Radix Select opens a focus-trapped portal that deadlocks jsdom 29's focus
+// event adjustment (infinite focus ping-pong). Match cluster-machines.test.tsx
+// with a plain non-portal stand-in; real popup behavior is covered by E2E.
+vi.mock("../components/ui/select", async () => {
+  const React = await import("react");
+  type SelectState = { value?: string; onValueChange?: (next: string) => void };
+  const SelectContext = React.createContext<SelectState>({});
+  const Select = ({
+    value,
+    onValueChange,
+    children,
+  }: {
+    value?: string;
+    onValueChange?: (next: string) => void;
+    children?: ReactNode;
+  }) =>
+    React.createElement(
+      SelectContext.Provider,
+      { value: { value, onValueChange } },
+      React.createElement("div", { "data-slot": "select-mock" }, children),
+    );
+  const SelectTrigger = ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+    React.createElement("button", { type: "button", role: "combobox", ...rest }, children);
+  const SelectValue = ({ placeholder }: { placeholder?: string }) => {
+    const state = React.useContext(SelectContext);
+    return React.createElement("span", null, state.value || placeholder || "");
+  };
+  const SelectContent = ({ children }: { children?: ReactNode }) =>
+    React.createElement("div", { role: "listbox" }, children);
+  const SelectItem = ({ value, children }: { value: string; children?: ReactNode }) => {
+    const state = React.useContext(SelectContext);
+    return React.createElement(
+      "button",
+      {
+        type: "button",
+        role: "option",
+        "aria-selected": state.value === value,
+        onClick: () => state.onValueChange?.(value),
+      },
+      children,
+    );
+  };
+  return { Select, SelectTrigger, SelectValue, SelectContent, SelectItem };
+});
 
 type Message = Record<string, unknown>;
 type Handler = (message: Message) => unknown;
@@ -117,7 +164,7 @@ describe("全局管理 · 系统组件只读观测与日志", () => {
     expect(await screen.findByText("yumme-server")).toBeTruthy();
     expect(screen.getByText("控制面与 Web 控制台")).toBeTruthy();
     expect(screen.getByText("Traefik 入口与 ACME HTTPS 网关")).toBeTruthy();
-    expect(screen.getByText("1 次")).toBeTruthy();
+    expect(screen.getByText("重启 1 次")).toBeTruthy();
 
     const logButtons = screen.getAllByRole("button", { name: "查看日志" });
     await user.click(logButtons[0]!);
@@ -189,6 +236,200 @@ describe("全局管理 · 系统组件只读观测与日志", () => {
     const links = screen.getAllByRole("link", { name: /前往集群管理/ });
     expect(links.length).toBeGreaterThanOrEqual(2);
     expect(links[0]!.getAttribute("href")).toBe("/platform/clusters");
+  });
+
+  it("按工作负载聚合多副本 HA、DaemonSet、Job 与老版本缺失降级并支持日志弹窗切换实例", async () => {
+    const user = userEvent.setup();
+    const calls = mountSystemPage({
+      ListSystemComponents: () => ({
+        observedAt: "2026-12-12T16:00:00Z",
+        components: [
+          // 2-replica HA Deployment across 2 nodes.
+          {
+            uid: "s1",
+            namespace: "yumme-system",
+            name: "yumme-server",
+            podName: "yumme-server-aaa",
+            container: "server",
+            image: "ghcr.io/yumme-dev/yumme-server:v0.4.0",
+            phase: "Running",
+            ready: true,
+            restarts: 0,
+            nodeName: "vm-16-4-ubuntu",
+            startedAt: "2026-12-12T15:00:00Z",
+            workloadKind: "Deployment",
+            workloadName: "yumme-server",
+            readyReplicas: 2,
+            desiredReplicas: 2,
+            cpuUsageMilli: 40n,
+            memoryWorkingSetBytes: 64n * 1024n * 1024n,
+            networkRxBytesPerSec: 1024n,
+            networkTxBytesPerSec: 512n,
+            diskReadBytesPerSec: 2048n,
+            diskWriteBytesPerSec: 0n,
+            metricsCollectedAt: "2026-12-12T16:00:00Z",
+          },
+          {
+            uid: "s2",
+            namespace: "yumme-system",
+            name: "yumme-server",
+            podName: "yumme-server-bbb",
+            container: "server",
+            image: "ghcr.io/yumme-dev/yumme-server:v0.4.0",
+            phase: "Running",
+            ready: false,
+            restarts: 2,
+            nodeName: "vm-16-5-ubuntu",
+            startedAt: "2026-12-12T15:10:00Z",
+            workloadKind: "Deployment",
+            workloadName: "yumme-server",
+            readyReplicas: 2,
+            desiredReplicas: 2,
+            cpuUsageMilli: 60n,
+            memoryWorkingSetBytes: 36n * 1024n * 1024n,
+            networkRxBytesPerSec: 1024n,
+            networkTxBytesPerSec: 512n,
+            diskReadBytesPerSec: 2048n,
+            diskWriteBytesPerSec: 0n,
+            metricsCollectedAt: "2026-12-12T16:00:00Z",
+          },
+          // DaemonSet with missing disk IO (must render — instead of 0).
+          {
+            uid: "b1",
+            namespace: "yumme-system",
+            name: "yumme-buildkit",
+            podName: "yumme-buildkit-node1",
+            container: "buildkitd",
+            image: "moby/buildkit:rootless",
+            phase: "Running",
+            ready: true,
+            restarts: 0,
+            nodeName: "vm-16-4-ubuntu",
+            startedAt: "2026-12-12T15:00:00Z",
+            workloadKind: "DaemonSet",
+            workloadName: "yumme-buildkit",
+            readyReplicas: 3,
+            desiredReplicas: 3,
+            cpuUsageMilli: 1200n,
+            memoryWorkingSetBytes: 2n * 1024n * 1024n * 1024n,
+          },
+          // One-shot Job: no replica count, no load metrics.
+          {
+            uid: "j1",
+            namespace: "yumme-system",
+            name: "yumme-rustfs-init",
+            podName: "yumme-rustfs-init-xyz",
+            container: "init",
+            image: "ghcr.io/yumme-dev/yumme-server:v0.4.0",
+            phase: "Succeeded",
+            ready: false,
+            restarts: 0,
+            nodeName: "vm-16-4-ubuntu",
+            startedAt: "2026-12-12T14:50:00Z",
+            workloadKind: "Job",
+            workloadName: "yumme-rustfs-init",
+          },
+          // Legacy worker entry without fields 12..22.
+          {
+            uid: "t1",
+            namespace: "kube-system",
+            name: "traefik",
+            podName: "traefik-legacy",
+            container: "traefik",
+            image: "rancher/mirrored-library-traefik:3.6.7",
+            phase: "Running",
+            ready: true,
+            restarts: 0,
+            nodeName: "vm-16-4-ubuntu",
+            startedAt: "2026-12-12T14:50:00Z",
+          },
+        ],
+      }),
+      CheckPlatformUpgrade: () => ({
+        currentVersion: "v0.4.0",
+        currentCommit: "1a2b3c4d",
+        latestVersion: "v0.4.0",
+        releaseUrl: "",
+        publishedAt: "",
+        upgradeAvailable: false,
+        checkDisabled: false,
+        checkError: "",
+        imagePrefix: "ghcr.io/yumme-dev",
+        workerReady: true,
+        workerReason: "",
+      }),
+      ReadSystemComponentLogs: (req) => ({
+        content: `log from ${req.podName}\n`,
+        truncated: false,
+      }),
+    });
+
+    const table = await screen.findByRole("table", { name: "系统组件运行状态列表" });
+    const rows = within(table).getAllByRole("row");
+    // 1 header row + 4 grouped component rows (2 yumme-server pods collapsed into 1).
+    expect(rows).toHaveLength(5);
+
+    const serverRow = within(table).getByText("yumme-server").closest("tr")!;
+    expect(within(serverRow).getByText("共 2 个实例")).toBeTruthy();
+    expect(within(serverRow).getByText("2/2")).toBeTruthy();
+    expect(within(serverRow).getByText("100m")).toBeTruthy();
+    expect(within(serverRow).getByText("100 MiB")).toBeTruthy();
+    expect(within(serverRow).getByText("↓2.0K ↑1.0K/s")).toBeTruthy();
+    expect(within(serverRow).getByText("R 4.0K W 0B/s")).toBeTruthy();
+    expect(within(serverRow).getByText("重启 2 次")).toBeTruthy();
+    const multiNodeEl = within(serverRow).getByText("vm-16-4-ubuntu +1");
+    expect(multiNodeEl.className).toContain("whitespace-nowrap");
+
+    const buildkitRow = within(table).getByText("yumme-buildkit").closest("tr")!;
+    expect(within(buildkitRow).getByText("3/3")).toBeTruthy();
+    expect(within(buildkitRow).getByText("1.20 核")).toBeTruthy();
+    expect(within(buildkitRow).getByText("2.00 GiB")).toBeTruthy();
+    expect(within(buildkitRow).getAllByText("—").length).toBe(2);
+
+    const jobRow = within(table).getByText("yumme-rustfs-init").closest("tr")!;
+    expect(within(jobRow).getByText("已完成")).toBeTruthy();
+    expect(within(jobRow).getAllByText("—").length).toBeGreaterThanOrEqual(5);
+
+    const traefikRow = within(table).getByText("traefik").closest("tr")!;
+    expect(within(traefikRow).getByText("kube-system")).toBeTruthy();
+    expect(within(traefikRow).getByText("vm-16-4-ubuntu").className).toContain("whitespace-nowrap");
+    expect(within(traefikRow).getAllByText("—").length).toBeGreaterThanOrEqual(5);
+
+    // Multi-replica KPI annotation.
+    expect(screen.getByText("共 4 个实例")).toBeTruthy();
+    expect(screen.getByText("5 个 Pod")).toBeTruthy();
+
+    // Open log dialog for yumme-server: defaults to abnormal pod yumme-server-bbb.
+    await user.click(within(serverRow).getByRole("button", { name: "查看日志" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(/log from yumme-server-bbb/)).toBeTruthy();
+
+    // Switch replica via shadcn Select to yumme-server-aaa.
+    await user.click(within(dialog).getByRole("combobox", { name: "选择实例" }));
+    await user.click(await screen.findByRole("option", { name: /yumme-server-aaa/ }));
+    expect(await within(dialog).findByText(/log from yumme-server-aaa/)).toBeTruthy();
+    expect(calls.ReadSystemComponentLogs?.some((c) => c.podName === "yumme-server-aaa")).toBe(true);
+  });
+
+  it("紧凑数值格式化函数正确处理缺失值、真实零与单位进位", () => {
+    expect(formatCompactCpuMilli(undefined)).toBe("—");
+    expect(formatCompactCpuMilli(0n)).toBe("0m");
+    expect(formatCompactCpuMilli(450n)).toBe("450m");
+    expect(formatCompactCpuMilli(1250n)).toBe("1.25 核");
+
+    expect(formatCompactMemoryBytes(undefined)).toBe("—");
+    expect(formatCompactMemoryBytes(512n)).toBe("512 B");
+    expect(formatCompactMemoryBytes(2048n)).toBe("2 KiB");
+    expect(formatCompactMemoryBytes(68n * 1024n * 1024n)).toBe("68.0 MiB");
+    expect(formatCompactMemoryBytes(256n * 1024n * 1024n)).toBe("256 MiB");
+    expect(formatCompactMemoryBytes(1536n * 1024n * 1024n)).toBe("1.50 GiB");
+
+    expect(formatCompactRate(undefined)).toBe("—");
+    expect(formatCompactRate(0n)).toBe("0B");
+    expect(formatCompactRate(12n * 1024n)).toBe("12.0K");
+    expect(formatCompactRate(120n * 1024n)).toBe("120K");
+    expect(formatCompactRate(5n * 1024n * 1024n)).toBe("5.0M");
+    expect(formatCompactRate(2n * 1024n * 1024n * 1024n)).toBe("2.0G");
   });
 });
 

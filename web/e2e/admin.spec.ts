@@ -93,6 +93,26 @@ test("实例管理员经账户菜单进入全局管理并切换全部页签", as
           .or(page.getByRole("heading", { name: "未发现平台系统组件" }))
           .or(page.getByText(/请先接入集群并完成注册|控制面尚未启用 worker 网关|等待.*worker 上报/)),
       ).toBeVisible();
+      await expectCleanResponsiveLayout(page);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, "1440x900 /platform/system 页面不应横向溢出").toBeLessThanOrEqual(1);
+      const sysTable = page.getByRole("table", { name: "系统组件运行状态列表" });
+      if (await sysTable.count()) {
+        const nodeWrapped = await sysTable.evaluate((table) => {
+          const headers = [...table.querySelectorAll("thead th")].map((th) => th.textContent?.trim() ?? "");
+          const nodeIdx = headers.findIndex((h) => h.includes("节点与启动"));
+          if (nodeIdx < 0) return false;
+          return [...table.querySelectorAll("tbody tr")].some((row) => {
+            const cell = row.querySelectorAll("td")[nodeIdx];
+            const firstLine = cell?.querySelector("div > div");
+            if (!firstLine) return false;
+            return firstLine.getClientRects().length > 1;
+          });
+        });
+        expect(nodeWrapped, "1440x900 节点名应单行不折行").toBe(false);
+      }
+      await page.setViewportSize({ width: 1280, height: 900 });
     }],
     ["环境与集群", () => expectTabShowsEmptyOrTable(page, "尚无部署环境", "部署环境与集群列表")],
     ["OIDC 身份源", () => expectTabShowsEmptyOrTable(page, "尚未配置 OIDC 身份源", "OIDC 身份源")],
