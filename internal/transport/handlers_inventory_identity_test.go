@@ -373,9 +373,64 @@ func TestEnrollmentAndAuditHandlers(t *testing.T) {
 			t.Fatalf("%s unrevoked cert registration: got (%v, code=%v)", tc.name, err, connect.CodeOf(err))
 		}
 	}
+	// Canonical and leading-zero equivalent cluster IDs must both fail without issuing/revoking tokens or writing success audits.
+	if err := db.Exec("DELETE FROM worker_certificates WHERE cluster_id = ?", cluster.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO worker_certificates(id,serial,cluster_id,worker_id,certificate_sha256,not_before,not_after) VALUES ('993','aa03',?,?,?,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')",
+		cluster.ID, cluster.WorkerID, strings.Repeat("d", 64)).Error; err != nil {
+		t.Fatal(err)
+	}
+	pendingTok := &model.OneTimeToken{
+		Purpose:   model.TokenPurposeWorkerRegister,
+		TargetID:  cluster.ID,
+		TokenHash: strings.Repeat("e", 64),
+		ExpiresAt: time.Now().UTC().Add(time.Hour),
+		CreatedBy: "101",
+	}
+	if err := db.Create(pendingTok).Error; err != nil {
+		t.Fatal(err)
+	}
+	var tokenBefore, auditBefore int64
+	if err := db.Model(&model.OneTimeToken{}).Where("purpose = ? AND target_id = ?", model.TokenPurposeWorkerRegister, cluster.ID).Count(&tokenBefore).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ?", "instance.cluster.registration.create", cluster.ID).Count(&auditBefore).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		id       string
+		wantCode connect.Code
+	}{
+		{"canonical_unrevoked", cluster.ID, connect.CodeAborted},
+		{"leading_zero_equivalent", "0" + cluster.ID, connect.CodeInvalidArgument},
+	} {
+		resp, err := enrH.CreateClusterRegistration(ctx, connect.NewRequest(&platformv1.CreateClusterRegistrationRequest{ClusterId: tc.id}))
+		if connect.CodeOf(err) != tc.wantCode || resp != nil {
+			t.Fatalf("%s (%s): got resp=%+v err=%v (code=%v), want %v", tc.name, tc.id, resp, err, connect.CodeOf(err), tc.wantCode)
+		}
+	}
+	var tokenCount, revokedPending int64
+	if err := db.Model(&model.OneTimeToken{}).Where("purpose = ? AND target_id = ?", model.TokenPurposeWorkerRegister, cluster.ID).Count(&tokenCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.OneTimeToken{}).Where("id = ? AND revoked_at IS NOT NULL", pendingTok.ID).Count(&revokedPending).Error; err != nil {
+		t.Fatal(err)
+	}
+	var auditAfter int64
+	if err := db.Model(&model.AuditEvent{}).Where("action = ? AND object_id = ?", "instance.cluster.registration.create", cluster.ID).Count(&auditAfter).Error; err != nil {
+		t.Fatal(err)
+	}
+	if tokenCount != tokenBefore || revokedPending != 0 || auditAfter != auditBefore {
+		t.Fatalf("rejected registration mutated state: tokenBefore=%d tokenCount=%d revokedPending=%d auditBefore=%d auditAfter=%d", tokenBefore, tokenCount, revokedPending, auditBefore, auditAfter)
+	}
+	if err := db.Exec("DELETE FROM one_time_tokens WHERE id = ?", pendingTok.ID).Error; err != nil {
+		t.Fatal(err)
+	}
 	// Revoking allows re-issuing a registration token.
-	if _, err := enrH.RevokeWorkerCertificate(ctx, connect.NewRequest(&platformv1.RevokeWorkerCertificateRequest{Serial: "aa02"})); err != nil {
-		t.Fatalf("RevokeWorkerCertificate: %v", err)
+	if _, err := enrH.RevokeWorkerCertificate(ctx, connect.NewRequest(&platformv1.RevokeWorkerCertificateRequest{Serial: "aa03"})); err != nil {
+		t.Fatalf("RevokeWorkerCertificate aa03: %v", err)
 	}
 	if _, err := enrH.CreateClusterRegistration(ctx, connect.NewRequest(&platformv1.CreateClusterRegistrationRequest{ClusterId: cluster.ID})); err != nil {
 		t.Fatalf("expected re-issue after revoke to succeed, got %v", err)

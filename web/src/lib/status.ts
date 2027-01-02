@@ -331,6 +331,18 @@ export function auditResultMeta(result?: string): StatusMeta {
       return { label: "节点内部错误", tone: "danger" };
     case "CANCELED":
       return { label: "已取消", tone: "neutral" };
+    case "INVALID":
+      return { label: "请求无效", tone: "warning" };
+    case "PROTOCOL_ERROR":
+      return { label: "协议错误", tone: "danger" };
+    case "OUT_OF_ORDER":
+      return { label: "消息乱序", tone: "danger" };
+    case "DIAL_FAILED":
+      return { label: "拨号失败", tone: "danger" };
+    case "RELAY_ERROR":
+      return { label: "中继错误", tone: "danger" };
+    case "INTEGRITY_ERROR":
+      return { label: "完整性校验失败", tone: "danger" };
     default:
       if (result && /^DENIED_\d{3}$/.test(result)) {
         return { label: `已拒绝（${result.slice(7)}）`, tone: "warning" };

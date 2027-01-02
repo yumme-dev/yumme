@@ -258,26 +258,45 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
   await expect(machineTable).toBeVisible();
   await expectCleanResponsiveLayout(page);
 
-  // Verify the machine table stays reachable when scrolled to the right edge across all 4 breakpoints.
+  // Verify the machine table stays reachable across all 4 breakpoints without skippable guards.
   for (const width of [375, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    await page.evaluate(() => {
-      const scroller = document.querySelector('table[aria-label="集群节点清单"]')?.parentElement;
-      if (scroller) scroller.scrollLeft = scroller.scrollWidth;
+    await expect(machineTable.getByRole("button", { name: "配置构建" }).first()).toBeVisible();
+    await expect(machineTable.getByRole("button", { name: "清理缓存" }).first()).toBeVisible();
+    const lastMachineBtn = machineTable.locator(":scope > tbody > tr").first().getByRole("button", { name: "清理缓存" });
+    const reachability = await lastMachineBtn.evaluate((el) => {
+      const tableScroller = el.closest("table")?.parentElement;
+      if (!tableScroller) return { ok: false, reason: "missing table scroller" };
+      if (tableScroller.scrollWidth > tableScroller.clientWidth + 1) {
+        const ov = getComputedStyle(tableScroller).overflowX;
+        if (ov !== "auto" && ov !== "scroll") {
+          return { ok: false, reason: `table scroller overflowX=${ov} blocks user scroll` };
+        }
+      }
+      tableScroller.scrollLeft = tableScroller.scrollWidth;
+      const r = el.getBoundingClientRect();
+      let left = 0;
+      let right = window.innerWidth;
+      let cur: HTMLElement | null = el.parentElement;
+      while (cur) {
+        const ov = getComputedStyle(cur).overflowX;
+        if (ov !== "visible") {
+          const cr = cur.getBoundingClientRect();
+          left = Math.max(left, cr.left);
+          right = Math.min(right, cr.right);
+        }
+        cur = cur.parentElement;
+      }
+      return {
+        ok: r.left >= left - 1 && r.right <= right + 1,
+        btnLeft: Math.round(r.left),
+        btnRight: Math.round(r.right),
+        clipLeft: Math.round(left),
+        clipRight: Math.round(right),
+      };
     });
-    const lastMachineBtn = machineTable.locator(":scope > tbody > tr").first().locator(":scope > td:last-child button").last();
-    if (await lastMachineBtn.count()) {
-      await lastMachineBtn.scrollIntoViewIfNeeded();
-      await lastMachineBtn.click({ trial: true });
-      const inside = await lastMachineBtn.evaluate((el) => {
-        const scroller = el.closest("table")?.parentElement;
-        if (!scroller) return false;
-        const r = el.getBoundingClientRect();
-        const s = scroller.getBoundingClientRect();
-        return r.left >= s.left - 1 && r.right <= s.right + 1;
-      });
-      expect(inside, `machine table last action unreachable at ${width}px`).toBe(true);
-    }
+    expect(reachability.ok, `machine table last action unreachable at ${width}px: ${JSON.stringify(reachability)}`).toBe(true);
+    await lastMachineBtn.click({ trial: true });
   }
 
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -406,26 +425,46 @@ test("cluster machines and runtime pods tables stay readable at 1440px and clean
   expect(podGeo.maxVerticalSpread, JSON.stringify(podGeo)).toBeLessThanOrEqual(6);
 
   // Verify the rightmost action buttons on both deployment and expanded pod tables are
-  // reachable after scrolling horizontally at all 4 responsive breakpoints.
+  // user-scrollable and completely inside the intersection of the viewport and all clipping ancestors.
   for (const width of [375, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     for (const tableLabel of ["部署列表", "运行实例列表"]) {
       const targetTable = page.getByRole("table", { name: tableLabel });
-      await page.evaluate((label) => {
-        const scroller = document.querySelector(`table[aria-label="${label}"]`)?.parentElement;
-        if (scroller) scroller.scrollLeft = scroller.scrollWidth;
-      }, tableLabel);
       const lastBtn = targetTable.locator(":scope > tbody > tr").first().locator(":scope > td:last-child button").last();
-      await lastBtn.scrollIntoViewIfNeeded();
-      await lastBtn.click({ trial: true });
-      const inside = await lastBtn.evaluate((el) => {
-        const scroller = el.closest("table")?.parentElement;
-        if (!scroller) return false;
+      await expect(lastBtn).toBeAttached();
+      const reachability = await lastBtn.evaluate((el) => {
+        const tableScroller = el.closest("table")?.parentElement;
+        if (!tableScroller) return { ok: false, reason: "missing table scroller" };
+        if (tableScroller.scrollWidth > tableScroller.clientWidth + 1) {
+          const ov = getComputedStyle(tableScroller).overflowX;
+          if (ov !== "auto" && ov !== "scroll") {
+            return { ok: false, reason: `table scroller overflowX=${ov} blocks user scroll` };
+          }
+        }
+        tableScroller.scrollLeft = tableScroller.scrollWidth;
         const r = el.getBoundingClientRect();
-        const s = scroller.getBoundingClientRect();
-        return r.left >= s.left - 1 && r.right <= s.right + 1;
+        let left = 0;
+        let right = window.innerWidth;
+        let cur: HTMLElement | null = el.parentElement;
+        while (cur) {
+          const ov = getComputedStyle(cur).overflowX;
+          if (ov !== "visible") {
+            const cr = cur.getBoundingClientRect();
+            left = Math.max(left, cr.left);
+            right = Math.min(right, cr.right);
+          }
+          cur = cur.parentElement;
+        }
+        return {
+          ok: r.left >= left - 1 && r.right <= right + 1,
+          btnLeft: Math.round(r.left),
+          btnRight: Math.round(r.right),
+          clipLeft: Math.round(left),
+          clipRight: Math.round(right),
+        };
       });
-      expect(inside, `${tableLabel} last action unreachable at ${width}px`).toBe(true);
+      expect(reachability.ok, `${tableLabel} last action unreachable at ${width}px: ${JSON.stringify(reachability)}`).toBe(true);
+      await lastBtn.click({ trial: true });
     }
   }
 });

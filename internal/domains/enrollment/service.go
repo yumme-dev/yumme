@@ -13,6 +13,7 @@ import (
 
 	"github.com/yumme-dev/yumme/internal/domains/audit"
 	"github.com/yumme-dev/yumme/internal/domains/authorization"
+	"github.com/yumme-dev/yumme/internal/infra/store"
 	"github.com/yumme-dev/yumme/internal/infra/store/model"
 	"github.com/yumme-dev/yumme/internal/lib/security"
 	"gorm.io/gorm"
@@ -58,6 +59,9 @@ func (s *Service) ClientCAPool() *x509.CertPool {
 }
 
 func (s *Service) CreateClusterRegistration(ctx context.Context, principal authorization.Principal, clusterID string) (result RegistrationView, err error) {
+	if !store.ValidID(clusterID) {
+		return result, authorization.ErrInvalid
+	}
 	err = s.access.Do(ctx, principal, true, func(tx *gorm.DB, current authorization.Principal) error {
 		if err := s.access.RequireInstance(current); err != nil {
 			return err
@@ -69,30 +73,31 @@ func (s *Service) CreateClusterRegistration(ctx context.Context, principal autho
 		if cluster.Status != "ACTIVE" {
 			return ErrRegistration
 		}
-		states, err := ClusterCertificateStates(tx, []string{clusterID}, s.now())
+		canonicalID := cluster.ID
+		states, err := ClusterCertificateStates(tx, []string{canonicalID}, s.now())
 		if err != nil {
 			return err
 		}
-		if states[clusterID].HasUnrevoked {
+		if states[canonicalID].HasUnrevoked {
 			return fmt.Errorf("%w: 该集群仍持有未吊销的节点证书，如需重新签发请先吊销现有证书或停用后重新启用", authorization.ErrConflict)
 		}
 		now := s.now()
 		// Replacing a token revokes every outstanding one for the cluster first.
-		if err := tx.Model(&model.OneTimeToken{}).Where("purpose = ? AND target_id = ? AND consumed_at IS NULL AND revoked_at IS NULL", model.TokenPurposeWorkerRegister, clusterID).Update("revoked_at", now).Error; err != nil {
+		if err := tx.Model(&model.OneTimeToken{}).Where("purpose = ? AND target_id = ? AND consumed_at IS NULL AND revoked_at IS NULL", model.TokenPurposeWorkerRegister, canonicalID).Update("revoked_at", now).Error; err != nil {
 			return err
 		}
 		token, err := security.NewToken("wrk_")
 		if err != nil {
 			return err
 		}
-		value := model.OneTimeToken{Purpose: model.TokenPurposeWorkerRegister, TargetID: clusterID, TokenHash: security.Digest(token), ExpiresAt: now.Add(RegistrationLifetime), CreatedBy: current.UserID}
+		value := model.OneTimeToken{Purpose: model.TokenPurposeWorkerRegister, TargetID: canonicalID, TokenHash: security.Digest(token), ExpiresAt: now.Add(RegistrationLifetime), CreatedBy: current.UserID}
 		if err := tx.Create(&value).Error; err != nil {
 			return err
 		}
-		if err := audit.Record(tx, current.UserID, "instance.cluster.registration.create", "cluster", clusterID, nil, nil); err != nil {
+		if err := audit.Record(tx, current.UserID, "instance.cluster.registration.create", "cluster", canonicalID, nil, nil); err != nil {
 			return err
 		}
-		result = RegistrationView{ID: value.ID, ClusterID: clusterID, Token: token, ExpiresAt: value.ExpiresAt}
+		result = RegistrationView{ID: value.ID, ClusterID: canonicalID, Token: token, ExpiresAt: value.ExpiresAt}
 		return nil
 	})
 	return result, err

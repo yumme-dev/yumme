@@ -129,13 +129,24 @@ describe("AuditEvents", () => {
       });
     });
 
+    await user.click(screen.getByRole("combobox", { name: "按结果筛选" }));
+    await user.click(await screen.findByRole("option", { name: "目标不存在" }));
+    await waitFor(() => {
+      expect(onPage).toHaveBeenCalledWith("");
+      expect(calls.at(-1)).toMatchObject({
+        actor: "root",
+        result: "NOT_FOUND",
+        traceId: "trace-abc",
+      });
+    });
+
     await user.click(screen.getByRole("combobox", { name: "按操作筛选" }));
     await user.click(await screen.findByRole("option", { name: "禁用模板" }));
     await waitFor(() => {
       expect(calls.at(-1)).toMatchObject({
         actor: "root",
         action: "catalog.template.disable",
-        result: "DENIED",
+        result: "NOT_FOUND",
         traceId: "trace-abc",
       });
     });

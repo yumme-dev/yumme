@@ -61,6 +61,12 @@ describe("格式化与状态词典工具", () => {
     expect(auditResultMeta("DEADLINE_EXCEEDED")).toMatchObject({ label: "连接超时", tone: "warning" });
     expect(auditResultMeta("INTERNAL")).toMatchObject({ label: "节点内部错误", tone: "danger" });
     expect(auditResultMeta("CANCELED")).toMatchObject({ label: "已取消", tone: "neutral" });
+    expect(auditResultMeta("INVALID")).toMatchObject({ label: "请求无效", tone: "warning" });
+    expect(auditResultMeta("PROTOCOL_ERROR")).toMatchObject({ label: "协议错误", tone: "danger" });
+    expect(auditResultMeta("OUT_OF_ORDER")).toMatchObject({ label: "消息乱序", tone: "danger" });
+    expect(auditResultMeta("DIAL_FAILED")).toMatchObject({ label: "拨号失败", tone: "danger" });
+    expect(auditResultMeta("RELAY_ERROR")).toMatchObject({ label: "中继错误", tone: "danger" });
+    expect(auditResultMeta("INTEGRITY_ERROR")).toMatchObject({ label: "完整性校验失败", tone: "danger" });
     expect(auditResultMeta("ERROR")).toMatchObject({ label: "错误", tone: "danger" });
     expect(auditResultMeta("FAILED")).toMatchObject({ label: "失败", tone: "danger" });
     // Pre-deploy hook state and error code labels.

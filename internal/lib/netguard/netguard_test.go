@@ -1181,6 +1181,10 @@ func TestIPv6ZoneRejectedAndStaticSkipsDNS(t *testing.T) {
 				{IP: net.ParseIP("93.184.216.34")},
 				{IP: net.ParseIP("2606:2800:220:1:248:1893:25c8:1946"), Zone: "en0"},
 			},
+			"whitespace-zone.example": {
+				{IP: net.ParseIP("93.184.216.34")},
+				{IP: net.ParseIP("2606:2800:220:1:248:1893:25c8:1946"), Zone: " \t "},
+			},
 			"allow-zone.example": {
 				{IP: net.ParseIP("10.0.0.8"), Zone: "eth0"},
 			},
@@ -1195,7 +1199,7 @@ func TestIPv6ZoneRejectedAndStaticSkipsDNS(t *testing.T) {
 			PurposeNotification: {PrivateHosts: []string{"allow-zone.example"}, PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}},
 		},
 	})
-	for _, host := range []string{"mixed-zone.example", "allow-zone.example"} {
+	for _, host := range []string{"mixed-zone.example", "whitespace-zone.example", "allow-zone.example"} {
 		dialed = 0
 		if _, err := allowPolicy.dialContextWith(PurposeNotification, rawDial)(context.Background(), "tcp", net.JoinHostPort(host, "443")); err == nil || errors.Is(err, sentinelDial) || !strings.Contains(err.Error(), "zone") {
 			t.Fatalf("resolver zone for %s should fail closed with policy error, got %v", host, err)
