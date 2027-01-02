@@ -407,7 +407,6 @@ export function DeploymentsPage() {
             deployments={deployments}
             activeRuntimeType={servingRuntimeType}
             activeDeploymentName={activeDeploymentName}
-            onSelectDeployment={setDeploymentName}
             activeStatus={statusData}
             activeStatusPending={status.isPending}
             activePods={livePods}
