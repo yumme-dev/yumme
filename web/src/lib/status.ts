@@ -345,6 +345,7 @@ const auditActionMap: Record<string, string> = {
   "application.deployment.succeeded": "部署执行成功",
   "application.deployment.failed": "部署执行失败",
   "application.deployment.superseded": "部署被新操作覆盖",
+  "deployment.recovery.failed": "自动恢复入队失败",
   "runtime_config.save": "保存运行配置",
   "runtime_config.restore": "恢复历史运行配置",
   "runtime.change": "执行应用启停/重启",

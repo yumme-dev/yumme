@@ -30,6 +30,7 @@ const connectErrorSchemaName = "connect.error"
 
 // Security scheme names registered in components.securitySchemes.
 const (
+	SecuritySchemeAnonymous     = ""
 	SecuritySchemeBearer        = "bearerAuth"
 	SecuritySchemeSessionCookie = "sessionCookie"
 )
@@ -171,6 +172,20 @@ type operationDoc struct {
 	Security    []map[string][]string  `json:"security,omitempty"`
 }
 
+func (o operationDoc) MarshalJSON() ([]byte, error) {
+	type alias operationDoc
+	if o.Security != nil && len(o.Security) == 0 {
+		return json.Marshal(struct {
+			alias
+			Security []map[string][]string `json:"security"`
+		}{
+			alias:    alias(o),
+			Security: []map[string][]string{},
+		})
+	}
+	return json.Marshal(alias(o))
+}
+
 type parameterDoc struct {
 	Name        string        `json:"name"`
 	In          string        `json:"in"`
@@ -289,6 +304,10 @@ func Build(opts SpecOptions) (*Document, []byte, error) {
 			if ok {
 				security = make([]map[string][]string, 0, len(schemes))
 				for _, scheme := range schemes {
+					if scheme == SecuritySchemeAnonymous {
+						security = append(security, map[string][]string{})
+						continue
+					}
 					security = append(security, map[string][]string{scheme: {}})
 				}
 			}
@@ -392,6 +411,10 @@ func Build(opts SpecOptions) (*Document, []byte, error) {
 		if len(route.Security) > 0 {
 			security := make([]map[string][]string, 0, len(route.Security))
 			for _, name := range route.Security {
+				if name == SecuritySchemeAnonymous {
+					security = append(security, map[string][]string{})
+					continue
+				}
 				security = append(security, map[string][]string{name: {}})
 			}
 			op.Security = security

@@ -720,3 +720,39 @@ func TestEmptyAllowlistProducesValidDocument(t *testing.T) {
 		t.Error("connect.error schema missing in empty document")
 	}
 }
+
+// TestMethodSecurityAnonymousAndOptional verifies that empty MethodSecurity
+// slices emit explicit "security": [] and SecuritySchemeAnonymous emits {}
+// alongside named schemes for optional authentication.
+func TestMethodSecurityAnonymousAndOptional(t *testing.T) {
+	opts := testOptions(t, platformServices(t),
+		ExtraRoute{
+			Method:   "GET",
+			Path:     "/optional-extra",
+			Tag:      "extra",
+			Security: []string{SecuritySchemeAnonymous, SecuritySchemeBearer},
+		},
+	)
+	opts.MethodSecurity = map[string][]string{
+		"/platform.v1.OAuthAdminService/ListPublicOIDCProviders": {},
+		"/platform.v1.IdentityService/GetSession":                {SecuritySchemeAnonymous, SecuritySchemeBearer, SecuritySchemeSessionCookie},
+	}
+	_, body := mustBuild(t, opts)
+	resolveAllRefs(t, body)
+
+	var raw struct {
+		Paths map[string]map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("unmarshal raw document: %v", err)
+	}
+	if got := string(raw.Paths["/platform.v1.OAuthAdminService/ListPublicOIDCProviders"]["post"]["security"]); got != "[]" {
+		t.Errorf("ListPublicOIDCProviders security = %q, want []", got)
+	}
+	if got := string(raw.Paths["/platform.v1.IdentityService/GetSession"]["post"]["security"]); got != `[{},{"bearerAuth":[]},{"sessionCookie":[]}]` {
+		t.Errorf("GetSession security = %q, want [{},{\"bearerAuth\":[]},{\"sessionCookie\":[]}]", got)
+	}
+	if got := string(raw.Paths["/optional-extra"]["get"]["security"]); got != `[{},{"bearerAuth":[]}]` {
+		t.Errorf("/optional-extra security = %q, want [{},{\"bearerAuth\":[]}]", got)
+	}
+}

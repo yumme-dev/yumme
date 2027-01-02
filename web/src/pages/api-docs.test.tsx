@@ -134,8 +134,8 @@ describe("API 文档页面", () => {
     expect(appGroup.getByText("DELETE")).toBeTruthy();
     const backupGroup = screen.getByRole("region", { name: "接口分组 备份" });
     expect(within(backupGroup).getByText("POST")).toBeTruthy();
-    expect(appGroup.getByText("需登录会话")).toBeTruthy();
-    expect(within(backupGroup).queryByText("需登录会话")).toBeNull();
+    expect(appGroup.getByText("仅登录会话")).toBeTruthy();
+    expect(within(backupGroup).queryByText("仅登录会话")).toBeNull();
   });
 
   it("标签筛选与关键字搜索均能过滤接口列表", async () => {
@@ -213,5 +213,68 @@ describe("API 文档页面", () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => { throw new Error("broken JSON"); } })));
     mountPage();
     expect(await screen.findByText("broken JSON")).toBeTruthy();
+  });
+
+  it("按 OpenAPI security 语义准确渲染鉴权徽标", async () => {
+    const authDoc = {
+      openapi: "3.1.0",
+      info: { title: "Auth Matrix API", version: "1.0.0" },
+      tags: [{ name: "鉴权" }],
+      paths: {
+        "/rpc/public": {
+          post: { operationId: "pub", summary: "完全公开", tags: ["鉴权"], security: [], responses: { "200": { description: "OK" } } },
+        },
+        "/rpc/optional": {
+          post: {
+            operationId: "opt",
+            summary: "可选鉴权",
+            tags: ["鉴权"],
+            security: [{}, { bearerAuth: [] }, { sessionCookie: [] }],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+        "/rpc/dual": {
+          post: {
+            operationId: "dual",
+            summary: "双鉴权",
+            tags: ["鉴权"],
+            security: [{ sessionCookie: [] }, { bearerAuth: [] }],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+        "/rpc/bearer": {
+          post: {
+            operationId: "bearer",
+            summary: "仅令牌",
+            tags: ["鉴权"],
+            security: [{ bearerAuth: [] }],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+        "/rpc/session": {
+          post: {
+            operationId: "session",
+            summary: "仅会话",
+            tags: ["鉴权"],
+            security: [{ sessionCookie: [] }],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+      components: { schemas: {} },
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(authDoc)));
+    mountPage();
+    const pubRow = (await screen.findByText("/rpc/public")).closest("article")!;
+    expect(within(pubRow).queryByText(/会话|Bearer|公开（可选鉴权）/)).toBeNull();
+    const optRow = screen.getByText("/rpc/optional").closest("article")!;
+    const optBadge = within(optRow).getByText("公开（可选鉴权）");
+    expect(optBadge.querySelector("svg")).toBeNull();
+    const dualRow = screen.getByText("/rpc/dual").closest("article")!;
+    expect(within(dualRow).getByText("会话或 Bearer 令牌")).toBeTruthy();
+    const bearerRow = screen.getByText("/rpc/bearer").closest("article")!;
+    expect(within(bearerRow).getByText("Bearer 令牌")).toBeTruthy();
+    const sessionRow = screen.getByText("/rpc/session").closest("article")!;
+    expect(within(sessionRow).getByText("仅登录会话")).toBeTruthy();
   });
 });
