@@ -8,6 +8,7 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Notice } from "../components/console-kit";
 import { Loading } from "../components/console-kit";
+import { ApiDocsTryItPanel } from "../components/api-docs-try-it";
 import { errorMessage } from "../lib/platform";
 
 type OpenApiSchema = {
@@ -107,10 +108,14 @@ function SchemaBlock({ title, schema, schemas }: { title: string; schema: OpenAp
 }
 
 function OperationDetail({
+  method,
+  path,
   operation,
   schemas,
   curl,
 }: {
+  method: string;
+  path: string;
   operation: OpenApiOperation;
   schemas: Record<string, OpenApiSchema>;
   curl: string;
@@ -158,6 +163,7 @@ function OperationDetail({
       )}
       <SchemaBlock title="请求体结构" schema={requestBodySchema} schemas={schemas} />
       <SchemaBlock title="响应结构" schema={responseSchema} schemas={schemas} />
+      <ApiDocsTryItPanel method={method} path={path} operation={operation} schemas={schemas} />
     </div>
   );
 }
@@ -368,7 +374,7 @@ export function ApiDocsPage() {
                     </div>
                     {isOpen && (
                       <div id={`api-detail-${encodeURIComponent(key)}`} className="border-t px-4 py-4">
-                        <OperationDetail operation={entry.operation} schemas={schemas} curl={curl} />
+                        <OperationDetail method={entry.method} path={entry.path} operation={entry.operation} schemas={schemas} curl={curl} />
                       </div>
                     )}
                   </article>

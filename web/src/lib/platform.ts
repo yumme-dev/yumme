@@ -205,6 +205,7 @@ export function createPlatformConnection(fetcher?: typeof fetch) {
       const response = await fetchWithCsrf(path, (token) => ({ method: "PUT", credentials: "same-origin", headers: { "X-CSRF-Token": token, "Content-Type": "application/gzip" }, body, signal }));
       if (!response.ok) throw new Error(`源码传输未完成（HTTP ${response.status}），请确认会话和网络后重试。`);
     },
+    fetchWithCsrf,
     setCsrfToken,
     resetCsrf,
   };

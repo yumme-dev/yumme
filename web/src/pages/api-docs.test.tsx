@@ -164,8 +164,9 @@ describe("API 文档页面", () => {
     const appGroup = within(await screen.findByRole("region", { name: "接口分组 应用" }));
     await user.click(appGroup.getAllByRole("button", { name: "查看详情" })[0]!);
     const detail = screen.getByText("路径与查询参数").closest("div")!.parentElement!;
-    expect(within(detail as HTMLElement).getByText("appId")).toBeTruthy();
-    expect(within(detail as HTMLElement).getByText("verbose")).toBeTruthy();
+    const paramTable = within(detail as HTMLElement).getByRole("table");
+    expect(within(paramTable).getByText("appId")).toBeTruthy();
+    expect(within(paramTable).getByText("verbose")).toBeTruthy();
     expect(within(detail as HTMLElement).getByText(/"id": \{/)).toBeTruthy();
     expect(within(detail as HTMLElement).getByText(/"name"/)).toBeTruthy();
     const curlList = within(detail as HTMLElement).getAllByText(/curl -X GET/);

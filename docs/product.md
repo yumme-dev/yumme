@@ -12,7 +12,7 @@ Yumme 面向需要把应用部署到自有集群的开发者和可信团队，�
 - 第四种运行类型 `CRONJOB` 支持定时及按需触发。Pre-deploy Hook 使用两阶段屏障，每次操作最多授权一个 Job UID；用户迁移脚本仍须幂等，可使用 `YUMME_OPERATION_ID`。
 - 共享变量支持 `INSTANCE`、`WORKSPACE` 与环境覆盖；从低到高依次为实例、实例环境、空间、空间环境、应用五层。消费者使用显式允许列表，不默认授予全部；支持 `${{app.KEY}}` 与 `${{app:slot.KEY}}` 跨应用引用，预览不泄露未授权资源的存在，发布冻结解析后的环境快照。
 - `/platform/users` 的浏览器应急重置 `ResetUserTOTP` 要求全局管理员重新输入自己的密码，禁止重置自身；自身可在 `/account` 关闭两步验证，唯一管理员被锁定时使用 `yumme-server admin reset-totp`。2FA 不向 MCP 暴露。
-- MCP 覆盖适用业务接口，但排除 2FA 和 `RevealApplicationConnection`。CLI 支持 `--output table`、`template`、`backup`、`git`、`var`、`exec`、`tunnel`，隧道严格只绑定回环地址。OpenAPI 3.1.0 位于 `/api/openapi.json`，严格 CSP 文档页位于 `/platform/api-docs`。
+- MCP 覆盖适用业务接口，但排除 2FA 和 `RevealApplicationConnection`。CLI 支持 `--output table`、`template`、`backup`、`git`、`var`、`exec`、`tunnel`，隧道严格只绑定回环地址。OpenAPI 3.1.0 位于 `/api/openapi.json`，严格 CSP 文档页位于 `/platform/api-docs`，支持轻量版同源页内 JSON / Connect 真实调用调试（复用当前浏览器会话与自动 CSRF、写操作需二次确认，排除 WebSocket、二进制上传下载、OAuth 重定向、纯 Bearer 及 CSRF 令牌明文路由）。
 - `join-cluster.sh` 支持 `auto`、`fresh-k3s`、`existing-k3s`、`existing-k8s` 四种接入模式。
 
 ## 1. 交付方式与首期范围
