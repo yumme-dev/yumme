@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { router } from "../router";
 import { platform } from "../lib/platform";
+import { invalidateMethods } from "../lib/queries";
 import { sessionOptions } from "../session";
 import { GetSessionResponseSchema } from "../gen/platform/v1/identity_pb";
 import { formatCompactCpuMilli, formatCompactMemoryBytes, formatCompactRate } from "./system-status";
@@ -59,7 +60,7 @@ vi.mock("../components/ui/select", async () => {
 type Message = Record<string, unknown>;
 type Handler = (message: Message) => unknown;
 
-function mountSystemPage(
+function mountSystemPageWithClient(
   handlers: Record<string, Handler>,
   opts: { admin?: boolean; systemStatusDisabled?: boolean } = {},
 ) {
@@ -97,7 +98,14 @@ function mountSystemPage(
       <RouterProvider router={instance} />
     </QueryClientProvider>,
   );
-  return calls;
+  return { calls, client };
+}
+
+function mountSystemPage(
+  handlers: Record<string, Handler>,
+  opts: { admin?: boolean; systemStatusDisabled?: boolean } = {},
+) {
+  return mountSystemPageWithClient(handlers, opts).calls;
 }
 
 afterEach(() => {
@@ -840,6 +848,192 @@ describe("全局管理 · 系统组件只读观测与日志", () => {
     });
     expect(await screen.findByText(/系统组件 Pod 列表已被截断/)).toBeTruthy();
     expect(screen.queryByText("未发现平台系统组件")).toBeNull();
+  });
+
+  it("跨刷新按 Pod 身份锚定日志目标：移组保留、反向降级保留、删除与换 UID 关闭且不自动重开", async () => {
+    const user = userEvent.setup();
+    const podA = (overrides: Record<string, unknown> = {}) => ({
+      uid: "uid-a-1",
+      namespace: "yumme-system",
+      name: "yumme-buildkit",
+      podName: "bk-pod-a",
+      container: "bk",
+      image: "bk:1",
+      phase: "Running",
+      ready: true,
+      restarts: 0,
+      nodeName: "node-1",
+      startedAt: "2026-12-30T12:00:00Z",
+      workloadKind: "DaemonSet",
+      workloadName: "yumme-buildkit",
+      ...overrides,
+    });
+    const podB = (overrides: Record<string, unknown> = {}) => ({
+      uid: "uid-b-1",
+      namespace: "yumme-system",
+      name: "yumme-buildkit",
+      podName: "bk-pod-b",
+      container: "bk",
+      image: "bk:2",
+      phase: "Running",
+      ready: true,
+      restarts: 0,
+      nodeName: "node-2",
+      startedAt: "2026-12-30T12:05:00Z",
+      workloadKind: "DaemonSet",
+      workloadName: "yumme-buildkit",
+      ...overrides,
+    });
+    // Also verify mixed verified/unverified StatefulSet splits into 2 rows and
+    // a named workload whose pods all lack replica counts stays merged into 1 row.
+    const extraWorkloads = [
+      {
+        uid: "sts-new",
+        namespace: "yumme-system",
+        name: "yumme-postgres",
+        podName: "pg-new-0",
+        container: "postgres",
+        image: "postgres:17",
+        phase: "Running",
+        ready: true,
+        restarts: 0,
+        workloadKind: "StatefulSet",
+        workloadName: "yumme-postgres",
+        readyReplicas: 1,
+        desiredReplicas: 1,
+      },
+      {
+        uid: "sts-old",
+        namespace: "yumme-system",
+        name: "yumme-postgres",
+        podName: "pg-old-0",
+        container: "postgres",
+        image: "postgres:16",
+        phase: "Running",
+        ready: true,
+        restarts: 0,
+        workloadKind: "StatefulSet",
+        workloadName: "yumme-postgres",
+      },
+      {
+        uid: "legacy-1",
+        namespace: "yumme-system",
+        name: "yumme-redis",
+        podName: "redis-a",
+        container: "redis",
+        image: "redis:7",
+        phase: "Running",
+        ready: true,
+        restarts: 0,
+        workloadKind: "StatefulSet",
+        workloadName: "yumme-redis",
+      },
+      {
+        uid: "legacy-2",
+        namespace: "yumme-system",
+        name: "yumme-redis",
+        podName: "redis-b",
+        container: "redis",
+        image: "redis:7",
+        phase: "Running",
+        ready: true,
+        restarts: 0,
+        workloadKind: "StatefulSet",
+        workloadName: "yumme-redis",
+      },
+    ];
+
+    let snapshot = [podA(), podB(), ...extraWorkloads];
+    let listCalls = 0;
+    const { calls, client } = mountSystemPageWithClient({
+      ListSystemComponents: () => {
+        listCalls += 1;
+        return { observedAt: "2026-12-30T13:04:00Z", components: snapshot };
+      },
+      CheckPlatformUpgrade: () => ({
+        currentVersion: "v0.4.0", currentCommit: "1a2b3c4d", latestVersion: "v0.4.0",
+        releaseUrl: "", publishedAt: "", upgradeAvailable: false, checkDisabled: false,
+        checkError: "", imagePrefix: "ghcr.io/yumme-dev", workerReady: true, workerReason: "",
+      }),
+      ReadSystemComponentLogs: (req) => ({ content: `logs:${String(req.podName)}`, truncated: false }),
+    });
+
+    const table = await screen.findByRole("table", { name: "系统组件运行状态列表" });
+    // Mixed verified/unverified STS splits into 2 rows; named all-unverified STS merges into 1 row.
+    const pgRows = within(table).getAllByText("yumme-postgres").map((el) => el.closest("tr")!);
+    expect(pgRows).toHaveLength(2);
+    expect(within(pgRows[0]!).getByText("1/1")).toBeTruthy();
+    expect(within(pgRows[1]!).queryByText("1/1")).toBeNull();
+    expect(within(table).getAllByText("yumme-redis")).toHaveLength(1);
+    const bkRowsInitial = within(table).getAllByText("yumme-buildkit").map((el) => el.closest("tr")!);
+    expect(bkRowsInitial).toHaveLength(1);
+
+    // 1. Open dialog on all-null replica group and explicitly switch to Pod A.
+    await user.click(within(bkRowsInitial[0]!).getByRole("button", { name: "查看日志" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("logs:bk-pod-b")).toBeTruthy();
+    await user.click(within(dialog).getByRole("combobox", { name: "选择实例" }));
+    await user.click(await screen.findByRole("option", { name: /bk-pod-a/ }));
+    expect(await within(dialog).findByText("logs:bk-pod-a")).toBeTruthy();
+
+    const refreshComponents = async () => {
+      const before = listCalls;
+      await invalidateMethods(client, ["ListSystemComponents"]);
+      await waitFor(() => expect(listCalls).toBeGreaterThan(before));
+    };
+
+    // 2. Mixed replica snapshot: B stays in baseKey, A moves to :unverified.
+    // Dialog must stay open and remain anchored on A without requesting B.
+    const logsBeforeMove = calls.ReadSystemComponentLogs?.length ?? 0;
+    snapshot = [podA(), podB({ readyReplicas: 1, desiredReplicas: 1 }), ...extraWorkloads];
+    await refreshComponents();
+    await waitFor(() => expect(within(table).getAllByText("yumme-buildkit")).toHaveLength(2));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).getByText("yumme-system / bk-pod-a (bk)")).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).getByText("logs:bk-pod-a")).toBeTruthy();
+    const afterMoveLogs = (calls.ReadSystemComponentLogs ?? []).slice(logsBeforeMove);
+    expect(afterMoveLogs.every((req) => req.podName === "bk-pod-a")).toBe(true);
+
+    // 3. Reverse downgrade: replicas missing again, :unverified disappears, A & B return to baseKey.
+    const logsBeforeReverse = calls.ReadSystemComponentLogs?.length ?? 0;
+    snapshot = [podA(), podB(), ...extraWorkloads];
+    await refreshComponents();
+    await waitFor(() => expect(within(table).getAllByText("yumme-buildkit")).toHaveLength(1));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).getByText("yumme-system / bk-pod-a (bk)")).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).getByText("logs:bk-pod-a")).toBeTruthy();
+    const afterReverseLogs = (calls.ReadSystemComponentLogs ?? []).slice(logsBeforeReverse);
+    expect(afterReverseLogs.every((req) => req.podName === "bk-pod-a")).toBe(true);
+
+    // 4. Target A deleted: dialog closes immediately, zero log requests for B, and stays closed when A returns.
+    const logsBeforeDelete = calls.ReadSystemComponentLogs?.length ?? 0;
+    snapshot = [podB({ readyReplicas: 1, desiredReplicas: 1 }), ...extraWorkloads];
+    await refreshComponents();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect((calls.ReadSystemComponentLogs ?? []).slice(logsBeforeDelete)).toHaveLength(0);
+    snapshot = [podA(), podB(), ...extraWorkloads];
+    await refreshComponents();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((calls.ReadSystemComponentLogs ?? []).slice(logsBeforeDelete)).toHaveLength(0);
+
+    // 5. Re-open on A, then replace A with same namespace/podName and different UID:
+    // dialog closes with zero requests for the new UID or B, and stays closed on subsequent polls.
+    const bkRowsAgain = within(table).getAllByText("yumme-buildkit").map((el) => el.closest("tr")!);
+    await user.click(within(bkRowsAgain[0]!).getByRole("button", { name: "查看日志" }));
+    const dialog2 = await screen.findByRole("dialog");
+    await user.click(within(dialog2).getByRole("combobox", { name: "选择实例" }));
+    await user.click(await screen.findByRole("option", { name: /bk-pod-a/ }));
+    expect(await within(dialog2).findByText("logs:bk-pod-a")).toBeTruthy();
+
+    const logsBeforeReplace = calls.ReadSystemComponentLogs?.length ?? 0;
+    snapshot = [podA({ uid: "uid-a-2" }), podB(), ...extraWorkloads];
+    await refreshComponents();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect((calls.ReadSystemComponentLogs ?? []).slice(logsBeforeReplace)).toHaveLength(0);
+    snapshot = [podA({ uid: "uid-a-2" }), podB(), ...extraWorkloads];
+    await refreshComponents();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((calls.ReadSystemComponentLogs ?? []).slice(logsBeforeReplace)).toHaveLength(0);
   });
 
   it("紧凑数值格式化函数正确处理缺失值、真实零与单位进位", () => {

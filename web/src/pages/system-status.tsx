@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, Copy, RefreshCw, Rocket, ScrollText, Search } from "lucide-react";
@@ -290,6 +290,16 @@ export function groupSystemComponents(components: readonly SystemComponent[]): S
   });
 }
 
+type LogTarget = { namespace: string; podName: string; uid: string };
+
+function podMatchesLogTarget(pod: SystemComponent, target: LogTarget): boolean {
+  return (
+    pod.namespace === target.namespace &&
+    pod.podName === target.podName &&
+    (target.uid === "" || (pod.uid ?? "") === "" || pod.uid === target.uid)
+  );
+}
+
 function defaultLogPod(group: SystemComponentGroup): SystemComponent {
   const abnormal = group.pods.find((p) => !isTerminalPhase(p.phase) && (!p.ready || p.phase !== "Running"));
   if (abnormal) return abnormal;
@@ -350,7 +360,7 @@ export function SystemStatusPage() {
     { enabled: !disabled },
   );
   const upgrade = upgradeQuery.data;
-  const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
+  const [logTarget, setLogTarget] = useState<LogTarget | null>(null);
   // Upgrade dialog draft: undefined = closed; targetVersion prefilled from the
   // latest known release when available so a normal upgrade is one click.
   const [upgradeDraft, setUpgradeDraft] = useState<{ targetVersion: string; error: string }>();
@@ -407,10 +417,22 @@ export function SystemStatusPage() {
 
   const components = query.data?.components ?? [];
   const groups = useMemo(() => groupSystemComponents(components), [components]);
-  const selectedGroup = useMemo(
-    () => (selectedGroupKey ? groups.find((g) => g.key === selectedGroupKey) ?? null : null),
-    [groups, selectedGroupKey],
-  );
+  const resolvedLogSelection = useMemo<{ group: SystemComponentGroup; pod: SystemComponent } | null>(() => {
+    if (!logTarget) return null;
+    for (const group of groups) {
+      const pod = group.pods.find((p) => podMatchesLogTarget(p, logTarget));
+      if (pod) return { group, pod };
+    }
+    return null;
+  }, [groups, logTarget]);
+
+  useEffect(() => {
+    if (!logTarget || !query.data || resolvedLogSelection) return;
+    // Clear the target immediately once the anchored pod disappears or its UID changes
+    // so subsequent polls never auto-reopen the dialog or switch to another instance.
+    setLogTarget(null);
+    toast.info("目标实例已退出或重建，已关闭日志窗口。");
+  }, [logTarget, query.data, resolvedLogSelection]);
   const summary = useMemo(() => {
     const runningGroups = groups.filter((g) => !g.allSucceeded);
     const readyCount = runningGroups.filter((g) => g.status.tone === "success").length;
@@ -900,7 +922,14 @@ export function SystemStatusPage() {
                         size="sm"
                         variant="outline"
                         className="h-7 whitespace-nowrap px-2.5 text-xs"
-                        onClick={() => setSelectedGroupKey(group.key)}
+                        onClick={() => {
+                          const initialPod = defaultLogPod(group);
+                          setLogTarget({
+                            namespace: initialPod.namespace,
+                            podName: initialPod.podName,
+                            uid: initialPod.uid ?? "",
+                          });
+                        }}
                       >
                         <ScrollText className="size-3.5" />
                         查看日志
@@ -914,7 +943,20 @@ export function SystemStatusPage() {
         </QueryState>
       </section>
 
-      <SystemLogDialog group={selectedGroup} onOpenChange={(open) => !open && setSelectedGroupKey(null)} />
+      <SystemLogDialog
+        group={resolvedLogSelection?.group ?? null}
+        selectedPod={resolvedLogSelection?.pod ?? null}
+        onSelectPod={(pod) =>
+          setLogTarget({
+            namespace: pod.namespace,
+            podName: pod.podName,
+            uid: pod.uid ?? "",
+          })
+        }
+        onOpenChange={(open) => {
+          if (!open) setLogTarget(null);
+        }}
+      />
 
       <Dialog open={upgradeDraft !== undefined} onOpenChange={(open) => !open && setUpgradeDraft(undefined)}>
         <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-lg">
@@ -984,24 +1026,37 @@ export function SystemStatusPage() {
 
 function SystemLogDialog({
   group,
+  selectedPod,
+  onSelectPod,
   onOpenChange,
 }: {
   group: SystemComponentGroup | null;
+  selectedPod: SystemComponent | null;
+  onSelectPod: (pod: SystemComponent) => void;
   onOpenChange: (open: boolean) => void;
 }) {
   const [tailLines, setTailLines] = useState("200");
   const [previous, setPrevious] = useState(false);
   const [filter, setFilter] = useState("");
-  const [selectedPodKey, setSelectedPodKey] = useState<string>("");
 
+  // Strictly bind to the parent-anchored pod; never fall back to defaultLogPod(group).
   const activePod = useMemo(() => {
-    if (!group) return null;
-    if (selectedPodKey) {
-      const match = group.pods.find((p) => `${p.namespace}/${p.podName}` === selectedPodKey);
-      if (match) return match;
+    if (!group || !selectedPod) return null;
+    const target: LogTarget = {
+      namespace: selectedPod.namespace,
+      podName: selectedPod.podName,
+      uid: selectedPod.uid ?? "",
+    };
+    return group.pods.find((p) => podMatchesLogTarget(p, target)) ?? null;
+  }, [group, selectedPod]);
+
+  const isOpen = activePod !== null;
+  useEffect(() => {
+    if (!isOpen) {
+      setPrevious(false);
+      setFilter("");
     }
-    return defaultLogPod(group);
-  }, [group, selectedPodKey]);
+  }, [isOpen]);
 
   const activePodKey = activePod ? `${activePod.namespace}/${activePod.podName}` : "";
 
@@ -1039,12 +1094,11 @@ function SystemLogDialog({
 
   return (
     <Dialog
-      open={group !== null}
+      open={isOpen}
       onOpenChange={(open) => {
         if (!open) {
           setPrevious(false);
           setFilter("");
-          setSelectedPodKey("");
         }
         onOpenChange(open);
       }}
@@ -1062,7 +1116,13 @@ function SystemLogDialog({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {group && group.pods.length > 1 && (
-              <Select value={activePodKey} onValueChange={setSelectedPodKey}>
+              <Select
+                value={activePodKey}
+                onValueChange={(nextKey) => {
+                  const matched = group.pods.find((pod) => `${pod.namespace}/${pod.podName}` === nextKey);
+                  if (matched) onSelectPod(matched);
+                }}
+              >
                 <SelectTrigger className="w-56" aria-label="选择实例">
                   <SelectValue placeholder="选择副本实例" />
                 </SelectTrigger>

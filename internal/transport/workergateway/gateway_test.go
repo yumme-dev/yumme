@@ -813,7 +813,7 @@ func TestSystemComponentsAndLogsOverSession(t *testing.T) {
 		}
 	}
 
-	// 合法 64 字符工作负载名与正常组件同批上报时，整批完整入缓存，不丢弃任何健康组件。
+	// A valid 64-char workload name reported alongside a healthy component stores the full batch.
 	longWorkload := "a" + "1234567890" + "1234567890" + "1234567890" + "1234567890" + "1234567890" + "1234567890" + "bcd"
 	if len(longWorkload) != 64 {
 		t.Fatalf("expected 64-char workload name, got %d", len(longWorkload))
@@ -835,6 +835,12 @@ func TestSystemComponentsAndLogsOverSession(t *testing.T) {
 	batch, _ := gateway.SystemComponents("cluster-node")
 	if batch == nil || len(batch.Components) != 2 {
 		t.Fatalf("expected full batch with 64-char workload name stored, got %+v", batch)
+	}
+	if batch.Components[0].Uid != "u-long" || batch.Components[0].WorkloadName != longWorkload {
+		t.Fatalf("expected long-named component uid and full 64-char workload name preserved, got %+v", batch.Components[0])
+	}
+	if batch.Components[1].Uid != "u-healthy" || batch.Components[1].WorkloadName != "yumme-server" {
+		t.Fatalf("expected healthy component uid and workload name preserved, got %+v", batch.Components[1])
 	}
 
 	// 断开后不再返回旧快照。
