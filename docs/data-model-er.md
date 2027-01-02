@@ -118,10 +118,10 @@ erDiagram
 
 ```mermaid
 erDiagram
-    notification_channels ||..o{ notification_deliveries : "channel_id"
+    notification_channels |o..o{ notification_deliveries : "channel_id"
     workspaces o|..o{ notification_deliveries : "workspace_id"
     applications o|..o{ notification_deliveries : "application_id"
     clusters o|..o{ notification_deliveries : "cluster_id"
 ```
 
-通知渠道整块加密保存目的地址与认证配置，投递任务（Outbox）按 `(channel_id, dedup_key)` 幂等去重并记录多副本认领租约与重试状态；关联坐标均由应用层逻辑维护，数据库无物理外键。
+通知渠道整块加密保存目的地址与认证配置，投递任务（Outbox）按 `(channel_id, dedup_key)` 幂等去重并记录多副本认领租约与重试状态。删除渠道后仍保留历史 `notification_deliveries` 记录及其原始 `channel_id`，对应待投递任务由 Outbox 分发器标记为失败；关联坐标均由应用层逻辑维护，数据库无物理外键。
