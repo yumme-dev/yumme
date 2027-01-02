@@ -121,7 +121,7 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		resolvedTarget = slot.ID
 		idempAction := idempotencyAction(Promote, slot.ID)
 		hash = deploymentFingerprint(Promote, input, sourceEnv.ID+":"+srcDeploy+"->"+targetEnv.ID+":"+tgtDeploy)
-		result, duplicate, err = existing(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash)
+		result, duplicate, err = existingReadOnly(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash)
 		if err != nil || duplicate {
 			if duplicate {
 				result.Replayed = true
@@ -133,14 +133,14 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 			return err
 		}
 		if targetState.Generation != input.Expected.Generation || text(targetState.ServingReleaseID) != input.Expected.ServingReleaseID {
-			result, duplicate, err = resolveIdempotentConflict(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash, authorization.ErrConflict)
+			result, duplicate, err = resolveIdempotentConflictReadOnly(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash, authorization.ErrConflict)
 			if duplicate {
 				result.Replayed = true
 			}
 			return err
 		}
 		if targetState.ActiveOperationID != nil {
-			result, duplicate, err = resolveIdempotentConflict(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash, authorization.ErrConflict)
+			result, duplicate, err = resolveIdempotentConflictReadOnly(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash, authorization.ErrConflict)
 			if duplicate {
 				result.Replayed = true
 			}
@@ -153,7 +153,7 @@ func (s *Service) PromoteDeployment(ctx context.Context, p authorization.Princip
 		sourceRelID = sourceRelease.ID
 		targetConfigRev, err := resolveTargetConfigRevision(tx, targetEnv.ID, tgtDeploy)
 		if err != nil {
-			result, duplicate, err = resolveIdempotentConflict(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash, err)
+			result, duplicate, err = resolveIdempotentConflictReadOnly(tx, workspaceID, applicationID, current.UserID, idempAction, input.IdempotencyKey, hash, err)
 			if duplicate {
 				result.Replayed = true
 			}

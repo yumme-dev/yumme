@@ -145,3 +145,34 @@ func TestNewFieldCipherRejectsInvalidKeyLength(t *testing.T) {
 		}
 	}
 }
+
+func TestEncryptedFieldLen(t *testing.T) {
+	box, err := NewSecretBox(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{0, 1, 15, 16, 17, 64, 1024, 64 << 10, 540 << 10} {
+		plain := bytes.Repeat([]byte{'x'}, size)
+		got, err := box.EncryptedFieldLen(size)
+		if err != nil {
+			t.Fatalf("EncryptedFieldLen(%d): %v", size, err)
+		}
+		ciphertext, err := box.EncryptField(plain, "record/len")
+		if err != nil {
+			t.Fatalf("EncryptField(%d): %v", size, err)
+		}
+		if got != len(ciphertext) {
+			t.Fatalf("size %d: EncryptedFieldLen=%d, actual EncryptField len=%d", size, got, len(ciphertext))
+		}
+	}
+	var nilBox *SecretBox
+	if _, err := nilBox.EncryptedFieldLen(0); err == nil {
+		t.Fatal("expected error for nil SecretBox")
+	}
+	if _, err := (&SecretBox{}).EncryptedFieldLen(0); err == nil {
+		t.Fatal("expected error for SecretBox with nil AEAD")
+	}
+	if _, err := box.EncryptedFieldLen(-1); err == nil {
+		t.Fatal("expected error for negative plaintext length")
+	}
+}

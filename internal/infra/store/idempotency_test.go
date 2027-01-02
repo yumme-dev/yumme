@@ -198,6 +198,44 @@ func TestIdempotencyKeyRejectsInvalidIdentities(t *testing.T) {
 	}
 }
 
+func TestLookupIdempotencyKeyReadOnlyPreservesExpiredRow(t *testing.T) {
+	db := openIsolatedStore(t)
+	createFixture(t, db)
+
+	expired := model.IdempotencyKey{
+		WorkspaceID: "201",
+		ActorID:     "101",
+		Action:      "deploy.promote",
+		Key:         "req-ro-expired",
+		Fingerprint: fingerprint("old"),
+		ResultID:    "941",
+		CreatedAt:   time.Now().Add(-2 * time.Hour),
+		ExpiresAt:   time.Now().Add(-time.Hour),
+	}
+	if err := db.Create(&expired).Error; err != nil {
+		t.Fatal(err)
+	}
+	resultID, found, err := LookupIdempotencyKeyReadOnly(db, "201", "101", "deploy.promote", "req-ro-expired", fingerprint("old"))
+	if err != nil || found || resultID != "" {
+		t.Fatalf("expired read-only lookup should miss: resultID=%q found=%v err=%v", resultID, found, err)
+	}
+	var count int64
+	if err := db.Model(&model.IdempotencyKey{}).Where("action = ? AND \"key\" = ?", "deploy.promote", "req-ro-expired").Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("read-only lookup must not delete expired row: count=%d err=%v", count, err)
+	}
+
+	if err := RecordIdempotencyKey(db, "201", "101", "deploy.promote", "req-ro-live", fingerprint("live"), "942", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	resultID, found, err = LookupIdempotencyKeyReadOnly(db, "201", "101", "deploy.promote", "req-ro-live", fingerprint("live"))
+	if err != nil || !found || resultID != "942" {
+		t.Fatalf("live read-only lookup should hit: resultID=%q found=%v err=%v", resultID, found, err)
+	}
+	if _, _, err := LookupIdempotencyKeyReadOnly(db, "201", "101", "deploy.promote", "req-ro-live", fingerprint("other")); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("live read-only lookup with different fingerprint must conflict: %v", err)
+	}
+}
+
 func TestValidIdempotencyKey(t *testing.T) {
 	for _, tc := range []struct {
 		name string

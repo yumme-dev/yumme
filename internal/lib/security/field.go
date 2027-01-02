@@ -22,6 +22,18 @@ func (b *SecretBox) EncryptField(plaintext []byte, identity string) (string, err
 	return encodeFieldEnvelope(fieldEnvelopePrefix, encrypted), nil
 }
 
+// EncryptedFieldLen returns the exact encoded envelope length produced by
+// EncryptField for a plaintext of length plaintextLen.
+func (b *SecretBox) EncryptedFieldLen(plaintextLen int) (int, error) {
+	if b == nil || b.aead == nil {
+		return 0, errors.New("加密配置无效")
+	}
+	if plaintextLen < 0 {
+		return 0, errors.New("明文长度无效")
+	}
+	return len(fieldEnvelopePrefix) + base64.StdEncoding.EncodedLen(b.aead.NonceSize()+plaintextLen+b.aead.Overhead()) + 1, nil
+}
+
 func (b *SecretBox) DecryptField(value, identity string) ([]byte, error) {
 	encrypted, err := decodeFieldEnvelope(fieldEnvelopePrefix, value)
 	if err != nil {
