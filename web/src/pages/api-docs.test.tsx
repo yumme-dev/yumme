@@ -161,6 +161,7 @@ describe("API 文档页面", () => {
   it("展开详情展示参数表、请求与响应结构、cURL 示例", async () => {
     mountPage();
     const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const appGroup = within(await screen.findByRole("region", { name: "接口分组 应用" }));
     await user.click(appGroup.getAllByRole("button", { name: "查看详情" })[0]!);
     const detail = screen.getByText("路径与查询参数").closest("div")!.parentElement!;
@@ -169,8 +170,11 @@ describe("API 文档页面", () => {
     expect(within(detail as HTMLElement).getByText(/"id": \{/)).toBeTruthy();
     expect(within(detail as HTMLElement).getByText(/"name"/)).toBeTruthy();
     const curlList = within(detail as HTMLElement).getAllByText(/curl -X GET/);
-    expect(curlList.length).toBeGreaterThan(0);
-    expect(curlList[0]!.textContent).toContain("/v1/apps/{appId}");
+    expect(curlList).toHaveLength(1);
+    const fullCurl = curlList[0]!.textContent ?? "";
+    expect(fullCurl).toContain("/v1/apps/{appId}");
+    await user.click(within(detail as HTMLElement).getByRole("button", { name: "复制cURL 示例" }));
+    expect(writeText).toHaveBeenCalledWith(fullCurl);
     const collapsible = screen.getByRole("button", { name: "收起详情" });
     expect(collapsible.getAttribute("aria-expanded")).toBe("true");
     await user.click(collapsible);

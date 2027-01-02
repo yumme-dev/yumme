@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Download, Lock, Search } from "lucide-react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { CopyableValue } from "../components/copyable-value";
+import { CopyIconButton } from "../components/copyable-value";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Notice } from "../components/console-kit";
@@ -126,7 +126,7 @@ function OperationDetail({
         <Label>cURL 示例</Label>
         <div className="flex flex-wrap items-center gap-2">
           <code className="inline-code min-w-0 flex-1 truncate">{curl}</code>
-          <CopyableValue value={curl} label="cURL 示例" truncate={false} />
+          <CopyIconButton value={curl} label="cURL 示例" />
         </div>
       </div>
       {parameters.length > 0 && (
