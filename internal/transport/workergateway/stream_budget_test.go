@@ -53,13 +53,17 @@ func TestStreamBudgetDeploymentAndOversizeKeepHeartbeat(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- client.Run(ctx) }()
 	defer func() { cancel(); <-done }()
-	var s *session
-	waitUntil(t, func() bool {
-		env.gateway.mu.Lock()
-		defer env.gateway.mu.Unlock()
-		s = env.gateway.sessions["301"]
-		return s != nil
-	})
+	select {
+	case <-heartbeats:
+	case <-time.After(10 * time.Second):
+		t.Fatal("initial heartbeat not received")
+	}
+	env.gateway.mu.Lock()
+	s := env.gateway.sessions["301"]
+	env.gateway.mu.Unlock()
+	if s == nil {
+		t.Fatal("session not found after heartbeat")
+	}
 	random := func(n int) string {
 		b := make([]byte, n*3/4)
 		if _, err := rand.Read(b); err != nil {
