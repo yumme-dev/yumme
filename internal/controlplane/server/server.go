@@ -269,8 +269,8 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 	identityService.EnableContacts(instanceKeys)
 	// TOTP 事件与密钥加密共用实例密钥箱：启用后登录可要求两步验证，管理端可重置。
 	identityService.EnableTOTP(box)
-	// VictoriaLogs/VictoriaMetrics 抽象：任一外部地址配置即用同一客户端承载日志与
-	// 指标（未配置一侧的操作返回 ErrNotConfigured）；两者皆缺省时回退共享内存存储。
+	// VictoriaLogs/VictoriaMetrics 抽象：各侧独立回退。仅配置一侧外部地址时，
+	// 另一侧回退进程内有界内存存储，避免返回 ErrNotConfigured。
 	var logStore victoria.LogStore
 	var metricStore victoria.MetricStore
 	// nodeMetricStore 承载集群节点指标（GetClusterNodeMetrics 与 worker 上报）。
@@ -282,7 +282,20 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 			_ = store.Close(db)
 			return nil, clientErr
 		}
-		logStore, metricStore, nodeMetricStore = client, client, client
+		var memory *victoria.MemoryStore
+		if config.VictoriaLogsURL == "" || config.VictoriaMetricsURL == "" {
+			memory = victoria.NewMemoryStore(0)
+		}
+		if config.VictoriaLogsURL != "" {
+			logStore = client
+		} else {
+			logStore = memory
+		}
+		if config.VictoriaMetricsURL != "" {
+			metricStore, nodeMetricStore = client, client
+		} else {
+			metricStore, nodeMetricStore = memory, memory
+		}
 	} else {
 		memory := victoria.NewMemoryStore(0)
 		logStore, metricStore, nodeMetricStore = memory, memory, memory
@@ -590,9 +603,9 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		{Method: http.MethodPost, Path: "/auth/oidc/start", Summary: "发起外部 OIDC 登录", Tag: "平台", RequestContentType: "application/json"},
 		{Method: http.MethodGet, Path: transport.OIDCCallbackPath, Summary: "外部 OIDC 登录回调", Tag: "平台"},
 		{Method: http.MethodPost, Path: "/webhooks/git/{token}", Summary: "Git 提供商 webhook 回调（token+HMAC 鉴权）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "token", In: "path"}}, RequestContentType: "application/json"},
-		{Method: http.MethodPut, Path: "/transfer/w/{workspace}/apps/{app}/uploads/{upload}", Summary: "源码归档大文件上传（会话鉴权，10 分钟截止）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "upload", In: "path"}}, RequestContentType: "application/gzip", Security: []string{openapi.SecuritySchemeSessionCookie}},
-		{Method: http.MethodGet, Path: "/transfer/w/{workspace}/apps/{app}/deployments/{deployment}/backups/{backup}", Summary: "数据库备份下载（会话鉴权）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "deployment", In: "path"}, {Name: "backup", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie}},
-		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/terminal", Summary: "容器 Web 终端 WebSocket", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie}},
+		{Method: http.MethodPut, Path: "/transfer/w/{workspace}/apps/{app}/uploads/{upload}", Summary: "源码归档大文件上传（会话或 Bearer 鉴权，10 分钟截止）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "upload", In: "path"}}, RequestContentType: "application/gzip", Security: []string{openapi.SecuritySchemeSessionCookie, openapi.SecuritySchemeBearer}},
+		{Method: http.MethodGet, Path: "/transfer/w/{workspace}/apps/{app}/deployments/{deployment}/backups/{backup}", Summary: "数据库备份下载（会话或 Bearer 鉴权）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "deployment", In: "path"}, {Name: "backup", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie, openapi.SecuritySchemeBearer}},
+		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/terminal", Summary: "容器 Web 终端 WebSocket（会话或 Bearer 鉴权）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie, openapi.SecuritySchemeBearer}},
 		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/tunnel", Summary: "应用隧道 WebSocket", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "port", In: "query", Required: true}, {Name: "deployment", In: "query"}, {Name: "env", In: "query"}, {Name: "environment_id", In: "query"}}, Security: []string{openapi.SecuritySchemeSessionCookie, openapi.SecuritySchemeBearer}},
 	}
 	openspec, openspecErr := openapi.Handler(openapi.SpecOptions{
@@ -603,18 +616,20 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		ExtraRoutes:       openspecExtras,
 		ConnectPathPrefix: "/api",
 		MethodSecurity: map[string][]string{
-			"/platform.v1.IdentityService/Login":                 {},
-			"/platform.v1.IdentityService/CompletePasswordReset": {},
-			"/platform.v1.IdentityService/VerifyLoginTOTP":       {},
-			"/platform.v1.IdentityService/BeginTOTPSetup":        {openapi.SecuritySchemeSessionCookie},
-			"/platform.v1.IdentityService/ConfirmTOTPSetup":      {openapi.SecuritySchemeSessionCookie},
-			"/platform.v1.IdentityService/DisableTOTP":           {openapi.SecuritySchemeSessionCookie},
-			"/platform.v1.IdentityService/ResetUserTOTP":         {openapi.SecuritySchemeSessionCookie},
-			"/platform.v1.IdentityService/CreateAccessToken":     {openapi.SecuritySchemeSessionCookie},
-			"/platform.v1.IdentityService/ListAccessTokens":      {openapi.SecuritySchemeSessionCookie},
-			"/platform.v1.IdentityService/RevokeAccessToken":     {openapi.SecuritySchemeSessionCookie},
-			"/platform.v1.IdentityService/ChangePassword":        {openapi.SecuritySchemeSessionCookie},
-			"/platform.v1.IdentityService/Logout":                {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.OAuthAdminService/ListPublicOIDCProviders": {},
+			"/platform.v1.IdentityService/GetSession":                {openapi.SecuritySchemeAnonymous, openapi.SecuritySchemeBearer, openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/Login":                     {},
+			"/platform.v1.IdentityService/CompletePasswordReset":     {},
+			"/platform.v1.IdentityService/VerifyLoginTOTP":           {},
+			"/platform.v1.IdentityService/BeginTOTPSetup":            {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/ConfirmTOTPSetup":          {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/DisableTOTP":               {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/ResetUserTOTP":             {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/CreateAccessToken":         {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/ListAccessTokens":          {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/RevokeAccessToken":         {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/ChangePassword":            {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/Logout":                    {openapi.SecuritySchemeSessionCookie},
 		},
 	})
 	if openspecErr != nil {

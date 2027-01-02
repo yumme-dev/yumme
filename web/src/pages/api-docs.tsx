@@ -326,11 +326,21 @@ export function ApiDocsPage() {
                 const key = `${entry.method} ${entry.path}`;
                 const meta = METHOD_META[entry.method] ?? { label: entry.method.toUpperCase(), badgeClass: "border-border bg-card text-foreground" };
                 const securityItems = Array.isArray(entry.operation.security) ? entry.operation.security : [];
-                const secured = securityItems.length > 0;
+                const hasAnonymous = securityItems.some(
+                  (item) => item !== null && typeof item === "object" && Object.keys(item as Record<string, unknown>).length === 0,
+                );
                 const securityKeys = securityItems.flatMap((item) => (item && typeof item === "object" ? Object.keys(item as Record<string, unknown>) : []));
-                const securityLabel = securityKeys.includes("bearerAuth") && !securityKeys.includes("sessionCookie") && !securityKeys.includes("session")
-                  ? "Bearer 令牌"
-                  : "需登录会话";
+                const hasBearer = securityKeys.includes("bearerAuth");
+                const hasSession = securityKeys.includes("sessionCookie") || securityKeys.includes("session");
+                const badge = securityItems.length === 0
+                  ? null
+                  : hasAnonymous
+                    ? { label: "公开（可选鉴权）", variant: "secondary" as const, locked: false }
+                    : hasBearer && hasSession
+                      ? { label: "会话或 Bearer 令牌", variant: "warning" as const, locked: true }
+                      : hasBearer
+                        ? { label: "Bearer 令牌", variant: "warning" as const, locked: true }
+                        : { label: "仅登录会话", variant: "warning" as const, locked: true };
                 const isOpen = expanded === key;
                 const curl = `curl -X ${meta.label} '${(serverUrl || "")}${entry.path}'`;
                 return (
@@ -339,10 +349,10 @@ export function ApiDocsPage() {
                       <Badge variant="outline" className={`font-mono ${meta.badgeClass}`}>{meta.label}</Badge>
                       <code className="min-w-0 flex-1 truncate text-sm">{entry.path}</code>
                       {entry.operation.summary && <span className="text-sm text-muted-foreground">{entry.operation.summary}</span>}
-                      {secured && (
-                        <Badge variant="warning">
-                          <Lock className="size-3" aria-hidden="true" />
-                          {securityLabel}
+                      {badge && (
+                        <Badge variant={badge.variant}>
+                          {badge.locked && <Lock className="size-3" aria-hidden="true" />}
+                          {badge.label}
                         </Badge>
                       )}
                       <Button

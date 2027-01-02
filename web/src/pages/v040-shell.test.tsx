@@ -16,6 +16,7 @@ describe("v0.4 shell routes and labels", () => {
     expect(runtimeTypeLabel("CRONJOB")).toBe("定时任务");
     expect(auditActionLabel("instance.user.totp.reset")).toBe("重置用户双重认证");
     expect(auditActionLabel("application.cronjob.trigger")).toBe("触发定时任务");
+    expect(auditActionLabel("deployment.recovery.failed")).toBe("自动恢复入队失败");
     expect(auditObjectTypeLabel("shared_variable")).toBe("共享变量");
   });
 });

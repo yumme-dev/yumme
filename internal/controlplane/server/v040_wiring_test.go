@@ -284,7 +284,7 @@ func v040AllowlistContains(values []string, target string) bool {
 // —— 1. OpenAPI 3.1.0 文档路由 ——
 
 func TestV040OpenAPIDocumentWiring(t *testing.T) {
-	b := openV040Bootstrap(t, false, nil)
+	b := openV040Bootstrap(t, true, nil)
 	// GET：200 + application/json + 强 ETag。
 	response, err := b.client.Get(b.base + "/api/openapi.json")
 	if err != nil {
@@ -332,6 +332,7 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 	if len(document.Servers) != 1 || document.Servers[0].URL != b.base {
 		t.Fatalf("servers = %+v", document.Servers)
 	}
+	serverURL := strings.TrimRight(document.Servers[0].URL, "/")
 	joined := string(body)
 	for _, service := range []string{"NotificationService", "StorageTargetService", "SharedVariableService", "InventoryService", "RuntimeConfigService", "BuildSecretService", "IdentityService", "BackupService", "SourceService", "DeploymentService", "OAuthAdminService", "GitSourceService", "WorkspaceService", "ApplicationService", "EnrollmentService", "AuditService", "CatalogService", "BuildService"} {
 		if !strings.Contains(joined, service) {
@@ -342,14 +343,14 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 		t.Fatal("文档不得包含 WorkerGateway")
 	}
 	// 关键非 Connect 端点也要出现在 ExtraRoutes 文档里。
-	for _, path := range []string{"/api/openapi.json", "/ws/workspaces/{workspace}/apps/{app}/tunnel", "/mcp", "/auth/csrf", "/auth/oidc/status", "/auth/oidc/start", "/webhooks/git/{token}", "/ws/workspaces/{workspace}/apps/{app}/terminal", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server"} {
+	uploadPath := "/transfer/w/{workspace}/apps/{app}/uploads/{upload}"
+	backupPath := "/transfer/w/{workspace}/apps/{app}/deployments/{deployment}/backups/{backup}"
+	terminalPath := "/ws/workspaces/{workspace}/apps/{app}/terminal"
+	tunnelPath := "/ws/workspaces/{workspace}/apps/{app}/tunnel"
+	for _, path := range []string{"/api/openapi.json", uploadPath, backupPath, terminalPath, tunnelPath, "/mcp", "/auth/csrf", "/auth/oidc/status", "/auth/oidc/start", "/webhooks/git/{token}", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server"} {
 		if _, ok := document.Paths[path]; !ok {
 			t.Fatalf("文档缺少关键端点 %s", path)
 		}
-	}
-	backupPath := "/transfer/w/{workspace}/apps/{app}/deployments/{deployment}/backups/{backup}"
-	if _, ok := document.Paths[backupPath]; !ok {
-		t.Fatalf("missing backup path %s", backupPath)
 	}
 	var contract map[string]any
 	if err := json.Unmarshal(body, &contract); err != nil {
@@ -360,6 +361,36 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 	if got := schemes["sessionCookie"].(map[string]any)["name"]; got != "yumme_session" {
 		t.Fatalf("cookie name = %v", got)
 	}
+	// Dual-auth routes must advertise both sessionCookie and bearerAuth.
+	for _, tc := range []struct {
+		path   string
+		method string
+	}{
+		{uploadPath, "put"},
+		{backupPath, "get"},
+		{terminalPath, "get"},
+		{tunnelPath, "get"},
+	} {
+		var item map[string]struct {
+			Security []map[string][]string `json:"security"`
+		}
+		if err := json.Unmarshal(document.Paths[tc.path], &item); err != nil {
+			t.Fatal(err)
+		}
+		security := item[tc.method].Security
+		hasCookie, hasBearer := false, false
+		for _, entry := range security {
+			if _, ok := entry["sessionCookie"]; ok {
+				hasCookie = true
+			}
+			if _, ok := entry["bearerAuth"]; ok {
+				hasBearer = true
+			}
+		}
+		if !hasCookie || !hasBearer || len(security) != 2 {
+			t.Fatalf("%s %s security = %v, want sessionCookie + bearerAuth", strings.ToUpper(tc.method), tc.path, security)
+		}
+	}
 	var tunnel struct {
 		Get struct {
 			Parameters []struct {
@@ -369,7 +400,7 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 			} `json:"parameters"`
 		} `json:"get"`
 	}
-	if err := json.Unmarshal(document.Paths["/ws/workspaces/{workspace}/apps/{app}/tunnel"], &tunnel); err != nil {
+	if err := json.Unmarshal(document.Paths[tunnelPath], &tunnel); err != nil {
 		t.Fatal(err)
 	}
 	found := map[string]bool{}
@@ -386,19 +417,47 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 	if !found["port"] || !found["deployment"] || !found["env"] || !found["environment_id"] {
 		t.Fatalf("tunnel parameters = %+v", tunnel.Get.Parameters)
 	}
-	for _, method := range []string{"Login", "CompletePasswordReset", "VerifyLoginTOTP", "BeginTOTPSetup", "ConfirmTOTPSetup", "DisableTOTP", "ResetUserTOTP", "CreateAccessToken", "ListAccessTokens", "RevokeAccessToken", "ChangePassword", "Logout"} {
+	// Verify explicit anonymous and optional-auth RPC security declarations.
+	rawSecurity := func(docPath string) string {
+		t.Helper()
+		var op struct {
+			Post struct {
+				Security json.RawMessage `json:"security"`
+			} `json:"post"`
+		}
+		raw, ok := document.Paths[docPath]
+		if !ok {
+			t.Fatalf("missing path %s in OpenAPI document", docPath)
+		}
+		if err := json.Unmarshal(raw, &op); err != nil {
+			t.Fatal(err)
+		}
+		return string(op.Post.Security)
+	}
+	publicOIDCPath := "/api/platform.v1.OAuthAdminService/ListPublicOIDCProviders"
+	if got := rawSecurity(publicOIDCPath); got != "[]" {
+		t.Fatalf("%s security = %q, want []", publicOIDCPath, got)
+	}
+	getSessionPath := "/api/platform.v1.IdentityService/GetSession"
+	if got := rawSecurity(getSessionPath); got != `[{},{"bearerAuth":[]},{"sessionCookie":[]}]` {
+		t.Fatalf("%s security = %q, want [{},{\"bearerAuth\":[]},{\"sessionCookie\":[]}]", getSessionPath, got)
+	}
+	sessionOnlyMethods := []string{"BeginTOTPSetup", "ConfirmTOTPSetup", "DisableTOTP", "ResetUserTOTP", "CreateAccessToken", "ListAccessTokens", "RevokeAccessToken", "ChangePassword", "Logout"}
+	anonAuthMethods := []string{"Login", "CompletePasswordReset", "VerifyLoginTOTP"}
+	for _, method := range append(append([]string{}, anonAuthMethods...), sessionOnlyMethods...) {
+		docPath := "/api/platform.v1.IdentityService/" + method
 		var operation struct {
 			Post struct {
 				Security []map[string][]string `json:"security"`
 			} `json:"post"`
 		}
-		if err := json.Unmarshal(document.Paths["/api/platform.v1.IdentityService/"+method], &operation); err != nil {
+		if err := json.Unmarshal(document.Paths[docPath], &operation); err != nil {
 			t.Fatal(err)
 		}
 		security := operation.Post.Security
 		if method == "Login" || method == "CompletePasswordReset" || method == "VerifyLoginTOTP" {
-			if len(security) != 0 {
-				t.Fatalf("%s security = %v", method, security)
+			if rawSecurity(docPath) != "[]" {
+				t.Fatalf("%s security = %s, want []", method, rawSecurity(docPath))
 			}
 			continue
 		}
@@ -410,16 +469,20 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 		}
 	}
 	identity := platformv1connect.NewIdentityServiceClient(b.client, b.base+"/api", b.csrf)
-	pat, err := identity.CreateAccessToken(context.Background(), connect.NewRequest(&platformv1.CreateAccessTokenRequest{Name: "openapi-contract", Scopes: []string{"workspace", "app", "platform"}}))
+	fullPAT, err := identity.CreateAccessToken(context.Background(), connect.NewRequest(&platformv1.CreateAccessTokenRequest{Name: "openapi-contract-full", Scopes: []string{"workspace", "app", "app:secret", "platform"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lowPAT, err := identity.CreateAccessToken(context.Background(), connect.NewRequest(&platformv1.CreateAccessTokenRequest{Name: "openapi-contract-low", Scopes: []string{"workspace:read"}}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	jar, _ := cookiejar.New(nil)
 	anonymous := &http.Client{Jar: jar}
 	anonymousCSRF := v040CSRFToken(t, anonymous, b.base)
-	requestRPC := func(path string, client *http.Client, bearer bool) int {
+	requestRPC := func(docPath string, client *http.Client, bearerToken string) int {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, b.base+path, strings.NewReader(`{}`))
+		req, err := http.NewRequest(http.MethodPost, serverURL+docPath, strings.NewReader(`{}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,8 +492,8 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 			csrf = anonymousCSRF
 		}
 		req.Header.Set("X-CSRF-Token", csrf)
-		if bearer {
-			req.Header.Set("Authorization", "Bearer "+pat.Msg.Plaintext)
+		if bearerToken != "" {
+			req.Header.Set("Authorization", "Bearer "+bearerToken)
 		}
 		resp, err := client.Do(req)
 		if err != nil {
@@ -439,20 +502,28 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 		defer resp.Body.Close()
 		return resp.StatusCode
 	}
-	for _, method := range []string{"Login", "CompletePasswordReset", "VerifyLoginTOTP"} {
-		path := "/api/platform.v1.IdentityService/" + method
-		if status := requestRPC(path, anonymous, false); status == http.StatusForbidden || status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
-			t.Errorf("anonymous %s: %d", path, status)
+	// Anonymous 200 for GetSession and ListPublicOIDCProviders.
+	for _, docPath := range []string{getSessionPath, publicOIDCPath} {
+		if status := requestRPC(docPath, anonymous, ""); status != http.StatusOK {
+			t.Errorf("anonymous %s: got %d, want 200", docPath, status)
 		}
 	}
-	for _, method := range []string{"BeginTOTPSetup", "ConfirmTOTPSetup", "DisableTOTP", "ResetUserTOTP", "CreateAccessToken", "ListAccessTokens", "RevokeAccessToken", "ChangePassword", "Logout"} {
-		path := "/api/platform.v1.IdentityService/" + method
-		if status := requestRPC(path, anonymous, true); status != http.StatusForbidden {
-			t.Errorf("bearer %s: %d", path, status)
+	// Anonymous Login / VerifyLoginTOTP / CompletePasswordReset must be reachable.
+	for _, method := range anonAuthMethods {
+		docPath := "/api/platform.v1.IdentityService/" + method
+		if status := requestRPC(docPath, anonymous, ""); status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusInternalServerError {
+			t.Errorf("anonymous %s: %d", docPath, status)
+		}
+	}
+	// All 9 session-only RPCs reject Bearer with 403.
+	for _, method := range sessionOnlyMethods {
+		docPath := "/api/platform.v1.IdentityService/" + method
+		if status := requestRPC(docPath, anonymous, fullPAT.Msg.Plaintext); status != http.StatusForbidden {
+			t.Errorf("bearer %s: got %d, want 403", docPath, status)
 		}
 	}
 	const sessionPath = "/api/platform.v1.IdentityService/ListAccessTokens"
-	if status := requestRPC(sessionPath, b.client, false); status != http.StatusOK {
+	if status := requestRPC(sessionPath, b.client, ""); status != http.StatusOK {
 		t.Errorf("cookie %s: %d", sessionPath, status)
 	}
 	const sharedPath = "/api/platform.v1.WorkspaceService/ListWorkspaces"
@@ -472,29 +543,112 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		client *http.Client
-		bearer bool
-	}{{b.client, false}, {anonymous, true}} {
-		if status := requestRPC(sharedPath, tc.client, tc.bearer); status != http.StatusOK {
-			t.Errorf("shared auth bearer=%v: %d", tc.bearer, status)
+		token  string
+	}{{b.client, ""}, {anonymous, fullPAT.Msg.Plaintext}} {
+		if status := requestRPC(sharedPath, tc.client, tc.token); status != http.StatusOK {
+			t.Errorf("shared auth bearer=%v: %d", tc.token != "", status)
 		}
 	}
-	backupURL := strings.NewReplacer("{workspace}", b.ws, "{app}", b.app, "{deployment}", "missing", "{backup}", "missing").Replace(backupPath)
-	backupResponse, err := b.client.Get(b.base + backupURL)
+	// Discriminative dual-auth matrix across upload, backup download, terminal WS, and tunnel WS.
+	doRoute := func(method, docPath, bodyContent string, client *http.Client, bearerToken string) int {
+		t.Helper()
+		var bodyReader io.Reader
+		if bodyContent != "" {
+			bodyReader = strings.NewReader(bodyContent)
+		}
+		req, err := http.NewRequest(method, serverURL+docPath, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if method == http.MethodPut {
+			req.Header.Set("Content-Type", "application/gzip")
+		}
+		csrf := b.csrfToken
+		if client == anonymous {
+			csrf = anonymousCSRF
+		}
+		req.Header.Set("X-CSRF-Token", csrf)
+		if bearerToken != "" {
+			req.Header.Set("Authorization", "Bearer "+bearerToken)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	assertReachesHandler := func(label string, status int) {
+		t.Helper()
+		switch status {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed:
+			t.Errorf("%s: got %d, expected handler status (not 401/403/404/405)", label, status)
+		}
+	}
+	// Seed a source upload per credential and a runtime deployment target so
+	// full-scope Bearer and Cookie requests pass auth/scope and reach the real
+	// handlers with discriminative non-401/403/404/405 status codes.
+	sourcesClient := platformv1connect.NewSourceServiceClient(b.client, b.base+"/api", b.csrf)
+	uploadPayload := "not-gzip"
+	uploadDigest := sha256.Sum256([]byte(uploadPayload))
+	uploadSHA := hex.EncodeToString(uploadDigest[:])
+	bearerUpload, err := sourcesClient.CreateSourceUpload(context.Background(), connect.NewRequest(&platformv1.CreateSourceUploadRequest{WorkspaceId: b.ws, ApplicationId: b.app, Size: int64(len(uploadPayload)), Sha256: uploadSHA}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	backupResponse.Body.Close()
-	if backupResponse.StatusCode == http.StatusMethodNotAllowed {
-		t.Fatalf("backup route: %d", backupResponse.StatusCode)
-	}
-	tunnelURL := "/ws/workspaces/" + b.ws + "/apps/" + b.app + "/tunnel?port=5432&deployment=default&env=default&environment_id=missing"
-	tunnelResponse, err := b.client.Get(b.base + tunnelURL)
+	cookieUpload, err := sourcesClient.CreateSourceUpload(context.Background(), connect.NewRequest(&platformv1.CreateSourceUploadRequest{WorkspaceId: b.ws, ApplicationId: b.app, Size: int64(len(uploadPayload)), Sha256: uploadSHA}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tunnelResponse.Body.Close()
-	if tunnelResponse.StatusCode == http.StatusMethodNotAllowed {
-		t.Fatalf("tunnel route: %d", tunnelResponse.StatusCode)
+	contractCluster, err := b.product.Inventory.CreateCluster(context.Background(), b.admin, inventory.ClusterInput{Name: "contract-cluster", WorkerID: "contract-worker", Capacity: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contractEnvID string
+	if err := b.product.DB.Raw(`INSERT INTO environments (slug, name, is_default, build_cluster_id, registry_id, base_domain, sort_order) VALUES ('contract', 'contract', false, ?, 1, 'contract.example.com', 99) RETURNING id`, contractCluster.ID).Scan(&contractEnvID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := b.product.DB.Exec(`INSERT INTO application_environments (workspace_id, application_id, environment_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, b.ws, b.app, contractEnvID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := b.product.DB.Exec(`INSERT INTO application_deployments (workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix) VALUES (?, ?, ?, ?, 'default', 'Default', 'cc0001') ON CONFLICT DO NOTHING`, b.ws, b.app, contractEnvID, contractCluster.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := b.product.DB.Exec(`INSERT INTO application_runtime_states (workspace_id, application_id, environment_id, deployment_id, deployment_name, cluster_id, worker_id, cluster_uid, policy_revision, runtime_type, default_domain, desired_state, observed_state) VALUES (?, ?, ?, (SELECT id FROM application_deployments WHERE application_id=? AND environment_id=? AND slug='default' ORDER BY id LIMIT 1), 'default', ?, 'contract-worker', 'uid-contract', 1, 'HTTP', 'contract.apps.example.com', 'RUN', 'RUNNING') ON CONFLICT (deployment_id) DO NOTHING`, b.ws, b.app, contractEnvID, b.app, contractEnvID, contractCluster.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Build concrete paths from the OpenAPI path templates.
+	uploadBearerConcrete := strings.NewReplacer("{workspace}", b.ws, "{app}", b.app, "{upload}", bearerUpload.Msg.Upload.Id).Replace(uploadPath)
+	uploadCookieConcrete := strings.NewReplacer("{workspace}", b.ws, "{app}", b.app, "{upload}", cookieUpload.Msg.Upload.Id).Replace(uploadPath)
+	backupConcrete := strings.NewReplacer("{workspace}", b.ws, "{app}", b.app, "{deployment}", "invalid-id", "{backup}", "invalid-id").Replace(backupPath)
+	terminalConcrete := strings.NewReplacer("{workspace}", b.ws, "{app}", b.app).Replace(terminalPath) + "?env=contract&deployment=default"
+	tunnelConcrete := strings.NewReplacer("{workspace}", b.ws, "{app}", b.app).Replace(tunnelPath) + "?port=5432&env=contract&deployment=default"
+	matrix := []struct {
+		name       string
+		method     string
+		bearerPath string
+		cookiePath string
+		body       string
+	}{
+		{"upload", http.MethodPut, uploadBearerConcrete, uploadCookieConcrete, "not-gzip"},
+		{"backup-download", http.MethodGet, backupConcrete, backupConcrete, ""},
+		{"terminal-ws", http.MethodGet, terminalConcrete, terminalConcrete, ""},
+		{"tunnel-ws", http.MethodGet, tunnelConcrete, tunnelConcrete, ""},
+	}
+	for _, tc := range matrix {
+		if status := doRoute(tc.method, tc.bearerPath, tc.body, anonymous, ""); status != http.StatusUnauthorized {
+			t.Errorf("%s anonymous: got %d, want 401", tc.name, status)
+		}
+		if status := doRoute(tc.method, tc.bearerPath, tc.body, anonymous, lowPAT.Msg.Plaintext); status != http.StatusForbidden {
+			t.Errorf("%s low-scope bearer: got %d, want 403", tc.name, status)
+		}
+		bearerStatus := doRoute(tc.method, tc.bearerPath, tc.body, anonymous, fullPAT.Msg.Plaintext)
+		assertReachesHandler(tc.name+" full-scope bearer", bearerStatus)
+		cookieStatus := doRoute(tc.method, tc.cookiePath, tc.body, b.client, "")
+		assertReachesHandler(tc.name+" cookie", cookieStatus)
+		if bearerStatus != cookieStatus {
+			t.Errorf("%s: bearer status %d != cookie status %d", tc.name, bearerStatus, cookieStatus)
+		}
 	}
 	// 条件请求：If-None-Match 命中 ETag → 304。
 	request, _ := http.NewRequest(http.MethodGet, b.base+"/api/openapi.json", nil)
@@ -524,6 +678,71 @@ func TestV040OpenAPIDocumentWiring(t *testing.T) {
 	if head.StatusCode != http.StatusOK || head.Header.Get("ETag") == "" {
 		t.Fatalf("HEAD /api/openapi.json = %d etag=%q", head.StatusCode, head.Header.Get("ETag"))
 	}
+}
+
+// —— 1b. VictoriaLogs / VictoriaMetrics 部分配置独立回退 ——
+
+func TestV040VictoriaPartialURLFallback(t *testing.T) {
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(stub.Close)
+
+	t.Run("only metrics URL falls back logs to memory", func(t *testing.T) {
+		b := openV040Bootstrap(t, false, func(cfg *Config) {
+			cfg.VictoriaMetricsURL = stub.URL
+			cfg.VictoriaLogsURL = ""
+		})
+		// Insert a minimal build row so ReadBuildLogs reaches logStore instead of stopping at not_found.
+		var buildID string
+		if err := b.product.DB.Raw(`
+			INSERT INTO builds (
+				workspace_id, application_id, actor_id, actor_auth_version,
+				source_type, git_repo_url, config_revision, config_snapshot,
+				policy_revision, registry_id, repository, platform,
+				state, deadline_at
+			)
+			VALUES (?, ?, ?, ?, 'GIT', 'https://example.com/repo.git', 0, '{}'::jsonb, 1, 1, 'registry.example/app', 'linux/amd64', 'FAILED', now() + interval '10 minutes')
+			RETURNING id
+		`, b.ws, b.app, b.admin.UserID, b.admin.AuthVersion).Scan(&buildID).Error; err != nil {
+			t.Fatalf("insert build fixture: %v", err)
+		}
+		builds := platformv1connect.NewBuildServiceClient(b.client, b.base+"/api", b.csrf)
+		if _, err := builds.ReadBuildLogs(context.Background(), connect.NewRequest(&platformv1.ReadBuildLogsRequest{
+			WorkspaceId:   b.ws,
+			ApplicationId: b.app,
+			BuildId:       buildID,
+		})); err != nil {
+			t.Fatalf("ReadBuildLogs failed with partial VictoriaMetricsURL: %v", err)
+		}
+	})
+
+	t.Run("only logs URL falls back metrics and node metrics to memory", func(t *testing.T) {
+		b := openV040Bootstrap(t, false, func(cfg *Config) {
+			cfg.VictoriaLogsURL = stub.URL
+			cfg.VictoriaMetricsURL = ""
+		})
+		inv := platformv1connect.NewInventoryServiceClient(b.client, b.base+"/api", b.csrf)
+		cluster, err := b.product.Inventory.CreateCluster(context.Background(), b.admin, inventory.ClusterInput{
+			Name:     "partial-vm-cluster",
+			WorkerID: "partial-vm-worker",
+			Capacity: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := inv.GetClusterNodeMetrics(context.Background(), connect.NewRequest(&platformv1.GetClusterNodeMetricsRequest{
+			ClusterId:   cluster.ID,
+			MachineName: "node-1",
+			Window:      "1h",
+		}))
+		if err != nil {
+			t.Fatalf("GetClusterNodeMetrics failed with partial VictoriaLogsURL: %v", err)
+		}
+		if resp.Msg == nil {
+			t.Fatal("nil GetClusterNodeMetrics response")
+		}
+	})
 }
 
 // —— 2. 空间归档的事务性清理 ——
