@@ -314,7 +314,20 @@ func deploymentFingerprint(action string, in any, target string) string {
 // store inside the caller's transaction: the same payload replays the stored
 // operation, a different payload is a conflict.
 func existing(tx *gorm.DB, ws, app, actor, idempAction, key, hash string) (Result, bool, error) {
-	resultID, found, err := store.LookupIdempotencyKey(tx, ws, actor, idempAction, key, hash)
+	return existingWithLookup(tx, ws, app, actor, idempAction, key, hash, store.LookupIdempotencyKey)
+}
+
+// existingReadOnly resolves an idempotency key without deleting expired rows
+// so read-only phases leave zero writes behind.
+func existingReadOnly(tx *gorm.DB, ws, app, actor, idempAction, key, hash string) (Result, bool, error) {
+	return existingWithLookup(tx, ws, app, actor, idempAction, key, hash, store.LookupIdempotencyKeyReadOnly)
+}
+
+func existingWithLookup(
+	tx *gorm.DB, ws, app, actor, idempAction, key, hash string,
+	lookup func(*gorm.DB, string, string, string, string, string) (string, bool, error),
+) (Result, bool, error) {
+	resultID, found, err := lookup(tx, ws, actor, idempAction, key, hash)
 	if err != nil {
 		if errors.Is(err, store.ErrIdempotencyConflict) {
 			return Result{}, true, authorization.ErrConflict
@@ -338,12 +351,24 @@ func existing(tx *gorm.DB, ws, app, actor, idempAction, key, hash string) (Resul
 
 // resolveIdempotentConflict 复查共享幂等键，避免把并发重复提交误判为状态冲突。
 func resolveIdempotentConflict(tx *gorm.DB, ws, app, actor, idempAction, key, hash string, conflictErr error) (Result, bool, error) {
+	return resolveIdempotentConflictWithLookup(tx, ws, app, actor, idempAction, key, hash, conflictErr, existing)
+}
+
+// resolveIdempotentConflictReadOnly 复查共享幂等键但不删除过期记录，保持只读阶段零写入。
+func resolveIdempotentConflictReadOnly(tx *gorm.DB, ws, app, actor, idempAction, key, hash string, conflictErr error) (Result, bool, error) {
+	return resolveIdempotentConflictWithLookup(tx, ws, app, actor, idempAction, key, hash, conflictErr, existingReadOnly)
+}
+
+func resolveIdempotentConflictWithLookup(
+	tx *gorm.DB, ws, app, actor, idempAction, key, hash string, conflictErr error,
+	lookup func(*gorm.DB, string, string, string, string, string, string) (Result, bool, error),
+) (Result, bool, error) {
 	if !errors.Is(conflictErr, authorization.ErrConflict) {
 		return Result{}, false, conflictErr
 	}
 	// READ COMMITTED 下同幂等键的并发请求可能在 existing 与状态校验之间提交，
 	// 复查一次幂等记录，避免将并发重复提交误判为状态冲突。
-	if dupResult, found, dupErr := existing(tx, ws, app, actor, idempAction, key, hash); dupErr != nil {
+	if dupResult, found, dupErr := lookup(tx, ws, app, actor, idempAction, key, hash); dupErr != nil {
 		return Result{}, false, dupErr
 	} else if found {
 		return dupResult, true, nil
@@ -412,13 +437,13 @@ func (s *Service) create(ctx context.Context, p authorization.Principal, ws, app
 		}
 		resolvedID = slot.ID
 		idempAction := idempotencyAction(action, slot.ID)
-		result, duplicate, err = existing(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash)
+		result, duplicate, err = existingReadOnly(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash)
 		if err != nil || duplicate {
 			return err
 		}
 		selected, snapshot, _, err = s.prepareRelease(tx, ws, app, env, deploy, &in, target)
 		if err != nil {
-			result, duplicate, err = resolveIdempotentConflict(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash, err)
+			result, duplicate, err = resolveIdempotentConflictReadOnly(tx, ws, app, current.UserID, idempAction, in.IdempotencyKey, hash, err)
 		}
 		return err
 	}

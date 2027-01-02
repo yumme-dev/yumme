@@ -1561,3 +1561,249 @@ func TestSharedLayerExpansionAndStaticOversizeParity(t *testing.T) {
 		}
 	})
 }
+
+func TestFrozenCiphertextExpansionParityAcrossPreviewCreatePromote(t *testing.T) {
+	makeVars := func(ch string) []runtimeconfig.VariableInput {
+		val := strings.Repeat(ch, 60<<10)
+		vars := make([]runtimeconfig.VariableInput, 9)
+		for i := range vars {
+			vars[i] = runtimeconfig.VariableInput{Name: fmt.Sprintf("V%d", i+1), Value: val}
+		}
+		return vars
+	}
+	tableCounts := func(t *testing.T, db *gorm.DB) map[string]int64 {
+		t.Helper()
+		tables := []string{
+			"application_releases",
+			"application_domain_claims",
+			"application_runtime_states",
+			"deployment_operations",
+			"audit_events",
+			"idempotency_keys",
+		}
+		counts := make(map[string]int64, len(tables))
+		for _, table := range tables {
+			var n int64
+			if err := db.Table(table).Count(&n).Error; err != nil {
+				t.Fatalf("count %s: %v", table, err)
+			}
+			counts[table] = n
+		}
+		return counts
+	}
+
+	t.Run("double quotes exceed frozen ciphertext limit with zero writes", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		e.service.WithFrozenConfig(e.configs)
+
+		// Deploy a valid base release in default slot so PromoteDeployment can
+		// reach the target canary slot's frozen snapshot validation.
+		base := create(t, e, "quote-base-1")
+		finishHTTP(t, e, base)
+
+		var envID string
+		if err := e.db.Raw("SELECT id FROM environments WHERE is_default = TRUE").Scan(&envID).Error; err != nil || envID == "" {
+			t.Fatalf("resolve default env: %q %v", envID, err)
+		}
+		mustExec(t, e.db, `INSERT INTO application_deployments(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix, status) VALUES ('201', '301', ?, ?, 'canary', 'Canary', 'canq01', 'ACTIVE')`, envID, e.cluster.ID)
+
+		quoteCfg := runtimeconfig.DefaultInput()
+		quoteCfg.Confirmed = true
+		quoteCfg.Variables = makeVars(`"`)
+		canarySaved, _, err := e.configs.SaveForSlot(ctx, e.root, "201", "301", "", "canary", quoteCfg)
+		if err != nil {
+			t.Fatalf("save canary quote config: %v", err)
+		}
+		quoteCfg.ExpectedRevision = 1
+		defaultSaved, err := e.configs.Save(ctx, e.root, "201", "301", quoteCfg)
+		if err != nil {
+			t.Fatalf("save default quote config: %v", err)
+		}
+
+		before := tableCounts(t, e.db)
+		in := CreateInput{
+			ArtifactID:             e.artifact,
+			RuntimeConfigRevision:  defaultSaved.Revision,
+			ExpectedPolicyRevision: 1,
+			Expected:               expected(status(t, e), defaultSaved.Revision),
+			IdempotencyKey:         "quote-expand-create",
+		}
+		if _, err := e.service.Preview(ctx, e.root, "201", "301", in, ""); err == nil || !strings.Contains(err.Error(), "冻结变量快照超过数据库限制") {
+			t.Fatalf("expected Preview frozen ciphertext limit error, got %v", err)
+		}
+		if _, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in); err == nil || !strings.Contains(err.Error(), "冻结变量快照超过数据库限制") {
+			t.Fatalf("expected CreateDeployment frozen ciphertext limit error, got %v", err)
+		}
+		if _, err := e.service.PromoteDeployment(ctx, e.root, "201", "301", PromoteInput{
+			SourceDeploymentName:   "default",
+			TargetDeploymentName:   "canary",
+			RuntimeConfigRevision:  canarySaved.Revision,
+			ExpectedPolicyRevision: 1,
+			Expected:               Expected{ConfigRevision: canarySaved.Revision},
+			IdempotencyKey:         "quote-expand-promote",
+		}); err == nil || !strings.Contains(err.Error(), "冻结变量快照超过数据库限制") {
+			t.Fatalf("expected PromoteDeployment frozen ciphertext limit error, got %v", err)
+		}
+		after := tableCounts(t, e.db)
+		for table, want := range before {
+			if after[table] != want {
+				t.Fatalf("table %s changed rows on rejected quote-expansion calls: before=%d after=%d", table, want, after[table])
+			}
+		}
+	})
+
+	t.Run("ascii letters succeed in preview create and promote", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		e.service.WithFrozenConfig(e.configs)
+
+		letterCfg := runtimeconfig.DefaultInput()
+		letterCfg.Confirmed = true
+		letterCfg.ExpectedRevision = 1
+		letterCfg.Variables = makeVars("a")
+		saved, err := e.configs.Save(ctx, e.root, "201", "301", letterCfg)
+		if err != nil {
+			t.Fatalf("save default letter config: %v", err)
+		}
+		var envID string
+		if err := e.db.Raw("SELECT id FROM environments WHERE is_default = TRUE").Scan(&envID).Error; err != nil || envID == "" {
+			t.Fatalf("resolve default env: %q %v", envID, err)
+		}
+		mustExec(t, e.db, `INSERT INTO application_deployments(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix, status) VALUES ('201', '301', ?, ?, 'canary', 'Canary', 'cana01', 'ACTIVE')`, envID, e.cluster.ID)
+		letterCfg.ExpectedRevision = 0
+		canarySaved, _, err := e.configs.SaveForSlot(ctx, e.root, "201", "301", "", "canary", letterCfg)
+		if err != nil {
+			t.Fatalf("save canary letter config: %v", err)
+		}
+
+		in := CreateInput{
+			ArtifactID:             e.artifact,
+			RuntimeConfigRevision:  saved.Revision,
+			ExpectedPolicyRevision: 1,
+			Expected:               Expected{ConfigRevision: saved.Revision},
+			IdempotencyKey:         "letter-control-create",
+		}
+		if _, err := e.service.Preview(ctx, e.root, "201", "301", in, ""); err != nil {
+			t.Fatalf("Preview failed for letter control: %v", err)
+		}
+		r1, err := e.service.CreateDeployment(ctx, e.root, "201", "301", in)
+		if err != nil {
+			t.Fatalf("CreateDeployment failed for letter control: %v", err)
+		}
+		finishHTTP(t, e, r1)
+		if _, err := e.service.PromoteDeployment(ctx, e.root, "201", "301", PromoteInput{
+			SourceDeploymentName:   "default",
+			TargetDeploymentName:   "canary",
+			RuntimeConfigRevision:  canarySaved.Revision,
+			ExpectedPolicyRevision: 1,
+			Expected:               Expected{ConfigRevision: canarySaved.Revision},
+			IdempotencyKey:         "letter-control-promote",
+		}); err != nil {
+			t.Fatalf("PromoteDeployment failed for letter control: %v", err)
+		}
+	})
+}
+
+func TestPhase1ReadOnlyIdempotencyDoesNotDeleteExpiredKey(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.service.WithFrozenConfig(e.configs)
+
+	// Base serving release for promote + live replay verification.
+	base := create(t, e, "live-replay-deploy")
+	finishHTTP(t, e, base)
+
+	// Live non-expired idempotency key still replays identically.
+	replayed, err := e.service.CreateDeployment(ctx, e.root, "201", "301", createInput("live-replay-deploy"))
+	if err != nil {
+		t.Fatalf("expected live idempotency replay to succeed, got %v", err)
+	}
+	if replayed.Operation.ID != base.Operation.ID {
+		t.Fatalf("expected replayed op %q, got %q", base.Operation.ID, replayed.Operation.ID)
+	}
+
+	var envID, defaultSlotID string
+	if err := e.db.Raw("SELECT id FROM environments WHERE is_default = TRUE").Scan(&envID).Error; err != nil || envID == "" {
+		t.Fatalf("resolve default env: %q %v", envID, err)
+	}
+	if err := e.db.Raw("SELECT id FROM application_deployments WHERE workspace_id = '201' AND application_id = '301' AND environment_id = ? AND slug = 'default'", envID).Scan(&defaultSlotID).Error; err != nil || defaultSlotID == "" {
+		t.Fatalf("resolve default slot: %q %v", defaultSlotID, err)
+	}
+	mustExec(t, e.db, `INSERT INTO application_deployments(workspace_id, application_id, environment_id, cluster_id, slug, name, address_suffix, status) VALUES ('201', '301', ?, ?, 'canary', 'Canary', 'canexp', 'ACTIVE')`, envID, e.cluster.ID)
+	var canarySlotID string
+	if err := e.db.Raw("SELECT id FROM application_deployments WHERE workspace_id = '201' AND application_id = '301' AND environment_id = ? AND slug = 'canary'", envID).Scan(&canarySlotID).Error; err != nil || canarySlotID == "" {
+		t.Fatalf("resolve canary slot: %q %v", canarySlotID, err)
+	}
+	canaryCfg := runtimeconfig.DefaultInput()
+	canaryCfg.Confirmed = true
+	canarySaved, _, err := e.configs.SaveForSlot(ctx, e.root, "201", "301", "", "canary", canaryCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed expired idempotency_keys rows for both Deploy and Promote.
+	deployKey := "expired-deploy-phase1"
+	deployIn := CreateInput{
+		ArtifactID:             e.artifact,
+		RuntimeConfigRevision:  1,
+		ExpectedPolicyRevision: 1,
+		Expected:               expected(status(t, e), 1),
+		IdempotencyKey:         deployKey,
+	}
+	deployAction := idempotencyAction(Deploy, defaultSlotID)
+	if err := e.db.Create(&model.IdempotencyKey{
+		WorkspaceID: "201",
+		ActorID:     e.root.UserID,
+		Action:      deployAction,
+		Key:         deployKey,
+		Fingerprint: deploymentFingerprint(Deploy, deployIn, ""),
+		ResultID:    "99901",
+		CreatedAt:   time.Now().Add(-2 * time.Hour),
+		ExpiresAt:   time.Now().Add(-time.Hour),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	promoteKey := "expired-promote-phase1"
+	promoteIn := PromoteInput{
+		SourceDeploymentName:   "default",
+		TargetDeploymentName:   "canary",
+		RuntimeConfigRevision:  canarySaved.Revision,
+		ExpectedPolicyRevision: 1,
+		Expected:               Expected{ConfigRevision: canarySaved.Revision},
+		IdempotencyKey:         promoteKey,
+	}
+	promoteAction := idempotencyAction(Promote, canarySlotID)
+	if err := e.db.Create(&model.IdempotencyKey{
+		WorkspaceID: "201",
+		ActorID:     e.root.UserID,
+		Action:      promoteAction,
+		Key:         promoteKey,
+		Fingerprint: deploymentFingerprint(Promote, promoteIn, envID+":default->"+envID+":canary"),
+		ResultID:    "99902",
+		CreatedAt:   time.Now().Add(-2 * time.Hour),
+		ExpiresAt:   time.Now().Add(-time.Hour),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Fail Phase 2 artifact verification; Phase 1 must leave expired rows intact.
+	e.service.verifier = verifierFunc(func(context.Context, ArtifactSnapshot) error {
+		return ErrArtifactInvalid
+	})
+	if _, err := e.service.CreateDeployment(ctx, e.root, "201", "301", deployIn); !errors.Is(err, ErrArtifactInvalid) {
+		t.Fatalf("expected Phase 2 ErrArtifactInvalid on CreateDeployment, got %v", err)
+	}
+	if _, err := e.service.PromoteDeployment(ctx, e.root, "201", "301", promoteIn); !errors.Is(err, ErrArtifactInvalid) {
+		t.Fatalf("expected Phase 2 ErrArtifactInvalid on PromoteDeployment, got %v", err)
+	}
+
+	var deployExpiredCount, promoteExpiredCount int64
+	if err := e.db.Model(&model.IdempotencyKey{}).Where("action = ? AND \"key\" = ?", deployAction, deployKey).Count(&deployExpiredCount).Error; err != nil || deployExpiredCount != 1 {
+		t.Fatalf("Phase 1 CreateDeployment deleted expired idempotency row: count=%d err=%v", deployExpiredCount, err)
+	}
+	if err := e.db.Model(&model.IdempotencyKey{}).Where("action = ? AND \"key\" = ?", promoteAction, promoteKey).Count(&promoteExpiredCount).Error; err != nil || promoteExpiredCount != 1 {
+		t.Fatalf("Phase 1 PromoteDeployment deleted expired idempotency row: count=%d err=%v", promoteExpiredCount, err)
+	}
+}

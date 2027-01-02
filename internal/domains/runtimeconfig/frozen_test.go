@@ -642,23 +642,23 @@ func TestFreezeAndCopyEnforceFullDispatchPayloadBudget(t *testing.T) {
 	if err := db.Transaction(func(tx *gorm.DB) error { return s.CopyFrozenReleaseEnv(tx, "2", "3") }); err != nil {
 		t.Fatalf("expected valid CopyFrozenReleaseEnv to succeed: %v", err)
 	}
-	// Push revision 2 strictly below the cap only before huge domain list:
-	// fill a fresh release whose command+args+file+vars leave very little room,
-	// then give target a domain list that crosses MaxDispatchPayloadBytes.
+	// Push revision 3 strictly below the cap only before large valid HTTP
+	// domains: fill a fresh HTTP release whose command+args+file leave less
+	// room than 11 canonical DNS domains, then give target 11 valid domains
+	// that cross MaxDispatchPayloadBytes without hitting the non-HTTP rejection.
 	tight := runtimeconfig.DefaultInput()
-	tight.Type = runtimeconfig.TypeWorker
-	tight.Port = 0
-	tight.Probe = runtimeconfig.Probe{}
+	tight.Type = runtimeconfig.TypeHTTP
+	tight.Port = 8080
 	tight.Domains = nil
 	tight.ExtraPorts = nil
 	tight.Confirmed = true
 	tight.ExpectedRevision = 2
 	tight.Command = cmd
 	tight.Args = args
-	tight.PreDeployHook = &runtimeconfig.PreDeployHook{Command: cmd[:56], Args: args[:24], TimeoutSeconds: 300}
+	tight.PreDeployHook = &runtimeconfig.PreDeployHook{Command: cmd[:56], Args: args[:63], TimeoutSeconds: 300}
 	tight.Files = []runtimeconfig.FileInput{{Path: "/app/blob", Content: strings.Repeat("f", 800<<10)}}
 	if _, _, err := s.SaveForSlot(ctx, p, "201", "301", "", "default", tight); err != nil {
-		t.Fatalf("save tight config: %v", err)
+		t.Fatalf("save tight http config: %v", err)
 	}
 	insertRelease(t, db, "4", 3)
 	frozen4 := freezeRelease(t, s, db, "4", 3)
@@ -666,17 +666,26 @@ func TestFreezeAndCopyEnforceFullDispatchPayloadBudget(t *testing.T) {
 	if slack < 0 {
 		t.Fatalf("expected slack >= 0, got %d", slack)
 	}
-	hugeDomains := make([]string, 0, (slack/200)+20)
-	for i := 0; i < cap(hugeDomains); i++ {
-		hugeDomains = append(hugeDomains, fmt.Sprintf("d%d-%s.example.com", i, strings.Repeat("x", 180)))
+	// Each canonical domain is ~245 bytes (well within the 253-byte DNS limit),
+	// so 11 domains add ~2,783 bytes to EstimatedMaterializedDispatchBytes.
+	largeDomains := make([]string, runtimeconfig.MaxReleaseDomains)
+	for i := range largeDomains {
+		largeDomains[i] = fmt.Sprintf("d%02d-%s.%s.%s.example.com", i, strings.Repeat("a", 58), strings.Repeat("b", 58), strings.Repeat("c", 58))
 	}
-	domainsJSON, _ := json.Marshal(hugeDomains)
+	extraBytes := 0
+	for _, d := range largeDomains {
+		extraBytes += 8 + len(d)
+	}
+	if slack >= extraBytes {
+		t.Fatalf("expected slack %d < %d for 11 large HTTP domains", slack, extraBytes)
+	}
+	domainsJSON, _ := json.Marshal(largeDomains)
 	insertRelease(t, db, "5", 3)
 	if err := db.Exec("UPDATE application_releases SET domains = ?::jsonb WHERE id = '5'", string(domainsJSON)).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error { return s.CopyFrozenReleaseEnv(tx, "4", "5") }); !errors.Is(err, authorization.ErrInvalid) {
-		t.Fatalf("expected CopyFrozenReleaseEnv to reject oversize target domains: %v", err)
+	if err := db.Transaction(func(tx *gorm.DB) error { return s.CopyFrozenReleaseEnv(tx, "4", "5") }); err == nil || !strings.Contains(err.Error(), "部署下发载荷超过 3.5MiB 预算") {
+		t.Fatalf("expected CopyFrozenReleaseEnv budget error, got %v", err)
 	}
 }
 
@@ -774,5 +783,55 @@ func TestPreviewResolvedAndCopiedReleaseEnv(t *testing.T) {
 	}
 	if _, err := s.PreviewResolvedReleaseEnv(db, p, "201", "301", "", "default", 1, nil); !errors.Is(err, authorization.ErrInvalid) {
 		t.Fatalf("expected shared-layer Secret expansion rejection in preview, got %v", err)
+	}
+}
+
+func TestPreviewAndFreezeCiphertextExpansionParity(t *testing.T) {
+	s, db, p, _ := setupFrozen(t)
+	ctx := context.Background()
+	makeVars := func(ch string) []runtimeconfig.VariableInput {
+		val := strings.Repeat(ch, 60<<10)
+		vars := make([]runtimeconfig.VariableInput, 9)
+		for i := range vars {
+			vars[i] = runtimeconfig.VariableInput{Name: fmt.Sprintf("V%d", i+1), Value: val}
+		}
+		return vars
+	}
+
+	// Double-quote expansion: 9x60 KiB '"' expands through JSON escaping and
+	// Base64 past the 1,400,000-char frozen snapshot ciphertext cap.
+	quoteCfg := runtimeconfig.DefaultInput()
+	quoteCfg.Confirmed = true
+	quoteCfg.Variables = makeVars(`"`)
+	if _, _, err := s.SaveForSlot(ctx, p, "201", "301", "", "default", quoteCfg); err != nil {
+		t.Fatalf("save quote config: %v", err)
+	}
+	if _, err := s.PreviewResolvedReleaseEnv(db, p, "201", "301", "", "default", 1, nil); err == nil || !strings.Contains(err.Error(), "冻结变量快照超过数据库限制") {
+		t.Fatalf("expected PreviewResolvedReleaseEnv ciphertext limit error, got %v", err)
+	}
+	insertRelease(t, db, "1", 1)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := s.ResolveAndFreeze(tx, "1", "201", "301", "", "default", 1)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "冻结变量快照超过数据库限制") {
+		t.Fatalf("expected ResolveAndFreeze ciphertext limit error, got %v", err)
+	}
+
+	// Control group: 9x60 KiB 'a' stays well under the cap and succeeds.
+	letterCfg := runtimeconfig.DefaultInput()
+	letterCfg.Confirmed = true
+	letterCfg.ExpectedRevision = 1
+	letterCfg.Variables = makeVars("a")
+	if _, _, err := s.SaveForSlot(ctx, p, "201", "301", "", "default", letterCfg); err != nil {
+		t.Fatalf("save letter config: %v", err)
+	}
+	if _, err := s.PreviewResolvedReleaseEnv(db, p, "201", "301", "", "default", 2, nil); err != nil {
+		t.Fatalf("expected PreviewResolvedReleaseEnv to succeed for letter control: %v", err)
+	}
+	insertRelease(t, db, "2", 2)
+	freezeRelease(t, s, db, "2", 2)
+	if _, err := s.PreviewCopiedReleaseEnv(db, "2", nil); err != nil {
+		t.Fatalf("expected PreviewCopiedReleaseEnv to succeed for letter control: %v", err)
 	}
 }

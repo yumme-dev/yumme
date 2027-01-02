@@ -213,7 +213,8 @@ func (s *Service) PreviewResolvedReleaseEnv(tx *gorm.DB, p authorization.Princip
 	if err != nil {
 		return runtimeconfig.Materialized{}, err
 	}
-	materialized, _, _, _, err := s.resolveAndValidateMaterialized(tx, &p, true, workspaceID, applicationID, resolvedEnvID, slot, revision, domains)
+	materialized, _, _, _, plain, err := s.resolveAndValidateMaterialized(tx, &p, true, workspaceID, applicationID, resolvedEnvID, slot, revision, domains)
+	defer clear(plain)
 	return materialized, err
 }
 
@@ -252,13 +253,20 @@ func (s *Service) PreviewCopiedReleaseEnv(tx *gorm.DB, sourceReleaseID string, t
 	if err := runtimeconfig.ValidateMaterialized(materialized); err != nil {
 		return runtimeconfig.Materialized{}, invalid(err.Error())
 	}
+	cipherLen, err := s.box.EncryptedFieldLen(len(plain))
+	if err != nil {
+		return runtimeconfig.Materialized{}, err
+	}
+	if err := checkFrozenCiphertext(cipherLen); err != nil {
+		return runtimeconfig.Materialized{}, err
+	}
 	return materialized, nil
 }
 
-func (s *Service) resolveAndValidateMaterialized(tx *gorm.DB, principal *authorization.Principal, requireTargetSecretWrite bool, workspaceID, applicationID, resolvedEnvID, slot string, revision int64, domains []string) (runtimeconfig.Materialized, map[string]string, map[string]bool, []sharedvar.EnvRef, error) {
+func (s *Service) resolveAndValidateMaterialized(tx *gorm.DB, principal *authorization.Principal, requireTargetSecretWrite bool, workspaceID, applicationID, resolvedEnvID, slot string, revision int64, domains []string) (runtimeconfig.Materialized, map[string]string, map[string]bool, []sharedvar.EnvRef, []byte, error) {
 	materialized, err := s.MaterializeForDeploymentSlot(tx, workspaceID, applicationID, resolvedEnvID, slot, revision)
 	if err != nil {
-		return runtimeconfig.Materialized{}, nil, nil, nil, err
+		return runtimeconfig.Materialized{}, nil, nil, nil, nil, err
 	}
 	vars := materialized.Variables
 	if vars == nil {
@@ -276,12 +284,12 @@ func (s *Service) resolveAndValidateMaterialized(tx *gorm.DB, principal *authori
 			Principal: principal, RequireTargetSecretWrite: requireTargetSecretWrite,
 		})
 		if err != nil {
-			return runtimeconfig.Materialized{}, nil, nil, nil, err
+			return runtimeconfig.Materialized{}, nil, nil, nil, nil, err
 		}
 		// Freeze fails closed on unresolved references: the release must be
 		// exactly reproducible from its snapshot.
 		if len(resolved.Errors) > 0 {
-			return runtimeconfig.Materialized{}, nil, nil, nil, invalid("共享变量解析失败: " + strings.Join(resolved.Errors, "; "))
+			return runtimeconfig.Materialized{}, nil, nil, nil, nil, invalid("共享变量解析失败: " + strings.Join(resolved.Errors, "; "))
 		}
 		if resolved.Variables == nil {
 			resolved.Variables = map[string]string{}
@@ -315,12 +323,22 @@ func (s *Service) resolveAndValidateMaterialized(tx *gorm.DB, principal *authori
 		materialized.View.Domains = slices.Clone(domains)
 	}
 	if err := runtimeconfig.ValidateMaterialized(materialized); err != nil {
-		return runtimeconfig.Materialized{}, nil, nil, nil, invalid(err.Error())
+		return runtimeconfig.Materialized{}, nil, nil, nil, nil, invalid(err.Error())
 	}
 	if err := checkFrozenBudgets(vars, sensitive); err != nil {
-		return runtimeconfig.Materialized{}, nil, nil, nil, err
+		return runtimeconfig.Materialized{}, nil, nil, nil, nil, err
 	}
-	return materialized, vars, sensitive, envRefs, nil
+	plain := marshalFrozenPayload(vars, sensitive)
+	cipherLen, err := s.box.EncryptedFieldLen(len(plain))
+	if err != nil {
+		clear(plain)
+		return runtimeconfig.Materialized{}, nil, nil, nil, nil, err
+	}
+	if err := checkFrozenCiphertext(cipherLen); err != nil {
+		clear(plain)
+		return runtimeconfig.Materialized{}, nil, nil, nil, nil, err
+	}
+	return materialized, vars, sensitive, envRefs, plain, nil
 }
 
 func (s *Service) resolveAndFreeze(tx *gorm.DB, principal *authorization.Principal, requireTargetSecretWrite bool, releaseID string, workspaceID, applicationID, envID, deploymentSlug string, revision int64) (runtimeconfig.Materialized, error) {
@@ -357,7 +375,8 @@ func (s *Service) resolveAndFreeze(tx *gorm.DB, principal *authorization.Princip
 		return runtimeconfig.Materialized{}, fmt.Errorf("%w: 发布坐标与冻结请求不符", authorization.ErrConflict)
 	}
 
-	materialized, vars, sensitive, envRefs, err := s.resolveAndValidateMaterialized(tx, principal, requireTargetSecretWrite, workspaceID, applicationID, resolvedEnvID, slot, revision, releaseDomainsFromJSON(release.Domains))
+	materialized, vars, sensitive, envRefs, plain, err := s.resolveAndValidateMaterialized(tx, principal, requireTargetSecretWrite, workspaceID, applicationID, resolvedEnvID, slot, revision, releaseDomainsFromJSON(release.Domains))
+	defer clear(plain)
 	if err != nil {
 		return runtimeconfig.Materialized{}, err
 	}
@@ -382,7 +401,7 @@ func (s *Service) resolveAndFreeze(tx *gorm.DB, principal *authorization.Princip
 		}
 	}
 	refsJSON := mustRefsJSON(envRefs)
-	ciphertext, err := s.box.EncryptField(marshalFrozenPayload(vars, sensitive), releaseResolvedEnvIdentity(releaseIDInt64))
+	ciphertext, err := s.box.EncryptField(plain, releaseResolvedEnvIdentity(releaseIDInt64))
 	if err != nil {
 		return runtimeconfig.Materialized{}, err
 	}
@@ -442,6 +461,13 @@ func (s *Service) CopyFrozenReleaseEnv(tx *gorm.DB, sourceReleaseID, targetRelea
 	}
 	if err := runtimeconfig.ValidateMaterialized(materialized); err != nil {
 		return invalid(err.Error())
+	}
+	cipherLen, err := s.box.EncryptedFieldLen(len(plain))
+	if err != nil {
+		return err
+	}
+	if err := checkFrozenCiphertext(cipherLen); err != nil {
+		return err
 	}
 	ciphertext, err := s.box.EncryptField(plain, releaseResolvedEnvIdentity(parsed[1]))
 	if err != nil {

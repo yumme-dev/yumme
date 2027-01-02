@@ -89,6 +89,16 @@ func idempotencyBusinessKeyQuery(tx *gorm.DB, workspaceID, actorID, action, key 
 // the same transaction, so re-recording cannot collide with the unique
 // business key before the background prune job reaches the row.
 func LookupIdempotencyKey(tx *gorm.DB, workspaceID, actorID, action, key, fingerprint string) (string, bool, error) {
+	return lookupIdempotencyKey(tx, workspaceID, actorID, action, key, fingerprint, true)
+}
+
+// LookupIdempotencyKeyReadOnly resolves an idempotency key without deleting
+// expired rows, preserving zero-write behavior for read-only phases.
+func LookupIdempotencyKeyReadOnly(tx *gorm.DB, workspaceID, actorID, action, key, fingerprint string) (string, bool, error) {
+	return lookupIdempotencyKey(tx, workspaceID, actorID, action, key, fingerprint, false)
+}
+
+func lookupIdempotencyKey(tx *gorm.DB, workspaceID, actorID, action, key, fingerprint string, deleteExpired bool) (string, bool, error) {
 	if tx == nil {
 		return "", false, errors.New("idempotency lookup requires a transaction")
 	}
@@ -104,8 +114,10 @@ func LookupIdempotencyKey(tx *gorm.DB, workspaceID, actorID, action, key, finger
 		return "", false, err
 	}
 	if !row.ExpiresAt.After(time.Now()) {
-		if err := tx.Delete(&model.IdempotencyKey{}, row.ID).Error; err != nil {
-			return "", false, err
+		if deleteExpired {
+			if err := tx.Delete(&model.IdempotencyKey{}, row.ID).Error; err != nil {
+				return "", false, err
+			}
 		}
 		return "", false, nil
 	}
