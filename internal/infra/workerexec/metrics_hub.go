@@ -12,6 +12,7 @@ package workerexec
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yumme-dev/yumme/internal/infra/kube"
@@ -33,8 +34,18 @@ type NodeMetricsSource interface {
 	CollectNodes(ctx context.Context) ([]kube.NodeMetricSample, error)
 }
 
-// Compile-time check: the production collector satisfies both hub sources.
-var _ NodeMetricsSource = (*kube.MetricsCollector)(nil)
+// SystemMetricsSource abstracts single-pass scraping that yields both user
+// application pod samples and whitelisted system component pod samples from
+// the same kubelet HTTP responses.
+type SystemMetricsSource interface {
+	CollectWithSystem(ctx context.Context) ([]kube.MetricSample, []kube.SystemPodMetricSample, error)
+}
+
+// Compile-time check: the production collector satisfies all hub sources.
+var (
+	_ NodeMetricsSource   = (*kube.MetricsCollector)(nil)
+	_ SystemMetricsSource = (*kube.MetricsCollector)(nil)
+)
 
 // metricsHub is a single-flight TTL cache over one cluster scrape per observe
 // interval.
@@ -54,6 +65,13 @@ type metricsHub struct {
 	lastScrapeAt  time.Time
 	lastSuccessAt time.Time
 
+	// System component pod snapshot populated atomically from the same
+	// CollectWithSystem pass as snapshot above.
+	systemSource     SystemMetricsSource
+	systemSnapshot   map[types.UID]kube.SystemPodMetricSample
+	systemObservedAt time.Time
+	refreshing       atomic.Bool
+
 	// Node snapshot state mirrors the pod state above but is fully independent
 	// (own scrape mutex and freshness timestamp) so pod and node scrapes never
 	// starve or mask each other. nodeSource is nil when the constructed source
@@ -71,7 +89,8 @@ func newMetricsHub(metrics MetricsSource, interval time.Duration) *metricsHub {
 		interval = time.Second
 	}
 	nodeSource, _ := metrics.(NodeMetricsSource)
-	return &metricsHub{metrics: metrics, interval: interval, nodeSource: nodeSource}
+	systemSource, _ := metrics.(SystemMetricsSource)
+	return &metricsHub{metrics: metrics, interval: interval, nodeSource: nodeSource, systemSource: systemSource}
 }
 
 // isFreshLocked reports whether the cached snapshot (or cached failure) is
@@ -114,7 +133,16 @@ func (h *metricsHub) Latest(ctx context.Context) (map[types.UID]kube.MetricSampl
 	h.mu.Unlock()
 
 	now := time.Now().UTC()
-	samples, err := h.metrics.Collect(ctx)
+	var (
+		samples    []kube.MetricSample
+		sysSamples []kube.SystemPodMetricSample
+		err        error
+	)
+	if h.systemSource != nil {
+		samples, sysSamples, err = h.systemSource.CollectWithSystem(ctx)
+	} else {
+		samples, err = h.metrics.Collect(ctx)
+	}
 	h.mu.Lock()
 	h.lastScrapeAt = now
 	if err != nil {
@@ -135,8 +163,55 @@ func (h *metricsHub) Latest(ctx context.Context) (map[types.UID]kube.MetricSampl
 	h.observedAt = now
 	h.windowMillis = window
 	h.scrapeErr = nil
+	if h.systemSource != nil {
+		sysSnap := make(map[types.UID]kube.SystemPodMetricSample, len(sysSamples))
+		for _, sample := range sysSamples {
+			sysSnap[sample.PodUID] = sample
+		}
+		h.systemSnapshot = sysSnap
+		h.systemObservedAt = now
+	}
 	h.mu.Unlock()
 	return snapshot, now, window, nil
+}
+
+// CachedSystemSnapshot returns the latest cached system component pod metrics
+// snapshot without triggering a kubelet scrape. A nil hub yields (nil, zero).
+// Callers must treat the returned map as read-only.
+func (h *metricsHub) CachedSystemSnapshot() (map[types.UID]kube.SystemPodMetricSample, time.Time) {
+	if h == nil {
+		return nil, time.Time{}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.systemSnapshot, h.systemObservedAt
+}
+
+// RefreshAsync triggers a non-blocking single-flight Latest() refresh when the
+// cached snapshot is stale so heartbeats never block on kubelet scrapes even
+// on clusters with zero running user applications.
+func (h *metricsHub) RefreshAsync(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	fresh := h.isFreshLocked()
+	h.mu.Unlock()
+	if fresh {
+		return
+	}
+	if !h.refreshing.CompareAndSwap(false, true) {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		defer h.refreshing.Store(false)
+		refreshCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_, _, _, _ = h.Latest(refreshCtx)
+	}()
 }
 
 // CachedSnapshot returns the latest cached cluster metrics snapshot without

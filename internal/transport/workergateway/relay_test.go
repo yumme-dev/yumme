@@ -346,9 +346,18 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 	if ack, err := stream.Receive(); err != nil || ack.GetAck().GetState() != "VERIFIED" {
 		t.Fatalf("资格确认=%#v %v", ack, err)
 	}
+	relayReady, relayDesired := int32(1), int32(1)
+	relayCPU, relayMem, relayRx := int64(18), int64(32<<20), int64(128)
 	if err := stream.Send(&platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Heartbeat{Heartbeat: &platformv1.WorkerHeartbeat{ClusterNodeUid: pair.clusterUID, Os: "linux", Arch: "amd64",
-		ClusterMachines:  &platformv1.ClusterMachinesReport{Machines: []*platformv1.ClusterMachine{{Uid: "uid-node-1", Name: "node-1", Ready: true, CpuMillis: 4000, MemoryMib: 8000}}},
-		SystemComponents: &platformv1.SystemComponentsReport{Components: []*platformv1.SystemComponent{{Uid: "u1", Namespace: "kube-system", Name: "traefik", PodName: "traefik-1", Container: "traefik", Image: "traefik:v3", Phase: "Running", NodeName: "node-1", StartedAt: "2024-01-01T00:00:00Z"}}},
+		ClusterMachines: &platformv1.ClusterMachinesReport{Machines: []*platformv1.ClusterMachine{{Uid: "uid-node-1", Name: "node-1", Ready: true, CpuMillis: 4000, MemoryMib: 8000}}},
+		SystemComponents: &platformv1.SystemComponentsReport{Components: []*platformv1.SystemComponent{{
+			Uid: "u1", Namespace: "kube-system", Name: "traefik", PodName: "traefik-1", Container: "traefik",
+			Image: "traefik:v3", Phase: "Running", NodeName: "node-1", StartedAt: "2024-01-01T00:00:00Z",
+			WorkloadKind: "Deployment", WorkloadName: "traefik",
+			ReadyReplicas: &relayReady, DesiredReplicas: &relayDesired,
+			CpuUsageMilli: &relayCPU, MemoryWorkingSetBytes: &relayMem, NetworkRxBytesPerSec: &relayRx,
+			MetricsCollectedAt: "2026-12-12T16:00:00Z",
+		}}},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +373,18 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 	})
 	waitUntil(t, func() bool {
 		value, observed := pair.b.gateway.SystemComponents(pair.clusterID)
-		return value != nil && len(value.GetComponents()) == 1 && value.GetComponents()[0].GetPodName() == "traefik-1" && !observed.IsZero()
+		if value == nil || len(value.GetComponents()) != 1 || observed.IsZero() {
+			return false
+		}
+		comp := value.GetComponents()[0]
+		return comp.GetPodName() == "traefik-1" &&
+			comp.GetWorkloadKind() == "Deployment" &&
+			comp.GetReadyReplicas() == 1 &&
+			comp.GetDesiredReplicas() == 1 &&
+			comp.GetCpuUsageMilli() == 18 &&
+			comp.GetMemoryWorkingSetBytes() == 32<<20 &&
+			comp.GetNetworkRxBytesPerSec() == 128 &&
+			comp.DiskReadBytesPerSec == nil
 	})
 
 	// From here on the fake worker answers control-plane requests.

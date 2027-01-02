@@ -14,10 +14,13 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../components/ui/tooltip";
 import { DataTable, Empty, Notice, QueryState } from "../components/console-kit";
 import { RelativeTime } from "../components/relative-time";
+import { formatBytesPerSec } from "../components/runtime-metrics";
 import { TableSkeleton } from "../components/skeletons";
 import { StatusBadge } from "../components/status-badge";
+import { formatBytes } from "../lib/format";
 import type { StatusTone } from "../lib/status";
 import { errorMessage, platform } from "../lib/platform";
 import { invalidateMethods, useRPC } from "../lib/queries";
@@ -49,8 +52,238 @@ function shortImageTag(image: string): string {
 function componentStatusMeta(item: SystemComponent): { label: string; tone: StatusTone } {
   if (item.phase === "Succeeded") return { label: "已完成", tone: "neutral" };
   if (item.ready && item.phase === "Running") return { label: "就绪", tone: "success" };
-  if (item.phase === "Running" || item.phase === "Pending") return { label: item.phase === "Pending" ? "启动中" : "未就绪", tone: "warning" };
+  if (item.phase === "Running" || item.phase === "Pending" || item.phase.startsWith("Init:")) {
+    return { label: item.phase === "Pending" || item.phase.startsWith("Init:") ? "启动中" : "未就绪", tone: "warning" };
+  }
   return { label: item.phase || "异常", tone: "danger" };
+}
+
+const KIB = 1024;
+const MIB = 1024 * KIB;
+const GIB = 1024 * MIB;
+
+export function formatCompactCpuMilli(value: bigint | undefined): string {
+  if (value === undefined) return "—";
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return "—";
+  if (n < 1000) return `${Math.round(n)}m`;
+  return `${(n / 1000).toFixed(2)} 核`;
+}
+
+export function formatCompactMemoryBytes(value: bigint | undefined): string {
+  if (value === undefined) return "—";
+  const b = Number(value);
+  if (!Number.isFinite(b) || b < 0) return "—";
+  if (b < KIB) return `${Math.round(b)} B`;
+  if (b < MIB) return `${Math.round(b / KIB)} KiB`;
+  if (b < GIB) return `${(b / MIB).toFixed(b >= 100 * MIB ? 0 : 1)} MiB`;
+  return `${(b / GIB).toFixed(2)} GiB`;
+}
+
+export function formatCompactRate(value: bigint | undefined): string {
+  if (value === undefined) return "—";
+  const b = Number(value);
+  if (!Number.isFinite(b) || b < 0) return "—";
+  if (b < KIB) return `${Math.round(b)}B`;
+  if (b < MIB) return `${(b / KIB).toFixed(b >= 100 * KIB ? 0 : 1)}K`;
+  if (b < GIB) return `${(b / MIB).toFixed(b >= 100 * MIB ? 0 : 1)}M`;
+  return `${(b / GIB).toFixed(1)}G`;
+}
+
+export type SystemComponentGroup = {
+  key: string;
+  namespace: string;
+  name: string;
+  workloadKind: string;
+  workloadName: string;
+  image: string;
+  pods: SystemComponent[];
+  representativePod: SystemComponent;
+  status: { label: string; tone: StatusTone };
+  allSucceeded: boolean;
+  restarts: number;
+  readyReplicas?: number;
+  desiredReplicas?: number;
+  cpuUsageMilli?: bigint;
+  cpuSampledCount: number;
+  memoryWorkingSetBytes?: bigint;
+  memorySampledCount: number;
+  networkRxBytesPerSec?: bigint;
+  networkTxBytesPerSec?: bigint;
+  networkSampledCount: number;
+  diskReadBytesPerSec?: bigint;
+  diskWriteBytesPerSec?: bigint;
+  diskSampledCount: number;
+  runningPodCount: number;
+  metricsCollectedAt: string;
+  uniqueNodes: string[];
+};
+
+function isTerminalPhase(phase: string): boolean {
+  return phase === "Succeeded" || phase === "Failed";
+}
+
+function sumOptionalBigInt(values: Array<bigint | undefined>): { sum?: bigint; count: number } {
+  let total = 0n;
+  let count = 0;
+  for (const val of values) {
+    if (val === undefined) continue;
+    total += val;
+    count += 1;
+  }
+  return count > 0 ? { sum: total, count } : { count: 0 };
+}
+
+function latestTimestamp(values: string[]): string {
+  let best = "";
+  let bestMs = -Infinity;
+  for (const raw of values) {
+    if (!raw) continue;
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms) && ms > bestMs) {
+      bestMs = ms;
+      best = raw;
+    }
+  }
+  return best;
+}
+
+export function groupSystemComponents(components: readonly SystemComponent[]): SystemComponentGroup[] {
+  const buckets = new Map<string, SystemComponent[]>();
+  const order: string[] = [];
+  for (const comp of components) {
+    const key = `${comp.namespace}/${comp.workloadKind || "Pod"}/${comp.workloadName || comp.name}`;
+    let list = buckets.get(key);
+    if (!list) {
+      list = [];
+      buckets.set(key, list);
+      order.push(key);
+    }
+    list.push(comp);
+  }
+
+  return order.map((key) => {
+    const pods = [...(buckets.get(key) ?? [])].sort((a, b) => a.podName.localeCompare(b.podName));
+    const rep = pods[0]!;
+    const allSucceeded = pods.every((p) => p.phase === "Succeeded");
+    const restarts = pods.reduce((acc, p) => acc + p.restarts, 0);
+    const readyReplicas = pods.find((p) => p.readyReplicas !== undefined)?.readyReplicas;
+    const desiredReplicas = pods.find((p) => p.desiredReplicas !== undefined)?.desiredReplicas;
+    const workloadKind = pods.find((p) => p.workloadKind)?.workloadKind ?? "";
+    const workloadName = pods.find((p) => p.workloadName)?.workloadName ?? "";
+
+    const hasProblemPod = pods.some(
+      (p) => !isTerminalPhase(p.phase) && p.phase !== "Pending" && !p.phase.startsWith("Init:") && (!p.ready || p.phase !== "Running"),
+    );
+    const hasPendingPod = pods.some((p) => p.phase === "Pending" || p.phase.startsWith("Init:"));
+    let status: { label: string; tone: StatusTone };
+    if (allSucceeded) {
+      status = { label: "已完成", tone: "neutral" };
+    } else if (desiredReplicas !== undefined && readyReplicas !== undefined) {
+      if (readyReplicas >= desiredReplicas && desiredReplicas > 0 && !hasProblemPod) {
+        status = { label: "就绪", tone: "success" };
+      } else if (readyReplicas > 0 && readyReplicas < desiredReplicas) {
+        status = { label: "部分就绪", tone: "warning" };
+      } else if (readyReplicas === 0 && hasPendingPod) {
+        status = { label: "启动中", tone: "warning" };
+      } else {
+        status = { label: "异常", tone: "danger" };
+      }
+    } else {
+      if (pods.every((p) => p.ready && p.phase === "Running")) {
+        status = { label: "就绪", tone: "success" };
+      } else if (hasPendingPod) {
+        status = { label: "启动中", tone: "warning" };
+      } else if (pods.some((p) => p.phase === "Running")) {
+        status = { label: "未就绪", tone: "warning" };
+      } else {
+        status = { label: rep.phase || "异常", tone: "danger" };
+      }
+    }
+
+    const activePods = pods.filter((p) => !isTerminalPhase(p.phase));
+    const cpuAgg = sumOptionalBigInt(activePods.map((p) => p.cpuUsageMilli));
+    const memAgg = sumOptionalBigInt(activePods.map((p) => p.memoryWorkingSetBytes));
+    const rxAgg = sumOptionalBigInt(activePods.map((p) => p.networkRxBytesPerSec));
+    const txAgg = sumOptionalBigInt(activePods.map((p) => p.networkTxBytesPerSec));
+    const diskReadAgg = sumOptionalBigInt(activePods.map((p) => p.diskReadBytesPerSec));
+    const diskWriteAgg = sumOptionalBigInt(activePods.map((p) => p.diskWriteBytesPerSec));
+
+    const netSampled = activePods.filter(
+      (p) => p.networkRxBytesPerSec !== undefined || p.networkTxBytesPerSec !== undefined,
+    ).length;
+    const diskSampled = activePods.filter(
+      (p) => p.diskReadBytesPerSec !== undefined || p.diskWriteBytesPerSec !== undefined,
+    ).length;
+
+    const uniqueNodes: string[] = [];
+    for (const p of pods) {
+      if (p.nodeName && !uniqueNodes.includes(p.nodeName)) {
+        uniqueNodes.push(p.nodeName);
+      }
+    }
+
+    return {
+      key,
+      namespace: rep.namespace,
+      name: rep.name,
+      workloadKind,
+      workloadName,
+      image: rep.image,
+      pods,
+      representativePod: rep,
+      status,
+      allSucceeded,
+      restarts,
+      readyReplicas,
+      desiredReplicas,
+      cpuUsageMilli: cpuAgg.sum,
+      cpuSampledCount: cpuAgg.count,
+      memoryWorkingSetBytes: memAgg.sum,
+      memorySampledCount: memAgg.count,
+      networkRxBytesPerSec: rxAgg.sum,
+      networkTxBytesPerSec: txAgg.sum,
+      networkSampledCount: netSampled,
+      diskReadBytesPerSec: diskReadAgg.sum,
+      diskWriteBytesPerSec: diskWriteAgg.sum,
+      diskSampledCount: diskSampled,
+      runningPodCount: activePods.length,
+      metricsCollectedAt: latestTimestamp(activePods.map((p) => p.metricsCollectedAt)),
+      uniqueNodes,
+    };
+  });
+}
+
+function defaultLogPod(group: SystemComponentGroup): SystemComponent {
+  const abnormal = group.pods.find((p) => !isTerminalPhase(p.phase) && (!p.ready || p.phase !== "Running"));
+  if (abnormal) return abnormal;
+  const byNewest = [...group.pods].sort((a, b) => {
+    const ta = a.startedAt ? Date.parse(a.startedAt) : 0;
+    const tb = b.startedAt ? Date.parse(b.startedAt) : 0;
+    if (ta !== tb) return tb - ta;
+    return a.podName.localeCompare(b.podName);
+  });
+  return byNewest[0] ?? group.representativePod;
+}
+
+function nodeLabel(group: SystemComponentGroup): string {
+  if (group.uniqueNodes.length === 0) return "—";
+  if (group.uniqueNodes.length === 1) return group.uniqueNodes[0]!;
+  return `${group.uniqueNodes[0]} +${group.uniqueNodes.length - 1}`;
+}
+
+function formatCompactNetworkLine(group: SystemComponentGroup): string {
+  if (group.networkRxBytesPerSec === undefined && group.networkTxBytesPerSec === undefined) return "—";
+  const rx = group.networkRxBytesPerSec === undefined ? "—" : formatCompactRate(group.networkRxBytesPerSec);
+  const tx = group.networkTxBytesPerSec === undefined ? "—" : formatCompactRate(group.networkTxBytesPerSec);
+  return `↓${rx} ↑${tx}/s`;
+}
+
+function formatCompactDiskLine(group: SystemComponentGroup): string {
+  if (group.diskReadBytesPerSec === undefined && group.diskWriteBytesPerSec === undefined) return "—";
+  const r = group.diskReadBytesPerSec === undefined ? "—" : formatCompactRate(group.diskReadBytesPerSec);
+  const w = group.diskWriteBytesPerSec === undefined ? "—" : formatCompactRate(group.diskWriteBytesPerSec);
+  return `R ${r} W ${w}/s`;
 }
 
 // Normalize legacy control-plane "platform runtime node" wording to the current "cluster" term.
@@ -81,7 +314,7 @@ export function SystemStatusPage() {
     { enabled: !disabled },
   );
   const upgrade = upgradeQuery.data;
-  const [selected, setSelected] = useState<SystemComponent | null>(null);
+  const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
   // Upgrade dialog draft: undefined = closed; targetVersion prefilled from the
   // latest known release when available so a normal upgrade is one click.
   const [upgradeDraft, setUpgradeDraft] = useState<{ targetVersion: string; error: string }>();
@@ -137,12 +370,27 @@ export function SystemStatusPage() {
   }
 
   const components = query.data?.components ?? [];
+  const groups = useMemo(() => groupSystemComponents(components), [components]);
+  const selectedGroup = useMemo(
+    () => (selectedGroupKey ? groups.find((g) => g.key === selectedGroupKey) ?? null : null),
+    [groups, selectedGroupKey],
+  );
   const summary = useMemo(() => {
-    const running = components.filter((c) => c.phase !== "Succeeded");
-    const readyCount = running.filter((c) => c.ready).length;
-    const totalRestarts = components.reduce((acc, c) => acc + c.restarts, 0);
-    return { total: components.length, runningTotal: running.length, readyCount, totalRestarts };
-  }, [components]);
+    const runningGroups = groups.filter((g) => !g.allSucceeded);
+    const readyCount = runningGroups.filter((g) => g.status.tone === "success").length;
+    const totalRestarts = groups.reduce((acc, g) => acc + g.restarts, 0);
+    const runningPodCount = runningGroups.reduce((acc, g) => acc + g.runningPodCount, 0);
+    const hasMultiReplica = groups.some((g) => g.pods.length > 1);
+    return {
+      totalGroups: groups.length,
+      totalPods: components.length,
+      runningTotal: runningGroups.length,
+      runningPodCount,
+      readyCount,
+      totalRestarts,
+      hasMultiReplica,
+    };
+  }, [components.length, groups]);
 
   if (disabled) {
     return (
@@ -262,10 +510,16 @@ export function SystemStatusPage() {
             <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">
               {summary.readyCount} / {summary.runningTotal}
             </div>
+            {summary.hasMultiReplica && (
+              <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">共 {summary.runningPodCount} 个实例</div>
+            )}
           </div>
           <div className="rounded-lg border border-border bg-card p-3">
             <div className="text-xs text-muted-foreground">全部观测对象</div>
-            <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">{summary.total}</div>
+            <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">{summary.totalGroups}</div>
+            {summary.totalPods > summary.totalGroups && (
+              <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">{summary.totalPods} 个 Pod</div>
+            )}
           </div>
           <div className="rounded-lg border border-border bg-card p-3">
             <div className="text-xs text-muted-foreground">累计重启次数</div>
@@ -280,7 +534,7 @@ export function SystemStatusPage() {
           </div>
         </div>
 
-        <QueryState query={query} fallback={<TableSkeleton rows={6} cols={6} />}>
+        <QueryState query={query} fallback={<TableSkeleton rows={6} cols={8} />}>
           {query.data?.reason ? (
             <div className="space-y-3">
               <Notice>{normalizeClusterReason(query.data.reason)}</Notice>
@@ -290,7 +544,7 @@ export function SystemStatusPage() {
                 </Button>
               </div>
             </div>
-          ) : components.length === 0 ? (
+          ) : groups.length === 0 ? (
             <Empty
               title="未发现平台系统组件"
               description="当前执行集群的 yumme-system 命名空间暂无运行中的 Pod（控制面外迁或尚未容器化部署时属正常情况）。"
@@ -300,41 +554,53 @@ export function SystemStatusPage() {
               </Button>
             </Empty>
           ) : (
-            <>
+            <TooltipProvider delayDuration={150}>
               {query.data?.truncated && (
                 <Notice tone="warning">系统组件 Pod 超过单次上报上限，当前显示前 64 个。</Notice>
               )}
               <DataTable
-                rows={components}
+                rows={groups}
                 label="系统组件运行状态列表"
                 columns={[
                   {
                     id: "component",
                     title: "组件",
-                    cell: (item) => (
+                    headerClassName: "pl-3.5 pr-2",
+                    className: "pl-3.5 pr-2 py-2.5 max-w-[156px]",
+                    cell: (group) => (
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-foreground">{item.name}</span>
-                          <Badge variant="outline" className="text-[11px]">
-                            {item.namespace}
-                          </Badge>
+                        <div className="flex items-center gap-1.5">
+                          <span className="whitespace-nowrap font-medium text-foreground">{group.name}</span>
+                          {group.namespace !== "yumme-system" && (
+                            <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px]">
+                              {group.namespace}
+                            </Badge>
+                          )}
                         </div>
-                        <div className="mt-0.5 text-xs text-muted-foreground">
-                          {COMPONENT_ROLES[item.name] ?? item.podName}
+                        <div
+                          className="mt-0.5 max-w-[140px] truncate text-[11px] text-muted-foreground"
+                          title={COMPONENT_ROLES[group.name] ?? group.representativePod.podName}
+                        >
+                          {COMPONENT_ROLES[group.name] ?? group.representativePod.podName}
                         </div>
                       </div>
                     ),
                   },
                   {
                     id: "image",
-                    title: "镜像版本",
-                    cell: (item) => (
+                    title: "镜像",
+                    headerClassName: "px-2",
+                    className: "px-2 py-2.5 max-w-[126px]",
+                    cell: (group) => (
                       <div className="min-w-0">
-                        <code className="inline-code" title={item.image}>
-                          {shortImageTag(item.image)}
+                        <code className="inline-code block max-w-[108px] truncate text-[11.5px]" title={group.image}>
+                          {shortImageTag(group.image)}
                         </code>
-                        <div className="mt-0.5 truncate text-xs text-muted-foreground" title={item.podName}>
-                          {item.podName}
+                        <div
+                          className="mt-0.5 max-w-[108px] truncate text-[11px] text-muted-foreground"
+                          title={group.pods.map((p) => p.podName).join("\n")}
+                        >
+                          {group.pods.length > 1 ? `共 ${group.pods.length} 个实例` : group.representativePod.podName}
                         </div>
                       </div>
                     ),
@@ -342,51 +608,255 @@ export function SystemStatusPage() {
                   {
                     id: "status",
                     title: "状态",
-                    cell: (item) => {
-                      const meta = componentStatusMeta(item);
-                      return <StatusBadge label={meta.label} tone={meta.tone} />;
-                    },
-                  },
-                  {
-                    id: "restarts",
-                    title: "重启",
-                    cell: (item) =>
-                      item.restarts > 0 ? (
-                        <StatusBadge label={`${item.restarts} 次`} tone="warning" />
-                      ) : (
-                        <span className="tabular-nums text-xs text-muted-foreground">0</span>
-                      ),
-                  },
-                  {
-                    id: "node",
-                    title: "节点与启动时间",
-                    cell: (item) => (
-                      <div className="text-xs">
-                        <div className="font-medium text-foreground">{item.nodeName || "—"}</div>
-                        <div className="text-muted-foreground">
-                          {item.startedAt ? <RelativeTime value={item.startedAt} /> : "—"}
+                    headerClassName: "px-2 whitespace-nowrap",
+                    className: "px-2 py-2.5 whitespace-nowrap",
+                    cell: (group) => (
+                      <div className="space-y-0.5">
+                        <StatusBadge label={group.status.label} tone={group.status.tone} />
+                        <div>
+                          {group.restarts > 0 ? (
+                            <span className="text-[11px] font-medium text-warning">重启 {group.restarts} 次</span>
+                          ) : (
+                            <span className="text-[11px] tabular-nums text-muted-foreground">0 次重启</span>
+                          )}
                         </div>
                       </div>
                     ),
                   },
                   {
+                    id: "replicas",
+                    title: "副本",
+                    headerClassName: "px-2 text-center whitespace-nowrap",
+                    className: "px-2 py-2.5 text-center whitespace-nowrap",
+                    cell: (group) => {
+                      const hasReplicas = group.readyReplicas !== undefined && group.desiredReplicas !== undefined;
+                      const degraded = hasReplicas && group.readyReplicas! < group.desiredReplicas!;
+                      const text = hasReplicas ? `${group.readyReplicas}/${group.desiredReplicas}` : "—";
+                      return (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span
+                              className={
+                                degraded
+                                  ? "font-mono text-xs font-semibold tabular-nums text-warning"
+                                  : "font-mono text-xs tabular-nums text-foreground"
+                              }
+                            >
+                              {text}
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            <div className="space-y-1">
+                              <div>
+                                {group.workloadKind || "Pod"}
+                                {group.workloadName ? ` · ${group.workloadName}` : ""}
+                              </div>
+                              {hasReplicas ? (
+                                <div className="text-muted-foreground">
+                                  就绪 {group.readyReplicas} / 期望 {group.desiredReplicas}
+                                  {group.pods.length !== group.desiredReplicas
+                                    ? `（当前 ${group.pods.length} 个实例，期望 ${group.desiredReplicas} 个）`
+                                    : ""}
+                                </div>
+                              ) : (
+                                <div className="text-muted-foreground">
+                                  {group.workloadKind === "Job"
+                                    ? "一次性任务，无常驻副本语义"
+                                    : "当前无副本元数据（可能尚未上报或缺乏只读权限）"}
+                                </div>
+                              )}
+                            </div>
+                          </TooltipContent>
+                        </Tooltip>
+                      );
+                    },
+                  },
+                  {
+                    id: "compute",
+                    title: "CPU / 内存",
+                    headerClassName: "px-2 whitespace-nowrap",
+                    className: "px-2 py-2.5 whitespace-nowrap font-mono text-[11.5px] tabular-nums",
+                    cell: (group) => {
+                      const cpuText = formatCompactCpuMilli(group.cpuUsageMilli);
+                      const memText = formatCompactMemoryBytes(group.memoryWorkingSetBytes);
+                      const partialCPU = group.runningPodCount > 1 && group.cpuSampledCount > 0 && group.cpuSampledCount < group.runningPodCount;
+                      const partialMem = group.runningPodCount > 1 && group.memorySampledCount > 0 && group.memorySampledCount < group.runningPodCount;
+                      return (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <div className="cursor-default space-y-0.5">
+                              <div>
+                                <span className="font-sans text-muted-foreground">CPU </span>
+                                <span className="text-foreground">{cpuText}</span>
+                              </div>
+                              <div>
+                                <span className="font-sans text-muted-foreground">内存 </span>
+                                <span className="text-foreground">{memText}</span>
+                              </div>
+                            </div>
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-sm">
+                            <div className="space-y-1 font-sans">
+                              <div>
+                                CPU：{group.cpuUsageMilli !== undefined ? `${group.cpuUsageMilli.toString()} m` : "暂未采样"}
+                                {partialCPU ? `（已采样 ${group.cpuSampledCount}/${group.runningPodCount} 实例）` : ""}
+                              </div>
+                              <div>
+                                内存：{group.memoryWorkingSetBytes !== undefined ? formatBytes(group.memoryWorkingSetBytes) : "暂未采样"}
+                                {partialMem ? `（已采样 ${group.memorySampledCount}/${group.runningPodCount} 实例）` : ""}
+                              </div>
+                              {group.metricsCollectedAt && (
+                                <div className="text-muted-foreground">采样时间：{group.metricsCollectedAt}</div>
+                              )}
+                              {group.pods.length > 1 && (
+                                <div className="mt-1 space-y-0.5 border-t border-border pt-1 font-mono text-[11px]">
+                                  {group.pods.map((p) => (
+                                    <div key={`${p.namespace}/${p.podName}`} className="flex justify-between gap-3">
+                                      <span className="truncate">{p.podName}</span>
+                                      <span className="shrink-0 text-muted-foreground">
+                                        {formatCompactCpuMilli(p.cpuUsageMilli)} / {formatCompactMemoryBytes(p.memoryWorkingSetBytes)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              {group.cpuUsageMilli === undefined && group.memoryWorkingSetBytes === undefined && (
+                                <div className="text-muted-foreground">
+                                  {group.allSucceeded
+                                    ? "已完成任务不采集实时负载"
+                                    : "尚在首次采样、未启用指标或 kubelet 暂不可达"}
+                                </div>
+                              )}
+                            </div>
+                          </TooltipContent>
+                        </Tooltip>
+                      );
+                    },
+                  },
+                  {
+                    id: "io",
+                    title: "网络 / 磁盘 IO",
+                    headerClassName: "px-2 whitespace-nowrap",
+                    className: "px-2 py-2.5 whitespace-nowrap font-mono text-[11.5px] tabular-nums",
+                    cell: (group) => {
+                      const netLine = formatCompactNetworkLine(group);
+                      const diskLine = formatCompactDiskLine(group);
+                      const missingDisk = group.diskReadBytesPerSec === undefined && group.diskWriteBytesPerSec === undefined;
+                      const missingNet = group.networkRxBytesPerSec === undefined && group.networkTxBytesPerSec === undefined;
+                      return (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <div className="cursor-default space-y-0.5">
+                              <div>
+                                <span className="font-sans text-muted-foreground">网 </span>
+                                <span className="text-foreground">{netLine}</span>
+                              </div>
+                              <div>
+                                <span className="font-sans text-muted-foreground">盘 </span>
+                                <span className="text-foreground">{diskLine}</span>
+                              </div>
+                            </div>
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-sm">
+                            <div className="space-y-1 font-sans">
+                              <div>
+                                网络入站 RX：
+                                {group.networkRxBytesPerSec !== undefined ? formatBytesPerSec(Number(group.networkRxBytesPerSec)) : "—"}
+                                {" · 出站 TX："}
+                                {group.networkTxBytesPerSec !== undefined ? formatBytesPerSec(Number(group.networkTxBytesPerSec)) : "—"}
+                              </div>
+                              <div>
+                                磁盘读：
+                                {group.diskReadBytesPerSec !== undefined ? formatBytesPerSec(Number(group.diskReadBytesPerSec)) : "—"}
+                                {" · 写："}
+                                {group.diskWriteBytesPerSec !== undefined ? formatBytesPerSec(Number(group.diskWriteBytesPerSec)) : "—"}
+                              </div>
+                              {group.runningPodCount > 1 && (group.networkSampledCount > 0 || group.diskSampledCount > 0) && (
+                                <div className="text-muted-foreground">
+                                  已采样实例：网络 {group.networkSampledCount}/{group.runningPodCount} · 磁盘 {group.diskSampledCount}/{group.runningPodCount}
+                                </div>
+                              )}
+                              {!group.allSucceeded && (missingDisk || missingNet) && (
+                                <div className="text-muted-foreground">
+                                  当前节点 cAdvisor/cgroup 未上报块设备 IO 或尚在首次采样（缺失项不伪造为 0）
+                                </div>
+                              )}
+                              {group.pods.length > 1 && (
+                                <div className="mt-1 space-y-0.5 border-t border-border pt-1 font-mono text-[11px]">
+                                  {group.pods.map((p) => (
+                                    <div key={`${p.namespace}/${p.podName}`} className="flex justify-between gap-3">
+                                      <span className="truncate">{p.podName}</span>
+                                      <span className="shrink-0 text-muted-foreground">
+                                        ↓{formatCompactRate(p.networkRxBytesPerSec)} ↑{formatCompactRate(p.networkTxBytesPerSec)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </TooltipContent>
+                        </Tooltip>
+                      );
+                    },
+                  },
+                  {
+                    id: "node",
+                    title: "节点与启动",
+                    headerClassName: "px-2 whitespace-nowrap",
+                    className: "px-2 py-2.5 whitespace-nowrap text-xs",
+                    cell: (group) => {
+                      const label = nodeLabel(group);
+                      const startedAt = group.representativePod.startedAt;
+                      const content = (
+                        <div className="text-xs">
+                          <div className="whitespace-nowrap font-medium text-foreground">{label}</div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {startedAt ? <RelativeTime value={startedAt} /> : "—"}
+                          </div>
+                        </div>
+                      );
+                      if (group.pods.length <= 1) return content;
+                      return (
+                        <Tooltip>
+                          <TooltipTrigger asChild>{content}</TooltipTrigger>
+                          <TooltipContent className="max-w-sm">
+                            <div className="space-y-0.5 font-mono text-[11px]">
+                              {group.pods.map((p) => (
+                                <div key={`${p.namespace}/${p.podName}`}>
+                                  {p.podName} → {p.nodeName || "—"}
+                                </div>
+                              ))}
+                            </div>
+                          </TooltipContent>
+                        </Tooltip>
+                      );
+                    },
+                  },
+                  {
                     id: "actions",
                     title: "操作",
-                    cell: (item) => (
-                      <Button size="sm" variant="outline" onClick={() => setSelected(item)}>
-                        <ScrollText />
+                    headerClassName: "pl-2 pr-3.5 text-right whitespace-nowrap",
+                    className: "pl-2 pr-3.5 py-2.5 text-right whitespace-nowrap",
+                    cell: (group) => (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 whitespace-nowrap px-2.5 text-xs"
+                        onClick={() => setSelectedGroupKey(group.key)}
+                      >
+                        <ScrollText className="size-3.5" />
                         查看日志
                       </Button>
                     ),
                   },
                 ]}
               />
-            </>
+            </TooltipProvider>
           )}
         </QueryState>
       </section>
 
-      <SystemLogDialog component={selected} onOpenChange={(open) => !open && setSelected(null)} />
+      <SystemLogDialog group={selectedGroup} onOpenChange={(open) => !open && setSelectedGroupKey(null)} />
 
       <Dialog open={upgradeDraft !== undefined} onOpenChange={(open) => !open && setUpgradeDraft(undefined)}>
         <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-lg">
@@ -455,26 +925,38 @@ export function SystemStatusPage() {
 }
 
 function SystemLogDialog({
-  component,
+  group,
   onOpenChange,
 }: {
-  component: SystemComponent | null;
+  group: SystemComponentGroup | null;
   onOpenChange: (open: boolean) => void;
 }) {
   const [tailLines, setTailLines] = useState("200");
   const [previous, setPrevious] = useState(false);
   const [filter, setFilter] = useState("");
+  const [selectedPodKey, setSelectedPodKey] = useState<string>("");
+
+  const activePod = useMemo(() => {
+    if (!group) return null;
+    if (selectedPodKey) {
+      const match = group.pods.find((p) => `${p.namespace}/${p.podName}` === selectedPodKey);
+      if (match) return match;
+    }
+    return defaultLogPod(group);
+  }, [group, selectedPodKey]);
+
+  const activePodKey = activePod ? `${activePod.namespace}/${activePod.podName}` : "";
 
   const logQuery = useRPC(
     InventoryService.method.readSystemComponentLogs,
     {
-      namespace: component?.namespace ?? "",
-      podName: component?.podName ?? "",
-      container: component?.container ?? "",
+      namespace: activePod?.namespace ?? "",
+      podName: activePod?.podName ?? "",
+      container: activePod?.container ?? "",
       tailLines: Number(tailLines) || 200,
       previous,
     },
-    { enabled: component !== null },
+    { enabled: activePod !== null },
   );
 
   const rawText = logQuery.data?.content ?? "";
@@ -499,27 +981,47 @@ function SystemLogDialog({
 
   return (
     <Dialog
-      open={component !== null}
+      open={group !== null}
       onOpenChange={(open) => {
         if (!open) {
           setPrevious(false);
           setFilter("");
+          setSelectedPodKey("");
         }
         onOpenChange(open);
       }}
     >
       <DialogContent className="max-w-4xl">
         <DialogHeader>
-          <DialogTitle>组件容器日志 · {component?.name ?? ""}</DialogTitle>
+          <DialogTitle>组件容器日志 · {group?.name ?? ""}</DialogTitle>
           <DialogDescription>
-            {component
-              ? `${component.namespace} / ${component.podName}${component.container ? ` (${component.container})` : ""}`
+            {activePod
+              ? `${activePod.namespace} / ${activePod.podName}${activePod.container ? ` (${activePod.container})` : ""}`
               : ""}
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
+            {group && group.pods.length > 1 && (
+              <Select value={activePodKey} onValueChange={setSelectedPodKey}>
+                <SelectTrigger className="w-64" aria-label="选择实例">
+                  <SelectValue placeholder="选择副本实例" />
+                </SelectTrigger>
+                <SelectContent>
+                  {group.pods.map((pod) => {
+                    const key = `${pod.namespace}/${pod.podName}`;
+                    const meta = componentStatusMeta(pod);
+                    return (
+                      <SelectItem key={key} value={key}>
+                        {pod.podName} · {pod.nodeName || "未知节点"} · {meta.label}
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+            )}
+
             <Select value={tailLines} onValueChange={setTailLines}>
               <SelectTrigger className="w-28" aria-label="拉取行数">
                 <SelectValue placeholder="尾部行数" />

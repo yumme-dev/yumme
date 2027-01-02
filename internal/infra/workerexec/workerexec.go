@@ -524,6 +524,29 @@ func (e *Executor) ReadClusterMachines(ctx context.Context) *platformv1.ClusterM
 	return ReadClusterMachinesWithUsage(ctx, e.options.Client, e.buildPool, e.metricsHub)
 }
 
+// ReadSystemComponents returns whitelisted system components enriched with
+// workload replica counts and cached real-time load from the shared metrics
+// hub, then schedules a non-blocking background refresh when the cache is stale.
+func (e *Executor) ReadSystemComponents(ctx context.Context) *platformv1.SystemComponentsReport {
+	if e == nil {
+		return ReadSystemComponentsWithMetrics(ctx, nil, nil)
+	}
+	report := ReadSystemComponentsWithMetrics(ctx, e.options.Client, e.metricsHub)
+	if e.metricsHub != nil {
+		e.metricsHub.RefreshAsync(e.lifecycleContext())
+	}
+	return report
+}
+
+// PrimeMetrics schedules an initial non-blocking metrics scrape at startup so
+// CPU/memory/IO baselines warm up even when zero user apps are deployed.
+func (e *Executor) PrimeMetrics() {
+	if e == nil || e.metricsHub == nil {
+		return
+	}
+	e.metricsHub.RefreshAsync(e.lifecycleContext())
+}
+
 // CollectNodeMetricBatch collects the latest node metrics for upload.
 func (e *Executor) CollectNodeMetricBatch(ctx context.Context, clusterNodeUID string) *platformv1.WorkerNodeMetricBatch {
 	if e.metricsHub == nil {

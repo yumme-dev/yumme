@@ -293,6 +293,8 @@ func TestRequiredWorkerPermissionsPresent(t *testing.T) {
 	requireRule(t, sources, key, "batch", "cronjobs", "get", "list", "create", "update", "delete")
 	requireRule(t, sources, key, "", "pods/portforward", "create")
 	requireRule(t, sources, key, "", "nodes/stats", "get")
+	requireRule(t, sources, key, "apps", "daemonsets", "get", "list")
+	requireRule(t, sources, key, "apps", "statefulsets", "get", "list")
 }
 
 // TestForbiddenPermissionsAbsent asserts the standing least-privilege

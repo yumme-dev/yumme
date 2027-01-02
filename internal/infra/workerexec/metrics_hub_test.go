@@ -327,4 +327,75 @@ func TestMetricsHubNodeCachedSnapshotNilHubSafe(t *testing.T) {
 	if cached != nil || !cachedAt.IsZero() {
 		t.Fatalf("nil hub必须安全返回空: %+v %v", cached, cachedAt)
 	}
+	sysCached, sysAt := nilHub.CachedSystemSnapshot()
+	if sysCached != nil || !sysAt.IsZero() {
+		t.Fatalf("nil hub system snapshot必须安全返回空: %+v %v", sysCached, sysAt)
+	}
+	// RefreshAsync on nil hub must be a safe no-op.
+	nilHub.RefreshAsync(context.Background())
+}
+
+type fakeSystemMetricsSource struct {
+	fakeMetricsSource
+	sysCalls atomic.Int32
+	delay    time.Duration
+}
+
+var _ SystemMetricsSource = (*fakeSystemMetricsSource)(nil)
+
+func (f *fakeSystemMetricsSource) CollectWithSystem(ctx context.Context) ([]kube.MetricSample, []kube.SystemPodMetricSample, error) {
+	f.sysCalls.Add(1)
+	if f.delay > 0 {
+		select {
+		case <-time.After(f.delay):
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	cpu := 0.125
+	mem := int64(64 << 20)
+	rx := int64(1024)
+	return []kube.MetricSample{{CollectedAt: time.Now().UTC(), PodUID: "app-1", Container: "app"}},
+		[]kube.SystemPodMetricSample{{CollectedAt: time.Now().UTC(), PodUID: "sys-1", CPUCores: &cpu, MemoryWorkingSetBytes: &mem, NetworkRxBytesPerSec: &rx}},
+		nil
+}
+
+func TestMetricsHubSystemSnapshotAndRefreshAsyncSingleFlight(t *testing.T) {
+	source := &fakeSystemMetricsSource{delay: 30 * time.Millisecond}
+	hub := newMetricsHub(source, time.Second)
+
+	// Zero-app cluster: concurrent RefreshAsync triggers exactly one CollectWithSystem.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hub.RefreshAsync(context.Background())
+		}()
+	}
+	wg.Wait()
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if snap, at := hub.CachedSystemSnapshot(); len(snap) == 1 && !at.IsZero() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	snap, at := hub.CachedSystemSnapshot()
+	if len(snap) != 1 || at.IsZero() {
+		t.Fatalf("expected populated system snapshot after RefreshAsync, got len=%d at=%v", len(snap), at)
+	}
+	if sample := snap["sys-1"]; sample.MemoryWorkingSetBytes == nil || *sample.MemoryWorkingSetBytes != 64<<20 {
+		t.Fatalf("unexpected system sample: %+v", sample)
+	}
+	// CachedSystemSnapshot never triggers extra scrapes, and fresh RefreshAsync is a no-op.
+	hub.RefreshAsync(context.Background())
+	_, _ = hub.CachedSystemSnapshot()
+	if got := source.sysCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 CollectWithSystem call, got %d", got)
+	}
+	if got := source.callCount(); got != 0 {
+		t.Fatalf("expected CollectWithSystem to replace Collect, got Collect=%d", got)
+	}
 }

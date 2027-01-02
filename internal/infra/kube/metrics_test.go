@@ -370,3 +370,172 @@ func TestMetricsCadvisor404DegradesGracefully(t *testing.T) {
 		t.Fatalf("IO fields must remain nil when cadvisor is unavailable: %+v", samples[0])
 	}
 }
+
+func TestCollectWithSystemSingleScrapeAndFiltering(t *testing.T) {
+	a, client, _ := fixture(t)
+	c := change(a)
+	appPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "app-pod", Namespace: "runtime", UID: "app-uid", Labels: runtimeLabels(c)},
+		Spec:       corev1.PodSpec{NodeName: a.config.Node.Name, Containers: []corev1.Container{{Name: "app"}}},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	sysPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "yumme-server-0", Namespace: "yumme-system", UID: "sys-srv-uid", Labels: map[string]string{"app.kubernetes.io/name": "yumme-server"}},
+		Spec: corev1.PodSpec{
+			NodeName:       a.config.Node.Name,
+			InitContainers: []corev1.Container{{Name: "init-worker-tls"}},
+			Containers:     []corev1.Container{{Name: "server"}, {Name: "sidecar"}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	traefikPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "traefik-0", Namespace: "kube-system", UID: "sys-tf-uid", Labels: map[string]string{"app.kubernetes.io/name": "traefik"}},
+		Spec:       corev1.PodSpec{NodeName: a.config.Node.Name, Containers: []corev1.Container{{Name: "traefik"}}},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	corednsPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "coredns-0", Namespace: "kube-system", UID: "sys-dns-uid", Labels: map[string]string{"k8s-app": "kube-dns"}},
+		Spec:       corev1.PodSpec{NodeName: a.config.Node.Name, Containers: []corev1.Container{{Name: "coredns"}}},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	jobPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "yumme-rustfs-init-0", Namespace: "yumme-system", UID: "sys-job-uid"},
+		Spec:       corev1.PodSpec{NodeName: a.config.Node.Name, Containers: []corev1.Container{{Name: "init"}}},
+		Status:     corev1.PodStatus{Phase: corev1.PodSucceeded},
+	}
+	for _, p := range []*corev1.Pod{appPod, sysPod, traefikPod, corednsPod, jobPod} {
+		if err := client.Tracker().Add(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var resourceHits, cadvisorHits atomic.Int32
+	var step atomic.Int32
+	resourceBody := func(s int32) []byte {
+		f := float64(s)
+		return []byte(fmt.Sprintf(`# TYPE container_cpu_usage_seconds_total counter
+container_cpu_usage_seconds_total{namespace="runtime",pod="app-pod",container="app"} %g
+container_cpu_usage_seconds_total{namespace="yumme-system",pod="yumme-server-0",container="server"} %g
+container_cpu_usage_seconds_total{namespace="yumme-system",pod="yumme-server-0",container="sidecar"} %g
+container_cpu_usage_seconds_total{namespace="yumme-system",pod="yumme-server-0",container="init-worker-tls"} 999
+container_cpu_usage_seconds_total{namespace="kube-system",pod="traefik-0",container="traefik"} %g
+container_cpu_usage_seconds_total{namespace="kube-system",pod="coredns-0",container="coredns"} %g
+# TYPE container_start_time_seconds gauge
+container_start_time_seconds{namespace="runtime",pod="app-pod",container="app"} 10
+container_start_time_seconds{namespace="yumme-system",pod="yumme-server-0",container="server"} 20
+container_start_time_seconds{namespace="yumme-system",pod="yumme-server-0",container="sidecar"} 20
+container_start_time_seconds{namespace="yumme-system",pod="yumme-server-0",container="init-worker-tls"} 15
+container_start_time_seconds{namespace="kube-system",pod="traefik-0",container="traefik"} 30
+# TYPE container_memory_working_set_bytes gauge
+container_memory_working_set_bytes{namespace="runtime",pod="app-pod",container="app"} 1000
+container_memory_working_set_bytes{namespace="yumme-system",pod="yumme-server-0",container="server"} 4096
+container_memory_working_set_bytes{namespace="yumme-system",pod="yumme-server-0",container="sidecar"} 1024
+container_memory_working_set_bytes{namespace="yumme-system",pod="yumme-server-0",container="init-worker-tls"} 88888
+container_memory_working_set_bytes{namespace="kube-system",pod="traefik-0",container="traefik"} 2048
+container_memory_working_set_bytes{namespace="kube-system",pod="coredns-0",container="coredns"} 77777
+`, 10+f, 20+2*f, 5+f, 30+f, 50+f))
+	}
+	cadvisorBody := func(s int32) []byte {
+		f := float64(s)
+		return []byte(fmt.Sprintf(`container_network_receive_bytes_total{container="",interface="eth0",namespace="yumme-system",pod="yumme-server-0"} %g
+container_network_receive_bytes_total{container="",interface="lo",namespace="yumme-system",pod="yumme-server-0"} %g
+container_network_transmit_bytes_total{container="",interface="eth0",namespace="yumme-system",pod="yumme-server-0"} %g
+container_fs_reads_bytes_total{container="server",device="/dev/vda1",namespace="yumme-system",pod="yumme-server-0"} %g
+container_fs_writes_bytes_total{container="server",device="/dev/vda1",namespace="yumme-system",pod="yumme-server-0"} %g
+container_fs_reads_bytes_total{container="init-worker-tls",device="/dev/vda1",namespace="yumme-system",pod="yumme-server-0"} %g
+container_network_receive_bytes_total{container="",interface="eth0",namespace="kube-system",pod="traefik-0"} %g
+container_network_receive_bytes_total{container="",interface="eth0",namespace="kube-system",pod="coredns-0"} %g
+`, 1000+500*f, 99999*f, 2000+250*f, 3000+100*f, 4000+0*f, 99999*f, 500+100*f, 99999*f))
+	}
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/metrics/resource":
+			resourceHits.Add(1)
+			_, _ = w.Write(resourceBody(step.Load()))
+		case "/metrics/cadvisor":
+			cadvisorHits.Add(1)
+			_, _ = w.Write(cadvisorBody(step.Load()))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	m, err := a.Metrics(MetricsConfig{Endpoint: server.URL + "/metrics/resource", CAData: ca, BearerToken: "restricted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	// First pass: establishes baselines; only memory is populated.
+	step.Store(1)
+	apps1, sys1, err := m.CollectWithSystem(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resourceHits.Load() != 1 || cadvisorHits.Load() != 1 {
+		t.Fatalf("expected single resource+cadvisor scrape, got resource=%d cadvisor=%d", resourceHits.Load(), cadvisorHits.Load())
+	}
+	if len(apps1) != 1 || len(sys1) != 2 {
+		t.Fatalf("expected 1 app sample and 2 system samples (server+traefik), got app=%d sys=%d", len(apps1), len(sys1))
+	}
+	sysMap1 := map[types.UID]SystemPodMetricSample{}
+	for _, s := range sys1 {
+		sysMap1[s.PodUID] = s
+	}
+	srv1 := sysMap1["sys-srv-uid"]
+	if srv1.MemoryWorkingSetBytes == nil || *srv1.MemoryWorkingSetBytes != 5120 {
+		t.Fatalf("init container must be excluded from memory sum (4096+1024=5120), got %v", srv1.MemoryWorkingSetBytes)
+	}
+	if srv1.CPUCores != nil || srv1.NetworkRxBytesPerSec != nil || srv1.DiskReadBytesPerSec != nil || srv1.DiskWriteBytesPerSec != nil {
+		t.Fatalf("first pass rates must be nil: %+v", srv1)
+	}
+	if _, leaked := sysMap1["sys-dns-uid"]; leaked {
+		t.Fatal("coredns must never be collected")
+	}
+	if _, leaked := sysMap1["sys-job-uid"]; leaked {
+		t.Fatal("terminal job pod must never be collected")
+	}
+
+	// Second pass: rates are populated; idle write counter reports real 0 B/s.
+	time.Sleep(20 * time.Millisecond)
+	step.Store(2)
+	apps2, sys2, err := m.CollectWithSystem(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resourceHits.Load() != 2 || cadvisorHits.Load() != 2 {
+		t.Fatalf("expected exactly one scrape per pass, got resource=%d cadvisor=%d", resourceHits.Load(), cadvisorHits.Load())
+	}
+	if len(apps2) != 1 || apps2[0].CPUCores == nil || *apps2[0].CPUCores <= 0 {
+		t.Fatalf("app sample affected by system collection: %+v", apps2)
+	}
+	sysMap2 := map[types.UID]SystemPodMetricSample{}
+	for _, s := range sys2 {
+		sysMap2[s.PodUID] = s
+	}
+	srv2 := sysMap2["sys-srv-uid"]
+	if srv2.CPUCores == nil || *srv2.CPUCores <= 0 {
+		t.Fatalf("expected positive CPUCores for yumme-server: %+v", srv2)
+	}
+	if srv2.NetworkRxBytesPerSec == nil || *srv2.NetworkRxBytesPerSec <= 0 {
+		t.Fatalf("expected positive NetworkRxBytesPerSec for yumme-server: %+v", srv2)
+	}
+	if srv2.NetworkTxBytesPerSec == nil || *srv2.NetworkTxBytesPerSec <= 0 {
+		t.Fatalf("expected positive NetworkTxBytesPerSec for yumme-server: %+v", srv2)
+	}
+	if srv2.DiskReadBytesPerSec == nil || *srv2.DiskReadBytesPerSec <= 0 {
+		t.Fatalf("expected positive DiskReadBytesPerSec for yumme-server: %+v", srv2)
+	}
+	if srv2.DiskWriteBytesPerSec == nil || *srv2.DiskWriteBytesPerSec != 0 {
+		t.Fatalf("idle disk write counter must report non-nil 0, got %v", srv2.DiskWriteBytesPerSec)
+	}
+	tf2 := sysMap2["sys-tf-uid"]
+	if tf2.CPUCores == nil || tf2.MemoryWorkingSetBytes == nil || *tf2.MemoryWorkingSetBytes != 2048 {
+		t.Fatalf("unexpected traefik sample: %+v", tf2)
+	}
+	if tf2.DiskReadBytesPerSec != nil || tf2.DiskWriteBytesPerSec != nil {
+		t.Fatalf("missing cadvisor disk IO must stay nil: %+v", tf2)
+	}
+}

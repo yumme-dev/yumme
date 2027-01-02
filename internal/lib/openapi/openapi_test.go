@@ -859,3 +859,41 @@ func TestGetDeploymentHookLogsOpenAPIContract(t *testing.T) {
 		"certificateNotYetValid":  "boolean",
 	})
 }
+
+func TestSystemComponentOpenAPISchema(t *testing.T) {
+	doc, body := mustBuild(t, testOptions(t, platformServices(t)))
+	resolveAllRefs(t, body)
+
+	schema, ok := doc.Components.Schemas["platform.v1.SystemComponent"]
+	if !ok {
+		t.Fatal("missing platform.v1.SystemComponent schema")
+	}
+	want := map[string]struct {
+		typ      string
+		format   string
+		optional bool
+	}{
+		"workloadKind":          {typ: "string"},
+		"workloadName":          {typ: "string"},
+		"readyReplicas":         {typ: "integer", format: "int32", optional: true},
+		"desiredReplicas":       {typ: "integer", format: "int32", optional: true},
+		"cpuUsageMilli":         {typ: "string", format: "int64", optional: true},
+		"memoryWorkingSetBytes": {typ: "string", format: "int64", optional: true},
+		"networkRxBytesPerSec":  {typ: "string", format: "int64", optional: true},
+		"networkTxBytesPerSec":  {typ: "string", format: "int64", optional: true},
+		"diskReadBytesPerSec":   {typ: "string", format: "int64", optional: true},
+		"diskWriteBytesPerSec":  {typ: "string", format: "int64", optional: true},
+		"metricsCollectedAt":    {typ: "string"},
+	}
+	for field, expected := range want {
+		prop, ok := schema.Properties[field]
+		if !ok {
+			t.Errorf("platform.v1.SystemComponent missing property %q", field)
+			continue
+		}
+		if prop.Type != expected.typ || prop.Format != expected.format || prop.XOptional != expected.optional {
+			t.Errorf("platform.v1.SystemComponent.%s = {type:%q format:%q x-optional:%v}, want {type:%q format:%q x-optional:%v}",
+				field, prop.Type, prop.Format, prop.XOptional, expected.typ, expected.format, expected.optional)
+		}
+	}
+}
