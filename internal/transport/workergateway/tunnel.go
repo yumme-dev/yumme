@@ -24,6 +24,8 @@ import (
 var tunnelSessionKeyTTL = 20 * time.Minute
 var tunnelStreamTTL = 20 * time.Minute
 
+var tunnelOutputTestHook func()
+
 const (
 	tunnelKeyPrefix     = "yumme:tunnel:key:"
 	tunnelC2WPrefix     = "yumme:tunnel:c2w:"
@@ -312,6 +314,9 @@ func (g *Gateway) HandleTunnelOutput(out *platformv1.WorkerTunnelOutput) error {
 	st.mu.Unlock()
 
 	if workerRelay != nil {
+		if tunnelOutputTestHook != nil {
+			tunnelOutputTestHook()
+		}
 		workerRelay.mu.Lock()
 		if workerRelay.closed {
 			workerRelay.mu.Unlock()

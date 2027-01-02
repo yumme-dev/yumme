@@ -859,3 +859,80 @@ func TestTunnelRedisActivityRenewsSessionAndCloseRemovesKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestTunnelLateOutputDuringWorkerRelayTeardown(t *testing.T) {
+	env := setupTLS(t, nil)
+	stream, cancel := openStream(t, env, "301", "worker-1")
+	defer cancel()
+	if _, err := stream.Receive(); err != nil {
+		t.Fatal(err)
+	}
+	gw := env.gateway
+	gw.mu.Lock()
+	s := gw.sessions["301"]
+	gw.mu.Unlock()
+	if s == nil {
+		t.Fatal("worker stream is not active")
+	}
+	ctx := context.Background()
+	const first = "barrier-first"
+	if err := gw.OpenTunnel(ctx, "301", &platformv1.WorkerTunnelCommand{SessionId: first, Kind: tunnelKindOpen}); err != nil {
+		t.Fatal(err)
+	}
+	if msg, err := stream.Receive(); err != nil || msg.GetTunnelCommand().GetSessionId() != first {
+		t.Fatalf("first tunnel open: %v, %v", msg, err)
+	}
+	st := getTunnelState(gw)
+	relay := &remoteTunnelWorker{sessionID: first, session: s}
+	st.mu.Lock()
+	st.workerRelays[first] = relay
+	st.mu.Unlock()
+	defer gw.teardownWorkerRelay(first)
+
+	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	tunnelOutputTestHook = func() { close(arrived); <-release }
+	go func() {
+		done <- gw.receive(ctx, s, &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_TunnelOutput{TunnelOutput: &platformv1.WorkerTunnelOutput{SessionId: first, Kind: tunnelKindFrame}}})
+	}()
+	defer func() {
+		close(release)
+		<-done
+		tunnelOutputTestHook = nil
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("output did not reach barrier")
+	}
+	gw.teardownWorkerRelay(first)
+	relay.mu.Lock()
+	closed := relay.closed
+	relay.mu.Unlock()
+	if !closed {
+		t.Fatal("relay was not closed")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("late output: %v", err)
+	}
+	// Keep the deferred cleanup safe after explicitly releasing and joining.
+	release = make(chan struct{})
+	done <- nil
+	tunnelOutputTestHook = nil
+	if err := gw.receive(ctx, s, &platformv1.WorkerEnvelope{Payload: &platformv1.WorkerEnvelope_Heartbeat{Heartbeat: &platformv1.WorkerHeartbeat{}}}); err != nil {
+		t.Fatalf("heartbeat after teardown: %v", err)
+	}
+	const second = "barrier-second"
+	if err := gw.OpenTunnel(ctx, "301", &platformv1.WorkerTunnelCommand{SessionId: second, Kind: tunnelKindOpen}); err != nil {
+		t.Fatal(err)
+	}
+	if msg, err := stream.Receive(); err != nil || msg.GetTunnelCommand().GetSessionId() != second {
+		t.Fatalf("second tunnel open: %v, %v", msg, err)
+	}
+	if err := gw.SendTunnelFrame(ctx, "301", second, []byte("frame")); err != nil {
+		t.Fatal(err)
+	}
+	if msg, err := stream.Receive(); err != nil || !bytes.Equal(msg.GetTunnelCommand().GetFrame(), []byte("frame")) {
+		t.Fatalf("second tunnel frame: %v, %v", msg, err)
+	}
+}
