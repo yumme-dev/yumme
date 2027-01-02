@@ -223,6 +223,8 @@ describe("通知渠道页面", () => {
     await user.type(nameInput, "值班群");
     await user.click(within(dialog).getByRole("combobox", { name: "渠道类型" }));
     await user.click(screen.getByRole("option", { name: "Webhook" }));
+    const secretInput = within(dialog).getByLabelText("签名密钥") as HTMLInputElement;
+    expect(secretInput.placeholder).not.toContain("留空保留已保存值");
     const urlInput = within(dialog).getByLabelText("Webhook 地址") as HTMLInputElement;
     await user.type(urlInput, "not-a-url");
     await user.tab();

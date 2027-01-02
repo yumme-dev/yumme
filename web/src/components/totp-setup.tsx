@@ -159,7 +159,7 @@ export function TotpSetupCard({
           </div>
           <div className="min-w-0 space-y-4">
             <p className="text-xs leading-relaxed text-muted-foreground">
-              使用验证器应用直接扫描二维码（窄屏位于上方，宽屏位于左侧），或手动复制下方 Base32 密钥 / otpauth:// 链接导入。
+              使用验证器应用扫描二维码，或手动复制下方 Base32 密钥 / otpauth:// 链接导入。
               二维码在浏览器本地生成，密钥不会发送给第三方服务。
               {setup.expiresAt && ` 该绑定密钥将于 ${formatTime(setup.expiresAt)} 过期，过期后请重新生成。`}
             </p>

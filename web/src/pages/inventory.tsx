@@ -309,7 +309,7 @@ export function ClustersPage() {
                         ) : null}
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        最近心跳：<RelativeTime value={cluster.lastSeen} fallback="尚未连接" />
+                        最近心跳：<RelativeTime value={cluster.lastSeen} fallback="尚未连接" clampFuture />
                       </p>
                     </div>
                   ),
@@ -1052,7 +1052,7 @@ export function OIDCProvidersPage() {
               {
                 id: "updatedAt",
                 title: "更新时间",
-                cell: (provider) => <RelativeTime value={provider.updatedAt} className="text-xs text-muted-foreground" />,
+                cell: (provider) => <RelativeTime value={provider.updatedAt} clampFuture className="text-xs text-muted-foreground" />,
               },
               {
                 id: "actions",

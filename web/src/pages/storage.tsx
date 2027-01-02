@@ -536,7 +536,7 @@ export function StorageTargetsPage() {
         target.verifiedRevision > 0n ? (
           <div className="space-y-0.5 text-xs text-muted-foreground">
             <p>修订 #{target.verifiedRevision}</p>
-            <RelativeTime value={target.verifiedAt} />
+            <RelativeTime value={target.verifiedAt} clampFuture />
           </div>
         ) : (
           <span className="text-muted-foreground">未验证</span>
@@ -545,7 +545,7 @@ export function StorageTargetsPage() {
     {
       id: "updated",
       title: "更新时间",
-      cell: (target) => <RelativeTime value={target.updatedAt} className="text-xs text-muted-foreground" />,
+      cell: (target) => <RelativeTime value={target.updatedAt} clampFuture className="text-xs text-muted-foreground" />,
     },
     {
       id: "actions",
@@ -609,7 +609,7 @@ export function StorageTargetsPage() {
                 {builtin.verifiedRevision > 0n ? (
                   <div className="space-y-0.5 text-right">
                     <p>已验证修订 #{builtin.verifiedRevision}</p>
-                    <RelativeTime value={builtin.verifiedAt} />
+                    <RelativeTime value={builtin.verifiedAt} clampFuture />
                   </div>
                 ) : (
                   <StatusBadge label="平台维护" tone="neutral" />

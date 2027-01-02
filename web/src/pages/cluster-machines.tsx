@@ -11,7 +11,6 @@ import {
 } from "recharts";
 import type { TooltipValueType } from "recharts";
 import { InventoryService, type ClusterMachine, type ClusterMachineUsage } from "../gen/platform/v1/inventory_pb";
-import { formatRelativeTime } from "../lib/format";
 import { errorMessage, platform } from "../lib/platform";
 import { invalidateMethods, useRPC } from "../lib/queries";
 import { clusterMachineBuildRoleMeta } from "../lib/status";
@@ -31,7 +30,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
 import { DataTable, Notice, QueryState } from "../components/console-kit";
-import { RelativeTime } from "../components/relative-time";
+import { WorkerObservedAt } from "../components/relative-time";
 import { TableSkeleton } from "../components/skeletons";
 import { StatusBadge, StatusFromMeta } from "../components/status-badge";
 
@@ -126,23 +125,6 @@ function renderMetricTooltipRow(
   );
 }
 
-function WorkerObservedAt({ value }: { value: string }) {
-  const rel = formatRelativeTime(value, { clampFuture: true });
-  return (
-    <p className="mt-0.5 text-xs text-muted-foreground">
-      {rel === "刚刚" ? (
-        <>
-          worker <RelativeTime value={value} clampFuture />上报
-        </>
-      ) : (
-        <>
-          worker 最近上报于 <RelativeTime value={value} clampFuture />
-        </>
-      )}
-    </p>
-  );
-}
-
 function percentOrNull(used: bigint, capacity: bigint): number | null {
   if (capacity <= 0n) return null;
   return Math.max(0, Math.min(100, (Number(used) / Number(capacity)) * 100));
@@ -172,12 +154,15 @@ function NodeUtilizationCell({ usage }: { usage?: ClusterMachineUsage }) {
   const memPct = percentOrNull(usage.memoryUsedBytes, usage.memoryCapacityBytes);
   const diskPct = percentOrNull(usage.diskUsedBytes, usage.diskCapacityBytes);
   return (
-    <div className="space-y-0.5 whitespace-nowrap text-xs tabular-nums">
+    <div className="space-y-0.5 whitespace-nowrap text-[11.5px] leading-tight tabular-nums">
       <p>
         CPU {formatPercent(usage.cpuUtilization)} · 内存 {formatPercent(memPct)}
       </p>
       <p className="text-muted-foreground">
-        磁盘 {formatPercent(diskPct)} · RX {formatRate(usage.networkRxBytesPerSec)} / TX {formatRate(usage.networkTxBytesPerSec)}
+        磁盘 {formatPercent(diskPct)}
+      </p>
+      <p className="text-[11px] text-muted-foreground">
+        RX {formatRate(usage.networkRxBytesPerSec)} · TX {formatRate(usage.networkTxBytesPerSec)}
       </p>
     </div>
   );
@@ -374,94 +359,88 @@ export function ClusterMachines() {
                 {
                   id: "name",
                   title: "机器",
-                  headerClassName: "px-3",
-                  className: "min-w-[11rem] whitespace-nowrap px-3",
-                  cell: (node) => <span className="whitespace-nowrap font-medium">{node.name}</span>,
+                  headerClassName: "pl-3 pr-2 whitespace-nowrap",
+                  className: "max-w-[172px] pl-3 pr-2 py-2.5 overflow-hidden",
+                  cell: (node) => (
+                    <div className="min-w-0 overflow-hidden">
+                      <span className="block truncate whitespace-nowrap font-medium text-foreground" title={node.name}>
+                        {node.name}
+                      </span>
+                    </div>
+                  ),
                 },
                 {
                   id: "platform",
-                  title: "系统与架构",
-                  headerClassName: "px-3",
-                  className: "whitespace-nowrap px-3",
-                  cell: (node) => <code className="inline-code whitespace-nowrap">{node.os}/{node.arch}</code>,
-                },
-                {
-                  id: "capacity",
-                  title: "规格",
-                  headerClassName: "px-3",
-                  className: "whitespace-nowrap px-3",
-                  cell: (node) => <span className="whitespace-nowrap text-xs tabular-nums">{formatNodeCapacity(node.cpuMillis, node.memoryMib)}</span>,
+                  title: "系统 / 规格",
+                  headerClassName: "px-2 whitespace-nowrap",
+                  className: "whitespace-nowrap px-2 py-2.5",
+                  cell: (node) => (
+                    <div className="space-y-0.5">
+                      <code className="inline-code whitespace-nowrap text-[11px]">
+                        {node.os}/{node.arch}
+                      </code>
+                      <div className="text-[11px] tabular-nums text-muted-foreground">
+                        {formatNodeCapacity(node.cpuMillis, node.memoryMib)}
+                        {node.kubeletVersion ? ` · ${node.kubeletVersion}` : ""}
+                      </div>
+                    </div>
+                  ),
                 },
                 {
                   id: "usage",
                   title: "实时占用",
-                  headerClassName: "px-3",
-                  className: "whitespace-nowrap px-3",
+                  headerClassName: "px-2 whitespace-nowrap",
+                  className: "whitespace-nowrap px-2 py-2.5",
                   cell: (node) => <NodeUtilizationCell usage={node.usage} />,
                 },
                 {
-                  id: "kubelet",
-                  title: "Kubelet 版本",
-                  headerClassName: "px-3",
-                  className: "whitespace-nowrap px-3",
-                  cell: (node) => <span className="whitespace-nowrap text-xs tabular-nums">{node.kubeletVersion || "—"}</span>,
-                },
-                {
-                  id: "ready",
-                  title: "就绪状态",
-                  headerClassName: "px-3",
-                  className: "whitespace-nowrap px-3",
-                  cell: (node) => <StatusBadge label={node.ready ? "就绪" : "未就绪"} tone={node.ready ? "success" : "warning"} />,
-                },
-                {
-                  id: "schedule",
-                  title: "调度状态",
-                  headerClassName: "px-3",
-                  className: "whitespace-nowrap px-3",
+                  id: "status",
+                  title: "状态",
+                  headerClassName: "px-2 whitespace-nowrap",
+                  className: "whitespace-nowrap px-2 py-2.5",
                   cell: (node) => (
-                    <StatusBadge
-                      label={node.schedulable ? "可调度" : "已封锁"}
-                      tone={node.schedulable ? "success" : "warning"}
-                    />
+                    <div className="flex flex-col items-start gap-1">
+                      <StatusBadge label={node.ready ? "就绪" : "未就绪"} tone={node.ready ? "success" : "warning"} />
+                      <StatusBadge
+                        label={node.schedulable ? "可调度" : "已封锁"}
+                        tone={node.schedulable ? "success" : "warning"}
+                      />
+                    </div>
                   ),
                 },
                 {
-                  id: "buildRole",
-                  title: "构建角色",
-                  headerClassName: "px-3",
-                  className: "whitespace-nowrap px-3",
+                  id: "build",
+                  title: "构建",
+                  headerClassName: "px-2 whitespace-nowrap",
+                  className: "whitespace-nowrap px-2 py-2.5",
                   cell: (node) => {
                     const participates = node.buildRole !== "NONE";
-                    return (
-                      <div className="flex flex-col items-start gap-1 whitespace-nowrap">
-                        <StatusFromMeta meta={clusterMachineBuildRoleMeta(node.buildRole)} />
-                        {participates && (
-                          <StatusBadge
-                            label={node.buildkitReady ? "BuildKit 就绪" : "BuildKit 启动中"}
-                            tone={node.buildkitReady ? "success" : "info"}
-                            pulse={!node.buildkitReady}
-                          />
-                        )}
-                      </div>
-                    );
-                  },
-                },
-                {
-                  id: "buildConcurrency",
-                  title: "构建并发",
-                  headerClassName: "px-3",
-                  className: "whitespace-nowrap px-3",
-                  cell: (node) => {
-                    if (node.buildRole === "NONE") return <span className="text-xs text-muted-foreground">—</span>;
                     const manual = node.buildConcurrencyOverride > 0;
                     return (
-                      <div className="space-y-1 whitespace-nowrap">
-                        <div className="flex flex-nowrap items-center gap-1.5 text-xs">
-                          <span className="font-medium tabular-nums">{node.activeBuilds}/{node.effectiveBuildConcurrency}</span>
-                          <Badge variant="outline" className="font-normal">{manual ? "手动" : "自动"}</Badge>
+                      <div className="flex flex-col items-start gap-1 whitespace-nowrap">
+                        <div className="flex flex-nowrap items-center gap-1.5">
+                          <StatusFromMeta meta={clusterMachineBuildRoleMeta(node.buildRole)} />
+                          {!participates && <span className="text-xs text-muted-foreground">—</span>}
                         </div>
-                        {manual && (
-                          <p className="text-[11px] text-muted-foreground">平台建议并发 {node.recommendedBuildConcurrency}</p>
+                        {participates && (
+                          <div className="flex flex-nowrap items-center gap-1.5 text-xs">
+                            <StatusBadge
+                              label={node.buildkitReady ? "BuildKit 就绪" : "BuildKit 启动中"}
+                              tone={node.buildkitReady ? "success" : "info"}
+                              pulse={!node.buildkitReady}
+                            />
+                            <span className="font-medium tabular-nums">
+                              {node.activeBuilds}/{node.effectiveBuildConcurrency}
+                            </span>
+                            <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">
+                              {manual ? "手动" : "自动"}
+                            </Badge>
+                          </div>
+                        )}
+                        {participates && manual && (
+                          <p className="text-[11px] text-muted-foreground">
+                            平台建议并发 {node.recommendedBuildConcurrency}
+                          </p>
                         )}
                       </div>
                     );
@@ -470,15 +449,15 @@ export function ClusterMachines() {
                 {
                   id: "buildConfig",
                   title: "操作",
-                  headerClassName: "px-3 text-right",
-                  className: "whitespace-nowrap px-3 text-right",
+                  headerClassName: "pl-2 pr-3 text-right whitespace-nowrap",
+                  className: "whitespace-nowrap pl-2 pr-3 py-2.5 text-right",
                   cell: (node) => (
-                    <div className="flex flex-nowrap items-center justify-end gap-1.5 whitespace-nowrap">
-                      <Button variant="outline" size="sm" onClick={() => openBuildConfig(node)}>
+                    <div className="flex flex-nowrap items-center justify-end gap-1 whitespace-nowrap">
+                      <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => openBuildConfig(node)}>
                         配置构建
                       </Button>
                       {node.buildkitReady && (
-                        <Button variant="outline" size="sm" onClick={() => openPrune(node.name)}>
+                        <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => openPrune(node.name)}>
                           清理缓存
                         </Button>
                       )}
@@ -569,7 +548,7 @@ export function ClusterMachines() {
                             />
                           }
                         />
-                        <ChartLegend content={<ChartLegendContent />} />
+                        <ChartLegend itemSorter={null} content={<ChartLegendContent />} />
                         <Line type="monotone" dataKey="cpu" name="cpu" stroke="var(--color-cpu)" strokeWidth={2} dot={false} />
                         <Line type="monotone" dataKey="memory" name="memory" stroke="var(--color-memory)" strokeWidth={2} dot={false} />
                         <Line type="monotone" dataKey="disk" name="disk" stroke="var(--color-disk)" strokeWidth={2} dot={false} />
@@ -611,7 +590,7 @@ export function ClusterMachines() {
                             />
                           }
                         />
-                        <ChartLegend content={<ChartLegendContent />} />
+                        <ChartLegend itemSorter={null} content={<ChartLegendContent />} />
                         <Line type="monotone" dataKey="rxKB" name="rxKB" stroke="var(--color-rxKB)" strokeWidth={2} dot={false} />
                         <Line type="monotone" dataKey="txKB" name="txKB" stroke="var(--color-txKB)" strokeWidth={2} dot={false} />
                       </LineChart>

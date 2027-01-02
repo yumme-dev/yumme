@@ -421,7 +421,7 @@ function PolicyCard({
           下次执行 <RelativeTime value={policy?.nextRunAt} />
         </span>
         <span>
-          上次检查 <RelativeTime value={policy?.lastEvaluatedAt} />
+          上次检查 <RelativeTime value={policy?.lastEvaluatedAt} clampFuture />
         </span>
       </div>
       {error && <Notice tone="error">{error}</Notice>}
@@ -620,10 +620,10 @@ function BackupRecordsSection({
                 cell: (backup) => (
                   <div className="space-y-0.5 text-sm">
                     <div className="whitespace-nowrap">
-                      创建 <RelativeTime value={backup.createdAt} />
+                      创建 <RelativeTime value={backup.createdAt} clampFuture />
                     </div>
                     <div className="whitespace-nowrap">
-                      完成 <RelativeTime value={backup.finishedAt} />
+                      完成 <RelativeTime value={backup.finishedAt} clampFuture />
                     </div>
                   </div>
                 ),
@@ -824,10 +824,10 @@ function RestoreRecordsSection({ application, deploymentId }: { application: App
                 cell: (restore) => (
                   <div className="space-y-0.5 text-sm">
                     <div className="whitespace-nowrap">
-                      开始 <RelativeTime value={restore.startedAt} />
+                      开始 <RelativeTime value={restore.startedAt} clampFuture />
                     </div>
                     <div className="whitespace-nowrap">
-                      结束 <RelativeTime value={restore.finishedAt} />
+                      结束 <RelativeTime value={restore.finishedAt} clampFuture />
                     </div>
                   </div>
                 ),
@@ -914,7 +914,7 @@ function RestoreDialog({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5">
             <span className="text-muted-foreground">创建时间</span>
-            <RelativeTime value={backup.createdAt} />
+            <RelativeTime value={backup.createdAt} clampFuture />
           </div>
         </div>
         <div className="space-y-1.5">

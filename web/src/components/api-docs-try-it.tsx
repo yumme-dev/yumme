@@ -130,12 +130,12 @@ function securityAllowsBrowserOrAnonymous(security: unknown[] | undefined): { al
   if (hasBearer) {
     return {
       allowed: false,
-      reason: "该接口仅接受 Bearer 令牌鉴权，不支持复用浏览器会话 Cookie。请使用下方 cURL 示例携带令牌调用。",
+      reason: "该接口仅接受 Bearer 令牌鉴权，不支持复用浏览器会话 Cookie。请使用上方 cURL 示例携带令牌调用。",
     };
   }
   return {
     allowed: false,
-    reason: "该接口的鉴权方式不支持复用当前浏览器会话 Cookie。请使用下方 cURL 示例调用。",
+    reason: "该接口的鉴权方式不支持复用当前浏览器会话 Cookie。请使用上方 cURL 示例调用。",
   };
 }
 
@@ -151,27 +151,27 @@ export function evaluateTryItEligibility(method: string, path: string, operation
   const summaryText = `${operation.summary ?? ""} ${operation.description ?? ""}`.toLowerCase();
 
   if (!ALLOWED_METHODS.has(lowerMethod)) {
-    return { allowed: false, reason: `暂不支持在页内调试 ${method.toUpperCase()} 方法，请使用下方 cURL 示例。` };
+    return { allowed: false, reason: `暂不支持在页内调试 ${method.toUpperCase()} 方法，请使用上方 cURL 示例。` };
   }
   if (!path.startsWith("/") || path.startsWith("//")) {
-    return { allowed: false, reason: "仅支持同源相对路径接口的页内调试，请使用下方 cURL 示例。" };
+    return { allowed: false, reason: "仅支持同源相对路径接口的页内调试，请使用上方 cURL 示例。" };
   }
   if (normalizedPath.startsWith("/ws/") || normalizedPath.includes("/ws/") || /\bwebsocket\b/.test(summaryText)) {
-    return { allowed: false, reason: "WebSocket 升级接口不支持在文档页内直接发起 HTTP 调试，请使用下方 cURL 示例或专用客户端。" };
+    return { allowed: false, reason: "WebSocket 升级接口不支持在文档页内直接发起 HTTP 调试，请使用上方 cURL 示例或专用客户端。" };
   }
   if (
     operation["x-streaming"] === true
     || getResponseContentTypes(operation).some((type) => STREAMING_CONTENT_TYPE_RE.test(type))
     || getRequestContentTypes(operation).some((type) => STREAMING_CONTENT_TYPE_RE.test(type))
   ) {
-    return { allowed: false, reason: "流式响应接口暂不支持页内一元调试，请使用下方 cURL 示例。" };
+    return { allowed: false, reason: "流式响应接口暂不支持页内一元调试，请使用上方 cURL 示例。" };
   }
   if (
     normalizedPath.startsWith("/transfer/")
     || getRequestContentTypes(operation).some((type) => BINARY_CONTENT_TYPE_RE.test(type))
     || getResponseContentTypes(operation).some((type) => BINARY_CONTENT_TYPE_RE.test(type))
   ) {
-    return { allowed: false, reason: "二进制文件上传、下载或 multipart 接口不支持页内 JSON 调试，请使用下方 cURL 示例。" };
+    return { allowed: false, reason: "二进制文件上传、下载或 multipart 接口不支持页内 JSON 调试，请使用上方 cURL 示例。" };
   }
   if (
     normalizedPath === "/auth/oidc/callback"
@@ -187,7 +187,7 @@ export function evaluateTryItEligibility(method: string, path: string, operation
     return { allowed: false, reason: "CSRF 令牌接口由调试器自动维护且禁止明文展示，不支持在页内直接调试。" };
   }
   if (normalizedPath.startsWith("/webhooks/")) {
-    return { allowed: false, reason: "外部 Webhook 回调依赖独立签名令牌（非浏览器会话），不支持页内调试，请使用下方 cURL 示例。" };
+    return { allowed: false, reason: "外部 Webhook 回调依赖独立签名令牌（非浏览器会话），不支持页内调试，请使用上方 cURL 示例。" };
   }
 
   const authCheck = securityAllowsBrowserOrAnonymous(operation.security);

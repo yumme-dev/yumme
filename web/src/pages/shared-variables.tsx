@@ -475,7 +475,7 @@ export function SharedVariablesPage({
     {
       id: "updated",
       title: "更新时间",
-      cell: (variable) => <RelativeTime value={variable.updatedAt} className="text-xs text-muted-foreground" />,
+      cell: (variable) => <RelativeTime value={variable.updatedAt} clampFuture className="text-xs text-muted-foreground" />,
     },
     {
       id: "actions",

@@ -745,7 +745,7 @@ export function DeploymentReleasesPage() {
                   id: "time",
                   title: "创建时间",
                   cell: (deployment) => (
-                    <RelativeTime value={deployment.operation?.createdAt} className="text-xs text-muted-foreground" />
+                    <RelativeTime value={deployment.operation?.createdAt} clampFuture className="text-xs text-muted-foreground" />
                   ),
                 },
                 ...(canPromote
@@ -1782,7 +1782,7 @@ function DeployModal({
                           const parts = [
                             `构建 #${b.id}`,
                             gitRef,
-                            formatRelativeTime(b.createdAt),
+                            formatRelativeTime(b.createdAt, { clampFuture: true }),
                             digestShort,
                           ].filter(Boolean);
                           return (
@@ -2195,7 +2195,7 @@ export function DeploymentDetailPage() {
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <CopyableValue value={operationId} label="操作 ID" head={14} tail={6} />
                     <span>·</span>
-                    <RelativeTime value={deployment.operation?.createdAt} prefix="创建于 " />
+                    <RelativeTime value={deployment.operation?.createdAt} prefix="创建于 " clampFuture />
                   </div>
                 </div>
               </div>

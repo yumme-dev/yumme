@@ -32,3 +32,27 @@ export function RelativeTime({
     </Tooltip>
   );
 }
+
+// Consistent worker heartbeat label shared across cluster-machines and system-status.
+export function WorkerObservedAt({
+  value,
+  className = "mt-0.5 text-xs text-muted-foreground",
+}: {
+  value: string;
+  className?: string;
+}) {
+  const rel = formatRelativeTime(value, { clampFuture: true });
+  return (
+    <p className={className}>
+      {rel === "刚刚" ? (
+        <>
+          worker <RelativeTime value={value} clampFuture />上报
+        </>
+      ) : (
+        <>
+          worker 最近上报于 <RelativeTime value={value} clampFuture />
+        </>
+      )}
+    </p>
+  );
+}

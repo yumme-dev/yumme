@@ -404,7 +404,7 @@ export function SourcePage() {
                       cell: (snap) => (
                         <div className="space-y-0.5 text-xs text-muted-foreground">
                           <p>
-                            上传：<RelativeTime value={snap.createdAt} />
+                            上传：<RelativeTime value={snap.createdAt} clampFuture />
                           </p>
                           <p>
                             到期：<RelativeTime value={snap.expiresAt} />

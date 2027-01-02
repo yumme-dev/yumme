@@ -409,6 +409,85 @@ describe("全局管理 · 系统组件只读观测与日志", () => {
     await user.click(await screen.findByRole("option", { name: /yumme-server-aaa/ }));
     expect(await within(dialog).findByText(/log from yumme-server-aaa/)).toBeTruthy();
     expect(calls.ReadSystemComponentLogs?.some((c) => c.podName === "yumme-server-aaa")).toBe(true);
+
+    // Tail line selector has wide enough trigger class so "最近 1000 行" never truncates.
+    expect(within(dialog).getByRole("combobox", { name: "拉取行数" }).className).toContain("w-36");
+  });
+
+  it("钳制 worker 未来时间偏移、截断长组件名并在紧凑卡展示「只读 · 零密钥」", async () => {
+    const base = Date.parse("2026-12-30T13:04:00Z");
+    vi.spyOn(Date, "now").mockReturnValue(base);
+    const futureObservedAt = new Date(base + 3_000).toISOString();
+    const user = userEvent.setup();
+
+    mountSystemPage({
+      ListSystemComponents: () => ({
+        observedAt: futureObservedAt,
+        components: [
+          {
+            uid: "boot-1",
+            namespace: "yumme-system",
+            name: "yumme-server-bootstrap",
+            podName: "yumme-server-bootstrap-xyz",
+            container: "bootstrap",
+            image: "ghcr.io/yumme-dev/yumme-server:v0.4.0",
+            phase: "Succeeded",
+            ready: false,
+            restarts: 0,
+            nodeName: "vm-16-4-ubuntu",
+            startedAt: new Date(base + 2_000).toISOString(),
+            workloadKind: "Job",
+            workloadName: "yumme-server-bootstrap",
+          },
+          {
+            uid: "srv-1",
+            namespace: "yumme-system",
+            name: "yumme-server",
+            podName: "yumme-server-1",
+            container: "server",
+            image: "ghcr.io/yumme-dev/yumme-server:v0.4.0",
+            phase: "Running",
+            ready: true,
+            restarts: 0,
+            nodeName: "vm-16-4-ubuntu",
+            startedAt: new Date(base - 60_000).toISOString(),
+            cpuUsageMilli: 25n,
+            memoryWorkingSetBytes: 64n * 1024n * 1024n,
+            metricsCollectedAt: "2026-12-30T13:03:00Z",
+          },
+        ],
+      }),
+      CheckPlatformUpgrade: () => ({
+        currentVersion: "v0.4.0",
+        currentCommit: "1a2b3c4d",
+        latestVersion: "v0.4.0",
+        releaseUrl: "",
+        publishedAt: "",
+        upgradeAvailable: false,
+        checkDisabled: false,
+        checkError: "",
+        imagePrefix: "ghcr.io/yumme-dev",
+        workerReady: true,
+        workerReason: "",
+      }),
+    });
+
+    const table = await screen.findByRole("table", { name: "系统组件运行状态列表" });
+    expect(screen.getByText((_, node) => node?.tagName === "P" && node.textContent === "worker 刚刚上报")).toBeTruthy();
+    expect(screen.queryByText(/秒后/)).toBeNull();
+    expect(screen.getByText("只读 · 零密钥")).toBeTruthy();
+    expect(screen.queryByText("只读 · 零密钥暴露")).toBeNull();
+
+    const bootName = within(table).getByText("yumme-server-bootstrap");
+    expect(bootName.className).toContain("truncate");
+    expect(bootName.getAttribute("title")).toBe("yumme-server-bootstrap");
+
+    // Hover CPU cell to verify tooltip formats local time rather than raw ISO string.
+    const serverRow = within(table).getByText("yumme-server").closest("tr")!;
+    await user.hover(within(serverRow).getByText("25m"));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("采样时间：");
+    expect(tooltip.textContent).not.toContain("2026-12-30T13:03:00Z");
   });
 
   it("紧凑数值格式化函数正确处理缺失值、真实零与单位进位", () => {

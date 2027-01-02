@@ -1244,7 +1244,7 @@ function OAuthClientsPage() {
                 {
                   id: "createdAt",
                   title: "创建时间",
-                  cell: (row) => <RelativeTime value={row.createdAt} className="text-xs text-muted-foreground" />,
+                  cell: (row) => <RelativeTime value={row.createdAt} clampFuture className="text-xs text-muted-foreground" />,
                 },
                 {
                   id: "actions",

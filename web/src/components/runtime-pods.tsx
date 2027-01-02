@@ -1080,7 +1080,7 @@ function DeploymentPodsSubPanel({
                       </div>
                     </TableCell>
                     <TableCell className="whitespace-nowrap px-1.5">
-                      <RelativeTime value={pod.startedAt || pod.createdAt} className="text-xs text-muted-foreground" />
+                      <RelativeTime value={pod.startedAt || pod.createdAt} clampFuture className="text-xs text-muted-foreground" />
                     </TableCell>
                     <TableCell className="whitespace-nowrap px-1.5 text-right">
                       <div className="flex flex-nowrap items-center justify-end gap-1 whitespace-nowrap">
@@ -1117,7 +1117,7 @@ function DeploymentPodsSubPanel({
                         )}
                         <Button
                           type="button"
-                          variant="ghost"
+                          variant="outline"
                           size="sm"
                           className="h-7 px-1.5 text-xs"
                           onClick={() => onOpenEvents(deploymentSlug, pod)}
@@ -1223,7 +1223,7 @@ export function PodEventsDialog({
                     <span className="tabular-nums text-muted-foreground">×{event.count} 次</span>
                   )}
                   <span className="ml-auto text-muted-foreground">
-                    <RelativeTime value={event.lastTimestamp || event.firstTimestamp} fallback="—" />
+                    <RelativeTime value={event.lastTimestamp || event.firstTimestamp} fallback="—" clampFuture />
                   </span>
                 </div>
                 {event.message && <p className="mt-1 break-words text-muted-foreground">{event.message}</p>}
@@ -1374,7 +1374,7 @@ export function PodDetailDialog({ pod, onClose }: { pod: RuntimePod | null; onCl
                       {condition.reason && <span className="text-muted-foreground">{condition.reason}</span>}
                       {condition.lastTransitionTime && (
                         <span className="text-muted-foreground">
-                          <RelativeTime value={condition.lastTransitionTime} className="text-[11px]" />
+                          <RelativeTime value={condition.lastTransitionTime} clampFuture className="text-[11px]" />
                         </span>
                       )}
                       {condition.message && <span className="w-full break-words text-[11px] text-muted-foreground">{condition.message}</span>}

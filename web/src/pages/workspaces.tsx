@@ -1021,7 +1021,7 @@ export function WorkspaceHome() {
                           <Badge variant="outline">{roleLabel(workspace.role)}</Badge>
                           <span className="tabular-nums">{workspace.activeApplicationCount ?? 0} 个应用</span>
                         </div>
-                        <RelativeTime value={workspace.updatedAt} prefix="更新于 " />
+                        <RelativeTime value={workspace.updatedAt} prefix="更新于 " clampFuture />
                       </div>
                     </Link>
                   ))}
@@ -1071,7 +1071,7 @@ export function WorkspaceHome() {
                       id: "updated",
                       title: "更新时间",
                       cell: (workspace) => (
-                        <RelativeTime value={workspace.updatedAt} className="text-xs text-muted-foreground" />
+                        <RelativeTime value={workspace.updatedAt} clampFuture className="text-xs text-muted-foreground" />
                       ),
                     },
                   ]}
@@ -1367,7 +1367,7 @@ export function ApplicationsPage() {
                         id: "updated",
                         title: "更新时间",
                         cell: (application) => (
-                          <RelativeTime value={application.updatedAt} className="text-xs text-muted-foreground" />
+                          <RelativeTime value={application.updatedAt} clampFuture className="text-xs text-muted-foreground" />
                         ),
                       },
                     ]}
@@ -1472,7 +1472,7 @@ function ApplicationCard({ workspaceSlug, application }: { workspaceSlug: string
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-3.5 text-xs text-muted-foreground">
         <div className="flex items-center gap-2">
-          <RelativeTime value={application.updatedAt} prefix="更新于 " />
+          <RelativeTime value={application.updatedAt} prefix="更新于 " clampFuture />
           {hasPendingConfig && <Badge variant="warning">有未部署更改</Badge>}
         </div>
         <div className="flex items-center gap-1">
@@ -1541,7 +1541,7 @@ function ArchivedApplications({ workspaceId }: { workspaceId: string }) {
               {
                 id: "updated",
                 title: "归档时间",
-                cell: (app) => <RelativeTime value={app.updatedAt} className="text-xs text-muted-foreground" />,
+                cell: (app) => <RelativeTime value={app.updatedAt} clampFuture className="text-xs text-muted-foreground" />,
               },
               {
                 id: "delete",

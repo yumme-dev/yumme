@@ -187,7 +187,7 @@ export function AuditEvents({
                 {
                   id: "time",
                   title: "时间",
-                  cell: (event) => <RelativeTime value={event.createdAt} className="text-xs text-muted-foreground" />,
+                  cell: (event) => <RelativeTime value={event.createdAt} clampFuture className="text-xs text-muted-foreground" />,
                 },
                 {
                   id: "actor",

@@ -323,7 +323,7 @@ export function BuildsPage() {
                 {
                   id: "time",
                   title: "创建时间",
-                  cell: (build) => <RelativeTime value={build.createdAt} className="text-xs text-muted-foreground" />,
+                  cell: (build) => <RelativeTime value={build.createdAt} clampFuture className="text-xs text-muted-foreground" />,
                 },
               ]}
             />
@@ -662,7 +662,7 @@ export function NewBuildPage() {
                   <SelectContent>
                     {readySnapshots.map((snap) => (
                       <SelectItem key={snap.id} value={snap.id}>
-                        {snapshotIdDisplay(snap.id) ?? shortValue(snap.id, 8, 4)} · {formatRelativeTime(snap.createdAt)} ·{" "}
+                        {snapshotIdDisplay(snap.id) ?? shortValue(snap.id, 8, 4)} · {formatRelativeTime(snap.createdAt, { clampFuture: true })} ·{" "}
                         {formatBytes(snap.compressedBytes)} · {snap.dockerfile || "自动识别"}
                       </SelectItem>
                     ))}
@@ -1008,7 +1008,7 @@ export function BuildDetailPage() {
                       tail={6}
                     />
                     <span>·</span>
-                    <RelativeTime value={build.createdAt} prefix="创建于 " />
+                    <RelativeTime value={build.createdAt} prefix="创建于 " clampFuture />
                   </div>
                 </div>
               </div>
@@ -1808,7 +1808,7 @@ function GitSourceEditor({
                 <span className="font-mono tabular-nums">{source.lastCommitSha ? source.lastCommitSha.slice(0, 12) : "尚未触发"}</span>
               </span>
               <span>
-                最近触发：<RelativeTime value={source.lastTriggeredAt} fallback="尚未触发" />
+                最近触发：<RelativeTime value={source.lastTriggeredAt} fallback="尚未触发" clampFuture />
               </span>
             </div>
             <p className="text-muted-foreground">

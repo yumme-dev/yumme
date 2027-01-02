@@ -720,3 +720,212 @@ test("cluster node metrics tooltips stay high-contrast in dark and light themes 
   expect(consoleErrors, `console errors: ${consoleErrors.join("; ")}`).toEqual([]);
   expect(cspViolations, `CSP violations: ${cspViolations.join("; ")}`).toEqual([]);
 });
+
+test("rc6 UX audit regressions stay clean at 1440px across clusters, system status, notifications, and environments", async ({ page }) => {
+  test.setTimeout(90_000);
+  test.skip(!username || !password, "Requires E2E admin credentials");
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/login");
+  await page.getByLabel("用户名").fill(username!);
+  await page.getByLabel("密码", { exact: true }).fill(password!);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "你的工作空间" })).toBeVisible();
+
+  const futureMs = Date.now() + 3_000;
+  const samplePoints = [0, 1, 2].map((idx) => ({
+    cpuUtilization: 20 + idx * 10,
+    memoryUsedBytes: String((2 + idx) * 1024 * 1024 * 1024),
+    memoryCapacityBytes: String(8 * 1024 * 1024 * 1024),
+    diskUsedBytes: String((20 + idx * 5) * 1024 * 1024 * 1024),
+    diskCapacityBytes: String(100 * 1024 * 1024 * 1024),
+    networkRxBytesPerSec: String((100 + idx * 20) * 1024),
+    networkTxBytesPerSec: String((50 + idx * 10) * 1024),
+    sampledAt: new Date(Date.now() - (2 - idx) * 60_000).toISOString(),
+  }));
+
+  await page.route("**/api/platform.v1.InventoryService/ListClusters", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        clusters: [
+          {
+            id: "c-ux-1",
+            name: "ux-cluster",
+            workerId: "w-ux-1",
+            status: "ACTIVE",
+            capacity: 2,
+            revision: "1",
+            hasActiveCertificate: true,
+            lastSeen: new Date(futureMs).toISOString(),
+          },
+        ],
+        nextCursor: "",
+      }),
+    });
+  });
+
+  await page.route("**/api/platform.v1.InventoryService/ListClusterMachines", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        observedAt: new Date(futureMs).toISOString(),
+        machines: [
+          {
+            uid: "m-ux-1",
+            name: "vm-16-4-ubuntu",
+            os: "linux",
+            arch: "amd64",
+            kubeletVersion: "1.30.1",
+            ready: true,
+            schedulable: true,
+            cpuMillis: "4000",
+            memoryMib: "8192",
+            buildRole: "SHARED",
+            recommendedBuildConcurrency: 2,
+            effectiveBuildConcurrency: 2,
+            activeBuilds: 1,
+            buildkitReady: true,
+            usage: samplePoints[2],
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route("**/api/platform.v1.InventoryService/GetClusterNodeMetrics", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ points: samplePoints }),
+    });
+  });
+
+  await page.route("**/api/platform.v1.InventoryService/ListSystemComponents", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        observedAt: new Date(futureMs).toISOString(),
+        components: [
+          {
+            uid: "ux-boot-1",
+            namespace: "yumme-system",
+            name: "yumme-server-bootstrap",
+            podName: "yumme-server-bootstrap-abcde",
+            container: "bootstrap",
+            image: "ghcr.io/yumme-dev/yumme-server:v0.4.0",
+            phase: "Succeeded",
+            ready: false,
+            restarts: 0,
+            nodeName: "vm-16-4-ubuntu",
+            startedAt: new Date(Date.now() - 120_000).toISOString(),
+            workloadKind: "Job",
+            workloadName: "yumme-server-bootstrap",
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route("**/api/platform.v1.InventoryService/ReadSystemComponentLogs", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ content: "bootstrap complete\n", truncated: false }),
+    });
+  });
+
+  // 1) Clusters + Cluster machines: clampFuture on heartbeat, 1440px zero horizontal scroll, legend order.
+  await page.goto("/platform/clusters");
+  await expect(page.getByText(/最近心跳：刚刚/)).toBeVisible();
+  await expect(page.locator("body")).not.toContainText("秒后");
+
+  const machineTable = page.getByRole("table", { name: "集群节点清单" });
+  await expect(machineTable).toBeVisible();
+  const machineFit = await machineTable.evaluate((table) => {
+    const scroller = table.parentElement!;
+    scroller.scrollLeft = 0;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const btns = ["配置构建", "清理缓存"].map((label) => {
+      const btn = Array.from(table.querySelectorAll("button")).find((b) => b.textContent?.trim() === label);
+      const r = btn?.getBoundingClientRect();
+      return { label, visible: Boolean(r && r.right <= scrollerRect.right + 1) };
+    });
+    return {
+      scrollWidth: scroller.scrollWidth,
+      clientWidth: scroller.clientWidth,
+      btns,
+    };
+  });
+  expect(machineFit.scrollWidth).toBeLessThanOrEqual(machineFit.clientWidth + 1);
+  expect(machineFit.btns).toEqual([
+    { label: "配置构建", visible: true },
+    { label: "清理缓存", visible: true },
+  ]);
+
+  const legendLabels = await page.locator('[data-chart-panel="utilization"] .recharts-legend-wrapper').evaluate((el) =>
+    Array.from(el.querySelectorAll("div.flex.items-center.gap-1\\.5")).map((item) => item.textContent?.trim() ?? ""),
+  );
+  expect(legendLabels).toEqual(["CPU", "内存", "磁盘"]);
+
+  // 2) System status: zero column overlap, 1440px zero horizontal scroll, wide log tail selector.
+  await page.goto("/platform/system");
+  const sysTable = page.getByRole("table", { name: "系统组件运行状态列表" });
+  await expect(sysTable).toBeVisible();
+  const sysFit = await sysTable.evaluate((table) => {
+    const scroller = table.parentElement!;
+    const row = table.querySelector("tbody > tr")!;
+    const compTd = row.querySelector("td:nth-child(1)")!;
+    const imgTd = row.querySelector("td:nth-child(2)")!;
+    const nameEl = compTd.querySelector("span[title='yumme-server-bootstrap']")!;
+    return {
+      scrollWidth: scroller.scrollWidth,
+      clientWidth: scroller.clientWidth,
+      nameRight: Math.round(nameEl.getBoundingClientRect().right),
+      imgLeft: Math.round(imgTd.getBoundingClientRect().left),
+    };
+  });
+  expect(sysFit.scrollWidth).toBeLessThanOrEqual(sysFit.clientWidth + 1);
+  expect(sysFit.nameRight).toBeLessThanOrEqual(sysFit.imgLeft + 1);
+
+  await sysTable.getByRole("button", { name: "查看日志" }).first().click();
+  const logDialog = page.getByRole("dialog");
+  const tailTrigger = logDialog.getByRole("combobox", { name: "拉取行数" });
+  await tailTrigger.click();
+  await page.getByRole("option", { name: "最近 1000 行" }).click();
+  await expect(tailTrigger).toContainText("最近 1000 行");
+  const tailClipped = await tailTrigger.evaluate((el) => {
+    const span = el.querySelector("[data-slot='select-value'], span") ?? el;
+    return span.scrollWidth > span.clientWidth + 1;
+  });
+  expect(tailClipped).toBe(false);
+  await page.keyboard.press("Escape");
+
+  // 3) Notifications create dialog: aligned top edge for Webhook URL & signing secret, no edit-only placeholder.
+  await page.goto("/platform/notifications");
+  await page.getByRole("button", { name: "新建通知渠道" }).first().click();
+  const notifDialog = page.getByRole("dialog");
+  const urlInput = notifDialog.getByLabel("Webhook 地址");
+  const secretInput = notifDialog.getByLabel("签名密钥");
+  await expect(secretInput).not.toHaveAttribute("placeholder", /留空保留已保存值/);
+  const topDiff = await Promise.all([urlInput.boundingBox(), secretInput.boundingBox()]).then(([a, b]) =>
+    a && b ? Math.abs(a.y - b.y) : 999,
+  );
+  expect(topDiff).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Escape");
+
+  // 4) Environments header: "+ 新建环境" shares the same top row as the heading at 1440px.
+  await page.goto("/platform/environments");
+  const envHeading = page.getByRole("heading", { level: 2, name: "环境与集群" });
+  const envCreateBtn = page.getByRole("button", { name: "新建环境" }).first();
+  await expect(envHeading).toBeVisible();
+  if (await envCreateBtn.isVisible()) {
+    const sameRow = await Promise.all([envHeading.boundingBox(), envCreateBtn.boundingBox()]).then(([h, b]) =>
+      h && b ? Math.abs(h.y - b.y) <= 24 : false,
+    );
+    expect(sameRow).toBe(true);
+  }
+});

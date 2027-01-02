@@ -207,6 +207,8 @@ describe("两步验证设置卡片（未开启）", () => {
     expect(await within(card).findByText("验证码不正确或已过期")).toBeTruthy();
     expect(onChanged).not.toHaveBeenCalled();
     expect(within(card).getByLabelText("验证码")).toBeTruthy();
+    expect(within(card).queryByText(/窄屏位于上方/)).toBeNull();
+    expect(within(card).getByText(/使用验证器应用扫描二维码/)).toBeTruthy();
   });
 });
 

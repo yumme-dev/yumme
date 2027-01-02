@@ -378,7 +378,7 @@ function CredentialsPage() {
                   <div className="min-w-32 max-w-xs">
                     <p className="break-all font-medium">{record.name}</p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      创建于 <RelativeTime value={record.createdAt} />
+                      创建于 <RelativeTime value={record.createdAt} clampFuture />
                     </p>
                   </div>
                 ),
@@ -415,7 +415,7 @@ function CredentialsPage() {
                     <p>到期 <RelativeTime value={record.expiresAt} /></p>
                     <p className="text-muted-foreground">
                       {record.kind === "pat" ? (
-                        <>最近使用 <RelativeTime value={record.lastUsedAt} fallback="尚未使用" /></>
+                        <>最近使用 <RelativeTime value={record.lastUsedAt} fallback="尚未使用" clampFuture /></>
                       ) : record.scopes.includes("offline_access") ? "离线访问 · 可自动刷新" : "临时访问 · 不自动刷新"}
                     </p>
                   </div>

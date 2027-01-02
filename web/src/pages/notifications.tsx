@@ -185,15 +185,15 @@ function TextConfigField({
   const error = touched[id] ? validateField(id, values[id] ?? "", channelType, values, editing) : undefined;
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center">
+      <div className="flex min-h-5 items-center">
         <Label htmlFor={id}>{field.label}</Label>
-        {field.required && <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>}
+        {field.required && <span className="ml-0.5 leading-none text-destructive" aria-hidden="true">*</span>}
       </div>
       <Input
         id={id}
         type={field.secret ? "password" : "text"}
         value={values[id] ?? ""}
-        placeholder={field.secret && !field.required ? `${field.placeholder ?? "选填"}，留空保留已保存值` : field.placeholder}
+        placeholder={editing && field.secret && !field.required ? `${field.placeholder ?? "选填"}，留空保留已保存值` : field.placeholder}
         autoComplete="off"
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${id}-error` : undefined}
@@ -597,7 +597,7 @@ function DeliveryHistory({ channels }: { channels: NotificationChannel[] }) {
                 {
                   id: "time",
                   title: "时间",
-                  cell: (delivery) => <RelativeTime value={delivery.sentAt || delivery.createdAt} className="text-xs text-muted-foreground" />,
+                  cell: (delivery) => <RelativeTime value={delivery.sentAt || delivery.createdAt} clampFuture className="text-xs text-muted-foreground" />,
                 },
                 {
                   id: "event",
@@ -737,7 +737,7 @@ export function NotificationsPage() {
     {
       id: "updated",
       title: "更新时间",
-      cell: (channel) => <RelativeTime value={channel.updatedAt} className="text-xs text-muted-foreground" />,
+      cell: (channel) => <RelativeTime value={channel.updatedAt} clampFuture className="text-xs text-muted-foreground" />,
     },
     {
       id: "actions",

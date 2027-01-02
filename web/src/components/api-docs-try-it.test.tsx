@@ -176,6 +176,24 @@ describe("evaluateTryItEligibility", () => {
     expect(evaluateTryItEligibility("post", "/mcp", { security: [{ bearerAuth: [] }] })).toMatchObject({ allowed: false });
     expect(evaluateTryItEligibility("get", "/auth/csrf", {})).toMatchObject({ allowed: false });
     expect(evaluateTryItEligibility("post", "/webhooks/git/{token}", {})).toMatchObject({ allowed: false });
+
+    const cases = [
+      evaluateTryItEligibility("post", "/mcp", { security: [{ bearerAuth: [] }] }),
+      evaluateTryItEligibility("post", "/custom", { security: [{ unknownAuth: [] }] }),
+      evaluateTryItEligibility("options", "/api/test", {}),
+      evaluateTryItEligibility("get", "https://example.com/api", {}),
+      evaluateTryItEligibility("get", "/ws/workspaces/{ws}/apps/{app}/terminal", { security: [{ sessionCookie: [] }] }),
+      evaluateTryItEligibility("get", "/api/events", { responses: { "200": { content: { "text/event-stream": {} } } } }),
+      evaluateTryItEligibility("get", "/api/binary", { responses: { "200": { content: { "application/octet-stream": {} } } } }),
+      evaluateTryItEligibility("post", "/webhooks/git/{token}", {}),
+    ];
+    for (const result of cases) {
+      expect(result.allowed).toBe(false);
+      if (!result.allowed) {
+        expect(result.reason).toContain("上方 cURL 示例");
+        expect(result.reason).not.toContain("下方 cURL 示例");
+      }
+    }
   });
 });
 

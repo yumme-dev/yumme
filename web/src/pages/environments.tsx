@@ -329,14 +329,14 @@ export function EnvironmentsPage() {
   return (
     <div className="stack">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0 flex-1">
           <h2 className="text-lg font-semibold">环境与集群</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             管理部署环境与关联集群（支持多选，含一个默认集群）、构建集群、输出镜像仓库及默认根域名的绑定关系；默认环境作为应用初始部署目标，不可直接删除。
           </p>
         </div>
         {!(environmentsQuery.data && environments.length === 0) && (
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
+          <Button size="sm" className="shrink-0" onClick={() => setCreateOpen(true)}>
             <Plus />
             新建环境
           </Button>

@@ -16,13 +16,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Switch } from "../components/ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../components/ui/tooltip";
 import { DataTable, Empty, Notice, QueryState } from "../components/console-kit";
-import { RelativeTime } from "../components/relative-time";
+import { RelativeTime, WorkerObservedAt } from "../components/relative-time";
 import { formatBytesPerSec } from "../components/runtime-metrics";
 import { TableSkeleton } from "../components/skeletons";
 import { StatusBadge } from "../components/status-badge";
 import { formatBytes } from "../lib/format";
 import type { StatusTone } from "../lib/status";
-import { errorMessage, platform } from "../lib/platform";
+import { errorMessage, formatTime, platform } from "../lib/platform";
 import { invalidateMethods, useRPC } from "../lib/queries";
 
 // Target versions must be a plain semver release or an rc prerelease; the
@@ -414,9 +414,7 @@ export function SystemStatusPage() {
               预设展示当前集群中 Yumme 控制面、执行内核、数据面与 Traefik 网关的运行状态与容器日志，并提供受控的平台一键自升级。
             </p>
             {query.data?.observedAt && (
-              <p className="mt-1 text-xs text-muted-foreground">
-                worker 最近上报于 <RelativeTime value={query.data.observedAt} clampFuture />
-              </p>
+              <WorkerObservedAt value={query.data.observedAt} className="mt-1 text-xs text-muted-foreground" />
             )}
           </div>
           <Button size="sm" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>
@@ -527,9 +525,9 @@ export function SystemStatusPage() {
           </div>
           <div className="rounded-lg border border-border bg-card p-3">
             <div className="text-xs text-muted-foreground">观测范围</div>
-            <div className="mt-1 flex items-center gap-1.5 text-sm font-medium text-foreground">
-              <Activity className="size-4 text-muted-foreground" />
-              只读 · 零密钥暴露
+            <div className="mt-1 flex items-center gap-1.5 text-xs font-medium text-foreground sm:text-sm">
+              <Activity className="size-4 shrink-0 text-muted-foreground" />
+              <span>只读 · 零密钥</span>
             </div>
           </div>
         </div>
@@ -566,11 +564,13 @@ export function SystemStatusPage() {
                     id: "component",
                     title: "组件",
                     headerClassName: "pl-3.5 pr-2",
-                    className: "pl-3.5 pr-2 py-2.5 max-w-[156px]",
+                    className: "pl-3.5 pr-2 py-2.5 max-w-[172px] overflow-hidden",
                     cell: (group) => (
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="whitespace-nowrap font-medium text-foreground">{group.name}</span>
+                      <div className="min-w-0 overflow-hidden">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="min-w-0 truncate font-medium text-foreground" title={group.name}>
+                            {group.name}
+                          </span>
                           {group.namespace !== "yumme-system" && (
                             <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px]">
                               {group.namespace}
@@ -578,7 +578,7 @@ export function SystemStatusPage() {
                           )}
                         </div>
                         <div
-                          className="mt-0.5 max-w-[140px] truncate text-[11px] text-muted-foreground"
+                          className="mt-0.5 truncate text-[11px] text-muted-foreground"
                           title={COMPONENT_ROLES[group.name] ?? group.representativePod.podName}
                         >
                           {COMPONENT_ROLES[group.name] ?? group.representativePod.podName}
@@ -590,14 +590,14 @@ export function SystemStatusPage() {
                     id: "image",
                     title: "镜像",
                     headerClassName: "px-2",
-                    className: "px-2 py-2.5 max-w-[126px]",
+                    className: "px-2 py-2.5 max-w-[122px] overflow-hidden",
                     cell: (group) => (
-                      <div className="min-w-0">
-                        <code className="inline-code block max-w-[108px] truncate text-[11.5px]" title={group.image}>
+                      <div className="min-w-0 overflow-hidden">
+                        <code className="inline-code block max-w-full truncate text-[11.5px]" title={group.image}>
                           {shortImageTag(group.image)}
                         </code>
                         <div
-                          className="mt-0.5 max-w-[108px] truncate text-[11px] text-muted-foreground"
+                          className="mt-0.5 truncate text-[11px] text-muted-foreground"
                           title={group.pods.map((p) => p.podName).join("\n")}
                         >
                           {group.pods.length > 1 ? `共 ${group.pods.length} 个实例` : group.representativePod.podName}
@@ -706,7 +706,7 @@ export function SystemStatusPage() {
                                 {partialMem ? `（已采样 ${group.memorySampledCount}/${group.runningPodCount} 实例）` : ""}
                               </div>
                               {group.metricsCollectedAt && (
-                                <div className="text-muted-foreground">采样时间：{group.metricsCollectedAt}</div>
+                                <div className="text-muted-foreground tabular-nums">采样时间：{formatTime(group.metricsCollectedAt)}</div>
                               )}
                               {group.pods.length > 1 && (
                                 <div className="mt-1 space-y-0.5 border-t border-border pt-1 font-mono text-[11px]">
@@ -808,8 +808,10 @@ export function SystemStatusPage() {
                       const label = nodeLabel(group);
                       const startedAt = group.representativePod.startedAt;
                       const content = (
-                        <div className="text-xs">
-                          <div className="whitespace-nowrap font-medium text-foreground">{label}</div>
+                        <div className="min-w-0 max-w-[132px] overflow-hidden text-xs">
+                          <div className="truncate whitespace-nowrap font-medium text-foreground" title={label}>
+                            {label}
+                          </div>
                           <div className="text-[11px] text-muted-foreground">
                             {startedAt ? <RelativeTime value={startedAt} clampFuture /> : "—"}
                           </div>
@@ -1002,10 +1004,10 @@ function SystemLogDialog({
         </DialogHeader>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {group && group.pods.length > 1 && (
               <Select value={activePodKey} onValueChange={setSelectedPodKey}>
-                <SelectTrigger className="w-64" aria-label="选择实例">
+                <SelectTrigger className="w-56" aria-label="选择实例">
                   <SelectValue placeholder="选择副本实例" />
                 </SelectTrigger>
                 <SelectContent>
@@ -1023,7 +1025,7 @@ function SystemLogDialog({
             )}
 
             <Select value={tailLines} onValueChange={setTailLines}>
-              <SelectTrigger className="w-28" aria-label="拉取行数">
+              <SelectTrigger className="w-36" aria-label="拉取行数">
                 <SelectValue placeholder="尾部行数" />
               </SelectTrigger>
               <SelectContent>
@@ -1034,12 +1036,12 @@ function SystemLogDialog({
               </SelectContent>
             </Select>
 
-            <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs text-foreground">
+            <label className="flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md border border-border px-2.5 py-1.5 text-xs text-foreground">
               <Switch checked={previous} onCheckedChange={setPrevious} aria-label="查看上次退出容器日志" />
               <span>上次退出日志</span>
             </label>
 
-            <div className="relative w-48">
+            <div className="relative w-40">
               <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
               <Input
                 value={filter}
@@ -1051,7 +1053,7 @@ function SystemLogDialog({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <Button size="sm" variant="outline" disabled={!displayedText} onClick={() => void copyLogs()}>
               <Copy />
               复制

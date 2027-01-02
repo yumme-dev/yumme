@@ -216,7 +216,7 @@ export function ApplicationOverview() {
                         buildStage(latestBuild.stage) ||
                         buildQueueReasonLabel(latestBuild.queueReason) ||
                         "已记录构建结果"}{" "}
-                      · <RelativeTime value={latestBuild.createdAt} />
+                      · <RelativeTime value={latestBuild.createdAt} clampFuture />
                     </p>
                     <CopyableValue
                       value={latestBuild.id}
@@ -269,7 +269,7 @@ export function ApplicationOverview() {
                     </div>
                     <p className="text-xs text-muted-foreground tabular-nums">
                       运行配置 v{latestRelease.release?.runtimeConfigRevision?.toString() ?? "—"} ·{" "}
-                      <RelativeTime value={latestRelease.operation?.createdAt} />
+                      <RelativeTime value={latestRelease.operation?.createdAt} clampFuture />
                     </p>
                     {latestRelease.release?.id && (
                       <CopyableValue
@@ -339,7 +339,7 @@ export function ApplicationOverview() {
                   <div className="space-y-2">
                     <StatusFromMeta meta={runtimeStateMeta(status.observedState)} />
                     <p className="text-xs text-muted-foreground">
-                      采集于 <RelativeTime value={status.lastObservedAt} fallback="尚无样本" />
+                      采集于 <RelativeTime value={status.lastObservedAt} fallback="尚无样本" clampFuture />
                     </p>
                     <p className="text-xs text-muted-foreground">
                       服务版本：
@@ -671,7 +671,7 @@ export function ApplicationOverview() {
             <div className="flex items-center justify-between gap-3">
               <dt className="text-xs text-muted-foreground">创建时间</dt>
               <dd className="text-xs text-muted-foreground">
-                <RelativeTime value={app.createdAt} />
+                <RelativeTime value={app.createdAt} clampFuture />
               </dd>
             </div>
             <div className="flex items-center justify-between gap-3">
