@@ -100,7 +100,7 @@ func (s *Service) RecordBuildCachePruneAuditScoped(ctx context.Context, p author
 		return audit.RecordWithMetadata(tx, current.UserID, "instance.buildkit.prune", "buildkit_cache", objectID, nil, nil, map[string]any{
 			"cluster_id":      clusterID,
 			"node_uid":        nodeUID,
-			"scope":           machineScope(all),
+			"scope":           machineScope(machineName),
 			"machine_name":    machineName,
 			"all":             all,
 			"target_count":    targetCount,
@@ -253,8 +253,8 @@ func (s *Service) QueryClusterNodeMetrics(ctx context.Context, p authorization.P
 	})
 }
 
-func machineScope(all bool) string {
-	if all {
+func machineScope(machineName string) string {
+	if machineName == "" {
 		return "all"
 	}
 	return "single"

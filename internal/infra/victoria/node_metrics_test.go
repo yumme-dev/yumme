@@ -548,3 +548,51 @@ func TestNodeMetricDownsampleRetainsEachNodeAndGap(t *testing.T) {
 		})
 	}
 }
+
+func TestMemoryNodeMetricsSevenDaysTenNodes(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore(0)
+	start := time.Unix(1700000100, 0).UTC()
+	end := start.Add(7 * 24 * time.Hour)
+	gapStart, gapEnd := start.Add(2*24*time.Hour), start.Add(3*24*time.Hour)
+	for at := start; !at.After(end); at = at.Add(15 * time.Second) {
+		if at.After(gapStart) && at.Before(gapEnd) {
+			continue
+		}
+		samples := make([]NodeMetricSample, 10)
+		for n := range samples {
+			samples[n] = nodeSample("cluster", fmt.Sprintf("u%d", n), fmt.Sprintf("node%d", n), 10, at)
+		}
+		if err := store.WriteNodeMetric(ctx, samples...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(store.nodeMetrics) != 10 {
+		t.Fatalf("nodes: %d", len(store.nodeMetrics))
+	}
+	for _, series := range store.nodeMetrics {
+		if len(series.raw) > nodeMetricRawCapacity || len(series.rollups) > nodeMetricRollupCapacity {
+			t.Fatalf("unbounded series: %d raw %d rollups", len(series.raw), len(series.rollups))
+		}
+	}
+	got, err := store.QueryNodeMetrics(ctx, NodeMetricQuery{ClusterID: "cluster", Since: start, Until: end, Limit: 1000})
+	if err != nil || len(got) > 1000 {
+		t.Fatalf("query: %d %v", len(got), err)
+	}
+	first, last := map[string]time.Time{}, map[string]time.Time{}
+	for _, sample := range got {
+		if sample.SampledAt.After(gapStart) && sample.SampledAt.Before(gapEnd) {
+			t.Fatalf("sample in gap: %v", sample.SampledAt)
+		}
+		if _, ok := first[sample.MachineUID]; !ok {
+			first[sample.MachineUID] = sample.SampledAt
+		}
+		last[sample.MachineUID] = sample.SampledAt
+	}
+	for n := 0; n < 10; n++ {
+		uid := fmt.Sprintf("u%d", n)
+		if !first[uid].Equal(start) || !last[uid].Equal(end) {
+			t.Fatalf("%s endpoints: %v %v", uid, first[uid], last[uid])
+		}
+	}
+}

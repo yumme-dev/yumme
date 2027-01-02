@@ -454,6 +454,8 @@ run_join "${CASE_DIR}/run" "${CASE_MOCK_DIR}" -- --mode auto --server https://cp
 assert_rc 2 "$?" "--token together with --token-file fails with exit 2"
 set -e
 
+assert_contains "${ROOT_DIR}/scripts/install.sh" '/usr/local/bin/yumme-server --config /etc/yumme/control.yaml admin bootstrap-cluster' "installer passes control config to bootstrap"
+
 # ---------------------------------------------------------------- summary
 
 echo

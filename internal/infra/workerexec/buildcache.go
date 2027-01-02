@@ -150,7 +150,7 @@ func PruneBuildCache(ctx context.Context, pool *BuildPool, opts BuildCachePruneO
 			defer wg.Done()
 			for i := range indices {
 				backend := backends[i]
-				target := &platformv1.BuildCachePruneTarget{MachineName: backend.NodeName, Endpoint: backend.Addr}
+				target := &platformv1.BuildCachePruneTarget{MachineName: backend.NodeName, Endpoint: backend.Addr, NodeUid: backend.NodeUID}
 				pruneCtx, cancel := context.WithTimeout(ctx, timeout)
 				output, err := prune(pruneCtx, backend.Addr, req.All)
 				cancel()

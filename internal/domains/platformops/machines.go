@@ -166,7 +166,14 @@ func (s *Service) PruneBuildCache(ctx context.Context, p authorization.Principal
 	if scoped, ok := s.audit.(interface {
 		RecordBuildCachePruneAuditScoped(context.Context, authorization.Principal, string, string, string, bool, int, int64) error
 	}); ok {
-		auditErr = scoped.RecordBuildCachePruneAuditScoped(ctx, p, runtimeClusterID, strings.TrimSpace(req.GetExpectedNodeUid()), machineName, req.GetAll(), len(resp.GetResults()), resp.GetTotalReclaimedBytes())
+		nodeUID := ""
+		if machineName != "" {
+			nodeUID = strings.TrimSpace(req.GetExpectedNodeUid())
+			if len(resp.GetResults()) > 0 && strings.TrimSpace(resp.GetResults()[0].GetNodeUid()) != "" {
+				nodeUID = strings.TrimSpace(resp.GetResults()[0].GetNodeUid())
+			}
+		}
+		auditErr = scoped.RecordBuildCachePruneAuditScoped(ctx, p, runtimeClusterID, nodeUID, machineName, req.GetAll(), len(resp.GetResults()), resp.GetTotalReclaimedBytes())
 	} else {
 		auditErr = s.audit.RecordBuildCachePruneAudit(ctx, p, machineName, req.GetAll(), len(resp.GetResults()), resp.GetTotalReclaimedBytes())
 	}

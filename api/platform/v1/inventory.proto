@@ -211,6 +211,7 @@ message BuildCachePruneTarget {
   bool ok = 3;
   int64 reclaimed_bytes = 4;
   string message = 5;
+  string node_uid = 6;
 }
 message PruneBuildCacheResponse {
   repeated BuildCachePruneTarget results = 1;

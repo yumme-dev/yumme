@@ -361,6 +361,9 @@ func (s *Service) Archive(ctx context.Context, p authorization.Principal, worksp
 		if err := checkDatabaseTasks(tx, id, ""); err != nil {
 			return err
 		}
+		if err := checkBackupRecords(tx, id, ""); err != nil {
+			return err
+		}
 		stopped, err := s.Runtimes.StoppedForArchive(tx, workspaceID, id)
 		if err != nil {
 			return err

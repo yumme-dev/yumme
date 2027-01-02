@@ -3219,6 +3219,7 @@ type BuildCachePruneTarget struct {
 	Ok             bool                   `protobuf:"varint,3,opt,name=ok,proto3" json:"ok,omitempty"`
 	ReclaimedBytes int64                  `protobuf:"varint,4,opt,name=reclaimed_bytes,json=reclaimedBytes,proto3" json:"reclaimed_bytes,omitempty"`
 	Message        string                 `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	NodeUid        string                 `protobuf:"bytes,6,opt,name=node_uid,json=nodeUid,proto3" json:"node_uid,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -3284,6 +3285,13 @@ func (x *BuildCachePruneTarget) GetReclaimedBytes() int64 {
 func (x *BuildCachePruneTarget) GetMessage() string {
 	if x != nil {
 		return x.Message
+	}
+	return ""
+}
+
+func (x *BuildCachePruneTarget) GetNodeUid() string {
+	if x != nil {
+		return x.NodeUid
 	}
 	return ""
 }
@@ -4991,13 +4999,14 @@ const file_platform_v1_inventory_proto_rawDesc = "" +
 	"\x03all\x18\x02 \x01(\bR\x03all\x12\x1d\n" +
 	"\n" +
 	"cluster_id\x18\x03 \x01(\tR\tclusterId\x12*\n" +
-	"\x11expected_node_uid\x18\x04 \x01(\tR\x0fexpectedNodeUid\"\xa9\x01\n" +
+	"\x11expected_node_uid\x18\x04 \x01(\tR\x0fexpectedNodeUid\"\xc4\x01\n" +
 	"\x15BuildCachePruneTarget\x12!\n" +
 	"\fmachine_name\x18\x01 \x01(\tR\vmachineName\x12\x1a\n" +
 	"\bendpoint\x18\x02 \x01(\tR\bendpoint\x12\x0e\n" +
 	"\x02ok\x18\x03 \x01(\bR\x02ok\x12'\n" +
 	"\x0freclaimed_bytes\x18\x04 \x01(\x03R\x0ereclaimedBytes\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage\"\x8b\x01\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\x12\x19\n" +
+	"\bnode_uid\x18\x06 \x01(\tR\anodeUid\"\x8b\x01\n" +
 	"\x17PruneBuildCacheResponse\x12<\n" +
 	"\aresults\x18\x01 \x03(\v2\".platform.v1.BuildCachePruneTargetR\aresults\x122\n" +
 	"\x15total_reclaimed_bytes\x18\x02 \x01(\x03R\x13totalReclaimedBytes\"e\n" +
