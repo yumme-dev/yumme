@@ -405,6 +405,7 @@ export function DeploymentsPage() {
         <>
           <DeploymentsPodTable
             deployments={deployments}
+            activeEnvironmentId={activeEnvironmentId}
             activeRuntimeType={servingRuntimeType}
             activeDeploymentName={activeDeploymentName}
             activeStatus={statusData}

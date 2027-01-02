@@ -110,17 +110,29 @@ export type SystemComponentGroup = {
   memorySampledCount: number;
   networkRxBytesPerSec?: bigint;
   networkTxBytesPerSec?: bigint;
-  networkSampledCount: number;
+  networkRxSampledCount: number;
+  networkTxSampledCount: number;
   diskReadBytesPerSec?: bigint;
   diskWriteBytesPerSec?: bigint;
-  diskSampledCount: number;
+  diskReadSampledCount: number;
+  diskWriteSampledCount: number;
   runningPodCount: number;
   metricsCollectedAt: string;
   uniqueNodes: string[];
 };
 
+const NORMAL_INIT_PHASE_RE = /^Init:\d+\/\d+$/;
+
 function isTerminalPhase(phase: string): boolean {
   return phase === "Succeeded" || phase === "Failed";
+}
+
+function isInitializingPhase(phase: string): boolean {
+  return phase === "Pending" || phase === "ContainerCreating" || NORMAL_INIT_PHASE_RE.test(phase);
+}
+
+function isInitFailurePhase(phase: string): boolean {
+  return phase.startsWith("Init:") && !NORMAL_INIT_PHASE_RE.test(phase);
 }
 
 function sumOptionalBigInt(values: Array<bigint | undefined>): { sum?: bigint; count: number } {
@@ -172,19 +184,20 @@ export function groupSystemComponents(components: readonly SystemComponent[]): S
     const workloadKind = pods.find((p) => p.workloadKind)?.workloadKind ?? "";
     const workloadName = pods.find((p) => p.workloadName)?.workloadName ?? "";
 
-    const hasProblemPod = pods.some(
-      (p) => !isTerminalPhase(p.phase) && p.phase !== "Pending" && !p.phase.startsWith("Init:") && (!p.ready || p.phase !== "Running"),
+    const hasUnreadyLivePod = pods.some(
+      (p) => !isTerminalPhase(p.phase) && (!p.ready || p.phase !== "Running"),
     );
-    const hasPendingPod = pods.some((p) => p.phase === "Pending" || p.phase.startsWith("Init:"));
+    const hasInitializingPod = pods.some((p) => isInitializingPhase(p.phase));
+    const hasInitFailurePod = pods.some((p) => isInitFailurePhase(p.phase));
     let status: { label: string; tone: StatusTone };
     if (allSucceeded) {
       status = { label: "已完成", tone: "neutral" };
     } else if (desiredReplicas !== undefined && readyReplicas !== undefined) {
-      if (readyReplicas >= desiredReplicas && desiredReplicas > 0 && !hasProblemPod) {
+      if (readyReplicas >= desiredReplicas && desiredReplicas > 0 && !hasUnreadyLivePod) {
         status = { label: "就绪", tone: "success" };
-      } else if (readyReplicas > 0 && (readyReplicas < desiredReplicas || hasProblemPod)) {
+      } else if (readyReplicas > 0 && (readyReplicas < desiredReplicas || hasUnreadyLivePod)) {
         status = { label: "部分就绪", tone: "warning" };
-      } else if (readyReplicas === 0 && hasPendingPod) {
+      } else if (readyReplicas === 0 && hasInitializingPod && !hasInitFailurePod) {
         status = { label: "启动中", tone: "warning" };
       } else {
         status = { label: "异常", tone: "danger" };
@@ -192,7 +205,7 @@ export function groupSystemComponents(components: readonly SystemComponent[]): S
     } else {
       if (pods.every((p) => p.ready && p.phase === "Running")) {
         status = { label: "就绪", tone: "success" };
-      } else if (hasPendingPod) {
+      } else if (hasInitializingPod && !hasInitFailurePod) {
         status = { label: "启动中", tone: "warning" };
       } else if (pods.some((p) => p.phase === "Running")) {
         status = { label: "未就绪", tone: "warning" };
@@ -208,13 +221,6 @@ export function groupSystemComponents(components: readonly SystemComponent[]): S
     const txAgg = sumOptionalBigInt(activePods.map((p) => p.networkTxBytesPerSec));
     const diskReadAgg = sumOptionalBigInt(activePods.map((p) => p.diskReadBytesPerSec));
     const diskWriteAgg = sumOptionalBigInt(activePods.map((p) => p.diskWriteBytesPerSec));
-
-    const netSampled = activePods.filter(
-      (p) => p.networkRxBytesPerSec !== undefined || p.networkTxBytesPerSec !== undefined,
-    ).length;
-    const diskSampled = activePods.filter(
-      (p) => p.diskReadBytesPerSec !== undefined || p.diskWriteBytesPerSec !== undefined,
-    ).length;
 
     const uniqueNodes: string[] = [];
     for (const p of pods) {
@@ -243,10 +249,12 @@ export function groupSystemComponents(components: readonly SystemComponent[]): S
       memorySampledCount: memAgg.count,
       networkRxBytesPerSec: rxAgg.sum,
       networkTxBytesPerSec: txAgg.sum,
-      networkSampledCount: netSampled,
+      networkRxSampledCount: rxAgg.count,
+      networkTxSampledCount: txAgg.count,
       diskReadBytesPerSec: diskReadAgg.sum,
       diskWriteBytesPerSec: diskWriteAgg.sum,
-      diskSampledCount: diskSampled,
+      diskReadSampledCount: diskReadAgg.count,
+      diskWriteSampledCount: diskWriteAgg.count,
       runningPodCount: activePods.length,
       metricsCollectedAt: latestTimestamp(activePods.map((p) => p.metricsCollectedAt)),
       uniqueNodes,
@@ -554,7 +562,7 @@ export function SystemStatusPage() {
           ) : (
             <TooltipProvider delayDuration={150}>
               {query.data?.truncated && (
-                <Notice tone="warning">系统组件 Pod 超过单次上报上限，当前显示前 64 个。</Notice>
+                <Notice tone="warning">系统组件 Pod 列表已被截断，仅展示部分结果。</Notice>
               )}
               <DataTable
                 rows={groups}
@@ -741,8 +749,16 @@ export function SystemStatusPage() {
                     cell: (group) => {
                       const netLine = formatCompactNetworkLine(group);
                       const diskLine = formatCompactDiskLine(group);
-                      const missingDisk = group.diskReadBytesPerSec === undefined && group.diskWriteBytesPerSec === undefined;
-                      const missingNet = group.networkRxBytesPerSec === undefined && group.networkTxBytesPerSec === undefined;
+                      const missingDisk = group.diskReadBytesPerSec === undefined || group.diskWriteBytesPerSec === undefined;
+                      const missingNet = group.networkRxBytesPerSec === undefined || group.networkTxBytesPerSec === undefined;
+                      const hasPartialNet =
+                        group.runningPodCount > 1 &&
+                        (group.networkRxSampledCount > 0 || group.networkTxSampledCount > 0) &&
+                        (group.networkRxSampledCount < group.runningPodCount || group.networkTxSampledCount < group.runningPodCount);
+                      const hasPartialDisk =
+                        group.runningPodCount > 1 &&
+                        (group.diskReadSampledCount > 0 || group.diskWriteSampledCount > 0) &&
+                        (group.diskReadSampledCount < group.runningPodCount || group.diskWriteSampledCount < group.runningPodCount);
                       return (
                         <Tooltip>
                           <TooltipTrigger asChild>
@@ -751,10 +767,20 @@ export function SystemStatusPage() {
                                 <span className="font-sans text-muted-foreground">网 </span>
                                 <span className="text-foreground">{netLine}</span>
                               </div>
+                              {hasPartialNet && (
+                                <div className="font-sans text-[10.5px] text-warning">
+                                  RX {group.networkRxSampledCount}/{group.runningPodCount} · TX {group.networkTxSampledCount}/{group.runningPodCount}
+                                </div>
+                              )}
                               <div>
                                 <span className="font-sans text-muted-foreground">盘 </span>
                                 <span className="text-foreground">{diskLine}</span>
                               </div>
+                              {hasPartialDisk && (
+                                <div className="font-sans text-[10.5px] text-warning">
+                                  读 {group.diskReadSampledCount}/{group.runningPodCount} · 写 {group.diskWriteSampledCount}/{group.runningPodCount}
+                                </div>
+                              )}
                             </div>
                           </TooltipTrigger>
                           <TooltipContent className="max-w-sm">
@@ -771,9 +797,9 @@ export function SystemStatusPage() {
                                 {" · 写："}
                                 {group.diskWriteBytesPerSec !== undefined ? formatBytesPerSec(Number(group.diskWriteBytesPerSec)) : "—"}
                               </div>
-                              {group.runningPodCount > 1 && (group.networkSampledCount > 0 || group.diskSampledCount > 0) && (
+                              {group.runningPodCount > 1 && (hasPartialNet || hasPartialDisk) && (
                                 <div className="text-muted-foreground">
-                                  已采样实例：网络 {group.networkSampledCount}/{group.runningPodCount} · 磁盘 {group.diskSampledCount}/{group.runningPodCount}
+                                  已采样实例：RX {group.networkRxSampledCount}/{group.runningPodCount} · TX {group.networkTxSampledCount}/{group.runningPodCount} · 读 {group.diskReadSampledCount}/{group.runningPodCount} · 写 {group.diskWriteSampledCount}/{group.runningPodCount}
                                 </div>
                               )}
                               {!group.allSucceeded && (missingDisk || missingNet) && (

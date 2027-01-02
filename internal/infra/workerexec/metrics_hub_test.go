@@ -399,3 +399,62 @@ func TestMetricsHubSystemSnapshotAndRefreshAsyncSingleFlight(t *testing.T) {
 		t.Fatalf("expected CollectWithSystem to replace Collect, got Collect=%d", got)
 	}
 }
+
+type flakySystemMetricsSource struct {
+	fakeMetricsSource
+	fail atomic.Bool
+}
+
+var _ SystemMetricsSource = (*flakySystemMetricsSource)(nil)
+
+func (f *flakySystemMetricsSource) CollectWithSystem(context.Context) ([]kube.MetricSample, []kube.SystemPodMetricSample, error) {
+	if f.fail.Load() {
+		return nil, nil, errors.New("kubelet down")
+	}
+	cpu := 0.25
+	mem := int64(32 << 20)
+	return []kube.MetricSample{{CollectedAt: time.Now().UTC(), PodUID: "app-1", Container: "app"}},
+		[]kube.SystemPodMetricSample{{CollectedAt: time.Now().UTC(), PodUID: "sys-1", CPUCores: &cpu, MemoryWorkingSetBytes: &mem}},
+		nil
+}
+
+func TestMetricsHubSystemSnapshotClearsOnFailureAndStalenessThenRecovers(t *testing.T) {
+	source := &flakySystemMetricsSource{}
+	hub := newMetricsHub(source, 5*time.Millisecond)
+
+	// 1. Initial success populates the system snapshot.
+	if _, _, _, err := hub.Latest(context.Background()); err != nil {
+		t.Fatalf("initial scrape failed: %v", err)
+	}
+	if snap, _ := hub.CachedSystemSnapshot(); len(snap) != 1 {
+		t.Fatalf("expected populated system snapshot, got %d", len(snap))
+	}
+
+	// 2. Subsequent scrape failure clears CachedSystemSnapshot immediately.
+	source.fail.Store(true)
+	time.Sleep(10 * time.Millisecond)
+	if _, _, _, err := hub.Latest(context.Background()); err == nil {
+		t.Fatal("expected scrape error")
+	}
+	if snap, at := hub.CachedSystemSnapshot(); snap != nil || !at.IsZero() {
+		t.Fatalf("expected nil system snapshot after failure, got %+v %v", snap, at)
+	}
+
+	// 3. Recovery repopulates the snapshot.
+	source.fail.Store(false)
+	time.Sleep(10 * time.Millisecond)
+	if _, _, _, err := hub.Latest(context.Background()); err != nil {
+		t.Fatalf("recovery scrape failed: %v", err)
+	}
+	if snap, _ := hub.CachedSystemSnapshot(); len(snap) != 1 {
+		t.Fatalf("expected recovered system snapshot, got %d", len(snap))
+	}
+
+	// 4. Snapshot older than 90s freshness window returns nil even without error.
+	hub.mu.Lock()
+	hub.lastSystemSuccessAt = time.Now().UTC().Add(-systemMetricsFreshnessWindow - time.Second)
+	hub.mu.Unlock()
+	if snap, at := hub.CachedSystemSnapshot(); snap != nil || !at.IsZero() {
+		t.Fatalf("expected stale system snapshot (>90s) to return nil, got %+v %v", snap, at)
+	}
+}

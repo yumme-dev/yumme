@@ -275,6 +275,7 @@ type DeploymentTableRowModel = {
 // Switching deployment slot resets the expanded state so the target slot's pod table opens immediately.
 export function DeploymentsPodTable({
   deployments,
+  activeEnvironmentId,
   activeDeploymentName,
   activeRuntimeType,
   activeStatus,
@@ -297,6 +298,7 @@ export function DeploymentsPodTable({
   expandActiveSignal,
 }: {
   deployments: readonly ApplicationDeployment[];
+  activeEnvironmentId?: string;
   activeDeploymentName: string;
   activeRuntimeType?: string;
   activeStatus?: RuntimeStatus;
@@ -322,13 +324,17 @@ export function DeploymentsPodTable({
   const { activeEnvironment } = useApplicationEnvironment();
   const { workspaceSlug } = useParams({ strict: false }) as { workspaceSlug: string };
   const resolvedActiveSlug = activeDeploymentName || "default";
-  // Track manual collapse scoped to the current slug so switching slots immediately renders expanded.
-  const [collapseState, setCollapseState] = useState<{ slug: string; collapsed: boolean } | null>(null);
-  const expanded = !(collapseState && collapseState.slug === resolvedActiveSlug && collapseState.collapsed);
+  const activeItem = deployments.find((item) => item.slug === resolvedActiveSlug);
+  const envScope = activeEnvironmentId || activeEnvironment?.environmentId || activeEnvironment?.environmentSlug || "";
+  const scopeKey = `${envScope}:${activeItem?.id || resolvedActiveSlug}`;
+  // Track manual collapse scoped to environment + deployment identity so switching slots
+  // or environments with the same slug resets to expanded immediately.
+  const [collapseState, setCollapseState] = useState<{ scopeKey: string; collapsed: boolean } | null>(null);
+  const expanded = !(collapseState && collapseState.scopeKey === scopeKey && collapseState.collapsed);
 
   useEffect(() => {
-    setCollapseState((prev) => (prev && prev.slug !== resolvedActiveSlug ? null : prev));
-  }, [resolvedActiveSlug]);
+    setCollapseState((prev) => (prev && prev.scopeKey !== scopeKey ? null : prev));
+  }, [scopeKey]);
 
   useEffect(() => {
     if (!expandActiveSignal) return;
@@ -336,11 +342,10 @@ export function DeploymentsPodTable({
   }, [expandActiveSignal]);
 
   function toggleRow() {
-    setCollapseState({ slug: resolvedActiveSlug, collapsed: expanded });
+    setCollapseState({ scopeKey, collapsed: expanded });
   }
 
   const row = useMemo<DeploymentTableRowModel>(() => {
-    const activeItem = deployments.find((item) => item.slug === resolvedActiveSlug);
     if (!activeItem) {
       return {
         slug: resolvedActiveSlug,
@@ -377,7 +382,7 @@ export function DeploymentsPodTable({
       observedGeneration: activeStatus?.observedGeneration ?? 0n,
       isVirtual: false,
     };
-  }, [deployments, resolvedActiveSlug, activeClusterName, activeStatus, servingReleaseId]);
+  }, [activeItem, resolvedActiveSlug, activeClusterName, activeStatus, servingReleaseId]);
 
   const hasServing = Boolean(row.servingReleaseId) || (row.observedState !== "" && row.observedState !== "NOT_DEPLOYED");
   const canStart = can(app, "runtime:write") && hasServing && row.observedState === "STOPPED";
@@ -434,7 +439,7 @@ export function DeploymentsPodTable({
           </TableHeader>
           <TableBody>
             <DeploymentRowGroup
-              key={row.slug}
+              key={scopeKey}
               row={row}
               expanded={expanded}
               outOfSync={outOfSync}
@@ -455,7 +460,7 @@ export function DeploymentsPodTable({
               onDeploymentAction={onDeploymentAction}
             >
               <DeploymentPodsSubPanel
-                key={row.slug}
+                key={scopeKey}
                 deploymentSlug={row.slug}
                 isActiveDeployment
                 status={activeStatus}

@@ -23,6 +23,7 @@ export type OpenApiSchemaLike = {
   anyOf?: OpenApiSchemaLike[];
   oneOf?: OpenApiSchemaLike[];
   additionalProperties?: OpenApiSchemaLike | boolean;
+  "x-optional"?: boolean;
   "x-oneofs"?: { name: string; fields: string[] }[];
 };
 
@@ -83,7 +84,33 @@ const CONNECT_RPC_PATH_RE = /^\/api\/[A-Za-z0-9_.]+\/([A-Za-z0-9_]+)$/;
 const BINARY_CONTENT_TYPE_RE =
   /^(?:multipart\/form-data|application\/octet-stream|application\/gzip|application\/x-gzip|application\/zip|application\/x-tar|application\/pdf|image\/|audio\/|video\/)/i;
 const STREAMING_CONTENT_TYPE_RE = /^(?:text\/event-stream|application\/x-ndjson|application\/connect\+proto|application\/grpc)/i;
-const SENSITIVE_JSON_KEY_RE = /^(?:csrfToken|csrf_token|set-cookie|cookie|authorization|x-csrf-token)$/i;
+const SENSITIVE_JSON_KEY_RE =
+  /^(?:csrfToken|csrf_token|set-cookie|cookie|authorization|x-csrf-token|plaintext|token|accessToken|access_token|refreshToken|refresh_token|idToken|id_token|secret|clientSecret|client_secret|webhookSecret|webhook_secret|password|connectionUrl|connection_url|otpauthUrl|otpauth_url|registrationToken|registration_token|activationToken|activation_token|resetToken|reset_token|privateKey|private_key|signingKey|signing_key|apiKey|api_key)$/i;
+
+const SESSION_MUTATING_RPC_PATHS = new Set([
+  "/api/platform.v1.IdentityService/Login",
+  "/api/platform.v1.IdentityService/VerifyLoginTOTP",
+  "/api/platform.v1.IdentityService/Logout",
+  "/api/platform.v1.IdentityService/ChangePassword",
+  "/api/platform.v1.IdentityService/CompletePasswordReset",
+]);
+
+const SECRET_RPC_BLOCKLIST_PATHS = new Set([
+  "/api/platform.v1.IdentityService/CreateAccessToken",
+  "/api/platform.v1.IdentityService/CreateUser",
+  "/api/platform.v1.IdentityService/CreatePasswordReset",
+  "/api/platform.v1.IdentityService/BeginTOTPSetup",
+  "/api/platform.v1.IdentityService/ConfirmTOTPSetup",
+  "/api/platform.v1.IdentityService/DisableTOTP",
+  "/api/platform.v1.IdentityService/ResetUserTOTP",
+  "/api/platform.v1.EnrollmentService/CreateClusterRegistration",
+  "/api/platform.v1.GitSourceService/SaveGitSource",
+  "/api/platform.v1.GitSourceService/RotateWebhookSecret",
+  "/api/platform.v1.CatalogService/RevealApplicationConnection",
+]);
+
+const REDACTED_INVALID_JSON_MESSAGE =
+  "[响应体声明为 JSON 或内容类型未知，但 JSON 解析失败，出于安全考虑已隐藏原文]";
 
 function refName(ref: string): string {
   const parts = ref.split("/");
@@ -188,6 +215,18 @@ export function evaluateTryItEligibility(method: string, path: string, operation
   }
   if (normalizedPath.startsWith("/webhooks/")) {
     return { allowed: false, reason: "外部 Webhook 回调依赖独立签名令牌（非浏览器会话），不支持页内调试，请使用上方 cURL 示例。" };
+  }
+  if (lowerMethod === "post" && SESSION_MUTATING_RPC_PATHS.has(path)) {
+    return {
+      allowed: false,
+      reason: "该接口会创建、切换或注销当前浏览器会话；为避免控制台缓存与真实 Cookie 身份错位，请使用登录或账户页面，或参考上方 cURL 示例。",
+    };
+  }
+  if (lowerMethod === "post" && SECRET_RPC_BLOCKLIST_PATHS.has(path)) {
+    return {
+      allowed: false,
+      reason: "该接口会签发一次性密钥/令牌、变更两步验证或揭示明文凭据；为防止秘密残留于调试面板与剪贴板，请使用对应管理页面或参考上方 cURL 示例。",
+    };
   }
 
   const authCheck = securityAllowsBrowserOrAnonymous(operation.security);
@@ -302,11 +341,60 @@ function buildSkeletonInternal(
     }
     for (const [key, propSchema] of Object.entries(schema.properties ?? {})) {
       if (skippedOneofFields.has(key)) continue;
+      // Omit proto3 optional scalars so defaults never wipe stored credentials or explicit unset semantics.
+      if (propSchema?.["x-optional"] === true) continue;
       result[key] = buildSkeletonInternal(propSchema, schemas, visited, depth + 1, maxDepth);
     }
     return result;
   }
   return defaultScalar(schema);
+}
+
+function hasOmittedOptionalInternal(
+  schema: OpenApiSchemaLike | undefined,
+  schemas: Record<string, OpenApiSchemaLike>,
+  visited: Set<string>,
+  depth: number,
+  maxDepth: number,
+): boolean {
+  if (!schema || depth >= maxDepth) return false;
+  if (schema.$ref) {
+    const name = refName(schema.$ref);
+    if (visited.has(name)) return false;
+    const target = schemas[name];
+    if (!target) return false;
+    const nextVisited = new Set(visited);
+    nextVisited.add(name);
+    return hasOmittedOptionalInternal(target, schemas, nextVisited, depth, maxDepth);
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (const part of schema.allOf) {
+      if (hasOmittedOptionalInternal(part, schemas, visited, depth + 1, maxDepth)) return true;
+    }
+  }
+  const union = schema.oneOf ?? schema.anyOf;
+  if (Array.isArray(union) && union.length > 0) {
+    if (hasOmittedOptionalInternal(union[0], schemas, visited, depth + 1, maxDepth)) return true;
+  }
+  if (schema.type === "array" && schema.items) {
+    return hasOmittedOptionalInternal(schema.items, schemas, visited, depth + 1, maxDepth);
+  }
+  if (schema.type === "object" || schema.properties) {
+    for (const propSchema of Object.values(schema.properties ?? {})) {
+      if (propSchema?.["x-optional"] === true) return true;
+      if (hasOmittedOptionalInternal(propSchema, schemas, visited, depth + 1, maxDepth)) return true;
+    }
+  }
+  return false;
+}
+
+export function schemaHasOmittedOptionalFields(
+  schema: OpenApiSchemaLike | undefined,
+  schemas: Record<string, OpenApiSchemaLike>,
+  maxDepth = MAX_SCHEMA_DEPTH,
+): boolean {
+  if (!schema) return false;
+  return hasOmittedOptionalInternal(schema, schemas, new Set(), 0, maxDepth);
 }
 
 // Generate a valid JSON request skeleton from an OpenAPI schema with cycle protection
@@ -320,15 +408,17 @@ export function buildSchemaSkeleton(
   return buildSkeletonInternal(schema, schemas, new Set(), 0, maxDepth);
 }
 
-// Defensively mask sensitive token/header fields if an API ever returns them in JSON.
+// Defensively mask sensitive token/header/credential fields if an API ever returns them in JSON.
 export function redactSensitiveJson(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => redactSensitiveJson(item));
   }
   if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const isSensitiveEntry = record.sensitive === true;
     const next: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_JSON_KEY_RE.test(key)) {
+    for (const [key, entry] of Object.entries(record)) {
+      if (SENSITIVE_JSON_KEY_RE.test(key) || (isSensitiveEntry && key === "value")) {
         next[key] = "[已隐藏]";
       } else {
         next[key] = redactSensitiveJson(entry);
@@ -344,16 +434,21 @@ export function formatResponseText(
   contentType: string | null,
   maxChars = MAX_RESPONSE_CHARS,
 ): { text: string; isJson: boolean; truncated: boolean; totalChars: number } {
-  const looksJson = (contentType ?? "").toLowerCase().includes("json") || /^\s*[{[]/.test(raw);
+  const normalizedType = (contentType ?? "").toLowerCase();
+  const declaresJson = normalizedType.includes("json");
+  const isUnknownType = normalizedType.trim() === "";
+  const looksJson = declaresJson || /^\s*[{[]/.test(raw);
   let formatted = raw;
   let isJson = false;
-  if (raw && looksJson) {
+  if (raw && (looksJson || isUnknownType)) {
     try {
       const parsed: unknown = JSON.parse(raw);
       formatted = JSON.stringify(redactSensitiveJson(parsed), null, 2);
       isJson = true;
     } catch {
-      formatted = raw;
+      // Never leak unredacted text to DOM or clipboard when JSON parsing fails on JSON or unknown responses.
+      formatted = REDACTED_INVALID_JSON_MESSAGE;
+      isJson = false;
     }
   }
   const totalChars = formatted.length;
@@ -469,6 +564,11 @@ export function ApiDocsTryItPanel({
     const skeleton = buildSchemaSkeleton(requestBodySchema, schemas, MAX_SCHEMA_DEPTH);
     return JSON.stringify(skeleton, null, 2);
   }, [hasJsonBody, requestBodySchema, schemas]);
+
+  const omittedOptionalHint = useMemo(
+    () => hasJsonBody && schemaHasOmittedOptionalFields(requestBodySchema, schemas),
+    [hasJsonBody, requestBodySchema, schemas],
+  );
 
   const [pathValues, setPathValues] = useState<Record<string, string>>({});
   const [queryValues, setQueryValues] = useState<Record<string, string>>({});
@@ -852,6 +952,11 @@ export function ApiDocsTryItPanel({
             }}
             onBlur={() => setBodyError(validateJsonBody(bodyText))}
           />
+          {omittedOptionalHint && (
+            <p className="text-xs text-muted-foreground">
+              已默认省略可选字段，避免误清空已保存值；如需显式修改或清空，请手动补充对应键。
+            </p>
+          )}
           {bodyError && (
             <p id={bodyErrorId} role="alert" className="text-xs text-destructive">
               {bodyError}

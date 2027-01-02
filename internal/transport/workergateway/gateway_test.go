@@ -740,7 +740,7 @@ func TestSystemComponentsAndLogsOverSession(t *testing.T) {
 				WorkloadKind: "Deployment", WorkloadName: "yumme-server",
 				ReadyReplicas: &ready2, DesiredReplicas: &desired2,
 				CpuUsageMilli: &cpu, MemoryWorkingSetBytes: &mem, NetworkRxBytesPerSec: &rx,
-				MetricsCollectedAt: "2026-12-12T16:00:00Z",
+				MetricsCollectedAt: time.Now().UTC().Format(time.RFC3339),
 			},
 			// Legacy worker without fields 12..22 remains accepted.
 			{Uid: "u2", Namespace: "kube-system", Name: "traefik", PodName: "traefik-1", Container: "traefik", Phase: "Running", Ready: true},

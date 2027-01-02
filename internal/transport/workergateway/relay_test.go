@@ -356,7 +356,7 @@ func TestRelayCrossReplicaSnapshotsRPCExecAndRevoke(t *testing.T) {
 			WorkloadKind: "Deployment", WorkloadName: "traefik",
 			ReadyReplicas: &relayReady, DesiredReplicas: &relayDesired,
 			CpuUsageMilli: &relayCPU, MemoryWorkingSetBytes: &relayMem, NetworkRxBytesPerSec: &relayRx,
-			MetricsCollectedAt: "2026-12-12T16:00:00Z",
+			MetricsCollectedAt: time.Now().UTC().Format(time.RFC3339),
 		}}},
 	}}}); err != nil {
 		t.Fatal(err)

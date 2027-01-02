@@ -94,6 +94,10 @@ func desiredReplicasOrDefault(spec *int32) int32 {
 
 func attachWorkloadMetadata(comp *platformv1.SystemComponent, pod corev1.Pod, idx workloadIndex) {
 	for _, owner := range pod.OwnerReferences {
+		// Ignore non-controller owner references when matching workload ownership.
+		if owner.Controller != nil && !*owner.Controller {
+			continue
+		}
 		switch owner.Kind {
 		case "Job":
 			comp.WorkloadKind = "Job"
@@ -108,7 +112,13 @@ func attachWorkloadMetadata(comp *platformv1.SystemComponent, pod corev1.Pod, id
 			}
 			ds, ok := idx.daemonSetsByUID[owner.UID]
 			if !ok {
-				ds, ok = idx.daemonSetsByName[owner.Name]
+				if candidate, nameOK := idx.daemonSetsByName[owner.Name]; nameOK {
+					// If the pod carries a controller UID and the same-name DaemonSet was recreated
+					// with a different UID, never attach the new object's replica counts.
+					if owner.UID == "" || candidate.UID == owner.UID {
+						ds, ok = candidate, true
+					}
+				}
 			}
 			if ok {
 				ready := ds.Status.NumberReady
@@ -124,7 +134,11 @@ func attachWorkloadMetadata(comp *platformv1.SystemComponent, pod corev1.Pod, id
 			}
 			sts, ok := idx.statefulSetsByUID[owner.UID]
 			if !ok {
-				sts, ok = idx.statefulSetsByName[owner.Name]
+				if candidate, nameOK := idx.statefulSetsByName[owner.Name]; nameOK {
+					if owner.UID == "" || candidate.UID == owner.UID {
+						sts, ok = candidate, true
+					}
+				}
 			}
 			if ok {
 				ready := sts.Status.ReadyReplicas
@@ -136,38 +150,22 @@ func attachWorkloadMetadata(comp *platformv1.SystemComponent, pod corev1.Pod, id
 		case "ReplicaSet":
 			comp.WorkloadKind = "Deployment"
 			podLabels := labels.Set(pod.Labels)
-			var matched *appsv1.Deployment
-			var prefixMatched *appsv1.Deployment
-			var selectorMatched *appsv1.Deployment
-			rsBaseName := ""
-			if lastDash := strings.LastIndexByte(owner.Name, '-'); lastDash > 0 {
-				rsBaseName = owner.Name[:lastDash]
+			lastDash := strings.LastIndexByte(owner.Name, '-')
+			if lastDash <= 0 {
+				return
 			}
+			rsBaseName := owner.Name[:lastDash]
+			var matched *appsv1.Deployment
 			for i := range idx.deployments {
 				entry := &idx.deployments[i]
-				if !entry.selector.Matches(podLabels) {
+				if entry.obj.Name != rsBaseName {
 					continue
 				}
-				if rsBaseName != "" && entry.obj.Name == rsBaseName {
-					matched = &entry.obj
-					break
-				}
-				if strings.HasPrefix(owner.Name, entry.obj.Name+"-") {
-					if prefixMatched == nil || len(entry.obj.Name) > len(prefixMatched.Name) {
-						prefixMatched = &entry.obj
-					}
+				if !entry.selector.Empty() && !entry.selector.Matches(podLabels) {
 					continue
 				}
-				if selectorMatched == nil || len(entry.obj.Name) > len(selectorMatched.Name) {
-					selectorMatched = &entry.obj
-				}
-			}
-			if matched == nil {
-				if prefixMatched != nil {
-					matched = prefixMatched
-				} else {
-					matched = selectorMatched
-				}
+				matched = &entry.obj
+				break
 			}
 			if matched != nil {
 				if workerprotocol.ValidKubeObjectName(matched.Name) {
@@ -283,6 +281,11 @@ func ReadSystemComponentsWithMetrics(ctx context.Context, client kubernetes.Inte
 			LabelSelector: workerprotocol.TraefikLabelSelector,
 			Limit:         16,
 		})
+		if tErr == nil {
+			if traefikPods.Continue != "" {
+				report.Truncated = true
+			}
+		}
 		if tErr == nil && len(traefikPods.Items) > 0 {
 			kubeIdx := newWorkloadIndex()
 			if deps, dErr := client.AppsV1().Deployments(workerprotocol.KubeSystemNamespace).List(ctx, metav1.ListOptions{

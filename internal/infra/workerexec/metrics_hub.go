@@ -47,6 +47,8 @@ var (
 	_ SystemMetricsSource = (*kube.MetricsCollector)(nil)
 )
 
+const systemMetricsFreshnessWindow = 90 * time.Second
+
 // metricsHub is a single-flight TTL cache over one cluster scrape per observe
 // interval.
 type metricsHub struct {
@@ -67,10 +69,12 @@ type metricsHub struct {
 
 	// System component pod snapshot populated atomically from the same
 	// CollectWithSystem pass as snapshot above.
-	systemSource     SystemMetricsSource
-	systemSnapshot   map[types.UID]kube.SystemPodMetricSample
-	systemObservedAt time.Time
-	refreshing       atomic.Bool
+	systemSource        SystemMetricsSource
+	systemSnapshot      map[types.UID]kube.SystemPodMetricSample
+	systemObservedAt    time.Time
+	lastSystemSuccessAt time.Time
+	systemScrapeErr     error
+	refreshing          atomic.Bool
 
 	// Node snapshot state mirrors the pod state above but is fully independent
 	// (own scrape mutex and freshness timestamp) so pod and node scrapes never
@@ -147,6 +151,9 @@ func (h *metricsHub) Latest(ctx context.Context) (map[types.UID]kube.MetricSampl
 	h.lastScrapeAt = now
 	if err != nil {
 		h.scrapeErr = err
+		if h.systemSource != nil {
+			h.systemScrapeErr = err
+		}
 		h.mu.Unlock()
 		return nil, time.Time{}, 0, err
 	}
@@ -170,20 +177,27 @@ func (h *metricsHub) Latest(ctx context.Context) (map[types.UID]kube.MetricSampl
 		}
 		h.systemSnapshot = sysSnap
 		h.systemObservedAt = now
+		h.lastSystemSuccessAt = now
+		h.systemScrapeErr = nil
 	}
 	h.mu.Unlock()
 	return snapshot, now, window, nil
 }
 
 // CachedSystemSnapshot returns the latest cached system component pod metrics
-// snapshot without triggering a kubelet scrape. A nil hub yields (nil, zero).
-// Callers must treat the returned map as read-only.
+// snapshot without triggering a kubelet scrape. When the latest scrape failed
+// or the last successful sample is older than 90s, it returns (nil, zero) so
+// callers keep fresh workload/Pod metadata while clearing stale load metrics.
+// A nil hub yields (nil, zero). Callers must treat the returned map as read-only.
 func (h *metricsHub) CachedSystemSnapshot() (map[types.UID]kube.SystemPodMetricSample, time.Time) {
 	if h == nil {
 		return nil, time.Time{}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.systemScrapeErr != nil || h.lastSystemSuccessAt.IsZero() || time.Since(h.lastSystemSuccessAt) > systemMetricsFreshnessWindow {
+		return nil, time.Time{}
+	}
 	return h.systemSnapshot, h.systemObservedAt
 }
 

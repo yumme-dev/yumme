@@ -47,12 +47,8 @@ test("api docs in-page try-it-out executes real GET and Connect RPC with guardra
   await expect(rpcResult).toContainText(/\d+\s*ms/);
   await expect(rpcResult).toContainText(/"workspaces"/);
 
-  // Check responsive overflow at 1440x900 and 375x812 with response panel expanded.
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await expectCleanResponsiveLayout(page, [1440]);
-  await page.setViewportSize({ width: 375, height: 812 });
-  await expectCleanResponsiveLayout(page, [375]);
-  await page.setViewportSize({ width: 1280, height: 900 });
+  // Check responsive layout across all 4 default breakpoints with response panel expanded.
+  await expectCleanResponsiveLayout(page);
   await listWsRow.getByRole("button", { name: "收起详情" }).click();
 
   // 3) Write RPC shows warning notice and blocks sending until explicitly confirmed.
@@ -62,6 +58,7 @@ test("api docs in-page try-it-out executes real GET and Connect RPC with guardra
   await expect(createWsTryIt.getByRole("status", { name: "写操作风险提示" })).toBeVisible();
   await expect(createWsTryIt.getByRole("button", { name: "确认发送写请求" })).toBeDisabled();
   await expect(createWsTryIt.getByLabel("我已知晓此操作将真实修改实例数据")).not.toBeChecked();
+  await expectCleanResponsiveLayout(page);
   await createWsRow.getByRole("button", { name: "收起详情" }).click();
 
   // 4) Pure Bearer /mcp route is blocked with a clear Chinese explanation.

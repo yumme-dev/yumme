@@ -410,4 +410,192 @@ describe("ApiDocsTryItPanel 交互行为", () => {
     expect(screen.getByText(/Bearer 令牌/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /发送/ })).toBeNull();
   });
+
+  it("拦截全部会话变更与一次性秘密签发/绑定/揭示 RPC，保留只读 GetSession", () => {
+    const blockedSession = [
+      "/api/platform.v1.IdentityService/Login",
+      "/api/platform.v1.IdentityService/VerifyLoginTOTP",
+      "/api/platform.v1.IdentityService/Logout",
+      "/api/platform.v1.IdentityService/ChangePassword",
+      "/api/platform.v1.IdentityService/CompletePasswordReset",
+    ];
+    for (const p of blockedSession) {
+      const res = evaluateTryItEligibility("post", p, { security: [{ sessionCookie: [] }] });
+      expect(res.allowed, p).toBe(false);
+      if (!res.allowed) expect(res.reason).toContain("会话");
+    }
+
+    const blockedSecrets = [
+      "/api/platform.v1.IdentityService/CreateAccessToken",
+      "/api/platform.v1.IdentityService/CreateUser",
+      "/api/platform.v1.IdentityService/CreatePasswordReset",
+      "/api/platform.v1.IdentityService/BeginTOTPSetup",
+      "/api/platform.v1.IdentityService/ConfirmTOTPSetup",
+      "/api/platform.v1.IdentityService/DisableTOTP",
+      "/api/platform.v1.IdentityService/ResetUserTOTP",
+      "/api/platform.v1.EnrollmentService/CreateClusterRegistration",
+      "/api/platform.v1.GitSourceService/SaveGitSource",
+      "/api/platform.v1.GitSourceService/RotateWebhookSecret",
+      "/api/platform.v1.CatalogService/RevealApplicationConnection",
+    ];
+    for (const p of blockedSecrets) {
+      const res = evaluateTryItEligibility("post", p, { security: [{ sessionCookie: [] }] });
+      expect(res.allowed, p).toBe(false);
+      if (!res.allowed) expect(res.reason).toContain("上方 cURL 示例");
+    }
+
+    expect(
+      evaluateTryItEligibility("post", "/api/platform.v1.IdentityService/GetSession", {
+        security: [{ sessionCookie: [] }],
+      }),
+    ).toMatchObject({ allowed: true, isConnectRpc: true, isWrite: false });
+  });
+
+  it("x-optional 字段默认从请求骨架与重置中省略，但保留用户手动输入的空串或 false", async () => {
+    const schemas: Record<string, OpenApiSchemaLike> = {
+      UpdateRegistryRequest: {
+        type: "object",
+        properties: {
+          registryId: { type: "string" },
+          name: { type: "string" },
+          username: { type: "string", "x-optional": true },
+          password: { type: "string", "x-optional": true },
+        },
+      },
+      UpsertSharedVariableRequest: {
+        type: "object",
+        properties: {
+          key: { type: "string" },
+          value: { type: "string" },
+          sensitive: { type: "boolean", "x-optional": true },
+        },
+      },
+    };
+
+    const regSkeleton = buildSchemaSkeleton({ $ref: "#/components/schemas/UpdateRegistryRequest" }, schemas) as Record<string, unknown>;
+    expect(regSkeleton).toEqual({ registryId: "", name: "" });
+    expect("username" in regSkeleton).toBe(false);
+    expect("password" in regSkeleton).toBe(false);
+
+    const varSkeleton = buildSchemaSkeleton({ $ref: "#/components/schemas/UpsertSharedVariableRequest" }, schemas) as Record<string, unknown>;
+    expect(varSkeleton).toEqual({ key: "", value: "" });
+    expect("sensitive" in varSkeleton).toBe(false);
+
+    let sentBody = "";
+    const fetchWithCsrf = vi.fn(async (_url: string, buildInit: (token: string) => RequestInit) => {
+      sentBody = String(buildInit("tok").body ?? "");
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    renderPanel({
+      method: "post",
+      path: "/api/platform.v1.InventoryService/UpdateRegistry",
+      operation: {
+        security: [{ sessionCookie: [] }],
+        requestBody: { content: { "application/json": { schema: { $ref: "#/components/schemas/UpdateRegistryRequest" } } } },
+      },
+      schemas,
+      fetchWithCsrf,
+    });
+
+    expect(screen.getByText(/已默认省略可选字段/)).toBeTruthy();
+    const user = userEvent.setup();
+    const editor = screen.getByLabelText("JSON 请求体") as HTMLTextAreaElement;
+    expect(JSON.parse(editor.value)).toEqual({ registryId: "", name: "" });
+
+    // Manually entering empty password "" must survive format and submission.
+    await user.clear(editor);
+    editor.focus();
+    await user.paste('{"registryId":"r1","name":"harbor","password":""}');
+    await user.click(screen.getByRole("button", { name: "格式化 JSON" }));
+    expect(JSON.parse(editor.value)).toEqual({ registryId: "r1", name: "harbor", password: "" });
+
+    await user.click(screen.getByLabelText("我已知晓此操作将真实修改实例数据"));
+    await user.click(screen.getByRole("button", { name: "确认发送写请求" }));
+    await waitFor(() => expect(fetchWithCsrf).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(sentBody)).toEqual({ registryId: "r1", name: "harbor", password: "" });
+
+    // Reset restores skeleton omitting x-optional fields again.
+    await user.click(screen.getByRole("button", { name: "重置示例" }));
+    expect(JSON.parse(editor.value)).toEqual({ registryId: "", name: "" });
+  });
+
+  it("深度脱敏全部秘密字段与 sensitive=true 值，且损坏/未知 JSON 绝不回退原文到 DOM 或剪贴板", async () => {
+    const redacted = redactSensitiveJson({
+      plaintext: "ym_pat_123",
+      token: "tok-1",
+      access_token: "at-1",
+      refreshToken: "rt-1",
+      id_token: "it-1",
+      secret: "sec-1",
+      clientSecret: "cs-1",
+      webhook_secret: "ws-1",
+      password: "pw-1",
+      connectionUrl: "postgres://u:p@h/db",
+      otpauthUrl: "otpauth://totp/x?secret=ABC",
+      registration_token: "reg-1",
+      activationToken: "act-1",
+      reset_token: "rst-1",
+      privateKey: "priv",
+      signingKey: "sig",
+      api_key: "ak",
+      hasPassword: true,
+      tokenPrefix: "ym_",
+      tokenId: "t-1",
+      tokenType: "Bearer",
+      tlsSecretName: "my-tls",
+      secretVar: { key: "API_KEY", sensitive: true, value: "super-secret" },
+      plainVar: { key: "APP_ENV", sensitive: false, value: "prod" },
+    }) as Record<string, unknown>;
+
+    for (const k of [
+      "plaintext", "token", "access_token", "refreshToken", "id_token", "secret",
+      "clientSecret", "webhook_secret", "password", "connectionUrl", "otpauthUrl",
+      "registration_token", "activationToken", "reset_token", "privateKey", "signingKey", "api_key",
+    ]) {
+      expect(redacted[k], k).toBe("[已隐藏]");
+    }
+    expect(redacted.hasPassword).toBe(true);
+    expect(redacted.tokenPrefix).toBe("ym_");
+    expect(redacted.tokenId).toBe("t-1");
+    expect(redacted.tokenType).toBe("Bearer");
+    expect(redacted.tlsSecretName).toBe("my-tls");
+    expect((redacted.secretVar as Record<string, unknown>).value).toBe("[已隐藏]");
+    expect((redacted.plainVar as Record<string, unknown>).value).toBe("prod");
+
+    const brokenJson = formatResponseText('{"plaintext":"ym_pat_leak"', "application/json");
+    expect(brokenJson.isJson).toBe(false);
+    expect(brokenJson.text).not.toContain("ym_pat_leak");
+    expect(brokenJson.text).toContain("已隐藏原文");
+
+    const unknownType = formatResponseText('broken secret payload ym_pat_leak2', null);
+    expect(unknownType.isJson).toBe(false);
+    expect(unknownType.text).not.toContain("ym_pat_leak2");
+
+    // Verify DOM and clipboard copy never receive leaked plaintext from broken JSON.
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response('{"plaintext":"ym_pat_never_show"', {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    renderPanel({
+      method: "get",
+      path: "/.well-known/oauth-authorization-server",
+      operation: {},
+      fetcher: mockFetch,
+    });
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    await user.click(screen.getByRole("button", { name: "发送请求" }));
+    const resultRegion = await screen.findByRole("region", { name: "调试响应结果" });
+    expect(resultRegion.textContent).not.toContain("ym_pat_never_show");
+    expect(resultRegion.textContent).toContain("已隐藏原文");
+    await user.click(within(resultRegion).getByRole("button", { name: "复制响应体" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0]?.[0]).not.toContain("ym_pat_never_show");
+  });
 });

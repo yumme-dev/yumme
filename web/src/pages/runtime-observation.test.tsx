@@ -534,6 +534,87 @@ describe("部署展开 Pod 表格与筛选", () => {
     expect(screen.getByRole("button", { name: "收起 Pod 实例" })).toBeTruthy();
   });
 
+  it("双环境同名 default 槽位使用复合 scopeKey 隔离折叠与筛选状态，重建同 slug 新 id 时亦重置", async () => {
+    const user = userEvent.setup();
+    const makeDefaultDep = (envId: string, envSlug: string, id: string, releaseId: string) =>
+      create(ApplicationDeploymentSchema, {
+        id,
+        workspaceId: "w1",
+        applicationId: "a1",
+        environmentId: envId,
+        environmentSlug: envSlug,
+        clusterId: "c1",
+        clusterName: "cluster-a",
+        slug: "default",
+        name: "默认部署",
+        observedState: "RUNNING",
+        desiredReplicas: 1,
+        readyReplicas: 1,
+        servingReleaseId: releaseId,
+      });
+    let currentProdId = "dep-prod-1";
+    mount(
+      {
+        ...baseHandlers("RUNNING", { desiredReplicas: 1, readyReplicas: 1 }),
+        GetApplication: () =>
+          create(GetApplicationResponseSchema, {
+            application: {
+              id: "a1", workspaceId: "w1", name: "a1", status: "ACTIVE", revision: 3n,
+              capabilities: ["application:read", "deployment:read", "runtime:read", "logs:read"],
+            },
+          }),
+        ListApplicationEnvironments: () =>
+          create(ListApplicationEnvironmentsResponseSchema, {
+            environments: [
+              { environmentId: "env-prod", environmentSlug: "prod", environmentName: "生产环境", status: "ACTIVE", isDefault: true },
+              { environmentId: "env-dev", environmentSlug: "dev", environmentName: "开发环境", status: "ACTIVE", isDefault: false },
+            ],
+          }),
+        ListApplicationDeployments: (message) =>
+          create(ListApplicationDeploymentsResponseSchema, {
+            deployments: [
+              message.environmentId === "env-dev"
+                ? makeDefaultDep("env-dev", "dev", "dep-dev-1", "rel-dev-1")
+                : makeDefaultDep("env-prod", "prod", currentProdId, "rel-prod-1"),
+            ],
+          }),
+        ListRuntimePods: (message) =>
+          create(ListRuntimePodsResponseSchema, {
+            pods: [
+              message.environmentId === "env-dev"
+                ? makePod("dev-pod-0", { podIp: "10.42.2.1" })
+                : makePod("prod-pod-0", { podIp: "10.42.1.1" }),
+            ],
+          }),
+      },
+      "/w/w1/apps/a1/deployments?env=prod&deployment=default",
+    );
+
+    // Filter and collapse prod/default.
+    expect(await screen.findByText("prod-pod-0")).toBeTruthy();
+    const searchBox = screen.getByRole("searchbox", { name: "筛选 Pod 名称或 IP" });
+    await user.type(searchBox, "prod-pod");
+    expect(searchBox).toHaveProperty("value", "prod-pod");
+    await user.click(screen.getByRole("button", { name: "收起 Pod 实例" }));
+    expect(screen.queryByRole("table", { name: "运行实例列表" })).toBeNull();
+
+    // Switch to dev/default: must auto-expand and clear filter state.
+    const envSwitcher = screen.getByRole("combobox", { name: "切换部署环境" });
+    await user.click(envSwitcher);
+    await user.click(await screen.findByRole("option", { name: /开发环境/ }));
+    expect(await screen.findByText("dev-pod-0")).toBeTruthy();
+    expect(screen.getByRole("searchbox", { name: "筛选 Pod 名称或 IP" })).toHaveProperty("value", "");
+    expect(screen.getByRole("button", { name: "收起 Pod 实例" })).toBeTruthy();
+
+    // Collapse dev/default and switch back to prod/default with rebuilt deployment id.
+    await user.click(screen.getByRole("button", { name: "收起 Pod 实例" }));
+    currentProdId = "dep-prod-2";
+    await user.click(screen.getByRole("combobox", { name: "切换部署环境" }));
+    await user.click(await screen.findByRole("option", { name: /生产环境/ }));
+    expect(await screen.findByText("prod-pod-0")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "收起 Pod 实例" })).toBeTruthy();
+  });
+
   it("最后观测时间略微超前于当前时间时显示刚刚而非秒后", async () => {
     const futureObservedAt = new Date(Date.now() + 3000).toISOString();
     mount({

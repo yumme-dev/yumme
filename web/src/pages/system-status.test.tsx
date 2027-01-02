@@ -592,6 +592,82 @@ describe("全局管理 · 系统组件只读观测与日志", () => {
     expect(failBadge.className).toContain("text-destructive");
   });
 
+  it("滚动更新 Pending/Init:CrashLoopBackOff 精确分级且 4 方向 IO 独立统计覆盖率", async () => {
+    mountSystemPage({
+      ListSystemComponents: () => ({
+        observedAt: "2026-12-30T13:04:00Z",
+        components: [
+          // 2/2 + Pending surge pod => 部分就绪 (warning), not 就绪.
+          {
+            uid: "p1", namespace: "yumme-system", name: "app-pending", podName: "app-pending-1",
+            container: "c", image: "img:1", phase: "Running", ready: true, restarts: 0,
+            workloadKind: "Deployment", workloadName: "app-pending", readyReplicas: 2, desiredReplicas: 2,
+          },
+          {
+            uid: "p2", namespace: "yumme-system", name: "app-pending", podName: "app-pending-2",
+            container: "c", image: "img:1", phase: "Pending", ready: false, restarts: 0,
+            workloadKind: "Deployment", workloadName: "app-pending", readyReplicas: 2, desiredReplicas: 2,
+          },
+          // 2/2 + Init:CrashLoopBackOff => 部分就绪 (warning).
+          {
+            uid: "i1", namespace: "yumme-system", name: "app-init-partial", podName: "app-init-partial-1",
+            container: "c", image: "img:1", phase: "Running", ready: true, restarts: 0,
+            workloadKind: "Deployment", workloadName: "app-init-partial", readyReplicas: 2, desiredReplicas: 2,
+          },
+          {
+            uid: "i2", namespace: "yumme-system", name: "app-init-partial", podName: "app-init-partial-2",
+            container: "c", image: "img:1", phase: "Init:CrashLoopBackOff", ready: false, restarts: 2,
+            workloadKind: "Deployment", workloadName: "app-init-partial", readyReplicas: 2, desiredReplicas: 2,
+          },
+          // 0/1 + Init:CrashLoopBackOff => 异常 (danger), not 启动中.
+          {
+            uid: "f1", namespace: "yumme-system", name: "app-init-fail", podName: "app-init-fail-1",
+            container: "c", image: "img:1", phase: "Init:CrashLoopBackOff", ready: false, restarts: 4,
+            workloadKind: "Deployment", workloadName: "app-init-fail", readyReplicas: 0, desiredReplicas: 1,
+          },
+          // 3/2 all ready => 就绪 (success), plus complementary missing IO & single-side real zero.
+          {
+            uid: "s1", namespace: "yumme-system", name: "app-surge-ok", podName: "app-surge-ok-1",
+            container: "c", image: "img:1", phase: "Running", ready: true, restarts: 0,
+            workloadKind: "Deployment", workloadName: "app-surge-ok", readyReplicas: 3, desiredReplicas: 2,
+            diskReadBytesPerSec: 0n,
+          },
+          {
+            uid: "s2", namespace: "yumme-system", name: "app-surge-ok", podName: "app-surge-ok-2",
+            container: "c", image: "img:1", phase: "Running", ready: true, restarts: 0,
+            workloadKind: "Deployment", workloadName: "app-surge-ok", readyReplicas: 3, desiredReplicas: 2,
+            diskWriteBytesPerSec: 100n,
+          },
+        ],
+      }),
+      CheckPlatformUpgrade: () => ({
+        currentVersion: "v0.4.0", currentCommit: "1a2b3c4d", latestVersion: "v0.4.0",
+        releaseUrl: "", publishedAt: "", upgradeAvailable: false, checkDisabled: false,
+        checkError: "", imagePrefix: "ghcr.io/yumme-dev", workerReady: true, workerReason: "",
+      }),
+    });
+
+    const table = await screen.findByRole("table", { name: "系统组件运行状态列表" });
+
+    const pendingRow = within(table).getByText("app-pending").closest("tr")!;
+    expect(within(pendingRow).getByText("部分就绪").parentElement!.className).toContain("text-warning");
+
+    const initPartialRow = within(table).getByText("app-init-partial").closest("tr")!;
+    expect(within(initPartialRow).getByText("部分就绪").parentElement!.className).toContain("text-warning");
+
+    const initFailRow = within(table).getByText("app-init-fail").closest("tr")!;
+    expect(within(initFailRow).getByText("异常").parentElement!.className).toContain("text-destructive");
+
+    const surgeOkRow = within(table).getByText("app-surge-ok").closest("tr")!;
+    expect(within(surgeOkRow).getByText("就绪").parentElement!.className).toContain("text-success");
+    // Complementary missing IO must report independent 1/2 read and 1/2 write coverage (not 2/2).
+    expect(within(surgeOkRow).getByText("读 1/2 · 写 1/2")).toBeTruthy();
+    expect(within(surgeOkRow).getByText("R 0B W 100B/s")).toBeTruthy();
+
+    // Only app-surge-ok counts toward the top ready KPI (1 / 4).
+    expect(screen.getByText("1 / 4")).toBeTruthy();
+  });
+
   it("紧凑数值格式化函数正确处理缺失值、真实零与单位进位", () => {
     expect(formatCompactCpuMilli(undefined)).toBe("—");
     expect(formatCompactCpuMilli(0n)).toBe("0m");

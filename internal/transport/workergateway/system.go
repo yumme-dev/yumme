@@ -17,7 +17,73 @@ const (
 	maxSystemComponentReplicas    = 10000
 	maxSystemComponentCPUMilli    = int64(1_000_000_000) // 1,000,000 cores
 	maxSystemComponentBytes       = int64(1 << 50)       // 1 PiB or 1 PiB/s (< JS Number.MAX_SAFE_INTEGER)
+	systemMetricsFreshnessWindow  = 90 * time.Second
 )
+
+// isDNS1123Subdomain validates a Kubernetes DNS-1123 subdomain name using pure
+// Go so workergateway never depends on k8s.io/apimachinery.
+func isDNS1123Subdomain(s string) bool {
+	if len(s) == 0 || len(s) > 253 {
+		return false
+	}
+	labelLen := 0
+	prev := byte(0)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '.' {
+			if labelLen == 0 || prev == '-' {
+				return false
+			}
+			labelLen = 0
+			prev = c
+			continue
+		}
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if labelLen == 0 {
+			if !isAlnum {
+				return false
+			}
+		} else if !isAlnum && c != '-' {
+			return false
+		}
+		labelLen++
+		if labelLen > 63 {
+			return false
+		}
+		prev = c
+	}
+	return labelLen > 0 && prev != '-'
+}
+
+func pruneStaleSystemComponentMetrics(report *platformv1.SystemComponentsReport, now time.Time) {
+	if report == nil {
+		return
+	}
+	for _, comp := range report.Components {
+		if comp == nil {
+			continue
+		}
+		hasMetric := comp.CpuUsageMilli != nil ||
+			comp.MemoryWorkingSetBytes != nil ||
+			comp.NetworkRxBytesPerSec != nil ||
+			comp.NetworkTxBytesPerSec != nil ||
+			comp.DiskReadBytesPerSec != nil ||
+			comp.DiskWriteBytesPerSec != nil
+		if !hasMetric && comp.MetricsCollectedAt == "" {
+			continue
+		}
+		ts, err := time.Parse(time.RFC3339Nano, comp.MetricsCollectedAt)
+		if err != nil || now.Sub(ts) > systemMetricsFreshnessWindow {
+			comp.CpuUsageMilli = nil
+			comp.MemoryWorkingSetBytes = nil
+			comp.NetworkRxBytesPerSec = nil
+			comp.NetworkTxBytesPerSec = nil
+			comp.DiskReadBytesPerSec = nil
+			comp.DiskWriteBytesPerSec = nil
+			comp.MetricsCollectedAt = ""
+		}
+	}
+}
 
 func validSystemWorkloadKind(kind string) bool {
 	switch kind {
@@ -76,7 +142,7 @@ func (g *Gateway) storeSystemComponents(s *session, uid string, report *platform
 				len(comp.NodeName) > 253 ||
 				len(comp.StartedAt) > 64 ||
 				!validSystemWorkloadKind(comp.WorkloadKind) ||
-				(comp.WorkloadName != "" && !workerprotocol.ValidKubeObjectName(comp.WorkloadName)) ||
+				(comp.WorkloadName != "" && !isDNS1123Subdomain(comp.WorkloadName)) ||
 				!validOptionalReplicas(comp.ReadyReplicas) ||
 				!validOptionalReplicas(comp.DesiredReplicas) ||
 				!validOptionalBoundedInt64(comp.CpuUsageMilli, maxSystemComponentCPUMilli) ||
@@ -114,8 +180,9 @@ func (g *Gateway) SystemComponents(clusterID string) (*platformv1.SystemComponen
 	if s != nil && s.ctx.Err() == nil {
 		var report *platformv1.SystemComponentsReport
 		var observedAt time.Time
-		if s.systemComponents != nil && time.Since(s.systemObservedAt) <= 90*time.Second {
+		if s.systemComponents != nil && time.Since(s.systemObservedAt) <= systemMetricsFreshnessWindow {
 			report, observedAt = proto.CloneOf(s.systemComponents), s.systemObservedAt
+			pruneStaleSystemComponentMetrics(report, time.Now().UTC())
 		}
 		g.mu.Unlock()
 		return report, observedAt

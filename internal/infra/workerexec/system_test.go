@@ -245,7 +245,8 @@ func TestReadSystemComponentsWithMetricsWorkloadsAndRBACFallback(t *testing.T) {
 			// Terminal job pods must never have metrics attached even if present.
 			"uid-job": {CollectedAt: now.Time, PodUID: "uid-job", MemoryWorkingSetBytes: &mem},
 		},
-		systemObservedAt: now.Time,
+		systemObservedAt:    now.Time,
+		lastSystemSuccessAt: time.Now().UTC(),
 	}
 
 	report := ReadSystemComponentsWithMetrics(context.Background(), client, hub)
@@ -367,5 +368,104 @@ func TestAttachWorkloadMetadataPrefersExactReplicaSetDeploymentName(t *testing.T
 	}
 	if comp.ReadyReplicas == nil || *comp.ReadyReplicas != 2 || comp.DesiredReplicas == nil || *comp.DesiredReplicas != 3 {
 		t.Fatalf("expected canary replicas 2/3, got %v/%v", comp.ReadyReplicas, comp.DesiredReplicas)
+	}
+}
+
+func TestAttachWorkloadMetadataRejectsPrefixSelectorAndUIDMismatch(t *testing.T) {
+	desiredFoo := int32(1)
+	desiredDS := int32(3)
+	isController := true
+	client := fake.NewSimpleClientset(
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "foo",
+				Namespace: "yumme-system",
+			},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: &desiredFoo,
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+			},
+			Status: appsv1.DeploymentStatus{ReadyReplicas: 1},
+		},
+		&appsv1.DaemonSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "yumme-buildkit",
+				Namespace: "yumme-system",
+				UID:       types.UID("ds-uid-new"),
+			},
+			Status: appsv1.DaemonSetStatus{NumberReady: 3, DesiredNumberScheduled: 3},
+		},
+		// Deleting foo-canary pod whose exact Deployment is gone must NOT attach to foo.
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID:       types.UID("uid-canary-orphan"),
+				Name:      "foo-canary-7f8d9c6b5d-abcde",
+				Namespace: "yumme-system",
+				Labels:    map[string]string{"app": "web", "track": "canary"},
+				OwnerReferences: []metav1.OwnerReference{
+					{Kind: "ReplicaSet", Name: "foo-canary-7f8d9c6b5d", Controller: &isController},
+				},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		},
+		// Pod with non-matching controller UID on same-name DaemonSet must keep identity and nil replicas.
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID:       types.UID("uid-ds-old"),
+				Name:      "yumme-buildkit-old-1",
+				Namespace: "yumme-system",
+				OwnerReferences: []metav1.OwnerReference{
+					{Kind: "DaemonSet", Name: "yumme-buildkit", UID: types.UID("ds-uid-old"), Controller: &isController},
+				},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		},
+	)
+	_ = desiredDS
+
+	report := ReadSystemComponentsWithMetrics(context.Background(), client, nil)
+	if report.GetErrorCode() != "" || len(report.Components) != 2 {
+		t.Fatalf("unexpected report: err=%s count=%d", report.GetErrorCode(), len(report.Components))
+	}
+	byPod := map[string]*platformv1.SystemComponent{}
+	for _, c := range report.Components {
+		byPod[c.PodName] = c
+	}
+
+	orphan := byPod["foo-canary-7f8d9c6b5d-abcde"]
+	if orphan.WorkloadName != "" || orphan.ReadyReplicas != nil || orphan.DesiredReplicas != nil {
+		t.Fatalf("orphan canary pod must not merge onto foo: %+v", orphan)
+	}
+	dsOld := byPod["yumme-buildkit-old-1"]
+	if dsOld.WorkloadKind != "DaemonSet" || dsOld.WorkloadName != "yumme-buildkit" || dsOld.ReadyReplicas != nil || dsOld.DesiredReplicas != nil {
+		t.Fatalf("UID-mismatched DaemonSet pod must leave replicas nil: %+v", dsOld)
+	}
+}
+
+func TestReadSystemComponentsMarksTraefikContinueAsTruncated(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		listAction := action.(k8stesting.ListAction)
+		if listAction.GetNamespace() == "kube-system" {
+			return true, &corev1.PodList{
+				ListMeta: metav1.ListMeta{Continue: "next-page-token"},
+				Items: []corev1.Pod{
+					{
+						ObjectMeta: metav1.ObjectMeta{
+							UID:       types.UID("uid-tf-1"),
+							Name:      "traefik-1",
+							Namespace: "kube-system",
+							Labels:    map[string]string{"app.kubernetes.io/name": "traefik"},
+						},
+						Status: corev1.PodStatus{Phase: corev1.PodRunning},
+					},
+				},
+			}, nil
+		}
+		return false, nil, nil
+	})
+	report := ReadSystemComponentsWithMetrics(context.Background(), client, nil)
+	if !report.GetTruncated() {
+		t.Fatalf("expected Truncated=true when traefik pod list returns Continue token")
 	}
 }

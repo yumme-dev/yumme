@@ -2,7 +2,11 @@ package workergateway
 
 import (
 	"math"
+	"strings"
 	"testing"
+	"time"
+
+	platformv1 "github.com/yumme-dev/yumme/gen/go/platform/v1"
 )
 
 func TestValidOptionalBoundedInt64(t *testing.T) {
@@ -34,5 +38,76 @@ func TestValidOptionalBoundedInt64(t *testing.T) {
 				t.Fatalf("validOptionalBoundedInt64(%v, %d) = %v, want %v", tc.val, tc.max, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestIsDNS1123Subdomain(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{name: "simple", in: "yumme-server", want: true},
+		{name: "dotted", in: "app.yumme.dev", want: true},
+		{name: "single char", in: "a", want: true},
+		{name: "empty", in: "", want: false},
+		{name: "double dot", in: "foo..bar", want: false},
+		{name: "leading dash after dot", in: "foo.-bar", want: false},
+		{name: "trailing dash before dot", in: "foo-.bar", want: false},
+		{name: "leading dot", in: ".foo", want: false},
+		{name: "trailing dot", in: "foo.", want: false},
+		{name: "uppercase", in: "Foo-bar", want: false},
+		{name: "over 253 bytes", in: strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 63), want: false},
+		{name: "label over 63 bytes", in: strings.Repeat("a", 64), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isDNS1123Subdomain(tc.in); got != tc.want {
+				t.Fatalf("isDNS1123Subdomain(%q) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPruneStaleSystemComponentMetrics(t *testing.T) {
+	now := time.Now().UTC()
+	cpu, mem, rx, tx, dr, dw := int64(50), int64(1024), int64(10), int64(20), int64(30), int64(40)
+	fresh := now.Add(-10 * time.Second).Format(time.RFC3339)
+	stale := now.Add(-systemMetricsFreshnessWindow - time.Second).Format(time.RFC3339)
+	report := &platformv1.SystemComponentsReport{
+		Components: []*platformv1.SystemComponent{
+			{
+				PodName: "fresh-pod", WorkloadKind: "Deployment", WorkloadName: "yumme-server",
+				CpuUsageMilli: &cpu, MemoryWorkingSetBytes: &mem, MetricsCollectedAt: fresh,
+			},
+			{
+				PodName: "stale-pod", WorkloadKind: "Deployment", WorkloadName: "yumme-worker",
+				CpuUsageMilli: &cpu, MemoryWorkingSetBytes: &mem,
+				NetworkRxBytesPerSec: &rx, NetworkTxBytesPerSec: &tx,
+				DiskReadBytesPerSec: &dr, DiskWriteBytesPerSec: &dw,
+				MetricsCollectedAt: stale,
+			},
+			{
+				PodName: "invalid-ts-pod", WorkloadKind: "Deployment", WorkloadName: "traefik",
+				CpuUsageMilli: &cpu, MetricsCollectedAt: "invalid",
+			},
+		},
+	}
+	pruneStaleSystemComponentMetrics(report, now)
+
+	if report.Components[0].CpuUsageMilli == nil || *report.Components[0].CpuUsageMilli != 50 {
+		t.Fatalf("fresh metrics should be preserved: %+v", report.Components[0])
+	}
+	for _, idx := range []int{1, 2} {
+		c := report.Components[idx]
+		if c.CpuUsageMilli != nil || c.MemoryWorkingSetBytes != nil ||
+			c.NetworkRxBytesPerSec != nil || c.NetworkTxBytesPerSec != nil ||
+			c.DiskReadBytesPerSec != nil || c.DiskWriteBytesPerSec != nil ||
+			c.MetricsCollectedAt != "" {
+			t.Fatalf("stale/invalid metrics must be cleared while preserving identity: %+v", c)
+		}
+		if c.WorkloadKind != "Deployment" || c.WorkloadName == "" {
+			t.Fatalf("workload metadata must be preserved: %+v", c)
+		}
 	}
 }

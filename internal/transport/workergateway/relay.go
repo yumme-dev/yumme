@@ -329,6 +329,7 @@ func (r *gatewayRelay) fetchSystemComponentsSnapshot(clusterID string) (*platfor
 	if proto.Unmarshal(payload, &report) != nil {
 		return nil, time.Time{}
 	}
+	pruneStaleSystemComponentMetrics(&report, time.Now().UTC())
 	return &report, observedAt
 }
 
