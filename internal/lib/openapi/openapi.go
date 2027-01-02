@@ -97,6 +97,8 @@ type SpecOptions struct {
 	// (any service whose full name contains "WorkerGateway") are
 	// defensively skipped even when present here.
 	Services []protoreflect.ServiceDescriptor
+	// ConnectPathPrefix is prepended to reflected ConnectRPC paths.
+	ConnectPathPrefix string
 	// ExtraRoutes lists non-Connect HTTP/WS endpoints to include.
 	ExtraRoutes []ExtraRoute
 	// MethodSecurity overrides the default security by full RPC path.
@@ -271,7 +273,8 @@ func Build(opts SpecOptions) (*Document, []byte, error) {
 				// request/response pair; document unary methods only.
 				continue
 			}
-			path := "/" + svc.name + "/" + string(md.Name())
+			rawPath := "/" + svc.name + "/" + string(md.Name())
+			path := strings.TrimRight(opts.ConnectPathPrefix, "/") + rawPath
 			item := paths[path]
 			if item.Post != nil {
 				return nil, nil, fmt.Errorf("openapi: duplicate Connect operation path %q", path)
@@ -279,7 +282,11 @@ func Build(opts SpecOptions) (*Document, []byte, error) {
 			inputRef := reg.messageSchema(md.Input())
 			outputRef := reg.messageSchema(md.Output())
 			security := defaultSecurity
-			if schemes, ok := opts.MethodSecurity[path]; ok {
+			schemes, ok := opts.MethodSecurity[path]
+			if !ok {
+				schemes, ok = opts.MethodSecurity[rawPath]
+			}
+			if ok {
 				security = make([]map[string][]string, 0, len(schemes))
 				for _, scheme := range schemes {
 					security = append(security, map[string][]string{scheme: {}})

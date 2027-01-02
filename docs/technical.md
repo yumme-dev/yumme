@@ -162,7 +162,7 @@ CLI 预览与打包使用相同的文件选择规则。平台先排除敏感路�
 
 无状态应用支持 1～16 副本（默认 1，`HTTP` / `TCP` / `WORKER` 均可），采用零停机滚动更新（`maxUnavailable: 0`、`maxSurge: 1`）；声明持久卷（RWO PVC）的应用强制 1 副本并采用先停后建（`Recreate`），避免多个进程同时写入——该约束由 `runtimeconfig.Validate`（Web 与后端契约层）与 `kube` 渲染层双重校验，任一层不满足即 fail-closed 拒绝。应用 Pod 不硬编码 `NodeName`，统一使用按发布冻结平台动态取值的 `kubernetes.io/os` / `kubernetes.io/arch` `NodeSelector`（`linux/amd64` 或 `linux/arm64`，未携带平台的历史发布保持 amd64 选择器），交由 `kube-scheduler` 在集群内匹配平台的就绪节点间自动调度（新加入的 `k3s agent` 立即可用）；PVC 亦不预写 `volume.kubernetes.io/selected-node`，交由调度器与 `WaitForFirstConsumer` 自动完成卷绑定。配置文件通过 ConfigMap 或 Secret 只读挂载。发布完成至少需要全部期望副本（`desired`）就绪、镜像 digest 与期望值一致、旧副本退出，`HTTP` 与 `TCP` 应用还需 Service `EndpointSlices` 就绪端点数达到期望副本数（`WORKER` 无 Service，跳过端点检查）；应用配置中的健康检查路径（`Probe.Path`）继续作为 Kubernetes 容器 `ReadinessProbe`/`LivenessProbe` 生效，不再由控制面执行阻塞式公网 HTTPS 拨测。恢复旧版本以独立发布记录追踪，回滚校验冻结运行位置时仅比对位置业务身份字段，不因数据库时间戳精度或时区差异误判。
 
-归档保留历史和应用名，要求所有部署已停止，且没有进行中的部署操作、单部署清理、备份或恢复。整应用删除按构建执行和运行位置涉及的集群去重，`application_cleanup_jobs` 在 `deployment_id IS NULL` 时按应用和集群唯一。每个 worker 核对集群 UID、连接代次、租约版本和期限，遍历该空间下所有受管运行命名空间及构建命名空间，按归属标签筛选资源，删除前验证 UID 和 resourceVersion。共享命名空间、网络规则和 TLS Secret 由相应所有者维护。
+归档保留历史和应用名，要求所有部署已停止、备份已删除，且没有进行中的部署操作、单部署清理、备份或恢复。整应用删除按构建执行和运行位置涉及的集群去重，`application_cleanup_jobs` 在 `deployment_id IS NULL` 时按应用和集群唯一。每个 worker 核对集群 UID、连接代次、租约版本和期限，遍历该空间下所有受管运行命名空间及构建命名空间，按归属标签筛选资源，删除前验证 UID 和 resourceVersion。共享命名空间、网络规则和 TLS Secret 由相应所有者维护。
 
 任务失败可以重试，持久卷须经单独确认。完成时移除任务行，整应用的最后一条任务完成才释放名称。未执行过的应用也必须清除环境绑定。回收范围包括当前域名声明、运行状态、运行配置、备份策略、部署和应用环境绑定。保留历史发布、操作、备份记录和审计。单部署任务由非空 `deployment_id` 唯一确定，仅清理对应环境和部署的资源。历史备份不会自动转给同名新部署。
 
@@ -317,4 +317,6 @@ logger.Info("诊断结果", observability.LogObject(box, "diagnostic.finished", 
 
 ### v0.4.0 接口与部署契约
 
-共享变量 `sensitive` 为可选字段，未指定与显式 false 可区分；手动 `TriggerCronJob` 绑定当前服务中的发布版本。`PurposeRegistry` 对仓库请求的首跳与认证使用用途隔离策略。`join-cluster.sh --namespace` 同时设置 RBAC、worker 和引导 Secret 的命名空间。OpenAPI 描述备份下载的部署路径、隧道查询参数及 `yumme_session` Cookie；TOTP 设置与重置仅接受浏览器会话。CronJob 启动宽限为 0 或 10–86400 秒，历史保留数为 0–20。
+共享变量 `sensitive` 为可选字段，未指定与显式 false 可区分；手动 `TriggerCronJob` 绑定当前服务中的发布版本。`PurposeRegistry` 对仓库请求的首跳与认证使用用途隔离策略。`join-cluster.sh --namespace` 同时设置 RBAC、worker 和引导 Secret 的命名空间。OpenAPI 的 Connect 路径以 `/api` 为前缀，其他路由保留原路径；备份下载包含部署路径，隧道支持 `port`、`deployment`、`env`、`environment_id`，会话 Cookie 为 `yumme_session`。TOTP 设置与重置、个人令牌管理、修改密码和退出登录仅接受浏览器会话。CronJob 启动宽限为 0 或 10–86400 秒，历史保留数为 0–20。
+
+回滚目标必须曾实际提供服务，抢先 `STOP` 的发布不满足条件。worker 流消息预算为 4 MiB，对齐运行配置总量 2 MiB 上限。进程内节点指标存储按节点有界地分两级保留 7 天，重启后丢失。

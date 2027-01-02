@@ -593,14 +593,15 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 		{Method: http.MethodPut, Path: "/transfer/w/{workspace}/apps/{app}/uploads/{upload}", Summary: "源码归档大文件上传（会话鉴权，10 分钟截止）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "upload", In: "path"}}, RequestContentType: "application/gzip", Security: []string{openapi.SecuritySchemeSessionCookie}},
 		{Method: http.MethodGet, Path: "/transfer/w/{workspace}/apps/{app}/deployments/{deployment}/backups/{backup}", Summary: "数据库备份下载（会话鉴权）", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "deployment", In: "path"}, {Name: "backup", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie}},
 		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/terminal", Summary: "容器 Web 终端 WebSocket", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}}, Security: []string{openapi.SecuritySchemeSessionCookie}},
-		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/tunnel", Summary: "应用隧道 WebSocket", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "port", In: "query", Required: true}, {Name: "deployment", In: "query"}}, Security: []string{openapi.SecuritySchemeSessionCookie, openapi.SecuritySchemeBearer}},
+		{Method: http.MethodGet, Path: "/ws/workspaces/{workspace}/apps/{app}/tunnel", Summary: "应用隧道 WebSocket", Tag: "平台", Parameters: []openapi.Parameter{{Name: "workspace", In: "path"}, {Name: "app", In: "path"}, {Name: "port", In: "query", Required: true}, {Name: "deployment", In: "query"}, {Name: "env", In: "query"}, {Name: "environment_id", In: "query"}}, Security: []string{openapi.SecuritySchemeSessionCookie, openapi.SecuritySchemeBearer}},
 	}
 	openspec, openspecErr := openapi.Handler(openapi.SpecOptions{
-		Title:       "Yumme Platform API",
-		Version:     buildinfo.String(),
-		ServerURL:   strings.TrimRight(config.PublicBaseURL, "/"),
-		Services:    openspecServices,
-		ExtraRoutes: openspecExtras,
+		Title:             "Yumme Platform API",
+		Version:           buildinfo.String(),
+		ServerURL:         strings.TrimRight(config.PublicBaseURL, "/"),
+		Services:          openspecServices,
+		ExtraRoutes:       openspecExtras,
+		ConnectPathPrefix: "/api",
 		MethodSecurity: map[string][]string{
 			"/platform.v1.IdentityService/Login":                 {},
 			"/platform.v1.IdentityService/CompletePasswordReset": {},
@@ -609,6 +610,11 @@ func openWithDatabase(ctx context.Context, db *gorm.DB, config Config, assets fs
 			"/platform.v1.IdentityService/ConfirmTOTPSetup":      {openapi.SecuritySchemeSessionCookie},
 			"/platform.v1.IdentityService/DisableTOTP":           {openapi.SecuritySchemeSessionCookie},
 			"/platform.v1.IdentityService/ResetUserTOTP":         {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/CreateAccessToken":     {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/ListAccessTokens":      {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/RevokeAccessToken":     {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/ChangePassword":        {openapi.SecuritySchemeSessionCookie},
+			"/platform.v1.IdentityService/Logout":                {openapi.SecuritySchemeSessionCookie},
 		},
 	})
 	if openspecErr != nil {
